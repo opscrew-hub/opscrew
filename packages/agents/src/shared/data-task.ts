@@ -493,12 +493,14 @@ function variables(
   const at = "at" in job && job.at !== undefined ? job.at : database;
   const copyServer =
     "at" in job && job.at !== undefined ? job.at : "source" in job ? job.source : undefined;
+  const hasSeparateAdmin = database.adminUser !== undefined && database.adminUser !== database.user;
   return {
     DATA_JOB: job.job,
     DATA_HOST: at.host,
     DATA_PORT: at.port,
     DATA_USER: database.adminUser ?? database.user,
     DATA_NAME: database.name,
+    ...(hasSeparateAdmin ? { DATA_APP_USER: database.user, DATA_OWNER_USER: "app_owner" } : {}),
     ...("source" in job
       ? { DATA_SOURCE_HOST: job.source.host, DATA_SOURCE_PORT: job.source.port }
       : {}),

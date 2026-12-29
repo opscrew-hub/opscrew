@@ -394,20 +394,25 @@ export function buildAuroraDecision(input: {
     },
   ];
 
-  // Ensure version compatibility if minAcu === 0; callers still validate through AwsTargetSchema.
-  const versionChecked =
-    minAcu === 0 && !isAuroraZeroAcuVersionSupported(input.service, engineVersion)
-      ? spec.defaultVersion
-      : engineVersion;
+  // L1: Reject an explicit engineVersion that cannot run 0 ACU auto-pause instead of silently swapping it.
+  if (minAcu === 0 && !isAuroraZeroAcuVersionSupported(input.service, engineVersion)) {
+    const floor =
+      input.service === "aurora-postgres-serverless-v2"
+        ? "16.3+, 15.7+, 14.12+, 13.15+, or 17.x"
+        : "3.08.0+ (e.g. 8.0.mysql_aurora.3.08.1)";
+    throw new Error(
+      `Aurora engineVersion "${engineVersion}" does not support 0 ACU auto-pause on ${input.service} (requires ${floor}). Choose a supported engine version or set minAcu >= 0.5.`,
+    );
+  }
 
   return {
     service: input.service,
-    why: `Amazon Aurora Serverless v2 (${spec.awsEngine} ${versionChecked}, ${storageLabel}, ${capacityNote}${multiAz ? ", Multi-AZ writer + reader" : ", single writer"}) with TLS enforced via cluster parameter group and out-of-band password setup.`,
+    why: `Amazon Aurora Serverless v2 (${spec.awsEngine} ${engineVersion}, ${storageLabel}, ${capacityNote}${multiAz ? ", Multi-AZ writer + reader" : ", single writer"}) with TLS enforced via cluster parameter group and out-of-band password setup.`,
     alternatives,
     monthlyCostUsd: roundUsd(price.monthlyUsd),
     config: {
       engine: spec.engine,
-      engineVersion: versionChecked,
+      engineVersion,
       minAcu,
       maxAcu,
       ...(minAcu === 0 ? { secondsUntilAutoPause } : {}),

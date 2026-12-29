@@ -28,6 +28,7 @@ import {
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { keepDatabasePassword, storeManagedValues } from "../provision/managed-values";
 import { rotateCloudDatabase } from "../rotate/cloud-database";
+import { isPgScramSha256Verifier } from "../shared/scram";
 import { drillSnapshot } from "../snapshot/drill";
 import { restoreSnapshot } from "../snapshot/restore";
 import {
@@ -115,22 +116,18 @@ const AURORA_OUTPUTS: Record<string, unknown> = {
   },
 };
 
+const FINAL_SNAPSHOT_ID = "opscrew-shop-prod-final-20261227120000";
+
 function makeFakeAuroraEngine(
   outputs: Record<string, unknown>,
-  onPlanEnv?: (env: Readonly<Record<string, string | undefined>> | undefined) => void,
-  onApplyEnv?: (env: Readonly<Record<string, string | undefined>> | undefined) => void,
+  onDestroyApplied?: (finalSnapshotTaken: string) => void,
 ): IacEngine {
   return {
     name: "tofu",
     init: async () => undefined,
     validate: async () => ({ valid: true, diagnostics: [] }),
-    plan: async (
-      _dir: string,
-      planFile: string,
-      opts?: { env?: Record<string, string | undefined> },
-    ) => {
-      onPlanEnv?.(opts?.env);
-      return {
+    plan: async (_dir: string, planFile: string) =>
+      ({
         planFile,
         planHash: "b".repeat(64),
         counts: { create: 0, update: 0, delete: 3, replace: 0 },
@@ -155,16 +152,27 @@ function makeFakeAuroraEngine(
             action: "delete",
           },
         ],
-        planJson: { resource_changes: [] },
-      } as unknown as PlanSummary;
-    },
-    apply: async (
-      _dir: string,
-      _planFile: string,
-      _approval: unknown,
-      opts?: { env?: Record<string, string | undefined> },
-    ) => {
-      onApplyEnv?.(opts?.env);
+        // B1: Real OpenTofu/Terraform destroy reads skip_final_snapshot=false and
+        // final_snapshot_identifier from prior state, regardless of TF_VAR overrides.
+        planJson: {
+          resource_changes: [
+            {
+              address: "aws_rds_cluster.app",
+              type: "aws_rds_cluster",
+              change: {
+                actions: ["delete"],
+                before: {
+                  skip_final_snapshot: false,
+                  final_snapshot_identifier: FINAL_SNAPSHOT_ID,
+                },
+                after: null,
+              },
+            },
+          ],
+        },
+      }) as unknown as PlanSummary,
+    apply: async () => {
+      onDestroyApplied?.(FINAL_SNAPSHOT_ID);
       return {
         ok: true,
         outputs,
@@ -411,15 +419,21 @@ describe("114 Wave 3 — 6-dimension gate for Amazon Aurora Serverless v2 (T1140
     expect(setPwCalls).toHaveLength(1);
     expect(setPwCalls[0]?.user).toBe("opscrew");
     expect(setPwCalls[0]?.instance).toBe("aurora:opscrew-shop-prod");
-    // Roles task ran with newline-separated master\nowner\nruntime passwords and DATA_USER=opscrew
+    // B3: Roles task receives master password on line 1 (for libpq auth) and client-side
+    // PostgreSQL SCRAM-SHA-256 verifiers on lines 2 and 3 (ZERO plaintext role passwords in SQL!).
     expect(roleRuns).toHaveLength(1);
     expect(roleRuns[0]?.variables.DATA_JOB).toBe("roles");
     expect(roleRuns[0]?.variables.DATA_USER).toBe("opscrew");
+    expect(roleRuns[0]?.variables.DATA_OWNER_USER).toBe("app_owner");
+    expect(roleRuns[0]?.variables.DATA_APP_USER).toBe("app_runtime");
     const pwLines = roleRuns[0]?.password.split("\n") ?? [];
     expect(pwLines).toHaveLength(3);
     expect(pwLines[0]).toBe(setPwCalls[0]?.password);
-    expect(pwLines[2]).toBe(runtimePw);
-    expect(new Set(pwLines).size).toBe(3); // Distinct master, owner, runtime passwords
+    expect(isPgScramSha256Verifier(pwLines[1] ?? "")).toBe(true);
+    expect(isPgScramSha256Verifier(pwLines[2] ?? "")).toBe(true);
+    expect(pwLines[1]).not.toContain(runtimePw);
+    expect(pwLines[2]).not.toContain(runtimePw);
+    expect(new Set(pwLines).size).toBe(3);
     // Both release-db (app_owner) and app runtime (app_runtime) secrets written!
     expect(
       writtenSecrets.some(
@@ -593,7 +607,11 @@ describe("114 Wave 3 — 6-dimension gate for Amazon Aurora Serverless v2 (T1140
     ).toBe(true);
     expect(
       dataTaskCalls.some(
-        (c) => c.variables.DATA_JOB === "copy" && c.variables.DATA_USER === "opscrew",
+        (c) =>
+          c.variables.DATA_JOB === "copy" &&
+          c.variables.DATA_USER === "opscrew" &&
+          c.variables.DATA_OWNER_USER === "app_owner" &&
+          c.variables.DATA_APP_USER === "app_runtime",
       ),
     ).toBe(true);
   });
@@ -666,11 +684,16 @@ describe("114 Wave 3 — 6-dimension gate for Amazon Aurora Serverless v2 (T1140
       }),
     ).rejects.toThrow(/throwaway database server/i);
 
-    // Destroy without --delete-data: discloses deletion_protection + $0.021/GB-mo final snapshot, calls prepareDatabaseDestroy, leaves TF_VAR unset
-    const planEnvs: Array<Record<string, string | undefined> | undefined> = [];
-    const applyEnvs: Array<Record<string, string | undefined> | undefined> = [];
+    // B1 & L7: Destroy without --delete-data keeps the final snapshot ($0.021/GB-month),
+    // discloses "deletion_protection if enabled", and NEVER calls deleteSnapshot.
+    const deletedSnapshots: string[] = [];
+    const createdFinalSnapshots: string[] = [];
     let prepCalledWith: boolean | undefined;
     const destroyConnector = makeFakeAuroraConnector({
+      deleteSnapshot: async ({ snapshotId }) => {
+        deletedSnapshots.push(snapshotId);
+        return "deleted";
+      },
       prepareDatabaseDestroy: async ({ deleteData }) => {
         prepCalledWith = deleteData;
         return {
@@ -694,39 +717,32 @@ describe("114 Wave 3 — 6-dimension gate for Amazon Aurora Serverless v2 (T1140
 
     const destroyedKeep = await runAwsDestroy(deps, {
       plan,
-      engine: makeFakeAuroraEngine(
-        AURORA_OUTPUTS,
-        (e) => planEnvs.push(e),
-        (e) => applyEnvs.push(e),
-      ),
+      engine: makeFakeAuroraEngine(AURORA_OUTPUTS, (snap) => createdFinalSnapshots.push(snap)),
       connector: destroyConnector,
       allowWorkspaceFallback: true,
     });
     expect(destroyedKeep.destroyed).toBe(true);
     expect(prepCalledWith).toBe(false);
-    expect(approvalDetails[0]).toContain("deletion_protection");
+    expect(approvalDetails[0]).toContain("deletion_protection if enabled");
     expect(approvalDetails[0]).toContain("$0.021/GB-month");
-    expect(planEnvs[0]?.TF_VAR_aurora_skip_final_snapshot).toBeUndefined();
-    expect(applyEnvs[0]?.TF_VAR_aurora_skip_final_snapshot).toBeUndefined();
+    expect(createdFinalSnapshots).toEqual([FINAL_SNAPSHOT_ID]);
+    expect(deletedSnapshots).toEqual([]);
     expect(destroyedKeep.recordsLeft.some((w) => w.includes("$0.021/GB-month"))).toBe(true);
 
-    // Destroy WITH --delete-data: sets TF_VAR_aurora_skip_final_snapshot="true" in BOTH plan and apply
-    const destroyedSkip = await runAwsDestroy(deps, {
+    // B1: Destroy WITH --delete-data discloses post-destroy final snapshot removal and calls
+    // DeleteDBClusterSnapshot on the exact final_snapshot_identifier from prior state!
+    const destroyedDelete = await runAwsDestroy(deps, {
       plan,
       deleteData: true,
-      engine: makeFakeAuroraEngine(
-        AURORA_OUTPUTS,
-        (e) => planEnvs.push(e),
-        (e) => applyEnvs.push(e),
-      ),
+      engine: makeFakeAuroraEngine(AURORA_OUTPUTS, (snap) => createdFinalSnapshots.push(snap)),
       connector: destroyConnector,
       allowWorkspaceFallback: true,
     });
-    expect(destroyedSkip.destroyed).toBe(true);
+    expect(destroyedDelete.destroyed).toBe(true);
     expect(prepCalledWith).toBe(true);
     expect(approvalDetails[1]).toContain("--delete-data");
-    expect(planEnvs[1]?.TF_VAR_aurora_skip_final_snapshot).toBe("true");
-    expect(applyEnvs[1]?.TF_VAR_aurora_skip_final_snapshot).toBe("true");
-    expect(destroyedSkip.recordsLeft.some((w) => w.includes("$0.021/GB-month"))).toBe(false);
+    expect(approvalDetails[1]).toContain("deletes that final cluster snapshot right after");
+    expect(deletedSnapshots).toEqual([FINAL_SNAPSHOT_ID]);
+    expect(destroyedDelete.recordsLeft.some((w) => w.includes("$0.021/GB-month"))).toBe(false);
   });
 });

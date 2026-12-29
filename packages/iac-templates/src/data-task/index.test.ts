@@ -43,6 +43,18 @@ describe("dataTask", () => {
       }
     }
   });
+
+  it("enforces SCRAM-SHA-256 verifiers (no log_statement / no plaintext SQL) and restores ADR 0037 ownership & grants (B2, B3)", () => {
+    const { script } = dataTask("postgres", { roles: true });
+    expect(script).not.toContain("log_statement");
+    expect(script).toContain("'SCRAM-SHA-256$'*");
+    expect(script).toContain('apply_adr0037_grants "$new"');
+    expect(script).toContain("ALTER TABLE %I.%I OWNER TO app_owner");
+    expect(script).toContain("ALTER SEQUENCE %I.%I OWNER TO app_owner");
+    expect(script).toContain(
+      "GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA %I TO app_runtime",
+    );
+  });
 });
 
 describe.skipIf(!shWorks())("the transfer script", () => {

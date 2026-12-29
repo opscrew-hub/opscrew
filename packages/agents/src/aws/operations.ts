@@ -67,6 +67,7 @@ import {
   removeManagedDns,
   writtenRecords,
 } from "../shared/managed-dns-removal";
+import { deployedResources } from "../shared/managed-place";
 import { type RunEnd, sayingAtTheEnd } from "../shared/run-end";
 import { siteForProbeRule } from "../shared/wordpress-site";
 import { requireNoCopies } from "../snapshot/cloud-copy";
@@ -1053,6 +1054,40 @@ interface AwsDestroyResult {
 }
 
 /**
+ * Reads `aws_rds_cluster.app`'s `final_snapshot_identifier` from the destroy plan JSON or local
+ * Terraform state before `tofu destroy` deletes the cluster (B1: Terraform/OpenTofu reads
+ * `skip_final_snapshot = false` from prior state on destroy, so `--delete-data` deletes this
+ * snapshot right after destroy succeeds).
+ */
+async function readAuroraFinalSnapshotId(
+  deps: Pick<PhaseDeps, "paths">,
+  plan: Pick<DeployPlan, "infra">,
+  planJson: unknown,
+): Promise<string | undefined> {
+  const changes = (planJson as { resource_changes?: unknown } | undefined)?.resource_changes;
+  if (Array.isArray(changes)) {
+    for (const entry of changes) {
+      const rec = entry as {
+        address?: unknown;
+        change?: { before?: Record<string, unknown> | null };
+      };
+      if (rec.address === "aws_rds_cluster.app") {
+        const snap = rec.change?.before?.final_snapshot_identifier;
+        if (typeof snap === "string" && snap.trim() !== "") return snap.trim();
+      }
+    }
+  }
+  const resources = await deployedResources(deps.paths, plan).catch(() => []);
+  for (const res of resources) {
+    if (res.type === "aws_rds_cluster" && res.name === "app") {
+      const snap = res.attributes.final_snapshot_identifier;
+      if (typeof snap === "string" && snap.trim() !== "") return snap.trim();
+    }
+  }
+  return undefined;
+}
+
+/**
  * `opscrew destroy` for AWS targets (Constitution I & IV):
  * Plans a destroy via `IacEngine`, requires `allowDestroy: true` + typed confirmation of
  * `plan.app.name` bound to the destroy plan's SHA-256 hash, and applies only after approval.
@@ -1100,12 +1135,10 @@ async function destroy(
   const dbService = target.components.database?.service ?? "";
   const isEc2Db = isAwsEc2EbsDatabaseService(dbService);
   const isAuroraDb = isAwsAuroraDatabaseService(dbService);
-  const auroraDestroyEnv =
-    isAuroraDb && options.deleteData === true ? { TF_VAR_aurora_skip_final_snapshot: "true" } : {};
   try {
     const planSummary = await options.engine.plan(bucket.dir, planFile, {
       destroy: true,
-      env: { ...bucket.env, ...auroraDestroyEnv },
+      env: bucket.env,
     });
     bucket.check(planSummary);
 
@@ -1151,10 +1184,10 @@ async function destroy(
         : " Takes a final EBS snapshot ($0.05/GB-mo incremental) before stopping the DB instance and destroying resources."
       : "";
     const auroraDestroyHint = isAuroraDb
-      ? `${target.preset === "production-ha" ? " Disables cluster deletion_protection after approval, then removes Aurora cluster instances before the cluster." : " Removes Aurora cluster instances before the cluster."}${
+      ? `${target.preset === "production-ha" ? " Disables cluster deletion_protection if enabled after approval, then removes Aurora cluster instances before the cluster." : " Removes Aurora cluster instances before the cluster."}${
           options.deleteData === true
-            ? " Skips the final Aurora cluster snapshot (--delete-data)."
-            : " Keeps a final Aurora cluster snapshot billed at $0.021/GB-month until you delete it (pass --delete-data to skip)."
+            ? " Because OpenTofu/Terraform destroy reads skip_final_snapshot=false from existing state, AWS takes the final Aurora cluster snapshot during destroy and OpsCrew deletes that final cluster snapshot right after (--delete-data)."
+            : " Keeps a final Aurora cluster snapshot billed at $0.021/GB-month until you delete it (pass --delete-data to delete it right after destroy)."
         }`
       : "";
 
@@ -1221,23 +1254,28 @@ async function destroy(
         }
       }
     }
+    // B1: OpenTofu/Terraform destroy reads `skip_final_snapshot = false` and
+    // `final_snapshot_identifier` from prior state. Capture `final_snapshot_identifier` before
+    // destroy so `--delete-data` can delete that exact final cluster snapshot right after destroy.
+    let auroraFinalSnapshotId: string | undefined;
+    const auroraDbInstance =
+      typeof outputs.database_instance === "string" && outputs.database_instance !== ""
+        ? outputs.database_instance
+        : `aurora:${awsDbIdentifier(plan.app.name, deps.paths.environment)}`;
     if (isAuroraDb) {
-      const dbInstance =
-        typeof outputs.database_instance === "string" && outputs.database_instance !== ""
-          ? outputs.database_instance
-          : `aurora:${awsDbIdentifier(plan.app.name, deps.paths.environment)}`;
+      auroraFinalSnapshotId = await readAuroraFinalSnapshotId(deps, plan, planSummary.planJson);
       const plugin = await loadAwsPlugin(deps, options);
       const connector = resolveAwsConnector(plugin, deps, options);
       if (connector.prepareDatabaseDestroy !== undefined) {
         const prep = await connector.prepareDatabaseDestroy({
           region: target.region,
           service: dbService,
-          instance: dbInstance,
+          instance: auroraDbInstance,
           deleteData: options.deleteData === true,
         });
         if (prep.disabledDeletionProtection === true) {
           deps.reporter.info(
-            `Disabled deletion_protection on Aurora cluster ${dbInstance} after destroy approval.`,
+            `Disabled deletion_protection on Aurora cluster ${auroraDbInstance} after destroy approval.`,
           );
         }
         for (const w of prep.warnings ?? []) {
@@ -1279,7 +1317,7 @@ async function destroy(
         approvedPlanHash: planSummary.planHash,
         allowDestroy: true,
       },
-      { env: { ...deps.env, ...auroraDestroyEnv } },
+      { env: deps.env },
     );
     await requireManagedApplySucceeded(deps, {
       provider: "AWS",
@@ -1289,6 +1327,49 @@ async function destroy(
       planHash: planSummary.planHash,
       result: applyResult,
     });
+
+    // B1: Under `--delete-data`, delete the final Aurora cluster snapshot that AWS created during
+    // `DeleteDBCluster` (since Terraform/OpenTofu reads `skip_final_snapshot = false` from state).
+    if (isAuroraDb && options.deleteData === true) {
+      const plugin = await loadAwsPlugin(deps, options);
+      const connector = resolveAwsConnector(plugin, deps, options);
+      let snapId = auroraFinalSnapshotId;
+      if (snapId === undefined) {
+        const prefix = `${awsDbIdentifier(plan.app.name, deps.paths.environment)}-final-`;
+        const listed = await connector
+          .listSnapshots({
+            region: target.region,
+            service: dbService,
+            identifierPrefix: auroraDbInstance,
+          })
+          .catch(() => []);
+        snapId = listed.find((s) => s.automatic !== true && s.id.startsWith(prefix))?.id;
+      }
+      if (snapId !== undefined && connector.deleteSnapshot !== undefined) {
+        try {
+          await connector.deleteSnapshot({
+            region: target.region,
+            service: dbService,
+            instance: auroraDbInstance,
+            snapshotId: snapId,
+          });
+          deps.reporter.info(
+            `Deleted final Aurora cluster snapshot ${snapId} under --delete-data.`,
+          );
+        } catch (error) {
+          const msg = deps.redactor.redact(
+            `Could not delete final Aurora cluster snapshot ${snapId} under --delete-data (${error instanceof Error ? error.message : String(error)}). Delete it in the AWS RDS console to stop $0.021/GB-month backup charges.`,
+          );
+          ec2DbWarnings.push(msg);
+          deps.reporter.warn(msg);
+        }
+      } else {
+        const msg =
+          "Could not determine the final Aurora cluster snapshot ID after --delete-data destroy. Check the AWS RDS console (Snapshots) and delete any `-final-` cluster snapshot to stop $0.021/GB-month charges.";
+        ec2DbWarnings.push(msg);
+        deps.reporter.warn(msg);
+      }
+    }
 
     deps.reporter.success(`Destroyed AWS deployment ${plan.app.name} in ${target.region}.`);
     if (clearRecordAfterDestroy) await clearOidcRecord(deps, plan, target);

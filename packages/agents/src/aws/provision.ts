@@ -122,6 +122,7 @@ import { deployedResources } from "../shared/managed-place";
 import { managedAppServices } from "../shared/managed-services";
 import { releaseTaskText, serverReleaseText } from "../shared/release-task";
 import { type RunEnd, sayingAtTheEnd } from "../shared/run-end";
+import { pgScramSha256Verifier } from "../shared/scram";
 import { randomPassword } from "../shared/ssh-keys";
 import { siteForProbeRule } from "../shared/wordpress-site";
 import { fileRulesInput } from "../snapshot/cloud-files-rules";
@@ -1148,13 +1149,19 @@ export function awsValueStore(
                 ? outputs.database_admin_user
                 : "opscrew";
             await setPw({ region, instance, user: adminUser, password: masterPassword });
+            // B3 / Constitution IV: compute PostgreSQL SCRAM-SHA-256 verifiers client-side so no
+            // plaintext password ever reaches SQL statements or Aurora/CloudWatch query logs.
+            const ownerVerifier = pgScramSha256Verifier(ownerPassword);
+            const runtimeVerifier = pgScramSha256Verifier(runtimePassword);
+            deps.redactor.addLiteral(ownerVerifier, "database-owner-verifier");
+            deps.redactor.addLiteral(runtimeVerifier, "database-runtime-verifier");
             const roleResult = await runDataTask({
               connector,
               appName: plan.app.name,
               environment,
               region,
               outputs,
-              password: `${masterPassword}\n${ownerPassword}\n${runtimePassword}`,
+              password: `${masterPassword}\n${ownerVerifier}\n${runtimeVerifier}`,
               run: `roles-${hash.slice(0, 12)}`,
               job: { job: "roles" },
             });

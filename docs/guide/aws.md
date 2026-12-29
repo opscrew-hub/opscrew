@@ -235,9 +235,10 @@ npx opscrew design --option aws-balanced \
   in-VPC data task and rotates all logins together on `npx opscrew rotate database`.
 - **`destroy` & `status`:** `opscrew status` reports live cluster status, ACU bounds, auto-pause
   setting, and storage mode (`Standard` vs `I/O-Optimized`). On `production-ha`, `opscrew destroy`
-  disables `deletion_protection` after your hash-bound typed approval, removes `db.serverless`
-  instances before the cluster, and keeps a final cluster snapshot billed at `$0.021/GB-month`
-  unless you pass `--delete-data`.
+  disables `deletion_protection` if enabled after your hash-bound typed approval, removes
+  `db.serverless` instances before the cluster, and keeps a final cluster snapshot billed at
+  `$0.021/GB-month` unless you pass `--delete-data` (which deletes that final cluster snapshot
+  immediately after the cluster is destroyed).
 
 Design doesn't offer what OpsCrew can't set up and connect yet: DocumentDB, Keyspaces,
 and a database or cache

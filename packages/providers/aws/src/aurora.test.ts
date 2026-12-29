@@ -10,6 +10,7 @@
  *   teardown, failure injection at every intermediate step with clean resume & zero leaked resources,
  *   and `prepareDatabaseDestroy` (`deletion_protection` + `$0.021/GB-mo` warning).
  */
+import { createHash } from "node:crypto";
 import type { FetchLike, ProviderRedactor } from "@opscrew/contracts";
 import { describe, expect, it } from "vitest";
 import { DATA_TASK } from "./__fixtures__/data-task";
@@ -20,6 +21,7 @@ import {
   auroraMonthlyUsd,
   auroraPriceComparison,
   auroraZeroAcuWarnings,
+  buildAuroraDecision,
 } from "./aurora";
 import { createAwsConnector } from "./connector";
 import { designAwsTarget } from "./design";
@@ -178,6 +180,41 @@ describe("114 Wave 3 — Aurora Serverless v2 design, pricing & warnings (T11410
 
     const lambdaTarget = { ...pgOver.target, compute: "lambda-web" as const };
     expect(() => requireAwsAppServices(lambdaTarget)).toThrow(/lambda-web/i);
+
+    // L1: buildAuroraDecision rejects incompatible 0 ACU engineVersion instead of silently swapping it.
+    expect(() =>
+      buildAuroraDecision({
+        service: "aurora-postgres-serverless-v2",
+        region: "us-east-1",
+        minAcu: 0,
+        engineVersion: "16.2",
+      }),
+    ).toThrow(/does not support 0 ACU auto-pause/i);
+    expect(() =>
+      buildAuroraDecision({
+        service: "aurora-mysql-serverless-v2",
+        region: "us-east-1",
+        minAcu: 0,
+        engineVersion: "8.0.mysql_aurora.3.07.1",
+      }),
+    ).toThrow(/does not support 0 ACU auto-pause/i);
+  });
+
+  it("L4: does not offer Aurora Serverless v2 as a design alternative on lightsail-containers or lambda-web", () => {
+    const noDbLightsail = designAwsTarget({
+      facts: {
+        appKind: "fullstack",
+        languages: ["typescript" as const],
+        services: [],
+        cronJobs: [],
+      },
+      requirements: baseReq,
+      preset: "lean",
+    });
+    expect(noDbLightsail.target.compute).toBe("lightsail-containers");
+    expect(
+      noDbLightsail.notes?.some((n) => n.includes("aurora-postgres-serverless-v2")) ?? false,
+    ).toBe(false);
   });
 });
 
@@ -209,7 +246,10 @@ describe("114 Wave 3 — Aurora Serverless v2 HCL rendering & SecOps policies (T
     expect(dbTf).toContain('instance_class       = "db.serverless"');
     expect(dbTf).toContain("publicly_accessible  = false");
     expect(dbTf).toContain("storage_encrypted               = true");
+    expect(dbTf).not.toContain("storage_type");
     expect(dbTf).toContain("manage_master_user_password     = true");
+    expect(dbTf).toContain("skip_final_snapshot             = false");
+    expect(dbTf).not.toContain("aurora_skip_final_snapshot");
     expect(dbTf).toContain('name  = "rds.force_ssl"');
     expect(dbTf).toContain('value = "1"');
     expect(dbTf).toContain("seconds_until_auto_pause = 300");
@@ -270,25 +310,76 @@ describe("114 Wave 3 — Aurora Serverless v2 HCL rendering & SecOps policies (T
     expect(haDbTf).toContain('storage_type                    = "aurora-iopt1"');
     expect(haDbTf).toContain("deletion_protection             = true");
     expect(haDbTf).toContain('resource "aws_rds_cluster_instance" "reader"');
+    // L8: production-ha reader uses promotion_tier = 1 so Aurora scales it in lockstep with the writer.
+    expect(haDbTf.match(/promotion_tier\s*=\s*1/g)).toHaveLength(2);
+    expect(haDbTf).not.toContain("promotion_tier       = 2");
     expect(haDbTf).not.toContain("seconds_until_auto_pause");
   });
 
-  it("keeps existing RDS plans byte-identical (no Aurora resources or variables)", () => {
-    const designed = designAwsTarget({ facts: pgFacts, requirements: baseReq, preset: "balanced" });
-    const files = renderAwsHcl({
-      appName: "shop",
-      environment: "prod",
-      infraDir: ".",
-      target: designed.target,
-      github: { owner: "acme", repo: "shop", environmentName: "prod" },
-      containerPort: 3000,
-      secretNames: ["DATABASE_URL"],
-      dataTask: DATA_TASK,
-    });
-    const dbTf = files.find((f) => f.path.endsWith("database.tf"))?.content ?? "";
-    expect(dbTf).toContain('resource "aws_db_instance" "app"');
-    expect(dbTf).not.toContain("aws_rds_cluster");
-    expect(dbTf).not.toContain("aurora_skip_final_snapshot");
+  it("L3 / SC-11404: keeps existing RDS PostgreSQL and RDS MySQL plans 100% byte-identical to main", () => {
+    const MAIN_RDS_DIGESTS: Record<"postgres" | "mysql", Record<string, string>> = {
+      postgres: {
+        "infra/providers.tf": "537952f586955c788b04dfbfb23eed01b252f88e2eb4496bcfd02df7b11bd86d",
+        "infra/variables.tf": "d0f5a7b1207971a9d71082e923cc74ff67577045a564247a1c898dc812ce5ded",
+        "infra/vpc.tf": "5c4393b4a467e7aad950478f740f6481773470a7aac43b4b18a12dd51a60dd03",
+        "infra/iam-oidc.tf": "63417fb08aa97af63cef08da1a5d3e48f0ff5669f523c9a19c5c4f0eaf1c42e4",
+        "infra/compute.tf": "e28175e0f29a77712e118eca9c9823b990f3e01215b58c624789339307968d85",
+        "infra/secrets.tf": "c9bc9dc767f040dc35c77806f85b087909adecfcca1d4a097f709ca971e678c9",
+        "infra/observability.tf":
+          "7094e68562457c05644eea99a6ef8d602b4abf79177d2583e25d59d35a9be298",
+        "infra/outputs.tf": "6b50f05373c45c1c3dc5af3d9dc423c2cbba10e984b011f63139cc822944719f",
+        "infra/database.tf": "bf916b167328e7086622f0392d5b296f76e3857498668b595e500e0669087c7f",
+        "infra/data-task.tf": "9e32a603bf34a67225d098a679af3e9d13e4da94293961e937cf71673692dea0",
+        "infra/data-task.sh": "409b39f7449bed2840cdb1c625f4c3d439f62232a293c244c17b4d9fc1c68d97",
+      },
+      mysql: {
+        "infra/providers.tf": "537952f586955c788b04dfbfb23eed01b252f88e2eb4496bcfd02df7b11bd86d",
+        "infra/variables.tf": "d0f5a7b1207971a9d71082e923cc74ff67577045a564247a1c898dc812ce5ded",
+        "infra/vpc.tf": "5c4393b4a467e7aad950478f740f6481773470a7aac43b4b18a12dd51a60dd03",
+        "infra/iam-oidc.tf": "63417fb08aa97af63cef08da1a5d3e48f0ff5669f523c9a19c5c4f0eaf1c42e4",
+        "infra/compute.tf": "e28175e0f29a77712e118eca9c9823b990f3e01215b58c624789339307968d85",
+        "infra/secrets.tf": "c9bc9dc767f040dc35c77806f85b087909adecfcca1d4a097f709ca971e678c9",
+        "infra/observability.tf":
+          "7094e68562457c05644eea99a6ef8d602b4abf79177d2583e25d59d35a9be298",
+        "infra/outputs.tf": "6b50f05373c45c1c3dc5af3d9dc423c2cbba10e984b011f63139cc822944719f",
+        "infra/database.tf": "0b408b0b1c73413b2ff58620d637a8da5da80114193ff10547cf2d8ae18de17c",
+        "infra/data-task.tf": "c2e87303b4d3593ffd38bea55ad3ddd3ce8d1c27ebe08a9883a2af8d9c8819cd",
+        "infra/data-task.sh": "409b39f7449bed2840cdb1c625f4c3d439f62232a293c244c17b4d9fc1c68d97",
+      },
+    };
+
+    for (const engine of ["postgres", "mysql"] as const) {
+      const designed = designAwsTarget({
+        facts: {
+          appKind: "fullstack",
+          languages: ["python" as const],
+          services: [{ kind: engine, evidence: [engine === "postgres" ? "pg" : "mysql2"] }],
+          cronJobs: [],
+        },
+        requirements: {
+          region: "us-east",
+          expectedMonthlyUsers: "1k-10k",
+          uptime: "standard",
+          dataCriticality: "important",
+          budgetMonthly: { amount: 250, currency: "USD" },
+        },
+        preset: "balanced",
+      });
+      const files = renderAwsHcl({
+        appName: "shop",
+        environment: "prod",
+        infraDir: "infra",
+        target: designed.target,
+        github: { owner: "acme", repo: "shop", environmentName: "prod" },
+        secretNames: ["API_KEY", "DATABASE_URL"],
+        dataTask: DATA_TASK,
+        release: RELEASE,
+      });
+      const actual = Object.fromEntries(
+        files.map((f) => [f.path, createHash("sha256").update(f.content).digest("hex")]),
+      );
+      expect(actual).toEqual(MAIN_RDS_DIGESTS[engine]);
+    }
   });
 });
 

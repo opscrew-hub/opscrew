@@ -528,13 +528,17 @@ export const AwsTargetSchema = z
         }
       }
       if (cfg.engineVersion !== undefined) {
+        // L1: validate 0 ACU engine floors both when minAcu === 0 is explicit AND when minAcu is
+        // omitted on non-production-ha presets (where Aurora defaults to minAcu = 0).
+        const effectiveMinAcu =
+          typeof cfg.minAcu === "number" ? cfg.minAcu : target.preset === "production-ha" ? 0.5 : 0;
         if (typeof cfg.engineVersion !== "string" || cfg.engineVersion.trim() === "") {
           issue(
             ["components", "database", "config", "engineVersion"],
             `must be a non-empty Aurora engine version string (got ${JSON.stringify(cfg.engineVersion)})`,
           );
         } else if (
-          cfg.minAcu === 0 &&
+          effectiveMinAcu === 0 &&
           !isAuroraZeroAcuVersionSupported(dbComponent.service, cfg.engineVersion)
         ) {
           const floor =

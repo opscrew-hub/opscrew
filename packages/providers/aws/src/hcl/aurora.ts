@@ -48,7 +48,11 @@ export function renderAuroraTf(ctx: RenderAwsHclContext): string {
       ? ctx.deployedDatabase.version.trim()
       : cfg.engineVersion;
   const family = auroraParameterGroupFamily(cfg.service, version);
-  const storageTypeHcl = cfg.storageType === "aurora-iopt1" ? "aurora-iopt1" : "aurora";
+  // L2: omit `storage_type` for Standard so AWS provider defaults never cause spurious diffs.
+  const storageTypeLine =
+    cfg.storageType === "aurora-iopt1"
+      ? `\n  storage_type                    = "aurora-iopt1"`
+      : "";
   const autoPauseLine =
     cfg.minAcu === 0 ? `\n    seconds_until_auto_pause = ${cfg.secondsUntilAutoPause}` : "";
 
@@ -116,17 +120,11 @@ resource "aws_rds_cluster_instance" "reader" {
   engine_version       = aws_rds_cluster.app.engine_version
   db_subnet_group_name = aws_db_subnet_group.app.name
   publicly_accessible  = ${publiclyAccessible}
-  promotion_tier       = 2
+  promotion_tier       = 1
 }
 `;
 
   return `# Private Amazon Aurora Serverless v2 cluster (${cfg.service}, publicly_accessible = ${publiclyAccessible}, encrypted = ${storageEncrypted}, TLS enforced).
-variable "aurora_skip_final_snapshot" {
-  description = "Skip taking a final Aurora cluster snapshot on destroy (set only by \`opscrew destroy --delete-data\` after typed confirmation)."
-  type        = bool
-  default     = false
-}
-
 resource "aws_db_subnet_group" "app" {
   name       = "opscrew-\${var.app_name}-\${var.environment}-db"
   subnet_ids = local.private_subnet_ids
@@ -179,14 +177,13 @@ resource "aws_rds_cluster" "app" {
   # AWS makes the first password, which nobody reads. OpsCrew sets its own right after the apply via
   # ModifyDBCluster and turns this off, so no password is ever in this file or in .tfstate.
   manage_master_user_password     = true
-  storage_encrypted               = ${storageEncrypted}
-  storage_type                    = "${storageTypeHcl}"
+  storage_encrypted               = ${storageEncrypted}${storageTypeLine}
   db_subnet_group_name            = aws_db_subnet_group.app.name
   vpc_security_group_ids          = [aws_security_group.db.id]
   db_cluster_parameter_group_name = aws_rds_cluster_parameter_group.app.name
   backup_retention_period         = ${backupDays}
   deletion_protection             = ${deletionProtection}
-  skip_final_snapshot             = var.aurora_skip_final_snapshot
+  skip_final_snapshot             = false
   final_snapshot_identifier       = "opscrew-\${var.app_name}-\${var.environment}-final-\${formatdate("YYYYMMDDhhmmss", timestamp())}"
 
   serverlessv2_scaling_configuration {

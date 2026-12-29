@@ -759,13 +759,24 @@ describe("114 Wave 3 Aurora Serverless v2 schema validation (T11409)", () => {
         "aurora-mysql-serverless-v2",
         { minAcu: 0, engineVersion: "8.0.mysql_aurora.3.07.1" },
       ],
+      // L1: omitted minAcu defaults to 0 on lean/balanced, so incompatible versions must also fail.
+      [
+        "omitted minAcu on balanced PG 16.2",
+        "aurora-postgres-serverless-v2",
+        { engineVersion: "16.2" },
+      ],
+      [
+        "omitted minAcu on balanced MySQL 3.07.1",
+        "aurora-mysql-serverless-v2",
+        { engineVersion: "8.0.mysql_aurora.3.07.1" },
+      ],
     ];
     for (const [label, service, cfg] of cases) {
       const parsed = AwsTargetSchema.safeParse(targetWithAurora(service, cfg));
       expect(parsed.success, label).toBe(false);
     }
 
-    // Older versions ARE allowed when minAcu >= 0.5 (auto-pause not enabled).
+    // Older versions ARE allowed when minAcu >= 0.5 (explicitly, or via production-ha default).
     const olderWithoutAutoPause = AwsTargetSchema.safeParse(
       targetWithAurora("aurora-postgres-serverless-v2", {
         minAcu: 0.5,
@@ -774,5 +785,11 @@ describe("114 Wave 3 Aurora Serverless v2 schema validation (T11409)", () => {
       }),
     );
     expect(olderWithoutAutoPause.success).toBe(true);
+
+    const prodHaOmittedMinAcu = AwsTargetSchema.safeParse({
+      ...targetWithAurora("aurora-postgres-serverless-v2", { engineVersion: "16.2" }),
+      preset: "production-ha",
+    });
+    expect(prodHaOmittedMinAcu.success).toBe(true);
   });
 });
