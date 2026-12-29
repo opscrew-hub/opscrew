@@ -576,10 +576,10 @@ esac`;
       case "$_ss_raw" in "" | *[!0-9]*) ;; *) self_started="$_ss_raw" ;; esac
     fi
 ${rollbackStatusVars}${
-        r
-          ? `    printf '{"app":"%s","running":%s,"status":"%s","restarts":%s,"gate":"%s","selfStartedAt":%s,"currentDigest":%s,"runningDigest":%s,"previousDigest":%s,"previousImagePresent":%s,"settingsUnchanged":%s,"hasStartScript":%s,"busy":%s}\\n' "$APP" "$running" "$cstatus" "$restarts" "$gate" "$self_started" "$cur_json" "$run_json" "$prev_json" "$prev_img_ok" "$set_ok" "$has_start" "$is_busy"`
-          : `    printf '{"app":"%s","running":%s,"status":"%s","restarts":%s,"gate":"%s","selfStartedAt":%s}\\n' "$APP" "$running" "$cstatus" "$restarts" "$gate" "$self_started"`
-      }`
+  r
+    ? `    printf '{"app":"%s","running":%s,"status":"%s","restarts":%s,"gate":"%s","selfStartedAt":%s,"currentDigest":%s,"runningDigest":%s,"previousDigest":%s,"previousImagePresent":%s,"settingsUnchanged":%s,"hasStartScript":%s,"busy":%s}\\n' "$APP" "$running" "$cstatus" "$restarts" "$gate" "$self_started" "$cur_json" "$run_json" "$prev_json" "$prev_img_ok" "$set_ok" "$has_start" "$is_busy"`
+    : `    printf '{"app":"%s","running":%s,"status":"%s","restarts":%s,"gate":"%s","selfStartedAt":%s}\\n' "$APP" "$running" "$cstatus" "$restarts" "$gate" "$self_started"`
+}`
     : r
       ? `${rollbackStatusVars}    printf '{"app":"%s","running":%s,"status":"%s","restarts":%s,"currentDigest":%s,"runningDigest":%s,"previousDigest":%s,"previousImagePresent":%s,"settingsUnchanged":%s,"hasStartScript":%s,"busy":%s}\\n' "$APP" "$running" "$cstatus" "$restarts" "$cur_json" "$run_json" "$prev_json" "$prev_img_ok" "$set_ok" "$has_start" "$is_busy"`
       : `    printf '{"app":"%s","running":%s,"status":"%s","restarts":%s}\\n' "$APP" "$running" "$cstatus" "$restarts"`;

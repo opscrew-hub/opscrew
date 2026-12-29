@@ -223,7 +223,9 @@ esac`,
 describe("opscrew-copy-control v8 rollback support (Feature 115 T11501, D2 & D4)", () => {
   it("uses version 8 only when rollback is enabled and leaves v5/v6/v7 scripts unchanged", () => {
     expect(COPY_CONTROL_ROLLBACK_VERSION).toBe(8);
-    expect(renderCopyControlScript()).toContain(`# opscrew-copy-control version ${COPY_CONTROL_VERSION}`);
+    expect(renderCopyControlScript()).toContain(
+      `# opscrew-copy-control version ${COPY_CONTROL_VERSION}`,
+    );
     expect(renderCopyControlScript({ workers: true })).toContain(
       `# opscrew-copy-control version ${COPY_CONTROL_WORKERS_VERSION}`,
     );
@@ -327,9 +329,7 @@ describe("opscrew-copy-control v8 rollback support (Feature 115 T11501, D2 & D4)
           action: "rollback",
           image: PREV_IMAGE,
         });
-        expect(harness.read("/state/start.log")).toContain(
-          `rb=1 arg1=${PREV_IMAGE} arg2=rollback`,
-        );
+        expect(harness.read("/state/start.log")).toContain(`rb=1 arg1=${PREV_IMAGE} arg2=rollback`);
       } finally {
         harness.dispose();
       }
@@ -482,9 +482,7 @@ describe("opscrew-copy-control v8 rollback support (Feature 115 T11501, D2 & D4)
           SSH_ORIGINAL_COMMAND: `rollback ${PREV_IMAGE}`,
         });
         expect(rbRes.status, rbRes.stderr).toBe(0);
-        expect(harness.read("/state/start.log")).toContain(
-          `rb=1 arg1=${PREV_IMAGE} arg2=rollback`,
-        );
+        expect(harness.read("/state/start.log")).toContain(`rb=1 arg1=${PREV_IMAGE} arg2=rollback`);
 
         for (const forbidden of [`start ${CURR_IMAGE}`, "stop", "stats"]) {
           const denied = runSh(harness, COPY_CONTROL_SCRIPT, ["shop", "--workers", "mailer"], {

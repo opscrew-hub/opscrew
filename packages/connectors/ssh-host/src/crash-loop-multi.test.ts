@@ -429,7 +429,9 @@ describe("Feature 115 T11502: multi-server crash-loop controller", () => {
     expect(single).not.toContain("OPSCREW_COPY_KEY_SHA256");
     expect(crashLoopCredentialDisclosure()).toBe(CRASH_LOOP_CREDENTIAL_DISCLOSURE);
     expect(crashLoopCredentialDisclosure(["web-2", "worker-1"])).toContain("web-2, worker-1");
-    expect(crashLoopFileHashes().script).not.toBe(crashLoopFileHashes({ multiServer: true }).script);
+    expect(crashLoopFileHashes().script).not.toBe(
+      crashLoopFileHashes({ multiServer: true }).script,
+    );
   });
 
   it("plans multi-server crash-loop step with copies, copyKeySha256, and known_hosts hashed into hostPlanHash", () => {
@@ -442,8 +444,20 @@ describe("Feature 115 T11502: multi-server crash-loop controller", () => {
       timerIntervalSec: 30,
       nodeImage: NODE_IMAGE,
       copies: [
-        { name: "web-2", address: "10.200.4.2", sshPort: 22, role: "web", hostKey: "10.200.4.2 ssh-ed25519 AAAA" },
-        { name: "worker-1", address: "10.200.4.3", sshPort: 22, role: "worker", hostKey: "10.200.4.3 ssh-ed25519 BBBB" },
+        {
+          name: "web-2",
+          address: "10.200.4.2",
+          sshPort: 22,
+          role: "web",
+          hostKey: "10.200.4.2 ssh-ed25519 AAAA",
+        },
+        {
+          name: "worker-1",
+          address: "10.200.4.3",
+          sshPort: 22,
+          role: "worker",
+          hostKey: "10.200.4.3 ssh-ed25519 BBBB",
+        },
       ],
       loadBalancerKind: "provider",
       copyKeySha256: COPY_KEY_SHA,
@@ -467,332 +481,375 @@ describe("Feature 115 T11502: multi-server crash-loop controller", () => {
     expect(dropIn).toContain(`OPSCREW_COPY_KEY_SHA256=${COPY_KEY_SHA}`);
   });
 
-  describe.skipIf(!SH_AVAILABLE)("real POSIX sh behavior (FR-11501..FR-11509, SC-11502..SC-11503)", () => {
-    it("passes POSIX sh -n and has zero eval", () => {
-      const script = renderCrashLoopScript({ multiServer: true });
-      expect(script).not.toMatch(/\beval\b/);
-      const res = spawnSync("sh", ["-n"], { input: script, encoding: "utf8" });
-      expect(res.status, res.stderr).toBe(0);
-    });
-
-    it("watches each web copy independently and ignores worker restarts (FR-11501)", async () => {
-      // 2 restarts on app + 2 on web-2 + 10 on worker-1 with threshold 3 -> NO rollback.
-      const fx = await runMultiFixture({
-        appRestarts: 2,
-        copies: [
-          { name: "web-2", address: "10.200.4.2", role: "web", restarts: 2, running: true },
-          { name: "worker-1", address: "10.200.4.4", role: "worker", restarts: 10, running: false },
-        ],
+  describe.skipIf(!SH_AVAILABLE)(
+    "real POSIX sh behavior (FR-11501..FR-11509, SC-11502..SC-11503)",
+    () => {
+      it("passes POSIX sh -n and has zero eval", () => {
+        const script = renderCrashLoopScript({ multiServer: true });
+        expect(script).not.toMatch(/\beval\b/);
+        const res = spawnSync("sh", ["-n"], { input: script, encoding: "utf8" });
+        expect(res.status, res.stderr).toBe(0);
       });
-      const res = fx.runOnce();
-      expect(res.status, res.stderr).toBe(0);
-      expect(res.events).toEqual([]);
-      expect(res.actions).toEqual([]);
-      expect(res.paused).toBeNull();
-    });
 
-    it("rolls back app, then each web copy, then each worker server serially behind edge LB and takes crashing copy out first (FR-11502, FR-11504, FR-11505, FR-11508)", async () => {
-      const fx = await runMultiFixture({ loadBalancerKind: "edge" });
-      const res = fx.runOnce();
-      expect(res.status, res.stderr).toBe(0);
-      // Order: crashing web-2 leaves upstreams -> app rolls back -> web-2 rolls back -> web-2 rejoins ->
-      // web-3 leaves upstreams -> web-3 rolls back -> web-3 rejoins -> worker-1 rolls back.
-      expect(res.events).toEqual([
-        "upstreams:web-3,",
-        `app:rollback:${PREV}`,
-        `web-2:rollback:${PREV}`,
-        "upstreams:web-2,web-3,",
-        "upstreams:web-2,",
-        `web-3:rollback:${PREV}`,
-        "upstreams:web-2,web-3,",
-        `worker-1:rollback:${PREV}`,
-      ]);
-      expect(res.activeCopies).toEqual(["web-2", "web-3"]);
-      expect(res.paused).toMatchObject({ fromDigest: CURR, toDigest: PREV });
-      expect(res.state).toMatchObject({
-        armed: false,
-        disarmed: true,
-        rollbackProgress: "completed",
-        rolledBackReleases: [CURR],
-        serverReleases: { app: PREV, "web-2": PREV, "web-3": PREV, "worker-1": PREV },
-      });
-      expect(res.actions[0]).toMatchObject({
-        action: "rollback-once",
-        alertOwner: true,
-        from: CURR,
-        to: PREV,
-        copies: ["app", "web-2", "web-3", "worker-1"],
-      });
-      // Settings hash is NEVER printed anywhere (D4).
-      expect(res.stdout + res.stderr + JSON.stringify(res.actions)).not.toContain(res.settingsHash);
-    });
-
-    it("uses 112's health gate behind a provider load balancer and never takes the last healthy copy out (FR-11502, FR-11508, D5)", async () => {
-      const fx = await runMultiFixture({ loadBalancerKind: "provider" });
-      const res = fx.runOnce();
-      expect(res.status, res.stderr).toBe(0);
-      expect(res.events).toEqual([
-        "web-2:gate-close",
-        `app:rollback:${PREV}`,
-        `web-2:rollback:${PREV}`,
-        "web-2:gate-open",
-        "web-3:gate-close",
-        `web-3:rollback:${PREV}`,
-        "web-3:gate-open",
-        `worker-1:rollback:${PREV}`,
-      ]);
-      expect(res.appGateClosed).toBe(false);
-      expect(res.copyStates["web-2"]?.gate).toBe("open");
-      expect(res.copyStates["web-3"]?.gate).toBe("open");
-
-      // Last healthy copy protection: app is down (running=false) and web-2 is the ONLY web copy.
-      // When precondition fails (changed migration), web-2 must NOT be taken out of load!
-      const lastFx = await runMultiFixture({
-        loadBalancerKind: "provider",
-        appRunning: false,
-        appMig: MIG_B,
-        prevMig: MIG_A,
-        copies: [{ name: "web-2", address: "10.200.4.2", role: "web", restarts: 4, running: true }],
-      });
-      const lastRes = lastFx.runOnce();
-      expect(lastRes.status, lastRes.stderr).toBe(0);
-      expect(lastRes.events).toEqual([]);
-      expect(lastRes.copyStates["web-2"]?.gate).toBe("open");
-      expect(lastRes.actions[0]).toMatchObject({ action: "stop-schema-unknown", alertOwner: true });
-    });
-
-    const preconditionCases: Array<{
-      name: string;
-      opts: MultiFixtureOptions;
-      expectReason: RegExp;
-    }> = [
-      {
-        name: "unreachable web copy",
-        opts: {
+      it("watches each web copy independently and ignores worker restarts (FR-11501)", async () => {
+        // 2 restarts on app + 2 on web-2 + 10 on worker-1 with threshold 3 -> NO rollback.
+        const fx = await runMultiFixture({
+          appRestarts: 2,
           copies: [
-            { name: "web-2", address: "10.200.4.2", role: "web", restarts: 4, running: true },
-            { name: "web-3", address: "10.200.4.3", role: "web", reachable: false },
-          ],
-        },
-        expectReason: /web-3 did not answer/i,
-      },
-      {
-        name: "unreachable worker server",
-        opts: {
-          copies: [
-            { name: "web-2", address: "10.200.4.2", role: "web", restarts: 4, running: true },
-            { name: "worker-1", address: "10.200.4.4", role: "worker", reachable: false },
-          ],
-        },
-        expectReason: /worker-1 did not answer/i,
-      },
-      {
-        name: "web copy on different release",
-        opts: {
-          copies: [
-            { name: "web-2", address: "10.200.4.2", role: "web", restarts: 4, running: true },
-            { name: "web-3", address: "10.200.4.3", role: "web", currentDigest: OTHER },
-          ],
-        },
-        expectReason: /web-3 does not run the same release/i,
-      },
-      {
-        name: "worker on different previous release",
-        opts: {
-          copies: [
-            { name: "web-2", address: "10.200.4.2", role: "web", restarts: 4, running: true },
-            { name: "worker-1", address: "10.200.4.4", role: "worker", previousDigest: OTHER },
-          ],
-        },
-        expectReason: /worker-1 does not hold the same previous release/i,
-      },
-      {
-        name: "copy missing previous image",
-        opts: {
-          copies: [
-            { name: "web-2", address: "10.200.4.2", role: "web", restarts: 4, running: true },
-            { name: "worker-1", address: "10.200.4.4", role: "worker", previousImagePresent: false },
-          ],
-        },
-        expectReason: /worker-1 is missing the previous release image/i,
-      },
-      {
-        name: "migration record changed",
-        opts: { appMig: MIG_B, prevMig: MIG_A },
-        expectReason: /migration|schema/i,
-      },
-      {
-        name: "migration record missing",
-        opts: { appMig: null, prevMig: null },
-        expectReason: /migration|schema/i,
-      },
-      {
-        name: "app settings changed since previous release",
-        opts: { prevRelSettingsHash: "f".repeat(64) },
-        expectReason: /settings on server app changed/i,
-      },
-      {
-        name: "app settings unknown (missing settingsHash)",
-        opts: { relSettingsHash: null },
-        expectReason: /settings state on server app is unknown/i,
-      },
-      {
-        name: "copy settings changed",
-        opts: {
-          copies: [
+            { name: "web-2", address: "10.200.4.2", role: "web", restarts: 2, running: true },
             {
-              name: "web-2",
-              address: "10.200.4.2",
-              role: "web",
-              restarts: 4,
-              running: true,
-              settingsUnchanged: false,
+              name: "worker-1",
+              address: "10.200.4.4",
+              role: "worker",
+              restarts: 10,
+              running: false,
             },
           ],
-        },
-        expectReason: /settings on server web-2 changed/i,
-      },
-      {
-        name: "copy settings unknown",
-        opts: {
-          copies: [
-            {
-              name: "web-2",
-              address: "10.200.4.2",
-              role: "web",
-              restarts: 4,
-              running: true,
-              settingsUnchanged: null,
-            },
-          ],
-        },
-        expectReason: /settings state on server web-2 is unknown/i,
-      },
-      {
-        name: "copy busy or held",
-        opts: {
-          copies: [
-            { name: "web-2", address: "10.200.4.2", role: "web", restarts: 4, running: true },
-            { name: "worker-1", address: "10.200.4.4", role: "worker", busy: true },
-          ],
-        },
-        expectReason: /hold is active on server worker-1/i,
-      },
-      {
-        name: "copy missing start.sh",
-        opts: {
-          copies: [
-            {
-              name: "web-2",
-              address: "10.200.4.2",
-              role: "web",
-              restarts: 4,
-              running: true,
-              hasStartScript: false,
-            },
-          ],
-        },
-        expectReason: /start\.sh.*missing on server web-2/i,
-      },
-    ];
-
-    it.each(preconditionCases)(
-      "leaves every server untouched when FR-11503 precondition fails: $name (SC-11502)",
-      async (tc) => {
-        const fx = await runMultiFixture(tc.opts);
+        });
         const res = fx.runOnce();
-        expect(res.status, tc.name).toBe(0);
-        // ZERO servers switched!
-        expect(res.events.filter((e) => e.includes(":rollback:")), tc.name).toEqual([]);
-        expect(res.paused, tc.name).toBeNull();
-        expect(res.actions, tc.name).toHaveLength(1);
-        expect(res.actions[0]?.alertOwner, tc.name).toBe(true);
-        expect(String(res.actions[0]?.reason ?? ""), tc.name).toMatch(tc.expectReason);
-        // Never print settings hash anywhere!
-        expect(JSON.stringify(res.actions), tc.name).not.toContain(fx.settingsHash);
-        // Crashing web-2 was still taken out of load when app is healthy (FR-11502).
-        expect(res.activeCopies, tc.name).not.toContain("web-2");
-      },
-    );
-
-    it("stops halfway when a web copy fails to switch, keeps it out of load, pauses deploys, and records per-server releases (FR-11506)", async () => {
-      const fx = await runMultiFixture({
-        loadBalancerKind: "provider",
-        copies: [
-          { name: "web-2", address: "10.200.4.2", role: "web", restarts: 4, running: true, rollbackFails: true },
-          { name: "web-3", address: "10.200.4.3", role: "web", restarts: 0, running: true },
-          { name: "worker-1", address: "10.200.4.4", role: "worker", restarts: 0, running: false },
-        ],
+        expect(res.status, res.stderr).toBe(0);
+        expect(res.events).toEqual([]);
+        expect(res.actions).toEqual([]);
+        expect(res.paused).toBeNull();
       });
-      const res = fx.runOnce();
-      expect(res.status).toBe(1);
-      // Stopped at web-2: web-3 and worker-1 were NEVER touched!
-      expect(res.events).toEqual([
-        "web-2:gate-close",
-        `app:rollback:${PREV}`,
-        `web-2:rollback:${PREV}`,
-      ]);
-      // Failed web-2 stays gated out!
-      expect(res.copyStates["web-2"]?.gate).toBe("closed");
-      expect(res.paused).toMatchObject({ reason: "crash-loop-rollback-failed" });
-      expect(res.state).toMatchObject({
-        armed: false,
-        disarmed: true,
-        rollbackProgress: "failed",
-        failedServer: "web-2",
-        serverReleases: {
-          app: PREV,
-          "web-2": CURR,
-          "web-3": CURR,
-          "worker-1": CURR,
-        },
-      });
-      expect(res.actions[0]).toMatchObject({ action: "rollback-failed", alertOwner: true });
-      expect(String(res.actions[0]?.reason)).toContain("web-2");
-      expect(String(res.actions[0]?.reason)).toContain(`app=sha256:${"b".repeat(12)}`);
-      expect(String(res.actions[0]?.reason)).toContain(`web-2=sha256:${"a".repeat(12)}`);
-    });
 
-    it("reports interrupted state and never repeats when a prior run was killed mid-rollback (FR-11505, SC-11503)", async () => {
-      // Simulate a killed run that switched app to PREV and died before switching web-2 and worker-1.
-      const fx = await runMultiFixture({
-        state: {
+      it("rolls back app, then each web copy, then each worker server serially behind edge LB and takes crashing copy out first (FR-11502, FR-11504, FR-11505, FR-11508)", async () => {
+        const fx = await runMultiFixture({ loadBalancerKind: "edge" });
+        const res = fx.runOnce();
+        expect(res.status, res.stderr).toBe(0);
+        // Order: crashing web-2 leaves upstreams -> app rolls back -> web-2 rolls back -> web-2 rejoins ->
+        // web-3 leaves upstreams -> web-3 rolls back -> web-3 rejoins -> worker-1 rolls back.
+        expect(res.events).toEqual([
+          "upstreams:web-3,",
+          `app:rollback:${PREV}`,
+          `web-2:rollback:${PREV}`,
+          "upstreams:web-2,web-3,",
+          "upstreams:web-2,",
+          `web-3:rollback:${PREV}`,
+          "upstreams:web-2,web-3,",
+          `worker-1:rollback:${PREV}`,
+        ]);
+        expect(res.activeCopies).toEqual(["web-2", "web-3"]);
+        expect(res.paused).toMatchObject({ fromDigest: CURR, toDigest: PREV });
+        expect(res.state).toMatchObject({
           armed: false,
           disarmed: true,
-          disarmedReason: `rolling back ${CURR} to ${PREV}`,
-          lastRollbackAt: "2026-10-12T10:01:30Z",
+          rollbackProgress: "completed",
           rolledBackReleases: [CURR],
-          rollbackProgress: "in-progress",
-          serverReleases: { app: PREV, "web-2": CURR, "worker-1": CURR },
-          lease: { holder: "inv-killed", expiresAtMs: 1_760_000_120_000 + 900_000 },
-        },
-        copies: [
-          { name: "web-2", address: "10.200.4.2", role: "web", restarts: 4, running: true },
-          { name: "worker-1", address: "10.200.4.4", role: "worker", restarts: 0, running: false },
-        ],
+          serverReleases: { app: PREV, "web-2": PREV, "web-3": PREV, "worker-1": PREV },
+        });
+        expect(res.actions[0]).toMatchObject({
+          action: "rollback-once",
+          alertOwner: true,
+          from: CURR,
+          to: PREV,
+          copies: ["app", "web-2", "web-3", "worker-1"],
+        });
+        // Settings hash is NEVER printed anywhere (D4).
+        expect(res.stdout + res.stderr + JSON.stringify(res.actions)).not.toContain(
+          res.settingsHash,
+        );
       });
-      writeFileSync(join(fx.appDir, ".env"), `APP_IMAGE=${PREV}\n`, "utf8");
-      const res = fx.runOnce("inv-after-kill");
-      expect(res.status, res.stderr).toBe(0);
-      // Never repeats ANY rollback!
-      expect(res.events).toEqual([]);
-      expect(res.paused).not.toBeNull();
-      expect(res.state).toMatchObject({
-        armed: false,
-        disarmed: true,
-        rollbackProgress: "interrupted",
-        rolledBackReleases: [CURR],
-        serverReleases: { app: PREV, "web-2": CURR, "worker-1": CURR },
-      });
-      expect(res.actions[0]).toMatchObject({ action: "rollback-failed", alertOwner: true });
-      expect(String(res.actions[0]?.reason)).toContain("interrupted halfway");
-      expect(String(res.actions[0]?.reason)).toContain(`app=sha256:${"b".repeat(12)}`);
-      expect(String(res.actions[0]?.reason)).toContain(`web-2=sha256:${"a".repeat(12)}`);
 
-      // A third run stays disarmed and still never repeats.
-      const third = fx.runOnce("inv-third");
-      expect(third.status).toBe(0);
-      expect(third.events).toEqual([]);
-    });
-  });
+      it("uses 112's health gate behind a provider load balancer and never takes the last healthy copy out (FR-11502, FR-11508, D5)", async () => {
+        const fx = await runMultiFixture({ loadBalancerKind: "provider" });
+        const res = fx.runOnce();
+        expect(res.status, res.stderr).toBe(0);
+        expect(res.events).toEqual([
+          "web-2:gate-close",
+          `app:rollback:${PREV}`,
+          `web-2:rollback:${PREV}`,
+          "web-2:gate-open",
+          "web-3:gate-close",
+          `web-3:rollback:${PREV}`,
+          "web-3:gate-open",
+          `worker-1:rollback:${PREV}`,
+        ]);
+        expect(res.appGateClosed).toBe(false);
+        expect(res.copyStates["web-2"]?.gate).toBe("open");
+        expect(res.copyStates["web-3"]?.gate).toBe("open");
+
+        // Last healthy copy protection: app is down (running=false) and web-2 is the ONLY web copy.
+        // When precondition fails (changed migration), web-2 must NOT be taken out of load!
+        const lastFx = await runMultiFixture({
+          loadBalancerKind: "provider",
+          appRunning: false,
+          appMig: MIG_B,
+          prevMig: MIG_A,
+          copies: [
+            { name: "web-2", address: "10.200.4.2", role: "web", restarts: 4, running: true },
+          ],
+        });
+        const lastRes = lastFx.runOnce();
+        expect(lastRes.status, lastRes.stderr).toBe(0);
+        expect(lastRes.events).toEqual([]);
+        expect(lastRes.copyStates["web-2"]?.gate).toBe("open");
+        expect(lastRes.actions[0]).toMatchObject({
+          action: "stop-schema-unknown",
+          alertOwner: true,
+        });
+      });
+
+      const preconditionCases: Array<{
+        name: string;
+        opts: MultiFixtureOptions;
+        expectReason: RegExp;
+      }> = [
+        {
+          name: "unreachable web copy",
+          opts: {
+            copies: [
+              { name: "web-2", address: "10.200.4.2", role: "web", restarts: 4, running: true },
+              { name: "web-3", address: "10.200.4.3", role: "web", reachable: false },
+            ],
+          },
+          expectReason: /web-3 did not answer/i,
+        },
+        {
+          name: "unreachable worker server",
+          opts: {
+            copies: [
+              { name: "web-2", address: "10.200.4.2", role: "web", restarts: 4, running: true },
+              { name: "worker-1", address: "10.200.4.4", role: "worker", reachable: false },
+            ],
+          },
+          expectReason: /worker-1 did not answer/i,
+        },
+        {
+          name: "web copy on different release",
+          opts: {
+            copies: [
+              { name: "web-2", address: "10.200.4.2", role: "web", restarts: 4, running: true },
+              { name: "web-3", address: "10.200.4.3", role: "web", currentDigest: OTHER },
+            ],
+          },
+          expectReason: /web-3 does not run the same release/i,
+        },
+        {
+          name: "worker on different previous release",
+          opts: {
+            copies: [
+              { name: "web-2", address: "10.200.4.2", role: "web", restarts: 4, running: true },
+              { name: "worker-1", address: "10.200.4.4", role: "worker", previousDigest: OTHER },
+            ],
+          },
+          expectReason: /worker-1 does not hold the same previous release/i,
+        },
+        {
+          name: "copy missing previous image",
+          opts: {
+            copies: [
+              { name: "web-2", address: "10.200.4.2", role: "web", restarts: 4, running: true },
+              {
+                name: "worker-1",
+                address: "10.200.4.4",
+                role: "worker",
+                previousImagePresent: false,
+              },
+            ],
+          },
+          expectReason: /worker-1 is missing the previous release image/i,
+        },
+        {
+          name: "migration record changed",
+          opts: { appMig: MIG_B, prevMig: MIG_A },
+          expectReason: /migration|schema/i,
+        },
+        {
+          name: "migration record missing",
+          opts: { appMig: null, prevMig: null },
+          expectReason: /migration|schema/i,
+        },
+        {
+          name: "app settings changed since previous release",
+          opts: { prevRelSettingsHash: "f".repeat(64) },
+          expectReason: /settings on server app changed/i,
+        },
+        {
+          name: "app settings unknown (missing settingsHash)",
+          opts: { relSettingsHash: null },
+          expectReason: /settings state on server app is unknown/i,
+        },
+        {
+          name: "copy settings changed",
+          opts: {
+            copies: [
+              {
+                name: "web-2",
+                address: "10.200.4.2",
+                role: "web",
+                restarts: 4,
+                running: true,
+                settingsUnchanged: false,
+              },
+            ],
+          },
+          expectReason: /settings on server web-2 changed/i,
+        },
+        {
+          name: "copy settings unknown",
+          opts: {
+            copies: [
+              {
+                name: "web-2",
+                address: "10.200.4.2",
+                role: "web",
+                restarts: 4,
+                running: true,
+                settingsUnchanged: null,
+              },
+            ],
+          },
+          expectReason: /settings state on server web-2 is unknown/i,
+        },
+        {
+          name: "copy busy or held",
+          opts: {
+            copies: [
+              { name: "web-2", address: "10.200.4.2", role: "web", restarts: 4, running: true },
+              { name: "worker-1", address: "10.200.4.4", role: "worker", busy: true },
+            ],
+          },
+          expectReason: /hold is active on server worker-1/i,
+        },
+        {
+          name: "copy missing start.sh",
+          opts: {
+            copies: [
+              {
+                name: "web-2",
+                address: "10.200.4.2",
+                role: "web",
+                restarts: 4,
+                running: true,
+                hasStartScript: false,
+              },
+            ],
+          },
+          expectReason: /start\.sh.*missing on server web-2/i,
+        },
+      ];
+
+      it.each(preconditionCases)(
+        "leaves every server untouched when FR-11503 precondition fails: $name (SC-11502)",
+        async (tc) => {
+          const fx = await runMultiFixture(tc.opts);
+          const res = fx.runOnce();
+          expect(res.status, tc.name).toBe(0);
+          // ZERO servers switched!
+          expect(
+            res.events.filter((e) => e.includes(":rollback:")),
+            tc.name,
+          ).toEqual([]);
+          expect(res.paused, tc.name).toBeNull();
+          expect(res.actions, tc.name).toHaveLength(1);
+          expect(res.actions[0]?.alertOwner, tc.name).toBe(true);
+          expect(String(res.actions[0]?.reason ?? ""), tc.name).toMatch(tc.expectReason);
+          // Never print settings hash anywhere!
+          expect(JSON.stringify(res.actions), tc.name).not.toContain(fx.settingsHash);
+          // Crashing web-2 was still taken out of load when app is healthy (FR-11502).
+          expect(res.activeCopies, tc.name).not.toContain("web-2");
+        },
+      );
+
+      it("stops halfway when a web copy fails to switch, keeps it out of load, pauses deploys, and records per-server releases (FR-11506)", async () => {
+        const fx = await runMultiFixture({
+          loadBalancerKind: "provider",
+          copies: [
+            {
+              name: "web-2",
+              address: "10.200.4.2",
+              role: "web",
+              restarts: 4,
+              running: true,
+              rollbackFails: true,
+            },
+            { name: "web-3", address: "10.200.4.3", role: "web", restarts: 0, running: true },
+            {
+              name: "worker-1",
+              address: "10.200.4.4",
+              role: "worker",
+              restarts: 0,
+              running: false,
+            },
+          ],
+        });
+        const res = fx.runOnce();
+        expect(res.status).toBe(1);
+        // Stopped at web-2: web-3 and worker-1 were NEVER touched!
+        expect(res.events).toEqual([
+          "web-2:gate-close",
+          `app:rollback:${PREV}`,
+          `web-2:rollback:${PREV}`,
+        ]);
+        // Failed web-2 stays gated out!
+        expect(res.copyStates["web-2"]?.gate).toBe("closed");
+        expect(res.paused).toMatchObject({ reason: "crash-loop-rollback-failed" });
+        expect(res.state).toMatchObject({
+          armed: false,
+          disarmed: true,
+          rollbackProgress: "failed",
+          failedServer: "web-2",
+          serverReleases: {
+            app: PREV,
+            "web-2": CURR,
+            "web-3": CURR,
+            "worker-1": CURR,
+          },
+        });
+        expect(res.actions[0]).toMatchObject({ action: "rollback-failed", alertOwner: true });
+        expect(String(res.actions[0]?.reason)).toContain("web-2");
+        expect(String(res.actions[0]?.reason)).toContain(`app=sha256:${"b".repeat(12)}`);
+        expect(String(res.actions[0]?.reason)).toContain(`web-2=sha256:${"a".repeat(12)}`);
+      });
+
+      it("reports interrupted state and never repeats when a prior run was killed mid-rollback (FR-11505, SC-11503)", async () => {
+        // Simulate a killed run that switched app to PREV and died before switching web-2 and worker-1.
+        const fx = await runMultiFixture({
+          state: {
+            armed: false,
+            disarmed: true,
+            disarmedReason: `rolling back ${CURR} to ${PREV}`,
+            lastRollbackAt: "2026-10-12T10:01:30Z",
+            rolledBackReleases: [CURR],
+            rollbackProgress: "in-progress",
+            serverReleases: { app: PREV, "web-2": CURR, "worker-1": CURR },
+            lease: { holder: "inv-killed", expiresAtMs: 1_760_000_120_000 + 900_000 },
+          },
+          copies: [
+            { name: "web-2", address: "10.200.4.2", role: "web", restarts: 4, running: true },
+            {
+              name: "worker-1",
+              address: "10.200.4.4",
+              role: "worker",
+              restarts: 0,
+              running: false,
+            },
+          ],
+        });
+        writeFileSync(join(fx.appDir, ".env"), `APP_IMAGE=${PREV}\n`, "utf8");
+        const res = fx.runOnce("inv-after-kill");
+        expect(res.status, res.stderr).toBe(0);
+        // Never repeats ANY rollback!
+        expect(res.events).toEqual([]);
+        expect(res.paused).not.toBeNull();
+        expect(res.state).toMatchObject({
+          armed: false,
+          disarmed: true,
+          rollbackProgress: "interrupted",
+          rolledBackReleases: [CURR],
+          serverReleases: { app: PREV, "web-2": CURR, "worker-1": CURR },
+        });
+        expect(res.actions[0]).toMatchObject({ action: "rollback-failed", alertOwner: true });
+        expect(String(res.actions[0]?.reason)).toContain("interrupted halfway");
+        expect(String(res.actions[0]?.reason)).toContain(`app=sha256:${"b".repeat(12)}`);
+        expect(String(res.actions[0]?.reason)).toContain(`web-2=sha256:${"a".repeat(12)}`);
+
+        // A third run stays disarmed and still never repeats.
+        const third = fx.runOnce("inv-third");
+        expect(third.status).toBe(0);
+        expect(third.events).toEqual([]);
+      });
+    },
+  );
 });

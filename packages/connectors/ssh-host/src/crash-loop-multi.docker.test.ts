@@ -102,8 +102,20 @@ describe.skipIf(reason !== undefined)(
             timerIntervalSec: 30,
             nodeImage: NODE_IMAGE,
             copies: [
-              { name: "web-2", address: "10.200.4.2", sshPort: 22, role: "web", hostKey: "10.200.4.2 ssh-ed25519 AAAA" },
-              { name: "worker-1", address: "10.200.4.3", sshPort: 22, role: "worker", hostKey: "10.200.4.3 ssh-ed25519 BBBB" },
+              {
+                name: "web-2",
+                address: "10.200.4.2",
+                sshPort: 22,
+                role: "web",
+                hostKey: "10.200.4.2 ssh-ed25519 AAAA",
+              },
+              {
+                name: "worker-1",
+                address: "10.200.4.3",
+                sshPort: 22,
+                role: "worker",
+                hostKey: "10.200.4.3 ssh-ed25519 BBBB",
+              },
             ],
             loadBalancerKind: lbKind,
             copyKeySha256: COPY_KEY_SHA,

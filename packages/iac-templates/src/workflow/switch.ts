@@ -954,7 +954,7 @@ function controllerPauseRefusal(plan: DeployPlan, o: ScriptOptions): string[] {
 function settingsHashLines(): string[] {
   return [
     "  _rel_set=null",
-    "  _rel_set_list=\"$(",
+    '  _rel_set_list="$(',
     "    for _sf in app.env release.db.env worker.db.env; do",
     '      if [ -L "$_sf" ]; then exit 2; fi',
     '      if [ -f "$_sf" ]; then',
