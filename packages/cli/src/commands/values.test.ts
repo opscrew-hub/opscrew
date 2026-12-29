@@ -1262,6 +1262,165 @@ describe.skipIf(!GIT)("opscrew values", () => {
       expect(triggered).toHaveLength(1);
     });
 
+    it("(l2) non-GitHub platforms: Forgejo old workflow (Run workflow hint, no dispatch), Azure Pipelines, and Bitbucket Pipelines (B2)", async () => {
+      // 1. Forgejo Actions with an old workflow that skips opscrew/plan.yaml
+      const base = testPlan({ deployed: true });
+      const forgejoPlan = DeployPlanSchema.parse({
+        ...base,
+        cicd: {
+          provider: "forgejo-actions",
+          registry: "forgejo-registry",
+          branch: "main",
+          workflowPath: ".forgejo/workflows/opscrew-deploy.yml",
+        },
+      });
+      project = await deployProject(forgejoPlan, "https://codeberg.org/acme/shop.git");
+      await commitPlanOnMain(project);
+      await mkdir(path.join(project.root, ".forgejo", "workflows"), { recursive: true });
+      await writeFile(
+        path.join(project.root, ".forgejo", "workflows", "opscrew-deploy.yml"),
+        "on:\n  push:\n    branches: [main]\n    paths:\n      - 'src/**'\n  workflow_dispatch:\n",
+      );
+      await git(project.env, project.root, "add", ".forgejo/workflows/opscrew-deploy.yml");
+      await git(project.env, project.root, "commit", "-q", "-m", "old forgejo workflow");
+      await git(project.env, project.root, "push", "-q", "origin", "main");
+      project.env.FORGEJO_TOKEN = fakeSecret("forgejo-token", "cli-values-fg-121");
+      const fgHome = resolveProjectPaths(project.root, { env: project.env }).projectHomeDir;
+      await mkdir(fgHome, { recursive: true });
+      await writeFile(
+        path.join(fgHome, "app_values.json"),
+        `${JSON.stringify({ app: { SESSION_SECRET: SESSION, STRIPE_SECRET_KEY: KEY }, build: {} })}\n`,
+      );
+      await writeFile(
+        path.join(fgHome, "deploy_secrets.json"),
+        JSON.stringify({ repo: "acme/shop", names: ["OPSCREW_APP_ENV"] }),
+      );
+      const fgTriggered: unknown[] = [];
+      const makePlatformClient = (prUrl: string, triggered: unknown[]) =>
+        ({
+          getRepo: async () => ({ defaultBranch: "main", private: true }),
+          environmentCapability: async () => ({ available: true, protectedAvailable: true }),
+          secretExists: async () => true,
+          ensureEnvironment: async () => {},
+          setSecret: async () => {},
+          findOpenChangeRequest: async () => undefined,
+          createChangeRequest: async (_remote: unknown, req: { head: string; base: string }) => ({
+            number: 11,
+            url: prUrl,
+            head: req.head,
+            base: req.base,
+          }),
+          triggerPipeline: async (_remote: unknown, opts: unknown) => {
+            triggered.push(opts);
+            return { url: `${prUrl}/run/1` };
+          },
+        }) as unknown as GitPlatformClient;
+
+      const cFg = context(project, {
+        stdin: `${NEW_KEY}\n`,
+        gitPlatform: makePlatformClient("https://codeberg.org/acme/shop/pulls/11", fgTriggered),
+      });
+      expect(await run(cFg.ctx, "values", "set", "FG_NEW_KEY", "--redeploy"), cFg.ctx.errors).toBe(
+        0,
+      );
+      expect(fgTriggered).toEqual([]);
+      expect(cFg.ctx.output).toContain("Forgejo Actions (Run workflow)");
+      expect(cFg.ctx.output).toContain("opscrew workflows update");
+
+      // 2. Azure Pipelines & Bitbucket Pipelines: wait on --redeploy, trigger on --redeploy-now
+      for (const spec of [
+        {
+          provider: "azure-pipelines" as const,
+          registry: "acr" as const,
+          registryHost: "acmeshop.azurecr.io",
+          workflowPath: "azure-pipelines.yml",
+          remoteUrl: "https://dev.azure.com/acme/shop/_git/shop",
+          tokenEnv: "AZURE_DEVOPS_TOKEN",
+          tokenKind: "azure-devops-pat" as const,
+          prUrl: "https://dev.azure.com/acme/shop/_git/shop/pullrequest/11",
+        },
+        {
+          provider: "bitbucket-pipelines" as const,
+          registry: "docker-hub" as const,
+          registryHost: "docker.io/acme",
+          workflowPath: "bitbucket-pipelines.yml",
+          remoteUrl: "https://bitbucket.org/acme/shop.git",
+          tokenEnv: "BITBUCKET_TOKEN",
+          tokenKind: "bitbucket-token" as const,
+          prUrl: "https://bitbucket.org/acme/shop/pull-requests/11",
+        },
+      ]) {
+        const pPlan = DeployPlanSchema.parse({
+          ...base,
+          cicd: {
+            provider: spec.provider,
+            registry: spec.registry,
+            registryHost: spec.registryHost,
+            branch: "main",
+            workflowPath: spec.workflowPath,
+          },
+        });
+        const pProj = await deployProject(pPlan, spec.remoteUrl);
+        await commitPlanOnMain(pProj);
+        pProj.env[spec.tokenEnv] = fakeSecret(spec.tokenKind, `cli-values-${spec.provider}-121`);
+        const pHome = resolveProjectPaths(pProj.root, { env: pProj.env }).projectHomeDir;
+        await mkdir(pHome, { recursive: true });
+        await writeFile(
+          path.join(pHome, "app_values.json"),
+          `${JSON.stringify({ app: { SESSION_SECRET: SESSION, STRIPE_SECRET_KEY: KEY }, build: {} })}\n`,
+        );
+        await writeFile(
+          path.join(pHome, "deploy_secrets.json"),
+          JSON.stringify({ repo: "acme/shop", names: ["OPSCREW_APP_ENV"] }),
+        );
+        const trig: unknown[] = [];
+        const client = makePlatformClient(spec.prUrl, trig);
+        const cW = context(pProj, { stdin: `${NEW_KEY}\n`, gitPlatform: client });
+        expect(
+          await run(cW.ctx, "values", "set", "PLAT_NEW_KEY", "--redeploy"),
+          `${spec.provider}: ${cW.ctx.errors}`,
+        ).toBe(0);
+        expect(trig, spec.provider).toEqual([]);
+        expect(cW.ctx.output, spec.provider).toContain("Merge this pull request to deploy them:");
+
+        await git(pProj.env, pProj.root, "checkout", "-q", "main");
+        const cF = context(pProj, { stdin: `${NEW_KEY}\n`, gitPlatform: client });
+        expect(
+          await run(cF.ctx, "values", "set", "PLAT_FORCE_KEY", "--redeploy-now"),
+          `${spec.provider}: ${cF.ctx.errors}`,
+        ).toBe(0);
+        expect(trig, spec.provider).toHaveLength(1);
+        await pProj.cleanup();
+      }
+    });
+
+    it("(n) --redeploy-now on a checked-out PR containing a non-recovery file does not suggest [skip ci] (B1)", async () => {
+      const p = await setup();
+      await commitPlanOnMain(p);
+      await writeWorkflow(p, NEW_WORKFLOW);
+      const branch = "opscrew/deploy-setup";
+      await git(p.env, p.root, "checkout", "-q", "-b", branch);
+      await writeFile(path.join(p.root, "app.ts"), "export const v = 2;\n");
+      await git(p.env, p.root, "add", "app.ts");
+      await git(p.env, p.root, "commit", "-q", "-m", "non-recovery change");
+      await git(p.env, p.root, "push", "-q", "origin", branch);
+
+      const c = context(p, { stdin: `${NEW_KEY}\n` });
+      c.github.openPulls.set(branch, {
+        number: 7,
+        url: "https://github.com/acme/shop/pull/7",
+        head: branch,
+        base: "main",
+      });
+      expect(
+        await run(c.ctx, "values", "set", "FORCED_ON_DIRTY_PR", "--redeploy-now"),
+        c.ctx.errors,
+      ).toBe(0);
+      expect(c.github.dispatches).toHaveLength(1);
+      expect(c.ctx.output).not.toContain("[skip ci]");
+      expect(c.ctx.output).toContain("pull request's other changes");
+    });
+
     it("(m) declined git push still says no deploy was started and what to push/merge", async () => {
       const p = await setup();
       await commitPlanOnMain(p);

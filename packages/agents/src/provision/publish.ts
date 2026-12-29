@@ -1101,7 +1101,7 @@ export async function chooseDeployBranch(
         );
         continue;
       }
-      if (open.base !== undefined && open.base !== base) {
+      if (open.base !== undefined && open.base !== "" && open.base !== base) {
         deps.reporter.info(
           `${branch} has an open ${noun} into ${open.base} (${open.url}), not ${base}, so OpsCrew leaves it alone.`,
         );

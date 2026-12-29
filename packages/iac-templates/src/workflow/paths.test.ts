@@ -490,6 +490,7 @@ describe("two apps in one repository", () => {
 
     it("deploys neither for a change to OpsCrew's files that no run reads", () => {
       for (const app of [landing, docs]) expect(runs(app.flow, OPSCREW_ONLY)).toBe(false);
+      expect(runs(docs.flow, ["opscrew/plan.yaml"])).toBe(false);
     });
 
     it("deploys only the app whose folder or workflow changed", () => {
@@ -545,6 +546,7 @@ describe("two apps in one repository", () => {
         "opscrew/secrets.sops.json",
       ]);
       expect(runs(root.flow, ["sites/docs/src/index.md", docs.flow.path])).toBe(false);
+      expect(runs(docs.flow, ["opscrew/plan.yaml"])).toBe(false);
       expect(runs(root.flow, [".github/workflows/opscrew-preview.yml"])).toBe(false);
       expect(runs(docs.flow, ["sites/docs/src/index.md"])).toBe(true);
       expect(runs(root.flow, ["src/server.ts"])).toBe(true);

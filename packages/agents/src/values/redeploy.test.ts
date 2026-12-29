@@ -1,6 +1,7 @@
 import { mkdir, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { findExecutable } from "@opscrew/core";
+import { gitPlatformByCicdProvider } from "@opscrew/git-platforms";
 import { CICD_PROVIDERS, type CicdProvider, DeployPlanSchema } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
 import { DEPLOY_SETUP_BRANCH, isRecoveryCopyPath } from "../provision/publish";
@@ -463,16 +464,57 @@ describe("valuesNextStepNote & redeployApprovalLines", () => {
     expect(text).toContain("--redeploy-now");
   });
 
+  it("omits [skip ci] when a forced --redeploy-now PR includes non-recovery files (B1)", () => {
+    const plan = planOn("github-actions");
+    const decision = decideRedeploy({
+      plan,
+      redeploy: true,
+      redeployNow: true,
+      planWillChange: true,
+      copyWillChange: false,
+      planPath: "opscrew/plan.yaml",
+      copyPath: "opscrew/secrets.sops.json",
+      openPrs: [
+        {
+          branch: DEPLOY_SETUP_BRANCH,
+          url: "https://github.com/acme/shop/pull/7",
+          number: 7,
+          base: "main",
+          changed: ["opscrew/runtime/compose.yaml"],
+          recoveryCopyOnly: false,
+        },
+      ],
+      workflowPaths: ["opscrew/plan.yaml"],
+    });
+    const note = valuesNextStepNote({
+      plan,
+      branch: "main",
+      flags: "",
+      environment: "prod",
+      noun: "pull request",
+      decision,
+      published: {
+        branch: DEPLOY_SETUP_BRANCH,
+        base: "main",
+        published: true,
+        pushed: true,
+        prUrl: "https://github.com/acme/shop/pull/7",
+        changed: ["opscrew/runtime/compose.yaml", "opscrew/plan.yaml"],
+      },
+      runUrl: "https://github.com/acme/shop/actions/runs/99",
+      planChanged: true,
+      copyChanged: false,
+      planPath: "opscrew/plan.yaml",
+      copyPath: "opscrew/secrets.sops.json",
+    });
+    const text = note.lines.join("\n");
+    expect(text).not.toContain("[skip ci]");
+    expect(text).toContain("pull request's other changes");
+  });
+
   it("works cleanly across all 6 CicdProviders with host nouns and no hardcoded branches", () => {
-    const nouns: Record<CicdProvider, string> = {
-      "github-actions": "pull request",
-      "gitlab-ci": "merge request",
-      "forgejo-actions": "pull request",
-      "gitea-actions": "pull request",
-      "azure-pipelines": "pull request",
-      "bitbucket-pipelines": "pull request",
-    };
     for (const provider of CICD_PROVIDERS) {
+      const noun = gitPlatformByCicdProvider(provider)?.texts.changeRequestNoun ?? "pull request";
       const plan = planOn(provider);
       const decision = decideRedeploy({
         plan,
@@ -490,7 +532,7 @@ describe("valuesNextStepNote & redeployApprovalLines", () => {
         branch: "main",
         flags: "",
         environment: "prod",
-        noun: nouns[provider],
+        noun,
         decision,
         published: {
           branch: DEPLOY_SETUP_BRANCH,
@@ -505,7 +547,7 @@ describe("valuesNextStepNote & redeployApprovalLines", () => {
         planPath: "opscrew/plan.yaml",
         copyPath: "opscrew/secrets.sops.json",
       });
-      expect(note.lines.join("\n"), provider).toContain(nouns[provider]);
+      expect(note.lines.join("\n"), provider).toContain(noun);
       expect(note.lines.join("\n"), provider).toContain(
         "at the merge or the next deploy of main, whichever comes first",
       );

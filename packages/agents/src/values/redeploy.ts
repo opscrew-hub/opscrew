@@ -101,6 +101,9 @@ export async function inspectOpenPullRequests(
         .sort((a, b) => (order.get(a.branch) ?? 0) - (order.get(b.branch) ?? 0));
     } catch (error) {
       if (!isUserFacingError(error)) throw error;
+      deps.reporter.warn(
+        `Could not check ${repo.host} for open OpsCrew pull requests (${error instanceof Error ? error.message : String(error)}).`,
+      );
       return [];
     }
   } else {
@@ -112,6 +115,9 @@ export async function inspectOpenPullRequests(
         if (sha !== undefined) candidates.push({ branch, sha });
       } catch (error) {
         if (!isUserFacingError(error)) throw error;
+        deps.reporter.warn(
+          `Could not check ${repo.host} for open OpsCrew pull requests (${error instanceof Error ? error.message : String(error)}).`,
+        );
         return [];
       }
     }
@@ -131,7 +137,7 @@ export async function inspectOpenPullRequests(
   for (const { branch, sha } of candidates) {
     const open = await repo.api.findOpenPullRequest(repo.owner, repo.repo, branch);
     if (open === undefined) continue;
-    if (open.base !== undefined && open.base !== base) continue;
+    if (open.base !== undefined && open.base !== "" && open.base !== base) continue;
 
     const onBranch = current === branch && (await git.isAncestor(sha, "HEAD"));
     const tip = onBranch ? "HEAD" : (await git.isAncestor(sha, sha)) ? sha : undefined;
@@ -344,7 +350,7 @@ export function redeployApprovalLines(input: {
     );
     if (!decision.willMergeDeploy) {
       lines.push(
-        `Merging the ${noun} will not start a deploy on its own (the current workflow on ${branch} skips ${planPath}): after merging, ${manualHint}.`,
+        `Merging the ${noun} will not start a deploy on its own (the current workflow on ${branch} skips ${planPath}): after merging, ${manualHint}. Run \`opscrew workflows update\` so future merges deploy automatically.`,
       );
     }
     if (unsetSorted.length > 0) {
@@ -367,7 +373,7 @@ export function redeployApprovalLines(input: {
     );
     if (!decision.willMergeDeploy) {
       lines.push(
-        `Merging the ${noun} will not start a deploy on its own (the current workflow on ${branch} skips ${planPath}): after merging, ${manualHint}.`,
+        `Merging the ${noun} will not start a deploy on its own (the current workflow on ${branch} skips ${planPath}): after merging, ${manualHint}. Run \`opscrew workflows update\` so future merges deploy automatically.`,
       );
     }
     if (unsetSorted.length > 0) {
@@ -475,27 +481,43 @@ export function valuesNextStepNote(input: NextStepNoteInput): NextStepNote {
   // Immediate deploy mode (`--redeploy` with no waiting changes, or `--redeploy-now`).
   if (decision.mode === "deploy-now") {
     const lines: string[] = [];
+    const onlyPlanOrRecovery =
+      published?.changed !== undefined
+        ? published.changed.every((p) => p === planPath || isRecoveryCopyPath(p, copy))
+        : !decision.waitingPrs.some((pr) => !pr.recoveryCopyOnly);
+    const onlyRecovery =
+      published?.changed !== undefined
+        ? published.changed.every((p) => isRecoveryCopyPath(p, copy))
+        : !planChanged && copyChanged && !decision.waitingPrs.some((pr) => !pr.recoveryCopyOnly);
     if (published?.prUrl !== undefined) {
       if (decision.forced) {
         lines.push(
-          `The deploy of current ${branch} is running${runUrl ? ` (${runUrl})` : ""} without the ${noun}. Merge ${published.prUrl} to update the repository; put \`[skip ci]\` in the merge commit message if you want to skip a second deploy.`,
+          onlyPlanOrRecovery
+            ? `The deploy of current ${branch} is running${runUrl ? ` (${runUrl})` : ""} without the ${noun}. Merge ${published.prUrl} to update the repository; put \`[skip ci]\` in the merge commit message if you want to skip a second deploy.`
+            : `The deploy of current ${branch} is running${runUrl ? ` (${runUrl})` : ""} without the ${noun}. Merge ${published.prUrl} when ready to deploy the ${noun}'s other changes.`,
         );
       } else {
         lines.push(
-          `The ${noun} ${published.prUrl} holds only the encrypted recovery copy. Merge it when ready; put \`[skip ci]\` in the merge commit message to skip a second deploy.`,
+          onlyRecovery
+            ? `The ${noun} ${published.prUrl} holds only the encrypted recovery copy. Merge it when ready; put \`[skip ci]\` in the merge commit message to skip a second deploy.`
+            : `The ${noun} ${published.prUrl} also includes other changes. Merge it when ready to deploy them.`,
         );
       }
       return { lines, prUrl: published.prUrl, waitingForPr: false };
     }
     if (published !== undefined && published.published && !published.pushed) {
       lines.push(
-        `The commit stays on ${published.branch}. Push it and open a ${noun} into ${branch} (put \`[skip ci]\` in the merge commit message to skip a second deploy).`,
+        onlyPlanOrRecovery
+          ? `The commit stays on ${published.branch}. Push it and open a ${noun} into ${branch} (put \`[skip ci]\` in the merge commit message to skip a second deploy).`
+          : `The commit stays on ${published.branch}. Push it and open a ${noun} into ${branch} to deploy the branch's other changes.`,
       );
       return { lines, waitingForPr: false };
     }
     if (published !== undefined && published.pushed && published.prUrl === undefined) {
       lines.push(
-        `Open and merge a ${noun} from ${published.branch} into ${branch} (put \`[skip ci]\` in the merge commit message to skip a second deploy).`,
+        onlyPlanOrRecovery
+          ? `Open and merge a ${noun} from ${published.branch} into ${branch} (put \`[skip ci]\` in the merge commit message to skip a second deploy).`
+          : `Open and merge a ${noun} from ${published.branch} into ${branch} to deploy the branch's other changes.`,
       );
       return { lines, waitingForPr: false };
     }

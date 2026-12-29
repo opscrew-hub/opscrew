@@ -2,11 +2,11 @@ import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { CommandRunner } from "@opscrew/contracts";
-import { NodeCommandRunner } from "@opscrew/core";
+import { findExecutable, NodeCommandRunner } from "@opscrew/core";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { GitClient } from "./git";
 
-describe("GitClient.remoteBranchesWithPrefix", () => {
+describe.skipIf(!findExecutable("git"))("GitClient.remoteBranchesWithPrefix", () => {
   let dir: string;
   let env: Record<string, string | undefined>;
 
