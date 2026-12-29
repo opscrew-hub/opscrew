@@ -161,6 +161,20 @@ When your app runs behind a shared-header edge proxy such as [Bunny.net](bunny.m
 the server's reverse proxy to accept both the new and previous tokens, switches the edge rule after
 hash-bound approval, and then narrows the server to the new token only.
 
+### Amazon SES email (`email`)
+
+For an app on [AWS](aws.md#transactional-email-with-amazon-ses) using Amazon SES:
+
+- **`ses-smtp`:** `npx opscrew rotate email` performs a hash-approved, zero-downtime dual-key swap
+  on the dedicated SES SMTP IAM user (`aws_iam_user.ses_smtp`) within AWS IAM's 2-access-key limit:
+  it removes any stale inactive key first, creates key #2, derives the regional SigV4 HMAC-SHA256
+  SMTP password, writes `SMTP_USER` and `SMTP_PASS` to your AWS secret store (never into Terraform
+  state), triggers a deploy, verifies app health, and only then deactivates and deletes key #1. If
+  the deploy or health check fails, key #1 stays active so outbound email keeps working, and running
+  `npx opscrew rotate email` again resumes cleanly without creating a third key.
+- **`ses-api`:** uses the app's IAM role with zero static SMTP keys; `npx opscrew rotate email`
+  reports that AWS rotates short-lived role credentials automatically.
+
 ### SSH keys
 
 | Name | What it opens |

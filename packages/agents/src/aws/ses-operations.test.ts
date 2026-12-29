@@ -13,8 +13,10 @@ import type {
   ManagedCloudEmailStatus,
   PlanSummary,
 } from "@opscrew/contracts";
+import { Redactor } from "@opscrew/core";
 import { fakeSecret } from "@opscrew/core/testing";
 import { type ProjectFacts, RequirementsSchema, writeArtifact } from "@opscrew/plan-schema";
+import { evaluateAwsRenderedFilesPolicies } from "@opscrew/secops";
 import { afterEach, describe, expect, it } from "vitest";
 import { drillSnapshot } from "../snapshot/drill";
 import { restoreSnapshot } from "../snapshot/restore";
@@ -25,6 +27,7 @@ import {
   managedCloudProject,
 } from "../testing";
 import { runAwsDesign } from "./design";
+import { loadAwsPlugin } from "./loader";
 import { runAwsDestroy, runAwsStatus, runAwsVerify } from "./operations";
 
 const cleanupDirs: string[] = [];
@@ -203,7 +206,6 @@ describe("114 Wave 2 Amazon SES status, verify, drill isolation, and shared-doma
     ).rejects.toThrow(/stateless outbound email.*N\/A/i);
 
     // 2. App with BOTH RDS database + Amazon SES: database drill NEVER receives SMTP_*/MAIL_FROM
-    const taskRuns: ManagedCloudDataTaskRun[] = [];
     const fakeDb = fakeDatabaseServers();
     const both = await managedCloudProject("aws", {
       facts: {
@@ -219,14 +221,7 @@ describe("114 Wave 2 Amazon SES status, verify, drill isolation, and shared-doma
         ses_mode: "smtp",
         ses_domain: "shop.example.com",
       },
-      cloud: {
-        ...fakeDb.cloud,
-        runDataTask: async (run) => {
-          taskRuns.push(run);
-          if (!fakeDb.cloud.runDataTask) throw new Error("fakeDb.cloud.runDataTask missing");
-          return fakeDb.cloud.runDataTask(run);
-        },
-      },
+      cloud: fakeDb.cloud,
     });
     const report = await drillSnapshot(both.deps, undefined, {
       services: {
@@ -236,6 +231,9 @@ describe("114 Wave 2 Amazon SES status, verify, drill isolation, and shared-doma
     });
     expect(report.outcome).toBe("healthy");
     expect(report.summary).toContain("Amazon SES (ses-smtp) is stateless outbound email");
+    const taskRuns = both.cloud.calls
+      .filter((c) => c.method === "runDataTask")
+      .map((c) => c.input as ManagedCloudDataTaskRun);
     expect(taskRuns.length).toBeGreaterThanOrEqual(1);
     for (const run of taskRuns) {
       const vars = Object.keys(run.variables ?? {});
@@ -404,5 +402,104 @@ describe("114 Wave 2 Amazon SES status, verify, drill isolation, and shared-doma
     });
     expect(readerDestroy.destroyed).toBe(true);
     expect(applyCalled).toBe(true);
+  });
+
+  it("passes the Wave 2 6-dimension gate with zero secrets in HCL, state, or redacted errors (T11408)", async () => {
+    const { deps } = await makeWorkspace("prod");
+    const aws = await loadAwsPlugin(deps, { allowWorkspaceFallback: true });
+
+    // 1. Connection + Price dimension (Essentials $0.16/1k vs à-la-carte $0.10/1k, date read 2026-12-27)
+    const designedSmtp = await runAwsDesign(deps, {
+      facts: emailFacts,
+      requirements: baseRequirements,
+      optionId: "aws-balanced",
+      setFlags: ["email.monthlyEmails=50000"],
+      allowWorkspaceFallback: true,
+    });
+    const designedAlacarte = await runAwsDesign(deps, {
+      facts: emailFacts,
+      requirements: baseRequirements,
+      optionId: "aws-balanced",
+      setFlags: ["email.monthlyEmails=50000", "email.pricingPlan=a-la-carte"],
+      allowWorkspaceFallback: true,
+    });
+    const designedApi = await runAwsDesign(deps, {
+      facts: emailFacts,
+      requirements: baseRequirements,
+      optionId: "aws-balanced",
+      setFlags: ["email.service=ses-api"],
+      allowWorkspaceFallback: true,
+    });
+    expect(designedSmtp.plan.target.provider).toBe("aws");
+    expect(designedAlacarte.plan.target.provider).toBe("aws");
+    expect(designedApi.plan.target.provider).toBe("aws");
+    if (
+      designedSmtp.plan.target.provider !== "aws" ||
+      designedAlacarte.plan.target.provider !== "aws" ||
+      designedApi.plan.target.provider !== "aws"
+    ) {
+      throw new Error("expected aws target");
+    }
+
+    const smtpDecision = designedSmtp.plan.target.components.email;
+    const alacarteDecision = designedAlacarte.plan.target.components.email;
+    expect(smtpDecision?.service).toBe("ses-smtp");
+    expect(alacarteDecision?.service).toBe("ses-smtp");
+    expect(smtpDecision?.monthlyCostUsd ?? 0).toBeGreaterThan(
+      alacarteDecision?.monthlyCostUsd ?? 0,
+    );
+    expect(smtpDecision?.why).toContain("2026-12-27");
+    expect(
+      smtpDecision?.alternatives.some(
+        (a) => a.service === "ses-smtp-a-la-carte" && a.whyNot.includes("à-la-carte"),
+      ),
+    ).toBe(true);
+
+    // 2. HCL + SecOps + zero-secret invariant (both ses-smtp and ses-api)
+    const fakeKeyId = fakeSecret("aws-access-key-id", "gate-key");
+    const fakeSecretKey = fakeSecret("aws-secret-access-key", "gate-secret");
+    const fakeSmtpPass = `B${fakeSecret("aws-secret-access-key", "gate-smtp").slice(0, 43)}`;
+
+    for (const target of [designedSmtp.plan.target, designedApi.plan.target]) {
+      const files = aws.renderHcl({
+        appName: "mailer",
+        environment: "prod",
+        target,
+        domain: "example.com",
+        githubRepo: "acme/mailer",
+        containerPort: 3000,
+        secretNames: ["SMTP_USER", "SMTP_PASS"],
+      });
+      const joinedHcl = files.map((f) => f.content).join("\n");
+      // Zero static IAM access keys or secret literals in rendered HCL
+      expect(joinedHcl).not.toContain("aws_iam_access_key");
+      expect(joinedHcl).not.toContain(fakeKeyId);
+      expect(joinedHcl).not.toContain(fakeSecretKey);
+      expect(joinedHcl).not.toContain(fakeSmtpPass);
+
+      const secops = evaluateAwsRenderedFilesPolicies(files);
+      expect(secops.every((r) => r.passed)).toBe(true);
+    }
+
+    // SecOps fails closed if an aws_iam_access_key resource is ever injected into HCL
+    const badSecops = evaluateAwsRenderedFilesPolicies([
+      {
+        path: "ses.tf",
+        content: 'resource "aws_iam_access_key" "leak" {\n  user = "opscrew-ses"\n}\n',
+      },
+    ]);
+    expect(
+      badSecops.some((r) => !r.passed && r.policyId === "aws-no-iam-access-key-in-state"),
+    ).toBe(true);
+
+    // Redactor scrubs AWS access key IDs, secret keys, and registered SMTP passwords from error text
+    const redactor = new Redactor();
+    redactor.addLiteral(fakeSmtpPass, "SMTP_PASS");
+    redactor.addLiteral(fakeSecretKey, "AWS_SECRET_ACCESS_KEY");
+    const leaked = `SMTP failed for user=${fakeKeyId} pass=${fakeSmtpPass} secret=${fakeSecretKey}`;
+    const scrubbed = redactor.redact(leaked);
+    expect(scrubbed).not.toContain(fakeKeyId);
+    expect(scrubbed).not.toContain(fakeSecretKey);
+    expect(scrubbed).not.toContain(fakeSmtpPass);
   });
 });
