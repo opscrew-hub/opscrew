@@ -145,3 +145,14 @@ that asks Docker's API to run the command (it would need write access to the man
   `<stack>_internal` overlay network) and cannot lock out webhook deploys while scaling services to
   `0`. Users who need manual snapshots, restores, or drills on Docker Swarm use their own Swarm
   over SSH (ADR 0045), or a standalone Portainer host.
+
+
+## Addendum (2026-12-29, Feature 113 T11312): Pull-request previews on a Portainer Swarm
+
+Pull-request previews (`environment.previews`) remain refused on a Portainer Swarm in `0.2.18`
+(`T11327` is deferred). Portainer's stack webhook can only redeploy one pre-existing stack, and
+creating per-PR stacks from CI would require placing a `PORTAINER_API_KEY` in GitHub Actions (which
+ADR 0026 and Constitution Principle I forbid because Portainer cannot scope a token to preview
+bounds) or running a Docker-socket preview gate behind a bearer token outside ADR 0026. The refusal
+explains this plainly and directs users to pull-request previews on an Own Docker Swarm over SSH
+(ADR 0045) or on a standalone Docker Compose server outside Portainer.

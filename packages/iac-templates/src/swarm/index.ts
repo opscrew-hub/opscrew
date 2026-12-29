@@ -6,6 +6,22 @@ export {
 } from "./one-shot";
 export { isOwnSwarmPlan, onSwarm, ownSwarmImageTag, swarmOverlayEncrypted } from "./own";
 export {
+  formatSwarmPreviewManifest,
+  PORTAINER_SWARM_PREVIEWS_REFUSAL,
+  portainerSwarmPreviewsRefusal,
+  type RenderedSwarmPreviewRecipe,
+  renderSwarmPreviewHelperScript,
+  renderSwarmPreviewRecipe,
+  renderSwarmPreviewWorkflow,
+  SWARM_PREVIEW_HELPER_PATH,
+  SWARM_PREVIEW_MANIFEST_DIR,
+  type SwarmPreviewRecipeOptions,
+  swarmPreviewEdgeNetwork,
+  swarmPreviewKeyLine,
+  swarmPreviewStackName,
+  swarmPreviewStackPrefix,
+} from "./previews";
+export {
   formatSwarmScaleRecord,
   parseSwarmScaleRecord,
   portainerSwarmScheduleRefusal,

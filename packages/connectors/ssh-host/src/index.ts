@@ -1050,6 +1050,23 @@ export {
   swarmTaskLogs,
 } from "./swarm";
 export {
+  type ApplySwarmPreviewsOptions,
+  applySwarmPreviewsPlan,
+  inspectSwarmPreviewsHost,
+  type PlanSwarmPreviewsInstallInput,
+  planSwarmPreviewsInstall,
+  planSwarmPreviewsRemove,
+  SWARM_PREVIEW_HELPER_PATH,
+  SWARM_PREVIEW_MANIFEST_DIR,
+  SWARM_PREVIEWS_PLAN_VERSION,
+  type SwarmPreviewsHostFacts,
+  type SwarmPreviewsHostPlan,
+  SwarmPreviewsHostPlanSchema,
+  swarmPreviewCommand,
+  swarmPreviewKeyLine,
+  swarmPreviewsPlanHash,
+} from "./swarm-previews";
+export {
   acquireSwarmSnapshotHold,
   applySwarmSnapshotSchedule,
   clearSwarmScaleRecord,

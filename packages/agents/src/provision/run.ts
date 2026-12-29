@@ -175,6 +175,7 @@ import {
   requireServerForPreviews,
   staleSharedEdge,
 } from "../previews/setup";
+import { provisionOwnSwarmPreviews } from "../previews/swarm";
 import { readPendingPromotion, readPromotion } from "../promote/record";
 import { planProvider, providerProfile, vpsConnector } from "../providers";
 import { promotionRecorded } from "../replica/stay-paused";
@@ -991,10 +992,14 @@ async function provisionFlow(
   if (!options.planOnly || (options.approveHashes ?? []).length > 0) {
     await requireDeployCheckout(git, plan, phase);
   }
-  // The user's own Docker Swarm (ADR 0045): the workflow only builds the image; this computer
-  // deploys it over SSH.
+  // The user's own Docker Swarm (ADR 0045): pull-request preview environments install the
+  // SHA-256 verified preview recipe and forced-command SSH key; regular environments deploy the
+  // app stack over SSH.
   if (isOwnSwarmPlan(plan)) {
     await requireDockerfile(deps, git, plan);
+    if (plan.environment?.previews !== undefined) {
+      return provisionOwnSwarmPreviews(deps, plan, options, { git, phase, requirements });
+    }
     const noCheck = checkLeftOut(plan);
     if (noCheck !== undefined) deps.reporter.warn(noCheck);
     await warnUnavailableServerAgent(deps, plan, git, services);

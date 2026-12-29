@@ -164,3 +164,26 @@ The snapshot refusal in section 5 ends here for the user's own Docker Swarm:
   cache parts), remove every throwaway container on exit, and record the outcome in
   `/srv/apps/<app>/.snapshots/drills.log` (`opscrew status` also checks `systemctl show -p Result`
   for failed service runs).
+
+
+## Addendum (2026-12-29, Feature 113 T11312): Pull-request previews on an Own Swarm
+
+Pull-request previews (`environment.previews`, ADR 0026) on an Own Docker Swarm deploy each pull
+request as an isolated stack `opscrew-<app>-pr-<N>` (`replicas: 1`, `dataNodeId`-pinned stateful
+services, isolated `edge`/`internal` overlay networks, and external preview edge network attached
+only to `app`). Provision installs the recipe, values, helper, forced-command key, and hourly GC
+timer through a SHA-256 hash-bound `SwarmPreviewsHostPlan` (with `SWARM_GUARD`, `allowDestroy`,
+typed `<app>` confirmation, and `values.env` streamed strictly on stdin — never in plans, argv, or
+logs), refusing any Swarm that runs production's stack (`opscrew-<prodApp>`) or foreign stacks
+outside an explicit non-prod opt-in per ADR 0026.
+
+CI uses a dedicated forced-command SSH key
+(`restrict,command="/usr/local/libexec/opscrew-swarm-preview <app>"`). On every invocation, the
+root-owned helper verifies every recipe file's SHA-256 against the root-owned manifest
+`/etc/opscrew/swarm-previews/<app>.sha256`, enforces `SWARM_GUARD`, renders the stack itself from
+the approved recipe, and accepts only a pull request number and a pure `sha256:<64 hex>` image
+digest for `up` (or a PR number for `down`, or `list`), refusing stack files (argument or stdin),
+options/flags, paths, image tags, out-of-prefix stack names, tampered recipes, and requests
+exceeding `CAP`, while never touching production stacks. Teardown revokes the forced-command key
+first, disables the GC timer, removes only `opscrew-<app>-pr-<N>` stacks, and deletes the recipe
+and manifest.

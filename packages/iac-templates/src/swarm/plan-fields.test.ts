@@ -121,7 +121,6 @@ const REFUSED = [
   "gameServer.runtime",
   "gameServer.linuxgsm.**",
   "gameServer.agent.**",
-  "environment.previews.**",
   "target.edge",
 ];
 
@@ -187,6 +186,8 @@ const COMMANDS = [
   "storage.objectStorage.**",
   // Own Swarm creates annotated deploy tags via GitHub API after waitSwarmHealthy succeeds (FR-11317).
   ...under("cicd.deployTags", "enabled release"),
+  // Own Swarm supports pull-request previews via forced-command helper (FR-11314); stays refused on Portainer Swarm.
+  "environment.previews.**",
   // Not set up on the user's own Swarm yet: provision and the guide say so.
   ...under("observability.check", "enabled intervalMinutes webhook credentials runner"),
 ];
@@ -396,7 +397,6 @@ describe("the fields of a plan on a Docker Swarm (#670)", () => {
       ],
       [{ gameServer: { agent: { enabled: true } } }, /a game server's settings \(gameServer\)/],
       [{ gameServer: { runtime: "linuxgsm", linuxgsm: {} } }, /\(gameServer\)/],
-      [{ environment: { name: "preview", previews: {} } }, /previews of pull requests/],
     ];
     const security: [Record<string, unknown>, RegExp][] = [
       [{ sshAllowedCidrs: ["203.0.113.4/32"] }, /\(security\.sshAllowedCidrs\)/],
@@ -431,5 +431,22 @@ describe("the fields of a plan on a Docker Swarm (#670)", () => {
     }
     const nginx = { ...own(), target: { ...OWN, edge: "nginx" } } as DeployPlan;
     expect(refusal(nginx)).toMatch(/the web server nginx \(target\.edge\) in front of the app/);
+  });
+
+  it("allows environment.previews on Own Swarm and refuses it on Portainer Swarm explaining why and what to use instead (T11312)", () => {
+    const previews = {
+      environment: {
+        name: "preview",
+        previews: { cap: 3, lifetimeDays: 7, domain: "preview.example.com", seed: null },
+      },
+    };
+    expect(refusal({ ...own(), ...previews } as DeployPlan)).toBe("");
+    const portainerRefusal = refusal({ ...portainer(), ...previews } as DeployPlan);
+    expect(portainerRefusal).toMatch(
+      /previews of pull requests \(environment\.previews\) on a Portainer Swarm/,
+    );
+    expect(portainerRefusal).toMatch(/PORTAINER_API_KEY/);
+    expect(portainerRefusal).toMatch(/ADR 0026/);
+    expect(portainerRefusal).toMatch(/your own Docker Swarm over SSH/);
   });
 });

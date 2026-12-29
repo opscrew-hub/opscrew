@@ -6,6 +6,7 @@
 import { listText } from "@opscrew/core";
 import { companionsOf, type DeployPlan, linuxGsmOf, type PublicPort } from "@opscrew/plan-schema";
 import { planFilePath } from "../workflow/shared";
+import { portainerSwarmPreviewsRefusal } from "./previews";
 
 /** One thing the plan asks for that the stack doesn't do, and what to do about it. */
 export interface SwarmRefusal {
@@ -106,12 +107,9 @@ export function ignoredByStack(plan: DeployPlan): SwarmRefusal[] {
       fix: `remove gameServer from ${file}`,
     });
   }
-  if (plan.environment?.previews !== undefined) {
-    found.push({
-      problem:
-        "previews of pull requests (environment.previews), which run only on a server with Docker Compose",
-      fix: "add the preview environment on a server outside the Swarm",
-    });
+  const previewsRefusal = portainerSwarmPreviewsRefusal(plan);
+  if (previewsRefusal !== undefined) {
+    found.push(previewsRefusal);
   }
   if ("edge" in plan.target && plan.target.edge !== undefined && plan.target.edge !== "caddy") {
     found.push({
