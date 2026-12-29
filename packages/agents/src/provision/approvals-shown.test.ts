@@ -50,6 +50,7 @@ const APPROVALS: Record<string, Partial<Record<Shown, number>>> = {
   "destroy/common.ts": { elsewhere: 2 },
   // A server that leaves the plan: its delete protection is lifted before the plan can be made.
   "destroy/deletion.ts": { stops: 1 },
+  "destroy/kubernetes.ts": { elsewhere: 1 },
   "destroy/mail-dns.ts": { elsewhere: 1 },
   "destroy/own-swarm.ts": { elsewhere: 5 },
   "destroy/own.ts": { elsewhere: 1 },
@@ -105,6 +106,7 @@ const APPROVALS: Record<string, Partial<Record<Shown, number>>> = {
   "provision/git-platform.ts": { applying: 4 },
   // This computer's values may be older than the app's: a plan stops, a terminal's run asks.
   "provision/known-values.ts": { stops: 1 },
+  "provision/kubernetes.ts": { planned: 1 },
   "provision/linuxgsm.ts": { planned: 1 },
   // The certificate's upload stops a --plan-only run; its deletion and the filters are planned.
   "provision/load-balancer.ts": { planned: 2, stops: 1 },
@@ -156,6 +158,7 @@ const APPROVALS: Record<string, Partial<Record<Shown, number>>> = {
   "retarget/sides/portainer.ts": { elsewhere: 1 },
   "retarget/switch.ts": { elsewhere: 1 },
   "retarget/window.ts": { elsewhere: 1 },
+  "rollback/kubernetes.ts": { elsewhere: 1 },
   "rollback/resume.ts": { elsewhere: 1 },
   "rotate/addons-beszel.ts": { elsewhere: 1 },
   "rotate/addons-portainer.ts": { elsewhere: 1 },
@@ -168,6 +171,7 @@ const APPROVALS: Record<string, Partial<Record<Shown, number>>> = {
   "rotate/infra-connectors.ts": { elsewhere: 1 },
   "rotate/infra.ts": { elsewhere: 2 },
   "rotate/keys.ts": { elsewhere: 1 },
+  "rotate/kubernetes.ts": { elsewhere: 1 },
   "rotate/network.ts": { elsewhere: 1 },
   "rotate/plan.ts": { elsewhere: 2 },
   "rotate/portainer-localhost.ts": { elsewhere: 2 },

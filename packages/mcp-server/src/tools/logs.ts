@@ -55,7 +55,7 @@ export function registerLogsTool(
     "opscrew_logs",
     {
       title: "OpsCrew logs",
-      description: `Read the app's latest log lines where it runs (servers, Docker Swarm over SSH or Portainer, Portainer, local, cloud or hosting), secrets masked, at most ${MAX_LOG_LINES}. Call opscrew_status first, then read the failing part with a short since; on a Docker Swarm, tasks across all nodes (the finished ones Swarm still keeps included) are read, including release and <service>-init by name; failed: true reads the lines kept of a new version that failed its checks.`,
+      description: `Read the app's latest log lines where it runs (servers, Docker Swarm over SSH or Portainer, Portainer, Kubernetes pods, local, cloud or hosting), secrets masked, at most ${MAX_LOG_LINES}. Call opscrew_status first, then read the failing part with a short since; on Kubernetes, previous: true reads the previously terminated container instance; on a Docker Swarm, tasks across all nodes (the finished ones Swarm still keeps included) are read, including release and <service>-init by name; failed: true reads the lines kept of a new version that failed its checks.`,
       inputSchema: z.object({
         ...projectDirInput,
         ...appInput,
@@ -82,10 +82,16 @@ export function registerLogsTool(
           .boolean()
           .optional()
           .describe("Lines kept of the last version that failed its checks; not with since."),
+        previous: z
+          .boolean()
+          .optional()
+          .describe(
+            "Kubernetes: read logs from the previously terminated container instance (e.g. after CrashLoopBackOff).",
+          ),
       }),
       annotations: { readOnlyHint: true, openWorldHint: true },
     },
-    ({ projectDir, app, environment, service, since, tail, failed }, ctx) =>
+    ({ projectDir, app, environment, service, since, tail, failed, previous }, ctx) =>
       runTool(deps, ctx, "opscrew_logs", projectDir, async (call) => {
         const { appKey, name } = await toolEnvironment(call.projectDir, app, environment);
         const phase = await call.phaseDeps({ app: appKey, environment: name });
@@ -103,6 +109,7 @@ export function registerLogsTool(
           ...(service === undefined ? {} : { service }),
           ...(since === undefined ? {} : { since }),
           ...(failed === true ? { failed: true } : {}),
+          ...(previous === true ? { previous: true } : {}),
           // Asking for more lines than are returned only reads more.
           ...(tail === undefined ? {} : { tail: Math.min(tail, MAX_LOG_LINES) }),
           ...(options.services === undefined ? {} : { services: options.services }),

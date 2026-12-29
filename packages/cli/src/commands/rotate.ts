@@ -42,6 +42,7 @@ import {
   rotatedKeyRepository,
   rotateEdgeOriginToken,
   rotateGrant,
+  rotateKubernetesSecrets,
   rotateLocalServices,
   rotateMonitoring,
   rotateNetwork,
@@ -351,7 +352,14 @@ export function rotationApprovals(
         clock,
       }),
       {
-        kinds: ["remote-exec", "iac-apply", "host-apply", "stack-apply", "cloudflare-apply"],
+        kinds: [
+          "remote-exec",
+          "iac-apply",
+          "host-apply",
+          "stack-apply",
+          "cloudflare-apply",
+          "k8s-apply",
+        ],
         what: "this rotation",
         names: confirm === undefined ? [] : [confirm],
         hashes,
@@ -679,6 +687,40 @@ async function rotate(
     if (undo) return forgetAddonRotation(ctx, deps, request.kind, flag);
   }
   // On AWS, Azure and Google Cloud the app's secrets are in the cloud's own store: no repository.
+  if (plan.target.provider === "kubernetes") {
+    if (request.kind !== "services") {
+      throw new OpsCrewError(
+        "PHASE_PRECONDITION",
+        `On a Kubernetes cluster, \`opscrew rotate app${flag}\` rotates managed application Secrets in memory and triggers a zero-downtime RollingUpdate via \`opscrew.dev/secret-hash\`. Nothing was changed.`,
+        {
+          hint: `Run \`opscrew rotate app${flag}\` to rotate application Secrets, or mint a fresh ServiceAccount token with \`kubectl create token opscrew-deployer -n ${plan.target.namespace} --duration=2160h\` and update OPSCREW_K8S_TOKEN.`,
+        },
+      );
+    }
+    if (undo) {
+      throw new OpsCrewError(
+        "INVALID_INPUT",
+        "--undo does not apply to Kubernetes secret rotation. Nothing was changed.",
+        {
+          hint: `To revert to previous secret values, update your environment values and run \`opscrew rotate app${flag}\` again.`,
+        },
+      );
+    }
+    const rotated = await rotateKubernetesSecrets(deps, plan, {
+      ...(hashes[0] !== undefined ? { approveHash: hashes[0] } : {}),
+      services: provision,
+    });
+    ctx.stdout(
+      rotated.applied
+        ? `Rotated ${listText(rotated.secretsRotated)} in namespace "${plan.target.namespace}" and rolled ${listText(rotated.rolledDeployments)} (plan ${rotated.planHash}).\n`
+        : `Managed Secrets in namespace "${plan.target.namespace}" already match (plan ${rotated.planHash}); nothing changed.\n`,
+    );
+    printNextSteps(ctx, [
+      `run \`opscrew status${flag}\` to verify the RollingUpdate completed cleanly.`,
+      `run \`opscrew drift${flag}\` to confirm cluster state matches.`,
+    ]);
+    return;
+  }
   if (isManagedCloudTarget(plan.target) && request.kind === "services") {
     const engine = await provision.engine?.(plan.infra.engine);
     const rotated = await rotateCloudAppSecrets(

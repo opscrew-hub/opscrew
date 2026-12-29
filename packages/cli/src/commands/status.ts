@@ -210,6 +210,15 @@ export function register(program: Command, ctx: CliContext): void {
           },
         );
       }
+      if (plan?.target.provider === "kubernetes") {
+        throw new OpsCrewError(
+          "PHASE_PRECONDITION",
+          "The app runs in your Kubernetes cluster, which has no single OpsCrew server address to print.",
+          {
+            hint: `Run \`opscrew status${flag}\` to see Deployments, Pods, HPA, CronJobs and events.`,
+          },
+        );
+      }
       if (plan !== undefined && isServerlessProvider(plan.target.provider)) {
         throw new OpsCrewError(
           "PHASE_PRECONDITION",
@@ -256,7 +265,9 @@ export function register(program: Command, ctx: CliContext): void {
               ...(vpn === undefined ? {} : { network: vpn }),
             });
       const tls =
-        plan === undefined || plan.target.provider === "hosting"
+        plan === undefined ||
+        plan.target.provider === "hosting" ||
+        plan.target.provider === "kubernetes"
           ? undefined
           : await tlsStatusReport(deps, plan, {
               ...(servicesOf(ctx).verify?.tlsConnect !== undefined
@@ -270,6 +281,7 @@ export function register(program: Command, ctx: CliContext): void {
             projectDir: paths.root,
             phases: state.phases,
             ...(components?.status !== undefined ? { components: components.status } : {}),
+            ...(components?.kubernetes !== undefined ? { kubernetes: components.kubernetes } : {}),
             ...(components?.stopped !== undefined ? { stopped: components.stopped } : {}),
             ...(components?.closed !== undefined ? { closed: components.closed } : {}),
             ...(components?.canary !== undefined ? { canary: components.canary } : {}),
@@ -301,7 +313,8 @@ export function register(program: Command, ctx: CliContext): void {
     }
     const moves = [...(move === undefined ? [] : [move]), ...(cloudflareMove?.lines ?? [])];
     const moveLines = moves.length === 0 ? [] : ["", "Move in progress:", ...moves];
-    const serverLines = await addressLines(deps, plan);
+    const serverLines =
+      plan?.target.provider === "kubernetes" ? [] : await addressLines(deps, plan);
     const imageLines =
       plan === undefined ? [] : [...imageStatusLines(plan), ...scalingStatusLines(plan)];
     const buildLines =
@@ -311,8 +324,10 @@ export function register(program: Command, ctx: CliContext): void {
             "",
             ...imageLines,
             ...(await componentLines(ctx, deps, plan, flags.hostKey?.trim())),
-            // A hosting account's status names its certificate itself; no proxy of OpsCrew's runs.
-            ...(plan.target.provider === "hosting" ? [] : await tlsLines(ctx, deps, plan)),
+            // A hosting account or Kubernetes cluster manages its own certificates; no OpsCrew server proxy runs.
+            ...(plan.target.provider === "hosting" || plan.target.provider === "kubernetes"
+              ? []
+              : await tlsLines(ctx, deps, plan)),
             ...(await renewalLines(ctx, deps, plan)),
           ];
     if (Object.keys(state.phases).length === 0) {

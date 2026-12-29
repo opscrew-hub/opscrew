@@ -15,6 +15,7 @@ import { shellQuote } from "../runtime/services";
 import type { RenderedFile } from "../types";
 import { imageScanLines, SCAN_FROM_DOCKER } from "./image-scan";
 import { deployJobMinutes, gitlabJobTimeouts } from "./job-limit";
+import { renderKubernetesGitLabPipeline } from "./kubernetes";
 import {
   dockerBuildLines,
   GUARD_FUNCTIONS,
@@ -186,6 +187,9 @@ function registrySetup(plan: DeployPlan): string[] {
  *   invoking the server's recipe-bound `opscrew-preview` standing approval (ADR 0026).
  */
 export function renderGitLabPipeline(plan: DeployPlan, ctx: RuntimeContext): RenderedFile {
+  if (plan.target.provider === "kubernetes") {
+    return renderKubernetesGitLabPipeline(plan, ctx);
+  }
   if (!isCloudTarget(plan.target) && plan.target.provider !== "own") {
     throw new OpsCrewError(
       "INVALID_INPUT",

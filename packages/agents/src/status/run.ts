@@ -1,3 +1,4 @@
+import type { NamespaceStatusSnapshot } from "@opscrew/connector-kubernetes";
 import type { HostFacts } from "@opscrew/connector-ssh-host";
 import type { ManagedCloudStatusSummary, RemoteExec } from "@opscrew/contracts";
 import { errorText, isUserFacingError, OpsCrewError } from "@opscrew/core";
@@ -75,6 +76,7 @@ import { type DeployState, deployStateReport } from "./deploys";
 import { drillStatusReport } from "./drill";
 import { type GameMigrationStatus, gameMigrationStatusReport } from "./game-migrate";
 import { type HomeRead, hideHomeAddresses, homeStatusLines, readHomeServer } from "./home";
+import { kubernetesStatusReport } from "./kubernetes";
 import { mailServerStatusLines } from "./mailcow";
 import { monitoringStatusReport } from "./monitoring";
 import { networkStatusLines, type UnpublishedPort } from "./network";
@@ -124,6 +126,7 @@ export interface ComponentStatusOptions {
     | "serverPool"
     | "provider"
     | "engine"
+    | "kubernetes"
   > & {
     /**
      * GitHub's API and registry the deploys' section reads (default: the client of the user's
@@ -389,6 +392,8 @@ export interface ComponentStatusReport {
   crypt?: CryptStatus;
   /** Active game-server runtime migration step and any leftover aborted copies (092, FR-9270). */
   gameMigration?: GameMigrationStatus;
+  /** Kubernetes namespace observation (Deployments, Pods, HPA, CronJobs, Warning events; Feature 111). */
+  kubernetes?: NamespaceStatusSnapshot;
 }
 
 /** One of the app's servers as `status` read it (feature 018). */
@@ -453,6 +458,7 @@ export async function componentStatusReport(
   const deps = await withHostKey(given, options.hostKey);
   if (plan.environment?.previews !== undefined) return previewStatusReport(deps, plan, options);
   if (plan.target.provider === "hosting") return hostingStatusReport(deps, plan);
+  if (plan.target.provider === "kubernetes") return kubernetesStatusReport(deps, plan, options);
   if (plan.mailServer !== undefined) {
     // mailcow's containers are its own, and no workflow deploys them.
     const flag = await commandFlags(deps.paths.root, deps.paths.environment, deps.paths.app);

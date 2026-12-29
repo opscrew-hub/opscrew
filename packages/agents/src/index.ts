@@ -138,6 +138,12 @@ export {
   type SshKeyRotation,
   type SshKeyServices,
 } from "./rotate/keys";
+export {
+  k8sPendingRotateFile,
+  type RotateKubernetesOptions,
+  type RotateKubernetesResult,
+  rotateKubernetesSecrets,
+} from "./rotate/kubernetes";
 export { rotateLocalServices } from "./rotate/localhost";
 export {
   type DeviceRotation,

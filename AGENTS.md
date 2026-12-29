@@ -68,6 +68,8 @@ before changing anything; it overrides this file.
   - `cpanel`, `plesk`, `directadmin`, `sftp`: a shared hosting account (hosting plans, ADR 0030).
     On a panel, OpsCrew's agent on the account pulls each release; on an SFTP-only host, GitHub
     Actions pushes it over SFTP.
+  - `kubernetes`: an existing Kubernetes cluster (namespace-scoped Server-Side Apply plans,
+    ADR 0046).
 - `packages/cli` — the `opscrew` CLI (the only bundled package). `packages/mcp-server` — the
   deterministic MCP server (`opscrew mcp`).
 - `packages/server-agent` — OpsCrew's read-only agent on a server, which streams logs and status to

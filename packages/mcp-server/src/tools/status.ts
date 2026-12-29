@@ -287,7 +287,10 @@ export function registerStatusTool(
                 });
         const components =
           plan === undefined ? undefined : await componentsOf(phase, plan, options);
-        const tls = plan === undefined ? undefined : await tlsOf(phase, plan, options);
+        const tls =
+          plan === undefined || plan.target.provider === "kubernetes"
+            ? undefined
+            : await tlsOf(phase, plan, options);
         const scaling = plan === undefined ? undefined : scalingOf(plan);
         const image =
           plan === undefined ? [] : [...imageStatusLines(plan), ...(scaling?.lines ?? [])];
@@ -319,6 +322,7 @@ export function registerStatusTool(
             ...(cloudflareMove === undefined ? {} : { cloudflareMove }),
             ...(scaling === undefined ? {} : { scaling: scaling.data }),
             ...(components?.status === undefined ? {} : { components: components.status }),
+            ...(components?.kubernetes === undefined ? {} : { kubernetes: components.kubernetes }),
             // Stopped by `opscrew stop` and still down since: when and where (#590).
             ...(components?.stopped === undefined ? {} : { stopped: components.stopped }),
             // Closed by `opscrew maintenance on`: since when, why and where (107).

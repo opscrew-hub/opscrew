@@ -1,0 +1,790 @@
+import { canonicalJson, OpsCrewError } from "@opscrew/core";
+import { assertNoGitOps } from "./gitops";
+import {
+  K8S_PLAN_SCHEMA_VERSION,
+  type K8sImageReclaimPatch,
+  type K8sPlan,
+  type K8sPlanAction,
+  type K8sPlanSecret,
+  k8sPlanHash,
+  k8sSecretFingerprints,
+  parseK8sPlan,
+  sortManifests,
+  sortResourceRefs,
+} from "./hash";
+import { assertNamespaceRbac, type RbacRuleRequirement, requiredRbacRules } from "./rbac";
+import {
+  K8S_NAMESPACE_PATTERN,
+  K8sApiError,
+  type K8sClient,
+  type K8sResource,
+  type K8sResourceRef,
+  OPSCREW_APP_LABEL,
+  OPSCREW_CI_FIELD_MANAGER,
+  OPSCREW_ENV_LABEL,
+  OPSCREW_FIELD_MANAGER,
+  OPSCREW_MANAGED_BY_LABEL,
+  OPSCREW_MANAGED_BY_VALUE,
+} from "./types";
+
+/** Resource kinds tracked for OpsCrew-owned pruning inside the target namespace. */
+export const PRUNABLE_RESOURCE_KINDS: readonly {
+  readonly apiVersion: string;
+  readonly kind: string;
+}[] = [
+  { apiVersion: "apps/v1", kind: "Deployment" },
+  { apiVersion: "v1", kind: "Service" },
+  { apiVersion: "networking.k8s.io/v1", kind: "Ingress" },
+  { apiVersion: "batch/v1", kind: "CronJob" },
+  { apiVersion: "v1", kind: "ConfigMap" },
+  { apiVersion: "v1", kind: "Secret" },
+  { apiVersion: "autoscaling/v2", kind: "HorizontalPodAutoscaler" },
+  { apiVersion: "policy/v1", kind: "PodDisruptionBudget" },
+  { apiVersion: "networking.k8s.io/v1", kind: "NetworkPolicy" },
+] as const;
+
+/** Input secret definition supplied in memory to {@link planK8s}. */
+export interface K8sPlanSecretInput {
+  readonly name: string;
+  readonly type?: string;
+  readonly labels?: Readonly<Record<string, string>>;
+  readonly values: Readonly<Record<string, string>>;
+}
+
+/** Input to {@link planK8s}. */
+export interface PlanK8sInput {
+  readonly action: K8sPlanAction;
+  readonly app: string;
+  readonly environment: string;
+  readonly namespace: string;
+  readonly manifests: readonly K8sResource[];
+  readonly releaseJob?: K8sResource;
+  readonly secrets?: readonly K8sPlanSecretInput[];
+  /** Local 32-byte key used for HMAC-SHA-256 secret fingerprints (required when `secrets` is non-empty). */
+  readonly valueKey?: Uint8Array;
+  /** When true, probes `metrics.k8s.io/v1beta1` in the namespace and warns if unavailable. */
+  readonly hpaEnabled?: boolean;
+  /** Optional custom RBAC rule subset (defaults to full R1.2 rules). */
+  readonly requiredRbacRules?: readonly RbacRuleRequirement[];
+}
+
+/** Diff summary for one resource in {@link PlanK8sResult}. */
+export interface K8sResourceDiff {
+  readonly ref: K8sResourceRef;
+  readonly change: "create" | "update" | "unchanged" | "delete" | "reclaim-image";
+  readonly changedPaths: readonly string[];
+  readonly before?: K8sResource;
+  readonly after?: K8sResource;
+}
+
+/** Structured SSA 409 field-manager conflict surfaced during `dryRun=All`. */
+export interface K8sFieldConflict {
+  readonly ref: K8sResourceRef;
+  readonly message: string;
+  readonly fields: readonly string[];
+}
+
+/** Record of a container image preserved because `opscrew-ci` owns `containers[].image`. */
+export interface PreservedCiImage {
+  readonly ref: K8sResourceRef;
+  readonly containerName: string;
+  readonly liveImage?: string;
+}
+
+/** Result of {@link probeMetricsServer}. */
+export interface MetricsServerProbeResult {
+  readonly available: boolean;
+  readonly status?: number;
+  readonly reason?: string;
+}
+
+/** Result returned by {@link planK8s}. */
+export interface PlanK8sResult {
+  readonly plan: K8sPlan;
+  readonly hash: string;
+  readonly diffs: readonly K8sResourceDiff[];
+  readonly conflicts: readonly K8sFieldConflict[];
+  readonly warnings: readonly string[];
+  readonly preservedCiImages: readonly PreservedCiImage[];
+  readonly hasDestroy: boolean;
+  readonly metricsAvailable?: boolean;
+}
+
+const CONTAINER_KEY_RE = /^k:\{"name":"((?:[^"\\]|\\.)*)"\}$/;
+
+function asRecord(value: unknown): Record<string, unknown> | undefined {
+  return typeof value === "object" && value !== null && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : undefined;
+}
+
+/**
+ * Inspects a live Kubernetes `Deployment` or `CronJob`'s `metadata.managedFields` and returns the
+ * set of container names whose `image` field is currently owned by `fieldManager` (default
+ * `"opscrew-ci"`).
+ */
+export function managedContainerImageNames(
+  liveResource: K8sResource | undefined,
+  fieldManager: string = OPSCREW_CI_FIELD_MANAGER,
+): Set<string> {
+  const owned = new Set<string>();
+  if (liveResource === undefined) return owned;
+  const isDeployment = liveResource.apiVersion === "apps/v1" && liveResource.kind === "Deployment";
+  const isCronJob = liveResource.apiVersion === "batch/v1" && liveResource.kind === "CronJob";
+  if (!isDeployment && !isCronJob) return owned;
+
+  for (const entry of liveResource.metadata.managedFields ?? []) {
+    if (entry.manager !== fieldManager) continue;
+    const fieldsV1 = asRecord(entry.fieldsV1);
+    if (fieldsV1 === undefined) continue;
+
+    let templateNode: Record<string, unknown> | undefined;
+    if (isDeployment) {
+      templateNode = asRecord(asRecord(fieldsV1["f:spec"])?.["f:template"]);
+    } else {
+      templateNode = asRecord(
+        asRecord(asRecord(asRecord(fieldsV1["f:spec"])?.["f:jobTemplate"])?.["f:spec"])?.[
+          "f:template"
+        ],
+      );
+    }
+    const containersNode = asRecord(asRecord(templateNode?.["f:spec"])?.["f:containers"]);
+    if (containersNode === undefined) continue;
+
+    for (const [key, child] of Object.entries(containersNode)) {
+      const match = CONTAINER_KEY_RE.exec(key);
+      if (match === null) continue;
+      const childRec = asRecord(child);
+      if (childRec !== undefined && "f:image" in childRec) {
+        const containerName = JSON.parse(`"${match[1]}"`) as string;
+        owned.add(containerName);
+      }
+    }
+  }
+  return owned;
+}
+
+/** Reads container `{ name, image }` entries from a `Deployment` or `CronJob` manifest. */
+export function readWorkloadContainers(
+  resource: K8sResource | undefined,
+): Array<{ name: string; image?: string }> {
+  if (resource === undefined) return [];
+  const spec = asRecord(resource.spec);
+  let podSpec: Record<string, unknown> | undefined;
+  if (resource.apiVersion === "apps/v1" && resource.kind === "Deployment") {
+    podSpec = asRecord(asRecord(spec?.template)?.spec);
+  } else if (resource.apiVersion === "batch/v1" && resource.kind === "CronJob") {
+    podSpec = asRecord(asRecord(asRecord(asRecord(spec?.jobTemplate)?.spec)?.template)?.spec);
+  }
+  const containers = podSpec?.containers;
+  if (!Array.isArray(containers)) return [];
+  const out: Array<{ name: string; image?: string }> = [];
+  for (const item of containers) {
+    const rec = asRecord(item);
+    if (typeof rec?.name === "string") {
+      out.push({
+        name: rec.name,
+        ...(typeof rec.image === "string" && { image: rec.image }),
+      });
+    }
+  }
+  return out;
+}
+
+/**
+ * Returns a deep clone of `manifest` with `image` stripped from every container whose `name` is
+ * in `containerNames`. Used on routine `planK8s` so post-strip manifests are bound into `K8sPlan`
+ * and `applyK8s` (`force=false`) never collides with `opscrew-ci`-owned images.
+ */
+export function stripContainerImages(
+  manifest: K8sResource,
+  containerNames: ReadonlySet<string>,
+): { manifest: K8sResource; stripped: string[] } {
+  if (containerNames.size === 0) return { manifest: structuredClone(manifest), stripped: [] };
+  const cloned = structuredClone(manifest);
+  const spec = asRecord(cloned.spec);
+  let podSpec: Record<string, unknown> | undefined;
+  if (cloned.apiVersion === "apps/v1" && cloned.kind === "Deployment") {
+    podSpec = asRecord(asRecord(spec?.template)?.spec);
+  } else if (cloned.apiVersion === "batch/v1" && cloned.kind === "CronJob") {
+    podSpec = asRecord(asRecord(asRecord(asRecord(spec?.jobTemplate)?.spec)?.template)?.spec);
+  }
+  const containers = podSpec?.containers;
+  if (!Array.isArray(containers)) return { manifest: cloned, stripped: [] };
+
+  const stripped: string[] = [];
+  for (const item of containers) {
+    const rec = asRecord(item);
+    if (typeof rec?.name === "string" && containerNames.has(rec.name) && "image" in rec) {
+      delete rec.image;
+      stripped.push(rec.name);
+    }
+  }
+  return { manifest: cloned, stripped: stripped.sort() };
+}
+
+/**
+ * Builds a minimal SSA patch containing ONLY `containers[].image` for a `Deployment` or `CronJob`
+ * (used by `rollback` image reclaim and by `applyCiImageUpdate`).
+ */
+export function buildImageOnlyPatch(
+  resource: Pick<K8sResource, "apiVersion" | "kind"> & {
+    metadata: { name: string; namespace: string };
+  },
+  containers: ReadonlyArray<{ readonly name: string; readonly image: string }>,
+): K8sImageReclaimPatch {
+  if (containers.length === 0) {
+    throw new OpsCrewError(
+      "INVALID_INPUT",
+      `Cannot build image-only patch for ${resource.kind}/${resource.metadata.name}: no container images specified.`,
+    );
+  }
+  const items = containers.map((c) => ({ name: c.name, image: c.image }));
+  if (resource.apiVersion === "apps/v1" && resource.kind === "Deployment") {
+    return {
+      apiVersion: "apps/v1",
+      kind: "Deployment",
+      metadata: { name: resource.metadata.name, namespace: resource.metadata.namespace },
+      spec: {
+        template: {
+          spec: {
+            containers: items,
+          },
+        },
+      },
+    };
+  }
+  if (resource.apiVersion === "batch/v1" && resource.kind === "CronJob") {
+    return {
+      apiVersion: "batch/v1",
+      kind: "CronJob",
+      metadata: { name: resource.metadata.name, namespace: resource.metadata.namespace },
+      spec: {
+        jobTemplate: {
+          spec: {
+            template: {
+              spec: {
+                containers: items,
+              },
+            },
+          },
+        },
+      },
+    };
+  }
+  throw new OpsCrewError(
+    "INVALID_INPUT",
+    `Image-only SSA patches are only supported for apps/v1 Deployment and batch/v1 CronJob (got ${resource.apiVersion}/${resource.kind}).`,
+  );
+}
+
+/** Probes `GET /apis/metrics.k8s.io/v1beta1/namespaces/{ns}/pods` for HPA pre-flight (`FR-11107`). */
+export async function probeMetricsServer(
+  client: K8sClient,
+  namespace: string,
+): Promise<MetricsServerProbeResult> {
+  try {
+    await client.requestJson<unknown>({
+      method: "GET",
+      path: `/apis/metrics.k8s.io/v1beta1/namespaces/${encodeURIComponent(namespace)}/pods`,
+    });
+    return { available: true };
+  } catch (error) {
+    if (error instanceof K8sApiError && (error.status === 404 || error.status === 503)) {
+      return {
+        available: false,
+        status: error.status,
+        reason: error.reason ?? `HTTP ${error.status}`,
+      };
+    }
+    if (error instanceof K8sApiError && error.status === 403) {
+      return {
+        available: false,
+        status: 403,
+        reason: "Forbidden (metrics.k8s.io pods get/list not permitted)",
+      };
+    }
+    throw error;
+  }
+}
+
+/**
+ * Lists all resources in `namespace` carrying OpsCrew's ownership labels
+ * (`app.kubernetes.io/managed-by=opscrew,opscrew.dev/app=<app>,opscrew.dev/env=<env>`).
+ */
+export async function listOpsCrewResources(
+  client: K8sClient,
+  namespace: string,
+  app: string,
+  environment: string,
+  options?: { includeJobs?: boolean },
+): Promise<K8sResource[]> {
+  const selector = `${OPSCREW_MANAGED_BY_LABEL}=${OPSCREW_MANAGED_BY_VALUE},${OPSCREW_APP_LABEL}=${app},${OPSCREW_ENV_LABEL}=${environment}`;
+  const kinds = options?.includeJobs
+    ? [...PRUNABLE_RESOURCE_KINDS, { apiVersion: "batch/v1", kind: "Job" }]
+    : PRUNABLE_RESOURCE_KINDS;
+
+  const found: K8sResource[] = [];
+  for (const { apiVersion, kind } of kinds) {
+    try {
+      const items = await client.listResources(namespace, apiVersion, kind, {
+        labelSelector: selector,
+      });
+      found.push(...items);
+    } catch (error) {
+      if (error instanceof K8sApiError && error.status === 404) continue;
+      throw error;
+    }
+  }
+  return sortManifests(found);
+}
+
+/** Strips server-managed metadata and `.status` so diffs focus strictly on spec/data/labels. */
+function normalizeForDiff(resource: K8sResource | undefined): Record<string, unknown> | undefined {
+  if (resource === undefined) return undefined;
+  const cloned = structuredClone(resource) as Record<string, unknown>;
+  delete cloned.status;
+  const meta = asRecord(cloned.metadata);
+  if (meta !== undefined) {
+    delete meta.managedFields;
+    delete meta.resourceVersion;
+    delete meta.uid;
+    delete meta.generation;
+    delete meta.creationTimestamp;
+    delete meta.selfLink;
+    if (meta.annotations && Object.keys(meta.annotations as Record<string, unknown>).length === 0) {
+      delete meta.annotations;
+    }
+    if (meta.labels && Object.keys(meta.labels as Record<string, unknown>).length === 0) {
+      delete meta.labels;
+    }
+  }
+  return cloned;
+}
+
+/** Computes sorted dotted paths where two normalized resource objects differ. */
+function diffPaths(before: unknown, after: unknown, prefix = "", out: string[] = []): string[] {
+  if (canonicalJson(before) === canonicalJson(after)) return out;
+  const bRec = asRecord(before);
+  const aRec = asRecord(after);
+  if (bRec !== undefined && aRec !== undefined) {
+    const keys = new Set([...Object.keys(bRec), ...Object.keys(aRec)]);
+    for (const key of [...keys].sort()) {
+      const next = prefix ? `${prefix}.${key}` : key;
+      diffPaths(bRec[key], aRec[key], next, out);
+    }
+    return out;
+  }
+  out.push(prefix || "(root)");
+  return out;
+}
+
+/**
+ * Collects every `Secret` name referenced by rendered manifests (`envFrom[].secretRef.name`,
+ * `env[].valueFrom.secretKeyRef.name`, `volumes[].secret.secretName`, `imagePullSecrets[].name`,
+ * and `Ingress` `spec.tls[].secretName`) so `planK8s` never prunes a referenced Secret on
+ * non-destroy operations.
+ */
+export function referencedSecretNames(manifests: readonly K8sResource[]): Set<string> {
+  const names = new Set<string>();
+  const scanPodSpec = (podSpec: Record<string, unknown> | undefined) => {
+    if (podSpec === undefined) return;
+    for (const key of ["containers", "initContainers"] as const) {
+      const list = podSpec[key];
+      if (!Array.isArray(list)) continue;
+      for (const item of list) {
+        const container = asRecord(item);
+        const envFrom = container?.envFrom;
+        if (Array.isArray(envFrom)) {
+          for (const entry of envFrom) {
+            const secretRef = asRecord(asRecord(entry)?.secretRef);
+            if (typeof secretRef?.name === "string" && secretRef.name !== "") {
+              names.add(secretRef.name);
+            }
+          }
+        }
+        const env = container?.env;
+        if (Array.isArray(env)) {
+          for (const entry of env) {
+            const keyRef = asRecord(asRecord(asRecord(entry)?.valueFrom)?.secretKeyRef);
+            if (typeof keyRef?.name === "string" && keyRef.name !== "") {
+              names.add(keyRef.name);
+            }
+          }
+        }
+      }
+    }
+    const volumes = podSpec.volumes;
+    if (Array.isArray(volumes)) {
+      for (const vol of volumes) {
+        const secret = asRecord(asRecord(vol)?.secret);
+        if (typeof secret?.secretName === "string" && secret.secretName !== "") {
+          names.add(secret.secretName);
+        }
+      }
+    }
+    const pullSecrets = podSpec.imagePullSecrets;
+    if (Array.isArray(pullSecrets)) {
+      for (const ref of pullSecrets) {
+        const name = asRecord(ref)?.name;
+        if (typeof name === "string" && name !== "") names.add(name);
+      }
+    }
+  };
+
+  for (const manifest of manifests) {
+    const spec = asRecord(manifest.spec);
+    if (manifest.kind === "Deployment" || manifest.kind === "Job") {
+      scanPodSpec(asRecord(asRecord(spec?.template)?.spec));
+    } else if (manifest.kind === "CronJob") {
+      scanPodSpec(asRecord(asRecord(asRecord(asRecord(spec?.jobTemplate)?.spec)?.template)?.spec));
+    } else if (manifest.kind === "Ingress") {
+      const tls = spec?.tls;
+      if (Array.isArray(tls)) {
+        for (const entry of tls) {
+          const secretName = asRecord(entry)?.secretName;
+          if (typeof secretName === "string" && secretName !== "") names.add(secretName);
+        }
+      }
+    }
+  }
+  return names;
+}
+
+/**
+ * Plans a Kubernetes mutation (`apply`, `rotate`, `rollback`, or `destroy`):
+ * 1. Verifies namespace RBAC (`SelfSubjectAccessReview` + cluster-scope over-privilege refusal).
+ * 2. Verifies absence of Argo CD / Flux CD markers in the namespace.
+ * 3. Probes `metrics.k8s.io/v1beta1` when `hpaEnabled: true`.
+ * 4. On routine `apply`/`rotate`, strips `opscrew-ci`-owned `containers[].image` before dry-run
+ *    and binds the post-strip manifests into `K8sPlan`.
+ * 5. On `rollback`, splits `containers[].image` reclaim into minimal `imageReclaimPatches[]`
+ *    dry-run with `force=true`, while dry-running non-image fields with `force=false` so other
+ *    managers' fields are never silently overridden.
+ * 6. Lists OpsCrew-labeled resources in `namespace` to compute deterministic `prune[]` (never
+ *    including `Namespace`).
+ * 7. Returns the canonical `K8sPlan`, `k8sPlanHash`, diffs, conflicts, and warnings.
+ */
+export async function planK8s(client: K8sClient, input: PlanK8sInput): Promise<PlanK8sResult> {
+  if (!K8S_NAMESPACE_PATTERN.test(input.namespace)) {
+    throw new OpsCrewError("INVALID_INPUT", `Invalid Kubernetes namespace "${input.namespace}".`);
+  }
+
+  // Register all secret values before any API call so nothing can leak into errors/diagnostics.
+  for (const secret of input.secrets ?? []) {
+    for (const [key, val] of Object.entries(secret.values)) {
+      client.registerSecret(val, `${secret.name}.${key}`);
+    }
+  }
+
+  // 1. RBAC pre-flight (refuses over-privileged credentials in every mode).
+  const rbacRules =
+    input.requiredRbacRules ?? requiredRbacRules({ includeMetrics: input.hpaEnabled === true });
+  const rbacResult = await assertNamespaceRbac(client, input.namespace, rbacRules);
+
+  // 2. GitOps conflict check.
+  await assertNoGitOps(client, input.namespace);
+
+  // 3. Optional metrics-server probe for HPA.
+  const warnings: string[] = [...rbacResult.warnings];
+  let metricsAvailable: boolean | undefined;
+  if (input.hpaEnabled === true) {
+    const probe = await probeMetricsServer(client, input.namespace);
+    metricsAvailable = probe.available;
+    if (!probe.available) {
+      warnings.push(
+        `Kubernetes metrics API (metrics.k8s.io/v1beta1) is unavailable in namespace "${input.namespace}" (${probe.reason ?? "not found"}). HorizontalPodAutoscaler will not scale until metrics-server is installed and healthy.`,
+      );
+    }
+  }
+
+  // 4. Build keyed HMAC-SHA-256 secret metadata (NEVER plaintext or unkeyed SHA-256).
+  const inputSecrets = input.secrets ?? [];
+  if (inputSecrets.length > 0 && input.valueKey === undefined) {
+    throw new OpsCrewError(
+      "INVALID_INPUT",
+      "A local valueKey (>= 16 bytes) is required to compute keyed HMAC-SHA-256 secret fingerprints for K8sPlan.",
+    );
+  }
+  const planSecrets: K8sPlanSecret[] = [...inputSecrets]
+    .sort((a, b) => a.name.localeCompare(b.name))
+    .map((sec) => {
+      const valueFingerprints = k8sSecretFingerprints(input.valueKey as Uint8Array, sec.values);
+      return {
+        name: sec.name,
+        type: sec.type ?? "Opaque",
+        ...(sec.labels !== undefined && { labels: { ...sec.labels } }),
+        keys: Object.keys(valueFingerprints).sort(),
+        valueFingerprints,
+      };
+    });
+
+  // 5. Validate, normalize namespace, strip CI-owned images (routine) or prepare reclaim patches (rollback), and SSA dry-run.
+  const sortedInput = sortManifests(
+    input.manifests.map((m) => ({
+      ...structuredClone(m),
+      metadata: {
+        ...structuredClone(m.metadata),
+        namespace: m.metadata.namespace ?? input.namespace,
+      },
+    })),
+  );
+
+  const boundManifests: K8sResource[] = [];
+  const imageReclaimPatches: K8sImageReclaimPatch[] = [];
+  const diffs: K8sResourceDiff[] = [];
+  const conflicts: K8sFieldConflict[] = [];
+  const preservedCiImages: PreservedCiImage[] = [];
+
+  for (const manifest of sortedInput) {
+    if (manifest.metadata.namespace !== input.namespace) {
+      throw new OpsCrewError(
+        "INVALID_INPUT",
+        `Manifest ${manifest.kind}/${manifest.metadata.name} targets namespace "${manifest.metadata.namespace}", which does not match plan namespace "${input.namespace}".`,
+      );
+    }
+    if (
+      manifest.kind === "Secret" &&
+      (manifest.data !== undefined || manifest.stringData !== undefined)
+    ) {
+      throw new OpsCrewError(
+        "INVALID_INPUT",
+        `Manifest Secret/${manifest.metadata.name} contains plaintext data/stringData; pass secrets through input.secrets instead.`,
+      );
+    }
+
+    const ref: K8sResourceRef = {
+      apiVersion: manifest.apiVersion,
+      kind: manifest.kind,
+      name: manifest.metadata.name,
+    };
+    const live = await client.getResource(input.namespace, ref);
+    const ciOwned = managedContainerImageNames(live, OPSCREW_CI_FIELD_MANAGER);
+
+    let effectiveManifest = manifest;
+
+    if (input.action === "rollback") {
+      // Rollback is the SOLE reclaim path: split image reclaim into a minimal image-only
+      // force=true patch, while dry-running all other fields with force=false so non-image fields
+      // owned by other managers are never silently overridden.
+      const desiredContainers = readWorkloadContainers(manifest).filter(
+        (c): c is { name: string; image: string } => typeof c.image === "string",
+      );
+      if (
+        desiredContainers.length > 0 &&
+        ((manifest.apiVersion === "apps/v1" && manifest.kind === "Deployment") ||
+          (manifest.apiVersion === "batch/v1" && manifest.kind === "CronJob"))
+      ) {
+        const reclaimPatch = buildImageOnlyPatch(
+          {
+            apiVersion: manifest.apiVersion,
+            kind: manifest.kind,
+            metadata: { name: manifest.metadata.name, namespace: input.namespace },
+          },
+          desiredContainers,
+        );
+        imageReclaimPatches.push(reclaimPatch);
+        const reclaimedMerged = await client.applyManifest(
+          input.namespace,
+          reclaimPatch as unknown as K8sResource,
+          {
+            fieldManager: OPSCREW_FIELD_MANAGER,
+            force: true,
+            dryRun: true,
+          },
+        );
+        const beforeNorm = normalizeForDiff(live);
+        const reclaimedNorm = normalizeForDiff(reclaimedMerged);
+        const reclaimChanged = diffPaths(beforeNorm, reclaimedNorm);
+        diffs.push({
+          ref,
+          change:
+            live === undefined
+              ? "create"
+              : reclaimChanged.length > 0
+                ? "reclaim-image"
+                : "unchanged",
+          changedPaths: reclaimChanged,
+          ...(live !== undefined && { before: live }),
+          after: reclaimedMerged,
+        });
+      }
+
+      // Dry-run non-image fields with force=false to surface any non-image conflicts cleanly.
+      const nonImageDryRunManifest =
+        ciOwned.size > 0 ? stripContainerImages(manifest, ciOwned).manifest : manifest;
+      try {
+        const merged = await client.applyManifest(input.namespace, nonImageDryRunManifest, {
+          fieldManager: OPSCREW_FIELD_MANAGER,
+          force: false,
+          dryRun: true,
+        });
+        if (desiredContainers.length === 0) {
+          const beforeNorm = normalizeForDiff(live);
+          const afterNorm = normalizeForDiff(merged);
+          const changed = live === undefined ? ["(new)"] : diffPaths(beforeNorm, afterNorm);
+          diffs.push({
+            ref,
+            change: live === undefined ? "create" : changed.length > 0 ? "update" : "unchanged",
+            changedPaths: changed,
+            ...(live !== undefined && { before: live }),
+            after: merged,
+          });
+        }
+      } catch (error) {
+        if (error instanceof K8sApiError && error.status === 409) {
+          conflicts.push({
+            ref,
+            message: error.message,
+            fields: error.causes
+              .map((c) => c.field)
+              .filter((f): f is string => typeof f === "string"),
+          });
+        } else {
+          throw error;
+        }
+      }
+      boundManifests.push(effectiveManifest);
+      continue;
+    }
+
+    // Routine apply / rotate: strip opscrew-ci-owned containers[].image BEFORE dry-run AND bind
+    // the post-strip manifest into K8sPlan so applyK8s (force=false) preserves CI images and fails
+    // closed if CI takes ownership between plan and apply.
+    if (ciOwned.size > 0) {
+      const { manifest: stripped, stripped: strippedNames } = stripContainerImages(
+        manifest,
+        ciOwned,
+      );
+      effectiveManifest = stripped;
+      const liveByName = new Map(readWorkloadContainers(live).map((c) => [c.name, c.image]));
+      for (const containerName of strippedNames) {
+        const liveImage = liveByName.get(containerName);
+        preservedCiImages.push({
+          ref,
+          containerName,
+          ...(liveImage !== undefined && { liveImage }),
+        });
+      }
+    }
+
+    try {
+      const merged = await client.applyManifest(input.namespace, effectiveManifest, {
+        fieldManager: OPSCREW_FIELD_MANAGER,
+        force: false,
+        dryRun: true,
+      });
+      const beforeNorm = normalizeForDiff(live);
+      const afterNorm = normalizeForDiff(merged);
+      const changed = live === undefined ? ["(new)"] : diffPaths(beforeNorm, afterNorm);
+      diffs.push({
+        ref,
+        change: live === undefined ? "create" : changed.length > 0 ? "update" : "unchanged",
+        changedPaths: changed,
+        ...(live !== undefined && { before: live }),
+        after: merged,
+      });
+    } catch (error) {
+      if (error instanceof K8sApiError && error.status === 409) {
+        conflicts.push({
+          ref,
+          message: error.message,
+          fields: error.causes
+            .map((c) => c.field)
+            .filter((f): f is string => typeof f === "string"),
+        });
+      } else {
+        throw error;
+      }
+    }
+
+    boundManifests.push(effectiveManifest);
+  }
+
+  // 6. Compute deterministic prune[] from live OpsCrew-labeled resources in namespace.
+  const desiredKeys = new Set<string>();
+  for (const m of boundManifests) {
+    desiredKeys.add(`${m.apiVersion}|${m.kind}|${m.metadata.name}`);
+  }
+  for (const s of planSecrets) {
+    desiredKeys.add(`v1|Secret|${s.name}`);
+  }
+  // Never prune any Secret still referenced by a rendered manifest or release Job on non-destroy.
+  if (input.action !== "destroy") {
+    const referenced = referencedSecretNames([
+      ...boundManifests,
+      ...(input.releaseJob !== undefined ? [input.releaseJob] : []),
+    ]);
+    for (const secretName of referenced) {
+      desiredKeys.add(`v1|Secret|${secretName}`);
+    }
+  }
+
+  const liveOwned = await listOpsCrewResources(
+    client,
+    input.namespace,
+    input.app,
+    input.environment,
+    { includeJobs: input.action === "destroy" },
+  );
+
+  const prune: K8sResourceRef[] =
+    input.action === "rollback" || input.action === "rotate"
+      ? []
+      : sortResourceRefs(
+          liveOwned
+            .filter((item) => {
+              if (item.kind === "Namespace") return false;
+              const key = `${item.apiVersion}|${item.kind}|${item.metadata.name}`;
+              return !desiredKeys.has(key);
+            })
+            .map((item) => ({
+              apiVersion: item.apiVersion,
+              kind: item.kind,
+              name: item.metadata.name,
+            })),
+        );
+
+  for (const ref of prune) {
+    diffs.push({ ref, change: "delete", changedPaths: ["(deleted)"] });
+  }
+
+  // 7. Build canonical K8sPlan and compute its SHA-256 hash.
+  const normalizedReleaseJob =
+    input.releaseJob !== undefined
+      ? {
+          ...structuredClone(input.releaseJob),
+          metadata: {
+            ...structuredClone(input.releaseJob.metadata),
+            namespace: input.releaseJob.metadata.namespace ?? input.namespace,
+          },
+        }
+      : undefined;
+
+  const plan = parseK8sPlan({
+    schemaVersion: K8S_PLAN_SCHEMA_VERSION,
+    action: input.action,
+    app: input.app,
+    environment: input.environment,
+    clusterServer: client.clusterServer,
+    clusterCaSha256: client.clusterCaSha256,
+    namespace: input.namespace,
+    ...(normalizedReleaseJob !== undefined && { releaseJob: normalizedReleaseJob }),
+    manifests: sortManifests(boundManifests),
+    secrets: planSecrets,
+    prune,
+    ...(imageReclaimPatches.length > 0 && { imageReclaimPatches }),
+  });
+
+  const hash = k8sPlanHash(plan);
+  return {
+    plan,
+    hash,
+    diffs,
+    conflicts,
+    warnings,
+    preservedCiImages,
+    hasDestroy: plan.prune.length > 0 || plan.action === "destroy",
+    ...(metricsAvailable !== undefined && { metricsAvailable }),
+  };
+}

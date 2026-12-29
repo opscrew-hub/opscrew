@@ -18,6 +18,7 @@ export * from "./domain";
 export * from "./figures";
 export * from "./firewalls";
 export * from "./first-boot";
+export * from "./kubernetes";
 export * from "./logs";
 export * from "./mail-server";
 export * from "./managed-cloud";
