@@ -20,6 +20,7 @@ type CloudData = (typeof KINDS)[number];
 
 const HOLDS: Readonly<Record<string, CloudData>> = {
   aws_db_instance: "database",
+  aws_rds_cluster: "database",
   aws_elasticache_replication_group: "cache",
   aws_s3_bucket: "bucket",
   aws_instance: "server",
@@ -194,6 +195,16 @@ const NOT_IN_PLACE: Readonly<
     const { encryptionAtRest } = target.guardrails as { encryptionAtRest?: boolean };
     return typeof encrypted === "boolean" && encrypted !== encryptionAtRest
       ? { why: "AWS turns a database's encryption on or off only for a new one." }
+      : {};
+  },
+  aws_rds_cluster: ({ engine, storage_encrypted: encrypted }, target) => {
+    const [had, gets] = [engineOf(engine), engineOf(target.components.database?.service)];
+    if (had !== undefined && had !== gets) {
+      return { why: `The app's database is ${had}, and this design has ${gets}.` };
+    }
+    const { encryptionAtRest } = target.guardrails as { encryptionAtRest?: boolean };
+    return typeof encrypted === "boolean" && encrypted !== encryptionAtRest
+      ? { why: "AWS turns an Aurora cluster's encryption on or off only for a new one." }
       : {};
   },
   aws_ebs_volume: ({ size }, target) => {

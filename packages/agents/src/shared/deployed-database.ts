@@ -28,6 +28,10 @@ const KINDS: Readonly<Record<string, Kind>> = {
     engine: (text) => (text.startsWith("mysql") ? "mysql" : "postgres"),
     version: ["engine_version_actual", "engine_version"],
   },
+  aws_rds_cluster: {
+    engine: (text) => (text.includes("mysql") ? "mysql" : "postgres"),
+    version: ["engine_version_actual", "engine_version"],
+  },
   azurerm_postgresql_flexible_server: { engine: () => "postgres", version: ["version"] },
   azurerm_mysql_flexible_server: { engine: () => "mysql", version: ["version"] },
   google_sql_database_instance: {
@@ -43,8 +47,9 @@ function inState(type: string, attributes: Attributes): ManagedCloudDeployedData
   const kind = KINDS[type];
   const version = kind?.version.map((name) => text(attributes[name])).find(Boolean);
   if (kind === undefined || version === undefined) return undefined;
-  // RDS names the engine beside its version, Google Cloud in it.
-  const named = type === "aws_db_instance" ? text(attributes.engine) : version;
+  // RDS / Aurora names the engine beside its version, Google Cloud in it.
+  const named =
+    type === "aws_db_instance" || type === "aws_rds_cluster" ? text(attributes.engine) : version;
   return named === undefined ? undefined : { engine: kind.engine(named), version };
 }
 

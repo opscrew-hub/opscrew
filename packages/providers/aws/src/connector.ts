@@ -28,8 +28,14 @@ import type {
   ManagedRunningApp,
   ManagedRunningVariable,
 } from "@opscrew/contracts";
-import { type AwsTarget, isAwsEc2EbsDatabaseService } from "@opscrew/plan-schema";
+import {
+  type AwsTarget,
+  isAwsAuroraDatabaseService,
+  isAwsEc2EbsDatabaseService,
+} from "@opscrew/plan-schema";
 import { awsAppParts, type RestCall, startAwsApp, stopAwsApp } from "./app-stop";
+import { isAuroraInstanceId } from "./aurora";
+import { awsAuroraCopies } from "./aurora-copy";
 import { awsFilesBucket, emptyAwsBucket, readAwsBucket } from "./bucket";
 import { runAwsDataTask } from "./data-task";
 import { awsDatabaseCopies } from "./database-copy";
@@ -862,9 +868,19 @@ export function createAwsConnector(deps: ManagedCloudConnectorDeps): ManagedClou
     deps,
     sleep,
   });
+  const auroraCopies = awsAuroraCopies({
+    query: (region, params) =>
+      callQueryApi({ service: "rds", region, params: { ...params, Version: "2014-10-31" } }),
+    deps,
+    sleep,
+    now,
+  });
   const isEc2Db = (service: string | undefined, instance?: string): boolean =>
     (service !== undefined && isAwsEc2EbsDatabaseService(service)) ||
     (instance !== undefined && isEc2DbInstanceId(instance));
+  const isAurora = (service: string | undefined, instance?: string): boolean =>
+    (service !== undefined && isAwsAuroraDatabaseService(service)) ||
+    (instance !== undefined && isAuroraInstanceId(instance));
 
   return {
     verifyCredentials,
@@ -1122,6 +1138,9 @@ export function createAwsConnector(deps: ManagedCloudConnectorDeps): ManagedClou
           ...(input.service === undefined ? {} : { service: input.service }),
         });
       }
+      if (isAurora(input.service, input.identifierPrefix)) {
+        return auroraCopies.listSnapshots(input);
+      }
       const blocks: string[] = [];
       let marker: string | undefined;
       for (let page = 0; page < MAX_PAGES; page++) {
@@ -1223,6 +1242,9 @@ export function createAwsConnector(deps: ManagedCloudConnectorDeps): ManagedClou
       if (isEc2DbInstanceId(input.instance)) {
         return setEc2DbPassword(ec2DbTools, input);
       }
+      if (isAuroraInstanceId(input.instance)) {
+        return auroraCopies.setDatabasePassword(input);
+      }
       deps.redactor.addLiteral(input.password, "database-password");
       const read = async () => {
         const xml = await callQueryApi({
@@ -1306,32 +1328,44 @@ export function createAwsConnector(deps: ManagedCloudConnectorDeps): ManagedClou
     deleteSnapshot: (input) =>
       isEc2Db(input.service, input.instance)
         ? deleteEc2DbSnapshot(ec2DbTools, { region: input.region, snapshotId: input.snapshotId })
-        : rdsCopies.deleteSnapshot(input),
+        : isAurora(input.service, input.instance)
+          ? auroraCopies.deleteSnapshot(input)
+          : rdsCopies.deleteSnapshot(input),
 
     readDatabase: (input) =>
       isEc2Db(input.service, input.instance)
         ? readEc2DbFacts(ec2DbTools, input)
-        : rdsCopies.readDatabase(input),
+        : isAurora(input.service, input.instance)
+          ? auroraCopies.readDatabase(input)
+          : rdsCopies.readDatabase(input),
 
     listDatabaseCopies: (input) =>
       isEc2Db(input.service, input.instance)
         ? listEc2DbCopies(ec2DbTools, input)
-        : rdsCopies.listDatabaseCopies(input),
+        : isAurora(input.service, input.instance)
+          ? auroraCopies.listDatabaseCopies(input)
+          : rdsCopies.listDatabaseCopies(input),
 
     makeDatabaseCopy: (input) =>
       isEc2Db(input.service, input.instance)
         ? makeEc2DbCopy(ec2DbTools, input)
-        : rdsCopies.makeDatabaseCopy(input),
+        : isAurora(input.service, input.instance)
+          ? auroraCopies.makeDatabaseCopy(input)
+          : rdsCopies.makeDatabaseCopy(input),
 
     deleteDatabaseCopy: (input) =>
       isEc2Db(input.service, input.instance)
         ? deleteEc2DbCopy(ec2DbTools, input)
-        : rdsCopies.deleteDatabaseCopy(input),
+        : isAurora(input.service, input.instance)
+          ? auroraCopies.deleteDatabaseCopy(input)
+          : rdsCopies.deleteDatabaseCopy(input),
 
     prepareDatabaseDestroy: (input) =>
       isEc2Db(input.service, input.instance)
         ? prepareEc2DbDestroy(ec2DbTools, input)
-        : Promise.resolve({}),
+        : isAurora(input.service, input.instance)
+          ? auroraCopies.prepareDatabaseDestroy(input)
+          : Promise.resolve({}),
 
     async readEmailStatus(input: {
       readonly region: string;
@@ -1570,6 +1604,9 @@ export function createAwsConnector(deps: ManagedCloudConnectorDeps): ManagedClou
     async takeSnapshot(input): Promise<ManagedCloudSnapshotEntry> {
       if (isEc2Db(input.service, input.instanceId)) {
         return takeEc2DbSnapshot(ec2DbTools, input);
+      }
+      if (isAurora(input.service, input.instanceId)) {
+        return auroraCopies.takeSnapshot(input);
       }
       const xml = await callQueryApi({
         service: "rds",

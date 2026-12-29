@@ -181,6 +181,8 @@ export async function makeCopy(
     readonly use: CopyFor;
     readonly copyId: string;
     readonly backup: ManagedCloudSnapshotEntry;
+    /** Optional ISO-8601 timestamp for point-in-time cluster restore (`RestoreDBClusterToPointInTime`). */
+    readonly pointInTime?: string;
     /** The infrastructure's output `data_task`. */
     readonly task: unknown;
     /** The app's database user. */
@@ -192,13 +194,14 @@ export async function makeCopy(
     readonly stop: AbortSignal | undefined;
   },
 ): Promise<DataTaskServer & { readonly instance: string }> {
-  const { use, copyId, backup, task, user, password, onRequest, stop } = input;
+  const { use, copyId, backup, pointInTime, task, user, password, onRequest, stop } = input;
   const copy = await connector.makeDatabaseCopy({
     region,
     service,
     instance,
     snapshotId: backup.id,
     takenAt: backup.createdAt,
+    ...(pointInTime === undefined ? {} : { pointInTime }),
     copyId,
     marks: { ...marksOf(instance, use), [OWN_NAME]: copyId },
     task,

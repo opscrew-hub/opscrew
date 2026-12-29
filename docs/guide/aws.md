@@ -193,7 +193,54 @@ dedicated private server behind an existing NAT Gateway (`ecs-fargate` or `ecs-e
   typed confirmation, stops the database machine before detaching the volume, and warns about any
   daily snapshots remaining outside Terraform state.
 
-Design doesn't offer what OpsCrew can't set up and connect yet: Aurora, DocumentDB, Keyspaces,
+Design also offers opt-in **Amazon Aurora Serverless v2** (`aurora-postgres-serverless-v2` or
+`aurora-mysql-serverless-v2`, chosen with `--set database.service=aurora-postgres-serverless-v2`)
+for intermittent, staging/preview, or bursty workloads on `ecs-fargate`, `ecs-ec2`, or
+`ec2-compose` (refused on `lightsail-containers` and `lambda-web`, which have no private VPC
+database access). OpsCrew never makes Aurora the silent default for steady small `lean`/`balanced`
+apps because always-on `0.5 ACU` costs more than RDS `db.t4g.micro`:
+
+| Storage mode | ACU rate (`us-east-1`) | Storage | I/O requests | `0 ACU` idle-day (2 h/day at 0.5 ACU, 10 GB) | `0.5 ACU` always-on floor (10 GB) |
+| --- | --- | --- | --- | --- | --- |
+| **Aurora Standard** (default) | `$0.12` / ACU-hr | `$0.10` / GB-mo | `$0.20` / 1M I/O | `~$4.60/mo` + I/O | `~$44.80/mo` + I/O |
+| **Aurora I/O-Optimized** (`--set database.storageType=aurora-iopt1`) | `$0.16` / ACU-hr | `$0.225` / GB-mo | `$0` | `~$7.05/mo` | `~$60.65/mo` |
+| **Managed RDS `db.t4g.micro` Single-AZ** (comparison) | fixed instance | 20 GiB gp3 included | `$0` | `$14.00/mo` | `$14.00/mo` |
+
+```bash
+npx opscrew design --option aws-balanced \
+  --set database.service=aurora-postgres-serverless-v2 \
+  --set database.minAcu=0 --set database.maxAcu=4 \
+  --set database.secondsUntilAutoPause=300
+```
+
+- **Minimum versions for `0 ACU` auto-pause:** Aurora PostgreSQL `16.3+`, `15.7+`, `14.12+`, `13.15+`
+  (or `17.x`; OpsCrew defaults to `16.6`), and Aurora MySQL `3.08.0+` (OpsCrew defaults to
+  `8.0.mysql_aurora.3.08.1`). Earlier versions are refused when `minAcu=0`. `secondsUntilAutoPause`
+  must be between `300` and `86400` seconds, and `backupRetentionDays` between `1` and `35` (Aurora
+  does not permit `0`).
+- **Auto-pause (`0 ACU`) resume latency & silent blockers:** waking from pause adds ~15 seconds of
+  resume latency (or >30 seconds after 24+ hours of deep sleep) — configure your client with
+  `connectTimeout > 15s` and connection retries. `pg_cron` and MySQL Event Scheduler jobs do not
+  wake a paused writer and are skipped while paused. **AWS emits no error** when a silent blocker
+  prevents pausing (billing the `0.5 ACU` floor instead): keep app idle connection pools at `min=0`,
+  keep `/health` free of DB queries, and avoid RDS Proxy, logical/binlog replication, Aurora Global
+  Database, Zero-ETL, and Babelfish if you rely on `0 ACU` pause.
+- **Security, TLS, and non-superuser PostgreSQL roles:** Aurora clusters always enforce encryption
+  at rest (`storage_encrypted = true`), private-only `db.serverless` instances
+  (`publicly_accessible = false`), and TLS in the cluster parameter group (`rds.force_ssl=1` for
+  PostgreSQL, `require_secure_transport=ON` for MySQL). Cluster master passwords are set and rotated
+  out-of-band via `ModifyDBCluster` (never `ModifyDBInstance`, and never stored in `.tfstate`). For
+  `aurora-postgres-serverless-v2`, OpsCrew provisions separate non-superuser `app_owner` (migrations
+  via `app.releaseCommand`) and `app_runtime` (app runtime `DATABASE_URL`) roles via its ephemeral
+  in-VPC data task and rotates all logins together on `npx opscrew rotate database`.
+- **`destroy` & `status`:** `opscrew status` reports live cluster status, ACU bounds, auto-pause
+  setting, and storage mode (`Standard` vs `I/O-Optimized`). On `production-ha`, `opscrew destroy`
+  disables `deletion_protection` if enabled after your hash-bound typed approval, removes
+  `db.serverless` instances before the cluster, and keeps a final cluster snapshot billed at
+  `$0.021/GB-month` unless you pass `--delete-data` (which deletes that final cluster snapshot
+  immediately after the cluster is destroyed).
+
+Design doesn't offer what OpsCrew can't set up and connect yet: DocumentDB, Keyspaces,
 and a database or cache
 beside Lambda or Lightsail, which don't reach the private network. A plan that names one is refused
 before the apply, and the message says what to do. OpsCrew also runs the app's [workers and cron jobs](#workers-and-cron-jobs).

@@ -571,3 +571,134 @@ say "start job=$DATA_JOB"
 [ "$DATA_JOB" = check ] || alone
 "job_$DATA_JOB"
 `.replaceAll("\\${", "${")}`;
+
+/**
+ * ADR 0037 non-superuser role setup/rotation (`app_owner` + `app_runtime`) and post-restore
+ * ownership/grants restoration for managed clusters using a separate cluster master login
+ * (`aurora-postgres-serverless-v2`).
+ *
+ * `job_roles` accepts ONLY pre-hashed PostgreSQL SCRAM-SHA-256 verifiers on lines 2 and 3 of
+ * `DATA_PASSWORD` (`master\nowner_scram_verifier\nruntime_scram_verifier`), so no plaintext
+ * password ever reaches SQL or database logs (Constitution IV / SC-11403).
+ */
+const POSTGRES_ROLES_FN = String.raw`
+apply_adr0037_grants() {
+  target_db="$1"
+  live "$target_db" << 'SQL' > /dev/null || broke "$err"
+BEGIN;
+SET LOCAL lock_timeout = '15s';
+SELECT format('REVOKE TEMP ON DATABASE %I FROM PUBLIC', current_database()) \gexec
+REVOKE ALL ON SCHEMA public FROM PUBLIC;
+GRANT app_owner TO CURRENT_USER;
+SELECT format('ALTER DATABASE %I OWNER TO app_owner', datname)
+FROM pg_database WHERE datname = current_database() AND datdba <> 'app_owner'::regrole
+\gexec
+SELECT format('ALTER SCHEMA %I OWNER TO app_owner', n.nspname)
+FROM pg_namespace n
+WHERE n.nspname NOT IN ('pg_catalog', 'information_schema') AND n.nspname !~ '^pg_'
+  AND n.nspowner <> 'app_owner'::regrole
+  AND NOT EXISTS (SELECT 1 FROM pg_depend d WHERE d.classid = 'pg_namespace'::regclass AND d.objid = n.oid AND d.deptype = 'e')
+\gexec
+SELECT format('ALTER TABLE %I.%I OWNER TO app_owner', n.nspname, c.relname)
+FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+WHERE c.relkind IN ('r', 'p', 'v', 'm', 'f')
+  AND n.nspname NOT IN ('pg_catalog', 'information_schema') AND n.nspname !~ '^pg_'
+  AND c.relowner <> 'app_owner'::regrole
+  AND NOT EXISTS (SELECT 1 FROM pg_depend d WHERE d.classid = 'pg_class'::regclass AND d.objid = c.oid AND d.deptype = 'e')
+\gexec
+SELECT format('ALTER SEQUENCE %I.%I OWNER TO app_owner', n.nspname, c.relname)
+FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+WHERE c.relkind = 'S'
+  AND n.nspname NOT IN ('pg_catalog', 'information_schema') AND n.nspname !~ '^pg_'
+  AND c.relowner <> 'app_owner'::regrole
+  AND NOT EXISTS (SELECT 1 FROM pg_depend d WHERE d.classid = 'pg_class'::regclass AND d.objid = c.oid AND d.deptype = 'e')
+\gexec
+SELECT format('ALTER ROUTINE %s OWNER TO app_owner', p.oid::regprocedure)
+FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
+WHERE p.prokind IN ('f', 'p', 'w', 'a')
+  AND n.nspname NOT IN ('pg_catalog', 'information_schema') AND n.nspname !~ '^pg_'
+  AND p.proowner <> 'app_owner'::regrole
+  AND NOT EXISTS (SELECT 1 FROM pg_depend d WHERE d.classid = 'pg_proc'::regclass AND d.objid = p.oid AND d.deptype = 'e')
+\gexec
+SELECT format('ALTER %s %I.%I OWNER TO app_owner', CASE WHEN t.typtype = 'd' THEN 'DOMAIN' ELSE 'TYPE' END, n.nspname, t.typname)
+FROM pg_type t JOIN pg_namespace n ON n.oid = t.typnamespace
+WHERE n.nspname NOT IN ('pg_catalog', 'information_schema') AND n.nspname !~ '^pg_'
+  AND t.typowner <> 'app_owner'::regrole
+  AND NOT (t.typelem <> 0 AND t.typarray = 0)
+  AND (t.typtype IN ('e', 'r', 'm', 'd') OR (t.typtype = 'c' AND EXISTS (SELECT 1 FROM pg_class c WHERE c.oid = t.typrelid AND c.relkind = 'c')))
+  AND NOT EXISTS (SELECT 1 FROM pg_depend d WHERE d.classid = 'pg_type'::regclass AND d.objid = t.oid AND d.deptype = 'e')
+\gexec
+SELECT format('GRANT USAGE ON SCHEMA %I TO app_runtime; GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA %I TO app_runtime; GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA %I TO app_runtime; ALTER DEFAULT PRIVILEGES FOR ROLE app_owner IN SCHEMA %I GRANT SELECT, INSERT, UPDATE, DELETE ON TABLES TO app_runtime; ALTER DEFAULT PRIVILEGES FOR ROLE app_owner IN SCHEMA %I GRANT USAGE, SELECT ON SEQUENCES TO app_runtime;', nspname, nspname, nspname, nspname, nspname)
+FROM pg_namespace
+WHERE nspname NOT IN ('pg_catalog', 'information_schema') AND nspname !~ '^pg_'
+\gexec
+COMMIT;
+SQL
+}
+
+job_roles() {
+  step=roles
+  master_pw=$(printf '%s\n' "$DATA_PASSWORD" | sed -n '1p')
+  owner_verifier=$(printf '%s\n' "$DATA_PASSWORD" | sed -n '2p')
+  runtime_verifier=$(printf '%s\n' "$DATA_PASSWORD" | sed -n '3p')
+  [ -n "$master_pw" ] || fail bad-job
+  case "$owner_verifier" in 'SCRAM-SHA-256$'*) ;; *) fail bad-job ;; esac
+  case "$runtime_verifier" in 'SCRAM-SHA-256$'*) ;; *) fail bad-job ;; esac
+  export PGPASSWORD="$master_pw" ROLE_OWNER_PW="$owner_verifier" ROLE_RUNTIME_PW="$runtime_verifier"
+  live "$DATA_NAME" << 'SQL' > /dev/null || broke "$err"
+\getenv owner_pw ROLE_OWNER_PW
+\getenv runtime_pw ROLE_RUNTIME_PW
+BEGIN;
+SET LOCAL lock_timeout = '15s';
+DO $body$
+BEGIN
+  IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'app_owner') THEN
+    CREATE ROLE app_owner LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT NOREPLICATION NOBYPASSRLS;
+  ELSE
+    ALTER ROLE app_owner LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT NOREPLICATION NOBYPASSRLS;
+  END IF;
+  IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'app_runtime') THEN
+    CREATE ROLE app_runtime LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT NOREPLICATION NOBYPASSRLS;
+  ELSE
+    ALTER ROLE app_runtime LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT NOREPLICATION NOBYPASSRLS;
+  END IF;
+END
+$body$;
+ALTER ROLE app_owner WITH PASSWORD :'owner_pw';
+ALTER ROLE app_runtime WITH PASSWORD :'runtime_pw';
+COMMIT;
+SQL
+  apply_adr0037_grants "$DATA_NAME"
+  say "done job=roles"
+}
+`;
+
+/** Strips standalone `# ...` comment lines outside heredocs to keep ECS task definitions well under AWS's 64 KB cap. */
+function stripShellComments(script: string): string {
+  const out: string[] = [];
+  let heredocEnd: string | undefined;
+  for (const line of script.split("\n")) {
+    if (heredocEnd !== undefined) {
+      out.push(line);
+      if (line === heredocEnd) heredocEnd = undefined;
+      continue;
+    }
+    if (/^[ \t]*#(?!!).*$/.test(line)) continue;
+    const match = /<<\s*'?([A-Za-z_][A-Za-z0-9_]*)'?/.exec(line);
+    if (match?.[1] !== undefined) heredocEnd = match[1];
+    out.push(line);
+  }
+  return out.join("\n").replace(/\n{3,}/g, "\n\n");
+}
+
+/** PostgreSQL data-task script with ADR 0037 `job_roles()` and post-restore ownership/grants restoration enabled (used by Aurora Serverless v2). */
+export const POSTGRES_ROLES_SCRIPT = stripShellComments(
+  POSTGRES_SCRIPT.replace(
+    "analyzed() {\n  step=analyze",
+    () =>
+      'analyzed() {\n  [ -z "${DATA_OWNER_USER:-}" ] || apply_adr0037_grants "$new"\n  step=analyze',
+  ).replace(
+    '[ "$DATA_JOB" = check ] || alone',
+    () => `${POSTGRES_ROLES_FN}\n[ "$DATA_JOB" = check ] || [ "$DATA_JOB" = roles ] || alone`,
+  ),
+);

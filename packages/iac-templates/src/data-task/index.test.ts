@@ -19,8 +19,11 @@ describe("dataTask", () => {
   });
 
   it("is small enough for every cloud's task definition, and plain ASCII", () => {
-    for (const engine of ENGINES) {
-      const { script, transferScript } = dataTask(engine);
+    const tasks = [
+      ...ENGINES.map((engine) => dataTask(engine)),
+      dataTask("postgres", { roles: true }),
+    ];
+    for (const { script, transferScript } of tasks) {
       // Amazon's is 64 KB as a whole; a line break or a quote takes two characters there.
       expect(JSON.stringify(script).length).toBeLessThan(32_000);
       expect(`${script}${transferScript}`).toMatch(/^[\n -~]*$/);
@@ -28,14 +31,41 @@ describe("dataTask", () => {
   });
 
   it.skipIf(!shWorks())("is a script that any sh reads", () => {
-    for (const engine of ENGINES) {
-      const { script, transferScript } = dataTask(engine);
+    const tasks = [
+      ...ENGINES.map((engine) => dataTask(engine)),
+      dataTask("postgres", { roles: true }),
+    ];
+    for (const { script, transferScript } of tasks) {
       for (const input of [script, transferScript]) {
         const { status, stderr } = spawnSync("sh", ["-n"], { input, encoding: "utf8" });
         expect(stderr).toBe("");
         expect(status).toBe(0);
       }
     }
+  });
+
+  it("enforces SCRAM-SHA-256 verifiers (no log_statement / no plaintext SQL), guards ownership locks, and reassigns routines/aggregates/types/domains (B2, B3, B1-R2, B2-R2)", () => {
+    const { script } = dataTask("postgres", { roles: true });
+    expect(script).not.toContain("log_statement");
+    expect(script).toContain("'SCRAM-SHA-256$'*");
+    expect(script).toContain('apply_adr0037_grants "$new"');
+    expect(script).toContain("SET LOCAL lock_timeout = '15s';");
+    expect(script).toContain("n.nspowner <> 'app_owner'::regrole");
+    expect(script).toContain("d.classid = 'pg_namespace'::regclass");
+    expect(script).toContain("c.relowner <> 'app_owner'::regrole");
+    expect(script).toContain("ALTER TABLE %I.%I OWNER TO app_owner");
+    expect(script).toContain("ALTER SEQUENCE %I.%I OWNER TO app_owner");
+    expect(script).toContain(
+      "SELECT format('ALTER ROUTINE %s OWNER TO app_owner', p.oid::regprocedure)",
+    );
+    expect(script).toContain("p.prokind IN ('f', 'p', 'w', 'a')");
+    expect(script).toContain("p.proowner <> 'app_owner'::regrole");
+    expect(script).toContain("CASE WHEN t.typtype = 'd' THEN 'DOMAIN' ELSE 'TYPE' END");
+    expect(script).toContain("t.typowner <> 'app_owner'::regrole");
+    expect(script).toContain("c.relkind = 'c'");
+    expect(script).toContain(
+      "GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA %I TO app_runtime",
+    );
   });
 });
 

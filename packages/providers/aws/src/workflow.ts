@@ -402,7 +402,8 @@ function ecsDeployStep(input: RenderAwsWorkflowInput): { check: string; deploy: 
           secretNames: secrets.names,
           secretName:
             hasSecrets && secrets.store === "secrets-manager" ? secrets.secretName : undefined,
-          ...(target.components.database?.service === "ec2-ebs-postgres" &&
+          ...((target.components.database?.service === "ec2-ebs-postgres" ||
+            target.components.database?.service === "aurora-postgres-serverless-v2") &&
           secrets.names.some(isAwsDatabaseSecretName)
             ? {
                 releaseDbOwner: {

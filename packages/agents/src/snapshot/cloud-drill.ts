@@ -189,7 +189,7 @@ export async function outputsWithTask(run: SnapshotRun, { connector }: CopyPlace
     outputs,
     factsOfTarget(plan.target)?.dataTaskHint(compute, run.flags),
   );
-  return { outputs, user: database.user };
+  return { outputs, user: database.adminUser ?? database.user };
 }
 
 /** The drill's outcome in words, by how far it got. It never says that a backup is bad. */

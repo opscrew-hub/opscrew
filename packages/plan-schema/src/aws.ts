@@ -59,6 +59,57 @@ export function isAwsSesEmailService(service: string): service is AwsSesEmailSer
   return (AWS_SES_EMAIL_SERVICES as readonly string[]).includes(service);
 }
 
+/** Wave 3 Amazon Aurora Serverless v2 database service identifiers (Feature 114, D3). */
+export const AWS_AURORA_SERVERLESS_DB_SERVICES = [
+  "aurora-postgres-serverless-v2",
+  "aurora-mysql-serverless-v2",
+] as const;
+export type AwsAuroraDatabaseService = (typeof AWS_AURORA_SERVERLESS_DB_SERVICES)[number];
+
+/** Whether `service` is one of OpsCrew's Aurora Serverless v2 database services. */
+export function isAwsAuroraDatabaseService(service: string): service is AwsAuroraDatabaseService {
+  return (AWS_AURORA_SERVERLESS_DB_SERVICES as readonly string[]).includes(service);
+}
+
+/** Valid storage modes for Aurora Serverless v2 (`standard` vs I/O-Optimized `aurora-iopt1`). */
+export const AwsAuroraStorageTypeSchema = z.enum(["standard", "aurora-iopt1"]);
+export type AwsAuroraStorageType = z.infer<typeof AwsAuroraStorageTypeSchema>;
+
+/**
+ * Checks whether `engineVersion` meets AWS's minimum Aurora Serverless v2 engine version required
+ * for `0 ACU` auto-pause (research R2.1, verified 2026-12-27):
+ * - Aurora PostgreSQL: `16.3+`, `15.7+`, `14.12+`, `13.15+`, or `17.x+`
+ * - Aurora MySQL: `3.08.0+` (either `3.08.0` or `8.0.mysql_aurora.3.08.0`)
+ */
+export function isAuroraZeroAcuVersionSupported(
+  service: AwsAuroraDatabaseService,
+  engineVersion: string,
+): boolean {
+  const trimmed = engineVersion.trim();
+  if (service === "aurora-postgres-serverless-v2") {
+    const match = /^(\d+)(?:\.(\d+))?(?:\.\d+)?$/.exec(trimmed);
+    if (match === null) return false;
+    const major = Number(match[1]);
+    const minor = match[2] === undefined ? undefined : Number(match[2]);
+    if (major >= 17) return true;
+    if (minor === undefined) return false;
+    if (major === 16) return minor >= 3;
+    if (major === 15) return minor >= 7;
+    if (major === 14) return minor >= 12;
+    if (major === 13) return minor >= 15;
+    return false;
+  }
+  const mysqlMatch = /^(?:\d+\.\d+\.mysql_aurora\.)?(\d+)\.(\d+)(?:\.(\d+))?$/.exec(trimmed);
+  if (mysqlMatch === null) return false;
+  const major = Number(mysqlMatch[1]);
+  const minor = Number(mysqlMatch[2]);
+  // Bare MySQL compatibility major `8.0` without `mysql_aurora.3.xx` cannot confirm 3.08.0+.
+  if (!trimmed.includes("mysql_aurora.") && major >= 8) return false;
+  if (major > 3) return true;
+  if (major === 3) return minor >= 8;
+  return false;
+}
+
 const AWS_SES_SUBDOMAIN =
   /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*$/;
 
@@ -392,6 +443,113 @@ export const AwsTargetSchema = z
           ["components", "database", "config", "ssmInterfaceEndpoints"],
           "SSM Interface Endpoints ($14.60-$21.90/mo) are never enabled for EC2 + EBS databases: use a co-located disk on ec2-compose, a dedicated host behind an existing NAT Gateway, or RDS ($14.00/mo)",
         );
+      }
+    }
+
+    // Wave 3 Aurora Serverless v2 validation (Feature 114, D3, FR-11415–FR-11417).
+    if (dbComponent !== undefined && isAwsAuroraDatabaseService(dbComponent.service)) {
+      const cfg = dbComponent.config;
+      if (target.compute === "lightsail-containers" || target.compute === "lambda-web") {
+        issue(
+          ["components", "database", "service"],
+          `refuses ${dbComponent.service} on ${target.compute}: Aurora Serverless v2 runs privately in the app's VPC and is reachable only from ec2-compose, ecs-fargate, or ecs-ec2`,
+        );
+      }
+      const isHalfStep = (n: number) => Number.isFinite(n) && Math.round(n * 2) === n * 2;
+      if (cfg.minAcu !== undefined) {
+        if (
+          typeof cfg.minAcu !== "number" ||
+          !isHalfStep(cfg.minAcu) ||
+          (cfg.minAcu !== 0 && cfg.minAcu < 0.5) ||
+          cfg.minAcu > 256
+        ) {
+          issue(
+            ["components", "database", "config", "minAcu"],
+            `must be 0 (auto-pause) or a 0.5-ACU step from 0.5 to 256 (got ${JSON.stringify(cfg.minAcu)})`,
+          );
+        }
+      }
+      if (cfg.maxAcu !== undefined) {
+        if (
+          typeof cfg.maxAcu !== "number" ||
+          !isHalfStep(cfg.maxAcu) ||
+          cfg.maxAcu < 0.5 ||
+          cfg.maxAcu > 256
+        ) {
+          issue(
+            ["components", "database", "config", "maxAcu"],
+            `must be a 0.5-ACU step from 0.5 to 256 (got ${JSON.stringify(cfg.maxAcu)})`,
+          );
+        }
+      }
+      if (
+        typeof cfg.minAcu === "number" &&
+        typeof cfg.maxAcu === "number" &&
+        cfg.minAcu > cfg.maxAcu
+      ) {
+        issue(
+          ["components", "database", "config", "minAcu"],
+          `minAcu (${cfg.minAcu}) must be less than or equal to maxAcu (${cfg.maxAcu})`,
+        );
+      }
+      if (cfg.secondsUntilAutoPause !== undefined) {
+        if (
+          typeof cfg.secondsUntilAutoPause !== "number" ||
+          !Number.isInteger(cfg.secondsUntilAutoPause) ||
+          cfg.secondsUntilAutoPause < 300 ||
+          cfg.secondsUntilAutoPause > 86_400
+        ) {
+          issue(
+            ["components", "database", "config", "secondsUntilAutoPause"],
+            `must be a whole number of seconds from 300 (5 min) to 86400 (24 h) (got ${JSON.stringify(cfg.secondsUntilAutoPause)})`,
+          );
+        }
+      }
+      if (cfg.backupRetentionDays !== undefined) {
+        if (
+          typeof cfg.backupRetentionDays !== "number" ||
+          !Number.isInteger(cfg.backupRetentionDays) ||
+          cfg.backupRetentionDays < 1 ||
+          cfg.backupRetentionDays > 35
+        ) {
+          issue(
+            ["components", "database", "config", "backupRetentionDays"],
+            `Aurora requires backupRetentionDays to be a whole number from 1 to 35 days and forbids 0 (got ${JSON.stringify(cfg.backupRetentionDays)})`,
+          );
+        }
+      }
+      if (cfg.storageType !== undefined) {
+        const storage = AwsAuroraStorageTypeSchema.safeParse(cfg.storageType);
+        if (!storage.success) {
+          issue(
+            ["components", "database", "config", "storageType"],
+            `must be "standard" or "aurora-iopt1" (got ${JSON.stringify(cfg.storageType)})`,
+          );
+        }
+      }
+      if (cfg.engineVersion !== undefined) {
+        // L1: validate 0 ACU engine floors both when minAcu === 0 is explicit AND when minAcu is
+        // omitted on non-production-ha presets (where Aurora defaults to minAcu = 0).
+        const effectiveMinAcu =
+          typeof cfg.minAcu === "number" ? cfg.minAcu : target.preset === "production-ha" ? 0.5 : 0;
+        if (typeof cfg.engineVersion !== "string" || cfg.engineVersion.trim() === "") {
+          issue(
+            ["components", "database", "config", "engineVersion"],
+            `must be a non-empty Aurora engine version string (got ${JSON.stringify(cfg.engineVersion)})`,
+          );
+        } else if (
+          effectiveMinAcu === 0 &&
+          !isAuroraZeroAcuVersionSupported(dbComponent.service, cfg.engineVersion)
+        ) {
+          const floor =
+            dbComponent.service === "aurora-postgres-serverless-v2"
+              ? "16.3+, 15.7+, 14.12+, 13.15+, or 17.x"
+              : "3.08.0+ (e.g. 8.0.mysql_aurora.3.08.1)";
+          issue(
+            ["components", "database", "config", "engineVersion"],
+            `engineVersion "${cfg.engineVersion}" does not support 0 ACU auto-pause on ${dbComponent.service} (requires ${floor}); use a supported engine version or set minAcu >= 0.5`,
+          );
+        }
       }
     }
 

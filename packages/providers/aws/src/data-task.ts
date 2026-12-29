@@ -87,6 +87,9 @@ export async function runAwsDataTask(
     throw new AwsProviderError("INVALID_INPUT", "A run of the data task has no valid name or job.");
   }
   deps.redactor.addLiteral(input.password, "database-password");
+  for (const part of input.password.split("\n")) {
+    if (part !== "") deps.redactor.addLiteral(part, "database-password");
+  }
   const startedBy = `opscrew-${job}/${input.run}`;
   const login = awsDataLoginName(input.appName, input.environment);
   const api = async (service: string, target: string, payload: Record<string, unknown>) =>

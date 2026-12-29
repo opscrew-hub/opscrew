@@ -8,11 +8,18 @@ import {
   AWS_CLOUDFRONT_VALIDATED_NAMES,
   type AwsTarget,
   AwsTargetSchema,
+  isAwsAuroraDatabaseService,
   isAwsEc2EbsDatabaseService,
   isAwsSesEmailService,
 } from "@opscrew/plan-schema";
 import { requireAwsAppServices } from "./app-services";
 import { awsComputeArchitecture, FIXED_ARCHITECTURE_COMPUTES } from "./architecture";
+import {
+  AURORA_DEFAULT_MIN_ACU,
+  AURORA_DEFAULT_STORAGE_GB,
+  auroraMonthlyUsd,
+  buildAuroraDecision,
+} from "./aurora";
 import { AwsProviderError } from "./connector";
 import { awsEdgeDecision } from "./design";
 import {
@@ -130,6 +137,14 @@ function repriceComponent(
     const instanceType =
       typeof config.instanceType === "string" ? config.instanceType : EC2_DB_DEFAULT_INSTANCE_TYPE;
     return ec2DbMonthlyUsd({ placement, instanceType, storageGb, region }).monthlyUsd;
+  }
+  if (name === "database" && isAwsAuroraDatabaseService(service)) {
+    const storageType = config.storageType === "aurora-iopt1" ? "aurora-iopt1" : "standard";
+    const minAcu = typeof config.minAcu === "number" ? config.minAcu : AURORA_DEFAULT_MIN_ACU;
+    const storageGb =
+      typeof config.storageGb === "number" ? config.storageGb : AURORA_DEFAULT_STORAGE_GB;
+    const multiAz = config.multiAz === true;
+    return auroraMonthlyUsd({ storageType, minAcu, storageGb, multiAz, region }).monthlyUsd;
   }
   if (name === "email" && isAwsSesEmailService(service)) {
     const monthlyEmails = typeof config.monthlyEmails === "number" ? config.monthlyEmails : 10_000;
@@ -318,6 +333,29 @@ export function applyAwsOverrides(
             ...(typeof comp.config.instanceType === "string"
               ? { instanceType: comp.config.instanceType }
               : {}),
+          });
+          draft.components.database = built;
+          changes.push(`${head}.service: ${prev} → ${entry.value}`);
+          continue;
+        } else if (head === "database" && isAwsAuroraDatabaseService(entry.value)) {
+          const built = buildAuroraDecision({
+            service: entry.value,
+            region: draft.region,
+            preset: draft.preset,
+            ...(typeof comp.config.minAcu === "number" ? { minAcu: comp.config.minAcu } : {}),
+            ...(typeof comp.config.maxAcu === "number" ? { maxAcu: comp.config.maxAcu } : {}),
+            ...(typeof comp.config.secondsUntilAutoPause === "number"
+              ? { secondsUntilAutoPause: comp.config.secondsUntilAutoPause }
+              : {}),
+            ...(comp.config.storageType === "standard" || comp.config.storageType === "aurora-iopt1"
+              ? { storageType: comp.config.storageType }
+              : {}),
+            ...(typeof comp.config.backupRetentionDays === "number" &&
+            comp.config.backupRetentionDays >= 1 &&
+            comp.config.backupRetentionDays <= 35
+              ? { backupRetentionDays: comp.config.backupRetentionDays }
+              : {}),
+            ...(typeof comp.config.multiAz === "boolean" ? { multiAz: comp.config.multiAz } : {}),
           });
           draft.components.database = built;
           changes.push(`${head}.service: ${prev} → ${entry.value}`);
