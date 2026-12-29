@@ -430,7 +430,7 @@ The founder approved it on 2026-12-28, also for a Swarm that has other stacks. I
   - **Verify:** `pnpm lint`
   - **Effort:** low. **Size:** S.
 
-- [ ] T11320 (shared: `plan-schema`, `controllers`) `SwarmAutoscalePolicySchema`, `controllerInstallIssues` Swarm rules, and `evaluateSwarmAutoscaleDecision` bundle
+- [x] T11320 (shared: `plan-schema`, `controllers`) `SwarmAutoscalePolicySchema`, `controllerInstallIssues` Swarm rules, and `evaluateSwarmAutoscaleDecision` bundle
   - **Owns:** `packages/plan-schema/src/{controller-policies,controller-policies.test,plan,plan.test}.ts`,
     `packages/plan-schema/schemas/plan.schema.json`,
     `packages/controllers/src/{swarm-autoscale,swarm-autoscale.test,decision-cli,index}.ts`,
@@ -449,7 +449,7 @@ The founder approved it on 2026-12-28, also for a Swarm that has other stacks. I
   - **Verify:** `pnpm turbo run typecheck test --filter=@opscrew/plan-schema --filter=@opscrew/controllers`
   - **Effort:** xhigh. **Size:** L.
 
-- [ ] T11321 Global Swarm metrics collector and target-enforced scale-gate runtime
+- [x] T11321 Global Swarm metrics collector and target-enforced scale-gate runtime
   - **Owns:** `packages/iac-templates/src/swarm/{scaler,scaler.test}.ts`,
     `packages/controllers/src/{swarm-gate,swarm-gate.test}.ts`
   - **Reads:** `plan.md` D11; `research.md` R1.3, R1.4
@@ -470,7 +470,7 @@ The founder approved it on 2026-12-28, also for a Swarm that has other stacks. I
   - **Verify:** `pnpm turbo run typecheck test --filter=@opscrew/controllers --filter=@opscrew/iac-templates`
   - **Effort:** xhigh. **Size:** L.
 
-- [ ] T11322 [P] Own Swarm autoscaler installer and deploy replica preservation
+- [x] T11322 [P] Own Swarm autoscaler installer and deploy replica preservation
   - **Owns:** `packages/connectors/ssh-host/src/{swarm-autoscale,swarm-autoscale.test,swarm}.ts`,
     `packages/iac-templates/src/swarm/stack.ts`,
     `packages/agents/src/provision/{own-swarm,own-swarm.test}.ts`
@@ -487,7 +487,7 @@ The founder approved it on 2026-12-28, also for a Swarm that has other stacks. I
   - **Verify:** `pnpm turbo run typecheck test --filter=@opscrew/connector-ssh-host --filter=@opscrew/iac-templates && pnpm --filter @opscrew/agents exec vitest run src/provision/own-swarm`
   - **Effort:** xhigh. **Size:** L.
 
-- [ ] T11323 [P] Portainer Swarm static non-Git autoscaler stack installer
+- [x] T11323 [P] Portainer Swarm static non-Git autoscaler stack installer
   - **Owns:** `packages/connectors/portainer/src/{plan,plan.test,apply,apply.test,names}.ts`,
     `packages/agents/src/provision/{portainer-flow,portainer-flow.test}.ts`
   - **Reads:** `plan.md` D11; `research.md` R1.2, R1.3, R1.4; ADR 0012
@@ -505,7 +505,7 @@ The founder approved it on 2026-12-28, also for a Swarm that has other stacks. I
   - **Verify:** `pnpm turbo run typecheck test --filter=@opscrew/connector-portainer && pnpm --filter @opscrew/agents exec vitest run src/provision/portainer-flow`
   - **Effort:** xhigh. **Size:** L.
 
-- [ ] T11324 Status, audit log, alerts, design wiring, and `plan-fields.test.ts` for Swarm autoscaling
+- [x] T11324 Status, audit log, alerts, design wiring, and `plan-fields.test.ts` for Swarm autoscaling
   - **Owns:** `packages/agents/src/status/{own-swarm,portainer,resources}.ts`,
     `packages/agents/src/design/{scaling,scaling.test}.ts`,
     `packages/iac-templates/src/swarm/{ignored,plan-fields.test}.ts`
@@ -522,7 +522,7 @@ The founder approved it on 2026-12-28, also for a Swarm that has other stacks. I
   - **Verify:** `pnpm turbo run typecheck test --filter=@opscrew/iac-templates && pnpm --filter @opscrew/agents exec vitest run src/status src/design/scaling`
   - **Effort:** high. **Size:** M.
 
-- [ ] T11325 Wave 4 documentation and runbook updates
+- [x] T11325 Wave 4 documentation and runbook updates
   - **Owns:** `docs/guide/docker-swarm.md`, `docs/guide/scaling.md`
   - **Reads:** `plan.md` D11; merged ADR 0042 Swarm amendment
   - **Depends:** T11324
