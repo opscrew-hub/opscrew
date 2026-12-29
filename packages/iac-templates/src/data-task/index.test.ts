@@ -55,7 +55,10 @@ describe("dataTask", () => {
     expect(script).toContain("c.relowner <> 'app_owner'::regrole");
     expect(script).toContain("ALTER TABLE %I.%I OWNER TO app_owner");
     expect(script).toContain("ALTER SEQUENCE %I.%I OWNER TO app_owner");
-    expect(script).toContain("CASE WHEN p.prokind = 'a' THEN 'AGGREGATE' ELSE 'ROUTINE' END");
+    expect(script).toContain(
+      "SELECT format('ALTER ROUTINE %s OWNER TO app_owner', p.oid::regprocedure)",
+    );
+    expect(script).toContain("p.prokind IN ('f', 'p', 'w', 'a')");
     expect(script).toContain("p.proowner <> 'app_owner'::regrole");
     expect(script).toContain("CASE WHEN t.typtype = 'd' THEN 'DOMAIN' ELSE 'TYPE' END");
     expect(script).toContain("t.typowner <> 'app_owner'::regrole");
