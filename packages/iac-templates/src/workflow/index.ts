@@ -3011,6 +3011,7 @@ function renderVpsFiles(
   const reads = [
     ...buildReads(plan, ctx),
     ...uploadReads(plan, upload.files, ctx.serverAgent),
+    ...(plan.target.provider === "localhost" ? [] : [planFilePath(plan)]),
     ...(plan.environment?.encryptedEnvFile === undefined
       ? []
       : [plan.environment.encryptedEnvFile]),

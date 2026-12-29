@@ -4527,6 +4527,7 @@ on:
       - "!.github/workflows/opscrew-preview*.yml"
       - "Dockerfile"
       - "opscrew/runtime/compose.yaml"
+      - "opscrew/plan.yaml"
       - ".forgejo/workflows/opscrew-deploy.yml"
       - "opscrew/secrets.sops.json"
   workflow_dispatch:
@@ -4640,6 +4641,7 @@ jobs:
           i+ ^.*$
           d+ ^(Dockerfile)(/.*)?$
           d+ ^(opscrew/runtime/compose[.]yaml)(/.*)?$
+          d+ ^(opscrew/plan[.]yaml)(/.*)?$
           d+ ^([.]forgejo/workflows/opscrew-deploy[.]yml)(/.*)?$
           d+ ^(opscrew/secrets[.]sops[.]json)(/.*)?$
           RULES
@@ -4673,7 +4675,7 @@ jobs:
               deploy image-input "$path changed since $RUNNING, and the image reads it." ;;
             'deploy-input same')
               echo "image=same" >> "$GITHUB_OUTPUT"
-              deploy deploy-input "$path changed since $RUNNING, and the deploy reads it." ;;
+              deploy deploy-input "$path changed since $RUNNING, which triggers a deploy (runtime, workflow, plan, or recovery copy)." ;;
             'none same') echo "image=same" >> "$GITHUB_OUTPUT" ;;
             *) deploy unknown "awk gave no verdict OpsCrew knows, so it could not tell what the image and the deploy read." ;;
           esac
@@ -4681,7 +4683,7 @@ jobs:
           {
             echo '### Nothing to deploy'
             echo
-            printf 'This environment runs the version built from \`%s\`. Files changed since then: %s. Neither the image nor the deploy reads any of them, so this run builds and deploys nothing.\\n' "$RUNNING" "$count"
+            printf 'This environment runs the version built from \`%s\`. Files changed since then: %s. None of them is read by the image or triggers a deploy, so this run builds and deploys nothing.\\n' "$RUNNING" "$count"
             if [ "$count" -gt 0 ]; then
               echo
               echo '\`\`\`'
@@ -4692,7 +4694,7 @@ jobs:
           } >> "$GITHUB_STEP_SUMMARY"
           # Last: a step that fails before here builds and deploys.
           echo "decision=skip" >> "$GITHUB_OUTPUT"
-          echo "::notice::Nothing to deploy: none of the files changed since $RUNNING is read by the image or the deploy."
+          echo "::notice::Nothing to deploy: none of the files changed since $RUNNING is read by the image or triggers a deploy."
 
   paused:
     name: Report the deploy pause
@@ -5461,6 +5463,7 @@ on:
       - "!.github/workflows/opscrew-preview*.yml"
       - "Dockerfile"
       - "opscrew/runtime/compose.yaml"
+      - "opscrew/plan.yaml"
       - ".forgejo/workflows/opscrew-deploy.yml"
       - "opscrew/secrets.sops.json"
   workflow_dispatch:
@@ -5574,6 +5577,7 @@ jobs:
           i+ ^.*$
           d+ ^(Dockerfile)(/.*)?$
           d+ ^(opscrew/runtime/compose[.]yaml)(/.*)?$
+          d+ ^(opscrew/plan[.]yaml)(/.*)?$
           d+ ^([.]forgejo/workflows/opscrew-deploy[.]yml)(/.*)?$
           d+ ^(opscrew/secrets[.]sops[.]json)(/.*)?$
           RULES
@@ -5607,7 +5611,7 @@ jobs:
               deploy image-input "$path changed since $RUNNING, and the image reads it." ;;
             'deploy-input same')
               echo "image=same" >> "$GITHUB_OUTPUT"
-              deploy deploy-input "$path changed since $RUNNING, and the deploy reads it." ;;
+              deploy deploy-input "$path changed since $RUNNING, which triggers a deploy (runtime, workflow, plan, or recovery copy)." ;;
             'none same') echo "image=same" >> "$GITHUB_OUTPUT" ;;
             *) deploy unknown "awk gave no verdict OpsCrew knows, so it could not tell what the image and the deploy read." ;;
           esac
@@ -5615,7 +5619,7 @@ jobs:
           {
             echo '### Nothing to deploy'
             echo
-            printf 'This environment runs the version built from \`%s\`. Files changed since then: %s. Neither the image nor the deploy reads any of them, so this run builds and deploys nothing.\\n' "$RUNNING" "$count"
+            printf 'This environment runs the version built from \`%s\`. Files changed since then: %s. None of them is read by the image or triggers a deploy, so this run builds and deploys nothing.\\n' "$RUNNING" "$count"
             if [ "$count" -gt 0 ]; then
               echo
               echo '\`\`\`'
@@ -5626,7 +5630,7 @@ jobs:
           } >> "$GITHUB_STEP_SUMMARY"
           # Last: a step that fails before here builds and deploys.
           echo "decision=skip" >> "$GITHUB_OUTPUT"
-          echo "::notice::Nothing to deploy: none of the files changed since $RUNNING is read by the image or the deploy."
+          echo "::notice::Nothing to deploy: none of the files changed since $RUNNING is read by the image or triggers a deploy."
 
   paused:
     name: Report the deploy pause
@@ -6351,6 +6355,7 @@ on:
       - "!.github/workflows/opscrew-preview*.yml"
       - "Dockerfile"
       - "opscrew/runtime/compose.yaml"
+      - "opscrew/plan.yaml"
       - ".github/workflows/opscrew-deploy.yml"
       - "opscrew/secrets.sops.json"
   workflow_dispatch:
@@ -6471,6 +6476,7 @@ jobs:
           i+ ^.*$
           d+ ^(Dockerfile)(/.*)?$
           d+ ^(opscrew/runtime/compose[.]yaml)(/.*)?$
+          d+ ^(opscrew/plan[.]yaml)(/.*)?$
           d+ ^([.]github/workflows/opscrew-deploy[.]yml)(/.*)?$
           d+ ^(opscrew/secrets[.]sops[.]json)(/.*)?$
           RULES
@@ -6517,7 +6523,7 @@ jobs:
               deploy image-input "$path changed since $RUNNING, and the image reads it." ;;
             'deploy-input same')
               echo "image=same" >> "$GITHUB_OUTPUT"
-              deploy deploy-input "$path changed since $RUNNING, and the deploy reads it." ;;
+              deploy deploy-input "$path changed since $RUNNING, which triggers a deploy (runtime, workflow, plan, or recovery copy)." ;;
             'none same') echo "image=same" >> "$GITHUB_OUTPUT" ;;
             *) deploy unknown "awk gave no verdict OpsCrew knows, so it could not tell what the image and the deploy read." ;;
           esac
@@ -6525,7 +6531,7 @@ jobs:
           {
             echo '### Nothing to deploy'
             echo
-            printf 'This environment runs the version built from \`%s\`. Files changed since then: %s. Neither the image nor the deploy reads any of them, so this run builds and deploys nothing.\\n' "$RUNNING" "$count"
+            printf 'This environment runs the version built from \`%s\`. Files changed since then: %s. None of them is read by the image or triggers a deploy, so this run builds and deploys nothing.\\n' "$RUNNING" "$count"
             if [ "$count" -gt 0 ]; then
               echo
               echo '\`\`\`'
@@ -6536,7 +6542,7 @@ jobs:
           } >> "$GITHUB_STEP_SUMMARY"
           # Last: a step that fails before here builds and deploys.
           echo "decision=skip" >> "$GITHUB_OUTPUT"
-          echo "::notice::Nothing to deploy: none of the files changed since $RUNNING is read by the image or the deploy."
+          echo "::notice::Nothing to deploy: none of the files changed since $RUNNING is read by the image or triggers a deploy."
 
   paused:
     name: Report the deploy pause
@@ -7563,6 +7569,7 @@ on:
       - "!.github/workflows/opscrew-preview*.yml"
       - "Dockerfile"
       - "opscrew/runtime/compose.yaml"
+      - "opscrew/plan.yaml"
       - ".github/workflows/opscrew-deploy.yml"
       - "opscrew/secrets.sops.json"
   workflow_dispatch:
@@ -7683,6 +7690,7 @@ jobs:
           i+ ^.*$
           d+ ^(Dockerfile)(/.*)?$
           d+ ^(opscrew/runtime/compose[.]yaml)(/.*)?$
+          d+ ^(opscrew/plan[.]yaml)(/.*)?$
           d+ ^([.]github/workflows/opscrew-deploy[.]yml)(/.*)?$
           d+ ^(opscrew/secrets[.]sops[.]json)(/.*)?$
           RULES
@@ -7729,7 +7737,7 @@ jobs:
               deploy image-input "$path changed since $RUNNING, and the image reads it." ;;
             'deploy-input same')
               echo "image=same" >> "$GITHUB_OUTPUT"
-              deploy deploy-input "$path changed since $RUNNING, and the deploy reads it." ;;
+              deploy deploy-input "$path changed since $RUNNING, which triggers a deploy (runtime, workflow, plan, or recovery copy)." ;;
             'none same') echo "image=same" >> "$GITHUB_OUTPUT" ;;
             *) deploy unknown "awk gave no verdict OpsCrew knows, so it could not tell what the image and the deploy read." ;;
           esac
@@ -7737,7 +7745,7 @@ jobs:
           {
             echo '### Nothing to deploy'
             echo
-            printf 'This environment runs the version built from \`%s\`. Files changed since then: %s. Neither the image nor the deploy reads any of them, so this run builds and deploys nothing.\\n' "$RUNNING" "$count"
+            printf 'This environment runs the version built from \`%s\`. Files changed since then: %s. None of them is read by the image or triggers a deploy, so this run builds and deploys nothing.\\n' "$RUNNING" "$count"
             if [ "$count" -gt 0 ]; then
               echo
               echo '\`\`\`'
@@ -7748,7 +7756,7 @@ jobs:
           } >> "$GITHUB_STEP_SUMMARY"
           # Last: a step that fails before here builds and deploys.
           echo "decision=skip" >> "$GITHUB_OUTPUT"
-          echo "::notice::Nothing to deploy: none of the files changed since $RUNNING is read by the image or the deploy."
+          echo "::notice::Nothing to deploy: none of the files changed since $RUNNING is read by the image or triggers a deploy."
 
   paused:
     name: Report the deploy pause

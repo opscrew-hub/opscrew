@@ -1,5 +1,5 @@
 /** What AWS calls things and how it behaves (`../clouds`). */
-import { AWS_CLOUDFRONT_EDGE_SERVICE } from "@opscrew/plan-schema";
+import { AWS_CLOUDFRONT_EDGE_SERVICE, isAwsSesEmailService } from "@opscrew/plan-schema";
 import { outputText } from "../clouds/outputs";
 import type { CloudFacts } from "../clouds/types";
 
@@ -100,4 +100,19 @@ export const AWS_FACTS: CloudFacts = {
   signInEnds: () =>
     "If you are signed in to AWS for a limited time (AWS_SESSION_TOKEN is set: SSO, or a role), that has to last until the server is deleted.",
   dataTaskHint: () => undefined,
+  managedEmail: (target) => {
+    if (target.provider !== "aws") return undefined;
+    const service = target.components.email?.service;
+    if (service === undefined || !isAwsSesEmailService(service)) return undefined;
+    const api = service === "ses-api";
+    return {
+      service,
+      displayName: "Amazon SES",
+      mode: api ? "api" : "smtp",
+      envNames: api
+        ? ["SES_REGION", "MAIL_FROM"]
+        : ["SMTP_HOST", "SMTP_PORT", "SMTP_USER", "SMTP_PASS", "MAIL_FROM"],
+      autoRotates: api,
+    };
+  },
 };

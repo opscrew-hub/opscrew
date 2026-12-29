@@ -25,7 +25,9 @@ const SECRETS_ROOT = "/etc/opscrew/controllers";
  * holds the pool alone, as its provider names it.
  */
 export function poolCredentialDisclosure(place: string): string {
-  return `On-demand scaling keeps a cloud credential of its own on your server \`app\`: in a file only root can read, never in git, on GitHub, in a plan or in a log. OpsCrew checked, without changing anything, that it reaches nothing but this app's pool. Whoever is root on \`app\` or in its docker group (the deploy runner too) can use it to create servers and anything else that provider sells, up to that ${place}'s or account's own limits and beyond your monthlyBudgetCap. Set the provider's own limit or a spending alert for it.`;
+  const limits =
+    place === "account" ? "that account's own limits" : `that ${place}'s or account's own limits`;
+  return `On-demand scaling keeps a cloud credential of its own on your server \`app\`: in a file only root can read, never in git, on GitHub, in a plan or in a log. OpsCrew checked, without changing anything, that it reaches nothing but this app's pool. Whoever is root on \`app\` or in its docker group (the deploy runner too) can use it to create servers and anything else that provider sells, up to ${limits} and beyond your monthlyBudgetCap. Set the provider's own limit or a spending alert for it.`;
 }
 
 /** Root's folder on `app` (0700) for what the app's pool needs and nobody else may read. */

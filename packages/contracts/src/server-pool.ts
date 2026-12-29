@@ -43,6 +43,14 @@
  *     the key and stops there. Address and disk are part of the server.
  *   - Price: `GET /v2/sizes`. Billed by the second.
  *   - Gone: off the list.
+ * - **Linode (Akamai Cloud)**
+ *   - Credential: one Personal Access Token, of a second Akamai account that has only the pool,
+ *     with only Linodes (Read/Write) and Firewalls (Read/Write). No project id.
+ *   - Mark: the id in a tag (`opscrew-pool-id:<poolId>`), on the Linode and its Cloud Firewall.
+ *   - Comes with a server: a per-copy deny-all Cloud Firewall whose unique label acts as the create
+ *     lock. Address and disk are part of the Linode.
+ *   - Price: `GET /v4/linode/types` (with regional overrides). A started hour is billed whole.
+ *   - Gone: off the list, and its firewall deleted.
  *
  * **No pool**, since the documentation doesn't rule out that the credential makes itself more access
  * (point 13):

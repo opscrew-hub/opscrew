@@ -38,11 +38,13 @@ export interface ManagedDnsZone {
 
 /** One record the app needs in its zone. */
 export interface ManagedDnsRecord {
-  type: "A" | "AAAA" | "CNAME" | "TXT" | "CAA";
+  type: "A" | "AAAA" | "CNAME" | "TXT" | "CAA" | "MX";
   /** Full host name. */
   name: string;
   /** A CAA record's is the authority that it lets issue certificates (`amazon.com`). */
   content: string;
+  /** MX priority (defaults to 10 for MX records). */
+  priority?: number;
   /** Why the record is there, in words. */
   purpose: string;
   /** Leave the content out of the plan's text (a verification ID the cloud marks sensitive). */
@@ -106,7 +108,7 @@ export function validationPairs(output: unknown): { name: string; value: string 
 /** A record's content as compared: TXT without its quotes, host names normalized. */
 export function comparable(type: string, content: string): string {
   if (type === "TXT") return content.replace(/^"|"$/g, "").replace(/" "/g, "");
-  if (type === "CNAME") return normalizeHostName(content);
+  if (type === "CNAME" || type === "MX") return normalizeHostName(content);
   return content.trim();
 }
 
@@ -116,12 +118,13 @@ export const ADDRESS_TYPES = new Set(["A", "AAAA", "CNAME"]);
 /**
  * True when a record of type `other` at the name stands in the way of one of `type`: a CNAME
  * stands alone; an A or AAAA beside any other address would split visitors between two hosts;
- * TXT only meets TXT.
+ * TXT only meets TXT; MX only meets MX (SES custom MAIL FROM allows strictly one MX record).
  */
 function clashes(type: ManagedDnsRecord["type"], other: string): boolean {
   if (type === "CNAME" || other === "CNAME") return true;
   if (type === "CAA") return false;
   if (type === "TXT") return other === "TXT";
+  if (type === "MX") return other === "MX";
   return ADDRESS_TYPES.has(other);
 }
 
@@ -206,7 +209,10 @@ export async function planManagedDns(
     .map((record) => ({
       ...record,
       name: normalizeHostName(record.name),
-      content: record.type === "CNAME" ? normalizeHostName(record.content) : record.content,
+      content:
+        record.type === "CNAME" || record.type === "MX"
+          ? normalizeHostName(record.content)
+          : record.content,
     }))
     .sort((x, y) => x.name.localeCompare(y.name) || x.type.localeCompare(y.type));
   for (const record of wanted) {
@@ -418,7 +424,8 @@ export async function approveManagedDns(
     }
     const fields = (record: PlannedDnsRecord) => ({
       content: record.type === "TXT" ? quoteTxt(record.content) : record.content,
-      proxied: record.proxied === true,
+      proxied: record.type === "MX" ? false : record.proxied === true,
+      ...(record.type === "MX" ? { priority: record.priority ?? 10 } : {}),
       comment: OPSCREW_MANAGED_COMMENT,
     });
     const creates = changes.filter(({ change }) => change === "create" || change === "replace");

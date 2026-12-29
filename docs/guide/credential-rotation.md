@@ -161,6 +161,24 @@ When your app runs behind a shared-header edge proxy such as [Bunny.net](bunny.m
 the server's reverse proxy to accept both the new and previous tokens, switches the edge rule after
 hash-bound approval, and then narrows the server to the new token only.
 
+### Amazon SES email (`email`)
+
+For an app on [AWS](aws.md#transactional-email-with-amazon-ses) using Amazon SES:
+
+- **`ses-smtp`:** on ECS, Lambda, and Lightsail, `npx opscrew rotate email` performs a
+  hash-approved, zero-downtime dual-key swap on the dedicated SES SMTP IAM user
+  (`aws_iam_user.ses_smtp`) within AWS IAM's 2-access-key limit: it removes any stale inactive or
+  orphaned key first, creates key #2, derives the regional SigV4 HMAC-SHA256 SMTP password, writes
+  `SMTP_USER` and `SMTP_PASS` to your AWS secret store (never into Terraform state), triggers a
+  deploy, verifies app health, and only then deactivates and deletes key #1. If interrupted at any
+  step, key #1 stays active (or already-deactivated key deletion completes without starting a new
+  rotation) when you run `npx opscrew rotate email` again. On `ec2-compose`, `OPSCREW_APP_ENV` is
+  stored in GitHub Secrets rather than SSM/Secrets Manager, so `opscrew rotate email` refuses
+  `ses-smtp` cleanly instead of deleting the live key (use `ses-api` for automatic IAM-role
+  rotation, or delete the old key in AWS IAM and re-run `npx opscrew provision` + deploy).
+- **`ses-api`:** uses the app's IAM role with zero static SMTP keys; `npx opscrew rotate email`
+  reports that AWS rotates short-lived role credentials automatically.
+
 ### SSH keys
 
 | Name | What it opens |
@@ -271,7 +289,7 @@ The other tokens:
 | `ntfy` | `OPSCREW_CHECK_NTFY_TOKEN` |
 | `dns-updater` | `OPSCREW_DNS_UPDATER_TOKEN` |
 | `dnssrv-acme` | `OPSCREW_DNSSRV_ACME_TOKEN` |
-| `controller-token` | `OPSCREW_CONTROLLER_HCLOUD_TOKEN` at Hetzner; `OPSCREW_CONTROLLER_DIGITALOCEAN_TOKEN` at DigitalOcean; `OPSCREW_CONTROLLER_SCW_SECRET_KEY` and `OPSCREW_CONTROLLER_SCW_PROJECT_ID` at Scaleway; `OPSCREW_CONTROLLER_OVH_CLIENT_ID`, `OPSCREW_CONTROLLER_OVH_CLIENT_SECRET` and `OPSCREW_CONTROLLER_OVH_PROJECT_ID` at OVHcloud |
+| `controller-token` | `OPSCREW_CONTROLLER_HCLOUD_TOKEN` at Hetzner; `OPSCREW_CONTROLLER_DIGITALOCEAN_TOKEN` at DigitalOcean; `OPSCREW_CONTROLLER_SCW_SECRET_KEY` and `OPSCREW_CONTROLLER_SCW_PROJECT_ID` at Scaleway; `OPSCREW_CONTROLLER_OVH_CLIENT_ID`, `OPSCREW_CONTROLLER_OVH_CLIENT_SECRET` and `OPSCREW_CONTROLLER_OVH_PROJECT_ID` at OVHcloud; `OPSCREW_CONTROLLER_LINODE_TOKEN` at Linode |
 
 `dns-updater` is the address updater's token of a [server at home](home-hosting.md): its only copy
 is on the server, which OpsCrew replaces through the server's host plan, approved by its hash (see
@@ -287,7 +305,7 @@ next renewal. With Bunny DNS or Gcore DNS the server has
 `controller-token` is the token that makes and deletes an app's
 [servers on demand](scaling.md#on-demand-cloud-pool-autoscaling-version-2). OpsCrew's copy is on the
 app's server, readable by root only, and is replaced the same way. The new token must be for the same
-project (at DigitalOcean, the same team) as the old one. OpsCrew checks that it reaches nothing but these servers; whether it can also
+project (at DigitalOcean, the same team; at Linode, the same account) as the old one. OpsCrew checks that it reaches nothing but these servers; whether it can also
 create one shows only when the load asks for the next. Each app and environment has its own token: see
 [Two environments, two tokens](scaling.md#two-environments-two-tokens).
 

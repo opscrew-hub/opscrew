@@ -315,20 +315,52 @@ npx opscrew values list --env staging                             # names, secre
 - **A new name** joins the plan's `app.env` as a secret value of yours (`--plain` for one that
   isn't secret), and `unset` takes a name out. That change, and the updated recovery copy, come as
   a pull request.
-- **When the app gets them:** `--redeploy` starts the environment's deploy workflow right away.
-  - **On a server, with GitHub Actions:** when the code hasn't changed since the image the server
-    runs was built, the run reuses that image. It builds nothing and rolls out the new values with
-    the same health check and rollback as any deploy. When the code changed since, or a value you
-    set or removed is a build value, it builds a new image first. A workflow written by an older
-    OpsCrew always builds; `opscrew provision` updates it.
-    After an [automatic rollback](rollback.md#automatic-rollback-on-a-crash-loop) the run would reuse
-    the release that crashed, so `--redeploy` stops before any change until the next healthy deploy,
-    and also when OpsCrew can't ask the server which release it runs.
-    A run you start on GitHub with `values_only` compares the two itself and stops the same way.
-  - **Elsewhere** (Cloudflare, GitHub Pages, Forgejo, Gitea and GitLab), `--redeploy` always
-    builds and deploys.
-  - **Without `--redeploy`,** the next deploy applies them: a push that changes the app, or a later
-    `--redeploy`.
+- **When the app gets them:**
+  - **When `--redeploy` deploys right away:** when you only change values of names already listed in
+    `opscrew/plan.yaml` and no open OpsCrew pull or merge request targeting the environment's deploy
+    branch has other waiting changes, `--redeploy` starts the deploy workflow right away. An updated
+    encrypted recovery copy alone (`opscrew/secrets.sops.json`, `opscrew/.sops.yaml`, and
+    `.gitattributes`) — whether written by this run or already in an open OpsCrew pull or merge
+    request — does not hold back an immediate redeploy; if this run also opens or updates a
+    recovery-copy pull or merge request, put `[skip ci]` in the merge commit message to skip a
+    second deploy.
+    - **On a server, with GitHub Actions:** when the code hasn't changed since the image the server
+      runs was built, the run reuses that image. It builds nothing and rolls out the new values with
+      the same health check and rollback as any deploy. When the code changed since, or a value you
+      set or removed is a build value, it builds a new image first. A workflow written by an older
+      OpsCrew always builds; `opscrew provision` updates it.
+      After an [automatic rollback](rollback.md#automatic-rollback-on-a-crash-loop) the run would
+      reuse the release that crashed, so an immediate `--redeploy` stops before any change until
+      the next healthy deploy, and also when OpsCrew can't ask the server which release it runs.
+      A run you start on GitHub with `values_only` compares the two itself and stops the same way.
+    - **Elsewhere** (Cloudflare, GitHub Pages, Forgejo, Gitea, GitLab, Azure Pipelines and
+      Bitbucket), an immediate `--redeploy` always builds and deploys.
+  - **When `--redeploy` waits for a pull or merge request:** when `opscrew/plan.yaml` changes (a
+    new variable name is added, or a declared name is removed with `values unset`), or when one or
+    more OpsCrew pull or merge requests targeting the environment's deploy branch already have
+    non-recovery-copy changes (or cannot be inspected locally because their commits have not been
+    fetched yet), `--redeploy` stores the values and opens or updates the pull or merge request
+    without deploying the old branch behind its back. Because the CI secrets are updated
+    immediately, the app gets the values **at the merge or the next deploy of that branch,
+    whichever comes first**. Merging the pull or merge request deploys once; if an older workflow
+    on the deploy branch still skips `plan.yaml`, OpsCrew says so plainly and prints the exact
+    post-merge command (such as `gh workflow run <workflow> --ref <branch>`), the **Run workflow**
+    button hint, and `opscrew workflows update` so future pull or merge requests deploy on merge.
+    For `values unset`, OpsCrew also warns before approval that removing variables now means any
+    deploy of that branch before the pull or merge request merges will run without them, which can
+    break the running app if the branch still reads them.
+  - **Deploying right away anyway (`--redeploy-now`):** pass `--redeploy-now` when you explicitly
+    want to deploy the environment's current branch right away without waiting for the pull or
+    merge request (`--redeploy-now` implies redeploying on its own; `--yes` in scripts still waits
+    under `--redeploy` unless `--redeploy-now` is given). Before approval, OpsCrew states plainly
+    that the deploy runs without the pull or merge request — and for `values unset --redeploy-now`,
+    warns that removing those variables before the merge can break the running app if the branch
+    still reads them. Like `--redeploy`, `--redeploy-now` is refused in a promoted environment and
+    for a native game's Steam login.
+  - **Without `--redeploy`,** when a pull or merge request is opened or updated OpsCrew names that
+    link and says whether merging it deploys the values (or what to run after merging, or
+    `opscrew promote` in a promoted environment); otherwise the next deploy applies them: a push
+    that changes the app, or a later `--redeploy`.
   - **Before a rotation:** deploy before you [rotate](credential-rotation.md) any of the app's
     passwords. A rotation reads the app's values from its server, which holds them only after a
     deploy.

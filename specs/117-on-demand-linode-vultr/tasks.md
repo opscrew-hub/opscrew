@@ -22,7 +22,7 @@ Generated files updated by `pnpm gen:providers` and `gen:bundle` are exempt per 
 
 ## Wave 1: Vowel-initial `controllerToken.place` and `"account"` wording
 
-- [ ] T11701 (shared: `scripts/gen-providers.ts`, `packages/providers/registry`, `packages/contracts`) Allow vowel-initial `controllerToken.place` and document Linode on `ServerPoolApi`
+- [x] T11701 (shared: `scripts/gen-providers.ts`, `packages/providers/registry`, `packages/contracts`) Allow vowel-initial `controllerToken.place` and document Linode on `ServerPoolApi`
   - **Owns:** `scripts/gen-providers.ts`, `packages/providers/registry/src/generate.test.ts`,
     `packages/contracts/src/provider.ts`, `packages/contracts/src/server-pool.ts`
   - **Reads:** `specs/117-on-demand-linode-vultr/{spec,plan,research}.md`
@@ -36,7 +36,7 @@ Generated files updated by `pnpm gen:providers` and `gen:bundle` are exempt per 
   - **Verify:** `pnpm turbo run typecheck test --filter=@opscrew/contracts --filter=@opscrew/providers`
   - **Effort:** medium
 
-- [ ] T11702 Vowel-article helper and `"account"` disclosure wording in `ssh-host` and `agents`
+- [x] T11702 Vowel-article helper and `"account"` disclosure wording in `ssh-host` and `agents`
   - **Owns:** `packages/connectors/ssh-host/src/autoscale-pool.ts`,
     `packages/connectors/ssh-host/src/autoscale-pool.test.ts`,
     `packages/agents/src/shared/pool-place.ts`,
@@ -59,7 +59,7 @@ Generated files updated by `pnpm gen:providers` and `gen:bundle` are exempt per 
 
 ## Wave 2: Linode `ServerPoolApi` driver, declaration, and generated bundles
 
-- [ ] T11703 Implement `linodeServerPool` (`ServerPoolApi`) and unit tests
+- [x] T11703 Implement `linodeServerPool` (`ServerPoolApi`) and unit tests
   - **Owns:** `packages/providers/linode/src/pool.ts`, `packages/providers/linode/src/pool.test.ts`,
     `packages/providers/linode/src/client.ts` (only if exporting a small shared helper)
   - **Reads:** `packages/providers/digitalocean/src/pool.ts`,
@@ -101,7 +101,7 @@ Generated files updated by `pnpm gen:providers` and `gen:bundle` are exempt per 
   - **Verify:** `pnpm turbo run typecheck test --filter=@opscrew/provider-linode`
   - **Effort:** xhigh
 
-- [ ] T11704 Declare `controllerToken`, wire `definition.serverPool`, and regenerate provider lists & bundles
+- [x] T11704 Declare `controllerToken`, wire `definition.serverPool`, and regenerate provider lists & bundles
   - **Owns:** `packages/providers/linode/declaration.json`,
     `packages/providers/linode/src/definition.ts`,
     `packages/providers/linode/src/declaration.test.ts`,
@@ -128,7 +128,7 @@ Generated files updated by `pnpm gen:providers` and `gen:bundle` are exempt per 
 
 ## Wave 3: Agent tests, real CLI entry-point tests, and documentation
 
-- [ ] T11705 Agent & real CLI entry-point tests for Linode on-demand pools
+- [x] T11705 Agent & real CLI entry-point tests for Linode on-demand pools
   - **Owns:** `packages/agents/src/advise/rules/__fixtures__/rule-readings.ts`,
     `packages/agents/src/advise/rules/on-demand.test.ts`,
     `packages/agents/src/drift/pool.test.ts`,
@@ -154,7 +154,7 @@ Generated files updated by `pnpm gen:providers` and `gen:bundle` are exempt per 
   - **Verify:** `pnpm check`
   - **Effort:** high
 
-- [ ] T11706 Documentation and E2E coverage table
+- [x] T11706 Documentation and E2E coverage table
   - **Owns:** `docs/guide/linode.md`, `docs/guide/scaling.md`,
     `docs/guide/provider-packages.md`, `docs/guide/credential-rotation.md`,
     `docs/guide/mcp-clients.md`, `docs/e2e-coverage.md`

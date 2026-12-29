@@ -4160,14 +4160,29 @@ function checkCicd(plan: DeployPlanFields, ctx: z.RefinementCtx): void {
       message: `must be "${host.registry}" when cicd.provider is "${provider}"`,
     });
   }
-  if (!onGitHub(plan.cicd) && !isCloudTarget(plan.target) && plan.target.provider !== "own") {
+  if (plan.target.provider === "kubernetes") {
+    if (!host.kubernetes) {
+      const supported = CICD_PROVIDERS.filter((id) => CICD_HOSTS[id].kubernetes)
+        .map((id) => `"${id}"`)
+        .join(" or ");
+      ctx.addIssue({
+        code: "custom",
+        path: ["cicd", "provider"],
+        message: `is supported on Kubernetes targets only with ${supported}`,
+      });
+    }
+  } else if (
+    !onGitHub(plan.cicd) &&
+    !isCloudTarget(plan.target) &&
+    plan.target.provider !== "own"
+  ) {
     ctx.addIssue({
       code: "custom",
       path: ["cicd", "provider"],
       message: `is supported only for cloud server and own-server targets (not "${plan.target.provider}")`,
     });
   }
-  if (host.sshOnly) {
+  if (host.sshOnly && plan.target.provider !== "kubernetes") {
     checkSshPipeline(plan, ctx);
   }
   if (skips && !host.filtersPaths) {

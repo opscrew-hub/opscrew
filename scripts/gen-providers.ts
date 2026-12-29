@@ -153,13 +153,13 @@ const HttpsPageSchema = z
 const SentenceSchema = z
   .string()
   .regex(/^[^\n`]+\.$/, "must be one plain sentence that ends with a full stop");
-/** What holds a pool alone: texts put `a`, `the` or `its` before it and an `s` after it. */
+/** What holds a pool alone: texts put `a`/`an`, `the` or `its` before it and an `s` after it. */
 const PlaceSchema = z
   .string()
   .max(24, "must be a short lower-case name")
   .regex(
-    /^[b-df-hj-np-tv-z][a-z]*(?:[ -][a-z]+){0,2}$/,
-    'must be a short lower-case name that "a" fits before, such as "data centre"',
+    /^[a-z]+(?:[ -][a-z]+){0,2}$/,
+    'must be a short lower-case name, such as "account" or "data centre"',
   );
 /** One or two sentences printed in approvals; no full stop within one, so no address either. */
 const SetupSchema = z

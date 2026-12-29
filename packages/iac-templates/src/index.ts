@@ -316,6 +316,7 @@ export {
   gameAgentUploadLines,
   nativeRconVariable,
 } from "./workflow/game-agent";
+export { type GitHostFacts, PIPELINE_FACTS } from "./workflow/git-host-facts";
 export {
   type GitHostPipeline,
   type GitHubRenderers,

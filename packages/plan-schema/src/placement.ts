@@ -570,6 +570,7 @@ const TARGET_NAMES: Record<string, string> = {
   "cloudflare-workers": "Cloudflare hosting",
   "github-pages": "GitHub Pages",
   hosting: "a hosting account",
+  kubernetes: "a Kubernetes target",
 };
 
 /** Human-readable name for a non-single-server target provider, used in schema refusal messages. */

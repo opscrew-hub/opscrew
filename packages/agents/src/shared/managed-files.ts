@@ -27,6 +27,7 @@ export const AWS_RENDERED_FILES = [
   "processes.tf",
   "providers.tf",
   "secrets.tf",
+  "ses.tf",
   "storage.tf",
   "variables.tf",
   "vpc.tf",

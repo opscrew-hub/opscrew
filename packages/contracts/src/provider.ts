@@ -678,7 +678,8 @@ export interface ProviderControllerTokenDeclaration {
   envVars: readonly string[];
   /**
    * What holds the pool alone, as the provider's console names it: one short lower-case noun phrase
-   * that `a` fits before, such as `data centre`. Texts say `project` without it.
+   * that `a` or `an` fits before, such as `account` or `data centre`. Texts say `project` without
+   * it.
    */
   place?: string;
   /**

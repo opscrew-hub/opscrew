@@ -65,6 +65,10 @@ const VARIANTS: ReadonlyArray<{
   ownFileRules?: true;
   /** With a bucket the app signs in to (feature 109), instead of 0.2.17's; `existing`: that one. */
   files?: "new" | "existing";
+  /** With Amazon SES email (feature 114 Wave 2). */
+  email?: true;
+  /** Read an existing SES domain identity instead of managing it (shared-domain mode). */
+  existingEmailIdentity?: true;
 }> = [
   { name: "ecs-fargate with files", preset: "balanced", sets: [], files: "new", workers: true },
   {
@@ -330,6 +334,50 @@ const VARIANTS: ReadonlyArray<{
     preset: "production-ha",
     sets: ["compute.service=ecs-ec2", "database.service=ec2-ebs-postgres"],
   },
+  {
+    name: "ecs-fargate with Amazon SES ses-smtp, Cloudflare DNS (114 Wave 2)",
+    preset: "balanced",
+    sets: [],
+    email: true,
+  },
+  {
+    name: "ecs-fargate with Amazon SES ses-smtp, Route 53 DNS (114 Wave 2)",
+    preset: "balanced",
+    sets: ["pins.keepCloudflareDns=false"],
+    email: true,
+  },
+  {
+    name: "ecs-fargate with Amazon SES ses-api, Cloudflare DNS (114 Wave 2)",
+    preset: "balanced",
+    sets: ["email.service=ses-api"],
+    email: true,
+  },
+  {
+    name: "ec2-compose with Amazon SES ses-api, Route 53 DNS (114 Wave 2)",
+    preset: "lean",
+    sets: ["compute.service=ec2-compose", "pins.keepCloudflareDns=false", "email.service=ses-api"],
+    email: true,
+  },
+  {
+    name: "lambda-web with Amazon SES ses-api (114 Wave 2)",
+    preset: "lean",
+    sets: ["compute.service=lambda-web", "email.service=ses-api"],
+    appImage: true,
+    email: true,
+  },
+  {
+    name: "lightsail-containers with Amazon SES ses-smtp (114 Wave 2)",
+    preset: "lean",
+    sets: ["compute.service=lightsail-containers"],
+    email: true,
+  },
+  {
+    name: "ecs-fargate with Amazon SES ses-smtp reading existing shared identity (114 Wave 2)",
+    preset: "balanced",
+    sets: [],
+    email: true,
+    existingEmailIdentity: true,
+  },
 ];
 
 describe.skipIf(!IT_ENABLED)("034 AWS HCL passes tofu validate on every compute (#87)", () => {
@@ -366,15 +414,21 @@ describe.skipIf(!IT_ENABLED)("034 AWS HCL passes tofu validate on every compute 
           appKind: variant.appKind ?? "fullstack",
           languages: ["python"],
           // Lambda and Lightsail can't reach a database or cache in the app's network.
-          services: variant.sets.some((set) => /=(lambda|lightsail)-/.test(set))
-            ? []
-            : [
-                { kind: "postgres", evidence: ["pg"] },
-                { kind: "redis", evidence: ["ioredis"] },
-              ],
+          services: [
+            ...(variant.sets.some((set) => /=(lambda|lightsail)-/.test(set))
+              ? []
+              : [
+                  { kind: "postgres" as const, evidence: ["pg"] },
+                  { kind: "redis" as const, evidence: ["ioredis"] },
+                ]),
+            ...(variant.email === true
+              ? [{ kind: "email" as const, evidence: ["nodemailer"] }]
+              : []),
+          ],
           cronJobs: [],
         },
-        requirements,
+        requirements:
+          variant.email === true ? { ...requirements, domain: "shop.example.com" } : requirements,
         preset: variant.preset,
         ...(variant.files === undefined
           ? {}
@@ -414,6 +468,7 @@ describe.skipIf(!IT_ENABLED)("034 AWS HCL passes tofu validate on every compute 
         // ec2-compose's SSH rule, with both address families (the plan's default).
         sshAllowedCidrs: ["0.0.0.0/0", "::/0"],
         ...(variant.files === "existing" ? { keptBucket: "opscrew-files-0a1b" } : {}),
+        ...(variant.existingEmailIdentity === true ? { existingEmailIdentity: true } : {}),
         ...(variant.ownFileRules === true
           ? {
               fileRules: { yours: true },

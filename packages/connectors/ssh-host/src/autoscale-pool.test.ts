@@ -102,6 +102,14 @@ describe("the autoscale-pool step", () => {
     expect(text).toContain("beyond your monthlyBudgetCap");
     expect(text).toContain("docker group");
     expect(poolCredentialDisclosure("team")).toBe(text.replace("that project's", "that team's"));
+    expect(poolCredentialDisclosure("data centre")).toBe(
+      text.replace("that project's", "that data centre's"),
+    );
+    const accountText = poolCredentialDisclosure("account");
+    expect(accountText).toContain(
+      "up to that account's own limits and beyond your monthlyBudgetCap",
+    );
+    expect(accountText).not.toContain("account's or account's");
   });
 
   it.skipIf(!HAVE_SH)("has scripts a POSIX shell can read", () => {

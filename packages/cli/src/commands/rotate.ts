@@ -740,7 +740,7 @@ async function rotate(
     );
     ctx.stdout(
       rotated.names.length === 0
-        ? `Made a new password for the database of ${plan.app.name}. Nothing changed at ${name} yet.\n`
+        ? `${rotated.summary ?? `Made a new password for the database of ${plan.app.name}. Nothing changed at ${name} yet.`}\n`
         : `Replaced ${listText(rotated.names)} of ${plan.app.name} in ${name}.\n`,
     );
     printNextSteps(ctx, [rotated.next]);
