@@ -7,11 +7,13 @@
  * - Stale inactive key cleanup under AWS IAM's 2-key ceiling
  * - Refusal when 2 unknown active keys exist or when app has no managed SES
  */
+import { mkdir, writeFile } from "node:fs/promises";
+import { join } from "node:path";
 import type { ManagedCloudEmailSmtpKey, ManagedCloudSecretWrite } from "@opscrew/contracts";
 import { fakeSecret } from "@opscrew/core/testing";
 import type { ProjectFacts } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
-import { managedCloudProject } from "../testing/managed-cloud";
+import { managedCloudProject, type ScriptedApprovalHandler } from "../testing";
 import { cloudRotationLine, rotateCloudAppSecrets } from "./cloud";
 
 const EMAIL_FACTS: Partial<ProjectFacts> = {
@@ -30,22 +32,19 @@ interface FakeSesState {
 async function setupSesApp(
   options: {
     mode?: "ses-smtp" | "ses-api";
+    compute?: "ecs-fargate" | "ec2-compose" | "lambda-web" | "lightsail-containers";
     initialKeys?: ManagedCloudEmailSmtpKey[];
     initialStore?: Record<string, string>;
     failAt?: FakeSesState["failAt"];
   } = {},
 ) {
   const mode = options.mode ?? "ses-smtp";
+  const compute = options.compute ?? "ecs-fargate";
   const key1Id = fakeSecret("aws-access-key-id", "ses-key-1");
   const state: FakeSesState = {
-    keys: options.initialKeys ?? [
-      { accessKeyId: key1Id, status: "Active", createdAt: "2026-12-01T00:00:00Z" },
-    ],
-    store: new Map(
-      Object.entries(options.initialStore ?? { SMTP_USER: key1Id, SMTP_PASS: "Bold-pass-value" }),
-    ),
+    keys: [{ accessKeyId: key1Id, status: "Active", createdAt: "2026-12-01T00:00:00Z" }],
+    store: new Map(Object.entries({ SMTP_USER: key1Id, SMTP_PASS: "Bold-pass-value" })),
     events: [],
-    ...(options.failAt === undefined ? {} : { failAt: options.failAt }),
     nextKeySeq: 2,
   };
 
@@ -64,11 +63,16 @@ async function setupSesApp(
           ses_region: "us-east-1",
         };
 
+  const setFlags = [
+    ...(compute === "ecs-fargate" ? [] : [`compute.service=${compute}`]),
+    `email.service=${mode}`,
+  ];
+
   const made = await managedCloudProject("aws", {
     outputs,
     facts: EMAIL_FACTS,
     edit: (plan) => ({ ...plan, dns: { ...plan.dns, domain: "shop.example.com" } }),
-    ...(mode === "ses-api" ? { setFlags: ["email.service=ses-api"] } : {}),
+    ...(setFlags.length > 0 ? { setFlags } : {}),
     cloud: {
       readStatus: async () => {
         state.events.push("health-check");
@@ -76,7 +80,7 @@ async function setupSesApp(
           healthy: state.failAt !== "health",
           region: "us-east-1",
           compute: {
-            kind: "ecs-fargate",
+            kind: compute,
             status: state.failAt === "health" ? "DEGRADED" : "ACTIVE",
           },
           services: [],
@@ -132,8 +136,23 @@ async function setupSesApp(
     },
   });
 
-  // Mark AWS service resources in state so `requireAwsStoreInUse` knows the app is deployed in SSM.
-  made.engine.resources = ["aws_ecs_service.app", "aws_iam_user.ses_smtp"];
+  // Apply test-specific keys/store/failure injection AFTER initial setup provision finishes.
+  if (options.initialKeys !== undefined) state.keys = [...options.initialKeys];
+  if (options.initialStore !== undefined) {
+    state.store = new Map(Object.entries(options.initialStore));
+  }
+  if (options.failAt !== undefined) state.failAt = options.failAt;
+  state.events.length = 0;
+
+  // Mark AWS service resources in state so `requireAwsStoreInUse` knows where the app stores secrets.
+  made.engine.resources =
+    compute === "ec2-compose"
+      ? ["aws_instance.app", "aws_iam_user.ses_smtp"]
+      : compute === "lambda-web"
+        ? ["aws_lambda_function.app", "aws_iam_user.ses_smtp"]
+        : compute === "lightsail-containers"
+          ? ["aws_lightsail_container_service.app", "aws_iam_user.ses_smtp"]
+          : ["aws_ecs_service.app", "aws_iam_user.ses_smtp"];
 
   const run = { id: 11, runId: 11, htmlUrl: "https://github.com/acme/shop/actions/runs/11" };
   const github = async () => ({
@@ -265,9 +284,83 @@ describe("114 Wave 2 `opscrew rotate email` (T11407)", () => {
     await expect(failHealth.rotate()).rejects.toThrow(/isn't healthy.*still active/i);
     expect(failHealth.state.keys).toHaveLength(2);
 
-    // 5. Failure deleting old key -> reports app already runs with new key
+    // 5. Failure deleting old key after deactivation -> rerun ONLY finishes deleting the old key (L3)
     const failRemove = await setupSesApp({ failAt: "removeOld" });
-    await expect(failRemove.rotate()).rejects.toThrow(/already runs with the new SES SMTP/i);
+    await expect(failRemove.rotate()).rejects.toThrow(/already runs with the new Amazon SES SMTP/i);
+    const activeNewKey = failRemove.state.keys.find((k) => k.status === "Active")?.accessKeyId;
+    const deactivatedOldKey = failRemove.state.keys.find(
+      (k) => k.status === "Inactive",
+    )?.accessKeyId;
+    expect(deactivatedOldKey).toBe(failRemove.key1Id);
+
+    failRemove.state.failAt = undefined;
+    failRemove.state.events.length = 0;
+    await failRemove.rotate();
+    // Must NOT create a new key or re-deploy — ONLY deletes the already-deactivated old key!
+    expect(failRemove.state.events).toEqual([`remove:${failRemove.key1Id}`]);
+    expect(failRemove.state.keys.map((k) => k.accessKeyId)).toEqual([activeNewKey]);
+  });
+
+  it("refuses ses-smtp rotation cleanly on ec2-compose without deleting the live key, while allowing ses-api (B3)", async () => {
+    const ec2Smtp = await setupSesApp({ compute: "ec2-compose", mode: "ses-smtp" });
+    const keysBefore = ec2Smtp.state.keys.map((k) => k.accessKeyId);
+    expect(cloudRotationLine(ec2Smtp.plan, "")).toContain("EC2 + Compose");
+    await expect(ec2Smtp.rotate()).rejects.toMatchObject({
+      message: expect.stringMatching(/EC2 \+ Compose/i),
+      hint: expect.stringMatching(/OPSCREW_APP_ENV/i),
+    });
+    // Live keys are untouched!
+    expect(ec2Smtp.state.keys.map((k) => k.accessKeyId)).toEqual(keysBefore);
+    expect(ec2Smtp.state.events).toEqual([]);
+
+    const ec2Api = await setupSesApp({ compute: "ec2-compose", mode: "ses-api" });
+    const apiResult = await ec2Api.rotate();
+    expect(apiResult.names).toEqual([]);
+    expect(apiResult.summary).toContain("ses-api");
+  });
+
+  it("runs readStatus health check before deleting old key on lambda-web and lightsail-containers too (L2)", async () => {
+    for (const compute of ["lambda-web", "lightsail-containers"] as const) {
+      const unhealthy = await setupSesApp({ compute, failAt: "health" });
+      await expect(unhealthy.rotate()).rejects.toThrow(/isn't healthy.*still active/i);
+      expect(unhealthy.state.events).toContain("health-check");
+      expect(unhealthy.state.keys).toHaveLength(2);
+    }
+  });
+
+  it("labels rerun 'Rotate' (not 'Finish rotating') and cleans up orphan key after a hard crash between create and store (L3)", async () => {
+    const liveKeyId = fakeSecret("aws-access-key-id", "l3-live");
+    const orphanKeyId = fakeSecret("aws-access-key-id", "l3-orphan");
+    const setup = await setupSesApp({
+      initialKeys: [
+        { accessKeyId: liveKeyId, status: "Active", createdAt: "2026-12-01T00:00:00Z" },
+        { accessKeyId: orphanKeyId, status: "Active", createdAt: "2026-12-29T00:00:00Z" },
+      ],
+      initialStore: { SMTP_USER: liveKeyId, SMTP_PASS: "Blive-pass" },
+    });
+    // Simulate a SIGKILL after keyApi.create() before writeManagedSecrets():
+    await mkdir(setup.deps.paths.projectHomeDir, { recursive: true });
+    await writeFile(
+      join(setup.deps.paths.projectHomeDir, "pending_email_rotation.json"),
+      JSON.stringify({
+        userName: "opscrew-shop-prod-ses-smtp",
+        newKeyId: orphanKeyId,
+        oldKeyIds: [liveKeyId],
+        phase: "created",
+      }),
+    );
+
+    const asked = (setup.deps.approvalHandler as ScriptedApprovalHandler).requests;
+    const beforeCount = asked.length;
+    await setup.rotate();
+    const approval = asked[beforeCount];
+    expect(approval?.title).toMatch(/^Rotate Amazon SES SMTP credentials/);
+    expect(approval?.title).not.toContain("Finish rotating");
+    // Deleted orphanKeyId first, then created fresh key, wrote, deployed, health-checked, removed liveKeyId
+    expect(setup.state.events[0]).toBe(`remove:${orphanKeyId}`);
+    expect(setup.state.keys).toHaveLength(1);
+    expect(setup.state.keys[0]?.accessKeyId).not.toBe(liveKeyId);
+    expect(setup.state.keys[0]?.accessKeyId).not.toBe(orphanKeyId);
   });
 
   it("refuses when 2 active keys exist and neither matches the stored SMTP_USER", async () => {

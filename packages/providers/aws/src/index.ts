@@ -176,6 +176,7 @@ export const AWS_MANAGED_PROVIDER: ManagedCloudProviderDefinition = {
       ...(input.runsWorkers === undefined ? {} : { runsWorkers: input.runsWorkers }),
       ...(input.wafCustomRules === false ? { wafCustomRules: false } : {}),
       ...(input.appBucket === undefined ? {} : { appBucket: input.appBucket }),
+      ...(input.externalEmailConfigured === true ? { externalEmailConfigured: true } : {}),
     });
     return {
       target: res.target,
@@ -258,6 +259,7 @@ export const AWS_MANAGED_PROVIDER: ManagedCloudProviderDefinition = {
       ...(input.stateResources === undefined ? {} : { stateResources: input.stateResources }),
       ...(input.deployedDatabase === undefined ? {} : { deployedDatabase: input.deployedDatabase }),
       ...(input.existingEmailIdentity === true ? { existingEmailIdentity: true } : {}),
+      ...(input.skipDmarcRecord === true ? { skipDmarcRecord: true } : {}),
     });
   },
   renderWorkflow: (input) =>

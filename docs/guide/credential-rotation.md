@@ -165,13 +165,17 @@ hash-bound approval, and then narrows the server to the new token only.
 
 For an app on [AWS](aws.md#transactional-email-with-amazon-ses) using Amazon SES:
 
-- **`ses-smtp`:** `npx opscrew rotate email` performs a hash-approved, zero-downtime dual-key swap
-  on the dedicated SES SMTP IAM user (`aws_iam_user.ses_smtp`) within AWS IAM's 2-access-key limit:
-  it removes any stale inactive key first, creates key #2, derives the regional SigV4 HMAC-SHA256
-  SMTP password, writes `SMTP_USER` and `SMTP_PASS` to your AWS secret store (never into Terraform
-  state), triggers a deploy, verifies app health, and only then deactivates and deletes key #1. If
-  the deploy or health check fails, key #1 stays active so outbound email keeps working, and running
-  `npx opscrew rotate email` again resumes cleanly without creating a third key.
+- **`ses-smtp`:** on ECS, Lambda, and Lightsail, `npx opscrew rotate email` performs a
+  hash-approved, zero-downtime dual-key swap on the dedicated SES SMTP IAM user
+  (`aws_iam_user.ses_smtp`) within AWS IAM's 2-access-key limit: it removes any stale inactive or
+  orphaned key first, creates key #2, derives the regional SigV4 HMAC-SHA256 SMTP password, writes
+  `SMTP_USER` and `SMTP_PASS` to your AWS secret store (never into Terraform state), triggers a
+  deploy, verifies app health, and only then deactivates and deletes key #1. If interrupted at any
+  step, key #1 stays active (or already-deactivated key deletion completes without starting a new
+  rotation) when you run `npx opscrew rotate email` again. On `ec2-compose`, `OPSCREW_APP_ENV` is
+  stored in GitHub Secrets rather than SSM/Secrets Manager, so `opscrew rotate email` refuses
+  `ses-smtp` cleanly instead of deleting the live key (use `ses-api` for automatic IAM-role
+  rotation, or delete the old key in AWS IAM and re-run `npx opscrew provision` + deploy).
 - **`ses-api`:** uses the app's IAM role with zero static SMTP keys; `npx opscrew rotate email`
   reports that AWS rotates short-lived role credentials automatically.
 

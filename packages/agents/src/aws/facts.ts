@@ -103,8 +103,16 @@ export const AWS_FACTS: CloudFacts = {
   managedEmail: (target) => {
     if (target.provider !== "aws") return undefined;
     const service = target.components.email?.service;
-    return service !== undefined && isAwsSesEmailService(service)
-      ? { service, displayName: "Amazon SES" }
-      : undefined;
+    if (service === undefined || !isAwsSesEmailService(service)) return undefined;
+    const api = service === "ses-api";
+    return {
+      service,
+      displayName: "Amazon SES",
+      mode: api ? "api" : "smtp",
+      envNames: api
+        ? ["SES_REGION", "MAIL_FROM"]
+        : ["SMTP_HOST", "SMTP_PORT", "SMTP_USER", "SMTP_PASS", "MAIL_FROM"],
+      autoRotates: api,
+    };
   },
 };

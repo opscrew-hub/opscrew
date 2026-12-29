@@ -801,6 +801,21 @@ export interface ManagedCloudConnector {
     readonly region: string;
     readonly userName: string;
   }): ManagedCloudEmailSmtpKeys;
+  /**
+   * Lists existing DNS resource records in the cloud's own DNS zone (such as Amazon Route 53) for
+   * pre-flight email DNS conflict checks (MAIL FROM and `_dmarc`). Read-only. Optional.
+   */
+  listEmailDnsRecords?(input: {
+    readonly region: string;
+    readonly zoneName: string;
+    readonly names: readonly string[];
+  }): Promise<
+    readonly {
+      readonly name: string;
+      readonly type: string;
+      readonly values: readonly string[];
+    }[]
+  >;
 }
 
 /** An app's file bucket as its cloud shows it. What the cloud didn't say is absent. */
@@ -1151,6 +1166,12 @@ export interface ManagedCloudProviderDefinition {
      * Absent: the design has none. A provider that makes none ignores it.
      */
     readonly appBucket?: ManagedCloudAppBucket;
+    /**
+     * True when the user has already configured an external outbound email provider value (for
+     * example a non-AWS `SMTP_HOST` value in the environment or recorded values), so design skips
+     * adding managed transactional email. Optional.
+     */
+    readonly externalEmailConfigured?: boolean;
   }) => {
     readonly target: unknown;
     readonly estimatedMonthlyUsd: number;
@@ -1326,6 +1347,11 @@ export interface ManagedCloudProviderDefinition {
      * reads it via a `data` source instead of managing or destroying it (Feature 114, D2.7).
      */
     readonly existingEmailIdentity?: boolean;
+    /**
+     * When true, `_dmarc.<domain>` already exists in Route 53 outside this state, so HCL omits
+     * `aws_route53_record.ses_dmarc` instead of failing `tofu apply` on conflict.
+     */
+    readonly skipDmarcRecord?: boolean;
   }) => readonly ManagedCloudRenderedFile[];
   /** Pure keyless OIDC GitHub Actions deploy workflow renderer. */
   readonly renderWorkflow?: (input: {

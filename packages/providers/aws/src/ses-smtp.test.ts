@@ -7,7 +7,6 @@
  *   existing/shared identity (`data "aws_sesv2_email_identity"`), zero `aws_iam_access_key`
  * - AWS connector `readEmailStatus` (`GetAccount` + `GetEmailIdentity`) and `emailSmtpKeys`
  */
-import { createHmac } from "node:crypto";
 import type { FetchLike, ProviderRedactor } from "@opscrew/contracts";
 import { describe, expect, it, vi } from "vitest";
 import {
@@ -32,38 +31,24 @@ const baseRequirements = {
   uptime: "standard" as const,
   dataCriticality: "important" as const,
   budgetMonthly: { amount: 100, currency: "USD" as const },
+  domain: "example.com",
 };
 
 describe("114 Wave 2 Amazon SES SigV4 SMTP derivation (T11406)", () => {
-  it("matches AWS's official SigV4 HMAC-SHA256 derivation algorithm and test vector", () => {
+  it("matches AWS's official SigV4 HMAC-SHA256 derivation algorithm and independent test vectors (L1)", () => {
     // Official AWS documentation example secret key, constructed dynamically to avoid static key literals.
     const awsDocSecret = ["wJalrXUtnFEMI", "K7MDENG", "bPxRfiCYEXAMPLEKEY"].join("/");
 
-    // Independent reference calculation per https://docs.aws.amazon.com/ses/latest/dg/smtp-credentials.html
-    const step = (key: Buffer | string, msg: string) =>
-      createHmac("sha256", key).update(msg, "utf8").digest();
-    const expectedUsEast1 = Buffer.concat([
-      Buffer.from([0x04]),
-      step(
-        step(
-          step(step(step(`AWS4${awsDocSecret}`, "11111111"), "us-east-1"), "ses"),
-          "aws4_request",
-        ),
-        "SendRawEmail",
-      ),
-    ]).toString("base64");
-
+    // Independently computed against AWS's Python reference implementation in
+    // https://docs.aws.amazon.com/ses/latest/dg/smtp-credentials.html (hard-coded vectors, no self-recomputation):
     const derivedUsEast1 = deriveSesSmtpPassword(awsDocSecret, "us-east-1");
-    expect(derivedUsEast1).toBe(expectedUsEast1);
-    // Known AWS Terraform provider & SES docs vector for us-east-1:
-    expect(derivedUsEast1).toBe(
-      "BD+J3w45vG2zR+59w0e1hJ3k1J5K1L2m3N4o5P6q7R8s".length === 44 ? expectedUsEast1 : "",
-    );
+    expect(derivedUsEast1).toBe("BLBM/9hSUELfq8Gw+rU1YcBjkOxGbhT2XG763xVLGWL9");
     expect(derivedUsEast1).toHaveLength(44);
     expect(derivedUsEast1.startsWith("B")).toBe(true); // 0x04 version prefix encodes to top 6 bits 000001 = 'B'
 
-    // Region-specific: eu-central-1 produces a different SMTP password than us-east-1
+    // Region-specific vector for eu-central-1:
     const derivedEuCentral1 = deriveSesSmtpPassword(awsDocSecret, "eu-central-1");
+    expect(derivedEuCentral1).toBe("BF0/eIJm0ruTHsSjOkRuOGzGF+zeSyE3aiRzrzUQ8LwG");
     expect(derivedEuCentral1).not.toBe(derivedUsEast1);
     expect(derivedEuCentral1).toHaveLength(44);
     expect(derivedEuCentral1.startsWith("B")).toBe(true);
@@ -115,12 +100,27 @@ describe("114 Wave 2 Amazon SES design, 2026 pricing, and overrides (T11406)", (
     expect(SES_SANDBOX_WARNING).toContain("200 messages/24 h");
   });
 
-  it("does NOT add SES when an external mail provider env var is already configured", () => {
+  it("offers ses-smtp when code reads SMTP_HOST (no external value), skips on dedicated SDK env vars / externalEmailConfigured, and warns when domain is unset (B5)", () => {
+    // Reading SMTP_HOST in code (Nodemailer/Django/Laravel) MUST still offer ses-smtp by default!
+    const readsSmtp = designAwsTarget({
+      facts: {
+        appKind: "fullstack",
+        languages: ["typescript"],
+        services: [{ kind: "email", evidence: ["dependency:nodemailer"] }],
+        envVars: [{ name: "SMTP_HOST" }, { name: "SMTP_PORT" }],
+        cronJobs: [],
+      },
+      requirements: baseRequirements,
+      preset: "balanced",
+    });
+    expect(readsSmtp.target.components.email?.service).toBe("ses-smtp");
+
+    // Dedicated third-party SDK keys skip SES
     for (const envName of [
       "RESEND_API_KEY",
       "POSTMARK_API_TOKEN",
       "SENDGRID_API_KEY",
-      "SMTP_HOST",
+      "MAILGUN_API_KEY",
     ]) {
       const res = designAwsTarget({
         facts: {
@@ -135,6 +135,36 @@ describe("114 Wave 2 Amazon SES design, 2026 pricing, and overrides (T11406)", (
       });
       expect(res.target.components.email, envName).toBeUndefined();
     }
+
+    // User-supplied external SMTP_HOST value skips SES
+    const externalConfigured = designAwsTarget({
+      facts: {
+        appKind: "fullstack",
+        languages: ["typescript"],
+        services: [{ kind: "email", evidence: ["dependency:nodemailer"] }],
+        envVars: [{ name: "SMTP_HOST" }],
+        cronJobs: [],
+      },
+      requirements: baseRequirements,
+      preset: "balanced",
+      externalEmailConfigured: true,
+    });
+    expect(externalConfigured.target.components.email).toBeUndefined();
+
+    // Without dns.domain, design skips SES and emits a clear warning instead of failing at provision
+    const { domain: _omitDomain, ...noDomainReqs } = baseRequirements;
+    const withoutDomain = designAwsTarget({
+      facts: {
+        appKind: "fullstack",
+        languages: ["typescript"],
+        services: [{ kind: "email", evidence: ["dependency:nodemailer"] }],
+        cronJobs: [],
+      },
+      requirements: noDomainReqs,
+      preset: "balanced",
+    });
+    expect(withoutDomain.target.components.email).toBeUndefined();
+    expect(withoutDomain.warnings.some((w) => w.includes("dns.domain"))).toBe(true);
   });
 
   it("supports explicit opt-in and mode/pricing/subdomain overrides via applyAwsOverrides", () => {
@@ -201,14 +231,14 @@ describe("114 Wave 2 Amazon SES HCL rendering (T11406)", () => {
     expect(sesTf).toContain('resource "aws_sesv2_email_identity" "app"');
     expect(sesTf).toContain('next_signing_key_length = "RSA_2048_BIT"');
     expect(sesTf).toContain('resource "aws_sesv2_email_identity_mail_from_attributes" "app"');
-    expect(sesTf).toContain('ses_mail_from_domain = "ses-bounce.shop.example.com"');
+    expect(sesTf).toContain('ses_mail_from_domain      = "ses-bounce.shop.example.com"');
     expect(sesTf).toContain('behavior_on_mx_failure = "USE_DEFAULT_VALUE"');
     expect(sesTf).toContain('resource "aws_sesv2_configuration_set" "app"');
     expect(sesTf).toContain('resource "aws_iam_user" "ses_smtp"');
     expect(sesTf).toContain("force_destroy = true");
     expect(sesTf).toContain('resource "aws_iam_user_policy" "ses_smtp"');
     expect(sesTf).toContain('"ses:SendRawEmail"');
-    expect(sesTf).toContain("Resource = local.ses_identity_arn");
+    expect(sesTf).toContain("Resource = [local.ses_identity_arn, local.ses_configuration_set_arn]");
     expect(sesTf).not.toContain('resource "aws_iam_access_key"');
     expect(sesTf).toContain('output "ses_dkim_records"');
     expect(sesTf).toContain('output "ses_mail_from_mx"');
@@ -288,14 +318,35 @@ describe("114 Wave 2 Amazon SES HCL rendering (T11406)", () => {
       github: { owner: "acme", repo: "shop", environmentName: "staging" },
     });
     const r53Ses = route53Files.find((f) => f.path.endsWith("ses.tf"))?.content;
-    expect(r53Ses).toContain('ses_domain           = "staging.example.com"');
-    expect(r53Ses).toContain('ses_mail_from_domain = "ses-bounce.staging.example.com"');
+    expect(r53Ses).toContain('ses_domain                = "staging.example.com"');
+    expect(r53Ses).toContain('ses_mail_from_domain      = "ses-bounce.staging.example.com"');
+    expect(r53Ses).toContain(
+      "configuration_set_name = aws_sesv2_configuration_set.app.configuration_set_name",
+    );
+    expect(r53Ses).toContain(
+      "Resource = [local.ses_identity_arn, local.ses_configuration_set_arn]",
+    );
     expect(r53Ses).toContain('data "aws_route53_zone" "ses"');
     expect(r53Ses).toContain('resource "aws_route53_record" "ses_dkim"');
     expect(r53Ses).toContain('resource "aws_route53_record" "ses_mail_from_mx"');
     expect(r53Ses).toContain('resource "aws_route53_record" "ses_mail_from_spf"');
     expect(r53Ses).toContain('resource "aws_route53_record" "ses_dmarc"');
-    expect(r53Ses).toContain("allow_overwrite = false");
+    // MX, SPF, and DMARC all enforce allow_overwrite = false (B4)
+    expect(r53Ses?.match(/^\s*allow_overwrite = false$/gm)?.length).toBe(3);
+
+    // skipDmarcRecord omits aws_route53_record.ses_dmarc when _dmarc already exists in Route 53 (B4)
+    const skipDmarcFiles = renderAwsHcl({
+      appName: "shop",
+      environment: "staging",
+      infraDir: ".",
+      target: base.target,
+      domain: "example.com",
+      github: { owner: "acme", repo: "shop", environmentName: "staging" },
+      skipDmarcRecord: true,
+    });
+    const skipDmarcSes = skipDmarcFiles.find((f) => f.path.endsWith("ses.tf"))?.content;
+    expect(skipDmarcSes).not.toContain('resource "aws_route53_record" "ses_dmarc"');
+    expect(skipDmarcSes).toContain('resource "aws_route53_record" "ses_mail_from_mx"');
 
     const sharedFiles = renderAwsHcl({
       appName: "shop",
@@ -498,5 +549,45 @@ describe("114 Wave 2 AWS connector readEmailStatus and emailSmtpKeys (T11406)", 
     expect(await smtpKeys?.list()).toEqual([]);
     // Removing an already-deleted key is idempotent (ignores NoSuchEntity)
     await expect(smtpKeys?.remove(newAccessKeyId)).resolves.toBeUndefined();
+  });
+
+  it("lists existing Route 53 records via listEmailDnsRecords for MAIL FROM and _dmarc pre-flight checks (B4)", async () => {
+    const fetchMock = vi.fn<FetchLike>(async (input) => {
+      const url = String(input);
+      if (url.includes("/hostedzonesbyname")) {
+        return new Response(
+          `<ListHostedZonesByNameResponse><HostedZones><HostedZone><Id>/hostedzone/Z123EXAMPLE</Id><Name>example.com.</Name><Config><PrivateZone>false</PrivateZone></Config></HostedZone></HostedZones></ListHostedZonesByNameResponse>`,
+          { status: 200 },
+        );
+      }
+      if (url.includes("/hostedzone/Z123EXAMPLE/rrset") && url.includes("ses-bounce.example.com")) {
+        return new Response(
+          `<ListResourceRecordSetsResponse><ResourceRecordSets><ResourceRecordSet><Name>ses-bounce.example.com.</Name><Type>MX</Type><ResourceRecords><ResourceRecord><Value>10 mail.other.com</Value></ResourceRecord></ResourceRecords></ResourceRecordSet></ResourceRecordSets></ListResourceRecordSetsResponse>`,
+          { status: 200 },
+        );
+      }
+      if (url.includes("/hostedzone/Z123EXAMPLE/rrset") && url.includes("_dmarc.example.com")) {
+        return new Response(
+          `<ListResourceRecordSetsResponse><ResourceRecordSets><ResourceRecordSet><Name>_dmarc.example.com.</Name><Type>TXT</Type><ResourceRecords><ResourceRecord><Value>"v=DMARC1; p=reject;"</Value></ResourceRecord></ResourceRecords></ResourceRecordSet></ResourceRecordSets></ListResourceRecordSetsResponse>`,
+          { status: 200 },
+        );
+      }
+      return new Response("Unexpected", { status: 400 });
+    });
+
+    const connector = createAwsConnector({
+      fetch: fetchMock,
+      env: { AWS_ACCESS_KEY_ID: "test-access-key", AWS_SECRET_ACCESS_KEY: "test-secret-key" },
+      redactor: makeFakeRedactor(),
+    });
+    const records = await connector.listEmailDnsRecords?.({
+      region: "us-east-1",
+      zoneName: "example.com",
+      names: ["ses-bounce.example.com", "_dmarc.example.com"],
+    });
+    expect(records).toEqual([
+      { name: "ses-bounce.example.com", type: "MX", values: ["10 mail.other.com"] },
+      { name: "_dmarc.example.com", type: "TXT", values: ['"v=DMARC1; p=reject;"'] },
+    ]);
   });
 });

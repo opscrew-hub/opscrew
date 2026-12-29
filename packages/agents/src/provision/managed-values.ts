@@ -25,6 +25,7 @@ import {
   type ProjectFacts,
   readOptionalArtifact,
 } from "@opscrew/plan-schema";
+import { cloudFacts } from "../clouds/facts";
 import type { PhaseDeps } from "../context";
 import { managedAppEnv } from "../design/managed-php";
 import { isServersAddress } from "../network/allocate";
@@ -489,14 +490,11 @@ export async function gatherManagedValues(
   // The bucket's key: `gcp/file-key.ts` makes and writes it, and this computer never keeps it.
   const key = storageKeyVariables(plan);
   const keyNames = new Set([...(key?.ids ?? []), ...(key?.secrets ?? [])]);
-  // Out-of-band managed email variables (e.g., AWS SES `SMTP_*`, `MAIL_FROM`, `SES_REGION`) are
+  // Out-of-band managed email variables (declared per cloud in `CloudFacts.managedEmail`) are
   // derived and written directly to the secret store after apply, never prompted from the user.
-  const emailManagedNames =
-    managed.email?.mode === "smtp"
-      ? ["SMTP_HOST", "SMTP_PORT", "SMTP_USER", "SMTP_PASS", "MAIL_FROM"]
-      : managed.email?.mode === "api"
-        ? ["SES_REGION", "MAIL_FROM"]
-        : [];
+  const emailManagedNames = isManagedCloudTarget(plan.target)
+    ? (cloudFacts(plan.target.provider).managedEmail(plan.target)?.envNames ?? [])
+    : [];
   const emailNames = new Set(
     emailManagedNames.filter((name) => plan.app.env.some((v) => v.name === name)),
   );
@@ -1706,6 +1704,8 @@ export interface ManagedStore {
   writes: (
     values: readonly ManagedValue[],
   ) => readonly ManagedCloudSecretWrite[] | Promise<readonly ManagedCloudSecretWrite[]>;
+  /** Reads a single stored value by environment variable name, if readable from this cloud's store. */
+  readValue?: (name: string) => Promise<string | undefined>;
   /**
    * Optional hook for databases with a separate migration/owner login (e.g. `ec2-ebs-postgres`
    * ADR 0037 `app_owner` for `app.releaseCommand`, B8): sets the owner role's password and writes

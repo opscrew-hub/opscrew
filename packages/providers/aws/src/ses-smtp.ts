@@ -41,13 +41,17 @@ export const SES_ATTACHMENTS_PER_GB_USD = 0.12 as const;
 /** Standard Amazon SES SMTP STARTTLS port (mandatory TLS; EC2 throttles port 25). */
 export const SES_SMTP_PORT = 587 as const;
 
-/** Environment variable names indicating the user already configured an external mail provider. */
+/**
+ * Dedicated third-party email SDK env vars whose presence in app code indicates the app already
+ * integrates a specific external email service. Generic `SMTP_HOST` is intentionally excluded here
+ * because Nodemailer/Django/Laravel/Rails apps read `SMTP_HOST` to connect to Amazon SES itself;
+ * an already-configured external `SMTP_HOST` value is checked separately via `externalEmailConfigured`.
+ */
 export const EXTERNAL_EMAIL_ENV_VARS: readonly string[] = [
   "RESEND_API_KEY",
   "POSTMARK_API_TOKEN",
   "SENDGRID_API_KEY",
   "MAILGUN_API_KEY",
-  "SMTP_HOST",
 ];
 
 /** Plain-English SES Sandbox warning displayed at design, provision, status, and verify. */

@@ -80,9 +80,10 @@ data "aws_sesv2_email_identity" "app" {
   email_identity = local.ses_domain
 }
 `
-    : `# Amazon SESv2 domain identity with Easy DKIM (2048-bit RSA keys).
+    : `# Amazon SESv2 domain identity with Easy DKIM (2048-bit RSA keys) attached to the app's configuration set.
 resource "aws_sesv2_email_identity" "app" {
-  email_identity = local.ses_domain
+  email_identity         = local.ses_domain
+  configuration_set_name = aws_sesv2_configuration_set.app.configuration_set_name
 
   dkim_signing_attributes {
     next_signing_key_length = "RSA_2048_BIT"
@@ -102,6 +103,10 @@ resource "aws_sesv2_email_identity_mail_from_attributes" "app" {
   behavior_on_mx_failure = "${hclString(ses.behaviorOnMxFailure)}"
 }
 `;
+
+  const iamDepends = existing
+    ? "\n\n  depends_on = [aws_sesv2_configuration_set.app]"
+    : "\n\n  depends_on = [aws_sesv2_email_identity.app, aws_sesv2_configuration_set.app]";
 
   const iamBlock =
     ses.mode === "smtp"
@@ -124,13 +129,13 @@ resource "aws_iam_user_policy" "ses_smtp" {
         Sid      = "SesSendRawEmail"
         Effect   = "Allow"
         Action   = ["ses:SendRawEmail"]
-        Resource = local.ses_identity_arn
+        Resource = [local.ses_identity_arn, local.ses_configuration_set_arn]
       }
     ]
-  })${existing ? "" : "\n\n  depends_on = [aws_sesv2_email_identity.app]"}
+  })${iamDepends}
 }
 `
-      : `# Zero-secret IAM role policy for SESv2 HTTPS API sending, scoped strictly to this domain identity ARN.
+      : `# Zero-secret IAM role policy for SESv2 HTTPS API sending, scoped strictly to this domain identity and configuration set.
 resource "aws_iam_role_policy" "app_ses" {
   name = "opscrew-\${var.app_name}-\${var.environment}-ses-api"
   role = aws_iam_role.${appRole(ctx.target)}.id
@@ -142,18 +147,18 @@ resource "aws_iam_role_policy" "app_ses" {
         Sid      = "SesApiSend"
         Effect   = "Allow"
         Action   = ["ses:SendEmail", "ses:SendRawEmail"]
-        Resource = local.ses_identity_arn
+        Resource = [local.ses_identity_arn, local.ses_configuration_set_arn]
       }
     ]
-  })${existing ? "" : "\n\n  depends_on = [aws_sesv2_email_identity.app]"}
+  })${iamDepends}
 }
 `;
 
   const dmarcRecord =
-    ses.dmarcPolicy === "off"
+    ses.dmarcPolicy === "off" || ctx.skipDmarcRecord === true
       ? ""
       : `
-# Non-destructive DMARC policy (allow_overwrite = false prevents clobbering an existing user DMARC policy).
+# Non-destructive DMARC policy (omitted automatically when _dmarc already exists in Route 53).
 resource "aws_route53_record" "ses_dmarc" {
   zone_id         = data.aws_route53_zone.ses.zone_id
   name            = "_dmarc.\${local.ses_domain}"
@@ -191,17 +196,17 @@ resource "aws_route53_record" "ses_mail_from_mx" {
   type            = "MX"
   ttl             = 300
   records         = ["10 feedback-smtp.\${var.aws_region}.amazonses.com"]
-  allow_overwrite = true
+  allow_overwrite = false
 }
 
-# SPF TXT record authorizing Amazon SES on the custom MAIL FROM subdomain.
+# SPF TXT record authorizing Amazon SES on the custom MAIL FROM subdomain (allow_overwrite = false protects existing TXT records).
 resource "aws_route53_record" "ses_mail_from_spf" {
   zone_id         = data.aws_route53_zone.ses.zone_id
   name            = local.ses_mail_from_domain
   type            = "TXT"
   ttl             = 300
   records         = ["v=spf1 include:amazonses.com ~all"]
-  allow_overwrite = true
+  allow_overwrite = false
 }
 ${dmarcRecord}`
       : "";
@@ -233,9 +238,10 @@ output "ses_region" {
 
   return `# Amazon SES outbound transactional email (${ses.service}, Feature 114 Wave 2).
 locals {
-  ses_domain           = "${hclString(identityDomain)}"
-  ses_mail_from_domain = "${hclString(mailFromDomain)}"
-  ses_identity_arn     = "arn:\${local.partition}:ses:\${var.aws_region}:\${local.account_id}:identity/\${local.ses_domain}"
+  ses_domain                = "${hclString(identityDomain)}"
+  ses_mail_from_domain      = "${hclString(mailFromDomain)}"
+  ses_identity_arn          = "arn:\${local.partition}:ses:\${var.aws_region}:\${local.account_id}:identity/\${local.ses_domain}"
+  ses_configuration_set_arn = "arn:\${local.partition}:ses:\${var.aws_region}:\${local.account_id}:configuration-set/opscrew-\${var.app_name}-\${var.environment}"
 }
 
 ${identityBlock}

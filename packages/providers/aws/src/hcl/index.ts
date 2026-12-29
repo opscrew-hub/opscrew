@@ -280,6 +280,11 @@ export interface RenderAwsHclContext {
    * reads it via a `data` source instead of managing or destroying it (Feature 114, D2.7).
    */
   readonly existingEmailIdentity?: boolean;
+  /**
+   * When true, `_dmarc.<domain>` already exists in Route 53 outside this state, so `ses.tf`
+   * omits `aws_route53_record.ses_dmarc` to avoid clobbering or failing `tofu apply` (B4).
+   */
+  readonly skipDmarcRecord?: boolean;
 }
 
 /** Builds the exact, wildcard-free GitHub OIDC `sub` claim (research R4). */

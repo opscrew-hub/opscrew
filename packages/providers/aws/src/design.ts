@@ -51,7 +51,7 @@ export interface DesignAwsInput {
   readonly requirements: Pick<
     Requirements,
     "region" | "expectedMonthlyUsers" | "uptime" | "dataCriticality" | "budgetMonthly"
-  >;
+  > & { readonly domain?: string };
   readonly preset?: AwsPreset;
   readonly pins?: AwsPins;
   readonly computeOverride?: AwsComputeKind;
@@ -64,6 +64,11 @@ export interface DesignAwsInput {
   readonly wafCustomRules?: boolean;
   /** The bucket to make for the app's files, and let it into (feature 109). Absent: none. */
   readonly appBucket?: ManagedCloudAppBucket;
+  /**
+   * True when the user already supplied a non-AWS outbound mail configuration value (e.g. a
+   * third-party `SMTP_HOST` value in the environment or recorded values), so design skips SES.
+   */
+  readonly externalEmailConfigured?: boolean;
 }
 
 export interface DesignAwsResult {
@@ -590,16 +595,28 @@ export function designAwsTarget(input: DesignAwsInput): DesignAwsResult {
     components.storage = awsBucketDecision(input.appBucket, region);
   }
 
-  // Wave 2 (FR-11411): offer Amazon SES (`ses-smtp` default) when `@opscrew/detect` finds `email`
-  // and no external mail provider env var (RESEND_API_KEY, POSTMARK_API_TOKEN, SENDGRID_API_KEY,
-  // MAILGUN_API_KEY, SMTP_HOST) is already configured by the user.
+  // Wave 2 (FR-11411, B5): offer Amazon SES (`ses-smtp` default) when `@opscrew/detect` finds
+  // `email`, no dedicated third-party mail SDK or user-supplied external `SMTP_HOST` value is
+  // configured, and `dns.domain` is set (SES requires a verified domain for DKIM & MAIL FROM).
   const detectedEnvNames = (input.facts.envVars ?? []).map((v) => v.name);
-  if (detectedServices.includes("email") && !hasExternalEmailProvider(detectedEnvNames)) {
-    components.email = buildSesDecision({
-      service: "ses-smtp",
-      compute,
-      expectedMonthlyUsers: input.requirements.expectedMonthlyUsers,
-    });
+  const hasDomain =
+    typeof input.requirements.domain === "string" && input.requirements.domain.trim() !== "";
+  if (
+    detectedServices.includes("email") &&
+    !hasExternalEmailProvider(detectedEnvNames) &&
+    input.externalEmailConfigured !== true
+  ) {
+    if (hasDomain) {
+      components.email = buildSesDecision({
+        service: "ses-smtp",
+        compute,
+        expectedMonthlyUsers: input.requirements.expectedMonthlyUsers,
+      });
+    } else {
+      warnings.push(
+        "Detected transactional email in this app, but no domain (dns.domain) is set yet — Amazon SES requires a domain for DKIM and MAIL FROM verification. Set a domain in opscrew/requirements.yaml or opscrew/plan.yaml and re-run `opscrew design` to enable Amazon SES, or configure your own mail provider.",
+      );
+    }
   }
 
   const useSecretsManager = preset === "production-ha";

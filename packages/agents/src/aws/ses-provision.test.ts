@@ -489,4 +489,344 @@ describe("114 Wave 2 Amazon SES design & provision orchestration (T11406)", () =
     // Existing user DMARC untouched
     expect(created.some((r) => r.name.startsWith("_dmarc."))).toBe(false);
   });
+
+  it("preserves ses-smtp credentials on ec2-compose re-provision (apply and no-change paths) without creating a second key (B2)", async () => {
+    const { deps } = await makeWorkspace();
+    const designed = await runAwsDesign(deps, {
+      facts: emailAppFacts,
+      requirements: { ...baseRequirements, dnsProvider: "none" },
+      optionId: "aws-lean",
+      setFlags: ["compute.service=ec2-compose"],
+      allowWorkspaceFallback: true,
+    });
+
+    const keyId = fakeSecret("aws-access-key-id", "ec2-ses-key-1");
+    const smtpPass = `B${fakeSecret("aws-secret-access-key", "ec2-ses-pass-1").slice(0, 43)}`;
+    const keys: { accessKeyId: string; status: "Active" | "Inactive" }[] = [];
+    let createCount = 0;
+
+    const connector: ManagedCloudConnector = {
+      verifyCredentials: async () => ({ ok: true, accountId: "123456789012" }),
+      readStatus: async () => ({
+        healthy: true,
+        region: "us-east-1",
+        compute: { kind: "ec2-compose", status: "ACTIVE" },
+        services: [],
+      }),
+      readLogs: async () => [],
+      writeSecrets: async () => ({ written: [] }),
+      listSnapshots: async () => [],
+      takeSnapshot: async () => {
+        throw new Error("not used");
+      },
+      readEmailStatus: async () => ({
+        domain: "mailer.example.com",
+        productionAccess: true,
+        identityExists: false,
+        verifiedForSending: false,
+      }),
+      emailSmtpKeys: () => ({
+        list: async () => [...keys],
+        create: async () => {
+          createCount += 1;
+          keys.push({ accessKeyId: keyId, status: "Active" });
+          return { accessKeyId: keyId, smtpPassword: smtpPass };
+        },
+        remove: async (id) => {
+          const idx = keys.findIndex((k) => k.accessKeyId === id);
+          if (idx >= 0) keys.splice(idx, 1);
+        },
+      }),
+    };
+
+    const outputs = {
+      app_endpoint: "203.0.113.10",
+      server_host: "203.0.113.10",
+      ses_mode: "smtp",
+      ses_domain: "mailer.example.com",
+      ses_smtp_host: "email-smtp.us-east-1.amazonaws.com",
+      ses_smtp_port: 587,
+      ses_smtp_user_name: "opscrew-mailer-prod-ses-smtp",
+    };
+
+    const valueServices = {};
+
+    // First provision creates key #1 and returns SMTP_* in appEnvironment
+    const first = await runAwsProvision(deps, {
+      engine: makeFakeEngine(outputs),
+      githubRepo: "acme/mailer",
+      plan: designed.plan,
+      connector,
+      valueServices,
+      allowWorkspaceFallback: true,
+    });
+    expect(first.applied).toBe(true);
+    expect(createCount).toBe(1);
+    expect(first.appEnvironment?.appEnv).toContain(`SMTP_USER=${keyId}`);
+    expect(first.appEnvironment?.appEnv).toContain(`SMTP_PASS=${smtpPass}`);
+
+    // Second provision with ZERO infra changes (early-return path) MUST keep SMTP_USER/SMTP_PASS and NOT create a second key!
+    const noChangeEngine: IacEngine = {
+      ...makeFakeEngine(outputs),
+      plan: async (_dir: string, planFile: string) =>
+        ({
+          planFile,
+          planHash: "b".repeat(64),
+          counts: { create: 0, update: 0, delete: 0, replace: 0 },
+          hasDestroy: false,
+          changes: [],
+          planJson: { resource_changes: [] },
+        }) as unknown as PlanSummary,
+      stateResources: async () => ["aws_instance.app", "aws_iam_user.ses_smtp"],
+    };
+    const second = await runAwsProvision(deps, {
+      engine: noChangeEngine,
+      githubRepo: "acme/mailer",
+      plan: designed.plan,
+      connector,
+      valueServices,
+      allowWorkspaceFallback: true,
+    });
+    expect(second.applied).toBe(false);
+    expect(createCount).toBe(1);
+    expect(second.appEnvironment?.appEnv).toContain(`SMTP_USER=${keyId}`);
+    expect(second.appEnvironment?.appEnv).toContain(`SMTP_PASS=${smtpPass}`);
+    expect(second.appEnvironment?.names).toEqual(
+      expect.arrayContaining(["SMTP_HOST", "SMTP_PORT", "SMTP_USER", "SMTP_PASS", "MAIL_FROM"]),
+    );
+  });
+
+  it("deletes newly created IAM access key if secret-store write fails and recovers on rerun (B2)", async () => {
+    const { deps } = await makeWorkspace();
+    const designed = await runAwsDesign(deps, {
+      facts: emailAppFacts,
+      requirements: { ...baseRequirements, dnsProvider: "none" },
+      optionId: "aws-balanced",
+      allowWorkspaceFallback: true,
+    });
+
+    const keys: { accessKeyId: string; status: "Active" | "Inactive" }[] = [];
+    const store = new Map<string, string>();
+    let seq = 1;
+    let failWrite = true;
+
+    const connector: ManagedCloudConnector = {
+      verifyCredentials: async () => ({ ok: true, accountId: "123456789012" }),
+      readStatus: async () => ({
+        healthy: true,
+        region: "us-east-1",
+        compute: { kind: "ecs-fargate", status: "ACTIVE" },
+        services: [],
+      }),
+      readLogs: async () => [],
+      writeSecrets: async ({ secrets }) => {
+        if (failWrite) throw new Error("Simulated SSM PutParameter error");
+        for (const s of secrets) {
+          const short = s.name.split("/").pop() ?? s.name;
+          store.set(short, s.value);
+        }
+        return { written: secrets.map((s) => s.name) };
+      },
+      readSecret: async ({ name }) => store.get(name.split("/").pop() ?? name),
+      storedSecrets: async ({ names }) => names.filter((n) => store.has(n)),
+      listSnapshots: async () => [],
+      takeSnapshot: async () => {
+        throw new Error("not used");
+      },
+      readEmailStatus: async () => ({
+        domain: "mailer.example.com",
+        productionAccess: true,
+        identityExists: false,
+        verifiedForSending: false,
+      }),
+      emailSmtpKeys: () => ({
+        list: async () => [...keys],
+        create: async () => {
+          const id = fakeSecret("aws-access-key-id", `write-fail-${seq}`);
+          const pass = `B${fakeSecret("aws-secret-access-key", `write-fail-${seq}`).slice(0, 43)}`;
+          seq += 1;
+          keys.push({ accessKeyId: id, status: "Active" });
+          return { accessKeyId: id, smtpPassword: pass };
+        },
+        remove: async (id) => {
+          const idx = keys.findIndex((k) => k.accessKeyId === id);
+          if (idx >= 0) keys.splice(idx, 1);
+        },
+      }),
+    };
+
+    const outputs = {
+      app_endpoint: "opscrew-mailer-prod-123.us-east-1.elb.amazonaws.com",
+      ses_mode: "smtp",
+      ses_domain: "mailer.example.com",
+      ses_smtp_host: "email-smtp.us-east-1.amazonaws.com",
+      ses_smtp_port: 587,
+      ses_smtp_user_name: "opscrew-mailer-prod-ses-smtp",
+    };
+
+    await expect(
+      runAwsProvision(deps, {
+        engine: makeFakeEngine(outputs),
+        githubRepo: "acme/mailer",
+        plan: designed.plan,
+        connector,
+        allowWorkspaceFallback: true,
+      }),
+    ).rejects.toThrow(/Simulated SSM PutParameter error/);
+    // Orphaned IAM access key was cleaned up on write failure!
+    expect(keys).toEqual([]);
+
+    // Now simulate an orphan active key left from a hard crash (not in store) -> rerun creates & stores a working key!
+    const orphanId = fakeSecret("aws-access-key-id", "orphan-key");
+    keys.push({ accessKeyId: orphanId, status: "Active" });
+    failWrite = false;
+    const recovered = await runAwsProvision(deps, {
+      engine: makeFakeEngine(outputs),
+      githubRepo: "acme/mailer",
+      plan: designed.plan,
+      connector,
+      allowWorkspaceFallback: true,
+    });
+    expect(recovered.writtenSecretNames).toEqual(
+      expect.arrayContaining(["/opscrew/mailer/prod/SMTP_USER", "/opscrew/mailer/prod/SMTP_PASS"]),
+    );
+    expect(store.get("SMTP_USER")).toBeDefined();
+    expect(store.get("SMTP_USER")).not.toBe(orphanId);
+  });
+
+  it("inspects Route 53 pre-flight: refuses MAIL FROM conflict and omits ses_dmarc when _dmarc exists (B4) and hints on missing ses:GetAccount (L8)", async () => {
+    const { root, deps } = await makeWorkspace();
+    const designed = await runAwsDesign(deps, {
+      facts: emailAppFacts,
+      requirements: { ...baseRequirements, dnsProvider: "none" },
+      optionId: "aws-balanced",
+      setFlags: ["pins.keepCloudflareDns=false"],
+      allowWorkspaceFallback: true,
+    });
+
+    // L8: missing ses:GetAccount permission gives clear plain-English hint
+    const deniedConnector: ManagedCloudConnector = {
+      verifyCredentials: async () => ({ ok: true, accountId: "123456789012" }),
+      readStatus: async () => ({
+        healthy: true,
+        region: "us-east-1",
+        compute: { kind: "ecs-fargate", status: "ACTIVE" },
+        services: [],
+      }),
+      readLogs: async () => [],
+      writeSecrets: async () => ({ written: [] }),
+      listSnapshots: async () => [],
+      takeSnapshot: async () => {
+        throw new Error("not used");
+      },
+      readEmailStatus: async () => {
+        throw new Error("AccessDeniedException: User is not authorized to perform: ses:GetAccount");
+      },
+    };
+    await expect(
+      runAwsProvision(deps, {
+        engine: makeFakeEngine({}),
+        githubRepo: "acme/mailer",
+        plan: designed.plan,
+        connector: deniedConnector,
+        allowWorkspaceFallback: true,
+      }),
+    ).rejects.toThrow(/Could not read Amazon SES status/i);
+
+    // B4a: Route 53 MAIL FROM conflict refuses before planning
+    const conflictConnector: ManagedCloudConnector = {
+      ...deniedConnector,
+      readEmailStatus: async () => ({
+        domain: "mailer.example.com",
+        productionAccess: true,
+        identityExists: false,
+        verifiedForSending: false,
+      }),
+      listEmailDnsRecords: async () => [
+        { name: "ses-bounce.mailer.example.com", type: "MX", values: ["10 mail.other.com"] },
+      ],
+    };
+    await expect(
+      runAwsProvision(deps, {
+        engine: makeFakeEngine({}),
+        githubRepo: "acme/mailer",
+        plan: designed.plan,
+        connector: conflictConnector,
+        allowWorkspaceFallback: true,
+      }),
+    ).rejects.toThrow(/ses-bounce\.mailer\.example\.com in Route 53.*existing DNS record/i);
+
+    // B4b: Route 53 existing _dmarc omits aws_route53_record.ses_dmarc cleanly
+    const existingDmarcConnector: ManagedCloudConnector = {
+      ...conflictConnector,
+      listEmailDnsRecords: async () => [
+        { name: "_dmarc.mailer.example.com", type: "TXT", values: ['"v=DMARC1; p=reject;"'] },
+      ],
+    };
+    const r53Res = await runAwsProvision(deps, {
+      engine: makeFakeEngine({
+        app_endpoint: "opscrew-mailer-prod-123.us-east-1.elb.amazonaws.com",
+        ses_mode: "smtp",
+        ses_domain: "mailer.example.com",
+      }),
+      githubRepo: "acme/mailer",
+      plan: designed.plan,
+      connector: existingDmarcConnector,
+      allowWorkspaceFallback: true,
+    });
+    expect(r53Res.applied).toBe(true);
+    const sesTf = await readFile(path.join(root, designed.plan.infra.dir, "ses.tf"), "utf8");
+    expect(sesTf).not.toContain('resource "aws_route53_record" "ses_dmarc"');
+    expect(sesTf).toContain('resource "aws_route53_record" "ses_mail_from_mx"');
+    expect(sesTf).toContain("allow_overwrite = false");
+  });
+
+  it("offers ses-smtp in runAwsDesign when code reads SMTP_HOST, skips when user sets external SMTP_HOST, and warns without dns.domain (B5)", async () => {
+    const { deps } = await makeWorkspace();
+    const readsSmtpFacts: ProjectFacts = {
+      ...emailAppFacts,
+      envVars: [
+        { name: "SMTP_HOST", files: ["src/mail.ts"], clientExposed: false, secretLikely: false },
+        { name: "SMTP_PORT", files: ["src/mail.ts"], clientExposed: false, secretLikely: false },
+      ],
+    };
+
+    // Reading SMTP_HOST in code with domain set -> offers ses-smtp!
+    const withDomain = await runAwsDesign(deps, {
+      facts: readsSmtpFacts,
+      requirements: baseRequirements,
+      optionId: "aws-balanced",
+      allowWorkspaceFallback: true,
+    });
+    expect(
+      withDomain.plan.target.provider === "aws" && withDomain.plan.target.components.email?.service,
+    ).toBe("ses-smtp");
+
+    // User-supplied external SMTP_HOST value -> skips SES!
+    const withExternal = await runAwsDesign(
+      { ...deps, env: { ...deps.env, SMTP_HOST: "smtp.mailtrap.io" } },
+      {
+        facts: readsSmtpFacts,
+        requirements: baseRequirements,
+        optionId: "aws-balanced",
+        allowWorkspaceFallback: true,
+      },
+    );
+    expect(
+      withExternal.plan.target.provider === "aws" && withExternal.plan.target.components.email,
+    ).toBeUndefined();
+
+    // Missing domain -> skips SES and warns cleanly instead of failing at provision!
+    const { domain: _omit, ...noDomainReqs } = baseRequirements;
+    const withoutDomain = await runAwsDesign(deps, {
+      facts: readsSmtpFacts,
+      requirements: noDomainReqs,
+      optionId: "aws-balanced",
+      allowWorkspaceFallback: true,
+    });
+    expect(
+      withoutDomain.plan.target.provider === "aws" && withoutDomain.plan.target.components.email,
+    ).toBeUndefined();
+    expect(withoutDomain.warnings.some((w) => w.includes("dns.domain"))).toBe(true);
+  });
 });

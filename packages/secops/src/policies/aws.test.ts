@@ -1411,6 +1411,79 @@ describe("114 Wave 2 Amazon SES SecOps static policies (T11405)", () => {
     expect(results.filter((r) => r.policyId === "aws-ses-least-privilege").length).toBe(2);
   });
 
+  it("does not block unrelated AWS plans whose app name contains 'ses' (e.g. courses, sessions) (B1)", () => {
+    const planJson = makePlanJson([
+      {
+        address: "aws_iam_role_policy.github_deploy_least_privilege",
+        type: "aws_iam_role_policy",
+        values: {
+          name: "opscrew-courses-prod-deploy-policy",
+          policy: JSON.stringify({
+            Version: "2012-10-17",
+            Statement: [
+              {
+                Sid: "EcsDeploy",
+                Effect: "Allow",
+                Action: ["ecs:UpdateService"],
+                Resource: "arn:aws:ecs:us-east-1:123456789012:service/courses/courses",
+              },
+            ],
+          }),
+        },
+      },
+      {
+        address: "aws_iam_role_policy.app_secrets",
+        type: "aws_iam_role_policy",
+        values: {
+          name: "opscrew-sessions-prod-secrets",
+          policy: JSON.stringify({
+            Version: "2012-10-17",
+            Statement: [
+              {
+                Sid: "ReadParams",
+                Effect: "Allow",
+                Action: ["ssm:GetParameters"],
+                Resource: "arn:aws:ssm:us-east-1:123456789012:parameter/opscrew/sessions/prod/*",
+              },
+            ],
+          }),
+        },
+      },
+    ]);
+    const results = evaluateAwsPlanPolicies(planJson, awsPlan());
+    expect(results.filter((r) => r.policyId === "aws-ses-least-privilege")).toEqual([]);
+    expect(blockingPolicyFailures(results)).toEqual([]);
+  });
+
+  it("allows SES IAM policies scoped to both domain identity and configuration-set ARNs (L4)", () => {
+    const planJson = makePlanJson([
+      {
+        address: "aws_iam_user_policy.ses_smtp",
+        type: "aws_iam_user_policy",
+        values: {
+          name: "opscrew-shop-prod-ses-smtp",
+          policy: JSON.stringify({
+            Version: "2012-10-17",
+            Statement: [
+              {
+                Sid: "SesSendRawEmail",
+                Effect: "Allow",
+                Action: ["ses:SendRawEmail"],
+                Resource: [
+                  "arn:aws:ses:us-east-1:123456789012:identity/example.com",
+                  "arn:aws:ses:us-east-1:123456789012:configuration-set/opscrew-shop-prod",
+                ],
+              },
+            ],
+          }),
+        },
+      },
+    ]);
+    const results = evaluateAwsPlanPolicies(planJson, awsPlan());
+    expect(blockingPolicyFailures(results)).toEqual([]);
+    expect(results.filter((r) => r.policyId === "aws-ses-least-privilege")).toHaveLength(1);
+  });
+
   it("fails closed when aws_iam_access_key appears in plan JSON or rendered HCL", () => {
     const planJson = makePlanJson([
       {

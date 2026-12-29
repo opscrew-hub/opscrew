@@ -278,8 +278,9 @@ function endpointFor(deps: ManagedCloudConnectorDeps, service: string, region: s
   const custom = deps.env.AWS_ENDPOINT_URL?.trim();
   if (custom) return custom.replace(/\/+$/, "");
   if (service === "sts") return `https://sts.${region}.amazonaws.com`;
-  // IAM is global: one endpoint, signed for us-east-1.
+  // IAM and Route 53 are global: one endpoint, signed for us-east-1.
   if (service === "iam") return "https://iam.amazonaws.com";
+  if (service === "route53") return "https://route53.amazonaws.com";
   // SESv2 REST API host is `email.<region>.amazonaws.com`, signed under service `ses`.
   if (service === "ses") return `https://email.${region}.amazonaws.com`;
   // ECR's API host (its signing name stays `ecr`).
@@ -1488,6 +1489,82 @@ export function createAwsConnector(deps: ManagedCloudConnectorDeps): ManagedClou
           }
         },
       };
+    },
+
+    async listEmailDnsRecords(input: {
+      readonly region: string;
+      readonly zoneName: string;
+      readonly names: readonly string[];
+    }): Promise<
+      readonly {
+        readonly name: string;
+        readonly type: string;
+        readonly values: readonly string[];
+      }[]
+    > {
+      const normalizedZone = `${input.zoneName.trim().toLowerCase().replace(/\.+$/, "")}.`;
+      const callRoute53 = async (path: string, action: string): Promise<string> => {
+        const url = `${endpointFor(deps, "route53", "us-east-1")}${path}`;
+        const headers = signAwsV4Request({
+          method: "GET",
+          url,
+          service: "route53",
+          region: "us-east-1",
+          body: "",
+          credentials: readAwsCredentials(deps),
+          now: now(),
+        });
+        const res = await deps.fetch(url, { method: "GET", headers });
+        const text = await res.text();
+        if (!res.ok) {
+          throw new AwsProviderError(
+            "PROVIDER_ERROR",
+            `AWS route53 (${action}) returned HTTP ${res.status}: ${answered(deps, text)}`,
+            permissionHint(text, `route53:${action}`),
+          );
+        }
+        return text;
+      };
+
+      const zonesXml = await callRoute53(
+        `/2013-04-01/hostedzonesbyname?dnsname=${encodeURIComponent(normalizedZone)}&maxitems=10`,
+        "ListHostedZonesByName",
+      );
+      const matchingZone = xmlBlocks(zonesXml, "HostedZone").find((block) => {
+        const name = xmlTag(block, "Name")?.trim().toLowerCase();
+        const isPrivate = xmlTag(block, "PrivateZone")?.trim().toLowerCase() === "true";
+        return name === normalizedZone && !isPrivate;
+      });
+      const rawZoneId = matchingZone === undefined ? undefined : xmlTag(matchingZone, "Id");
+      if (rawZoneId === undefined) return [];
+      const zoneId = rawZoneId.replace(/^\/hostedzone\//, "");
+
+      const found: {
+        readonly name: string;
+        readonly type: string;
+        readonly values: readonly string[];
+      }[] = [];
+      for (const rawName of input.names) {
+        const fqdn = `${rawName.trim().toLowerCase().replace(/\.+$/, "")}.`;
+        const rrsetXml = await callRoute53(
+          `/2013-04-01/hostedzone/${encodeURIComponent(zoneId)}/rrset?name=${encodeURIComponent(fqdn)}&maxitems=20`,
+          "ListResourceRecordSets",
+        );
+        for (const rr of xmlBlocks(rrsetXml, "ResourceRecordSet")) {
+          const rrName = xmlTag(rr, "Name")?.trim().toLowerCase();
+          const rrType = xmlTag(rr, "Type")?.trim().toUpperCase();
+          if (rrName !== fqdn || rrType === undefined) continue;
+          const values = xmlBlocks(rr, "ResourceRecord")
+            .map((entry) => xmlTag(entry, "Value")?.trim())
+            .filter((v): v is string => v !== undefined && v !== "");
+          found.push({
+            name: rrName.replace(/\.+$/, ""),
+            type: rrType,
+            values,
+          });
+        }
+      }
+      return found;
     },
 
     async takeSnapshot(input): Promise<ManagedCloudSnapshotEntry> {

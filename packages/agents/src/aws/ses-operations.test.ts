@@ -161,11 +161,33 @@ describe("114 Wave 2 Amazon SES status, verify, drill isolation, and shared-doma
       allowWorkspaceFallback: true,
     });
     expect(sandboxVerify.ok).toBe(false);
-    expect(sandboxVerify.checks.find((c) => c.id === "aws-ses-account")?.ok).toBe(false);
+    // Sandbox warns clearly without failing aws-ses-account on every new accountxregion (L6)
+    expect(sandboxVerify.checks.find((c) => c.id === "aws-ses-account")?.ok).toBe(true);
     expect(sandboxVerify.checks.find((c) => c.id === "aws-ses-account")?.detail).toContain(
       "Sandbox",
     );
     expect(sandboxVerify.checks.find((c) => c.id === "aws-ses-identity")?.ok).toBe(false);
+
+    // Verified DKIM/MAIL FROM while still in Sandbox passes verify with a Sandbox warning (L6)
+    emailState = {
+      ...emailState,
+      verifiedForSending: true,
+      dkimStatus: "SUCCESS",
+      mailFromStatus: "SUCCESS",
+    };
+    const sandboxVerifiedOk = await runAwsVerify(
+      { ...deps, fetch: async () => new Response("ok", { status: 200 }) },
+      {
+        plan: designed.plan,
+        connector,
+        url: "https://example.com/health",
+        allowWorkspaceFallback: true,
+      },
+    );
+    expect(sandboxVerifiedOk.ok).toBe(true);
+    expect(sandboxVerifiedOk.checks.find((c) => c.id === "aws-ses-account")?.detail).toContain(
+      "[WARNING]",
+    );
 
     // Now move SES to Production + verified DKIM/MAIL FROM
     emailState = {
@@ -196,6 +218,7 @@ describe("114 Wave 2 Amazon SES status, verify, drill isolation, and shared-doma
     // 1. SES-only app (no managed database): restore/drill cleanly reports stateless N/A
     const sesOnly = await managedCloudProject("aws", {
       facts: { services: [{ kind: "email", evidence: ["dependency:nodemailer"] }], envVars: [] },
+      setFlags: ["email.service=ses-smtp"],
       edit: (plan) => ({ ...plan, dns: { ...plan.dns, domain: "shop.example.com" } }),
     });
     await expect(
@@ -215,6 +238,7 @@ describe("114 Wave 2 Amazon SES status, verify, drill isolation, and shared-doma
         ],
         envVars: [],
       },
+      setFlags: ["email.service=ses-smtp"],
       edit: (plan) => ({ ...plan, dns: { ...plan.dns, domain: "shop.example.com" } }),
       outputs: {
         ...DATA_TASK_OUTPUTS,

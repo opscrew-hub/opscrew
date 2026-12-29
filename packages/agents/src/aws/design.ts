@@ -57,6 +57,7 @@ import { designLossTexts, oldMysqlText } from "../shared/cloud-data";
 import { type NewEnvironment, planApp, planEnvironment } from "../shared/managed-environment";
 import { managedAppServices } from "../shared/managed-services";
 import { refuseRootProbes } from "../shared/wordpress-site";
+import { readAppValues } from "../values/record";
 import { type AwsPluginOptions, type LoadedAwsPlugin, loadAwsPlugin } from "./loader";
 
 const PRESETS: readonly AwsPreset[] = ["lean", "balanced", "production-ha"];
@@ -301,6 +302,16 @@ export async function runAwsDesign(
     previous,
   });
 
+  // B5: treat generic `SMTP_HOST` as an external mail provider only when the user actually
+  // supplied a non-AWS, non-local host value (never merely because app code reads `SMTP_HOST`).
+  const recordedSmtpHost = (await readAppValues(deps))?.app.SMTP_HOST;
+  const configuredSmtpHost = (deps.env.SMTP_HOST ?? recordedSmtpHost ?? "").trim();
+  const externalEmailConfigured =
+    configuredSmtpHost !== "" &&
+    !configuredSmtpHost.endsWith(".amazonaws.com") &&
+    !["localhost", "127.0.0.1", "mailhog", "mailpit"].includes(configuredSmtpHost.toLowerCase()) &&
+    !configuredSmtpHost.startsWith("$");
+
   const recommendedPreset = defaultPresetFor(requirements);
   const designedByPreset = new Map<
     AwsPreset,
@@ -330,6 +341,7 @@ export async function runAwsDesign(
       runsWorkers: needsContainer,
       ...probeRuleOff,
       ...(files.make === undefined ? {} : { appBucket: files.make }),
+      ...(externalEmailConfigured ? { externalEmailConfigured: true } : {}),
     });
     const designed = withKeptBucket(AwsTargetSchema.parse(raw.target), files.keep);
     // Each option's price is that of a server which holds them.

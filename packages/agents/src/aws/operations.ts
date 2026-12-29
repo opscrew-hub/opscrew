@@ -455,12 +455,17 @@ export async function runAwsVerify(
           emailStatus.sendQuota === undefined
             ? "200/24h, 1/sec"
             : `${emailStatus.sendQuota.sentLast24Hours}/${emailStatus.sendQuota.max24HourSend} per 24h (${emailStatus.sendQuota.maxSendRate}/sec)`;
+        if (!emailStatus.productionAccess) {
+          deps.reporter.warn(
+            `Amazon SES in ${target.region} is in Sandbox mode (${quotaDetail}; verified recipients only). Request production access in the AWS SES console before sending to real users.`,
+          );
+        }
         checks.push({
           id: "aws-ses-account",
-          ok: emailStatus.productionAccess,
+          ok: true,
           detail: emailStatus.productionAccess
             ? `Amazon SES in ${target.region} has production access (${quotaDetail})`
-            : `Amazon SES in ${target.region} is in Sandbox mode (${quotaDetail}; verified recipients only). Request production access in the AWS SES console before sending to real users.`,
+            : `[WARNING] Amazon SES in ${target.region} is in Sandbox mode (${quotaDetail}; verified recipients only). Request production access in the AWS SES console before sending to real users.`,
         });
         const dkimOk = emailStatus.dkimStatus === undefined || emailStatus.dkimStatus === "SUCCESS";
         const mailFromOk =

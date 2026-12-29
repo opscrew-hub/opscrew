@@ -331,9 +331,15 @@ export interface CloudFacts {
    * The managed transactional email service configured on `target`, if any (e.g. Amazon SES
    * `ses-smtp` or `ses-api` on AWS); `undefined` when the app has no managed email on this cloud.
    */
-  readonly managedEmail: (
-    target: CloudTarget,
-  ) => { readonly service: string; readonly displayName: string } | undefined;
+  readonly managedEmail: (target: CloudTarget) =>
+    | {
+        readonly service: string;
+        readonly displayName: string;
+        readonly mode: "smtp" | "api";
+        readonly envNames: readonly string[];
+        readonly autoRotates: boolean;
+      }
+    | undefined;
 }
 
 /**

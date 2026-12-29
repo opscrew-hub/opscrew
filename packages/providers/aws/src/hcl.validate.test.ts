@@ -427,7 +427,8 @@ describe.skipIf(!IT_ENABLED)("034 AWS HCL passes tofu validate on every compute 
           ],
           cronJobs: [],
         },
-        requirements,
+        requirements:
+          variant.email === true ? { ...requirements, domain: "shop.example.com" } : requirements,
         preset: variant.preset,
         ...(variant.files === undefined
           ? {}

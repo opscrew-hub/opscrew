@@ -287,8 +287,8 @@ When your app sends transactional email (such as Nodemailer, Postmark/Resend/SES
 
 | Service | How the app sends | Works on | Credentials & rotation |
 | --- | --- | --- | --- |
-| `ses-smtp` (default) | Standard SMTP over STARTTLS on port `587` (`SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASS`, `MAIL_FROM`) | Every AWS compute (`ecs-fargate`, `ecs-ec2`, `ec2-compose`, `lambda-web`, `lightsail-containers`) | Dedicated least-privilege IAM user (`ses:SendRawEmail` on your domain identity only); access key created **out-of-band** (never in Terraform state) and converted via AWS's SigV4 HMAC-SHA256 SMTP derivation. Rotate with zero downtime via `npx opscrew rotate email`. |
-| `ses-api` (opt-in) | AWS SDK (`@aws-sdk/client-sesv2` / `boto3.client("sesv2")`) using `SES_REGION` and `MAIL_FROM` | `ecs-fargate`, `ecs-ec2`, `ec2-compose`, `lambda-web` (refused on `lightsail-containers`, which has no app IAM role) | **Zero static credentials:** inline IAM policy on the app's existing role (`ses:SendEmail` + `ses:SendRawEmail` scoped to your domain identity). AWS rotates short-lived role credentials automatically. |
+| `ses-smtp` (default) | Standard SMTP over STARTTLS on port `587` (`SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASS`, `MAIL_FROM`) | Every AWS compute (`ecs-fargate`, `ecs-ec2`, `ec2-compose`, `lambda-web`, `lightsail-containers`) | Dedicated least-privilege IAM user (`ses:SendRawEmail` on your domain identity and configuration set only); access key created **out-of-band** (never in Terraform state) and converted via AWS's SigV4 HMAC-SHA256 SMTP derivation. On ECS, Lambda, and Lightsail, rotate with zero downtime via `npx opscrew rotate email`. |
+| `ses-api` (opt-in) | AWS SDK (`@aws-sdk/client-sesv2` / `boto3.client("sesv2")`) using `SES_REGION` and `MAIL_FROM` | `ecs-fargate`, `ecs-ec2`, `ec2-compose`, `lambda-web` (refused on `lightsail-containers`, which has no app IAM role) | **Zero static credentials:** inline IAM policy on the app's existing role (`ses:SendEmail` + `ses:SendRawEmail` scoped to your domain identity and configuration set). AWS rotates short-lived role credentials automatically. |
 
 Choose `ses-api` or customize options with `--set`:
 
@@ -297,8 +297,14 @@ npx opscrew design --set email.service=ses-api
 npx opscrew design --set email.mailFromSubdomain=ses-bounce --set email.pricingPlan=a-la-carte
 ```
 
-- **Existing email providers stay untouched:** if your app already configures Postmark, Resend,
-  SendGrid, Mailgun, or an external `SMTP_HOST`, `design` keeps your provider and skips SES.
+- **Existing email providers stay untouched:** if your app integrates a dedicated external email
+  SDK (`RESEND_API_KEY`, `POSTMARK_API_TOKEN`, `SENDGRID_API_KEY`, `MAILGUN_API_KEY`) or already
+  has a non-AWS `SMTP_HOST` value configured, `design` keeps your provider and skips SES. Apps
+  whose code merely reads `SMTP_HOST` still receive `ses-smtp` by default once `dns.domain` is set.
+- **Configuration set:** OpsCrew creates `aws_sesv2_configuration_set.app` (with sending enabled),
+  attaches it as the domain identity's default configuration set, and includes its ARN in the
+  app's IAM policy so you can attach Virtual Deliverability Manager or SNS/CloudWatch event
+  destinations in AWS without changing IAM permissions.
 - **DNS records (Easy DKIM 2048-bit, custom MAIL FROM, DMARC):**
   - **Cloudflare DNS:** OpsCrew writes 3 DKIM `CNAME` records, 1 custom MAIL FROM `MX` record
     (`ses-bounce.<domain>` -> `feedback-smtp.<region>.amazonaws.com`, priority `10`), and 1 MAIL FROM
@@ -307,14 +313,21 @@ npx opscrew design --set email.mailFromSubdomain=ses-bounce --set email.pricingP
     OpsCrew creates `v=DMARC1; p=none;` without overwriting an existing policy. If `ses-bounce.<domain>`
     already holds a non-SES `MX` or `TXT` record, `provision` stops and asks you to pick another
     `email.mailFromSubdomain`.
-  - **Route 53 (`pins.keepCloudflareDns=false`):** OpenTofu writes the DKIM, MAIL FROM `MX`/`TXT`,
-    and non-destructive DMARC records directly into your hosted zone.
+  - **Route 53 (`pins.keepCloudflareDns=false`):** before planning, `provision` inspects Route 53
+    for the MAIL FROM subdomain and `_dmarc.<domain>`. Any non-SES record at the MAIL FROM name
+    stops the plan; if `_dmarc.<domain>` already exists, OpenTofu omits `aws_route53_record.ses_dmarc`
+    so your existing DMARC policy stays untouched; MX, SPF, and DMARC records all set
+    `allow_overwrite = false`.
   - **Other DNS providers:** `provision` prints the exact DKIM, MAIL FROM, and DMARC records to add.
 - **AWS SES Sandbox & production access:** every new AWS account starts in the **SES Sandbox**
   (200 emails/24h, 1 email/s, and only to verified recipient addresses). `npx opscrew status` and
-  `npx opscrew verify` check live `GetAccount` and `GetEmailIdentity` state, flagging Sandbox mode,
-  your 24-hour send quota, and DKIM / MAIL FROM verification status. To send to arbitrary recipients,
-  request production access in the AWS SES console (**Account dashboard -> Request production access**).
+  `npx opscrew verify` check live `GetAccount` and `GetEmailIdentity` state, warning clearly on
+  Sandbox mode (without failing `verify` once your domain identity, DKIM, and MAIL FROM are
+  verified) and reporting your 24-hour send quota. While in Sandbox, AWS IAM evaluates sending
+  permissions against both the sender identity and the recipient identity: to test sending inside
+  the Sandbox under the least-privilege domain IAM policy, verify a recipient address under your
+  own domain (such as `test@<domain>`) or request production access in the AWS SES console
+  (**Account dashboard -> Request production access**).
 - **2026 pricing (verified `2026-12-27`):**
   - **SES Essentials (default):** `$0` monthly base, **`$0.16` per 1,000 emails** (includes Virtual
     Deliverability Manager), plus `$0.12/GB` for attachments/payload.
@@ -322,10 +335,14 @@ npx opscrew design --set email.mailFromSubdomain=ses-bounce --set email.pricingP
     VDM), plus `$0.12/GB` for attachments/payload.
   - OpsCrew assumes `$0` EC2 free tier (AWS retired the old 62,000/mo SES EC2 free tier for new
     accounts) and refuses dedicated IPs (`email.dedicatedIp=true`, `$24.95/IP/mo` + warm-up).
-- **Credential rotation (`opscrew rotate email`):** for `ses-smtp`, OpsCrew runs a hash-approved,
-  zero-downtime dual-key swap under AWS IAM's 2-access-key ceiling: creates key #2, derives its
-  SigV4 SMTP password, writes `SMTP_USER`/`SMTP_PASS` to your secret store, deploys and verifies
-  app health, and only then deactivates and deletes key #1 (resumable if interrupted). For `ses-api`,
+- **Credential rotation (`opscrew rotate email`):** for `ses-smtp` on ECS, Lambda, and Lightsail,
+  OpsCrew runs a hash-approved, zero-downtime dual-key swap under AWS IAM's 2-access-key ceiling:
+  creates key #2, derives its SigV4 SMTP password, writes `SMTP_USER`/`SMTP_PASS` to your secret
+  store, deploys and verifies app health, and only then deactivates and deletes key #1 (resumable
+  if interrupted at any step). On `ec2-compose`, `OPSCREW_APP_ENV` is delivered through GitHub
+  Secrets rather than SSM/Secrets Manager, so `opscrew rotate email` refuses `ses-smtp` instead of
+  deleting the live key (switch to `ses-api` for automatic IAM-role rotation, or remove the old key
+  in AWS IAM and re-run `npx opscrew provision` + deploy). For `ses-api` on every supported compute,
   `opscrew rotate email` confirms that AWS IAM rotates short-lived role credentials automatically.
 - **Snapshots, drills, and shared-domain `destroy`:** Amazon SES is stateless outbound email, so
   database snapshots/restores/drills report SES as N/A, and database restore drills **never** receive

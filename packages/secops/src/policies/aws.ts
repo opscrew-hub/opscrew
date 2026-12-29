@@ -1275,16 +1275,23 @@ export function evaluateAwsRenderedFilesPolicies(
   return out;
 }
 
-const SES_IDENTITY_ARN = /^arn:[^:]+:ses:[a-z0-9-]+:\d{12}:identity\/[^*?/\s]+$/;
+const SES_ALLOWED_ARN =
+  /^arn:[^:]+:ses:[a-z0-9-]+:\d{12}:(?:identity|configuration-set)\/[^*?/\s]+$/;
+const SES_POLICY_ADDRESSES = new Set([
+  "aws_iam_user_policy.ses_smtp",
+  "aws_iam_role_policy.app_ses",
+]);
+const isSesPolicyName = (name: unknown): boolean =>
+  typeof name === "string" && /(?:-ses-smtp|-ses-api)$/i.test(name);
 
 /**
  * Checks Wave 2 Amazon SES static policies (Feature 114, T11405):
  * - `aws-no-iam-access-key-in-state`: fails closed if `aws_iam_access_key` appears anywhere in
  *   the plan (stores `secret` and `ses_smtp_password_v4` plaintext in `.tfstate`, Constitution IV);
- * - `aws-ses-least-privilege`: fails closed if any SES IAM policy (`aws_iam_user_policy`,
- *   `aws_iam_role_policy`, `aws_iam_policy`, or `aws_iam_role.inline_policy`) is unknown/unparseable
- *   at plan time or grants wildcard SES actions/resources instead of scoping strictly to a domain
- *   identity ARN.
+ * - `aws-ses-least-privilege`: fails closed if any SES IAM policy (`aws_iam_user_policy.ses_smtp`,
+ *   `aws_iam_role_policy.app_ses`, policies ending in `-ses-smtp`/`-ses-api`, or any policy
+ *   containing `ses:` statements) is unknown/unparseable at plan time or grants wildcard SES
+ *   actions/resources instead of scoping strictly to a domain identity or configuration-set ARN.
  */
 function checkSesPolicies(resources: readonly PlannedResourceJson[]): PolicyResult[] {
   const out: PolicyResult[] = [];
@@ -1307,10 +1314,10 @@ function checkSesPolicies(resources: readonly PlannedResourceJson[]): PolicyResu
       address: string,
       rawPolicy: unknown,
       isUnknown: boolean,
-      addressHintsSes: boolean,
+      isSesPolicy: boolean,
     ) => {
       if (isUnknown) {
-        if (addressHintsSes) {
+        if (isSesPolicy) {
           out.push(
             policy(
               "aws-ses-least-privilege",
@@ -1326,7 +1333,7 @@ function checkSesPolicies(resources: readonly PlannedResourceJson[]): PolicyResu
       }
       const doc = parseJsonDoc(rawPolicy);
       if (doc === undefined) {
-        if (addressHintsSes) {
+        if (isSesPolicy) {
           out.push(
             policy(
               "aws-ses-least-privilege",
@@ -1343,13 +1350,15 @@ function checkSesPolicies(resources: readonly PlannedResourceJson[]): PolicyResu
       const sesStmts = statementsOf(doc).filter(
         (stmt) =>
           stmt.Effect === "Allow" &&
-          stringList(stmt.Action).some((a) => a.toLowerCase().startsWith("ses:")),
+          stringList(stmt.Action).some(
+            (a) =>
+              a.toLowerCase().startsWith("ses:") || (isSesPolicy && (a === "*" || a === "*:*")),
+          ),
       );
-      if (sesStmts.length === 0 && !addressHintsSes) return;
+      if (sesStmts.length === 0) return;
 
       let violation: string | undefined;
-      for (const stmt of sesStmts.length > 0 ? sesStmts : statementsOf(doc)) {
-        if (stmt.Effect !== "Allow") continue;
+      for (const stmt of sesStmts) {
         const actions = stringList(stmt.Action);
         const res = stringList(stmt.Resource);
         const wildcardAction = actions.find((a) => a.includes("*") || a.includes("?"));
@@ -1359,10 +1368,10 @@ function checkSesPolicies(resources: readonly PlannedResourceJson[]): PolicyResu
         }
         const badRes = res.find(
           (arn) =>
-            arn === "*" || arn.includes("*") || arn.includes("?") || !SES_IDENTITY_ARN.test(arn),
+            arn === "*" || arn.includes("*") || arn.includes("?") || !SES_ALLOWED_ARN.test(arn),
         );
         if (res.length === 0 || badRes !== undefined) {
-          violation = `${address} must scope SES Resource strictly to a specific domain identity ARN (got ${res.length === 0 ? "none" : badRes}).`;
+          violation = `${address} must scope SES Resource strictly to a specific domain identity or configuration-set ARN (got ${res.length === 0 ? "none" : badRes}).`;
           break;
         }
       }
@@ -1372,19 +1381,20 @@ function checkSesPolicies(resources: readonly PlannedResourceJson[]): PolicyResu
           "Amazon SES IAM policy scopes actions and resources to the domain identity ARN",
           "critical",
           violation === undefined,
-          violation ?? `${address} scopes SES sending actions strictly to the domain identity ARN.`,
+          violation ??
+            `${address} scopes SES sending actions strictly to the domain identity and configuration-set ARNs.`,
           address,
         ),
       );
     };
 
-    const hintsSes = /ses/i.test(r.address) || /ses/i.test(String(r.values.name ?? ""));
+    const isSesPolicy = SES_POLICY_ADDRESSES.has(r.address) || isSesPolicyName(r.values.name);
     if (
       r.type === "aws_iam_user_policy" ||
       r.type === "aws_iam_role_policy" ||
       r.type === "aws_iam_policy"
     ) {
-      checkSesPolicyDoc(r.address, r.values.policy, r.unknown?.policy === true, hintsSes);
+      checkSesPolicyDoc(r.address, r.values.policy, r.unknown?.policy === true, isSesPolicy);
     } else if (r.type === "aws_iam_role" && Array.isArray(r.values.inline_policy)) {
       for (const inline of r.values.inline_policy) {
         if (!isRecord(inline)) continue;
@@ -1392,7 +1402,7 @@ function checkSesPolicies(resources: readonly PlannedResourceJson[]): PolicyResu
           r.address,
           inline.policy,
           false,
-          hintsSes || /ses/i.test(String(inline.name ?? "")),
+          isSesPolicy || isSesPolicyName(inline.name),
         );
       }
     }

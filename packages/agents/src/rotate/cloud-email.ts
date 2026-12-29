@@ -1,39 +1,42 @@
 /**
- * `opscrew rotate email` for Amazon SES on AWS (Feature 114, Wave 2, T11407):
- * - `ses-smtp`: hash-approved, crash-resumable, zero-downtime dual-key swap on
- *   `aws_iam_user.ses_smtp`:
- *     1. Respects AWS IAM's 2-key ceiling (cleans up any stale inactive key, or resumes if both
- *        keys are active and the secret store already holds the newer key).
- *     2. Creates key #2 via `IAM CreateAccessKey`, derives the region-specific SigV4 SMTP password
- *        in memory, and registers secrets with the redactor.
- *     3. Writes new `SMTP_USER` and `SMTP_PASS` to the AWS secret store (SSM / Secrets Manager).
- *     4. Dispatches the deploy workflow and verifies the app is healthy while key #1 stays active.
+ * `opscrew rotate email` for managed transactional email (Feature 114, Wave 2, T11407):
+ * - SMTP mode (e.g. Amazon SES `ses-smtp`): hash-approved, crash-resumable, zero-downtime dual-key
+ *   swap on the dedicated SMTP IAM user:
+ *     1. Respects the 2-key ceiling and tracks non-secret phase checkpoints in
+ *        `pending_email_rotation.json` (zero secrets stored — Access Key IDs only) so interrupting
+ *        after create-before-store, after store-before-deploy, or after deactivate-before-delete
+ *        resumes accurately on rerun (L3).
+ *     2. Creates key #2, derives the region-specific SMTP password in memory, and registers secrets
+ *        with the redactor.
+ *     3. Writes new `SMTP_USER` and `SMTP_PASS` to the cloud's secret store.
+ *     4. Dispatches the deploy workflow and verifies app health on every compute (L2) while key #1
+ *        stays active.
  *     5. Only after deploy + health check succeed, deactivates and deletes key #1.
- * - `ses-api`: exits cleanly explaining that IAM role credentials rotate automatically with zero
- *   static SMTP keys.
+ * - API / IAM-role mode (e.g. `ses-api`): exits cleanly explaining that short-lived role
+ *   credentials rotate automatically with zero static SMTP keys.
  */
-import { posix, resolve } from "node:path";
+import { rm } from "node:fs/promises";
+import { join, posix, resolve } from "node:path";
 import type { IacEngine, ManagedCloudConnector } from "@opscrew/contracts";
-import { canonicalJson, errorText, listText, OpsCrewError, sha256Hex } from "@opscrew/core";
 import {
-  type AwsTarget,
-  type DeployPlan,
-  isAwsSesEmailService,
-  isManagedCloudTarget,
-} from "@opscrew/plan-schema";
-import {
-  awsBundleValues,
-  awsSecretBundleName,
-  awsSecretsBundled,
-  awsSecretWrites,
-} from "../aws/provision";
+  canonicalJson,
+  errorText,
+  listText,
+  OpsCrewError,
+  sha256Hex,
+  writeFileAtomic,
+} from "@opscrew/core";
+import { type DeployPlan, isManagedCloudTarget } from "@opscrew/plan-schema";
+import { z } from "zod";
 import { cloudFacts } from "../clouds/facts";
 import type { PhaseDeps } from "../context";
 import { requestApproval } from "../shared/approvals";
 import { type DispatchRepository, deployWaitMs, dispatchAndFollow } from "../shared/deploy-run";
 import { chooseEngine } from "../shared/engine";
 import { codeOf, hintOf } from "../shared/errors";
+import { readValidJson } from "../shared/files";
 import {
+  managedCloudName,
   previousOutputs,
   provisionCommand,
   requireManagedAccount,
@@ -46,13 +49,40 @@ import { cloudStore } from "./cloud-database";
 /** The name `opscrew rotate` takes for managed email credentials. */
 export const CLOUD_EMAIL = "email";
 
-/** Returns the AWS SES service ID configured on `plan`, or `undefined` if none. */
-export function awsSesServiceOf(
-  plan: Pick<DeployPlan, "target">,
-): "ses-smtp" | "ses-api" | undefined {
+const PendingEmailRotationSchema = z.strictObject({
+  userName: z.string(),
+  newKeyId: z.string(),
+  oldKeyIds: z.array(z.string()),
+  phase: z.enum(["created", "stored", "deactivating"]),
+});
+type PendingEmailRotation = z.infer<typeof PendingEmailRotationSchema>;
+
+const pendingRotationFile = (deps: Pick<PhaseDeps, "paths">) =>
+  join(deps.paths.projectHomeDir, "pending_email_rotation.json");
+
+async function readPendingRotation(
+  deps: Pick<PhaseDeps, "paths">,
+  userName: string,
+): Promise<PendingEmailRotation | undefined> {
+  const parsed = await readValidJson(pendingRotationFile(deps), PendingEmailRotationSchema);
+  return parsed?.userName === userName ? parsed : undefined;
+}
+
+async function savePendingRotation(
+  deps: Pick<PhaseDeps, "paths">,
+  record: PendingEmailRotation,
+): Promise<void> {
+  await writeFileAtomic(pendingRotationFile(deps), `${JSON.stringify(record)}\n`);
+}
+
+async function clearPendingRotation(deps: Pick<PhaseDeps, "paths">): Promise<void> {
+  await rm(pendingRotationFile(deps), { force: true }).catch(() => undefined);
+}
+
+/** Returns managed email metadata for `plan` via `CloudFacts`, or `undefined` if none. */
+export function managedEmailOf(plan: Pick<DeployPlan, "target">) {
   if (!isManagedCloudTarget(plan.target)) return undefined;
-  const email = cloudFacts(plan.target.provider).managedEmail(plan.target);
-  return email !== undefined && isAwsSesEmailService(email.service) ? email.service : undefined;
+  return cloudFacts(plan.target.provider).managedEmail(plan.target);
 }
 
 /** Plain-English refusal when `plan` has no managed email credentials to rotate. */
@@ -66,37 +96,10 @@ export function noManagedEmail(plan: DeployPlan, cloud: string, flags: string): 
   );
 }
 
-/** Reads the currently stored `SMTP_USER` (Access Key ID) from AWS Secrets Manager or SSM, if readable. */
-async function readStoredSmtpUser(
-  deps: PhaseDeps,
-  plan: DeployPlan,
-  target: AwsTarget,
-  connector: ManagedCloudConnector,
-): Promise<string | undefined> {
-  const { region } = target;
-  const { environment } = deps.paths;
-  if (awsSecretsBundled(target)) {
-    const bundle = await awsBundleValues(
-      deps,
-      connector,
-      region,
-      awsSecretBundleName(plan, environment),
-    ).catch(() => undefined);
-    return bundle?.SMTP_USER;
-  }
-  const param = `/opscrew/${plan.app.name}/${environment}/SMTP_USER`;
-  const direct = await connector.readSecret?.({ region, name: param }).catch(() => undefined);
-  if (direct !== undefined && direct !== "") return direct;
-  const all = await connector
-    .storedValues?.({ region, appName: plan.app.name, environment })
-    .catch(() => undefined);
-  return all?.find((v) => v.name === "SMTP_USER")?.value;
-}
-
 /**
- * Rotates Amazon SES email credentials for `plan`:
- * - `ses-api`: no-op reporting automatic IAM role rotation.
- * - `ses-smtp`: hash-approved, crash-resumable zero-downtime dual-key swap.
+ * Rotates managed email credentials for `plan`:
+ * - Auto-rotating IAM-role mode (`ses-api`): no-op reporting automatic credential rotation.
+ * - Static SMTP mode (`ses-smtp`): hash-approved, crash-resumable zero-downtime dual-key swap.
  */
 export async function rotateCloudEmail(
   deps: PhaseDeps,
@@ -108,27 +111,27 @@ export async function rotateCloudEmail(
     flags: string;
   },
 ): Promise<CloudRotation> {
-  const service = awsSesServiceOf(plan);
-  if (service === undefined) {
-    throw noManagedEmail(plan, "AWS", options.flags);
+  const cloudName = managedCloudName(plan.target.provider) ?? plan.target.provider;
+  const emailInfo = managedEmailOf(plan);
+  if (emailInfo === undefined) {
+    throw noManagedEmail(plan, cloudName, options.flags);
   }
-  if (service === "ses-api") {
-    const summary = `Amazon SES for ${plan.app.name} uses IAM role authentication (ses-api) with zero static SMTP keys — AWS rotates temporary role credentials automatically. Nothing needed to be rotated.`;
+  if (emailInfo.autoRotates) {
+    const summary = `${emailInfo.displayName} for ${plan.app.name} uses IAM role authentication (${emailInfo.service}) with zero static SMTP keys — ${cloudName} rotates temporary role credentials automatically. Nothing needed to be rotated.`;
     deps.reporter.info(summary);
     return {
       names: [],
       summary,
-      next: "No action needed: `ses-api` authenticates via your compute's AWS IAM role without static SMTP keys.",
+      next: `No action needed: \`${emailInfo.service}\` authenticates via your compute's IAM role without static SMTP keys.`,
     };
   }
 
-  const target = plan.target as AwsTarget;
   const { root, environment } = deps.paths;
   const command = `opscrew rotate ${CLOUD_EMAIL}${options.flags}`;
   if (options.github === undefined) {
     throw new OpsCrewError(
       "PHASE_PRECONDITION",
-      "A zero-downtime SES SMTP key rotation needs a deploy before the old key can be deleted, and OpsCrew has no GitHub repository to start it in. Nothing was changed.",
+      `A zero-downtime ${emailInfo.displayName} SMTP key rotation needs a deploy before the old key can be deleted, and OpsCrew has no GitHub repository to start it in. Nothing was changed.`,
       { hint: `Run \`${command}\` in the app's repository, with a GitHub token.` },
     );
   }
@@ -143,8 +146,10 @@ export async function rotateCloudEmail(
   if (connector.emailSmtpKeys === undefined) {
     throw new OpsCrewError(
       "PHASE_PRECONDITION",
-      "The installed AWS plugin does not support out-of-band SES SMTP key rotation yet. Nothing was changed.",
-      { hint: "Update the AWS plugin with `opscrew plugin add aws`, then run this command again." },
+      `The installed ${plugin.displayName} plugin does not support out-of-band SMTP key rotation yet. Nothing was changed.`,
+      {
+        hint: `Update the ${plugin.displayName} plugin with \`opscrew plugin add ${plugin.id}\`, then run this command again.`,
+      },
     );
   }
 
@@ -156,53 +161,86 @@ export async function rotateCloudEmail(
   const existingKeys = await keyApi.list();
 
   if (existingKeys.length === 0) {
+    await clearPendingRotation(deps);
     throw new OpsCrewError(
       "PHASE_PRECONDITION",
-      `${plan.app.name} has no active Amazon SES SMTP access key on IAM user ${userName} yet. Nothing was changed.`,
+      `${plan.app.name} has no active ${emailInfo.displayName} SMTP access key on IAM user ${userName} yet. Nothing was changed.`,
       {
         hint: `Run \`${await provisionCommand(deps)}\` first to create the initial SMTP credentials.`,
       },
     );
   }
 
+  const pending = await readPendingRotation(deps, userName);
   const activeKeys = existingKeys.filter((k) => k.status === "Active");
-  const staleInactive = existingKeys
-    .filter((k) => k.status === "Inactive")
-    .map((k) => k.accessKeyId);
+  const inactiveKeys = existingKeys.filter((k) => k.status === "Inactive");
+  const storedUser = await store.readValue?.("SMTP_USER");
 
-  let resumes = false;
+  // Mode of this run:
+  // - "finish-delete": previous run already deployed + passed health check and began deactivating
+  //   the old key(s), then crashed before deleting them -> ONLY finish deleting those old key(s)!
+  // - "resume-deploy": previous run already wrote key #2 to the secret store, then crashed during
+  //   deploy/health check -> deploy + verify health + deactivate & delete old key(s).
+  // - "fresh": normal full dual-key swap (cleaning up any stale inactive key or orphaned unstored
+  //   key from an earlier crash between create() and writeManagedSecrets()).
+  let mode: "fresh" | "resume-deploy" | "finish-delete" = "fresh";
+  let cleanupKeys: string[] = inactiveKeys.map((k) => k.accessKeyId);
   let oldKeys: string[] = [];
 
-  if (existingKeys.length === 1) {
-    if (activeKeys.length === 0) {
-      // Only an inactive key exists — clean it up and create a fresh active key.
-      oldKeys = [];
+  if (
+    pending?.phase === "deactivating" &&
+    storedUser === pending.newKeyId &&
+    activeKeys.some((k) => k.accessKeyId === pending.newKeyId)
+  ) {
+    const remainingOld = existingKeys
+      .map((k) => k.accessKeyId)
+      .filter((id) => pending.oldKeyIds.includes(id));
+    if (remainingOld.length > 0) {
+      mode = "finish-delete";
+      cleanupKeys = [];
+      oldKeys = remainingOld;
     } else {
-      oldKeys = activeKeys.map((k) => k.accessKeyId);
+      await clearPendingRotation(deps);
     }
-  } else {
-    // AWS IAM enforces a hard ceiling of 2 access keys per user.
-    if (staleInactive.length > 0 && activeKeys.length === 1) {
-      // Clean up stale inactive key to free slot #2, then perform normal dual-key swap.
+  }
+
+  if (mode === "fresh") {
+    if (existingKeys.length === 1) {
+      oldKeys = activeKeys.map((k) => k.accessKeyId);
+    } else if (inactiveKeys.length > 0 && activeKeys.length === 1) {
       oldKeys = activeKeys.map((k) => k.accessKeyId);
     } else if (activeKeys.length === 2) {
-      // Both keys are active: check if the secret store already holds one (resuming an interrupted run).
-      const storedUser = await readStoredSmtpUser(deps, plan, target, connector);
-      const matching = activeKeys.find((k) => k.accessKeyId === storedUser);
-      if (matching === undefined) {
-        const listed = activeKeys.map((k) => k.accessKeyId).join(", ");
-        throw new OpsCrewError(
-          "PHASE_PRECONDITION",
-          `IAM user ${userName} already has 2 active access keys (${listed}), which is AWS IAM's maximum, and OpsCrew could not confirm which key the app currently stores. Nothing was changed.`,
-          {
-            hint: `Deactivate or delete the unused access key on IAM user ${userName} in the AWS IAM console, then run \`${command}\` again.`,
-          },
-        );
+      // Check if an earlier run crashed between create() and writeManagedSecrets():
+      // `pending.phase === "created"` and the store still holds the OLD key (not `pending.newKeyId`).
+      if (
+        pending?.phase === "created" &&
+        storedUser !== pending.newKeyId &&
+        activeKeys.some((k) => k.accessKeyId === pending.newKeyId) &&
+        activeKeys.some((k) => k.accessKeyId === storedUser)
+      ) {
+        // Delete the orphaned unstored key #2 and perform a fresh rotation (not "Finish rotating").
+        cleanupKeys = [pending.newKeyId];
+        oldKeys = activeKeys
+          .filter((k) => k.accessKeyId !== pending.newKeyId)
+          .map((k) => k.accessKeyId);
+      } else {
+        const matching = activeKeys.find((k) => k.accessKeyId === storedUser);
+        if (matching === undefined) {
+          const listed = activeKeys.map((k) => k.accessKeyId).join(", ");
+          throw new OpsCrewError(
+            "PHASE_PRECONDITION",
+            `IAM user ${userName} already has 2 active access keys (${listed}), which is the maximum, and OpsCrew could not confirm which key the app currently stores. Nothing was changed.`,
+            {
+              hint: `Deactivate or delete the unused access key on IAM user ${userName} in ${cloudName} IAM, then run \`${command}\` again.`,
+            },
+          );
+        }
+        mode = "resume-deploy";
+        cleanupKeys = [];
+        oldKeys = activeKeys
+          .filter((k) => k.accessKeyId !== matching.accessKeyId)
+          .map((k) => k.accessKeyId);
       }
-      resumes = true;
-      oldKeys = activeKeys
-        .filter((k) => k.accessKeyId !== matching.accessKeyId)
-        .map((k) => k.accessKeyId);
     } else {
       // 2 inactive keys: clean both up and create a new active key.
       oldKeys = [];
@@ -221,8 +259,8 @@ export async function rotateCloudEmail(
       account,
       region,
       userName,
-      resumes,
-      staleInactive: [...staleInactive].sort(),
+      mode,
+      cleanupKeys: [...cleanupKeys].sort(),
       oldKeys: [...oldKeys].sort(),
       names,
       workflow,
@@ -230,102 +268,127 @@ export async function rotateCloudEmail(
     }),
   );
 
-  const steps = [
-    ...(staleInactive.length === 0
-      ? []
-      : [`deletes stale inactive key(s) ${listText(staleInactive)} on ${userName}`]),
-    ...(resumes
-      ? [`keeps the new SMTP key already stored in ${store.store}`]
+  const steps =
+    mode === "finish-delete"
+      ? [
+          `finishes deleting already-deactivated old access key(s) ${listText(oldKeys)} on ${userName}`,
+        ]
       : [
-          `creates a second access key on IAM user ${userName}, derives its region-specific SigV4 SMTP password in memory, and writes ${listText(names)} to ${store.store}`,
-        ]),
-    `starts ${workflow} on branch ${plan.cicd.branch} so the running app picks up the new SMTP credentials`,
-    "verifies the app is healthy",
-    ...(oldKeys.length === 0
-      ? []
-      : [`deactivates and deletes the old access key(s) ${listText(oldKeys)}`]),
-  ];
+          ...(cleanupKeys.length === 0
+            ? []
+            : [`deletes stale or orphaned key(s) ${listText(cleanupKeys)} on ${userName}`]),
+          ...(mode === "resume-deploy"
+            ? [`keeps the new SMTP key already stored in ${store.store}`]
+            : [
+                `creates a second access key on IAM user ${userName}, derives its region-specific SMTP password in memory, and writes ${listText(names)} to ${store.store}`,
+              ]),
+          `starts ${workflow} on branch ${plan.cicd.branch} so the running app picks up the new SMTP credentials`,
+          "verifies the app is healthy",
+          ...(oldKeys.length === 0
+            ? []
+            : [`deactivates and deletes the old access key(s) ${listText(oldKeys)}`]),
+        ];
+
+  const title =
+    mode === "finish-delete"
+      ? `Finish deleting old ${emailInfo.displayName} SMTP key(s) for ${plan.app.name} (${region})`
+      : mode === "resume-deploy"
+        ? `Finish rotating ${emailInfo.displayName} SMTP credentials for ${plan.app.name} (${region})`
+        : `Rotate ${emailInfo.displayName} SMTP credentials for ${plan.app.name} (${region})`;
+
+  const details =
+    mode === "finish-delete"
+      ? `On IAM user ${userName} in ${cloudName} account ${account}, the app already runs with the rotated SMTP key: OpsCrew ${steps[0]}.`
+      : `Zero-downtime dual-key swap on IAM user ${userName} in ${cloudName} account ${account}: OpsCrew ${steps.slice(0, -1).join(", ")}, and then ${steps.at(-1)}. The old key remains valid throughout the deploy so in-flight mail never fails.`;
 
   await requestApproval(deps, {
-    title: `${resumes ? "Finish rotating" : "Rotate"} Amazon SES SMTP credentials for ${plan.app.name} (${region})`,
-    details: `Zero-downtime dual-key swap on IAM user ${userName} in AWS account ${account}: OpsCrew ${steps.slice(0, -1).join(", ")}, and then ${steps.at(-1)}. The old key remains valid throughout the deploy so in-flight mail never fails.`,
+    title,
+    details,
     hash,
-    refused: { plan: "SES SMTP key rotation", unchanged: "Nothing was rotated.", again: command },
+    refused: {
+      plan: `${emailInfo.displayName} SMTP key rotation`,
+      unchanged: "Nothing was rotated.",
+      again: command,
+    },
   });
   await deps.approvals.assertApprovedRemoteExec(hash);
   await requireSameAccount(deps, plugin, connector, account);
 
   let createdKeyId: string | undefined;
-  let storedNewCredentials = resumes;
+  let storedNewCredentials = mode !== "fresh";
+  let activeNewKeyId = storedUser ?? "";
 
-  try {
-    // Step 1: Clean up stale inactive key(s) if needed to stay under AWS IAM's 2-key ceiling.
-    for (const staleId of staleInactive) {
-      deps.reporter.step(`Removing stale inactive IAM access key ${staleId} on ${userName}`);
-      await keyApi.remove(staleId);
-    }
+  if (mode !== "finish-delete") {
+    try {
+      // Step 1: Clean up stale inactive or orphaned unstored key(s) to stay under the 2-key ceiling.
+      for (const staleId of cleanupKeys) {
+        deps.reporter.step(`Removing stale IAM access key ${staleId} on ${userName}`);
+        await keyApi.remove(staleId);
+      }
 
-    // Step 2: Create key #2 + derive SigV4 SMTP password + write to secret store (unless resuming).
-    if (!resumes) {
-      deps.reporter.step(
-        `Creating new IAM access key and deriving SigV4 SMTP password for ${region}`,
-      );
-      const created = await keyApi.create();
-      createdKeyId = created.accessKeyId;
-      deps.redactor.addLiteral(created.smtpPassword, "SMTP_PASS");
+      // Step 2: Create key #2 + derive SigV4 SMTP password + write to secret store (unless resuming).
+      if (mode === "fresh") {
+        deps.reporter.step(`Creating new IAM access key and deriving SMTP password for ${region}`);
+        const created = await keyApi.create();
+        createdKeyId = created.accessKeyId;
+        activeNewKeyId = created.accessKeyId;
+        deps.redactor.addLiteral(created.smtpPassword, "SMTP_PASS");
+        await savePendingRotation(deps, {
+          userName,
+          newKeyId: created.accessKeyId,
+          oldKeyIds: oldKeys,
+          phase: "created",
+        });
 
-      const secretPairs = [
-        { name: "SMTP_USER", value: created.accessKeyId },
-        { name: "SMTP_PASS", value: created.smtpPassword },
-      ];
-      const current = awsSecretsBundled(target)
-        ? ((await awsBundleValues(
-            deps,
-            connector,
-            region,
-            awsSecretBundleName(plan, environment),
-          )) ?? {})
-        : undefined;
-      const writes = awsSecretWrites(plan, target, environment, secretPairs, current, names);
-      await writeManagedSecrets(deps, {
-        provider: "aws",
-        connector,
-        region,
-        store: store.store,
-        writes,
-        names,
-        action: "aws-rotate-ses-smtp",
-        hash,
-        detail: (done) =>
-          `Wrote rotated SES SMTP credentials (${names.join(", ")}) in ${done.join(", ")}`,
-        again: command,
+        const secretPairs = [
+          { name: "SMTP_USER", value: created.accessKeyId },
+          { name: "SMTP_PASS", value: created.smtpPassword },
+        ];
+        const writes = await store.writes(secretPairs);
+        await writeManagedSecrets(deps, {
+          provider: store.provider,
+          connector,
+          region,
+          store: store.store,
+          writes,
+          names,
+          action: "aws-rotate-ses-smtp",
+          hash,
+          detail: (done) =>
+            `Wrote rotated ${emailInfo.displayName} SMTP credentials (${names.join(", ")}) in ${done.join(", ")}`,
+          again: command,
+        });
+        storedNewCredentials = true;
+        await savePendingRotation(deps, {
+          userName,
+          newKeyId: created.accessKeyId,
+          oldKeyIds: oldKeys,
+          phase: "stored",
+        });
+      }
+
+      // Step 3: Deploy with the new credentials while old key(s) remain active.
+      const run = await dispatchAndFollow(deps, github, {
+        workflowFile: workflow,
+        ref: plan.cicd.branch,
+        inputs: {},
+        target: environment,
+        command,
+        detail: `${workflow} on ${plan.cicd.branch}, for rotated ${emailInfo.displayName} SMTP credentials`,
+        timeoutMs: deployWaitMs(plan),
       });
-      storedNewCredentials = true;
-    }
+      if (run.status === "waiting") {
+        throw new OpsCrewError(
+          "PHASE_PRECONDITION",
+          `The deploy with the rotated ${emailInfo.displayName} SMTP credentials waits for a reviewer in GitHub (${run.runUrl}).`,
+          {
+            hint: "Approve the run and let it finish, then run this command again to delete the old key.",
+          },
+        );
+      }
 
-    // Step 3: Deploy with the new credentials while old key(s) remain active.
-    const run = await dispatchAndFollow(deps, github, {
-      workflowFile: workflow,
-      ref: plan.cicd.branch,
-      inputs: {},
-      target: environment,
-      command,
-      detail: `${workflow} on ${plan.cicd.branch}, for rotated Amazon SES SMTP credentials`,
-      timeoutMs: deployWaitMs(plan),
-    });
-    if (run.status === "waiting") {
-      throw new OpsCrewError(
-        "PHASE_PRECONDITION",
-        `The deploy with the rotated SES SMTP credentials waits for a reviewer in GitHub (${run.runUrl}).`,
-        {
-          hint: "Approve the run and let it finish, then run this command again to delete the old key.",
-        },
-      );
-    }
-
-    // Step 4: Verify app health before deleting old key(s).
-    const computeKind = target.compute;
-    if (computeKind === "ecs-fargate" || computeKind === "ecs-ec2") {
+      // Step 4: Verify app health on EVERY compute before deleting old key(s) (L2).
+      const computeKind = (plan.target as { compute: string }).compute;
       const status = await connector.readStatus({
         appName: plan.app.name,
         environment,
@@ -335,44 +398,61 @@ export async function rotateCloudEmail(
       if (!status.healthy) {
         throw new OpsCrewError(
           "COMMAND_FAILED",
-          `The app isn't healthy after deploying rotated SES SMTP credentials (${status.compute.kind}: ${status.compute.status}).`,
+          `The app isn't healthy after deploying rotated ${emailInfo.displayName} SMTP credentials (${status.compute.kind}: ${status.compute.status}).`,
           {
             hint: `Check \`opscrew logs${options.flags}\` and fix the issue before deleting the old key.`,
           },
         );
       }
+    } catch (error) {
+      // If we created a new key but failed BEFORE writing it to the secret store, clean up the
+      // orphan key so the 2-key slot isn't wasted and the old key remains cleanly active.
+      if (createdKeyId !== undefined && !storedNewCredentials) {
+        const cleaned = await keyApi
+          .remove(createdKeyId)
+          .then(() => true)
+          .catch(() => false);
+        if (cleaned) await clearPendingRotation(deps);
+      }
+      const stillWorks =
+        oldKeys.length > 0
+          ? ` The old SMTP key ${listText(oldKeys)} is still active so outbound mail keeps working.`
+          : "";
+      const text = deps.redactor.redact(errorText(error)).replace(/\.$/, "");
+      throw new OpsCrewError(codeOf(error), `${text}.${stillWorks}`, {
+        hint: `${hintOf(error)}Then run \`${command}\` again to ${storedNewCredentials ? "finish rotating and delete the old key" : "retry"}.`,
+        cause: error,
+      });
     }
-  } catch (error) {
-    // If we created a new key but failed BEFORE writing it to the secret store, clean up the orphan
-    // key so the 2-key slot isn't wasted and the old key remains cleanly active.
-    if (createdKeyId !== undefined && !storedNewCredentials) {
-      await keyApi.remove(createdKeyId).catch(() => undefined);
-    }
-    const stillWorks =
-      oldKeys.length > 0
-        ? ` The old SMTP key ${listText(oldKeys)} is still active so outbound mail keeps working.`
-        : "";
-    const text = deps.redactor.redact(errorText(error)).replace(/\.$/, "");
-    throw new OpsCrewError(codeOf(error), `${text}.${stillWorks}`, {
-      hint: `${hintOf(error)}Then run \`${command}\` again to ${storedNewCredentials ? "finish rotating and delete the old key" : "retry"}.`,
-      cause: error,
-    });
   }
 
-  // Step 5: Delete old key(s) only after deploy + health check succeeded.
+  // Step 5: Deactivate and delete old key(s) only after deploy + health check succeeded.
+  if (oldKeys.length > 0) {
+    await savePendingRotation(deps, {
+      userName,
+      newKeyId: activeNewKeyId,
+      oldKeyIds: oldKeys,
+      phase: "deactivating",
+    });
+  }
   try {
     for (const oldId of oldKeys) {
-      deps.reporter.step(`Deactivating and deleting old IAM access key ${oldId} on ${userName}`);
-      await keyApi.deactivate?.(oldId);
+      if (mode !== "finish-delete") {
+        deps.reporter.step(`Deactivating and deleting old IAM access key ${oldId} on ${userName}`);
+        await keyApi.deactivate?.(oldId);
+      } else {
+        deps.reporter.step(`Finishing deletion of old IAM access key ${oldId} on ${userName}`);
+      }
       await keyApi.remove(oldId);
     }
+    await clearPendingRotation(deps);
   } catch (error) {
     const text = deps.redactor.redact(errorText(error)).replace(/\.$/, "");
     throw new OpsCrewError(
       codeOf(error),
-      `${text}. The app already runs with the new SES SMTP credentials, but an old access key may still exist on ${userName}.`,
+      `${text}. The app already runs with the new ${emailInfo.displayName} SMTP credentials, but an old access key may still exist on ${userName}.`,
       {
-        hint: `Run \`${command}\` again to finish deleting the old access key, or remove it in AWS IAM.`,
+        hint: `Run \`${command}\` again to finish deleting the old access key, or remove it in ${cloudName} IAM.`,
         cause: error,
       },
     );
@@ -386,13 +466,13 @@ export async function rotateCloudEmail(
     target: hash,
     decision: "approved",
     detail: deps.redactor.redact(
-      `Rotated SES SMTP credentials on ${userName} in ${region}; removed ${oldKeys.length} old key(s).`,
+      `Rotated ${emailInfo.displayName} SMTP credentials on ${userName} in ${region}; removed ${oldKeys.length} old key(s).`,
     ),
   });
 
   return {
     hash,
     names,
-    next: "Send a test email (or check `opscrew status`) to confirm outbound mail flows with the rotated Amazon SES SMTP credentials.",
+    next: `send a test email to confirm outbound mail flows with the rotated ${emailInfo.displayName} SMTP credentials.`,
   };
 }
