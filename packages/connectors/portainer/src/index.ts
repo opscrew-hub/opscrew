@@ -81,21 +81,28 @@ export {
   type TlsConnect,
 } from "./pinned";
 export {
+  applySwarmAddonStack,
   applySwarmScheduleStack,
   type CreatedRecord,
   CreatedRecordSchema,
   type DesiredNextStacks,
   type DesiredStacks,
+  type DesiredSwarmAddonStack,
   type DesiredSwarmScheduleStack,
   type DesiredValueFingerprints,
+  PORTAINER_SWARM_ADDON_NAMES,
+  type PortainerSwarmAddonName,
   planNextStacks,
   planStacks,
   planStackTeardown,
+  planSwarmAddonStack,
   planSwarmScheduleStack,
   type StackChange,
   type StackPlan,
+  SWARM_ADDON_MANAGED_MARKER,
   SWARM_SCHEDULE_MANAGED_MARKER,
   stackPlanHash,
+  swarmAddonStackName,
   swarmScheduleStackName,
 } from "./plan";
 export { valueFingerprint, valueFingerprints } from "./values";

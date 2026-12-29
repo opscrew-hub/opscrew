@@ -2,12 +2,16 @@ import { readdir, rm } from "node:fs/promises";
 import { join } from "node:path";
 import {
   type applyStackPlan,
+  applySwarmAddonStack,
   applySwarmScheduleStack,
+  PORTAINER_SWARM_ADDON_NAMES,
   type PortainerClient,
   planStackTeardown,
+  planSwarmAddonStack,
   planSwarmScheduleStack,
   type StackPlan,
   stackPlanHash,
+  swarmAddonStackName,
   swarmScheduleStackName,
 } from "@opscrew/connector-portainer";
 import type { ApprovalRecord, PhaseName, ResourceChange } from "@opscrew/contracts";
@@ -730,6 +734,65 @@ export async function destroyPortainer(
             approvedHash: stackPlanHash(removeSched),
             allowDestroy: true,
           });
+        }
+      }
+      // T11313 (FR-11318): remove OpsCrew-managed Swarm add-on stacks (`opscrew-<addon>`) ONLY
+      // when no other app stack on this Swarm still labels `dev.opscrew.addon.<addon>`.
+      const presentAddons = PORTAINER_SWARM_ADDON_NAMES.filter((addon) =>
+        allStacks.some((s) => s.name.toLowerCase() === swarmAddonStackName(addon)),
+      );
+      if (presentAddons.length > 0) {
+        const ownStackName = portainerStackName(plan);
+        const services = await client.listSwarmServices(pt.environmentId).catch(() => []);
+        for (const addon of presentAddons) {
+          const addonStack = swarmAddonStackName(addon);
+          const existingAddon = allStacks.find((s) => s.name.toLowerCase() === addonStack);
+          if (existingAddon === undefined || existingAddon.gitConfig !== undefined) continue;
+          const otherUsers: string[] = [
+            ...new Set(
+              services.flatMap((svc) =>
+                svc.stack !== undefined &&
+                svc.stack !== ownStackName &&
+                svc.addonLabels?.includes(addon) === true
+                  ? [svc.stack]
+                  : [],
+              ),
+            ),
+          ].sort();
+          const existingCompose = await client.getStackFile(existingAddon.id).catch(() => "");
+          const removeAddon = planSwarmAddonStack(
+            { stacks: allStacks, existingCompose, usedByOtherStacks: otherUsers },
+            {
+              app: plan.app.name,
+              addon,
+              environmentId: pt.environmentId,
+              swarmId: facts.environment?.swarm?.id ?? "swarm",
+              action: "remove",
+            },
+          );
+          if (otherUsers.length > 0) {
+            deps.reporter.info(
+              `Keeping Swarm add-on stack "${addonStack}" in Portainer because ${otherUsers.join(", ")} still uses it.`,
+            );
+            continue;
+          }
+          if (removeAddon.changes.some((c) => c.state === "change")) {
+            const addonHash = stackPlanHash(removeAddon);
+            const addonApproval = await deps.approvals.request({
+              kind: "stack-apply",
+              planHash: addonHash,
+              title: `Remove unused Swarm add-on stack "${addonStack}" from Portainer`,
+              details: removeAddon.changes.map((c) => c.title).join("\n"),
+              allowDestroy: true,
+              confirmPhrase: addonStack,
+            });
+            if (addonApproval.approved) {
+              await applySwarmAddonStack(client, removeAddon, {
+                approvedHash: addonHash,
+                allowDestroy: true,
+              });
+            }
+          }
         }
       }
     }

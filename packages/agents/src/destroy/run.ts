@@ -24,6 +24,7 @@ import { destroyLocalhost } from "../localhost/destroy";
 import { isOwnSwarmPlan } from "../own/swarm";
 import { acmStaysOn, appZoneDomain } from "../previews/app-zone";
 import { requireNoSharedPreviews } from "../previews/host";
+import { destroyOwnSwarmPreviews } from "../previews/swarm";
 import { planProvider, providerProfile } from "../providers";
 import { checkProvider, providerBucket } from "../provision";
 import { LOST_MOVE_WAYS, requireNoCloudflareMove } from "../provision/guard";
@@ -744,6 +745,10 @@ async function destroyDeployment(
   const where = await planWhere(deps.paths.root, plan);
   const here = `opscrew destroy${where.flag}`;
   await requireNoSharedPreviews(deps.paths, `destroying ${deps.paths.environment}`, here);
+  // Own Swarm pull-request previews (ADR 0026 & ADR 0045): remove key, GC timer, preview stacks & recipe.
+  if (isOwnSwarmPlan(plan) && plan.environment?.previews !== undefined) {
+    return destroyOwnSwarmPreviews(deps, plan, options);
+  }
   // Previews on another environment's server: they go, and that server stays.
   if (plan.environment?.previews?.server !== undefined) {
     return destroySharedPreviews(deps, plan, options);

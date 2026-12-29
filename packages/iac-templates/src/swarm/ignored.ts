@@ -6,6 +6,8 @@
 import { listText } from "@opscrew/core";
 import { companionsOf, type DeployPlan, linuxGsmOf, type PublicPort } from "@opscrew/plan-schema";
 import { planFilePath } from "../workflow/shared";
+import { portainerSwarmPortainerAddonRefusal } from "./addons";
+import { portainerSwarmPreviewsRefusal } from "./previews";
 
 /** One thing the plan asks for that the stack doesn't do, and what to do about it. */
 export interface SwarmRefusal {
@@ -18,27 +20,6 @@ const ANYWHERE = ["0.0.0.0/0", "::/0"];
 
 const portsText = (ports: readonly PublicPort[]) =>
   listText(ports.map(({ port, protocol }) => `${port}/${protocol}`));
-
-/** The add-ons of `plan` that are on, each with its title and its field. */
-function addonsOn(plan: DeployPlan): { title: string; field: string }[] {
-  const { beszel, grafanaCloud, monitoring } = plan.observability ?? {};
-  return [
-    { title: "Portainer", field: "portainer", on: plan.portainer?.enabled },
-    { title: "Gitea", field: "gitea", on: plan.gitea?.enabled },
-    { title: "Headscale", field: "headscale", on: plan.headscale?.enabled },
-    { title: "Beszel", field: "observability.beszel", on: beszel?.enabled },
-    {
-      title: "Grafana Cloud",
-      field: "observability.grafanaCloud",
-      on: grafanaCloud?.enabled,
-    },
-    {
-      title: "self-hosted monitoring",
-      field: "observability.monitoring",
-      on: monitoring?.enabled,
-    },
-  ].filter(({ on }) => on === true);
-}
 
 /** The parts of `scaling` that `plan` turns on. */
 function scalingOn(plan: DeployPlan): string[] {
@@ -78,18 +59,15 @@ export function ignoredByStack(plan: DeployPlan): SwarmRefusal[] {
       fix: `limit SSH in the nodes' own firewall and remove security.sshAllowedCidrs from ${file}`,
     });
   }
-  const addons = addonsOn(plan);
-  if (addons.length > 0) {
-    const fields = addons.map(({ field }) => field);
-    found.push({
-      problem: `${listText(addons.map(({ title, field }) => `${title} (${field})`))}, which OpsCrew runs only beside an app on Docker Compose`,
-      fix: `turn ${listText(fields)} off in ${file} (enabled: false)`,
-    });
+  const portainerAddonRefusal = portainerSwarmPortainerAddonRefusal(plan);
+  if (portainerAddonRefusal !== undefined) {
+    found.push(portainerAddonRefusal);
   }
   if (plan.network !== undefined) {
     found.push({
-      problem: "a private network (network), which OpsCrew sets up only between servers of its own",
-      fix: `remove network from ${file}`,
+      problem:
+        "a private network (network): a Docker Swarm already provides private overlay networks across all its nodes",
+      fix: `remove network from ${file} (and set target.overlayEncrypted: true if you want IPsec encryption between nodes)`,
     });
   }
   const scaling = scalingOn(plan);
@@ -106,18 +84,9 @@ export function ignoredByStack(plan: DeployPlan): SwarmRefusal[] {
       fix: `remove gameServer from ${file}`,
     });
   }
-  if (plan.environment?.previews !== undefined) {
-    found.push({
-      problem:
-        "previews of pull requests (environment.previews), which run only on a server with Docker Compose",
-      fix: "add the preview environment on a server outside the Swarm",
-    });
-  }
-  if ("edge" in plan.target && plan.target.edge !== undefined && plan.target.edge !== "caddy") {
-    found.push({
-      problem: `the web server ${plan.target.edge} (target.edge) in front of the app, where a Swarm stack always has Caddy`,
-      fix: `set target.edge to caddy in ${file}`,
-    });
+  const previewsRefusal = portainerSwarmPreviewsRefusal(plan);
+  if (previewsRefusal !== undefined) {
+    found.push(previewsRefusal);
   }
   return found;
 }

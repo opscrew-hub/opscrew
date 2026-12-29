@@ -6,3 +6,10 @@ export { destroyPreview } from "./destroy";
 export { listPreviews, type Preview, type PreviewList, previewListLines } from "./list";
 export { previewLogs } from "./logs";
 export type { PreviewServices } from "./remote";
+export {
+  destroyOwnSwarmPreviews,
+  type ProvisionOwnSwarmPreviewsInput,
+  provisionOwnSwarmPreviews,
+  requireNoProdStackOnPreviewSwarm,
+  requireOwnSwarmPreviewsTarget,
+} from "./swarm";

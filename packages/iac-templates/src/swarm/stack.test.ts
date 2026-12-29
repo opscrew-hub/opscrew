@@ -1299,3 +1299,72 @@ describe("companion tmpfs and HTTP Basic Auth on Swarm (T11308, FR-11312, FR-113
     }
   });
 });
+
+describe("non-Caddy web servers on Swarm (T11314, FR-11319)", () => {
+  it("renders target.edge: nginx with Swarm resolver, dynamic upstream, tmpfs Basic Auth, certbot, and version path", () => {
+    const base = onSwarmPlan(swarmPlan({ web: { mode: "caddy" } }), { edge: "nginx" });
+    const plan = DeployPlanSchema.parse({
+      ...base,
+      app: { ...base.app, maxBodyMb: 25 },
+      security: { basicAuth: { username: "ops", realm: "Admin" } },
+    });
+    const { doc, configs, stack } = render(plan);
+    expect(doc.services.caddy).toBeUndefined();
+    expect(doc.services.nginx).toBeDefined();
+    expect(doc.services.certbot).toBeDefined();
+    expect(doc.services.nginx?.networks).toEqual(["edge"]);
+    expect(doc.services.nginx?.volumes).toContainEqual({
+      type: "tmpfs",
+      target: "/run/opscrew-auth",
+    });
+    expect(doc.services.nginx?.environment).toEqual({
+      OPSCREW_BASIC_AUTH: "${OPSCREW_BASIC_AUTH}",
+    });
+    expect(swarmStackEnvKeys(stack.content)).toContain("OPSCREW_BASIC_AUTH");
+    expect(doc.services.certbot?.deploy).toMatchObject({
+      replicas: 1,
+      update_config: { order: "stop-first" },
+      placement: { constraints: [`node.id == ${NODE}`] },
+    });
+    const conf = configs.find((c) => c.path === "configs/nginx_conf")?.content ?? "";
+    expect(conf).toContain("resolver 127.0.0.11 valid=10s ipv6=off;");
+    expect(conf).toContain("set $upstream http://app:3000;");
+    expect(conf).toContain("client_max_body_size 25m;");
+    expect(conf).toContain("location = /.well-known/opscrew-version");
+  });
+
+  it("renders target.edge: openlitespeed with ADR 0031 PID-1 wrapper, init: true, page cache off, and tmpfs Origin TLS", () => {
+    const plan = onSwarmPlan(swarmPlan({ web: { mode: "caddy" } }), { edge: "openlitespeed" });
+    const rendered = renderSwarmStack(
+      plan,
+      { ...testContext(), originTls: { hostnames: ["shop.example.com"] } },
+      FILE,
+    );
+    const doc = parse(rendered.stack.content) as SwarmDoc;
+    expect(doc.services.caddy).toBeUndefined();
+    expect(doc.services.certbot).toBeUndefined();
+    expect(doc.services.openlitespeed).toBeDefined();
+    expect(doc.services.openlitespeed?.init).toBe(true);
+    expect(doc.services.openlitespeed?.environment).toEqual({
+      OPSCREW_ORIGIN_TLS: "${OPSCREW_ORIGIN_TLS}",
+    });
+    expect(doc.services.openlitespeed?.volumes).toContainEqual({
+      type: "tmpfs",
+      target: "/run/opscrew-tls",
+    });
+    expect(swarmStackEnvKeys(rendered.stack.content)).toContain("OPSCREW_ORIGIN_TLS");
+    const httpd = rendered.configs.find((c) => c.path === "configs/ols_httpd")?.content ?? "";
+    expect(httpd).toContain("enableCache             0");
+    expect(httpd).toContain("enablePrivateCache      0");
+    const vhconf = rendered.configs.find((c) => c.path === "configs/ols_vhconf")?.content ?? "";
+    expect(vhconf).toContain("context /.well-known/opscrew-version");
+    expect(vhconf).toContain("CACertFile              /run/opscrew-tls/pull.pem");
+  });
+
+  it("still refuses Cloudflare Origin TLS when target.edge is caddy", () => {
+    const plan = onSwarmPlan(swarmPlan({ web: { mode: "caddy" } }));
+    expect(() =>
+      requireSwarmStackSupport(plan, { originTls: { hostnames: ["shop.example.com"] } }),
+    ).toThrow(/Cloudflare origin TLS between Cloudflare and the stack's Caddy/);
+  });
+});
