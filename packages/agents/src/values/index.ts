@@ -5,7 +5,7 @@
  * No value is ever shown, logged, audited or written into the plan.
  */
 import { posix } from "node:path";
-import { listText, OpsCrewError, sha256Hex } from "@opscrew/core";
+import { listText, OpsCrewError, sha256Hex, toPosixRelative } from "@opscrew/core";
 import { gitPlatformWording } from "@opscrew/git-platforms";
 import {
   composeEnvironmentNames,
@@ -53,6 +53,7 @@ import type { ProvisionServices } from "../provision/types";
 import { keptServiceSecrets } from "../replica/env-switches";
 import { assertValuesCurrent } from "../rotate/record";
 import { readPendingRotation, unfinishedRotation } from "../rotate/values-pending";
+import { copyPath } from "../secrets/files";
 import {
   appEnvText,
   buildLinesText,
@@ -71,6 +72,12 @@ import { type DatedRepository, keptSecretDate, readSecretDates } from "../shared
 import { hasDeployment } from "../shared/server-address";
 import { type EncryptedEnvNames, readEncryptedEnvNames } from "../shared/values-file";
 import { bucketKeyVariable, type RecordedValues, readAppValues, writeAppValues } from "./record";
+import {
+  decideRedeploy,
+  type RedeployDecision,
+  redeployApprovalLines,
+  valuesNextStepNote,
+} from "./redeploy";
 
 /** What `opscrew values set` or `unset` changes, by name: no value is read yet. */
 export interface ValueNames {
@@ -80,8 +87,10 @@ export interface ValueNames {
   unset: readonly string[];
   /** `--plain`: a name the plan doesn't have yet is added as not secret. */
   plain?: boolean;
-  /** `--redeploy`: start the environment's deploy workflow afterwards. */
+  /** `--redeploy`: start the environment's deploy workflow afterwards (or wait for PR when needed). */
   redeploy?: boolean;
+  /** `--redeploy-now`: deploy current branch immediately even when a PR is needed or open. */
+  redeployNow?: boolean;
 }
 
 /** Where the environment's app values live in GitHub. */
@@ -213,10 +222,11 @@ export async function checkValueChange(
       `Run \`${provision}\` once on this computer, which records them, or bring the record from the computer that ran it with \`opscrew secrets restore${flags}\`.`,
     );
   }
-  if (names.redeploy === true && !followsBranch(plan)) {
+  if ((names.redeploy === true || names.redeployNow === true) && !followsBranch(plan)) {
+    const flag = names.redeployNow === true ? "--redeploy-now" : "--redeploy";
     throw refuse(
-      `The ${environment} environment deploys the image of the environment it is promoted from, so --redeploy can't start its deploy.`,
-      `Leave --redeploy out: the next promotion to ${environment} applies the values.`,
+      `The ${environment} environment deploys the image of the environment it is promoted from, so ${flag} can't start its deploy.`,
+      `Leave ${flag} out: the next promotion to ${environment} applies the values.`,
     );
   }
   const read = new Set(deploySecretNamesFor(plan));
@@ -504,24 +514,10 @@ export interface ChangedValues {
   plan: DeployPlan;
   /** True when `opscrew/plan.yaml` changed, for the deploy pull request. */
   planChanged: boolean;
-  /** The deploy run `--redeploy` started. */
+  /** The deploy run `--redeploy` or `--redeploy-now` started. */
   runUrl?: string;
-}
-
-/**
- * When the app gets values changed without `--redeploy`: at the next deploy of an environment that
- * follows its branch, which a push starts only when it changes what the app uses (design 6), or at
- * the next promotion.
- */
-function nextDeployHint(
-  plan: DeployPlan,
-  branch: string,
-  flags: string,
-  environment: string,
-): string {
-  return followsBranch(plan)
-    ? `The app gets the new values at its next deploy: a push to ${branch} that changes the app, or \`opscrew values set${flags} --redeploy\` next time.`
-    : `The app gets the new values at its next promotion to ${environment}.`;
+  /** True when `--redeploy` waited for a pull/merge request instead of deploying immediately. */
+  waitingForPr?: boolean;
 }
 
 /** What the approval says before the secrets' names, as provision's secret step says it. */
@@ -558,7 +554,10 @@ export async function changeAppValues(
     > &
       DatedRepository["api"];
   },
-  services: Pick<ProvisionServices, "remote"> = {},
+  services: Pick<ProvisionServices, "remote"> & {
+    decision?: RedeployDecision;
+    deferNextStepNote?: boolean;
+  } = {},
 ): Promise<ChangedValues> {
   for (const value of Object.values(values)) deps.redactor.addLiteral(value, "app-env");
   const { names, kind, record, flags } = checked;
@@ -597,13 +596,28 @@ export async function changeAppValues(
   }
   const workflowFile = posix.basename(plan.cicd.workflowPath);
   const branch = workflowBranch(plan, github.defaultBranch);
+  const planPath = toPosixRelative(deps.paths.root, deps.paths.files.plan);
+  const decision =
+    services.decision ??
+    decideRedeploy({
+      plan,
+      redeploy: names.redeploy === true,
+      redeployNow: names.redeployNow === true,
+      planWillChange: planChanged,
+      copyWillChange: false,
+      planPath,
+      copyPath: copyPath(deps.paths),
+      openPrs: [],
+      workflowPaths: undefined,
+    });
   // A server's workflow rolls out values with the running image unless the image reads one.
   const valuesOnly =
     kind === "server" &&
     ![...names.set, ...names.unset].some((name) =>
       isBuildValue(variableOf(plan, name) ?? { name }),
     );
-  if (valuesOnly && names.redeploy === true) {
+  // FR-12109: check crash-loop rollback only when actually starting a values-only deploy now.
+  if (valuesOnly && decision.mode === "deploy-now") {
     await requireLabelledRelease(deps, plan, github, services);
   }
   await requireNewestValues(deps, plan, github, {
@@ -638,9 +652,17 @@ export async function changeAppValues(
       ...(removed.length > 0
         ? [`opscrew/plan.yaml no longer lists ${listText(removed.map((v) => v.name))}.`]
         : []),
-      names.redeploy === true
-        ? `Then ${workflowFile} is started on ${branch}, which ${deploys}.`
-        : "The app gets them at its next deploy.",
+      ...redeployApprovalLines({
+        plan,
+        branch,
+        environment,
+        noun: "pull request",
+        workflowLabel: workflowFile,
+        deploys,
+        decision,
+        unsetNames: names.unset,
+        planPath,
+      }),
       "No infrastructure, Cloudflare, DNS or server change.",
     ].join("\n"),
   });
@@ -665,9 +687,27 @@ export async function changeAppValues(
   if (planChanged) await writePlanIfChanged(deps, nextPlan);
   const changed = listText([...setNames, ...names.unset]);
   deps.reporter.success(`Changed ${changed} in ${environment}.`);
-  if (names.redeploy !== true) {
-    deps.reporter.info(nextDeployHint(plan, branch, flags, environment));
-    return { plan: nextPlan, planChanged };
+  if (decision.mode !== "deploy-now") {
+    if (services.deferNextStepNote !== true) {
+      const note = valuesNextStepNote({
+        plan: nextPlan,
+        branch,
+        flags,
+        environment,
+        noun: "pull request",
+        decision,
+        planChanged,
+        copyChanged: false,
+        planPath,
+        copyPath: copyPath(deps.paths),
+      });
+      for (const line of note.lines) deps.reporter.info(line);
+    }
+    return {
+      plan: nextPlan,
+      planChanged,
+      ...(decision.mode === "wait-for-pr" ? { waitingForPr: true } : {}),
+    };
   }
   deps.reporter.step(`Starting ${workflowFile} on ${branch}, which ${deploys}`);
   const dispatch = (inputs: Record<string, string>) =>
@@ -716,6 +756,10 @@ export async function changePlatformAppValues(
   checked: CheckedChange,
   values: Readonly<Record<string, string>>,
   setup: Pick<GitPlatformSetup, "platform" | "remote" | "client" | "defaultBranch">,
+  options: {
+    decision?: RedeployDecision;
+    deferNextStepNote?: boolean;
+  } = {},
 ): Promise<ChangedValues> {
   for (const value of Object.values(values)) deps.redactor.addLiteral(value, "app-env");
   const { names, kind, record, flags } = checked;
@@ -762,6 +806,20 @@ export async function changePlatformAppValues(
     });
   }
   const branch = workflowBranch(plan, setup.defaultBranch);
+  const planPath = toPosixRelative(deps.paths.root, deps.paths.files.plan);
+  const decision =
+    options.decision ??
+    decideRedeploy({
+      plan,
+      redeploy: names.redeploy === true,
+      redeployNow: names.redeployNow === true,
+      planWillChange: planChanged,
+      copyWillChange: false,
+      planPath,
+      copyPath: copyPath(deps.paths),
+      openPrs: [],
+      workflowPaths: undefined,
+    });
   const capability = await setup.client.environmentCapability(setup.remote, { branch });
   const envScope = capability.available ? platformEnvironmentName(plan) : undefined;
   const wording = gitPlatformWording(setup.platform);
@@ -811,9 +869,17 @@ export async function changePlatformAppValues(
       ...(removed.length > 0
         ? [`opscrew/plan.yaml no longer lists ${listText(removed.map((v) => v.name))}.`]
         : []),
-      names.redeploy === true
-        ? `Then ${plan.cicd.workflowPath} is started on ${branch}, which deploys the app with them.`
-        : "The app gets them at its next deploy.",
+      ...redeployApprovalLines({
+        plan,
+        branch,
+        environment,
+        noun: setup.platform.texts.changeRequestNoun,
+        workflowLabel: plan.cicd.workflowPath,
+        deploys: "deploys the app with them",
+        decision,
+        unsetNames: names.unset,
+        planPath,
+      }),
       "No infrastructure, Cloudflare, DNS or server change.",
     ].join("\n"),
   });
@@ -872,9 +938,27 @@ export async function changePlatformAppValues(
   if (planChanged) await writePlanIfChanged(deps, nextPlan);
   const changed = listText([...setNames, ...names.unset]);
   deps.reporter.success(`Changed ${changed} in ${environment}.`);
-  if (names.redeploy !== true) {
-    deps.reporter.info(nextDeployHint(plan, branch, flags, environment));
-    return { plan: nextPlan, planChanged };
+  if (decision.mode !== "deploy-now") {
+    if (options.deferNextStepNote !== true) {
+      const note = valuesNextStepNote({
+        plan: nextPlan,
+        branch,
+        flags,
+        environment,
+        noun: setup.platform.texts.changeRequestNoun,
+        decision,
+        planChanged,
+        copyChanged: false,
+        planPath,
+        copyPath: copyPath(deps.paths),
+      });
+      for (const line of note.lines) deps.reporter.info(line);
+    }
+    return {
+      plan: nextPlan,
+      planChanged,
+      ...(decision.mode === "wait-for-pr" ? { waitingForPr: true } : {}),
+    };
   }
   deps.reporter.step(
     `Starting ${plan.cicd.workflowPath} on ${branch}, which deploys the app with them`,
@@ -898,6 +982,20 @@ export async function changePlatformAppValues(
 
 export { isBuildValue } from "@opscrew/iac-templates";
 export { type RecordedValues, readAppValues } from "./record";
+export {
+  decideRedeploy,
+  type InspectedPullRequest,
+  inspectOpenPullRequests,
+  type NextStepNote,
+  type NextStepNoteInput,
+  type RedeployDecision,
+  type RedeployMode,
+  type RedeployReason,
+  readWorkflowPushPaths,
+  redeployApprovalLines,
+  valuesNextStepNote,
+  willMergeTriggerDeploy,
+} from "./redeploy";
 
 /** One line of `opscrew values list`: name, secret flag, source, optional set state and plain value. */
 export interface AppValueRow {

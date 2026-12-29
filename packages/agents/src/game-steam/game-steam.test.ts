@@ -400,4 +400,18 @@ describe("opscrew game steam-guard (#636)", () => {
     const other = await guard(await setup({ plan: gamePlan("vhserver") }), { askCode });
     expect((await errorOf(other.run)).message).toContain("no game that needs a Steam login");
   });
+
+  it("refuses --redeploy-now on Steam login variables just like --redeploy (T12103)", async () => {
+    const s = await setup({ stored: login });
+    const err = await errorOf(
+      checkSteamLoginChange(s.deps, s.plan, {
+        set: ["OPSCREW_GAME_STEAM_USER"],
+        unset: [],
+        redeployNow: true,
+      }),
+    );
+    expect(err.code).toBe("INVALID_INPUT");
+    expect(err.message).toContain("--redeploy-now");
+    expect(err.hint).toContain("Leave --redeploy-now out");
+  });
 });

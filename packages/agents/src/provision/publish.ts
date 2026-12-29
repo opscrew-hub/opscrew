@@ -1101,6 +1101,12 @@ export async function chooseDeployBranch(
         );
         continue;
       }
+      if (open.base !== undefined && open.base !== base) {
+        deps.reporter.info(
+          `${branch} has an open ${noun} into ${open.base} (${open.url}), not ${base}, so OpsCrew leaves it alone.`,
+        );
+        continue;
+      }
       if ((await git.branchExists(branch)) && (await git.isAncestor(sha, branch))) {
         if (current === branch) {
           deps.reporter.info(`Adding to the open ${noun} ${open.url} (branch ${branch}).`);
@@ -1300,6 +1306,15 @@ const ownWorkflows = (plan: DeployPlan): string[] => [
 ];
 
 /**
+ * True when `path` is one of the repository files written for the encrypted recovery copy
+ * (`copy`, `opscrew/.sops.yaml`, or `.gitattributes`). Reused by {@link changeGroups} and
+ * `values/redeploy.ts` so both agree on what counts as a recovery-copy-only change.
+ */
+export function isRecoveryCopyPath(path: string, copy: string): boolean {
+  return path === copy || path === SOPS_CONFIG_PATH || path === ".gitattributes";
+}
+
+/**
  * The groups of `plan`'s deployment files, in the order a pull request lists them (`flag`: the
  * environment's ` --env <name>` in the commands they name).
  */
@@ -1341,7 +1356,7 @@ function changeGroups(plan: DeployPlan, copy: string, flag: string): ChangeGroup
       lines: listed("The deploy workflow"),
     },
     {
-      has: (path) => path === copy || path === SOPS_CONFIG_PATH || path === ".gitattributes",
+      has: (path) => isRecoveryCopyPath(path, copy),
       phrase: (paths) => (paths.includes(copy) ? "the recovery copy" : "the recovery copy's keys"),
       lines: (paths) =>
         paths.map((path) =>
