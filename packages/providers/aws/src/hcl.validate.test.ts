@@ -378,6 +378,35 @@ const VARIANTS: ReadonlyArray<{
     email: true,
     existingEmailIdentity: true,
   },
+  {
+    name: "ecs-fargate balanced with Aurora Serverless v2 PostgreSQL 0 ACU Standard (114 Wave 3)",
+    preset: "balanced",
+    sets: ["database.service=aurora-postgres-serverless-v2"],
+  },
+  {
+    name: "ecs-fargate production-ha with Aurora Serverless v2 PostgreSQL I/O-Optimized Multi-AZ (114 Wave 3)",
+    preset: "production-ha",
+    sets: [
+      "database.service=aurora-postgres-serverless-v2",
+      "database.storageType=aurora-iopt1",
+      "database.minAcu=0.5",
+      "database.maxAcu=8",
+    ],
+  },
+  {
+    name: "ecs-fargate balanced with Aurora Serverless v2 MySQL 0 ACU Standard (114 Wave 3)",
+    preset: "balanced",
+    sets: [
+      "database.service=aurora-mysql-serverless-v2",
+      "database.minAcu=0",
+      "database.secondsUntilAutoPause=600",
+    ],
+  },
+  {
+    name: "ec2-compose lean with Aurora Serverless v2 PostgreSQL (114 Wave 3)",
+    preset: "lean",
+    sets: ["compute.service=ec2-compose", "database.service=aurora-postgres-serverless-v2"],
+  },
 ];
 
 describe.skipIf(!IT_ENABLED)("034 AWS HCL passes tofu validate on every compute (#87)", () => {
@@ -457,7 +486,7 @@ describe.skipIf(!IT_ENABLED)("034 AWS HCL passes tofu validate on every compute 
         ...(variant.www === true ? { wwwAlias: true } : {}),
         github: { owner: "acme", repo: "shop", environmentName: "prod" },
         containerPort: 3000,
-        secretNames: variant.sets.some((set) => set.includes("ec2-ebs-"))
+        secretNames: variant.sets.some((set) => set.includes("ec2-ebs-") || set.includes("aurora-"))
           ? ["API_KEY", "DATABASE_URL"]
           : ["API_KEY"],
         dataTask: DATA_TASK,

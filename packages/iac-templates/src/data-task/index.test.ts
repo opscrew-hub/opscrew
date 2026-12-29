@@ -19,8 +19,11 @@ describe("dataTask", () => {
   });
 
   it("is small enough for every cloud's task definition, and plain ASCII", () => {
-    for (const engine of ENGINES) {
-      const { script, transferScript } = dataTask(engine);
+    const tasks = [
+      ...ENGINES.map((engine) => dataTask(engine)),
+      dataTask("postgres", { roles: true }),
+    ];
+    for (const { script, transferScript } of tasks) {
       // Amazon's is 64 KB as a whole; a line break or a quote takes two characters there.
       expect(JSON.stringify(script).length).toBeLessThan(32_000);
       expect(`${script}${transferScript}`).toMatch(/^[\n -~]*$/);
@@ -28,8 +31,11 @@ describe("dataTask", () => {
   });
 
   it.skipIf(!shWorks())("is a script that any sh reads", () => {
-    for (const engine of ENGINES) {
-      const { script, transferScript } = dataTask(engine);
+    const tasks = [
+      ...ENGINES.map((engine) => dataTask(engine)),
+      dataTask("postgres", { roles: true }),
+    ];
+    for (const { script, transferScript } of tasks) {
       for (const input of [script, transferScript]) {
         const { status, stderr } = spawnSync("sh", ["-n"], { input, encoding: "utf8" });
         expect(stderr).toBe("");

@@ -311,6 +311,8 @@ export interface CloudFacts {
   readonly expiresSnapshots: boolean;
   /** Whether the database can go back to any time that the cloud still keeps. */
   readonly restoresToATime: boolean;
+  /** Whether a specific database `service` on this cloud supports point-in-time restore. */
+  readonly restoresServiceToATime: (service: string) => boolean;
   /** Whether the cloud says the name of a snapshot that OpsCrew took. */
   readonly namesSnapshots: boolean;
   /** Whether the cloud takes no snapshot by hand of a server of this size. */

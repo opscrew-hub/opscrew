@@ -1,9 +1,12 @@
 import { describe, expect, it } from "vitest";
 import {
+  AWS_AURORA_SERVERLESS_DB_SERVICES,
   AWS_EC2_EBS_DB_SERVICES,
   AWS_SES_DEFAULT_MAIL_FROM_SUBDOMAIN,
   AWS_SES_EMAIL_SERVICES,
   AwsTargetSchema,
+  isAuroraZeroAcuVersionSupported,
+  isAwsAuroraDatabaseService,
   isAwsEc2EbsDatabaseService,
   isAwsGravitonInstanceType,
   isAwsSesEmailService,
@@ -605,5 +608,171 @@ describe("114 Wave 2 Amazon SES email schema validation (T11405)", () => {
       }),
     );
     expect(dedicatedIp.success).toBe(false);
+  });
+});
+
+describe("114 Wave 3 Aurora Serverless v2 schema validation (T11409)", () => {
+  const auroraComp = (
+    service: "aurora-postgres-serverless-v2" | "aurora-mysql-serverless-v2",
+    config: Record<string, string | number | boolean> = {},
+  ) => ({
+    service,
+    why: "Amazon Aurora Serverless v2",
+    monthlyCostUsd: 44.8,
+    config,
+  });
+
+  const targetWithAurora = (
+    service: "aurora-postgres-serverless-v2" | "aurora-mysql-serverless-v2",
+    config: Record<string, string | number | boolean> = {},
+    compute:
+      | "ec2-compose"
+      | "ecs-fargate"
+      | "ecs-ec2"
+      | "lightsail-containers"
+      | "lambda-web" = "ecs-fargate",
+  ) =>
+    baseAwsTarget({
+      preset: "balanced",
+      compute,
+      components: {
+        compute: { service: compute, why: "compute", monthlyCostUsd: 30, config: {} },
+        database: auroraComp(service, config),
+      },
+    });
+
+  it("identifies Wave 3 Aurora Serverless v2 service IDs and checks 0 ACU version floors", () => {
+    expect(AWS_AURORA_SERVERLESS_DB_SERVICES).toEqual([
+      "aurora-postgres-serverless-v2",
+      "aurora-mysql-serverless-v2",
+    ]);
+    expect(isAwsAuroraDatabaseService("aurora-postgres-serverless-v2")).toBe(true);
+    expect(isAwsAuroraDatabaseService("aurora-mysql-serverless-v2")).toBe(true);
+    expect(isAwsAuroraDatabaseService("rds-postgres")).toBe(false);
+
+    // PostgreSQL 0 ACU floors: 16.3+, 15.7+, 14.12+, 13.15+, 17.x
+    for (const ok of ["17", "17.4", "16.6", "16.3", "15.7", "14.12", "13.15"]) {
+      expect(isAuroraZeroAcuVersionSupported("aurora-postgres-serverless-v2", ok), ok).toBe(true);
+    }
+    for (const bad of ["16.2", "16", "15.6", "14.11", "13.14", "12.18"]) {
+      expect(isAuroraZeroAcuVersionSupported("aurora-postgres-serverless-v2", bad), bad).toBe(
+        false,
+      );
+    }
+
+    // MySQL 0 ACU floor: 3.08.0+
+    for (const ok of [
+      "3.08.0",
+      "3.08.1",
+      "3.09.0",
+      "8.0.mysql_aurora.3.08.0",
+      "8.0.mysql_aurora.3.08.1",
+    ]) {
+      expect(isAuroraZeroAcuVersionSupported("aurora-mysql-serverless-v2", ok), ok).toBe(true);
+    }
+    for (const bad of ["3.07.1", "8.0.mysql_aurora.3.07.1", "2.12.2", "8.0"]) {
+      expect(isAuroraZeroAcuVersionSupported("aurora-mysql-serverless-v2", bad), bad).toBe(false);
+    }
+  });
+
+  it("accepts valid Aurora Serverless v2 configs on private VPC computes", () => {
+    for (const compute of ["ec2-compose", "ecs-fargate", "ecs-ec2"] as const) {
+      const pg = AwsTargetSchema.safeParse(
+        targetWithAurora(
+          "aurora-postgres-serverless-v2",
+          {
+            minAcu: 0,
+            maxAcu: 4,
+            secondsUntilAutoPause: 300,
+            backupRetentionDays: 7,
+            storageType: "standard",
+            engineVersion: "16.6",
+          },
+          compute,
+        ),
+      );
+      expect(pg.success, `pg on ${compute}`).toBe(true);
+
+      const mysql = AwsTargetSchema.safeParse(
+        targetWithAurora(
+          "aurora-mysql-serverless-v2",
+          {
+            minAcu: 0.5,
+            maxAcu: 8,
+            secondsUntilAutoPause: 86_400,
+            backupRetentionDays: 35,
+            storageType: "aurora-iopt1",
+            engineVersion: "8.0.mysql_aurora.3.08.1",
+          },
+          compute,
+        ),
+      );
+      expect(mysql.success, `mysql on ${compute}`).toBe(true);
+    }
+  });
+
+  it("refuses Aurora Serverless v2 on lightsail-containers and lambda-web", () => {
+    for (const compute of ["lightsail-containers", "lambda-web"] as const) {
+      const parsed = AwsTargetSchema.safeParse(
+        targetWithAurora("aurora-postgres-serverless-v2", { minAcu: 0.5, maxAcu: 4 }, compute),
+      );
+      expect(parsed.success, compute).toBe(false);
+    }
+  });
+
+  it("rejects invalid ACU bounds, secondsUntilAutoPause, backupRetentionDays=0, bad storageType, and incompatible 0 ACU engine versions", () => {
+    const cases: Array<
+      [
+        string,
+        "aurora-postgres-serverless-v2" | "aurora-mysql-serverless-v2",
+        Record<string, string | number | boolean>,
+      ]
+    > = [
+      ["minAcu > maxAcu", "aurora-postgres-serverless-v2", { minAcu: 4, maxAcu: 2 }],
+      ["minAcu negative", "aurora-postgres-serverless-v2", { minAcu: -0.5, maxAcu: 2 }],
+      ["minAcu non-half step", "aurora-postgres-serverless-v2", { minAcu: 0.25, maxAcu: 2 }],
+      ["maxAcu < 0.5", "aurora-postgres-serverless-v2", { minAcu: 0, maxAcu: 0 }],
+      [
+        "secondsUntilAutoPause < 300",
+        "aurora-postgres-serverless-v2",
+        { minAcu: 0, secondsUntilAutoPause: 299 },
+      ],
+      [
+        "secondsUntilAutoPause > 86400",
+        "aurora-postgres-serverless-v2",
+        { minAcu: 0, secondsUntilAutoPause: 86_401 },
+      ],
+      [
+        "secondsUntilAutoPause float",
+        "aurora-postgres-serverless-v2",
+        { minAcu: 0, secondsUntilAutoPause: 300.5 },
+      ],
+      ["backupRetentionDays = 0", "aurora-postgres-serverless-v2", { backupRetentionDays: 0 }],
+      ["backupRetentionDays = 36", "aurora-postgres-serverless-v2", { backupRetentionDays: 36 }],
+      ["bad storageType", "aurora-postgres-serverless-v2", { storageType: "gp3" }],
+      ["0 ACU PG 16.2", "aurora-postgres-serverless-v2", { minAcu: 0, engineVersion: "16.2" }],
+      ["0 ACU PG 15.6", "aurora-postgres-serverless-v2", { minAcu: 0, engineVersion: "15.6" }],
+      ["0 ACU PG 14.11", "aurora-postgres-serverless-v2", { minAcu: 0, engineVersion: "14.11" }],
+      ["0 ACU PG 13.14", "aurora-postgres-serverless-v2", { minAcu: 0, engineVersion: "13.14" }],
+      [
+        "0 ACU MySQL 3.07.1",
+        "aurora-mysql-serverless-v2",
+        { minAcu: 0, engineVersion: "8.0.mysql_aurora.3.07.1" },
+      ],
+    ];
+    for (const [label, service, cfg] of cases) {
+      const parsed = AwsTargetSchema.safeParse(targetWithAurora(service, cfg));
+      expect(parsed.success, label).toBe(false);
+    }
+
+    // Older versions ARE allowed when minAcu >= 0.5 (auto-pause not enabled).
+    const olderWithoutAutoPause = AwsTargetSchema.safeParse(
+      targetWithAurora("aurora-postgres-serverless-v2", {
+        minAcu: 0.5,
+        maxAcu: 4,
+        engineVersion: "16.2",
+      }),
+    );
+    expect(olderWithoutAutoPause.success).toBe(true);
   });
 });

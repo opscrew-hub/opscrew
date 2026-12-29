@@ -26,7 +26,7 @@
 import { IMAGES } from "../pins";
 import { DATA_TASK_MARK } from "./common";
 import { EMPTY_MYSQL_DUMP, MYSQL_SCRIPT } from "./mysql";
-import { POSTGRES_SCRIPT } from "./postgres";
+import { POSTGRES_ROLES_SCRIPT, POSTGRES_SCRIPT } from "./postgres";
 
 export { DATA_TASK_MARK, EMPTY_MYSQL_DUMP };
 
@@ -60,12 +60,17 @@ function byDigest(ref: string): string {
 export const FILES_TASK_IMAGE = byDigest(IMAGES.nodeAlpine.ref);
 
 /** What the clouds' packages run for a database of `engine`. */
-export function dataTask(engine: DataTaskEngine) {
+export function dataTask(engine: DataTaskEngine, options?: { readonly roles?: boolean }) {
   return {
     engine,
     // The catalog's own: its programs read the databases of older versions too.
     image: byDigest(IMAGES[engine].ref),
-    script: engine === "postgres" ? POSTGRES_SCRIPT : MYSQL_SCRIPT,
+    script:
+      engine === "postgres"
+        ? options?.roles === true
+          ? POSTGRES_ROLES_SCRIPT
+          : POSTGRES_SCRIPT
+        : MYSQL_SCRIPT,
     transferImage: byDigest(IMAGES.rclone.ref),
     transferScript: DATA_TASK_TRANSFER_SCRIPT,
   };

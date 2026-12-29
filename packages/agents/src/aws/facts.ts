@@ -1,5 +1,9 @@
 /** What AWS calls things and how it behaves (`../clouds`). */
-import { AWS_CLOUDFRONT_EDGE_SERVICE, isAwsSesEmailService } from "@opscrew/plan-schema";
+import {
+  AWS_CLOUDFRONT_EDGE_SERVICE,
+  isAwsAuroraDatabaseService,
+  isAwsSesEmailService,
+} from "@opscrew/plan-schema";
 import { outputText } from "../clouds/outputs";
 import type { CloudFacts } from "../clouds/types";
 
@@ -92,6 +96,7 @@ export const AWS_FACTS: CloudFacts = {
   dailyBackups: (target) => target.provider !== "aws" || target.guardrails.automatedBackups,
   expiresSnapshots: false,
   restoresToATime: false,
+  restoresServiceToATime: (service) => isAwsAuroraDatabaseService(service),
   namesSnapshots: true,
   takesNone: () => false,
   wayBackKept: (_, until) =>

@@ -21,6 +21,7 @@ import {
   type Requirements,
 } from "@opscrew/plan-schema";
 import { AWS_CACHE_SERVICE, awsAppServices, requireAwsAppServices } from "./app-services";
+import { auroraPriceComparison } from "./aurora";
 import { AwsProviderError } from "./connector";
 import { ec2DbPriceComparison } from "./ec2-db";
 import { checkEcsEc2Fit } from "./ecs-task";
@@ -568,6 +569,20 @@ export function designAwsTarget(input: DesignAwsInput): DesignAwsResult {
           whyNot: trapRow.notes,
         });
       }
+      // Wave 3 (FR-11415): offer Aurora Serverless v2 as a priced opt-in alternative showing both
+      // Standard and I/O-Optimized (`0 ACU` idle-day vs `0.5 ACU` always-on) vs RDS $14/mo.
+      const auroraEngine = database.service === "rds-postgres" ? "postgres" : "mysql";
+      const auroraService =
+        auroraEngine === "postgres"
+          ? "aurora-postgres-serverless-v2"
+          : "aurora-mysql-serverless-v2";
+      const auroraCmp = auroraPriceComparison({ region, engine: auroraEngine });
+      notes.push(auroraCmp.summary);
+      alts.push({
+        service: auroraService,
+        monthlyCostUsd: auroraCmp.standardIdleUsd,
+        whyNot: `Opt-in elastic Serverless v2 (--set database.service=${auroraService}): Standard ~$${auroraCmp.standardIdleUsd.toFixed(2)}/mo at 0 ACU (2 h/day) or ~$${auroraCmp.standardAlwaysOnUsd.toFixed(2)}/mo always-on 0.5 ACU; I/O-Optimized (--set database.storageType=aurora-iopt1) ~$${auroraCmp.ioOptIdleUsd.toFixed(2)}/mo at 0 ACU or ~$${auroraCmp.ioOptAlwaysOnUsd.toFixed(2)}/mo always-on 0.5 ACU. RDS ($${auroraCmp.rdsMicroUsd.toFixed(2)}/mo) is cheaper for steady small apps.`,
+      });
       components.database = { ...database, alternatives: alts };
     }
   }

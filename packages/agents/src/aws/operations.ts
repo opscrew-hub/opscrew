@@ -23,6 +23,7 @@ import {
   awsCloudFrontLiveNames,
   type DeployPlan,
   environmentsOf,
+  isAwsAuroraDatabaseService,
   isAwsEc2EbsDatabaseService,
   isAwsSesEmailService,
   type ProjectFacts,
@@ -134,7 +135,7 @@ function statusInput(deps: Pick<PhaseDeps, "paths">, plan: DeployPlan, target: A
 const serviceLine = (s: ManagedCloudStatusSummary["services"][number]) =>
   `Service ${s.name} (${s.service}): ${s.status}${s.detail === undefined ? "" : ` — ${s.detail}`}`;
 
-/** Resolves the database identifier: `database_instance` output for EC2+EBS (never RDS fallback, L5), else canonical RDS id. */
+/** Resolves the database identifier: `database_instance` output for EC2+EBS or Aurora (with `aurora:` fallback), else canonical RDS id. */
 async function resolveAwsDbInstance(
   deps: PhaseDeps,
   plan: DeployPlan,
@@ -142,7 +143,7 @@ async function resolveAwsDbInstance(
   engine?: IacEngine,
 ): Promise<string> {
   const service = target.components.database?.service ?? "";
-  if (isAwsEc2EbsDatabaseService(service)) {
+  if (isAwsEc2EbsDatabaseService(service) || isAwsAuroraDatabaseService(service)) {
     if (engine !== undefined) {
       const infraDir = path.resolve(deps.paths.root, plan.infra.dir);
       const outputs = await previousOutputs(engine, infraDir, deps.env).catch(
@@ -152,9 +153,68 @@ async function resolveAwsDbInstance(
         return outputs.database_instance;
       }
     }
-    return (await readManagedAddress(deps, plan, ["database_instance"], engine)) ?? "";
+    const fromState = await readManagedAddress(deps, plan, ["database_instance"], engine);
+    if (fromState !== undefined && fromState !== "") return fromState;
+    if (isAwsAuroraDatabaseService(service)) {
+      return `aurora:${awsDbIdentifier(plan.app.name, deps.paths.environment)}`;
+    }
+    return "";
   }
   return awsDbIdentifier(plan.app.name, deps.paths.environment);
+}
+
+/** Formats Aurora Serverless v2 status lines (cluster status, ACU bounds, auto-pause, storage mode). */
+async function auroraStatusLines(
+  deps: PhaseDeps,
+  plan: DeployPlan,
+  target: AwsTarget,
+  connector: ManagedCloudConnector,
+  engine?: IacEngine,
+): Promise<string[]> {
+  const db = target.components.database;
+  if (db === undefined || !isAwsAuroraDatabaseService(db.service)) return [];
+  const instance = await resolveAwsDbInstance(deps, plan, target, engine);
+  const configuredMin =
+    typeof db.config.minAcu === "number"
+      ? db.config.minAcu
+      : target.preset === "production-ha"
+        ? 0.5
+        : 0;
+  const configuredMax =
+    typeof db.config.maxAcu === "number"
+      ? db.config.maxAcu
+      : target.preset === "production-ha"
+        ? 8
+        : 4;
+  const configuredStorage = db.config.storageType === "aurora-iopt1" ? "aurora-iopt1" : "standard";
+  if (connector.readDatabase !== undefined && instance !== "") {
+    const facts = await connector
+      .readDatabase({ region: target.region, service: db.service, instance })
+      .catch(() => undefined);
+    if (facts !== undefined) {
+      const minAcu = facts.minAcu ?? configuredMin;
+      const maxAcu = facts.maxAcu ?? configuredMax;
+      const storageMode =
+        (facts.storageType ?? configuredStorage) === "aurora-iopt1"
+          ? "I/O-Optimized (aurora-iopt1)"
+          : "Standard";
+      const pauseNote =
+        minAcu === 0 && facts.secondsUntilAutoPause !== undefined
+          ? `, auto-pause after ${facts.secondsUntilAutoPause}s`
+          : minAcu === 0
+            ? ", auto-pause enabled"
+            : "";
+      const protectionNote = facts.deletionProtection === true ? ", deletion protection on" : "";
+      return [
+        `Database (${db.service}): cluster ${facts.clusterStatus ?? "available"}, ACU ${minAcu}-${maxAcu} ACU${pauseNote}, storage: ${storageMode}, backups: ${facts.keepsDays}d${protectionNote}.`,
+      ];
+    }
+  }
+  const storageMode =
+    configuredStorage === "aurora-iopt1" ? "I/O-Optimized (aurora-iopt1)" : "Standard";
+  return [
+    `Database (${db.service}): ACU ${configuredMin}-${configuredMax} ACU, storage: ${storageMode}.`,
+  ];
 }
 
 /** Formats EC2+EBS database status lines (instance, EBS volume, DLM daily snapshot schedule). */
@@ -275,6 +335,7 @@ export async function runAwsStatus(
   const connector = resolveAwsConnector(plugin, deps, options);
   const files = await bucketStatusLines(deps, { plan, connector, region: target.region });
   const ec2DbLines = await ec2DbStatusLines(deps, plan, target, connector, options.engine);
+  const auroraLines = await auroraStatusLines(deps, plan, target, connector, options.engine);
   const emailLines = await sesStatusLines(deps, plan, target, connector);
   if (!readsCompute(target)) {
     await requireManagedAccess(deps, plugin, connector);
@@ -289,6 +350,7 @@ export async function runAwsStatus(
       ...(address === undefined ? [] : [`App address: ${address}`]),
       ...services.map(serviceLine),
       ...ec2DbLines,
+      ...auroraLines,
       ...emailLines,
       ...files,
     ].map((line) => deps.redactor.redact(line));
@@ -302,6 +364,7 @@ export async function runAwsStatus(
     `Compute: ${status.compute.kind} — ${status.compute.status}${status.compute.runningCount === undefined ? "" : ` (${status.compute.runningCount}/${status.compute.desiredCount ?? status.compute.runningCount} running)`}`,
     ...status.services.map(serviceLine),
     ...ec2DbLines,
+    ...auroraLines,
     ...emailLines,
     ...(status.alarms ?? []).map(
       (a) => `Alarm ${a.name}: ${a.state}${a.reason === undefined ? "" : ` — ${a.reason}`}`,
@@ -1034,10 +1097,15 @@ async function destroy(
     moved: options.moved,
     end,
   });
+  const dbService = target.components.database?.service ?? "";
+  const isEc2Db = isAwsEc2EbsDatabaseService(dbService);
+  const isAuroraDb = isAwsAuroraDatabaseService(dbService);
+  const auroraDestroyEnv =
+    isAuroraDb && options.deleteData === true ? { TF_VAR_aurora_skip_final_snapshot: "true" } : {};
   try {
     const planSummary = await options.engine.plan(bucket.dir, planFile, {
       destroy: true,
-      env: bucket.env,
+      env: { ...bucket.env, ...auroraDestroyEnv },
     });
     bucket.check(planSummary);
 
@@ -1077,18 +1145,23 @@ async function destroy(
       }
     }
 
-    const dbService = target.components.database?.service ?? "";
-    const isEc2Db = isAwsEc2EbsDatabaseService(dbService);
     const ec2DbDestroyHint = isEc2Db
       ? options.deleteData === true
         ? " Skips the final EBS snapshot and deletes tagged DLM EBS snapshots."
         : " Takes a final EBS snapshot ($0.05/GB-mo incremental) before stopping the DB instance and destroying resources."
       : "";
+    const auroraDestroyHint = isAuroraDb
+      ? `${target.preset === "production-ha" ? " Disables cluster deletion_protection after approval, then removes Aurora cluster instances before the cluster." : " Removes Aurora cluster instances before the cluster."}${
+          options.deleteData === true
+            ? " Skips the final Aurora cluster snapshot (--delete-data)."
+            : " Keeps a final Aurora cluster snapshot billed at $0.021/GB-month until you delete it (pass --delete-data to skip)."
+        }`
+      : "";
 
     const decision = await deps.approvals.request({
       kind: "iac-apply",
       title: `Destroy AWS deployment ${plan.app.name} in ${target.region}`,
-      details: `Destroys ${planSummary.counts.delete} AWS resource(s) permanently.${ec2DbDestroyHint}${bucket.text} Type "${plan.app.name}" to confirm.`,
+      details: `Destroys ${planSummary.counts.delete} AWS resource(s) permanently.${ec2DbDestroyHint}${auroraDestroyHint}${bucket.text} Type "${plan.app.name}" to confirm.`,
       planHash: planSummary.planHash,
       allowDestroy: true,
       confirmPhrase: plan.app.name,
@@ -1148,6 +1221,32 @@ async function destroy(
         }
       }
     }
+    if (isAuroraDb) {
+      const dbInstance =
+        typeof outputs.database_instance === "string" && outputs.database_instance !== ""
+          ? outputs.database_instance
+          : `aurora:${awsDbIdentifier(plan.app.name, deps.paths.environment)}`;
+      const plugin = await loadAwsPlugin(deps, options);
+      const connector = resolveAwsConnector(plugin, deps, options);
+      if (connector.prepareDatabaseDestroy !== undefined) {
+        const prep = await connector.prepareDatabaseDestroy({
+          region: target.region,
+          service: dbService,
+          instance: dbInstance,
+          deleteData: options.deleteData === true,
+        });
+        if (prep.disabledDeletionProtection === true) {
+          deps.reporter.info(
+            `Disabled deletion_protection on Aurora cluster ${dbInstance} after destroy approval.`,
+          );
+        }
+        for (const w of prep.warnings ?? []) {
+          const redacted = deps.redactor.redact(w);
+          ec2DbWarnings.push(redacted);
+          deps.reporter.warn(redacted);
+        }
+      }
+    }
     await forgetDatabaseLogin(deps, plan);
 
     // Wave 2 Amazon SES: delete out-of-band IAM access keys on aws_iam_user.ses_smtp before
@@ -1180,7 +1279,7 @@ async function destroy(
         approvedPlanHash: planSummary.planHash,
         allowDestroy: true,
       },
-      { env: deps.env },
+      { env: { ...deps.env, ...auroraDestroyEnv } },
     );
     await requireManagedApplySucceeded(deps, {
       provider: "AWS",

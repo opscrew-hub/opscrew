@@ -567,7 +567,83 @@ SQL
 }
 
 say "start job=$DATA_JOB"
-# A check changes nothing and waits for nobody.
+# A check changes no restore state and waits for nobody.
 [ "$DATA_JOB" = check ] || alone
 "job_$DATA_JOB"
 `.replaceAll("\\${", "${")}`;
+
+/**
+ * ADR 0037 non-superuser role setup/rotation (`app_owner` + `app_runtime`) for managed clusters
+ * that use a separate cluster master login (`aurora-postgres-serverless-v2`). Passwords arrive via
+ * newline-separated SecureString `DATA_PASSWORD` (`master\nowner\nruntime`), never in CLI args.
+ */
+const POSTGRES_ROLES_FN = String.raw`
+job_roles() {
+  step=roles
+  master_pw=$(printf '%s\n' "$DATA_PASSWORD" | sed -n '1p')
+  owner_pw=$(printf '%s\n' "$DATA_PASSWORD" | sed -n '2p')
+  runtime_pw=$(printf '%s\n' "$DATA_PASSWORD" | sed -n '3p')
+  [ -n "$master_pw" ] && [ -n "$owner_pw" ] && [ -n "$runtime_pw" ] || fail bad-job
+  export PGPASSWORD="$master_pw" ROLE_OWNER_PW="$owner_pw" ROLE_RUNTIME_PW="$runtime_pw"
+  live "$DATA_NAME" << 'SQL' > /dev/null || broke "$err"
+SET LOCAL log_statement = 'none';
+\getenv owner_pw ROLE_OWNER_PW
+\getenv runtime_pw ROLE_RUNTIME_PW
+BEGIN;
+DO $body$
+BEGIN
+  IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'app_owner') THEN
+    CREATE ROLE app_owner LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT NOREPLICATION NOBYPASSRLS;
+  ELSE
+    ALTER ROLE app_owner LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT NOREPLICATION NOBYPASSRLS;
+  END IF;
+  IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'app_runtime') THEN
+    CREATE ROLE app_runtime LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT NOREPLICATION NOBYPASSRLS;
+  ELSE
+    ALTER ROLE app_runtime LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT NOREPLICATION NOBYPASSRLS;
+  END IF;
+END
+$body$;
+ALTER ROLE app_owner WITH PASSWORD :'owner_pw';
+ALTER ROLE app_runtime WITH PASSWORD :'runtime_pw';
+SELECT format('REVOKE TEMP ON DATABASE %I FROM PUBLIC', :'db') \gexec
+REVOKE ALL ON SCHEMA public FROM PUBLIC;
+GRANT app_owner TO CURRENT_USER;
+SELECT format('ALTER DATABASE %I OWNER TO app_owner', :'db') \gexec
+ALTER SCHEMA public OWNER TO app_owner;
+GRANT USAGE ON SCHEMA public TO app_runtime;
+GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO app_runtime;
+GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO app_runtime;
+ALTER DEFAULT PRIVILEGES FOR ROLE app_owner IN SCHEMA public GRANT SELECT, INSERT, UPDATE, DELETE ON TABLES TO app_runtime;
+ALTER DEFAULT PRIVILEGES FOR ROLE app_owner IN SCHEMA public GRANT USAGE, SELECT ON SEQUENCES TO app_runtime;
+COMMIT;
+SQL
+  say "done job=roles"
+}
+`;
+
+/** Strips standalone `# ...` comment lines outside heredocs to keep ECS task definitions well under AWS's 64 KB cap. */
+function stripShellComments(script: string): string {
+  const out: string[] = [];
+  let heredocEnd: string | undefined;
+  for (const line of script.split("\n")) {
+    if (heredocEnd !== undefined) {
+      out.push(line);
+      if (line === heredocEnd) heredocEnd = undefined;
+      continue;
+    }
+    if (/^[ \t]*#(?!!).*$/.test(line)) continue;
+    const match = /<<\s*'?([A-Za-z_][A-Za-z0-9_]*)'?/.exec(line);
+    if (match?.[1] !== undefined) heredocEnd = match[1];
+    out.push(line);
+  }
+  return out.join("\n").replace(/\n{3,}/g, "\n\n");
+}
+
+/** PostgreSQL data-task script with ADR 0037 `job_roles()` enabled (used by Aurora Serverless v2). */
+export const POSTGRES_ROLES_SCRIPT = stripShellComments(
+  POSTGRES_SCRIPT.replace(
+    '[ "$DATA_JOB" = check ] || alone',
+    `${POSTGRES_ROLES_FN}\n[ "$DATA_JOB" = check ] || [ "$DATA_JOB" = roles ] || alone`,
+  ),
+);

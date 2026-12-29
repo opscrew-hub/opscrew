@@ -25,7 +25,7 @@ import { formatUtc } from "@opscrew/secops";
 import { cloudOfPlan } from "../clouds";
 import { cloudFacts } from "../clouds/facts";
 import { NOTHING_CHANGED } from "../promote/shared";
-import { databasePassword } from "../provision/managed-values";
+import { databaseAdminPassword, databasePassword } from "../provision/managed-values";
 import {
   type DataTaskFailed,
   type DataTaskFound,
@@ -212,7 +212,10 @@ async function session(run: SnapshotRun, at: CopyPlace): Promise<Session> {
   const { name: database } = requireDataTask(connector, outputs).database;
   await requireNoDeployOrMove(run, "restore a snapshot");
   const account = await requireManagedAccount(deps, plugin, connector);
-  const password = await databasePassword(deps);
+  const password =
+    typeof outputs.database_admin_user === "string" && outputs.database_admin_user !== ""
+      ? await databaseAdminPassword(deps)
+      : await databasePassword(deps);
   const signInEndsAt = await connector.signInEndsAt?.();
   requireLastingSignIn(run, signInEndsAt);
   const record = await readRestoreRecord(deps);
@@ -435,7 +438,7 @@ export async function chosen(
   at: CopyPlace,
   id: string,
 ): Promise<{ backup: ManagedCloudSnapshotEntry; point: boolean }> {
-  if (!cloudFacts(at.plugin.id).restoresToATime || !TIME.test(id)) {
+  if (!cloudFacts(at.plugin.id).restoresServiceToATime(at.service) || !TIME.test(id)) {
     return { backup: await pickBackup(run, at, id, "restore"), point: false };
   }
   const [then, now] = [Date.parse(id), run.deps.clock.now().getTime()];
@@ -646,7 +649,8 @@ export async function restoreAtCloud(
       let source: DataTaskServer = { host: "loaded.invalid", port: "1" };
       if (loads(course) || course === "swap") {
         source =
-          (await prepare(s, { backup, course, server, copyId, leftovers, signal })) ?? source;
+          (await prepare(s, { backup, point, course, server, copyId, leftovers, signal })) ??
+          source;
       }
       phase = "load";
       await transfer(s, { source, way: picked.way, signal });
@@ -805,6 +809,7 @@ const CHANGED_SINCE =
 
 interface Preparation {
   readonly backup: ManagedCloudSnapshotEntry;
+  readonly point: boolean;
   readonly course: Course;
   /** The server an earlier run made and that still answers. */
   readonly server: UnfinishedRestore["server"] | undefined;
@@ -848,6 +853,7 @@ async function prepare(s: Session, o: Preparation): Promise<UnfinishedRestore["s
           use: "restore",
           copyId,
           backup,
+          ...(o.point ? { pointInTime: backup.createdAt } : {}),
           task: s.outputs.data_task,
           user: s.user,
           password: s.password,

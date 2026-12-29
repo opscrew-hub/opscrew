@@ -265,9 +265,10 @@ function checkOidcTrust(resources: readonly PlannedResourceJson[]): PolicyResult
   return out;
 }
 
-/** Checks RDS/Aurora instances and cluster instances for private placement and encryption at rest. */
+/** Checks RDS/Aurora instances and cluster instances for private placement, encryption at rest, and zero plaintext master_password. */
 function checkDatabases(
   resources: readonly PlannedResourceJson[],
+  configExprs: ReadonlyMap<string, Record<string, unknown>>,
   deployPlan: DeployPlan,
 ): PolicyResult[] {
   const out: PolicyResult[] = [];
@@ -284,7 +285,7 @@ function checkDatabases(
     ) {
       continue;
     }
-    if (r.type === "aws_db_instance" || r.type === "aws_rds_cluster_instance") {
+    if (r.type === "aws_db_instance") {
       const isPublic = r.values.publicly_accessible === true;
       out.push(
         policy(
@@ -301,24 +302,187 @@ function checkDatabases(
         ),
       );
     }
+    if (r.type === "aws_rds_cluster_instance") {
+      const pubUnknown = r.unknown?.publicly_accessible === true;
+      const isPrivate = !pubUnknown && r.values.publicly_accessible === false;
+      const allowedPublic = !pubUnknown && r.values.publicly_accessible === true && allowPublic;
+      out.push(
+        policy(
+          "aws-rds-private",
+          "Aurora cluster instance is not publicly accessible",
+          "critical",
+          isPrivate || allowedPublic,
+          isPrivate
+            ? `${r.address} sets publicly_accessible = false.`
+            : allowedPublic
+              ? `${r.address} is publicly accessible under a recorded guardrail exception.`
+              : `${r.address} must set publicly_accessible = false at plan time (fail-closed: got ${pubUnknown ? "unknown" : String(r.values.publicly_accessible)}).`,
+          r.address,
+        ),
+      );
+    }
     if (r.type === "aws_db_instance" || r.type === "aws_rds_cluster") {
-      const encrypted = r.values.storage_encrypted === true;
+      const encUnknown = r.unknown?.storage_encrypted === true;
+      const encrypted = !encUnknown && r.values.storage_encrypted === true;
+      const allowedUnencrypted =
+        !encUnknown && r.values.storage_encrypted === false && allowUnencrypted;
       out.push(
         policy(
           "aws-storage-encrypted-private",
           "Database storage is encrypted at rest",
           "high",
-          encrypted || allowUnencrypted,
+          encrypted || allowedUnencrypted,
           encrypted
             ? `${r.address} enables storage_encrypted = true.`
-            : allowUnencrypted
+            : allowedUnencrypted
               ? `${r.address} disables storage encryption under a recorded guardrail exception.`
-              : `${r.address} does not enable storage_encrypted = true.`,
+              : `${r.address} must enable storage_encrypted = true at plan time (fail-closed: got ${encUnknown ? "unknown" : String(r.values.storage_encrypted)}).`,
           r.address,
         ),
       );
+
+      // Fail closed if plaintext master_password is supplied in plan values or HCL configuration.
+      const hasMasterPasswordValue =
+        typeof r.values.master_password === "string" && r.values.master_password.length > 0;
+      const hasMasterPasswordExpr = configExprs.get(r.address)?.master_password !== undefined;
+      if (hasMasterPasswordValue || hasMasterPasswordExpr) {
+        out.push(
+          policy(
+            "aws-no-secret-in-state",
+            "No plaintext master_password in Terraform plan/state",
+            "critical",
+            false,
+            `${r.address} sets master_password in Terraform, which persists plaintext in .tfstate (Constitution IV); use manage_master_user_password = true and set the password out-of-band via OpsCrew's AWS connector.`,
+            r.address,
+          ),
+        );
+      }
     }
   }
+  return out;
+}
+
+/**
+ * Checks Wave 3 Aurora Serverless v2 cluster parameter groups for mandatory TLS enforcement
+ * (`rds.force_ssl = "1"` for PostgreSQL; `require_secure_transport = "ON"` for MySQL).
+ * Fails closed when an `aws_rds_cluster` lacks a matching TLS-enforcing cluster parameter group
+ * or when any `aws_rds_cluster_parameter_group` omits/disables TLS.
+ */
+function checkAuroraClusters(
+  resources: readonly PlannedResourceJson[],
+  configExprs: ReadonlyMap<string, Record<string, unknown>>,
+): PolicyResult[] {
+  const out: PolicyResult[] = [];
+  const paramGroups = resources.filter((r) => r.type === "aws_rds_cluster_parameter_group");
+  const clusters = resources.filter((r) => r.type === "aws_rds_cluster");
+
+  const requiredTlsParam = (
+    engineOrFamily: unknown,
+  ):
+    | { readonly name: string; readonly check: (val: string) => boolean; readonly expected: string }
+    | undefined => {
+    if (typeof engineOrFamily !== "string") return undefined;
+    const lower = engineOrFamily.toLowerCase();
+    if (lower.includes("postgres")) {
+      return {
+        name: "rds.force_ssl",
+        check: (v) => v.trim() === "1" || v.trim().toLowerCase() === "on",
+        expected: 'rds.force_ssl = "1"',
+      };
+    }
+    if (lower.includes("mysql")) {
+      return {
+        name: "require_secure_transport",
+        check: (v) => v.trim().toUpperCase() === "ON" || v.trim() === "1",
+        expected: 'require_secure_transport = "ON"',
+      };
+    }
+    return undefined;
+  };
+
+  const groupEnforcesTls = (
+    pg: PlannedResourceJson,
+    req: NonNullable<ReturnType<typeof requiredTlsParam>>,
+  ): boolean => {
+    if (pg.unknown?.parameter === true) return false;
+    const params = records(pg.values.parameter);
+    return params.some(
+      (p) =>
+        typeof p.name === "string" &&
+        p.name === req.name &&
+        typeof p.value === "string" &&
+        req.check(p.value),
+    );
+  };
+
+  const checkedGroupAddresses = new Set<string>();
+  for (const cluster of clusters) {
+    const req = requiredTlsParam(cluster.values.engine);
+    if (req === undefined) {
+      out.push(
+        policy(
+          "aws-aurora-tls-enforced",
+          "Aurora cluster enforces TLS via aws_rds_cluster_parameter_group",
+          "critical",
+          false,
+          `${cluster.address} has an unknown or unsupported engine (${String(cluster.values.engine)}) so TLS parameter enforcement cannot be verified (fail-closed).`,
+          cluster.address,
+        ),
+      );
+      continue;
+    }
+    const groupName =
+      typeof cluster.values.db_cluster_parameter_group_name === "string"
+        ? cluster.values.db_cluster_parameter_group_name
+        : undefined;
+    const refs = referencedAddresses(
+      configExprs.get(cluster.address),
+      "db_cluster_parameter_group_name",
+    ).map((ref) => ref.replace(/\.name$/, ""));
+    const matching = paramGroups.find(
+      (pg) =>
+        refs.includes(pg.address) ||
+        (groupName !== undefined &&
+          typeof pg.values.name === "string" &&
+          pg.values.name === groupName),
+    );
+    if (matching !== undefined) checkedGroupAddresses.add(matching.address);
+    const enforced = matching !== undefined && groupEnforcesTls(matching, req);
+    out.push(
+      policy(
+        "aws-aurora-tls-enforced",
+        "Aurora cluster enforces TLS via aws_rds_cluster_parameter_group",
+        "critical",
+        enforced,
+        enforced
+          ? `${cluster.address} enforces TLS (${req.expected}) via ${matching.address}.`
+          : matching === undefined
+            ? `${cluster.address} does not attach an aws_rds_cluster_parameter_group enforcing ${req.expected} (fail-closed).`
+            : `${matching.address} attached to ${cluster.address} does not enforce ${req.expected} (fail-closed).`,
+        cluster.address,
+      ),
+    );
+  }
+
+  for (const pg of paramGroups) {
+    if (checkedGroupAddresses.has(pg.address)) continue;
+    const req = requiredTlsParam(pg.values.family);
+    if (req === undefined) continue;
+    const enforced = groupEnforcesTls(pg, req);
+    out.push(
+      policy(
+        "aws-aurora-tls-enforced",
+        "Aurora cluster parameter group enforces TLS",
+        "critical",
+        enforced,
+        enforced
+          ? `${pg.address} enforces TLS (${req.expected}).`
+          : `${pg.address} (${String(pg.values.family)}) does not enforce ${req.expected} (fail-closed).`,
+        pg.address,
+      ),
+    );
+  }
+
   return out;
 }
 
@@ -1226,10 +1390,12 @@ function extractHclUserDataTexts(hcl: string): string[] {
 }
 
 const HCL_IAM_ACCESS_KEY_RESOURCE = /\bresource\s+"aws_iam_access_key"\s+"[^"]+"/;
+const HCL_MASTER_PASSWORD_ATTR = /^\s*master_password\s*=/m;
 
 /**
- * Evaluates rendered AWS HCL files directly for secret/password literals in EC2 `user_data` (L3)
- * and forbidden secret-storing IAM access keys (`aws_iam_access_key`, Feature 114 T11405).
+ * Evaluates rendered AWS HCL files directly for secret/password literals in EC2 `user_data` (L3),
+ * forbidden secret-storing IAM access keys (`aws_iam_access_key`, Feature 114 T11405), and
+ * plaintext `master_password` attributes on RDS/Aurora clusters (Feature 114 T11409).
  * AWS Terraform provider stores only a SHA-1 hash of `user_data` in plan/state values after apply,
  * so scanning rendered `user_data` / `user_data_base64` text guarantees plaintext secrets are caught.
  */
@@ -1246,6 +1412,18 @@ export function evaluateAwsRenderedFilesPolicies(
           "critical",
           false,
           `${file.path} declares an aws_iam_access_key resource, which stores secret and ses_smtp_password_v4 in plaintext in .tfstate (Constitution IV); create IAM access keys out-of-band via OpsCrew's AWS connector.`,
+          file.path,
+        ),
+      );
+    }
+    if (file.path.endsWith(".tf") && HCL_MASTER_PASSWORD_ATTR.test(file.content)) {
+      out.push(
+        policy(
+          "aws-no-secret-in-state",
+          "No plaintext master_password in rendered AWS HCL",
+          "critical",
+          false,
+          `${file.path} sets a master_password attribute in HCL, which persists plaintext in .tfstate (Constitution IV); use manage_master_user_password = true and set the password out-of-band via OpsCrew's AWS connector.`,
           file.path,
         ),
       );
@@ -1592,7 +1770,8 @@ export function evaluateAwsPlanPolicies(
   return [
     ...checkIamLeastPrivilege(resources),
     ...checkOidcTrust(resources),
-    ...checkDatabases(resources, deployPlan),
+    ...checkDatabases(resources, configExprs, deployPlan),
+    ...checkAuroraClusters(resources, configExprs),
     ...checkEc2EbsDatabases(planJson, resources, configExprs, deployPlan, planKind),
     ...checkStorageAndSecrets(resources, configExprs, deployPlan),
     ...checkSesPolicies(resources),

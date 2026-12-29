@@ -27,7 +27,11 @@ export function dataTaskInput(
 ): { dataTask?: ManagedCloudDataTask; filesImage: string } {
   const { database } = managedAppServices(plugin, target);
   if (database === undefined) return { filesImage: FILES_TASK_IMAGE };
-  const { image, script, transferImage, transferScript } = dataTask(database.engine);
+  const { image, script, transferImage, transferScript } = dataTask(database.engine, {
+    ...(database.kind === "aurora-serverless-v2" && database.engine === "postgres"
+      ? { roles: true }
+      : {}),
+  });
   return {
     dataTask: { image, script, transferImage, transferScript },
     filesImage: FILES_TASK_IMAGE,
@@ -115,7 +119,12 @@ export type DataTaskJob =
    * PostgreSQL alone, after a `copy` or a `load` with the same `run` that loaded all and was cut once it
    * had closed the app's database: opens that again, and keeps what was loaded.
    */
-  | { readonly job: "open" };
+  | { readonly job: "open" }
+  /**
+   * PostgreSQL alone: provisions/rotates ADR 0037 non-superuser roles (`app_owner` + `app_runtime`)
+   * using master/owner/runtime passwords delivered via ephemeral SecureString.
+   */
+  | { readonly job: "roles" };
 
 /** Tables and their rows. */
 export interface DataTaskCounts {
@@ -479,7 +488,7 @@ export function dataTaskResult(
 /** The variables of `job` on the database at `database`. */
 function variables(
   job: DataTaskJob,
-  database: { host: string; port: string; name: string; user: string },
+  database: { host: string; port: string; name: string; user: string; adminUser?: string },
 ): Record<string, string> {
   const at = "at" in job && job.at !== undefined ? job.at : database;
   const copyServer =
@@ -488,7 +497,7 @@ function variables(
     DATA_JOB: job.job,
     DATA_HOST: at.host,
     DATA_PORT: at.port,
-    DATA_USER: database.user,
+    DATA_USER: database.adminUser ?? database.user,
     DATA_NAME: database.name,
     ...("source" in job
       ? { DATA_SOURCE_HOST: job.source.host, DATA_SOURCE_PORT: job.source.port }

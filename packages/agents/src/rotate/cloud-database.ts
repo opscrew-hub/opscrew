@@ -86,9 +86,13 @@ export async function rotateCloudDatabase(
       new: sha256Hex(password),
     }),
   );
+  const isAurora = managed.database.kind === "aurora-serverless-v2";
+  const auroraNotes = isAurora
+    ? ` Uses ModifyDBCluster${managed.database.minAcu === 0 ? " (waking the 0 ACU writer if auto-paused, which can take ~15-30 seconds)" : ""}${managed.database.engine === "postgres" ? " and rotates the non-superuser PostgreSQL roles (app_owner and app_runtime)" : ""}.`
+    : "";
   await requestApproval(deps, {
     title: `Give the database of ${plan.app.name} on ${cloud} a new password (${store.region})`,
-    details: `Sets a new password for the user ${database.user} of ${database.instance} in ${account}, then writes ${listText(names)} to ${store.store}. The app keeps its open connections, but can't open a new one until its next deploy, so deploy right after. An app that uses a database of your own moves to this one, and no data is copied.`,
+    details: `Sets a new password for the user ${database.user} of ${database.instance} in ${account}, then writes ${listText(names)} to ${store.store}.${auroraNotes} The app keeps its open connections, but can't open a new one until its next deploy, so deploy right after. An app that uses a database of your own moves to this one, and no data is copied.`,
     hash,
     refused: { plan: "password rotation", unchanged: "Nothing was rotated.", again: command },
   });

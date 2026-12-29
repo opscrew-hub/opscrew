@@ -23,7 +23,11 @@ import type {
   ManagedCloudWorker,
   MIN_FILE_VERSION_DAYS,
 } from "@opscrew/contracts";
-import { type AwsTarget, isAwsEc2EbsDatabaseService } from "@opscrew/plan-schema";
+import {
+  type AwsTarget,
+  isAwsAuroraDatabaseService,
+  isAwsEc2EbsDatabaseService,
+} from "@opscrew/plan-schema";
 import {
   type AwsAppSecrets,
   awsAppSecrets,
@@ -72,6 +76,7 @@ import {
 import { awsAppBucket, ECS_APP_ROLE_SUFFIX } from "../file-access";
 import { OLD_VERSIONS_RULE } from "../file-store";
 import { AWS_RELEASE_FAMILY, hclReleaseStatements, requireAwsRelease } from "../release";
+import { renderAuroraTf } from "./aurora";
 import {
   acmCertificateResources,
   CLOUDFRONT_ORIGIN_SECURITY_GROUP,
@@ -759,7 +764,8 @@ ${hclSecretsReadStatement(secrets, "ReadAppSecretsForDeployment")}`
   const role = (suffix: string) =>
     `"arn:\${local.partition}:iam::\${local.account_id}:role/\${local.resource_name}${suffix}"`;
   const hasReleaseDbOwner =
-    ctx.target.components.database?.service === "ec2-ebs-postgres" &&
+    (ctx.target.components.database?.service === "ec2-ebs-postgres" ||
+      ctx.target.components.database?.service === "aurora-postgres-serverless-v2") &&
     ctx.release !== undefined &&
     secrets.names.some(isAwsDatabaseSecretName);
   // With a bucket or SES API the tasks also run as the app's own role; with ec2-ebs-postgres + release,
@@ -1066,7 +1072,7 @@ function ecsTargetPorts(ctx: RenderAwsHclContext, port: number): { from: number;
  * In a VPC the user pins, a plan-time stop in plain words when it lacks the two subnets in
  * different availability zones `what` needs (#87); empty for the VPC OpsCrew creates.
  */
-function existingVpcPrecondition(
+export function existingVpcPrecondition(
   ctx: RenderAwsHclContext,
   list: "public" | "private",
   what: string,
@@ -2033,6 +2039,7 @@ function renderDatabaseTf(ctx: RenderAwsHclContext): string | undefined {
   const engine = awsDatabaseEngine(ctx.target);
   if (db === undefined || engine === undefined) return undefined;
   if (isAwsEc2EbsDatabaseService(db.service)) return renderEc2DbTf(ctx);
+  if (isAwsAuroraDatabaseService(db.service)) return renderAuroraTf(ctx);
   const publiclyAccessible = ctx.target.guardrails.privateDatabase ? "false" : "true";
   const storageEncrypted = ctx.target.guardrails.encryptionAtRest ? "true" : "false";
   const { backupRetentionDays } = db.config;

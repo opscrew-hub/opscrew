@@ -5,9 +5,11 @@
 import type { ManagedCloudAppServices } from "@opscrew/contracts";
 import {
   type AwsTarget,
+  isAwsAuroraDatabaseService,
   isAwsEc2EbsDatabaseService,
   isAwsSesEmailService,
 } from "@opscrew/plan-schema";
+import { AURORA_INSTANCE_PREFIX, auroraConfig, auroraSpec } from "./aurora";
 import { AwsProviderError } from "./connector";
 import {
   EC2_DB_ALLOWED_INSTANCE_TYPES,
@@ -33,6 +35,8 @@ const ENGINES: Readonly<Record<string, "postgres" | "mysql">> = {
   "ec2-ebs-postgres": "postgres",
   "ec2-ebs-mysql": "mysql",
   "ec2-ebs-mariadb": "mysql",
+  "aurora-postgres-serverless-v2": "postgres",
+  "aurora-mysql-serverless-v2": "mysql",
 };
 
 /** The engine of the database OpsCrew makes for `target` (RDS or EC2+EBS), if it makes one. */
@@ -71,7 +75,7 @@ export function requireAwsAppServices(target: AwsTarget): void {
   if (unknown.length > 0) {
     throw new AwsProviderError(
       "INVALID_INPUT",
-      `The plan names ${unknown.join(" and ")}, which OpsCrew doesn't set up on AWS: it makes RDS for PostgreSQL or MySQL (rds-postgres, rds-mysql), EC2 + EBS container databases (ec2-ebs-postgres, ec2-ebs-mysql, ec2-ebs-mariadb), an ElastiCache node (${AWS_CACHE_SERVICE}), and Amazon SES email (ses-smtp, ses-api).`,
+      `The plan names ${unknown.join(" and ")}, which OpsCrew doesn't set up on AWS: it makes RDS for PostgreSQL or MySQL (rds-postgres, rds-mysql), Aurora Serverless v2 (aurora-postgres-serverless-v2, aurora-mysql-serverless-v2), EC2 + EBS container databases (ec2-ebs-postgres, ec2-ebs-mysql, ec2-ebs-mariadb), an ElastiCache node (${AWS_CACHE_SERVICE}), and Amazon SES email (ses-smtp, ses-api).`,
       {
         hint: "Run `opscrew design` again: it picks from what OpsCrew sets up. If the app uses one you already have, remove it from target.components in opscrew/plan.yaml and give the app its address.",
       },
@@ -96,7 +100,28 @@ export function requireAwsAppServices(target: AwsTarget): void {
   awsDatabaseDiskGb(target);
 
   const isEc2Db = database !== undefined && isAwsEc2EbsDatabaseService(database.service);
-  if (isEc2Db) {
+  const isAurora = database !== undefined && isAwsAuroraDatabaseService(database.service);
+  if (isAurora) {
+    if (target.compute === "lambda-web" || target.compute === "lightsail-containers") {
+      throw new AwsProviderError(
+        "INVALID_INPUT",
+        `An app on ${target.compute} can't reach ${database.service}, which runs privately in the app's own VPC.`,
+        {
+          hint: "Run `opscrew design --set compute.service=ec2-compose`, `--set compute.service=ecs-fargate`, or `--set compute.service=ecs-ec2`.",
+        },
+      );
+    }
+    if (cache !== undefined) {
+      const { nodeType = "cache.t4g.micro" } = cache.config ?? {};
+      if (!CACHE_SIZES.includes(nodeType)) {
+        throw new AwsProviderError(
+          "INVALID_INPUT",
+          `OpsCrew has no price for ${String(nodeType)}, so it doesn't plan one.`,
+          { hint: `Set cache.nodeType to ${CACHE_SIZES.join(" or ")}.` },
+        );
+      }
+    }
+  } else if (isEc2Db) {
     if (target.compute === "lambda-web" || target.compute === "lightsail-containers") {
       throw new AwsProviderError(
         "INVALID_INPUT",
@@ -180,22 +205,25 @@ export function requireAwsAppServices(target: AwsTarget): void {
   }
 }
 
-/** The disk in GB that RDS or EC2+EBS makes the database with: gp3 takes 20 to 65,536 (16,384 on EBS). */
+/** The disk in GB that RDS, Aurora, or EC2+EBS uses for sizing (gp3 takes 20–65,536; EBS 20–16,384; Aurora 10–131,072 auto-scaling). */
 export function awsDatabaseDiskGb(target: Pick<AwsTarget, "components">): number {
-  const { storageGb = 20 } = target.components.database?.config ?? {};
-  const isEc2Db = isAwsEc2EbsDatabaseService(target.components.database?.service ?? "");
-  const maxGb = isEc2Db ? 16_384 : 65_536;
+  const service = target.components.database?.service ?? "";
+  const isAurora = isAwsAuroraDatabaseService(service);
+  const isEc2Db = isAwsEc2EbsDatabaseService(service);
+  const { storageGb = isAurora ? 10 : 20 } = target.components.database?.config ?? {};
+  const minGb = isAurora ? 10 : 20;
+  const maxGb = isAurora ? 131_072 : isEc2Db ? 16_384 : 65_536;
   if (
     typeof storageGb === "number" &&
     Number.isInteger(storageGb) &&
-    storageGb >= 20 &&
+    storageGb >= minGb &&
     storageGb <= maxGb
   ) {
     return storageGb;
   }
   throw new AwsProviderError(
     "INVALID_INPUT",
-    `database.storageGb is ${JSON.stringify(storageGb)}, and it can only be a whole number from 20 to ${maxGb}, in GB.`,
+    `database.storageGb is ${JSON.stringify(storageGb)}, and it can only be a whole number from ${minGb} to ${maxGb}, in GB.`,
   );
 }
 
@@ -208,6 +236,7 @@ export function awsAppServices(
   const releaseCommand = compute === undefined ? undefined : awsReleaseRefusal({ compute });
   const dbService = target.components.database?.service;
   const isEc2Db = dbService !== undefined && isAwsEc2EbsDatabaseService(dbService);
+  const aurora = auroraConfig(target);
   const placement =
     isEc2Db && compute !== undefined
       ? ec2DbPlacementFor({ compute, components: target.components, pins: target.pins })
@@ -228,7 +257,17 @@ export function awsAppServices(
               ...(placement === undefined ? {} : { placement }),
             },
           }
-        : { database: { engine } }),
+        : aurora !== undefined
+          ? {
+              database: {
+                engine,
+                kind: "aurora-serverless-v2" as const,
+                minAcu: aurora.minAcu,
+                maxAcu: aurora.maxAcu,
+                storageType: aurora.storageType,
+              },
+            }
+          : { database: { engine } }),
     ...(target.components.cache?.service === AWS_CACHE_SERVICE ? { cache: { tls: true } } : {}),
     ...(ses === undefined
       ? {}
@@ -244,6 +283,7 @@ export function awsAppServiceOutputs(
   const { database, cache } = awsAppServices(target);
   const output = (name: string, value: string) => `\noutput "${name}" {\n  value = ${value}\n}\n`;
   const ec2Spec = ec2DbSpec(target.components.database?.service);
+  const aurSpec = auroraSpec(target.components.database?.service);
   const ec2HostRef = "aws_instance.db";
 
   return [
@@ -279,19 +319,44 @@ output "opscrew_after_apply" {
 }
 `,
           ]
-        : [
-            output("database_host", "aws_db_instance.app.address"),
-            output("database_port", "aws_db_instance.app.port"),
-            output("database_name", "aws_db_instance.app.db_name"),
-            output("database_user", "aws_db_instance.app.username"),
-            output("database_instance", "aws_db_instance.app.identifier"),
-            `
+        : aurSpec !== undefined
+          ? [
+              output("database_host", "aws_rds_cluster.app.endpoint"),
+              output("database_port", "aws_rds_cluster.app.port"),
+              output("database_name", "aws_rds_cluster.app.database_name"),
+              output(
+                "database_user",
+                aurSpec.engine === "postgres"
+                  ? `"${aurSpec.appUser}"`
+                  : "aws_rds_cluster.app.master_username",
+              ),
+              ...(aurSpec.engine === "postgres"
+                ? [output("database_admin_user", "aws_rds_cluster.app.master_username")]
+                : []),
+              output(
+                "database_instance",
+                `"${AURORA_INSTANCE_PREFIX}\${aws_rds_cluster.app.cluster_identifier}"`,
+              ),
+              `
+# Not done by this apply: OpsCrew sets the password via ModifyDBCluster right after (and ADR 0037 app_owner/app_runtime roles for PostgreSQL), so no password is ever in .tfstate.
+output "opscrew_after_apply" {
+  value = "OpsCrew sets a password of its own on the Aurora cluster via ModifyDBCluster${aurSpec.engine === "postgres" ? " and configures the non-superuser PostgreSQL logins app_owner and app_runtime" : ""}, and writes the app's settings to its secret store."
+}
+`,
+            ]
+          : [
+              output("database_host", "aws_db_instance.app.address"),
+              output("database_port", "aws_db_instance.app.port"),
+              output("database_name", "aws_db_instance.app.db_name"),
+              output("database_user", "aws_db_instance.app.username"),
+              output("database_instance", "aws_db_instance.app.identifier"),
+              `
 # Not done by this apply: OpsCrew does it right after, so no password is ever in the state.
 output "opscrew_after_apply" {
   value = "OpsCrew sets a password of its own for the database user \${aws_db_instance.app.username}, and writes the app's settings to its secret store."
 }
 `,
-          ]),
+            ]),
     ...(cache === undefined
       ? []
       : [

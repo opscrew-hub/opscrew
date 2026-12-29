@@ -168,10 +168,33 @@ approval names the account, subscription or project.
 | `snapshot delete <id>` | Deletes one you took, after you type its id. The daily ones stay: OpsCrew says until when the cloud keeps them. Azure can't delete a single backup of a MySQL database, so there yours stay as long, too |
 | `snapshot schedule on --keep <days>` | Sets how many days the cloud keeps its daily backups, in the plan; `npx opscrew provision` then sets it. Without `--keep` it says how long now |
 
-The days `--keep` takes: 1 to 35 for RDS and Azure's MySQL, 7 to 35 for Azure's PostgreSQL, 1 to
-365 for Cloud SQL, and 1 to 1000 for AWS EC2 + EBS container databases (`ec2-ebs-postgres`,
-`ec2-ebs-mysql`, `ec2-ebs-mariadb`, scheduled by Amazon DLM). On managed RDS/Azure/Cloud SQL, the
-daily backups can't be turned off or taken more or less often.
+The days `--keep` takes: 1 to 35 for RDS, Aurora Serverless v2, and Azure's MySQL, 7 to 35 for
+Azure's PostgreSQL, 1 to 365 for Cloud SQL, and 1 to 1000 for AWS EC2 + EBS container databases
+(`ec2-ebs-postgres`, `ec2-ebs-mysql`, `ec2-ebs-mariadb`, scheduled by Amazon DLM). On managed
+RDS/Aurora/Azure/Cloud SQL, the daily backups can't be turned off or taken more or less often.
+
+### Aurora Serverless v2 clusters on AWS (`aurora-*-serverless-v2`)
+
+For an AWS app using `aurora-postgres-serverless-v2` or `aurora-mysql-serverless-v2`:
+
+- **Cluster snapshots & PITR:** `opscrew snapshot`, `snapshot list`, and `snapshot delete` use
+  Aurora **cluster** snapshot APIs (`CreateDBClusterSnapshot`, `DescribeDBClusterSnapshots`,
+  `DeleteDBClusterSnapshot`). Automated backups stay on (`1–35` days), enabling both snapshot
+  restore (`opscrew restore <snapshot-id>`) and point-in-time restore
+  (`opscrew restore 2026-12-25T10:00:00Z` via `RestoreDBClusterToPointInTime`).
+- **Two-step restore and ADR 0034 drill:** Aurora cluster restore only recreates the storage volume
+  — it is not connectable until a compute instance exists. For both `opscrew restore` and
+  `opscrew restore --drill`, OpsCrew executes the full two-step sequence:
+  1. `RestoreDBClusterFromSnapshot` (or `RestoreDBClusterToPointInTime`) into a private throwaway
+     cluster with the isolated data-copy security group, `0.5–2 ACU` scaling, and
+     `DeletionProtection=false`, waiting until `available`.
+  2. `CreateDBInstance` (`db.serverless`, `PubliclyAccessible=false`), waiting until `available`.
+  3. Run the in-VPC data task (`check` for drills, or `copy` into the live cluster without replacing
+     the live writer endpoint or Terraform state).
+  4. **Ordered teardown:** `DeleteDBInstance` on every cluster member **first** (waiting until gone)
+     before `DeleteDBCluster(SkipFinalSnapshot=true)` **second** — on both success and failure,
+     leaving zero leaked throwaway instances or clusters. `opscrew destroy` refuses while any
+     throwaway Aurora cluster remains.
 
 ### EC2 + EBS container databases on AWS (`ec2-ebs-*`)
 
