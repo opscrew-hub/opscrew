@@ -14,17 +14,20 @@ import {
   encryptedValuesStop,
   formatPlainAppValue,
   parseDotenv,
+  platformRepository,
   publishDeploySetup,
   publishPlatformDeployment,
   readAppValues,
   readEncryptedEnvNames,
   recordedSecretValues,
+  refreshFolderRecoveryCopy,
   requireDecrypted,
   requireGitRepo,
   setupGitHub,
   setupGitPlatform,
   steamLoginRows,
   usesDirectPlatformSecrets,
+  willWriteRecoveryCopy,
 } from "@opscrew/agents";
 import { errorText, listText, OpsCrewError, Redactor, toPosixRelative } from "@opscrew/core";
 import { readArtifact } from "@opscrew/plan-schema";
@@ -257,6 +260,7 @@ async function change(
     if (flags.planOnly === true) ctx.report?.markPlanOnly();
     return;
   }
+  const unsetNames = command === "unset" ? names : [];
   const services = servicesOf(ctx).provision ?? {};
   // Every check that needs no value runs before one is asked for or read.
   const checked = await checkValueChange(
@@ -264,14 +268,21 @@ async function change(
     plan,
     {
       set: setNames,
-      unset: command === "unset" ? names : [],
+      unset: unsetNames,
       ...(flags.plain === true ? { plain: true } : {}),
       ...(flags.redeploy === true ? { redeploy: true } : {}),
     },
     services,
   );
+  // Updating an already-declared variable needs a deploy branch and pull/merge request only when
+  // opscrew/plan.yaml or the encrypted recovery copy (opscrew/secrets.sops.json) will change (#717).
+  const planWillChange =
+    setNames.some((item) => !plan.app.env.some((variable) => variable.name === item)) ||
+    unsetNames.some((item) => plan.app.env.some((variable) => variable.name === item));
+  const copyWillChange = checked.kind !== "site" && (await willWriteRecoveryCopy(deps.paths));
+  const needsPublish = planWillChange || copyWillChange;
   const [one] = setNames;
-  const values =
+  const readValues = async () =>
     fromFile ??
     (one === undefined ? {} : { [one]: await inputValueOf(ctx, one, flags, name, again) });
   const git = await requireGitRepo(deps);
@@ -279,10 +290,18 @@ async function change(
     const setup = await setupGitPlatform(deps, plan, {
       ...(services.gitPlatform !== undefined ? { client: services.gitPlatform } : {}),
     });
+    const branch = needsPublish
+      ? await chooseDeployBranch(deps, git, platformRepository(setup), plan, "provision", { again })
+      : undefined;
+    const values = await readValues();
     const changed = await runApprovalPlanOnly(ctx, flags.planOnly, () =>
       changePlatformAppValues(deps, plan, checked, values, setup),
     );
     if (changed === undefined) return;
+    if (!changed.planChanged && !copyWillChange) {
+      if (checked.kind !== "site") await refreshFolderRecoveryCopy(deps, changed.plan);
+      return;
+    }
     const published = await publishPlatformDeployment(deps, {
       git,
       setup,
@@ -291,6 +310,7 @@ async function change(
       push: true,
       secretsStored: true,
       phase: "provision",
+      ...(branch !== undefined ? { branch } : {}),
     });
     if (published.published.prUrl !== undefined) {
       ctx.stdout(`${setup.platform.texts.changeRequestNoun}: ${published.published.prUrl}\n`);
@@ -298,11 +318,19 @@ async function change(
     return;
   }
   const github = await setupGitHub(deps, git, services);
-  const branch = await chooseDeployBranch(deps, git, github, plan);
+  // Check git freshness before prompting for a secret when plan.yaml or the recovery copy will change (#717).
+  const branch = needsPublish
+    ? await chooseDeployBranch(deps, git, github, plan, "provision", { again })
+    : undefined;
+  const values = await readValues();
   const changed = await runApprovalPlanOnly(ctx, flags.planOnly, () =>
     changeAppValues(deps, plan, checked, values, github),
   );
   if (changed === undefined) return;
+  if (!changed.planChanged && !copyWillChange) {
+    if (checked.kind !== "site") await refreshFolderRecoveryCopy(deps, changed.plan);
+    return;
+  }
   const published = await publishDeploySetup(deps, {
     git,
     github,
