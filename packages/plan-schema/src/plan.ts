@@ -4161,11 +4161,14 @@ function checkCicd(plan: DeployPlanFields, ctx: z.RefinementCtx): void {
     });
   }
   if (plan.target.provider === "kubernetes") {
-    if (!onGitHub(plan.cicd) && provider !== "gitlab-ci") {
+    if (!host.kubernetes) {
+      const supported = CICD_PROVIDERS.filter((id) => CICD_HOSTS[id].kubernetes)
+        .map((id) => `"${id}"`)
+        .join(" or ");
       ctx.addIssue({
         code: "custom",
         path: ["cicd", "provider"],
-        message: 'is supported on Kubernetes targets only with "github-actions" or "gitlab-ci"',
+        message: `is supported on Kubernetes targets only with ${supported}`,
       });
     }
   } else if (
