@@ -28,6 +28,11 @@ export interface GitHostFacts {
   formerEnvironment?: string;
   /** Whether the platform runs one pipeline file for the whole repository, which others write too. */
   singleFile: boolean;
+  /**
+   * Whether the runner honors `::add-mask::<value>` workflow commands to mask values decrypted
+   * dynamically during a job (GitHub Actions, Forgejo Actions, Gitea Actions).
+   */
+  supportsAddMask: boolean;
   /** The variable of the run that holds its id, digits only (`.deploy-progress`'s first column). */
   runId: string;
   /** What a deploy that fails does there, in words. */
@@ -58,6 +63,7 @@ const PLAIN = {
   pinsServerAddress: false,
   namesInstance: false,
   singleFile: false,
+  supportsAddMask: true,
   // GitHub's, which Forgejo's and Gitea's runners set too.
   runId: "GITHUB_RUN_ID",
   rollsBack: "rolling back when the health check fails",
@@ -86,6 +92,7 @@ export const PIPELINE_FACTS: Readonly<Record<CicdProvider, GitHostFacts>> = {
   "github-actions": { ...PLAIN, valuesPlace: actionsPlace, storeValue: setValue },
   "gitlab-ci": {
     ...PLAIN,
+    supportsAddMask: false,
     formerEnvironment: "production",
     runId: "CI_PIPELINE_ID",
     rollsBack: "rolling back to the previous version when the deploy fails or is cancelled",
@@ -100,6 +107,7 @@ export const PIPELINE_FACTS: Readonly<Record<CicdProvider, GitHostFacts>> = {
   "gitea-actions": FORGE,
   "azure-pipelines": {
     ...PLAIN,
+    supportsAddMask: false,
     runId: "BUILD_BUILDID",
     rollsBack: "rolling back to the previous version when the deploy fails or is canceled",
     valuesPlace: ([variable, secret]) =>
@@ -108,6 +116,7 @@ export const PIPELINE_FACTS: Readonly<Record<CicdProvider, GitHostFacts>> = {
   },
   "bitbucket-pipelines": {
     ...PLAIN,
+    supportsAddMask: false,
     pinsServerAddress: true,
     singleFile: true,
     runId: "BITBUCKET_BUILD_NUMBER",

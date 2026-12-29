@@ -54,8 +54,10 @@ import {
   appEnvText,
   dotenvLine,
   parseDotenv,
+  readServerEncryptedEnvNames,
   registerAppValues,
   storageLoginValue,
+  stripEncryptedEnvText,
 } from "../shared/app-env";
 import { reasonOf } from "../shared/errors";
 import { readAppValues, recordAppEnvText } from "../values/record";
@@ -189,7 +191,7 @@ function storagePairs(
 async function serverAppEnv(
   session: MoveSession,
   environment: MoveEnvironment,
-): Promise<string | undefined> {
+): Promise<{ text: string; encryptedNames: ReadonlySet<string> | undefined } | undefined> {
   const deps = environmentDeps(session, environment);
   const { plan } = environment;
   const words = serverWords(plan);
@@ -231,7 +233,12 @@ async function serverAppEnv(
     throw failed(result.stderr.trim() || `exit code ${result.exitCode}`);
   }
   registerAppValues(deps, plan, parseDotenv(result.stdout));
-  return result.stdout;
+  const encryptedNames = await readServerEncryptedEnvNames(
+    remote,
+    plan,
+    "OpsCrew stopped before updating the Git host's deploy secrets so decrypted values are not stored there.",
+  );
+  return { text: result.stdout, encryptedNames };
 }
 
 /**
@@ -313,7 +320,9 @@ async function serverSecrets(
   const b = await bucketLogin(session, environment, "storage", "b");
   const storage = providerBucket(plan);
   if (storage !== undefined && a !== undefined && b !== undefined) {
-    const text = environment.lost === true ? undefined : await serverAppEnv(session, environment);
+    const serverRead =
+      environment.lost === true ? undefined : await serverAppEnv(session, environment);
+    const text = serverRead?.text;
     if (text === undefined) {
       serverMissingAppEnv = true;
       const reconstructed = await recordedAppEnvForSide(deps, plan, storage, side === "a" ? a : b);
@@ -335,7 +344,14 @@ async function serverSecrets(
       onSide =
         Object.keys(pairs).length > 0 &&
         Object.entries(pairs).every(([name, pair]) => lines.includes(dotenvLine(name, pair[to])));
-      set.push(place(DEPLOY_SECRETS.appEnv, withAppEnv(text, pairs, to)));
+      const nextAppEnv = await stripEncryptedEnvText(
+        deps,
+        plan,
+        withAppEnv(text, pairs, to),
+        "OpsCrew stopped before updating the Git host's deploy secrets so decrypted values are not stored there.",
+        serverRead?.encryptedNames,
+      );
+      set.push(place(DEPLOY_SECRETS.appEnv, nextAppEnv));
     }
   }
   return { set, onSide, serverMissingAppEnv };

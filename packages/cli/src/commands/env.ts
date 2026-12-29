@@ -306,6 +306,8 @@ interface SetFlags extends RunnerFlags {
   accessEmail?: string[];
   /** `false` from `--no-access` to remove Cloudflare Access. */
   access?: boolean;
+  /** `--encrypted-env-file <path>` to deploy from a SOPS-encrypted dotenv file, or `false` from `--no-encrypted-env-file`. */
+  encryptedEnvFile?: string | false;
 }
 
 /**
@@ -350,6 +352,8 @@ async function set(ctx: CliContext, name: string, flags: SetFlags) {
       hint: `Use \`--access-email <email>\` to turn Cloudflare Access on, or \`--no-access\` to turn it off.`,
     });
   }
+  const hasEncryptedEnvFile = typeof flags.encryptedEnvFile === "string";
+  const clearsEncryptedEnvFile = flags.encryptedEnvFile === false;
   const hasAny =
     flags.from !== undefined ||
     flags.branch !== undefined ||
@@ -357,11 +361,13 @@ async function set(ctx: CliContext, name: string, flags: SetFlags) {
     hasBasicAuthUser ||
     clearsBasicAuth ||
     hasAccessEmails ||
-    clearsAccess;
+    clearsAccess ||
+    hasEncryptedEnvFile ||
+    clearsEncryptedEnvFile;
   if (!hasAny) {
     throw new OpsCrewError(
       "INVALID_INPUT",
-      "Say what to change with --from, --branch, --runner, --basic-auth, --no-basic-auth, --access-email or --no-access.",
+      "Say what to change with --from, --branch, --runner, --encrypted-env-file, --no-encrypted-env-file, --basic-auth, --no-basic-auth, --access-email or --no-access.",
       {
         hint: `For example \`opscrew env set ${name}${given} --from main\`, \`opscrew env set ${name}${given} --basic-auth preview\` or \`opscrew env set ${name}${given} --access-email alice@example.com\`.`,
       },
@@ -451,6 +457,11 @@ async function set(ctx: CliContext, name: string, flags: SetFlags) {
         }),
     ...(basicAuthSetting === undefined ? {} : { basicAuth: basicAuthSetting }),
     ...(cloudflareAccessSetting === undefined ? {} : { cloudflareAccess: cloudflareAccessSetting }),
+    ...(clearsEncryptedEnvFile
+      ? { encryptedEnvFile: null }
+      : hasEncryptedEnvFile
+        ? { encryptedEnvFile: (flags.encryptedEnvFile as string).trim() }
+        : {}),
   });
   const lines = [
     ...(flags.runner === undefined ? [] : [settingLine(name, plan, "runner", app.flag)]),
@@ -459,6 +470,14 @@ async function set(ctx: CliContext, name: string, flags: SetFlags) {
       ? []
       : [settingLine(name, plan, "branch", app.flag)]),
     ...(flags.from === undefined ? [] : [settingLine(name, plan, "from", app.flag)]),
+    ...(hasEncryptedEnvFile
+      ? [
+          `The ${name} environment decrypts ${plan.environment?.encryptedEnvFile} on its own runner during deploy. The Git host still holds the values OpsCrew makes itself, such as a database's password.`,
+        ]
+      : []),
+    ...(clearsEncryptedEnvFile
+      ? [`Removed environment.encryptedEnvFile from the ${name} environment.`]
+      : []),
     ...(hasBasicAuthUser
       ? [
           `HTTP Basic Auth is enabled on ${name} for "${plan.security.basicAuth?.username}" (username and realm stored in plan.yaml; bcrypt hash saved in OpsCrew's private secrets for OPSCREW_BASIC_AUTH, never committed to git; ${requireWebProcess(plan, "HTTP Basic Auth").healthPath} stays open for health probes).`,
@@ -615,7 +634,15 @@ export function register(program: Command, ctx: CliContext): void {
       collectEmails,
       [],
     )
-    .option("--no-access", "Remove Cloudflare Access protection from this environment");
+    .option("--no-access", "Remove Cloudflare Access protection from this environment")
+    .option(
+      "--encrypted-env-file <path>",
+      "Repo-relative path to a SOPS-encrypted dotenv file decrypted on the environment's own runner (server or host) on a private repository",
+    )
+    .option(
+      "--no-encrypted-env-file",
+      "Stop decrypting an encrypted dotenv file on the runner for this environment",
+    );
   addRunnerOptions(addAppOption(setting)).action((name: string, flags: SetFlags) =>
     set(ctx, name, flags),
   );

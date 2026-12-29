@@ -38,21 +38,21 @@ in the test, never a secret-shaped literal.
 
 ## Wave 2: deploys with SOPS and age
 
-- [ ] T11607 (shared: plan-schema) The setting and its refusals
+- [x] T11607 (shared: plan-schema) The setting and its refusals
   - **Accept:** FR-11607, FR-11611's summary line.
   - **Effort:** high.
-- [ ] T11608 The runner's key and `sops`
+- [x] T11608 The runner's key and `sops`
   - **Owns:** `packages/connectors/ssh-host/src/**` (the step), `packages/agents/src/runners/**`
   - **Depends:** T11607
   - **Accept:** FR-11608, D5, D7. A second run keeps the key. The private half never appears in an output.
   - **Effort:** xhigh.
-- [ ] T11609 The deploy job
+- [x] T11609 The deploy job
   - **Owns:** `packages/iac-templates/src/workflow/**`
   - **Depends:** T11608
   - **Accept:** FR-11609, D6, D8, SC-11602, SC-11603. A container test runs the real script with a real `sops`.
     A rollback uses the encrypted file of the version it goes back to.
   - **Effort:** xhigh.
-- [ ] T11610 `values`, `provision`, status and the guide
+- [x] T11610 `values`, `provision`, status and the guide
   - **Depends:** T11609
   - **Accept:** FR-11610, FR-11611. `docs/e2e-coverage.md` gets the live test's row.
   - **Effort:** high.

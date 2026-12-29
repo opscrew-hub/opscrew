@@ -3,6 +3,7 @@ import { CloudflareClient, cloudflareConnector } from "@opscrew/connector-cloudf
 import {
   type AnyRunner,
   type DesiredHost,
+  type DesiredRunnerSops,
   type HostFacts,
   type HostPlan,
   inspectHost,
@@ -85,6 +86,7 @@ import {
   planServerRunner,
   type RunnerRepository,
   removeKeptRegistrations,
+  reportRunnerSopsOutcome,
   repositoryUrl,
   runnerCalls,
   runnerPlace,
@@ -217,6 +219,7 @@ export interface OwnServerRun {
    * absent, a runner the app has on the server is removed.
    */
   runner?: AnyRunner;
+  sops?: DesiredRunnerSops;
   /** The project's repository, for the runner's tokens and registrations (read when needed). */
   repository: () => Promise<RunnerRepository>;
   /**
@@ -405,7 +408,7 @@ export async function ownWebSources(
  */
 export async function desiredHost(
   deps: Pick<PhaseDeps, "paths" | "runner" | "env" | "redactor" | "clock">,
-  run: Pick<OwnServerRun, "session" | "facts" | "target" | "webSources" | "runner"> & {
+  run: Pick<OwnServerRun, "session" | "facts" | "target" | "webSources" | "runner" | "sops"> & {
     first?: Pick<FirstAppView, "plan">;
     home?: Pick<OwnHomeRun, "sshFrom" | "updater">;
   },
@@ -502,6 +505,7 @@ export async function desiredHost(
     ...(Object.keys(sysctl).length > 0 ? { sysctl } : {}),
     ...(tuning !== undefined ? { tuning } : {}),
     ...(run.runner !== undefined ? { runner: run.runner } : {}),
+    ...(run.sops !== undefined ? { sops: run.sops } : {}),
     ...(filtered && run.webSources !== undefined ? { webFilter: run.webSources } : {}),
     ...(homeMode(plan) && run.home !== undefined ? homeHost(plan, run.home) : {}),
     ...(drills !== undefined ? { drills } : {}),
@@ -928,6 +932,7 @@ export async function prepareOwnServer(
         ...(own.homeDir !== undefined ? { homeDir: own.homeDir } : {}),
       }),
     ...(runner.step !== undefined ? { runner: runner.step } : {}),
+    ...(runner.sops !== undefined ? { sops: runner.sops } : {}),
     repository: repo,
     ...(first !== undefined ? { first } : {}),
   };
@@ -1704,6 +1709,7 @@ export async function applyOwnHostPlan(
       host: run.session.connection.host,
     });
   }
+  reportRunnerSopsOutcome(deps, outcome, input.plan);
   deps.reporter.success(
     shares === undefined
       ? `Prepared your server (${plural(outcome.steps.length, "change")} applied).`

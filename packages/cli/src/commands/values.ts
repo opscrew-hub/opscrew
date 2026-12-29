@@ -10,12 +10,14 @@ import {
   chooseDeployBranch,
   cloudValuesNote,
   encryptedValues,
+  encryptedValuesNote,
   encryptedValuesStop,
   formatPlainAppValue,
   parseDotenv,
   publishDeploySetup,
   publishPlatformDeployment,
   readAppValues,
+  readEncryptedEnvNames,
   recordedSecretValues,
   requireDecrypted,
   requireGitRepo,
@@ -334,7 +336,8 @@ async function list(ctx: CliContext, flags: AppEnvFlags): Promise<void> {
     listRedactor.addLiteral(secret, "app-env");
   }
   const steam = await steamLoginRows(deps, plan);
-  const rows = [...appValueRows(plan, record), ...steam].sort((a, b) =>
+  const encryptedEnv = await readEncryptedEnvNames(deps, plan).catch(() => undefined);
+  const rows = [...appValueRows(plan, record, encryptedEnv), ...steam].sort((a, b) =>
     a.name.localeCompare(b.name),
   );
   if (rows.length === 0) {
@@ -347,8 +350,14 @@ async function list(ctx: CliContext, flags: AppEnvFlags): Promise<void> {
       ...rows.map((row) => [
         row.name,
         row.secret ? "yes" : "no",
-        row.source,
-        row.set === undefined ? "—" : row.set ? "yes" : "no",
+        row.encryptedFile !== undefined ? `encrypted (${row.encryptedFile})` : row.source,
+        row.encryptedFile !== undefined
+          ? "encrypted"
+          : row.set === undefined
+            ? "—"
+            : row.set
+              ? "yes"
+              : "no",
         !row.secret && row.value !== undefined
           ? formatPlainAppValue(ctx.redactor.redact(listRedactor.redact(row.value)))
           : "—",
@@ -356,6 +365,10 @@ async function list(ctx: CliContext, flags: AppEnvFlags): Promise<void> {
     ])}\n`,
   );
   const envFlags = givenFlags(flags);
+  const encryptedNote = encryptedValuesNote(plan);
+  if (encryptedNote !== undefined) {
+    ctx.stdout(`${encryptedNote}\n`);
+  }
   const atCloud = cloudValuesNote(plan, envFlags);
   if (atCloud !== undefined) {
     ctx.stdout(`${atCloud}\n`);

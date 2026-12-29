@@ -1,5 +1,5 @@
-import type { CheckResult, FetchLike } from "@opscrew/contracts";
-import { resolveProjectPaths } from "@opscrew/core";
+import type { CheckResult, FetchLike, RemoteExec } from "@opscrew/contracts";
+import { generateAgeIdentity, resolveProjectPaths } from "@opscrew/core";
 import { type DeployPlan, DeployPlanSchema, writeArtifact } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
 import { localPlan } from "../localhost/__fixtures__/computer";
@@ -147,6 +147,34 @@ describe("runnerStatusLines", () => {
       "  repository: private",
     ]);
     expect(await runnerStatusLines(await deps(), ownPlan(), { runnerGitHub: api })).toEqual([]);
+  });
+
+  it("shows the runner's age public key from age.pub when environment.encryptedEnvFile is set (116, L2)", async () => {
+    const api = new FakeRunnerGitHub();
+    api.runners = [listedRunner(2, "server-shop-prod", LABEL, { status: "online" })];
+    const key = generateAgeIdentity();
+    const commands: string[] = [];
+    const runnerShell: RemoteExec = {
+      host: "10.0.0.1",
+      run: async (command) => {
+        commands.push(command);
+        return { exitCode: 0, stdout: `${key.recipient}\n`, stderr: "" };
+      },
+    };
+    const encryptedServer = DeployPlanSchema.parse({
+      ...server,
+      environment: { ...server.environment, encryptedEnvFile: ".env.production" },
+    });
+    const lines = await runnerStatusLines(await deps(), encryptedServer, {
+      runnerGitHub: api,
+      runnerShell,
+    });
+    expect(lines).toContain(
+      "  encrypted values: .env.production (decrypted on the runner; change with `sops edit .env.production`)",
+    );
+    expect(lines).toContain(`  runner age public key: ${key.recipient}`);
+    expect(lines.join("\n")).not.toContain(key.identity);
+    expect(commands).toEqual(["cat '/srv/runners/shop/.sops/age.pub' 2>/dev/null || true"]);
   });
 });
 

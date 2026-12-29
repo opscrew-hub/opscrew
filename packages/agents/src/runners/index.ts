@@ -62,8 +62,10 @@ export {
   runnerRepository,
 } from "./repository";
 export {
+  desiredRunnerSops,
   planServerRunner,
   removeKeptRegistrations,
+  reportRunnerSopsOutcome,
   runnerCalls,
   runnerTokens,
   serverRunner,

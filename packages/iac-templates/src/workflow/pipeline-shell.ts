@@ -28,6 +28,7 @@ import { tunnelMode } from "../tunnel";
 import { agentConnectionLines, agentUploadLines, agentVariables, withRunId } from "./agent";
 import { composeTakeOver } from "./crypt-unlock";
 import { COMMIT_LABEL, pipelineDeployedLines, sayNotDeployed, saysDeployed } from "./deployed-line";
+import { decryptEncryptedEnvLines, encryptedEnvNamesWriteCommand } from "./encrypted-env";
 import {
   gameAgentConnectionLines,
   gameAgentUploadLines,
@@ -519,11 +520,47 @@ export function serverSteps(
   const onSsh = (cmd: string) => `ssh $SSH_OPTS "deploy@$DEPLOY_HOST" '${cmd}'`;
   const onTarget = onServer ? onLocal : onSsh;
 
-  const envWriteLines = envFiles.map(({ file, variable }) =>
-    file === "app.env"
-      ? `(${readVar(variable)}) | ${onTarget(appEnvWrite(targetDir))}`
-      : `(${readVar(variable)}) | ${onTarget(`umask 077 && cat > ${targetDir}/${file}`)}`,
-  );
+  const hasEncryptedEnv = plan.environment?.encryptedEnvFile !== undefined;
+  const joinedAppEnvVar = "_OPSCREW_JOINED_APP_ENV";
+  const appEnvVar = deploySecretName(plan, DEPLOY_SECRETS.appEnv);
+  const readImageLabel = (image: string) =>
+    onServer
+      ? `docker image inspect --format '{{index .Config.Labels "${COMMIT_LABEL}"}}' ${image}`
+      : `ssh $SSH_OPTS "deploy@$DEPLOY_HOST" "docker image inspect --format '{{index .Config.Labels \\"${COMMIT_LABEL}\\"}}' '${image.replaceAll('"', "")}'"`;
+  const decryptForDeploy = hasEncryptedEnv
+    ? [
+        decryptEncryptedEnvLines(plan, {
+          baseVar: appEnvVar,
+          outVar: joinedAppEnvVar,
+          readBase: readVar(appEnvVar),
+          rollback: { kind: "none" },
+        }).join("\n"),
+      ]
+    : [];
+  const decryptForRollback = hasEncryptedEnv
+    ? [
+        decryptEncryptedEnvLines(plan, {
+          baseVar: appEnvVar,
+          outVar: joinedAppEnvVar,
+          readBase: readVar(appEnvVar),
+          rollback: { kind: "image-label", readLabel: readImageLabel('"$TARGET_IMAGE"') },
+        }).join("\n"),
+      ]
+    : [];
+
+  const envWriteLines = envFiles.flatMap(({ file, variable }) => {
+    if (file !== "app.env") {
+      return [`(${readVar(variable)}) | ${onTarget(`umask 077 && cat > ${targetDir}/${file}`)}`];
+    }
+    if (!hasEncryptedEnv) {
+      return [`(${readVar(variable)}) | ${onTarget(appEnvWrite(targetDir))}`];
+    }
+    const namesLine = encryptedEnvNamesWriteCommand(plan, targetDir, onTarget);
+    return [
+      `printf '%s\\n' "$${joinedAppEnvVar}" | ${onTarget(appEnvWrite(targetDir))}`,
+      ...(namesLine === undefined ? [] : [namesLine]),
+    ];
+  });
   const agent = gameAgentLines(plan, targetDir, onTarget);
   const serverAgent = dashboard
     ? serverAgentLines(plan, targetDir, onTarget)
@@ -610,6 +647,7 @@ export function serverSteps(
         ...(supporting
           ? [
               ...serverAgent.check,
+              ...decryptForDeploy,
               ...pauseCheckLines,
               ...upload,
               ...envWriteLines,
@@ -637,11 +675,13 @@ export function serverSteps(
         ...guards,
         ...serverAgent.guard,
         ...checks,
+        ...(isRollback ? [] : decryptForDeploy),
         ...(isRollback ? [] : pauseCheckLines),
         serverLogoutFunc,
         serverLoginLine,
         "trap cleanup_logout EXIT",
         ...pulled,
+        ...(isRollback ? decryptForRollback : []),
         `printf 'IMAGE=%s\\nMODE=%s\\n' ${targetImage} ${isRollback ? "rollback" : "deploy"} > ${ROLLBACK_TARGET_FILE}`,
         ...upload,
         ...envWriteLines,
@@ -707,9 +747,7 @@ export function serverSteps(
     deployed: (image) =>
       pipelineDeployedLines(plan, {
         image,
-        readLabel: onServer
-          ? `docker image inspect --format '{{index .Config.Labels "${COMMIT_LABEL}"}}' ${image}`
-          : `ssh $SSH_OPTS "deploy@$DEPLOY_HOST" "docker image inspect --format '{{index .Config.Labels \\"${COMMIT_LABEL}\\"}}' '${image.replaceAll('"', "")}'"`,
+        readLabel: readImageLabel(image),
       }),
     deployChecks: (report) => [
       'image_digest APP_IMAGE "${APP_IMAGE:-}" "$APP_IMAGE_BASE"',

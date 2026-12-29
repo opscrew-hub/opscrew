@@ -6,7 +6,7 @@
  */
 import { createPrivateKey, createPublicKey } from "node:crypto";
 import type { CommandResult, RemoteExec, RemoteRunOptions } from "@opscrew/contracts";
-import { sha256Hex as sha256 } from "@opscrew/core";
+import { generateAgeIdentity, sha256Hex as sha256 } from "@opscrew/core";
 import {
   ADDON_KINDS,
   ALLOY_DESTINATIONS_FILE,
@@ -500,6 +500,11 @@ export class FakeHost implements RemoteExec {
 
   /** Each app's GitHub Actions runner in /srv/runners/<app>, by app. */
   runners = new Map<string, FakeRunner>();
+  /** Each app's runner `.sops/` state (`age.key`, `age.pub`, `sops` SHA-256), by app. */
+  runnerSops = new Map<
+    string,
+    { identity: string; recipient: string; keyMode: string; sopsSha256: string }
+  >();
   /** What the runners' `config.sh` did with GitHub, in order (never a token). */
   runnerLog: string[] = [];
   /** `config.sh remove` fails (GitHub no longer knows the runner). */
@@ -649,6 +654,10 @@ export class FakeHost implements RemoteExec {
     if (/^platform-runner(\.remove)?\.(check|apply|verify)$|^platform-runner\.(download|discard)\.apply$/.test(name)) {
       if (!deploy) throw new Error(`fake host: ${name} must run as deploy`);
       return this.platformRunnerScript(name, params, input ?? "");
+    }
+    if (/^runner-sops(\.remove)?\.(check|apply|verify)$/.test(name)) {
+      if (!deploy) throw new Error(`fake host: ${name} must run as deploy`);
+      return this.runnerSopsScript(name, params);
     }
     if (/^grant\.(check|apply|verify)$/.test(name)) {
       if (!deploy) throw new Error(`fake host: ${name} must run as deploy`);
@@ -959,6 +968,17 @@ export class FakeHost implements RemoteExec {
       .join("\n");
   }
 
+  /** The `runner-sops` inspection section, as `RUNNER_SOPS_SNIPPET` prints it. */
+  private runnerSopsLines(): string {
+    return [...this.runnerSops.entries()]
+      .sort(([a], [b]) => a.localeCompare(b))
+      .map(
+        ([app, entry]) =>
+          `${app} ${entry.identity ? "yes" : "no"} ${entry.keyMode || "-"} ${entry.recipient || "-"} ${entry.sopsSha256 || "-"}`,
+      )
+      .join("\n");
+  }
+
   /**
    * What `inspectRunners` reads: the server's architecture, the runners, the apps' drills and the
    * runners' root parts.
@@ -968,6 +988,7 @@ export class FakeHost implements RemoteExec {
       ["dpkg-arch", this.arch, 0],
       ["runners", this.runnerLines(), 0],
       ["platform-runners", this.platformRunnerLines(), 0],
+      ["runner-sops", this.runnerSopsLines(), 0],
       ["drills", this.drillLines(), 0],
       ["runners-prepared", "", this.runnerPrepared ? 0 : 1],
     ]
@@ -1241,6 +1262,7 @@ export class FakeHost implements RemoteExec {
     add("monitoring", this.monitoringLines());
     add("runners", this.runnerLines());
     add("platform-runners", this.platformRunnerLines());
+    add("runner-sops", this.runnerSopsLines());
     add("previews", this.previewLines());
     add("snapshot-schedules", this.snapshotScheduleLines());
     add("snapshot-dirs", this.snapshotDirLines());
@@ -3726,10 +3748,60 @@ export class FakeHost implements RemoteExec {
         const unregistered = this.runners.get(app)?.registered === true && !this.unregisterFails;
         if (unregistered) this.runnerLog.push(`unregister ${app}`);
         this.runners.delete(app);
+        this.runnerSops.delete(app);
         return result(`runner.unregistered=${unregistered}\n`);
       }
     }
     throw new Error(`fake host: unknown runner script ${name}`);
+  }
+
+  /** Simulates the `runner-sops` host step (FR-11608, D5, D7). */
+  private runnerSopsScript(name: string, p: Record<string, string>): CommandResult {
+    const app = p.APP ?? "";
+    const existing = this.runnerSops.get(app);
+    switch (name) {
+      case "runner-sops.check":
+      case "runner-sops.verify": {
+        const ok =
+          existing !== undefined &&
+          existing.identity.length > 0 &&
+          existing.keyMode === "600" &&
+          existing.recipient.startsWith("age1") &&
+          existing.sopsSha256 === (p.SOPS_SHA256 ?? "");
+        return name.endsWith("check") ? this.check(ok) : this.verify(ok, p);
+      }
+      case "runner-sops.apply": {
+        if (!this.runnerPrepared) {
+          return fail(
+            "/srv/runners is missing or not writable by deploy, so OpsCrew did not install sops.",
+          );
+        }
+        const made = existing ?? {
+          ...generateAgeIdentity(undefined, { postQuantum: false }),
+          keyMode: "600",
+          sopsSha256: p.SOPS_SHA256 ?? "",
+        };
+        const next = {
+          identity: made.identity,
+          recipient: made.recipient,
+          keyMode: "600",
+          sopsSha256: p.SOPS_SHA256 ?? "",
+        };
+        this.runnerSops.set(app, next);
+        return result(`runner.ageRecipient=${next.recipient}\n`);
+      }
+      case "runner-sops.remove.check":
+      case "runner-sops.remove.verify": {
+        const ok = !this.runnerSops.has(app);
+        return name.endsWith("check") ? this.check(ok) : this.verify(ok, p);
+      }
+      case "runner-sops.remove.apply": {
+        const pub = existing?.recipient;
+        this.runnerSops.delete(app);
+        return result(pub ? `runner.removedAgeRecipient=${pub}\n` : "");
+      }
+    }
+    throw new Error(`fake host: unknown runner-sops script ${name}`);
   }
 
   private deadMan(action: string, step: string, p: Record<string, string>): CommandResult {

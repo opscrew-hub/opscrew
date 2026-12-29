@@ -4,7 +4,13 @@ import path from "node:path";
 import { FAKE_SOPS, FakeGitHub, FakeSops, testPlan } from "@opscrew/agents/testing";
 import type { ApprovalDecision, ApprovalHandler, ApprovalRequest } from "@opscrew/contracts";
 import { resolveProjectPaths } from "@opscrew/core";
-import { dotenvxValue, fakeSecret, gitCryptBlob, sopsValue } from "@opscrew/core/testing";
+import {
+  dotenvxValue,
+  fakeSecret,
+  gitCryptBlob,
+  sopsDotenv,
+  sopsValue,
+} from "@opscrew/core/testing";
 import { readArtifact, setCurrentOpscrewVersion } from "@opscrew/plan-schema";
 import { afterEach, describe, expect, it } from "vitest";
 import { type DeployProject, DeployRunner, deployProject } from "../ui/__fixtures__/deploy";
@@ -464,6 +470,41 @@ describe.skipIf(!GIT)("opscrew values", () => {
     expect(await run(flagged.ctx, "values", "set", "OPSCREW_GAME_STEAM_USER", "--redeploy")).toBe(
       2,
     );
+    expect(prompts.calls).toEqual([]);
+  });
+
+  it("refuses values set/unset for variables in environment.encryptedEnvFile and shows encrypted source in values list (116, T11610)", async () => {
+    const base = testPlan({ deployed: true });
+    project = await deployProject({
+      ...base,
+      environment: {
+        deploySource: { from: "main" },
+        ...base.environment,
+        runner: "server",
+        encryptedEnvFile: ".env.production",
+      },
+    });
+    await writeFile(
+      path.join(project.root, ".env.production"),
+      sopsDotenv({ STRIPE_SECRET_KEY: sopsValue("cli-enc") }),
+    );
+    const home = resolveProjectPaths(project.root, { env: project.env }).projectHomeDir;
+    await mkdir(home, { recursive: true });
+    await writeFile(
+      path.join(home, "app_values.json"),
+      `${JSON.stringify({ app: { SESSION_SECRET: SESSION }, build: {} })}\n`,
+    );
+
+    const listed = context(project);
+    expect(await run(listed.ctx, "values", "list"), listed.ctx.errors).toBe(0);
+    expect(listed.ctx.output).toContain("encrypted (.env.production)");
+    expect(listed.ctx.output).toContain("sops edit .env.production");
+    expect(listed.ctx.output).toContain("Git host's secrets");
+
+    const prompts = new ScriptedPrompts([]);
+    const refused = context(project, { prompts });
+    expect(await run(refused.ctx, "values", "set", "STRIPE_SECRET_KEY")).toBe(2);
+    expect(refused.ctx.errors).toContain("sops edit .env.production");
     expect(prompts.calls).toEqual([]);
   });
 
