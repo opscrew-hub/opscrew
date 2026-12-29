@@ -104,6 +104,12 @@ import {
 } from "../runtime/companion-takeover";
 import { writeCompanionEnvFilesScript } from "../runtime/companions";
 import { GAME_AGENT_SERVICE } from "../runtime/game-agent";
+import {
+  APP_COPY_HEALTH_GATE_CONTAINER_PORT,
+  APP_COPY_HEALTH_GATE_PORT,
+  HEALTH_GATE_DIR_REL,
+  usesProviderBalancerGate,
+} from "../runtime/health-gate";
 import { commandHealthWaitSeconds, linuxgsmInstallSeconds } from "../runtime/healthcheck";
 import { servicesRunningOn } from "../runtime/move";
 import { privateAddress } from "../runtime/network";
@@ -695,6 +701,27 @@ function edgeAutoscaleCopies(plan: DeployPlan): boolean {
   return (
     hasRemoteAppCopies(plan) && !usesManagedLoadBalancer(plan) && remoteWebCopies(plan).length > 0
   );
+}
+
+/**
+ * True when `plan` tracks active/inactive kept web copies in `.controllers/active-copies` across
+ * deploys (either edge autoscaling or kept-server autoscaling behind a provider's load balancer).
+ */
+function tracksActiveCopies(plan: DeployPlan): boolean {
+  return (
+    edgeAutoscaleCopies(plan) ||
+    (hasRemoteAppCopies(plan) &&
+      usesProviderBalancerGate(plan) &&
+      (plan.app.servers?.length ?? 0) > 0)
+  );
+}
+
+/** Ensures `.controllers/gate` exists and is readable by `app-proxy` (non-root) before Compose starts it. */
+function ensureHealthGateDir(plan: DeployPlan, server: string): string[] {
+  if (!usesProviderBalancerGate(plan) || loadBalancerPrivateBind(plan, server) === undefined) {
+    return [];
+  }
+  return [`mkdir -p ${HEALTH_GATE_DIR_REL} && chmod 755 ${HEALTH_GATE_DIR_REL}`];
 }
 
 /**
@@ -1713,6 +1740,7 @@ function ensureLbPrivateIp(plan: DeployPlan, server: string): string[] {
 function ensureAppProxy(plan: DeployPlan): string[] {
   return [
     ...ensureLbPrivateIp(plan, APP_SERVER),
+    ...ensureHealthGateDir(plan, APP_SERVER),
     `docker network inspect ${EDGE_PROJECT} > /dev/null 2>&1 || docker network create ${EDGE_PROJECT} > /dev/null`,
     `docker compose up -d --no-deps ${APP_KAMAL_PROXY_SERVICE}`,
   ];
@@ -3857,7 +3885,7 @@ export function switchCommands(
         ];
   const hasWeb = webProcessOf(plan) !== undefined;
   const isDockerGame = plan.gameServer?.runtime === "docker";
-  const autoscaleCopies = o.preview !== true && hasWeb && edgeAutoscaleCopies(plan);
+  const autoscaleCopies = o.preview !== true && hasWeb && tracksActiveCopies(plan);
   const hosts = hasWeb ? proxyHosts(plan, edgeFiles.localhost) : "";
   const writeEnv = markSwitched(
     writeEnvFor(plan, APP_SERVER, keepIds ? WRITE_ENV_WITH_IDS : WRITE_ENV),
@@ -4775,17 +4803,27 @@ function databaseBack(
 function ensureCopyAppProxy(plan: DeployPlan, server: string, notPublished?: string): string[] {
   const wgIp = privateAddress(plan, server);
   const binding = `${wgIp}:${APP_COPY_PROXY_PORT}`;
+  const lbBind = loadBalancerPrivateBind(plan, server);
+  const withGate = lbBind !== undefined && usesProviderBalancerGate(plan);
+  const gateBinding = withGate ? `${lbBind.bindAddress}:${APP_COPY_HEALTH_GATE_PORT}` : undefined;
   const recreated = `::warning::The ${APP_KAMAL_PROXY_SERVICE} service on the server ${server} was running without its port ${binding} on the private network (Docker starts it so when the network was not up yet), so OpsCrew recreated it.`;
   const failed =
     notPublished ??
     `::error::The ${APP_KAMAL_PROXY_SERVICE} service on the server ${server} is still not published on ${binding} after OpsCrew recreated it, so the deploy stopped. Check that the private network is up on that server (opscrew status), then deploy again.`;
+  const gateCheck =
+    gateBinding === undefined
+      ? ""
+      : lbBind?.deterministic === true
+        ? ` || [ "$(docker compose port ${APP_KAMAL_PROXY_SERVICE} ${APP_COPY_HEALTH_GATE_CONTAINER_PORT} 2> /dev/null)" != ${shellQuote(gateBinding)} ]`
+        : ` || [ "$(docker compose port ${APP_KAMAL_PROXY_SERVICE} ${APP_COPY_HEALTH_GATE_CONTAINER_PORT} 2> /dev/null)" != "\${OPSCREW_PRIVATE_IPV4}:${APP_COPY_HEALTH_GATE_PORT}" ]`;
   return [
     ...ensureLbPrivateIp(plan, server),
+    ...ensureHealthGateDir(plan, server),
     `docker compose up -d --no-deps ${APP_KAMAL_PROXY_SERVICE}`,
-    `if [ "$(docker compose port ${APP_KAMAL_PROXY_SERVICE} 80 2> /dev/null)" != ${shellQuote(binding)} ]; then`,
+    `if [ "$(docker compose port ${APP_KAMAL_PROXY_SERVICE} 80 2> /dev/null)" != ${shellQuote(binding)} ]${gateCheck}; then`,
     `  echo ${shellQuote(recreated)}`,
     `  docker compose up -d --force-recreate --no-deps ${APP_KAMAL_PROXY_SERVICE}`,
-    `  if [ "$(docker compose port ${APP_KAMAL_PROXY_SERVICE} 80 2> /dev/null)" != ${shellQuote(binding)} ]; then`,
+    `  if [ "$(docker compose port ${APP_KAMAL_PROXY_SERVICE} 80 2> /dev/null)" != ${shellQuote(binding)} ]${gateCheck}; then`,
     `    echo ${shellQuote(failed)}`,
     "    exit 1",
     "  fi",
@@ -4891,6 +4929,7 @@ export function copyServerPrepullCommands(plan: DeployPlan, server: string): str
 export function copyServerSwitchCommands(plan: DeployPlan, server: string): string[] {
   const isWebCopy = plan.app.servers?.includes(server) ?? false;
   const edgeCopy = isWebCopy && !usesManagedLoadBalancer(plan);
+  const inactiveCopy = edgeCopy || (isWebCopy && usesProviderBalancerGate(plan));
   const canary = isWebCopy && canaryOnServer(plan);
   const closes = canClose(plan);
   const onExit = closedExit(plan, server);
@@ -4924,10 +4963,13 @@ export function copyServerSwitchCommands(plan: DeployPlan, server: string): stri
         "fi",
       ]
     : [];
-  const inactiveBranch = edgeCopy
+  const inactiveBranch = inactiveCopy
     ? [
         'if [ "$MODE" = inactive ]; then',
         `  ${markSwitched(writeEnvFor(plan, server), `echo ${INACTIVE_SWITCH} > ${START_SWITCHED}`)}`,
+        ...(usesProviderBalancerGate(plan)
+          ? ensureCopyAppProxy(plan, server).map((line) => `  ${line}`)
+          : []),
         "  docker compose up --no-start --no-deps app",
         ...recordProcesses(workers, scaled).map((line) => `  ${line}`),
         ...startProcesses(
@@ -4955,7 +4997,7 @@ export function copyServerSwitchCommands(plan: DeployPlan, server: string): stri
     ...(isWebCopy ? activeRolloutRefusal(plan) : []),
     'target="${1:-}"',
     ...[
-      ...(canary || edgeCopy ? [["MODE", "deploy"]] : []),
+      ...(canary || inactiveCopy ? [["MODE", "deploy"]] : []),
       ...(scaled ? [["_active_workers", ""]] : []),
       ...(closes ? [["closed", "open"]] : []),
       ...(canary

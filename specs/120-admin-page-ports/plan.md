@@ -41,7 +41,7 @@ provider and no dependency changes.
 
 ## Founder's decision, for wave 2
 
-May a page be public with a domain, HTTPS on its own hostname, and Cloudflare Access or a list of allowed
-addresses? Recommended: yes, and nothing weaker. A game without Docker has no web server in front, so
+A page may be public with a domain, HTTPS on its own hostname, and Cloudflare Access or a list of allowed
+addresses, and nothing weaker (the founder, 2026-12-28). A game without Docker has no web server in front, so
 wave 2 adds one to its host. HTTP Basic Auth isn't enough of a gate here: some of these pages may use the same
 header for their own login, and both then fail.

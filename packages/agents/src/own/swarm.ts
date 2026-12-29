@@ -348,6 +348,41 @@ export function swarmCopiesWarnings(plan: DeployPlan): string[] {
 }
 
 /**
+ * Warns when any enabled companion mounts `tmpfs` folders on a Swarm: tmpfs data lives in memory
+ * and counts against the companion's `memoryMb` (`deploy.resources.limits.memory`) cgroup limit.
+ */
+export function swarmCompanionTmpfsWarnings(plan: Pick<DeployPlan, "companions">): string[] {
+  const withTmpfs = companionsOf(plan).filter((c) => (c.tmpfs ?? []).length > 0);
+  if (withTmpfs.length === 0) return [];
+  const names = listText(withTmpfs.map((c) => c.name));
+  const one = withTmpfs.length === 1;
+  return [
+    `Companion ${names} ${one ? "mounts" : "mount"} in-memory tmpfs folders on the Swarm. Files written to tmpfs count against ${one ? "its" : "each companion's"} memory limit (memoryMb / deploy.resources.limits.memory), so size memoryMb to cover both process RAM and tmpfs usage.`,
+  ];
+}
+
+/**
+ * Warns when a public Swarm app enables `security.cloudflareAccess`: OpsCrew does not edit Swarm
+ * node firewalls, so the user must restrict origin ports 80/443 to Cloudflare IPs (or use Tunnel
+ * mode) to prevent direct origin bypass (FR-11313).
+ */
+export function swarmCloudflareAccessWarnings(
+  plan: Pick<DeployPlan, "target" | "security">,
+): string[] {
+  if (plan.security.cloudflareAccess === undefined) return [];
+  const publicOwnSwarm =
+    plan.target.provider === "own" && plan.target.swarm === true && plan.target.access === "public";
+  const publicPortainerSwarm =
+    plan.target.provider === "portainer" &&
+    plan.target.swarm === true &&
+    plan.target.web.mode !== "tunnel";
+  if (!publicOwnSwarm && !publicPortainerSwarm) return [];
+  return [
+    "security.cloudflareAccess is enabled on a public Docker Swarm, and OpsCrew does not modify your Swarm nodes' firewalls. Restrict inbound traffic on ports 80 and 443 on your Swarm nodes to Cloudflare IP ranges only (or switch to Cloudflare Tunnel mode), otherwise direct requests to your nodes' public IP can bypass Cloudflare Access.",
+  ];
+}
+
+/**
  * The refusal when the stack's `networks`, as the Swarm has them now, are not as
  * `target.overlayEncrypted` asks: `docker stack deploy` leaves a network that exists as it is, and
  * says nothing. `steps`: how to have them made again on this target. `undefined` when they are.
@@ -612,4 +647,23 @@ export function ownSwarmStackEnv(
     );
   }
   return env;
+}
+
+/**
+ * Formats an Own Swarm deploy tag name matching the GitHub Actions deploy-tag convention
+ * (`deploy-<UTC yyyymmdd-hhmmss>`, or `deploy-<app.key>-<UTC yyyymmdd-hhmmss>`, FR-11317).
+ */
+export function formatOwnSwarmDeployTag(plan: Pick<DeployPlan, "app">, now: Date): string {
+  const pad = (n: number) => String(n).padStart(2, "0");
+  const stamp = [
+    now.getUTCFullYear(),
+    pad(now.getUTCMonth() + 1),
+    pad(now.getUTCDate()),
+    "-",
+    pad(now.getUTCHours()),
+    pad(now.getUTCMinutes()),
+    pad(now.getUTCSeconds()),
+  ].join("");
+  const key = plan.app.key;
+  return `deploy-${key === undefined ? "" : `${key}-`}${stamp}`;
 }

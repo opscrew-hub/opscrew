@@ -9,7 +9,7 @@ import { desiredFor, ownServer, SH_AVAILABLE, shSyntax } from "./__fixtures__/he
 import {
   AUTOSCALE_CREDENTIAL_DISCLOSURE,
   AUTOSCALE_LEASE_TTL_MS,
-  AUTOSCALE_POOL_SCRIPT_VERSION,
+  AUTOSCALE_PROVIDER_LB_SCRIPT_VERSION,
   AUTOSCALE_SCRIPT_VERSION,
   AUTOSCALE_V1_NO_SAVINGS_NOTICE,
   autoscaleCredentialDisclosure,
@@ -606,7 +606,7 @@ describe("autoscale controller recipe, plan, and hash binding", () => {
 
     const newerFacts: AutoscaleFacts = {
       ...installedFacts(),
-      version: AUTOSCALE_POOL_SCRIPT_VERSION + 1,
+      version: AUTOSCALE_PROVIDER_LB_SCRIPT_VERSION + 1,
     };
     const blocked = autoscaleStep(newerFacts, "shop", BASE_DESIRED);
     expect(blocked?.state).toBe("blocked");
@@ -1417,7 +1417,8 @@ printf 'ssh:%s:%s\\n' "$target" "$cmd" >> '${toPosixPath(logPath)}'`,
         `"${toPosixPath(unitDir)}/opscrew-autoscale@`,
       );
 
-    const res = spawnSync("sh", ["-c", patchedApply], {
+    const res = spawnSync("sh", ["-s"], {
+      input: patchedApply,
       env: { ...process.env, PATH: `${toPosixPath(binDir)}:${process.env.PATH ?? ""}` },
       encoding: "utf8",
       timeout: 60_000,

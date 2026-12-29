@@ -494,7 +494,9 @@ function mainTf(
     const old = previous || shape.moved?.to === "server";
     const shared = previous ? undefined : borrowed;
     const lbFirewallArg =
-      !previous && lbRoot?.serverFirewallArg !== undefined ? [lbRoot.serverFirewallArg] : [];
+      !previous && lbRoot?.serverFirewallArg !== undefined
+        ? [lbRoot.serverFirewallArg, ...(lbRoot.serverFirewallExtraArgs ?? [])]
+        : [];
     lines.push(
       ...moduleBlock({
         comment: previous
@@ -533,7 +535,12 @@ function mainTf(
       checkKey,
       lbRoot?.serverFirewallArg === undefined
         ? undefined
-        : { serverFirewallArg: lbRoot.serverFirewallArg },
+        : {
+            serverFirewallArg: lbRoot.serverFirewallArg,
+            ...(lbRoot.serverFirewallExtraArgs !== undefined
+              ? { serverFirewallExtraArgs: lbRoot.serverFirewallExtraArgs }
+              : {}),
+          },
     ),
   );
   lines.push(...sharedMoves(shape.extras, shape.shared));

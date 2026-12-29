@@ -38,7 +38,7 @@ reachable without HTTPS and a gate in front.
 - **FR-12007 (games known):** 7 Days to Die, Killing Floor 2, Killing Floor 1, Red Orchestra and Unreal
   Tournament 99. The guide says for each how to turn its page on and set its first login.
 
-### Wave 2: public, on hold for the founder
+### Wave 2: public (approved by the founder, 2026-12-28)
 
 - **FR-12008 (the floor):** a public page needs a domain, HTTPS on a hostname of its own, and Cloudflare
   Access or a list of allowed addresses. The design summary and the approval say that it is an admin page.

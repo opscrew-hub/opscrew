@@ -635,18 +635,83 @@ No new credential reaches GitHub Actions for this.
 
 ## Backups
 
-OpsCrew takes no [snapshots](snapshots.md) on a Swarm, and design says so: each service's data is
-in a volume on its node, which OpsCrew's snapshots don't reach yet. `npx opscrew design` sets
-`deploy.snapshots: false` and proposes no snapshot schedule or off-server copy, so there is no
-snapshot to restore or drill.
+- **On your own Swarm over SSH:** manual `npx opscrew snapshot`, `npx opscrew restore <id>`,
+  `npx opscrew restore --drill`, and scheduled snapshots & ADR 0034 restore drills
+  (`snapshots.schedule` / `snapshots.drills.schedule` installed as systemd timers on the data node)
+  are supported. Online databases and caches dump inside their running container on the data node;
+  stop-only volumes acquire `.swarm.lock` and `.snapshots/.held`, record replica counts in
+  `.snapshots/.swarm-scale`, scale affected services to `0` (never `docker stop`), archive/restore
+  with `--network none`, and scale back.
+- **In your Portainer:** scheduled online database/cache snapshots and scheduled ADR 0034 restore
+  drills (`snapshots.schedule` / `snapshots.drills.schedule`) are supported via a separate static
+  stack (`opscrew-<app>-snapshots`) pinned to the data node with no Docker socket and no Portainer
+  API token. Schedules that require stopping a service (SQLite, `storage.files`,
+  `snapshots.schedule.stop`, `deploy.snapshotStop`, or `storage.volumes[].snapshot: "stopped"`) and
+  manual `opscrew snapshot`, `opscrew restore`, and `opscrew restore --drill` commands are refused
+  on a Portainer Swarm because Portainer's Docker proxy cannot pin one-off containers to the data
+  node, join the non-`attachable` `internal` overlay network, or lock out webhook deploys while
+  scaling services to `0`. For those workflows, use your own Swarm over SSH or a standalone
+  Portainer host.
 
-Back the data up yourself instead:
+### Restoring a scheduled dump on a Portainer Swarm
 
-- with the database's own dump tool, run on the data node (for example `pg_dump` for PostgreSQL),
-  on a schedule of your own, with a copy kept off that node;
-- with the backups of the data node itself, such as your NAS's snapshot feature or your provider's
-  server backups;
-- and back the Portainer host up too.
+Scheduled snapshots on a Portainer Swarm write dumps into the `opscrew-<app>_snapshots` volume on
+the Swarm's **data node** (`<id>/<service>.dump`). To restore one by hand on the data node:
+
+1. **Scale the app service to `0`** so nothing writes while you restore, and wait until its tasks
+   stop:
+
+   ```sh
+   docker service scale opscrew-<app>_app=0
+   docker service ps opscrew-<app>_app
+   ```
+
+2. **Locate the snapshot dump** on the data node (each folder is a UTC timestamp `<id>` with
+   `about.json` and `<service>.dump`):
+
+   ```sh
+   SNAP_DIR="$(docker volume inspect --format '{{.Mountpoint}}' opscrew-<app>_snapshots)"
+   ls -1 "$SNAP_DIR"
+   ```
+
+3. **Find the running database container** on the data node by its Swarm labels:
+
+   ```sh
+   DB_CID="$(docker ps -q --filter label=com.docker.stack.namespace=opscrew-<app> --filter label=com.docker.swarm.service.name=opscrew-<app>_db --filter status=running | head -n 1)"
+   ```
+
+4. **Load the dump into that container** using the container's own environment variables (never
+   passing a password on a command line):
+
+   - **PostgreSQL:**
+
+     ```sh
+     docker exec -i "$DB_CID" sh -c 'export PGPASSWORD="$POSTGRES_PASSWORD" && psql -X -q -h 127.0.0.1 -U app -d postgres -v ON_ERROR_STOP=1 -c "DROP DATABASE IF EXISTS app WITH (FORCE)" -c "CREATE DATABASE app OWNER app" && pg_restore -h 127.0.0.1 -U app -d app --no-owner --single-transaction' < "$SNAP_DIR/<id>/db.dump"
+     ```
+
+   - **MySQL:**
+
+     ```sh
+     docker exec -i "$DB_CID" sh -c 'export MYSQL_PWD="$MYSQL_ROOT_PASSWORD" && mysql -h 127.0.0.1 -u root -e "DROP DATABASE IF EXISTS app; CREATE DATABASE app" && mysql -h 127.0.0.1 -u root --max-allowed-packet=1G app' < "$SNAP_DIR/<id>/db.dump"
+     ```
+
+   - **MariaDB:**
+
+     ```sh
+     docker exec -i "$DB_CID" sh -c 'export MYSQL_PWD="$MARIADB_ROOT_PASSWORD" && mariadb -h 127.0.0.1 -u root -e "DROP DATABASE IF EXISTS app; CREATE DATABASE app" && mariadb -h 127.0.0.1 -u root --max-allowed-packet=1G app' < "$SNAP_DIR/<id>/db.dump"
+     ```
+
+   - **MongoDB:**
+
+     ```sh
+     docker exec -i "$DB_CID" sh -c 'umask 077 && trap "rm -f /tmp/opscrew-mongo.yaml" EXIT && printf "password: '\''%s'\''\n" "$MONGO_INITDB_ROOT_PASSWORD" > /tmp/opscrew-mongo.yaml && HOME=/tmp mongosh --quiet --nodb --eval '\''const c = connect("mongodb://127.0.0.1:27017/admin"); c.auth("app", process.env.MONGO_INITDB_ROOT_PASSWORD); c.getSiblingDB("app").dropDatabase()'\'' && mongorestore --host 127.0.0.1 --username app --authenticationDatabase admin --config /tmp/opscrew-mongo.yaml --nsInclude="app.*" --archive --gzip' < "$SNAP_DIR/<id>/db.dump"
+     ```
+
+5. **Scale the app back up** to its original replica count (e.g. `1` or your `app.replicas` value):
+
+   ```sh
+   docker service scale opscrew-<app>_app=<replicas>
+   ```
 
 ## Moving to another Cloudflare account
 

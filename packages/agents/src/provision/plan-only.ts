@@ -21,7 +21,11 @@ import { applyAutoscaleController, controlledCopies } from "./autoscale";
 import { keepsUnlockKey } from "./data-encryption";
 import { type EdgeOriginStepInput, edgeOriginStep } from "./edge-origin-step";
 import { type DataEncryptionStepInput, dataEncryptionStep } from "./encryption-step";
-import { applyLoadBalancerPrivateFilters, type LoadBalancerStage } from "./load-balancer";
+import {
+  applyLoadBalancerPrivateFilters,
+  type LoadBalancerHealthGateStage,
+  type LoadBalancerStage,
+} from "./load-balancer";
 import { type ExtraOwnServerRun, extraOwnReach } from "./own";
 import { follows, planStep, type Unplanned } from "./plan-steps";
 import { preparePool } from "./pool-install";
@@ -43,7 +47,11 @@ export interface AfterInfrastructureInput {
   servers: Omit<ServerHostPlansInput, "plan" | "appPending" | "planOnly" | "later">;
   edge: Omit<EdgeOriginStepInput, "plan" | "planOnly" | "pending" | "later">;
   encryption: Omit<DataEncryptionStepInput, "plan" | "planOnly">;
-  loadBalancer: { stage: LoadBalancerStage | undefined; managed: boolean };
+  loadBalancer: {
+    stage: LoadBalancerStage | undefined;
+    managed: boolean;
+    healthGate?: LoadBalancerHealthGateStage | undefined;
+  };
   hadAutoscale: boolean;
   /** A preview environment's recipe, for its server. */
   previews?: {
@@ -194,6 +202,11 @@ export async function planAfterInfrastructure(
     } else if (input.hadAutoscale && !fresh) {
       afterServer("the host plan that removes the autoscaling controller", "follows", false);
     }
+  } else if (input.loadBalancer.healthGate === "prepare") {
+    follows(deps, later, {
+      plan: "the autoscaling controller's host plans",
+      why: `The autoscaling controller follows on the next \`${command}\` once the deploy publishes the health gate on port 18091 and the active load balancer switches to it.`,
+    });
   } else {
     add(
       await step("The autoscaling controller's host plans", async () => {

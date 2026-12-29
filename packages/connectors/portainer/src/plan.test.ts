@@ -14,14 +14,18 @@ import {
 import type { PortainerFacts } from "./facts";
 import type { DeployBranch } from "./names";
 import {
+  applySwarmScheduleStack,
   type CreatedRecord,
   CreatedRecordSchema,
   type DesiredStacks,
   planStacks,
   planStackTeardown,
+  planSwarmScheduleStack,
   type StackPlan,
   StackPlanSchema,
+  SWARM_SCHEDULE_MANAGED_MARKER,
   stackPlanHash,
+  swarmScheduleStackName,
 } from "./plan";
 import { valueFingerprint, valueFingerprints } from "./values";
 
@@ -1205,3 +1209,144 @@ function withFingerprints(key: Uint8Array, s: ReturnType<typeof secrets>): Porta
   updater.envFingerprints = valueFingerprints(key, s.updaterEnv);
   return base;
 }
+
+describe("planSwarmScheduleStack (T11309, FR-11311)", () => {
+  const NODE = "x7g2m9k4p1q8r5t3v6w0y2z4a";
+  const SAFE_COMPOSE = [
+    'version: "3.8"',
+    "services:",
+    "  snapshot-db:",
+    "    image: postgres:17",
+    "    environment:",
+    "      POSTGRES_PASSWORD: ${OPSCREW_DB_PASSWORD}",
+    "    deploy:",
+    "      placement:",
+    `        constraints: ["node.id == ${NODE}"]`,
+  ].join("\n");
+
+  it("plans a static non-Git Swarm schedule stack bound by hash and blocks Git stacks of the same name", () => {
+    expect(swarmScheduleStackName("shop")).toBe("opscrew-shop-snapshots");
+    const created = planSwarmScheduleStack(
+      { stacks: [] },
+      {
+        app: "shop",
+        environmentId: 3,
+        swarmId: "swarm-1",
+        action: "install",
+        compose: SAFE_COMPOSE,
+      },
+    );
+    expect(created.purpose).toBe("snapshot-schedule");
+    expect(created.swarmId).toBe("swarm-1");
+    expect(created.changes[0]).toMatchObject({
+      id: "snapshot-schedule-stack",
+      state: "change",
+      params: {
+        action: "create",
+        name: "opscrew-shop-snapshots",
+        envKeys: ["OPSCREW_DB_PASSWORD"],
+      },
+    });
+    expect(stackPlanHash(created)).toMatch(/^[0-9a-f]{64}$/);
+
+    const blocked = planSwarmScheduleStack(
+      {
+        stacks: [
+          { id: 9, name: "opscrew-shop-snapshots", gitConfig: { url: "https://example.com" } },
+        ],
+      },
+      {
+        app: "shop",
+        environmentId: 3,
+        swarmId: "swarm-1",
+        action: "install",
+        compose: SAFE_COMPOSE,
+      },
+    );
+    expect(blocked.changes[0]?.state).toBe("blocked");
+
+    // L5: refuses to overwrite or remove an existing user-owned static stack without OpsCrew's marker.
+    const foreignBlocked = planSwarmScheduleStack(
+      {
+        stacks: [{ id: 12, name: "opscrew-shop-snapshots" }],
+        existingCompose: "version: '3.8'\nservices:\n  mine:\n    image: alpine\n",
+      },
+      {
+        app: "shop",
+        environmentId: 3,
+        swarmId: "swarm-1",
+        action: "install",
+        compose: `${SWARM_SCHEDULE_MANAGED_MARKER}\n${SAFE_COMPOSE}`,
+      },
+    );
+    expect(foreignBlocked.changes[0]?.state).toBe("blocked");
+    expect(foreignBlocked.changes[0]?.reason).toMatch(/not created by OpsCrew/i);
+
+    // OpsCrew-owned existing static stack updates cleanly.
+    const ownedUpdate = planSwarmScheduleStack(
+      {
+        stacks: [{ id: 12, name: "opscrew-shop-snapshots" }],
+        existingCompose: `${SWARM_SCHEDULE_MANAGED_MARKER}\n${SAFE_COMPOSE}`,
+      },
+      {
+        app: "shop",
+        environmentId: 3,
+        swarmId: "swarm-1",
+        action: "install",
+        compose: `${SWARM_SCHEDULE_MANAGED_MARKER}\n${SAFE_COMPOSE}`,
+      },
+    );
+    expect(ownedUpdate.changes[0]?.state).toBe("change");
+    expect(ownedUpdate.changes[0]?.params.action).toBe("update");
+  });
+
+  it("applies a hash-approved static Swarm schedule stack and rejects mismatched hashes (B1)", async () => {
+    const compose = `${SWARM_SCHEDULE_MANAGED_MARKER}\n${SAFE_COMPOSE}`;
+    const plan = planSwarmScheduleStack(
+      { stacks: [] },
+      { app: "shop", environmentId: 3, swarmId: "swarm-1", action: "install", compose },
+    );
+    const hash = stackPlanHash(plan);
+    const createdCalls: string[] = [];
+    const client = {
+      createSwarmStringStack: async (_eid: number, _sid: string, input: { name: string }) => {
+        createdCalls.push(input.name);
+        return { id: 42, name: input.name, type: 1, endpointId: 3, status: 1, env: [] } as never;
+      },
+      updateStringStack: async () => ({ id: 42 }) as never,
+      removeStack: async () => "removed" as const,
+    };
+    await expect(
+      applySwarmScheduleStack(client, plan, { approvedHash: "0".repeat(64), compose }),
+    ).rejects.toThrow(/approved hash/i);
+    const applied = await applySwarmScheduleStack(client, plan, {
+      approvedHash: hash,
+      compose,
+      env: { OPSCREW_DB_PASSWORD: "val" },
+    });
+    expect(applied).toEqual({ applied: true, stackId: 42 });
+    expect(createdCalls).toEqual(["opscrew-shop-snapshots"]);
+  });
+
+  it("refuses docker.sock, PORTAINER_API_KEY, published ports, or missing dataNodeId pin", () => {
+    const bad = [
+      [
+        `${SAFE_COMPOSE}\n    volumes: ["/var/run/docker.sock:/var/run/docker.sock"]`,
+        /Docker socket/,
+      ],
+      [`${SAFE_COMPOSE}\n    environment: { PORTAINER_API_KEY: "x" }`, /PORTAINER_API_KEY/],
+      [`${SAFE_COMPOSE}\n    ports: ["8080:8080"]`, /publish no ports/],
+      ['version: "3.8"\nservices:\n  s:\n    image: postgres:17', /node\.id ==/],
+    ] as const;
+    for (const [compose, pattern] of bad) {
+      expect(
+        () =>
+          planSwarmScheduleStack(
+            { stacks: [] },
+            { app: "shop", environmentId: 3, swarmId: "swarm-1", action: "install", compose },
+          ),
+        String(pattern),
+      ).toThrow(pattern);
+    }
+  });
+});

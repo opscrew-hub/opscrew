@@ -123,6 +123,10 @@ export type GitHubApi = Pick<
   environmentSecretUpdatedAt?: GitHubClient["environmentSecretUpdatedAt"];
   /** Used only to verify the rollout workflow and exact committed runtime before a PostgreSQL cutover. */
   fileText?: GitHubClient["fileText"];
+  /** Used on Own Swarm to tag a healthy deploy commit and optionally publish a GitHub Release (FR-11317). */
+  branchHead?: GitHubClient["branchHead"];
+  createAnnotatedTag?: GitHubClient["createAnnotatedTag"];
+  createRelease?: GitHubClient["createRelease"];
   createOrphanBranch(input: DeployBranchInput): Promise<{ commit: string }>;
   replaceOrphanBranch(input: DeployBranchInput): Promise<{ commit: string; previous: string }>;
   branchHoldsOnly(
@@ -195,6 +199,14 @@ export interface ProvisionServices {
   detectPublicIpv4?: () => Promise<string | undefined>;
   /** Port-18090 binding check override for managed load balancer removal tests. */
   checkLoadBalancerPortBound?: (server: string, ip: string, port: number) => Promise<boolean>;
+  /** HTTP health-gate probe override (`GET http://<ip>:18091<healthPath>`) for Feature 112 tests. */
+  probeLoadBalancerGateHttp?: (
+    server: string,
+    ip: string,
+    port: number,
+    healthPath: string,
+    host?: string,
+  ) => Promise<number>;
   /** Minimum wait (ms) after `rollback` before `edge` destroys the idle LB (default 300s). */
   loadBalancerMinRollbackWaitMs?: number;
   /** Bounded timeout (ms) waiting for LB health / HTTPS convergence before cutover (default 120s). */

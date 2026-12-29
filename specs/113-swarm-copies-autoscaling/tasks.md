@@ -174,7 +174,7 @@ Two pull requests: `T11307`–`T11311`, then `T11312`–`T11315`. Built one afte
 most tasks change `swarm/ignored.ts`, and several `swarm/stack.ts` and `provision/own-swarm.ts`.
 `T11315` closes Wave 2.
 
-- [ ] T11307 (shared: `plan-schema`) Enable snapshots fields and `PortainerTargetSchema.edge` on Swarm
+- [x] T11307 (shared: `plan-schema`) Enable snapshots fields and `PortainerTargetSchema.edge` on Swarm
   - **Owns:** `packages/plan-schema/src/plan.ts`, `packages/plan-schema/src/plan.test.ts`,
     `packages/plan-schema/schemas/plan.schema.json`
   - **Reads:** `plan.md` D4, D9; `packages/plan-schema/src/plan.ts:489-535,4350-4390`
@@ -191,7 +191,7 @@ most tasks change `swarm/ignored.ts`, and several `swarm/stack.ts` and `provisio
   - **Verify:** `pnpm turbo run typecheck test --filter=@opscrew/plan-schema`
   - **Effort:** high. **Size:** M.
 
-- [ ] T11308 Companion `tmpfs` and HTTP Basic Auth (`security.basicAuth`) on Swarm
+- [x] T11308 Companion `tmpfs` and HTTP Basic Auth (`security.basicAuth`) on Swarm
   - **Owns:** `packages/iac-templates/src/swarm/{stack,ignored,variables,stack.test,variables.test}.ts`,
     `packages/agents/src/own/{swarm,swarm.test}.ts`,
     `packages/agents/src/provision/{own-swarm,portainer-flow}.ts`
@@ -208,7 +208,7 @@ most tasks change `swarm/ignored.ts`, and several `swarm/stack.ts` and `provisio
   - **Verify:** `pnpm turbo run typecheck test --filter=@opscrew/iac-templates && pnpm --filter @opscrew/agents exec vitest run src/own/swarm src/provision/portainer-flow`
   - **Effort:** high. **Size:** M.
 
-- [ ] T11309 Snapshots, schedules, restore, and restore drills on Own Swarm and Portainer Swarm
+- [x] T11309 Snapshots, schedules, restore, and restore drills on Own Swarm and Portainer Swarm
   - **Owns:** `packages/iac-templates/src/swarm/{stack,snapshots,snapshots.test}.ts`,
     `packages/connectors/ssh-host/src/{swarm-snapshots,swarm-snapshots.test}.ts`,
     `packages/connectors/portainer/src/{drill,drill.test,plan,plan.test}.ts`,
@@ -237,7 +237,7 @@ most tasks change `swarm/ignored.ts`, and several `swarm/stack.ts` and `provisio
   - **Verify:** `pnpm turbo run typecheck test --filter=@opscrew/iac-templates --filter=@opscrew/connector-ssh-host --filter=@opscrew/connector-portainer && pnpm --filter @opscrew/agents exec vitest run src/design/snapshots src/snapshot`
   - **Effort:** xhigh. **Size:** L.
 
-- [ ] T11310 Cloudflare Access (`security.cloudflareAccess`) on Own Swarm and Portainer Swarm
+- [x] T11310 Cloudflare Access (`security.cloudflareAccess`) on Own Swarm and Portainer Swarm
   - **Owns:** `packages/iac-templates/src/swarm/ignored.ts`,
     `packages/agents/src/provision/{own-swarm,own-swarm.test,portainer-flow,portainer-flow.test}.ts`,
     `packages/agents/src/destroy/{own-swarm,own-swarm.test}.ts`,
@@ -255,7 +255,7 @@ most tasks change `swarm/ignored.ts`, and several `swarm/stack.ts` and `provisio
   - **Verify:** `pnpm --filter @opscrew/iac-templates exec vitest run src/swarm && pnpm --filter @opscrew/agents exec vitest run src/provision/own-swarm src/provision/portainer-flow src/destroy/own-swarm`
   - **Effort:** high. **Size:** M.
 
-- [ ] T11311 Own Swarm OpsCrew-created buckets (`storage.objectStorage`) and deploy tags (`cicd.deployTags`)
+- [x] T11311 Own Swarm OpsCrew-created buckets (`storage.objectStorage`) and deploy tags (`cicd.deployTags`)
   - **Owns:** `packages/iac-templates/src/swarm/ignored.ts`,
     `packages/agents/src/provision/{own-swarm,own-swarm.test}.ts`,
     `packages/agents/src/destroy/{own-swarm,own-swarm.test}.ts`,
@@ -290,7 +290,7 @@ most tasks change `swarm/ignored.ts`, and several `swarm/stack.ts` and `provisio
       request number and an image digest. Tests give it a stack file, an option, a path and a tag, and
       each is refused.
     - On Portainer Swarm, previews stay refused, and the message says why and what to use instead
-      (the gate is T11327, held for the founder).
+      (the gate is T11327, after 0.2.18).
     - ADR 0045 and ADR 0012's addendum record what this changes on each target.
     - Tests verify out-of-prefix stack names, exceeding max previews, and tampered recipes are
       refused on the target.
@@ -417,23 +417,20 @@ most tasks change `swarm/ignored.ts`, and several `swarm/stack.ts` and `provisio
 
 ---
 
-## Wave 4: Bounded Swarm autoscaler — **HOLD / BLOCKED**
+## Wave 4: Bounded Swarm autoscaler
 
-> **STOP — DO NOT START ANY TASK IN WAVE 4 (`T11319`–`T11325`).**
-> Wave 4 is **BLOCKED** until the founder (Mihailo) approves the proposed ADR 0042 amendment and
-> Constitution Principle I wording in [plan.md](plan.md) (including Option A vs Option B on
-> multi-stack Swarm isolation), and the core lead merges `T11319`.
+The founder approved it on 2026-12-28, also for a Swarm that has other stacks. It comes after waves 2 and 3.
 
-- [ ] T11319 (**BLOCKED — lead only**; shared: `docs/adr/`, `.specify/memory/constitution.md`) Merge founder-approved ADR 0042 Swarm amendment and Constitution Principle I amendment (`1.18.0`)
+- [x] T11319 (lead; shared: `docs/adr/`, `.specify/memory/constitution.md`) Merge founder-approved ADR 0042 Swarm amendment and Constitution Principle I amendment (`1.18.0`)
   - **Owns:** `docs/adr/0042-scaling-controllers.md`, `.specify/memory/constitution.md`
-  - **Reads:** `plan.md` "Proposed ADR 0042 & Constitution Principle I Amendments"; Mihailo's approval comment on `[113]`
-  - **Depends:** founder (Mihailo) approval on `[113]`
+  - **Reads:** `plan.md` "Proposed ADR 0042 & Constitution Principle I Amendments"
+  - **Depends:** nothing
   - **Accept:** ADR 0042 includes the Swarm autoscaling amendment; `.specify/memory/constitution.md`
-    bumps to `1.18.0` with the founder-approved Principle I wording (Option A or Option B settled).
+    bumps to `1.18.0` with the founder-approved Principle I wording (Option B).
   - **Verify:** `pnpm lint`
   - **Effort:** low. **Size:** S.
 
-- [ ] T11320 (**BLOCKED on T11319**; shared: `plan-schema`, `controllers`) `SwarmAutoscalePolicySchema`, `controllerInstallIssues` Swarm rules, and `evaluateSwarmAutoscaleDecision` bundle
+- [ ] T11320 (shared: `plan-schema`, `controllers`) `SwarmAutoscalePolicySchema`, `controllerInstallIssues` Swarm rules, and `evaluateSwarmAutoscaleDecision` bundle
   - **Owns:** `packages/plan-schema/src/{controller-policies,controller-policies.test,plan,plan.test}.ts`,
     `packages/plan-schema/schemas/plan.schema.json`,
     `packages/controllers/src/{swarm-autoscale,swarm-autoscale.test,decision-cli,index}.ts`,
@@ -452,7 +449,7 @@ most tasks change `swarm/ignored.ts`, and several `swarm/stack.ts` and `provisio
   - **Verify:** `pnpm turbo run typecheck test --filter=@opscrew/plan-schema --filter=@opscrew/controllers`
   - **Effort:** xhigh. **Size:** L.
 
-- [ ] T11321 (**BLOCKED on T11319**) Global Swarm metrics collector and target-enforced scale-gate runtime
+- [ ] T11321 Global Swarm metrics collector and target-enforced scale-gate runtime
   - **Owns:** `packages/iac-templates/src/swarm/{scaler,scaler.test}.ts`,
     `packages/controllers/src/{swarm-gate,swarm-gate.test}.ts`
   - **Reads:** `plan.md` D11; `research.md` R1.3, R1.4
@@ -473,7 +470,7 @@ most tasks change `swarm/ignored.ts`, and several `swarm/stack.ts` and `provisio
   - **Verify:** `pnpm turbo run typecheck test --filter=@opscrew/controllers --filter=@opscrew/iac-templates`
   - **Effort:** xhigh. **Size:** L.
 
-- [ ] T11322 [P] (**BLOCKED on T11319**) Own Swarm autoscaler installer and deploy replica preservation
+- [ ] T11322 [P] Own Swarm autoscaler installer and deploy replica preservation
   - **Owns:** `packages/connectors/ssh-host/src/{swarm-autoscale,swarm-autoscale.test,swarm}.ts`,
     `packages/iac-templates/src/swarm/stack.ts`,
     `packages/agents/src/provision/{own-swarm,own-swarm.test}.ts`
@@ -490,7 +487,7 @@ most tasks change `swarm/ignored.ts`, and several `swarm/stack.ts` and `provisio
   - **Verify:** `pnpm turbo run typecheck test --filter=@opscrew/connector-ssh-host --filter=@opscrew/iac-templates && pnpm --filter @opscrew/agents exec vitest run src/provision/own-swarm`
   - **Effort:** xhigh. **Size:** L.
 
-- [ ] T11323 [P] (**BLOCKED on T11319**) Portainer Swarm static non-Git autoscaler stack installer
+- [ ] T11323 [P] Portainer Swarm static non-Git autoscaler stack installer
   - **Owns:** `packages/connectors/portainer/src/{plan,plan.test,apply,apply.test,names}.ts`,
     `packages/agents/src/provision/{portainer-flow,portainer-flow.test}.ts`
   - **Reads:** `plan.md` D11; `research.md` R1.2, R1.3, R1.4; ADR 0012
@@ -508,7 +505,7 @@ most tasks change `swarm/ignored.ts`, and several `swarm/stack.ts` and `provisio
   - **Verify:** `pnpm turbo run typecheck test --filter=@opscrew/connector-portainer && pnpm --filter @opscrew/agents exec vitest run src/provision/portainer-flow`
   - **Effort:** xhigh. **Size:** L.
 
-- [ ] T11324 (**BLOCKED on T11319**) Status, audit log, alerts, design wiring, and `plan-fields.test.ts` for Swarm autoscaling
+- [ ] T11324 Status, audit log, alerts, design wiring, and `plan-fields.test.ts` for Swarm autoscaling
   - **Owns:** `packages/agents/src/status/{own-swarm,portainer,resources}.ts`,
     `packages/agents/src/design/{scaling,scaling.test}.ts`,
     `packages/iac-templates/src/swarm/{ignored,plan-fields.test}.ts`
@@ -525,7 +522,7 @@ most tasks change `swarm/ignored.ts`, and several `swarm/stack.ts` and `provisio
   - **Verify:** `pnpm turbo run typecheck test --filter=@opscrew/iac-templates && pnpm --filter @opscrew/agents exec vitest run src/status src/design/scaling`
   - **Effort:** high. **Size:** M.
 
-- [ ] T11325 (**BLOCKED on T11319**) Wave 4 documentation and runbook updates
+- [ ] T11325 Wave 4 documentation and runbook updates
   - **Owns:** `docs/guide/docker-swarm.md`, `docs/guide/scaling.md`
   - **Reads:** `plan.md` D11; merged ADR 0042 Swarm amendment
   - **Depends:** T11324
@@ -538,9 +535,9 @@ most tasks change `swarm/ignored.ts`, and several `swarm/stack.ts` and `provisio
 
 ---
 
-## Held: pull-request previews on a Portainer Swarm (founder's decision)
+## Later: pull-request previews on a Portainer Swarm (after `0.2.18`, the founder, 2026-12-28)
 
-- [ ] T11327 (**HOLD — founder's decision**) Preview gate for `environment.previews` on Portainer Swarm
+- [ ] T11327 (**later — does NOT block `0.2.18`**) Preview gate for `environment.previews` on Portainer Swarm
   - **Owns:** decided when the hold is lifted
   - **Reads:** `plan.md` D7; `research.md` R6.4; ADR 0026
   - **Depends:** the founder's approval on `[113]`, T11312

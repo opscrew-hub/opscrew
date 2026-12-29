@@ -497,7 +497,11 @@ export function networkSshInterface(
 
 /** What {@link checkPlacement} reads of a plan. */
 interface PlacementFields extends StorageServerFields {
-  app: { name?: string | undefined; servers?: readonly string[] | undefined };
+  app: {
+    name?: string | undefined;
+    healthPath?: string | undefined;
+    servers?: readonly string[] | undefined;
+  };
   target: { provider: string; shares?: unknown; home?: unknown };
   dns?:
     | {
@@ -544,6 +548,7 @@ interface PlacementFields extends StorageServerFields {
               poolMode?: string;
               billing?: string;
               statelessCopies: readonly string[];
+              maxCopies?: number;
               triggers: readonly { metric: string }[];
             }
           | undefined;
@@ -812,14 +817,38 @@ export function checkPlacement(plan: PlacementFields, ctx: z.RefinementCtx): voi
           "cannot autoscale an app with local persistent volumes (storage.volumes)",
         );
       }
-      if (
-        plan.scaling.loadBalancer?.kind !== undefined &&
-        plan.scaling.loadBalancer.kind !== "edge"
-      ) {
-        issue(
-          ["scaling", "autoscale"],
-          `version 1 autoscaling only supports scaling.loadBalancer.kind "edge" (not "${plan.scaling.loadBalancer.kind}")`,
-        );
+      const autoscaleLbKind = plan.scaling.loadBalancer?.kind;
+      if (autoscaleLbKind !== undefined && autoscaleLbKind !== "edge") {
+        if (autoscaleLbKind === "provider") {
+          if (autoscale.poolMode === "on-demand") {
+            issue(
+              ["scaling", "autoscale"],
+              'servers on demand (poolMode: "on-demand") are refused with scaling.loadBalancer.kind "provider": created servers live in a project of their own that the provider\'s balancer can\'t reach; use poolMode: "kept" or scaling.loadBalancer.kind "edge"',
+            );
+          } else {
+            if (
+              autoscale.maxCopies !== undefined &&
+              autoscale.maxCopies !== 1 + autoscale.statelessCopies.length
+            ) {
+              issue(
+                ["scaling", "autoscale", "maxCopies"],
+                `behind a provider load balancer, maxCopies (${autoscale.maxCopies}) must equal 1 + statelessCopies.length (${1 + autoscale.statelessCopies.length}): each kept copy's 10-minute fail-open self-start timer acts independently when server "app" is unreachable, so a lower maxCopies could be exceeded`,
+              );
+            }
+            const hp = plan.app.healthPath;
+            if (hp !== undefined && !/^\/[A-Za-z0-9._~/-]*$/.test(hp)) {
+              issue(
+                ["app", "healthPath"],
+                `behind a provider load balancer with autoscaling, app.healthPath ("${hp}") may contain only a leading "/" and [A-Za-z0-9._~/-] (no "?", "%", quotes, or spaces), because it is written into the health-check gate and each kept copy's systemd self-start unit`,
+              );
+            }
+          }
+        } else {
+          issue(
+            ["scaling", "autoscale"],
+            `autoscaling only supports scaling.loadBalancer.kind "edge" or "provider" (not "${autoscaleLbKind}")`,
+          );
+        }
       }
       const webCopies = new Set(plan.app.servers ?? []);
       const persistentServers = new Set((plan.servers ?? []).map((s) => s.name));

@@ -10,12 +10,9 @@
     only) and ADR 0034 (scheduled restore drills), both enforced on the Swarm target and installed by
     hash-approved `SwarmHostPlan` / `StackPlan` with `allowDestroy` + typed confirmation where
     data or copies are removed.
-  - **Wave 4 (HOLD — BLOCKED):** Swarm autoscaling requires amending ADR 0042 (whose D4 currently
-    excludes Portainer and Swarm) and clarifying Constitution Principle I's isolation clause for
-    a Swarm manager scale-gate (Docker Engine has no per-service RBAC). Exact proposed wording
-    for both amendments is included in [Proposed ADR 0042 & Constitution Principle I Amendments](#proposed-adr-0042--constitution-principle-i-amendments-wave-4-gate)
-    below. **Nobody starts Wave 4 until the founder (Mihailo) approves that wording and it is
-    merged.**
+  - **Wave 4:** a standing approval of its own, allowed by the amendments of 2026-12-28 to ADR 0042
+    and Principle I (Docker Engine has no per-service access control, so the scale-gate and what it
+    can reach are named there).
 - **II (the user owns everything):** every stack file, helper script, Swarm config, and guide
   update lives in plain files in the user's repo (`opscrew/`) and on their own Swarm/Portainer.
   Deleting OpsCrew leaves a working Swarm deployment.
@@ -232,7 +229,7 @@
     anything else: a stack file, an option, a path.
   - Preview stacks are never allowed on a production environment's Swarm unless explicitly opted in
     per ADR 0026.
-- **Portainer Swarm: refused for now, on hold for the founder (`T11327`).** Portainer's stack webhook
+- **Portainer Swarm: refused in 0.2.18 (the founder, 2026-12-28; `T11327` is for later).** Portainer's stack webhook
   can only redeploy one pre-existing stack, and creating per-PR stacks from CI would need a
   `PORTAINER_API_KEY` there, which ADR 0026 and Principle I forbid. The alternative, a static
   preview-gate service on the manager, would hold the manager's Docker socket behind one bearer
@@ -335,10 +332,7 @@
     `gameServer.agent` refused on Swarm with a plain explanation (host systemd/Docker-socket
     scoping is follow-up work after Wave 4's scale-gate pattern is approved).
 
-### D11. Swarm autoscaling architecture (Wave 4 — HOLD)
-
-> **BLOCKED:** Implementation of D11 (`T11319`–`T11325`) is on **HOLD** until the founder
-> approves the ADR 0042 amendment and Constitution Principle I wording below.
+### D11. Swarm autoscaling architecture (Wave 4)
 
 - **Policy schema (`packages/plan-schema/src/controller-policies.ts`):** add
   `SwarmAutoscalePolicySchema` wired to `scaling.swarmAutoscale` on `DeployPlanSchema` (valid only
@@ -426,141 +420,22 @@ Per `AGENTS.md`, every change to a shared file is listed below before implementa
 | `packages/plan-schema/src/plan.ts` | Wave 1 (`T11301`) | Add optional `app.replicas` (`1..50`, Swarm-only + stateless cross-checks) and optional `target.overlayEncrypted: z.literal(true)` on `OwnTargetSchema` and `PortainerTargetSchema` (Swarm-only). |
 | `packages/plan-schema/src/plan.ts` | Wave 2 (`T11307`) | Lift Swarm refusal of `storage.volumes[].snapshot: "stopped"` and `deploy.snapshotStop` / `snapshots`; add optional `edge: EdgeSchema.optional()` on `PortainerTargetSchema` (Swarm-only, defaults to `"caddy"`). |
 | `packages/plan-schema/src/public-ports.ts` & `plan.ts` | Wave 3 (`T11316`) | Add optional `publishMode: z.enum(["host", "ingress"])` on `PublicPortSchema` (Swarm-only; default `"host"` on Swarm); allow `publicPorts` + containerized `gameServer` on Swarm targets. |
-| `packages/plan-schema/src/controller-policies.ts` & `plan.ts` | Wave 4 — HOLD (`T11320`) | Add `SwarmAutoscalePolicySchema` and `scaling.swarmAutoscale` on `ScalingSchema` (Swarm-only); extend `controllerInstallIssues` for Swarm targets under the approved ADR 0042 amendment. |
+| `packages/plan-schema/src/controller-policies.ts` & `plan.ts` | Wave 4 (`T11320`) | Add `SwarmAutoscalePolicySchema` and `scaling.swarmAutoscale` on `ScalingSchema` (Swarm-only); extend `controllerInstallIssues` for Swarm targets under the approved ADR 0042 amendment. |
 | `packages/plan-schema/schemas/plan.schema.json` | Waves 1, 2, 3, 4 (`T11301`, `T11307`, `T11316`, `T11320`) | Regenerated from `plan-schema` (`pnpm --filter @opscrew/plan-schema run generate` / schema sync test). |
-| `packages/controllers/src/generated/bundle.ts` | Wave 4 — HOLD (`T11320`) | Regenerated decision bundle adding `evaluateSwarmAutoscaleDecision` and `SwarmAutoscalePolicySchema` (existing Compose decisions byte-identical). |
+| `packages/controllers/src/generated/bundle.ts` | Wave 4 (`T11320`) | Regenerated decision bundle adding `evaluateSwarmAutoscaleDecision` and `SwarmAutoscalePolicySchema` (existing Compose decisions byte-identical). |
 | `docs/adr/0045-swarm-host-plan.md` (Own Swarm) & `docs/adr/0012-portainer-target.md` addendum (Portainer) | Wave 2 (`T11309`, `T11312`, `T11313`) | Each records what its decision changes there: snapshots and drills, previews (Own Swarm; why Portainer Swarm stays refused), add-ons and their Docker proxy. |
 | `packages/contracts/` | None | **No changes required** (existing `RemoteExec` and `ApprovalGate` contracts suffice). |
 | `packages/providers/registry/` | None | **No changes required.** |
 | `pnpm-lock.yaml` | None | **No changes required** (no new dependencies or workspace links). |
-| `docs/adr/0042-scaling-controllers.md` & `.specify/memory/constitution.md` | Wave 4 — HOLD (`T11319`, lead) | Proposed amendments below; **must be approved by Mihailo before Wave 4 starts.** |
+| `docs/adr/0042-scaling-controllers.md` & `.specify/memory/constitution.md` | Wave 4 (`T11319`, lead) | Amended on 2026-12-28. |
 
 ---
 
-## Proposed ADR 0042 & Constitution Principle I Amendments (Wave 4 Gate)
+## ADR 0042 and constitution amendments (Wave 4)
 
-> **HOLD:** Wave 4 (`T11319`–`T11325`) is **BLOCKED** until the founder (Mihailo) reviews and
-> approves the exact wording below (including the single isolation choice in the Constitution
-> amendment) and `T11319` lands on `main`.
-
-### 1. Proposed Amendment to `docs/adr/0042-scaling-controllers.md`
-
-```markdown
-## Amendment: Bounded autoscaling on a Docker Swarm (2026-12-XX, feature 113; approved by the founder, 2026-12-XX)
-
-D4 placed Portainer and Docker Swarm outside version 1's scope because version 1 starts and stops
-Docker Compose containers on named `app.servers`. A Docker Swarm manages copies natively through
-`deploy.replicas` on its services, without named extra servers. This amendment extends the
-bounded autoscaling controller to a user's own Docker Swarm (ADR 0045) and a Swarm environment
-in Portainer (ADR 0012 addendum), keeping every Principle I guarantee intact.
-
-1. **Why neither a Portainer API token nor the app's Git stack may scale services.**
-   - Docker Engine / Swarm has no per-service RBAC, and Portainer's Docker proxy
-     (`POST /endpoints/{id}/docker/services/{id}/update`) allows any caller who can scale a
-     service to overwrite its image, command, environment, secrets, ports, or arbitrary replica
-     counts. A Portainer API token therefore cannot enforce a recipe's bounds and is NEVER given
-     to the autoscaler.
-   - Placing a container that mounts `/var/run/docker.sock` inside a Git-deployed or
-     webhook-updatable app stack would let anyone who can push to the deploy branch rewrite the
-     stack YAML and gain Swarm manager authority. That is forbidden.
-2. **Where the Swarm autoscaler runs (target-enforced scale-gate).**
-   - **Own Swarm (SSH):** a local systemd service and timer (`opscrew-swarm-autoscale@<app>`) on
-     the Swarm manager (`dataNodeId`), installed by a hash-approved `SwarmHostPlan`, with a
-     root-owned recipe file and root-owned SHA-256 drop-in (matching D1 and D6). Where triggered
-     remotely, a forced-command SSH key (`restrict,command="/usr/local/libexec/opscrew-swarm-scale <app>"`)
-     runs only that helper. It holds no cloud, registry, or GitHub credential.
-   - **Portainer Swarm:** a **separate static (string-created, non-Git, non-webhook) stack**
-     `opscrew-<app>-scaler`, pinned to `node.id == <dataNodeId>` and `node.role == manager`,
-     running `read_only: true` with `cap_drop: ["ALL"]`, no published ports, an `internal: true`
-     network, and an immutable content-hashed Swarm `config` recipe bound into `stackPlanHash`.
-     It holds **no `PORTAINER_API_KEY`** and no external credential.
-3. **Strict replicas-only mutation and concurrency.**
-   - Every run checks the recipe's SHA-256, acquires the exclusive lock and on-target lease,
-     writes `lastScaleAtMs` before acting, inspects `GET /services/<stack>_<svc>`, asserts
-     `Spec.Labels["com.docker.stack.namespace"] === "opscrew-<app>"`, allowlisted service name,
-     `Spec.Mode.Replicated !== null`, and `minCopies <= target <= maxCopies`, and sends
-     `POST /services/{id}/update?version=<Service.Version.Index>` changing **only**
-     `Spec.Mode.Replicated.Replicas` (retrying once on HTTP 409 after re-inspecting).
-   - It never modifies images, commands, env, secrets, ports, placements, or services outside
-     `opscrew-<app>`.
-   - Single-instance services (`app.single`, `worker.single`, `cron`, `recreate`, local volumes,
-     `mode: host` public ports) are refused.
-4. **Metrics and worker backlogs.**
-   - On multi-node Swarms (`Swarm.Nodes > 1`), a read-only `deploy.mode: global`
-     (`node.platform.os == linux`) metrics collector on an `internal: true` overlay network
-     exposes container CPU/memory stats across all nodes (scraped via `tasks.<collector>` and
-     filtered to `com.docker.stack.namespace == opscrew-<app>`). Single-node Swarms read local
-     manager stats directly.
-   - Worker backlog commands (feature 100) run in a short-lived `--read-only --cap-drop ALL`
-     container of the app's currently running digest attached to `<stack>_internal` with a
-     5–30 s timeout and 64-byte output cap; raw output is never logged.
-5. **Deploys and draining.**
-   - On Own Swarm, `opscrew provision` holds `.swarm.lock`, reads current live replicas (clamped
-     to `[minCopies, maxCopies]`), and passes them into `docker stack deploy` so deploys preserve
-     autoscaled counts.
-   - On Portainer Swarm, the scale-gate yields while `UpdateStatus.State === "updating"` and
-     reconciles once the rolling update finishes; the guide and design summary state plainly that
-     Portainer Git redeploys briefly reset to the stack YAML baseline (`minCopies`) until the
-     next evaluation tick.
-   - Scale-in relies on SwarmKit endpoint removal plus `stop_grace_period` (`deploy.drainSeconds`
-     for web; `stopGraceSeconds` for workers).
-6. **Budget, approval, records, and alerts.**
-   - Swarm autoscaling runs with `billing: "kept"` (scaling containers on existing Swarm nodes
-     changes no server bill; adding Swarm nodes on demand is out of scope).
-   - Installing or changing any bound requires a hash-approved `SwarmHostPlan` or `StackPlan`
-     with typed `<app>-<env>`, and `allowDestroy: true` whenever `allowScaleInRemoval` is true.
-   - Actions and refusals append to `actions.log`, are copied once into the user's audit log by
-     `opscrew status`, and alert through the existing check/report channels.
-7. **Isolation and mandatory disclosure.**
-   - [Pending founder decision on Option A vs Option B in Constitution Principle I below.]
-   - The plan, design summary, and guide state plainly:
-     > The Swarm autoscaler runs on your Swarm manager (`dataNodeId`) as [a local systemd service /
-     > a separate static non-Git Portainer stack `opscrew-<app>-scaler`]. It holds no Portainer,
-     > cloud, GitHub, or registry credential, checks its hashed recipe on every run, and changes
-     > only the replica counts of `opscrew-<app>`'s allowlisted services within `[min, max]`.
-     > Because Docker Swarm has no per-service access control, the scale-gate uses the manager's
-     > Docker socket (`/var/run/docker.sock`); anyone with root on the Swarm manager, in its
-     > `docker` group, or with Portainer administrator access can exceed the recipe's limits or
-     > reach other stacks on the Swarm. With worker queue triggers, whoever can change the app's
-     > image can change what the backlog command prints, and so when it scales, but never past
-     > the approved counts.
-```
-
-### 2. Proposed Amendment to `.specify/memory/constitution.md` (Principle I — Version `1.18.0`, MINOR)
-
-Add the following paragraph directly after the existing scaling-controller isolation paragraph in
-Principle I (after line 75 of `.specify/memory/constitution.md`), settling one explicit founder
-choice between **Option A** and **Option B**:
-
-> **Founder decision needed before merging `1.18.0`:**
-> - **Option A (strictest — mirrors ADR 0042 D4's shared-server refusal):** Refuse installing
->   the Swarm autoscaler if inspection finds any other stack on the Swarm (`otherStacks.length > 0`).
-> - **Option B (recommended for real-world Portainer/Own Swarms):** Allow multi-stack Swarms
->   when the scale-gate holds no external/Portainer credential, is deployed outside any
->   Git/webhook-updatable stack with an immutable hash-approved recipe, enforces namespace +
->   allowlist + `[min, max]` + replicas-only mutations on the target, and discloses plainly that
->   the manager Docker socket is reachable by manager root / `docker` group / Portainer admins.
-
-Proposed text (shown for **Option B**, with the single-sentence swap for **Option A** noted):
-
-```markdown
-- On a Docker Swarm the user already runs (over SSH or in Portainer), a standing scaling recipe
-  MAY scale the approved app's allowlisted replicated web and worker services within its approved
-  minimum and maximum replica counts through a dedicated, hash-approved scale-gate on the Swarm
-  manager (a local systemd unit or forced-command helper on an own Swarm, or a separate static,
-  non-Git, non-webhook stack on Portainer). The scale-gate MUST hold no Portainer, cloud, GitHub
-  or registry credential, MUST verify its immutable recipe hash on every run, and MUST mutate
-  only `Replicas` on allowlisted services carrying `com.docker.stack.namespace = opscrew-<app>`
-  within `[min, max]`. Because Docker Engine has no per-service access control, the scale-gate
-  reaches the manager's Docker socket; [Option B: it MUST NEVER run inside a Git-deployed or
-  webhook-updatable stack, and the plan, design summary and guide MUST state plainly that anyone
-  with root on the Swarm manager, in its `docker` group or with Portainer administrator access
-  can use that socket beyond the recipe's limits and across other stacks on the Swarm.]
-  [Option A alternative: installation MUST be refused when any other stack is present on the
-  Swarm, and the plan, design summary and guide MUST state plainly that anyone with root on the
-  Swarm manager, in its `docker` group or with Portainer administrator access can exceed the
-  recipe's limits.]
-```
+Approved by the founder on 2026-12-28 with **Option B**: the autoscaler may run on a Swarm that also has other
+stacks. The texts are in `docs/adr/0042-scaling-controllers.md` (the amendment of 2026-12-28) and in Principle I
+of the constitution (`1.18.0`).
 
 ---
 
@@ -571,6 +446,6 @@ Proposed text (shown for **Option B**, with the single-sentence swap for **Optio
 | **Wave 1** | Fixed web copies, opt-in overlay encryption, the `tmpfs:` fix, `#631` service password rotation | One PR (`T11301`–`T11306`) | In progress |
 | **Wave 2** | `#670` features (snapshots/schedule/restore, Basic Auth, Cloudflare Access, Own Swarm PR previews, companion `tmpfs`, Own Swarm buckets & deploy tags, add-ons with global monitoring agents, Nginx/OpenLiteSpeed, remaining refusals) | Two PRs: `T11307`–`T11311`, then `T11312`–`T11315` | After Wave 1 |
 | **Wave 3** | Public ports (`mode: host` / `mode: ingress`) + containerized game servers | One PR (`T11316`–`T11318`) | After Wave 2 |
-| **Wave 4** | Swarm autoscaler (web + worker queue, global metrics collector, deploy replica preservation) | **HOLD** — `T11319` (ADR + Constitution PR by lead) first, then one PR (`T11320`–`T11325`) | **BLOCKED on ADR 0042 amendment & Mihailo's approval** |
-| **Held** | Pull-request previews on a Portainer Swarm (`T11327`) | None until the founder decides | **HOLD** |
+| **Wave 4** | Swarm autoscaler (web + worker queue, global metrics collector, deploy replica preservation) | One PR (`T11320`–`T11325`), after waves 2 and 3 | Ready (`T11319` done) |
+| **Later** | Pull-request previews on a Portainer Swarm (`T11327`) | After 0.2.18 | Later |
 | **Later** | Live `OPSCREW_DOCKER_TESTS=1` verification of `research.md` R7 `UNVERIFIED` items | Follow-up verification PR (`T11326`) — **does NOT hold up `0.2.18`** | Later |

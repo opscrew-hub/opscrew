@@ -815,3 +815,116 @@ with the pool's state on `app`, `provision` didn't know those servers either.
     the token. Otherwise they keep it and name what remains.
 16. **If `app` is lost,** created servers cost money until `provision`, `drift` or `destroy` runs with
     the token, or the user deletes them. The approval and the guide say so.
+
+## Amendment: a provider's load balancer, and the rollback on several servers (2026-12-27, features 112 and 115; points 2 and 4 approved by the founder, 2026-12-27)
+
+D3 refused the autoscaler behind a provider's load balancer, and D7 refused the crash-loop rollback with
+copies on other servers. This amendment allows both within the bounds below. The facts are in
+[112's research](../../specs/112-provider-load-balancing/research.md).
+
+1. **Membership by health check.** With `scaling.loadBalancer.kind: provider` the autoscaler may run on
+   servers that are kept. Every kept web server stays a target of the balancer for good, and no program
+   holds a credential that can change the balancer. A copy joins when its server's gate passes the app's
+   health check on, and leaves when the gate answers 503. It is stopped only after the balancer's checks
+   had time to see that, plus the drain time.
+2. **A copy may start itself.** A kept copy that hasn't heard from the controller for 10 minutes starts this
+   app's web service on the release it holds, and lets itself into the load. It doesn't while the app is
+   held, stopped, locked, paused or in a canary. It never stops, deletes or changes anything else. This
+   stays within the recipe's most copies and its approved monthly cost, and it is recorded.
+3. **Servers on demand stay refused** behind a provider's balancer. Created servers live in a project of
+   their own that the balancer can't reach, and the programs would need a server of their own that holds
+   the pool's token and the app's settings. The founder decides that separately.
+4. **Rollback on several servers.** Once per release, when a web copy crosses the approved restart threshold
+   within the window, the controller may take that copy out of the load, and switch every web and worker
+   copy of this app in this environment back to the previous release, one server at a time.
+   - It switches only when every server answers, runs the same release and holds the same previous one, and
+     the database's migration record is the same for both releases. Otherwise it does no more than take the
+     crashing copy out, and alerts.
+   - It never takes the last healthy copy out, never touches a volume or the database, never creates or
+     deletes a server, never chooses another release and never tries a second time.
+   - A copy's command accepts `rollback` only to the previous release that its own server recorded.
+   - When a server fails to switch, it stops there: that server stays out of the load, deploys stay paused, and the
+     alert names which server runs which release.
+5. **Approval.** Installing any of this is a new host plan, approved by its hash with `<app>-<env>`, and with
+   `allowDestroy` as before when scale-in may remove a copy. Controllers installed before keep their old
+   bounds until then.
+
+## Amendment: Bounded autoscaling on a Docker Swarm (2026-12-28, feature 113; approved by the founder, 2026-12-28)
+
+D4 placed Portainer and Docker Swarm outside version 1's scope because version 1 starts and stops
+Docker Compose containers on named `app.servers`. A Docker Swarm manages copies natively through
+`deploy.replicas` on its services, without named extra servers. This amendment extends the
+bounded autoscaling controller to a user's own Docker Swarm (ADR 0045) and a Swarm environment
+in Portainer (ADR 0012 addendum), keeping every Principle I guarantee intact.
+
+1. **Why neither a Portainer API token nor the app's Git stack may scale services.**
+   - Docker Engine / Swarm has no per-service RBAC, and Portainer's Docker proxy
+     (`POST /endpoints/{id}/docker/services/{id}/update`) allows any caller who can scale a
+     service to overwrite its image, command, environment, secrets, ports, or arbitrary replica
+     counts. A Portainer API token therefore cannot enforce a recipe's bounds and is NEVER given
+     to the autoscaler.
+   - Placing a container that mounts `/var/run/docker.sock` inside a Git-deployed or
+     webhook-updatable app stack would let anyone who can push to the deploy branch rewrite the
+     stack YAML and gain Swarm manager authority. That is forbidden.
+2. **Where the Swarm autoscaler runs (target-enforced scale-gate).**
+   - **Own Swarm (SSH):** a local systemd service and timer (`opscrew-swarm-autoscale@<app>`) on
+     the Swarm manager (`dataNodeId`), installed by a hash-approved `SwarmHostPlan`, with a
+     root-owned recipe file and root-owned SHA-256 drop-in (matching D1 and D6). Where triggered
+     remotely, a forced-command SSH key (`restrict,command="/usr/local/libexec/opscrew-swarm-scale <app>"`)
+     runs only that helper. It holds no cloud, registry, or GitHub credential.
+   - **Portainer Swarm:** a **separate static (string-created, non-Git, non-webhook) stack**
+     `opscrew-<app>-scaler`, pinned to `node.id == <dataNodeId>` and `node.role == manager`,
+     running `read_only: true` with `cap_drop: ["ALL"]`, no published ports, an `internal: true`
+     network, and an immutable content-hashed Swarm `config` recipe bound into `stackPlanHash`.
+     It holds **no `PORTAINER_API_KEY`** and no external credential.
+3. **Strict replicas-only mutation and concurrency.**
+   - Every run checks the recipe's SHA-256, acquires the exclusive lock and on-target lease,
+     writes `lastScaleAtMs` before acting, inspects `GET /services/<stack>_<svc>`, asserts
+     `Spec.Labels["com.docker.stack.namespace"] === "opscrew-<app>"`, allowlisted service name,
+     `Spec.Mode.Replicated !== null`, and `minCopies <= target <= maxCopies`, and sends
+     `POST /services/{id}/update?version=<Service.Version.Index>` changing **only**
+     `Spec.Mode.Replicated.Replicas` (retrying once on HTTP 409 after re-inspecting).
+   - It never modifies images, commands, env, secrets, ports, placements, or services outside
+     `opscrew-<app>`.
+   - Single-instance services (`app.single`, `worker.single`, `cron`, `recreate`, local volumes,
+     `mode: host` public ports) are refused.
+4. **Metrics and worker backlogs.**
+   - On multi-node Swarms (`Swarm.Nodes > 1`), a read-only `deploy.mode: global`
+     (`node.platform.os == linux`) metrics collector on an `internal: true` overlay network
+     exposes container CPU/memory stats across all nodes (scraped via `tasks.<collector>` and
+     filtered to `com.docker.stack.namespace == opscrew-<app>`). Single-node Swarms read local
+     manager stats directly.
+   - Worker backlog commands (feature 100) run in a short-lived `--read-only --cap-drop ALL`
+     container of the app's currently running digest attached to `<stack>_internal` with a
+     5–30 s timeout and 64-byte output cap; raw output is never logged.
+5. **Deploys and draining.**
+   - On Own Swarm, `opscrew provision` holds `.swarm.lock`, reads current live replicas (clamped
+     to `[minCopies, maxCopies]`), and passes them into `docker stack deploy` so deploys preserve
+     autoscaled counts.
+   - On Portainer Swarm, the scale-gate yields while `UpdateStatus.State === "updating"` and
+     reconciles once the rolling update finishes; the guide and design summary state plainly that
+     Portainer Git redeploys briefly reset to the stack YAML baseline (`minCopies`) until the
+     next evaluation tick.
+   - Scale-in relies on SwarmKit endpoint removal plus `stop_grace_period` (`deploy.drainSeconds`
+     for web; `stopGraceSeconds` for workers).
+6. **Budget, approval, records, and alerts.**
+   - Swarm autoscaling runs with `billing: "kept"` (scaling containers on existing Swarm nodes
+     changes no server bill; adding Swarm nodes on demand is out of scope).
+   - Installing or changing any bound requires a hash-approved `SwarmHostPlan` or `StackPlan`
+     with typed `<app>-<env>`, and `allowDestroy: true` whenever `allowScaleInRemoval` is true.
+   - Actions and refusals append to `actions.log`, are copied once into the user's audit log by
+     `opscrew status`, and alert through the existing check/report channels.
+7. **Isolation and mandatory disclosure.**
+   - A Swarm that also runs other stacks is allowed (constitution, Principle I), with the disclosure
+     below.
+   - The plan, design summary, and guide state plainly:
+     > The Swarm autoscaler runs on your Swarm manager (`dataNodeId`) as [a local systemd service /
+     > a separate static non-Git Portainer stack `opscrew-<app>-scaler`]. It holds no Portainer,
+     > cloud, GitHub, or registry credential, checks its hashed recipe on every run, and changes
+     > only the replica counts of `opscrew-<app>`'s allowlisted services within `[min, max]`.
+     > Because Docker Swarm has no per-service access control, the scale-gate uses the manager's
+     > Docker socket (`/var/run/docker.sock`); anyone with root on the Swarm manager, in its
+     > `docker` group, or with Portainer administrator access can exceed the recipe's limits or
+     > reach other stacks on the Swarm. With worker queue triggers, whoever can change the app's
+     > image can change what the backlog command prints, and so when it scales, but never past
+     > the approved counts.
