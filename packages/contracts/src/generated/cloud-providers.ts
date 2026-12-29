@@ -163,6 +163,9 @@ export const CLOUD_PROVIDER_DECLARATIONS: readonly (Omit<
       commands: ["linode-cli"],
       configDirs: [],
     },
+    controllerToken: {
+      envVars: ["OPSCREW_CONTROLLER_LINODE_TOKEN"],
+    },
     volume: {
       minGb: 10,
       maxGb: 10240,
@@ -390,6 +393,10 @@ export const CLOUD_PROVIDER_POOL_TEXTS: Readonly<
   },
   ovhcloud: {
     setup: "Make a Public Cloud project for them alone, and a service account whose IAM policy has that project as its only resource and only the actions that OpsCrew's guide on OVHcloud lists. Activate the region in the project, and keep the account's ID, its secret and the ID of the project.",
+  },
+  linode: {
+    place: "account",
+    setup: "Open a second Akamai account for them alone, and create a Personal Access Token with only Linodes and Firewalls set to Read and Write and an expiry you will renew.",
   },
   scaleway: {
     setup: "Make a project for them alone, and an IAM application whose policy gives InstancesFullAccess on that project and nothing else. Make an API key for the application, and keep its secret key and the ID of the project.",
