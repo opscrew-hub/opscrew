@@ -67,6 +67,7 @@ export class FakeSwarmManager {
     hasTimer: boolean;
     hasHelper: boolean;
     installedRecipeSha256?: string;
+    installedGateSha256?: string;
   } = { hasDropIn: false, hasTimer: false, hasHelper: false };
   /** Extra stack names reported alongside the app stack (e.g. previews or runners). */
   extraStacks: { name: string; services: number }[] = [];
@@ -125,6 +126,7 @@ export class FakeSwarmManager {
         `active true cluster-11111111111111111 ${"a".repeat(25)}`,
         "---FILES---",
         `RECIPE_SHA=${this.autoscale.installedRecipeSha256 ?? ""}`,
+        `GATE_SHA=${this.autoscale.installedGateSha256 ?? ""}`,
         `DROPIN=${this.autoscale.hasDropIn ? "1" : "0"}`,
         `TIMER=${this.autoscale.hasTimer ? "1" : "0"}`,
         `HELPER=${this.autoscale.hasHelper ? "1" : "0"}`,
@@ -134,15 +136,16 @@ export class FakeSwarmManager {
       this.autoscale.hasDropIn = true;
       this.autoscale.hasTimer = true;
       this.autoscale.hasHelper = true;
-      const shaMatch = /OPSCREW_RECIPE_SHA256=([0-9a-f]{64})/.exec(
-        Buffer.from(
-          /printf '%s' '([^']+)' \| base64 -d \| sudo tee '\/etc\/systemd\/system\/opscrew-swarm-autoscale@/.exec(
-            script,
-          )?.[1] ?? "",
-          "base64",
-        ).toString("utf8"),
-      );
+      const dropInText = Buffer.from(
+        /printf '%s' '([^']+)' \| base64 -d \| sudo tee '\/etc\/systemd\/system\/opscrew-swarm-autoscale@/.exec(
+          script,
+        )?.[1] ?? "",
+        "base64",
+      ).toString("utf8");
+      const shaMatch = /OPSCREW_RECIPE_SHA256=([0-9a-f]{64})/.exec(dropInText);
+      const gateShaMatch = /OPSCREW_GATE_SHA256=([0-9a-f]{64})/.exec(dropInText);
       if (shaMatch?.[1]) this.autoscale.installedRecipeSha256 = shaMatch[1];
+      if (gateShaMatch?.[1]) this.autoscale.installedGateSha256 = gateShaMatch[1];
       return "";
     }
     if (script.includes("systemctl disable --now 'opscrew-swarm-autoscale@")) {

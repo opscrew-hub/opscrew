@@ -5,6 +5,7 @@ import { DeployPlanSchema } from "@opscrew/plan-schema";
 import type { LocalDocker } from "@opscrew/secops";
 import { describe, expect, it } from "vitest";
 import { parse, stringify } from "yaml";
+import { runDestroy } from "../destroy/run";
 import {
   deployImage,
   everythingShown,
@@ -14,6 +15,7 @@ import {
   portainerProject,
   provisionPortainerProject,
 } from "../drift/__fixtures__/portainer-project";
+import { runDrift } from "../drift/run";
 import { swarmPlan } from "../portainer/__fixtures__/swarm";
 import { readPortainerConnection, recordPortainerConnection } from "../shared";
 import { runSecure } from "./run";
@@ -398,5 +400,59 @@ describe.skipIf(!findExecutable("git"))("opscrew secure for the user's Portainer
     const s = await deployed({ plan: gamePlan, swarm: true });
     const byId = await checksOf(s);
     expect(byId["stack-app-file"]).toMatchObject({ status: "pass" });
+  });
+
+  it("verifies Portainer Swarm static autoscaler stack hardening (stack-scaler) (L3-R2)", async () => {
+    const base = portainerPlan({ web: { mode: "proxy", port: 8080 } });
+    const autoscalePlan = DeployPlanSchema.parse({
+      ...base,
+      target: { ...base.target, swarm: true },
+      observability: { check: { enabled: true, intervalMinutes: 5 } },
+      scaling: {
+        swarmAutoscale: {
+          app: base.app.name,
+          environment: "prod",
+          billing: "kept",
+          monthlyBudgetCap: { amount: 50, currency: "EUR" },
+          web: {
+            minCopies: 2,
+            maxCopies: 5,
+            triggers: [{ metric: "cpu_percent", scaleOutAbove: 75, scaleInBelow: 30 }],
+            allowScaleInRemoval: true,
+          },
+        },
+      },
+    });
+    const s = await deployed({ plan: autoscalePlan, swarm: true });
+
+    // Hardened scaler stack deployed by provision passes stack-scaler
+    const passChecks = await checksOf(s);
+    expect(passChecks["stack-scaler"]).toMatchObject({ status: "pass" });
+
+    // Tampering with scaler stack to inject PORTAINER_API_KEY fails stack-scaler
+    const scaler = s.fake.stacks.find((st) => st.Name === "opscrew-shop-scaler");
+    expect(scaler).toBeDefined();
+    if (scaler) {
+      scaler.file = `${scaler.file ?? ""}\n      PORTAINER_API_KEY: leaked\n`;
+    }
+    const failChecks = await checksOf(s);
+    expect(failChecks["stack-scaler"]).toMatchObject({ status: "fail" });
+    expect(failChecks["stack-scaler"]?.message).toContain("PORTAINER_API_KEY");
+
+    // Drift detects tampered scaler compose (L3-R2)
+    const driftReport = await runDrift(s.deps, {
+      services: s.services,
+    });
+    expect(
+      driftReport.portainer?.differences.some((d) =>
+        d.title.includes("Swarm autoscaler stack opscrew-shop-scaler differs"),
+      ),
+    ).toBe(true);
+
+    // Destroy removes opscrew-shop-scaler cleanly (L3-R2)
+    await runDestroy(s.deps, {
+      services: { ...s.services, github: s.github },
+    });
+    expect(s.fake.stacks.find((st) => st.Name === "opscrew-shop-scaler")).toBeUndefined();
   });
 });

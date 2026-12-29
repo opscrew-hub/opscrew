@@ -129,17 +129,27 @@ export function renderOwnSwarmAutoscaleTimerUnit(intervalSeconds = 60): string {
   ].join("\n");
 }
 
-/** Renders the root-owned SHA-256 drop-in binding the approved recipe digest into systemd. */
-export function renderOwnSwarmAutoscaleDropIn(app: string, recipeSha256: string): string {
+/** Renders the root-owned SHA-256 drop-in binding the approved recipe, gate script, and pinned node image into systemd. */
+export function renderOwnSwarmAutoscaleDropIn(
+  app: string,
+  recipeSha256: string,
+  gateScriptSha256: string = SWARM_GATE_SHA256,
+  nodeImage = "node:24-alpine",
+): string {
   assertSafeName(app, APP_RE, "app");
   if (!SHA256_RE.test(recipeSha256)) {
     throw new OpsCrewError("INVALID_INPUT", "Invalid Swarm autoscaler recipe SHA-256.");
+  }
+  if (!SHA256_RE.test(gateScriptSha256)) {
+    throw new OpsCrewError("INVALID_INPUT", "Invalid Swarm autoscaler gate script SHA-256.");
   }
   return [
     "[Service]",
     `Environment="OPSCREW_APP=${app}"`,
     `Environment="OPSCREW_RECIPE_PATH=${swarmAutoscaleRecipePath(app)}"`,
     `Environment="OPSCREW_RECIPE_SHA256=${recipeSha256}"`,
+    `Environment="OPSCREW_GATE_SHA256=${gateScriptSha256}"`,
+    `Environment="OPSCREW_NODE_IMAGE=${nodeImage}"`,
     "",
   ].join("\n");
 }
@@ -149,14 +159,28 @@ export function renderOwnSwarmAutoscaleHelperScript(): string {
   return [
     "#!/bin/sh",
     "# OpsCrew bounded Docker Swarm scale-gate helper (Feature 113, ADR 0042 Swarm amendment).",
-    "# Verifies root-owned recipe SHA-256 before executing a bounded replicas-only tick.",
+    "# Verifies root-owned recipe and gate-script SHA-256 before executing a bounded replicas-only tick",
+    "# inside the pinned Node.js Alpine container image.",
     "set -eu",
     'APP="${1:-}"',
     'case "$APP" in ""|*[!a-z0-9-]*) echo "Invalid app name." >&2; exit 2 ;; esac',
     `RECIPE="${SWARM_AUTOSCALE_RECIPE_DIR}/$APP.json"`,
+    `GATE="${SWARM_AUTOSCALE_GATE_SCRIPT_PATH}"`,
+    'DROPIN="/etc/systemd/system/opscrew-swarm-autoscale@$APP.service.d/10-recipe.conf"',
+    "# L2-R2: load expected digests and pinned image from the root-owned drop-in when invoked via forced-command SSH.",
+    'if [ -z "${OPSCREW_RECIPE_SHA256:-}" ] || [ -z "${OPSCREW_GATE_SHA256:-}" ] || [ -z "${OPSCREW_NODE_IMAGE:-}" ]; then',
+    '  if [ -r "$DROPIN" ]; then',
+    '    _read_env() { sed -n "s/^Environment=\\"$1=\\(.*\\)\\"$/\\1/p" "$DROPIN" | head -n 1; }',
+    '    OPSCREW_RECIPE_SHA256="${OPSCREW_RECIPE_SHA256:-$(_read_env OPSCREW_RECIPE_SHA256)}"',
+    '    OPSCREW_GATE_SHA256="${OPSCREW_GATE_SHA256:-$(_read_env OPSCREW_GATE_SHA256)}"',
+    '    OPSCREW_NODE_IMAGE="${OPSCREW_NODE_IMAGE:-$(_read_env OPSCREW_NODE_IMAGE)}"',
+    "  fi",
+    "fi",
     'EXPECTED="${OPSCREW_RECIPE_SHA256:-}"',
-    'if [ -z "$EXPECTED" ] || [ ! -r "$RECIPE" ]; then',
-    '  echo "Missing approved recipe or SHA-256 drop-in." >&2',
+    'EXPECTED_GATE="${OPSCREW_GATE_SHA256:-}"',
+    'NODE_IMAGE="${OPSCREW_NODE_IMAGE:-}"',
+    'if [ -z "$EXPECTED" ] || [ -z "$EXPECTED_GATE" ] || [ -z "$NODE_IMAGE" ] || [ ! -r "$RECIPE" ] || [ ! -r "$GATE" ]; then',
+    '  echo "Missing approved recipe, gate script, or SHA-256 drop-in." >&2',
     "  exit 3",
     "fi",
     'ACTUAL="$(sha256sum "$RECIPE" | awk \'{print $1}\')"',
@@ -164,9 +188,25 @@ export function renderOwnSwarmAutoscaleHelperScript(): string {
     '  echo "Refused: recipe SHA-256 mismatch (recipe-changed)." >&2',
     "  exit 4",
     "fi",
+    'ACTUAL_GATE="$(sha256sum "$GATE" | awk \'{print $1}\')"',
+    'if [ "$ACTUAL_GATE" != "$EXPECTED_GATE" ]; then',
+    '  echo "Refused: gate script SHA-256 mismatch." >&2',
+    "  exit 5",
+    "fi",
     `LOCK="${APPS_DIR}/$APP/.swarm.lock"`,
     `STATE_DIR="${APPS_DIR}/$APP/.controllers"`,
-    `exec flock -n "$LOCK" env OPSCREW_STACK_NAME="opscrew-$APP" OPSCREW_RECIPE_PATH="$RECIPE" OPSCREW_RECIPE_SHA256="$EXPECTED" OPSCREW_STATE_DIR="$STATE_DIR" OPSCREW_METRICS_MODE="local" node ${SWARM_AUTOSCALE_GATE_SCRIPT_PATH} --once`,
+    'mkdir -p "$STATE_DIR"',
+    'exec flock -n "$LOCK" docker run --rm --read-only --cap-drop ALL --tmpfs /tmp \\',
+    '  -v "$RECIPE:/run/opscrew/recipe.json:ro" \\',
+    '  -v "$GATE:/run/opscrew/swarm-gate.mjs:ro" \\',
+    '  -v "/var/run/docker.sock:/var/run/docker.sock" \\',
+    '  -v "$STATE_DIR:/var/lib/opscrew-scaler" \\',
+    '  -e OPSCREW_STACK_NAME="opscrew-$APP" \\',
+    "  -e OPSCREW_RECIPE_PATH=/run/opscrew/recipe.json \\",
+    '  -e OPSCREW_RECIPE_SHA256="$EXPECTED" \\',
+    "  -e OPSCREW_STATE_DIR=/var/lib/opscrew-scaler \\",
+    "  -e OPSCREW_METRICS_MODE=local \\",
+    '  "$NODE_IMAGE" node /run/opscrew/swarm-gate.mjs --once',
     "",
   ].join("\n");
 }
@@ -178,6 +218,7 @@ export interface SwarmAutoscaleHostFacts {
   readonly clusterId?: string;
   readonly nodeId?: string;
   readonly installedRecipeSha256?: string;
+  readonly installedGateSha256?: string;
   readonly hasDropIn: boolean;
   readonly hasTimer: boolean;
   readonly hasHelper: boolean;
@@ -197,6 +238,7 @@ export async function inspectSwarmAutoscaleHost(
     "docker info --format '{{.Swarm.LocalNodeState}} {{.Swarm.ControlAvailable}} {{if .Swarm.Cluster}}{{.Swarm.Cluster.ID}}{{end}} {{.Swarm.NodeID}}' 2>/dev/null || true",
     'echo "---FILES---"',
     `if [ -r ${shellQuote(recipePath)} ]; then sha256sum ${shellQuote(recipePath)} | awk '{print "RECIPE_SHA=" $1}'; else echo "RECIPE_SHA="; fi`,
+    `if [ -r ${shellQuote(SWARM_AUTOSCALE_GATE_SCRIPT_PATH)} ]; then sha256sum ${shellQuote(SWARM_AUTOSCALE_GATE_SCRIPT_PATH)} | awk '{print "GATE_SHA=" $1}'; else echo "GATE_SHA="; fi`,
     `[ -f ${shellQuote(dropInPath)} ] && echo "DROPIN=1" || echo "DROPIN=0"`,
     `if systemctl is-enabled --quiet ${shellQuote(timerName)} 2>/dev/null || systemctl is-active --quiet ${shellQuote(timerName)} 2>/dev/null; then echo "TIMER=1"; else echo "TIMER=0"; fi`,
     `[ -f ${shellQuote(SWARM_AUTOSCALE_HELPER_PATH)} ] && [ -f ${shellQuote(SWARM_AUTOSCALE_GATE_SCRIPT_PATH)} ] && echo "HELPER=1" || echo "HELPER=0"`,
@@ -223,12 +265,14 @@ export async function inspectSwarmAutoscaleHost(
     if (eq > 0) filesMap.set(line.slice(0, eq).trim(), line.slice(eq + 1).trim());
   }
   const sha = filesMap.get("RECIPE_SHA") ?? "";
+  const gateSha = filesMap.get("GATE_SHA") ?? "";
   return {
     active: infoParts[0] === "active",
     controlAvailable: infoParts[1] === "true",
     ...(infoParts[2] ? { clusterId: infoParts[2] } : {}),
     ...(infoParts[3] ? { nodeId: infoParts[3] } : {}),
     ...(SHA256_RE.test(sha) ? { installedRecipeSha256: sha } : {}),
+    ...(SHA256_RE.test(gateSha) ? { installedGateSha256: gateSha } : {}),
     hasDropIn: filesMap.get("DROPIN") === "1",
     hasTimer: filesMap.get("TIMER") === "1",
     hasHelper: filesMap.get("HELPER") === "1",
@@ -253,6 +297,7 @@ export interface SwarmAutoscaleHostPlan {
   readonly timerUnitSha256?: string;
   readonly helperSha256?: string;
   readonly gateScriptSha256?: string;
+  readonly nodeImage?: string;
   readonly forcedCommandKeySha256?: string;
   readonly intervalSeconds?: number;
 }
@@ -291,6 +336,7 @@ export function planSwarmAutoscaleInstall(
     readonly recipeJson: string;
     readonly allowScaleInRemoval: boolean;
     readonly intervalSeconds?: number;
+    readonly nodeImage?: string;
     readonly forcedCommandPublicKey?: string;
   },
 ): {
@@ -311,7 +357,12 @@ export function planSwarmAutoscaleInstall(
   const { clusterId, dataNodeId } = requireManagerFacts(facts);
   const intervalSeconds = input.intervalSeconds ?? 60;
   const recipeSha256 = sha256Hex(input.recipeJson);
-  const dropIn = renderOwnSwarmAutoscaleDropIn(input.app, recipeSha256);
+  const dropIn = renderOwnSwarmAutoscaleDropIn(
+    input.app,
+    recipeSha256,
+    SWARM_GATE_SHA256,
+    input.nodeImage,
+  );
   const serviceUnit = renderOwnSwarmAutoscaleServiceUnit();
   const timerUnit = renderOwnSwarmAutoscaleTimerUnit(intervalSeconds);
   const helperScript = renderOwnSwarmAutoscaleHelperScript();
@@ -337,6 +388,7 @@ export function planSwarmAutoscaleInstall(
     timerUnitSha256: sha256Hex(timerUnit),
     helperSha256: sha256Hex(helperScript),
     gateScriptSha256: SWARM_GATE_SHA256,
+    ...(input.nodeImage === undefined ? {} : { nodeImage: input.nodeImage }),
     ...(forcedCommandKeyLine === undefined
       ? {}
       : { forcedCommandKeySha256: sha256Hex(forcedCommandKeyLine) }),

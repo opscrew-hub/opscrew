@@ -15,7 +15,10 @@ import { renderSwarmScalerRecipe } from "@opscrew/iac-templates";
 import { DeployPlanSchema } from "@opscrew/plan-schema";
 import { afterEach, describe, expect, it } from "vitest";
 import type { PhaseDeps } from "../context";
-import { syncPortainerSwarmScalerStack } from "./portainer-flow";
+import {
+  requireValidPortainerSwarmAutoscale,
+  syncPortainerSwarmScalerStack,
+} from "./portainer-flow";
 
 const DATA_NODE_ID = "a1b2c3d4e5f6g7h8i9j0k1l2m";
 const dirs: string[] = [];
@@ -228,28 +231,34 @@ describe("Portainer Swarm static non-Git autoscaler stack installer (T11323)", (
     expect(secondSync.action).toBe("noop");
     expect(approvals).toHaveLength(1);
 
-    // B5: refuses install when alert path is absent
+    // B5-R2: refuses --plan-only before any mutation when alert path is absent
     const noAlert = DeployPlanSchema.parse({
       ...withAutoscale,
       observability: { check: { enabled: false } },
     });
+    expect(() => requireValidPortainerSwarmAutoscale(noAlert, stacks)).toThrow(/alert path/i);
     await expect(
       syncPortainerSwarmScalerStack(deps, client, noAlert, {
         environmentId: 2,
         swarmId: "swarm-1",
         dataNodeId: DATA_NODE_ID,
         nodeCount: 2,
+        planOnly: true,
       }),
     ).rejects.toThrow(/alert path/i);
 
-    // B5: refuses install when Swarm is shared with PR previews
+    // B5-R2: refuses --plan-only when Swarm is shared with PR previews
     stacks.push({ id: 799, name: "opscrew-preview-edge", compose: "" });
+    expect(() => requireValidPortainerSwarmAutoscale(withAutoscale, stacks)).toThrow(
+      /pull-request previews/i,
+    );
     await expect(
       syncPortainerSwarmScalerStack(deps, client, withAutoscale, {
         environmentId: 2,
         swarmId: "swarm-1",
         dataNodeId: DATA_NODE_ID,
         nodeCount: 2,
+        planOnly: true,
       }),
     ).rejects.toThrow(/pull-request previews/i);
     stacks.pop();

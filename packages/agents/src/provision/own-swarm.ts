@@ -37,6 +37,7 @@ import {
   swarmStageFilePath,
 } from "@opscrew/connector-ssh-host";
 import type { RemoteExec } from "@opscrew/contracts";
+import { SWARM_GATE_SHA256 } from "@opscrew/controllers";
 import {
   errorText,
   exists,
@@ -48,6 +49,7 @@ import {
 } from "@opscrew/core";
 import {
   enabledSwarmAddons,
+  IMAGES,
   PORTAINER_STACK_VARIABLES,
   portainerSecretVariables,
   type RenderContext,
@@ -1479,43 +1481,53 @@ export async function provisionOwnSwarm(
       monthlyTotal: plan.cost.monthly.amount,
       currency: autoscalePolicy.monthlyBudgetCap.currency,
     });
-    const autoscaleInstall = planSwarmAutoscaleInstall(hostAutoscale, {
-      app: plan.app.name,
-      environment: plan.environment?.name ?? "prod",
-      recipeJson: renderedRecipe.recipeJson,
-      allowScaleInRemoval,
-    });
-    const autoscaleDecision = await deps.approvals.request({
-      kind: "host-apply",
-      planHash: autoscaleInstall.planHash,
-      title: `Install Own Swarm autoscaler (opscrew-swarm-autoscale@${plan.app.name}) on node ${resolved.dataNodeId}`,
-      details: [
-        `Services: ${renderedRecipe.allowlistedServices.join(", ")}`,
-        `Recipe SHA-256: ${renderedRecipe.recipeSha256}`,
-        `Scale-in removal: ${allowScaleInRemoval ? "enabled (requires allowDestroy)" : "disabled"}`,
-        swarmAutoscaleDisclosure(plan.app.name, "own"),
-      ].join("\n"),
-      confirmPhrase: autoscaleInstall.plan.confirmPhrase,
-      ...(allowScaleInRemoval ? { allowDestroy: true } : {}),
-    });
-    if (autoscaleDecision.approved) {
-      await applySwarmAutoscalePlan(session.remote, autoscaleInstall.plan, {
-        approvedHash: autoscaleInstall.planHash,
+    // L2-R2: skip re-approval when timer, drop-in, helper, recipe SHA-256, and gate SHA-256 already match.
+    const alreadyUpToDate =
+      hostAutoscale.hasTimer &&
+      hostAutoscale.hasDropIn &&
+      hostAutoscale.hasHelper &&
+      hostAutoscale.installedRecipeSha256 === renderedRecipe.recipeSha256 &&
+      hostAutoscale.installedGateSha256 === SWARM_GATE_SHA256;
+    if (!alreadyUpToDate) {
+      const autoscaleInstall = planSwarmAutoscaleInstall(hostAutoscale, {
+        app: plan.app.name,
+        environment: plan.environment?.name ?? "prod",
+        recipeJson: renderedRecipe.recipeJson,
+        allowScaleInRemoval,
+        nodeImage: IMAGES.nodeAlpine.ref,
+      });
+      const autoscaleDecision = await deps.approvals.request({
+        kind: "host-apply",
+        planHash: autoscaleInstall.planHash,
+        title: `Install Own Swarm autoscaler (opscrew-swarm-autoscale@${plan.app.name}) on node ${resolved.dataNodeId}`,
+        details: [
+          `Services: ${renderedRecipe.allowlistedServices.join(", ")}`,
+          `Recipe SHA-256: ${renderedRecipe.recipeSha256}`,
+          `Scale-in removal: ${allowScaleInRemoval ? "enabled (requires allowDestroy)" : "disabled"}`,
+          swarmAutoscaleDisclosure(plan.app.name, "own"),
+        ].join("\n"),
         confirmPhrase: autoscaleInstall.plan.confirmPhrase,
         ...(allowScaleInRemoval ? { allowDestroy: true } : {}),
-        files: autoscaleInstall.files,
       });
-      await deps.audit.append({
-        kind: "remote-exec",
-        actor: "opscrew",
-        action: `install Own Swarm autoscaler opscrew-swarm-autoscale@${plan.app.name} (${autoscaleInstall.planHash.slice(0, 12)})`,
-        target: "own server",
-        decision: "allow",
-      });
-    } else {
-      deps.reporter.warn(
-        `Own Swarm autoscaler installation (opscrew-swarm-autoscale@${plan.app.name}) was not approved; run \`${rerun} --approve ${autoscaleInstall.planHash}\` to apply it.`,
-      );
+      if (autoscaleDecision.approved) {
+        await applySwarmAutoscalePlan(session.remote, autoscaleInstall.plan, {
+          approvedHash: autoscaleInstall.planHash,
+          confirmPhrase: autoscaleInstall.plan.confirmPhrase,
+          ...(allowScaleInRemoval ? { allowDestroy: true } : {}),
+          files: autoscaleInstall.files,
+        });
+        await deps.audit.append({
+          kind: "remote-exec",
+          actor: "opscrew",
+          action: `install Own Swarm autoscaler opscrew-swarm-autoscale@${plan.app.name} (${autoscaleInstall.planHash.slice(0, 12)})`,
+          target: "own server",
+          decision: "allow",
+        });
+      } else {
+        deps.reporter.warn(
+          `Own Swarm autoscaler installation (opscrew-swarm-autoscale@${plan.app.name}) was not approved; run \`${rerun} --approve ${autoscaleInstall.planHash}\` to apply it.`,
+        );
+      }
     }
   } else if (
     hostAutoscale.hasTimer ||

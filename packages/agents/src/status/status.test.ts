@@ -5,6 +5,7 @@ import type { PortainerClient } from "@opscrew/connector-portainer";
 import type { CommandResult, RemoteExec } from "@opscrew/contracts";
 import { findExecutable, OpsCrewError } from "@opscrew/core";
 import { fakeSecret } from "@opscrew/core/testing";
+import { renderSwarmScalerRecipe } from "@opscrew/iac-templates";
 import { DeployPlanSchema, type PlanService, writeArtifact } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
 import { ED25519_FINGERPRINT, ownProject, provisionOwn } from "../drift/__fixtures__/own-project";
@@ -27,7 +28,7 @@ import {
   plannedComponents,
   serviceContainers,
 } from "./components";
-import { appDeployed, readComponentStatus } from "./run";
+import { appDeployed, componentStatusReport, readComponentStatus } from "./run";
 
 /** A Hetzner plan with a worker (2 copies), cron jobs, MySQL and a turned-off cache, deployed. */
 function componentPlan(base = testPlan({ deployed: true })) {
@@ -314,6 +315,87 @@ describe("readComponentStatus in the user's Portainer", () => {
       }),
     ]);
     expect(JSON.stringify(deps.audit.entries)).not.toContain(PORTAINER_HOST);
+  });
+
+  it("reports Portainer Swarm autoscaler armed/paused state and recipe hash in componentStatusReport (L3-R2)", async () => {
+    const token = fakeSecret("generic-password", "portainer-swarm-status-token");
+    const deps = await createTestPhaseDeps({
+      env: { OPSCREW_HOME: join(await mkdtemp(join(tmpdir(), "opscrew-status-swarm-")), "home") },
+    });
+    deps.env.PORTAINER_API_KEY = token;
+    await recordPortainerConnection(deps.paths, {
+      url: PORTAINER_URL,
+      certFingerprint: fakeCertificate().fingerprint,
+      environmentId: 3,
+      environmentName: "swarm",
+      arch: "amd64",
+    });
+
+    const base = portainerPlan({ deployed: true });
+    const plan = DeployPlanSchema.parse({
+      ...base,
+      target: { ...base.target, swarm: true },
+      services: [],
+      deploy: { ...base.deploy, snapshots: false },
+      deployment: { ...base.deployment, firstDeployAt: "2026-10-12T09:00:00.000Z" },
+      observability: { check: { enabled: true, intervalMinutes: 5 } },
+      scaling: {
+        swarmAutoscale: {
+          app: base.app.name,
+          environment: "prod",
+          billing: "kept",
+          monthlyBudgetCap: { amount: 50, currency: "EUR" },
+          web: {
+            minCopies: 2,
+            maxCopies: 5,
+            triggers: [{ metric: "cpu_percent", scaleOutAbove: 75, scaleInBelow: 30 }],
+            allowScaleInRemoval: true,
+          },
+        },
+      },
+    });
+    const recipe = renderSwarmScalerRecipe(plan, {
+      billing: "kept",
+      monthlyTotal: plan.cost.monthly.amount,
+      currency: "EUR",
+    });
+
+    let scalerStatus = 1;
+    let hasScaler = true;
+    const client = () =>
+      ({
+        dockerInfo: async () => ({ cpus: 2, memoryBytes: 4 * 1024 ** 3 }),
+        containerStats: async () => ({
+          cpuPercent: 10,
+          memoryUsedBytes: 1024,
+          memoryLimitBytes: 1024 ** 3,
+        }),
+        containerInspect: async () => ({ oomKilled: false, restartCount: 0 }),
+        listVolumes: async () => [],
+        listContainers: async () => [
+          { id: "c1", project: "opscrew-shop", service: "app", running: true, publishedPorts: [] },
+          { id: "c2", project: "opscrew-shop", service: "app", running: true, publishedPorts: [] },
+        ],
+        listStacks: async () =>
+          hasScaler ? [{ id: 88, name: "opscrew-shop-scaler", status: scalerStatus }] : [],
+        getStackFile: async () =>
+          `# OpsCrew-Managed: swarm-scaler\nservices:\n  scale-gate:\n    environment:\n      OPSCREW_RECIPE_SHA256: ${recipe.recipeSha256}\n`,
+      }) as unknown as PortainerClient;
+
+    const armed = await componentStatusReport(deps, plan, { services: { portainer: { client } } });
+    const armedText = armed.lines.join("\n");
+    expect(armedText).toContain("Swarm autoscaler: armed");
+    expect(armedText).toContain(recipe.recipeSha256.slice(0, 12));
+
+    hasScaler = false;
+    const paused = await componentStatusReport(deps, plan, { services: { portainer: { client } } });
+    expect(paused.lines.join("\n")).toContain("Swarm autoscaler: paused");
+    scalerStatus = 2;
+    hasScaler = true;
+    const stopped = await componentStatusReport(deps, plan, {
+      services: { portainer: { client } },
+    });
+    expect(stopped.lines.join("\n")).toContain("stopped in Portainer");
   });
 });
 

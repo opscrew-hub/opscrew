@@ -85,7 +85,12 @@ describe("Own Swarm autoscaler host-plan adapter (T11322)", () => {
       `restrict,command="${SWARM_AUTOSCALE_HELPER_PATH} shop"`,
     );
     expect(swarmAutoscaleKeyLine(TEST_SSH_PUBKEY, "shop")).toBe(files.forcedCommandKeyLine);
-    expect(files.helperScript).toContain(`node ${SWARM_AUTOSCALE_GATE_SCRIPT_PATH} --once`);
+    expect(files.dropIn).toContain("OPSCREW_GATE_SHA256=");
+    expect(files.dropIn).toContain("OPSCREW_NODE_IMAGE=");
+    expect(files.helperScript).toContain("docker run --rm --read-only --cap-drop ALL");
+    expect(files.helperScript).toContain('"$NODE_IMAGE" node /run/opscrew/swarm-gate.mjs --once');
+    expect(files.helperScript).toContain("ACTUAL_GATE=");
+    expect(files.helperScript).toContain("10-recipe.conf");
     expect(files.helperScript).not.toContain("/bin/true");
     expect(files.gateScript.length).toBeGreaterThan(100);
 
@@ -170,6 +175,7 @@ describe("Own Swarm autoscaler host-plan adapter (T11322)", () => {
             `active true ${CLUSTER_ID} ${DATA_NODE_ID}`,
             "---FILES---",
             `RECIPE_SHA=${"a".repeat(64)}`,
+            `GATE_SHA=${"b".repeat(64)}`,
             "DROPIN=1",
             "TIMER=1",
             "HELPER=1",
@@ -192,6 +198,7 @@ describe("Own Swarm autoscaler host-plan adapter (T11322)", () => {
       clusterId: CLUSTER_ID,
       nodeId: DATA_NODE_ID,
       installedRecipeSha256: "a".repeat(64),
+      installedGateSha256: "b".repeat(64),
       hasDropIn: true,
       hasTimer: true,
       hasHelper: true,

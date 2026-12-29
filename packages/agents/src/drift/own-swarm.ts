@@ -5,6 +5,7 @@ import {
   swarmServiceVersions,
   swarmStackName,
 } from "@opscrew/connector-ssh-host";
+import { SWARM_GATE_SHA256 } from "@opscrew/controllers";
 import { listText } from "@opscrew/core";
 import { renderSwarmScalerRecipe } from "@opscrew/iac-templates";
 import type { DeployPlan } from "@opscrew/plan-schema";
@@ -169,6 +170,13 @@ export async function ownSwarmDrift(
           area: "app",
           title: `Swarm autoscaler recipe (opscrew-swarm-autoscale@${plan.app.name})`,
           detail: `Installed recipe SHA-256 (${hostAutoscale.installedRecipeSha256 ?? "missing"}) does not match the current plan (${expectedRecipe.recipeSha256}). Run \`opscrew provision\` to update it.`,
+          restoredByProvision: true,
+        });
+      } else if (hostAutoscale.installedGateSha256 !== SWARM_GATE_SHA256) {
+        differences.push({
+          area: "app",
+          title: `Swarm autoscaler gate script (opscrew-swarm-autoscale@${plan.app.name})`,
+          detail: `Installed gate script SHA-256 (${hostAutoscale.installedGateSha256 ?? "missing"}) does not match the current OpsCrew runtime (${SWARM_GATE_SHA256}). Run \`opscrew provision\` to update it.`,
           restoredByProvision: true,
         });
       }

@@ -194,6 +194,7 @@ export function withNextStackNames(names: ReadonlySet<string>): Set<string> {
     if (!AppNameSchema.safeParse(app).success) continue;
     if (!opscrewStackNames(app).every((stack) => names.has(stack))) continue;
     for (const change of NEXT_STACK_CHANGE_IDS) all.add(nextStackName(app, change));
+    all.add(swarmScalerStackName(app));
   }
   return all;
 }

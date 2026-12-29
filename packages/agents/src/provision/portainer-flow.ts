@@ -1413,6 +1413,11 @@ export async function provisionPortainer(
     command,
     hint: PORTAINER_DOCKER_HINT,
   });
+  // B5-R2: enforce Constitution I / ADR 0042 Swarm autoscaler preconditions BEFORE `--plan-only`
+  // returns and BEFORE any Cloudflare, GitHub, or Portainer mutation.
+  if (plan.scaling?.swarmAutoscale !== undefined) {
+    requireValidPortainerSwarmAutoscale(plan, facts.stacks);
+  }
   // The values the app's stack runs with, by their fingerprints: none is replaced unseen (#580).
   const running = (
     recordedStack(connection, facts, "app") ??
@@ -2507,6 +2512,58 @@ export async function reconcilePortainerSwarmAddons(
 }
 
 /**
+ * Enforces Constitution I / ADR 0042 isolation and alert-path rules for Portainer Swarm
+ * autoscaling before `--plan-only` returns or any mutation runs (B5, B5-R2).
+ */
+export function requireValidPortainerSwarmAutoscale(
+  plan: DeployPlan,
+  allStacks: readonly { readonly name: string }[],
+): void {
+  const autoscale = plan.scaling?.swarmAutoscale;
+  if (autoscale === undefined) return;
+  const stackName = swarmScalerStackName(plan.app.name);
+  const ownStackName = portainerStackName(plan);
+  const sharedWithPreviews =
+    plan.environment?.previews !== undefined ||
+    allStacks.some(
+      (s) => s.name === "opscrew-preview-edge" || s.name.startsWith("opscrew-preview-"),
+    );
+  const otherAppRunner = allStacks.some(
+    (s) => s.name.startsWith("opscrew-runner-") && s.name !== `opscrew-runner-${plan.app.name}`,
+  );
+  const hasAlertPath =
+    plan.observability?.check?.enabled === true ||
+    plan.observability?.monitoring?.enabled === true ||
+    plan.observability?.grafanaCloud?.enabled === true ||
+    plan.observability?.beszel?.enabled === true;
+  const installIssues = controllerInstallIssues(plan, {
+    swarmAutoscale: autoscale,
+    otherApps: allStacks
+      .filter(
+        (s) => s.name.startsWith("opscrew-") && s.name !== ownStackName && s.name !== stackName,
+      )
+      .map((s) => s.name.slice("opscrew-".length)),
+    sharedWithPreviews,
+    otherAppRunner,
+    copyKeyMisplaced: false,
+    hasAlertPath,
+    fullPoolMonthlyCost: {
+      amount: plan.cost.monthly.amount,
+      currency: autoscale.monthlyBudgetCap.currency,
+    },
+  });
+  if (installIssues.length > 0) {
+    throw new OpsCrewError(
+      "PHASE_PRECONDITION",
+      `Cannot install the Swarm autoscaler: ${installIssues.join(" ")} Nothing was changed.`,
+      {
+        hint: "Fix the isolation or alert-path precondition(s) above, then run `opscrew provision` again.",
+      },
+    );
+  }
+}
+
+/**
  * Installs, updates, or removes the separate static non-Git Portainer Swarm autoscaler stack
  * (`opscrew-<app>-scaler`) with immutable content-hashed Swarm `config` recipe, zero
  * `PORTAINER_API_KEY`, typed `<app>-<env>`, and `allowDestroy: true` when `allowScaleInRemoval`
@@ -2606,45 +2663,7 @@ export async function syncPortainerSwarmScalerStack(
   }
 
   // B5: enforce Constitution I / ADR 0042 isolation and alert-path rules before planning install.
-  const ownStackName = portainerStackName(plan);
-  const sharedWithPreviews =
-    plan.environment?.previews !== undefined ||
-    allStacks.some(
-      (s) => s.name === "opscrew-preview-edge" || s.name.startsWith("opscrew-preview-"),
-    );
-  const otherAppRunner = allStacks.some(
-    (s) => s.name.startsWith("opscrew-runner-") && s.name !== `opscrew-runner-${plan.app.name}`,
-  );
-  const hasAlertPath =
-    plan.observability?.check?.enabled === true ||
-    plan.observability?.monitoring?.enabled === true ||
-    plan.observability?.grafanaCloud?.enabled === true ||
-    plan.observability?.beszel?.enabled === true;
-  const installIssues = controllerInstallIssues(plan, {
-    swarmAutoscale: autoscale,
-    otherApps: allStacks
-      .filter(
-        (s) => s.name.startsWith("opscrew-") && s.name !== ownStackName && s.name !== stackName,
-      )
-      .map((s) => s.name.slice("opscrew-".length)),
-    sharedWithPreviews,
-    otherAppRunner,
-    copyKeyMisplaced: false,
-    hasAlertPath,
-    fullPoolMonthlyCost: {
-      amount: plan.cost.monthly.amount,
-      currency: autoscale.monthlyBudgetCap.currency,
-    },
-  });
-  if (installIssues.length > 0) {
-    throw new OpsCrewError(
-      "PHASE_PRECONDITION",
-      `Cannot install the Swarm autoscaler: ${installIssues.join(" ")} Nothing was changed.`,
-      {
-        hint: "Fix the isolation or alert-path precondition(s) above, then run `opscrew provision` again.",
-      },
-    );
-  }
+  requireValidPortainerSwarmAutoscale(plan, allStacks);
 
   const allowScaleInRemoval =
     autoscale.web?.allowScaleInRemoval === true ||
