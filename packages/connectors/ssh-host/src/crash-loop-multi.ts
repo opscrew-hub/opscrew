@@ -445,7 +445,7 @@ edge_take_out() {
   ACTIVE_SET="$_eto_new"
   write_active_copies_set
   if [ -f "$START_SCRIPT" ] && [ ! -L "$START_SCRIPT" ]; then
-    (cd "$APP_DIR" && OPSCREW_CONTROLLER_LOCKED=1 sh "$START_SCRIPT" upstreams >/dev/null 2>&1) || true
+    (cd "$APP_DIR" && OPSCREW_CONTROLLER_LOCKED=1 sh "$START_SCRIPT" upstreams >/dev/null 2>&1)
   fi
 }
 
@@ -456,7 +456,7 @@ edge_put_back() {
   ACTIVE_SET="\${ACTIVE_SET}\${_epb_name} "
   write_active_copies_set
   if [ -f "$START_SCRIPT" ] && [ ! -L "$START_SCRIPT" ]; then
-    (cd "$APP_DIR" && OPSCREW_CONTROLLER_LOCKED=1 sh "$START_SCRIPT" upstreams >/dev/null 2>&1) || true
+    (cd "$APP_DIR" && OPSCREW_CONTROLLER_LOCKED=1 sh "$START_SCRIPT" upstreams >/dev/null 2>&1)
   fi
 }
 
@@ -826,7 +826,7 @@ if [ "$MAX_WEB_RESTARTS" -ge "$R_THRESHOLD" ]; then
         if [ "$LB_KIND" = "provider" ]; then
           copy_ssh "$_ca" "$_cp" gate-close >/dev/null 2>&1 || true
         else
-          edge_take_out "$_cn"
+          edge_take_out "$_cn" || true
         fi
         TAKEN_OUT="\${TAKEN_OUT}\${_cn} "
       fi
@@ -1021,7 +1021,7 @@ while IFS=' ' read -r _cn _ca _cp _cr _creach _crun _crst _cgate _ccur _crd _cpr
       wait_provider_drain
     else
       if [ "$_already_out" = "no" ]; then
-        edge_take_out "$_cn"
+        edge_take_out "$_cn" || fail_halfway "$_cn" "could not remove copy from front proxy"
       fi
       wait_edge_drain
     fi
@@ -1054,7 +1054,7 @@ while IFS=' ' read -r _cn _ca _cp _cr _creach _crun _crst _cgate _ccur _crd _cpr
     if [ "$LB_KIND" = "provider" ]; then
       copy_ssh "$_ca" "$_cp" gate-open >/dev/null 2>&1 || fail_halfway "$_cn" "could not open health gate after rollback"
     else
-      edge_put_back "$_cn"
+      edge_put_back "$_cn" || fail_halfway "$_cn" "could not return copy to front proxy"
     fi
   fi
 done < "$OBS_FILE"

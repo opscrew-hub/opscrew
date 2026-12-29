@@ -70,6 +70,7 @@ import {
   knownHostLineForAddress,
   planCopiesOf,
   readCopyControlKeyOnApp,
+  removeLeftCopyKeys,
 } from "./autoscale";
 import { readDeployWorkflow } from "./deploy-workflow";
 import { follows } from "./plan-steps";
@@ -717,6 +718,10 @@ export async function applyMultiServerCrashLoop(
 
   const baseApply = input.host?.apply ?? input.services.own?.host?.apply ?? applyHostPlan;
   const apply: HostAdapterApi["apply"] = (r, p, opts) => baseApply(r, p, { ...opts, rootImage });
+  const copyShell = async (server: string) =>
+    input.host?.copyRemote !== undefined
+      ? await input.host.copyRemote(server)
+      : (await loginShell(deps, plan, server, input.services)).remote;
   const phrase = crashLoopConfirmPhrase(plan);
   const outcomes: HostPlanOutcome[] = [];
 
@@ -724,6 +729,7 @@ export async function applyMultiServerCrashLoop(
     const removePlan = cloudCrashLoopPlan(plan, appCtx);
     if (removePlan === undefined) {
       await keepCrashLoopRecord(deps, { plan, steps: [], planOnly: input.planOnly });
+      outcomes.push(...(await removeLeftCopyKeys(deps, input, copyShell, apply)));
       return outcomes;
     }
     const outcome = await approveAndApplyHostPlan(deps, {
@@ -749,14 +755,13 @@ export async function applyMultiServerCrashLoop(
       planOnly: input.planOnly,
     });
     outcomes.push(outcome);
+    if (outcome.applied || input.planOnly === true) {
+      outcomes.push(...(await removeLeftCopyKeys(deps, input, copyShell, apply)));
+    }
     return outcomes;
   }
 
   // Inspect every kept copy server for ADR 0042 D4 isolation.
-  const copyShell = async (server: string) =>
-    input.host?.copyRemote !== undefined
-      ? await input.host.copyRemote(server)
-      : (await loginShell(deps, plan, server, input.services)).remote;
   const copyRemotes = new Map<string, RemoteExec>();
   const allOtherApps = new Set<string>(appCtx.otherApps);
   let sharedWithPreviews = appCtx.sharedWithPreviews;
@@ -847,7 +852,7 @@ export async function applyMultiServerCrashLoop(
         publicKey: copyKey.publicKey,
         rollback: true,
         ...(workers !== undefined ? { workers } : {}),
-        ...(providerGate && role === "web" && workers === undefined ? { gate: true } : {}),
+        ...(providerGate && role === "web" ? { gate: true } : {}),
         ...(webAutoscale && memberAddress !== undefined
           ? {
               selfStart: {
@@ -885,18 +890,33 @@ export async function applyMultiServerCrashLoop(
   }
 
   const hostKeys: Record<string, readonly string[]> = {};
+  const sshPorts: Record<string, number> = {};
   for (const reach of input.serverReach ?? []) {
-    hostKeys[reach.name] = reach.knownHosts
+    const lines = reach.knownHosts
       .split(/\r?\n/)
       .map((line) => line.trim())
       .filter((line) => line.length > 0);
+    hostKeys[reach.name] = lines;
+    for (const line of lines) {
+      const hostField = line.split(/\s+/, 1)[0] ?? "";
+      const match = /^\[[^\]]+\]:(\d+)$/.exec(hostField);
+      if (match !== null) {
+        const port = Number(match[1]);
+        if (Number.isInteger(port) && port >= 1 && port <= 65535) {
+          sshPorts[reach.name] = port;
+          break;
+        }
+      }
+    }
   }
-  const desired = desiredCrashLoopOf(plan, { copyKeySha256: copyKey.sha256, hostKeys });
-  const hostPlan = cloudCrashLoopPlan(plan, combinedCtx, {
+  const desired = desiredCrashLoopOf(plan, { copyKeySha256: copyKey.sha256, hostKeys, sshPorts });
+  const rawHostPlan = cloudCrashLoopPlan(plan, combinedCtx, {
     copyKeySha256: copyKey.sha256,
     hostKeys,
+    sshPorts,
   });
-  if (hostPlan === undefined || desired === undefined) return outcomes;
+  if (rawHostPlan === undefined || desired === undefined) return outcomes;
+  const hostPlan = await settleHostPlan(appRemote, rawHostPlan, { rootImage });
 
   const intro = crashLoopApprovalDetails(plan);
   const outcome = await approveAndApplyHostPlan(deps, {
@@ -925,5 +945,9 @@ export async function applyMultiServerCrashLoop(
     desired,
   });
   outcomes.push(outcome);
+  const inPlace = outcome.applied || hostPlan.steps.every((step) => step.state === "in-place");
+  if (inPlace || input.planOnly === true) {
+    outcomes.push(...(await removeLeftCopyKeys(deps, input, copyShell, apply)));
+  }
   return outcomes;
 }

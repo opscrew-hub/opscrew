@@ -10,6 +10,7 @@ import {
   CONTROLLER_DECISION_BUNDLE,
   CRASH_LOOP_CREDENTIAL_DISCLOSURE,
   CRASH_LOOP_LEASE_TTL_MS,
+  CRASH_LOOP_MULTI_SCRIPT_VERSION,
   CRASH_LOOP_SCRIPT,
   CRASH_LOOP_SCRIPT_VERSION,
   CRASH_LOOP_SERVICE_TEXT,
@@ -424,7 +425,7 @@ describe("crash-loop controller files, hashes, and planning (ADR 0042 Follow-up 
   it("blocks installing when the server already runs a newer crash-loop controller version", () => {
     const newer = {
       ...installedFacts("shop", BASE_DESIRED),
-      version: CRASH_LOOP_SCRIPT_VERSION + 1,
+      version: CRASH_LOOP_MULTI_SCRIPT_VERSION + 1,
     };
     const plan = planCrashLoop({ app: "shop", desired: BASE_DESIRED, facts: newer });
     expect(plan.steps[0]?.state).toBe("blocked");
@@ -1299,5 +1300,90 @@ describe.runIf(SH_AVAILABLE)("the mark every crash-loop run leaves (T10015)", ()
     );
     expect(remove.apply).toContain("crash-loop.run");
     expect(remove.check).toContain("crash-loop.run");
+    expect(remove.check).toContain("crash-loop.known_hosts");
+  });
+
+  it("allows scaling down from multi-server (v9) to single-server (v8) and removes stale crash-loop.known_hosts (B1)", async () => {
+    const v9Facts: CrashLoopFacts = {
+      ...installedFacts(),
+      version: CRASH_LOOP_MULTI_SCRIPT_VERSION,
+    };
+    const scaleDownPlan = planCrashLoop({ app: "shop", desired: BASE_DESIRED, facts: v9Facts });
+    expect(scaleDownPlan.steps[0]?.state).toBe("change");
+
+    // A genuinely newer CLI version (v10+) is still blocked.
+    const v10Facts: CrashLoopFacts = {
+      ...installedFacts(),
+      version: CRASH_LOOP_MULTI_SCRIPT_VERSION + 1,
+    };
+    const newerPlan = planCrashLoop({ app: "shop", desired: BASE_DESIRED, facts: v10Facts });
+    expect(newerPlan.steps[0]?.state).toBe("blocked");
+
+    const step = scaleDownPlan.steps[0];
+    if (step === undefined) throw new Error("expected crash-loop step");
+    const scripts = crashLoopStepScripts(step);
+    expect(scripts.check).toContain(`MAX_VERSION='${CRASH_LOOP_MULTI_SCRIPT_VERSION}'`);
+    expect(scripts.apply).toContain(`MAX_VERSION='${CRASH_LOOP_MULTI_SCRIPT_VERSION}'`);
+
+    // Execute check, apply, verify against a simulated v9 install with a stale known_hosts file.
+    const root = await tempDir("opscrew-crash-loop-v9-to-v8-");
+    const binDir = join(root, "bin");
+    const libDir = join(root, "usr/local/lib/opscrew");
+    const systemdDir = join(root, "etc/systemd/system");
+    const ctrlDir = join(root, "srv/apps/shop/.controllers");
+    mkdirSync(binDir, { recursive: true });
+    mkdirSync(libDir, { recursive: true });
+    mkdirSync(systemdDir, { recursive: true });
+    mkdirSync(ctrlDir, { recursive: true });
+    writeFileSync(
+      join(libDir, "crash-loop.sh"),
+      `#!/bin/sh\n# opscrew-crash-loop version ${CRASH_LOOP_MULTI_SCRIPT_VERSION}\n`,
+    );
+    const staleKh = join(ctrlDir, "crash-loop.known_hosts");
+    writeFileSync(staleKh, "10.0.0.2 ssh-ed25519 AAAA_STALE\n");
+    writeShim(binDir, "systemctl", "exit 0");
+    writeShim(binDir, "docker", "exit 0");
+    writeShim(binDir, "chown", "exit 0");
+    writeShim(binDir, "install", 'for a in "$@"; do case "$a" in /*) mkdir -p "$a" ;; esac; done');
+    writeShim(
+      binDir,
+      "stat",
+      'f=""; for a in "$@"; do f="$a"; done; case "$f" in *crash-loop.sh) echo "755 root" ;; *) echo "644 root" ;; esac',
+    );
+    const rewrite = (s: string) =>
+      s
+        .replace(/^PATH=/m, `PATH=${toPosixPath(binDir)}:`)
+        .replaceAll("/usr/local/lib/opscrew", toPosixPath(libDir))
+        .replaceAll("/etc/systemd/system", toPosixPath(systemdDir))
+        .replaceAll("/srv/apps", `${toPosixPath(root)}/srv/apps`);
+
+    const checkBefore = spawnSync("sh", ["-c", rewrite(scripts.check)], { encoding: "utf8" });
+    expect([checkBefore.status, checkBefore.stdout.trim(), checkBefore.stderr]).toEqual([
+      0,
+      "state=change",
+      "",
+    ]);
+
+    const applyRun = spawnSync("sh", ["-c", rewrite(scripts.apply)], {
+      input: scripts.payload,
+      encoding: "utf8",
+    });
+    expect([applyRun.status, applyRun.stderr]).toEqual([0, ""]);
+    expect(existsSync(staleKh)).toBe(false);
+
+    const verifyRun = spawnSync("sh", ["-c", rewrite(scripts.verify)], { encoding: "utf8" });
+    expect([verifyRun.status, verifyRun.stderr]).toEqual([0, ""]);
+
+    const checkAfter = spawnSync("sh", ["-c", rewrite(scripts.check)], { encoding: "utf8" });
+    expect([checkAfter.status, checkAfter.stdout.trim(), checkAfter.stderr]).toEqual([
+      0,
+      "state=in-place",
+      "",
+    ]);
+
+    // If a stale known_hosts reappears, check reports state=change.
+    writeFileSync(staleKh, "10.0.0.2 ssh-ed25519 AAAA_STALE\n");
+    const checkStale = spawnSync("sh", ["-c", rewrite(scripts.check)], { encoding: "utf8" });
+    expect([checkStale.status, checkStale.stdout.trim()]).toEqual([0, "state=change"]);
   });
 });

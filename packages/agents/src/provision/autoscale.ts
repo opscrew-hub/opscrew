@@ -875,9 +875,14 @@ export function buildCopyKeysProbeCommand(): string {
  * one may still have a copy there to stop. A failure is said and never stops the run: the next
  * provision looks at every server again, so nothing has to be remembered.
  */
-async function removeLeftCopyKeys(
+export async function removeLeftCopyKeys(
   deps: PhaseDeps,
-  input: Parameters<typeof applyAutoscaleController>[1],
+  input: {
+    plan: DeployPlan;
+    command: string;
+    phase: PhaseName;
+    planOnly?: boolean | undefined;
+  },
   copyShell: (server: string) => Promise<RemoteExec>,
   apply: HostAdapterApi["apply"],
 ): Promise<HostPlanOutcome[]> {

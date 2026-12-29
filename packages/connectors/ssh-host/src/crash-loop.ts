@@ -1192,13 +1192,17 @@ export function crashLoopStep(
   };
 
   const title = `Crash-loop auto-rollback controller for "${app}" (${d.environment}, ${d.restartThreshold} restarts within ${d.observationWindowSeconds}s, every ${d.timerIntervalSec}s)`;
-  if (facts !== undefined && facts.version !== null && facts.version > scriptVersion) {
+  if (
+    facts !== undefined &&
+    facts.version !== null &&
+    facts.version > CRASH_LOOP_MULTI_SCRIPT_VERSION
+  ) {
     return {
       id: "crash-loop",
       title,
       state: "blocked",
       scope: "app",
-      reason: `The server already runs crash-loop controller v${facts.version}, which is newer than this OpsCrew CLI (v${scriptVersion}). Upgrade OpsCrew before updating the controller so the unit hashes match the installed bundle.`,
+      reason: `The server already runs crash-loop controller v${facts.version}, which is newer than this OpsCrew CLI (v${CRASH_LOOP_MULTI_SCRIPT_VERSION}). Upgrade OpsCrew before updating the controller so the unit hashes match the installed bundle.`,
       params,
     };
   }
@@ -1433,7 +1437,7 @@ fi`,
         scriptParams,
         `left=no
 for a in $APPS; do
-  if [ -d "/etc/systemd/system/opscrew-crash-loop@$a.service.d" ] || [ -d "/etc/systemd/system/opscrew-crash-loop@$a.timer.d" ] || [ -e "$APPS_DIR/$a/.controllers/crash-loop.json" ] || [ -e "$APPS_DIR/$a/.controllers/crash-loop.state.json" ] || [ -e "$APPS_DIR/$a/.controllers/crash-loop.alerted" ] || [ -e "$APPS_DIR/$a/.controllers/${controllerRunFile("crash-loop")}" ]; then left=yes; fi
+  if [ -d "/etc/systemd/system/opscrew-crash-loop@$a.service.d" ] || [ -d "/etc/systemd/system/opscrew-crash-loop@$a.timer.d" ] || [ -e "$APPS_DIR/$a/.controllers/crash-loop.json" ] || [ -e "$APPS_DIR/$a/.controllers/crash-loop.state.json" ] || [ -e "$APPS_DIR/$a/.controllers/crash-loop.alerted" ] || [ -e "$APPS_DIR/$a/.controllers/crash-loop.known_hosts" ] || [ -e "$APPS_DIR/$a/.controllers/${controllerRunFile("crash-loop")}" ]; then left=yes; fi
   if systemctl is-enabled --quiet "opscrew-crash-loop@$a.timer" 2>/dev/null || systemctl is-active --quiet "opscrew-crash-loop@$a.timer" 2>/dev/null; then left=yes; fi
 done
 if [ "$SHARED" = yes ]; then
@@ -1587,6 +1591,7 @@ fi`,
     TIMER_NAME: crashLoopTimer(p.app),
     NODE_IMAGE: p.nodeImage,
     VERSION: expectedVersion,
+    MAX_VERSION: CRASH_LOOP_MULTI_SCRIPT_VERSION,
     SCRIPT_SHA: hashes.script,
     BUNDLE_SHA: hashes.bundle,
     SERVICE_SHA: hashes.service,
@@ -1622,12 +1627,14 @@ cur_ver=''
 if [ -f "$SCRIPT" ] && [ ! -L "$SCRIPT" ]; then
   cur_ver=$(sed -n '2s/^# opscrew-crash-loop version \\([0-9][0-9]*\\)$/\\1/p' "$SCRIPT")
 fi
-if [ -n "$cur_ver" ] && [ "$cur_ver" -gt "$VERSION" ]; then
-  fail "Server has newer crash-loop controller v$cur_ver than this OpsCrew CLI (v$VERSION); upgrade OpsCrew first."
+if [ -n "$cur_ver" ] && [ "$cur_ver" -gt "$MAX_VERSION" ]; then
+  fail "Server has newer crash-loop controller v$cur_ver than this OpsCrew CLI (v$MAX_VERSION); upgrade OpsCrew first."
 fi
 kh_ok=yes
 if [ "$HAS_KNOWN_HOSTS" = yes ]; then
   if ! match_file "$KNOWN_HOSTS_FILE" 644 "$KNOWN_HOSTS_SHA"; then kh_ok=no; fi
+elif [ -e "$KNOWN_HOSTS_FILE" ] || [ -L "$KNOWN_HOSTS_FILE" ]; then
+  kh_ok=no
 fi
 if [ "$kh_ok" = yes ] && match_file "$SCRIPT" 755 "$SCRIPT_SHA" && match_file "$BUNDLE" 644 "$BUNDLE_SHA" && match_file "$SERVICE_UNIT" 644 "$SERVICE_SHA" && match_file "$TIMER_UNIT" 644 "$TIMER_SHA" && match_file "$DROPIN_FILE" 644 "$DROPIN_SHA" && match_file "$TIMER_DROPIN_FILE" 644 "$TIMER_DROPIN_SHA" && match_file "$RECIPE_FILE" 644 "$RECIPE_SHA" && docker image inspect "$NODE_IMAGE" >/dev/null 2>&1 && systemctl is-enabled --quiet "$TIMER_NAME" 2>/dev/null && systemctl is-active --quiet "$TIMER_NAME" 2>/dev/null; then
   echo state=in-place
@@ -1670,8 +1677,8 @@ cur_ver=''
 if [ -f "$SCRIPT" ] && [ ! -L "$SCRIPT" ]; then
   cur_ver=$(sed -n '2s/^# opscrew-crash-loop version \\([0-9][0-9]*\\)$/\\1/p' "$SCRIPT")
 fi
-if [ -n "$cur_ver" ] && [ "$cur_ver" -gt "$VERSION" ]; then
-  fail "Server has newer crash-loop controller v$cur_ver than this OpsCrew CLI (v$VERSION); upgrade OpsCrew first."
+if [ -n "$cur_ver" ] && [ "$cur_ver" -gt "$MAX_VERSION" ]; then
+  fail "Server has newer crash-loop controller v$cur_ver than this OpsCrew CLI (v$MAX_VERSION); upgrade OpsCrew first."
 fi
 install -d -m 0755 -o root -g root "$LIB_DIR" "$DROPIN_DIR" "$TIMER_DROPIN_DIR"
 install -d -m 0750 -o ${CRASH_LOOP_USER} -g ${CRASH_LOOP_USER} "$APP_DIR" "$CTRL_DIR"
@@ -1684,6 +1691,8 @@ write_b64 "$TIMER_DROPIN_FILE" 0644 "$TIMER_DROPIN_SHA" "$TIMER_DROPIN_B64"
 write_b64 "$RECIPE_FILE" 0644 "$RECIPE_SHA" "$RECIPE_B64"
 if [ "$HAS_KNOWN_HOSTS" = yes ]; then
   write_b64 "$KNOWN_HOSTS_FILE" 0644 "$KNOWN_HOSTS_SHA" "$KNOWN_HOSTS_B64"
+else
+  rm -f "$KNOWN_HOSTS_FILE"
 fi
 docker image inspect "$NODE_IMAGE" >/dev/null 2>&1 || docker pull "$NODE_IMAGE"
 ${newRunMark(CRASH_LOOP_USER)}
@@ -1703,6 +1712,8 @@ verify_file "$TIMER_DROPIN_FILE" 644 "$TIMER_DROPIN_SHA"
 verify_file "$RECIPE_FILE" 644 "$RECIPE_SHA"
 if [ "$HAS_KNOWN_HOSTS" = yes ]; then
   verify_file "$KNOWN_HOSTS_FILE" 644 "$KNOWN_HOSTS_SHA"
+else
+  [ ! -e "$KNOWN_HOSTS_FILE" ] && [ ! -L "$KNOWN_HOSTS_FILE" ] || fail "Stale $KNOWN_HOSTS_FILE still exists." 5
 fi
 docker image inspect "$NODE_IMAGE" >/dev/null 2>&1 || fail "Pinned Node image $NODE_IMAGE is not present locally." 5
 systemctl is-enabled --quiet "$TIMER_NAME" || fail "$TIMER_NAME is not enabled." 5

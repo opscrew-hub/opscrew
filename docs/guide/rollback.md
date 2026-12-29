@@ -471,7 +471,7 @@ OpsCrew can install a crash-loop rollback controller on server `app` through a h
 by its SHA-256 hash — both for a single-server app and for a [multi-server app](scaling.md) with
 kept web copies (`app.servers`), kept worker copies (`processes.workers[].servers`), and created
 servers on demand, behind either the front server's reverse proxy (`scaling.loadBalancer.kind: edge`)
-or a managed cloud load balancer (`scaling.loadBalancer.kind: provider` on Hetzner or DigitalOcean).
+or a [managed cloud load balancer](scaling.md#managed-cloud-load-balancers-optional-ha) (`scaling.loadBalancer.kind: provider`).
 A database on its own server is no obstacle.
 
 - **What it watches:** after a release passes its initial health check, the controller counts web

@@ -750,4 +750,207 @@ describe("multi-server crash-loop controller provisioning (Feature 115, T11503)"
       /^[0-9a-f]{64}$/,
     );
   });
+
+  it("settles an already-installed multi-server crash-loop plan with pinned hostKeys to in-place with zero approvals (B2)", async () => {
+    const plan = multiServerCrashLoopPlan();
+    const project = await createProject(plan);
+    const wfFile = join(project.root, plan.cicd.workflowPath);
+    mkdirSync(dirname(wfFile), { recursive: true });
+    writeFileSync(
+      wfFile,
+      `name: deploy\n# ${RELEASE_RECORD} ${KEPT_START_SCRIPT} opscrew-copy-start.sh settingsHash\n`,
+      "utf8",
+    );
+
+    const requests: ApprovalRequest[] = [];
+    const deps = await createTestPhaseDeps({
+      root: project.root,
+      approvalHandler: new ScriptedApprovalHandler((r) => {
+        requests.push(r);
+        return { approved: true, confirmation: r.confirmPhrase };
+      }),
+    });
+
+    const inPlaceRemote = (host: string) => ({
+      host,
+      run: async (cmd: string) => {
+        if (cmd.includes("opscrew-host: privilege"))
+          return { exitCode: 0, stdout: "root\n", stderr: "" };
+        return { exitCode: 0, stdout: "state=in-place\n", stderr: "" };
+      },
+    });
+    const copyKeySha = sha256Hex("ssh-ed25519 AAAA copy-key");
+    const dataIp = plan.network?.members.find((m) => m.name === "data")?.address ?? "";
+    const workerIp = plan.network?.members.find((m) => m.name === "worker1")?.address ?? "";
+
+    const outcomes = await applyMultiServerCrashLoop(deps, {
+      plan,
+      services: { remote: inPlaceRemote },
+      phase: "provision",
+      command: "opscrew provision",
+      serverReach: [
+        { name: "data", host: dataIp, knownHosts: `${dataIp} ssh-ed25519 AAAA_DATA\n` },
+        {
+          name: "worker1",
+          host: workerIp,
+          knownHosts: `${workerIp} ssh-ed25519 AAAA_WORKER1\n`,
+        },
+      ],
+      host: {
+        appRemote: async () => inPlaceRemote("app"),
+        copyRemote: async (server) => inPlaceRemote(server),
+        inspectApp: async () => cleanContext(),
+        inspectCopy: async () => ({
+          otherApps: [],
+          sharedWithPreviews: false,
+          otherAppRunner: false,
+          copyKeyMisplaced: false,
+          hasAlertPath: false,
+        }),
+        ensureCopyKey: async () => ({
+          publicKey: "ssh-ed25519 AAAA copy-key",
+          sha256: copyKeySha,
+        }),
+        apply: async () => {
+          throw new Error("must not apply when every step settled to in-place");
+        },
+      },
+    });
+
+    expect(outcomes).toHaveLength(3);
+    expect(outcomes.every((o) => o.applied === false)).toBe(true);
+    expect(requests).toEqual([]);
+  });
+
+  it("removes copy-control keys from copy servers when scaling.crashLoopRollback is removed without autoscale (B4)", async () => {
+    const installedPlan = multiServerCrashLoopPlan();
+    const removedPlan = DeployPlanSchema.parse({
+      ...installedPlan,
+      scaling: undefined,
+    });
+    const project = await createProject(removedPlan);
+    const requests: ApprovalRequest[] = [];
+    const deps = await createTestPhaseDeps({
+      root: project.root,
+      approvalHandler: new ScriptedApprovalHandler((r) => {
+        requests.push(r);
+        return { approved: true, confirmation: r.confirmPhrase };
+      }),
+    });
+
+    const appliedSteps: Array<{ host: string; id: string; params: Record<string, unknown> }> = [];
+    const copyRemote = (host: string) => ({
+      host,
+      run: async () => ({
+        exitCode: 0,
+        stdout: `copy_keys:read\ncopy_key:${removedPlan.app.name}\n`,
+        stderr: "",
+      }),
+    });
+    const appRemote = {
+      host: "app",
+      run: async () => ({ exitCode: 0, stdout: "", stderr: "" }),
+    };
+
+    const copyKeySha = sha256Hex("ssh-ed25519 AAAA copy-key");
+    const installedHostPlan = cloudCrashLoopPlan(installedPlan, cleanContext(), {
+      copyKeySha256: copyKeySha,
+    });
+    if (installedHostPlan === undefined) throw new Error("expected installed host plan");
+    const outcomes = await applyMultiServerCrashLoop(deps, {
+      plan: removedPlan,
+      services: { remote: copyRemote },
+      phase: "provision",
+      command: "opscrew provision",
+      hadCrashLoop: true,
+      host: {
+        appRemote: async () => appRemote,
+        copyRemote: async (server) => copyRemote(server),
+        inspectApp: async () =>
+          cleanContext({
+            crashLoopFacts: installedCrashLoopFacts(installedHostPlan),
+          }),
+        apply: async (r, p) => {
+          for (const step of p.steps) {
+            appliedSteps.push({ host: r.host, id: step.id, params: step.params });
+          }
+          return { applied: p.steps.map((s) => s.id), skipped: [] };
+        },
+      },
+    });
+
+    expect(outcomes).toHaveLength(3);
+    expect(appliedSteps.map((s) => `${s.host}:${s.id}:${String(s.params.remove)}`)).toEqual([
+      "app:crash-loop:true",
+      "data:copy-control:true",
+      "worker1:copy-control:true",
+    ]);
+  });
+
+  it("passes non-default sshPort from serverReach knownHosts into copiesJson (L2)", async () => {
+    const ownPlan = multiServerCrashLoopPlan();
+    const project = await createProject(ownPlan);
+    const wfFile = join(project.root, ownPlan.cicd.workflowPath);
+    mkdirSync(dirname(wfFile), { recursive: true });
+    writeFileSync(
+      wfFile,
+      `name: deploy\n# ${RELEASE_RECORD} ${KEPT_START_SCRIPT} opscrew-copy-start.sh settingsHash\n`,
+      "utf8",
+    );
+    const deps = await createTestPhaseDeps({
+      root: project.root,
+      approvalHandler: new ScriptedApprovalHandler((r) => ({
+        approved: true,
+        confirmation: r.confirmPhrase,
+      })),
+    });
+
+    const appliedSteps: Array<{ host: string; id: string; params: Record<string, unknown> }> = [];
+    const fakeRemote = (host: string) => ({
+      host,
+      run: async () => ({ exitCode: 1, stdout: "", stderr: "" }),
+    });
+    const copyKeySha = sha256Hex("ssh-ed25519 AAAA copy-key");
+    const dataIp = ownPlan.network?.members.find((m) => m.name === "data")?.address ?? "";
+
+    await applyMultiServerCrashLoop(deps, {
+      plan: ownPlan,
+      services: { remote: fakeRemote },
+      phase: "provision",
+      command: "opscrew provision",
+      serverReach: [
+        { name: "data", host: dataIp, knownHosts: `[${dataIp}]:2222 ssh-ed25519 AAAA_DATA\n` },
+      ],
+      host: {
+        appRemote: async () => fakeRemote("app"),
+        copyRemote: async (server) => fakeRemote(server),
+        inspectApp: async () => cleanContext(),
+        inspectCopy: async () => ({
+          otherApps: [],
+          sharedWithPreviews: false,
+          otherAppRunner: false,
+          copyKeyMisplaced: false,
+          hasAlertPath: false,
+        }),
+        ensureCopyKey: async () => ({
+          publicKey: "ssh-ed25519 AAAA copy-key",
+          sha256: copyKeySha,
+        }),
+        apply: async (r, p) => {
+          for (const step of p.steps) {
+            appliedSteps.push({ host: r.host, id: step.id, params: step.params });
+          }
+          return { applied: p.steps.map((s) => s.id), skipped: [] };
+        },
+      },
+    });
+
+    const appStep = appliedSteps.find((s) => s.host === "app" && s.id === "crash-loop");
+    const copies = JSON.parse(String(appStep?.params.copiesJson ?? "[]")) as Array<{
+      name: string;
+      sshPort: number;
+    }>;
+    expect(copies.find((c) => c.name === "data")?.sshPort).toBe(2222);
+    expect(copies.find((c) => c.name === "worker1")?.sshPort).toBe(22);
+  });
 });

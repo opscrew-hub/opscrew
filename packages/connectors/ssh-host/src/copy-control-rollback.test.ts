@@ -265,6 +265,7 @@ describe("opscrew-copy-control v8 rollback support (Feature 115 T11501, D2 & D4)
         { rollback: true },
         { workers: true, rollback: true },
         { gate: true, rollback: true },
+        { workers: true, gate: true, rollback: true },
       ]) {
         const res = spawnSync("sh", ["-n"], {
           input: renderCopyControlScript(opts),
@@ -491,6 +492,100 @@ describe("opscrew-copy-control v8 rollback support (Feature 115 T11501, D2 & D4)
           expect(denied.status, forbidden).not.toBe(0);
           expect(denied.stderr, forbidden).toMatch(/refused command/);
         }
+      } finally {
+        harness.dispose();
+      }
+    });
+
+    it("permits gate-open and gate-close on a --workers key line when gate and rollback are both enabled (B5)", () => {
+      const harness = new ShellHarness();
+      try {
+        setupRollbackCopyFixture(harness, {
+          workers: true,
+          gate: true,
+        });
+        const closeRes = runSh(harness, COPY_CONTROL_SCRIPT, ["shop", "--workers", "mailer"], {
+          SSH_ORIGINAL_COMMAND: "gate-close",
+        });
+        expect(closeRes.status, closeRes.stderr).toBe(0);
+        expect(JSON.parse(closeRes.stdout)).toEqual({ app: "shop", action: "gate-close" });
+        expect(harness.exists("/srv/apps/shop/.controllers/gate/out")).toBe(true);
+
+        const statusClosed = runSh(harness, COPY_CONTROL_SCRIPT, ["shop", "--workers", "mailer"], {
+          SSH_ORIGINAL_COMMAND: "status",
+        });
+        expect(statusClosed.status, statusClosed.stderr).toBe(0);
+        expect(CopyControlStatusSchema.parse(JSON.parse(statusClosed.stdout)).gate).toBe("closed");
+
+        const openRes = runSh(harness, COPY_CONTROL_SCRIPT, ["shop", "--workers", "mailer"], {
+          SSH_ORIGINAL_COMMAND: "gate-open",
+        });
+        expect(openRes.status, openRes.stderr).toBe(0);
+        expect(JSON.parse(openRes.stdout)).toEqual({ app: "shop", action: "gate-open" });
+        expect(harness.exists("/srv/apps/shop/.controllers/gate/out")).toBe(false);
+
+        const badGateArgs = runSh(harness, COPY_CONTROL_SCRIPT, ["shop", "--workers", "mailer"], {
+          SSH_ORIGINAL_COMMAND: "gate-close extra",
+        });
+        expect(badGateArgs.status).not.toBe(0);
+        expect(badGateArgs.stderr).toMatch(/refused args/);
+
+        for (const forbidden of [`start ${CURR_IMAGE}`, "stop", "stats"]) {
+          const denied = runSh(harness, COPY_CONTROL_SCRIPT, ["shop", "--workers", "mailer"], {
+            SSH_ORIGINAL_COMMAND: forbidden,
+          });
+          expect(denied.status, forbidden).not.toBe(0);
+          expect(denied.stderr, forbidden).toMatch(/refused command/);
+        }
+      } finally {
+        harness.dispose();
+      }
+    });
+
+    it("preserves .controllers/gate/out and reports state=in-place when gate=true and rollback=true without selfStart (B3)", () => {
+      const key = ed25519PublicKey();
+      const plan = planCopyControl({
+        app: "shop",
+        enabled: true,
+        publicKey: key,
+        gate: true,
+        rollback: true,
+      });
+      const step = plan.steps[0];
+      if (step === undefined) throw new Error("expected copy-control step");
+      const scripts = copyControlStepScripts(step);
+      // Must not check or remove $SS_GATE_OUT when gate is enabled.
+      expect(scripts.check).not.toContain('"$SS_GATE_OUT"');
+      expect(scripts.apply).not.toContain('"$SS_GATE_OUT"');
+
+      const harness = new ShellHarness();
+      try {
+        harness.write("/home/deploy/.ssh/authorized_keys", "");
+        harness.write("/srv/apps/shop/.controllers/gate/out", "");
+        harness.stub(
+          "getent",
+          `echo "deploy:x:1000:1000::${harness.posix("/home/deploy")}:/bin/sh"`,
+        );
+        harness.stub("systemctl", "exit 1");
+        harness.stub(
+          "stat",
+          'f=""; for a in "$@"; do f="$a"; done; case "$f" in *opscrew-copy-control) echo "0:0:755" ;; *) echo "0:0:600" ;; esac',
+        );
+        const rewrite = (s: string) =>
+          s.replace(
+            "SCRIPT_DIR='/usr/local/sbin'",
+            `SCRIPT_DIR='${harness.posix("/usr/local/sbin")}'`,
+          );
+
+        const applyRes = harness.run(rewrite(scripts.apply));
+        expect(applyRes.status, applyRes.stderr).toBe(0);
+        // Existing gate/out must be preserved so a gated-out crashing copy stays out of load.
+        expect(harness.exists("/srv/apps/shop/.controllers/gate/out")).toBe(true);
+
+        const checkRes = harness.run(rewrite(scripts.check));
+        expect(checkRes.status, checkRes.stderr).toBe(0);
+        expect(checkRes.stdout).toMatch(/^state=in-place$/m);
+        expect(harness.exists("/srv/apps/shop/.controllers/gate/out")).toBe(true);
       } finally {
         harness.dispose();
       }

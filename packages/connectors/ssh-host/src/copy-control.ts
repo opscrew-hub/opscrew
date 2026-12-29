@@ -261,14 +261,21 @@ if [ -n "$WORKERS" ]; then
 fi
 `;
 
-/** Workers command router when v8 rollback is enabled: also permits `status` and `rollback <digest>`. */
-const WORKERS_ROLLBACK_COMMAND = `worker=""
+/** Workers command router when v8 rollback is enabled: also permits `status`, `rollback <digest>`, and (when `gate` is enabled) `gate-open` / `gate-close`. */
+function workersRollbackCommand(withGate: boolean): string {
+  const allowed = withGate
+    ? '"status 1" | "rollback 2" | "gate-open 1" | "gate-close 1"'
+    : '"status 1" | "rollback 2"';
+  const badArgs = withGate
+    ? '"status "* | "rollback "* | "gate-open "* | "gate-close "*'
+    : '"status "* | "rollback "*';
+  return `worker=""
 if [ -n "$WORKERS" ]; then
   case "$cmd $#" in
     "worker-status 2" | "worker-start 2" | "worker-stop 2") worker="$2" ;;
     "worker-status "* | "worker-start "* | "worker-stop "*) refuse args 2 ;;
-    "status 1" | "rollback 2") ;;
-    "status "* | "rollback "*) refuse args 2 ;;
+    ${allowed}) ;;
+    ${badArgs}) refuse args 2 ;;
     *) refuse command 2 ;;
   esac
   if [ -n "$worker" ]; then
@@ -279,6 +286,7 @@ if [ -n "$WORKERS" ]; then
   fi
 fi
 `;
+}
 
 /** A start and a stop end with this code when a deploy or a hold is at work there. */
 export const COPY_CONTROL_BUSY_EXIT = 75;
@@ -701,7 +709,7 @@ if [ "$#" -lt 1 ] || [ "$#" -gt 2 ]; then
 fi
 
 cmd="$1"
-${w ? (r ? WORKERS_ROLLBACK_COMMAND : WORKERS_COMMAND) : ""}${cmdAllow}
+${w ? (r ? workersRollbackCommand(g) : WORKERS_COMMAND) : ""}${cmdAllow}
 
 valid_hex64() {
   case "$1" in
@@ -1506,6 +1514,10 @@ read_others() {
     others=$(grep -vE "$KEY_RE" "$1") || [ $? -eq 1 ] || fail "OpsCrew could not read $1, so it changed nothing."
   fi
 }`;
+  const gateOutCheck = forGate ? "" : '[ -e "$SS_GATE_OUT" ] || ';
+  const gateOutRemove = forGate
+    ? ""
+    : '  if [ -e "$SS_GATE_OUT" ] && [ ! -L "$SS_GATE_OUT" ]; then rm -f "$SS_GATE_OUT"; fi\n';
   const ssCheck =
     selfStart !== undefined
       ? `
@@ -1515,7 +1527,7 @@ if [ -f "$SS_SCRIPT" ] && [ ! -L "$SS_SCRIPT" ] && [ "$(sha256sum "$SS_SCRIPT" |
 fi`
       : `
 ss_ok=yes
-if [ -d "$SS_DROPIN_DIR" ] || [ -e "$SS_GATE_OUT" ] || [ -e "$SS_SELF_STARTED" ]; then
+if [ -d "$SS_DROPIN_DIR" ] || ${gateOutCheck}[ -e "$SS_SELF_STARTED" ]; then
   ss_ok=no
 fi
 if systemctl is-enabled --quiet "$SS_TIMER_NAME" 2>/dev/null || systemctl is-active --quiet "$SS_TIMER_NAME" 2>/dev/null; then
@@ -1541,13 +1553,12 @@ fi
 systemctl daemon-reload
 systemctl enable --now "$SS_TIMER_NAME"`
       : `
-# Remove any leftover fail-open self-start timer when switching away from a provider load balancer (B3).
-if [ -d "$SS_DROPIN_DIR" ] || [ -e "$SS_GATE_OUT" ] || [ -e "$SS_SELF_STARTED" ] || systemctl is-enabled --quiet "$SS_TIMER_NAME" 2>/dev/null || systemctl is-active --quiet "$SS_TIMER_NAME" 2>/dev/null; then
+# Remove any leftover fail-open self-start timer when selfStart is not configured (keep gate/out when gate is enabled).
+if [ -d "$SS_DROPIN_DIR" ] || ${gateOutCheck}[ -e "$SS_SELF_STARTED" ] || systemctl is-enabled --quiet "$SS_TIMER_NAME" 2>/dev/null || systemctl is-active --quiet "$SS_TIMER_NAME" 2>/dev/null; then
   systemctl disable --now --quiet "$SS_TIMER_NAME" 2>/dev/null || true
   systemctl stop "$SS_SERVICE_NAME" 2>/dev/null || true
   rm -rf "$SS_DROPIN_DIR"
-  if [ -e "$SS_GATE_OUT" ] && [ ! -L "$SS_GATE_OUT" ]; then rm -f "$SS_GATE_OUT"; fi
-  if [ -e "$SS_SELF_STARTED" ] && [ ! -L "$SS_SELF_STARTED" ]; then rm -f "$SS_SELF_STARTED"; fi
+${gateOutRemove}  if [ -e "$SS_SELF_STARTED" ] && [ ! -L "$SS_SELF_STARTED" ]; then rm -f "$SS_SELF_STARTED"; fi
   _other_ss=no
   for _d in /etc/systemd/system/opscrew-copy-self-start@*.service.d; do
     if [ -d "$_d" ]; then _other_ss=yes; break; fi
