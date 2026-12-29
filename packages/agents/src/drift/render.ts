@@ -63,6 +63,14 @@ export function driftNextSteps(
           `to keep a change made in Portainer or in the Cloudflare dashboard, update ${file} to match before you provision again.`,
         ];
   }
+  if (report.provider === "kubernetes") {
+    return report.clean
+      ? [`nothing to do; ${again} after changes in the cluster or to ${file}.`]
+      : [
+          `to reconcile the namespace with ${file}, run ${provision} (it shows the Kubernetes plan and its hash before changing anything).`,
+          `to keep a manual cluster change, update ${file} to match before running ${provision}.`,
+        ];
+  }
   if (report.provider === "localhost") {
     return report.clean
       ? [`nothing to do; ${again} after changes to the stack on this computer.`]
@@ -178,6 +186,7 @@ export function renderDriftReport(
   const { drift, pending, foreignDnsRecords: foreign } = report;
   const portainer = report.provider === "portainer";
   const local = report.provider === "localhost";
+  const kubernetes = report.provider === "kubernetes";
   // The user's Portainer, like their own server and a site without one, has only Cloudflare's
   // dashboard as a console.
   const cloud =
@@ -185,6 +194,7 @@ export function renderDriftReport(
     report.provider === "portainer" ||
     report.provider === "localhost" ||
     report.provider === "hosting" ||
+    report.provider === "kubernetes" ||
     isServerlessProvider(report.provider)
       ? undefined
       : consoleName(report.provider);
@@ -194,6 +204,12 @@ export function renderDriftReport(
   const rules = report.cloudflareRules ?? [];
   const site = report.site ?? [];
   const hosting = report.hosting ?? [];
+  const k8s = report.kubernetes;
+  const k8sProblems =
+    (k8s?.diffs.length ?? 0) +
+    (k8s?.conflicts.length ?? 0) +
+    (k8s?.orphans.length ?? 0) +
+    (k8s?.gitOpsConflicts.length ?? 0);
   const workflowFindings = report.workflows?.findings ?? [];
   const workflowNote =
     report.workflows?.status === "not-checked"
@@ -220,6 +236,7 @@ export function renderDriftReport(
     rules.length === 0 &&
     site.length === 0 &&
     hosting.length === 0 &&
+    k8sProblems === 0 &&
     workflowFindings.length === 0 &&
     report.uncommittedPlan === undefined
   ) {
@@ -232,11 +249,13 @@ export function renderDriftReport(
             ? "The deployment matches the plan: the GitHub Pages site, its DNS records, the state and the infrastructure code all agree."
             : local
               ? "The deployment matches the plan: the stack on this computer is as OpsCrew set it up, and the generated files agree."
-              : portainer
-                ? "The deployment matches the plan: OpsCrew's stacks in your Portainer, the deploy branch, the Cloudflare resources, the state, the infrastructure code and the generated files all agree."
-                : ownServer
-                  ? "The deployment matches the plan: your server is set up as OpsCrew left it, and the Cloudflare resources, the state, the infrastructure code and the generated files all agree."
-                  : "The deployment matches the plan: the live infrastructure, the state, the infrastructure code and the generated files all agree.",
+              : kubernetes
+                ? `The deployment matches the plan: Kubernetes namespace "${k8s?.namespace ?? ""}" and the generated manifests agree.${(k8s?.preservedCiImages.length ?? 0) > 0 ? ` (${k8s?.preservedCiImages.length} opscrew-ci image digest${k8s?.preservedCiImages.length === 1 ? "" : "s"} preserved)` : ""}`
+                : portainer
+                  ? "The deployment matches the plan: OpsCrew's stacks in your Portainer, the deploy branch, the Cloudflare resources, the state, the infrastructure code and the generated files all agree."
+                  : ownServer
+                    ? "The deployment matches the plan: your server is set up as OpsCrew left it, and the Cloudflare resources, the state, the infrastructure code and the generated files all agree."
+                    : "The deployment matches the plan: the live infrastructure, the state, the infrastructure code and the generated files all agree.",
       ...(workflowNote !== undefined ? [workflowNote] : []),
       ...notes,
     );
@@ -290,6 +309,29 @@ export function renderDriftReport(
       `The hosting account or GitHub differs from what OpsCrew made there (${hosting.length}):`,
     );
     for (const item of hosting) lines.push(`  ~ ${item.title}`, `      ${item.detail}`);
+    lines.push("");
+  }
+
+  if (k8s !== undefined && k8sProblems > 0) {
+    lines.push(`Kubernetes namespace "${k8s.namespace}" differs from the plan:`);
+    for (const gitops of k8s.gitOpsConflicts) {
+      lines.push(
+        `  ! GitOps conflict (${gitops.controller}) on ${gitops.resource}: ${gitops.markers.join(", ")}`,
+      );
+    }
+    for (const diff of k8s.diffs) {
+      lines.push(
+        `  ~ ${diff.change} ${diff.kind}/${diff.name}${diff.changedPaths.length > 0 ? ` (${diff.changedPaths.join(", ")})` : ""}`,
+      );
+    }
+    for (const conflict of k8s.conflicts) {
+      lines.push(
+        `  ! Field-manager conflict on ${conflict.kind}/${conflict.name}${conflict.fields.length > 0 ? ` (${conflict.fields.join(", ")})` : ""}: ${conflict.message}`,
+      );
+    }
+    for (const orphan of k8s.orphans) {
+      lines.push(`  - Orphaned OpsCrew resource: ${orphan.kind}/${orphan.name}`);
+    }
     lines.push("");
   }
 

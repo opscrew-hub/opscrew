@@ -45,6 +45,7 @@ import { readOriginRenewal } from "./origin-renewal";
  * target or a managed cloud (the host gets them).
  */
 export function proxyCertificateHosts(plan: DeployPlan): string[] {
+  if (plan.target.provider === "kubernetes") return [];
   if (isServerlessProvider(plan.target.provider)) return [];
   if (isManagedCloudTarget(plan.target) && !isCloudHost(plan)) return [];
   if (plan.dns.proxied || tunnelMode(plan)) return [];
@@ -260,6 +261,13 @@ export async function tlsStatusReport(
 
 /** The server's proxy, as the plan has it (provision keeps the server's the same). */
 function proxyLine(plan: DeployPlan): string {
+  if (plan.target.provider === "kubernetes") {
+    return plan.target.tunnel === "cloudflare"
+      ? "Proxy: in-namespace cloudflared tunnel"
+      : plan.target.ingressClassName !== undefined
+        ? `Proxy: Kubernetes Ingress (class "${plan.target.ingressClassName}")`
+        : "Proxy: Kubernetes Ingress (cluster default class)";
+  }
   if (plan.target.provider === "portainer") {
     const { mode } = plan.target.web;
     return mode === "caddy"

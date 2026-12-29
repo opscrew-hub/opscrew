@@ -54,7 +54,14 @@ import { isSwarmPlan, presentSwarmParts } from "./parts";
 /** The fakes `logs` takes in tests. */
 export type LogServices = Pick<
   ProvisionServices,
-  "remote" | "own" | "portainer" | "sleep" | "cloudflare" | "sharedCloudflare" | "engine"
+  | "remote"
+  | "own"
+  | "portainer"
+  | "sleep"
+  | "cloudflare"
+  | "sharedCloudflare"
+  | "engine"
+  | "kubernetes"
 >;
 
 /** The containers (or Swarm service) of one part of the app: its Compose project / stack and service. */

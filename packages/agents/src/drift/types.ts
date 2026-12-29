@@ -85,6 +85,23 @@ export interface PortainerDrift {
   differences: PortainerDifference[];
 }
 
+/** The Kubernetes namespace part of a drift report (Feature 111, FR-11109). */
+export interface KubernetesDrift {
+  namespace: string;
+  clusterServer: string;
+  diffs: Array<{ kind: string; name: string; change: string; changedPaths: string[] }>;
+  conflicts: Array<{ kind: string; name: string; fields: string[]; message: string }>;
+  orphans: Array<{ kind: string; name: string }>;
+  preservedCiImages: Array<{
+    kind: string;
+    name: string;
+    containerName: string;
+    liveImage?: string;
+  }>;
+  gitOpsConflicts: Array<{ controller: string; resource: string; markers: string[] }>;
+  warnings: string[];
+}
+
 export interface DriftOptions {
   /** Overrides `plan.infra.engine`. */
   engine?: EnginePreference;
@@ -160,6 +177,8 @@ export interface DriftReport {
   site?: SiteDifference[];
   /** An app on a hosting account: how the account and GitHub differ from OpsCrew's record. */
   hosting?: HostingDifference[];
+  /** An existing Kubernetes cluster: SSA dry-run diffs, conflicts, orphans, CI images, and GitOps markers. */
+  kubernetes?: KubernetesDrift;
   /**
    * Marked workflows checked at the deploy branch's tip on GitHub (FR-6105): mismatches or why
    * they were not checked. Absent when every marked workflow matches or none is marked.
@@ -182,7 +201,8 @@ export interface DriftReport {
     | "portainer"
     | "localhost"
     | ServerlessProvider
-    | "hosting";
+    | "hosting"
+    | "kubernetes";
   /**
    * Plain-English remarks about the check itself, for example that the provider schemas could
    * not be read, so values the cloud maintains itself may show as drift. Absent when there are none.

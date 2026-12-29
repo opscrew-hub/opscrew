@@ -53,6 +53,7 @@ export {
   parseGameMigrateAttemptsOutput,
   renderReadGameMigrateAttemptsScript,
 } from "./game-migrate";
+export { formatKubernetesStatusLines, kubernetesStatusReport } from "./kubernetes";
 export { renewalStatusReport } from "./renewals";
 export {
   type ContainerReading,

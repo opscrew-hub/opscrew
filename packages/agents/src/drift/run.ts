@@ -44,6 +44,7 @@ import {
   inspectState,
   storageDrift,
 } from "./infra";
+import { kubernetesDrift } from "./kubernetes";
 import { linuxGsmDrift } from "./linuxgsm";
 import { mailServerDrift } from "./mail-server";
 import { monitoringDrift } from "./monitoring";
@@ -134,6 +135,7 @@ async function driftOf(
     throw nothingDeployed();
   }
   if (plan.target.provider === "portainer") return portainerDrift(deps, plan, options);
+  if (plan.target.provider === "kubernetes") return kubernetesDrift(deps, plan, options);
   if (swarm) return ownSwarmDrift(deps, plan, options);
   if (plan.target.provider === "localhost") return localDrift(deps, plan);
   if (plan.target.provider === "hosting") {
