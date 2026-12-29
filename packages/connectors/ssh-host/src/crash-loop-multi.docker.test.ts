@@ -47,13 +47,15 @@ import { existsSync, readFileSync, writeFileSync } from "node:fs";
 
 const mode = process.argv[2]; // "edge" | "provider"
 const root = process.argv[3];
+const appDir = "/srv/apps/shop";
+const web2Dir = root + "/roots/web-2/shop";
 
-const appState = () => readFileSync(root + "/app/.env", "utf8").trim().replace(/^APP_IMAGE=/, "");
-const web2State = () => readFileSync(root + "/web-2/.env", "utf8").trim().replace(/^APP_IMAGE=/, "");
-const appGateClosed = () => existsSync(root + "/app/.controllers/gate/out");
-const web2GateClosed = () => existsSync(root + "/web-2/.controllers/gate/out");
+const appState = () => readFileSync(appDir + "/.env", "utf8").trim().replace(/^APP_IMAGE=/, "");
+const web2State = () => readFileSync(web2Dir + "/.env", "utf8").trim().replace(/^APP_IMAGE=/, "");
+const appGateClosed = () => existsSync(appDir + "/.controllers/gate/out");
+const web2GateClosed = () => existsSync(web2Dir + "/.controllers/gate/out");
 const activeCopies = () => {
-  const f = root + "/app/.controllers/active-copies";
+  const f = appDir + "/.controllers/active-copies";
   if (!existsSync(f)) return ["web-2"];
   return readFileSync(f, "utf8").split("\\n").map((s) => s.trim()).filter(Boolean);
 };
@@ -143,37 +145,41 @@ apt-get update -qq >/dev/null
 apt-get install -y -qq --no-install-recommends curl nodejs >/dev/null 2>&1
 
 ROOT=/work
-mkdir -p "$ROOT/bin" "$ROOT/app/.controllers" "$ROOT/web-2/.controllers" "$ROOT/worker-1/.controllers"
+APP_DIR=/srv/apps/shop
+WEB2_DIR="$ROOT/roots/web-2/shop"
+WORKER1_DIR="$ROOT/roots/worker-1/shop"
+mkdir -p "$ROOT/bin" "$APP_DIR/.controllers" "$WEB2_DIR/.controllers" "$WORKER1_DIR/.controllers"
 
 NOW_SEC=$(date -u +%s)
 NOW_ISO=$(date -u +%Y-%m-%dT%H:%M:%SZ)
 FIN_MS=$(( (NOW_SEC - 30) * 1000 ))
 
-for s in app web-2 worker-1; do
-  printf '%s' ${JSON.stringify(appEnv)} > "$ROOT/$s/app.env"
-  printf 'services:\\n  app:\\n    image: x\\n' > "$ROOT/$s/compose.yaml"
-  printf 'APP_IMAGE=${CURR}\\n' > "$ROOT/$s/.env"
-  printf 'APP_IMAGE=${PREV}\\n' > "$ROOT/$s/.env.previous"
-  printf '{"digest":"${CURR}","finishedAt":"%s","finishedAtMs":%s,"outcome":"finished","releaseCommandRan":false,"migrationRecord":%s,"settingsHash":"${setHash}"}\\n' "$NOW_ISO" "$FIN_MS" "$( [ "$s" = app ] && echo '"${MIG}"' || echo null )" > "$ROOT/$s/.release"
-  printf '{"digest":"${PREV}","finishedAt":"%s","finishedAtMs":%s,"outcome":"finished","releaseCommandRan":false,"migrationRecord":%s,"settingsHash":"${setHash}"}\\n' "$NOW_ISO" "$((FIN_MS - 3600000))" "$( [ "$s" = app ] && echo '"${MIG}"' || echo null )" > "$ROOT/$s/.release.previous"
-  cat > "$ROOT/$s/.controllers/start.sh" <<'EOF'
+for d in "$APP_DIR" "$WEB2_DIR" "$WORKER1_DIR"; do
+  printf '%s' ${JSON.stringify(appEnv)} > "$d/app.env"
+  printf 'services:\\n  app:\\n    image: x\\n' > "$d/compose.yaml"
+  printf 'APP_IMAGE=${CURR}\\n' > "$d/.env"
+  printf 'APP_IMAGE=${PREV}\\n' > "$d/.env.previous"
+  printf '{"digest":"${CURR}","finishedAt":"%s","finishedAtMs":%s,"outcome":"finished","releaseCommandRan":false,"migrationRecord":%s,"settingsHash":"${setHash}"}\\n' "$NOW_ISO" "$FIN_MS" "$( [ "$d" = "$APP_DIR" ] && echo '"${MIG}"' || echo null )" > "$d/.release"
+  printf '{"digest":"${PREV}","finishedAt":"%s","finishedAtMs":%s,"outcome":"finished","releaseCommandRan":false,"migrationRecord":%s,"settingsHash":"${setHash}"}\\n' "$NOW_ISO" "$((FIN_MS - 3600000))" "$( [ "$d" = "$APP_DIR" ] && echo '"${MIG}"' || echo null )" > "$d/.release.previous"
+  cat > "$d/.controllers/start.sh" <<'EOF'
 #!/bin/sh
+cd "$(dirname "$0")/.."
 if [ "\${1:-}" = upstreams ]; then exit 0; fi
 sleep 0.15
-printf 'APP_IMAGE=%s\\n' "$1" > .env
+printf 'APP_IMAGE=%s\\n' "$1" > .env.tmp
+mv -f .env.tmp .env
 NOW_SEC=$(date -u +%s)
 NOW_ISO=$(date -u +%Y-%m-%dT%H:%M:%SZ)
-printf '{"digest":"%s","finishedAt":"%s","finishedAtMs":%s,"outcome":"finished","releaseCommandRan":false,"migrationRecord":null,"settingsHash":"${setHash}"}\\n' "$1" "$NOW_ISO" "\${NOW_SEC}000" > .release
+printf '{"digest":"%s","finishedAt":"%s","finishedAtMs":%s,"outcome":"finished","releaseCommandRan":false,"migrationRecord":null,"settingsHash":"${setHash}"}\\n' "$1" "$NOW_ISO" "\${NOW_SEC}000" > .release.tmp
+mv -f .release.tmp .release
 exit 0
 EOF
-  chmod 0700 "$ROOT/$s/.controllers/start.sh"
+  chmod 0700 "$d/.controllers/start.sh"
 done
 
-cp /t/recipe.json "$ROOT/app/.controllers/crash-loop.json"
-printf 'fake-key\\n' > "$ROOT/app/.controllers/copy-control.key"
-printf '10.200.4.2 ssh-ed25519 AAAA\\n10.200.4.3 ssh-ed25519 BBBB\\n' > "$ROOT/app/.controllers/crash-loop.known_hosts"
-mkdir -p /srv/apps
-ln -s "$ROOT/app" /srv/apps/shop
+cp /t/recipe.json "$APP_DIR/.controllers/crash-loop.json"
+printf 'fake-key\\n' > "$APP_DIR/.controllers/copy-control.key"
+printf '10.200.4.2 ssh-ed25519 AAAA\\n10.200.4.3 ssh-ed25519 BBBB\\n' > "$APP_DIR/.controllers/crash-loop.known_hosts"
 
 # Fake docker on PATH that delegates decision container to node /t/decision.mjs and reports restarts.
 cat > "$ROOT/bin/docker" <<'EOF'
@@ -190,10 +196,12 @@ case "$1" in
     if [ "$1" = ps ]; then [ "$SERVER" = worker-1 ] || echo "cid-$SERVER"; fi ;;
   inspect)
     case "$*" in
-      *Config.Image*) echo "${CURR} true 0" ;;
+      *Config.Image*)
+        cur=$(sed -n 's/^APP_IMAGE=//p' "/srv/apps/shop/.env")
+        echo "\${cur:-${CURR}} true 0" ;;
       *RestartCount*)
         if [ "$SERVER" = web-2 ]; then
-          cur=$(sed -n 's/^APP_IMAGE=//p' "/work/web-2/.env")
+          cur=$(sed -n 's/^APP_IMAGE=//p' "/work/roots/web-2/shop/.env")
           if [ "$cur" = "${CURR}" ]; then echo "true running 4"; else echo "true running 0"; fi
         else echo "false missing 0"; fi ;;
     esac ;;
@@ -203,12 +211,9 @@ esac
 EOF
 chmod 0755 "$ROOT/bin/docker"
 
-# Fake ssh on PATH that invokes the REAL copy-control.sh rooted at each copy server!
+# Fake ssh on PATH that invokes the REAL copy-control.sh rooted at each copy server's real directory.
 sed 's|APPS_DIR="/srv/apps"|APPS_DIR="\${OPSCREW_COPY_ROOT:-/srv/apps}"|g' /t/copy-control.sh > "$ROOT/copy-control.sh"
 chmod 0755 "$ROOT/copy-control.sh"
-mkdir -p "$ROOT/roots/web-2" "$ROOT/roots/worker-1"
-ln -s "$ROOT/web-2" "$ROOT/roots/web-2/shop"
-ln -s "$ROOT/worker-1" "$ROOT/roots/worker-1/shop"
 
 cat > "$ROOT/bin/ssh" <<'EOF'
 #!/bin/sh
@@ -255,10 +260,10 @@ touch "$ROOT/stop.probes"
 wait "$PROBE_PID" || true
 kill "$BAL_PID" 2>/dev/null || true
 
-echo "APP_ENV=$(cat "$ROOT/app/.env")"
-echo "WEB2_ENV=$(cat "$ROOT/web-2/.env")"
-echo "WORKER1_ENV=$(cat "$ROOT/worker-1/.env")"
-echo "PAUSED=$([ -f "$ROOT/app/.controllers/paused" ] && echo yes || echo no)"
+echo "APP_ENV=$(cat "$APP_DIR/.env")"
+echo "WEB2_ENV=$(cat "$WEB2_DIR/.env")"
+echo "WORKER1_ENV=$(cat "$WORKER1_DIR/.env")"
+echo "PAUSED=$([ -f "$APP_DIR/.controllers/paused" ] && echo yes || echo no)"
 echo "PROBES_TOTAL=$(wc -l < "$ROOT/probes.log")"
 echo "PROBES_BAD=$(grep -cv '^200$' "$ROOT/probes.log" || true)"
 `;
