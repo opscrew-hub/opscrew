@@ -14,6 +14,7 @@ import {
   type DeployPlan,
   type EdgeProviderId,
   hasCloudFront,
+  hasPublicAdminPorts,
   isCloudHostTarget,
   isHostingTarget,
   isManagedCloudTarget,
@@ -26,7 +27,7 @@ import { IMAGES } from "../pins";
 import { trustsCompactEdgeRealIp, usesCloudflare } from "../predicates";
 import { notOnServer, wrongTarget } from "../providers";
 import { memoryLimit } from "../runtime/components";
-import { privateAddress } from "../runtime/network";
+import { hasPublicNativeAdminPage, privateAddress } from "../runtime/network";
 import { CATCH_ALL_SITES, composeLiteral, hardened, shellQuote } from "../runtime/services";
 import { artefactsFolder, runtimeDir } from "../runtime-dir";
 import {
@@ -37,6 +38,13 @@ import {
   webFilterMode,
 } from "../tunnel";
 import type { RenderedFile } from "../types";
+import {
+  appProxyAlias,
+  appProxyUpstream,
+  EDGE_HOST_GATEWAY,
+  EDGE_HOST_NETWORK,
+  EDGE_HOST_SUBNET,
+} from "./host-network";
 import { UNLOCKED_EDGE_MOUNT } from "./locked";
 import {
   ACME_WEBROOT,
@@ -114,6 +122,8 @@ export {
   type SharedOriginHeader,
 } from "./origin-token";
 
+export { appProxyAlias, appProxyUpstream, EDGE_HOST_GATEWAY, EDGE_HOST_NETWORK, EDGE_HOST_SUBNET };
+
 /** The edge's Compose project, and the external network the edge and every app's web service join. */
 export const EDGE_PROJECT = "opscrew-edge";
 
@@ -155,19 +165,6 @@ export const EDGE_UPSTREAM = "kamal-proxy:80";
  * with `/srv/edge`'s legacy shared `kamal-proxy` during the `0.2.12` -> `0.2.13` transition.
  */
 export const APP_KAMAL_PROXY_SERVICE = "app-proxy";
-
-/**
- * The per-app kamal-proxy's DNS alias on `opscrew-edge`: `<app>-kamal-proxy`. Only this container
- * bridges the app's private `internal` network and `opscrew-edge` (049).
- */
-export function appProxyAlias(app: string): string {
-  return `${app}-kamal-proxy`;
-}
-
-/** The per-app kamal-proxy upstream address on `opscrew-edge`: `<app>-kamal-proxy:80` (049). */
-export function appProxyUpstream(app: string): string {
-  return `${appProxyAlias(app)}:80`;
-}
 
 /**
  * Private WireGuard port on which a web copy server's `app-proxy` listens for requests from the
@@ -538,6 +535,7 @@ function caddyEdge(plan: DeployPlan, ranges: readonly string[]) {
     : "cloudflare";
   const main = caddyfile(local ? [] : ranges, local, edgeId);
   const dnsModule = caddyDnsModule(plan);
+  const nativeAdmin = hasPublicNativeAdminPage(plan);
   return {
     services: {
       caddy: {
@@ -564,7 +562,7 @@ function caddyEdge(plan: DeployPlan, ranges: readonly string[]) {
         labels: { "dev.opscrew.caddyfile-sha256": sha256Hex(main) },
         depends_on: ["kamal-proxy"],
         ...hardened(),
-        networks: [EDGE_PROJECT],
+        networks: nativeAdmin ? [EDGE_PROJECT, EDGE_HOST_NETWORK] : [EDGE_PROJECT],
       },
     },
     configs: { caddyfile: { content: composeLiteral(main) } },
@@ -586,6 +584,7 @@ const DEPLOY_USER =
  */
 function nginxEdge(plan: DeployPlan) {
   const certbot = plan.target.provider !== "localhost";
+  const nativeAdmin = hasPublicNativeAdminPage(plan);
   return {
     services: {
       nginx: {
@@ -608,7 +607,7 @@ function nginxEdge(plan: DeployPlan) {
         labels: { "dev.opscrew.nginx-conf-sha256": sha256Hex(NGINX_CONF) },
         depends_on: ["kamal-proxy"],
         ...hardened({ noCapabilities: true }),
-        networks: [EDGE_PROJECT],
+        networks: nativeAdmin ? [EDGE_PROJECT, EDGE_HOST_NETWORK] : [EDGE_PROJECT],
       },
       ...(certbot ? { certbot: certbotService() } : {}),
     },
@@ -673,6 +672,7 @@ function openlitespeedEdge(plan: DeployPlan, ranges: readonly string[]) {
     "openlitespeed-check": { target: OPENLITESPEED_INPUT.check, content: OPENLITESPEED_CHECK },
     "openlitespeed-reload": { target: OPENLITESPEED_INPUT.reload, content: OPENLITESPEED_RELOAD },
   };
+  const nativeAdmin = hasPublicNativeAdminPage(plan);
   return {
     services: {
       openlitespeed: {
@@ -701,7 +701,7 @@ function openlitespeedEdge(plan: DeployPlan, ranges: readonly string[]) {
         depends_on: ["kamal-proxy"],
         ...hardened({ noCapabilities: true }),
         cap_add: OPENLITESPEED_CAPABILITIES,
-        networks: [EDGE_PROJECT],
+        networks: nativeAdmin ? [EDGE_PROJECT, EDGE_HOST_NETWORK] : [EDGE_PROJECT],
       },
       ...(certbot ? { certbot: certbotService() } : {}),
     },
@@ -763,7 +763,11 @@ export function renderEdgeCompose(
   // real-IP header; keep compact-CIDR ranges only for compact-CIDR edges and Cloudflare hosts
   // sharing a server with Cloudflare previews.
   const trustedRanges =
-    trustsCompactEdgeRealIp(plan) || usesCloudflare(plan) ? cloudflareRanges : [];
+    trustsCompactEdgeRealIp(plan) ||
+    usesCloudflare(plan) ||
+    (hasPublicAdminPorts(plan) && plan.dns.provider === "cloudflare")
+      ? cloudflareRanges
+      : [];
   const front =
     proxy === "caddy"
       ? caddyEdge(plan, trustedRanges)
@@ -785,7 +789,10 @@ export function renderEdgeCompose(
       ...front.services,
     },
     configs: front.configs,
-    networks: { [EDGE_PROJECT]: { external: true } },
+    networks: {
+      [EDGE_PROJECT]: { external: true },
+      ...(hasPublicNativeAdminPage(plan) ? { [EDGE_HOST_NETWORK]: { external: true } } : {}),
+    },
     volumes: { ...front.volumes, "kamal-proxy-config": {} },
   };
   return {

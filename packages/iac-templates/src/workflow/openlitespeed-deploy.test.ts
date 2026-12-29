@@ -144,6 +144,10 @@ describe("the deploy on the OpenLiteSpeed edge", () => {
       [
         `  proxy="$(sed -n 's/^x-opscrew-edge-proxy: //p' "$EDGE_DIR"/compose.yaml 2> /dev/null || true)"`,
         `  case "$proxy" in caddy) from='Caddy' ;; nginx) from='nginx' ;; *) from="$proxy" ;; esac`,
+      ].join("\n"),
+    );
+    expect(part).toContain(
+      [
         "  rm -f .edge.previous",
         '  if [ -n "$proxy" ] && [ "$proxy" != openlitespeed ]; then',
         "    printf '::notice::OpsCrew switches this server'\\''s proxy from %s to OpenLiteSpeed (target.edge in opscrew/plan.yaml). kamal-proxy and the apps keep running; the sites stop for a few seconds while OpenLiteSpeed starts, and hostnames not proxied by Cloudflare have no HTTPS for under a minute while certbot gets their certificates.\\n' \"$from\"",

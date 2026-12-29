@@ -239,6 +239,27 @@ describe("keptEdits: adminPorts (feature 120)", () => {
     ]);
   });
 
+  it("keeps public admin page settings (hostname and gate) across re-designs (wave 2)", () => {
+    const publicPages = [
+      {
+        name: "dashboard",
+        port: 8080,
+        public: {
+          hostname: "admin.example.com",
+          cloudflareAccess: { allowedEmails: ["ops@example.com"] },
+        },
+      },
+    ];
+    const base = plan();
+    const own: DeployPlan = {
+      ...base,
+      adminPorts: publicPages,
+      deploy: { ...base.deploy, strategy: "recreate" },
+    };
+    const { plan: kept } = keptEdits(plan(), own, undefined);
+    expect(kept.adminPorts).toEqual(publicPages);
+  });
+
   it("leaves the deploy strategy as it was for a companion's page", () => {
     const own = {
       ...withPages(),

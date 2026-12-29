@@ -11,7 +11,7 @@
  */
 import { listText, upperFirst } from "@opscrew/core";
 import { z } from "zod";
-import { UFW_ADMIN_PAGE_COMMENT } from "./constants";
+import { UFW_ADMIN_EDGE_COMMENT_PREFIX, UFW_ADMIN_PAGE_COMMENT } from "./constants";
 import type { HostFacts } from "./facts";
 import { type HostFindings, hostFindings } from "./findings";
 import { NetworkInterfaceSchema } from "./network";
@@ -60,6 +60,14 @@ function adminPageInterface({
 }: HostFacts["firewall"]["ufwRules"][number]): string | undefined {
   if (comment !== UFW_ADMIN_PAGE_COMMENT) return undefined;
   return /^allow in on (wg-opscrew\d+) from /.exec(rule)?.[1];
+}
+
+/** True when `rule` is OpsCrew's own edge-bridge rule (scoped to a non-wildcard subnet, never `any`). */
+function isAdminEdgeRule({ rule, comment }: HostFacts["firewall"]["ufwRules"][number]): boolean {
+  if (typeof comment !== "string" || !comment.startsWith(UFW_ADMIN_EDGE_COMMENT_PREFIX)) {
+    return false;
+  }
+  return /^allow from (?!any\b|0\.0\.0\.0\/0\b|::\/0\b)\S+ to any port \d+ proto tcp$/.test(rule);
 }
 
 /** `the admin page dashboard (TCP port 8080)`, for each page of `rules`. */
@@ -143,7 +151,12 @@ function pagesExposed(
     return findings.adminPageUfwAllows(pages);
   }
   const others = ufwRules
-    .filter((rule) => adminPageInterface(rule) === undefined && !/ in on lo(?: |$)/.test(rule.rule))
+    .filter(
+      (rule) =>
+        adminPageInterface(rule) === undefined &&
+        !isAdminEdgeRule(rule) &&
+        !/ in on lo(?: |$)/.test(rule.rule),
+    )
     .map(({ rule }) => rule);
   const open = others.filter((rule) =>
     rules.some(({ port }) => ufwRuleCovers(rule, port, "tcp").covers),

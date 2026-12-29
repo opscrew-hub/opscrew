@@ -354,6 +354,21 @@ export interface OpenLiteSpeedSite {
   basicAuth?: BasicAuthSite | undefined;
   /** The app whose page this site shows while `opscrew maintenance on` keeps it closed (107). */
   closedApp?: string | undefined;
+  /**
+   * App name whose certbot certificate / origin TLS folder this virtual host reads (defaults to
+   * `app`; used by per-admin-page virtual hosts sharing the app's certificate, feature 120 wave 2).
+   */
+  certApp?: string | undefined;
+  /**
+   * Public admin page IP allowlist (feature 120 wave 2, FR-12008): restricts `context /` to these
+   * CIDRs (`deny ALL`) while leaving ACME challenges open.
+   */
+  allowedCidrs?: readonly string[] | undefined;
+  /**
+   * When true (public admin pages, FR-12008), `beforeCertificate` never proxies over plain HTTP:
+   * rewrites forbid every path except `/.well-known/acme-challenge/` until TLS is in place.
+   */
+  httpsOnly?: boolean | undefined;
 }
 
 /** How the app's virtual host serves its hostnames. */
@@ -382,7 +397,8 @@ function serving(site: OpenLiteSpeedSite): Serving {
   const none = { tls: [], hsts: false, acme: false, httpOnly: false, cfVisitor: false };
   if (site.mode === "tunnel") return { ...none, hsts: true, cfVisitor: true };
   if (site.hosts.length === 0) return { ...none, httpOnly: true };
-  const dir = tlsDir(site.app);
+  const certOwner = site.certApp ?? site.app;
+  const dir = tlsDir(certOwner);
   if (site.local !== undefined) {
     return {
       ...none,
@@ -419,7 +435,7 @@ function serving(site: OpenLiteSpeedSite): Serving {
     };
   }
   if (site.beforeCertificate) return { ...none, acme: true, httpOnly: true };
-  const live = certbotLive(site.app);
+  const live = certbotLive(certOwner);
   return {
     ...none,
     tls: [set("certFile", `${live}/fullchain.pem`), set("keyFile", `${live}/privkey.pem`)],
@@ -445,7 +461,12 @@ function rewriteRules(
     const names = site.hosts.map(escapeRegExp).join("|");
     rules.push(`RewriteCond %{HTTP_HOST} !^(${names})(:[0-9]+)?$ [NC]`, "RewriteRule ^ - [F]");
   }
-  if (how.httpOnly) rules.push("RewriteCond %{HTTPS} on", "RewriteRule ^ - [F]");
+  if (how.httpOnly) {
+    rules.push("RewriteCond %{HTTPS} on", "RewriteRule ^ - [F]");
+    if (site.httpsOnly === true) {
+      rules.push(...acme, "RewriteRule ^ - [F]");
+    }
+  }
   if (how.cfVisitor) {
     rules.push(
       "RewriteCond %{HTTP:Cf-Visitor} :.http[^s]",
@@ -595,6 +616,15 @@ export function openlitespeedSite(
             ...heredoc("extraHeaders", headers),
           ]),
         ];
+  const allowControl =
+    site.allowedCidrs !== undefined && site.allowedCidrs.length > 0
+      ? [
+          "  accessControl {",
+          `    allow                   ${site.allowedCidrs.join(", ")}`,
+          "    deny                    ALL",
+          "  }",
+        ]
+      : [];
   const vhconf = [
     set("docRoot", `${SERVED}/`).trim(),
     set("enableGzip", 0).trim(),
@@ -613,6 +643,7 @@ export function openlitespeedSite(
       set("type", multiCopy ? "loadbalancer" : "proxy"),
       set("handler", alias),
       set("addDefaultCharset", "off"),
+      ...allowControl,
       ...(basicAuth === undefined
         ? []
         : [
@@ -630,6 +661,9 @@ export function openlitespeedSite(
           ...block("context exp:^/(\\.well-known/acme-challenge/[^/]+)$", [
             set("location", `${ACME_WEBROOT}/$1`),
             set("allowBrowse", 1),
+            ...(allowControl.length > 0
+              ? ["  accessControl {", "    allow                   ALL", "  }"]
+              : []),
           ]),
         ]
       : []),

@@ -12,6 +12,7 @@ import {
   type ExtraServer,
   gameServerAgentOf,
   hasCloudFront,
+  hasPublicAdminPorts,
   hasRemoteAppCopies,
   isHostingTarget,
   isManagedCloudTarget,
@@ -208,6 +209,7 @@ import {
   MOVE_COPIED_NOTICE,
   MOVE_WAITING_NOTICE,
   NO_KEPT_VALUES,
+  nativeEdgeCommands,
   OTHER_RUN_VALUES,
   OTHERS_HELD,
   pausedProbe,
@@ -2706,6 +2708,7 @@ export function deploySecretNamesFor(plan: DeployPlan): string[] {
       ...(nativeRconVariable(plan) === undefined ? [] : [GAME_RCON_PASSWORD_SECRET]),
       ...enabledServices(plan).map(({ name }) => serviceEnvSecret(name)),
       ...new Set(offsite),
+      ...(hasPublicAdminPorts(plan) && !tunnel ? [DEPLOY_SECRETS.originTls] : []),
       ...(plan.dataEncryption !== undefined ? [DATA_KEY_ENV_VAR] : []),
     ];
   }
@@ -3063,15 +3066,29 @@ function linuxGsmWorkflow(
   split: boolean,
 ): [RenderedFile, ...RenderedFile[]] {
   const supporting = hasSupportingServices(plan) || ctx.serverAgent === "on";
+  const publicPages = hasPublicAdminPorts(plan);
   const extra = extraServerSteps(plan, ctx, []);
   const release = gameReleaseFiles(plan);
-  const checkout = supporting || extra.length > 0 || release.length > 0;
+  const checkout = supporting || publicPages || extra.length > 0 || release.length > 0;
   const own = selfHosted(plan);
   const unit = linuxGsmService(plan);
   const folder = `${artefactsFolder(plan)}/${STEP_SCRIPTS_FOLDER}`;
   // With services on extra servers, the game host's hold and pause first: a held or paused deploy
   // changes nothing, on any server (093).
   const early = !upload.held;
+  const nativeEdge = nativeEdgeCommands(plan, upload.edgeFiles);
+  const nativeEdgeStep =
+    nativeEdge.length === 0
+      ? []
+      : [
+          `- name: ${publicPages ? "Install the edge for the game's public admin pages" : "Remove stale edge sites for the game's admin pages"}`,
+          ...(reach.env.length > 0 ? ["  env:", ...reach.env] : []),
+          "  run: |",
+          "    set -euo pipefail",
+          ...reach.prelude,
+          `    ${reach.sh} -s <<'REMOTE'`,
+          ...remote(nativeEdge),
+        ];
   const steps = [
     ...(checkout
       ? [`- uses: ${ACTIONS.checkout}`, "  with:", "    persist-credentials: false"]
@@ -3079,7 +3096,7 @@ function linuxGsmWorkflow(
     ...(early ? [...connect, ...gameHoldStep(plan, reach)] : []),
     ...extra,
     ...(early ? [] : connect),
-    ...(supporting
+    ...(supporting || publicPages
       ? [
           ...cryptUnlockStep(plan, {
             inPlace: deploysInPlace(plan),
@@ -3092,6 +3109,7 @@ function linuxGsmWorkflow(
       : hasRemoteServices(plan)
         ? gameLoginStep(plan, reach)
         : []),
+    ...nativeEdgeStep,
     ...gameReleaseStep(plan, reach),
     ...nativeGameAgentStep(plan, reach, deploysInPlace(plan) ? HERE : OVER_SSH),
     `- name: Check ${unit}`,
@@ -3131,7 +3149,7 @@ function linuxGsmWorkflow(
       [
         planFilePath(plan),
         plan.cicd.workflowPath,
-        ...(supporting ? uploadReads(plan, upload.files, ctx.serverAgent) : []),
+        ...(supporting || publicPages ? uploadReads(plan, upload.files, ctx.serverAgent) : []),
         ...serverReads,
         ...release,
         ...(moved.files.length > 0 ? [inFolder(folder)] : []),

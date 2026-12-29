@@ -236,6 +236,8 @@ export function renderCompanions(
       ...(Object.keys(dependsOn).length > 0 ? { depends_on: dependsOn } : {}),
       ...memoryLimit(companion.memoryMb),
       ...(companion.shmSizeMb === undefined ? {} : { shm_size: `${companion.shmSizeMb}m` }),
+      // B1: keep every companion strictly off `opscrew-edge`; public admin pages route through
+      // the app's own `app-proxy` (kamal-proxy), preserving feature 049 isolation.
       ...hardened({ noCapabilities: true, internal: true }),
       ...(capAdd.length > 0 ? { cap_add: capAdd } : {}),
     };
