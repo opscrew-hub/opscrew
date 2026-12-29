@@ -816,6 +816,39 @@ with the pool's state on `app`, `provision` didn't know those servers either.
 16. **If `app` is lost,** created servers cost money until `provision`, `drift` or `destroy` runs with
     the token, or the user deletes them. The approval and the guide say so.
 
+## Amendment: a provider's load balancer, and the rollback on several servers (2026-12-27, features 112 and 115; points 2 and 4 approved by the founder, 2026-12-27)
+
+D3 refused the autoscaler behind a provider's load balancer, and D7 refused the crash-loop rollback with
+copies on other servers. This amendment allows both within the bounds below. The facts are in
+[112's research](../../specs/112-provider-load-balancing/research.md).
+
+1. **Membership by health check.** With `scaling.loadBalancer.kind: provider` the autoscaler may run on
+   servers that are kept. Every kept web server stays a target of the balancer for good, and no program
+   holds a credential that can change the balancer. A copy joins when its server's gate passes the app's
+   health check on, and leaves when the gate answers 503. It is stopped only after the balancer's checks
+   had time to see that, plus the drain time.
+2. **A copy may start itself.** A kept copy that hasn't heard from the controller for 10 minutes starts this
+   app's web service on the release it holds, and lets itself into the load. It doesn't while the app is
+   held, stopped, locked, paused or in a canary. It never stops, deletes or changes anything else. This
+   stays within the recipe's most copies and its approved monthly cost, and it is recorded.
+3. **Servers on demand stay refused** behind a provider's balancer. Created servers live in a project of
+   their own that the balancer can't reach, and the programs would need a server of their own that holds
+   the pool's token and the app's settings. The founder decides that separately.
+4. **Rollback on several servers.** Once per release, when a web copy crosses the approved restart threshold
+   within the window, the controller may take that copy out of the load, and switch every web and worker
+   copy of this app in this environment back to the previous release, one server at a time.
+   - It switches only when every server answers, runs the same release and holds the same previous one, and
+     the database's migration record is the same for both releases. Otherwise it does no more than take the
+     crashing copy out, and alerts.
+   - It never takes the last healthy copy out, never touches a volume or the database, never creates or
+     deletes a server, never chooses another release and never tries a second time.
+   - A copy's command accepts `rollback` only to the previous release that its own server recorded.
+   - When a server fails to switch, it stops there: that server stays out of the load, deploys stay paused, and the
+     alert names which server runs which release.
+5. **Approval.** Installing any of this is a new host plan, approved by its hash with `<app>-<env>`, and with
+   `allowDestroy` as before when scale-in may remove a copy. Controllers installed before keep their old
+   bounds until then.
+
 ## Amendment: Bounded autoscaling on a Docker Swarm (2026-12-28, feature 113; approved by the founder, 2026-12-28)
 
 D4 placed Portainer and Docker Swarm outside version 1's scope because version 1 starts and stops

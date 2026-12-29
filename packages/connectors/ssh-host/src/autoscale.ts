@@ -90,8 +90,11 @@ export const AUTOSCALE_SCRIPT_VERSION = 17;
 /** The version installed for a recipe with workers (feature 100). */
 export const AUTOSCALE_WORKERS_SCRIPT_VERSION = 18;
 
-/** The version for copies on servers made on demand, workers or not; the newest this CLI knows. */
+/** The version for copies on servers made on demand, workers or not. */
 export const AUTOSCALE_POOL_SCRIPT_VERSION = 19;
+
+/** The version for kept copies behind a provider load balancer (feature 112); the newest this CLI knows. */
+export const AUTOSCALE_PROVIDER_LB_SCRIPT_VERSION = 20;
 
 /** The file's name in `.controllers`: see {@link FINISHING_COPIES_REL}. */
 const FINISHING_COPIES = "finishing-copies";
@@ -256,6 +259,12 @@ export function autoscaleRecipeText(app: string, desired: DesiredAutoscale): str
     drainSeconds: desired.drainSeconds,
     healthCheckPath: desired.healthCheckPath,
     healthCheckIntervalSeconds: desired.healthCheckIntervalSeconds,
+    ...(desired.loadBalancerKind === "provider"
+      ? {
+          loadBalancerKind: "provider" as const,
+          healthCheckRetries: desired.healthCheckRetries ?? 3,
+        }
+      : {}),
     ...(desired.healthTimeoutSeconds === undefined
       ? {}
       : { healthTimeoutSeconds: desired.healthTimeoutSeconds }),
@@ -387,6 +396,7 @@ export function autoscaleTimerDropInText(app: string, timerIntervalSec: number):
  * (`./autoscale-on-demand`). That text always has the workers' part too, so a version has one text.
  */
 export function renderAutoscaleScript(o: AutoscaleScriptOptions = {}): string {
+  const lb = o.providerLb === true;
   const w = o.workers === true || o.pool === true;
   const p = o.pool === true;
   const unreach = w ? '"$WEB_UNREACH_MS"' : '""';
@@ -450,7 +460,7 @@ json_escape() {
 }
 
 log_action() {
-  _aa_action=$1 _aa_reason=$2 _aa_copies_json=$3 _aa_alert=$4 _aa_hash=$5
+  _aa_action=$1 _aa_reason=$2 _aa_copies_json=$3 _aa_alert=$4 _aa_hash=$5${lb ? " _aa_extra=${6:-}" : ""}
   [ -d "$CTRL_DIR" ] && [ ! -L "$CTRL_DIR" ] || return 0
   [ ! -L "$ACTIONS_LOG" ] || return 0
   _aa_esc_reason=$(json_escape "$_aa_reason")
@@ -465,8 +475,8 @@ log_action() {
   fi
   (
     umask 027
-    printf '{"time":"%s","controller":"autoscale","recipeHash":"%s","action":"%s","reason":"%s"%s,"holder":"%s"%s}\\n' \\
-      "$NOW_ISO" "$_aa_hash" "$_aa_action" "$_aa_esc_reason" "$_aa_copies_part" "$_aa_esc_holder" "$_aa_alert_part" >> "$ACTIONS_LOG"
+    printf '{"time":"%s","controller":"autoscale","recipeHash":"%s","action":"%s","reason":"%s"%s,"holder":"%s"%s${lb ? "%s" : ""}}\\n' \\
+      "$NOW_ISO" "$_aa_hash" "$_aa_action" "$_aa_esc_reason" "$_aa_copies_part" "$_aa_esc_holder" "$_aa_alert_part"${lb ? ' "$_aa_extra"' : ""} >> "$ACTIONS_LOG"
     chmod 0640 "$ACTIONS_LOG" 2>/dev/null || true
   )
 }
@@ -543,7 +553,49 @@ fi
 
 ${APP_WAITS_FNS}
 paused() { deploys_paused "$APP_DIR" && RUN=paused; }
-${p ? POOL_ROUND : ""}${w ? workersBeforeLock(p) : ""}# 2. Coordinate with deploys, snapshots, drills, and crash-loop on .start.lock (ADR 0042 D6).
+${
+  lb
+    ? `# Extract copies table and contact-refresh helper before locking or wait checks (B1):
+# keeps every reachable kept copy's .controllers/last-contact fresh even while app is busy,
+# held, paused, or draining so copies never self-start while this controller is still alive.
+COPIES_TABLE=$(awk '
+  /^  "copies": \\[/ { in_c = 1; next }
+  in_c && /^  \\]/ { in_c = 0; next }
+  in_c && /"name":/ { v=$0; sub(/^.*:[ \\t]*"/, "", v); sub(/",?[ \\t]*$/, "", v); name=v }
+  in_c && /"address":/ { v=$0; sub(/^.*:[ \\t]*"/, "", v); sub(/",?[ \\t]*$/, "", v); addr=v }
+  in_c && /"sshPort":/ { v=$0; sub(/^.*:[ \\t]*/, "", v); sub(/,?[ \\t]*$/, "", v); port=v; if (name != "" && addr != "") { print name " " addr " " port; name=""; addr=""; port="" } }
+' "$RECIPE_FILE")
+
+copy_ssh() {
+  _cs_addr=$1 _cs_port=$2 _cs_cmd=$3
+  # A copy that hangs on a question must not keep the next ones waiting. A start or a stop may take
+  # as long as the app needs (stop_grace_period), so nothing cuts it off here.
+  _cs_limit=""
+  case "$_cs_cmd" in status|stats) _cs_limit="timeout 20" ;; esac
+  $_cs_limit ssh -n -o ServerAliveInterval=5 -o ServerAliveCountMax=2 -i "$COPY_KEY" \\
+    -o BatchMode=yes \\
+    -o StrictHostKeyChecking=yes \\
+    -o UserKnownHostsFile="$KNOWN_HOSTS" \\
+    -o ConnectTimeout=10 \\
+    -p "$_cs_port" \\
+    "deploy@$_cs_addr" "$_cs_cmd"
+}
+
+touch_all_copies() {
+  if [ ! -f "$COPY_KEY" ] || [ ! -f "$KNOWN_HOSTS" ]; then return 0; fi
+  _tc_tmp=$(mktemp "$CTRL_DIR/.touch.XXXXXX") || return 0
+  printf '%s\\n' "$COPIES_TABLE" > "$_tc_tmp"
+  while IFS=' ' read -r _tc_name _tc_addr _tc_port || [ -n "$_tc_name" ]; do
+    [ -n "$_tc_name" ] || continue
+    copy_ssh "$_tc_addr" "$_tc_port" status >/dev/null 2>&1 || true
+  done < "$_tc_tmp"
+  rm -f "$_tc_tmp"
+}
+
+touch_all_copies
+`
+    : ""
+}${p ? POOL_ROUND : ""}${w ? workersBeforeLock(p) : ""}# 2. Coordinate with deploys, snapshots, drills, and crash-loop on .start.lock (ADR 0042 D6).
 exec 9>"$LOCK_FILE"
 if ! flock -n 9; then
   RUN=busy
@@ -572,7 +624,9 @@ recipe_str() {
 COOLDOWN_SEC=$(recipe_int cooldownSeconds)
 DRAIN_SEC=$(recipe_int drainSeconds)
 HEALTH_PATH=$(recipe_str healthCheckPath)
-HEALTH_INTERVAL_SEC=$(recipe_int healthCheckIntervalSeconds)
+HEALTH_INTERVAL_SEC=$(recipe_int healthCheckIntervalSeconds)${
+    lb ? "\nHEALTH_RETRIES=$(recipe_int healthCheckRetries)" : ""
+  }
 HEALTH_TIMEOUT_SEC=$(recipe_int healthTimeoutSeconds)
 PRIMARY_HOST=$(recipe_str primaryHost)
 COPY_PROXY_PORT=$(recipe_int copyProxyPort)
@@ -582,7 +636,9 @@ MAX_COPIES=$(awk '/"maxCopies":/ { v = $0; sub(/^[^:]*:[ \t]*/, "", v); sub(/,.*
 
 case "$COOLDOWN_SEC" in ''|*[!0-9]*) COOLDOWN_SEC=300 ;; esac
 case "$DRAIN_SEC" in ''|*[!0-9]*) DRAIN_SEC=15 ;; esac
-case "$HEALTH_INTERVAL_SEC" in ''|*[!0-9]*) HEALTH_INTERVAL_SEC=10 ;; esac
+case "$HEALTH_INTERVAL_SEC" in ''|*[!0-9]*) HEALTH_INTERVAL_SEC=10 ;; esac${
+    lb ? "\ncase \"$HEALTH_RETRIES\" in ''|*[!0-9]*) HEALTH_RETRIES=3 ;; esac" : ""
+  }
 # A run that may wait longer for a slow app holds its lease longer, as its unit's limit does.
 case "$HEALTH_TIMEOUT_SEC" in ''|*[!0-9]*) HEALTH_TIMEOUT_SEC="" ;; *) LEASE_TTL_MS=$((LEASE_TTL_MS + 1000 * HEALTH_TIMEOUT_SEC)) ;; esac
 case "$COPY_PROXY_PORT" in ''|*[!0-9]*) COPY_PROXY_PORT=${AUTOSCALE_COPY_PROXY_PORT} ;; esac
@@ -590,14 +646,18 @@ ${w ? 'if [ "$WEB" = yes ]; then\n' : ""}case "$MIN_COPIES" in ''|*[!0-9]*) appe
 case "$MAX_COPIES" in ''|*[!0-9]*) append_action "refused-state" "Recipe is missing a valid maxCopies bound." "" true "$EXPECTED_RECIPE_SHA"; exit 1 ;; esac
 ${w ? "fi\n" : ""}[ -n "$HEALTH_PATH" ] || HEALTH_PATH="/"
 
-# Extract copies list: lines of "name address sshPort"
+${
+  lb
+    ? ""
+    : `# Extract copies list: lines of "name address sshPort"
 COPIES_TABLE=$(awk '
   /^  "copies": \\[/ { in_c = 1; next }
   in_c && /^  \\]/ { in_c = 0; next }
   in_c && /"name":/ { v=$0; sub(/^.*:[ \\t]*"/, "", v); sub(/",?[ \\t]*$/, "", v); name=v }
   in_c && /"address":/ { v=$0; sub(/^.*:[ \\t]*"/, "", v); sub(/",?[ \\t]*$/, "", v); addr=v }
   in_c && /"sshPort":/ { v=$0; sub(/^.*:[ \\t]*/, "", v); sub(/,?[ \\t]*$/, "", v); port=v; if (name != "" && addr != "") { print name " " addr " " port; name=""; addr=""; port="" } }
-' "$RECIPE_FILE")
+' "$RECIPE_FILE")`
+}
 
 # Extract triggers table: lines of "metric scaleOutAbove scaleInBelow"
 TRIGGERS_TABLE=$(awk '
@@ -643,7 +703,10 @@ is_declared_copy() {
   [ -n "$_found" ]
 }
 
-# Helper to call opscrew-copy-control on a copy server over WireGuard SSH.
+${
+  lb
+    ? ""
+    : `# Helper to call opscrew-copy-control on a copy server over WireGuard SSH.
 copy_ssh() {
   _cs_addr=$1 _cs_port=$2 _cs_cmd=$3
 ${p ? POOL_HOST_KEYS : ""}  # -n: ssh would read the list the callers' loops still go through.
@@ -654,6 +717,7 @@ ${p ? POOL_HOST_KEYS : ""}  # -n: ssh would read the list the callers' loops sti
     -o ConnectTimeout=10 \\
     -p "$_cs_port" \\
     "deploy@$_cs_addr" "$_cs_cmd"
+}`
 }
 
 # Helper to read prior state fields from STATE_FILE.
@@ -667,7 +731,7 @@ PREV_MEM_COOL_MS=""
 PREV_UNREACHABLE_MS=""
 PREV_NO_FIGURES_MS=""
 # When a run without a scaling attempt last tried to update the front proxy, unless that worked.
-UPSTREAMS_TRIED_MS=""
+UPSTREAMS_TRIED_MS=""${lb ? '\nPREV_SELF_START_SEEN=""\nNEW_SELF_START_SEEN=""' : ""}
 
 if [ -f "$STATE_FILE" ]; then
   _st_vals=$(awk '
@@ -685,12 +749,12 @@ if [ -f "$STATE_FILE" ]; then
       return ""
     }
     END {
-      printf "%s\\n%s\\n%s\\n%s\\n%s\\n%s\\n%s\\n%s\\n%s\\n%s\\n", \\
+      printf "%s\\n%s\\n%s\\n%s\\n%s\\n%s\\n%s\\n%s\\n%s\\n%s\\n${lb ? "%s\\n" : ""}", \\
         num("lastScaleAtMs"), str("holder"), num("expiresAtMs"), \\
         num("cpuHotSinceMs"), num("cpuCoolSinceMs"), \\
         num("memHotSinceMs"), num("memCoolSinceMs"), \\
         num("unreachableSinceMs"), num("noFiguresSinceMs"), \\
-        num("upstreamsTriedAtMs")
+        num("upstreamsTriedAtMs")${lb ? ', str("selfStartSeen")' : ""}
     }
   ' "$STATE_FILE")
   PREV_LAST_SCALE_MS=$(printf '%s\\n' "$_st_vals" | sed -n '1p')
@@ -702,7 +766,11 @@ if [ -f "$STATE_FILE" ]; then
   PREV_MEM_COOL_MS=$(printf '%s\\n' "$_st_vals" | sed -n '7p')
   PREV_UNREACHABLE_MS=$(printf '%s\\n' "$_st_vals" | sed -n '8p')
   PREV_NO_FIGURES_MS=$(printf '%s\\n' "$_st_vals" | sed -n '9p')
-  UPSTREAMS_TRIED_MS=$(printf '%s\\n' "$_st_vals" | sed -n '10p')
+  UPSTREAMS_TRIED_MS=$(printf '%s\\n' "$_st_vals" | sed -n '10p')${
+    lb
+      ? `\n  PREV_SELF_START_SEEN=$(printf '%s\\n' "$_st_vals" | sed -n '11p')\n  NEW_SELF_START_SEEN="$PREV_SELF_START_SEEN"`
+      : ""
+  }
 fi
 NEW_NO_FIGURES_MS="$PREV_NO_FIGURES_MS"
 
@@ -742,7 +810,11 @@ write_state() {
   if [ -n "$_ws_mem_cool" ]; then _ws_extra="$_ws_extra,\\"memCoolSinceMs\\":$_ws_mem_cool"; fi
   if [ -n "$_ws_unreach" ]; then _ws_extra="$_ws_extra,\\"unreachableSinceMs\\":$_ws_unreach"; fi
   if [ -n "$NEW_NO_FIGURES_MS" ]; then _ws_extra="$_ws_extra,\\"noFiguresSinceMs\\":$NEW_NO_FIGURES_MS"; fi
-  if [ -n "$UPSTREAMS_TRIED_MS" ]; then _ws_extra="$_ws_extra,\\"upstreamsTriedAtMs\\":$UPSTREAMS_TRIED_MS"; fi
+  if [ -n "$UPSTREAMS_TRIED_MS" ]; then _ws_extra="$_ws_extra,\\"upstreamsTriedAtMs\\":$UPSTREAMS_TRIED_MS"; fi${
+    lb
+      ? `\n  if [ -n "$NEW_SELF_START_SEEN" ]; then _ws_esc_ss=$(json_escape "$NEW_SELF_START_SEEN"); _ws_extra="$_ws_extra,\\"selfStartSeen\\":\\"$_ws_esc_ss\\""; fi`
+      : ""
+  }
 ${w ? WORKERS_STATE_PART : ""}
   printf '{"armed":true,"cooldownSeconds":%s,"activeStatelessCopies":%s%s}\\n' \\
     "$COOLDOWN_SEC" "$_ws_active_json" "$_ws_extra" > "$_ws_tmp"
@@ -803,7 +875,51 @@ printf '%s\\n' "$COPIES_TABLE" > "$_copies_tmp"
 ${
   p
     ? POOL_WEB_LOOK
-    : `while IFS=' ' read -r _c_name _c_addr _c_port || [ -n "$_c_name" ]; do
+    : lb
+      ? `ADOPTED_SELF_START=no
+SELF_STARTED_ENTRIES=""
+CURRENT_SELF_START_SEEN=""
+while IFS=' ' read -r _c_name _c_addr _c_port || [ -n "$_c_name" ]; do
+  [ -n "$_c_name" ] || continue
+  _c_out=$(copy_ssh "$_c_addr" "$_c_port" status 2>/dev/null) || { if [ -z "$UNREACHABLE_COPY" ]; then UNREACHABLE_COPY="$_c_name"; fi; continue; }
+  _c_running=$(printf '%s' "$_c_out" | awk '{ if ($0 ~ /"running"[ \\t]*:[ \\t]*true/) print "true"; else if ($0 ~ /"running"[ \\t]*:[ \\t]*false/) print "false" }')
+  if [ "$_c_running" != true ] && [ "$_c_running" != false ]; then
+    if [ -z "$UNREACHABLE_COPY" ]; then UNREACHABLE_COPY="$_c_name"; fi
+    continue
+  fi
+  _c_gate=$(printf '%s' "$_c_out" | awk '{ if ($0 ~ /"gate"[ \\t]*:[ \\t]*"closed"/) print "closed"; else print "open" }')
+  _c_self_at=$(printf '%s' "$_c_out" | awk '{ if (match($0, /"selfStartedAt"[ \\t]*:[ \\t]*[0-9]+/)) { m=substr($0, RSTART, RLENGTH); sub(/^[^:]*:[ \\t]*/, "", m); print m } }')
+  if [ -n "$_c_self_at" ]; then
+    _ss_tok="$_c_name:$_c_self_at"
+    CURRENT_SELF_START_SEEN="\${CURRENT_SELF_START_SEEN:+$CURRENT_SELF_START_SEEN }$_ss_tok"
+  fi
+  if [ "$_c_running" = true ] && [ "$_c_gate" = open ]; then
+    OBSERVED_ACTIVE="\${OBSERVED_ACTIVE:+$OBSERVED_ACTIVE }$_c_name"
+    if [ "$ACTIVE_LIST_FILE_PRESENT" = yes ]; then
+      case "$FILE_ACTIVE_SET" in
+        *" $_c_name "*) ;;
+        *) ADOPTED_SELF_START=yes ;;
+      esac
+    fi
+    if [ -n "$_c_self_at" ]; then
+      _ss_tok="$_c_name:$_c_self_at"
+      case " $PREV_SELF_START_SEEN " in
+        *" $_ss_tok "*) ;;
+        *)
+          SELF_STARTED_ENTRIES="\${SELF_STARTED_ENTRIES:+$SELF_STARTED_ENTRIES }$_ss_tok"
+          ADOPTED_SELF_START=yes
+          ;;
+      esac
+    fi
+  elif [ "$_c_running" = true ] && [ "$_c_gate" = closed ]; then
+    LEFT_COPY=$_c_name
+  fi
+done < "$_copies_tmp"
+if [ -z "$UNREACHABLE_COPY" ]; then
+  NEW_SELF_START_SEEN="$CURRENT_SELF_START_SEEN"
+fi
+`
+      : `while IFS=' ' read -r _c_name _c_addr _c_port || [ -n "$_c_name" ]; do
   [ -n "$_c_name" ] || continue
   _c_out=$(copy_ssh "$_c_addr" "$_c_port" status 2>/dev/null) || { UNREACHABLE_COPY="$_c_name"; break; }
   _c_running=$(printf '%s' "$_c_out" | awk '{ if ($0 ~ /"running"[ \\t]*:[ \\t]*true/) print "true"; else if ($0 ~ /"running"[ \\t]*:[ \\t]*false/) print "false" }')
@@ -838,7 +954,25 @@ fi
 # Seed active-copies on first run if absent.
 if [ "$ACTIVE_LIST_FILE_PRESENT" = no ]; then
   write_active_copies "$OBSERVED_ACTIVE"
-fi
+fi${
+    lb
+      ? `
+# FR-11204 / FR-11205: adopt copies that self-started while the controller was away and honor the
+# usual cooldown before scaling in.
+if [ "$ADOPTED_SELF_START" = yes ]; then
+  write_active_copies "$OBSERVED_ACTIVE"
+  if [ -z "$PREV_LAST_SCALE_MS" ] || [ "$PREV_LAST_SCALE_MS" -lt "$NOW_MS" ]; then
+    PREV_LAST_SCALE_MS="$NOW_MS"
+  fi
+  _ss_obs_json=$(names_to_json_array "$OBSERVED_ACTIVE")
+  for _ss_entry in $SELF_STARTED_ENTRIES; do
+    _ss_name=\${_ss_entry%%:*}
+    _ss_at=\${_ss_entry#*:}
+    append_action "self-start" "Copy $_ss_name started itself after 10 minutes without controller contact." "$_ss_obs_json" false "$EXPECTED_RECIPE_SHA" ",\\"selfStartedAt\\":$_ss_at"
+  done
+fi`
+      : ""
+  }
 
 ${p ? POOL_WEB_BUSY : ""}OBSERVED_TOTAL_COPIES=1
 for _oc_n in $OBSERVED_ACTIVE; do
@@ -1025,10 +1159,10 @@ scaling_due() {
 # A long wait leaves its mark in between, so it isn't taken for a controller that stopped.
 wait_marked() {
   _wm_left=$1
-  while [ "$_wm_left" -gt 300 ]; do
-    sleep 300
-    _wm_left=$((_wm_left - 300))
-    mark_run 0 || true
+  while [ "$_wm_left" -gt ${lb ? "60" : "300"} ]; do
+    sleep ${lb ? "60" : "300"}
+    _wm_left=$((_wm_left - ${lb ? "60" : "300"}))
+    mark_run 0 || true${lb ? "\n    touch_all_copies" : ""}
   done
   if [ "$_wm_left" -gt 0 ]; then sleep "$_wm_left"; fi
 }
@@ -1048,12 +1182,12 @@ ${p ? POOL_WEB_ACT : ""}case "$DEC_ACTION" in
     # have another list than this controller, which an update that works puts right.
     if [ "$DEC_ACTION" = noop ] && [ "$NO_FIGURES_SAID$LEFT_COPY" = no ] && ! scaling_due && alert_open${
       w ? ' && ! scaled_worker "$ALERT_WORKER"' : ""
-    } && upstreams_due; then
+    }${lb ? "" : " && upstreams_due"}; then
       # Noted before the try, so that one cut off counts too.
-      _closing=yes UPSTREAMS_TRIED_MS=$NOW_MS
+      _closing=yes${lb ? "" : " UPSTREAMS_TRIED_MS=$NOW_MS"}
     fi
     release_lease "$OBSERVED_JSON" "$PREV_LAST_SCALE_MS" "$NEW_CPU_HOT_MS" "$NEW_CPU_COOL_MS" "$NEW_MEM_HOT_MS" "$NEW_MEM_COOL_MS"
-    if [ "$_closing" = yes ] && update_upstreams; then
+    if [ "$_closing" = yes ]${lb ? "" : " && update_upstreams"}; then
       close_alert
       release_lease "$OBSERVED_JSON" "$PREV_LAST_SCALE_MS" "$NEW_CPU_HOT_MS" "$NEW_CPU_COOL_MS" "$NEW_MEM_HOT_MS" "$NEW_MEM_COOL_MS"
     fi
@@ -1117,16 +1251,46 @@ ${p ? "    fi\n" : ""}    if [ "$_start_code" = ${COPY_CONTROL_BUSY_EXIT} ]; the
         if curl -fsS --max-time 5 "$_health_url" >/dev/null 2>&1; then _healthy=1; break; fi
       fi
       _attempt=$((_attempt + 1))
-      if [ $((_attempt % 40)) -eq 0 ]; then mark_run 0 || true; fi
+      if [ $((_attempt % 40)) -eq 0 ]; then mark_run 0 || true; fi${
+        lb ? "\n      if [ $((_attempt % 30)) -eq 0 ]; then touch_all_copies; fi" : ""
+      }
       sleep 2
     done
     if [ "$_healthy" -ne 1 ]; then
       release_lease "$OBSERVED_JSON" "$NOW_MS" "" "$NEW_CPU_COOL_MS" "" "$NEW_MEM_COOL_MS"
       append_action "refused-state" "Copy $DEC_ENSURE did not pass health check after start." "" true "$EXPECTED_RECIPE_SHA"
-      stop_unused 0
+      ${lb ? 'copy_ssh "$_t_addr" "$_t_port" stop >/dev/null 2>&1 || true' : "stop_unused 0"}
       exit 1
     fi
-    # Add copy to active-copies in declared order and reload front edge via start.sh upstreams.
+    ${
+      lb
+        ? `# Open the health gate on the copy so the provider load balancer admits it (FR-11203).
+    _gate_code=0
+    copy_ssh "$_t_addr" "$_t_port" gate-open >/dev/null 2>&1 || _gate_code=$?
+    if [ "$_gate_code" = ${COPY_CONTROL_BUSY_EXIT} ]; then
+      busy_server
+      release_lease "$OBSERVED_JSON" "$PREV_LAST_SCALE_MS" "$NEW_CPU_HOT_MS" "$NEW_CPU_COOL_MS" "$NEW_MEM_HOT_MS" "$NEW_MEM_COOL_MS"
+      exit 0
+    fi
+    if [ "$_gate_code" != 0 ]; then
+      copy_ssh "$_t_addr" "$_t_port" stop >/dev/null 2>&1 || true
+      release_lease "$OBSERVED_JSON" "$NOW_MS" "" "$NEW_CPU_COOL_MS" "" "$NEW_MEM_COOL_MS"
+      append_action "refused-state" "Opening health gate for copy $DEC_ENSURE failed." "" true "$EXPECTED_RECIPE_SHA"
+      exit 1
+    fi
+    NEXT_ACTIVE=""
+    while IFS=' ' read -r _dn _da _dp || [ -n "$_dn" ]; do
+      [ -n "$_dn" ] || continue
+      if [ "$_dn" = "$DEC_ENSURE" ]; then
+        NEXT_ACTIVE="\${NEXT_ACTIVE:+$NEXT_ACTIVE }$_dn"
+      else
+        case " $OBSERVED_ACTIVE " in
+          *" $_dn "*) NEXT_ACTIVE="\${NEXT_ACTIVE:+$NEXT_ACTIVE }$_dn" ;;
+        esac
+      fi
+    done < "$_copies_tmp"
+    write_active_copies "$NEXT_ACTIVE"`
+        : `# Add copy to active-copies in declared order and reload front edge via start.sh upstreams.
     NEXT_ACTIVE=""
     while IFS=' ' read -r _dn _da _dp || [ -n "$_dn" ]; do
       [ -n "$_dn" ] || continue
@@ -1145,7 +1309,8 @@ ${p ? "    fi\n" : ""}    if [ "$_start_code" = ${COPY_CONTROL_BUSY_EXIT} ]; the
       append_action "refused-state" "Updating front upstreams for copy $DEC_ENSURE failed; reverted active-copies." "" true "$EXPECTED_RECIPE_SHA"
       stop_unused $(( DRAIN_SEC + 2 * HEALTH_INTERVAL_SEC ))
       exit 1
-    fi
+    fi`
+    }
     NEXT_JSON=$(names_to_json_array "$NEXT_ACTIVE")
     release_lease "$NEXT_JSON" "$NOW_MS" "" "" "" ""
     append_action "scale-out" "\${DEC_REASON:-Scaled out copy $DEC_ENSURE.}" "$NEXT_JSON" false "$EXPECTED_RECIPE_SHA"
@@ -1169,7 +1334,43 @@ ${p ? "    fi\n" : ""}    if [ "$_start_code" = ${COPY_CONTROL_BUSY_EXIT} ]; the
     fi
     # Write lastScaleAtMs BEFORE acting (ADR 0042 D6).
     write_state "$OBSERVED_JSON" "$NOW_MS" "$STATE_LEASE_HOLDER" "$STATE_LEASE_EXP" "$NEW_CPU_HOT_MS" "" "$NEW_MEM_HOT_MS" "" ""
-    # 1. Remove copy from active-copies and reload front edge via start.sh upstreams (ADR 0042 D8).
+    ${
+      lb
+        ? `_ap=$(copy_addr_port "$DEC_REMOVE")
+    _t_addr=\${_ap% *}
+    _t_port=\${_ap#* }
+    # 1. Close health gate first so the provider load balancer stops sending new traffic (FR-11203, D3).
+    _gate_code=0
+    copy_ssh "$_t_addr" "$_t_port" gate-close >/dev/null 2>&1 || _gate_code=$?
+    if [ "$_gate_code" = ${COPY_CONTROL_BUSY_EXIT} ]; then
+      busy_server
+      release_lease "$OBSERVED_JSON" "$PREV_LAST_SCALE_MS" "$NEW_CPU_HOT_MS" "$NEW_CPU_COOL_MS" "$NEW_MEM_HOT_MS" "$NEW_MEM_COOL_MS"
+      exit 0
+    fi
+    if [ "$_gate_code" != 0 ]; then
+      release_lease "$OBSERVED_JSON" "$NOW_MS" "$NEW_CPU_HOT_MS" "" "$NEW_MEM_HOT_MS" ""
+      append_action "refused-state" "Closing health gate for copy $DEC_REMOVE failed." "" true "$EXPECTED_RECIPE_SHA"
+      exit 1
+    fi
+    NEXT_ACTIVE=""
+    for _on in $OBSERVED_ACTIVE; do
+      [ "$_on" = "$DEC_REMOVE" ] && continue
+      NEXT_ACTIVE="\${NEXT_ACTIVE:+$NEXT_ACTIVE }$_on"
+    done
+    write_active_copies "$NEXT_ACTIVE"
+    # 2. Wait for the provider balancer's health check (interval * retries) plus drain time (D3).
+    wait_marked $(( HEALTH_INTERVAL_SEC * HEALTH_RETRIES + DRAIN_SEC ))
+    # 3. Stop copy via opscrew-copy-control.
+    _stop_code=0
+    copy_ssh "$_t_addr" "$_t_port" stop >/dev/null 2>&1 || _stop_code=$?
+    if [ "$_stop_code" = ${COPY_CONTROL_BUSY_EXIT} ]; then
+      copy_ssh "$_t_addr" "$_t_port" gate-open >/dev/null 2>&1 || true
+      write_active_copies "$OBSERVED_ACTIVE"
+      release_lease "$OBSERVED_JSON" "$PREV_LAST_SCALE_MS" "$NEW_CPU_HOT_MS" "$NEW_CPU_COOL_MS" "$NEW_MEM_HOT_MS" "$NEW_MEM_COOL_MS"
+      busy_server
+      exit 0
+    fi`
+        : `# 1. Remove copy from active-copies and reload front edge via start.sh upstreams (ADR 0042 D8).
     NEXT_ACTIVE=""
     for _on in $OBSERVED_ACTIVE; do
       [ "$_on" = "$DEC_REMOVE" ] && continue
@@ -1201,7 +1402,8 @@ ${p ? "    fi\n" : ""}    if [ "$_start_code" = ${COPY_CONTROL_BUSY_EXIT} ]; the
       release_lease "$OBSERVED_JSON" "$PREV_LAST_SCALE_MS" "$NEW_CPU_HOT_MS" "$NEW_CPU_COOL_MS" "$NEW_MEM_HOT_MS" "$NEW_MEM_COOL_MS"
       busy_server
       exit 0
-    fi
+    fi`
+    }
     if [ "$_stop_code" != 0 ]; then
       release_lease "$(names_to_json_array "$NEXT_ACTIVE")" "$NOW_MS" "$NEW_CPU_HOT_MS" "" "$NEW_MEM_HOT_MS" ""
       append_action "refused-state" "Stopping drained copy $DEC_REMOVE failed." "" true "$EXPECTED_RECIPE_SHA"
@@ -1225,6 +1427,8 @@ export interface AutoscaleScriptOptions {
   workers?: boolean;
   /** The copies run on servers made on demand. */
   pool?: boolean;
+  /** Kept web copies sit behind a provider's load balancer with the health gate (Feature 112). */
+  providerLb?: boolean;
 }
 
 /**
@@ -1232,6 +1436,7 @@ export interface AutoscaleScriptOptions {
  * is refused where `/srv/apps` holds another app (`controllerInstallIssues`, ADR 0042 D4).
  */
 function autoscaleScriptVersion(o: AutoscaleScriptOptions): number {
+  if (o.providerLb === true) return AUTOSCALE_PROVIDER_LB_SCRIPT_VERSION;
   if (o.pool === true) return AUTOSCALE_POOL_SCRIPT_VERSION;
   return o.workers === true ? AUTOSCALE_WORKERS_SCRIPT_VERSION : AUTOSCALE_SCRIPT_VERSION;
 }
@@ -1448,6 +1653,8 @@ const WebInstallParamsSchema = z.strictObject({
   drainSeconds: z.number().int().min(0).max(3600),
   healthCheckPath: z.string().startsWith("/"),
   healthCheckIntervalSeconds: z.number().int().min(5).max(300),
+  healthCheckRetries: z.number().int().min(1).max(10).optional(),
+  loadBalancerKind: z.enum(["edge", "provider"]).optional(),
   healthTimeoutSeconds: HealthTimeoutSecondsSchema.optional(),
   primaryHost: z.string().optional(),
   copyKeySha256: Sha256Schema,
@@ -1578,6 +1785,12 @@ function webStepParams(parsed: DesiredWebAutoscale) {
     drainSeconds: parsed.drainSeconds,
     healthCheckPath: parsed.healthCheckPath,
     healthCheckIntervalSeconds: parsed.healthCheckIntervalSeconds,
+    ...(parsed.loadBalancerKind === "provider"
+      ? {
+          loadBalancerKind: "provider" as const,
+          healthCheckRetries: parsed.healthCheckRetries ?? 3,
+        }
+      : {}),
     ...(parsed.healthTimeoutSeconds === undefined
       ? {}
       : { healthTimeoutSeconds: parsed.healthTimeoutSeconds }),
@@ -1620,7 +1833,11 @@ export function autoscaleStep(
   }
 
   const parsed = DesiredAutoscaleSchema.parse(desired);
-  const script = { workers: parsed.workers !== undefined, pool: parsed.pool !== undefined };
+  const script: AutoscaleScriptOptions = {
+    workers: parsed.workers !== undefined,
+    pool: parsed.pool !== undefined,
+    ...(scalesWeb(parsed) && parsed.loadBalancerKind === "provider" ? { providerLb: true } : {}),
+  };
   const hashes = autoscaleFileHashes(script);
   const recipe = autoscaleRecipeText(app, parsed);
   const recipeSha256 = sha256Hex(recipe);
@@ -1682,14 +1899,14 @@ export function autoscaleStep(
   if (
     facts !== undefined &&
     facts.version !== null &&
-    facts.version > AUTOSCALE_POOL_SCRIPT_VERSION
+    facts.version > AUTOSCALE_PROVIDER_LB_SCRIPT_VERSION
   ) {
     return {
       id: "autoscale",
       title,
       scope: "app",
       state: "blocked",
-      reason: `The server already runs autoscaling controller v${facts.version}, which is newer than this OpsCrew CLI (v${AUTOSCALE_POOL_SCRIPT_VERSION}). Upgrade OpsCrew before updating the controller so the unit hashes match the installed bundle.`,
+      reason: `The server already runs autoscaling controller v${facts.version}, which is newer than this OpsCrew CLI (v${AUTOSCALE_PROVIDER_LB_SCRIPT_VERSION}). Upgrade OpsCrew before updating the controller so the unit hashes match the installed bundle.`,
       params,
     };
   }
@@ -1958,12 +2175,16 @@ start_on_app() { # app, worker
 }
 start_web_copies() { # app; each on the release app runs, and no other
   _sc_image=$(sed -n 's/^APP_IMAGE=//p' "$APPS_DIR/$1/.env" 2>/dev/null | head -n 1)
+  _sc_provider_lb=no
+  if grep -q '"loadBalancerKind": "provider"' "$recipe" 2>/dev/null; then _sc_provider_lb=yes; fi
   for _sc_s in $(awk '${WEB_COPIES_AWK}' "$recipe" | cut -d ' ' -f 1); do
     if [ "$PLAN_KNOWN" = yes ]; then case " $PLAN_SERVERS " in *" $_sc_s "*) ;; *) continue ;; esac; fi
     _sc_code=0
     worker_command "$_sc_s" "start $_sc_image" || _sc_code=$?
     if [ "$_sc_code" != 0 ]; then
       note "The web copies are no longer scaled, but the one on $_sc_s wasn't started: $(why_not "$_sc_code"). The next deploy starts it."
+    elif [ "$_sc_provider_lb" = yes ]; then
+      worker_command "$_sc_s" gate-open || true
     fi
   done
 }
@@ -2228,7 +2449,11 @@ fi`,
     );
   }
   const p = parsed.data;
-  const script = { workers: p.workersJson !== undefined, pool: p.onDemand !== undefined };
+  const script: AutoscaleScriptOptions = {
+    workers: p.workersJson !== undefined,
+    pool: p.onDemand !== undefined,
+    ...("loadBalancerKind" in p && p.loadBalancerKind === "provider" ? { providerLb: true } : {}),
+  };
   const scriptText = renderAutoscaleScript(script);
   const hashes = autoscaleFileHashes(script);
   if (
@@ -2261,6 +2486,14 @@ fi`,
           drainSeconds: p.drainSeconds,
           healthCheckPath: p.healthCheckPath,
           healthCheckIntervalSeconds: p.healthCheckIntervalSeconds,
+          ...(p.loadBalancerKind === "provider"
+            ? {
+                loadBalancerKind: "provider" as const,
+                ...(p.healthCheckRetries !== undefined
+                  ? { healthCheckRetries: p.healthCheckRetries }
+                  : {}),
+              }
+            : {}),
           healthTimeoutSeconds: p.healthTimeoutSeconds,
           ...(p.primaryHost !== undefined ? { primaryHost: p.primaryHost } : {}),
         }
@@ -2321,7 +2554,7 @@ fi`,
     SCALES_WORKERS: script.workers ? "yes" : "no",
     NODE_IMAGE: p.nodeImage,
     // The newest this CLI knows: it also puts an older version back once the plan needs no more.
-    VERSION: AUTOSCALE_POOL_SCRIPT_VERSION,
+    VERSION: AUTOSCALE_PROVIDER_LB_SCRIPT_VERSION,
     SCRIPT_SHA: hashes.script,
     BUNDLE_SHA: hashes.bundle,
     SERVICE_SHA: hashes.service,

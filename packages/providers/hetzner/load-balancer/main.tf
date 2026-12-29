@@ -84,7 +84,7 @@ resource "hcloud_load_balancer_service" "https" {
 
   health_check {
     protocol = "http"
-    port     = var.target_port
+    port     = coalesce(var.health_port, var.target_port)
     interval = var.health_interval_seconds
     timeout  = 5
     retries  = 3

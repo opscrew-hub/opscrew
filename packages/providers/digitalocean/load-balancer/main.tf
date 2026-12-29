@@ -31,7 +31,7 @@ resource "digitalocean_loadbalancer" "app" {
 
   healthcheck {
     protocol                 = "http"
-    port                     = var.target_port
+    port                     = coalesce(var.health_port, var.target_port)
     path                     = var.health_path
     check_interval_seconds   = var.health_interval_seconds
     response_timeout_seconds = 5
