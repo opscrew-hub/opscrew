@@ -390,13 +390,27 @@ describe("the fields of a plan on a Docker Swarm (#670)", () => {
       [{ servers: [{ name: "data" }] }, /extra servers \(servers\)/],
       [{ scaling: { canary: { enabled: true } } }, /scaling\.canary/],
       [{ scaling: { crashLoopRollback: {} } }, /scaling\.crashLoopRollback/],
-      [{ network: {} }, /a private network \(network\)/],
+      [
+        { network: {} },
+        /a private network \(network\): a Docker Swarm already provides private overlay networks across all its nodes[\s\S]*target\.overlayEncrypted: true/,
+      ],
       [{ gameServer: { agent: { enabled: true } } }, /a game server's settings \(gameServer\)/],
       [{ gameServer: { runtime: "linuxgsm", linuxgsm: {} } }, /\(gameServer\)/],
     ];
     const security: [Record<string, unknown>, RegExp][] = [
       [{ sshAllowedCidrs: ["203.0.113.4/32"] }, /\(security\.sshAllowedCidrs\)/],
     ];
+    // target.home is refused by the plan schema itself on Swarm.
+    expect(() =>
+      DeployPlanSchema.parse({
+        ...own(),
+        target: {
+          ...OWN,
+          access: "home",
+          home: { provider: "cloudflare", intervalMinutes: 5 },
+        },
+      }),
+    ).toThrow();
     for (const plan of [own(), portainer()]) {
       for (const [more, named] of fields) {
         expect(refusal({ ...plan, ...more } as DeployPlan)).toMatch(named);

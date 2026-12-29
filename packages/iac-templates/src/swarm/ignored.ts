@@ -65,8 +65,9 @@ export function ignoredByStack(plan: DeployPlan): SwarmRefusal[] {
   }
   if (plan.network !== undefined) {
     found.push({
-      problem: "a private network (network), which OpsCrew sets up only between servers of its own",
-      fix: `remove network from ${file}`,
+      problem:
+        "a private network (network): a Docker Swarm already provides private overlay networks across all its nodes",
+      fix: `remove network from ${file} (and set target.overlayEncrypted: true if you want IPsec encryption between nodes)`,
     });
   }
   const scaling = scalingOn(plan);
