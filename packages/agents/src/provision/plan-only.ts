@@ -223,12 +223,20 @@ export async function planAfterInfrastructure(
           });
           return [];
         }
+        const willRunMultiCrashLoop =
+          (plan.scaling?.crashLoopRollback !== undefined || input.hadCrashLoop) &&
+          (appCopyServers(plan).length > 0 || (plan.servers?.length ?? 0) > 0) &&
+          !(
+            input.loadBalancer.healthGate === "prepare" &&
+            plan.scaling?.crashLoopRollback !== undefined
+          );
         return applyAutoscaleController(deps, {
           plan,
           services,
           phase,
           command,
           hadAutoscale: input.hadAutoscale,
+          deferLeftCopyKeys: willRunMultiCrashLoop,
           serverReach,
           planOnly: true,
           later,
@@ -237,8 +245,11 @@ export async function planAfterInfrastructure(
     );
   }
 
-  if (appCopyServers(plan).length > 0) {
-    const hasCrashLoop = plan.scaling?.crashLoopRollback !== undefined;
+  const hasCrashLoop = plan.scaling?.crashLoopRollback !== undefined;
+  const runMultiCrashLoop =
+    appCopyServers(plan).length > 0 ||
+    ((hasCrashLoop || input.hadCrashLoop) && (plan.servers?.length ?? 0) > 0);
+  if (runMultiCrashLoop) {
     if (serverPending) {
       if (hasCrashLoop) {
         const hashes = await readApprovedControllerHashes(deps.paths);

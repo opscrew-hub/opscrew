@@ -87,6 +87,8 @@ interface MultiFixtureOptions {
   prevRelSettingsHash?: string | null;
   activeCopiesFile?: string[] | null;
   appStartFails?: boolean;
+  /** Exit code 1 when `start.sh upstreams` is called (tests L3 failure propagation). */
+  upstreamsFails?: boolean;
   killControllerOnAppStart?: boolean;
   state?: Record<string, unknown> | null;
   nowSec?: number;
@@ -236,7 +238,7 @@ async function runMultiFixture(opts: MultiFixtureOptions = {}) {
 if [ "\${1:-}" = "upstreams" ]; then
   ac=$(tr '\\n' ',' < '${toPosixPath(join(ctrlDir, "active-copies"))}' 2>/dev/null || true)
   printf 'upstreams:%s\\n' "$ac" >> '${toPosixPath(eventLog)}'
-  exit 0
+  exit ${opts.upstreamsFails ? 1 : 0}
 fi
 printf 'app:rollback:%s\\n' "\${1:-}" >> '${toPosixPath(eventLog)}'
 ${
@@ -849,6 +851,28 @@ describe("Feature 115 T11502: multi-server crash-loop controller", () => {
         const third = fx.runOnce("inv-third");
         expect(third.status).toBe(0);
         expect(third.events).toEqual([]);
+      });
+
+      it("stops halfway when start.sh upstreams fails during edge_take_out or edge_put_back (Round-2 L3)", async () => {
+        const fx = await runMultiFixture({
+          loadBalancerKind: "edge",
+          upstreamsFails: true,
+          copies: [
+            { name: "web-2", address: "10.200.4.2", role: "web", restarts: 4, running: true },
+            { name: "web-3", address: "10.200.4.3", role: "web", restarts: 0, running: true },
+          ],
+        });
+        const res = fx.runOnce();
+        expect(res.status).toBe(1);
+        expect(res.paused).toMatchObject({ reason: "crash-loop-rollback-failed" });
+        expect(res.state).toMatchObject({
+          armed: false,
+          disarmed: true,
+          rollbackProgress: "failed",
+          failedServer: "web-2",
+        });
+        expect(res.actions[0]).toMatchObject({ action: "rollback-failed", alertOwner: true });
+        expect(String(res.actions[0]?.reason)).toMatch(/front proxy/);
       });
     },
   );

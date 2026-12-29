@@ -3572,6 +3572,9 @@ async function provisionFlow(
           pool,
           next: scalingNext,
           hadAutoscale: there.autoscale,
+          deferLeftCopyKeys:
+            (plan.scaling?.crashLoopRollback !== undefined || there.crashLoop) &&
+            (appCopyServers(plan).length > 0 || (plan.servers?.length ?? 0) > 0),
           serverReach,
           link: {
             save: async (keys) => {
@@ -3592,19 +3595,23 @@ async function provisionFlow(
 
   // 7d-2b. Multi-server crash-loop rollback controller (Feature 115, ADR 0042 Amendment):
   // installs `opscrew-copy-control` v8 on every kept copy and the multi-server controller on `app`
-  // once extra servers have joined the private WireGuard network.
-  const crashLoopHosts =
-    appCopyServers(plan).length === 0 ||
-    (lbHealthGate === "prepare" && plan.scaling?.crashLoopRollback !== undefined)
-      ? []
-      : await applyMultiServerCrashLoop(deps, {
-          plan,
-          services,
-          phase,
-          command,
-          hadCrashLoop: there.crashLoop,
-          serverReach,
-        });
+  // once extra servers have joined the private WireGuard network (and cleans up leftover copy keys
+  // after both controllers are updated, including when the last kept copy is removed).
+  const runMultiCrashLoop =
+    (appCopyServers(plan).length > 0 ||
+      ((plan.scaling?.crashLoopRollback !== undefined || there.crashLoop) &&
+        (plan.servers?.length ?? 0) > 0)) &&
+    !(lbHealthGate === "prepare" && plan.scaling?.crashLoopRollback !== undefined);
+  const crashLoopHosts = !runMultiCrashLoop
+    ? []
+    : await applyMultiServerCrashLoop(deps, {
+        plan,
+        services,
+        phase,
+        command,
+        hadCrashLoop: there.crashLoop,
+        serverReach,
+      });
   if (crashLoopHosts.some((outcome) => outcome.approval !== undefined)) {
     for (const outcome of crashLoopHosts) {
       if (outcome.approval) approvals.push(approvalEntry(outcome.approval));

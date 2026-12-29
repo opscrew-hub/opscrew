@@ -4,6 +4,7 @@ import { dirname, join } from "node:path";
 import {
   CRASH_LOOP_CREDENTIAL_DISCLOSURE,
   type CrashLoopFacts,
+  copyControlStepScripts,
   crashLoopCredentialDisclosure,
   crashLoopRecipeText,
   type HostPlan,
@@ -12,7 +13,12 @@ import {
 import type { ApprovalRequest } from "@opscrew/contracts";
 import { OpsCrewError, sha256Hex } from "@opscrew/core";
 import { tempDir } from "@opscrew/core/testing";
-import { KEPT_START_SCRIPT, RELEASE_RECORD } from "@opscrew/iac-templates";
+import {
+  ACTIVE_COPIES_NOTICE_PREFIX,
+  ACTIVE_WORKERS_NOTICE_PREFIX,
+  KEPT_START_SCRIPT,
+  RELEASE_RECORD,
+} from "@opscrew/iac-templates";
 import { type DeployPlan, DeployPlanSchema } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
 import { networked, splitPlan } from "../network/__fixtures__/plans";
@@ -27,6 +33,7 @@ import {
 } from "../testing";
 import { installedCrashLoopFacts } from "../testing/controllers";
 import { withCreatedCopies } from "../testing/on-demand";
+import { applyAutoscaleController } from "./autoscale";
 import {
   applyCloudCrashLoop,
   applyMultiServerCrashLoop,
@@ -952,5 +959,262 @@ describe("multi-server crash-loop controller provisioning (Feature 115, T11503)"
     }>;
     expect(copies.find((c) => c.name === "data")?.sshPort).toBe(2222);
     expect(copies.find((c) => c.name === "worker1")?.sshPort).toBe(22);
+  });
+
+  it("produces identical copy-control plans for autoscale and crash-loop on a kept web copy with workerAutoscale behind a provider LB (Round-2 B1)", async () => {
+    const base = multiServerCrashLoopPlan();
+    const providerLbPlan = DeployPlanSchema.parse({
+      ...base,
+      dns: {
+        ...base.dns,
+        provider: "cloudflare",
+        domain: "shop.example.com",
+        proxied: true,
+      },
+      app: {
+        ...base.app,
+        servers: ["worker1"],
+      },
+      cost: {
+        ...base.cost,
+        monthly: {
+          amount: Number(((base.cost?.monthly.amount ?? 0) + 7).toFixed(2)),
+          currency: base.cost?.monthly.currency ?? "EUR",
+        },
+        breakdown: [
+          ...(base.cost?.breakdown ?? []),
+          { item: "Server worker1 (cx22 in fsn1)", monthly: { amount: 7, currency: "EUR" } },
+        ],
+      },
+      processes: {
+        ...base.processes,
+        workers: [
+          {
+            source: "user",
+            name: "mailer",
+            command: "node worker.js",
+            count: 1,
+            servers: ["worker1"],
+          },
+        ],
+      },
+      scaling: {
+        loadBalancer: {
+          kind: "provider",
+          healthCheckIntervalSeconds: 10,
+        },
+        workerAutoscale: {
+          monthlyBudgetCap: { amount: 25, currency: "EUR" },
+          workers: [
+            {
+              worker: "mailer",
+              copies: ["worker1"],
+              minCopies: 1,
+              maxCopies: 2,
+              backlog: {
+                command: 'node queue.js --size "$QUEUE"',
+                unit: "jobs",
+                scaleOutAbove: 100,
+                scaleInBelow: 10,
+              },
+              monthlyShare: { amount: 10, currency: "EUR" },
+              allowScaleInRemoval: false,
+            },
+          ],
+        },
+        crashLoopRollback: base.scaling?.crashLoopRollback,
+      },
+    });
+    const project = await createProject(providerLbPlan);
+    const wfFile = join(project.root, providerLbPlan.cicd.workflowPath);
+    mkdirSync(dirname(wfFile), { recursive: true });
+    writeFileSync(
+      wfFile,
+      `name: deploy\n# ${RELEASE_RECORD} ${KEPT_START_SCRIPT} ${ACTIVE_COPIES_NOTICE_PREFIX} ${ACTIVE_WORKERS_NOTICE_PREFIX} opscrew-copy-start.sh settingsHash\n`,
+      "utf8",
+    );
+
+    const copyKey = {
+      publicKey: "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIMockKeyForProviderLbGateTest1234567890",
+      sha256: sha256Hex(
+        "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIMockKeyForProviderLbGateTest1234567890",
+      ),
+    };
+    const workerIp =
+      providerLbPlan.network?.members.find((m) => m.name === "worker1")?.address ?? "";
+    const autoscalePlans: HostPlan[] = [];
+    const crashLoopPlans: HostPlan[] = [];
+
+    const deps1 = await createTestPhaseDeps({
+      root: project.root,
+      approvalHandler: new ScriptedApprovalHandler((r) => ({
+        approved: true,
+        confirmation: r.confirmPhrase,
+      })),
+    });
+    const changeRemote = (host: string) => ({
+      host,
+      run: async () => ({ exitCode: 1, stdout: "", stderr: "" }),
+    });
+
+    await applyAutoscaleController(deps1, {
+      plan: providerLbPlan,
+      services: { remote: changeRemote },
+      phase: "provision",
+      command: "opscrew provision",
+      deferLeftCopyKeys: true,
+      serverReach: [
+        { name: "worker1", host: workerIp, knownHosts: `${workerIp} ssh-ed25519 AAAA_W1\n` },
+      ],
+      host: {
+        appRemote: async () => changeRemote("app"),
+        copyRemote: async (server) => changeRemote(server),
+        inspectApp: async () => ({
+          autoscaleFacts: undefined,
+          otherApps: [],
+          sharedWithPreviews: false,
+          otherAppRunner: false,
+          copyKeyMisplaced: false,
+          hasAlertPath: true,
+        }),
+        inspectCopy: async () => ({
+          autoscaleFacts: undefined,
+          otherApps: [],
+          sharedWithPreviews: false,
+          otherAppRunner: false,
+          copyKeyMisplaced: false,
+          hasAlertPath: false,
+        }),
+        ensureCopyKey: async () => copyKey,
+        apply: async (r, p) => {
+          if (r.host === "worker1") autoscalePlans.push(p);
+          return { applied: p.steps.map((s) => s.id), skipped: [] };
+        },
+      },
+    });
+
+    // Now run crash-loop where `worker1` already has the copy-control script installed by autoscale.
+    const installedCopyStep = autoscalePlans[0]?.steps[0];
+    expect(installedCopyStep?.params).toMatchObject({
+      workers: "mailer",
+      gate: true,
+      rollback: true,
+    });
+    expect(installedCopyStep?.params.selfStartJson).toBeUndefined();
+    const installedScripts =
+      installedCopyStep === undefined ? undefined : copyControlStepScripts(installedCopyStep);
+    expect(installedScripts?.apply).not.toContain('"$SS_GATE_OUT"');
+
+    const crashLoopRequests: ApprovalRequest[] = [];
+    const deps2 = await createTestPhaseDeps({
+      root: project.root,
+      approvalHandler: new ScriptedApprovalHandler((r) => {
+        crashLoopRequests.push(r);
+        return { approved: true, confirmation: r.confirmPhrase };
+      }),
+    });
+    const settledCopyRemote = (host: string) => ({
+      host,
+      run: async (cmd: string) => {
+        if (cmd.includes("opscrew-host: privilege")) {
+          return { exitCode: 0, stdout: "root\n", stderr: "" };
+        }
+        // Only settle to in-place if the script SHA-256 matches what autoscale installed!
+        const expectedSha = String(installedCopyStep?.params.scriptSha256 ?? "");
+        if (host === "worker1" && cmd.includes(expectedSha)) {
+          return { exitCode: 0, stdout: "state=in-place\n", stderr: "" };
+        }
+        return { exitCode: 0, stdout: "state=change\n", stderr: "" };
+      },
+    });
+
+    await applyMultiServerCrashLoop(deps2, {
+      plan: providerLbPlan,
+      services: { remote: settledCopyRemote },
+      phase: "provision",
+      command: "opscrew provision",
+      serverReach: [
+        { name: "worker1", host: workerIp, knownHosts: `${workerIp} ssh-ed25519 AAAA_W1\n` },
+      ],
+      host: {
+        appRemote: async () => changeRemote("app"),
+        copyRemote: async (server) => settledCopyRemote(server),
+        inspectApp: async () => cleanContext(),
+        inspectCopy: async () => ({
+          otherApps: [],
+          sharedWithPreviews: false,
+          otherAppRunner: false,
+          copyKeyMisplaced: false,
+          hasAlertPath: false,
+        }),
+        ensureCopyKey: async () => copyKey,
+        apply: async (_r, p) => {
+          crashLoopPlans.push(p);
+          return { applied: p.steps.map((s) => s.id), skipped: [] };
+        },
+      },
+    });
+
+    // `worker1` settled to in-place (zero copy-control apply, zero approval for `worker1`); only `app` applied.
+    expect(crashLoopPlans.map((p) => p.steps[0]?.id)).toEqual(["crash-loop"]);
+    expect(crashLoopRequests).toHaveLength(1);
+    expect(crashLoopRequests[0]?.confirmPhrase).toBe(`${providerLbPlan.app.name}-prod`);
+  });
+
+  it("removes copy-control keys from remaining plan.servers when the last kept copy is removed (Round-2 L1)", async () => {
+    const base = multiServerCrashLoopPlan();
+    // Remove all kept copies from app.servers and worker servers, while `data` (running postgres) remains in plan.servers.
+    const scaledDownPlan = DeployPlanSchema.parse({
+      ...base,
+      app: { ...base.app, servers: undefined },
+      servers: (base.servers ?? []).filter((s) => s.name === "data"),
+      network:
+        base.network === undefined
+          ? undefined
+          : {
+              ...base.network,
+              members: base.network.members.filter((m) => m.name === "app" || m.name === "data"),
+            },
+      processes: undefined,
+      scaling: undefined,
+    });
+    const project = await createProject(scaledDownPlan);
+    const deps = await createTestPhaseDeps({
+      root: project.root,
+      approvalHandler: new ScriptedApprovalHandler((r) => ({
+        approved: true,
+        confirmation: r.confirmPhrase,
+      })),
+    });
+
+    const appliedSteps: Array<{ host: string; id: string; remove: unknown }> = [];
+    const copyRemote = (host: string) => ({
+      host,
+      run: async () => ({
+        exitCode: 0,
+        stdout: `copy_keys:read\ncopy_key:${scaledDownPlan.app.name}\n`,
+        stderr: "",
+      }),
+    });
+
+    const outcomes = await applyMultiServerCrashLoop(deps, {
+      plan: scaledDownPlan,
+      services: { remote: copyRemote },
+      phase: "provision",
+      command: "opscrew provision",
+      hadCrashLoop: true,
+      host: {
+        copyRemote: async (server) => copyRemote(server),
+        apply: async (r, p) => {
+          for (const step of p.steps) {
+            appliedSteps.push({ host: r.host, id: step.id, remove: step.params.remove });
+          }
+          return { applied: p.steps.map((s) => s.id), skipped: [] };
+        },
+      },
+    });
+
+    expect(outcomes).toHaveLength(1);
+    expect(appliedSteps).toEqual([{ host: "data", id: "copy-control", remove: true }]);
   });
 });

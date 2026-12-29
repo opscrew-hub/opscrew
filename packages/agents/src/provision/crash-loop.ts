@@ -671,13 +671,27 @@ export async function applyMultiServerCrashLoop(
   const { plan } = input;
   if (!onOneServer(plan.target.provider)) return [];
   const keptCopies = crashLoopKeptCopies(plan);
-  if (keptCopies.length === 0) return [];
   const enabled = plan.scaling?.crashLoopRollback !== undefined;
   const hadCrashLoop =
     enabled ||
     input.host?.inspectApp !== undefined ||
     (input.hadCrashLoop ?? (await hadCrashLoopController(deps)));
   if (!enabled && !hadCrashLoop) return [];
+
+  const rootImage = IMAGES.caddy.ref;
+  const baseApply = input.host?.apply ?? input.services.own?.host?.apply ?? applyHostPlan;
+  const apply: HostAdapterApi["apply"] = (r, p, opts) => baseApply(r, p, { ...opts, rootImage });
+  const copyShell = async (server: string) =>
+    input.host?.copyRemote !== undefined
+      ? await input.host.copyRemote(server)
+      : (await loginShell(deps, plan, server, input.services)).remote;
+
+  // When the last kept copy is removed while extra servers remain in `plan.servers`, single-server
+  // `applyCloudCrashLoop` handles `app`, and we still remove any leftover copy-control keys there.
+  if (keptCopies.length === 0) {
+    if ((plan.servers?.length ?? 0) === 0) return [];
+    return removeLeftCopyKeys(deps, input, copyShell, apply);
+  }
   if (enabled) {
     await requireDeployWorkflowSupportsCrashLoop(deps.paths.root, plan, deps.runner);
   }
@@ -701,7 +715,6 @@ export async function applyMultiServerCrashLoop(
     );
   }
 
-  const rootImage = IMAGES.caddy.ref;
   const appPrivilege: "root" | "docker" = plan.target.provider === "own" ? "root" : "docker";
   const inspectApp =
     input.host?.inspectApp ??
@@ -716,12 +729,6 @@ export async function applyMultiServerCrashLoop(
     decision: "allow",
   });
 
-  const baseApply = input.host?.apply ?? input.services.own?.host?.apply ?? applyHostPlan;
-  const apply: HostAdapterApi["apply"] = (r, p, opts) => baseApply(r, p, { ...opts, rootImage });
-  const copyShell = async (server: string) =>
-    input.host?.copyRemote !== undefined
-      ? await input.host.copyRemote(server)
-      : (await loginShell(deps, plan, server, input.services)).remote;
   const phrase = crashLoopConfirmPhrase(plan);
   const outcomes: HostPlanOutcome[] = [];
 

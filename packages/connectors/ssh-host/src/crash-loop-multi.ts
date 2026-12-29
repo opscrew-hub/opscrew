@@ -423,13 +423,13 @@ read_active_copies() {
 }
 
 write_active_copies_set() {
-  _wac_tmp=$(mktemp "$CTRL_DIR/.active-copies.XXXXXX")
-  : > "$_wac_tmp"
+  _wac_tmp=$(mktemp "$CTRL_DIR/.active-copies.XXXXXX") || return 1
+  : > "$_wac_tmp" || { rm -f "$_wac_tmp"; return 1; }
   for _wac_n in $WEB_COPY_NAMES; do
-    case "$ACTIVE_SET" in *" $_wac_n "*) printf '%s\\n' "$_wac_n" >> "$_wac_tmp" ;; esac
+    case "$ACTIVE_SET" in *" $_wac_n "*) printf '%s\\n' "$_wac_n" >> "$_wac_tmp" || { rm -f "$_wac_tmp"; return 1; } ;; esac
   done
   chmod 0640 "$_wac_tmp" 2>/dev/null || true
-  mv -f "$_wac_tmp" "$ACTIVE_FILE"
+  mv -f "$_wac_tmp" "$ACTIVE_FILE" || { rm -f "$_wac_tmp"; return 1; }
 }
 
 edge_take_out() {
@@ -443,10 +443,9 @@ edge_take_out() {
     fi
   done
   ACTIVE_SET="$_eto_new"
-  write_active_copies_set
-  if [ -f "$START_SCRIPT" ] && [ ! -L "$START_SCRIPT" ]; then
-    (cd "$APP_DIR" && OPSCREW_CONTROLLER_LOCKED=1 sh "$START_SCRIPT" upstreams >/dev/null 2>&1)
-  fi
+  write_active_copies_set || return 1
+  [ -f "$START_SCRIPT" ] && [ ! -L "$START_SCRIPT" ] && [ -x "$START_SCRIPT" ] || return 1
+  (cd "$APP_DIR" && OPSCREW_CONTROLLER_LOCKED=1 sh "$START_SCRIPT" upstreams >/dev/null 2>&1) || return 1
 }
 
 edge_put_back() {
@@ -454,10 +453,9 @@ edge_put_back() {
   read_active_copies
   case "$ACTIVE_SET" in *" $_epb_name "*) return 0 ;; esac
   ACTIVE_SET="\${ACTIVE_SET}\${_epb_name} "
-  write_active_copies_set
-  if [ -f "$START_SCRIPT" ] && [ ! -L "$START_SCRIPT" ]; then
-    (cd "$APP_DIR" && OPSCREW_CONTROLLER_LOCKED=1 sh "$START_SCRIPT" upstreams >/dev/null 2>&1)
-  fi
+  write_active_copies_set || return 1
+  [ -f "$START_SCRIPT" ] && [ ! -L "$START_SCRIPT" ] && [ -x "$START_SCRIPT" ] || return 1
+  (cd "$APP_DIR" && OPSCREW_CONTROLLER_LOCKED=1 sh "$START_SCRIPT" upstreams >/dev/null 2>&1) || return 1
 }
 
 app_gate_close() {

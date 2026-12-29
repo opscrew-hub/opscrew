@@ -913,7 +913,7 @@ export async function removeLeftCopyKeys(
           remote,
           apply,
           verifyLogin: async () => true,
-          title: `Remove the autoscaling controller's key from server "${server}", which no longer runs copies of "${app.name}" that scale`,
+          title: `Remove the scaling/rollback controller's key from server "${server}", which no longer runs copies of "${app.name}" that it manages`,
           server: `server "${server}"`,
           planOf: `copy-control on "${server}"`,
           upToDate: `Server "${server}" has no copy-control key for "${app.name}".`,
@@ -921,12 +921,12 @@ export async function removeLeftCopyKeys(
           phase: input.phase,
           ...(input.planOnly === true ? { planOnly: true } : {}),
           secrets: async () => ({}),
-          applying: `Removing the autoscaling controller's key from server "${server}"`,
+          applying: `Removing the scaling/rollback controller's key from server "${server}"`,
         }),
       );
     } catch (error) {
       deps.reporter.warn(
-        `Server "${server}" may still accept the autoscaling controller's key, which can only start, stop and read this app's copies there, and which nothing uses any more: ${deps.redactor.redact(error instanceof Error ? error.message : String(error))}. \`${input.command}\` tries again at its next run.`,
+        `Server "${server}" may still accept the scaling/rollback controller's key, which can only start, stop, roll back, and read this app's copies there, and which nothing uses any more: ${deps.redactor.redact(error instanceof Error ? error.message : String(error))}. \`${input.command}\` tries again at its next run.`,
       );
     }
   }
@@ -1209,6 +1209,8 @@ export async function applyAutoscaleController(
     /** With `planOnly`: why its plan can't be shown yet is kept here for the run's result. */
     later?: LaterPlan[];
     hadAutoscale?: boolean;
+    /** When true, skip `removeLeftCopyKeys` here because `applyMultiServerCrashLoop` runs it once after both controllers finish. */
+    deferLeftCopyKeys?: boolean;
     serverReach?: readonly ServerReach[];
     /**
      * How the app's servers learn the keys of those the pool creates (100); needed with a pool, but
@@ -1362,10 +1364,11 @@ export async function applyAutoscaleController(
     if (!installed) {
       // Nothing to remove: forget the recorded recipe, so later runs don't look for it again.
       if (input.planOnly !== true) await clearApprovedControllerHash(deps.paths, "autoscale");
+      if (input.deferLeftCopyKeys === true) return outcomes;
       return [...outcomes, ...(await removeLeftCopyKeys(deps, input, copyShell, apply))];
     }
     const outcome = await removeController();
-    if (outcome.applied || input.planOnly === true) {
+    if (input.deferLeftCopyKeys !== true && (outcome.applied || input.planOnly === true)) {
       outcomes.push(...(await removeLeftCopyKeys(deps, input, copyShell, apply)));
     }
     return outcomes;
@@ -1496,6 +1499,11 @@ export async function applyAutoscaleController(
         publicKey: copyKey.publicKey,
         ...(plan.scaling?.crashLoopRollback !== undefined ? { rollback: true } : {}),
         ...(workers !== undefined ? { workers } : {}),
+        ...(plan.scaling?.crashLoopRollback !== undefined &&
+        providerGate &&
+        (plan.app.servers ?? []).includes(copyServer)
+          ? { gate: true }
+          : {}),
         ...(memberAddress !== undefined
           ? {
               selfStart: {
@@ -1715,7 +1723,7 @@ export async function applyAutoscaleController(
     await recordApprovedControllerHash(deps.paths, "autoscale", recipeSha256);
   }
   outcomes.push(autoscaleOutcome);
-  if (inPlace || input.planOnly === true) {
+  if (input.deferLeftCopyKeys !== true && (inPlace || input.planOnly === true)) {
     outcomes.push(...(await removeLeftCopyKeys(deps, input, copyShell, apply)));
   }
   return outcomes;
