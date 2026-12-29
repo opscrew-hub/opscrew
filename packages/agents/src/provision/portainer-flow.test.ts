@@ -15,10 +15,12 @@ import { renderSwarmScalerRecipe } from "@opscrew/iac-templates";
 import { DeployPlanSchema } from "@opscrew/plan-schema";
 import { afterEach, describe, expect, it } from "vitest";
 import type { PhaseDeps } from "../context";
+import { portainerPlan, portainerProject } from "../drift/__fixtures__/portainer-project";
 import {
   requireValidPortainerSwarmAutoscale,
   syncPortainerSwarmScalerStack,
 } from "./portainer-flow";
+import { runProvision } from "./run";
 
 const DATA_NODE_ID = "a1b2c3d4e5f6g7h8i9j0k1l2m";
 const dirs: string[] = [];
@@ -355,5 +357,66 @@ describe("Portainer Swarm static non-Git autoscaler stack installer (T11323)", (
     });
     expect(updateCalls).toBe(1);
     expect(replicas).toBe(3);
+  });
+
+  it("provisionPortainer --plan-only refuses via unfiltered listStacks when opscrew-preview-edge or opscrew-runner-other exists (B1-R3)", async () => {
+    const base = portainerPlan({ web: { mode: "proxy", port: 8080 } });
+    const autoscalePlan = DeployPlanSchema.parse({
+      ...base,
+      target: { ...base.target, swarm: true },
+      observability: { check: { enabled: true, intervalMinutes: 5 } },
+      scaling: {
+        swarmAutoscale: {
+          app: base.app.name,
+          environment: "prod",
+          billing: "kept",
+          monthlyBudgetCap: { amount: 50, currency: "EUR" },
+          web: {
+            minCopies: 2,
+            maxCopies: 5,
+            triggers: [{ metric: "cpu_percent", scaleOutAbove: 75, scaleInBelow: 30 }],
+            allowScaleInRemoval: true,
+          },
+        },
+      },
+    });
+
+    const sPreview = await portainerProject({ plan: autoscalePlan, swarm: true });
+    sPreview.fake.stacks.push({
+      Id: 901,
+      Name: "opscrew-preview-edge",
+      Type: 1,
+      EndpointId: base.target.environmentId,
+      Status: 1,
+      Env: [],
+      DeploymentStatus: [],
+      owner: "user",
+      file: "",
+    });
+    await expect(
+      runProvision(sPreview.deps, {
+        planOnly: true,
+        services: sPreview.services,
+      }),
+    ).rejects.toThrow(/pull-request previews/i);
+
+    const sRunner = await portainerProject({ plan: autoscalePlan, swarm: true });
+    sRunner.fake.stacks.push({
+      Id: 902,
+      Name: "opscrew-runner-other",
+      Type: 1,
+      EndpointId: base.target.environmentId,
+      Status: 1,
+      Env: [],
+      DeploymentStatus: [],
+      owner: "user",
+      file: "",
+    });
+    await expect(
+      runProvision(sRunner.deps, {
+        planOnly: true,
+        services: sRunner.services,
+      }),
+    ).rejects.toThrow(/deploy runner/i);
   });
 });

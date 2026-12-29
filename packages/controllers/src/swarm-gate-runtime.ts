@@ -44,7 +44,7 @@ export const SWARM_GATE_LEASE_MS = 60_000;
 export const SWARM_STACK_NAMESPACE_LABEL = "com.docker.stack.namespace";
 
 const STACK_NAME_RE = /^opscrew-[a-z0-9][a-z0-9-]*$/;
-const NON_NEGATIVE_INT_RE = /^(?:0|[1-9]\d*)$/;
+const NON_NEGATIVE_NUM_RE = /^\d+(?:\.\d+)?$/;
 
 export function sha256HexNode(text: string): string {
   return createHash("sha256").update(text, "utf8").digest("hex");
@@ -118,7 +118,7 @@ function validateRecipeLite(
     if (
       !isObj(w) ||
       !isIntInRange(w.minCopies, 1, 50) ||
-      !isIntInRange(w.maxCopies, w.minCopies, 50) ||
+      !isIntInRange(w.maxCopies, w.minCopies + 1, 50) ||
       !Array.isArray(w.triggers) ||
       w.triggers.length === 0
     ) {
@@ -129,7 +129,8 @@ function validateRecipeLite(
         !isObj(t) ||
         (t.metric !== "cpu_percent" && t.metric !== "memory_percent") ||
         !isFiniteNum(t.scaleOutAbove) ||
-        !isFiniteNum(t.scaleInBelow)
+        !isFiniteNum(t.scaleInBelow) ||
+        t.scaleOutAbove <= t.scaleInBelow
       ) {
         return { ok: false, reason: "recipe.policy.web.triggers entry is invalid" };
       }
@@ -143,11 +144,12 @@ function validateRecipeLite(
         !isObj(wk) ||
         !isNonEmptyStr(wk.worker) ||
         !isIntInRange(wk.minCopies, 0, 50) ||
-        !isIntInRange(wk.maxCopies, wk.minCopies, 50) ||
+        !isIntInRange(wk.maxCopies, wk.minCopies + 1, 50) ||
         !isObj(wk.backlog) ||
         !isNonEmptyStr(wk.backlog.command) ||
         !isFiniteNum(wk.backlog.scaleOutAbove) ||
-        !isFiniteNum(wk.backlog.scaleInBelow)
+        !isFiniteNum(wk.backlog.scaleInBelow) ||
+        wk.backlog.scaleOutAbove <= wk.backlog.scaleInBelow
       ) {
         return { ok: false, reason: "recipe.policy.workers entry is invalid" };
       }
@@ -233,15 +235,15 @@ export function parseSwarmBacklogResultLite(
     };
   }
   const trimmed = result.stdout.trim();
-  if (!NON_NEGATIVE_INT_RE.test(trimmed)) {
+  if (!NON_NEGATIVE_NUM_RE.test(trimmed)) {
     return {
       ok: false,
-      reason: "Worker backlog command did not emit a single non-negative integer.",
+      reason: "Worker backlog command did not print a plain non-negative number.",
     };
   }
   const value = Number(trimmed);
-  if (!Number.isSafeInteger(value) || value < 0) {
-    return { ok: false, reason: "Worker backlog command integer was out of safe bounds." };
+  if (!Number.isFinite(value) || value < 0) {
+    return { ok: false, reason: "Worker backlog command printed a non-finite number." };
   }
   return { ok: true, value };
 }
@@ -320,10 +322,20 @@ function recipeBounds(
 interface LiteDecision {
   service: string;
   kind: "web" | "worker";
-  action: "scale-out" | "scale-in" | "noop";
+  action: "scale-out" | "scale-in" | "refused-budget" | "noop";
   currentCopies: number;
   targetCopies: number;
   reason: string;
+}
+
+function budgetRefusalReason(recipe: SwarmScalerRecipe): string | undefined {
+  if (recipe.pricing.currency !== recipe.policy.monthlyBudgetCap.currency) {
+    return `Kept-cluster pricing currency (${recipe.pricing.currency}) does not match monthlyBudgetCap (${recipe.policy.monthlyBudgetCap.currency}).`;
+  }
+  if (recipe.pricing.monthlyTotal > recipe.policy.monthlyBudgetCap.amount) {
+    return `Kept-cluster monthly cost (${recipe.pricing.monthlyTotal} ${recipe.pricing.currency}) exceeds monthlyBudgetCap (${recipe.policy.monthlyBudgetCap.amount} ${recipe.policy.monthlyBudgetCap.currency}).`;
+  }
+  return undefined;
 }
 
 function evaluateSwarmDecisionLite(input: {
@@ -356,12 +368,7 @@ function evaluateSwarmDecisionLite(input: {
   if (lease !== undefined && lease.holder !== holder && lease.expiresAtMs > nowMs) {
     return undefined;
   }
-  if (
-    recipe.pricing.currency !== recipe.policy.monthlyBudgetCap.currency ||
-    recipe.pricing.monthlyTotal > recipe.policy.monthlyBudgetCap.amount
-  ) {
-    return undefined;
-  }
+  const budgetProblem = budgetRefusalReason(recipe);
 
   // Evaluate web first
   if (recipe.policy.web !== undefined && state.web !== undefined) {
@@ -383,13 +390,24 @@ function evaluateSwarmDecisionLite(input: {
         }
       }
       if (wantOut && s.currentCopies < w.maxCopies) {
+        const targetCopies = Math.min(w.maxCopies, s.currentCopies + 1);
+        if (budgetProblem !== undefined) {
+          return {
+            service: "app",
+            kind: "web",
+            action: "refused-budget",
+            currentCopies: s.currentCopies,
+            targetCopies,
+            reason: budgetProblem,
+          };
+        }
         return {
           service: "app",
           kind: "web",
           action: "scale-out",
           currentCopies: s.currentCopies,
-          targetCopies: Math.min(w.maxCopies, s.currentCopies + 1),
-          reason: `Sustained web trigger exceeded scaleOutAbove; scaling app ${s.currentCopies} -> ${Math.min(w.maxCopies, s.currentCopies + 1)}.`,
+          targetCopies,
+          reason: `Sustained web trigger exceeded scaleOutAbove; scaling app ${s.currentCopies} -> ${targetCopies}.`,
         };
       }
       if (allIn && w.allowScaleInRemoval && s.currentCopies > w.minCopies) {
@@ -413,22 +431,54 @@ function evaluateSwarmDecisionLite(input: {
     if (reading === undefined) continue;
     const sustainedReq = wk.backlog.sustainedSeconds ?? 60;
     const cooldownMs = (wk.cooldownSeconds ?? 300) * 1000;
-    const wakingFromZero = s.currentCopies === 0 && reading.value > wk.backlog.scaleOutAbove;
-    const inCooldown =
-      !wakingFromZero && s.lastScaleAtMs !== undefined && nowMs - s.lastScaleAtMs < cooldownMs;
+    // B2-R3 (2): wake-from-zero scales 0 -> 1 immediately when any job is queued (> 0),
+    // without waiting for scaleOutAbove, sustained window, or cooldown.
+    const wakingFromZero = s.currentCopies === 0 && reading.value > 0;
+    if (wakingFromZero && s.currentCopies < wk.maxCopies) {
+      if (budgetProblem !== undefined) {
+        return {
+          service: wk.worker,
+          kind: "worker",
+          action: "refused-budget",
+          currentCopies: 0,
+          targetCopies: 1,
+          reason: budgetProblem,
+        };
+      }
+      return {
+        service: wk.worker,
+        kind: "worker",
+        action: "scale-out",
+        currentCopies: 0,
+        targetCopies: 1,
+        reason: `Worker "${wk.worker}": backlog (${reading.value}) woke sleeping worker 0 -> 1.`,
+      };
+    }
+    const inCooldown = s.lastScaleAtMs !== undefined && nowMs - s.lastScaleAtMs < cooldownMs;
     if (inCooldown) continue;
     if (
       reading.value > wk.backlog.scaleOutAbove &&
       reading.sustainedSeconds >= sustainedReq &&
       s.currentCopies < wk.maxCopies
     ) {
+      const targetCopies = Math.min(wk.maxCopies, s.currentCopies + 1);
+      if (budgetProblem !== undefined) {
+        return {
+          service: wk.worker,
+          kind: "worker",
+          action: "refused-budget",
+          currentCopies: s.currentCopies,
+          targetCopies,
+          reason: budgetProblem,
+        };
+      }
       return {
         service: wk.worker,
         kind: "worker",
         action: "scale-out",
         currentCopies: s.currentCopies,
-        targetCopies: Math.min(wk.maxCopies, s.currentCopies + 1),
-        reason: `Sustained ${wk.worker} backlog (${reading.value}) exceeded ${wk.backlog.scaleOutAbove}; scaling ${s.currentCopies} -> ${Math.min(wk.maxCopies, s.currentCopies + 1)}.`,
+        targetCopies,
+        reason: `Sustained ${wk.worker} backlog (${reading.value}) exceeded ${wk.backlog.scaleOutAbove}; scaling ${s.currentCopies} -> ${targetCopies}.`,
       };
     }
     if (
@@ -437,6 +487,8 @@ function evaluateSwarmDecisionLite(input: {
       wk.allowScaleInRemoval &&
       s.currentCopies > wk.minCopies
     ) {
+      // B2-R3 (2): keep the last copy while jobs still wait (reading.value > 0).
+      if (s.currentCopies === 1 && reading.value > 0) continue;
       return {
         service: wk.worker,
         kind: "worker",
@@ -605,7 +657,12 @@ export async function runSwarmScaleGateTickLite(options: {
       | undefined;
     if (recipe.policy.web !== undefined) {
       const svc = await options.docker.inspectService(`${recipe.stackName}_app`);
-      if (svc !== undefined && svc.Spec.Mode?.Replicated != null) {
+      if (
+        svc !== undefined &&
+        svc.Spec.Labels?.[SWARM_STACK_NAMESPACE_LABEL] === recipe.stackName &&
+        svc.Spec.Mode?.Replicated != null &&
+        svc.Spec.Mode?.Global == null
+      ) {
         webState = {
           currentCopies: svc.Spec.Mode.Replicated.Replicas ?? 0,
           updating: svc.UpdateStatus?.State === "updating",
@@ -629,7 +686,15 @@ export async function runSwarmScaleGateTickLite(options: {
     const workerReadings: Record<string, { value: number; sustainedSeconds: number }> = {};
     for (const wk of recipe.policy.workers ?? []) {
       const svc = await options.docker.inspectService(`${recipe.stackName}_${wk.worker}`);
-      if (svc === undefined || svc.Spec.Mode?.Replicated == null) continue;
+      // B2-R3 (1): enforce stack-namespace and non-Global guard BEFORE launching backlog probe.
+      if (
+        svc === undefined ||
+        svc.Spec.Labels?.[SWARM_STACK_NAMESPACE_LABEL] !== recipe.stackName ||
+        svc.Spec.Mode?.Replicated == null ||
+        svc.Spec.Mode?.Global != null
+      ) {
+        continue;
+      }
       const prior = leased.workers?.[wk.worker];
       workerStates[wk.worker] = {
         currentCopies: svc.Spec.Mode.Replicated.Replicas ?? 0,
@@ -664,6 +729,18 @@ export async function runSwarmScaleGateTickLite(options: {
 
     if (decision === undefined || decision.action === "noop") {
       return { status: "noop" };
+    }
+    if (decision.action === "refused-budget") {
+      await options.store.appendActionLog({
+        at: nowIso,
+        controller: "swarm-autoscale",
+        service: decision.service,
+        action: "refused-budget",
+        recipeHash,
+        holder: options.holder,
+        reason: decision.reason,
+      });
+      return { status: "refused", action: "refused-budget", reason: decision.reason };
     }
 
     // Write lastScaleAtMs BEFORE mutating Docker (ADR 0042)

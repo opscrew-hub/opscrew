@@ -6,6 +6,7 @@ import {
   inspectSwarmAutoscaleHost,
   planSwarmAutoscaleInstall,
   planSwarmAutoscaleRemove,
+  renderOwnSwarmAutoscaleDropIn,
   SWARM_AUTOSCALE_GATE_SCRIPT_PATH,
   SWARM_AUTOSCALE_HELPER_PATH,
   swarmAutoscaleDropInPath,
@@ -218,5 +219,13 @@ describe("Own Swarm autoscaler host-plan adapter (T11322)", () => {
     await expect(swarmServiceReplicas(failing.remote, "opscrew-shop")).rejects.toThrow(
       /Could not read live Swarm replica counts/,
     );
+
+    // L2-R3: drop-in rejects unsafe nodeImage values (whitespace, quotes, newlines)
+    expect(() =>
+      renderOwnSwarmAutoscaleDropIn("shop", "a".repeat(64), "b".repeat(64), 'node:24" bad'),
+    ).toThrow(/Invalid Swarm autoscaler node image/);
+    expect(() =>
+      renderOwnSwarmAutoscaleDropIn("shop", "a".repeat(64), "b".repeat(64), "node:24\nExecStart=x"),
+    ).toThrow(/Invalid Swarm autoscaler node image/);
   });
 });

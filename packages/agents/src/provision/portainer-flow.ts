@@ -1413,10 +1413,12 @@ export async function provisionPortainer(
     command,
     hint: PORTAINER_DOCKER_HINT,
   });
-  // B5-R2: enforce Constitution I / ADR 0042 Swarm autoscaler preconditions BEFORE `--plan-only`
-  // returns and BEFORE any Cloudflare, GitHub, or Portainer mutation.
+  // B5-R2 / B1-R3: enforce Constitution I / ADR 0042 Swarm autoscaler preconditions BEFORE
+  // `--plan-only` returns and BEFORE any Cloudflare, GitHub, or Portainer mutation, using the
+  // unfiltered stack list so `opscrew-preview-*` and `opscrew-runner-<other>` stacks are caught.
   if (plan.scaling?.swarmAutoscale !== undefined) {
-    requireValidPortainerSwarmAutoscale(plan, facts.stacks);
+    const allStacks = await client.listStacks(target.environmentId);
+    requireValidPortainerSwarmAutoscale(plan, allStacks);
   }
   // The values the app's stack runs with, by their fingerprints: none is replaced unseen (#580).
   const running = (

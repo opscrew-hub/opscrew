@@ -520,7 +520,7 @@ async function runOnce(): Promise<void> {
     }
   }
 
-  await runSwarmScaleGateTickLite({
+  const tick = await runSwarmScaleGateTickLite({
     rawRecipe,
     expectedRecipeSha256: expectedSha,
     docker,
@@ -551,8 +551,10 @@ async function runOnce(): Promise<void> {
       );
     },
   });
-  // B2-R2: persist BOTH web and worker sustained samples AFTER runSwarmScaleGateTickLite
-  await store.writeSamples(samples);
+  // B2-R2 / L1-R3: persist BOTH web and worker sustained samples AFTER tick, but never when busy.
+  if (tick.status !== "busy") {
+    await store.writeSamples(samples);
+  }
 }
 
 async function main(): Promise<void> {

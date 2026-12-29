@@ -29,7 +29,12 @@ import {
   verifySwarmScalerRecipe,
 } from "./swarm-gate";
 import { createFileLock } from "./swarm-gate-cli";
-import { decodeDockerLogFrames } from "./swarm-gate-runtime";
+import {
+  decodeDockerLogFrames,
+  parseSwarmBacklogResultLite,
+  runSwarmScaleGateTickLite,
+  verifySwarmScalerRecipeLite,
+} from "./swarm-gate-runtime";
 
 const NOW = 1_760_000_000_000;
 const NOW_ISO = new Date(NOW).toISOString();
@@ -811,5 +816,217 @@ describe("swarm-gate: target-enforced scale-gate runtime (T11321)", () => {
     header.writeUInt32BE(payload.length, 4); // byte 7 is 0xC8 (> 127, invalid single-byte UTF-8)
     const raw = Buffer.concat([header, Buffer.from(payload, "utf8")]);
     expect(decodeDockerLogFrames(raw)).toBe(payload);
+  });
+
+  it("enforces stack-namespace/non-Global guard before worker backlog probe, wake-from-zero/keep-last-copy, budget refusal on scale-out only, and L3-R3 parity in swarm-gate-runtime (B2-R3, L3-R3)", async () => {
+    const lock: SwarmGateLock = {
+      async tryAcquire() {
+        return async () => {};
+      },
+    };
+
+    // B2-R3 (1): wrong namespace or Global mode must NOT call readWorkerBacklog
+    let probeCalled = false;
+    const foreignWorkerDocker: SwarmDockerApi = {
+      async inspectService(name) {
+        if (name === "opscrew-shop_jobs") {
+          return makeService({
+            Spec: {
+              ...makeService().Spec,
+              Name: "opscrew-shop_jobs",
+              Labels: { [SWARM_STACK_NAMESPACE_LABEL]: "opscrew-other" },
+            },
+          });
+        }
+        return undefined;
+      },
+      async updateService() {
+        return { ok: true };
+      },
+    };
+    const { store: s1 } = makeMemoryStore();
+    await runSwarmScaleGateTickLite({
+      rawRecipe: RAW_RECIPE,
+      expectedRecipeSha256: RECIPE_HASH,
+      docker: foreignWorkerDocker,
+      lock,
+      store: s1,
+      holder: "h-ns",
+      nowMs: NOW,
+      readWorkerBacklog: async () => {
+        probeCalled = true;
+        return { value: 50, sustainedSeconds: 120 };
+      },
+    });
+    expect(probeCalled).toBe(false);
+
+    const globalWorkerDocker: SwarmDockerApi = {
+      async inspectService(name) {
+        if (name === "opscrew-shop_jobs") {
+          return makeService({
+            Spec: {
+              ...makeService().Spec,
+              Name: "opscrew-shop_jobs",
+              Mode: { Replicated: { Replicas: 1 }, Global: {} },
+            },
+          });
+        }
+        return undefined;
+      },
+      async updateService() {
+        return { ok: true };
+      },
+    };
+    await runSwarmScaleGateTickLite({
+      rawRecipe: RAW_RECIPE,
+      expectedRecipeSha256: RECIPE_HASH,
+      docker: globalWorkerDocker,
+      lock,
+      store: s1,
+      holder: "h-global",
+      nowMs: NOW,
+      readWorkerBacklog: async () => {
+        probeCalled = true;
+        return { value: 50, sustainedSeconds: 120 };
+      },
+    });
+    expect(probeCalled).toBe(false);
+
+    // B2-R3 (2a): wake-from-zero scales 0 -> 1 immediately when reading.value > 0 (even below scaleOutAbove & sustainedSeconds: 0)
+    let updatedReplicas: number | undefined;
+    const zeroWorkerDocker: SwarmDockerApi = {
+      async inspectService(name) {
+        if (name === "opscrew-shop_jobs") {
+          return makeService({
+            ID: "svc-jobs-1",
+            Spec: {
+              ...makeService().Spec,
+              Name: "opscrew-shop_jobs",
+              Mode: { Replicated: { Replicas: 0 } },
+            },
+          });
+        }
+        return undefined;
+      },
+      async updateService(_id, _v, spec) {
+        updatedReplicas = spec.Mode?.Replicated?.Replicas;
+        return { ok: true };
+      },
+    };
+    const { store: s2 } = makeMemoryStore();
+    const wakeRes = await runSwarmScaleGateTickLite({
+      rawRecipe: RAW_RECIPE,
+      expectedRecipeSha256: RECIPE_HASH,
+      docker: zeroWorkerDocker,
+      lock,
+      store: s2,
+      holder: "h-wake",
+      nowMs: NOW,
+      readWorkerBacklog: async () => ({ value: 1, sustainedSeconds: 0 }),
+    });
+    expect(wakeRes).toMatchObject({ status: "scaled", service: "jobs", targetCopies: 1 });
+    expect(updatedReplicas).toBe(1);
+
+    // B2-R3 (2b): keep last worker copy (1 -> 0 refused) while reading.value > 0
+    updatedReplicas = undefined;
+    const oneWorkerDocker: SwarmDockerApi = {
+      async inspectService(name) {
+        if (name === "opscrew-shop_jobs") {
+          return makeService({
+            ID: "svc-jobs-1",
+            Spec: {
+              ...makeService().Spec,
+              Name: "opscrew-shop_jobs",
+              Mode: { Replicated: { Replicas: 1 } },
+            },
+          });
+        }
+        return undefined;
+      },
+      async updateService(_id, _v, spec) {
+        updatedReplicas = spec.Mode?.Replicated?.Replicas;
+        return { ok: true };
+      },
+    };
+    const { store: s3 } = makeMemoryStore();
+    const keepLastRes = await runSwarmScaleGateTickLite({
+      rawRecipe: RAW_RECIPE,
+      expectedRecipeSha256: RECIPE_HASH,
+      docker: oneWorkerDocker,
+      lock,
+      store: s3,
+      holder: "h-keep",
+      nowMs: NOW,
+      readWorkerBacklog: async () => ({ value: 1, sustainedSeconds: 120 }),
+    });
+    expect(keepLastRes).toEqual({ status: "noop" });
+    expect(updatedReplicas).toBeUndefined();
+
+    // B2-R3 (3): budget cap exceeded blocks scale-out with refused-budget audit entry, but STILL allows scale-in
+    const overBudgetRecipe: SwarmScalerRecipe = {
+      ...RECIPE,
+      pricing: { billing: "kept", monthlyTotal: 100, currency: "EUR" },
+    };
+    const rawOverBudget = JSON.stringify(overBudgetRecipe);
+    const overBudgetHash = sha256Hex(rawOverBudget);
+    const webAtThreeDocker: SwarmDockerApi = {
+      async inspectService(name) {
+        if (name === "opscrew-shop_app") {
+          return makeService({
+            Spec: { ...makeService().Spec, Mode: { Replicated: { Replicas: 3 } } },
+          });
+        }
+        return undefined;
+      },
+      async updateService(_id, _v, spec) {
+        updatedReplicas = spec.Mode?.Replicated?.Replicas;
+        return { ok: true };
+      },
+    };
+    const { store: s4, logs: budgetLogs } = makeMemoryStore();
+    const outBlocked = await runSwarmScaleGateTickLite({
+      rawRecipe: rawOverBudget,
+      expectedRecipeSha256: overBudgetHash,
+      docker: webAtThreeDocker,
+      lock,
+      store: s4,
+      holder: "h-budget-out",
+      nowMs: NOW,
+      webMetrics: { cpu_percent: { value: 90, sustainedSeconds: 120 } },
+    });
+    expect(outBlocked).toMatchObject({ status: "refused", action: "refused-budget" });
+    expect(budgetLogs.at(-1)?.action).toBe("refused-budget");
+
+    const inAllowed = await runSwarmScaleGateTickLite({
+      rawRecipe: rawOverBudget,
+      expectedRecipeSha256: overBudgetHash,
+      docker: webAtThreeDocker,
+      lock,
+      store: s4,
+      holder: "h-budget-in",
+      nowMs: NOW + 70_000,
+      webMetrics: { cpu_percent: { value: 10, sustainedSeconds: 120 } },
+    });
+    expect(inAllowed).toMatchObject({ status: "scaled", service: "app", targetCopies: 2 });
+    expect(updatedReplicas).toBe(2);
+
+    // L3-R3: decimal backlog parsing and strict min<max / scaleInBelow<scaleOutAbove validation
+    expect(
+      parseSwarmBacklogResultLite({
+        exitCode: 0,
+        timedOut: false,
+        truncated: false,
+        stdout: "12.5\n",
+      }),
+    ).toEqual({ ok: true, value: 12.5 });
+
+    const badBounds = JSON.stringify({
+      ...RECIPE,
+      policy: {
+        ...RECIPE.policy,
+        web: { ...RECIPE.policy.web, minCopies: 3, maxCopies: 3 },
+      },
+    });
+    expect(verifySwarmScalerRecipeLite(badBounds, sha256Hex(badBounds)).ok).toBe(false);
   });
 });
