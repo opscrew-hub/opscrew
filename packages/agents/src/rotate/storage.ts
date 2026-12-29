@@ -41,7 +41,7 @@ import {
   requireNoLeftPool,
   serverWords,
 } from "../shared";
-import { appEnvText, storageLoginValue } from "../shared/app-env";
+import { appEnvText, storageLoginValue, stripEncryptedEnvText } from "../shared/app-env";
 import {
   changeGenerated,
   generatedValuesFile,
@@ -178,7 +178,19 @@ export async function pushStorageEnvAndRedeploy(
       if (value !== undefined) merged[name] = value;
     }
   }
-  const text = appEnvText(merged);
+  const rawText = appEnvText(merged);
+  const text = await stripEncryptedEnvText(
+    deps,
+    plan,
+    rawText,
+    "OpsCrew stopped before updating the Git host's deploy secrets so decrypted values are not stored there.",
+  );
+  const recordedText = await stripEncryptedEnvText(
+    deps,
+    plan,
+    appEnvText(nextRecordedApp),
+    "OpsCrew stopped before updating the Git host's deploy secrets so decrypted values are not stored there.",
+  );
 
   // Render every copy server's env before touching any GitHub secret so a missing secret fails
   // atomically before OPSCREW_APP_ENV changes (F2, R3).
@@ -192,6 +204,15 @@ export async function pushStorageEnvAndRedeploy(
         },
       })
     : {};
+  const sanitizedCopySecrets: Record<string, string> = {};
+  for (const [name, value] of Object.entries(copySecrets)) {
+    sanitizedCopySecrets[name] = await stripEncryptedEnvText(
+      deps,
+      plan,
+      value,
+      "OpsCrew stopped before updating the Git host's deploy secrets so decrypted values are not stored there.",
+    );
+  }
 
   // What the deploy puts live: a promoted environment's needs the version it runs named.
   const inputs = await runningInputs(deps, plan, github, options.services ?? {}, {
@@ -200,13 +221,13 @@ export async function pushStorageEnvAndRedeploy(
   });
 
   // The other values are the recorded ones: no date says more of them than before.
-  for (const [name, value] of Object.entries({ OPSCREW_APP_ENV: text, ...copySecrets })) {
+  for (const [name, value] of Object.entries({ OPSCREW_APP_ENV: text, ...sanitizedCopySecrets })) {
     await setSecretAt(deps, github, deploySecretPlace(plan, name), value, undefined, {
       fromServer: true,
     });
   }
 
-  await recordAppEnvText(deps, plan, appEnvText(nextRecordedApp));
+  await recordAppEnvText(deps, plan, recordedText);
 
   const workflowFile = posix.basename(plan.cicd.workflowPath);
   const branch = workflowBranch(plan, github.defaultBranch);

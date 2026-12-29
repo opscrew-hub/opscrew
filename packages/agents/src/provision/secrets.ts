@@ -17,6 +17,7 @@ import {
 import {
   CHECK_SECRETS,
   CREATED_ENV_SECRETS,
+  composeEnvironmentNames,
   copyServerEnvSecrets,
   createdEnvFiles,
   DEPLOY_SECRETS,
@@ -229,12 +230,26 @@ function givenValuesFile(
 export async function requireReadableValues(
   deps: Pick<PhaseDeps, "paths" | "env" | "interactive">,
   services: ProvisionServices,
-  plan?: Pick<DeployPlan, "environment">,
+  plan?: DeployPlan,
 ): Promise<void> {
   const encrypted =
     plan === undefined
       ? undefined
       : await readEncryptedEnvNames(deps, plan, "Nothing was changed.");
+  if (encrypted !== undefined && plan !== undefined) {
+    const composeReserved = composeEnvironmentNames(plan).filter((name) =>
+      encrypted.names.has(name),
+    );
+    if (composeReserved.length > 0) {
+      throw new OpsCrewError(
+        "INVALID_INPUT",
+        `Both ${encrypted.file} and OpsCrew's generated compose.yaml define ${listText(composeReserved)}, so OpsCrew's setting would silently override ${encrypted.file}. Nothing was changed.`,
+        {
+          hint: `Remove ${listText(composeReserved)} from ${encrypted.file} with \`sops edit ${encrypted.file}\`, then run the command again.`,
+        },
+      );
+    }
+  }
   const given = givenValuesFile(deps, services);
   if (given === undefined) return;
   if (encrypted !== undefined && sameProjectFile(deps.paths.root, given.file, encrypted.file)) {

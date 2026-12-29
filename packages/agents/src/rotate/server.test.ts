@@ -4,6 +4,7 @@ import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import type { CommandResult, RemoteExec } from "@opscrew/contracts";
 import { exists, OpsCrewError } from "@opscrew/core";
+import { fakeSecret, sopsDotenv, sopsValue } from "@opscrew/core/testing";
 import {
   CREATED_ENV_SECRETS,
   DEPLOY_PAUSED_VARIABLE,
@@ -1695,5 +1696,49 @@ describe("with copies on servers created on demand (100, T10020)", () => {
     expect(result.connection?.password).toMatch(/^[A-Za-z0-9]{32}$/);
     expect(secret(w, "POOL_APP_ENV")).toBe(settings);
     expect(await pending(w)).toBeUndefined();
+  });
+
+  it("strips environment.encryptedEnvFile keys from GitHub and local app_values.json during rotation while keeping them on the server, and aborts if unreadable (116, B1)", async () => {
+    const base = stagingPlan([{ kind: "postgres", name: "db" }]);
+    const encryptedPlan = DeployPlanSchema.parse({
+      ...base,
+      environment: {
+        ...base.environment,
+        runner: "server",
+        encryptedEnvFile: ".env.production",
+      },
+    });
+    const decryptedSecret = fakeSecret("stripe-live-key", "rotate-b1");
+    const w = await world(encryptedPlan);
+    await writeAppValues(w.deps, encryptedPlan, { app: { EXTRA_OPT: "kept" }, build: {} });
+    // Live server app.env holds BOTH OpsCrew's rotated DB URL and the runner-decrypted secret.
+    w.servers.app.appEnv = `${w.servers.app.appEnv}STRIPE_SECRET_KEY=${decryptedSecret}\n`;
+
+    // 1. Missing encryptedEnvFile aborts BEFORE storing ANY secret in GitHub or running on the server!
+    const beforeSecrets = new Map(w.github.secrets);
+    await expect(w.run(["db"])).rejects.toThrow(".env.production does not exist");
+    expect(w.github.secrets).toEqual(beforeSecrets);
+    expect(w.servers.app.runs).toHaveLength(0);
+
+    // 2. With valid SOPS .env.production, rotation succeeds: server keeps decryptedSecret,
+    //    while GitHub OPSCREW_STAGING_APP_ENV and local app_values.json NEVER receive it!
+    await writeFile(
+      join(w.deps.paths.root, ".env.production"),
+      sopsDotenv({ STRIPE_SECRET_KEY: sopsValue("rot-stripe") }),
+    );
+    await w.run(["db"]);
+    const storedAppEnv = secret(w, "APP_ENV") ?? "";
+    expect(storedAppEnv).toContain("DATABASE_URL=");
+    expect(storedAppEnv).not.toContain("STRIPE_SECRET_KEY");
+    expect(storedAppEnv).not.toContain(decryptedSecret);
+    const recorded = await readAppValues(w.deps);
+    expect(recorded?.app.DATABASE_URL).toBeDefined();
+    expect(recorded?.app.STRIPE_SECRET_KEY).toBeUndefined();
+    expect(JSON.stringify(recorded ?? {})).not.toContain(decryptedSecret);
+    // Server's own app.env kept STRIPE_SECRET_KEY intact across the rotation!
+    const [run] = w.servers.app.runs as [ScriptRun];
+    expect(readInput(run, ["app.env", "db.env"]).files["app.env"]).toContain(
+      `STRIPE_SECRET_KEY=${decryptedSecret}`,
+    );
   });
 });

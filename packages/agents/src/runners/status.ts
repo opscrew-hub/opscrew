@@ -6,14 +6,16 @@
  * version with the pinned one.
  */
 import type { ForkPrApprovalPolicy } from "@opscrew/connector-github";
-import type { CheckResult } from "@opscrew/contracts";
-import { errorText, isUserFacingError, plural, upperFirst } from "@opscrew/core";
+import { runnerSopsPaths } from "@opscrew/connector-ssh-host";
+import type { CheckResult, RemoteExec } from "@opscrew/contracts";
+import { errorText, isAgeRecipient, isUserFacingError, plural, upperFirst } from "@opscrew/core";
 import { runnerLabel } from "@opscrew/iac-templates";
 import { type DeployPlan, onGitHub } from "@opscrew/plan-schema";
 import { z } from "zod";
 import type { PhaseDeps } from "../context";
 import { checkResult } from "../shared";
 import { type RunnerRepository as GitHubRepository, SAFE_FORK_PR_POLICY } from "./github";
+import { type RunnerHostServices, readMachineAgeRecipient } from "./machine";
 import { type PlatformRepository, platformRegistration } from "./platform";
 import {
   isPlatform,
@@ -350,11 +352,52 @@ export async function runnerChecks(
   return results;
 }
 
+/** Extra collaborators for {@link runnerStatusLines} (L2: reading the runner's `age.pub`). */
+export interface RunnerStatusServices extends RunnerRepositoryServices {
+  /** Pre-read `age1…` public key of the runner (tests / callers that already inspected it). */
+  runnerAgeRecipient?: string;
+  /** Already-open read-only SSH shell to the app server (`runner: server`). */
+  runnerShell?: RemoteExec;
+  /** Runner machine SSH collaborators (`runner: host`). */
+  runnerMachine?: RunnerHostServices;
+}
+
+/**
+ * Reads the runner's `age1…` public key (`age.pub`, never `age.key`) when
+ * `plan.environment.encryptedEnvFile` is set (L2). Never throws on unreachable hosts.
+ */
+async function readRunnerAgeRecipient(
+  deps: PhaseDeps,
+  plan: DeployPlan,
+  services: RunnerStatusServices,
+): Promise<string | undefined> {
+  if (plan.environment?.encryptedEnvFile === undefined) return undefined;
+  if (services.runnerAgeRecipient !== undefined) {
+    return isAgeRecipient(services.runnerAgeRecipient) ? services.runnerAgeRecipient : undefined;
+  }
+  if (plan.environment.runner === "server" && services.runnerShell !== undefined) {
+    try {
+      const pubFile = runnerSopsPaths(plan.app.name).pubFile;
+      const res = await services.runnerShell.run(`cat '${pubFile}' 2>/dev/null || true`, {
+        timeoutMs: 15_000,
+      });
+      const candidate = res.stdout.trim();
+      return res.exitCode === 0 && isAgeRecipient(candidate) ? candidate : undefined;
+    } catch {
+      return undefined;
+    }
+  }
+  if (plan.environment.runner === "host") {
+    return readMachineAgeRecipient(deps, plan, services.runnerMachine);
+  }
+  return undefined;
+}
+
 /** The runner's lines in `status`: none on GitHub's machines; redacted. */
 export async function runnerStatusLines(
   deps: PhaseDeps,
   plan: DeployPlan,
-  services: RunnerRepositoryServices = {},
+  services: RunnerStatusServices = {},
 ): Promise<string[]> {
   const status = await readRunner(deps, plan, services);
   if (status === undefined) return [];
@@ -383,6 +426,10 @@ export async function runnerStatusLines(
     lines.push(
       `  encrypted values: ${encryptedFile} (decrypted on the runner; change with \`sops edit ${encryptedFile}\`)`,
     );
+    const recipient = await readRunnerAgeRecipient(deps, plan, services);
+    if (recipient !== undefined) {
+      lines.push(`  runner age public key: ${recipient}`);
+    }
   }
   lines.push(
     encryptedFile !== undefined && status.visibility !== "private"

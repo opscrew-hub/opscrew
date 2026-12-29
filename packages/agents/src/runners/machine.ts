@@ -25,6 +25,7 @@ import {
 import type { PhaseName } from "@opscrew/contracts";
 import {
   currentProjectFile,
+  isAgeRecipient,
   listText,
   normalizeHostName,
   OpsCrewError,
@@ -370,6 +371,29 @@ async function connectRecorded(
     pin: (hostKey) =>
       writeRunnerHost(deps.paths, { ...record, login: { ...record.login, hostKey } }),
   });
+}
+
+/**
+ * Reads the runner's `age1…` public key (`age.pub`, never `age.key`) from a recorded runner
+ * machine (`runner: host`) for `opscrew status` (feature 116, L2). Returns `undefined` when the
+ * machine is not recorded, unreachable, or has no valid age public key yet.
+ */
+export async function readMachineAgeRecipient(
+  deps: PhaseDeps,
+  plan: DeployPlan,
+  services?: RunnerHostServices,
+): Promise<string | undefined> {
+  const name = plan.environment?.runner === "host" ? plan.environment.runnerHost?.name : undefined;
+  if (name === undefined) return undefined;
+  try {
+    const record = await readRunnerHost(deps.paths, name);
+    if (record === undefined) return undefined;
+    const { facts } = await connectRecorded(deps, record, { services });
+    const pub = facts.runners.find((r) => r.app === plan.app.name)?.sops?.recipient;
+    return pub !== null && pub !== undefined && isAgeRecipient(pub) ? pub : undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 /** A change of a runner machine's hardening (`--harden`, `--no-harden` and `--ssh-from`). */

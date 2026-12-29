@@ -31,7 +31,7 @@ import type { PhaseDeps } from "../context";
 import type { GitHubSetup } from "../provision/credentials";
 import { deploySecretPlace, setSecretAt } from "../provision/secrets";
 import { dotenvLine, readValidJson, serverWords } from "../shared";
-import { serviceAppVariables } from "../shared/app-env";
+import { serviceAppVariables, stripEncryptedEnvText } from "../shared/app-env";
 import { GeneratedValuesSchema, generatedValuesFile } from "../shared/app-secrets";
 import { recordAppEnvText } from "../values/record";
 import type { MoveShell } from "./shells";
@@ -301,6 +301,12 @@ export async function storeAppEnv(
   env: SwitchedEnv,
   side: EnvSide,
 ): Promise<void> {
+  const storedAppEnv = await stripEncryptedEnvText(
+    deps,
+    plan,
+    env[side],
+    "OpsCrew stopped before updating the Git host's deploy secrets so decrypted values are not stored there.",
+  );
   const fromServer = { fromServer: true } as const;
   for (const db of env.dbFiles) {
     await setSecretAt(
@@ -316,9 +322,9 @@ export async function storeAppEnv(
     deps,
     github,
     deploySecretPlace(plan, DEPLOY_SECRETS.appEnv),
-    env[side],
+    storedAppEnv,
     "provision",
     fromServer,
   );
-  await recordAppEnvText(deps, plan, env[side]);
+  await recordAppEnvText(deps, plan, storedAppEnv);
 }

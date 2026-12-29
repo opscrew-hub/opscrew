@@ -40,11 +40,15 @@ secrets store.
 
 ### Requirements
 
-- A **private repository**. Public and internal repositories are refused, even with fork pull-request
+- **A private repository.** Public and internal repositories are refused, even with fork pull-request
   approval turned on, because anyone who can run a job on the runner could read its age key.
-- A **runner of your own** (`environment.runner: server` on the app's server, or `environment.runner:
+- **A runner of your own** (`environment.runner: server` on the app's server, or `environment.runner:
   host` on a runner machine). Hosted runners and the local runner are refused.
-- A **SOPS-encrypted dotenv file** committed to the repository, with every non-empty value encrypted.
+  - **Write access on a runner machine (`runner: host`):** anyone with write access to the repository
+    can push a workflow on any branch that targets that runner machine and read its age key,
+    regardless of the environment's branch protection rules. Only give repository write access to
+    people you trust with the values in `environment.encryptedEnvFile`.
+- **A SOPS-encrypted dotenv file** committed to the repository, with every non-empty value encrypted.
 
 ### Setting it up
 
@@ -78,7 +82,13 @@ secrets store.
   encrypted file and OpsCrew's own secrets, joins them in memory, writes `app.env` over stdin, and
   includes the decrypted values in Grafana Alloy's `mask.re` log mask.
 - **No decrypted values in logs or Git host secrets:** neither the key nor any decrypted value from
-  your encrypted file is stored in the Git host's secrets or printed in the job's log.
+  your encrypted file is stored in the Git host's secrets or printed in the job's log. On GitHub,
+  Forgejo and Gitea, the deploy job immediately emits `::add-mask::` for every decrypted line so the
+  runner masks it if any later command echoes it. GitLab CI cannot add dynamic log masks while a job
+  runs, so OpsCrew suppresses command output (`set +x` and silent pipes) during decryption; Grafana
+  Alloy still masks all decrypted values in server logs.
+- **Seeing the runner's public key later:** `opscrew status` shows the runner's `age1…` public key
+  beside `encrypted values: <file>` whenever it can read the runner.
 - **Changing a value:** `opscrew provision` and `opscrew values` do not ask for or overwrite variables
   that live in `environment.encryptedEnvFile`. Edit them with `sops edit <file>` and push.
 - **Rollbacks:** a rollback reads `<file>` from the commit that built the version you are going back

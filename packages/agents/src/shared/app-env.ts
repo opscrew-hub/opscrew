@@ -3,6 +3,7 @@ import { listText, OpsCrewError } from "@opscrew/core";
 import {
   appRoot,
   appVariables,
+  composeEnvironmentNames,
   type DatabaseSettings,
   type GeneratedSecret,
   isBuildValue,
@@ -36,6 +37,7 @@ import {
 import type { PhaseDeps } from "../context";
 import { connectedBucketValue } from "./cloud-bucket";
 import { randomPassword } from "./ssh-keys";
+import { readEncryptedEnvNames } from "./values-file";
 
 /** Parses a dotenv file (quotes, `export` prefixes, `#` comments, escaped newlines). */
 export function parseDotenv(text: string): Map<string, string> {
@@ -106,6 +108,29 @@ export function appEnvText(values: Readonly<Record<string, string>>): string {
   return `${sortedEntries(values)
     .map(([name, value]) => dotenvLine(name, value))
     .join("\n")}\n`;
+}
+
+/**
+ * Removes every variable declared in `plan.environment.encryptedEnvFile` from an `app.env` string
+ * before it is stored in a Git host's secret (`OPSCREW_APP_ENV` or a copy server's `app.env`) or
+ * recorded locally (`app_values.json`) (feature 116, FR-11609, SC-11602). Returns `text` unchanged
+ * when `encryptedEnvFile` is absent.
+ * @throws OpsCrewError `INVALID_INPUT` when `encryptedEnvFile` is set and cannot be read or fails
+ * SOPS dotenv validation, stopping before any secret is stored on the Git host.
+ */
+export async function stripEncryptedEnvText(
+  deps: Pick<PhaseDeps, "paths">,
+  plan: Pick<DeployPlan, "environment">,
+  text: string,
+  stopped = "Nothing was changed.",
+): Promise<string> {
+  const encrypted = await readEncryptedEnvNames(deps, plan, stopped);
+  if (encrypted === undefined) return text;
+  const kept: Record<string, string> = {};
+  for (const [name, value] of readAppEnvText(text)) {
+    if (!encrypted.names.has(name)) kept[name] = value;
+  }
+  return Object.keys(kept).length === 0 ? "" : appEnvText(kept);
 }
 
 /** The build values' lines (`OPSCREW_BUILD_ENV`, `OPSCREW_BUILD_SECRETS`): `NAME=value`, sorted. */
@@ -949,7 +974,11 @@ export async function assembleAppEnv(options: AssembleAppEnvOptions): Promise<Ap
   const encryptedEnv = options.encryptedEnv;
   const encryptedOwned: string[] = [];
   if (encryptedEnv !== undefined) {
-    const managed = new Set<string>([...app.keys(), ...serviceFilledNames(plan)]);
+    const managed = new Set<string>([
+      ...app.keys(),
+      ...serviceFilledNames(plan),
+      ...composeEnvironmentNames(plan),
+    ]);
     for (const variable of plan.app.env) {
       if (variable.source === "generated" || variable.source === "derived") {
         managed.add(variable.name);

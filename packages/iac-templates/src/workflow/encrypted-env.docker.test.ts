@@ -1,19 +1,20 @@
 /**
- * Real container test of `decryptEncryptedEnvLines` with the real pinned `sops` binary (T11609,
- * FR-11609, D6, D7, D8, SC-11602):
+ * Real container test of `decryptEncryptedEnvLines` with the real pinned `sops` binary AND real
+ * Docker Compose `env_file:` parsing (T11609, FR-11609, D6, D7, D8, SC-11602, B2, B3, L1):
  * 1. Downloads the exact pinned `sops` binary (`LOCAL_TOOLS.sops`) verified by SHA-256 inside an
  *    Alpine container and generates real age keypairs.
  * 2. Encrypts a non-`.env` file (`.env.production`, testing D8 `--input-type dotenv --output-type
- *    dotenv`) in two Git commits (v1 and v2) with real `sops encrypt`.
+ *    dotenv`) in two Git commits (v1 and v2) with real `sops encrypt`, including values with `$`,
+ *    ` #`, `'`, `"`, `\`, `%`, and a multi-line PEM key.
  * 3. Runs the exact rendered `decryptEncryptedEnvLines` + `maskFileWrite` script inside the
  *    container for:
- *    - Normal deploy (joins OpsCrew's `DATABASE_URL` + decrypted v2 `STRIPE_SECRET_KEY`, masks both
- *      in `mask.re`, prints zero decrypted values to stdout/stderr, leaves zero temp files).
+ *    - Normal deploy: emits `::add-mask::` per decrypted line (escaping `%`), joins OpsCrew's
+ *      `DATABASE_URL` + decrypted v2 values, writes `0600` `mask.re`, prints zero unmasked
+ *      decrypted values outside `::add-mask::`, and real `docker compose` starts a container with
+ *      `env_file: v2.app.env` receiving every special-char and multi-line value byte-for-byte!
  *    - Rollback to v1 commit (`MODE=rollback` + `TAG=…:<v1-sha>`): decrypts v1's encrypted file!
- *    - Wrong age key: fails closed with zero plaintext output.
- *    - Plain value injected in `.env.production`: fails closed naming the variable, never its value.
- *    - Duplicate variable (`DATABASE_URL` on both sides): fails closed naming `DATABASE_URL`, never
- *      its value.
+ *    - Wrong age key, duplicate `DATABASE_URL`, Compose-reserved `PORT`, and plain value injected
+ *      into `.env.production`: all fail closed with zero unmasked plaintext output.
  *
  * Runs only with `OPSCREW_DOCKER_TESTS=1` and a running Docker daemon.
  */
@@ -42,6 +43,7 @@ if (reason) {
 
 const RUN = randomBytes(3).toString("hex");
 const IMAGE = `opscrew-enc-env-sops-${RUN}:v1`;
+const COMPOSE_PROJECT = `opscrew-enc-compose-${RUN}`;
 let builtImage = false;
 let workDir: string | undefined;
 
@@ -50,6 +52,12 @@ function hostLinuxArch(): "amd64" | "arm64" {
 }
 
 afterAll(() => {
+  if (workDir !== undefined) {
+    const composeFile = join(workDir, "compose.yaml");
+    spawnSync("docker", ["compose", "-p", COMPOSE_PROJECT, "-f", composeFile, "down", "-v"], {
+      stdio: "ignore",
+    });
+  }
   if (builtImage) {
     spawnSync("docker", ["rmi", "-f", IMAGE], { stdio: "ignore" });
   }
@@ -61,7 +69,7 @@ afterAll(() => {
 describe.skipIf(Boolean(reason))(
   "encrypted-env deploy script with real sops in Docker (T11609)",
   () => {
-    it("runs the rendered decrypt-and-join script with real pinned sops for deploy, rollback, and fail-closed refusals", () => {
+    it("runs the rendered decrypt-and-join script with real pinned sops and real docker compose for deploy, rollback, and fail-closed refusals", () => {
       const arch = hostLinuxArch();
       const asset = LOCAL_TOOLS.sops.assets[`linux-${arch}`];
       const dockerfile = [
@@ -89,6 +97,14 @@ describe.skipIf(Boolean(reason))(
       const wrongKey = generateAgeIdentity();
       const v1Stripe = fakeSecret("stripe-live-key", "docker-v1");
       const v2Stripe = fakeSecret("stripe-live-key", "docker-v2");
+      const dollarSecret = "tok_$UNEXPANDED_VAR_999";
+      const hashSecret = "val12345 # not a comment";
+      const trickySecret = `it's "quoted" \\ and $COST`;
+      const pctSecret = "secret100%pct_value";
+      const pemLine1 = "-----BEGIN TEST KEY-----";
+      const pemLine2 = "MIIE_REAL_SOPS_PEM_LINE_TWO";
+      const pemLine3 = "-----END TEST KEY-----";
+      const pemValue = `${pemLine1}\n${pemLine2}\n${pemLine3}`;
       const dbUrl = `postgres://app:${fakeSecret("generic-password", "docker-db")}@db:5432/app`;
       const plainLeak = fakeSecret("stripe-live-key", "docker-plain-leak");
 
@@ -129,8 +145,8 @@ describe.skipIf(Boolean(reason))(
         'printf \'STRIPE_SECRET_KEY=%s\\n\' "$V1_STRIPE" | /usr/local/bin/sops encrypt --input-type dotenv --output-type dotenv --filename-override .env.production --age "$RUNNER_RECIPIENT" > .env.production',
         "git add .env.production && git commit -q -m v1",
         'V1_SHA="$(git rev-parse HEAD)"',
-        // Commit v2 encrypted .env.production
-        'printf \'STRIPE_SECRET_KEY=%s\\n\' "$V2_STRIPE" | /usr/local/bin/sops encrypt --input-type dotenv --output-type dotenv --filename-override .env.production --age "$RUNNER_RECIPIENT" > .env.production',
+        // Commit v2 encrypted .env.production with special chars ($, #, ', ", \, %) and multi-line PEM
+        'printf \'STRIPE_SECRET_KEY=%s\\nDOLLAR_SECRET=%s\\nHASH_SECRET=%s\\nTRICKY_SECRET=%s\\nPCT_SECRET=%s\\nPEM_KEY="%s\\\\n%s\\\\n%s"\\n\' "$V2_STRIPE" "$DOLLAR_SECRET" "$HASH_SECRET" "$TRICKY_SECRET" "$PCT_SECRET" "$PEM_L1" "$PEM_L2" "$PEM_L3" | /usr/local/bin/sops encrypt --input-type dotenv --output-type dotenv --filename-override .env.production --age "$RUNNER_RECIPIENT" > .env.production',
         "git add .env.production && git commit -q -m v2",
         // 1. Normal deploy (verify mask.re stays owner-only 0600 in container-local /work/app)
         'MODE=deploy OPSCREW_APP_ENV="DATABASE_URL=$DB_URL" /scripts/deploy.sh',
@@ -147,7 +163,10 @@ describe.skipIf(Boolean(reason))(
         // 4. Duplicate variable must fail closed naming DATABASE_URL
         'printf \'DATABASE_URL=%s\\n\' "$DB_URL" | /usr/local/bin/sops encrypt --input-type dotenv --output-type dotenv --filename-override .env.production --age "$RUNNER_RECIPIENT" > .env.production',
         'if MODE=deploy OPSCREW_APP_ENV="DATABASE_URL=$DB_URL" /scripts/deploy.sh 2>/work/out/dup.err; then echo "DUP_PASSED" >&2; exit 1; fi',
-        // 5. Plain value injected into encrypted file must fail closed naming LEAKED_SECRET
+        // 5. Compose-reserved PORT must fail closed naming PORT (L1)
+        "printf 'PORT=9999\\n' | /usr/local/bin/sops encrypt --input-type dotenv --output-type dotenv --filename-override .env.production --age \"$RUNNER_RECIPIENT\" > .env.production",
+        'if MODE=deploy OPSCREW_APP_ENV="" /scripts/deploy.sh 2>/work/out/port.err; then echo "PORT_PASSED" >&2; exit 1; fi',
+        // 6. Plain value injected into encrypted file must fail closed naming LEAKED_SECRET
         "printf 'LEAKED_SECRET=%s\\n' \"$PLAIN_LEAK\" >> .env.production",
         'if MODE=deploy OPSCREW_APP_ENV="" /scripts/deploy.sh 2>/work/out/plain.err; then echo "PLAIN_PASSED" >&2; exit 1; fi',
         "echo ALL_CHECKS_OK",
@@ -177,6 +196,20 @@ describe.skipIf(Boolean(reason))(
           "-e",
           `V2_STRIPE=${v2Stripe}`,
           "-e",
+          `DOLLAR_SECRET=${dollarSecret}`,
+          "-e",
+          `HASH_SECRET=${hashSecret}`,
+          "-e",
+          `TRICKY_SECRET=${trickySecret}`,
+          "-e",
+          `PCT_SECRET=${pctSecret}`,
+          "-e",
+          `PEM_L1=${pemLine1}`,
+          "-e",
+          `PEM_L2=${pemLine2}`,
+          "-e",
+          `PEM_L3=${pemLine3}`,
+          "-e",
           `DB_URL=${dbUrl}`,
           "-e",
           `PLAIN_LEAK=${plainLeak}`,
@@ -188,16 +221,35 @@ describe.skipIf(Boolean(reason))(
       const combined = `${run.stdout}${run.stderr}`;
       expect(run.status, combined).toBe(0);
       expect(run.stdout).toContain("ALL_CHECKS_OK");
-      // SC-11602: no decrypted value or private key in container logs
+
+      // B2: verify `::add-mask::` lines emitted for decrypted values (with % escaped as %25)
+      const maskLines = run.stdout.split(/\r?\n/).filter((l) => l.startsWith("::add-mask::"));
+      expect(maskLines).toContain(`::add-mask::${v2Stripe}`);
+      expect(maskLines).toContain(`::add-mask::${dollarSecret}`);
+      expect(maskLines).toContain(`::add-mask::${hashSecret}`);
+      expect(maskLines).toContain(`::add-mask::${trickySecret}`);
+      expect(maskLines).toContain("::add-mask::secret100%25pct_value");
+      expect(maskLines).toContain(`::add-mask::${pemLine2}`);
+
+      // SC-11602: no decrypted value or private key appears outside `::add-mask::` lines
+      const nonMask = combined
+        .split(/\r?\n/)
+        .filter((l) => !l.startsWith("::add-mask::"))
+        .join("\n");
       for (const secret of [
         v1Stripe,
         v2Stripe,
+        dollarSecret,
+        hashSecret,
+        trickySecret,
+        pctSecret,
+        pemLine2,
         dbUrl,
         plainLeak,
         runnerKey.identity,
         wrongKey.identity,
       ]) {
-        expect(combined).not.toContain(secret);
+        expect(nonMask).not.toContain(secret);
       }
 
       const v2Env = readFileSync(join(outDir, "v2.app.env"), "utf8");
@@ -205,8 +257,49 @@ describe.skipIf(Boolean(reason))(
       expect(v2Env).toContain(`STRIPE_SECRET_KEY=${v2Stripe}`);
       expect(v2Env).not.toContain(v1Stripe);
 
+      // B3: Run REAL `docker compose` with `env_file: v2.app.env` and verify the container receives
+      // every special-char ($, #, ', ", \, %) and multi-line PEM value byte-for-byte!
+      const composeFile = join(workDir, "compose.yaml");
+      writeFileSync(
+        composeFile,
+        [
+          "services:",
+          "  app:",
+          `    image: ${IMAGE}`,
+          "    env_file:",
+          "      - out/v2.app.env",
+          "    command:",
+          "      - /bin/bash",
+          "      - -c",
+          "      - |",
+          '        printf \'STRIPE=%s\\0DOLLAR=%s\\0HASH=%s\\0TRICKY=%s\\0PCT=%s\\0PEM=%s\\0DB=%s\' "$$STRIPE_SECRET_KEY" "$$DOLLAR_SECRET" "$$HASH_SECRET" "$$TRICKY_SECRET" "$$PCT_SECRET" "$$PEM_KEY" "$$DATABASE_URL"',
+        ].join("\n"),
+      );
+      const composeRun = spawnSync(
+        "docker",
+        ["compose", "-p", COMPOSE_PROJECT, "-f", composeFile, "run", "--rm", "--no-deps", "app"],
+        { encoding: "utf8", timeout: 60_000 },
+      );
+      expect(composeRun.status, composeRun.stderr).toBe(0);
+      const received = Object.fromEntries(
+        composeRun.stdout.split("\0").map((entry) => {
+          const idx = entry.indexOf("=");
+          return [entry.slice(0, idx), entry.slice(idx + 1)];
+        }),
+      );
+      expect(received).toEqual({
+        STRIPE: v2Stripe,
+        DOLLAR: dollarSecret,
+        HASH: hashSecret,
+        TRICKY: trickySecret,
+        PCT: pctSecret,
+        PEM: pemValue,
+        DB: dbUrl,
+      });
+
       const v2Mask = readFileSync(join(outDir, "v2.mask.re"), "utf8");
       expect(v2Mask).toContain(v2Stripe);
+      expect(v2Mask).toContain(pemLine2);
       expect(v2Mask).toContain(dbUrl);
 
       const v1Env = readFileSync(join(outDir, "v1.app.env"), "utf8");
@@ -220,6 +313,9 @@ describe.skipIf(Boolean(reason))(
       const dupErr = readFileSync(join(outDir, "dup.err"), "utf8");
       expect(dupErr).toContain("DATABASE_URL");
       expect(dupErr).not.toContain(dbUrl);
+
+      const portErr = readFileSync(join(outDir, "port.err"), "utf8");
+      expect(portErr).toContain("PORT");
 
       const plainErr = readFileSync(join(outDir, "plain.err"), "utf8");
       expect(plainErr).toContain("LEAKED_SECRET");

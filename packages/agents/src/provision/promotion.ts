@@ -74,6 +74,7 @@ import {
 import { GeneratedValuesSchema, generatedValuesFile } from "../shared/app-secrets";
 import { deployPauseOf, readableDeployPause } from "../shared/deploy-pause";
 import { reasonOf } from "../shared/errors";
+import { readEncryptedEnvNames } from "../shared/values-file";
 import { linksServer, STORAGE_SERVER_NAMES } from "../storage-server/values";
 import { readAppValues, recordAppEnvText } from "../values/record";
 import { type GitHubSetup, setupGitHub } from "./credentials";
@@ -350,11 +351,22 @@ async function changedSecrets(run: Run): Promise<SecretChange> {
   let appEnv: string | undefined;
   const values = new Map<string, string>();
   if (files.some(({ file }) => file === "app.env")) {
+    const encrypted = await readEncryptedEnvNames(
+      deps,
+      plan,
+      "OpsCrew stopped before updating the Git host's deploy secrets so decrypted values are not stored there.",
+    );
     const changes = own.find(({ file }) => file === "app.env")?.changes ?? new Map();
     appEnv = withEnvChanges(await serverAppEnv(run), changes);
     for (const [name, value] of readAppEnvText(appEnv)) values.set(name, value);
     // Before any is left out: none may be shown.
     registerAppValues(deps, plan, values);
+    let strippedEncrypted = false;
+    if (encrypted !== undefined) {
+      for (const name of encrypted.names) {
+        if (values.delete(name)) strippedEncrypted = true;
+      }
+    }
     const unknown = [...changes].flatMap(([name, [, now]]) =>
       values.has(name) && values.get(name) !== now ? [name] : [],
     );
@@ -362,6 +374,7 @@ async function changedSecrets(run: Run): Promise<SecretChange> {
     const record = (await readAppValues(deps))?.app ?? {};
     const { mine, filled } = ownValues(plan);
     for (const name of mine) {
+      if (encrypted?.names.has(name)) continue;
       const value = record[name];
       if (value === undefined || changes.has(name) || values.get(name) === value) continue;
       (values.has(name) ? recorded : added).push(name);
@@ -371,7 +384,14 @@ async function changedSecrets(run: Run): Promise<SecretChange> {
       (await readValidJson(generatedValuesFile(deps), GeneratedValuesSchema))?.env ?? {};
     for (const variable of plan.app.env) {
       const { name } = variable;
-      if (values.has(name) || isBuildValue(variable) || name === "PORT") continue;
+      if (
+        values.has(name) ||
+        isBuildValue(variable) ||
+        name === "PORT" ||
+        encrypted?.names.has(name)
+      ) {
+        continue;
+      }
       const value = variable.source === "generated" ? generated[name] : undefined;
       if (value !== undefined) {
         values.set(name, value);
@@ -388,8 +408,8 @@ async function changedSecrets(run: Run): Promise<SecretChange> {
       values.delete(name);
       removed.push(name);
     }
-    if (recorded.length + added.length + removed.length > 0)
-      appEnv = appEnvText(Object.fromEntries(values));
+    if (strippedEncrypted || recorded.length + added.length + removed.length > 0)
+      appEnv = values.size === 0 ? "" : appEnvText(Object.fromEntries(values));
     registerAppValues(deps, plan, values);
   }
   const app = Object.fromEntries(values);

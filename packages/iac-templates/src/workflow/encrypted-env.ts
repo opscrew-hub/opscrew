@@ -13,14 +13,20 @@
  *   naming offending variables without ever echoing a value.
  * - Decrypts through a pipe (`sops decrypt --input-type dotenv --output-type dotenv
  *   --filename-override <path>`), never using `exec-file` and never writing plaintext to disk.
- * - Fails closed before touching the server if any variable name appears in both the encrypted
- *   file and OpsCrew's own deploy secret (D6), then joins them in memory so `app.env` and Grafana
- *   Alloy's `mask.re` receive the combined values.
+ * - Immediately emits `::add-mask::<line>` for each non-empty line of every decrypted value on
+ *   runners that support dynamic masking (`PIPELINE_FACTS[provider].supportsAddMask`, B2).
+ * - Re-formats every decrypted `KEY=value` with Compose-safe quoting (`dotenvLine` rules, B3) so
+ *   `$`, ` #`, quotes, backslashes and multi-line values (PEM keys) survive `env_file:` verbatim.
+ * - Fails closed before touching the server if any variable name collides with OpsCrew's own
+ *   deploy secret (D6) or with `compose.yaml`'s `environment:` map (such as `PORT`, L1), then
+ *   joins them in memory so `app.env` and Grafana Alloy's `mask.re` receive the combined values.
  *
  * Returns empty arrays when `plan.environment?.encryptedEnvFile` is absent (SC-11603: zero diff).
  */
 import type { DeployPlan } from "@opscrew/plan-schema";
+import { composeEnvironmentNames } from "../runtime";
 import { shellQuote } from "../runtime/services";
+import { PIPELINE_FACTS } from "./git-host-facts";
 import { imageOutput, provisionCommand } from "./shared";
 
 /** Where `runner-sops` installs the pinned `sops` binary and the runner's age key. */
@@ -128,13 +134,155 @@ const VALIDATE_SOPS_DOTENV_AWK = [
   "}",
 ].join("\n");
 
+/**
+ * Shared POSIX `awk` parser for decrypted SOPS dotenv output (used in both B2 mask emission and
+ * B3 Compose-safe formatting). Handles:
+ * - plain `KEY=value` (preserving `$`, ` #`, quotes, backslashes literally)
+ * - single-quoted `KEY='value'`
+ * - double-quoted `KEY="value"` (unescaping `\\`, `\"`, `\n`)
+ * - raw multi-line values (continuation lines not starting with `#` or `KEY=`).
+ */
+const PARSE_DECRYPTED_AWK_FUNCTIONS = [
+  "function unescape_dquote(s,   i, n, ch, nxt, out) {",
+  '  out = ""; n = length(s)',
+  "  for (i = 1; i <= n; i++) {",
+  "    ch = substr(s, i, 1)",
+  '    if (ch == "\\\\" && i < n) {',
+  "      nxt = substr(s, i + 1, 1)",
+  '      if (nxt == "n") { out = out "\\n"; i++; continue }',
+  '      if (nxt == "r") { out = out "\\r"; i++; continue }',
+  '      if (nxt == "t") { out = out "\\t"; i++; continue }',
+  '      if (nxt == "\\"" || nxt == "\\\\") { out = out nxt; i++; continue }',
+  "    }",
+  "    out = out ch",
+  "  }",
+  "  return out",
+  "}",
+  "function unquote_val(v,   n, c1, c2) {",
+  "  n = length(v)",
+  "  if (n >= 2) {",
+  "    c1 = substr(v, 1, 1); c2 = substr(v, n, 1)",
+  '    if (c1 == "\\"" && c2 == "\\"") return unescape_dquote(substr(v, 2, n - 2))',
+  '    if (c1 == "\\047" && c2 == "\\047") return substr(v, 2, n - 2)',
+  "  }",
+  "  return v",
+  "}",
+].join("\n");
+
+/**
+ * POSIX `awk` program emitting `::add-mask::<escaped-line>` for every non-empty line of every
+ * decrypted value (B2). Escapes `%` -> `%25`, `\r` -> `%0D`, `\n` -> `%0A` as GitHub/Forgejo/Gitea
+ * Actions runners expect.
+ */
+const EMIT_ADD_MASK_AWK = [
+  PARSE_DECRYPTED_AWK_FUNCTIONS,
+  "function mask_escape(s,   i, n, ch, out) {",
+  '  out = ""; n = length(s)',
+  "  for (i = 1; i <= n; i++) {",
+  "    ch = substr(s, i, 1)",
+  '    if (ch == "%") out = out "%25"',
+  '    else if (ch == "\\r") out = out "%0D"',
+  '    else if (ch == "\\n") out = out "%0A"',
+  "    else out = out ch",
+  "  }",
+  "  return out",
+  "}",
+  "function emit_mask(v,   m, j, parts, line) {",
+  "  v = unquote_val(v)",
+  '  m = split(v, parts, "\\n")',
+  "  for (j = 1; j <= m; j++) {",
+  "    line = parts[j]",
+  '    sub(/\\r$/, "", line)',
+  '    if (length(line) > 0) print "::add-mask::" mask_escape(line)',
+  "  }",
+  "}",
+  "function flush_entry() {",
+  '  if (has_cur) { emit_mask(cur_val); has_cur = 0; cur_key = ""; cur_val = "" }',
+  "}",
+  'BEGIN { has_cur = 0; cur_key = ""; cur_val = "" }',
+  "{",
+  '  sub(/\\r$/, "")',
+  "  raw = $0",
+  "  trimmed = raw",
+  '  sub(/^[[:space:]]+/, "", trimmed)',
+  '  if (trimmed == "" || substr(trimmed, 1, 1) == "#") { flush_entry(); next }',
+  "  cand = trimmed",
+  '  sub(/^export[[:space:]]+/, "", cand)',
+  '  eq = index(cand, "=")',
+  "  if (eq > 1) {",
+  "    k = substr(cand, 1, eq - 1)",
+  '    sub(/[[:space:]]+$/, "", k)',
+  "    if (k ~ /^[A-Za-z_][A-Za-z0-9_]*$/) {",
+  "      flush_entry()",
+  "      has_cur = 1; cur_key = k; cur_val = substr(cand, eq + 1)",
+  "      next",
+  "    }",
+  "  }",
+  '  if (has_cur) cur_val = cur_val "\\n" raw',
+  "}",
+  "END { flush_entry() }",
+].join("\n");
+
+/**
+ * POSIX `awk` program re-formatting decrypted SOPS dotenv entries using the exact `dotenvLine`
+ * Compose-safe quoting rules (B3, matching `packages/agents/src/shared/app-env.ts`):
+ * - safe bare characters `^[A-Za-z0-9_.,:/@+=-]*$` -> `NAME=value`
+ * - no single quote and no newline -> `NAME='value'` (Compose reads `$`, ` #`, `"`, `\` literally)
+ * - otherwise -> `NAME="escaped"` with `\\`, `\"`, `\n`, and `$$`.
+ */
+const FORMAT_COMPOSE_DOTENV_AWK = [
+  PARSE_DECRYPTED_AWK_FUNCTIONS,
+  "function compose_quote(v,   i, n, ch, out) {",
+  "  if (v ~ /^[A-Za-z0-9_.,:\\/@+=-]*$/) return v",
+  '  if (index(v, "\\047") == 0 && index(v, "\\n") == 0) return "\\047" v "\\047"',
+  '  out = "\\""',
+  "  n = length(v)",
+  "  for (i = 1; i <= n; i++) {",
+  "    ch = substr(v, i, 1)",
+  '    if (ch == "\\\\") out = out "\\\\\\\\"',
+  '    else if (ch == "\\"") out = out "\\\\\\""',
+  '    else if (ch == "\\n") out = out "\\\\n"',
+  '    else if (ch == "$") out = out "$$"',
+  "    else out = out ch",
+  "  }",
+  '  return out "\\""',
+  "}",
+  "function flush_entry() {",
+  '  if (has_cur) { print cur_key "=" compose_quote(unquote_val(cur_val)); has_cur = 0; cur_key = ""; cur_val = "" }',
+  "}",
+  'BEGIN { has_cur = 0; cur_key = ""; cur_val = "" }',
+  "{",
+  '  sub(/\\r$/, "")',
+  "  raw = $0",
+  "  trimmed = raw",
+  '  sub(/^[[:space:]]+/, "", trimmed)',
+  '  if (trimmed == "" || substr(trimmed, 1, 1) == "#") { flush_entry(); next }',
+  "  cand = trimmed",
+  '  sub(/^export[[:space:]]+/, "", cand)',
+  '  eq = index(cand, "=")',
+  "  if (eq > 1) {",
+  "    k = substr(cand, 1, eq - 1)",
+  '    sub(/[[:space:]]+$/, "", k)',
+  "    if (k ~ /^[A-Za-z_][A-Za-z0-9_]*$/) {",
+  "      flush_entry()",
+  "      has_cur = 1; cur_key = k; cur_val = substr(cand, eq + 1)",
+  "      next",
+  "    }",
+  "  }",
+  '  if (has_cur) cur_val = cur_val "\\n" raw',
+  "}",
+  "END { flush_entry() }",
+].join("\n");
+
 /** POSIX `awk` program extracting only valid `KEY` names from dotenv text (never prints values). */
 const DOTENV_NAMES_AWK =
   '{ sub(/\\r$/, ""); sub(/^[[:space:]]*(export[[:space:]]+)?/, ""); if ($0 ~ /^#/ || $0 == "") next; eq = index($0, "="); if (eq > 1) { k = substr($0, 1, eq - 1); sub(/[[:space:]]+$/, "", k); if (k ~ /^[A-Za-z_][A-Za-z0-9_]*$/) print pfx " " k } }';
 
 /**
- * Shell lines that verify, decrypt through a pipe, check for variable collisions (D6), and join
- * `plan.environment.encryptedEnvFile` with OpsCrew's `baseVar` in memory (`outVar`).
+ * Shell lines that verify, decrypt through a pipe, mask decrypted lines in CI logs (where the
+ * runner supports `::add-mask::`), format them with Compose-safe quoting, check for variable
+ * collisions against OpsCrew's `baseVar` (D6) and `compose.yaml`'s `environment:` map (L1), and
+ * join `plan.environment.encryptedEnvFile` with OpsCrew's `baseVar` in memory (`outVar`).
  *
  * Returns `[]` when `plan.environment?.encryptedEnvFile` is not set (SC-11603).
  */
@@ -149,6 +297,8 @@ export function decryptEncryptedEnvLines(
   const keyFile = `${sopsDir}/age.key`;
   const outVar = options.outVar ?? options.baseVar;
   const provCmd = provisionCommand(plan);
+  const supportsAddMask = PIPELINE_FACTS[plan.cicd.provider].supportsAddMask;
+  const composeNames = composeEnvironmentNames(plan);
 
   const readFromCommitLines = (indent: string, readCommit: string[]): string[] => [
     ...readCommit.map((l) => `${indent}${l}`),
@@ -201,6 +351,15 @@ export function decryptEncryptedEnvLines(
       ? `_opscrew_base="$(${options.readBase})"`
       : `_opscrew_base="\${${options.baseVar}:-}"`;
 
+  const addMaskLines = supportsAddMask
+    ? ["printf '%s\\n' \"$_opscrew_dec_raw\" | awk '", ...EMIT_ADD_MASK_AWK.split("\n"), "'"]
+    : [];
+
+  const composeReservedLines =
+    composeNames.length > 0
+      ? [`    printf '%s\\n' ${composeNames.map((n) => shellQuote(`A ${n}`)).join(" ")}`]
+      : [];
+
   return [
     "# Decrypt the repository's SOPS dotenv file through a pipe and join it with OpsCrew's values (FR-11609, D6, D8).",
     "set +x",
@@ -235,22 +394,28 @@ export function decryptEncryptedEnvLines(
     "  esac",
     "  exit 1",
     "fi",
-    'if ! _opscrew_dec="$(',
+    'if ! _opscrew_dec_raw="$(',
     "  unset SOPS_AGE_KEY SOPS_AGE_KEY_CMD SOPS_AGE_RECIPIENTS SOPS_PGP_FP SOPS_KMS_ARN SOPS_GCP_KMS_IDS SOPS_AZURE_KEYVAULT_URLS SOPS_HC_VAULT_TRANSIT_URI SOPS_CONFIG",
     '  printf \'%s\\n\' "$_opscrew_enc" | SOPS_AGE_KEY_FILE="$_opscrew_key" "$_opscrew_sops" decrypt --input-type dotenv --output-type dotenv --filename-override "$_opscrew_enc_file" 2>/dev/null',
     ')"; then',
     "  echo \"OpsCrew could not decrypt $_opscrew_enc_file with the runner's age key, so nothing changed. Check that the runner's public key is in .sops.yaml and run \\`sops updatekeys $_opscrew_enc_file\\`.\" >&2",
     "  exit 1",
     "fi",
+    ...addMaskLines,
+    "_opscrew_dec=\"$(printf '%s\\n' \"$_opscrew_dec_raw\" | awk '",
+    ...FORMAT_COMPOSE_DOTENV_AWK.split("\n"),
+    "')\"",
+    "unset _opscrew_dec_raw",
     readBaseLine,
     '_opscrew_dups="$(',
     "  {",
+    ...composeReservedLines,
     `    printf '%s\\n' "$_opscrew_base" | awk -v pfx=A '${DOTENV_NAMES_AWK}'`,
     `    printf '%s\\n' "$_opscrew_dec" | awk -v pfx=B '${DOTENV_NAMES_AWK}'`,
     '  } | awk \'$1 == "A" { a[$2] = 1 } $1 == "B" && ($2 in a) && !seen[$2]++ { out = (out ? out ", " : "") $2 } END { print out }\'',
     ')"',
     'if [ -n "$_opscrew_dups" ]; then',
-    "  echo \"Both $_opscrew_enc_file and OpsCrew's deploy secrets define $_opscrew_dups, so nothing changed. Remove OpsCrew's managed variables from $_opscrew_enc_file (or unset them in OpsCrew) and deploy again.\" >&2",
+    '  echo "Both $_opscrew_enc_file and OpsCrew define $_opscrew_dups, so nothing changed. Remove OpsCrew\'s managed variables from $_opscrew_enc_file (or unset them in OpsCrew) and deploy again." >&2',
     "  exit 1",
     "fi",
     'if [ -n "$_opscrew_base" ] && [ -n "$_opscrew_dec" ]; then',

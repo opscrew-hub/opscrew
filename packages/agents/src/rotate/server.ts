@@ -71,6 +71,7 @@ import { requireNewestValues } from "../provision/known-values";
 import { dbEnvFiles, deploySecretPlace, setSecretAt } from "../provision/secrets";
 import type { ProvisionServices } from "../provision/types";
 import { type RefreshRecoveryResult, refreshRecoveryCopy } from "../secrets/copy";
+import { stripEncryptedEnvText } from "../shared/app-env";
 import { registerAppSecrets } from "../shared/app-secrets";
 import { APPROVAL_SECONDS } from "../shared/approvals";
 import { bringCreatedCopies } from "../shared/created-copies";
@@ -575,7 +576,10 @@ function rotatedSecrets(plan: DeployPlan, services: readonly PlanService[]): str
 
 /**
  * Sets each of `secrets` (unprefixed name → value) where GitHub holds it; audited by name. The
- * app's settings also go into OpsCrew's record of the app's values (048).
+ * app's settings also go into OpsCrew's record of the app's values (048). When
+ * `plan.environment.encryptedEnvFile` is set, strips every variable belonging to the encrypted
+ * file from `OPSCREW_APP_ENV` and every copy server's `app.env` secret BEFORE storing anything so
+ * decrypted values on the server never reach the Git host or local disk (feature 116, SC-11602).
  */
 async function replaceSecrets(
   deps: PhaseDeps,
@@ -583,12 +587,30 @@ async function replaceSecrets(
   plan: DeployPlan,
   secrets: Readonly<Record<string, string>>,
 ): Promise<void> {
+  const appEnvSecretNames = new Set<string>([
+    DEPLOY_SECRETS.appEnv,
+    ...appCopyServers(plan).map((server) => copyServerEnvSecrets(server).appEnv),
+    ...createdSetEnvFiles(plan)
+      .filter(({ file }) => file.endsWith("/app.env"))
+      .map(({ secret }) => secret),
+  ]);
+  const sanitized: Record<string, string> = {};
   for (const [name, value] of Object.entries(secrets)) {
+    sanitized[name] = appEnvSecretNames.has(name)
+      ? await stripEncryptedEnvText(
+          deps,
+          plan,
+          value,
+          "OpsCrew stopped before updating the Git host's deploy secrets so decrypted values are not stored there.",
+        )
+      : value;
+  }
+  for (const [name, value] of Object.entries(sanitized)) {
     await setSecretAt(deps, github, deploySecretPlace(plan, name), value, undefined, {
       fromServer: true,
     });
   }
-  const appEnv = secrets[DEPLOY_SECRETS.appEnv];
+  const appEnv = sanitized[DEPLOY_SECRETS.appEnv];
   if (appEnv !== undefined) await recordAppEnvText(deps, plan, appEnv);
 }
 

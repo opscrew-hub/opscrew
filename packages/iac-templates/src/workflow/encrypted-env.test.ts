@@ -1,5 +1,5 @@
 // biome-ignore-all lint/suspicious/noTemplateCurlyInString: shell syntax in workflow tests.
-// Feature 116: runner-side SOPS dotenv decryption in deploy workflows (T11609, FR-11609, D6, D8, SC-11602, SC-11603).
+// Feature 116: runner-side SOPS dotenv decryption in deploy workflows (T11609, FR-11609, D6, D8, SC-11602, SC-11603, B2, B3, L1).
 import { execFileSync } from "node:child_process";
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -11,7 +11,11 @@ import { testContext, testPlan } from "../__fixtures__/plans";
 import { GRAFANA_CLOUD } from "../addons/__fixtures__/plans";
 import { appDir } from "../edge";
 import { runSh, shWorks, write } from "./__fixtures__/sh";
-import { decryptEncryptedEnvLines } from "./encrypted-env";
+import {
+  decryptEncryptedEnvLines,
+  encryptedEnvCheckoutWith,
+  encryptedEnvStepEnv,
+} from "./encrypted-env";
 import { APP_ENV_FILE, HERE, maskFileWrite } from "./env-files";
 import { renderGitLabPipeline } from "./gitlab";
 import { renderWorkflowFiles } from "./index";
@@ -122,37 +126,37 @@ function installStubSops(
 }
 
 describe("encrypted-env deploy workflow rendering (116, FR-11609, SC-11603)", () => {
-  it("renders byte-identical workflows when environment.encryptedEnvFile is absent (SC-11603)", () => {
+  it("emits zero decryption lines, env vars, or checkout overrides when environment.encryptedEnvFile is absent (SC-11603)", () => {
     for (const cicdProvider of [
       "github-actions",
       "gitlab-ci",
       "forgejo-actions",
       "gitea-actions",
     ] as const) {
-      const a = runnerPlan({ cicdProvider });
-      const b = runnerPlan({ cicdProvider });
+      const plan = runnerPlan({ cicdProvider });
       expect(
-        decryptEncryptedEnvLines(a, { baseVar: DEPLOY_SECRETS.appEnv, rollback: { kind: "tag" } }),
+        decryptEncryptedEnvLines(plan, {
+          baseVar: DEPLOY_SECRETS.appEnv,
+          rollback: { kind: "tag" },
+        }),
       ).toEqual([]);
+      expect(encryptedEnvCheckoutWith(plan)).toEqual([]);
+      expect(encryptedEnvStepEnv(plan, { modeLine: "    MODE: deploy" })).toEqual([]);
       const ctx = testContext();
-      if (cicdProvider === "gitlab-ci") {
-        const renderedA = renderGitLabPipeline(a, ctx);
-        const renderedB = renderGitLabPipeline(b, ctx);
-        expect(renderedA.content).toBe(renderedB.content);
-        expect(renderedA.content).not.toContain("_opscrew_sops");
-        expect(renderedA.content).not.toContain("GIT_DEPTH");
-      } else {
-        const renderedA = renderWorkflowFiles(a, ctx);
-        const renderedB = renderWorkflowFiles(b, ctx);
-        expect(renderedA).toEqual(renderedB);
-        const allText = renderedA.map((f) => f.content).join("\n");
-        expect(allText).not.toContain("_opscrew_sops");
-        expect(allText).not.toContain("fetch-depth: 0");
-      }
+      const text =
+        cicdProvider === "gitlab-ci"
+          ? renderGitLabPipeline(plan, ctx).content
+          : renderWorkflowFiles(plan, ctx)
+              .map((f) => f.content)
+              .join("\n");
+      expect(text).not.toContain("_opscrew_sops");
+      expect(text).not.toContain("_opscrew_dec_raw");
+      expect(text).not.toContain("fetch-depth: 0");
+      expect(text).not.toContain("GIT_DEPTH");
     }
   });
 
-  it("wires fetch-depth: 0, pipe decryption (never exec-file), and rollback commit lookup on GitHub, Forgejo, Gitea, and GitLab", () => {
+  it("wires fetch-depth: 0, pipe decryption (never exec-file), add-mask on Actions hosts (not GitLab), and rollback commit lookup", () => {
     for (const cicdProvider of ["github-actions", "forgejo-actions", "gitea-actions"] as const) {
       const plan = runnerPlan({
         cicdProvider,
@@ -168,6 +172,7 @@ describe("encrypted-env deploy workflow rendering (116, FR-11609, SC-11603)", ()
       expect(allText).toContain(
         "decrypt --input-type dotenv --output-type dotenv --filename-override",
       );
+      expect(allText).toContain("::add-mask::");
       expect(allText).toContain('git show "${_opscrew_commit}:${_opscrew_enc_file}"');
       expect(allText).not.toContain("exec-file");
     }
@@ -185,15 +190,16 @@ describe("encrypted-env deploy workflow rendering (116, FR-11609, SC-11603)", ()
     expect(gitlab.content).toContain(
       "decrypt --input-type dotenv --output-type dotenv --filename-override",
     );
+    expect(gitlab.content).not.toContain("::add-mask::");
     expect(gitlab.content).toContain('git show "${_opscrew_commit}:${_opscrew_enc_file}"');
     expect(gitlab.content).not.toContain("exec-file");
   });
 });
 
 describe.skipIf(!shWorks())(
-  "encrypted-env real shell execution (FR-11609, D6, D8, SC-11602)",
+  "encrypted-env real shell execution (FR-11609, D6, D8, SC-11602, B2, B3, L1)",
   () => {
-    it("decrypts through a pipe, joins with OpsCrew's values, masks them in Alloy's mask.re, and never logs decrypted values", () => {
+    it("emits ::add-mask:: per decrypted line (escaping %), formats Compose-safe dotenvLine values ($, #, quotes, backslash, multiline PEM), and masks them in Alloy's mask.re", () => {
       const work = makeTmp("opscrew-enc-env-ok-");
       mkdirSync(join(work, "bin"), { recursive: true });
       const repo = join(work, "repo");
@@ -203,14 +209,38 @@ describe.skipIf(!shWorks())(
       mkdirSync(appFolder, { recursive: true });
 
       const stripeVal = fakeSecret("stripe-live-key", "enc-deploy");
+      const dollarVal = "tok_$UNEXPANDED_VAR_1234";
+      const hashVal = "abc12345 # not a comment";
+      const pctVal = "secret100%percent_val";
+      const trickyVal = `it's "quoted" \\ and $COST`;
+      const pemLine1 = "-----BEGIN TEST KEY-----";
+      const pemLine2 = "MIIE_SYNTHETIC_PEM_BODY_LINE_ONE";
+      const pemLine3 = "-----END TEST KEY-----";
       const dbVal = `postgres://app:${fakeSecret("generic-password", "enc-db")}@db:5432/app`;
-      const encText = sopsDotenv({ STRIPE_SECRET_KEY: sopsValue("stripe-enc") });
+
+      const encText = sopsDotenv({
+        STRIPE_SECRET_KEY: sopsValue("stripe-enc"),
+        DOLLAR_SECRET: sopsValue("dollar-enc"),
+        HASH_SECRET: sopsValue("hash-enc"),
+        PCT_SECRET: sopsValue("pct-enc"),
+        TRICKY_SECRET: sopsValue("tricky-enc"),
+        PEM_KEY: sopsValue("pem-enc"),
+        EMPTY_VAL: "",
+      });
       write(join(repo, ".env.production"), encText);
 
+      const decryptedPlain = [
+        `STRIPE_SECRET_KEY=${stripeVal}`,
+        `DOLLAR_SECRET=${dollarVal}`,
+        `HASH_SECRET=${hashVal}`,
+        `PCT_SECRET=${pctVal}`,
+        `TRICKY_SECRET=${trickyVal}`,
+        `PEM_KEY="${pemLine1}\\n\\n${pemLine2}\\n${pemLine3}"`,
+        "EMPTY_VAL=",
+      ].join("\n");
+
       const argsLog = installStubSops(sopsDir, {
-        plaintextByMarker: {
-          sops_mac: `STRIPE_SECRET_KEY=${stripeVal}`,
-        },
+        plaintextByMarker: { sops_mac: decryptedPlain },
       });
 
       const plan = runnerPlan({
@@ -242,25 +272,70 @@ describe.skipIf(!shWorks())(
         "bash",
       );
       expect(res.status, res.output).toBe(0);
-      // SC-11602: no decrypted value appears in stdout/stderr!
-      expect(res.output).not.toContain(stripeVal);
+
+      // B2: stdout emits ONLY `::add-mask::` lines (multi-line PEM masked line-by-line, empty lines skipped, % escaped as %25).
+      const outLines = res.output
+        .split(/\r?\n/)
+        .map((l) => l.trim())
+        .filter((l) => l.length > 0);
+      expect(outLines.every((l) => l.startsWith("::add-mask::"))).toBe(true);
+      expect(outLines).toContain(`::add-mask::${stripeVal}`);
+      expect(outLines).toContain(`::add-mask::${dollarVal}`);
+      expect(outLines).toContain(`::add-mask::${hashVal}`);
+      expect(outLines).toContain("::add-mask::secret100%25percent_val");
+      expect(outLines).toContain(`::add-mask::${trickyVal}`);
+      expect(outLines).toContain(`::add-mask::${pemLine1}`);
+      expect(outLines).toContain(`::add-mask::${pemLine2}`);
+      expect(outLines).toContain(`::add-mask::${pemLine3}`);
+      // Empty line inside PEM and EMPTY_VAL never emit bare `::add-mask::`
+      expect(outLines).not.toContain("::add-mask::");
+      // OpsCrew's DB value is not printed at all
       expect(res.output).not.toContain(dbVal);
+
       // Exact D8 sops flags with non-.env filename override:
       expect(readFileSync(argsLog, "utf8").trim()).toBe(
         "decrypt --input-type dotenv --output-type dotenv --filename-override .env.production",
       );
-      // Joined app.env holds both OpsCrew's value and the decrypted value:
+
+      // B3: Joined app.env uses exact Compose-safe dotenvLine quoting!
       const written = readFileSync(join(appFolder, "app.env"), "utf8");
       expect(written).toContain(`DATABASE_URL=${dbVal}`);
       expect(written).toContain(`STRIPE_SECRET_KEY=${stripeVal}`);
-      // Grafana Alloy mask.re masks BOTH values:
+      expect(written).toContain(`DOLLAR_SECRET='${dollarVal}'`);
+      expect(written).toContain(`HASH_SECRET='${hashVal}'`);
+      expect(written).toContain(`PCT_SECRET='${pctVal}'`);
+      expect(written).toContain('TRICKY_SECRET="it\'s \\"quoted\\" \\\\ and $$COST"');
+      expect(written).toContain(`PEM_KEY="${pemLine1}\\n\\n${pemLine2}\\n${pemLine3}"`);
+      expect(written).toContain("EMPTY_VAL=");
+
+      // Grafana Alloy mask.re masks every decrypted line (including decoded multi-line PEM lines!):
       const mask = readFileSync(join(appFolder, "mask.re"), "utf8");
       expect(mask).toContain(stripeVal);
+      expect(mask).toContain(pemLine2);
       expect(mask).toContain(dbVal);
       expect(appDir(plan)).toBe("/srv/apps/shop");
+
+      // GitLab CI (`supportsAddMask: false`) emits ZERO `::add-mask::` lines and ZERO plaintext!
+      const gitlabPlan = runnerPlan({
+        cicdProvider: "gitlab-ci",
+        runner: "server",
+        encryptedEnvFile: ".env.production",
+      });
+      const gitlabScript = [
+        "set -eu",
+        `cd ${JSON.stringify(toPosix(repo))}`,
+        ...decryptEncryptedEnvLines(gitlabPlan, {
+          baseVar: DEPLOY_SECRETS.appEnv,
+          rollback: { kind: "none" },
+          sopsDir: toPosix(sopsDir),
+        }),
+      ];
+      const glRes = runSh(gitlabScript, [], { WORK: work, OPSCREW_APP_ENV: "" }, "sh");
+      expect(glRes.status, glRes.output).toBe(0);
+      expect(glRes.output.trim()).toBe("");
     });
 
-    it("refuses missing key, plain value, unopenable file, and duplicate variable BEFORE touching anything (FR-11609, D6)", () => {
+    it("refuses missing key, plain value, unopenable file, duplicate variable, and Compose-reserved PORT BEFORE touching anything (FR-11609, D6, L1)", () => {
       const plan = runnerPlan({ runner: "server", encryptedEnvFile: ".env.production" });
       const leaked = fakeSecret("stripe-live-key", "never-echoed");
 
@@ -343,7 +418,7 @@ describe.skipIf(!shWorks())(
       expect(wrongKey.touched).toBe(false);
       expect(wrongKey.res.output).toContain("sops updatekeys .env.production");
 
-      // 4. Duplicate variable between encrypted file and OPSCREW_APP_ENV (D6) — names variable, NEVER echoes value!
+      // 4. Duplicate variable between encrypted file and OPSCREW_APP_ENV (D6) — names variable, NEVER echoes value outside ::add-mask::!
       const duplicate = runCase(
         (repo, sopsDir) => {
           write(join(repo, ".env.production"), sopsDotenv({ DATABASE_URL: sopsValue("dup") }));
@@ -356,7 +431,25 @@ describe.skipIf(!shWorks())(
       expect(duplicate.res.status).not.toBe(0);
       expect(duplicate.touched).toBe(false);
       expect(duplicate.res.output).toContain("DATABASE_URL");
-      expect(duplicate.res.output).not.toContain(leaked);
+      const nonMaskLines = duplicate.res.output
+        .split(/\r?\n/)
+        .filter((l) => !l.startsWith("::add-mask::"))
+        .join("\n");
+      expect(nonMaskLines).not.toContain(leaked);
+
+      // 5. L1: Compose-reserved `PORT` in encrypted file stops BEFORE touching anything!
+      const portCollision = runCase(
+        (repo, sopsDir) => {
+          write(join(repo, ".env.production"), sopsDotenv({ PORT: sopsValue("port") }));
+          installStubSops(sopsDir, {
+            plaintextByMarker: { sops_mac: "PORT=9999" },
+          });
+        },
+        { OPSCREW_APP_ENV: "" },
+      );
+      expect(portCollision.res.status).not.toBe(0);
+      expect(portCollision.touched).toBe(false);
+      expect(portCollision.res.output).toContain("PORT");
     });
 
     it("on rollback reads the encrypted file from the rolled-back commit (git show <sha>:<path>)", () => {
@@ -431,8 +524,12 @@ describe.skipIf(!shWorks())(
         "sh",
       );
       expect(res.status, res.output).toBe(0);
-      expect(res.output).not.toContain(v1Secret);
-      expect(res.output).not.toContain(v2Secret);
+      const nonMask = res.output
+        .split(/\r?\n/)
+        .filter((l) => !l.startsWith("::add-mask::"))
+        .join("\n");
+      expect(nonMask).not.toContain(v1Secret);
+      expect(nonMask).not.toContain(v2Secret);
       const written = readFileSync(outFile, "utf8");
       expect(written).toContain(`STRIPE_SECRET_KEY=${v1Secret}`);
       expect(written).not.toContain(v2Secret);

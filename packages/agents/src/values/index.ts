@@ -8,6 +8,7 @@ import { posix } from "node:path";
 import { listText, OpsCrewError, sha256Hex } from "@opscrew/core";
 import { gitPlatformWording } from "@opscrew/git-platforms";
 import {
+  composeEnvironmentNames,
   DEPLOY_SECRETS,
   deploySecretName,
   deploySecretNamesFor,
@@ -220,7 +221,19 @@ export async function checkValueChange(
   }
   const read = new Set(deploySecretNamesFor(plan));
   const filled = serviceFilledNames(plan);
+  const composeReserved = new Set(composeEnvironmentNames(plan));
   const encryptedEnv = await readEncryptedEnvNames(deps, plan, "Nothing was changed.");
+  if (encryptedEnv !== undefined) {
+    const reservedInEncrypted = [...composeReserved]
+      .filter((name) => encryptedEnv.names.has(name))
+      .sort();
+    if (reservedInEncrypted.length > 0) {
+      throw refuse(
+        `Both ${encryptedEnv.file} and OpsCrew's generated compose.yaml define ${listText(reservedInEncrypted)}, so OpsCrew's setting would silently override ${encryptedEnv.file}.`,
+        `Remove ${listText(reservedInEncrypted)} from ${encryptedEnv.file} with \`sops edit ${encryptedEnv.file}\`.`,
+      );
+    }
+  }
   for (const name of [...names.set, ...names.unset]) {
     if (!EnvVarNameSchema.safeParse(name).success) {
       throw refuse(

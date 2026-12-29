@@ -56,6 +56,7 @@ import {
   parseDotenv,
   registerAppValues,
   storageLoginValue,
+  stripEncryptedEnvText,
 } from "../shared/app-env";
 import { reasonOf } from "../shared/errors";
 import { readAppValues, recordAppEnvText } from "../values/record";
@@ -335,7 +336,13 @@ async function serverSecrets(
       onSide =
         Object.keys(pairs).length > 0 &&
         Object.entries(pairs).every(([name, pair]) => lines.includes(dotenvLine(name, pair[to])));
-      set.push(place(DEPLOY_SECRETS.appEnv, withAppEnv(text, pairs, to)));
+      const nextAppEnv = await stripEncryptedEnvText(
+        deps,
+        plan,
+        withAppEnv(text, pairs, to),
+        "OpsCrew stopped before updating the Git host's deploy secrets so decrypted values are not stored there.",
+      );
+      set.push(place(DEPLOY_SECRETS.appEnv, nextAppEnv));
     }
   }
   return { set, onSide, serverMissingAppEnv };

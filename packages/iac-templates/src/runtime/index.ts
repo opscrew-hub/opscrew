@@ -304,6 +304,33 @@ function canaryServiceOf(
   };
 }
 
+/**
+ * Environment map the generated `compose.yaml` sets directly on the app container (`environment:`):
+ * `PORT` for a web process, runtime tuning variables, and game-agent IDs.
+ */
+function composeEnvironmentMap(plan: DeployPlan): Record<string, string> {
+  const native = linuxGsmOf(plan) !== undefined;
+  const web = native ? undefined : webProcessOf(plan);
+  return {
+    ...(web !== undefined ? { PORT: String(web.port) } : {}),
+    ...imageEnvironment(plan),
+    ...pythonRuntimeEnvironment(plan),
+    ...rubyRuntimeEnvironment(plan),
+    ...compiledRuntimeEnvironment(plan),
+    ...jsRuntimeEnvironment(plan),
+    ...gameAgentAppEnvironment(plan),
+  };
+}
+
+/**
+ * Variable names the generated `compose.yaml` sets in the app container's `environment:` map (such
+ * as `PORT` or runtime tuning variables), which silently override `app.env` entries of the same
+ * name (feature 116, L1).
+ */
+export function composeEnvironmentNames(plan: DeployPlan): string[] {
+  return Object.keys(composeEnvironmentMap(plan)).sort();
+}
+
 export function renderCompose(
   plan: DeployPlan,
   o: {
@@ -364,15 +391,7 @@ export function renderCompose(
   // `files`: the env files a container reads after app.env (the release's own with logins, the
   // workers' own beside a pooler).
   const web = native ? undefined : webProcessOf(plan);
-  const envMap = {
-    ...(web !== undefined ? { PORT: String(web.port) } : {}),
-    ...imageEnvironment(plan),
-    ...pythonRuntimeEnvironment(plan),
-    ...rubyRuntimeEnvironment(plan),
-    ...compiledRuntimeEnvironment(plan),
-    ...jsRuntimeEnvironment(plan),
-    ...gameAgentAppEnvironment(plan),
-  };
+  const envMap = composeEnvironmentMap(plan);
   const environment = (files: readonly string[] = []) => ({
     env_file: ["app.env", ...files],
     ...(Object.keys(envMap).length > 0 ? { environment: { ...envMap } } : {}),

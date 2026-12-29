@@ -7,6 +7,7 @@ import { describe, expect, it } from "vitest";
 import { buildAppEnvironment, requireReadableValues } from "../provision/secrets";
 import { SAFE_FORK_PR_POLICY } from "../runners/github";
 import { runnerChecks, runnerStatusLines } from "../runners/status";
+import { stripEncryptedEnvText } from "../shared/app-env";
 import { readEncryptedEnvNames } from "../shared/values-file";
 import {
   createProject,
@@ -144,6 +145,36 @@ describe("provision, values, and status with environment.encryptedEnvFile (T1161
       sopsDotenv({ STRIPE_SECRET_KEY: sopsValue("stripe"), DATABASE_URL: sopsValue("dup") }),
     );
     await expect(buildAppEnvironment(deps, plan, services)).rejects.toThrow("DATABASE_URL");
+
+    // L1: Compose-reserved `PORT` stops both requireReadableValues and buildAppEnvironment!
+    await writeFile(
+      join(project.root, ".env"),
+      sopsDotenv({ STRIPE_SECRET_KEY: sopsValue("stripe"), PORT: sopsValue("port") }),
+    );
+    await expect(requireReadableValues(deps, services, plan)).rejects.toThrow("PORT");
+    await expect(buildAppEnvironment(deps, plan, services)).rejects.toThrow("PORT");
+  });
+
+  it("stripEncryptedEnvText removes encrypted-file keys and aborts when encryptedEnvFile is unreadable (116, B1)", async () => {
+    const plan = encryptedPlan();
+    const project = await createProject(plan);
+    const deps = await createTestPhaseDeps({ root: project.root });
+    const stripeVal = fakeSecret("stripe-live-key", "strip-b1");
+    const combined = `DATABASE_URL=postgres://app:pass@db:5432/app\nSTRIPE_SECRET_KEY=${stripeVal}\n`;
+
+    // Missing file aborts rather than storing decrypted values!
+    await expect(stripEncryptedEnvText(deps, plan, combined)).rejects.toThrow(
+      ".env.production does not exist",
+    );
+
+    await writeFile(
+      join(project.root, ".env.production"),
+      sopsDotenv({ STRIPE_SECRET_KEY: sopsValue("strip-enc") }),
+    );
+    const stripped = await stripEncryptedEnvText(deps, plan, combined);
+    expect(stripped).toContain("DATABASE_URL=postgres://app:pass@db:5432/app");
+    expect(stripped).not.toContain("STRIPE_SECRET_KEY");
+    expect(stripped).not.toContain(stripeVal);
   });
 
   it("values set/unset refuses variables owned by encryptedEnvFile and values list shows encrypted rows and FR-11611 note", async () => {
