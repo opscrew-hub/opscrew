@@ -5,7 +5,7 @@ into `main` (rebased onto `main` after PR #719 lands). Test first. Keep `pnpm ch
 
 ## Wave 1: Workflow triggers & Git host facts
 
-- [ ] T12101 [P] [US1] Include `planFilePath(plan)` in `reads` of supported targets, reword `changes` job reason, and add `manualDeployHint` to `PIPELINE_FACTS`
+- [x] T12101 [P] [US1] Include `planFilePath(plan)` in `reads` of supported targets, reword `changes` job reason, and add `manualDeployHint` to `PIPELINE_FACTS`
   - **Owns:** `packages/iac-templates/src/workflow/index.ts`,
     `packages/iac-templates/src/workflow/cloudflare-workers.ts`,
     `packages/iac-templates/src/workflow/github-pages.ts`,
@@ -44,7 +44,7 @@ into `main` (rebased onto `main` after PR #719 lands). Test first. Keep `pnpm ch
   - **Verify:** `pnpm turbo run typecheck test --filter=@opscrew/iac-templates`
   - **Effort:** high.
 
-- [ ] T12102 [P] [US1] Remote prefix scan on `GitClient` and align `publishPlatformDeployment` branch + `changed` reporting
+- [x] T12102 [P] [US1] Remote prefix scan on `GitClient` and align `publishPlatformDeployment` branch + `changed` reporting
   - **Owns:** `packages/connectors/github/src/git.ts`,
     `packages/connectors/github/src/git.test.ts` (new),
     `packages/agents/src/provision/git-platform.ts`,
@@ -65,7 +65,7 @@ into `main` (rebased onto `main` after PR #719 lands). Test first. Keep `pnpm ch
 
 ## Wave 2: Base-aware branch selection, recovery-copy predicate, and core values engine
 
-- [ ] T12103 [US1] Share `isRecoveryCopyPath` + base-aware `chooseDeployBranch`, implement `inspectOpenPullRequests` / `decideRedeploy` / `valuesNextStepNote`, and wire `changeAppValues` / `changePlatformAppValues` / `checkSteamLoginChange`
+- [x] T12103 [US1] Share `isRecoveryCopyPath` + base-aware `chooseDeployBranch`, implement `inspectOpenPullRequests` / `decideRedeploy` / `valuesNextStepNote`, and wire `changeAppValues` / `changePlatformAppValues` / `checkSteamLoginChange`
   - **Owns:** `packages/agents/src/provision/publish.ts`,
     `packages/agents/src/provision/publish.test.ts`,
     `packages/agents/src/game-steam/login.ts`,
@@ -124,7 +124,7 @@ into `main` (rebased onto `main` after PR #719 lands). Test first. Keep `pnpm ch
 
 ## Wave 3: CLI, MCP, and end-to-end command tests
 
-- [ ] T12104 [US1] Wire CLI `values set` / `values unset` (FR-12100 pre-prompt order, `--redeploy`, `--redeploy-now`, `--plan-only`, `--yes`, no-`--redeploy` hint) and command-level tests
+- [x] T12104 [US1] Wire CLI `values set` / `values unset` (FR-12100 pre-prompt order, `--redeploy`, `--redeploy-now`, `--plan-only`, `--yes`, no-`--redeploy` hint) and command-level tests
   - **Owns:** `packages/cli/src/commands/values.ts`,
     `packages/cli/src/commands/values.test.ts`.
   - **Reads:** `packages/agents/src/values/redeploy.ts`,
@@ -150,7 +150,7 @@ into `main` (rebased onto `main` after PR #719 lands). Test first. Keep `pnpm ch
   - **Verify:** `pnpm turbo run typecheck test --filter=@opscrew/cli`
   - **Effort:** xhigh.
 
-- [ ] T12105 [P] [US1] Wire MCP `opscrew_values_set` and `server.ts` hard rules (`redeploy`, `redeployNow`, `requireDialogs` fallback)
+- [x] T12105 [P] [US1] Wire MCP `opscrew_values_set` and `server.ts` hard rules (`redeploy`, `redeployNow`, `requireDialogs` fallback)
   - **Owns:** `packages/mcp-server/src/tools/values.ts`,
     `packages/mcp-server/src/tools/values.test.ts`,
     `packages/mcp-server/src/server.ts`.
@@ -176,7 +176,7 @@ into `main` (rebased onto `main` after PR #719 lands). Test first. Keep `pnpm ch
 
 ## Wave 4: Guide and full verification
 
-- [ ] T12106 [US1] Update user guide pages
+- [x] T12106 [US1] Update user guide pages
   - **Owns:** `docs/guide/environments.md`,
     `docs/guide/when-deploys-run.md`,
     `docs/guide/game-server-agent.md`,
