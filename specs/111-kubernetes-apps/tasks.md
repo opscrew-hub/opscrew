@@ -12,9 +12,9 @@
 - [ ] **T11101** *(shared)* Write `docs/adr/0046-kubernetes-target.md`, add `"kubernetes"` to `ProviderId` (`packages/contracts/src/connector.ts`), add `"k8s-apply"` to `APPROVAL_KINDS` (`packages/contracts/src/safety.ts`), and wire `"k8s-apply"` across approval/report/MCP helpers.
   - **Owns:** `docs/adr/0046-kubernetes-target.md`, `packages/contracts/src/connector.ts`, `packages/contracts/src/safety.ts`, `packages/contracts/src/index.ts`, `packages/core/src/approvals.ts`, `packages/cli/src/approval.ts`, `packages/cli/src/report.ts`, `packages/mcp-server/src/tools/deploy.ts`, `packages/agents/src/destroy/__fixtures__/confirm.ts`
   - **Accept:** `"kubernetes"` is a `ProviderId` and NOT a `VpsProviderId`; `"k8s-apply"` is in `APPROVAL_KINDS` and wired cleanly across core/CLI/MCP/test approval helpers; existing tests pass.
-  - **Verify:** `pnpm turbo run typecheck test --filter=@opscrew/contracts --filter=@opscrew/core --filter=@opscrew/mcp-server`
+  - **Verify:** `pnpm turbo run typecheck test --filter=@opscrew/contracts --filter=@opscrew/core --filter=@opscrew/mcp-server --filter=opscrew --filter=@opscrew/agents`
 
-- [ ] **T11102** *(shared)* Add Kubernetes target schema (`DeployProviderSchema`, `DeployTargetSchema`, and target unions) and cross-field rules (`FR-11101`) in `@opscrew/plan-schema`, regenerate JSON schemas, and update `game-server.test.ts`.
+- [ ] **T11102** *(shared)* Add Kubernetes target schema (`DeployProviderSchema` and `DeployTargetSchema`) and cross-field rules (`FR-11101`) in `@opscrew/plan-schema`, regenerate JSON schemas, and update `game-server.test.ts`.
   - **Owns:** `packages/plan-schema/src/enums.ts`, `packages/plan-schema/src/kubernetes.ts`, `packages/plan-schema/src/kubernetes.test.ts`, `packages/plan-schema/src/plan.ts`, `packages/plan-schema/src/index.ts`, `packages/plan-schema/src/game-server.test.ts`, `packages/plan-schema/schemas/plan.schema.json`
   - **Accept:** Valid Kubernetes plans (EKS/GKE/AKS/DOKS/k3s, Ingress/tunnel, workers, CronJobs, releaseCommand, HPA bounds) parse cleanly; in-cluster databases, VPS/host-only fields (`dataEncryption`, `servers`, `network`, `deploy.snapshots`, `snapshots`, `scaling.*` non-HPA, `tuning`, `adminPorts`, `gameServer`, `mailServer`, `gitea`, `headscale`, `portainer`, `companions`, `storage`), and invalid HPA bounds are refused with plain-English messages; `gen:schemas` has zero diff; `game-server.test.ts` passes.
   - **Verify:** `pnpm turbo run typecheck test --filter=@opscrew/plan-schema`
@@ -24,7 +24,7 @@
 ## Wave 2 — `@opscrew/connector-kubernetes` (Typed SSA Adapter, RBAC, GitOps, Plan/Apply)
 
 - [ ] **T11103** *(shared workspace registration)* Scaffold `packages/connectors/kubernetes` (`@opscrew/connector-kubernetes`) with zero new third-party dependencies, kubeconfig/env loader, CA-fingerprint pinning (`clusterCaSha256`), `ExecCredential` support, and injectable `K8sTransport`.
-  - **Owns:** `packages/connectors/kubernetes/package.json`, `packages/connectors/kubernetes/tsconfig.json`, `packages/connectors/kubernetes/vitest.config.ts`, `packages/connectors/kubernetes/src/{index,types,transport,kubeconfig}.ts`, `packages/connectors/kubernetes/src/{transport,kubeconfig}.test.ts`
+  - **Owns:** `packages/connectors/kubernetes/package.json`, `packages/connectors/kubernetes/tsconfig.json`, `packages/connectors/kubernetes/vitest.config.ts`, `packages/connectors/kubernetes/src/{index,types,transport,kubeconfig}.ts`, `packages/connectors/kubernetes/src/{transport,kubeconfig}.test.ts`, `pnpm-lock.yaml`, `tsconfig.json` (workspace references only)
   - **Accept:** Loads bearer, mTLS, and `ExecCredential` (`v1`/`v1beta1`, executed via `execFile` with no shell, minimal allowlisted env, timeout, and redacted output) configs; computes `clusterCaSha256`; refuses `insecure-skip-tls-verify: true`; never logs tokens/certs; all tests run offline via injected fakes.
   - **Verify:** `pnpm turbo run typecheck test --filter=@opscrew/connector-kubernetes`
 
@@ -54,7 +54,7 @@
 
 - [ ] **T11108** Render GitHub Actions and GitLab CI deploy & rollback workflows for Kubernetes targets (`FR-11110`).
   - **Owns:** `packages/iac-templates/src/workflow/kubernetes.ts`, `packages/iac-templates/src/workflow/kubernetes.test.ts`, `packages/iac-templates/src/workflow/index.ts`, `packages/iac-templates/src/workflow/gitlab.ts`
-  - **Accept:** OIDC auth for EKS/GKE/AKS and namespace-scoped SA token auth for DOKS/k3s; invokes OpsCrew's adapter (no `kubectl`) to re-check RBAC/GitOps, run the release `Job` to completion, and patch only the workload image digest (never pruning); never references admin kubeconfigs; existing workflow snapshots unchanged (`FR-11112`).
+  - **Accept:** OIDC auth for EKS/GKE/AKS and namespace-scoped SA token auth for DOKS/k3s; invokes OpsCrew's adapter (no `kubectl`) to re-check RBAC/GitOps, run the release `Job` to completion, and update only `containers[].image` under dedicated `fieldManager=opscrew-ci` (never pruning, never wiping `fieldManager=opscrew`-owned fields); includes a unit test verifying probes, `resources`, `securityContext`, `envFrom`, and `opscrew.dev/secret-hash` are preserved across a CI image update; never references admin kubeconfigs; existing workflow snapshots unchanged (`FR-11112`).
   - **Verify:** `pnpm --filter @opscrew/iac-templates exec vitest run src/workflow/kubernetes.test.ts`
 
 ---
@@ -86,7 +86,7 @@
 ## Wave 5 — Documentation & Verification
 
 - [ ] **T11113** Write `docs/guide/kubernetes.md` and update `docs/e2e-coverage.md` and `AGENTS.md` (with lead sign-off if needed) (`FR-11111`).
-  - **Owns:** `docs/guide/kubernetes.md`, `docs/e2e-coverage.md`
+  - **Owns:** `docs/guide/kubernetes.md`, `docs/e2e-coverage.md`, `AGENTS.md`
   - **Accept:** Covers EKS, GKE, AKS, DOKS, and k3s setup, one-time `bootstrap-rbac.yaml`, Argo CD/Flux refusal, HPA + `metrics-server`, Ingress/TLS (noting Ingress NGINX retirement), etcd encryption disclosure, and day-to-day commands.
   - **Verify:** `pnpm lint && pnpm turbo run typecheck`
 
