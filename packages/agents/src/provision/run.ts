@@ -413,9 +413,11 @@ import {
   type LoadBalancerCertResult,
   loadBalancerApprovalNote,
   loadBalancerCertificateDeletionHash,
+  loadBalancerHealthGateStageForRun,
   loadBalancerNextStepNote,
   loadBalancerStageForRun,
   recordedLoadBalancer,
+  verifyLoadBalancerGateReady,
   verifyLoadBalancerHealthy,
   verifyReadyToDestroyLoadBalancer,
   withLoadBalancerRecord,
@@ -1908,6 +1910,8 @@ async function provisionFlow(
   // or `rollback` -> deploy + DNS TTL -> `edge`).
   const previousLb = plan.deployment.loadBalancer;
   const lbStage = !ownServer && !previews ? loadBalancerStageForRun(plan) : undefined;
+  const lbHealthGate =
+    !ownServer && !previews ? loadBalancerHealthGateStageForRun(plan) : undefined;
   const lbManaged = lbStage !== undefined && (lbStage !== "edge" || previousLb !== undefined);
   if (lbStage === "active" && previousLb?.stage === "prepare") {
     const lbOutputs =
@@ -1915,6 +1919,9 @@ async function provisionFlow(
       (await currentOutputs({ outputs: {} }, engine, dir, engineEnv));
     const lbIpv4 = stringOutput(lbOutputs, "load_balancer_ipv4");
     await verifyLoadBalancerHealthy(deps, plan, previousLb, lbIpv4, services, command);
+  }
+  if (lbStage === "active" && lbHealthGate === "active" && previousLb?.stage === "active") {
+    await verifyLoadBalancerGateReady(deps, plan, previousLb, services, command);
   }
   if (lbStage === "edge" && previousLb !== undefined) {
     await verifyReadyToDestroyLoadBalancer(deps, plan, previousLb, services, command);
@@ -2026,6 +2033,7 @@ async function provisionFlow(
       serverAgent: agent.serverAgent,
       hadGameAgent,
       ...(lbContextStage !== undefined ? { loadBalancerStage: lbContextStage } : {}),
+      ...(lbHealthGate !== undefined ? { loadBalancerHealthGate: lbHealthGate } : {}),
     })),
     ...(pinnedTarget !== undefined ? { pinnedTarget } : {}),
   };
@@ -2158,7 +2166,14 @@ async function provisionFlow(
   const lbStageNote =
     lbStage === undefined || !lbManaged
       ? undefined
-      : loadBalancerApprovalNote(lbStage, lbCert, lbProbeCidr, previousLb, plan.target.provider);
+      : loadBalancerApprovalNote(
+          lbStage,
+          lbCert,
+          lbProbeCidr,
+          previousLb,
+          plan.target.provider,
+          lbHealthGate,
+        );
   const publicPortWarnings = previews ? [] : publicPortsWarnings(plan);
   for (const warning of publicPortWarnings) deps.reporter.warn(warning);
   const adminPageNotes = previews ? [] : adminPageApprovalNotes(plan);
@@ -2966,7 +2981,7 @@ async function provisionFlow(
           fetch: services.edgeFetch,
         },
         encryption: encryptionInput,
-        loadBalancer: { stage: lbStage, managed: lbManaged },
+        loadBalancer: { stage: lbStage, managed: lbManaged, healthGate: lbHealthGate },
         hadAutoscale: there.autoscale,
         ...(previewsInput === undefined
           ? {}
@@ -2993,6 +3008,11 @@ async function provisionFlow(
       follows(deps, later, {
         plan: "the switch of the traffic to the load balancer",
         why: "Managed load balancer cutover run 2 (health gate + DNS cutover) follows on a later `opscrew provision` after this prepare plan is applied and the deploy publishes port 18090.",
+      });
+    } else if (lbStage === "active" && lbHealthGate === "prepare") {
+      follows(deps, later, {
+        plan: "the switch of the load balancer health check to port 18091 and the autoscaler",
+        why: "Run 2 follows on a later `opscrew provision` after this prepare plan is applied and the deploy publishes port 18091 on every web server.",
       });
     } else if (lbStage === "rollback") {
       follows(deps, later, {
@@ -3136,6 +3156,7 @@ async function provisionFlow(
           certificateSha256: lbCert?.certificateSha256 ?? previousLb?.certificateSha256,
           serverPrivateIps: lbServerPrivateIps,
           rollbackAt: lbStage === "rollback" ? deps.clock.now().toISOString() : undefined,
+          healthGate: lbHealthGate,
         }),
       );
       await writePlanIfChanged(deps, persisted(plan));
@@ -3537,23 +3558,27 @@ async function provisionFlow(
   // extra servers are ready and joined to WireGuard so copy-control SSH keys and known_hosts pin
   // over the private network.
   const scalingNext: string[] = [];
-  const autoscaleHosts = await applyAutoscaleController(deps, {
-    plan,
-    services,
-    phase,
-    command,
-    pool,
-    next: scalingNext,
-    hadAutoscale: there.autoscale,
-    serverReach,
-    link: {
-      save: async (keys) => {
-        plan = withSlotKeys(plan, keys);
-        await writePlanIfChanged(deps, persisted(plan));
-      },
-      server: (linked, name) => serverForNetwork(deps, { ...serverPlansInput, plan: linked }, name),
-    },
-  });
+  const autoscaleHosts =
+    lbHealthGate === "prepare"
+      ? []
+      : await applyAutoscaleController(deps, {
+          plan,
+          services,
+          phase,
+          command,
+          pool,
+          next: scalingNext,
+          hadAutoscale: there.autoscale,
+          serverReach,
+          link: {
+            save: async (keys) => {
+              plan = withSlotKeys(plan, keys);
+              await writePlanIfChanged(deps, persisted(plan));
+            },
+            server: (linked, name) =>
+              serverForNetwork(deps, { ...serverPlansInput, plan: linked }, name),
+          },
+        });
   if (autoscaleHosts.some((outcome) => outcome.approval !== undefined)) {
     for (const outcome of autoscaleHosts) {
       if (outcome.approval) approvals.push(approvalEntry(outcome.approval));
@@ -3998,7 +4023,7 @@ async function provisionFlow(
     );
   }
   if (lbStage !== undefined && lbManaged) {
-    const nextStep = loadBalancerNextStepNote(lbStage, command);
+    const nextStep = loadBalancerNextStepNote(lbStage, command, lbHealthGate);
     if (nextStep !== undefined) deps.reporter.info(nextStep);
   }
   return {

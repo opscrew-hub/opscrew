@@ -42,11 +42,13 @@ import {
   sha256Hex,
 } from "@opscrew/core";
 import {
+  APP_COPY_HEALTH_GATE_PORT,
   APP_COPY_PROXY_PORT,
   allocateLoadBalancerPrivateIps,
   loadBalancerCertificateName,
   siteHosts,
   usesManagedLoadBalancer,
+  usesProviderBalancerGate,
 } from "@opscrew/iac-templates";
 import {
   type DeployPlan,
@@ -64,6 +66,7 @@ import { type ServerHostPlansInput, serverForNetwork } from "./servers";
 import type { ProvisionServices } from "./types";
 
 export type LoadBalancerStage = "prepare" | "active" | "rollback" | "edge";
+export type LoadBalancerHealthGateStage = "prepare" | "active";
 export type RecordedLoadBalancer = NonNullable<DeployPlan["deployment"]["loadBalancer"]>;
 
 /** Minimum wait after `rollback` (one DNS TTL) before `edge` destroys the idle LB. */
@@ -125,6 +128,26 @@ export function loadBalancerStageForRun(plan: DeployPlan): LoadBalancerStage {
   return "edge";
 }
 
+/**
+ * Health-check gate cutover stage for `plan` (Feature 112, L8):
+ * - `undefined` when the plan does not combine a provider LB with kept-server web autoscaling;
+ * - `"prepare"` when adding autoscaling to an ALREADY-ACTIVE provider LB whose gate has not yet
+ *   been published by a deploy (keeps the live LB probing `:18090` while firewalls and Compose
+ *   publish `:18091`, preventing any downtime);
+ * - `"active"` when creating a fresh LB (DNS is not on it yet), when `healthGate` is already
+ *   `"active"`, or on the follow-up run after `"prepare"` (verified by {@link verifyLoadBalancerGateReady}).
+ */
+export function loadBalancerHealthGateStageForRun(
+  plan: DeployPlan,
+): LoadBalancerHealthGateStage | undefined {
+  if (!usesProviderBalancerGate(plan)) return undefined;
+  const recorded = plan.deployment.loadBalancer;
+  if (recorded?.stage === "active" && recorded.healthGate !== "active") {
+    return recorded.healthGate === "prepare" ? "active" : "prepare";
+  }
+  return "active";
+}
+
 /** Resolves the typed LoadBalancerApi from services or the cloud provider connector. */
 function resolveLoadBalancerApi(
   deps: PhaseDeps,
@@ -151,6 +174,7 @@ export function recordedLoadBalancer(
     certificateSha256?: string | undefined;
     serverPrivateIps?: Record<string, string> | undefined;
     rollbackAt?: string | undefined;
+    healthGate?: LoadBalancerHealthGateStage | undefined;
   } = {},
 ): RecordedLoadBalancer | undefined {
   if (stage === "edge") return undefined;
@@ -173,6 +197,9 @@ export function recordedLoadBalancer(
       ? details.serverPrivateIps
       : prev?.serverPrivateIps;
   const rollbackAt = stage === "rollback" ? (details.rollbackAt ?? prev?.rollbackAt) : undefined;
+  const healthGate = usesProviderBalancerGate(plan)
+    ? (details.healthGate ?? prev?.healthGate)
+    : undefined;
   return {
     ...(hasId ? { id: resolvedId } : {}),
     stage,
@@ -184,6 +211,7 @@ export function recordedLoadBalancer(
     ...(policy !== undefined ? { policy } : {}),
     ...(interval !== undefined ? { healthCheckIntervalSeconds: interval } : {}),
     ...(rollbackAt !== undefined ? { rollbackAt } : {}),
+    ...(healthGate !== undefined ? { healthGate } : {}),
   };
 }
 
@@ -765,17 +793,97 @@ async function defaultCheckLoadBalancerPortBound(
   services: ProvisionServices,
 ): Promise<boolean> {
   const { remote } = await loginShell(deps, plan, server, services);
+  const filter = ip === "*" ? `sport = :${port}` : `src ${ip}:${port}`;
   const result = await remote.run(
-    `ss -H -ltn "src ${ip}:${port}" 2>/dev/null | grep -q . && echo bound || echo free`,
+    `ss -H -ltn "${filter}" 2>/dev/null | grep -q . && echo bound || echo free`,
   );
   if (result.exitCode !== 0) {
     throw new OpsCrewError(
       "PHASE_PRECONDITION",
-      `Could not verify whether ${ip}:${port} is still bound on server "${server}" before removing the load balancer private network.`,
+      `Could not verify whether ${ip}:${port} is listening on server "${server}".`,
       { hint: `Ensure SSH access to "${server}" works and run \`opscrew provision\` again.` },
     );
   }
   return result.stdout.trim().split(/\r?\n/).at(-1) === "bound";
+}
+
+/**
+ * Sends an HTTP `GET` probe over SSH to `server`'s health-check gate (`:18091<healthPath>`) and
+ * returns the numeric HTTP status code (`0` when unreachable or not listening) (Feature 112, L11).
+ */
+async function defaultProbeLoadBalancerGateHttp(
+  deps: PhaseDeps,
+  plan: DeployPlan,
+  server: string,
+  ip: string,
+  port: number,
+  healthPath: string,
+  host: string | undefined,
+  services: ProvisionServices,
+): Promise<number> {
+  const { remote } = await loginShell(deps, plan, server, services);
+  const hostFlag = host !== undefined && host !== "" ? ` -H 'Host: ${host}'` : "";
+  const probeCmd =
+    ip === "*"
+      ? `addr=$(ss -H -ltn "sport = :${port}" 2>/dev/null | awk '{ print $4 }' | head -n 1 | sed 's/:[0-9]*$//; s/^\\[//; s/\\]$//'); [ -n "$addr" ] || { echo 0; exit 0; }; curl -sS -o /dev/null -w '%{http_code}' --max-time 5${hostFlag} "http://\${addr}:${port}${healthPath}" 2>/dev/null || echo 0`
+      : `curl -sS -o /dev/null -w '%{http_code}' --max-time 5${hostFlag} "http://${ip}:${port}${healthPath}" 2>/dev/null || echo 0`;
+  const result = await remote.run(probeCmd);
+  if (result.exitCode !== 0) {
+    throw new OpsCrewError(
+      "PHASE_PRECONDITION",
+      `Could not probe the health-check gate on server "${server}" (${ip}:${port}${healthPath}).`,
+      { hint: `Ensure SSH access to "${server}" works and run \`opscrew provision\` again.` },
+    );
+  }
+  const code = Number(result.stdout.trim().split(/\r?\n/).at(-1) ?? "0");
+  return Number.isFinite(code) ? code : 0;
+}
+
+/**
+ * Pre-switch gate before moving an ALREADY-ACTIVE provider load balancer's health check from
+ * `:18090` to the health-check gate on `:18091` (Feature 112, L8, L11, N4): sends an HTTP GET
+ * probe to every web server's gate (`:18091<healthPath>`) and requires HTTP 200 so a broken or
+ * unpublished gate can never make a live app go dark.
+ */
+export async function verifyLoadBalancerGateReady(
+  deps: PhaseDeps,
+  plan: DeployPlan,
+  recorded: RecordedLoadBalancer,
+  services: ProvisionServices,
+  command: string,
+): Promise<void> {
+  const serverIps = recorded.serverPrivateIps ?? allocateLoadBalancerPrivateIps(plan) ?? {};
+  const { healthPath } = requireWebProcess(plan, "the managed load balancer");
+  const host = plan.dns.domain;
+  const probe =
+    services.probeLoadBalancerGateHttp ??
+    ((server, ip, port, path, h) =>
+      defaultProbeLoadBalancerGateHttp(deps, plan, server, ip, port, path, h, services));
+  const failed: string[] = [];
+  for (const server of webServers(plan)) {
+    const ip = serverIps[server] ?? "*";
+    const status = await probe(server, ip, APP_COPY_HEALTH_GATE_PORT, healthPath, host);
+    if (status !== 200) {
+      const target =
+        ip === "*"
+          ? `:${APP_COPY_HEALTH_GATE_PORT}${healthPath}`
+          : `${ip}:${APP_COPY_HEALTH_GATE_PORT}${healthPath}`;
+      failed.push(
+        status === 0
+          ? `${server} (${target}: not reachable)`
+          : `${server} (${target}: HTTP ${status})`,
+      );
+    }
+  }
+  if (failed.length > 0) {
+    throw new OpsCrewError(
+      "PHASE_PRECONDITION",
+      `Cannot switch the active load balancer's health check to port ${APP_COPY_HEALTH_GATE_PORT} yet because the health-check gate did not answer HTTP 200 on ${failed.join(", ")}.`,
+      {
+        hint: `Wait for the deploy workflow to publish the health-check gate on port ${APP_COPY_HEALTH_GATE_PORT} on every web server (and ensure the app answers HTTP 200 on ${healthPath}), then run \`${command}\` again.`,
+      },
+    );
+  }
 }
 
 /**
@@ -890,6 +998,9 @@ export async function applyLoadBalancerPrivateFilters(
                 address,
                 loadBalancerIp: lbPrivateIp,
                 port: APP_COPY_PROXY_PORT,
+                ...(usesProviderBalancerGate(plan)
+                  ? { healthPort: APP_COPY_HEALTH_GATE_PORT }
+                  : {}),
               },
               input.command,
             );
@@ -924,7 +1035,11 @@ export function loadBalancerApprovalNote(
   probeCidr?: string,
   previousLb?: RecordedLoadBalancer,
   provider?: string,
+  healthGate?: LoadBalancerHealthGateStage,
 ): string | undefined {
+  if (stage === "active" && healthGate === "prepare") {
+    return `Managed load balancer health-gate upgrade run 1 of 2 (prepare): keeps the live load balancer checking port ${APP_COPY_PROXY_PORT} while opening port ${APP_COPY_HEALTH_GATE_PORT} on web server firewalls and pushing Compose files that start the health gate inside app-proxy. Re-run provision after the deploy finishes to switch the load balancer health check to port ${APP_COPY_HEALTH_GATE_PORT} and install the autoscaler.`;
+  }
   if (stage === "prepare") {
     const lines = [
       "Managed load balancer cutover run 1 of 2 (prepare): creates the load balancer and private-network/firewall attachments while DNS stays on the front server, then pushes Compose files that publish port 18090. Re-run provision after the deploy finishes to verify health and cut over DNS.",
@@ -975,7 +1090,11 @@ export function loadBalancerApprovalNote(
 export function loadBalancerNextStepNote(
   stage: LoadBalancerStage,
   command: string,
+  healthGate?: LoadBalancerHealthGateStage,
 ): string | undefined {
+  if (stage === "active" && healthGate === "prepare") {
+    return `Health-check gate prepare complete (the live load balancer still checks port ${APP_COPY_PROXY_PORT}). Once the deploy workflow finishes publishing port ${APP_COPY_HEALTH_GATE_PORT} on every web server, run \`${command}\` again to verify port ${APP_COPY_HEALTH_GATE_PORT}, switch the load balancer health check, and install the autoscaler.`;
+  }
   if (stage === "prepare") {
     return `Managed load balancer prepare complete (DNS is still on the front server). Once the deploy workflow finishes publishing port ${APP_COPY_PROXY_PORT} on every web server, run \`${command}\` again to verify target health and HTTPS through the load balancer and cut over DNS.`;
   }

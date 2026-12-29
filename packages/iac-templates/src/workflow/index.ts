@@ -55,6 +55,7 @@ import {
   serverComposePath,
 } from "../runtime";
 import { checkGameServerAgent } from "../runtime/game-agent";
+import { usesProviderBalancerGate } from "../runtime/health-gate";
 import { hasRemoteServices, hasSupportingServices, linuxGsmService } from "../runtime/linuxgsm";
 import { servicesRunningOn, standbysOn } from "../runtime/move";
 import { privateAddress } from "../runtime/network";
@@ -1066,7 +1067,7 @@ function startStep(
               ]
             : []),
           ...(hasRemoteAppCopies(plan) &&
-          !usesManagedLoadBalancer(plan) &&
+          (!usesManagedLoadBalancer(plan) || usesProviderBalancerGate(plan)) &&
           (plan.app.servers?.length ?? 0) > 0
             ? [
                 `    if _ac_line="$(grep -m 1 -F ${shellQuote(ACTIVE_COPIES_NOTICE_PREFIX)} "$RUNNER_TEMP/opscrew-start.out" || true)" && [[ -n "$_ac_line" ]]; then`,
@@ -2363,7 +2364,8 @@ function copySwitchSteps(
     const port = ctx.serverSshPorts?.[name];
     checkSshPort(port);
     const isWebCopy = plan.app.servers?.includes(name) ?? false;
-    const edgeCopy = isWebCopy && !usesManagedLoadBalancer(plan);
+    const edgeCopy =
+      isWebCopy && (!usesManagedLoadBalancer(plan) || usesProviderBalancerGate(plan));
     const canaryWeb = canary && isWebCopy;
     const scaled = scaledWorkers(plan, name).length > 0;
     const closes = canClose(plan);

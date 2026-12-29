@@ -84,6 +84,12 @@ variable "load_balancer_uids" {
   default     = []
 }
 
+variable "load_balancer_health_port" {
+  description = "Optional TCP port for the load balancer's health-check gate (for example 18091), admitted only from load_balancer_uids."
+  type        = number
+  default     = null
+}
+
 variable "public_ports" {
   description = "Additional public TCP/UDP ports opened on the server firewall (0.0.0.0/0 and ::/0)."
   type = list(object({

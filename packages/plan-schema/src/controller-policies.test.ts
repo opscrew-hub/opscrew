@@ -336,6 +336,21 @@ describe("058 controller policy schemas (plan-schema)", () => {
       }),
     ).toEqual([]);
 
+    // FR-11201: provider load balancer + kept-server autoscaling -> zero issues
+    expect(
+      controllerInstallIssues(
+        {
+          ...validPlan,
+          scaling: { loadBalancer: { kind: "provider" } },
+        } as unknown as typeof validPlan,
+        {
+          ...CLEAN_ISOLATION,
+          autoscale: validAutoscale,
+          fullPoolMonthlyCost: { amount: 30, currency: "EUR" },
+        },
+      ),
+    ).toEqual([]);
+
     // Missing isolation facts & alert path fail closed even when plan.observability.check.enabled is true
     const uninspected = controllerInstallIssues(validPlan, {
       crashLoop: validCrashLoop,
@@ -466,17 +481,54 @@ describe("058 controller policy schemas (plan-schema)", () => {
         match: /not portainer/i,
       },
       {
-        name: "provider load balancer kind on plan.scaling.loadBalancer",
+        name: "provider load balancer kind with on-demand poolMode",
         plan: {
           ...validPlan,
           scaling: { loadBalancer: { kind: "provider" } },
         } as unknown as typeof validPlan,
         facts: {
           ...CLEAN_ISOLATION,
+          autoscale: {
+            ...validAutoscale,
+            poolMode: "on-demand",
+            billing: "per-copy",
+            statelessCopies: ["pool-1"],
+          },
+          controllerTokenProbed: true,
+          fullPoolMonthlyCost: { amount: 30, currency: "EUR" },
+        },
+        match: /on-demand.*provider load balancer/i,
+      },
+      {
+        name: "provider load balancer kind with maxCopies below 1 + statelessCopies.length (B2)",
+        plan: {
+          ...validPlan,
+          app: { ...validPlan.app, servers: ["web-2", "web-3"] },
+          scaling: { loadBalancer: { kind: "provider" } },
+        } as unknown as typeof validPlan,
+        facts: {
+          ...CLEAN_ISOLATION,
+          autoscale: {
+            ...validAutoscale,
+            statelessCopies: ["web-2", "web-3"],
+            maxCopies: 2,
+          },
+          fullPoolMonthlyCost: { amount: 40, currency: "EUR" },
+        },
+        match: /maxCopies \(2\) must equal 1 \+ statelessCopies\.length \(3\).*self-start/i,
+      },
+      {
+        name: "provider load balancer kind with canary enabled",
+        plan: {
+          ...validPlan,
+          scaling: { loadBalancer: { kind: "provider" }, canary: { enabled: true } },
+        } as unknown as typeof validPlan,
+        facts: {
+          ...CLEAN_ISOLATION,
           autoscale: validAutoscale,
           fullPoolMonthlyCost: { amount: 30, currency: "EUR" },
         },
-        match: /edge load balancer \(not provider\)/i,
+        match: /canary.*provider load balancer/i,
       },
       {
         name: "cloudflare load balancer kind on plan.scaling.loadBalancer",
@@ -489,7 +541,7 @@ describe("058 controller policy schemas (plan-schema)", () => {
           autoscale: validAutoscale,
           fullPoolMonthlyCost: { amount: 30, currency: "EUR" },
         },
-        match: /edge load balancer \(not cloudflare\)/i,
+        match: /edge or provider load balancer \(not cloudflare\)/i,
       },
       {
         name: "a metric the autoscaler doesn't measure",

@@ -3620,6 +3620,13 @@ const DeployPlanFieldsSchema = z.strictObject({
           serverPrivateIps: z.record(z.string(), z.ipv4()).optional(),
           /** ISO 8601 time when `rollback` moved DNS back to the front server (step 2 waits >= 1 DNS TTL). */
           rollbackAt: IsoDateTimeSchema.optional(),
+          /**
+           * Health-check gate cutover state when adding kept-server autoscaling to an already-active
+           * provider load balancer (Feature 112): `"prepare"` keeps the balancer checking `:18090`
+           * while firewalls and Compose publish `:18091`; `"active"` switches the balancer check to
+           * `:18091` once every web server is listening there.
+           */
+          healthGate: z.enum(["prepare", "active"]).optional(),
         })
         .optional(),
       /**

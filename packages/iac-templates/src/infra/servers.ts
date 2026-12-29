@@ -548,6 +548,7 @@ export function extraServerModules(
   checkKey: boolean,
   loadBalancer?: {
     serverFirewallArg?: readonly [string, string];
+    serverFirewallExtraArgs?: readonly (readonly [string, string])[];
   },
 ): string[] {
   const kept = keptInRoot(layout);
@@ -566,7 +567,7 @@ export function extraServerModules(
       const isWebCopy = webCopies.has(call.name);
       const lbFirewallArg =
         isWebCopy && loadBalancer?.serverFirewallArg !== undefined
-          ? [loadBalancer.serverFirewallArg]
+          ? [loadBalancer.serverFirewallArg, ...(loadBalancer.serverFirewallExtraArgs ?? [])]
           : [];
       const volume = call.storage === undefined ? undefined : storageVolume(call);
       const noun = call.provider.serverNoun;

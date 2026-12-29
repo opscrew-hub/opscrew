@@ -19,7 +19,7 @@ import {
 import { applyApproved, provision, SH_AVAILABLE, shSyntax } from "./__fixtures__/helpers";
 import { desiredOf } from "./__fixtures__/on-demand-app";
 import {
-  AUTOSCALE_POOL_SCRIPT_VERSION,
+  AUTOSCALE_PROVIDER_LB_SCRIPT_VERSION,
   AUTOSCALE_SCRIPT_VERSION,
   AUTOSCALE_WORKERS_SCRIPT_VERSION,
   autoscaleRecipeText,
@@ -211,7 +211,7 @@ describe("the install step with workers", () => {
     expect(autoscaleStep(facts(AUTOSCALE_WORKERS_SCRIPT_VERSION), "shop", WEB)?.state).toBe(
       "change",
     );
-    expect(autoscaleStep(facts(AUTOSCALE_POOL_SCRIPT_VERSION + 1), "shop", WEB)?.state).toBe(
+    expect(autoscaleStep(facts(AUTOSCALE_PROVIDER_LB_SCRIPT_VERSION + 1), "shop", WEB)?.state).toBe(
       "blocked",
     );
   });

@@ -358,7 +358,9 @@ export function withLoadBalancerCost(plan: DeployPlan, cost: CostEstimate): Cost
  *   skipping the front server's reverse proxy (so canary rollouts, proxy additions, and front-server
  *   www redirects do not run on the request path).
  */
-export function loadBalancerDesignLines(plan: Pick<DeployPlan, "target" | "scaling">): string[] {
+export function loadBalancerDesignLines(
+  plan: Pick<DeployPlan, "target" | "scaling"> & Partial<Pick<DeployPlan, "services">>,
+): string[] {
   if (plan.scaling?.loadBalancer?.kind !== "provider") return [];
   if (!isCloudProvider(plan.target.provider)) return [];
   const cap = CLOUD_PROVIDER_DECLARATIONS.find((d) => d.id === plan.target.provider)?.loadBalancer;
@@ -373,6 +375,19 @@ export function loadBalancerDesignLines(plan: Pick<DeployPlan, "target" | "scali
   lines.push(
     `Managed load balancer routing (${name}): requests flow from the load balancer straight to each web server's \`app-proxy:18090\`, skipping the front server's reverse proxy (so \`scaling.canary.enabled\`, \`security.basicAuth\`, front-server proxy additions, and front-server \`www\` redirects are not on the request path).`,
   );
+  lines.push(
+    `What still stops if server "${APP_SERVER}" fails: deploys, scheduled jobs (cron and single workers), scaling${plan.scaling.autoscale !== undefined ? ` (stopped kept copies start themselves after 10 minutes without word from "${APP_SERVER}", then scaling waits until "${APP_SERVER}" returns)` : ""}, and any backing service placed on "${APP_SERVER}". A database standby is promoted by hand (\`opscrew db promote\`).`,
+  );
+  const servicesOnApp = (plan.services ?? []).filter(
+    (service) => service.enabled && (service.server ?? APP_SERVER) === APP_SERVER,
+  );
+  if (servicesOnApp.length > 0) {
+    const names = servicesOnApp.map((s) => `${s.name} (${s.kind})`);
+    const one = names.length === 1;
+    lines.push(
+      `Warning: ${listText(names)} ${one ? "runs" : "run"} on server "${APP_SERVER}", so the app will not survive server "${APP_SERVER}" failing while ${one ? "it stays" : "they stay"} there. To survive losing "${APP_SERVER}", add a dedicated server under \`servers\`, set \`services[].server\` to place ${one ? "it" : "them"} off "${APP_SERVER}", and run \`opscrew design\` and \`opscrew provision\` (a database standby is promoted by hand).`,
+    );
+  }
   return lines;
 }
 
