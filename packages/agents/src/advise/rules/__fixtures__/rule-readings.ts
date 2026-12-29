@@ -165,9 +165,14 @@ export function contaboTable(location = "EU") {
   return staticTable("contabo", location);
 }
 
-/** Linode's prices in `location`: a provider billed by the hour that has no servers on demand. */
+/** Linode's prices in `location` (billed by the hour, with servers on demand). */
 export function linodeTable(location = "eu-central") {
   return staticTable("linode", location);
+}
+
+/** Vultr's prices in `location`: a provider billed by the hour that has no servers on demand. */
+export function vultrTable(location = "fra") {
+  return staticTable("vultr", location);
 }
 
 /** The server's address, which no proposal may show. */

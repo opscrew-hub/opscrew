@@ -19,6 +19,7 @@ import {
   server,
   texts,
   validated,
+  vultrTable,
   withServerType,
 } from "./__fixtures__/rule-readings";
 import { onDemandRules } from "./on-demand";
@@ -40,7 +41,7 @@ async function readings(
   const { plan: planned = plan, past = PEAKS, ...rest } = o;
   return readingsOf(planned, {
     servers: { app: server(reading({ cpus: 2 }), history(past)) },
-    prices: [await hetznerTable(), await linodeTable()],
+    prices: [await hetznerTable(), await linodeTable(), await vultrTable()],
     requirements: makeRequirements({ region: "eu-central" }),
     ...rest,
   });
@@ -102,8 +103,9 @@ describe("onDemandRules", () => {
     });
   });
 
-  it("names where it can be done, that nothing has to move, and a move's price, from elsewhere", async () => {
-    const elsewhere = {
+  it("proposes Linode-native servers on demand with 'an account' and OPSCREW_CONTROLLER_LINODE_TOKEN", async () => {
+    expect(createsOnDemand("linode")).toBe(true);
+    const onLinode = {
       ...plan,
       target: {
         ...plan.target,
@@ -112,11 +114,40 @@ describe("onDemandRules", () => {
         serverType: "g6-standard-2",
       },
     } as DeployPlan;
+    const [proposal] = onDemand(await readings({ plan: onLinode }));
+    expect(proposal?.id).toBe("cost.app.servers-on-demand");
+    expect(proposal?.price?.currency).toBe("USD");
+    const why = texts(proposal);
+    expect(why).not.toContain("retarget");
+    expect(proposal?.apply).toMatchObject({
+      kind: "manual",
+      text: expect.stringContaining(
+        "`scaling.pool` to `provider: linode` and `location: eu-central`",
+      ),
+    });
+    expect(proposal?.apply).toMatchObject({
+      text: expect.stringContaining("Make an account at Linode for these servers alone"),
+    });
+    expect(proposal?.apply).toMatchObject({
+      text: expect.stringContaining("OPSCREW_CONTROLLER_LINODE_TOKEN"),
+    });
+  });
+
+  it("names where it can be done, that nothing has to move, and a move's price, from elsewhere", async () => {
+    const elsewhere = {
+      ...plan,
+      target: {
+        ...plan.target,
+        provider: "vultr",
+        location: "fra",
+        serverType: "vc2-2c-4gb",
+      },
+    } as DeployPlan;
     const [proposal] = onDemand(await readings({ plan: elsewhere }));
     expect(proposal?.id).toBe("cost.app.servers-on-demand");
     const why = texts(proposal);
     expect(why).toContain("OpsCrew can create servers on demand only at Hetzner");
-    expect(why).toContain("The app stays at Linode and nothing has to move");
+    expect(why).toContain("The app stays at Vultr and nothing has to move");
     expect(why).toContain("`opscrew retarget --to hetzner` would move the whole app there");
     expect(proposal?.price?.currency).toBe("USD");
   });

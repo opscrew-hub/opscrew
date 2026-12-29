@@ -281,6 +281,18 @@ describe("opscrew credentials list", () => {
     const ctx = context(p, unread);
     expect(await run(ctx, "credentials", "list"), ctx.errors).toBe(0);
     expect(sources(ctx.output).get("CLOUDFLARE_API_TOKEN")).toBe("missing");
+    expect(sources(ctx.output).get("OPSCREW_CONTROLLER_LINODE_TOKEN")).toBe("missing");
+  });
+
+  it("stores and lists OPSCREW_CONTROLLER_LINODE_TOKEN without leaking its value", async () => {
+    const { p, file } = await setup();
+    const linodePoolToken = fakeSecret("hcloud-token", "linode-pool");
+    await store(p, "OPSCREW_CONTROLLER_LINODE_TOKEN", linodePoolToken);
+    expect(await fileText(file)).toBe(`OPSCREW_CONTROLLER_LINODE_TOKEN=${linodePoolToken}\n`);
+    const ctx = context(p, unread);
+    expect(await run(ctx, "credentials", "list"), ctx.errors).toBe(0);
+    expect(sources(ctx.output).get("OPSCREW_CONTROLLER_LINODE_TOKEN")).toBe("file");
+    expect(`${ctx.output}${ctx.errors}`).not.toContain(linodePoolToken);
   });
 });
 
