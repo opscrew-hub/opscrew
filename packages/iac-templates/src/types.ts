@@ -197,6 +197,13 @@ export interface RenderContext {
    * - `"edge"`: omit the managed load balancer module (removing it if previously created).
    */
   loadBalancerStage?: "prepare" | "active" | "rollback" | "edge" | undefined;
+  /**
+   * Health-check gate cutover stage when adding kept-server autoscaling to an already-active
+   * provider load balancer (Feature 112): `"prepare"` opens `:18091` on firewalls and Compose
+   * while keeping the load balancer checking `:18090` until a deploy publishes `:18091`;
+   * `"active"` switches the load balancer's health check to `:18091`.
+   */
+  loadBalancerHealthGate?: "prepare" | "active" | undefined;
 }
 
 /**

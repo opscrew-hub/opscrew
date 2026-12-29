@@ -96,6 +96,17 @@ resource "digitalocean_firewall" "this" {
     }
   }
 
+  # Managed DigitalOcean Load Balancer health-check gate port (when autoscaling behind the LB),
+  # restricted strictly by LB UID.
+  dynamic "inbound_rule" {
+    for_each = length(var.load_balancer_uids) > 0 && var.load_balancer_health_port != null ? [tostring(var.load_balancer_health_port)] : []
+    content {
+      protocol                  = "tcp"
+      port_range                = inbound_rule.value
+      source_load_balancer_uids = var.load_balancer_uids
+    }
+  }
+
   inbound_rule {
     protocol         = "icmp"
     source_addresses = ["0.0.0.0/0", "::/0"]
