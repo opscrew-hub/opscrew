@@ -1367,4 +1367,99 @@ describe("non-Caddy web servers on Swarm (T11314, FR-11319)", () => {
       requireSwarmStackSupport(plan, { originTls: { hostnames: ["shop.example.com"] } }),
     ).toThrow(/Cloudflare origin TLS between Cloudflare and the stack's Caddy/);
   });
+
+  it("renders app.publicPorts and companions[].publicPorts as Compose v3.8 long syntax with NO host_ip (FR-11321)", () => {
+    const base = onSwarmPlan(swarmPlan({ web: { mode: "caddy" } }));
+    const plan: DeployPlan = {
+      ...base,
+      app: {
+        ...base.app,
+        publicPorts: [
+          { port: 25565, protocol: "tcp", containerPort: 25565, purpose: "Game TCP" },
+          { port: 25565, protocol: "udp", containerPort: 25566, publishMode: "host" },
+        ],
+      },
+      companions: [
+        {
+          name: "relay",
+          enabled: true,
+          image: {
+            repository: "ghcr.io/acme/relay",
+            tag: "v1",
+            digest: `sha256:${"c".repeat(64)}`,
+          },
+          memoryMb: 256,
+          readOnlyRoot: true,
+          publicPorts: [{ port: 9000, protocol: "udp", publishMode: "host" }],
+        },
+        {
+          name: "proxy",
+          enabled: true,
+          image: {
+            repository: "ghcr.io/acme/proxy",
+            tag: "v1",
+            digest: `sha256:${"d".repeat(64)}`,
+          },
+          memoryMb: 256,
+          readOnlyRoot: true,
+          publicPorts: [{ port: 9001, protocol: "tcp", publishMode: "ingress" }],
+        },
+      ],
+    };
+    const rendered = renderSwarmStack(plan, testContext(), FILE);
+    const doc = parse(rendered.stack.content) as SwarmDoc;
+
+    // App with mode: host (default & explicit): long syntax, no host_ip, replicas 1, pinned, stop-first.
+    expect(doc.services.app?.ports).toEqual([
+      { target: 25565, published: 25565, protocol: "tcp", mode: "host" },
+      { target: 25566, published: 25565, protocol: "udp", mode: "host" },
+    ]);
+    expect(rendered.stack.content).not.toContain("host_ip");
+    expect(doc.services.app?.deploy).toMatchObject({
+      replicas: 1,
+      update_config: { order: "stop-first" },
+      placement: { constraints: [`node.id == ${NODE}`] },
+    });
+
+    // Companion with mode: host: long syntax, replicas 1, pinned, stop-first.
+    expect(doc.services.relay?.ports).toEqual([
+      { target: 9000, published: 9000, protocol: "udp", mode: "host" },
+    ]);
+    expect(doc.services.relay?.deploy).toMatchObject({
+      replicas: 1,
+      update_config: { order: "stop-first" },
+      placement: { constraints: [`node.id == ${NODE}`] },
+    });
+
+    // Companion with only mode: ingress (and no volumes): long syntax, start-first, unpinned.
+    expect(doc.services.proxy?.ports).toEqual([
+      { target: 9001, published: 9001, protocol: "tcp", mode: "ingress" },
+    ]);
+    expect(doc.services.proxy?.deploy).toMatchObject({
+      update_config: { order: "start-first" },
+    });
+    expect((doc.services.proxy?.deploy as Record<string, unknown>)?.placement).toBeUndefined();
+  });
+
+  it("keeps multi-replica start-first unpinned app when all app.publicPorts use publishMode: ingress (FR-11321)", () => {
+    const base = onSwarmPlan(swarmPlan({ web: { mode: "caddy" } }));
+    const plan: DeployPlan = {
+      ...base,
+      app: {
+        ...base.app,
+        replicas: 3,
+        publicPorts: [{ port: 9000, protocol: "tcp", publishMode: "ingress" }],
+      },
+    };
+    const rendered = renderSwarmStack(plan, testContext(), FILE);
+    const doc = parse(rendered.stack.content) as SwarmDoc;
+    expect(doc.services.app?.ports).toEqual([
+      { target: 9000, published: 9000, protocol: "tcp", mode: "ingress" },
+    ]);
+    expect(doc.services.app?.deploy).toMatchObject({
+      replicas: 3,
+      update_config: { order: "start-first" },
+    });
+    expect((doc.services.app?.deploy as Record<string, unknown>)?.placement).toBeUndefined();
+  });
 });

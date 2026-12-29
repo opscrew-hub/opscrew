@@ -250,8 +250,16 @@ const DesiredStacksSchema = z
     updater: z.strictObject({ compose: ComposeTextSchema }).optional(),
     /** Rendered by `@opscrew/iac-templates`; it may only use `${TUNNEL_TOKEN}`. */
     tunnelConnector: z.strictObject({ compose: TunnelComposeSchema }).optional(),
-    /** Host ports the app stack publishes (80 and 443 for Caddy, or the proxy port); checked free. */
-    ports: z.array(PortSchema).max(16).optional(),
+    /** Host ports the app stack publishes (80 and 443 for Caddy, the proxy port, or publicPorts); checked free. */
+    ports: z
+      .array(
+        z.union([
+          PortSchema,
+          z.strictObject({ port: PortSchema, protocol: z.enum(["tcp", "udp"]) }),
+        ]),
+      )
+      .max(64)
+      .optional(),
     /**
      * Swarm only: the external configs the app stack names (iac-templates' `renderSwarmStack` with
      * `configs: "external"`), each `opscrew-<app>-…` and named after its content; the plan creates
@@ -622,14 +630,42 @@ export function planStacks(facts: PortainerFacts, desired: DesiredStacks): Stack
 
   if (d.ports !== undefined && d.ports.length > 0) {
     if (admin && facts.publishedPorts !== undefined) {
-      const wanted = new Set(d.ports);
-      const taken = facts.publishedPorts.filter(
-        (item) => wanted.has(item.port) && item.project?.toLowerCase() !== names.app,
-      );
+      const taken: { port: number; protocol?: "tcp" | "udp"; project?: string }[] = [];
+      for (const item of facts.publishedPorts) {
+        if (item.project?.toLowerCase() === names.app) continue;
+        for (const wanted of d.ports) {
+          if (typeof wanted === "number") {
+            if (item.port === wanted) {
+              taken.push({
+                port: item.port,
+                ...(item.project !== undefined && { project: item.project }),
+              });
+            }
+          } else if (
+            item.port === wanted.port &&
+            (item.protocol === undefined || item.protocol === wanted.protocol)
+          ) {
+            taken.push({
+              port: item.port,
+              protocol: wanted.protocol,
+              ...(item.project !== undefined && { project: item.project }),
+            });
+          }
+        }
+      }
       if (taken.length > 0) found.push(finding.portsTaken(env.name, taken));
     } else {
+      const labels = d.ports
+        .map((entry) =>
+          typeof entry === "number" ? String(entry) : `${entry.port}/${entry.protocol}`,
+        )
+        .sort((a, b) => {
+          const [ap = "0", aproto = ""] = a.split("/");
+          const [bp = "0", bproto = ""] = b.split("/");
+          return Number(ap) - Number(bp) || aproto.localeCompare(bproto);
+        });
       notes.push(
-        `This token cannot see other users' containers: make sure host port${d.ports.length === 1 ? "" : "s"} ${[...d.ports].sort((a, b) => a - b).join(", ")} ${d.ports.length === 1 ? "is" : "are"} free on the host.`,
+        `This token cannot see other users' containers: make sure host port${labels.length === 1 ? "" : "s"} ${labels.join(", ")} ${labels.length === 1 ? "is" : "are"} free on the host.`,
       );
     }
   }

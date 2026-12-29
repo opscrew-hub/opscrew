@@ -102,12 +102,25 @@ export const findings = {
       "2) Or make the image public: on GitHub open the package (your profile or organisation → Packages → the package) → Package settings → Change visibility → Public.",
     ].join(" "),
   }),
-  portsTaken: (envName: string, taken: { port: number; project?: string }[]): PortainerFinding => {
-    const ports = [...new Set(taken.map((item) => item.port))].sort((a, b) => a - b);
+  portsTaken: (
+    envName: string,
+    taken: { port: number; protocol?: "tcp" | "udp"; project?: string }[],
+  ): PortainerFinding => {
+    const labels = [
+      ...new Set(
+        taken.map((item) =>
+          item.protocol === undefined ? String(item.port) : `${item.port}/${item.protocol}`,
+        ),
+      ),
+    ].sort((a, b) => {
+      const [ap = "0", aproto = ""] = a.split("/");
+      const [bp = "0", bproto = ""] = b.split("/");
+      return Number(ap) - Number(bp) || aproto.localeCompare(bproto);
+    });
     const owners = [...new Set(taken.map((item) => item.project ?? "a container outside Compose"))];
     return {
       code: "ports-taken",
-      message: `Host port${ports.length === 1 ? "" : "s"} ${ports.join(", ")} ${ports.length === 1 ? "is" : "are"} already in use on environment "${envName}" (by ${owners.join(", ")}), and the app stack needs ${ports.length === 1 ? "it" : "them"}.`,
+      message: `Host port${labels.length === 1 ? "" : "s"} ${labels.join(", ")} ${labels.length === 1 ? "is" : "are"} already in use on environment "${envName}" (by ${owners.join(", ")}), and the app stack needs ${labels.length === 1 ? "it" : "them"}.`,
       hint: "Free the ports, or choose the Cloudflare Tunnel or your own reverse proxy (with another port) in `opscrew interview`, then run the command again.",
     };
   },

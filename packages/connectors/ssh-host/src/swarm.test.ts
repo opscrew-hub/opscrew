@@ -142,11 +142,47 @@ const secretValue = () => `postgres://app:${sha256Hex("db").slice(0, 24)}@db:543
 const values = () => ({ DATABASE_URL: secretValue(), OPSCREW_DB_PASSWORD: sha256Hex("pw") });
 
 describe("parseSwarmPublishedPorts", () => {
-  it("extracts sorted unique published ports from docker service ls Ports column", () => {
+  it("extracts sorted unique (port, protocol) pairs from docker service ls Ports column (FR-11322)", () => {
     expect(parseSwarmPublishedPorts("*:80->80/tcp, *:443->443/tcp, *:443->443/udp")).toEqual([
-      80, 443,
+      { port: 80, protocol: "tcp" },
+      { port: 443, protocol: "tcp" },
+      { port: 443, protocol: "udp" },
+    ]);
+    expect(parseSwarmPublishedPorts("*:25565->25565/tcp, *:25565->25565/udp")).toEqual([
+      { port: 25565, protocol: "tcp" },
+      { port: 25565, protocol: "udp" },
     ]);
     expect(parseSwarmPublishedPorts("")).toEqual([]);
+  });
+
+  it("distinguishes tcp vs udp conflicts in planSwarmDeploy so the same port may open on both protocols (FR-11322)", () => {
+    const facts = parseSwarmInspectOutput(
+      inspectOutput({
+        swarm: MANAGER,
+        stacks: [{ Name: "mc", Services: "1" }],
+        services: [{ ID: "svc1", Name: "mc_game", Replicas: "1/1", Ports: "*:25565->25565/tcp" }],
+      }),
+    );
+    // UDP on 25565 does not conflict with TCP on 25565.
+    const udpOk = planSwarmDeploy(facts, {
+      app: "shop",
+      stackContent: SAMPLE_YAML,
+      ports: [{ port: 25565, protocol: "udp" }],
+    });
+    expect(udpOk.findings).toEqual([]);
+
+    // TCP on 25565 conflicts with TCP on 25565.
+    const tcpConflict = planSwarmDeploy(facts, {
+      app: "shop",
+      stackContent: SAMPLE_YAML,
+      ports: [{ port: 25565, protocol: "tcp" }],
+    });
+    expect(tcpConflict.findings).toEqual([
+      expect.objectContaining({
+        code: "ports-taken",
+        message: expect.stringContaining("25565/tcp"),
+      }),
+    ]);
   });
 });
 
@@ -185,6 +221,10 @@ describe("inspectSwarmHost", () => {
         stack: "traefik",
         replicas: "1/1",
         publishedPorts: [80, 443],
+        publishedPortSpecs: [
+          { port: 80, protocol: "tcp" },
+          { port: 443, protocol: "tcp" },
+        ],
       },
     ]);
   });

@@ -323,8 +323,22 @@ describe("portainerClient", () => {
     });
     const containers = await client.listContainers(3);
     expect(containers).toEqual([
-      { id: "c0", project: "media", running: true, publishedPorts: [8096] },
-      { id: "c1", running: true, publishedPorts: [80, 443] },
+      {
+        id: "c0",
+        project: "media",
+        running: true,
+        publishedPorts: [8096],
+        publishedPortSpecs: [{ port: 8096, protocol: "tcp" }],
+      },
+      {
+        id: "c1",
+        running: true,
+        publishedPorts: [80, 443],
+        publishedPortSpecs: [
+          { port: 80, protocol: "tcp" },
+          { port: 443, protocol: "tcp" },
+        ],
+      },
       { id: "c2", project: "old", running: false, publishedPorts: [] },
       // The Compose service, except for a one-off container.
       { id: "c3", project: "opscrew-shop", service: "worker", running: true, publishedPorts: [] },

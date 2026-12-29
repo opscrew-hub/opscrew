@@ -123,9 +123,9 @@ describe("inspectPortainer", () => {
     ]);
     expect(facts.projects).toEqual([{ name: "opscrew-shop", containers: 1 }]);
     expect(facts.publishedPorts).toEqual([
-      { port: 80, project: "opscrew-shop" },
-      { port: 443, project: "opscrew-shop" },
-      { port: 8096, project: "jellyfin" },
+      { port: 80, protocol: "tcp", project: "opscrew-shop" },
+      { port: 443, protocol: "tcp", project: "opscrew-shop" },
+      { port: 8096, protocol: "tcp", project: "jellyfin" },
     ]);
     expect(facts.volumes).toEqual([{ name: "opscrew-shop_db-data", project: "opscrew-shop" }]);
     const text = JSON.stringify(facts);
@@ -276,6 +276,58 @@ describe("inspectPortainer", () => {
     expect(facts.volumes).toEqual([
       { name: "opscrew-shop_db-data", project: "jellyfin" },
       { name: "opscrew-shop_cache" },
+    ]);
+  });
+
+  it("distinguishes tcp vs udp published ports on Swarm services so the same port may open on both protocols (FR-11322)", async () => {
+    const fake = fakePortainer({
+      environments: [
+        {
+          Id: 3,
+          Name: "swarm",
+          Type: 1,
+          Status: 1,
+          arch: "x86_64",
+          dockerVersion: "29.9.1",
+          users: [2],
+          swarm: true,
+          swarmId: "c1",
+          swarmNodeId: "n1",
+          swarmNodes: 1,
+          swarmManagers: 1,
+        },
+      ],
+      override: (call) =>
+        call.path === "/api/endpoints/3/docker/services"
+          ? {
+              status: 200,
+              body: [
+                {
+                  ID: "svc1",
+                  Spec: {
+                    Name: "mc_game",
+                    Labels: { "com.docker.stack.namespace": "mc" },
+                    TaskTemplate: { ContainerSpec: {} },
+                  },
+                  Endpoint: {
+                    Ports: [
+                      { PublishedPort: 25565, Protocol: "tcp" },
+                      { PublishedPort: 25566, Protocol: "udp" },
+                    ],
+                  },
+                },
+              ],
+            }
+          : undefined,
+    });
+    const facts = await inspectPortainer(connect(fake), {
+      environmentId: 3,
+      names,
+      allowSwarm: true,
+    });
+    expect(facts.publishedPorts).toEqual([
+      { port: 25565, protocol: "tcp", project: "mc" },
+      { port: 25566, protocol: "udp", project: "mc" },
     ]);
   });
 

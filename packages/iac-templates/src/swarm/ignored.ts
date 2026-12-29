@@ -4,7 +4,7 @@
  * has to be rendered, refused or explained there.
  */
 import { listText } from "@opscrew/core";
-import { companionsOf, type DeployPlan, linuxGsmOf, type PublicPort } from "@opscrew/plan-schema";
+import { type DeployPlan, linuxGsmOf } from "@opscrew/plan-schema";
 import { planFilePath } from "../workflow/shared";
 import { portainerSwarmPortainerAddonRefusal } from "./addons";
 import { portainerSwarmPreviewsRefusal } from "./previews";
@@ -17,9 +17,6 @@ export interface SwarmRefusal {
 
 /** The addresses `security.sshAllowedCidrs` has when nobody limits it. */
 const ANYWHERE = ["0.0.0.0/0", "::/0"];
-
-const portsText = (ports: readonly PublicPort[]) =>
-  listText(ports.map(({ port, protocol }) => `${port}/${protocol}`));
 
 /** The parts of `scaling` that `plan` turns on. */
 function scalingOn(plan: DeployPlan): string[] {
@@ -36,22 +33,7 @@ function scalingOn(plan: DeployPlan): string[] {
 export function ignoredByStack(plan: DeployPlan): SwarmRefusal[] {
   const file = planFilePath(plan);
   const found: SwarmRefusal[] = [];
-  const companions = companionsOf(plan);
 
-  const appPorts = plan.app.publicPorts ?? [];
-  if (appPorts.length > 0) {
-    found.push({
-      problem: `the public ${appPorts.length === 1 ? "port" : "ports"} ${portsText(appPorts)} (app.publicPorts), which OpsCrew doesn't open on a Swarm yet`,
-      fix: `remove app.publicPorts from ${file} if the app works without ${appPorts.length === 1 ? "it" : "them"}`,
-    });
-  }
-  for (const { name, publicPorts = [] } of companions) {
-    if (publicPorts.length === 0) continue;
-    found.push({
-      problem: `the public ${publicPorts.length === 1 ? "port" : "ports"} ${portsText(publicPorts)} of the companion ${name} (companions → ${name} → publicPorts), which OpsCrew doesn't open on a Swarm yet`,
-      fix: `remove publicPorts from the companion ${name} in ${file} if it works without ${publicPorts.length === 1 ? "it" : "them"}`,
-    });
-  }
   if (!ANYWHERE.every((range) => plan.security.sshAllowedCidrs.includes(range))) {
     found.push({
       problem:
