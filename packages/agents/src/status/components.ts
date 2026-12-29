@@ -13,9 +13,11 @@ import {
   companionsOf,
   type DeployPlan,
   dockerChecksApp,
+  isNativeGamePage,
   linuxGsmOf,
   poolerName,
   postgresPooler,
+  publicAdminPortsOf,
   replicasOn,
   webProcessOf,
 } from "@opscrew/plan-schema";
@@ -262,7 +264,9 @@ export function componentStatus(
   const planned = new Set(components.map((component) => component.service));
   const oneShot = oneShotServices(plan);
   const expectsAppProxy =
-    webProcessOf(plan) !== undefined &&
+    (webProcessOf(plan) !== undefined ||
+      (server === APP_SERVER &&
+        publicAdminPortsOf(plan).some((page) => !isNativeGamePage(plan, page)))) &&
     (server === APP_SERVER || (plan.app.servers?.includes(server) ?? false)) &&
     plan.target.provider !== "portainer";
   // OpsCrew's agent and its proxy are no component of the plan, and no stray service either.

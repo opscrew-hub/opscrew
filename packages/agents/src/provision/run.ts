@@ -49,6 +49,7 @@ import {
 } from "@opscrew/iac-templates";
 import {
   APP_SERVER,
+  appCopyServers,
   backupsBucketOf,
   type CloudProvider,
   type DeployPlan,
@@ -88,6 +89,7 @@ import { checkLeftOut, requireCheckSettingsPlace, requireUptimeSettings } from "
 import { planProvisionUptime, provisionUptime } from "../check/uptime";
 import { cloudOfPlan } from "../clouds";
 import type { PhaseDeps } from "../context";
+import { adminPageApprovalNotes } from "../design/admin-pages";
 import { requireCronInImage } from "../design/cloud-processes";
 import { setupFeeOf } from "../design/cost";
 import { serverOf } from "../design/idle-processes";
@@ -175,6 +177,7 @@ import {
   requireServerForPreviews,
   staleSharedEdge,
 } from "../previews/setup";
+import { provisionOwnSwarmPreviews } from "../previews/swarm";
 import { readPendingPromotion, readPromotion } from "../promote/record";
 import { planProvider, providerProfile, vpsConnector } from "../providers";
 import { promotionRecorded } from "../replica/stay-paused";
@@ -310,6 +313,7 @@ import {
 } from "../storage-server/provision";
 import { tuneCreatedServers, withTuned } from "../tuning";
 import { checkAdditions } from "./additions";
+import { provisionedPublicAdminPagesOf, requireSafeAdminPageTransition } from "./admin-pages";
 import { adoptApproved, adoptedTarget, adoptionNotes, requireAdoptableServer } from "./adopted";
 import {
   agentPullRequestParagraph,
@@ -330,8 +334,8 @@ import {
 } from "./cancel";
 import {
   applyCloudCrashLoop,
+  applyMultiServerCrashLoop,
   hadCrashLoopController,
-  requireCrashLoopOnOneServer,
 } from "./crash-loop";
 import {
   createdHandOffPending,
@@ -884,6 +888,7 @@ async function provisionFlow(
   await requireNoUnmigratedRuntimeSwitch(deps, plan, `opscrew ${phase}${flagsEarly}`, {
     flags: flagsEarly,
   });
+  await requireSafeAdminPageTransition(deps, plan, `opscrew ${phase}${flagsEarly}`);
   if (linuxGsmOf(plan) !== undefined) checkGameServerAgent(plan);
   // A live service's move stops the app's containers during its window; a native game has none,
   // so it would go on writing to the old copy (093, D7): neither a placement edited by hand nor a
@@ -902,8 +907,6 @@ async function provisionFlow(
   await requireMovable(deps, plan);
   // Nor for an app renamed while servers on demand carry its old name (100, T10021).
   await leftPool(deps, plan);
-  // Nor is anything applied for a crash-loop rollback the plan's own copies rule out.
-  requireCrashLoopOnOneServer(plan);
   /**
    * The plan a connection to a server before the infrastructure apply reaches it by: with
    * `privateSshUntilApply`, over the private network, as with public SSH closed.
@@ -991,10 +994,14 @@ async function provisionFlow(
   if (!options.planOnly || (options.approveHashes ?? []).length > 0) {
     await requireDeployCheckout(git, plan, phase);
   }
-  // The user's own Docker Swarm (ADR 0045): the workflow only builds the image; this computer
-  // deploys it over SSH.
+  // The user's own Docker Swarm (ADR 0045): pull-request preview environments install the
+  // SHA-256 verified preview recipe and forced-command SSH key; regular environments deploy the
+  // app stack over SSH.
   if (isOwnSwarmPlan(plan)) {
     await requireDockerfile(deps, git, plan);
+    if (plan.environment?.previews !== undefined) {
+      return provisionOwnSwarmPreviews(deps, plan, options, { git, phase, requirements });
+    }
     const noCheck = checkLeftOut(plan);
     if (noCheck !== undefined) deps.reporter.warn(noCheck);
     await warnUnavailableServerAgent(deps, plan, git, services);
@@ -2175,6 +2182,7 @@ async function provisionFlow(
         );
   const publicPortWarnings = previews ? [] : publicPortsWarnings(plan);
   for (const warning of publicPortWarnings) deps.reporter.warn(warning);
+  const adminPageNotes = previews ? [] : adminPageApprovalNotes(plan);
   const approvalNotes = [
     ...(extras.approvalNotes ?? []),
     ...(lbStageNote === undefined ? [] : [lbStageNote]),
@@ -2182,6 +2190,7 @@ async function provisionFlow(
     ...restarts,
     ...replicas.lines,
     ...publicPortWarnings,
+    ...adminPageNotes,
   ];
   const warnings = previews ? [] : tlsWarnings(plan, cloudflare, shared?.main?.plan, deps.clock);
   for (const warning of warnings) deps.reporter.warn(warning);
@@ -2980,6 +2989,7 @@ async function provisionFlow(
         encryption: encryptionInput,
         loadBalancer: { stage: lbStage, managed: lbManaged, healthGate: lbHealthGate },
         hadAutoscale: there.autoscale,
+        hadCrashLoop: there.crashLoop,
         ...(previewsInput === undefined
           ? {}
           : {
@@ -3007,8 +3017,14 @@ async function provisionFlow(
         why: "Managed load balancer cutover run 2 (health gate + DNS cutover) follows on a later `opscrew provision` after this prepare plan is applied and the deploy publishes port 18090.",
       });
     } else if (lbStage === "active" && lbHealthGate === "prepare") {
+      const controllers =
+        plan.scaling?.crashLoopRollback !== undefined && plan.scaling?.autoscale === undefined
+          ? "the crash-loop rollback controller"
+          : plan.scaling?.crashLoopRollback !== undefined
+            ? "the autoscaler and crash-loop rollback controller"
+            : "the autoscaler";
       follows(deps, later, {
-        plan: "the switch of the load balancer health check to port 18091 and the autoscaler",
+        plan: `the switch of the load balancer health check to port 18091 and ${controllers}`,
         why: "Run 2 follows on a later `opscrew provision` after this prepare plan is applied and the deploy publishes port 18091 on every web server.",
       });
     } else if (lbStage === "rollback") {
@@ -3566,6 +3582,9 @@ async function provisionFlow(
           pool,
           next: scalingNext,
           hadAutoscale: there.autoscale,
+          deferLeftCopyKeys:
+            (plan.scaling?.crashLoopRollback !== undefined || there.crashLoop) &&
+            (appCopyServers(plan).length > 0 || (plan.servers?.length ?? 0) > 0),
           serverReach,
           link: {
             save: async (keys) => {
@@ -3581,6 +3600,33 @@ async function provisionFlow(
       if (outcome.approval) approvals.push(approvalEntry(outcome.approval));
     }
     plan = record(autoscaleHosts.some((outcome) => outcome.applied) || host?.applied === true);
+    await writePlanIfChanged(deps, persisted(plan));
+  }
+
+  // 7d-2b. Multi-server crash-loop rollback controller (Feature 115, ADR 0042 Amendment):
+  // installs `opscrew-copy-control` v8 on every kept copy and the multi-server controller on `app`
+  // once extra servers have joined the private WireGuard network (and cleans up leftover copy keys
+  // after both controllers are updated, including when the last kept copy is removed).
+  const runMultiCrashLoop =
+    (appCopyServers(plan).length > 0 ||
+      ((plan.scaling?.crashLoopRollback !== undefined || there.crashLoop) &&
+        (plan.servers?.length ?? 0) > 0)) &&
+    !(lbHealthGate === "prepare" && plan.scaling?.crashLoopRollback !== undefined);
+  const crashLoopHosts = !runMultiCrashLoop
+    ? []
+    : await applyMultiServerCrashLoop(deps, {
+        plan,
+        services,
+        phase,
+        command,
+        hadCrashLoop: there.crashLoop,
+        serverReach,
+      });
+  if (crashLoopHosts.some((outcome) => outcome.approval !== undefined)) {
+    for (const outcome of crashLoopHosts) {
+      if (outcome.approval) approvals.push(approvalEntry(outcome.approval));
+    }
+    plan = record(crashLoopHosts.some((outcome) => outcome.applied) || host?.applied === true);
     await writePlanIfChanged(deps, persisted(plan));
   }
 
@@ -3888,7 +3934,12 @@ async function provisionFlow(
   // `opscrew workflows update` compares the plan with. For games, also record the deployed game
   // runtime so the migration guard can trust it directly without looking at HEAD (#632).
   const provisioned = provisionedPlanSha256(persisted(plan), deps.version);
-  const { gameRuntime: _previousGameRuntime, ...restDeployment } = plan.deployment;
+  const {
+    gameRuntime: _previousGameRuntime,
+    publicAdminPages: _previousPublicAdminPages,
+    ...restDeployment
+  } = plan.deployment;
+  const publicAdminPages = provisionedPublicAdminPagesOf(plan);
   plan = {
     ...plan,
     deployment: {
@@ -3896,6 +3947,11 @@ async function provisionFlow(
       provisionedPlanSha256: provisioned,
       provisionedBy: deps.version,
       ...(plan.gameServer !== undefined ? { gameRuntime: gameServerRuntimeOf(plan) } : {}),
+      // Keep `publicAdminPages: []` when clearing previously provisioned pages so step 2 of a
+      // two-step gate/hostname change never falls back to stale `HEAD:<planFile>` (Round-2 L2).
+      ...(publicAdminPages.length > 0 || _previousPublicAdminPages !== undefined
+        ? { publicAdminPages }
+        : {}),
     },
   };
 

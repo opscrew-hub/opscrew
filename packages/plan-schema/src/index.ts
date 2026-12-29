@@ -5,7 +5,25 @@
  * app's key, and the non-persisted interview question and design option shapes.
  */
 export type { Currency, Money, PhaseName } from "@opscrew/contracts";
-export { type AdminPort, adminPortsOf, isNativeGamePage } from "./admin-ports";
+export {
+  type AdminPort,
+  type AdminPortCloudflareAccess,
+  AdminPortCloudflareAccessSchema,
+  type AdminPortGate,
+  AdminPortGateSchema,
+  type AdminPortPublic,
+  AdminPortPublicSchema,
+  adminPortsOf,
+  cloudflareAccessAdminPortsOf,
+  hasPublicAdminPorts,
+  isNativeGamePage,
+  MIN_ADMIN_PORT_IPV4_PREFIX,
+  MIN_ADMIN_PORT_IPV6_PREFIX,
+  type ProvisionedPublicAdminPage,
+  ProvisionedPublicAdminPageSchema,
+  type PublicAdminPort,
+  publicAdminPortsOf,
+} from "./admin-ports";
 export * from "./apps";
 export * from "./architecture";
 export * from "./aws";

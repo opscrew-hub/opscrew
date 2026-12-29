@@ -5,13 +5,17 @@ import { describe, expect, it } from "vitest";
 import { SH_AVAILABLE } from "./__fixtures__/helpers";
 import { ShellHarness } from "./__fixtures__/shell-harness";
 import {
+  applySwarmAddonPlan,
   applySwarmPlan,
   followSwarmServiceLogs,
   holdSwarmApp,
+  inspectSwarmAddonState,
   inspectSwarmHost,
   lastSwarmRotation,
   parseSwarmInspectOutput,
   parseSwarmPublishedPorts,
+  planSwarmAddonDeploy,
+  planSwarmAddonRemove,
   planSwarmDeploy,
   planSwarmRemove,
   readSwarmServiceLogs,
@@ -20,6 +24,8 @@ import {
   SWARM_INSPECT_SCRIPT,
   type SwarmHostPlan,
   type SwarmTurn,
+  swarmAddonPlanHash,
+  swarmAddonUsers,
   swarmFileDigests,
   swarmImageAccess,
   swarmNetworks,
@@ -1881,5 +1887,202 @@ esac`,
       }).findings,
     ).toEqual([]);
     expect(planSwarmRemove(failedPs, { app: "shop", ownedByOpsCrew: true }).findings).toEqual([]);
+  });
+});
+
+describe("Own Swarm shared add-on stacks (Feature 113, T11313, FR-11318)", () => {
+  const ADDON_YAML =
+    'version: "3.8"\nservices:\n  gitea:\n    image: gitea/gitea:28.4.0-rootless\n';
+
+  it("parses dev.opscrew.addon.<addon> labels across stacks via swarmAddonUsers", async () => {
+    const { remote } = fakeRemote(() => ({
+      exitCode: 0,
+      stdout: [
+        "opscrew-shop dev.opscrew.addon.beszel=true dev.opscrew.addon.gitea=true",
+        "opscrew-blog dev.opscrew.addon.beszel=true",
+        "opscrew-other unrelated=1",
+      ].join("\n"),
+    }));
+    const users = await swarmAddonUsers(remote);
+    expect(users).toEqual({
+      beszel: ["opscrew-blog", "opscrew-shop"],
+      gitea: ["opscrew-shop"],
+    });
+  });
+
+  it("deploys opscrew-<addon> for first app, reuses for second app, keeps while another app uses it, and removes when unused", async () => {
+    const emptyFacts = parseSwarmInspectOutput(inspectOutput({ swarm: MANAGER, stacks: [] }));
+    const withAddonFacts = parseSwarmInspectOutput(
+      inspectOutput({
+        swarm: MANAGER,
+        stacks: [{ Name: "opscrew-beszel", Services: "3" }],
+      }),
+    );
+
+    // 1. First app plans deploy
+    const deployPlan = planSwarmAddonDeploy(emptyFacts, {
+      addon: "beszel",
+      dataNodeId: NODE_ID,
+      stackContent: ADDON_YAML,
+      configFiles: [CADDYFILE],
+      envKeys: ["BESZEL_KEY"],
+    });
+    expect(deployPlan.action).toBe("deploy");
+    const { remote, calls } = fakeRemote(() => ({ exitCode: 0, stdout: "" }));
+    await expect(
+      applySwarmAddonPlan(remote, deployPlan, {
+        approvedHash: "0".repeat(64),
+        stackContent: ADDON_YAML,
+        configFiles: [CADDYFILE],
+      }),
+    ).rejects.toMatchObject({ code: "PLAN_HASH_MISMATCH" });
+    await applySwarmAddonPlan(remote, deployPlan, {
+      approvedHash: swarmAddonPlanHash(deployPlan),
+      stackContent: ADDON_YAML,
+      configFiles: [CADDYFILE],
+      env: { BESZEL_KEY: "test-key" },
+    });
+    expect(calls.some((c) => c.command.includes("swarm-addon-deploy"))).toBe(true);
+
+    // 2. Second app sees opscrew-beszel already running -> reuses as-is (zero remote calls!)
+    const reusePlan = planSwarmAddonDeploy(withAddonFacts, {
+      addon: "beszel",
+      dataNodeId: NODE_ID,
+      stackContent: ADDON_YAML,
+    });
+    expect(reusePlan.action).toBe("reuse");
+    const reuseRemote = fakeRemote(() => ({ exitCode: 0, stdout: "" }));
+    expect(await applySwarmAddonPlan(reuseRemote.remote, reusePlan)).toEqual({
+      action: "reuse",
+      stackName: "opscrew-beszel",
+    });
+    expect(reuseRemote.calls).toEqual([]);
+
+    // 3. Removing when another app still labels dev.opscrew.addon.beszel -> kept!
+    const keepPlan = planSwarmAddonRemove(withAddonFacts, {
+      addon: "beszel",
+      ownerStack: "opscrew-shop",
+      users: ["opscrew-shop", "opscrew-blog"],
+    });
+    expect(keepPlan).toMatchObject({
+      action: "keep",
+      stackName: "opscrew-beszel",
+      usedBy: ["opscrew-blog"],
+    });
+    const keepRemote = fakeRemote(() => ({ exitCode: 0, stdout: "" }));
+    expect(await applySwarmAddonPlan(keepRemote.remote, keepPlan)).toEqual({
+      action: "keep",
+      stackName: "opscrew-beszel",
+    });
+    expect(keepRemote.calls).toEqual([]);
+
+    // 4. Removing once no other app uses it -> removes with allowDestroy + confirmStackName
+    const removePlan = planSwarmAddonRemove(withAddonFacts, {
+      addon: "beszel",
+      ownerStack: "opscrew-blog",
+      users: ["opscrew-blog"],
+    });
+    expect(removePlan.action).toBe("remove");
+    const rmRemote = fakeRemote(() => ({ exitCode: 0, stdout: "" }));
+    await expect(
+      applySwarmAddonPlan(rmRemote.remote, removePlan, {
+        approvedHash: swarmAddonPlanHash(removePlan),
+        allowDestroy: false,
+        confirmStackName: "opscrew-beszel",
+      }),
+    ).rejects.toMatchObject({ code: "DESTROY_NOT_APPROVED" });
+    expect(
+      await applySwarmAddonPlan(rmRemote.remote, removePlan, {
+        approvedHash: swarmAddonPlanHash(removePlan),
+        allowDestroy: true,
+        confirmStackName: "opscrew-beszel",
+      }),
+    ).toEqual({ action: "remove", stackName: "opscrew-beszel" });
+    expect(rmRemote.calls.some((c) => c.command.includes("docker stack rm"))).toBe(true);
+  });
+
+  it("fails closed on missing/empty add-on envKeys (B3), enforces managed marker (L2), and updates in place when specSha256 changes (L3)", async () => {
+    const emptyFacts = parseSwarmInspectOutput(inspectOutput({ swarm: MANAGER, stacks: [] }));
+    const withMonFacts = parseSwarmInspectOutput(
+      inspectOutput({
+        swarm: MANAGER,
+        stacks: [{ Name: "opscrew-monitoring", Services: "5" }],
+      }),
+    );
+
+    // B3: missing or empty required envKeys refuse to deploy before touching remote.
+    const deployPlan = planSwarmAddonDeploy(emptyFacts, {
+      addon: "monitoring",
+      dataNodeId: NODE_ID,
+      stackContent: ADDON_YAML,
+      envKeys: ["OPSCREW_GRAFANA_PASSWORD"],
+    });
+    const { remote, calls } = fakeRemote(() => ({ exitCode: 0, stdout: "" }));
+    await expect(
+      applySwarmAddonPlan(remote, deployPlan, {
+        approvedHash: swarmAddonPlanHash(deployPlan),
+        stackContent: ADDON_YAML,
+        env: {},
+      }),
+    ).rejects.toThrow(/missing required environment value \(OPSCREW_GRAFANA_PASSWORD\)/);
+    await expect(
+      applySwarmAddonPlan(remote, deployPlan, {
+        approvedHash: swarmAddonPlanHash(deployPlan),
+        stackContent: ADDON_YAML,
+        env: { OPSCREW_GRAFANA_PASSWORD: "" },
+      }),
+    ).rejects.toThrow(/OPSCREW_GRAFANA_PASSWORD/);
+    expect(calls).toEqual([]);
+
+    // L2: inspectSwarmAddonState parses managed markers & spec hashes; unmanaged stack is refused.
+    const stateRemote = fakeRemote(() => ({
+      exitCode: 0,
+      stdout: [
+        "opscrew-shop dev.opscrew.addon.monitoring=true",
+        `opscrew-monitoring dev.opscrew.addon-stack=monitoring dev.opscrew.addon-spec-sha256=${"a".repeat(64)}`,
+      ].join("\n"),
+    }));
+    const state = await inspectSwarmAddonState(stateRemote.remote);
+    expect(state.users).toEqual({ monitoring: ["opscrew-shop"] });
+    expect(state.managedStacks).toEqual({
+      "opscrew-monitoring": { addon: "monitoring", specSha256: "a".repeat(64) },
+    });
+
+    expect(() =>
+      planSwarmAddonDeploy(withMonFacts, {
+        addon: "monitoring",
+        dataNodeId: NODE_ID,
+        stackContent: ADDON_YAML,
+        specSha256: "a".repeat(64),
+        managedStacks: {},
+      }),
+    ).toThrow(/managed add-on marker/);
+    expect(() =>
+      planSwarmAddonRemove(withMonFacts, {
+        addon: "monitoring",
+        ownerStack: "opscrew-shop",
+        users: [],
+        managedStacks: {},
+      }),
+    ).toThrow(/managed add-on marker/);
+
+    // L3: managed stack with matching specSha256 reuses; changed specSha256 plans an in-place deploy update.
+    expect(
+      planSwarmAddonDeploy(withMonFacts, {
+        addon: "monitoring",
+        dataNodeId: NODE_ID,
+        stackContent: ADDON_YAML,
+        specSha256: "a".repeat(64),
+        managedStacks: state.managedStacks,
+      }).action,
+    ).toBe("reuse");
+    const updatePlan = planSwarmAddonDeploy(withMonFacts, {
+      addon: "monitoring",
+      dataNodeId: NODE_ID,
+      stackContent: ADDON_YAML,
+      specSha256: "b".repeat(64),
+      managedStacks: state.managedStacks,
+    });
+    expect(updatePlan).toMatchObject({ action: "deploy", replacingExisting: true });
   });
 });

@@ -2,15 +2,22 @@ import {
   AUTOSCALE_DEFAULT_TIMER_INTERVAL_SEC,
   AUTOSCALE_V1_NO_SAVINGS_NOTICE,
   autoscaleCredentialDisclosure,
+  crashLoopCredentialDisclosure,
 } from "@opscrew/connector-ssh-host";
 import { CLOUD_PROVIDER_DECLARATIONS } from "@opscrew/contracts";
 import { listText, OpsCrewError } from "@opscrew/core";
-import { KAMAL_PROXY_MEMORY_MB, managedLoadBalancerCost } from "@opscrew/iac-templates";
+import {
+  KAMAL_PROXY_MEMORY_MB,
+  managedLoadBalancerCost,
+  usesProviderBalancerGate,
+} from "@opscrew/iac-templates";
 import {
   APP_SERVER,
   appCopies,
+  appCopyServers,
   type CostEstimate,
   CostEstimateSchema,
+  createdCopies,
   type DeployPlan,
   type ExtraServer,
   hasRemoteAppCopies,
@@ -376,7 +383,7 @@ export function loadBalancerDesignLines(
     `Managed load balancer routing (${name}): requests flow from the load balancer straight to each web server's \`app-proxy:18090\`, skipping the front server's reverse proxy (so \`scaling.canary.enabled\`, \`security.basicAuth\`, front-server proxy additions, and front-server \`www\` redirects are not on the request path).`,
   );
   lines.push(
-    `What still stops if server "${APP_SERVER}" fails: deploys, scheduled jobs (cron and single workers), scaling${plan.scaling.autoscale !== undefined ? ` (stopped kept copies start themselves after 10 minutes without word from "${APP_SERVER}", then scaling waits until "${APP_SERVER}" returns)` : ""}, and any backing service placed on "${APP_SERVER}". A database standby is promoted by hand (\`opscrew db promote\`).`,
+    `What still stops if server "${APP_SERVER}" fails: deploys, scheduled jobs (cron and single workers), scaling${plan.scaling.autoscale !== undefined ? ` (stopped kept copies start themselves after 10 minutes without word from "${APP_SERVER}", then scaling waits until "${APP_SERVER}" returns)` : ""}${plan.scaling.crashLoopRollback !== undefined ? ", automatic crash-loop rollback" : ""}, and any backing service placed on "${APP_SERVER}". A database standby is promoted by hand (\`opscrew db promote\`).`,
   );
   const servicesOnApp = (plan.services ?? []).filter(
     (service) => service.enabled && (service.server ?? APP_SERVER) === APP_SERVER,
@@ -423,6 +430,31 @@ export function autoscaleDesignLines(
           `${plan.scaling?.workerAutoscale?.poolMode === "on-demand" ? "" : "Scaling workers saves no money: every server stays yours and billed whether a worker's copy runs there or not. "}Each backlog command runs in a container of its worker's own image on server app, so whoever can change the image can change what it does.`,
           workerConnectionsLine(plan.services ?? []),
         ]),
+  ];
+}
+
+/**
+ * Plain-English design disclosures for multi-server crash-loop rollback (Feature 115, D1/D4,
+ * FR-11507): names the servers it watches and switches in order, the load balancer removal path,
+ * that nothing rolls back if server `app` itself is down, what it never does, and where the
+ * copy-control credential lives and what it reaches. Empty on single-server plans (SC-11504).
+ */
+export function crashLoopDesignLines(
+  plan: Pick<DeployPlan, "app" | "scaling"> & Partial<Pick<DeployPlan, "processes">>,
+): string[] {
+  const policy = plan.scaling?.crashLoopRollback;
+  if (policy === undefined) return [];
+  const copies = appCopyServers(plan);
+  if (copies.length === 0) return [];
+  const allServers = [APP_SERVER, ...copies];
+  const lbMode = usesProviderBalancerGate(plan)
+    ? "the provider load balancer health gate (:18091)"
+    : "the front reverse proxy's active-copies list";
+  const created = createdCopies(plan);
+  return [
+    `Multi-server crash-loop rollback: watches web copies independently (after ${policy.restartThreshold} restarts within ${policy.observationWindowSeconds}s; worker restarts do not trigger it), pulls a crashing web copy out of ${lbMode} first (never the last healthy copy), and rolls back ${listText(allServers)} one by one once every server agrees on the current and previous releases, migration records, and unchanged settings. It runs on server "${APP_SERVER}", so if "${APP_SERVER}" itself is down nothing rolls back.${created.length > 0 ? ` Created servers (${listText(created.map((c) => c.server))}) follow server "${APP_SERVER}"'s release as today.` : ""}`,
+    "What crash-loop rollback never does: it never runs a migration or release command, never changes or restores a database or volume, never creates, resizes, or deletes a server, never picks any release other than the recorded previous one, and never retries automatically if a switch fails halfway (it leaves the failed server out of load, keeps deploys paused, and reports which server runs which release).",
+    crashLoopCredentialDisclosure(copies),
   ];
 }
 

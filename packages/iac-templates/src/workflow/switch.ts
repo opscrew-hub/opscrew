@@ -13,15 +13,19 @@ import {
 } from "@opscrew/core";
 import {
   APP_SERVER,
+  adminPortsOf,
   appCopyServers,
   companionsOf,
   type DeployPlan,
   gameServerAgentOf,
+  hasPublicAdminPorts,
   hasRemoteAppCopies,
   type ImageBuilder,
+  isNativeGamePage,
   linuxGsmOf,
   poolerName,
   postgresPooler,
+  publicAdminPortsOf,
   requireWebProcess,
   servicesOn,
   storageVolumeKey,
@@ -43,6 +47,9 @@ import {
   caddyDnsModule,
   canClose,
   EDGE_DIR,
+  EDGE_HOST_GATEWAY,
+  EDGE_HOST_NETWORK,
+  EDGE_HOST_SUBNET,
   EDGE_PROJECT,
   EDGE_PROXIES,
   EDGE_PROXY_KEY,
@@ -112,7 +119,7 @@ import {
 } from "../runtime/health-gate";
 import { commandHealthWaitSeconds, linuxgsmInstallSeconds } from "../runtime/healthcheck";
 import { servicesRunningOn } from "../runtime/move";
-import { privateAddress } from "../runtime/network";
+import { adminPageOlsVhost, hasPublicNativeAdminPage, privateAddress } from "../runtime/network";
 import {
   allCompanionLines,
   companionsStartedLines,
@@ -967,14 +974,60 @@ function controllerPauseRefusal(plan: DeployPlan, o: ScriptOptions): string[] {
 }
 
 /**
+ * POSIX sh lines that compute `_rel_set` (`"<64hex>"` or `null`) as the SHA-256 of the app's
+ * present settings files (`app.env`, `release.db.env`, `worker.db.env`) in fixed order (Feature 115
+ * D4). Fails closed to `null` if any file is a symlink, missing, or unreadable; never prints any
+ * file contents or hash.
+ */
+function settingsHashLines(): string[] {
+  return [
+    "  _rel_set=null",
+    '  _rel_set_list="$(',
+    "    for _sf in app.env release.db.env worker.db.env; do",
+    '      if [ -L "$_sf" ]; then exit 2; fi',
+    '      if [ -f "$_sf" ]; then',
+    '        _sf_h=""',
+    "        if command -v sha256sum > /dev/null 2>&1; then",
+    '          _sf_h="$(sha256sum < "$_sf" | cut -c 1-64)"',
+    "        elif command -v shasum > /dev/null 2>&1; then",
+    '          _sf_h="$(shasum -a 256 < "$_sf" | cut -c 1-64)"',
+    "        fi",
+    '        case "$_sf_h" in "" | *[!0-9a-f]*) exit 2 ;; esac',
+    '        [ "${#_sf_h}" -eq 64 ] || exit 2',
+    '        printf \'%s:%s\\n\' "$_sf" "$_sf_h"',
+    "      fi",
+    "    done",
+    '  )" || _rel_set_list=""',
+    '  if [ -n "$_rel_set_list" ]; then',
+    '    _rel_set_hex=""',
+    "    if command -v sha256sum > /dev/null 2>&1; then",
+    '      _rel_set_hex="$(printf \'%s\\n\' "$_rel_set_list" | sha256sum | cut -c 1-64)"',
+    "    elif command -v shasum > /dev/null 2>&1; then",
+    '      _rel_set_hex="$(printf \'%s\\n\' "$_rel_set_list" | shasum -a 256 | cut -c 1-64)"',
+    "    fi",
+    '    case "$_rel_set_hex" in',
+    '      "" | *[!0-9a-f]*) ;;',
+    '      *) if [ "${#_rel_set_hex}" -eq 64 ]; then _rel_set="\\"$_rel_set_hex\\""; fi ;;',
+    "    esac",
+    "  fi",
+  ];
+}
+
+/**
  * Atomically writes {@link RELEASE_RECORD} (preserving any prior record as
  * {@link PREVIOUS_RELEASE_RECORD}) once the switch and process checks finish (ADR 0042 D7).
  * Computes `migrationRecord` as the 64-char lowercase SHA-256 hex digest of `.schema/<hex>`
- * contents when present (or `null`), matching `ReleaseSchemaMarkersSchema`. Skips writing if
- * `date` does not produce a valid UTC timestamp and positive epoch seconds (fail closed).
+ * contents when present (or `null`), matching `ReleaseSchemaMarkersSchema`. When
+ * `includeSettingsHash` is true (multi-server apps, Feature 115 D4), also writes `settingsHash`
+ * without ever printing it; single-server plans omit it so they render byte-identically (SC-11504).
+ * Skips writing if `date` does not produce a valid UTC timestamp and positive epoch seconds (fail closed).
  */
-function writeReleaseRecord(o: ScriptOptions): string[] {
+function writeReleaseRecord(
+  o: ScriptOptions,
+  options: { includeSettingsHash?: boolean } = {},
+): string[] {
   if (o.preview === true) return [];
+  const withSettings = options.includeSettingsHash === true;
   return [
     "_rel_now=\"$(date -u '+%Y-%m-%dT%H:%M:%SZ %s' 2> /dev/null || true)\"",
     '_rel_at="${_rel_now% *}"',
@@ -1000,8 +1053,11 @@ function writeReleaseRecord(o: ScriptOptions): string[] {
     "      esac",
     "    fi ;;",
     "  esac",
+    ...(withSettings ? settingsHashLines() : []),
     `  if [ -f ${RELEASE_RECORD} ]; then (umask 077; cat ${RELEASE_RECORD} > ${PREVIOUS_RELEASE_RECORD}.new && mv -f ${PREVIOUS_RELEASE_RECORD}.new ${PREVIOUS_RELEASE_RECORD}); fi`,
-    `  (umask 077; printf '{"digest":"%s","finishedAt":"%s","finishedAtMs":%s,"outcome":"finished","releaseCommandRan":%s,"migrationRecord":%s}\\n' "$_rel_digest" "$_rel_at" "$_rel_ms" "$_release_ran" "$_rel_mig" > ${RELEASE_RECORD}.new && mv -f ${RELEASE_RECORD}.new ${RELEASE_RECORD})`,
+    withSettings
+      ? `  (umask 077; printf '{"digest":"%s","finishedAt":"%s","finishedAtMs":%s,"outcome":"finished","releaseCommandRan":%s,"migrationRecord":%s,"settingsHash":%s}\\n' "$_rel_digest" "$_rel_at" "$_rel_ms" "$_release_ran" "$_rel_mig" "$_rel_set" > ${RELEASE_RECORD}.new && mv -f ${RELEASE_RECORD}.new ${RELEASE_RECORD})`
+      : `  (umask 077; printf '{"digest":"%s","finishedAt":"%s","finishedAtMs":%s,"outcome":"finished","releaseCommandRan":%s,"migrationRecord":%s}\\n' "$_rel_digest" "$_rel_at" "$_rel_ms" "$_release_ran" "$_rel_mig" > ${RELEASE_RECORD}.new && mv -f ${RELEASE_RECORD}.new ${RELEASE_RECORD})`,
     "fi",
   ];
 }
@@ -2481,6 +2537,53 @@ function afterSwitch(plan: DeployPlan): string[] {
   ];
 }
 
+/**
+ * True when `plan` declares `adminPorts` now or previously provisioned `deployment.publicAdminPages`.
+ * Plans with neither keep rendered deploy scripts byte-identical (SC-12002), while plans that
+ * remove `public` (or even drop `adminPorts` after provisioning a public page) still run stale
+ * admin-page cleanup for `app-proxy` routes and OpenLiteSpeed `_admin_*.vhconf` files (L6, B3).
+ */
+function hasAdminPagesOrHistory(plan: DeployPlan): boolean {
+  return adminPortsOf(plan).length > 0 || (plan.deployment.publicAdminPages?.length ?? 0) > 0;
+}
+
+/**
+ * Registers every Docker public admin page (`adminPorts[].public`, non-native) as its own
+ * host-routed service on this app's `app-proxy` (kamal-proxy), and removes stale
+ * `<app>-admin-*` routes (feature 120 wave 2, B1). Keeps every app and companion container
+ * strictly off `opscrew-edge`. Empty when the plan has no `adminPorts` or prior public pages (SC-12002).
+ */
+function deployAdminPagesToProxy(plan: DeployPlan): string[] {
+  if (!hasAdminPagesOrHistory(plan)) return [];
+  const dockerPages = publicAdminPortsOf(plan).filter((page) => !isNativeGamePage(plan, page));
+  const app = plan.app.name;
+  const wantedRoutes = dockerPages.map((page) => `${app}-admin-${page.name}`).join(" ");
+  // Prune stale `<app>-admin-*` routes BEFORE deploying new routes (Round-2 B1): renaming a page
+  // while keeping its hostname fails in kamal-proxy ("host settings conflict with another service")
+  // if the old route still holds that hostname during `kamal-proxy deploy`.
+  const lines: string[] = [
+    `for _ap_svc in $(${kamalProxy("list")} 2> /dev/null | awk '{gsub(/\\033\\[[0-9;]*m/, ""); if (NR>1) print $1}' | grep '^${app}-admin-' || true); do`,
+    `  case " ${wantedRoutes} " in *" $_ap_svc "*) ;; *) ${kamalProxy('remove "$_ap_svc"')} > /dev/null 2>&1 || true ;; esac`,
+    "done",
+  ];
+  for (const page of dockerPages) {
+    const svc = page.companion ?? "app";
+    const routeName = `${app}-admin-${page.name}`;
+    lines.push(
+      `_ap_id="$(docker compose ps -aq ${svc} | head -n 1)"`,
+      'if [ -z "$_ap_id" ]; then',
+      `  echo ${shellQuote(`::error::The ${svc} container is not running, so OpsCrew could not route admin page ${page.name} (${page.public.hostname}) through ${APP_KAMAL_PROXY_SERVICE}.`)}`,
+      "  exit 1",
+      "fi",
+      '_ap_name="$(docker inspect --format \'{{.Name}}\' "$_ap_id")"',
+      kamalProxy(
+        `deploy ${routeName} --target "\${_ap_name#/}:${page.port}" --host ${page.public.hostname} --force --drain-timeout ${drainSecondsOf(plan)}s --target-timeout ${TARGET_TIMEOUT_SECONDS}s`,
+      ),
+    );
+  }
+  return lines;
+}
+
 /** Hands the container `$name` to the app's own kamal-proxy, which checks it before it gets a request. */
 export function deployToProxy(plan: DeployPlan, hosts: string): string {
   const { port } = requireWebProcess(plan, "the deploy switch");
@@ -2604,6 +2707,7 @@ function switchLines(
       ...leftovers,
       'new="$(docker compose ps -aq app)"',
       ...kamal,
+      ...deployAdminPagesToProxy(plan),
       ...(hooks.installEdge === true
         ? ['if [ -z "$_edge_installed" ]; then', "  install_edge", "fi"]
         : []),
@@ -2621,6 +2725,7 @@ function switchLines(
     '  case " $old " in *" $id "*) ;; *) new="$id" ;; esac',
     "done",
     ...kamal,
+    ...deployAdminPagesToProxy(plan),
     ...rollingInstallEdge,
     writeEnv,
     "for id in $old; do",
@@ -2768,6 +2873,24 @@ function cryptEdgeMountCommands(initializeEdgeFile: boolean): string[] {
     `  if [ -n "$_edge_crypt" ] && ! grep -Fq ${shellQuote(UNLOCKED_EDGE_MOUNT)} "$_edge_file" 2> /dev/null; then`,
     `    awk '/^[ ]*- \\.\\/tls:.*:ro$/ { print; print "      - ${UNLOCKED_EDGE_MOUNT}"; next } { print }' "$_edge_file" > ${RESOLVED_EDGE}.crypt && mv -f ${RESOLVED_EDGE}.crypt ${RESOLVED_EDGE}`,
     `    if ! grep -Fq ${shellQuote(UNLOCKED_EDGE_MOUNT)} ${RESOLVED_EDGE} 2> /dev/null; then echo "::error::Could not add ${UNLOCKED_EDGE_MOUNT} to the shared edge Compose file." >&2; exit 1; fi`,
+    `    _edge_file=${RESOLVED_EDGE}`,
+    "  fi",
+  ];
+}
+
+/**
+ * Preserves the dedicated `opscrew-edge-host` network on the shared edge proxy service (never
+ * `kamal-proxy` or `certbot`) when another app on the same server deploys without a native public
+ * admin page (feature 120 wave 2, Round-2 L1). Triggers if `opscrew-edge-host` already exists on
+ * Docker or the server's `/srv/edge/compose.yaml` already attaches it.
+ */
+function edgeHostNetworkCommands(proxy: EdgeProxy, initializeEdgeFile: boolean): string[] {
+  const awkProgram = `/^  [a-z0-9-]+:$/ { s = ($1 == "${proxy}:") } /^[^ ]/ { s = 0; n = ($0 == "networks:") } s && /^      - ${EDGE_PROJECT}$/ { print; print "      - ${EDGE_HOST_NETWORK}"; next } n && /^    external: true$/ { print; print "  ${EDGE_HOST_NETWORK}:\\n    external: true"; n = 0; next } { print }`;
+  return [
+    ...(initializeEdgeFile ? ["  _edge_file=edge/compose.yaml"] : []),
+    `  if ! grep -Fq ${shellQuote(EDGE_HOST_NETWORK)} "$_edge_file" 2> /dev/null && { grep -Fq ${shellQuote(EDGE_HOST_NETWORK)} ${EDGE}/compose.yaml 2> /dev/null || [ "$(docker network inspect ${EDGE_HOST_NETWORK} --format '{{(index .IPAM.Config 0).Subnet}}' 2> /dev/null || true)" = ${shellQuote(EDGE_HOST_SUBNET)} ]; }; then`,
+    `    awk ${shellQuote(awkProgram)} "$_edge_file" > ${RESOLVED_EDGE}.hostnet && mv -f ${RESOLVED_EDGE}.hostnet ${RESOLVED_EDGE}`,
+    `    if ! grep -Fq ${shellQuote(EDGE_HOST_NETWORK)} ${RESOLVED_EDGE} 2> /dev/null; then echo "::error::Could not preserve ${EDGE_HOST_NETWORK} in the shared edge Compose file." >&2; exit 1; fi`,
     `    _edge_file=${RESOLVED_EDGE}`,
     "  fi",
   ];
@@ -3013,7 +3136,9 @@ function filterActiveUpstreamsFunction(plan: DeployPlan): string[] {
 }
 
 function edgeCommands(plan: DeployPlan, o: EdgeFiles): string[] {
-  if (webProcessOf(plan) === undefined) {
+  const hasWebSite = linuxGsmOf(plan) === undefined && webProcessOf(plan) !== undefined;
+  const publicPages = publicAdminPortsOf(plan);
+  if (!hasWebSite && publicPages.length === 0) {
     const app = plan.app.name;
     const exts = [
       ...new Set([
@@ -3033,6 +3158,16 @@ function edgeCommands(plan: DeployPlan, o: EdgeFiles): string[] {
       "        _had_site=1",
       "      fi",
       "    done",
+      ...(hasAdminPagesOrHistory(plan)
+        ? [
+            `    for _vh in ${EDGE}/sites/${app}_admin_*.vhconf; do`,
+            '      if [ -e "$_vh" ] || [ -L "$_vh" ]; then',
+            '        rm -f "$_vh"',
+            "        _had_site=1",
+            "      fi",
+            "    done",
+          ]
+        : []),
       `    if [ "$_had_site" -eq 1 ] && [ -f ${EDGE}/compose.yaml ]; then`,
       `      _proxy="$(sed -n 's/^${EDGE_PROXY_KEY}: //p' ${EDGE}/compose.yaml 2> /dev/null || true)"`,
       '      case "$_proxy" in',
@@ -3050,10 +3185,16 @@ function edgeCommands(plan: DeployPlan, o: EdgeFiles): string[] {
   const { site: ext } = EDGE_PROXIES[proxy];
   const app = plan.app.name;
   const site = `${EDGE}/sites/${app}.${ext}`;
+  const adminOlsVhosts =
+    proxy === "openlitespeed" ? publicPages.map((page) => adminPageOlsVhost(app, page.name)) : [];
   const local = plan.target.provider === "localhost";
   const hasCryptEdge = !local && (proxy === "caddy" || proxy === "nginx");
-  /** The edge file the deploy compares and installs: resolved when Caddy limits or shared crypt mounts apply. */
-  const edgeUpload = proxy === "caddy" || hasCryptEdge ? '"$_edge_file"' : "edge/compose.yaml";
+  const hasEdgeHostPreserve = !local;
+  /** The edge file the deploy compares and installs: resolved when Caddy limits, shared crypt mounts, or shared opscrew-edge-host apply. */
+  const edgeUpload =
+    proxy === "caddy" || hasCryptEdge || hasEdgeHostPreserve
+      ? '"$_edge_file"'
+      : "edge/compose.yaml";
   /**
    * OpenLiteSpeed's other site files, the same before and after certbot's first certificate: kept
    * as the server had them as `.site.previous.<file>`.
@@ -3088,21 +3229,23 @@ function edgeCommands(plan: DeployPlan, o: EdgeFiles): string[] {
    * route on this app's kamal-proxy to `$old` (if rolling had a previous container) BEFORE putting
    * the previous site file back, so traffic never points at a removed container or a missing route.
    */
-  const hosts = proxyHosts(plan, o.localhost);
-  const restoreRoute = [
-    'if [ "${_switch_mode:-}" = rolling ]; then',
-    '  if [ -n "${old:-}" ]; then',
-    "    _old_first=\"$(printf '%s' \"$old\" | awk '{print $1}')\"",
-    '    _old_name="$(docker inspect --format \'{{.Name}}\' "$_old_first" 2> /dev/null || true)"',
-    '    if [ -n "$_old_name" ]; then',
-    `      ${kamalProxy(`deploy ${app} --target "\${_old_name#/}:${requireWebProcess(plan, "the deploy switch").port}"${hosts} ${deployOptions(plan, "the deploy switch")}`)} > /dev/null 2>&1 || true`,
-    "    fi",
-    "  else",
-    `    ${kamalProxy(`remove ${app}`)} > /dev/null 2>&1 || true`,
-    "  fi",
-    '  if [ -n "${new:-}" ]; then docker rm -f "$new" > /dev/null 2>&1 || true; fi',
-    "fi",
-  ];
+  const hosts = hasWebSite ? proxyHosts(plan, o.localhost) : "";
+  const restoreRoute = hasWebSite
+    ? [
+        'if [ "${_switch_mode:-}" = rolling ]; then',
+        '  if [ -n "${old:-}" ]; then',
+        "    _old_first=\"$(printf '%s' \"$old\" | awk '{print $1}')\"",
+        '    _old_name="$(docker inspect --format \'{{.Name}}\' "$_old_first" 2> /dev/null || true)"',
+        '    if [ -n "$_old_name" ]; then',
+        `      ${kamalProxy(`deploy ${app} --target "\${_old_name#/}:${requireWebProcess(plan, "the deploy switch").port}"${hosts} ${deployOptions(plan, "the deploy switch")}`)} > /dev/null 2>&1 || true`,
+        "    fi",
+        "  else",
+        `    ${kamalProxy(`remove ${app}`)} > /dev/null 2>&1 || true`,
+        "  fi",
+        '  if [ -n "${new:-}" ]; then docker rm -f "$new" > /dev/null 2>&1 || true; fi',
+        "fi",
+      ]
+    : [];
   const restoreFiles = (pad: string) =>
     [
       ...restoreRoute,
@@ -3146,20 +3289,35 @@ function edgeCommands(plan: DeployPlan, o: EdgeFiles): string[] {
         ]
       : [];
   const filterUpstreams = edgeAutoscaleCopies(plan);
+  const installSiteFiles = (httpOnly: boolean) => {
+    const suffix = httpOnly ? `http.${ext}` : ext;
+    return [
+      ...(hasWebSite || proxy !== "openlitespeed"
+        ? [`    cp edge/sites/${app}.${suffix} ${site}`]
+        : []),
+      ...adminOlsVhosts.map(
+        (vhost) => `    cp edge/sites/${vhost}.${suffix} ${EDGE}/sites/${vhost}.vhconf`,
+      ),
+      ...(filterUpstreams ? [`    filter_active_upstreams ${site}`] : []),
+    ];
+  };
   const installSite = certbot
     ? [
         `  if ${certbotRun(`--entrypoint test certbot -f ${certbotLive(app)}/fullchain.pem`)}; then`,
-        `    cp edge/sites/${app}.${ext} ${site}`,
-        ...(filterUpstreams ? [`    filter_active_upstreams ${site}`] : []),
+        ...installSiteFiles(false),
         "    first=0",
         "  else",
-        `    cp edge/sites/${app}.http.${ext} ${site}`,
-        ...(filterUpstreams ? [`    filter_active_upstreams ${site}`] : []),
+        ...installSiteFiles(true),
         "    first=1",
         "  fi",
       ]
     : [
-        `  cp edge/sites/${app}.${ext} ${site}`,
+        ...(hasWebSite || proxy !== "openlitespeed"
+          ? [`  cp edge/sites/${app}.${ext} ${site}`]
+          : []),
+        ...adminOlsVhosts.map(
+          (vhost) => `  cp edge/sites/${vhost}.${ext} ${EDGE}/sites/${vhost}.vhconf`,
+        ),
         ...(filterUpstreams ? [`  filter_active_upstreams ${site}`] : []),
       ];
   let certificate: string[] = [];
@@ -3195,7 +3353,10 @@ function edgeCommands(plan: DeployPlan, o: EdgeFiles): string[] {
       "    exit 1",
       "  fi",
       `  ${certbotRun(`--entrypoint sh certbot -c ${shellQuote(certbotRenewBefore(app))}`)}`,
-      `  cp edge/sites/${app}.${ext} ${site}`,
+      ...(hasWebSite || proxy !== "openlitespeed" ? [`  cp edge/sites/${app}.${ext} ${site}`] : []),
+      ...adminOlsVhosts.map(
+        (vhost) => `  cp edge/sites/${vhost}.${ext} ${EDGE}/sites/${vhost}.vhconf`,
+      ),
       ...(filterUpstreams ? [`  filter_active_upstreams ${site}`] : []),
       `  if ! ${RELOAD[proxy]}; then`,
       `    if [ -f ${PREVIOUS_EDGE} ]; then`,
@@ -3222,6 +3383,11 @@ function edgeCommands(plan: DeployPlan, o: EdgeFiles): string[] {
     "(",
     `  ${takeEdgeLock(plan)}`,
     `  docker network inspect ${EDGE_PROJECT} > /dev/null 2>&1 || docker network create ${EDGE_PROJECT} > /dev/null`,
+    ...(hasPublicNativeAdminPage(plan)
+      ? [
+          `  docker network inspect ${EDGE_HOST_NETWORK} > /dev/null 2>&1 || docker network create --subnet ${EDGE_HOST_SUBNET} --gateway ${EDGE_HOST_GATEWAY} ${EDGE_HOST_NETWORK} > /dev/null`,
+        ]
+      : []),
     ...deployUser,
     ...(replacesCertificate ? [`  ${NEW_CERTIFICATE}=`] : []),
     ...(usesSelfSignedOriginCertificate(plan) ? selfSignedCertificate(plan, restoreRoute) : []),
@@ -3238,6 +3404,9 @@ function edgeCommands(plan: DeployPlan, o: EdgeFiles): string[] {
       : []),
     ...(proxy === "caddy" ? caddyLimitCommands(app) : []),
     ...(hasCryptEdge ? cryptEdgeMountCommands(proxy !== "caddy") : []),
+    ...(hasEdgeHostPreserve
+      ? edgeHostNetworkCommands(proxy, proxy !== "caddy" && !hasCryptEdge)
+      : []),
     `  rm -f ${PREVIOUS_EDGE}`,
     `  if [ -n "$proxy" ] && [ "$proxy" != ${proxy} ]; then`,
     `    ${sayFrom(plan, (from) => switchNotice(plan, from))}`,
@@ -3255,7 +3424,9 @@ function edgeCommands(plan: DeployPlan, o: EdgeFiles): string[] {
     '  elif [ "$uploaded" -lt "${current:-0}" ]; then',
     `    echo "The server's shared edge (version $current) is newer than this app's ($uploaded), so it stays."`,
     "  fi",
-    ...(proxy === "caddy" || hasCryptEdge ? [`  rm -f ${RESOLVED_EDGE}`] : []),
+    ...(proxy === "caddy" || hasCryptEdge || hasEdgeHostPreserve
+      ? [`  rm -f ${RESOLVED_EDGE}`]
+      : []),
     ...(caddyDnsModule(plan) !== undefined
       ? [
           `  if [ -f edge/Dockerfile.caddy ]; then cp edge/Dockerfile.caddy ${EDGE}/Dockerfile.caddy; fi`,
@@ -3347,6 +3518,16 @@ function edgeCommands(plan: DeployPlan, o: EdgeFiles): string[] {
       ? [`  rmdir ${marker} 2> /dev/null || true`]
       : []),
     ...certificate,
+    ...(hasAdminPagesOrHistory(plan)
+      ? proxy === "openlitespeed"
+        ? [
+            `  for _vh in ${EDGE}/sites/${app}_admin_*.vhconf; do`,
+            '    [ -e "$_vh" ] || [ -L "$_vh" ] || continue',
+            `    case " ${adminOlsVhosts.map((v) => `${v}.vhconf`).join(" ")} " in *" $(basename "$_vh") "*) ;; *) rm -f "$_vh" ;; esac`,
+            "  done",
+          ]
+        : [`  rm -f ${EDGE}/sites/${app}_admin_*.vhconf`]
+      : []),
     // Only now: a switch that failed above puts the previous proxy back with these files.
     `  rm -f ${replacedProxies(proxy)
       .map((p) => `${EDGE}/sites/${app}.${EDGE_PROXIES[p].site}`)
@@ -4110,6 +4291,18 @@ export function switchCommands(
     ...companionsStartedLines(plan),
     ...(agent ? ["progress start running"] : []),
     ...switching,
+    // B1 / L4: no-web Docker apps with Docker public admin pages route them through their own
+    // app-proxy; once all public pages are removed (while adminPorts or history still exists),
+    // prune any leftover `<app>-admin-*` routes if app-proxy is already running.
+    ...(!hasWeb && publicAdminPortsOf(plan).some((page) => !isNativeGamePage(plan, page))
+      ? [...ensureAppProxy(plan), ...deployAdminPagesToProxy(plan)]
+      : !hasWeb && hasAdminPagesOrHistory(plan)
+        ? [
+            `if [ -n "$(docker compose ps -q ${APP_KAMAL_PROXY_SERVICE} 2> /dev/null || true)" ]; then`,
+            ...deployAdminPagesToProxy(plan).map((line) => `  ${line}`),
+            "fi",
+          ]
+        : []),
     // FR-6808: only once the no-web container passes its checks, remove any earlier web site files
     // from the shared edge under the edge lock and drop its shared route (so a failed migration
     // deploy leaves the previous web app serving).
@@ -4132,7 +4325,7 @@ export function switchCommands(
     ),
     ...(single ? [`rm -f ${STOPPED_PROCESSES}`] : []),
     ...activateCreatedSet(plan),
-    ...writeReleaseRecord(o),
+    ...writeReleaseRecord(o, { includeSettingsHash: hasRemoteAppCopies(plan) }),
     ...(o.preview === true
       ? []
       : canary
@@ -4159,6 +4352,37 @@ export function switchCommands(
     ...takeoverDone(plan),
     `echo finished > ${START_OUTCOME}`,
     ...(agent ? ["progress switch done"] : []),
+  ];
+}
+
+/**
+ * Installs `/srv/edge` and the app's public admin page sites on a native LinuxGSM game host
+ * (feature 120 wave 2, T12007), or removes leftover site files and companion `app-proxy` routes
+ * when previously provisioned public admin pages (`deployment.publicAdminPages`) are removed (B3,
+ * L4). Empty for native games with no public admin pages and no prior public admin pages (SC-12002,
+ * Round-2 Nit 2).
+ */
+export function nativeEdgeCommands(plan: DeployPlan, edgeFiles: EdgeFiles): string[] {
+  if (linuxGsmOf(plan) === undefined) return [];
+  const hasPublic = hasPublicAdminPorts(plan);
+  const hadPublic = (plan.deployment.publicAdminPages?.length ?? 0) > 0;
+  if (!hasPublic && !hadPublic) return [];
+  const dockerPages = publicAdminPortsOf(plan).filter((page) => !isNativeGamePage(plan, page));
+  return [
+    ...SCRIPT_ROOTS,
+    "set -eu",
+    hasPublic ? `cd ${appFolder(plan)}` : `[ ! -d ${appFolder(plan)} ] || cd ${appFolder(plan)}`,
+    EDGE_FUNCTION,
+    ...(dockerPages.length > 0
+      ? [...ensureAppProxy(plan), ...deployAdminPagesToProxy(plan)]
+      : hadPublic
+        ? [
+            `if [ -f compose.yaml ] && [ -n "$(docker compose ps -q ${APP_KAMAL_PROXY_SERVICE} 2> /dev/null || true)" ]; then`,
+            ...deployAdminPagesToProxy(plan).map((line) => `  ${line}`),
+            "fi",
+          ]
+        : []),
+    ...edgeCommands(plan, edgeFiles),
   ];
 }
 
@@ -5002,12 +5226,25 @@ export function copyServerSwitchCommands(plan: DeployPlan, server: string): stri
           scaled,
           closes,
         ).map((line) => `  ${line}`),
+        "  _release_ran=false",
+        ...writeReleaseRecord({}, { includeSettingsHash: true }).map((line) => `  ${line}`),
         ...pruneAppImagesCommands().map((line) => `  ${line}`),
         `  echo finished > ${START_OUTCOME}`,
         "  exit 0",
         "fi",
       ]
     : [];
+  const positionalArgs = [
+    ...(canary || inactiveCopy ? [["MODE", "deploy"]] : []),
+    ...(scaled ? [["_active_workers", ""]] : []),
+    ...(closes ? [["closed", "open"]] : []),
+    ...(canary
+      ? [
+          ["CANARY_PERCENT", ""],
+          ["_canary_run", ""],
+        ]
+      : []),
+  ];
   return [
     ...SCRIPT_ROOTS,
     "set -eu",
@@ -5017,17 +5254,16 @@ export function copyServerSwitchCommands(plan: DeployPlan, server: string): stri
     `echo started > ${START_OUTCOME}`,
     ...(isWebCopy ? activeRolloutRefusal(plan) : []),
     'target="${1:-}"',
-    ...[
-      ...(canary || inactiveCopy ? [["MODE", "deploy"]] : []),
-      ...(scaled ? [["_active_workers", ""]] : []),
-      ...(closes ? [["closed", "open"]] : []),
-      ...(canary
-        ? [
-            ["CANARY_PERCENT", ""],
-            ["_canary_run", ""],
-          ]
-        : []),
-    ].map(([name, otherwise], at) => `${name}="\${${at + 2}:-${otherwise}}"`),
+    'if [ "${OPSCREW_CONTROLLER_ROLLBACK:-}" = 1 ] && [ "${2:-}" = rollback ]; then',
+    "  _ctrl_rb=1",
+    ...(canary || inactiveCopy ? ["  MODE=rollback"] : []),
+    ...(scaled ? ['  _active_workers=""'] : []),
+    ...(closes ? ["  closed=open"] : []),
+    ...(canary ? ['  CANARY_PERCENT=""', '  _canary_run=""'] : []),
+    "else",
+    "  _ctrl_rb=0",
+    ...positionalArgs.map(([name, otherwise], at) => `  ${name}="\${${at + 2}:-${otherwise}}"`),
+    "fi",
     ...IMAGE_REF,
     'if [ -z "$target" ] || ! image_ref "$target"; then',
     `  echo ${shellQuote(`::error::The deploy step of the copy server ${server} was given no image digest it can use, so nothing changed there. Run the workflow again.`)}`,
@@ -5038,9 +5274,11 @@ export function copyServerSwitchCommands(plan: DeployPlan, server: string): stri
     ...(canary ? [...canaryPercentCheck(), ...closedCanaryRefusal(plan)] : []),
     ...(canary
       ? [
-          'if [ "$MODE" != canary ]; then rm -f .env.previous && if [ -f .env ]; then cp .env .env.previous; fi; fi',
+          'if [ "$_ctrl_rb" != 1 ] && [ "$MODE" != canary ]; then rm -f .env.previous && if [ -f .env ]; then cp .env .env.previous; fi; fi',
         ]
-      : ["rm -f .env.previous && if [ -f .env ]; then cp .env .env.previous; fi"]),
+      : [
+          'if [ "$_ctrl_rb" != 1 ]; then rm -f .env.previous && if [ -f .env ]; then cp .env .env.previous; fi; fi',
+        ]),
     'export APP_IMAGE="$target"',
     'RUN_IMAGE="$target"',
     ...keepFailed(plan),
@@ -5084,6 +5322,8 @@ export function copyServerSwitchCommands(plan: DeployPlan, server: string): stri
       closes,
     ),
     ...stayClosed(plan, server),
+    "_release_ran=false",
+    ...writeReleaseRecord({}, { includeSettingsHash: true }),
     ...(canary
       ? [
           'if [ "$MODE" != canary ]; then',
@@ -5166,6 +5406,7 @@ export function copyServerRollbackCommands(plan: DeployPlan, server: string): st
       "{",
       ...back.map((line) => `  ${line}`),
       "} >&2",
+      ...restoreReleaseRecord({}),
       `rm -f .env.previous ${PREVIOUS_PROCESSES} ${START_SWITCHED}`,
       "echo restored",
     ]),

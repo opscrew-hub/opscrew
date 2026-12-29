@@ -5,9 +5,11 @@ import {
   type PortainerDeployTarget,
   requireWebProcess,
 } from "@opscrew/plan-schema";
+import { NGINX_PORTS } from "../edge/nginx";
 import { usesCloudflare } from "../predicates";
 import { portainerTarget } from "../providers";
 import { PORTAINER_VERSION_PATH } from "../runtime/services";
+import { swarmEdgeProxy } from "../swarm/edge";
 import type { RenderContext } from "../types";
 import {
   accessArguments,
@@ -35,8 +37,13 @@ import {
 import { addressVariables } from "./servers";
 import { ACCESS_HOLD_TFVARS, ACCESS_HOLD_VARIABLES } from "./tunnel";
 
-/** Where the app's stack connector sends the app's hostnames: Caddy on the stack's network. */
-const APP_ORIGIN = '"http://caddy:80"';
+/** Where the app's stack connector sends the app's hostnames on the stack's `edge` network. */
+function appOrigin(plan: DeployPlan): string {
+  const edge = swarmEdgeProxy(plan);
+  if (edge === "nginx") return `"http://nginx:${NGINX_PORTS.http}"`;
+  if (edge === "openlitespeed") return '"http://openlitespeed:80"';
+  return '"http://caddy:80"';
+}
 
 /** The only request paths the tunnel serves on Portainer's hostname (a regular expression). */
 export const PORTAINER_WEBHOOK_PATH = "^/api/stacks/webhooks/";
@@ -144,11 +151,18 @@ function mainTf(plan: DeployPlan, s: Shape): string {
   if (s.appTunnel) {
     const www = plan.dns.www;
     const protect = s.appAccess ? ", protected = true" : "";
+    const origin = appOrigin(plan);
+    const edgeName =
+      swarmEdgeProxy(plan) === "nginx"
+        ? "Nginx"
+        : swarmEdgeProxy(plan) === "openlitespeed"
+          ? "OpenLiteSpeed"
+          : "Caddy";
     lines.push(
       ...moduleBlock({
         comment: [
           "# A Cloudflare Tunnel for the app: the cloudflared service of the app's stack dials out to",
-          "# Cloudflare and reaches Caddy on the stack's network, so the host opens no port. Its token is",
+          `# Cloudflare and reaches ${edgeName} on the stack's network, so the host opens no port. Its token is`,
           "# the sensitive output tunnel_token.",
         ],
         name: "tunnel",
@@ -156,9 +170,9 @@ function mainTf(plan: DeployPlan, s: Shape): string {
         args: tunnelArguments('"opscrew-${var.app_name}"'),
         body: [
           "  routes = [",
-          `    { hostname = var.domain, service = ${APP_ORIGIN}${protect} },`,
+          `    { hostname = var.domain, service = ${origin}${protect} },`,
           ...(www
-            ? [`    { hostname = "www.\${var.domain}", service = ${APP_ORIGIN}${protect} },`]
+            ? [`    { hostname = "www.\${var.domain}", service = ${origin}${protect} },`]
             : []),
           "  ]",
           ...(s.appAccess

@@ -103,6 +103,8 @@ import type { RenderedFile } from "../types";
 import { DIGEST_REF_PATTERN, hasCronJobs, planFilePath } from "../workflow/shared";
 import { snapshotParts } from "../workflow/snapshots";
 import type { ServiceInitStep } from "../workflow/switch";
+import { swarmAddonAppLabels } from "./addons";
+import { renderSwarmNginxEdge, renderSwarmOpenLiteSpeedEdge, swarmEdgeProxy } from "./edge";
 import { ignoredByStack, type SwarmRefusal } from "./ignored";
 import {
   SWARM_NEW_COMPANION,
@@ -414,7 +416,7 @@ function unsupported(
       fix: `remove servers, and what is placed on them, from ${file}`,
     });
   }
-  if (web.mode === "caddy" && ctx.originTls !== undefined) {
+  if (web.mode === "caddy" && ctx.originTls !== undefined && swarmEdgeProxy(plan) === "caddy") {
     found.push({
       problem: "Cloudflare origin TLS between Cloudflare and the stack's Caddy",
       fix: "serve the app through a Cloudflare Tunnel (`opscrew interview`)",
@@ -1024,6 +1026,7 @@ export function renderSwarmStack(
     // and Python/Ruby/Elixir runtimes require a writable `/tmp`.
     stop_grace_period: `${appStopGraceSeconds(plan)}s`,
   };
+  const addonLabels = swarmAddonAppLabels(plan);
   services.app = toSwarmService(appBase, {
     fallbackMemoryMb: plan.app.memoryMb,
     placement: {
@@ -1037,6 +1040,13 @@ export function renderSwarmStack(
     dataNodeId,
     networks: appNetworks,
   });
+  if (Object.keys(addonLabels).length > 0) {
+    const deploy = services.app.deploy as Record<string, unknown>;
+    deploy.labels = {
+      ...((deploy.labels as Record<string, string> | undefined) ?? {}),
+      ...addonLabels,
+    };
+  }
 
   // 2. Workers (each with its count) & cron (it and a `single` worker: one task, never two at once)
   const processes = renderProcesses(plan, {
@@ -1158,69 +1168,103 @@ export function renderSwarmStack(
   }
   if (hasCronJobs(plan)) files.set(STACK_CRONTAB.source, crontab(plan));
 
-  // 6. Optional ingress (Caddy and/or cloudflared)
+  // 6. Optional ingress (Caddy, Nginx, or OpenLiteSpeed, plus optional certbot and/or cloudflared)
   const extraVolumes: string[] = [];
   if (web.mode !== "none" && appWeb !== undefined) {
-    const basicAuthSite = basicAuthSiteFor(plan, "caddy");
-    const swarmBasicAuth =
-      basicAuthSite === undefined
-        ? undefined
-        : { ...basicAuthSite, file: `${SWARM_BASIC_AUTH_DIR}/${BASIC_AUTH_FILE.caddy}` };
-    files.set(
-      "caddyfile",
-      caddyfile({
-        mode: web.mode === "caddy" ? "direct" : web.mode,
-        hosts: siteHosts(plan),
-        upstream: `app:${appWeb.port}`,
-        ...(ctx.acmeEmail === undefined ? {} : { acmeEmail: ctx.acmeEmail }),
-        versionDir: CADDY_VERSION_DIR,
-        ...(swarmBasicAuth === undefined ? {} : { basicAuth: swarmBasicAuth }),
-      }).join("\n"),
-    );
+    const edgeKind = swarmEdgeProxy(plan);
+    if (edgeKind === "nginx" || edgeKind === "openlitespeed") {
+      const renderedEdge =
+        edgeKind === "nginx"
+          ? renderSwarmNginxEdge(plan, ctx, {
+              web,
+              appPort: appWeb.port,
+              versionVolume: VERSION_VOLUME,
+            })
+          : renderSwarmOpenLiteSpeedEdge(plan, ctx, {
+              web,
+              appPort: appWeb.port,
+              versionVolume: VERSION_VOLUME,
+            });
+      for (const [key, content] of renderedEdge.configs) {
+        files.set(key, content);
+      }
+      extraVolumes.push(...renderedEdge.volumes);
+      services[renderedEdge.serviceName] = toSwarmService(renderedEdge.service, {
+        fallbackMemoryMb: renderedEdge.memoryMb,
+        placement: { replicas: 1, stopFirst: renderedEdge.stopFirst, pinned: true },
+        dataNodeId,
+        networks: ["edge"],
+      });
+      if (renderedEdge.certbot !== undefined) {
+        services.certbot = toSwarmService(renderedEdge.certbot.service, {
+          fallbackMemoryMb: renderedEdge.certbot.memoryMb,
+          placement: { replicas: 1, stopFirst: true, pinned: true },
+          dataNodeId,
+          networks: ["edge"],
+        });
+      }
+    } else {
+      const basicAuthSite = basicAuthSiteFor(plan, "caddy");
+      const swarmBasicAuth =
+        basicAuthSite === undefined
+          ? undefined
+          : { ...basicAuthSite, file: `${SWARM_BASIC_AUTH_DIR}/${BASIC_AUTH_FILE.caddy}` };
+      files.set(
+        "caddyfile",
+        caddyfile({
+          mode: web.mode === "caddy" ? "direct" : web.mode,
+          hosts: siteHosts(plan),
+          upstream: `app:${appWeb.port}`,
+          ...(ctx.acmeEmail === undefined ? {} : { acmeEmail: ctx.acmeEmail }),
+          versionDir: CADDY_VERSION_DIR,
+          ...(swarmBasicAuth === undefined ? {} : { basicAuth: swarmBasicAuth }),
+        }).join("\n"),
+      );
 
-    const ports = swarmCaddyPorts(web);
-    const basicAuthVariable = PORTAINER_STACK_VARIABLES.basicAuth;
-    const caddyRaw: Record<string, unknown> = {
-      image: IMAGES.caddy.ref,
-      ...(ports === undefined ? {} : { ports }),
-      ...(swarmBasicAuth === undefined
-        ? {}
-        : {
-            environment: { [basicAuthVariable]: `\${${basicAuthVariable}}` },
-            entrypoint: [
-              "/bin/sh",
-              "-c",
-              composeLiteral(
-                swarmBasicAuthEntrypoint(SWARM_BASIC_AUTH_DIR, {
-                  realm: swarmBasicAuth.realm,
-                  healthPath: swarmBasicAuth.healthPath,
-                }),
-              ),
-            ],
-          }),
-      configs: [{ source: "caddyfile", target: "/etc/caddy/Caddyfile" }],
-      volumes: [
-        ...(web.mode === "caddy" ? ["caddy_data:/data", "caddy_config:/config"] : []),
-        `${VERSION_VOLUME}:${CADDY_VERSION_DIR}:ro`,
-        ...(web.mode === "caddy" ? [] : memoryFolders("/data", "/config")),
-        ...(swarmBasicAuth === undefined ? [] : memoryFolders(SWARM_BASIC_AUTH_DIR)),
-      ],
-      ...(web.mode === "caddy" ? {} : { read_only: true }),
-      cap_drop: ["ALL"],
-      cap_add: CADDY_CAPABILITIES,
-      logging: serviceLogging(),
-    };
-    if (web.mode === "caddy") extraVolumes.push("caddy_data", "caddy_config");
-    extraVolumes.push(VERSION_VOLUME);
+      const ports = swarmCaddyPorts(web);
+      const basicAuthVariable = PORTAINER_STACK_VARIABLES.basicAuth;
+      const caddyRaw: Record<string, unknown> = {
+        image: IMAGES.caddy.ref,
+        ...(ports === undefined ? {} : { ports }),
+        ...(swarmBasicAuth === undefined
+          ? {}
+          : {
+              environment: { [basicAuthVariable]: `\${${basicAuthVariable}}` },
+              entrypoint: [
+                "/bin/sh",
+                "-c",
+                composeLiteral(
+                  swarmBasicAuthEntrypoint(SWARM_BASIC_AUTH_DIR, {
+                    realm: swarmBasicAuth.realm,
+                    healthPath: swarmBasicAuth.healthPath,
+                  }),
+                ),
+              ],
+            }),
+        configs: [{ source: "caddyfile", target: "/etc/caddy/Caddyfile" }],
+        volumes: [
+          ...(web.mode === "caddy" ? ["caddy_data:/data", "caddy_config:/config"] : []),
+          `${VERSION_VOLUME}:${CADDY_VERSION_DIR}:ro`,
+          ...(web.mode === "caddy" ? [] : memoryFolders("/data", "/config")),
+          ...(swarmBasicAuth === undefined ? [] : memoryFolders(SWARM_BASIC_AUTH_DIR)),
+        ],
+        ...(web.mode === "caddy" ? {} : { read_only: true }),
+        cap_drop: ["ALL"],
+        cap_add: CADDY_CAPABILITIES,
+        logging: serviceLogging(),
+      };
+      if (web.mode === "caddy") extraVolumes.push("caddy_data", "caddy_config");
+      extraVolumes.push(VERSION_VOLUME);
 
-    // On the data node in every mode, where the stamp's volume is; only certificates of its own
-    // make it stop its old task first.
-    services.caddy = toSwarmService(caddyRaw, {
-      fallbackMemoryMb: caddyMemoryMb(plan),
-      placement: { replicas: 1, stopFirst: web.mode === "caddy", pinned: true },
-      dataNodeId,
-      networks: ["edge"],
-    });
+      // On the data node in every mode, where the stamp's volume is; only certificates of its own
+      // make it stop its old task first.
+      services.caddy = toSwarmService(caddyRaw, {
+        fallbackMemoryMb: caddyMemoryMb(plan),
+        placement: { replicas: 1, stopFirst: web.mode === "caddy", pinned: true },
+        dataNodeId,
+        networks: ["edge"],
+      });
+    }
     // The stamp writes the version once Swarm runs the new image, reading the app's service
     // through `swarm-status`; the two share the `status` network, and nothing else is on it.
     const stack = portainerStackName(plan);

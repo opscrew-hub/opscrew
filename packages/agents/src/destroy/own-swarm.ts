@@ -1,18 +1,25 @@
 import { join } from "node:path";
 import {
+  applySwarmAddonPlan,
   applySwarmPlan,
   applySwarmSnapshotSchedule,
   inspectOwnSwarmSnapshotSchedule,
+  inspectSwarmAddonState,
   inspectSwarmHost,
+  planSwarmAddonRemove,
   planSwarmRemove,
   planSwarmSnapshotSchedule,
+  SWARM_ADDON_NAMES,
+  type SwarmAddonName,
+  swarmAddonPlanHash,
+  swarmAddonStackName,
   swarmPlanHash,
   swarmSnapshotScheduleHash,
   swarmStackName,
 } from "@opscrew/connector-ssh-host";
 import type { ApprovalRecord, ResourceChange } from "@opscrew/contracts";
 import { exists, OpsCrewError } from "@opscrew/core";
-import { DEPLOY_SECRETS, deploySecretName } from "@opscrew/iac-templates";
+import { DEPLOY_SECRETS, deploySecretName, enabledSwarmAddons } from "@opscrew/iac-templates";
 import { type DeployPlan, snapshotScheduleOf } from "@opscrew/plan-schema";
 import type { PhaseDeps } from "../context";
 import { readOwnSwarmPin, removeOwnSwarmPin, resolveOwnSwarmNode } from "../own/swarm";
@@ -228,6 +235,80 @@ export async function destroyOwnSwarm(
     };
   };
 
+  // T11313 (FR-11318): inspect shared Swarm add-on users before removing the app stack so we
+  // know which add-ons this app used and never remove any stack still used by another app.
+  const existingAddonStacks = SWARM_ADDON_NAMES.filter((addon) =>
+    facts.stacks.some((s) => s.name === swarmAddonStackName(addon)),
+  );
+  const initialAddonState =
+    existingAddonStacks.length > 0
+      ? await inspectSwarmAddonState(session.remote)
+      : { users: {} as Record<string, string[]>, managedStacks: {} };
+  const initialAddonUsers = initialAddonState.users;
+  const enabledAddons = new Set<SwarmAddonName>(enabledSwarmAddons(plan));
+
+  const removeUnusedAddons = async (): Promise<{
+    removed: ResourceChange[];
+    approvals: ApprovalRecord[];
+  }> => {
+    const removed: ResourceChange[] = [];
+    const approvals: ApprovalRecord[] = [];
+    for (const addon of existingAddonStacks) {
+      const users = initialAddonUsers[addon] ?? [];
+      if (!enabledAddons.has(addon) && !users.includes(stackName)) continue;
+      // L2: never remove a stack named `opscrew-<addon>` that lacks OpsCrew's managed add-on marker.
+      if (initialAddonState.managedStacks[swarmAddonStackName(addon)]?.addon !== addon) continue;
+      const addonPlan = planSwarmAddonRemove(facts, {
+        addon,
+        ownerStack: stackName,
+        users,
+        managedStacks: initialAddonState.managedStacks,
+      });
+      if (addonPlan.action === "keep") {
+        deps.reporter.info(
+          `Keeping Swarm add-on stack "${addonPlan.stackName}" because ${addonPlan.usedBy.join(", ")} still uses it.`,
+        );
+        continue;
+      }
+      const addonHash = swarmAddonPlanHash(addonPlan);
+      const addonDecision = await deps.approvals.request({
+        kind: "host-apply",
+        planHash: addonHash,
+        title: `Remove unused Swarm add-on stack "${addonPlan.stackName}"`,
+        details: `Remove add-on stack ${addonPlan.stackName} (no other app on this Swarm uses it).`,
+        allowDestroy: true,
+        confirmPhrase: addonPlan.stackName,
+      });
+      if (!addonDecision.approved) {
+        throw new OpsCrewError(
+          "DESTROY_NOT_APPROVED",
+          `Removing Swarm add-on stack "${addonPlan.stackName}" was not approved with typed confirmation "${addonPlan.stackName}". Nothing was changed.`,
+        );
+      }
+      await applySwarmAddonPlan(session.remote, addonPlan, {
+        approvedHash: addonHash,
+        allowDestroy: true,
+        confirmStackName: addonPlan.stackName,
+      });
+      await deps.audit.append({
+        kind: "remote-exec",
+        actor: "opscrew",
+        action: `remove Swarm add-on stack "${addonPlan.stackName}" (${addonHash.slice(0, 12)})`,
+        target: "own server",
+        decision: "allow",
+      });
+      approvals.push(addonDecision);
+      removed.push({
+        address: `docker_swarm_stack.${addonPlan.stackName}`,
+        action: "delete",
+        type: "docker_swarm_stack",
+        name: addonPlan.stackName,
+        provider: "own",
+      });
+    }
+    return { removed, approvals };
+  };
+
   const pin = await readOwnSwarmPin(deps.paths);
   const existing = facts.stacks.find((s) => s.name === stackName);
   const bucketAt = providerBucket(plan);
@@ -271,8 +352,10 @@ export async function destroyOwnSwarm(
       forgetAddress: false,
     });
   if (existing === undefined) {
-    // S3: even when the Swarm stack is already gone, clean up any remaining snapshot/drill timers.
+    // S3: even when the Swarm stack is already gone, clean up any remaining snapshot/drill timers
+    // and any unused Swarm add-on stacks that belonged only to this app.
     const scheduleResult = await removeSnapshotSchedule(true);
+    const addonResult = await removeUnusedAddons();
     try {
       if (bucket !== undefined) {
         bucketDeleted = await deleteBucket(bucket, {
@@ -285,6 +368,7 @@ export async function destroyOwnSwarm(
     const cf = await destroyOwnSwarmCloudflareAccess(deps, plan, options);
     const approvals = [
       ...(scheduleResult.approval === undefined ? [] : [scheduleResult.approval]),
+      ...addonResult.approvals,
       ...cf.approvals,
       ...(bucketDeleted === undefined ? [] : [bucketDeleted.approval]),
     ];
@@ -307,6 +391,7 @@ export async function destroyOwnSwarm(
             ]
           : []),
         ...scheduleResult.removed,
+        ...addonResult.removed,
         ...(bucketDeleted !== undefined && bucket !== undefined ? bucket.summary.changes : []),
         ...cf.destroyed,
       ],
@@ -353,6 +438,8 @@ export async function destroyOwnSwarm(
   }
 
   const scheduleRemoved: ResourceChange[] = [];
+  const addonRemoved: ResourceChange[] = [];
+  const addonApprovals: ApprovalRecord[] = [];
   try {
     if (bucket?.bucket.provider === "r2") {
       bucketDeleted = await deleteBucket(bucket);
@@ -372,6 +459,9 @@ export async function destroyOwnSwarm(
       decision: "allow",
     });
     scheduleRemoved.push(...(await removeSnapshotSchedule(false)).removed);
+    const addons = await removeUnusedAddons();
+    addonRemoved.push(...addons.removed);
+    addonApprovals.push(...addons.approvals);
 
     if (bucket !== undefined && bucket.bucket.provider !== "r2") {
       bucketDeleted = await deleteBucket(bucket, {
@@ -385,6 +475,7 @@ export async function destroyOwnSwarm(
   const cf = await destroyOwnSwarmCloudflareAccess(deps, plan, options);
   await record([
     decision,
+    ...addonApprovals,
     ...cf.approvals,
     ...(bucketDeleted === undefined ? [] : [bucketDeleted.approval]),
   ]);
@@ -422,6 +513,7 @@ export async function destroyOwnSwarm(
       : []),
     ...(bucketDeleted !== undefined && bucket !== undefined ? bucket.summary.changes : []),
     ...scheduleRemoved,
+    ...addonRemoved,
     ...cf.destroyed,
   ];
 

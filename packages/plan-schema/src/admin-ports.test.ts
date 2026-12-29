@@ -4,9 +4,12 @@ import { parse } from "yaml";
 import {
   type AdminPort,
   adminPortsOf,
+  cloudflareAccessAdminPortsOf,
   DeclaredAppSchema,
   DeployPlanSchema,
+  hasPublicAdminPorts,
   isNativeGamePage,
+  publicAdminPortsOf,
 } from "./index";
 
 const FIXTURES = new URL("./__fixtures__/", import.meta.url);
@@ -291,5 +294,545 @@ describe("a native game's page", () => {
     expect(issuesOf(open)).toEqual([
       expect.stringContaining("adminPorts.0.port: 8090/tcp is a public port too"),
     ]);
+  });
+});
+
+describe("public admin pages (feature 120, wave 2, FR-12008)", () => {
+  const ACCESS = {
+    hostname: "admin.example.com",
+    cloudflareAccess: { allowedEmails: ["ops@example.com"] },
+  };
+  const CIDRS = {
+    hostname: "admin.example.com",
+    allowedCidrs: ["203.0.113.10/32", "2001:db8::/32"],
+  };
+
+  it("accepts a public page on a web app behind Cloudflare Access or allowedCidrs", async () => {
+    const withAccess = DeployPlanSchema.parse(
+      await webPlan({
+        dns: {
+          provider: "cloudflare",
+          domain: "shop.example.com",
+          zone: "example.com",
+          proxied: true,
+          www: false,
+        },
+        security: { httpAllowedFrom: "edge" },
+        adminPorts: [{ ...PAGE, public: ACCESS }],
+      }),
+    );
+    expect(hasPublicAdminPorts(withAccess)).toBe(true);
+    expect(publicAdminPortsOf(withAccess)).toHaveLength(1);
+    expect(cloudflareAccessAdminPortsOf(withAccess)).toHaveLength(1);
+
+    const withCidrs = DeployPlanSchema.parse(
+      await webPlan({
+        dns: {
+          provider: "cloudflare",
+          domain: "shop.example.com",
+          zone: "example.com",
+          proxied: false,
+          www: false,
+        },
+        adminPorts: [{ ...PAGE, public: CIDRS }],
+      }),
+    );
+    expect(hasPublicAdminPorts(withCidrs)).toBe(true);
+    expect(cloudflareAccessAdminPortsOf(withCidrs)).toHaveLength(0);
+  });
+
+  it("accepts a public page on a native LinuxGSM game with a Cloudflare zone or external zone", async () => {
+    const cfGame = DeployPlanSchema.parse({
+      ...(await gamePlan("sdtdserver", { ...PAGE, public: ACCESS })),
+      dns: { provider: "cloudflare", zone: "example.com", proxied: true, www: false },
+      security: { httpAllowedFrom: "edge" },
+    });
+    expect(hasPublicAdminPorts(cfGame)).toBe(true);
+    expect(cloudflareAccessAdminPortsOf(cfGame)).toHaveLength(1);
+
+    const cidrGame = DeployPlanSchema.parse({
+      ...(await gamePlan("sdtdserver", { ...PAGE, public: CIDRS })),
+      dns: { provider: "none", zone: "example.com", proxied: false, www: false },
+    });
+    expect(hasPublicAdminPorts(cidrGame)).toBe(true);
+    expect(cloudflareAccessAdminPortsOf(cidrGame)).toHaveLength(0);
+  });
+
+  it("refuses bare IP, plain HTTP scheme, or port in hostname", async () => {
+    for (const bad of [
+      "203.0.113.10",
+      "http://admin.example.com",
+      "https://admin.example.com",
+      "admin.example.com:8080",
+    ]) {
+      expect(
+        issuesOf(await webPlan({ adminPorts: [{ ...PAGE, public: { ...CIDRS, hostname: bad } }] })),
+        bad,
+      ).toEqual([expect.stringContaining("adminPorts.0.public.hostname:")]);
+    }
+  });
+
+  it("refuses no gate, both gates, HTTP Basic Auth, or empty lists", async () => {
+    expect(
+      issuesOf(
+        await webPlan({ adminPorts: [{ ...PAGE, public: { hostname: "admin.example.com" } }] }),
+      ),
+    ).toEqual([expect.stringContaining("must set either cloudflareAccess or allowedCidrs")]);
+
+    expect(
+      issuesOf(
+        await webPlan({
+          adminPorts: [{ ...PAGE, public: { ...ACCESS, allowedCidrs: CIDRS.allowedCidrs } }],
+        }),
+      ),
+    ).toContainEqual(expect.stringContaining("choose either cloudflareAccess or allowedCidrs"));
+
+    expect(
+      issuesOf(
+        await webPlan({
+          adminPorts: [
+            {
+              ...PAGE,
+              public: { hostname: "admin.example.com", basicAuth: { username: "admin" } },
+            },
+          ],
+        }),
+      ),
+    ).toContainEqual(expect.stringContaining("Unrecognized key"));
+
+    expect(
+      issuesOf(
+        await webPlan({
+          adminPorts: [{ ...PAGE, public: { hostname: "admin.example.com", allowedCidrs: [] } }],
+        }),
+      ),
+    ).toContainEqual(expect.stringContaining("adminPorts.0.public.allowedCidrs:"));
+
+    expect(
+      issuesOf(
+        await webPlan({
+          adminPorts: [
+            {
+              ...PAGE,
+              public: { hostname: "admin.example.com", cloudflareAccess: { allowedEmails: [] } },
+            },
+          ],
+        }),
+      ),
+    ).toContainEqual(
+      expect.stringContaining("adminPorts.0.public.cloudflareAccess.allowedEmails:"),
+    );
+  });
+
+  it.each(["0.0.0.0/0", "::/0", "10.0.0.0/0", "2001:db8::/0"])(
+    "refuses wildcard CIDR %s in allowedCidrs",
+    async (wildcard) => {
+      expect(
+        issuesOf(
+          await webPlan({
+            adminPorts: [
+              { ...PAGE, public: { hostname: "admin.example.com", allowedCidrs: [wildcard] } },
+            ],
+          }),
+        ),
+      ).toContainEqual(
+        `adminPorts.0.public.allowedCidrs.0: ${wildcard} opens the admin page to the whole internet; list only specific IPv4 (/16 to /32) or IPv6 (/32 to /128) CIDR ranges`,
+      );
+    },
+  );
+
+  it("refuses public without a domain in the plan", async () => {
+    expect(
+      issuesOf(
+        await webPlan({
+          dns: { provider: "none", proxied: false, www: false },
+          adminPorts: [{ ...PAGE, public: CIDRS }],
+        }),
+      ),
+    ).toContainEqual(expect.stringContaining("adminPorts.0.public: requires a domain"));
+
+    expect(issuesOf(await gamePlan("sdtdserver", { ...PAGE, public: CIDRS }))).toContainEqual(
+      expect.stringContaining("adminPorts.0.public: requires a domain"),
+    );
+  });
+
+  it("refuses hostname collisions with the app domain, www., another page, or add-ons", async () => {
+    const baseDns = {
+      provider: "cloudflare",
+      domain: "shop.example.com",
+      zone: "example.com",
+      proxied: false,
+      www: true,
+    };
+    expect(
+      issuesOf(
+        await webPlan({
+          dns: baseDns,
+          adminPorts: [{ ...PAGE, public: { ...CIDRS, hostname: "shop.example.com" } }],
+        }),
+      ),
+    ).toContainEqual(expect.stringContaining("must differ from the app's domain"));
+
+    expect(
+      issuesOf(
+        await webPlan({
+          dns: baseDns,
+          adminPorts: [{ ...PAGE, public: { ...CIDRS, hostname: "www.shop.example.com" } }],
+        }),
+      ),
+    ).toContainEqual(expect.stringContaining("must differ from the app's domain"));
+
+    expect(
+      issuesOf(
+        await webPlan({
+          dns: baseDns,
+          adminPorts: [
+            { ...PAGE, public: CIDRS },
+            { name: "other", port: 8081, public: CIDRS },
+          ],
+        }),
+      ),
+    ).toContainEqual(expect.stringContaining("already used by the admin page dashboard"));
+
+    const gitea = {
+      enabled: true,
+      version: "28.4.0",
+      hostname: "admin.example.com",
+      adminEmail: "ops@example.com",
+    };
+    expect(
+      issuesOf(
+        await webPlan({
+          dns: baseDns,
+          gitea,
+          adminPorts: [{ ...PAGE, public: CIDRS }],
+        }),
+      ),
+    ).toContainEqual(expect.stringContaining("must differ from gitea.hostname"));
+  });
+
+  it("enforces Cloudflare Access origin-bypass, zone, and Universal SSL rules", async () => {
+    // Non-Cloudflare DNS
+    expect(
+      issuesOf(
+        await webPlan({
+          dns: { provider: "none", domain: "shop.example.com", proxied: false, www: false },
+          adminPorts: [{ ...PAGE, public: ACCESS }],
+        }),
+      ),
+    ).toContainEqual(expect.stringContaining("adminPorts.0.public.cloudflareAccess:"));
+
+    // Cloudflare DNS-only (not proxied)
+    expect(
+      issuesOf(
+        await webPlan({
+          dns: {
+            provider: "cloudflare",
+            domain: "shop.example.com",
+            zone: "example.com",
+            proxied: false,
+            www: false,
+          },
+          adminPorts: [{ ...PAGE, public: ACCESS }],
+        }),
+      ),
+    ).toContainEqual(expect.stringContaining("adminPorts.0.public.cloudflareAccess:"));
+
+    // Cloudflare proxied with httpAllowedFrom: any (direct IP bypass!)
+    expect(
+      issuesOf(
+        await webPlan({
+          dns: {
+            provider: "cloudflare",
+            domain: "shop.example.com",
+            zone: "example.com",
+            proxied: true,
+            www: false,
+          },
+          security: { httpAllowedFrom: "any" },
+          adminPorts: [{ ...PAGE, public: ACCESS }],
+        }),
+      ),
+    ).toContainEqual(expect.stringContaining("security.httpAllowedFrom:"));
+
+    // Outside dns.zone
+    expect(
+      issuesOf(
+        await webPlan({
+          dns: {
+            provider: "cloudflare",
+            domain: "shop.example.com",
+            zone: "example.com",
+            proxied: true,
+            www: false,
+          },
+          security: { httpAllowedFrom: "edge" },
+          adminPorts: [{ ...PAGE, public: { ...ACCESS, hostname: "admin.other.net" } }],
+        }),
+      ),
+    ).toContainEqual(expect.stringContaining("must be inside example.com"));
+
+    // Deep subdomain not covered by Universal SSL
+    expect(
+      issuesOf(
+        await webPlan({
+          dns: {
+            provider: "cloudflare",
+            domain: "shop.example.com",
+            zone: "example.com",
+            proxied: true,
+            www: false,
+          },
+          security: { httpAllowedFrom: "edge" },
+          adminPorts: [{ ...PAGE, public: { ...ACCESS, hostname: "deep.admin.example.com" } }],
+        }),
+      ),
+    ).toContainEqual(expect.stringContaining("must be one level below example.com"));
+  });
+
+  it("refuses allowedCidrs in Cloudflare Tunnel mode or behind a dynamic-IP edge", async () => {
+    expect(
+      issuesOf(
+        await webPlan({
+          target: { provider: "own", mode: "vps-compose", arch: "amd64", access: "tunnel" },
+          dns: {
+            provider: "cloudflare",
+            domain: "shop.example.com",
+            zone: "example.com",
+            proxied: true,
+            www: false,
+          },
+          adminPorts: [{ ...PAGE, public: CIDRS }],
+        }),
+      ),
+    ).toContainEqual(expect.stringContaining("adminPorts.0.public.allowedCidrs:"));
+
+    expect(
+      issuesOf(
+        await webPlan({
+          dns: { provider: "bunny", domain: "shop.example.com", proxied: true, www: false },
+          adminPorts: [{ ...PAGE, public: CIDRS }],
+        }),
+      ),
+    ).toContainEqual(expect.stringContaining("adminPorts.0.public.allowedCidrs:"));
+  });
+
+  it("accepts cloudflareAccess in Cloudflare Tunnel mode without requiring httpAllowedFrom: edge", async () => {
+    const plan = DeployPlanSchema.parse(
+      await webPlan({
+        target: { provider: "own", mode: "vps-compose", arch: "amd64", access: "tunnel" },
+        dns: {
+          provider: "cloudflare",
+          domain: "shop.example.com",
+          zone: "example.com",
+          proxied: true,
+          www: false,
+        },
+        adminPorts: [{ ...PAGE, public: ACCESS }],
+      }),
+    );
+    expect(cloudflareAccessAdminPortsOf(plan)).toHaveLength(1);
+  });
+
+  it("refuses broad IPv4 (< /16) and IPv6 (< /32) CIDR ranges in allowedCidrs (L4)", async () => {
+    const baseDns = {
+      provider: "cloudflare" as const,
+      domain: "shop.example.com",
+      zone: "example.com",
+      proxied: false,
+      www: false,
+    };
+    // 0.0.0.0/1 + 128.0.0.0/1 together cover the whole IPv4 internet
+    const halfInternet = issuesOf(
+      await webPlan({
+        dns: baseDns,
+        adminPorts: [
+          {
+            ...PAGE,
+            public: { hostname: "admin.example.com", allowedCidrs: ["0.0.0.0/1", "128.0.0.0/1"] },
+          },
+        ],
+      }),
+    );
+    expect(halfInternet).toContainEqual(
+      expect.stringContaining("adminPorts.0.public.allowedCidrs.0: 0.0.0.0/1 is too broad"),
+    );
+    expect(halfInternet).toContainEqual(
+      expect.stringContaining("adminPorts.0.public.allowedCidrs.1: 128.0.0.0/1 is too broad"),
+    );
+
+    // IPv4 /8 and /15 refused; /16 accepted
+    expect(
+      issuesOf(
+        await webPlan({
+          dns: baseDns,
+          adminPorts: [
+            {
+              ...PAGE,
+              public: {
+                hostname: "admin.example.com",
+                allowedCidrs: ["10.0.0.0/8", "198.50.0.0/15"],
+              },
+            },
+          ],
+        }),
+      ),
+    ).toEqual([
+      expect.stringContaining("IPv4 ranges must be /16 or more specific"),
+      expect.stringContaining("IPv4 ranges must be /16 or more specific"),
+    ]);
+
+    // IPv6 /3 and /31 refused; /32 accepted
+    expect(
+      issuesOf(
+        await webPlan({
+          dns: baseDns,
+          adminPorts: [
+            {
+              ...PAGE,
+              public: {
+                hostname: "admin.example.com",
+                allowedCidrs: ["2000::/3", "2001:db8::/31"],
+              },
+            },
+          ],
+        }),
+      ),
+    ).toEqual([
+      expect.stringContaining("IPv6 ranges must be /32 or more specific"),
+      expect.stringContaining("IPv6 ranges must be /32 or more specific"),
+    ]);
+
+    const boundaryOk = DeployPlanSchema.parse(
+      await webPlan({
+        dns: baseDns,
+        adminPorts: [
+          {
+            ...PAGE,
+            public: {
+              hostname: "admin.example.com",
+              allowedCidrs: [
+                "198.51.0.0/16",
+                "2001:db8::/32",
+                "::ffff:192.0.2.0/120",
+                "::ffff:203.0.113.10/128",
+              ],
+            },
+          },
+        ],
+      }),
+    );
+    expect(publicAdminPortsOf(boundaryOk)).toHaveLength(1);
+
+    // Round-2 Nit 1: refuse IPv4-mapped IPv6 ranges broader than /112 (including ::ffff:0:0/96).
+    for (const bad of [
+      "::ffff:0:0/96",
+      "::ffff:0.0.0.0/96",
+      "0:0:0:0:0:ffff:0:0/96",
+      "::ffff:10.0.0.0/104",
+      "::FFFF:0:0/111",
+    ]) {
+      expect(
+        issuesOf(
+          await webPlan({
+            dns: baseDns,
+            adminPorts: [
+              { ...PAGE, public: { hostname: "admin.example.com", allowedCidrs: [bad] } },
+            ],
+          }),
+        ),
+        bad,
+      ).toContainEqual(expect.stringContaining("IPv4-mapped IPv6 range broader than IPv4 /16"));
+    }
+  });
+
+  it("refuses public admin pages in preview environments (L7)", async () => {
+    const issues = issuesOf(
+      await webPlan({
+        environment: {
+          name: "preview",
+          previews: {
+            domain: "preview.example.com",
+            max: 3,
+            ttlHours: 24,
+            cleanup: "on-close",
+          },
+        },
+        dns: {
+          provider: "cloudflare",
+          zone: "example.com",
+          proxied: true,
+          www: false,
+        },
+        security: { httpAllowedFrom: "edge" },
+        adminPorts: [{ ...PAGE, public: ACCESS }],
+      }),
+    );
+    expect(issues).toContainEqual(
+      expect.stringContaining("adminPorts.0.public: is refused in a preview environment"),
+    );
+  });
+
+  it("refuses public admin pages with Bunny, Gcore, dnssrv, or home mode (L2)", async () => {
+    for (const provider of ["bunny", "gcore", "dnssrv"] as const) {
+      const issues = issuesOf(
+        await webPlan({
+          dns: {
+            provider,
+            domain: "shop.example.com",
+            zone: "example.com",
+            proxied: false,
+            www: false,
+          },
+          adminPorts: [{ ...PAGE, public: CIDRS }],
+        }),
+      );
+      expect(issues).toContainEqual(
+        expect.stringContaining(`is not supported with dns.provider "${provider}" yet`),
+      );
+    }
+
+    const homeIssues = issuesOf(
+      await webPlan({
+        target: {
+          provider: "own",
+          mode: "vps-compose",
+          arch: "amd64",
+          access: "public",
+          home: { ipv4: true },
+        },
+        dns: {
+          provider: "cloudflare",
+          domain: "shop.example.com",
+          zone: "example.com",
+          proxied: true,
+          www: false,
+        },
+        security: { httpAllowedFrom: "edge" },
+        adminPorts: [{ ...PAGE, public: ACCESS }],
+      }),
+    );
+    expect(homeIssues).toContainEqual(
+      expect.stringContaining("cannot be used in home mode (target.home)"),
+    );
+  });
+
+  it("refuses a bare-metal LinuxGSM game server in Cloudflare Tunnel mode (L3)", async () => {
+    const plan = await gamePlan("sdtdserver", { ...PAGE, public: ACCESS });
+    const issues = issuesOf({
+      ...plan,
+      target: { provider: "own", mode: "vps-compose", arch: "amd64", access: "tunnel" },
+      dns: {
+        provider: "cloudflare",
+        zone: "example.com",
+        proxied: false,
+        www: false,
+      },
+    });
+    expect(issues).toContainEqual(
+      expect.stringContaining(
+        "adminPorts.0.public: cannot be used on a bare-metal LinuxGSM game server in Cloudflare Tunnel mode",
+      ),
+    );
   });
 });

@@ -54,17 +54,19 @@ Swarm stack in the environment you picked") with `target.swarm: true` in `opscre
   run once each and stay on one node, the one that keeps their data (see
   [Your data stays on its node](#your-data-stays-on-its-node)).
 - **Two overlay networks:** `edge`, with a way out to the internet, carries the app, its workers,
-  cron, companions and the way in (Caddy, the Cloudflare Tunnel's connector); `internal`, with no
-  way out, carries the backing services and the services that talk to them. Plain containers
-  can't join either one. What crosses them from one node to another is
+  cron, companions and the way in (Caddy, Nginx or OpenLiteSpeed, and the Cloudflare Tunnel's
+  connector); `internal`, with no way out, carries the backing services and the services that talk
+  to them. Plain containers can't join either one. What crosses them from one node to another is
   [not encrypted unless you turn that on](#encrypting-the-traffic-between-the-nodes).
 - **Every service has a memory limit and a restart policy,** as on a single Docker host.
-- **No secret in the stack file.** The values are only in the stack's environment in Portainer;
-  the stack file names them as `${VARIABLE}`. OpsCrew refuses to deploy a stack whose variable has
-  no value, so a missing value never becomes an empty password.
+- **No secret in the stack file.** The values are only in the stack's environment in Portainer (or
+  streamed on stdin over SSH on your own Swarm); the stack file names them as `${VARIABLE}`.
+  OpsCrew refuses to deploy a stack whose variable has no value, so a missing value never becomes an
+  empty password.
 - **How visitors reach the app** is one of the same three [web modes](portainer-target.md#how-visitors-reach-your-app):
-  the Cloudflare Tunnel, your own reverse proxy, or Caddy on ports 80 and 443. With your proxy or
-  Caddy, Swarm publishes the port on every node of the Swarm.
+  the Cloudflare Tunnel, your own reverse proxy, or direct HTTPS on ports 80 and 443 with Caddy
+  (default), Nginx, or OpenLiteSpeed (`target.edge`). With your proxy or direct HTTPS, Swarm
+  publishes the port on every node of the Swarm.
 - **The updater or webhook connector** (how new versions reach Portainer) runs as its own small
   stack on the manager, where it reaches Portainer.
 
@@ -79,33 +81,165 @@ that names every feature it can't carry and what to change. For each one:
 | A release command (`app.releaseCommand`) on a Swarm in your Portainer, when GitHub can't reach the app's site: it has no domain, or no web process | Give the app a domain that answers on the internet (`npx opscrew interview`), or run the migrations in the app's start command and remove `app.releaseCommand` from `opscrew/plan.yaml`. Your own Swarm over SSH has no such limit. |
 | A service that needs a kernel setting on the host (OpenSearch and Elasticsearch need `vm.max_map_count = 262144`), which OpsCrew never sets on a Swarm's nodes | Use a hosted one, or turn the service off in the plan and run it yourself. |
 | Extra servers (`servers`), and so a database's replica on one: a Swarm's nodes are its own | Remove `servers`, and what is placed on them, from `opscrew/plan.yaml`. |
-| HTTP Basic Auth (`security.basicAuth`) | Protect the app another way, then remove `security.basicAuth` from the plan. |
-| Cloudflare origin TLS between Cloudflare and the stack's Caddy | Serve the app through the Cloudflare Tunnel instead (`npx opscrew interview`). |
-| Snapshots (`deploy.snapshots`, `snapshots`) | Back the data up yourself (see [Backups](#backups)), set `deploy.snapshots: false` and remove `snapshots` from the plan. `npx opscrew design` already does this for a Swarm. |
+| Cloudflare origin TLS between Cloudflare and the stack's Caddy (`target.edge: caddy`) | Serve the app through the Cloudflare Tunnel (`npx opscrew interview`), or switch `target.edge` to `nginx` or `openlitespeed` (both support tmpfs Origin Certificates). |
+| Stop-requiring scheduled snapshots (`snapshots.schedule.stop`, `deploy.snapshotStop`, SQLite, `storage.files`, or `storage.volumes[].snapshot: "stopped"`) or manual `snapshot` / `restore` commands on a Portainer Swarm | Use scheduled online database/cache snapshots on Portainer Swarm (see [Backups](#backups)), or run stop-based and manual snapshots on your own Swarm over SSH or a standalone Docker host. |
 | An app variable named as one that OpsCrew sets itself in the same container: `OPSCREW_RUN`, `OPSCREW_RELEASE`, or one the app's image works with (such as `OPSCREW_PHP_WORKERS`) | Rename it in the app and in the plan's `app.env`. Any other name works, also one that starts with `OPSCREW_` or `COMPOSE_` ([how it is kept](#variables-named-like-opscrews-own)). |
 | An image that isn't a GitHub Container Registry image pinned by its digest (`ghcr.io/<owner>/<repo>@sha256:…`) | Use the digest the deploy workflow pushed; its build job reports it. |
 | `app.single: true` with a stop time above 55 seconds (`deploy.drainSeconds` above 50 for most runtimes, above 45 for Elixir) | Docker Swarm waits at most a minute for the old task to stop, and starts that timer before the node begins stopping the container; lower `deploy.drainSeconds` in `opscrew/plan.yaml` so the stop time stays at 55 seconds or less, or remove `app.single`. Note that the first deploy after lowering `deploy.drainSeconds` still stops the running container with its previous stop time. |
-| Public ports, the app's (`app.publicPorts`) or a companion's (`publicPorts`), such as a game's | Remove them if the app works without them. OpsCrew doesn't open ports on a Swarm yet; an app that needs them goes on a server without Swarm. |
-| A companion's folders in memory (`tmpfs`), which `docker stack deploy` ignores | Remove `tmpfs`, and `readOnlyRoot` with it when the companion writes there. |
-| A Cloudflare Access login in front of the app (`security.cloudflareAccess`) | Protect the app another way, then remove `security.cloudflareAccess` from the plan. |
-| SSH from some addresses only (`security.sshAllowedCidrs`) | Limit SSH in the nodes' own firewall, then remove the setting: OpsCrew changes no firewall of a Swarm's nodes. |
-| Portainer, Gitea, Headscale, Beszel, Grafana Cloud or self-hosted monitoring as an add-on | Turn it off in the plan (`enabled: false`). |
-| A private network (`network`), automatic scaling, a canary or another part of `scaling`, or a game server's settings (`gameServer`) | Remove it from the plan. |
-| Previews of pull requests (`environment.previews`) | Add the preview environment on a server outside the Swarm. |
-| Another web server than Caddy in front of the app (`target.edge`) | Set `target.edge: caddy`. |
-| On your own Swarm over SSH: a storage bucket that OpsCrew creates (`storage.objectStorage`) | Create the bucket yourself, list its settings in `app.env`, and remove `storage.objectStorage`. |
-| On your own Swarm over SSH: a tag for each deploy (`cicd.deployTags`) | Set `cicd.deployTags.enabled: false`. |
+| Public ports, the app's (`app.publicPorts`) or a companion's (`publicPorts`), such as a game's | Remove them if the app works without them. OpsCrew doesn't open custom public ports on a Swarm yet; an app that needs them goes on a server without Swarm. |
+| SSH from some addresses only (`security.sshAllowedCidrs`) or home-server dynamic DNS (`target.home`) | Limit SSH and router forwards in the nodes' own firewall, then remove the setting: OpsCrew changes no firewall of a Swarm's nodes. |
+| A private network (`network`) | Remove `network` from `opscrew/plan.yaml`: a Docker Swarm already provides private overlay networks across all its nodes. Set `target.overlayEncrypted: true` if you want IPsec encryption between nodes. |
+| Automatic scaling, a canary or another part of `scaling`, or a game server's settings (`gameServer`) | Remove it from the plan. |
+| The Portainer add-on (`portainer`) on a Portainer Swarm (`target.provider: portainer`) | Turn `portainer.enabled: false` in the plan: the app already runs inside your existing Portainer. On your own Swarm over SSH, the Portainer add-on works as its own `opscrew-portainer` stack. |
+| Previews of pull requests (`environment.previews`) on a Portainer Swarm | Portainer's stack webhook can only redeploy one pre-existing stack, and creating per-PR stacks from CI would put `PORTAINER_API_KEY` in GitHub Actions, which ADR 0026 forbids (tracked for follow-up work in `T11327`). Run pull-request previews on **your own Docker Swarm over SSH** ([below](#pull-request-previews-on-your-own-swarm)) or on a server outside Portainer. |
 
 Then run the command again. If the app needs one of these as it is, deploy it to a server or a
 Docker host without Swarm.
 
-**On your own Swarm over SSH, OpsCrew sets up nothing at Cloudflare and no firewall.** Point the
-domain at the Swarm yourself; the plan's DNS records and Cloudflare firewall rules
-(`security.wafCustomRules`, `security.probeRule`, `security.wordpressXmlrpc`) aren't made there, and
-`security.httpAllowedFrom` limits nobody.
+**On your own Swarm over SSH, OpsCrew changes no node firewall and creates no DNS records.** Point
+the domain at the Swarm yourself; Cloudflare WAF rules (`security.wafCustomRules`,
+`security.probeRule`, `security.wordpressXmlrpc`) aren't made there, and `security.httpAllowedFrom`
+limits nobody. When you turn on Cloudflare Access (`security.cloudflareAccess`) or OpsCrew-created
+object storage buckets (`storage.objectStorage`), `npx opscrew provision` manages those resources
+for you through its hash-bound infrastructure plan.
 
 Each refusal above comes before anything changes: `npx opscrew design` checks the plan before it
-writes it, and `npx opscrew provision` before its first call to Cloudflare or Portainer.
+writes it, and `npx opscrew provision` before its first call to Cloudflare, Portainer, or SSH.
+
+## Companion memory folders, Basic Auth, Cloudflare Access, buckets and deploy tags
+
+- **Companion in-memory folders (`companions[].tmpfs`):** `docker stack deploy` silently ignores a
+  Compose service's top-level `tmpfs:` key, so OpsCrew renders every entry in `companions[].tmpfs`
+  as a long-syntax `{ type: "tmpfs", target: "<path>" }` volume mount. Memory written to tmpfs
+  counts toward that companion's `memoryMb` cgroup limit.
+- **HTTP Basic Auth (`security.basicAuth`):** works on both your own Swarm and a Portainer Swarm
+  with Caddy, Nginx, or OpenLiteSpeed. OpsCrew passes `OPSCREW_BASIC_AUTH` (`<user>:<bcrypt>`) via
+  the stack's environment in Portainer or on stdin over SSH on your own Swarm — never inside Swarm
+  `configs:`. At container startup, the web server validates the variable, renders its auth include
+  into an in-memory `/run/opscrew-auth` tmpfs mount, and unsets `OPSCREW_BASIC_AUTH` before serving
+  traffic. Both `app.healthPath` and `/.well-known/opscrew-version` stay unauthenticated so health
+  checks and staged deploys keep working.
+- **Cloudflare Access (`security.cloudflareAccess`):** works on both your own Swarm and a Portainer
+  Swarm. OpsCrew creates the Cloudflare Access application for your app's hostnames and keeps
+  `/.well-known/opscrew-version` (and `app.healthPath`) open for deploy checks and uptime probes.
+  On your own Swarm in `public` access mode, OpsCrew does not edit node firewalls, so restrict ports
+  80 and 443 to Cloudflare's IP ranges on your nodes (or switch to Cloudflare Tunnel mode) to
+  prevent bypassing Access by connecting directly to your Swarm's IP.
+- **OpsCrew-created storage buckets on your own Swarm (`storage.objectStorage`):** `opscrew provision`
+  runs the same hash-bound storage plan as on other targets, streams the derived S3 credentials into
+  the stack over stdin, and tears them down cleanly on `opscrew destroy` (preserving bucket data
+  unless explicitly deleted).
+- **Deploy tags on your own Swarm (`cicd.deployTags`):** because GitHub Actions only builds
+  `opscrew-<env>.next` and never deploys to your own Swarm, `opscrew provision` creates the
+  annotated Git deploy tag via the GitHub API immediately after it confirms the new digest is
+  running and healthy on the Swarm.
+
+## Pull-request previews on your own Swarm
+
+Your own Docker Swarm over SSH supports `environment.previews` (ADR 0026). Each pull request deploys
+as its own isolated Swarm stack named `opscrew-<app>-pr-<N>` (`replicas: 1`, `dataNodeId`-pinned
+stateful preview services, isolated `edge`/`internal` overlay networks):
+
+- **Target-enforced bounds (no raw Docker credentials in CI):** `opscrew provision` installs a
+  dedicated forced-command SSH key (`restrict,command="/usr/local/libexec/opscrew-swarm-preview <app>"`)
+  and a SHA-256 hashed preview recipe on the preview Swarm manager through a hash-bound host plan
+  (installed as root using `sudo -n` / root login, with `authorized_keys` installed for the
+  recorded SSH login user via `getent` + symlink checks).
+- **Per-app preview edge stack and routing:** `opscrew provision` deploys a dedicated
+  `opscrew-<app>-preview-edge` stack (Caddy pinned to `dataNodeId` with `admin localhost:2019`,
+  joined to the `opscrew-<app>-preview-edge` overlay network, mounting the preview `sites/` folder
+  and optional Cloudflare Origin CA cert or `cloudflared` tunnel connector) and manages wildcard DNS
+  (`*.<preview-domain>`) or the Cloudflare Tunnel route when Cloudflare credentials are configured.
+  The forced command reloads the preview edge Caddy via `http://127.0.0.1:2019/load` (with
+  `docker service update --force` fallback) on every `up` and `down` — failing `up` if the edge
+  cannot reload — cleans up preview named volumes when stacks are removed, and `opscrew destroy`
+  tears down both the preview edge stack and its overlay network.
+- **Strict input validation and bounds:** the forced command renders the preview stack itself from
+  the approved recipe, parses env files safely without shell sourcing (unescaping double-quoted
+  dotenv escapes losslessly), enforces `MEMORY_CAP_MB` against the stack's service limits, and
+  accepts **only** a pull request number and a digest-pinned image reference. Stack files, flags,
+  paths, tags, out-of-prefix stack names, tampered recipes, and requests exceeding the configured
+  preview cap are refused on the target, and production stacks are never touched.
+- **Why Portainer Swarm stays refused for now:** Portainer's stack webhook only redeploys one
+  pre-existing stack, and creating per-PR stacks from GitHub Actions would require exposing
+  `PORTAINER_API_KEY` to CI, which ADR 0026 and OpsCrew's safety model forbid. Previews on a
+  Portainer Swarm are deferred to follow-up work (`T11327`).
+
+## Add-ons and monitoring on a Swarm
+
+Self-hosted monitoring (`observability.monitoring`), Beszel (`observability.beszel`), Grafana Cloud
+(`observability.grafanaCloud`), Gitea (`gitea`), Headscale (`headscale`), and — on your own Swarm
+only — Portainer (`portainer`) each deploy as a **dedicated Swarm stack** (`opscrew-<addon>`),
+separate from your app stack so add-on updates never restart your app:
+
+- **Global monitoring agents with Swarm configs and no `network_mode: host`:** Grafana Alloy and
+  the Beszel agent run with `deploy.mode: global`, constrained to `node.platform.os == linux`, with
+  read-only `/proc` and `/sys` bind mounts and no `network_mode: host` (which `docker stack deploy`
+  does not support). On your own Swarm, agent and proxy configs are distributed to worker nodes via
+  content-hashed top-level Swarm `configs:` (never relative host bind mounts). Outbound-pushing
+  agents (`grafana-cloud` Alloy and external-hub `beszel` agent) join a non-internal `egress`
+  overlay network so they can reach external endpoints while `docker-proxy` stays internal-only.
+- **Never a raw Docker socket — allowlist proxy only:** no monitoring or add-on service mounts
+  `/var/run/docker.sock`, not even `:ro`. Monitoring agents read Docker strictly through a
+  dedicated read-only allowlist proxy (`docker-proxy`) publishing zero ports. On your own Swarm,
+  `opscrew-portainer` uses its own Swarm-management allowlist `docker-proxy` permitting only the
+  Docker endpoints Portainer needs (`/services`, `/nodes`, `/tasks`, `/images`, `/volumes`,
+  `/containers`, `/networks`, `/swarm`, `/configs`, `/secrets`, `/_ping`, `/version`, `/info`,
+  `/events`) and returning `403` for everything else.
+- **Pinned stateful hubs bound to loopback only (`127.0.0.1`):** no Swarm add-on UI publishes a
+  `0.0.0.0` host port via Swarm `ports:`. Every stateful hub and UI runs with `replicas: 1`,
+  `order: stop-first`, pinned to `dataNodeId`, and binds **strictly to `127.0.0.1`** on the data
+  node using Swarm's `host` network (or, for overlay-attached hubs like Grafana and Beszel, a
+  `dataNodeId`-pinned loopback Caddy bridge) on distinct ports so multiple add-ons never collide:
+  - Grafana (`opscrew-monitoring`): `127.0.0.1:3000`
+  - Gitea (`opscrew-gitea`): `127.0.0.1:3001` (with `GITEA__service__DISABLE_REGISTRATION` carried
+    from `gitea.disableRegistration`, defaulting to `true`). When `gitea.ssh.enabled` is true on
+    Swarm, Gitea's built-in SSH server also binds loopback-only (`SSH_LISTEN_HOST=127.0.0.1`), so
+    reach it over an SSH tunnel or reverse proxy on the data node.
+  - Headscale (`opscrew-headscale`): plain HTTP on `127.0.0.1:8080` (`server_url: https://<hostname>`,
+    `tls_cert_path: ""`) — put a TLS-terminating reverse proxy in front of `127.0.0.1:8080` for
+    `<hostname>`
+  - Beszel hub (`opscrew-beszel`): `127.0.0.1:8090`
+  - Portainer CE (`opscrew-portainer`, Own Swarm only): `127.0.0.1:9443` (HTTPS only,
+    `--http-disabled`)
+  Access add-on UIs over SSH port-forwarding (`ssh -L 3000:127.0.0.1:3000 <data-node>`) or through
+  a reverse proxy / Cloudflare Tunnel on the data node. If you ever publish an add-on port
+  externally, lock it down in `DOCKER-USER` or your host firewall.
+- **Managed secrets and fail-closed env validation:** add-on credentials (`OPSCREW_GRAFANA_PASSWORD`,
+  `GITEA_SECRET_KEY`, Beszel hub/agent secrets, `GRAFANA_API_KEY`) are generated or loaded from
+  OpsCrew's local `0600` secret store (redacted from all output) and validated **before** deploying
+  the app stack or mutating the Swarm; if any required variable is missing or empty, OpsCrew
+  refuses before changing anything.
+- **Shared across multiple apps, managed markers, and in-place updates:** every OpsCrew-managed
+  add-on service carries `dev.opscrew.addon-stack=<addon>` and `dev.opscrew.addon-spec-sha256`
+  labels, so OpsCrew never mistakes a user's app stack (such as an app named `monitoring`) for an
+  add-on. A second app reuses an unchanged add-on stack as-is, and updates pins, memory limits, or
+  configs in place when the spec hash changes. Turning an add-on off or destroying an app removes
+  the add-on stack only when no other app stack on the Swarm still carries
+  `dev.opscrew.addon.<addon>`; otherwise the stack stays and the plan names the apps still using it.
+- **Portainer Swarm permissions note:** add-on stacks that mount host paths (`/proc`, `/sys`, or the
+  allowlist proxy's Docker socket) require a Portainer Admin API token or Portainer's
+  `AllowBindMountsForRegularUsers` setting enabled on the environment.
+
+## Nginx and OpenLiteSpeed web servers (`target.edge`)
+
+Both your own Swarm and a Portainer Swarm support `target.edge: nginx` and
+`target.edge: openlitespeed` in addition to the default `caddy`:
+
+- **Nginx (`target.edge: nginx`):** renders a dedicated unprivileged Nginx edge service on the
+  `edge` overlay network with `resolver 127.0.0.11 valid=10s ipv6=off;` and dynamic variable-based
+  `proxy_pass` to `app:<port>` so recreated Swarm service VIPs never get stuck in cache. Honors
+  `app.maxBodyMb`, serves `/.well-known/opscrew-version` from `${VERSION_VOLUME}:ro` without Basic
+  Auth, and renders HTTP Basic Auth into `/run/opscrew-auth` tmpfs when enabled.
+- **OpenLiteSpeed (`target.edge: openlitespeed`):** renders OpenLiteSpeed with ADR 0031's PID-1
+  wrapper and `init: true`, page cache off (`enableCache 0`, `enablePrivateCache 0`), web admin
+  console disabled, tmpfs HTTP Basic Auth support, and `/.well-known/opscrew-version` served without
+  Basic Auth.
+- **TLS modes for both:** both Nginx and OpenLiteSpeed support Cloudflare Tunnel
+  (`web.mode: tunnel`), Cloudflare Origin Certificates decoded from `OPSCREW_ORIGIN_TLS` into
+  `/run/opscrew-tls` tmpfs at startup (never stored in Swarm `configs:`), and direct HTTPS using a
+  `dataNodeId`-pinned `certbot` webroot renewal sidecar (`replicas: 1`, `stop-first`) that signals
+  graceful reloads.
 
 ## Several copies of the web app
 

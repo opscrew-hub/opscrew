@@ -10,7 +10,6 @@ import {
   onOneServer,
 } from "@opscrew/plan-schema";
 import { z } from "zod";
-import { refuseOnOwnSwarm, SWARM_SHOWS } from "../own/swarm";
 
 /**
  * The phase add-on audits and approvals name: an add-on changes the deployment as provision does.
@@ -46,22 +45,23 @@ export function addonEnabled(plan: DeployPlan, kind: AddonKind): boolean {
 }
 
 /**
- * Stops unless the app runs on a server OpsCrew deploys to (a cloud server or the user's own):
- * the add-ons run there only. The stop says why, and what the target offers instead.
+ * Stops unless the app runs on a server OpsCrew deploys to (a cloud server, your own server or
+ * Own Swarm, or Portainer Swarm): standalone Portainer, localhost, and serverless targets do not
+ * run OpsCrew add-ons. The stop says why, and what the target offers instead.
  */
 export function requireServerTarget(plan: DeployPlan, kind: AddonKind, command: string): void {
   const provider = plan.target.provider;
-  refuseOnOwnSwarm(plan, `add ${ADDON_NAMES[kind]}`, SWARM_SHOWS);
   if (onOneServer(provider)) return;
+  if (provider === "portainer" && plan.target.swarm === true) return;
   const where =
     provider === "portainer"
-      ? "in your Portainer, where OpsCrew does not add containers of its own in this version"
+      ? "in your Portainer (standalone Docker without Swarm), where OpsCrew does not add containers of its own in this version"
       : provider === "localhost"
         ? "on this computer, which needs no monitoring add-on"
         : "on a host without a server of its own";
   throw new OpsCrewError(
     "PHASE_PRECONDITION",
-    `${ADDON_NAMES[kind]} runs only on a server OpsCrew deploys to (a cloud server or your own), and this app runs ${where}, so \`${command}\` changes nothing.`,
+    `${ADDON_NAMES[kind]} runs only on a server OpsCrew deploys to (a cloud server, your own server/Swarm, or Portainer Swarm), and this app runs ${where}, so \`${command}\` changes nothing.`,
     {
       hint: "`opscrew logs` shows the app's log lines and `opscrew status` its figures on every target.",
     },

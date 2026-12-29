@@ -207,6 +207,25 @@ describe("shareableHost", () => {
     expect(server.plan.app.name).toBe("shop-dev");
   });
 
+  it("allows a non-prod public Own Swarm host while refusing Own Swarm tunnel hosts (T11312)", async () => {
+    const { deps, host } = await sharedPreviewProject({ own: true });
+    const ownSwarmDev = DeployPlanSchema.parse({
+      ...hostTestPlan({ own: true }),
+      deploy: { ...hostTestPlan({ own: true }).deploy, snapshots: false },
+      target: { ...hostTestPlan({ own: true }).target, swarm: true },
+    });
+    await writeArtifact("plan", host.files.plan, ownSwarmDev);
+    const server = await shareableHost(deps, HOST_ENV, check);
+    expect(server.host).toBe(HOST_ENV);
+
+    const tunnelSwarmDev = DeployPlanSchema.parse({
+      ...ownSwarmDev,
+      target: { ...ownSwarmDev.target, access: "tunnel" },
+    });
+    const refused = await hostRefusal(tunnelSwarmDev);
+    expect(refused.message).toContain("served through a Cloudflare Tunnel and takes no public SSH");
+  });
+
   it.each([
     ["prod", undefined, "prod", "Previews never run on prod's server"],
     [
@@ -227,6 +246,16 @@ describe("shareableHost", () => {
       "dev is a preview environment",
     ],
     ["Portainer", portainerPlan({ deployed: true }), HOST_ENV, "dev runs in your Portainer"],
+    [
+      "Portainer Swarm",
+      DeployPlanSchema.parse({
+        ...portainerPlan({ deployed: true }),
+        deploy: { ...portainerPlan({ deployed: true }).deploy, snapshots: false },
+        target: { ...portainerPlan({ deployed: true }).target, swarm: true },
+      }),
+      HOST_ENV,
+      "dev runs on a Portainer Swarm: previews of pull requests (environment.previews) on a Portainer Swarm",
+    ],
     ["this computer", localPlan(), HOST_ENV, "dev runs on this computer"],
     ["a site", sitePlan(), HOST_ENV, "dev is a site without a server of its own"],
     [

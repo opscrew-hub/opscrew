@@ -12,6 +12,14 @@ export const EDGE_DIR = "/srv/edge";
  * name.
  */
 export const EDGE_PROJECT = "opscrew-edge";
+/**
+ * Dedicated fixed-subnet Docker bridge network joined ONLY by the front edge proxy (Caddy, nginx,
+ * or OpenLiteSpeed) when a native LinuxGSM game serves a public admin page (feature 120 wave 2,
+ * B2). Matches `EDGE_HOST_NETWORK` / `EDGE_HOST_SUBNET` / `EDGE_HOST_GATEWAY` in `@opscrew/iac-templates`.
+ */
+export const EDGE_HOST_NETWORK = "opscrew-edge-host";
+export const EDGE_HOST_SUBNET = "172.30.254.0/28";
+export const EDGE_HOST_GATEWAY = "172.30.254.1";
 
 /**
  * Reloads the edge's Caddy through its admin API, run in its container (`CADDY_RELOAD` in
@@ -908,6 +916,13 @@ export const UFW_NETWORK_SSH_COMMENT = "opscrew-network-ssh";
 export const UFW_NETWORK_LOCAL_COMMENT = "opscrew-network-local";
 /** A device's rule to an admin page of a game that runs without Docker (feature 120). */
 export const UFW_ADMIN_PAGE_COMMENT = "opscrew-admin-page";
+/** Edge-bridge rule to a native game's public admin page (feature 120 wave 2): only `opscrew-edge-host`, never the internet. */
+export const UFW_ADMIN_EDGE_COMMENT_PREFIX = "opscrew-admin-edge-";
+
+/** ufw comment marking edge-bridge rules for a native game app's public admin pages. */
+export function adminEdgeUfwComment(app: string): string {
+  return `${UFW_ADMIN_EDGE_COMMENT_PREFIX}${app}`;
+}
 
 /** Web rules OpsCrew opens in public mode (HTTP, HTTPS and HTTP/3). */
 export const WEB_RULES = ["80/tcp", "443/tcp", "443/udp"] as const;

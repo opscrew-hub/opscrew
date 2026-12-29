@@ -475,7 +475,9 @@ describe("installing it", () => {
       const failed = await provision(off, keys, { fail: (id) => id.startsWith("web-2:") });
       expect(failed.error).toBeUndefined();
       expect(failed.trail).toEqual(["app: remove autoscale", "w-2: remove copy-control"]);
-      expect(failed.said).toContain('Server "web-2" may still accept the autoscaling controller');
+      expect(failed.said).toContain(
+        'Server "web-2" may still accept the scaling/rollback controller',
+      );
       expect(failed.said).toContain("`opscrew provision` tries again at its next run.");
       const silent = await provision(off, { ...keys, "web-2": "silent" });
       expect(silent.trail).toEqual(failed.trail);

@@ -49,6 +49,7 @@ import {
   nativeLocalServices,
   nativeRemoteServices,
   onSwarm,
+  portainerSwarmBindMountWarning,
   type RubyBuiltApp,
   serviceSpec,
   swarmOverlayEncrypted,
@@ -3347,11 +3348,13 @@ async function design(
     await commandFlags(paths.root, name, paths.app),
   ).map(say);
   for (const line of snapshotLines) reporter.info(line);
+  const bindMountWarning = portainerSwarmBindMountWarning(plan);
   for (const warning of [
     ...swarmEncryptionWarnings(plan),
     ...swarmCopiesWarnings(plan),
     ...swarmCompanionTmpfsWarnings(plan),
     ...swarmCloudflareAccessWarnings(plan),
+    ...(bindMountWarning === undefined ? [] : [bindMountWarning]),
   ]) {
     warn(warning);
   }

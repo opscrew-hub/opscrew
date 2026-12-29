@@ -71,7 +71,7 @@ const under = (at: string, names: string) => names.split(" ").map((name) => `${a
 
 /** `renderSwarmStack` reads it, proven below. */
 const RENDERED = [
-  ...under("app", "name port healthPath single replicas releaseCommand dependsOn capAdd"),
+  ...under("app", "name port healthPath single replicas releaseCommand dependsOn capAdd maxBodyMb"),
   "app.memoryMb",
   ...under("app.healthCheck", "kind command startPeriodSeconds"),
   ...under("app.env[]", "name buildArg buildSecret"),
@@ -92,7 +92,7 @@ const RENDERED = [
   "companions[].healthCheck.startPeriodSeconds",
   ...under("dns", "domain www"),
   "security.basicAuth.realm",
-  ...under("target", "provider swarm overlayEncrypted access caddyMemoryMb web.mode web.port"),
+  ...under("target", "provider swarm overlayEncrypted access edge caddyMemoryMb web.mode web.port"),
   "environment.name",
 ];
 
@@ -112,17 +112,9 @@ const REFUSED = [
   "security.sshAllowedCidrs",
   "scaling.**",
   "network.**",
-  "portainer.**",
-  "gitea.**",
-  "headscale.**",
-  "observability.beszel.**",
-  "observability.grafanaCloud.**",
-  "observability.monitoring.**",
   "gameServer.runtime",
   "gameServer.linuxgsm.**",
   "gameServer.agent.**",
-  "environment.previews.**",
-  "target.edge",
 ];
 
 /** Refused by the plan's schema on a Swarm, or without a meaning once {@link REFUSED} is out. */
@@ -139,8 +131,6 @@ const REFUSED_BY_SCHEMA = [
   "services[].server",
   "services[].replica.**",
   ...under("services[].variables", "replicaUrl replicaHost replicaPort"),
-  // nginx's alone (`target.edge`): Caddy has no limit.
-  "app.maxBodyMb",
   // Feature 116: needs a self-hosted runner deploy job; refused by schema on Swarms.
   "environment.encryptedEnvFile",
 ];
@@ -189,6 +179,15 @@ const COMMANDS = [
   "storage.objectStorage.**",
   // Own Swarm creates annotated deploy tags via GitHub API after waitSwarmHealthy succeeds (FR-11317).
   ...under("cicd.deployTags", "enabled release"),
+  // Own Swarm supports pull-request previews via forced-command helper (FR-11314); stays refused on Portainer Swarm.
+  "environment.previews.**",
+  // Dedicated Swarm add-on stacks (`opscrew-<addon>`) with global agents & allowlist proxies (FR-11318); portainer stays refused on Portainer Swarm.
+  "portainer.**",
+  "gitea.**",
+  "headscale.**",
+  "observability.beszel.**",
+  "observability.grafanaCloud.**",
+  "observability.monitoring.**",
   // Not set up on the user's own Swarm yet: provision and the guide say so.
   ...under("observability.check", "enabled intervalMinutes webhook credentials runner"),
 ];
@@ -334,6 +333,12 @@ describe("the fields of a plan on a Docker Swarm (#670)", () => {
       }),
     );
     render(portainer());
+    render(
+      own({
+        target: { ...OWN, edge: "nginx" },
+        app: { ...base.app, maxBodyMb: 20 },
+      }),
+    );
     const { port: _port, healthPath: _path, ...app } = base.app;
     render(
       own({
@@ -387,22 +392,27 @@ describe("the fields of a plan on a Docker Swarm (#670)", () => {
       [{ servers: [{ name: "data" }] }, /extra servers \(servers\)/],
       [{ scaling: { canary: { enabled: true } } }, /scaling\.canary/],
       [{ scaling: { crashLoopRollback: {} } }, /scaling\.crashLoopRollback/],
-      [{ network: {} }, /a private network \(network\)/],
-      [{ portainer: { enabled: true } }, /Portainer \(portainer\)/],
-      [{ gitea: { enabled: true } }, /Gitea \(gitea\)/],
-      [{ headscale: { enabled: true } }, /Headscale \(headscale\)/],
-      [{ observability: { beszel: { enabled: true } } }, /Beszel \(observability\.beszel\)/],
       [
-        { observability: { grafanaCloud: { enabled: true }, monitoring: { enabled: true } } },
-        /Grafana Cloud \(observability\.grafanaCloud\) and self-hosted monitoring \(observability\.monitoring\)/,
+        { network: {} },
+        /a private network \(network\): a Docker Swarm already provides private overlay networks across all its nodes[\s\S]*target\.overlayEncrypted: true/,
       ],
       [{ gameServer: { agent: { enabled: true } } }, /a game server's settings \(gameServer\)/],
       [{ gameServer: { runtime: "linuxgsm", linuxgsm: {} } }, /\(gameServer\)/],
-      [{ environment: { name: "preview", previews: {} } }, /previews of pull requests/],
     ];
     const security: [Record<string, unknown>, RegExp][] = [
       [{ sshAllowedCidrs: ["203.0.113.4/32"] }, /\(security\.sshAllowedCidrs\)/],
     ];
+    // target.home is refused by the plan schema itself on Swarm.
+    expect(() =>
+      DeployPlanSchema.parse({
+        ...own(),
+        target: {
+          ...OWN,
+          access: "home",
+          home: { provider: "cloudflare", intervalMinutes: 5 },
+        },
+      }),
+    ).toThrow();
     for (const plan of [own(), portainer()]) {
       for (const [more, named] of fields) {
         expect(refusal({ ...plan, ...more } as DeployPlan)).toMatch(named);
@@ -422,7 +432,7 @@ describe("the fields of a plan on a Docker Swarm (#670)", () => {
     }
   });
 
-  it("allows storage.objectStorage and cicd.deployTags on Own Swarm while keeping non-Caddy edge refused (T11311)", () => {
+  it("allows storage.objectStorage, cicd.deployTags, and non-Caddy edge servers on Swarm (T11311, T11314)", () => {
     const allowed: Record<string, unknown>[] = [
       { storage: { objectStorage: { provider: "r2", bucket: "shop-files" } } },
       { cicd: { ...own().cicd, deployTags: { enabled: true } } },
@@ -431,7 +441,47 @@ describe("the fields of a plan on a Docker Swarm (#670)", () => {
       expect(refusal({ ...own(), ...more } as DeployPlan)).toBe("");
       expect(refusal({ ...portainer(), ...more } as DeployPlan)).toBe("");
     }
-    const nginx = { ...own(), target: { ...OWN, edge: "nginx" } } as DeployPlan;
-    expect(refusal(nginx)).toMatch(/the web server nginx \(target\.edge\) in front of the app/);
+    for (const edge of ["nginx", "openlitespeed"] as const) {
+      expect(refusal({ ...own(), target: { ...OWN, edge } } as DeployPlan)).toBe("");
+      expect(
+        refusal({ ...portainer(), target: { ...portainer().target, edge } } as DeployPlan),
+      ).toBe("");
+    }
+  });
+
+  it("allows environment.previews on Own Swarm and refuses it on Portainer Swarm explaining why and what to use instead (T11312)", () => {
+    const previews = {
+      environment: {
+        name: "preview",
+        previews: { cap: 3, lifetimeDays: 7, domain: "preview.example.com", seed: null },
+      },
+    };
+    expect(refusal({ ...own(), ...previews } as DeployPlan)).toBe("");
+    const portainerRefusal = refusal({ ...portainer(), ...previews } as DeployPlan);
+    expect(portainerRefusal).toMatch(
+      /previews of pull requests \(environment\.previews\) on a Portainer Swarm/,
+    );
+    expect(portainerRefusal).toMatch(/PORTAINER_API_KEY/);
+    expect(portainerRefusal).toMatch(/ADR 0026/);
+    expect(portainerRefusal).toMatch(/your own Docker Swarm over SSH/);
+  });
+
+  it("allows Swarm add-ons on both targets except portainer add-on on Portainer Swarm (T11313)", () => {
+    const sharedAddons: Record<string, unknown>[] = [
+      { gitea: { enabled: true } },
+      { headscale: { enabled: true } },
+      { observability: { beszel: { enabled: true } } },
+      { observability: { grafanaCloud: { enabled: true } } },
+      { observability: { monitoring: { enabled: true } } },
+    ];
+    for (const more of sharedAddons) {
+      expect(refusal({ ...own(), ...more } as DeployPlan)).toBe("");
+      expect(refusal({ ...portainer(), ...more } as DeployPlan)).toBe("");
+    }
+    // Portainer add-on is allowed on Own Swarm, refused on Portainer Swarm.
+    expect(refusal({ ...own(), portainer: { enabled: true } } as DeployPlan)).toBe("");
+    expect(refusal({ ...portainer(), portainer: { enabled: true } } as DeployPlan)).toMatch(
+      /Portainer add-on \(portainer\) on a Portainer target/,
+    );
   });
 });

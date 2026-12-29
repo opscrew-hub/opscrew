@@ -2777,7 +2777,7 @@ export function planHost(
       ? undefined
       : buildGameAgentStep(d.app, d.gameAgent, ctx.facts.gameAgentBounds?.[d.app]),
     copyControl.step,
-    crashLoopStep(ctx.facts.crashLoop, d.app, d.crashLoop),
+    d.crashLoopApart === true ? undefined : crashLoopStep(ctx.facts.crashLoop, d.app, d.crashLoop),
     ...(d.autoscaleApart === true || d.autoscale === undefined
       ? []
       : [

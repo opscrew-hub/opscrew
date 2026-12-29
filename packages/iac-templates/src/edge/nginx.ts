@@ -300,6 +300,28 @@ export interface NginxSite {
    */
   upstream?: string | undefined;
   /**
+   * When true with `upstream`, uses a literal `proxy_pass http://<upstream>;` instead of a
+   * variable so nginx resolves `/etc/hosts` (`host.docker.internal` for native game admin pages)
+   * rather than Docker's embedded DNS.
+   */
+  staticUpstream?: boolean | undefined;
+  /**
+   * Public admin page IP allowlist (feature 120 wave 2, FR-12008): allows only these CIDRs on
+   * HTTPS and denies every other address (`deny all;`), while leaving ACME challenges open on HTTP.
+   */
+  allowedCidrs?: readonly string[] | undefined;
+  /**
+   * When true (public admin pages, FR-12008), `beforeCertificate` never proxies over plain HTTP:
+   * it serves only `/.well-known/acme-challenge/` and returns 403 for every other path until TLS
+   * is in place.
+   */
+  httpsOnly?: boolean | undefined;
+  /**
+   * Omit the `limit_req_zone` and `upstream` preamble when appending extra server blocks (public
+   * admin pages) into an app's existing `.conf` file.
+   */
+  skipPreamble?: boolean | undefined;
+  /**
    * Opt-in HTTP Basic Auth (055): enforced at server level with `tls/<app>/basic-auth.htpasswd`,
    * leaving exact `location = <healthPath>` (and ACME challenges) unauthenticated.
    */
@@ -341,7 +363,12 @@ function serve(site: NginxSite, o: { hsts: boolean; h3: boolean; acme?: boolean 
   const realIpHeader = site.realIpHeader ?? edgeProvider("cloudflare").capabilities.realIpHeader;
   const proxyPassLines =
     site.upstream !== undefined
-      ? [`\t\tset $opscrew_upstream http://${site.upstream};`, "\t\tproxy_pass $opscrew_upstream;"]
+      ? site.staticUpstream === true
+        ? [`\t\tproxy_pass http://${site.upstream};`]
+        : [
+            `\t\tset $opscrew_upstream http://${site.upstream};`,
+            "\t\tproxy_pass $opscrew_upstream;",
+          ]
       : [
           ...(site.loadBalance !== undefined && site.loadBalance.upstreams.length > 0
             ? [
@@ -353,10 +380,15 @@ function serve(site: NginxSite, o: { hsts: boolean; h3: boolean; acme?: boolean 
           `\t\tproxy_pass http://${appProxyAlias(site.app)};`,
         ];
   const basicAuth = site.basicAuth;
+  const allowLines =
+    site.allowedCidrs !== undefined && site.allowedCidrs.length > 0
+      ? [...site.allowedCidrs.map((cidr) => `\tallow ${cidr};`), "\tdeny all;"]
+      : [];
   return [
     ...(sharedHeader === undefined ? [] : [`\tinclude ${sharedHeader.file};`]),
     ...realIp.map((range) => `\tset_real_ip_from ${range};`),
     ...(realIp.length > 0 ? [`\treal_ip_header ${realIpHeader};`] : []),
+    ...allowLines,
     ...(o.hsts ? [header("Strict-Transport-Security", HSTS)] : []),
     ...BASELINE_HEADERS.map(([name, value]) => header(name, value)),
     ...(o.h3 ? [`\tadd_header Alt-Svc 'h3=":443"; ma=2592000' always;`] : []),
@@ -544,13 +576,16 @@ export function nginxSite(site: NginxSite): string[] {
           "",
         ]
       : [];
-  const lines = [
-    `# Your additions can limit requests with \`limit_req zone=${nginxRequestZone(site.app)};\`.`,
-    zone,
-    "",
-    ...rolloutMaps,
-    ...upstreamLines,
-  ];
+  const lines =
+    site.skipPreamble === true
+      ? []
+      : [
+          `# Your additions can limit requests with \`limit_req zone=${nginxRequestZone(site.app)};\`.`,
+          zone,
+          "",
+          ...rolloutMaps,
+          ...upstreamLines,
+        ];
   if (site.mode === "tunnel") {
     return [
       ...lines,
@@ -614,10 +649,15 @@ export function nginxSite(site: NginxSite): string[] {
       "# HTTP only until certbot has the first certificate; the deploy then installs the HTTPS site.",
       ...(served.length === 0
         ? []
-        : httpServer(served.join(" "), [
-            ...acmeLocation(site.basicAuth !== undefined),
-            ...serve(site, { hsts: false, h3: false, acme: true }),
-          ])),
+        : httpServer(
+            served.join(" "),
+            site.httpsOnly === true
+              ? [...ACME_LOCATION, "\tlocation / {", "\t\treturn 403;", "\t}"]
+              : [
+                  ...acmeLocation(site.basicAuth !== undefined),
+                  ...serve(site, { hsts: false, h3: false, acme: true }),
+                ],
+          )),
       ...redirectedOverHttp(site, certbot, "http", ACME_LOCATION),
     ];
   }

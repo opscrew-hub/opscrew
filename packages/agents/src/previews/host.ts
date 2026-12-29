@@ -7,7 +7,12 @@
  */
 import type { HostFacts } from "@opscrew/connector-ssh-host";
 import { listText, OpsCrewError, type ProjectPaths, readTextIfExists } from "@opscrew/core";
-import { EDGE_PROXIES, edgeProxy, KAMAL_PROXY_MEMORY_MB } from "@opscrew/iac-templates";
+import {
+  EDGE_PROXIES,
+  edgeProxy,
+  KAMAL_PROXY_MEMORY_MB,
+  PORTAINER_SWARM_PREVIEWS_REFUSAL,
+} from "@opscrew/iac-templates";
 import {
   APP_SERVER,
   type DeployPlan,
@@ -23,7 +28,6 @@ import type { PhaseDeps } from "../context";
 import { commandFlags } from "../environments/choice";
 import { environmentPaths } from "../environments/paths";
 import { serverNetworkInputs } from "../network/inputs";
-import { isOwnSwarmPlan } from "../own/swarm";
 import { deployLogin } from "../provision/origin-tls";
 import { appMemoryMb, type MemoryLimit } from "../shared/memory";
 import { hasDeployment, sameIp, serverAddress } from "../shared/server-address";
@@ -364,13 +368,13 @@ function hostProblem(plan: DeployPlan, host: string): string | undefined {
     return `${host} is a preview environment, whose server runs pull requests' code already.`;
   }
   if (provider === "portainer") {
+    if (plan.target.swarm === true) {
+      return `${host} runs on a Portainer Swarm: ${PORTAINER_SWARM_PREVIEWS_REFUSAL.problem}.`;
+    }
     return `${host} runs in your Portainer, which OpsCrew reaches only through its API, and GitHub's machines reach previews over SSH.`;
   }
   if (provider === "localhost") {
     return `${host} runs on this computer, which GitHub's machines can't reach.`;
-  }
-  if (isOwnSwarmPlan(plan)) {
-    return `${host} runs on your own Docker Swarm, and previews need a server where OpsCrew runs Docker Compose.`;
   }
   if (isServerlessProvider(provider)) {
     return `${host} is a site without a server of its own.`;
