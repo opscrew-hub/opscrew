@@ -326,6 +326,14 @@ export interface CloudFacts {
   readonly signInEnds: (endsAt: string | undefined) => string;
   /** How a design on `compute` gets the data task, when a provision alone doesn't bring it. */
   readonly dataTaskHint: (compute: string | undefined, flags: string) => string | undefined;
+
+  /**
+   * The managed transactional email service configured on `target`, if any (e.g. Amazon SES
+   * `ses-smtp` or `ses-api` on AWS); `undefined` when the app has no managed email on this cloud.
+   */
+  readonly managedEmail: (
+    target: CloudTarget,
+  ) => { readonly service: string; readonly displayName: string } | undefined;
 }
 
 /**

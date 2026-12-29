@@ -7,7 +7,7 @@
 import { resolve } from "node:path";
 import type { IacEngine, ManagedCloudSnapshotEntry } from "@opscrew/contracts";
 import { errorText, listText, OpsCrewError, plural } from "@opscrew/core";
-import { type DeployPlan, isAwsSesEmailService, isManagedCloudTarget } from "@opscrew/plan-schema";
+import { type DeployPlan, isManagedCloudTarget } from "@opscrew/plan-schema";
 import { formatUtc } from "@opscrew/secops";
 import { cloudOfPlan } from "../clouds";
 import { cloudFacts } from "../clouds/facts";
@@ -58,14 +58,15 @@ function plannedDatabase({ plan, environment }: SnapshotRun): string {
   const cloud = managedCloudName(plan.target.provider);
   const database = managedDatabase(plan);
   if (database !== undefined) return database;
-  const sesService =
-    plan.target.provider === "aws" ? plan.target.components.email?.service : undefined;
-  if (sesService !== undefined && isAwsSesEmailService(sesService)) {
+  const managedEmail = isManagedCloudTarget(plan.target)
+    ? cloudFacts(plan.target.provider).managedEmail(plan.target)
+    : undefined;
+  if (managedEmail !== undefined) {
     throw new OpsCrewError(
       "PHASE_PRECONDITION",
-      `${environment} has no managed database on ${cloud}, and Amazon SES (${sesService}) is stateless outbound email (N/A for snapshots, restore, and restore drills). ${NOTHING_CHANGED}`,
+      `${environment} has no managed database on ${cloud}, and ${managedEmail.displayName} (${managedEmail.service}) is stateless outbound email (N/A for snapshots, restore, and restore drills). ${NOTHING_CHANGED}`,
       {
-        hint: "Amazon SES configuration is reproduced from Terraform HCL + DNS records; check live Sandbox and DKIM/MAIL FROM verification with `opscrew status` or `opscrew verify`.",
+        hint: `${managedEmail.displayName} configuration is reproduced from Terraform HCL + DNS records; check live Sandbox and DKIM/MAIL FROM verification with \`opscrew status\` or \`opscrew verify\`.`,
       },
     );
   }

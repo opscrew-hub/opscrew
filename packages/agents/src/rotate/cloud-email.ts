@@ -15,13 +15,19 @@
 import { posix, resolve } from "node:path";
 import type { IacEngine, ManagedCloudConnector } from "@opscrew/contracts";
 import { canonicalJson, errorText, listText, OpsCrewError, sha256Hex } from "@opscrew/core";
-import { type AwsTarget, type DeployPlan, isAwsSesEmailService } from "@opscrew/plan-schema";
+import {
+  type AwsTarget,
+  type DeployPlan,
+  isAwsSesEmailService,
+  isManagedCloudTarget,
+} from "@opscrew/plan-schema";
 import {
   awsBundleValues,
   awsSecretBundleName,
   awsSecretsBundled,
   awsSecretWrites,
 } from "../aws/provision";
+import { cloudFacts } from "../clouds/facts";
 import type { PhaseDeps } from "../context";
 import { requestApproval } from "../shared/approvals";
 import { type DispatchRepository, deployWaitMs, dispatchAndFollow } from "../shared/deploy-run";
@@ -44,9 +50,9 @@ export const CLOUD_EMAIL = "email";
 export function awsSesServiceOf(
   plan: Pick<DeployPlan, "target">,
 ): "ses-smtp" | "ses-api" | undefined {
-  if (plan.target.provider !== "aws") return undefined;
-  const service = plan.target.components.email?.service;
-  return service !== undefined && isAwsSesEmailService(service) ? service : undefined;
+  if (!isManagedCloudTarget(plan.target)) return undefined;
+  const email = cloudFacts(plan.target.provider).managedEmail(plan.target);
+  return email !== undefined && isAwsSesEmailService(email.service) ? email.service : undefined;
 }
 
 /** Plain-English refusal when `plan` has no managed email credentials to rotate. */

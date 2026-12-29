@@ -89,4 +89,5 @@ export const GCP_FACTS: CloudFacts = {
   signInEnds: (endsAt) =>
     `Google Cloud's access token ${endsAt === undefined ? "lasts an hour at most, and OpsCrew couldn't read how long yours still does" : `ends ${formatUtc(endsAt)}`}.`,
   dataTaskHint: () => undefined,
+  managedEmail: () => undefined,
 };
