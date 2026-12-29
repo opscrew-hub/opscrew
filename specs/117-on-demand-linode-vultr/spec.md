@@ -11,7 +11,11 @@ An app running on Akamai Cloud (Linode) — or on another cloud provider or an o
 `poolMode: "on-demand"` with `scaling.pool.provider: linode` so OpsCrew's scaling controller
 creates Linode instances when web load or worker queues rise and deletes them when load falls,
 within bounds approved once by hash and with the pool's credential confined to a dedicated second
-Akamai account.
+Akamai account. Note two operational requirements: (a) even when the app runs on another provider
+or an own server, the isolation probe requires `LINODE_TOKEN` and a real Linode in the user's main
+Akamai account (else `PHASE_PRECONDITION`, matching DigitalOcean); and (b) each pool (app +
+environment) needs its own dedicated second Akamai account because the probe refuses any resource
+without that pool's ID.
 
 ## Scope and founder decision (2026-12-28)
 
@@ -84,14 +88,20 @@ Akamai account.
     firewall was modified to allow inbound traffic or disabled, it refuses with a plain-English
     fix.
   - It creates the Linode (`POST /v4/linode/instances`) with `region: location`,
-    `type: serverType`, `image: "linode/ubuntu24.04"`, `firewall_id` attached at creation,
-    `backups_enabled: false`, `booted: true`, `private_ip: false`, a valid 3–64 character label
-    (shortened deterministically when `<app>-<env>-<poolId>-<name>` exceeds 64 chars or contains
-    `--`), tags `managed-by:opscrew`, `opscrew-pool:<app>`, `opscrew-environment:<environment>`,
-    `opscrew-pool-id:<poolId>`, `opscrew-copy:<name>` (never `opscrew-app:<app>`, each within 3–50
-    chars), `authorized_keys: [publicKeyOfNobody(...)]`, an ephemeral high-entropy `root_pass`
-    (never logged), and `metadata.user_data` (base64-encoded, checked against Linode's 65,535-byte
+    `type: serverType`, `image: "linode/ubuntu24.04"`, `interface_generation: "legacy_config"`,
+    `firewall_id` attached at creation (research R41), `backups_enabled: false`, `booted: true`,
+    `private_ip: false`, a valid 3–64 character label (shortened deterministically with a hash
+    suffix when `<app>-<env>-<poolId>-<name>` exceeds 64 chars or contains `--`, never lossily
+    collapsing `--` so distinct names cannot collide), tags `managed-by:opscrew`,
+    `opscrew-pool:<app>`, `opscrew-environment:<environment>`, `opscrew-pool-id:<poolId>`,
+    `opscrew-copy:<name>` (never `opscrew-app:<app>`, each within 3–50 chars),
+    `authorized_keys: [publicKeyOfNobody(...)]`, an ephemeral high-entropy `root_pass` (never
+    logged), and `metadata.user_data` (base64-encoded, checked against Linode's 65,535-byte
     limit).
+  - Immediately after `POST /v4/linode/instances` returns the created instance, `create()` verifies
+    attachment via `GET /v4/linode/instances/{id}/firewalls` (research R41): if the copy's
+    deny-all firewall is not attached, it deletes the newly created Linode immediately and stops
+    with a plain-English error so no unprotected server ever remains running.
   - If `POST /v4/linode/instances` is cleanly refused (4xx), it removes the newly created firewall
     lock so the slot is immediately free; on a lost answer (timeout/5xx) it checks the list via
     `createOnce` and keeps the firewall lock for `NAME_HELD_MS` if still unseen.
@@ -112,9 +122,12 @@ Akamai account.
 - **FR-11707 (probe passes):** `probe(provisioning)` requires OpsCrew's own `LINODE_TOKEN` and
   succeeds (`{ ok: true }`) only when:
   1. `OPSCREW_CONTROLLER_LINODE_TOKEN` differs from `LINODE_TOKEN`.
-  2. The pool token can list `/v4/linode/instances` and `/v4/networking/firewalls`, and every
-     listed instance and firewall carries `opscrew-pool-id:<poolId>`.
-  3. `GET /v4/profile` returns a `username` different from `LINODE_TOKEN`'s profile username.
+  2. The pool token can list `/v4/linode/instances` and `/v4/networking/firewalls`, every listed
+     instance and firewall carries `opscrew-pool-id:<poolId>`, and other listable compute
+     resources visible to `linodes:read_write` (`/v4/placement/groups`, `/v4/networking/vlans`)
+     are empty (or refused).
+  3. `GET /v4/profile` returns a `username` different from `LINODE_TOKEN`'s profile username AND
+     `restricted === false` (refusing a restricted sub-user inside the main account, research R45).
   4. A real Linode outside the pool, found with `LINODE_TOKEN` (and confirmed still present), is
      refused (`403` or `404`) when read by `OPSCREW_CONTROLLER_LINODE_TOKEN`
      (`GET /v4/linode/instances/{id}`).
@@ -140,9 +153,11 @@ Akamai account.
 - **FR-11710 (documentation):** `docs/guide/linode.md`, `docs/guide/scaling.md`,
   `docs/guide/provider-packages.md`, `docs/guide/credential-rotation.md`,
   `docs/guide/mcp-clients.md`, and `docs/e2e-coverage.md` document Linode servers on demand
-  (including Akamai's second-account rules from research R6, token scopes, what `probe` checks and
-  cannot see, started-hour billing, labels/firewalls, and live test status), and clearly note that
-  Vultr remains deferred pending a live test.
+  (including Akamai's second-account rules from research R6, the requirement of `LINODE_TOKEN` + a
+  real Linode in the main account even when the app runs on another provider or own server, one
+  dedicated second account per pool `(app, env)`, token scopes, what `probe` checks and cannot see,
+  started-hour billing, labels/firewalls, and live test status), and clearly note that Vultr
+  remains deferred pending a live test.
 
 ## Out of scope
 
@@ -156,11 +171,14 @@ Akamai account.
 ## Success criteria
 
 - **SC-11701:** `linodeServerPool` passes full unit coverage with injected `fetch` fakes for
-  `list`, `create` (happy path, idempotency, long-name shortening, base64 user-data limit, lost
-  answer + 15-min lock, clean refusal unlock, tampered firewall refusal), `delete` (happy path,
-  404, transient busy, partial failure, firewall cleanup respecting lock), `hourlyPrice` (base,
-  regional override, null monthly hourly-only plan, unavailable, no `Metadata` capability), and
-  `probe` (all pass and refusal paths, zero secret leaks in errors/reasons).
+  `list`, `create` (happy path, post-create `GET /v4/linode/instances/{id}/firewalls` attachment
+  verification + automatic delete-and-fail when the copy's firewall is missing, idempotency,
+  long-name and `--` hash-shortening without collision, base64 user-data limit, lost answer +
+  15-min lock using HTTP `Date`, clean refusal unlock, tampered firewall refusal), `delete` (happy
+  path, 404, transient busy, partial failure, firewall cleanup respecting lock), `hourlyPrice`
+  (base, regional override, null monthly hourly-only plan, unavailable, no `Metadata` capability),
+  and `probe` (all pass and refusal paths including `restricted: true` sub-user refusal and
+  non-empty placement groups/VLANs, zero secret leaks in errors/reasons).
 - **SC-11702:** `pnpm gen:providers` and bundle tests (`pool-bundle.test.ts`, `bundle.test.ts`,
   `provider-ids.test.ts`, `approvals-shown.test.ts`, `plan-fields.test.ts`) pass with Linode
   included and zero hardcoded provider IDs in shared code.

@@ -57,28 +57,33 @@ Akamai API v4 constraints (research R20–R25):
 - **Tags** (3–50 chars, authoritative identity):
   - `managed-by:opscrew`
   - `opscrew-pool-id:<poolId>` (28 chars — the sole proof of pool ownership)
-  - `opscrew-copy:<name>` (13 + copy name length; `ServerNameSchema` is at most 32 chars -> <= 45)
+  - `opscrew-copy:<name>` (13 + copy name length; `ServerNameSchema` is 1–15 chars
+    `/^[a-z][a-z0-9-]{0,14}$/` -> at most 28 chars)
   - `opscrew-pool:<app>` and `opscrew-environment:<environment>` (truncated safely to 50 chars if
     needed; never `opscrew-app:<app>` so `findAppServers` never confuses pool servers with kept app
     servers)
 - **Instance label** (3–64 chars, `[A-Za-z0-9._-]`, no `--`):
-  - Normal form: `${app}-${environment}-${poolId}-${name}` with consecutive hyphens collapsed.
-  - If longer than 64 chars: deterministic shortened form keeping `poolId`, a truncated prefix, and
-    an 8-char SHA-256 suffix of `${app}/${environment}/${name}` so it stays <= 64 chars, valid, and
-    recognizable in Cloud Manager.
+  - Normal form: `${app}-${environment}-${poolId}-${name}` when `<= 64` chars and free of `--`.
+  - If longer than 64 chars or containing `--`: deterministic shortened form replacing `--` runs
+    with `-` AND appending an 8-char SHA-256 suffix of `${app}/${environment}/${name}` so it stays
+    <= 64 chars, valid, collision-free (e.g. `web--2` and `web-2` never collide), and recognizable
+    in Cloud Manager.
 - **Per-copy deny-all Cloud Firewall as atomic create lock** (3–32 chars, documented unique per
-  account in Akamai's OpenAPI spec, free):
+  account in Akamai's OpenAPI spec, no `--`, free, research R44):
   - Unlike DigitalOcean/OVHcloud, a Linode pool token has no `account:read_write` scope to create
     profile SSH keys, and Linode does not officially document instance-label uniqueness (research
     R21, open question 4).
   - Instead, each copy gets its own deny-all Linode Cloud Firewall (`inbound_policy: "DROP"`,
     `outbound_policy: "ACCEPT"`, `inbound: []`, tags `[...appTags, poolTag, copyTag]`) with a
     unique deterministic 3–32 char label:
-    - `op-${poolId}-${name}` when `name.length <= 16` (<= 32 chars), or
-    - `op-${poolId}-${name.slice(0, 7).replace(/-+$/, "")}-${sha256(name).slice(0, 8)}` when longer
-      (<= 32 chars, collision-free, no `--`).
+    - Because `ServerNameSchema` is 1–15 chars (`/^[a-z][a-z0-9-]{0,14}$/`), `op-${poolId}-${name}`
+      is always at most `3 + 12 + 1 + 15 = 31` chars (`<= 32` chars). If `name` contains `--` (which
+      Akamai forbids in firewall labels, R44), fall back to
+      `op-${poolId}-${name.replace(/-+/g, "-").slice(0, 6).replace(/-+$/, "")}-${sha256(name).slice(0, 8)}`
+      (`<= 31` chars, no `--`, collision-free).
   - `create()` creates this firewall first. Because Akamai enforces unique firewall labels and
-    records a `created` timestamp on every firewall:
+    records a `created` timestamp on every firewall (measured against Akamai's HTTP `Date` response
+    header, like DigitalOcean's `client.answeredAt`, never local wall clock `now`):
     - If the firewall already exists with no instance yet and is younger than `NAME_HELD_MS` (15
       minutes), `create()` stops (like DigitalOcean's `serverMayExist`) so a lost-answer create
       never spawns a second billable Linode.
@@ -86,11 +91,16 @@ Akamai API v4 constraints (research R20–R25):
       deletes the stale firewall and stops with a retryable message, freeing the slot.
     - If an existing firewall was altered (`inbound_policy !== "DROP"`, non-empty `inbound`, or
       `status !== "enabled"`), `create()` refuses with a clear remediation hint.
-  - `POST /v4/linode/instances` attaches `firewall_id: firewall.id` at creation (zero exposed boot
-    window), passes `authorized_keys: [publicKeyOfNobody(label)]`, an ephemeral high-entropy
-    `root_pass` (registered with `redactor`, never logged; cloud-init disables root password SSH),
+  - `POST /v4/linode/instances` passes `interface_generation: "legacy_config"` and attaches
+    `firewall_id: firewall.id` at creation (zero exposed boot window, research R41), passes
+    `authorized_keys: [publicKeyOfNobody(label)]`, an ephemeral high-entropy `root_pass`
+    (registered with `redactor`, never logged; cloud-init disables root password SSH),
     `backups_enabled: false`, `booted: true`, `private_ip: false`, and
     `metadata: { user_data: base64(request.userData) }` (verified `<= 65_535` bytes before sending).
+  - Immediately after create returns the instance ID, `create()` calls
+    `GET /v4/linode/instances/{id}/firewalls` (research R41) to confirm `firewall.id` is attached;
+    if not attached, it deletes the newly created Linode immediately and throws a clear
+    `PROVIDER_ERROR` so no unprotected instance ever stays up.
   - Clean 4xx refusal on instance create deletes the firewall lock immediately (`quietly`); lost
     answers run `createOnce` lookup and leave the lock in place for `NAME_HELD_MS`.
   - `delete(name)` removes all matching pool instances first (via `DeleteSteps`, ignoring 404 and
@@ -100,10 +110,11 @@ Akamai API v4 constraints (research R20–R25):
 
 ### D4. Naive UTC timestamps and waiting times (R23)
 
-- **Timestamps:** Akamai API v4 commonly returns naive UTC timestamps without a trailing `"Z"`
-  (e.g. `"2026-12-28T10:00:00"`). `pool.ts` normalizes timestamps missing a timezone offset by
-  appending `"Z"` before parsing so `createdAt` and `NAME_HELD_MS` calculations never shift in
-  non-UTC local timezones.
+- **Timestamps & lock clock:** Akamai API v4 returns naive UTC timestamps without a trailing `"Z"`
+  (e.g. `"2026-12-28T10:00:00"`, research R42). `pool.ts` normalizes timestamps missing a timezone
+  offset by appending `"Z"` before parsing, and measures `NAME_HELD_MS` (15-minute firewall lock
+  age) against Akamai's HTTP `Date` response header (`client.answeredAt`), never local wall clock
+  `now`, so clock skew or non-UTC local timezones never break lock timing.
 - **Boot & rehearsal timeouts (research R23):** Akamai documents ~3 minutes for distribution image
   deployment. Existing timeouts already accommodate this with wide margin —
   `packages/controllers/src/pool.ts` uses `READY_WITHIN_SEC = 15 * 60` (15 min) and
@@ -118,8 +129,12 @@ Akamai API v4 constraints (research R20–R25):
 3. Paginated `GET /v4/linode/instances` and `GET /v4/networking/firewalls` with pool token:
    every item must carry `opscrew-pool-id:<poolId>`; anything else goes into `OutsidePool`
    (flagging namesakes that carry `opscrew-pool:<app>` + `opscrew-environment:<environment>` or
-   match `<app>-<environment>-<12-hex>-`).
-4. `GET /v4/profile` with both tokens: refuse if `poolProfile.username === ownProfile.username`.
+   match `<app>-<environment>-<12-hex>-`). Also check other listable kinds visible under
+   `linodes:read_write` (`/v4/placement/groups`, `/v4/networking/vlans`): if readable and non-empty,
+   report them in `OutsidePool` (ADR 0042 point 13).
+4. `GET /v4/profile` with both tokens: refuse if `poolProfile.username === ownProfile.username` OR
+   if `poolProfile.restricted === true` (so a restricted sub-user inside the main account cannot
+   pass as a separate account, research R45).
 5. Paginated `GET /v4/linode/instances` with `ownClient`: pick an instance without
    `opscrew-pool-id:<poolId>`, confirm `client` is refused (`403`/`404`) on
    `GET /v4/linode/instances/{id}`, and confirm `ownClient` still sees it (not deleted mid-probe).

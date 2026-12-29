@@ -76,23 +76,28 @@ Generated files updated by `pnpm gen:providers` and `gen:bundle` are exempt per 
       filter, UTC normalization for naive Akamai timestamps without `"Z"`, `ready: status === "running"`,
       public IPv4, `readAt` from HTTP `Date`.
     - `create()`: idempotent lookup + `requireAsked`; per-copy deny-all Cloud Firewall
-      (`inbound_policy: "DROP"`, `outbound_policy: "ACCEPT"`, `inbound: []`, unique 3–32 char label,
-      tampered/disabled firewall refusal, `NAME_HELD_MS` create lock on unseen server, immediate
-      unlock on clean 4xx refusal); valid 3–64 char instance label with deterministic shortening;
-      tags within 3–50 chars (no `opscrew-app:<app>`); `firewall_id` attached at create;
+      (`inbound_policy: "DROP"`, `outbound_policy: "ACCEPT"`, `inbound: []`, unique 3–32 char label
+      with `--` hash fallback, tampered/disabled firewall refusal, `NAME_HELD_MS` create lock
+      measured against HTTP `Date` on unseen server, immediate unlock on clean 4xx refusal); valid
+      3–64 char instance label with deterministic hash-shortening for >64 chars or `--`; tags
+      within 3–50 chars (no `opscrew-app:<app>`); `interface_generation: "legacy_config"` +
+      `firewall_id` attached at create + post-create verification via
+      `GET /v4/linode/instances/{id}/firewalls` (deleting server and failing if unattached);
       `publicKeyOfNobody` + ephemeral redacted `root_pass`; base64 `metadata.user_data` checked
       against 65,535-byte limit.
     - `delete()`: deletes only instances tagged `opscrew-pool-id:<poolId>` and `opscrew-copy:<name>`,
       ignores 404, tolerates busy/cloning/provisioning states via `DeleteSteps`, removes the copy's
-      firewall once no instance remains (respecting `NAME_HELD_MS`), returns remaining resources.
+      firewall once no instance remains (respecting `NAME_HELD_MS` via HTTP `Date`), returns
+      remaining resources.
     - `hourlyPrice()`: live `/v4/linode/types` (regional `region_prices` override without leaking
       base rates), `/v4/regions/{location}` `Metadata` capability check, and
       `/v4/regions/{location}/availability`, returning `{ amount, currency: "USD" }`.
-    - `probe()`: requires `LINODE_TOKEN`; refuses same token, same profile username, any instance
-      or firewall without `opscrew-pool-id:<poolId>` (naming namesakes separately), readable
-      outside Linode, or any readable out-of-scope product endpoint; throws `PHASE_PRECONDITION`
-      when no outside Linode exists; leaks zero secrets (`OPSCREW_CONTROLLER_LINODE_TOKEN`,
-      `LINODE_TOKEN`, `root_pass`, `userData`) in errors or reasons.
+    - `probe()`: requires `LINODE_TOKEN`; refuses same token, same profile username,
+      `restricted === true` sub-user, any instance or firewall without `opscrew-pool-id:<poolId>`
+      (naming namesakes separately), non-empty placement groups or VLANs, readable outside Linode,
+      or any readable out-of-scope product endpoint; throws `PHASE_PRECONDITION` when no outside
+      Linode exists; leaks zero secrets (`OPSCREW_CONTROLLER_LINODE_TOKEN`, `LINODE_TOKEN`,
+      `root_pass`, `userData`) in errors or reasons.
   - **Verify:** `pnpm turbo run typecheck test --filter=@opscrew/provider-linode`
   - **Effort:** xhigh
 
@@ -135,9 +140,9 @@ Generated files updated by `pnpm gen:providers` and `gen:bundle` are exempt per 
     `packages/cli/src/commands/{credentials,provision,rotate}.test.ts`
   - **Depends:** T11702, T11704
   - **Accept:** FR-11709, D6, SC-11704, SC-11705.
-    - `rule-readings.ts` replaces `linodeTable` with `vultrTable("fra")` for the "elsewhere
-      (no on-demand pool)" test in `on-demand.test.ts`, and `on-demand.test.ts` adds a Linode-native
-      test asserting `createsOnDemand("linode") === true`, `"an account"`, and
+    - `rule-readings.ts` adds `vultrTable("fra")` and replaces `linodeTable` with it for the
+      "elsewhere (no on-demand pool)" test in `on-demand.test.ts`, and `on-demand.test.ts` adds a
+      Linode-native test asserting `createsOnDemand("linode") === true`, `"an account"`, and
       `OPSCREW_CONTROLLER_LINODE_TOKEN`.
     - `drift/pool.test.ts` asserts `place: "account"` phrasing.
     - Real CLI entry-point tests confirm: `opscrew credentials list` / `credentials set` accept
@@ -168,7 +173,7 @@ Generated files updated by `pnpm gen:providers` and `gen:bundle` are exempt per 
     - `docs/guide/provider-packages.md` updates `controllerToken.place` for `a`/`an`.
     - `docs/guide/credential-rotation.md`, `docs/guide/mcp-clients.md`, and `docs/e2e-coverage.md`
       include Linode's `OPSCREW_CONTROLLER_LINODE_TOKEN` and live-test row.
-  - **Verify:** `pnpm lint`
+  - **Verify:** `pnpm --filter opscrew exec vitest run src/shared-prose.test.ts`
   - **Effort:** medium
 
 ---
@@ -180,8 +185,11 @@ Generated files updated by `pnpm gen:providers` and `gen:bundle` are exempt per 
     `firewall:read_write`) and a real app Linode in the main account (`LINODE_TOKEN`), verify:
     1. Refusal status codes on `GET /v4/linode/instances/{outsideId}` and every `NEEDLESS` endpoint
        (including `/v4/profile/tokens` and private `/v4/images` scope behaviour);
-    2. Tokens that are too wide (extra scope, same account, read-only) are refused;
-    3. Per-copy firewall unique-label lock, lost-answer recovery, and create-to-ready time;
-    4. Install rehearsal, scale-out under load, deletion removing the ordinary IPv4 and firewall,
+    2. Tokens that are too wide (extra scope, same account, read-only, `restricted: true` sub-user)
+       are refused;
+    3. `interface_generation: "legacy_config"` + `firewall_id` attachment and post-create
+       `GET /v4/linode/instances/{id}/firewalls` verification on a new Akamai account;
+    4. Per-copy firewall unique-label lock, lost-answer recovery, and create-to-ready time;
+    5. Install rehearsal, scale-out under load, deletion removing the ordinary IPv4 and firewall,
        default instance limit of a new account, and billed amount against `hourlyPrice`.
     Record results in `docs/e2e-coverage.md`.

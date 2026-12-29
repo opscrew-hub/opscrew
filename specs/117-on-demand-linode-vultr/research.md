@@ -242,6 +242,42 @@ documented and self-service (R9), so a second Vultr account is neither needed no
   `packages/agents/src/shared/pool-place.test.ts`); docs `docs/guide/{linode,vultr,scaling,provider-packages,
   mcp-clients,credential-rotation}.md`, `docs/e2e-coverage.md`; the roadmap entry and `specs/117-*`.
 
+## Additional Akamai Cloud API v4 reference facts (R41–R45)
+
+- **R41 (Linode Interfaces vs legacy `firewall_id` & post-create verification):** Akamai's OpenAPI spec for
+  `POST /v4/linode/instances` (`https://techdocs.akamai.com/linode-api/reference/post-linode-instance`)
+  documents `interface_generation` (`"legacy_config" | "linode"`) and states that top-level `firewall_id`
+  applies to legacy configuration interfaces (`interface_generation: "legacy_config"`). Passing
+  `interface_generation: "legacy_config"` alongside `firewall_id` selects the legacy interface path explicitly;
+  `GET /v4/linode/instances/{linodeId}/firewalls`
+  (`https://techdocs.akamai.com/linode-api/reference/get-linode-firewalls`) lists the firewalls actually
+  attached to a Linode (requires `linodes:read_only`), allowing post-create verification that the copy's
+  deny-all firewall is attached.
+- **R42 (Naive UTC timestamps):** Akamai API v4 returns ISO-8601 UTC timestamps without a timezone suffix
+  (e.g. `"2026-12-28T10:00:00"`), documented across `GET /v4/linode/instances` and `GET /v4/networking/firewalls`
+  (`https://techdocs.akamai.com/linode-api/reference/get-linode-instances`). Normalizing missing timezone
+  offsets by appending `"Z"` prevents local-timezone skew; lock age should compare against the HTTP `Date`
+  response header.
+- **R43 (Public `GET /v4/images`):** `GET /v4/images`
+  (`https://techdocs.akamai.com/linode-api/reference/get-images`) returns public distribution images even
+  without an `images` OAuth scope (or unauthenticated), so a `200` on `/v4/images` does not indicate
+  `images:read_only` access.
+- **R44 (Firewall fields, label rules, and `root_pass`):** `GET /v4/networking/firewalls`
+  (`https://techdocs.akamai.com/linode-api/reference/get-firewalls`) returns `id`, `label` (3–32 chars,
+  alphanumeric / `.` / `_` / `-`, no consecutive `--`, unique per account), `created`, `status`
+  (`"enabled" | "disabled" | "deleted"`), and `rules` (`inbound_policy`, `outbound_policy`, `inbound`,
+  `outbound`). `POST /v4/linode/instances` requires `root_pass` whenever `image` is specified
+  (`https://techdocs.akamai.com/linode-api/reference/post-linode-instance`).
+- **R45 (Out-of-scope endpoints & `GET /v4/profile` `restricted`):** Akamai's OpenAPI spec gates
+  `GET /v4/profile/sshkeys` behind `account:read_only`
+  (`https://techdocs.akamai.com/linode-api/reference/get-ssh-keys`), `GET /v4/longview/clients` behind
+  `longview:read_only` (`https://techdocs.akamai.com/linode-api/reference/get-longview-clients`), and
+  `GET /v4/networking/ips` behind `ips:read_only`
+  (`https://techdocs.akamai.com/linode-api/reference/get-ips`). `GET /v4/profile`
+  (`https://techdocs.akamai.com/linode-api/reference/get-profile`) returns `username` and `restricted`
+  (boolean: `true` for restricted sub-users, `false` for unrestricted account users), allowing the probe to
+  distinguish a separate account's unrestricted user from a restricted sub-user inside the main account.
+
 ## Recommendation
 
 1. **Build Linode first,** with R32 to R34: the boundary is the account, the scopes and the ban on making tokens
