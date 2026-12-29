@@ -216,33 +216,59 @@ export async function inspectPortainer(
     );
     if (containers !== undefined || swarmServices !== undefined) {
       const projects = new Map<string, number>();
-      const ports = new Map<string, { port: number; project?: string }>();
+      const ports = new Map<string, { port: number; protocol?: "tcp" | "udp"; project?: string }>();
       for (const container of containers ?? []) {
         const project = container.project?.toLowerCase();
         if (project !== undefined && names.has(project)) {
           projects.set(project, (projects.get(project) ?? 0) + 1);
         }
         if (!container.running) continue;
-        for (const port of container.publishedPorts) {
-          ports.set(`${port}/${container.project ?? ""}`, {
-            port,
-            ...(container.project !== undefined && { project: container.project }),
-          });
+        // Swarm task containers are already reported via `swarmServices` with their stack name;
+        // skipping them here prevents duplicate/unowned port entries and self-collision (L2).
+        if (container.swarm !== undefined) continue;
+        if (container.publishedPortSpecs !== undefined && container.publishedPortSpecs.length > 0) {
+          for (const spec of container.publishedPortSpecs) {
+            ports.set(`${spec.port}/${spec.protocol}/${container.project ?? ""}`, {
+              port: spec.port,
+              protocol: spec.protocol,
+              ...(container.project !== undefined && { project: container.project }),
+            });
+          }
+        } else {
+          for (const port of container.publishedPorts) {
+            ports.set(`${port}//${container.project ?? ""}`, {
+              port,
+              ...(container.project !== undefined && { project: container.project }),
+            });
+          }
         }
       }
       for (const svc of swarmServices ?? []) {
-        for (const port of svc.publishedPorts) {
-          ports.set(`${port}/${svc.stack ?? svc.name}`, {
-            port,
-            project: svc.stack ?? svc.name,
-          });
+        if (svc.publishedPortSpecs !== undefined && svc.publishedPortSpecs.length > 0) {
+          for (const spec of svc.publishedPortSpecs) {
+            ports.set(`${spec.port}/${spec.protocol}/${svc.stack ?? svc.name}`, {
+              port: spec.port,
+              protocol: spec.protocol,
+              project: svc.stack ?? svc.name,
+            });
+          }
+        } else {
+          for (const port of svc.publishedPorts) {
+            ports.set(`${port}//${svc.stack ?? svc.name}`, {
+              port,
+              project: svc.stack ?? svc.name,
+            });
+          }
         }
       }
       out.projects = [...projects]
         .map(([name, count]) => ({ name, containers: count }))
         .sort((a, b) => a.name.localeCompare(b.name));
       out.publishedPorts = [...ports.values()].sort(
-        (a, b) => a.port - b.port || (a.project ?? "").localeCompare(b.project ?? ""),
+        (a, b) =>
+          a.port - b.port ||
+          (a.protocol ?? "").localeCompare(b.protocol ?? "") ||
+          (a.project ?? "").localeCompare(b.project ?? ""),
       );
     }
   }

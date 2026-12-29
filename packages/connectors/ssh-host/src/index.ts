@@ -1046,6 +1046,8 @@ export {
   SwarmHostPlanSchema,
   type SwarmNetwork,
   type SwarmPinnedService,
+  type SwarmPublishedPort,
+  SwarmPublishedPortSchema,
   type SwarmServiceEntry,
   SwarmServiceEntrySchema,
   type SwarmServiceLogsQuery,

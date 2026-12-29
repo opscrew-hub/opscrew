@@ -57,6 +57,7 @@ const DEPLOY_TRIES = 5;
 const SECTION_SWARM = "---OPSCREW_SWARM_INFO---";
 const SECTION_STACKS = "---OPSCREW_SWARM_STACKS---";
 const SECTION_SERVICES = "---OPSCREW_SWARM_SERVICES---";
+const SECTION_SERVICE_PORTS = "---OPSCREW_SWARM_SERVICE_PORTS---";
 const SECTION_COMPOSE = "---OPSCREW_SWARM_COMPOSE---";
 const COMPOSE_CHECK_FAILED = "---OPSCREW_SWARM_COMPOSE_FAILED---";
 
@@ -269,12 +270,19 @@ export const SwarmStackEntrySchema = z.strictObject({
 });
 export type SwarmStackEntry = z.infer<typeof SwarmStackEntrySchema>;
 
+export const SwarmPublishedPortSchema = z.strictObject({
+  port: z.number().int().min(1).max(65_535),
+  protocol: z.enum(["tcp", "udp"]),
+});
+export type SwarmPublishedPort = z.infer<typeof SwarmPublishedPortSchema>;
+
 export const SwarmServiceEntrySchema = z.strictObject({
   id: z.string().min(1),
   name: z.string().min(1),
   stack: z.string().optional(),
   replicas: z.string(),
   publishedPorts: z.array(z.number().int().positive()),
+  publishedPortSpecs: z.array(SwarmPublishedPortSchema).optional(),
 });
 export type SwarmServiceEntry = z.infer<typeof SwarmServiceEntrySchema>;
 
@@ -317,14 +325,47 @@ const DockerServiceRowSchema = z.object({
   Ports: z.string().default(""),
 });
 
-/** Extracts published host/ingress TCP/UDP port numbers from Docker's `Ports` summary (`*:80->80/tcp, *:443->443/tcp`). */
-export function parseSwarmPublishedPorts(portsText: string): number[] {
-  const ports = new Set<number>();
-  for (const match of portsText.matchAll(/:(\d+)->/g)) {
-    const port = Number(match[1]);
-    if (Number.isInteger(port) && port >= 1 && port <= 65_535) ports.add(port);
+const DockerPortConfigSchema = z.object({
+  PublishedPort: z.number().int().optional(),
+  Protocol: z.string().optional(),
+  PublishMode: z.string().optional(),
+});
+
+const DockerServicePortsRowSchema = z.object({
+  ID: z.string().min(1),
+  EndpointPorts: z.array(DockerPortConfigSchema).nullable().optional(),
+  SpecPorts: z.array(DockerPortConfigSchema).nullable().optional(),
+});
+
+const MAX_PORT_RANGE_SPAN = 1024;
+
+/**
+ * Extracts published host/ingress TCP/UDP `(port, protocol)` pairs from Docker's `Ports` summary
+ * (`*:80->80/tcp, *:443->443/tcp, *:443->443/udp`, including consecutive ranges like
+ * `*:7777-7778->7777-7778/udp`), distinguishing `tcp` vs `udp` (FR-11322).
+ */
+export function parseSwarmPublishedPorts(portsText: string): SwarmPublishedPort[] {
+  const seen = new Map<string, SwarmPublishedPort>();
+  for (const match of portsText.matchAll(/:(\d+)(?:-(\d+))?->\d+(?:-\d+)?(?:\/(tcp|udp))?/gi)) {
+    const start = Number(match[1]);
+    const end = match[2] === undefined ? start : Number(match[2]);
+    if (
+      !Number.isInteger(start) ||
+      !Number.isInteger(end) ||
+      start < 1 ||
+      end > 65_535 ||
+      end < start ||
+      end - start > MAX_PORT_RANGE_SPAN
+    ) {
+      continue;
+    }
+    const protocol: "tcp" | "udp" = match[3]?.toLowerCase() === "udp" ? "udp" : "tcp";
+    for (let port = start; port <= end; port += 1) {
+      const key = `${port}/${protocol}`;
+      if (!seen.has(key)) seen.set(key, { port, protocol });
+    }
   }
-  return [...ports].sort((a, b) => a - b);
+  return [...seen.values()].sort((a, b) => a.port - b.port || a.protocol.localeCompare(b.protocol));
 }
 
 /** Read-only shell script that inspects Docker Swarm status, stacks, and services. */
@@ -338,6 +379,11 @@ echo ${shellQuote(SECTION_STACKS)}
 docker stack ls --format '{{json .}}' 2>/dev/null || true
 echo ${shellQuote(SECTION_SERVICES)}
 docker service ls --format '{{json .}}' 2>/dev/null || true
+echo ${shellQuote(SECTION_SERVICE_PORTS)}
+_svc_ids="$(docker service ls --quiet 2>/dev/null || true)"
+if [ -n "$_svc_ids" ]; then
+  docker service inspect --format '{"ID":{{json .ID}},"EndpointPorts":{{json .Endpoint.Ports}},"SpecPorts":{{json .Spec.EndpointSpec.Ports}}}' $_svc_ids 2>/dev/null || true
+fi
 echo ${shellQuote(SECTION_COMPOSE)}
 if ! docker ps --filter 'label=com.docker.compose.service=app' --format '{{.Label "com.docker.compose.project.working_dir"}}|{{.Label "com.docker.swarm.service.id"}}' 2>/dev/null; then
   echo ${shellQuote(COMPOSE_CHECK_FAILED)}
@@ -377,6 +423,7 @@ export function parseSwarmInspectOutput(stdout: string): SwarmHostFacts {
   const swarmIdx = stdout.indexOf(SECTION_SWARM);
   const stacksIdx = stdout.indexOf(SECTION_STACKS);
   const servicesIdx = stdout.indexOf(SECTION_SERVICES);
+  const servicePortsIdx = stdout.indexOf(SECTION_SERVICE_PORTS);
   const composeIdx = stdout.indexOf(SECTION_COMPOSE);
   if (swarmIdx === -1 || stacksIdx === -1 || servicesIdx === -1) {
     throw new OpsCrewError(
@@ -387,11 +434,18 @@ export function parseSwarmInspectOutput(stdout: string): SwarmHostFacts {
   }
   const swarmBlock = stdout.slice(swarmIdx + SECTION_SWARM.length, stacksIdx).trim();
   const stacksBlock = stdout.slice(stacksIdx + SECTION_STACKS.length, servicesIdx).trim();
-  const servicesBlock = (
-    composeIdx === -1
-      ? stdout.slice(servicesIdx + SECTION_SERVICES.length)
-      : stdout.slice(servicesIdx + SECTION_SERVICES.length, composeIdx)
-  ).trim();
+  const servicesEnd =
+    servicePortsIdx !== -1 ? servicePortsIdx : composeIdx !== -1 ? composeIdx : stdout.length;
+  const servicesBlock = stdout.slice(servicesIdx + SECTION_SERVICES.length, servicesEnd).trim();
+  const servicePortsBlock =
+    servicePortsIdx === -1
+      ? ""
+      : stdout
+          .slice(
+            servicePortsIdx + SECTION_SERVICE_PORTS.length,
+            composeIdx === -1 ? stdout.length : composeIdx,
+          )
+          .trim();
   const composeBlock =
     composeIdx === -1 ? "" : stdout.slice(composeIdx + SECTION_COMPOSE.length).trim();
 
@@ -448,6 +502,25 @@ export function parseSwarmInspectOutput(stdout: string): SwarmHostFacts {
           .sort((a, b) => a.name.localeCompare(b.name))
       : [];
 
+  const inspectedPortsById = new Map<string, SwarmPublishedPort[]>();
+  if (active && controlAvailable && servicePortsBlock !== "") {
+    for (const row of parseJsonLines(
+      servicePortsBlock,
+      DockerServicePortsRowSchema,
+      "docker service inspect",
+    )) {
+      const seen = new Map<string, SwarmPublishedPort>();
+      for (const cfg of [...(row.EndpointPorts ?? []), ...(row.SpecPorts ?? [])]) {
+        const port = cfg.PublishedPort;
+        if (port === undefined || !Number.isInteger(port) || port < 1 || port > 65_535) continue;
+        const protocol: "tcp" | "udp" = cfg.Protocol?.toLowerCase() === "udp" ? "udp" : "tcp";
+        const key = `${port}/${protocol}`;
+        if (!seen.has(key)) seen.set(key, { port, protocol });
+      }
+      inspectedPortsById.set(row.ID, [...seen.values()]);
+    }
+  }
+
   const stackNames = new Set(stacks.map((s) => s.name));
   const services: SwarmServiceEntry[] =
     active && controlAvailable
@@ -455,12 +528,26 @@ export function parseSwarmInspectOutput(stdout: string): SwarmHostFacts {
           .map((row) => {
             const prefix = row.Name.includes("_") ? row.Name.split("_", 1)[0] : undefined;
             const stack = prefix !== undefined && stackNames.has(prefix) ? prefix : undefined;
+            const merged = new Map<string, SwarmPublishedPort>();
+            for (const entry of [
+              ...parseSwarmPublishedPorts(row.Ports),
+              ...(inspectedPortsById.get(row.ID) ?? []),
+            ]) {
+              merged.set(`${entry.port}/${entry.protocol}`, entry);
+            }
+            const publishedPortSpecs = [...merged.values()].sort(
+              (a, b) => a.port - b.port || a.protocol.localeCompare(b.protocol),
+            );
+            const publishedPorts = [...new Set(publishedPortSpecs.map((entry) => entry.port))].sort(
+              (a, b) => a - b,
+            );
             return {
               id: row.ID,
               name: row.Name,
               ...(stack !== undefined && { stack }),
               replicas: row.Replicas,
-              publishedPorts: parseSwarmPublishedPorts(row.Ports),
+              publishedPorts,
+              publishedPortSpecs,
             };
           })
           .sort((a, b) => a.name.localeCompare(b.name))
@@ -1093,8 +1180,8 @@ export interface PlanSwarmDeployInput {
   stages?: readonly { name: SwarmStageName; content: string }[];
   /** The settings files the stack reads (`file: ./configs/<key>`). */
   configFiles?: readonly SwarmConfigFile[];
-  /** Host/ingress ports this stack publishes (e.g. `[80, 443]`), checked for conflicts. */
-  ports?: readonly number[];
+  /** Host/ingress ports this stack publishes (plain port numbers or `{ port, protocol }` pairs), checked for conflicts. */
+  ports?: readonly (number | SwarmPublishedPort)[];
   /** Whether OpsCrew already recorded owning this Swarm stack on this cluster. */
   ownedByOpsCrew?: boolean;
   /** True for `app.single: true`: refuse when a Compose copy of `app` runs in `/srv/apps/<app>` (or can't be checked). */
@@ -1239,24 +1326,46 @@ export function planSwarmDeploy(facts: SwarmHostFacts, input: PlanSwarmDeployInp
   }
 
   if (input.ports !== undefined && input.ports.length > 0) {
-    const wanted = new Set(input.ports);
-    const taken = new Set<number>();
+    const takenLabels = new Set<string>();
     const owners = new Set<string>();
     for (const svc of facts.services) {
       if (svc.stack === stackName) continue;
-      for (const port of svc.publishedPorts) {
-        if (wanted.has(port)) {
-          taken.add(port);
+      const specs: readonly { port: number; protocol?: "tcp" | "udp" }[] =
+        svc.publishedPortSpecs ?? svc.publishedPorts.map((port) => ({ port }));
+      for (const wanted of input.ports) {
+        if (typeof wanted === "number") {
+          if (specs.some((entry) => entry.port === wanted)) {
+            takenLabels.add(String(wanted));
+            owners.add(svc.stack ?? svc.name);
+          }
+        } else if (
+          specs.some(
+            (entry) =>
+              entry.port === wanted.port &&
+              (entry.protocol === undefined || entry.protocol === wanted.protocol),
+          )
+        ) {
+          takenLabels.add(`${wanted.port}/${wanted.protocol}`);
           owners.add(svc.stack ?? svc.name);
         }
       }
     }
-    if (taken.size > 0) {
-      const sorted = [...taken].sort((a, b) => a - b);
+    if (takenLabels.size > 0) {
+      const sorted = [...takenLabels].sort((a, b) => {
+        const [ap = "0", aproto = ""] = a.split("/");
+        const [bp = "0", bproto = ""] = b.split("/");
+        return Number(ap) - Number(bp) || aproto.localeCompare(bproto);
+      });
+      const hasCustomPort = sorted.some((label) => {
+        const port = Number(label.split("/")[0]);
+        return port !== 80 && port !== 443;
+      });
       findings.push({
         code: "ports-taken",
-        message: `Swarm ingress port${sorted.length === 1 ? "" : "s"} ${sorted.join(", ")} ${sorted.length === 1 ? "is" : "are"} already published by ${[...owners].sort().join(", ")}.`,
-        hint: "Free the ports, use a reverse proxy port, or serve the app behind a Cloudflare Tunnel.",
+        message: `Port${sorted.length === 1 ? "" : "s"} ${sorted.join(", ")} ${sorted.length === 1 ? "is" : "are"} already published by ${[...owners].sort().join(", ")}.`,
+        hint: hasCustomPort
+          ? "Free the conflicting ports, or change the port numbers in app.publicPorts / companions[].publicPorts, then run the command again."
+          : "Free the ports, use a reverse proxy port, or serve the app behind a Cloudflare Tunnel.",
       });
     }
   }

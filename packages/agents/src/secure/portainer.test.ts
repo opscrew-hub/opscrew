@@ -376,4 +376,27 @@ describe.skipIf(!findExecutable("git"))("opscrew secure for the user's Portainer
     const report = await readFile(s.deps.paths.files.securityReport, "utf8");
     expect(report).toContain("Portainer stacks: ");
   });
+
+  it("allows declared app.publicPorts on a Portainer Swarm containerized game without flagging host ports (B3)", async () => {
+    const base = portainerPlan({ web: { mode: "proxy", port: 8080 } });
+    const { port: _p, healthPath: _h, ...noWebApp } = base.app;
+    const gamePlan = DeployPlanSchema.parse({
+      ...base,
+      target: { ...base.target, swarm: true },
+      app: {
+        ...noWebApp,
+        healthCheck: { kind: "process" },
+        publicPorts: [
+          { port: 25565, protocol: "tcp", publishMode: "host", purpose: "Game TCP" },
+          { port: 25565, protocol: "udp", publishMode: "host", purpose: "Game UDP" },
+        ],
+      },
+      deploy: { ...base.deploy, strategy: "recreate" },
+      dns: { provider: "none", proxied: false },
+      gameServer: { runtime: "docker" },
+    });
+    const s = await deployed({ plan: gamePlan, swarm: true });
+    const byId = await checksOf(s);
+    expect(byId["stack-app-file"]).toMatchObject({ status: "pass" });
+  });
 });

@@ -637,7 +637,10 @@ export interface CompanionsPlanFields {
     readonly provider: string;
     readonly access?: string | undefined;
     readonly home?: unknown;
+    readonly swarm?: true | undefined;
+    readonly web?: { readonly mode: string; readonly port?: number | undefined } | undefined;
   };
+  readonly gameServer?: unknown;
   readonly deploy: { readonly strategy: string };
   readonly scaling?: unknown;
   readonly environment?: { readonly previews?: unknown } | undefined;
@@ -794,13 +797,27 @@ export function checkCompanions(plan: CompanionsPlanFields, ctx: z.RefinementCtx
     );
   }
 
-  // Public ports declared on any enabled companion follow 067 host-port & recreate rules.
+  // Public ports declared on any enabled companion follow 067 host-port & recreate rules (and
+  // FR-11321 Swarm publishMode rules).
+  const onSwarm = plan.target.swarm === true;
+  if (!onSwarm) {
+    for (const [ci, companion] of companions.entries()) {
+      for (const [pi, entry] of (companion.publicPorts ?? []).entries()) {
+        if (entry.publishMode !== undefined) {
+          issue(
+            ["companions", ci, "publicPorts", pi, "publishMode"],
+            "is only for a Docker Swarm (target.swarm): choose host or ingress only on a Swarm target, or remove publishMode",
+          );
+        }
+      }
+    }
+  }
   const hasCompanionPorts = enabled.some((companion) => (companion.publicPorts?.length ?? 0) > 0);
   if (hasCompanionPorts) {
-    if (!onOneServer(provider)) {
+    if (!onOneServer(provider) && !onSwarm) {
       issue(
         ["target", "provider"],
-        `is refused with ${isManagedCloudProvider(provider) ? "a managed cloud target" : targetName(provider)}: companion publicPorts run only on a server OpsCrew creates or your own server; choose such a target or remove companions[].publicPorts`,
+        `is refused with ${isManagedCloudProvider(provider) ? "a managed cloud target" : targetName(provider)}: companion publicPorts run only on a server OpsCrew creates, your own server, or a Docker Swarm; choose such a target or remove companions[].publicPorts`,
       );
     } else if (provider === "own") {
       if (plan.target.access !== "public") {
@@ -816,7 +833,7 @@ export function checkCompanions(plan: CompanionsPlanFields, ctx: z.RefinementCtx
         );
       }
     }
-    if (plan.deploy.strategy !== "recreate") {
+    if (!onSwarm && plan.deploy.strategy !== "recreate") {
       issue(
         ["deploy", "strategy"],
         'must be "recreate" when companions[].publicPorts is set: two copies cannot bind the same host port at once during a rolling deploy; set deploy.strategy to "recreate"',
@@ -828,9 +845,22 @@ export function checkCompanions(plan: CompanionsPlanFields, ctx: z.RefinementCtx
       plan.gitea?.enabled === true && plan.gitea.ssh?.enabled === true
         ? plan.gitea.ssh.port
         : undefined;
+    const portainerProxyPort =
+      onSwarm &&
+      provider === "portainer" &&
+      plan.target.web?.mode === "proxy" &&
+      plan.target.web.port !== undefined
+        ? plan.target.web.port
+        : undefined;
     for (const [ci, companion] of companions.entries()) {
       if (!companion.enabled) continue;
       for (const [pi, entry] of (companion.publicPorts ?? []).entries()) {
+        if (onSwarm && plan.gameServer !== undefined && entry.publishMode === "ingress") {
+          issue(
+            ["companions", ci, "publicPorts", pi, "publishMode"],
+            'cannot be "ingress" for a game server (gameServer): game traffic needs real client source IPs and UDP session affinity on dataNodeId; set publishMode to "host" or remove publishMode',
+          );
+        }
         if (wgPort !== undefined && entry.protocol === "udp" && entry.port === wgPort) {
           issue(
             ["companions", ci, "publicPorts", pi, "port"],
@@ -841,6 +871,16 @@ export function checkCompanions(plan: CompanionsPlanFields, ctx: z.RefinementCtx
           issue(
             ["companions", ci, "publicPorts", pi, "port"],
             `${entry.port}/tcp is already used by self-hosted Gitea SSH (gitea.ssh.port); choose a different TCP port`,
+          );
+        }
+        if (
+          portainerProxyPort !== undefined &&
+          entry.protocol === "tcp" &&
+          entry.port === portainerProxyPort
+        ) {
+          issue(
+            ["companions", ci, "publicPorts", pi, "port"],
+            `${entry.port}/tcp is already used by Portainer's reverse-proxy port (target.web.port); choose a different TCP port or change target.web.port`,
           );
         }
       }

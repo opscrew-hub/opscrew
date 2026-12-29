@@ -1511,6 +1511,10 @@ describe("typed writableConfigs entries (feature 089, ADR 0043 2026-12-16 amendm
           if (key === "edge" && "environmentId" in node) {
             continue;
           }
+          // Feature 113 (Wave 3): optional Swarm publishMode on PublicPortSchema.
+          if (key === "publishMode" && "protocol" in node && "containerPort" in node) {
+            continue;
+          }
           // Feature 112: `deployment.loadBalancer.healthGate` cutover state for adding the gate to an active LB.
           if (key === "healthGate" && "rollbackAt" in node && "stage" in node) continue;
           // Feature 120 wave 2: `deployment.publicAdminPages` records provisioned public admin pages.

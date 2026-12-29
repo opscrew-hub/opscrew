@@ -5,6 +5,7 @@ import {
   type SwarmConfigFile,
   type SwarmHostFacts,
   type SwarmNetwork,
+  type SwarmPublishedPort,
   type SwarmServiceUse,
   type SwarmServiceVersion,
   swarmStackName,
@@ -32,7 +33,13 @@ import {
   swarmOverlayEncrypted,
   swarmStackEnvKeys,
 } from "@opscrew/iac-templates";
-import { companionsOf, type DeployPlan, onGitHub, webProcessOf } from "@opscrew/plan-schema";
+import {
+  allPublicPortsOf,
+  companionsOf,
+  type DeployPlan,
+  onGitHub,
+  webProcessOf,
+} from "@opscrew/plan-schema";
 import { parse as parseYaml } from "yaml";
 import { z } from "zod";
 import { requireSwarmStack } from "../portainer/swarm";
@@ -469,11 +476,18 @@ export function parseSwarmReplicas(
   return { running: Number.parseInt(match[1], 10), desired: Number.parseInt(match[2], 10) };
 }
 
-/** Host/ingress ports an own Swarm stack publishes (`[80, 443]` for public web, `[]` for tunnel or worker). */
-export function ownSwarmPublishedPorts(plan: DeployPlan): number[] {
-  if (webProcessOf(plan) === undefined) return [];
-  if (plan.target.provider === "own" && plan.target.access === "tunnel") return [];
-  return [80, 443];
+/** Host/ingress ports an own Swarm stack publishes (`[80, 443]` for public web, plus declared publicPorts). */
+export function ownSwarmPublishedPorts(plan: DeployPlan): (number | SwarmPublishedPort)[] {
+  const web: number[] =
+    webProcessOf(plan) === undefined ||
+    (plan.target.provider === "own" && plan.target.access === "tunnel")
+      ? []
+      : [80, 443];
+  const extra: SwarmPublishedPort[] = allPublicPortsOf(plan).map(({ port, protocol }) => ({
+    port,
+    protocol,
+  }));
+  return [...web, ...extra];
 }
 
 /**
@@ -490,7 +504,11 @@ export function ownSwarmStack(
   run?: string,
   /** The companions a version uses there now ({@link usedCompanions}). */
   keptCompanions?: readonly string[],
-): { rendered: RenderedSwarmStack; configFiles: SwarmConfigFile[]; ports: number[] } {
+): {
+  rendered: RenderedSwarmStack;
+  configFiles: SwarmConfigFile[];
+  ports: (number | SwarmPublishedPort)[];
+} {
   const rendered = renderSwarmStack(plan, ctx, {
     configs: "file",
     dataNodeId,

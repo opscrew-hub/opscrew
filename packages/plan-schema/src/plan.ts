@@ -1569,7 +1569,15 @@ function checkGameServer(plan: DeployPlanFields, ctx: z.RefinementCtx): void {
   if (agent === undefined && linuxgsm === undefined) return;
   const issue = (path: string[], message: string) =>
     ctx.addIssue({ code: "custom", path: ["gameServer", ...path], message });
+  const onSwarm = "swarm" in plan.target && plan.target.swarm === true;
   if (linuxgsm !== undefined) {
+    if (onSwarm) {
+      issue(
+        ["runtime"],
+        'is not supported on a Docker Swarm (target.swarm): bare-metal LinuxGSM installs host packages and systemd units on a standalone Linux server; use runtime: "docker" for a containerized game server on Swarm, or choose a cloud VPS or standalone own-server target',
+      );
+      return;
+    }
     if (!onOneServer(plan.target.provider)) {
       issue(
         ["runtime"],
@@ -1621,6 +1629,13 @@ function checkGameServer(plan: DeployPlanFields, ctx: z.RefinementCtx): void {
     }
   }
   if (agent === undefined) return;
+  if (onSwarm) {
+    issue(
+      ["agent"],
+      "is not supported on a Docker Swarm (target.swarm) yet: the game-server action agent runs beside the game container in Docker Compose; set gameServer.agent.enabled to false, remove gameServer.agent, or choose a cloud VPS or standalone own-server target",
+    );
+    return;
+  }
   if (!onOneServer(plan.target.provider)) {
     issue(
       ["agent"],

@@ -315,12 +315,16 @@ export function evaluatePlanRefusals(ctx: GameMigrationRefusalContext): GameMigr
 
   // 1. Supported target (cloud VPS or standalone own Linux server).
   if (!isSupportedMigrationTarget(source) || !isSupportedMigrationTarget(destination)) {
-    const provider = !isSupportedMigrationTarget(destination)
-      ? destination.target.provider
-      : source.target.provider;
+    const unsupportedTarget = !isSupportedMigrationTarget(destination)
+      ? destination.target
+      : source.target;
+    const targetDesc =
+      "swarm" in unsupportedTarget && unsupportedTarget.swarm === true
+        ? "a Docker Swarm"
+        : `"${unsupportedTarget.provider}"`;
     refusals.push({
       code: "unsupported-target",
-      message: `Game runtime migration works only on a cloud server OpsCrew created or a standalone Linux server you own, not "${provider}".`,
+      message: `Game runtime migration works only on a cloud server OpsCrew created or a standalone Linux server you own, not ${targetDesc}.`,
       hint: `Move the app to a cloud server or standalone Linux server with \`${RETARGET_COMMAND}\` first, or keep its current setup.`,
     });
   }

@@ -1,4 +1,4 @@
-import type { DeployPlan } from "@opscrew/plan-schema";
+import { type DeployPlan, webProcessOf } from "@opscrew/plan-schema";
 import { renderInfra } from "../infra";
 import { portainerTarget } from "../providers";
 import type { RuntimeContext } from "../runtime";
@@ -15,6 +15,10 @@ import { renderPortainerStack } from "./stack";
  * {@link renderPlaceholderStack} render them. Deterministic; contains no secrets.
  */
 export function renderPortainerDeployment(plan: DeployPlan, ctx: RuntimeContext): RenderedFile[] {
-  portainerTarget(plan.target);
-  return [...renderInfra(plan, ctx), renderPortainerStack(plan, ctx), renderWorkflow(plan, ctx)];
+  const target = portainerTarget(plan.target);
+  const stack =
+    target.swarm === true && webProcessOf(plan) === undefined
+      ? []
+      : [renderPortainerStack(plan, ctx)];
+  return [...renderInfra(plan, ctx), ...stack, renderWorkflow(plan, ctx)];
 }

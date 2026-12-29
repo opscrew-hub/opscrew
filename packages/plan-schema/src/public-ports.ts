@@ -22,6 +22,10 @@ import { targetName } from "./placement";
 export const PublicPortProtocolSchema = z.enum(["tcp", "udp"]);
 export type PublicPortProtocol = z.output<typeof PublicPortProtocolSchema>;
 
+/** How Docker Swarm publishes a public port: directly on the node (`host`) or via the routing mesh (`ingress`). */
+export const PublicPortPublishModeSchema = z.enum(["host", "ingress"]);
+export type PublicPortPublishMode = z.output<typeof PublicPortPublishModeSchema>;
+
 /** Maximum number of extra public ports one app may declare. */
 export const MAX_PUBLIC_PORTS = 32;
 
@@ -59,6 +63,9 @@ export const PublicPortSchema = z
       .regex(/^[^\r\n\0]+$/, { message: "must be a single line" })
       .optional()
       .describe("Short plain-text description of what the port serves (for plans and reports)."),
+    publishMode: PublicPortPublishModeSchema.optional().describe(
+      'Docker Swarm publish mode ("host" binds directly on dataNodeId and preserves real client source IPs; "ingress" uses Swarm\'s routing mesh). Accepted only on Swarm targets; defaults to "host" on Swarm.',
+    ),
   })
   .superRefine((entry, ctx) => {
     const reserved = reservedFor(entry);
@@ -338,7 +345,10 @@ export interface PublicPortsPlanFields {
     readonly provider: string;
     readonly access?: string | undefined;
     readonly home?: unknown;
+    readonly swarm?: true | undefined;
+    readonly web?: { readonly mode: string; readonly port?: number | undefined } | undefined;
   };
+  readonly gameServer?: unknown;
   readonly deploy: {
     readonly strategy: string;
   };
@@ -367,12 +377,25 @@ export function checkPublicPorts(plan: PublicPortsPlanFields, ctx: z.RefinementC
 
   const issue = (path: (string | number)[], message: string) =>
     ctx.addIssue({ code: "custom", path, message });
+  const onSwarm = plan.target.swarm === true;
 
-  // FR-6703: target restrictions (cloud server or own server with access: public and no home).
-  if (!onOneServer(plan.target.provider)) {
+  if (!onSwarm) {
+    for (let i = 0; i < ports.length; i += 1) {
+      const entry = ports[i] as PublicPort;
+      if (entry.publishMode !== undefined) {
+        issue(
+          ["app", "publicPorts", i, "publishMode"],
+          "is only for a Docker Swarm (target.swarm): choose host or ingress only on a Swarm target, or remove publishMode",
+        );
+      }
+    }
+  }
+
+  // FR-6703 / FR-11321: target restrictions (cloud server, own server with access: public and no home, or Swarm).
+  if (!onOneServer(plan.target.provider) && !onSwarm) {
     issue(
       ["target", "provider"],
-      `is refused with ${refusedTargetName(plan.target.provider)}: public ports outside the web edge run only on a server OpsCrew creates or your own server; choose such a target, or remove app.publicPorts`,
+      `is refused with ${refusedTargetName(plan.target.provider)}: public ports outside the web edge run only on a server OpsCrew creates, your own server, or a Docker Swarm; choose such a target, or remove app.publicPorts`,
     );
   } else if (plan.target.provider === "own") {
     if (plan.target.access !== "public") {
@@ -389,8 +412,10 @@ export function checkPublicPorts(plan: PublicPortsPlanFields, ctx: z.RefinementC
     }
   }
 
-  // FR-6703: recreate strategy required so old and new containers never fight for the same host port.
-  if (plan.deploy.strategy !== "recreate") {
+  // FR-6703: recreate strategy required on standalone servers so old and new containers never fight
+  // for the same host port. On Swarm, mode: host services enforce order: stop-first per service,
+  // while mode: ingress services support rolling start-first updates and multiple replicas.
+  if (!onSwarm && plan.deploy.strategy !== "recreate") {
     issue(
       ["deploy", "strategy"],
       'must be "recreate" when app.publicPorts is set: two copies of the app cannot bind the same host port at once during a rolling deploy; set deploy.strategy to "recreate", or remove app.publicPorts',
@@ -425,9 +450,23 @@ export function checkPublicPorts(plan: PublicPortsPlanFields, ctx: z.RefinementC
     plan.gitea?.enabled === true && plan.gitea.ssh?.enabled === true
       ? plan.gitea.ssh.port
       : undefined;
+  // L4: Portainer Swarm proxy-mode target.web.port TCP collision.
+  const portainerProxyPort =
+    onSwarm &&
+    plan.target.provider === "portainer" &&
+    plan.target.web?.mode === "proxy" &&
+    plan.target.web.port !== undefined
+      ? plan.target.web.port
+      : undefined;
 
   for (let i = 0; i < ports.length; i += 1) {
     const entry = ports[i] as PublicPort;
+    if (onSwarm && plan.gameServer !== undefined && entry.publishMode === "ingress") {
+      issue(
+        ["app", "publicPorts", i, "publishMode"],
+        'cannot be "ingress" for a game server (gameServer): game traffic needs real client source IPs and UDP session affinity on dataNodeId; set publishMode to "host" or remove publishMode',
+      );
+    }
     if (wgPort !== undefined && entry.protocol === "udp" && entry.port === wgPort) {
       issue(
         ["app", "publicPorts", i, "port"],
@@ -438,6 +477,16 @@ export function checkPublicPorts(plan: PublicPortsPlanFields, ctx: z.RefinementC
       issue(
         ["app", "publicPorts", i, "port"],
         `${entry.port}/tcp is already used by self-hosted Gitea SSH (gitea.ssh.port); choose a different TCP port`,
+      );
+    }
+    if (
+      portainerProxyPort !== undefined &&
+      entry.protocol === "tcp" &&
+      entry.port === portainerProxyPort
+    ) {
+      issue(
+        ["app", "publicPorts", i, "port"],
+        `${entry.port}/tcp is already used by Portainer's reverse-proxy port (target.web.port); choose a different TCP port or change target.web.port`,
       );
     }
   }

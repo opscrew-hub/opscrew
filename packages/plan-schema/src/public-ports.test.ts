@@ -248,6 +248,246 @@ describe("DeployPlan app.publicPorts rules (FR-6702, FR-6703)", () => {
     expect(portainer.some((i) => i.path === "target.provider")).toBe(true);
   });
 
+  it("accepts publishMode (host | ingress) and publicPorts on Own Swarm and Portainer Swarm, refusing publishMode on non-Swarm targets (FR-11321)", async () => {
+    const web = await webPlan();
+    const zeroCost = {
+      monthly: { amount: 0, currency: "EUR" as const },
+      breakdown: [],
+      pricesIncludeVat: false,
+      source: "static" as const,
+      asOf: "2026-12-06T10:00:00.000Z",
+    };
+    const ownSwarm = {
+      provider: "own" as const,
+      mode: "vps-compose" as const,
+      arch: "amd64" as const,
+      access: "public" as const,
+      swarm: true as const,
+    };
+    const portainerSwarm = {
+      provider: "portainer" as const,
+      mode: "portainer-stack" as const,
+      environmentId: 2,
+      arch: "amd64" as const,
+      redeploy: "updater" as const,
+      web: { mode: "proxy" as const, port: 8080 },
+      swarm: true as const,
+    };
+
+    for (const target of [ownSwarm, portainerSwarm]) {
+      const ok = DeployPlanSchema.safeParse({
+        ...web,
+        cost: zeroCost,
+        target,
+        app: {
+          ...web.app,
+          publicPorts: [
+            { port: 25565, protocol: "tcp", publishMode: "host", purpose: "Game" },
+            { port: 25565, protocol: "udp", publishMode: "ingress", purpose: "Query" },
+          ],
+        },
+        deploy: { ...web.deploy, strategy: "rolling" },
+      });
+      expect(ok.error?.issues ?? []).toEqual([]);
+
+      // Companion publicPorts with publishMode also accepted on Swarm targets.
+      const withCompanion = DeployPlanSchema.safeParse({
+        ...web,
+        cost: zeroCost,
+        target,
+        companions: [
+          {
+            name: "relay",
+            image: {
+              repository: "ghcr.io/acme/relay",
+              tag: "v1",
+              digest: `sha256:${"a".repeat(64)}`,
+            },
+            memoryMb: 256,
+            publicPorts: [{ port: 9000, protocol: "udp", publishMode: "host" }],
+          },
+        ],
+        deploy: { ...web.deploy, strategy: "rolling" },
+      });
+      expect(withCompanion.error?.issues ?? []).toEqual([]);
+    }
+
+    // Non-Swarm cloud server refuses publishMode on app.publicPorts and companions[].publicPorts.
+    const nonSwarmApp = issuesOf(
+      DeployPlanSchema.safeParse({
+        ...web,
+        app: {
+          ...web.app,
+          publicPorts: [{ port: 25565, protocol: "tcp", publishMode: "host" }],
+        },
+        deploy: { ...web.deploy, strategy: "recreate" },
+      }),
+    );
+    expect(nonSwarmApp).toEqual([
+      expect.objectContaining({
+        path: "app.publicPorts.0.publishMode",
+        message: expect.stringContaining("target.swarm"),
+      }),
+    ]);
+
+    const nonSwarmCompanion = issuesOf(
+      DeployPlanSchema.safeParse({
+        ...web,
+        companions: [
+          {
+            name: "relay",
+            image: {
+              repository: "ghcr.io/acme/relay",
+              tag: "v1",
+              digest: `sha256:${"a".repeat(64)}`,
+            },
+            memoryMb: 256,
+            publicPorts: [{ port: 9000, protocol: "udp", publishMode: "ingress" }],
+          },
+        ],
+        deploy: { ...web.deploy, strategy: "recreate" },
+      }),
+    );
+    expect(nonSwarmCompanion).toEqual([
+      expect.objectContaining({
+        path: "companions.0.publicPorts.0.publishMode",
+        message: expect.stringContaining("target.swarm"),
+      }),
+    ]);
+  });
+
+  it("accepts containerized gameServer on Swarm targets while refusing linuxgsm and gameServer.agent (FR-11323)", async () => {
+    const noWeb = await noWebPlan();
+    const zeroCost = {
+      monthly: { amount: 0, currency: "EUR" as const },
+      breakdown: [],
+      pricesIncludeVat: false,
+      source: "static" as const,
+      asOf: "2026-12-06T10:00:00.000Z",
+    };
+    const ownSwarm = {
+      provider: "own" as const,
+      mode: "vps-compose" as const,
+      arch: "amd64" as const,
+      access: "public" as const,
+      swarm: true as const,
+    };
+    const portainerSwarm = {
+      provider: "portainer" as const,
+      mode: "portainer-stack" as const,
+      environmentId: 2,
+      arch: "amd64" as const,
+      redeploy: "updater" as const,
+      web: { mode: "proxy" as const, port: 8080 },
+      swarm: true as const,
+    };
+
+    for (const target of [ownSwarm, portainerSwarm]) {
+      const dockerGame = DeployPlanSchema.safeParse({
+        ...noWeb,
+        cost: zeroCost,
+        target,
+        app: {
+          ...noWeb.app,
+          publicPorts: [{ port: 25565, protocol: "tcp", publishMode: "host" }],
+        },
+        gameServer: { runtime: "docker" },
+      });
+      expect(dockerGame.error?.issues ?? []).toEqual([]);
+
+      const linuxgsmGame = issuesOf(
+        DeployPlanSchema.safeParse({
+          ...noWeb,
+          cost: zeroCost,
+          target,
+          gameServer: {
+            runtime: "linuxgsm",
+            linuxgsm: { serverScript: "mcserver" },
+          },
+        }),
+      );
+      expect(linuxgsmGame).toEqual([
+        expect.objectContaining({
+          path: "gameServer.runtime",
+          message: expect.stringContaining("Docker Swarm"),
+        }),
+      ]);
+
+      const agentGame = issuesOf(
+        DeployPlanSchema.safeParse({
+          ...noWeb,
+          cost: zeroCost,
+          target,
+          gameServer: {
+            runtime: "docker",
+            agent: {
+              enabled: true,
+              allowedActions: ["status", "restart"],
+            },
+          },
+        }),
+      );
+      expect(agentGame).toEqual([
+        expect.objectContaining({
+          path: "gameServer.agent",
+          message: expect.stringContaining("Docker Swarm"),
+        }),
+      ]);
+
+      // L1: refuse explicit publishMode: "ingress" on a gameServer (app and companions).
+      const ingressGame = issuesOf(
+        DeployPlanSchema.safeParse({
+          ...noWeb,
+          cost: zeroCost,
+          target,
+          app: {
+            ...noWeb.app,
+            publicPorts: [{ port: 25565, protocol: "tcp", publishMode: "ingress" }],
+          },
+          gameServer: { runtime: "docker" },
+        }),
+      );
+      expect(ingressGame).toEqual([
+        expect.objectContaining({
+          path: "app.publicPorts.0.publishMode",
+          message: expect.stringContaining('cannot be "ingress" for a game server'),
+        }),
+      ]);
+    }
+
+    // L4: Portainer Swarm proxy-mode target.web.port collides with TCP publicPorts (not UDP).
+    const proxyCollision = issuesOf(
+      DeployPlanSchema.safeParse({
+        ...noWeb,
+        cost: zeroCost,
+        target: portainerSwarm,
+        app: {
+          ...noWeb.app,
+          publicPorts: [{ port: 8080, protocol: "tcp" }],
+        },
+        gameServer: { runtime: "docker" },
+      }),
+    );
+    expect(proxyCollision).toEqual([
+      expect.objectContaining({
+        path: "app.publicPorts.0.port",
+        message: expect.stringContaining("target.web.port"),
+      }),
+    ]);
+    // Same port on UDP is allowed alongside Portainer's TCP proxy port.
+    const proxyUdpOk = DeployPlanSchema.safeParse({
+      ...noWeb,
+      cost: zeroCost,
+      target: portainerSwarm,
+      app: {
+        ...noWeb.app,
+        publicPorts: [{ port: 8080, protocol: "udp" }],
+      },
+      gameServer: { runtime: "docker" },
+    });
+    expect(proxyUdpOk.error?.issues ?? []).toEqual([]);
+  });
+
   it("refuses scaling and app.servers when app.publicPorts is set", async () => {
     const web = await webPlan();
     const withScaling = issuesOf(

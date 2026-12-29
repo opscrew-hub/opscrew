@@ -34,7 +34,12 @@ import {
   renderPortainerConnectorStack,
   renderUpdaterStack,
 } from "@opscrew/iac-templates";
-import type { DeployPlan, PortainerDeployTarget } from "@opscrew/plan-schema";
+import {
+  allPublicPortsOf,
+  type DeployPlan,
+  type PortainerDeployTarget,
+  webProcessOf,
+} from "@opscrew/plan-schema";
 import type { PhaseDeps } from "../context";
 import { committedText } from "./files";
 import type { PortainerConnection } from "./server-record";
@@ -88,6 +93,20 @@ export async function headStackTemplate(
 export function publishedPorts(target: PortainerDeployTarget): number[] {
   if (target.web.mode === "proxy") return [target.web.port];
   return target.web.mode === "caddy" ? [80, 443] : [];
+}
+
+/**
+ * All host/ingress ports a Portainer stack publishes: web ports (when the plan has a web process)
+ * plus every `(port, protocol)` declared in `app.publicPorts` and enabled `companions[].publicPorts`
+ * (FR-11322).
+ */
+export function publishedPortsOf(
+  plan: DeployPlan,
+): (number | { port: number; protocol: "tcp" | "udp" })[] {
+  const target = portainerTarget(plan.target);
+  const web: number[] = webProcessOf(plan) === undefined ? [] : publishedPorts(target);
+  const extra = allPublicPortsOf(plan).map(({ port, protocol }) => ({ port, protocol }));
+  return [...web, ...extra];
 }
 
 /**
@@ -164,7 +183,7 @@ export function desiredStacks(
           },
         }),
     record: opts.connection.created,
-    ports: publishedPorts(target),
+    ports: publishedPortsOf(plan),
     volumes: portainerStackVolumes(plan),
     ...(fingerprints !== undefined ? { valueFingerprints: fingerprints } : {}),
     ...(fingerprints !== undefined && replaceTokens !== undefined ? { replaceTokens } : {}),
