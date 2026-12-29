@@ -276,8 +276,8 @@ Normal deploys wake a stopped app:
 
 - On a server, the deploy script wakes stopped data services (leaving cache services and
   PostgreSQL standbys to their own rules), removes `.stopped`, and starts the new release. This
-  applies to normal branch pushes as well as `opscrew provision`, `opscrew values set --redeploy`,
-  `opscrew rollback` and `opscrew promote`.
+  applies to normal branch pushes as well as `opscrew provision`, `opscrew values set --redeploy`
+  (immediately, or when its pull or merge request merges), `opscrew rollback` and `opscrew promote`.
 - **Exception — canary rollouts:** starting a canary rollout (`mode: canary`) while the app is
   stopped is refused before any server is changed. Run `opscrew start` first before starting a
   canary rollout.
@@ -294,7 +294,8 @@ Normal deploys wake a stopped app:
 - On a server, `opscrew restart` runs `docker compose stop` and `docker compose start` on the
   existing containers. It does **not** re-read `compose.yaml`, pull a newer image, apply changed
   environment variables, or run a release command. To apply new code, plan edits or changed values,
-  run a deploy (`git push`, `opscrew values set --redeploy`, or `opscrew provision`).
+  run a deploy (`git push`, `opscrew values set --redeploy` — merging its pull or merge request if
+  one is opened or open — or `opscrew provision`).
 - On standalone **Portainer**, Portainer's stack stop/start API removes and re-creates the stack's
   containers from the Compose definition already stored in Portainer (preserving every volume). It
   still does not push new files from your repository or rebuild your app's image. While a failed
