@@ -114,6 +114,8 @@ export interface SwarmServiceSummary {
   /** Value of the `com.docker.stack.namespace` label, when the service belongs to a stack. */
   stack?: string;
   publishedPorts: number[];
+  /** Published ports with transport protocol when reported by Docker (`tcp` or `udp`). */
+  publishedPortSpecs?: { port: number; protocol: "tcp" | "udp" }[];
   /** The names of the Swarm configs its current spec uses (a failed update rolls back to them). */
   configs: string[];
   /** Add-on names declared via `dev.opscrew.addon.<addon>` labels on this service (FR-11318). */
@@ -142,6 +144,8 @@ export interface ContainerSummary {
   swarm?: { stack: string; service: string; node: string };
   running: boolean;
   publishedPorts: number[];
+  /** Published ports with transport protocol when reported by Docker (`tcp` or `udp`). */
+  publishedPortSpecs?: { port: number; protocol: "tcp" | "udp" }[];
 }
 
 /** What `containerInspect` keeps of a container (never its `Config.Env`). */
@@ -712,9 +716,16 @@ export function portainerClient(
       return list.map((svc) => {
         const stack = svc.Spec?.Labels?.[SWARM_STACK_LABEL];
         const ports = new Set<number>();
+        const portSpecs = new Map<string, { port: number; protocol: "tcp" | "udp" }>();
         for (const port of svc.Endpoint?.Ports ?? []) {
           if (port.PublishedPort !== undefined && port.PublishedPort > 0) {
             ports.add(port.PublishedPort);
+            if (port.Protocol === "tcp" || port.Protocol === "udp") {
+              portSpecs.set(`${port.PublishedPort}/${port.Protocol}`, {
+                port: port.PublishedPort,
+                protocol: port.Protocol,
+              });
+            }
           }
         }
         const configs = (svc.Spec?.TaskTemplate?.ContainerSpec?.Configs ?? []).flatMap((config) =>
@@ -725,11 +736,15 @@ export function portainerClient(
           .map((key) => key.slice("dev.opscrew.addon.".length))
           .filter(Boolean)
           .sort();
+        const sortedSpecs = [...portSpecs.values()].sort(
+          (a, b) => a.port - b.port || a.protocol.localeCompare(b.protocol),
+        );
         return {
           id: svc.ID,
           name: svc.Spec?.Name ?? svc.ID,
           ...(stack !== undefined && stack !== "" && { stack }),
           publishedPorts: [...ports].sort((a, b) => a - b),
+          ...(sortedSpecs.length > 0 ? { publishedPortSpecs: sortedSpecs } : {}),
           configs: [...new Set(configs)].sort(),
           ...(addonLabels.length > 0 ? { addonLabels } : {}),
         };
@@ -847,9 +862,22 @@ export function portainerClient(
         const swarmService = container.Labels?.[SWARM_SERVICE_LABEL];
         const node = container.Labels?.[SWARM_NODE_LABEL];
         const ports = new Set<number>();
+        const portSpecs = new Map<string, { port: number; protocol: "tcp" | "udp" }>();
         for (const port of container.Ports ?? []) {
-          if (port.PublicPort !== undefined && port.PublicPort > 0) ports.add(port.PublicPort);
+          if (port.PublicPort !== undefined && port.PublicPort > 0) {
+            ports.add(port.PublicPort);
+            const proto = port.Type?.toLowerCase();
+            if (proto === "tcp" || proto === "udp") {
+              portSpecs.set(`${port.PublicPort}/${proto}`, {
+                port: port.PublicPort,
+                protocol: proto,
+              });
+            }
+          }
         }
+        const sortedSpecs = [...portSpecs.values()].sort(
+          (a, b) => a.port - b.port || a.protocol.localeCompare(b.protocol),
+        );
         return {
           id: container.Id,
           ...(project !== undefined && { project }),
@@ -859,6 +887,7 @@ export function portainerClient(
             node !== undefined && { swarm: { stack, service: swarmService, node } }),
           running: container.State === "running",
           publishedPorts: [...ports].sort((a, b) => a - b),
+          ...(sortedSpecs.length > 0 ? { publishedPortSpecs: sortedSpecs } : {}),
         };
       });
     },
@@ -1536,7 +1565,12 @@ const swarmServiceSchema = z.object({
   Endpoint: z
     .object({
       Ports: z
-        .array(z.object({ PublishedPort: z.int().optional() }))
+        .array(
+          z.object({
+            PublishedPort: z.int().optional(),
+            Protocol: z.enum(["tcp", "udp"]).optional(),
+          }),
+        )
         .nullable()
         .optional(),
     })
@@ -1548,7 +1582,7 @@ const containerSchema = z.object({
   Labels: labelsSchema,
   State: z.string().optional(),
   Ports: z
-    .array(z.object({ PublicPort: z.int().optional() }))
+    .array(z.object({ PublicPort: z.int().optional(), Type: z.string().optional() }))
     .nullable()
     .optional(),
 });

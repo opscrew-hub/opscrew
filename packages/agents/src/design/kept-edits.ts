@@ -127,18 +127,23 @@ export function keptEdits(
     }
     const sharedPorts = shared.app.publicPorts;
     const freshPorts = fresh.app.publicPorts;
+    const freshOnSwarm = "swarm" in fresh.target && fresh.target.swarm === true;
     if (sharedPorts !== undefined && !samePublicPorts(sharedPorts, freshPorts)) {
-      const supportsPublicPorts =
-        onOneServer(fresh.target.provider) &&
-        (fresh.target.provider !== "own" ||
-          (fresh.target.access === "public" && fresh.target.home === undefined));
+      const supportsPublicPorts = freshOnSwarm
+        ? fresh.target.provider !== "own" || fresh.target.access === "public"
+        : onOneServer(fresh.target.provider) &&
+          (fresh.target.provider !== "own" ||
+            (fresh.target.access === "public" && fresh.target.home === undefined));
       if (supportsPublicPorts) {
-        app = { ...app, publicPorts: sharedPorts };
-        if (deploy.strategy !== "recreate") {
+        const keptPorts = freshOnSwarm
+          ? sharedPorts
+          : sharedPorts.map(({ publishMode: _mode, ...rest }) => rest);
+        app = { ...app, publicPorts: keptPorts };
+        if (!freshOnSwarm && deploy.strategy !== "recreate") {
           deploy = { ...deploy, strategy: "recreate", reason: PUBLIC_PORTS_RECREATE_NOTE };
         }
         lines.push(
-          `Kept app.publicPorts (${showPublicPorts(sharedPorts)}) from ${file}. To remove them, remove app.publicPorts in ${file}.`,
+          `Kept app.publicPorts (${showPublicPorts(keptPorts)}) from ${file}. To remove them, remove app.publicPorts in ${file}.`,
         );
       } else {
         lines.push(
@@ -250,11 +255,21 @@ export function keptEdits(
           `Left out companions (${showCompanions(sharedCompanions)}) from ${file}: managed cloud targets do not support companion suites.`,
         );
       } else {
-        companions = sharedCompanions;
-        const hasCompanionPorts = sharedCompanions.some(
+        const keptCompanions = freshOnSwarm
+          ? sharedCompanions
+          : sharedCompanions.map((c) =>
+              c.publicPorts === undefined
+                ? c
+                : {
+                    ...c,
+                    publicPorts: c.publicPorts.map(({ publishMode: _mode, ...rest }) => rest),
+                  },
+            );
+        companions = keptCompanions;
+        const hasCompanionPorts = keptCompanions.some(
           (c) => c.enabled && (c.publicPorts?.length ?? 0) > 0,
         );
-        if (hasCompanionPorts && deploy.strategy !== "recreate") {
+        if (hasCompanionPorts && !freshOnSwarm && deploy.strategy !== "recreate") {
           deploy = { ...deploy, strategy: "recreate", reason: PUBLIC_PORTS_RECREATE_NOTE };
         }
         lines.push(
@@ -451,7 +466,8 @@ function samePublicPorts(
       entry.port === b[i]?.port &&
       entry.protocol === b[i]?.protocol &&
       entry.containerPort === b[i]?.containerPort &&
-      entry.purpose === b[i]?.purpose,
+      entry.purpose === b[i]?.purpose &&
+      entry.publishMode === b[i]?.publishMode,
   );
 }
 

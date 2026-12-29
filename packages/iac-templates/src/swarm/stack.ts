@@ -30,6 +30,7 @@ import {
   type DeployPlan,
   type PlanService,
   type PortainerWeb,
+  type PublicPort,
   snapshotOffsiteOf,
   snapshotsOn,
   webProcessOf,
@@ -501,6 +502,25 @@ interface Placement {
    * which only a manager answers.
    */
   manager?: boolean;
+}
+
+/**
+ * Renders `app.publicPorts` or `companions[].publicPorts` as Compose v3.8 long-syntax `ports:`
+ * (`target`, `published`, `protocol`, `mode: host | ingress`), with NO `host_ip` (FR-11321).
+ */
+function swarmPublicPorts(ports: readonly PublicPort[] | undefined) {
+  if (ports === undefined || ports.length === 0) return [];
+  return ports.map((entry) => ({
+    target: entry.containerPort ?? entry.port,
+    published: entry.port,
+    protocol: entry.protocol,
+    mode: entry.publishMode ?? "host",
+  }));
+}
+
+/** True when any public port uses `mode: host` (explicit or omitted, which defaults to `"host"` on Swarm). */
+function hasHostPublicPort(ports: readonly PublicPort[] | undefined): boolean {
+  return (ports ?? []).some((entry) => (entry.publishMode ?? "host") === "host");
 }
 
 /**
@@ -999,9 +1019,14 @@ export function renderSwarmStack(
   const noWebCheck = swarmNoWebHealthcheck(plan);
 
   // 1. App service (zero-downtime start-first rolling updates when stateless)
+  const isContainerGameServer =
+    plan.gameServer !== undefined && plan.gameServer.runtime !== "linuxgsm";
+  const appPublicPorts = swarmPublicPorts(plan.app.publicPorts);
+  const appHasHostPort = isContainerGameServer || hasHostPublicPort(plan.app.publicPorts);
   const appBase: Record<string, unknown> = {
     image,
     environment: appEnv,
+    ...(appPublicPorts.length > 0 ? { ports: appPublicPorts } : {}),
     ...appVolumes(plan),
     cap_drop: ["ALL"],
     ...appCapAdd(plan),
@@ -1030,12 +1055,15 @@ export function renderSwarmStack(
   services.app = toSwarmService(appBase, {
     fallbackMemoryMb: plan.app.memoryMb,
     placement: {
-      // The plan's schema refuses more than one for an app that keeps data or stops first.
-      replicas: plan.app.replicas ?? 1,
-      stopFirst: recreate,
-      pinned: appHasLocalVolumes || singleWeb,
-      // Both stop the old copy first, so going back never runs two either.
-      ...(singleWeb || plan.app.healthCheck !== undefined ? { rollback: true } : {}),
+      // The plan's schema refuses more than one for an app that keeps data, uses mode: host ports,
+      // or stops first.
+      replicas: appHasHostPort ? 1 : (plan.app.replicas ?? 1),
+      stopFirst: recreate || appHasHostPort,
+      pinned: appHasLocalVolumes || singleWeb || appHasHostPort,
+      // Stop-first services release their host port / lock before the replacement starts.
+      ...(singleWeb || plan.app.healthCheck !== undefined || appHasHostPort
+        ? { rollback: true }
+        : {}),
     },
     dataNodeId,
     networks: appNetworks,
@@ -1089,9 +1117,14 @@ export function renderSwarmStack(
     stackVariable: swarmAppVariable,
   });
   for (const [name, raw] of Object.entries(companions.services)) {
-    const { shm_size: _shm, tmpfs: _tmpfs, ...rec } = raw as Record<string, unknown>;
+    const { shm_size: _shm, tmpfs: _tmpfs, ports: _ports, ...rec } = raw as Record<string, unknown>;
     const hasVolumes = Array.isArray(rec.volumes) && rec.volumes.length > 0;
     const companion = companionsOf(plan).find((each) => each.name === name);
+    const companionPublicPorts = swarmPublicPorts(companion?.publicPorts);
+    const companionHasHostPort = hasHostPublicPort(companion?.publicPorts);
+    if (companionPublicPorts.length > 0) {
+      rec.ports = companionPublicPorts;
+    }
     const extraMounts: unknown[] = [
       // `docker stack deploy` ignores `shm_size`: a tmpfs of that size on /dev/shm takes its place.
       ...(companion?.shmSizeMb === undefined
@@ -1111,7 +1144,12 @@ export function renderSwarmStack(
     }
     services[name] = toSwarmService(rec, {
       fallbackMemoryMb: 256,
-      placement: { replicas: 1, stopFirst: hasVolumes, pinned: hasVolumes },
+      placement: {
+        replicas: 1,
+        stopFirst: hasVolumes || companionHasHostPort,
+        pinned: hasVolumes || companionHasHostPort,
+        ...(companionHasHostPort ? { rollback: true } : {}),
+      },
       dataNodeId,
       networks: appNetworks,
     });

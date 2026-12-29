@@ -472,4 +472,75 @@ describe("keptEdits: app.single (#623)", () => {
     const kept = keptEdits(linuxgsm(), linuxgsm(3600), linuxgsm(3600));
     expect(kept.plan.app.healthCheck).toEqual({ kind: "linuxgsm", installSeconds: 3600 });
   });
+
+  it("keeps Swarm app.publicPorts and publishMode: ingress on Own Swarm and Portainer Swarm without forcing recreate (B4)", () => {
+    const base = testPlan();
+    const ownSwarmTarget = {
+      provider: "own" as const,
+      mode: "vps-compose" as const,
+      arch: "amd64" as const,
+      access: "public" as const,
+      swarm: true as const,
+    };
+    const portainerSwarmTarget = {
+      provider: "portainer" as const,
+      mode: "portainer-stack" as const,
+      environmentId: 2,
+      arch: "amd64" as const,
+      redeploy: "updater" as const,
+      web: { mode: "caddy" as const },
+      swarm: true as const,
+    };
+    const zeroCost = {
+      monthly: { amount: 0, currency: "EUR" as const },
+      breakdown: [],
+      pricesIncludeVat: false,
+      source: "static" as const,
+      asOf: "2026-12-06T10:00:00.000Z",
+    };
+
+    for (const target of [ownSwarmTarget, portainerSwarmTarget]) {
+      const fresh = DeployPlanSchema.parse({
+        ...base,
+        cost: zeroCost,
+        target,
+        dns: {
+          provider: "cloudflare",
+          domain: "shop.example.com",
+          zone: "example.com",
+          proxied: false,
+        },
+        app: { ...base.app, replicas: 3 },
+        deploy: { ...base.deploy, strategy: "rolling" },
+      });
+      const prev = DeployPlanSchema.parse({
+        ...fresh,
+        app: {
+          ...fresh.app,
+          publicPorts: [{ port: 9000, protocol: "tcp", publishMode: "ingress" }],
+        },
+      });
+      // Re-designing with fresh lacking publicPorts keeps prev's ingress ports & rolling strategy.
+      const { plan, lines } = keptEdits(fresh, prev, prev);
+      expect(plan.app.publicPorts).toEqual([
+        { port: 9000, protocol: "tcp", publishMode: "ingress" },
+      ]);
+      expect(plan.deploy.strategy).toBe("rolling");
+      expect(lines.some((line) => line.includes("Kept app.publicPorts"))).toBe(true);
+
+      // Re-designing when fresh has the same port without publishMode (default host) still keeps prev's publishMode: "ingress".
+      const freshHost = DeployPlanSchema.parse({
+        ...fresh,
+        app: {
+          ...fresh.app,
+          replicas: 1,
+          publicPorts: [{ port: 9000, protocol: "tcp" }],
+        },
+      });
+      const keptMode = keptEdits(freshHost, prev, prev);
+      expect(keptMode.plan.app.publicPorts).toEqual([
+        { port: 9000, protocol: "tcp", publishMode: "ingress" },
+      ]);
+    }
+  });
 });

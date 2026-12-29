@@ -581,24 +581,21 @@ describe("own Swarm lifecycle: interview, design, provision, verify, drift, dest
     expect(again[`OPSCREW_APPENV_${name}`]).toBe("the-running-one");
   });
 
-  it("refuses public ports before it reaches the server (#670)", async () => {
-    const dir = await mkdtemp(join(tmpdir(), "opscrew-own-swarm-ports-"));
+  it("refuses unsupported Swarm features before reaching the server (#670)", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "opscrew-own-swarm-refuse-"));
     dirs.push(dir);
     const deps = await makeDeps(dir);
     const base = await makeOwnSwarmPlan();
-    const publicPorts = [{ port: 25565, protocol: "udp" as const, purpose: "Game" }];
     const plan = DeployPlanSchema.parse({
       ...base,
-      app: { ...base.app, publicPorts },
-      deploy: { ...base.deploy, strategy: "recreate" },
+      security: { ...base.security, sshAllowedCidrs: ["203.0.113.4/32"] },
     });
     const { remote, calls } = makeFakeRemote(swarmInspectStdout({}));
     await expect(
       provisionOwnSwarm(deps, plan, { services: { own: { remote: () => remote } } }),
     ).rejects.toMatchObject({
       code: "PHASE_PRECONDITION",
-      message: expect.stringContaining("25565/udp (app.publicPorts)"),
-      hint: expect.stringContaining("remove app.publicPorts"),
+      message: expect.stringContaining("security.sshAllowedCidrs"),
     });
     expect(calls).toEqual([]);
   });

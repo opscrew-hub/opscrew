@@ -142,11 +142,88 @@ const secretValue = () => `postgres://app:${sha256Hex("db").slice(0, 24)}@db:543
 const values = () => ({ DATABASE_URL: secretValue(), OPSCREW_DB_PASSWORD: sha256Hex("pw") });
 
 describe("parseSwarmPublishedPorts", () => {
-  it("extracts sorted unique published ports from docker service ls Ports column", () => {
+  it("extracts sorted unique (port, protocol) pairs from docker service ls Ports column (FR-11322)", () => {
     expect(parseSwarmPublishedPorts("*:80->80/tcp, *:443->443/tcp, *:443->443/udp")).toEqual([
-      80, 443,
+      { port: 80, protocol: "tcp" },
+      { port: 443, protocol: "tcp" },
+      { port: 443, protocol: "udp" },
+    ]);
+    expect(parseSwarmPublishedPorts("*:25565->25565/tcp, *:25565->25565/udp")).toEqual([
+      { port: 25565, protocol: "tcp" },
+      { port: 25565, protocol: "udp" },
+    ]);
+    // Consecutive port ranges from `docker service ls` (B2).
+    expect(parseSwarmPublishedPorts("*:7777-7778->7777-7778/udp")).toEqual([
+      { port: 7777, protocol: "udp" },
+      { port: 7778, protocol: "udp" },
     ]);
     expect(parseSwarmPublishedPorts("")).toEqual([]);
+  });
+
+  it("reads host-mode published ports from docker service inspect even when docker service ls Ports is empty (B2)", () => {
+    const raw = [
+      inspectOutput({
+        swarm: MANAGER,
+        stacks: [{ Name: "mc", Services: "1" }],
+        services: [{ ID: "svc1", Name: "mc_game", Replicas: "1/1", Ports: "" }],
+      }),
+      "---OPSCREW_SWARM_SERVICE_PORTS---",
+      JSON.stringify({
+        ID: "svc1",
+        EndpointPorts: [
+          { PublishedPort: 25565, Protocol: "tcp", PublishMode: "host" },
+          { PublishedPort: 25565, Protocol: "udp", PublishMode: "host" },
+        ],
+        SpecPorts: [{ PublishedPort: 25565, Protocol: "tcp", PublishMode: "host" }],
+      }),
+    ].join("\n");
+    const facts = parseSwarmInspectOutput(raw);
+    expect(facts.services[0]?.publishedPortSpecs).toEqual([
+      { port: 25565, protocol: "tcp" },
+      { port: 25565, protocol: "udp" },
+    ]);
+    const conflict = planSwarmDeploy(facts, {
+      app: "shop",
+      stackContent: SAMPLE_YAML,
+      ports: [{ port: 25565, protocol: "udp" }],
+    });
+    expect(conflict.findings).toEqual([
+      expect.objectContaining({
+        code: "ports-taken",
+        message: expect.stringContaining("Port 25565/udp is already published by mc"),
+        hint: expect.stringContaining("app.publicPorts"),
+      }),
+    ]);
+  });
+
+  it("distinguishes tcp vs udp conflicts in planSwarmDeploy so the same port may open on both protocols (FR-11322)", () => {
+    const facts = parseSwarmInspectOutput(
+      inspectOutput({
+        swarm: MANAGER,
+        stacks: [{ Name: "mc", Services: "1" }],
+        services: [{ ID: "svc1", Name: "mc_game", Replicas: "1/1", Ports: "*:25565->25565/tcp" }],
+      }),
+    );
+    // UDP on 25565 does not conflict with TCP on 25565.
+    const udpOk = planSwarmDeploy(facts, {
+      app: "shop",
+      stackContent: SAMPLE_YAML,
+      ports: [{ port: 25565, protocol: "udp" }],
+    });
+    expect(udpOk.findings).toEqual([]);
+
+    // TCP on 25565 conflicts with TCP on 25565.
+    const tcpConflict = planSwarmDeploy(facts, {
+      app: "shop",
+      stackContent: SAMPLE_YAML,
+      ports: [{ port: 25565, protocol: "tcp" }],
+    });
+    expect(tcpConflict.findings).toEqual([
+      expect.objectContaining({
+        code: "ports-taken",
+        message: expect.stringContaining("25565/tcp"),
+      }),
+    ]);
   });
 });
 
@@ -185,6 +262,10 @@ describe("inspectSwarmHost", () => {
         stack: "traefik",
         replicas: "1/1",
         publishedPorts: [80, 443],
+        publishedPortSpecs: [
+          { port: 80, protocol: "tcp" },
+          { port: 443, protocol: "tcp" },
+        ],
       },
     ]);
   });

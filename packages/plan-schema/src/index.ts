@@ -305,6 +305,8 @@ export {
   type PublicPort,
   type PublicPortProtocol,
   PublicPortProtocolSchema,
+  type PublicPortPublishMode,
+  PublicPortPublishModeSchema,
   PublicPortSchema,
   PublicPortsSchema,
   publicPortsOf,

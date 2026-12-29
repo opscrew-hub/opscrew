@@ -163,7 +163,10 @@ export function withSwarmTemplate(
   files: RenderedFile[],
   swarm: RenderedSwarmStack,
 ): RenderedFile[] {
-  return files.map((file) => (file.path === swarm.stack.path ? swarm.stack : file));
+  const replaced = files.some((file) => file.path === swarm.stack.path);
+  return replaced
+    ? files.map((file) => (file.path === swarm.stack.path ? swarm.stack : file))
+    : [...files, swarm.stack];
 }
 
 /**

@@ -86,10 +86,10 @@ that names every feature it can't carry and what to change. For each one:
 | An app variable named as one that OpsCrew sets itself in the same container: `OPSCREW_RUN`, `OPSCREW_RELEASE`, or one the app's image works with (such as `OPSCREW_PHP_WORKERS`) | Rename it in the app and in the plan's `app.env`. Any other name works, also one that starts with `OPSCREW_` or `COMPOSE_` ([how it is kept](#variables-named-like-opscrews-own)). |
 | An image that isn't a GitHub Container Registry image pinned by its digest (`ghcr.io/<owner>/<repo>@sha256:…`) | Use the digest the deploy workflow pushed; its build job reports it. |
 | `app.single: true` with a stop time above 55 seconds (`deploy.drainSeconds` above 50 for most runtimes, above 45 for Elixir) | Docker Swarm waits at most a minute for the old task to stop, and starts that timer before the node begins stopping the container; lower `deploy.drainSeconds` in `opscrew/plan.yaml` so the stop time stays at 55 seconds or less, or remove `app.single`. Note that the first deploy after lowering `deploy.drainSeconds` still stops the running container with its previous stop time. |
-| Public ports, the app's (`app.publicPorts`) or a companion's (`publicPorts`), such as a game's | Remove them if the app works without them. OpsCrew doesn't open custom public ports on a Swarm yet; an app that needs them goes on a server without Swarm. |
 | SSH from some addresses only (`security.sshAllowedCidrs`) or home-server dynamic DNS (`target.home`) | Limit SSH and router forwards in the nodes' own firewall, then remove the setting: OpsCrew changes no firewall of a Swarm's nodes. |
 | A private network (`network`) | Remove `network` from `opscrew/plan.yaml`: a Docker Swarm already provides private overlay networks across all its nodes. Set `target.overlayEncrypted: true` if you want IPsec encryption between nodes. |
-| Automatic scaling, a canary or another part of `scaling`, or a game server's settings (`gameServer`) | Remove it from the plan. |
+| Automatic scaling, a canary or another part of `scaling` | Remove `scaling` from `opscrew/plan.yaml`. |
+| Bare-metal LinuxGSM (`gameServer.runtime: "linuxgsm"`) or the game-server action agent (`gameServer.agent.enabled: true`) | LinuxGSM installs host OS packages and systemd units on a standalone server, and `gameServer.agent` is not supported on Swarm yet. Use `gameServer.runtime: "docker"` without `gameServer.agent` for a [containerized game server on Swarm](#public-ports-and-containerized-game-servers), or deploy to a standalone Linux server. |
 | The Portainer add-on (`portainer`) on a Portainer Swarm (`target.provider: portainer`) | Turn `portainer.enabled: false` in the plan: the app already runs inside your existing Portainer. On your own Swarm over SSH, the Portainer add-on works as its own `opscrew-portainer` stack. |
 | Previews of pull requests (`environment.previews`) on a Portainer Swarm | Portainer's stack webhook can only redeploy one pre-existing stack, and creating per-PR stacks from CI would put `PORTAINER_API_KEY` in GitHub Actions, which ADR 0026 forbids (tracked for follow-up work in `T11327`). Run pull-request previews on **your own Docker Swarm over SSH** ([below](#pull-request-previews-on-your-own-swarm)) or on a server outside Portainer. |
 
@@ -241,6 +241,42 @@ Both your own Swarm and a Portainer Swarm support `target.edge: nginx` and
   `dataNodeId`-pinned `certbot` webroot renewal sidecar (`replicas: 1`, `stop-first`) that signals
   graceful reloads.
 
+## Public ports and containerized game servers
+
+Both your own Swarm over SSH and a Portainer Swarm support custom TCP and UDP ports via
+`app.publicPorts` and `companions[].publicPorts`, as well as containerized game servers
+(`gameServer.runtime: "docker"`):
+
+- **Long-syntax Swarm ports (`publishMode: "host"` vs `"ingress"`):** OpsCrew renders every entry in
+  Compose v3.8 long syntax (`target`, `published`, `protocol`, `mode`) with no `host_ip` (which
+  Docker Swarm ignores). On Swarm targets, `publishMode` defaults to `"host"` when omitted;
+  `publishMode` is refused on non-Swarm targets.
+- **`mode: host` (default — preserves real client source IPs):** binds directly on `dataNodeId`
+  only, without passing through Swarm's routing mesh. The container sees each client's real IP
+  address (needed for game player bans, fail2ban, and mail allowlists), and avoids ingress UDP SNAT.
+  Every service with a `mode: host` port runs with `replicas: 1`, pinned to `dataNodeId`
+  (`node.id == <dataNodeId>`), and `update_config.order: "stop-first"` so the old task releases the
+  host port before the replacement starts. **On a multi-node Swarm, `mode: host` listens on
+  `dataNodeId` only — point your DNS records and player/client connections to `dataNodeId`'s IP
+  address.**
+- **`mode: ingress` (Swarm routing mesh — multi-replica friendly):** publishes the port on every
+  Swarm node and load-balances across replicas, allowing `app.replicas > 1` and `start-first`
+  rolling updates on stateless apps. The trade-off is that Swarm's routing mesh SNATs client
+  traffic, so the container sees the ingress network IP rather than the real client source IP.
+- **TCP and UDP conflict checks:** `opscrew provision` checks every declared `(port, protocol)`
+  pair across existing Swarm services and distinguishes `tcp` from `udp`, so a game server can open
+  the same port number on both TCP and UDP simultaneously while still catching true conflicts.
+- **Node and cloud firewalls:** OpsCrew does not change your Swarm nodes' firewalls or cloud
+  security groups. Open every declared TCP and UDP port in your cloud firewall and on the node
+  firewall (`dataNodeId` for `mode: host`, or all nodes for `mode: ingress`), and keep in mind that
+  Docker's own `iptables` rules bypass `ufw` on Linux hosts.
+- **Containerized game servers (`gameServer.runtime: "docker"`):** deploy on both your own Swarm
+  and Portainer Swarm with `replicas: 1`, `dataNodeId` pin, `order: stop-first`, `mode: host` on
+  all game public ports, and RCON never published unless listed in `app.publicPorts`. Bare-metal
+  LinuxGSM (`gameServer.runtime: "linuxgsm"`) and the game-server action agent
+  (`gameServer.agent.enabled: true`) stay refused on Swarm because they require host OS packages,
+  systemd, or Docker-Compose sidecar access on a standalone server.
+
 ## Several copies of the web app
 
 An app on a Swarm runs one web copy. To run more, on your own Swarm or on one in your Portainer, set
@@ -264,8 +300,9 @@ copy. OpsCrew refuses `app.replicas` above 1, and says what to do instead, for a
   (`storage.files`, `storage.volumes`);
 - that must never run twice (`app.single: true`), or stops before its new version starts
   (`deploy.strategy: recreate`);
-- without a web process (`app.healthCheck`), with public ports of its own (`app.publicPorts`), or with
-  a game server (`gameServer`).
+- without a web process (`app.healthCheck`), with `app.publicPorts` in `host` mode (explicit or
+  default — set `publishMode: "ingress"` on every entry if real client source IPs are not needed),
+  or with a game server (`gameServer`).
 
 [Companions](companions.md) don't stand in the way: each runs once, and every copy reaches it over the
 stack's network.

@@ -335,6 +335,20 @@ describe("planStacks", () => {
     );
     expect(limited.findings).toEqual([]);
     expect(limited.changes[0]?.reason).toMatch(/cannot see other users' containers/);
+
+    // TCP vs UDP distinction: 25565/tcp taken by another stack allows 25565/udp, refuses 25565/tcp (FR-11322).
+    const protoFacts = setUp(await world().inspect());
+    protoFacts.publishedPorts = [{ port: 25565, protocol: "tcp", project: "mc" }];
+    expect(
+      planStacks(protoFacts, desired({ record, ports: [{ port: 25565, protocol: "udp" }] }))
+        .findings,
+    ).toEqual([]);
+    const tcpConflict = planStacks(
+      protoFacts,
+      desired({ record, ports: [{ port: 25565, protocol: "tcp" }] }),
+    );
+    expect(codes(tcpConflict)).toEqual(["ports-taken"]);
+    expect(tcpConflict.findings[0]?.message).toContain("25565/tcp");
   });
 
   it("says before applying that a stack in error loses its containers on the next deploy", async () => {

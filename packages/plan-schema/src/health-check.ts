@@ -227,11 +227,12 @@ export function checkHealthCheck(plan: HealthCheckPlanFields, ctx: z.RefinementC
     }
   }
 
-  // FR-6803: target restrictions (cloud server or own server with access: public and no home).
-  if (!onOneServer(plan.target.provider)) {
+  // FR-6803 / FR-11323: target restrictions (cloud server, own server with access: public and no home, or Swarm).
+  const onSwarm = plan.target.swarm === true;
+  if (!onOneServer(plan.target.provider) && !onSwarm) {
     issue(
       ["target", "provider"],
-      `is refused with ${refusedTargetName(plan.target.provider)}: an app without a web process runs only on a server OpsCrew creates or your own server; choose such a target, or remove app.healthCheck and set app.port`,
+      `is refused with ${refusedTargetName(plan.target.provider)}: an app without a web process runs only on a server OpsCrew creates, your own server, or a Docker Swarm; choose such a target, or remove app.healthCheck and set app.port`,
     );
   } else if (plan.target.provider === "own") {
     if (plan.target.access !== "public") {

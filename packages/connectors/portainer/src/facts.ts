@@ -112,8 +112,8 @@ export interface PortainerFacts {
   registryEntries?: RegistryEntry[];
   /** Administrators only: Compose projects with OpsCrew's names and how many containers they have. */
   projects?: { name: string; containers: number }[];
-  /** Administrators only: host ports published by running containers, with their project. */
-  publishedPorts?: { port: number; project?: string }[];
+  /** Administrators only: host ports published by running containers/services, with protocol when known and project. */
+  publishedPorts?: { port: number; protocol?: "tcp" | "udp"; project?: string }[];
   /**
    * Volumes of OpsCrew's projects, or named like them (`opscrew-<app>_…`), that the token's user
    * can see, with their Compose project label (absent when unreadable).

@@ -73,6 +73,7 @@ const under = (at: string, names: string) => names.split(" ").map((name) => `${a
 const RENDERED = [
   ...under("app", "name port healthPath single replicas releaseCommand dependsOn capAdd maxBodyMb"),
   "app.memoryMb",
+  ...under("app.publicPorts[]", "port protocol containerPort publishMode"),
   ...under("app.healthCheck", "kind command startPeriodSeconds"),
   ...under("app.env[]", "name buildArg buildSecret"),
   ...under("app.build", "builder probe phpRuntime pythonRuntime rubyRuntime jsRuntime"),
@@ -86,12 +87,14 @@ const RENDERED = [
   ...under("storage.volumes[]", "name dir"),
   ...under("companions[]", "name memoryMb enabled user command entrypoint env.* envFrom"),
   ...under("companions[]", "readOnlyRoot shmSizeMb tmpfs capAdd"),
+  ...under("companions[].publicPorts[]", "port protocol containerPort publishMode"),
   ...under("companions[].image", "repository tag digest"),
   ...under("companions[].volumes[]", "volume target readOnly"),
   ...under("companions[].healthCheck", "command intervalSeconds timeoutSeconds retries"),
   "companions[].healthCheck.startPeriodSeconds",
   ...under("dns", "domain www"),
   "security.basicAuth.realm",
+  "gameServer.runtime",
   ...under("target", "provider swarm overlayEncrypted access edge caddyMemoryMb web.mode web.port"),
   "environment.name",
 ];
@@ -106,13 +109,10 @@ const SERVICE_OPTIONS = [
 
 /** Refused by the Swarm with the plan's other features (`requireSwarmStackSupport`), each below. */
 const REFUSED = [
-  "app.publicPorts[].**",
-  "companions[].publicPorts[].**",
   "servers[].**",
   "security.sshAllowedCidrs",
   "scaling.**",
   "network.**",
-  "gameServer.runtime",
   "gameServer.linuxgsm.**",
   "gameServer.agent.**",
 ];
@@ -213,6 +213,8 @@ const RECORDS = [
   "processes.workers[].source",
   ...under("services[]", "reason licence"),
   "storage.volumes[].purpose",
+  "app.publicPorts[].purpose",
+  "companions[].publicPorts[].purpose",
   "cost.**",
   "codeChanges[].**",
   "approvals[].**",
@@ -303,6 +305,9 @@ describe("the fields of a plan on a Docker Swarm (#670)", () => {
           name: "shop-staging",
           releaseCommand: "bin/migrate",
           dependsOn: ["index"],
+          publicPorts: [
+            { port: 25565, protocol: "tcp", containerPort: 25565, publishMode: "host" },
+          ],
           env: [{ name: "API_URL", secret: false, source: "user" }],
         },
         deploy: { ...base.deploy, strategy: "recreate" },
@@ -324,6 +329,9 @@ describe("the fields of a plan on a Docker Swarm (#670)", () => {
             envFrom: ["API_URL"],
             env: { MODE: "fast" },
             tmpfs: ["/tmp"],
+            publicPorts: [
+              { port: 25566, protocol: "udp", containerPort: 25566, publishMode: "ingress" },
+            ],
             volumes: [{ volume: "index", target: "/data" }],
             healthCheck: { command: ["true"] },
           },
@@ -345,6 +353,7 @@ describe("the fields of a plan on a Docker Swarm (#670)", () => {
         app: { ...app, healthCheck: { kind: "command", command: "true" } },
         deploy: { ...base.deploy, strategy: "recreate" },
         dns: { provider: "none", proxied: false },
+        gameServer: { runtime: "docker" },
       }),
     );
     expect(RENDERED.filter((field) => !read.has(field.replace(/\.\*$/, "")))).toEqual([]);
@@ -362,18 +371,15 @@ describe("the fields of a plan on a Docker Swarm (#670)", () => {
     return "";
   };
 
-  it("refuses public ports on both kinds of Swarm, the app's and a companion's", () => {
+  it("allows public ports on both kinds of Swarm, the app's and a companion's (FR-11321)", () => {
     const ports = [
-      { port: 25565, protocol: "tcp", purpose: "The game" },
-      { port: 25565, protocol: "udp", purpose: "The game's query" },
+      { port: 25565, protocol: "tcp", publishMode: "host", purpose: "The game" },
+      { port: 25565, protocol: "udp", publishMode: "ingress", purpose: "The game's query" },
     ];
     for (const plan of [own(), portainer()]) {
       expect(refusal(plan)).toBe("");
-      // Past the schema, which refuses public ports with any Portainer.
       const game = { ...plan, app: { ...plan.app, publicPorts: ports } } as DeployPlan;
-      expect(refusal(game)).toMatch(
-        /cannot deploy shop to a Docker Swarm yet: it uses the public ports 25565\/tcp and 25565\/udp \(app\.publicPorts\).*\n.*remove app\.publicPorts from opscrew\/plan\.yaml/,
-      );
+      expect(refusal(game)).toBe("");
       const beside = {
         ...plan,
         companions: [
@@ -381,8 +387,7 @@ describe("the fields of a plan on a Docker Swarm (#670)", () => {
           { name: "spare", image: IMAGE, memoryMb: 256, enabled: false, publicPorts: [ports[1]] },
         ],
       } as DeployPlan;
-      expect(refusal(beside)).toMatch(/the public port 25565\/tcp of the companion index/);
-      expect(refusal(beside)).not.toContain("spare");
+      expect(refusal(beside)).toBe("");
     }
   });
 
@@ -396,8 +401,14 @@ describe("the fields of a plan on a Docker Swarm (#670)", () => {
         { network: {} },
         /a private network \(network\): a Docker Swarm already provides private overlay networks across all its nodes[\s\S]*target\.overlayEncrypted: true/,
       ],
-      [{ gameServer: { agent: { enabled: true } } }, /a game server's settings \(gameServer\)/],
-      [{ gameServer: { runtime: "linuxgsm", linuxgsm: {} } }, /\(gameServer\)/],
+      [
+        { gameServer: { agent: { enabled: true } } },
+        /game-server action agent \(gameServer\.agent\.enabled: true\)/,
+      ],
+      [
+        { gameServer: { runtime: "linuxgsm", linuxgsm: {} } },
+        /bare-metal LinuxGSM game server \(gameServer\.runtime: "linuxgsm"\)/,
+      ],
     ];
     const security: [Record<string, unknown>, RegExp][] = [
       [{ sshAllowedCidrs: ["203.0.113.4/32"] }, /\(security\.sshAllowedCidrs\)/],

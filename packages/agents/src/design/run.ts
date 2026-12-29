@@ -57,6 +57,7 @@ import {
 } from "@opscrew/iac-templates";
 import {
   APP_SERVER,
+  allPublicPortsOf,
   type CloudDeployTarget,
   type CloudProvider,
   CloudProviderSchema,
@@ -3354,6 +3355,7 @@ async function design(
     ...swarmCopiesWarnings(plan),
     ...swarmCompanionTmpfsWarnings(plan),
     ...swarmCloudflareAccessWarnings(plan),
+    ...swarmPublicPortNotes(plan),
     ...(bindMountWarning === undefined ? [] : [bindMountWarning]),
   ]) {
     warn(warning);
@@ -5136,6 +5138,32 @@ function keepPlanSettings(
       hint: "Change your answers with `opscrew interview`, or fix the field shown above in opscrew/plan.yaml, then run `opscrew design` again.",
     },
   );
+}
+
+/**
+ * Plain-English design summary notes for public ports (`app.publicPorts` and
+ * `companions[].publicPorts`) and containerized game servers on a Docker Swarm (FR-11321, FR-11323).
+ */
+export function swarmPublicPortNotes(plan: DeployPlan): string[] {
+  if (!onSwarm(plan)) return [];
+  const ports = allPublicPortsOf(plan);
+  if (ports.length === 0) return [];
+  const isContainerGame = plan.gameServer !== undefined && plan.gameServer.runtime !== "linuxgsm";
+  const hasHost =
+    isContainerGame || ports.some((entry) => (entry.publishMode ?? "host") === "host");
+  const hasIngress = !isContainerGame && ports.some((entry) => entry.publishMode === "ingress");
+  const notes: string[] = [];
+  if (hasHost) {
+    notes.push(
+      'Public ports in "host" mode (the Swarm default, and forced for containerized game servers) bind directly on dataNodeId only, preserving real client source IPs and running replicas: 1 with order: stop-first. On a multi-node Swarm, point DNS records and player/client connections to dataNodeId\'s IP address (other nodes do not listen on host-mode ports).',
+    );
+  }
+  if (hasIngress) {
+    notes.push(
+      'Public ports in "ingress" mode listen on every Swarm node via the routing mesh, which SNATs client traffic (the container sees the Swarm ingress IP instead of the real client source IP). Switch to publishMode: "host" if you need real client source IPs for game bans, fail2ban, or mail allowlists.',
+    );
+  }
+  return notes;
 }
 
 /** What design says of the settings only a Docker Swarm has when `fresh` runs on none. */
