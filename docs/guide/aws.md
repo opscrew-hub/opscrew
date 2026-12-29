@@ -302,9 +302,12 @@ npx opscrew design --set email.mailFromSubdomain=ses-bounce --set email.pricingP
   has a non-AWS `SMTP_HOST` value configured, `design` keeps your provider and skips SES. Apps
   whose code merely reads `SMTP_HOST` still receive `ses-smtp` by default once `dns.domain` is set.
 - **Configuration set:** OpsCrew creates `aws_sesv2_configuration_set.app` (with sending enabled),
-  attaches it as the domain identity's default configuration set, and includes its ARN in the
-  app's IAM policy so you can attach Virtual Deliverability Manager or SNS/CloudWatch event
-  destinations in AWS without changing IAM permissions.
+  attaches it as the domain identity's default configuration set when this environment owns the
+  identity, and includes its ARN in the app's IAM policy so you can attach Virtual Deliverability
+  Manager or SNS/CloudWatch event destinations in AWS without changing IAM permissions. When an
+  environment reuses a pre-existing/shared SES domain identity (`data "aws_sesv2_email_identity"`),
+  OpsCrew does not modify that shared identity's default configuration set; if the shared identity
+  already uses a different default configuration set, keep its sending policy aligned in AWS IAM.
 - **DNS records (Easy DKIM 2048-bit, custom MAIL FROM, DMARC):**
   - **Cloudflare DNS:** OpsCrew writes 3 DKIM `CNAME` records, 1 custom MAIL FROM `MX` record
     (`ses-bounce.<domain>` -> `feedback-smtp.<region>.amazonaws.com`, priority `10`), and 1 MAIL FROM

@@ -363,6 +363,33 @@ describe("114 Wave 2 `opscrew rotate email` (T11407)", () => {
     expect(setup.state.keys[0]?.accessKeyId).not.toBe(orphanKeyId);
   });
 
+  it("runs a fresh rotation (not resume) when 2 active keys exist with no checkpoint and the stored key is older (Round-2 L3)", async () => {
+    const olderStoredKey = fakeSecret("aws-access-key-id", "l3-older-stored");
+    const newerOrphanKey = fakeSecret("aws-access-key-id", "l3-newer-orphan");
+    const setup = await setupSesApp({
+      initialKeys: [
+        { accessKeyId: olderStoredKey, status: "Active", createdAt: "2026-12-01T00:00:00Z" },
+        { accessKeyId: newerOrphanKey, status: "Active", createdAt: "2026-12-28T00:00:00Z" },
+      ],
+      initialStore: { SMTP_USER: olderStoredKey, SMTP_PASS: "Bolder-pass" },
+    });
+
+    const asked = (setup.deps.approvalHandler as ScriptedApprovalHandler).requests;
+    const beforeCount = asked.length;
+    await setup.rotate();
+    const approval = asked[beforeCount];
+    expect(approval?.title).toMatch(/^Rotate Amazon SES SMTP credentials/);
+    expect(approval?.title).not.toContain("Finish rotating");
+
+    // Deleted newerOrphanKey first, then created fresh key, wrote, deployed, health-checked, and removed olderStoredKey!
+    expect(setup.state.events[0]).toBe(`remove:${newerOrphanKey}`);
+    expect(setup.state.keys).toHaveLength(1);
+    const finalKeyId = setup.state.keys[0]?.accessKeyId;
+    expect(finalKeyId).not.toBe(olderStoredKey);
+    expect(finalKeyId).not.toBe(newerOrphanKey);
+    expect(setup.state.store.get("SMTP_USER")).toBe(finalKeyId);
+  });
+
   it("refuses when 2 active keys exist and neither matches the stored SMTP_USER", async () => {
     const k1 = fakeSecret("aws-access-key-id", "ses-unknown-1");
     const k2 = fakeSecret("aws-access-key-id", "ses-unknown-2");

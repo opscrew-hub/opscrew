@@ -235,11 +235,31 @@ export async function rotateCloudEmail(
             },
           );
         }
-        mode = "resume-deploy";
-        cleanupKeys = [];
-        oldKeys = activeKeys
-          .filter((k) => k.accessKeyId !== matching.accessKeyId)
-          .map((k) => k.accessKeyId);
+        const other = activeKeys.find((k) => k.accessKeyId !== matching.accessKeyId);
+        const matchingTime =
+          matching.createdAt === undefined ? Number.NaN : Date.parse(matching.createdAt);
+        const otherTime = other?.createdAt === undefined ? Number.NaN : Date.parse(other.createdAt);
+        // L3: Without a pending checkpoint, if the stored key is OLDER than the other active key,
+        // the newer key was never written to the store (e.g. a crash or manual key creation). Run
+        // a fresh rotation (delete the unstored newer orphan key, then swap `matching`) instead of
+        // deleting the orphan and reporting "Rotated" while leaving the old key active.
+        if (
+          pending === undefined &&
+          other !== undefined &&
+          !Number.isNaN(matchingTime) &&
+          !Number.isNaN(otherTime) &&
+          matchingTime < otherTime
+        ) {
+          mode = "fresh";
+          cleanupKeys = [other.accessKeyId];
+          oldKeys = [matching.accessKeyId];
+        } else {
+          mode = "resume-deploy";
+          cleanupKeys = [];
+          oldKeys = activeKeys
+            .filter((k) => k.accessKeyId !== matching.accessKeyId)
+            .map((k) => k.accessKeyId);
+        }
       }
     } else {
       // 2 inactive keys: clean both up and create a new active key.

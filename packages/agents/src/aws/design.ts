@@ -5,8 +5,10 @@
  * `@opscrew/provider-aws` plugin while validating every returned target and final plan with core's
  * own zod schemas (`AwsTargetSchema`, `DeployPlanSchema`).
  */
+import { isAbsolute, join } from "node:path";
 import type { ManagedCloudCostLine } from "@opscrew/contracts";
-import { listText, OpsCrewError, toPosixRelative } from "@opscrew/core";
+import { listText, OpsCrewError, readTextIfExists, toPosixRelative } from "@opscrew/core";
+import { isExampleValue } from "@opscrew/detect";
 import {
   AWS_CLOUDFRONT_EDGE_SERVICE,
   type AwsPreset,
@@ -53,6 +55,7 @@ import { phpSetFlags, wordpressProbeNote, wordpressXmlrpcIgnored } from "../desi
 import { appPortFor, noWebCheckOf, refuseNoWebTarget } from "../design/plan";
 import { readEnvironmentRequirements } from "../environments/requirements";
 import { writePlan } from "../shared";
+import { parseDotenv } from "../shared/app-env";
 import { designLossTexts, oldMysqlText } from "../shared/cloud-data";
 import { type NewEnvironment, planApp, planEnvironment } from "../shared/managed-environment";
 import { managedAppServices } from "../shared/managed-services";
@@ -302,15 +305,35 @@ export async function runAwsDesign(
     previous,
   });
 
-  // B5: treat generic `SMTP_HOST` as an external mail provider only when the user actually
-  // supplied a non-AWS, non-local host value (never merely because app code reads `SMTP_HOST`).
-  const recordedSmtpHost = (await readAppValues(deps))?.app.SMTP_HOST;
-  const configuredSmtpHost = (deps.env.SMTP_HOST ?? recordedSmtpHost ?? "").trim();
-  const externalEmailConfigured =
-    configuredSmtpHost !== "" &&
-    !configuredSmtpHost.endsWith(".amazonaws.com") &&
-    !["localhost", "127.0.0.1", "mailhog", "mailpit"].includes(configuredSmtpHost.toLowerCase()) &&
-    !configuredSmtpHost.startsWith("$");
+  // B5 / Round-2 B2: treat generic `SMTP_HOST` as an external mail provider only when the user
+  // actually supplied a non-AWS, non-local, non-example host value across any of the same value
+  // sources `gatherManagedValues` reads (terminal env, app_values.json, OPSCREW_APP_ENV_FILE, and
+  // `.env` / `.env.<env>`).
+  const isExternalSmtpHost = (raw: string | undefined): boolean => {
+    const value = (raw ?? "").trim();
+    if (value === "" || value.startsWith("$") || isExampleValue(value)) return false;
+    const lower = value.toLowerCase();
+    if (lower.endsWith(".amazonaws.com")) return false;
+    return !["localhost", "127.0.0.1", "mailhog", "mailpit"].includes(lower);
+  };
+  const readDotenvSmtpHost = async (file: string): Promise<string | undefined> => {
+    const full = isAbsolute(file) ? file : join(deps.paths.root, file);
+    const text = await readTextIfExists(full);
+    return text === undefined ? undefined : parseDotenv(text).get("SMTP_HOST");
+  };
+  const envFile = deps.env.OPSCREW_APP_ENV_FILE?.trim();
+  const envCandidates = [
+    deps.env.SMTP_HOST,
+    (await readAppValues(deps))?.app.SMTP_HOST,
+    ...(envFile ? [await readDotenvSmtpHost(envFile)] : []),
+    ...(deps.paths.environment === "prod"
+      ? [await readDotenvSmtpHost(".env")]
+      : [
+          await readDotenvSmtpHost(`.env.${deps.paths.environment}`),
+          await readDotenvSmtpHost(".env"),
+        ]),
+  ];
+  const externalEmailConfigured = envCandidates.some(isExternalSmtpHost);
 
   const recommendedPreset = defaultPresetFor(requirements);
   const designedByPreset = new Map<

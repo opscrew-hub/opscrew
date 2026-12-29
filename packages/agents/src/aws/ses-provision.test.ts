@@ -5,7 +5,7 @@
  *   (3 DKIM CNAMEs `proxied: false`, 1 MAIL FROM MX priority 10, 1 SPF TXT, non-destructive DMARC TXT),
  *   refuses MAIL FROM subdomain conflicts, and reads pre-existing/shared identities via `data` source
  */
-import { mkdir, mkdtemp, readFile, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { OPSCREW_MANAGED_COMMENT } from "@opscrew/connector-cloudflare";
@@ -21,7 +21,7 @@ import { fakeSecret } from "@opscrew/core/testing";
 import { type ProjectFacts, RequirementsSchema } from "@opscrew/plan-schema";
 import { afterEach, describe, expect, it } from "vitest";
 import type { ManagedDnsZone } from "../shared/managed-dns";
-import { createTestPhaseDeps } from "../testing";
+import { createTestPhaseDeps, ScriptedApprovalHandler } from "../testing";
 import { runAwsDesign } from "./design";
 import { runAwsProvision } from "./provision";
 
@@ -828,5 +828,239 @@ describe("114 Wave 2 Amazon SES design & provision orchestration (T11406)", () =
       withoutDomain.plan.target.provider === "aws" && withoutDomain.plan.target.components.email,
     ).toBeUndefined();
     expect(withoutDomain.warnings.some((w) => w.includes("dns.domain"))).toBe(true);
+  });
+
+  it("requests plan approval before creating IAM keys or writing secrets on a no-change plan with an empty store (Round-2 B1)", async () => {
+    const { root, deps } = await makeWorkspace();
+    const designed = await runAwsDesign(deps, {
+      facts: emailAppFacts,
+      requirements: { ...baseRequirements, dnsProvider: "none" },
+      optionId: "aws-balanced",
+      allowWorkspaceFallback: true,
+    });
+
+    let createCalls = 0;
+    let writeCalls = 0;
+    const connector: ManagedCloudConnector = {
+      verifyCredentials: async () => ({ ok: true, accountId: "123456789012" }),
+      readStatus: async () => ({
+        healthy: true,
+        region: "us-east-1",
+        compute: { kind: "ecs-fargate", status: "ACTIVE" },
+        services: [],
+      }),
+      readLogs: async () => [],
+      writeSecrets: async ({ secrets }) => {
+        writeCalls += 1;
+        return { written: secrets.map((s) => s.name) };
+      },
+      storedSecrets: async () => [],
+      readSecret: async () => undefined,
+      listSnapshots: async () => [],
+      takeSnapshot: async () => {
+        throw new Error("not used");
+      },
+      readEmailStatus: async () => ({
+        domain: "mailer.example.com",
+        productionAccess: true,
+        identityExists: false,
+        verifiedForSending: false,
+      }),
+      emailSmtpKeys: () => ({
+        list: async () => [],
+        create: async () => {
+          createCalls += 1;
+          return {
+            accessKeyId: fakeSecret("aws-access-key-id", "b1-key"),
+            smtpPassword: `B${fakeSecret("aws-secret-access-key", "b1-pass").slice(0, 43)}`,
+          };
+        },
+        remove: async () => undefined,
+      }),
+    };
+
+    const outputs = {
+      app_endpoint: "opscrew-mailer-prod-123.us-east-1.elb.amazonaws.com",
+      ses_mode: "smtp",
+      ses_domain: "mailer.example.com",
+      ses_smtp_host: "email-smtp.us-east-1.amazonaws.com",
+      ses_smtp_port: 587,
+      ses_smtp_user_name: "opscrew-mailer-prod-ses-smtp",
+    };
+    const noChangeEngine: IacEngine = {
+      ...makeFakeEngine(outputs),
+      plan: async (_dir: string, planFile: string) =>
+        ({
+          planFile,
+          planHash: "e".repeat(64),
+          counts: { create: 0, update: 0, delete: 0, replace: 0 },
+          hasDestroy: false,
+          changes: [],
+          planJson: { resource_changes: [] },
+        }) as unknown as PlanSummary,
+      stateResources: async () => ["aws_ecs_service.app", "aws_iam_user.ses_smtp"],
+    };
+
+    // When iac-apply approval is declined (even though file-write was approved), MUST fail closed
+    // with ZERO create() or writeSecrets() calls!
+    const declinedHandler = new ScriptedApprovalHandler((req) => req.kind !== "iac-apply");
+    const declinedDeps = await createTestPhaseDeps({
+      root,
+      environment: "prod",
+      approvalHandler: declinedHandler,
+    });
+    await expect(
+      runAwsProvision(declinedDeps, {
+        engine: noChangeEngine,
+        githubRepo: "acme/mailer",
+        plan: designed.plan,
+        connector,
+        allowWorkspaceFallback: true,
+      }),
+    ).rejects.toThrow(/not approved/i);
+    expect(declinedHandler.requests.some((r) => r.kind === "iac-apply")).toBe(true);
+    expect(createCalls).toBe(0);
+    expect(writeCalls).toBe(0);
+
+    // When approved, requests approval first and then creates key + writes secrets!
+    const approvedHandler = new ScriptedApprovalHandler(() => true);
+    const approvedDeps = await createTestPhaseDeps({
+      root,
+      environment: "prod",
+      approvalHandler: approvedHandler,
+    });
+    const res = await runAwsProvision(approvedDeps, {
+      engine: noChangeEngine,
+      githubRepo: "acme/mailer",
+      plan: designed.plan,
+      connector,
+      allowWorkspaceFallback: true,
+    });
+    expect(approvedHandler.requests.some((r) => r.kind === "iac-apply")).toBe(true);
+    expect(res.applied).toBe(true);
+    expect(createCalls).toBe(1);
+    expect(writeCalls).toBe(1);
+  });
+
+  it("skips SES when SMTP_HOST is set to an external host in .env or OPSCREW_APP_ENV_FILE (Round-2 B2)", async () => {
+    const { root, deps } = await makeWorkspace();
+    const readsSmtpFacts: ProjectFacts = {
+      ...emailAppFacts,
+      envVars: [
+        { name: "SMTP_HOST", files: ["src/mail.ts"], clientExposed: false, secretLikely: false },
+        { name: "SMTP_USER", files: ["src/mail.ts"], clientExposed: false, secretLikely: false },
+        { name: "SMTP_PASS", files: ["src/mail.ts"], clientExposed: false, secretLikely: true },
+      ],
+    };
+
+    // 1. SMTP_HOST in `.env` -> skips SES and preserves user's SMTP_* env vars
+    await writeFile(path.join(root, ".env"), "SMTP_HOST=smtp.sendgrid.net\n", "utf8");
+    const fromDotenv = await runAwsDesign(deps, {
+      facts: readsSmtpFacts,
+      requirements: baseRequirements,
+      optionId: "aws-balanced",
+      allowWorkspaceFallback: true,
+    });
+    expect(
+      fromDotenv.plan.target.provider === "aws" && fromDotenv.plan.target.components.email,
+    ).toBeUndefined();
+    expect(fromDotenv.plan.app.env.some((v) => v.name === "SMTP_HOST" && v.source === "user")).toBe(
+      true,
+    );
+
+    // 2. Remove `.env` and put external SMTP_HOST in `OPSCREW_APP_ENV_FILE` -> skips SES too!
+    await rm(path.join(root, ".env"));
+    const customEnvPath = path.join(root, "prod.env");
+    await writeFile(customEnvPath, "SMTP_HOST=smtp.postmarkapp.com\n", "utf8");
+    const fromCustomFile = await runAwsDesign(
+      { ...deps, env: { ...deps.env, OPSCREW_APP_ENV_FILE: customEnvPath } },
+      {
+        facts: readsSmtpFacts,
+        requirements: baseRequirements,
+        optionId: "aws-balanced",
+        allowWorkspaceFallback: true,
+      },
+    );
+    expect(
+      fromCustomFile.plan.target.provider === "aws" && fromCustomFile.plan.target.components.email,
+    ).toBeUndefined();
+  });
+
+  it("refuses unmanaged SES-looking Route 53 MAIL FROM records and omits ses_dmarc on CNAME _dmarc (Round-2 L2)", async () => {
+    const { root, deps } = await makeWorkspace();
+    const designed = await runAwsDesign(deps, {
+      facts: emailAppFacts,
+      requirements: { ...baseRequirements, dnsProvider: "none" },
+      optionId: "aws-balanced",
+      setFlags: ["pins.keepCloudflareDns=false"],
+      allowWorkspaceFallback: true,
+    });
+
+    const baseConnector: ManagedCloudConnector = {
+      verifyCredentials: async () => ({ ok: true, accountId: "123456789012" }),
+      readStatus: async () => ({
+        healthy: true,
+        region: "us-east-1",
+        compute: { kind: "ecs-fargate", status: "ACTIVE" },
+        services: [],
+      }),
+      readLogs: async () => [],
+      writeSecrets: async () => ({ written: [] }),
+      listSnapshots: async () => [],
+      takeSnapshot: async () => {
+        throw new Error("not used");
+      },
+      readEmailStatus: async () => ({
+        domain: "mailer.example.com",
+        productionAccess: true,
+        identityExists: false,
+        verifiedForSending: false,
+      }),
+    };
+
+    // Unmanaged SES-looking MX record outside Terraform state MUST still refuse before planning (allow_overwrite = false)
+    await expect(
+      runAwsProvision(deps, {
+        engine: makeFakeEngine({}),
+        githubRepo: "acme/mailer",
+        plan: designed.plan,
+        connector: {
+          ...baseConnector,
+          listEmailDnsRecords: async () => [
+            {
+              name: "ses-bounce.mailer.example.com",
+              type: "MX",
+              values: ["10 feedback-smtp.us-east-1.amazonses.com"],
+            },
+          ],
+        },
+        allowWorkspaceFallback: true,
+      }),
+    ).rejects.toThrow(/ses-bounce\.mailer\.example\.com in Route 53.*existing DNS record/i);
+
+    // Delegated CNAME at _dmarc omits aws_route53_record.ses_dmarc cleanly
+    const res = await runAwsProvision(deps, {
+      engine: makeFakeEngine({
+        app_endpoint: "opscrew-mailer-prod-123.us-east-1.elb.amazonaws.com",
+        ses_mode: "smtp",
+        ses_domain: "mailer.example.com",
+      }),
+      githubRepo: "acme/mailer",
+      plan: designed.plan,
+      connector: {
+        ...baseConnector,
+        listEmailDnsRecords: async () => [
+          {
+            name: "_dmarc.mailer.example.com",
+            type: "CNAME",
+            values: ["dmarc.provider.example.net."],
+          },
+        ],
+      },
+      allowWorkspaceFallback: true,
+    });
+    expect(res.applied).toBe(true);
+    const sesTf = await readFile(path.join(root, designed.plan.infra.dir, "ses.tf"), "utf8");
+    expect(sesTf).not.toContain('resource "aws_route53_record" "ses_dmarc"');
   });
 });
