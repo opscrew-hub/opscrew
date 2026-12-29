@@ -82,7 +82,7 @@ import {
   unseenDeployLines,
 } from "./run";
 import { type About, KIND_WORDS, requireSnapshotId } from "./store";
-import { drillOnOwnSwarm } from "./swarm";
+import { drillOnOwnSwarm, refusePortainerSwarmManualSnapshot } from "./swarm";
 import type { DrillReport, DrillRequest, DrillSnapshotOptions } from "./types";
 
 /** How long the machine's drill may take: its own limit and the time to remove the copy. */
@@ -814,6 +814,7 @@ export async function drillSnapshot(
     return drillOnHosting(run, request);
   }
   requireNoRetarget(run, "run a restore drill");
+  refusePortainerSwarmManualSnapshot(plan, "run a restore drill", run.flags);
   if (snapshotsAtCloud(run)) {
     refuseOptions(run, "cloud", request);
     return drillAtCloud(run, request, stop);

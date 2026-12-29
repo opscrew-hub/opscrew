@@ -141,21 +141,26 @@ The snapshot refusal in section 5 ends here for the user's own Docker Swarm:
 - **Crash-safe scale-to-0 under `.swarm.lock` and `.snapshots/.held`.** OpsCrew never runs
   `docker stop` on a Swarm task container (Swarm immediately respawns it). Both manual commands
   (`opscrew snapshot`, `opscrew restore`) and the scheduled script acquire `.swarm.lock` (`flock`)
-  and `.snapshots/.held`, validate exact integer replica counts (never defaulting unreadable counts
-  to `1`), write every affected service's desired count to `/srv/apps/<app>/.snapshots/.swarm-scale`
-  (one canonical `# key=value` + `service=N` format shared by TypeScript and POSIX shell) **before**
-  the first `docker service scale ...=0`, wait for all tasks to reach terminal states (failing
-  closed on timeout), archive or restore each volume on `dataNodeId` with `--network none`, verify
-  every service scales back to its recorded count, and only then clear `.swarm-scale` and release
+  and `.snapshots/.held` **first**, before inspecting `.snapshots/.swarm-scale`. They validate
+  exact integer replica counts (never defaulting unreadable counts to `1`), write every affected
+  service's desired count to `/srv/apps/<app>/.snapshots/.swarm-scale` (one canonical `# key=value`
+  + `service=N` format shared by TypeScript and POSIX shell) **before** the first
+  `docker service scale ...=0`, wait for all tasks to reach terminal states (failing closed on
+  timeout), archive or restore each volume on `dataNodeId` with `--network none`, verify every
+  service scales back to its recorded count, and only then clear `.swarm-scale` and release
   `.snapshots/.held`. Backups write to `.tmp`, verify archive integrity, and move atomically;
-  restores verify archive integrity **before** emptying the volume and keep services at `0` if
-  extraction fails mid-restore rather than starting half-restored data. A new run never overwrites
-  an existing `.swarm-scale` record; the next run or `--resume` restores those counts first.
-- **Scheduled snapshots and ADR 0034 restore drills.** Provision installs (and `destroy` removes)
-  systemd service and timer units on `dataNodeId` (`opscrew-swarm-snapshot-<app>.*` and optional
+  restores verify archive integrity **before** emptying the volume and mark `# status=partial-restore`
+  while keeping services at `0` if either emptying or extraction fails mid-restore. Snapshots and
+  scheduled timers refuse to start services on a `# status=partial-restore` record; only a
+  completed `opscrew restore` clears it and restores the original replica counts.
+- **Scheduled snapshots and ADR 0034 restore drills.** Provision installs/updates (and removes when
+  turned off in `plan.yaml`, as well as unconditionally on `destroy`) systemd service and timer
+  units on `dataNodeId` (`opscrew-swarm-snapshot-<app>.*` and optional
   `opscrew-swarm-drill-<app>.*`) through a SHA-256 hash-bound `SwarmSnapshotSchedulePlan` (with
   `SWARM_GUARD` and `allowDestroy` + typed stack confirmation on removal). Both manual
-  (`opscrew restore --drill`) and scheduled drills restore the latest snapshot into isolated
-  `--network none` throwaway containers on `dataNodeId`, verify database table/collection counts
-  (and archive integrity for stop-only volumes), remove every throwaway container on exit, and
-  record the outcome in `/srv/apps/<app>/.snapshots/drills.log` (reported by `opscrew status`).
+  (`opscrew restore --drill`) and scheduled drills wait for database readiness inside isolated
+  `--network none` throwaway containers (using pinned catalog images) on `dataNodeId`, verify
+  database table/collection counts (and archive integrity for stop-only volumes, skipping `.rdb`
+  cache parts), remove every throwaway container on exit, and record the outcome in
+  `/srv/apps/<app>/.snapshots/drills.log` (`opscrew status` also checks `systemctl show -p Result`
+  for failed service runs).

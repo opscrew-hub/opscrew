@@ -635,18 +635,23 @@ No new credential reaches GitHub Actions for this.
 
 ## Backups
 
-OpsCrew takes no [snapshots](snapshots.md) on a Swarm, and design says so: each service's data is
-in a volume on its node, which OpsCrew's snapshots don't reach yet. `npx opscrew design` sets
-`deploy.snapshots: false` and proposes no snapshot schedule or off-server copy, so there is no
-snapshot to restore or drill.
-
-Back the data up yourself instead:
-
-- with the database's own dump tool, run on the data node (for example `pg_dump` for PostgreSQL),
-  on a schedule of your own, with a copy kept off that node;
-- with the backups of the data node itself, such as your NAS's snapshot feature or your provider's
-  server backups;
-- and back the Portainer host up too.
+- **On your own Swarm over SSH:** manual `npx opscrew snapshot`, `npx opscrew restore <id>`,
+  `npx opscrew restore --drill`, and scheduled snapshots & ADR 0034 restore drills
+  (`snapshots.schedule` / `snapshots.drills.schedule` installed as systemd timers on the data node)
+  are supported. Online databases and caches dump inside their running container on the data node;
+  stop-only volumes acquire `.swarm.lock` and `.snapshots/.held`, record replica counts in
+  `.snapshots/.swarm-scale`, scale affected services to `0` (never `docker stop`), archive/restore
+  with `--network none`, and scale back.
+- **In your Portainer:** scheduled online database/cache snapshots and scheduled ADR 0034 restore
+  drills (`snapshots.schedule` / `snapshots.drills.schedule`) are supported via a separate static
+  stack (`opscrew-<app>-snapshots`) pinned to the data node with no Docker socket and no Portainer
+  API token. Schedules that require stopping a service (SQLite, `storage.files`,
+  `snapshots.schedule.stop`, `deploy.snapshotStop`, or `storage.volumes[].snapshot: "stopped"`) and
+  manual `opscrew snapshot`, `opscrew restore`, and `opscrew restore --drill` commands are refused
+  on a Portainer Swarm because Portainer's Docker proxy cannot pin one-off containers to the data
+  node, join the non-`attachable` `internal` overlay network, or lock out webhook deploys while
+  scaling services to `0`. For those workflows, use your own Swarm over SSH or a standalone
+  Portainer host.
 
 ## Moving to another Cloudflare account
 

@@ -110,7 +110,7 @@ import {
 import { restoreInPortainer } from "./restore-portainer";
 import { requireNoDeployOrMove, type SnapshotRun, snapshotRun, snapshotTarget } from "./run";
 import { type About, aboutOf, requireSnapshotId, versionLine } from "./store";
-import { restoreOnOwnSwarm } from "./swarm";
+import { refusePortainerSwarmManualSnapshot, restoreOnOwnSwarm } from "./swarm";
 import {
   compactTime,
   earlierUnfinished,
@@ -998,6 +998,7 @@ export async function restoreSnapshot(
     flags: run.flags,
   });
   if (run.plan.target.provider === "hosting") return restoreHostingSnapshot(run, id, options);
+  refusePortainerSwarmManualSnapshot(run.plan, "restore a snapshot", run.flags);
   hideIdentity(run, options.identity);
   if (snapshotsAtCloud(run)) return restoreFromCloud(run, id, options);
   if (options.files === true) {

@@ -56,7 +56,6 @@ import {
   portainerStackName,
   portainerTarget,
   renderPortainerDrill,
-  renderSwarmDrillStack,
   type SnapshotPart,
   SQLITE_VOLUME,
   snapshotParts,
@@ -65,7 +64,6 @@ import type { DeployPlan } from "@opscrew/plan-schema";
 import { formatUtc } from "@opscrew/secops";
 import { parse } from "yaml";
 import { z } from "zod";
-import { readSwarmDataNode } from "../portainer/swarm";
 import { NOTHING_CHANGED } from "../promote/shared";
 import { requirePortainerConnection, requirePortainerToken } from "../provision/portainer";
 import { requireNoStackBlockers } from "../provision/stack-plan";
@@ -101,7 +99,6 @@ import {
 import { partWords, typedApprovalRefused } from "./restore-checks";
 import type { SnapshotRun } from "./run";
 import { type About, KIND_WORDS } from "./store";
-import { runPortainerSwarmDrill } from "./swarm";
 import type { DrillReport, DrillRequest } from "./types";
 
 /** Where, in words. */
@@ -600,110 +597,6 @@ export async function drillInPortainer(
   const { client, place, environmentId } = await connect(run);
   const { about } = pickSnapshot(run, await portainerListingText(place), request.id, WHERE);
   const parts = pickParts(run, snapshotParts(plan), about, request.only);
-
-  // B1: Portainer Swarm routes through runPortainerSwarmDrill (static non-Git dataNodeId-pinned
-  // drill stack with internal: true network and guaranteed removal on exit).
-  if (portainerTarget(plan.target).swarm === true) {
-    const swarm = await client.swarmInfo(environmentId);
-    const dataNodeId = await readSwarmDataNode(deps.paths);
-    if (swarm === undefined || dataNodeId === undefined) {
-      throw new OpsCrewError(
-        "PHASE_PRECONDITION",
-        `Portainer environment ${environmentId} did not report an active Docker Swarm (or recorded data node) for the restore drill. ${NOTHING_CHANGED}`,
-      );
-    }
-    const snapshot = { id: about.id, parts: parts.map((part) => part.name) };
-    const drill = drillPlan(plan, snapshot);
-    const values = await drillValues(run, drill);
-    const renderedSwarm = renderSwarmDrillStack(plan, { dataNodeId, snapshotId: about.id });
-    const [stacks, volumes] = await Promise.all([
-      client.listStacks(environmentId),
-      client.listVolumes(environmentId),
-    ]);
-    const stackPlan = planDrillStack(
-      { stacks, volumes },
-      {
-        app: plan.app.name,
-        environmentId,
-        swarmId: swarm.id,
-        snapshot: about.id,
-        services: renderedSwarm.compose,
-        withApp: renderedSwarm.compose,
-        volumes: renderedSwarm.volumes,
-        external: renderedSwarm.external,
-      },
-    );
-    const command = drillCommandText(flags, { ...request, id: about.id });
-    requireNoStackBlockers(stackPlan, command);
-    const hash = await approveDrill(run, {
-      about,
-      parts,
-      image: about.version || "swarm-drill",
-      withApp: renderedSwarm.compose,
-      stackPlan,
-      valueNames: values.names,
-      request,
-    });
-    const startIso = deps.clock
-      .now()
-      .toISOString()
-      .replace(/\.\d{3}Z$/, "Z");
-    let ok = true;
-    let removed = false;
-    try {
-      const res = await runPortainerSwarmDrill(client, plan, {
-        environmentId,
-        swarmId: swarm.id,
-        dataNodeId,
-        snapshotId: about.id,
-        env: values.env,
-        ...(run.services.portainer?.wait === undefined
-          ? {}
-          : { wait: run.services.portainer.wait }),
-      });
-      removed = res.removed;
-    } catch {
-      ok = false;
-    }
-    const record: DrillRecord = {
-      end: deps.clock
-        .now()
-        .toISOString()
-        .replace(/\.\d{3}Z$/, "Z"),
-      kind: "manual",
-      result: ok ? "healthy" : "failed",
-      id: about.id,
-      start: startIso,
-      parts: parts.map((part) => {
-        const entry = about.services.find((s) => s.name === part.name);
-        return {
-          name: part.name,
-          size: entry !== undefined && "size" in entry ? entry.size : 0,
-          seconds: 0,
-        };
-      }),
-      tables: [],
-      removal: removed ? "removed" : "failed",
-      cleaned: removed,
-    };
-    await keepRecord(run, record);
-    await deps.audit.append({
-      kind: "provider-call",
-      actor: "opscrew",
-      action: "run a restore drill",
-      target: "portainer",
-      decision: "approved",
-      detail: `Swarm drill ${about.id}: ${record.result}; stack plan ${hash}`,
-    });
-    return drillReport(record, {
-      id: about.id,
-      flags,
-      ownLogins: ownLogins(parts),
-      where: WHERE,
-      target: "portainer",
-      app: plan.app.name,
-    });
-  }
 
   const running =
     request.allowOtherVersion === true ? (await portainerProbe(place, about.id)).version : "";

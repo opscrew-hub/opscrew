@@ -191,12 +191,38 @@ async function readSnapshotStatus(
       .sort(newestFirst);
     const [last] = entries;
     const offsite = offsiteText(run.plan);
-    if (snapshotScheduleOf(run.plan) !== undefined && !read.timerActive) {
-      scheduledFailures.push({
-        where: "on your Docker Swarm (systemd timer inactive)",
-        at: run.deps.clock.now().toISOString(),
-        said: `opscrew-swarm-snapshot-${run.plan.app.name}.timer is not active`,
-      });
+    const nowIso = run.deps.clock.now().toISOString();
+    if (snapshotScheduleOf(run.plan) !== undefined) {
+      if (!read.timerActive) {
+        scheduledFailures.push({
+          where: "on your Docker Swarm (systemd timer inactive)",
+          at: nowIso,
+          said: `opscrew-swarm-snapshot-${run.plan.app.name}.timer is not active`,
+        });
+      }
+      if (read.serviceResult !== "" && read.serviceResult !== "success") {
+        scheduledFailures.push({
+          where: "on your Docker Swarm (scheduled snapshot service failed)",
+          at: nowIso,
+          said: `opscrew-swarm-snapshot-${run.plan.app.name}.service last run result: ${read.serviceResult}`,
+        });
+      }
+    }
+    if (run.plan.snapshots?.drills?.schedule !== undefined) {
+      if (!read.drillTimerActive) {
+        scheduledFailures.push({
+          where: "on your Docker Swarm (restore drill timer inactive)",
+          at: nowIso,
+          said: `opscrew-swarm-drill-${run.plan.app.name}.timer is not active`,
+        });
+      }
+      if (read.drillServiceResult !== "" && read.drillServiceResult !== "success") {
+        scheduledFailures.push({
+          where: "on your Docker Swarm (scheduled restore drill service failed)",
+          at: nowIso,
+          said: `opscrew-swarm-drill-${run.plan.app.name}.service last run result: ${read.drillServiceResult}`,
+        });
+      }
     }
     const status: SnapshotStatus = {
       ...(last === undefined ? {} : { last }),

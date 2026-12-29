@@ -2,6 +2,7 @@ import { join } from "node:path";
 import {
   applySwarmPlan,
   applySwarmSnapshotSchedule,
+  inspectOwnSwarmSnapshotSchedule,
   inspectSwarmHost,
   planSwarmRemove,
   planSwarmSnapshotSchedule,
@@ -143,9 +144,19 @@ export async function destroyOwnSwarm(
   // BEFORE checking stack absence or removing .opscrew/own-swarm.json.
   const resolved = await resolveOwnSwarmNode(deps.paths, plan, facts, "opscrew destroy");
 
-  /** Removes Own Swarm snapshot & drill systemd timers when configured (B1). */
+  /**
+   * Removes Own Swarm snapshot & drill systemd timers/units/scripts whenever they exist on the
+   * manager (or are enabled in the plan), even if `snapshots.schedule` was already removed from
+   * `plan.yaml` (B1, R3).
+   */
   const removeSnapshotSchedule = async (): Promise<ResourceChange[]> => {
-    if (snapshotScheduleOf(plan) === undefined) return [];
+    const existingSchedule = await inspectOwnSwarmSnapshotSchedule(session.remote, plan.app.name);
+    const shouldRemove =
+      existingSchedule.hasSnapshot ||
+      existingSchedule.hasDrill ||
+      snapshotScheduleOf(plan) !== undefined ||
+      plan.snapshots?.drills?.schedule !== undefined;
+    if (!shouldRemove) return [];
     const schedulePlan = planSwarmSnapshotSchedule({
       action: "remove",
       app: plan.app.name,
@@ -154,6 +165,11 @@ export async function destroyOwnSwarm(
       serviceName: `opscrew-swarm-snapshot-${plan.app.name}.service`,
       timerName: `opscrew-swarm-snapshot-${plan.app.name}.timer`,
       scriptPath: `/srv/apps/${plan.app.name}/swarm-snapshot.sh`,
+      drillMeta: {
+        serviceName: `opscrew-swarm-drill-${plan.app.name}.service`,
+        timerName: `opscrew-swarm-drill-${plan.app.name}.timer`,
+        scriptPath: `/srv/apps/${plan.app.name}/swarm-drill.sh`,
+      },
     });
     const scheduleHash = swarmSnapshotScheduleHash(schedulePlan);
     await applySwarmSnapshotSchedule(session.remote, schedulePlan, {
@@ -164,7 +180,7 @@ export async function destroyOwnSwarm(
     await deps.audit.append({
       kind: "remote-exec",
       actor: "opscrew",
-      action: `remove Swarm snapshot schedule timer for "${stackName}" (${scheduleHash.slice(0, 12)})`,
+      action: `remove Swarm snapshot & drill schedule timers for "${stackName}" (${scheduleHash.slice(0, 12)})`,
       target: "own server",
       decision: "allow",
     });
@@ -174,6 +190,13 @@ export async function destroyOwnSwarm(
         action: "delete",
         type: "systemd_timer",
         name: `opscrew-swarm-snapshot-${plan.app.name}`,
+        provider: "own",
+      },
+      {
+        address: `systemd_timer.opscrew-swarm-drill-${plan.app.name}`,
+        action: "delete",
+        type: "systemd_timer",
+        name: `opscrew-swarm-drill-${plan.app.name}`,
         provider: "own",
       },
     ];

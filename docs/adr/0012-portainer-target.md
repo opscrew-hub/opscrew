@@ -120,35 +120,28 @@ Rejected: the updater reporting the state (another stack, with a way out to the 
 Portainer API key in GitHub Actions (Portainer CE has no read-only role), and a one-shot container
 that asks Docker's API to run the command (it would need write access to the manager's Docker).
 
-## Addendum (2026-12-28, feature 113 T11309): snapshots, schedules, restore, and restore drills on a Swarm
+## Addendum (2026-12-28, feature 113 T11309): scheduled snapshots and restore drills on a Portainer Swarm
 
-The snapshot refusal of the 2026-12-26 Swarm addendum ends here:
-
-- **Online dumps without `attachable: true`.** The app stack's `internal` overlay network stays
-  non-attachable. Manual snapshots and restores locate Swarm task containers on `dataNodeId` by
-  Swarm stack/service labels (`com.docker.stack.namespace`, `com.docker.swarm.service.name`).
-- **Crash-safe scale-to-0 for manual stop-only snapshots and restores.** OpsCrew never runs
-  `docker stop` on Swarm task containers. Before scaling any service to `0` through Portainer's
-  Docker proxy (`GET /services/<stack>_<svc>`, `POST /services/<id>/update?version=<v>`,
-  `GET /tasks?filters=...`), OpsCrew writes the recorded replica counts to `.opscrew/.swarm-scale`
-  on the operator's computer (canonical `# key=value` + `service=N` line format, refusing to
-  overwrite an existing unfinished record), waits until all tasks reach terminal state, archives or
-  restores the volume on `dataNodeId` with `--network none` (verifying backup archives atomically
-  before moving into place), and restores every recorded replica count on every exit (with
-  `--resume` or the next run recovering any interrupted run).
-- **Scheduled snapshots and ADR 0034 restore drills in a separate static stack.** Provision
-  installs (and `destroy` removes) a separate static (string-created, non-Git, non-webhook) stack
+- **Scheduled online snapshots and ADR 0034 restore drills in a separate static stack.** Provision
+  installs or updates (and removes when turned off in `plan.yaml`, as well as unconditionally on
+  `destroy`) a separate static (string-created, non-Git, non-webhook) stack
   `opscrew-<app>-snapshots` pinned to `node.id == <dataNodeId>` and bound into `StackPlan` by hash.
   Before creating, updating, or removing it, OpsCrew verifies that any existing stack with that
   name carries OpsCrew's managed marker (`# OpsCrew-Managed: swarm-snapshot-schedule`) and refuses
   to overwrite or remove a user-owned stack. It holds **no `PORTAINER_API_KEY`**, mounts **no
   Docker socket**, and publishes **no ports**. Its dump services join `<stack>_internal` as an
-  `external` overlay network (which Swarm services can join without `attachable: true`) and dump
-  with each database's own client using secret-safe env/config credentials; scheduled drills boot an
-  ephemeral local database inside the container on `drill_isolated` (`internal: true`) mounting
-  `<stack>_snapshots` read-only, restore the latest dump, verify table/collection counts, and clean
-  `/scratch` on every run. Manual drills run via `opscrew-<app>-drill` (`internal: true`, removed on
-  every exit). Because the scheduled stack has no Docker socket, any schedule that would have to
-  stop a service (SQLite, `storage.files`, `deploy.snapshotStop`, `snapshots.schedule.stop`, or
-  `storage.volumes[].snapshot: "stopped"`) stays refused on Portainer Swarm, with instructions to
-  take those snapshots by hand with `opscrew snapshot`.
+  `external` overlay network (so `<stack>_internal` stays non-`attachable`) and dump with each
+  database's own client using secret-safe env/config credentials; scheduled drills run with
+  `cap_drop: [ALL]` and `cap_add: [CHOWN, SETUID, SETGID]` on an isolated `drill_isolated`
+  (`internal: true`) network mounting `<stack>_snapshots` read-only, boot an ephemeral local
+  database on `/scratch`, restore the latest dump, verify table/collection counts, and wipe
+  `/scratch` on every run. Because the scheduled stack has no Docker socket, any schedule that
+  would have to stop a service (SQLite, `storage.files`, `deploy.snapshotStop`,
+  `snapshots.schedule.stop`, or `storage.volumes[].snapshot: "stopped"`) stays refused on Portainer
+  Swarm.
+- **Manual `opscrew snapshot`, `opscrew restore`, and `opscrew restore --drill` remain refused on
+  Portainer Swarm.** Portainer's Docker proxy runs one-off containers outside Swarm placement
+  (cannot pin them to `dataNodeId` across a multi-node Swarm or attach them to the non-`attachable`
+  `<stack>_internal` overlay network) and cannot lock out webhook deploys while scaling services to
+  `0`. Users who need manual snapshots, restores, or drills on Docker Swarm use their own Swarm
+  over SSH (ADR 0045), or a standalone Portainer host.

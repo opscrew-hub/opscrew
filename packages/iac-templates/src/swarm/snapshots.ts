@@ -31,10 +31,13 @@ import { IMAGES } from "../pins";
 import { SNAPSHOTS_VOLUME } from "../portainer-target/snapshots";
 import { portainerServiceEnvironment, portainerStackName } from "../portainer-target/stack";
 import { FILES_VOLUME, SQLITE_VOLUME } from "../runtime";
-import { composeLiteral, serviceLogging } from "../runtime/services";
+import { composeLiteral, serviceLogging, shellQuote } from "../runtime/services";
 import {
+  DATABASES,
   databaseCount,
+  databaseRestore,
   onlineCopy,
+  REDIS_CLIENTS,
   type SnapshotPart,
   scheduleHours,
   snapshotParts,
@@ -64,6 +67,13 @@ export interface SwarmScaleRecordData {
   dataNodeId: string;
   recordedAt: string;
   reason: "snapshot" | "restore";
+  /**
+   * Lifecycle state (R1): `"scaled"` for a normal in-flight scale-down (safe to scale back on
+   * recovery), `"partial-restore"` when a volume was modified and extraction/deletion failed
+   * (MUST NEVER be scaled back automatically by a snapshot or timer — only a completed restore
+   * may clear it).
+   */
+  status?: "scaled" | "partial-restore";
   services: Record<string, number>;
 }
 
@@ -85,6 +95,7 @@ export function formatSwarmScaleRecord(record: SwarmScaleRecordData): string {
     `# cluster=${record.clusterId}`,
     `# node=${record.dataNodeId}`,
     `# reason=${record.reason}`,
+    ...(record.status === "partial-restore" ? ["# status=partial-restore"] : []),
     `# recorded=${record.recordedAt}`,
   ];
   for (const [service, replicas] of entries) {
@@ -176,6 +187,13 @@ export function parseSwarmScaleRecord(
       `Swarm scale record has invalid reason "${rawReason}".`,
     );
   }
+  const rawStatus = meta.status;
+  if (rawStatus !== undefined && rawStatus !== "scaled" && rawStatus !== "partial-restore") {
+    throw new OpsCrewError(
+      "PHASE_PRECONDITION",
+      `Swarm scale record has invalid status "${rawStatus}".`,
+    );
+  }
   return {
     version: 1,
     stack,
@@ -183,6 +201,7 @@ export function parseSwarmScaleRecord(
     dataNodeId,
     recordedAt: meta.recorded ?? fallback?.recordedAt ?? new Date(0).toISOString(),
     reason: rawReason,
+    ...(rawStatus === undefined ? {} : { status: rawStatus }),
     services,
   };
 }
@@ -233,70 +252,99 @@ export function portainerSwarmScheduleRefusal(
   if (reasons.length === 0) return undefined;
   return {
     problem: `scheduled snapshots (snapshots.schedule) on a Portainer Swarm with ${listText(reasons)}: the scheduled snapshot stack runs without a Docker socket or Portainer API token, so it cannot stop or scale services`,
-    fix: "remove snapshots.schedule and take those snapshots by hand with `opscrew snapshot` (which scales affected Swarm services to 0 safely and restores them afterwards)",
+    fix: "remove snapshots.schedule (or deploy to your own Docker Swarm over SSH or a standalone Portainer if you need stop-only snapshots)",
   };
 }
 
 /**
  * Secret-safe shell command to run an online dump of `part` inside its running backing-service
- * task container on `dataNodeId` writing the dump stream to stdout. Passwords come ONLY from
- * container environment variables (`PGPASSWORD`, `MYSQL_PWD`, `REDISCLI_AUTH`) or a mode-600 temp
- * config file (`/tmp/opscrew-mongo.yaml`) — NEVER on any command line (B6).
+ * task container on `dataNodeId` writing the dump stream to stdout. Reuses the shared `DATABASES` /
+ * `onlineCopy` definitions (R8), including MySQL/MariaDB `CHARACTER_SET` + `--max-allowed-packet`
+ * and PostgreSQL feature 047 `logins: separate` (`--role=app`). Passwords NEVER appear on argv (B6).
  */
 export function swarmOnlineExecDumpCommand(part: SnapshotPart): string | undefined {
-  switch (part.kind) {
-    case "postgres":
-      return 'export PGPASSWORD="${POSTGRES_PASSWORD:-}" && pg_dump -h 127.0.0.1 -U "${POSTGRES_USER:-app}" -Fc "${POSTGRES_DB:-app}"';
-    case "mysql":
-      return 'export MYSQL_PWD="${MYSQL_ROOT_PASSWORD:-${MYSQL_PASSWORD:-}}" && mysqldump -h 127.0.0.1 -u root --single-transaction --quick --routines --events --triggers --no-tablespaces "${MYSQL_DATABASE:-app}"';
-    case "mariadb":
-      return 'export MYSQL_PWD="${MARIADB_ROOT_PASSWORD:-${MARIADB_PASSWORD:-}}" && mariadb-dump -h 127.0.0.1 -u root --single-transaction --quick --routines --events --triggers --no-tablespaces "${MARIADB_DATABASE:-app}"';
-    case "mongodb":
-      return 'umask 077 && printf "password: \'%s\'\\n" "${MONGO_INITDB_ROOT_PASSWORD:-}" > /tmp/opscrew-mongo.yaml && trap "rm -f /tmp/opscrew-mongo.yaml" EXIT && mongodump --host 127.0.0.1 --username "${MONGO_INITDB_ROOT_USERNAME:-app}" --authenticationDatabase admin --config /tmp/opscrew-mongo.yaml --db app --archive --gzip';
-    case "valkey":
-      return 'export REDISCLI_AUTH="${VALKEY_PASSWORD:-${REDIS_PASSWORD:-}}" && valkey-cli -h 127.0.0.1 --rdb -';
-    case "redis":
-      return 'export REDISCLI_AUTH="${REDIS_PASSWORD:-}" && redis-cli -h 127.0.0.1 --rdb -';
-    case "dragonfly":
-      return 'export REDISCLI_AUTH="${DFLY_requirepass:-${DRAGONFLY_PASSWORD:-${REDIS_PASSWORD:-}}}" && redis-cli -h 127.0.0.1 --rdb -';
-    default:
-      return undefined;
+  const shared = onlineCopy(part, "-", "127.0.0.1");
+  if (shared !== undefined) {
+    if (part.kind === "mongodb") {
+      return `umask 077 && trap 'rm -f /tmp/opscrew-mongo.yaml' EXIT && ${shared}`;
+    }
+    return shared;
   }
+  if (part.kind === "dragonfly") {
+    const { cli, password } = REDIS_CLIENTS.dragonfly;
+    return `export REDISCLI_AUTH="$${password}" && ${cli} -h 127.0.0.1 --rdb -`;
+  }
+  return undefined;
 }
 
 /**
  * Secret-safe shell command to restore an online dump of `part` from stdin inside its running
- * backing-service task container (or isolated drill container). Passwords NEVER appear on argv (B6).
+ * backing-service task container (or isolated drill container). Reuses the shared `DATABASES` /
+ * `databaseRestore` definitions (R8), including feature 047 `logins: separate` and feature 045
+ * PostgreSQL extensions. Passwords NEVER appear on argv (B6).
  */
 export function swarmOnlineExecRestoreCommand(part: SnapshotPart): string | undefined {
+  if (
+    part.kind !== "postgres" &&
+    part.kind !== "mysql" &&
+    part.kind !== "mariadb" &&
+    part.kind !== "mongodb"
+  ) {
+    return undefined;
+  }
+  const login = DATABASES[part.kind].login;
+  const restore = databaseRestore(
+    part as SnapshotPart & { kind: "postgres" | "mysql" | "mariadb" | "mongodb" },
+    "127.0.0.1",
+    "-",
+  );
+  if (part.kind === "mongodb") {
+    return `umask 077 && trap 'rm -f /tmp/opscrew-mongo.yaml' EXIT && ${login} && ${restore}`;
+  }
+  return `${login} && ${restore}`;
+}
+
+/**
+ * Secret-safe table/collection count query executed inside a running database container on
+ * `127.0.0.1` for ADR 0034 restore-drill verification. Reuses shared `databaseCount` (R8).
+ */
+export function swarmOnlineExecCountCommand(part: SnapshotPart): string | undefined {
+  return databaseCount(part, "127.0.0.1");
+}
+
+/**
+ * Environment flags passed to an ephemeral `--network none` drill container for `part` (R5).
+ * Expects shell variable `$_drill_pw` to hold a random per-drill password.
+ */
+export function swarmDrillContainerInitEnv(part: SnapshotPart): string | undefined {
   switch (part.kind) {
     case "postgres":
-      return 'export PGPASSWORD="${POSTGRES_PASSWORD:-}" && psql -X -q -h 127.0.0.1 -U "${POSTGRES_USER:-app}" -d postgres -v ON_ERROR_STOP=1 -c "DROP DATABASE IF EXISTS app WITH (FORCE)" -c "CREATE DATABASE app OWNER app" && pg_restore -h 127.0.0.1 -U "${POSTGRES_USER:-app}" -d "${POSTGRES_DB:-app}" --no-owner --single-transaction';
+      return '-e POSTGRES_USER=app -e POSTGRES_DB=app -e "POSTGRES_PASSWORD=$_drill_pw"';
     case "mysql":
-      return 'export MYSQL_PWD="${MYSQL_ROOT_PASSWORD:-${MYSQL_PASSWORD:-}}" && mysql -h 127.0.0.1 -u root -e "DROP DATABASE IF EXISTS app; CREATE DATABASE app" && mysql -h 127.0.0.1 -u root "${MYSQL_DATABASE:-app}"';
+      return '-e MYSQL_DATABASE=app -e "MYSQL_ROOT_PASSWORD=$_drill_pw"';
     case "mariadb":
-      return 'export MYSQL_PWD="${MARIADB_ROOT_PASSWORD:-${MARIADB_PASSWORD:-}}" && mariadb -h 127.0.0.1 -u root -e "DROP DATABASE IF EXISTS app; CREATE DATABASE app" && mariadb -h 127.0.0.1 -u root "${MARIADB_DATABASE:-app}"';
+      return '-e MARIADB_DATABASE=app -e "MARIADB_ROOT_PASSWORD=$_drill_pw"';
     case "mongodb":
-      return 'umask 077 && printf "password: \'%s\'\\n" "${MONGO_INITDB_ROOT_PASSWORD:-}" > /tmp/opscrew-mongo.yaml && trap "rm -f /tmp/opscrew-mongo.yaml" EXIT && HOME=/tmp mongosh --quiet --nodb --eval \'const c = connect("mongodb://127.0.0.1:27017/admin"); c.auth(process.env.MONGO_INITDB_ROOT_USERNAME || "app", process.env.MONGO_INITDB_ROOT_PASSWORD); c.getSiblingDB("app").dropDatabase()\' && mongorestore --host 127.0.0.1 --username "${MONGO_INITDB_ROOT_USERNAME:-app}" --authenticationDatabase admin --config /tmp/opscrew-mongo.yaml --nsInclude="app.*" --archive --gzip';
+      return '-e MONGO_INITDB_ROOT_USERNAME=app -e "MONGO_INITDB_ROOT_PASSWORD=$_drill_pw"';
     default:
       return undefined;
   }
 }
 
 /**
- * Secret-safe table/collection count query executed inside a running database container
- * on `127.0.0.1` for ADR 0034 restore-drill verification.
+ * Readiness probe executed inside an ephemeral `--network none` drill container before restoring
+ * (R5), shared by both `swarm-drill.sh` and manual `opscrew restore --drill` on Own Swarm.
  */
-export function swarmOnlineExecCountCommand(part: SnapshotPart): string | undefined {
+export function swarmDrillReadinessCommand(part: SnapshotPart): string | undefined {
   switch (part.kind) {
     case "postgres":
-      return 'export PGPASSWORD="${POSTGRES_PASSWORD:-}" && pg_isready -q -h 127.0.0.1 -U "${POSTGRES_USER:-app}" -d "${POSTGRES_DB:-app}" && psql -X -q -At -h 127.0.0.1 -U "${POSTGRES_USER:-app}" -d "${POSTGRES_DB:-app}" -c "SELECT COUNT(*) FROM information_schema.tables WHERE table_schema NOT IN (\'pg_catalog\', \'information_schema\')"';
+      return "pg_isready -q -h 127.0.0.1 -U app -d app";
     case "mysql":
-      return 'export MYSQL_PWD="${MYSQL_ROOT_PASSWORD:-${MYSQL_PASSWORD:-}}" && mysqladmin -h 127.0.0.1 -u root ping > /dev/null && mysql -h 127.0.0.1 -u root -N -B -e "SELECT COUNT(*) FROM information_schema.tables WHERE table_schema = \'app\'"';
+      return 'export MYSQL_PWD="$MYSQL_ROOT_PASSWORD" && mysqladmin -h 127.0.0.1 -u root ping >/dev/null';
     case "mariadb":
-      return 'export MYSQL_PWD="${MARIADB_ROOT_PASSWORD:-${MARIADB_PASSWORD:-}}" && mariadb-admin -h 127.0.0.1 -u root ping > /dev/null && mariadb -h 127.0.0.1 -u root -N -B -e "SELECT COUNT(*) FROM information_schema.tables WHERE table_schema = \'app\'"';
+      return 'export MYSQL_PWD="$MARIADB_ROOT_PASSWORD" && mariadb-admin -h 127.0.0.1 -u root ping >/dev/null';
     case "mongodb":
-      return 'HOME=/tmp mongosh --quiet --nodb --eval \'const c = connect("mongodb://127.0.0.1:27017/admin"); c.auth(process.env.MONGO_INITDB_ROOT_USERNAME || "app", process.env.MONGO_INITDB_ROOT_PASSWORD); print(c.getSiblingDB("app").getCollectionNames().length)\'';
+      return 'mongosh --quiet --eval "db.runCommand({ ping: 1 }).ok" >/dev/null';
     default:
       return undefined;
   }
@@ -501,6 +549,8 @@ export function renderPortainerSwarmScheduleStack(
         volumes: [`${SNAPSHOTS_VOLUME}:/snapshots:ro`, `${scratchVol}:/scratch`],
         networks: ["drill_isolated"],
         cap_drop: ["ALL"],
+        // R2: ephemeral local DB init needs chown + su inside the isolated drill container.
+        cap_add: ["CHOWN", "SETUID", "SETGID"],
         logging: serviceLogging(),
         deploy: pinnedDeploy(options.dataNodeId, Math.max(256, svc.memoryMb ?? 256)),
       };
@@ -629,7 +679,7 @@ export function renderOwnSwarmSnapshotUnits(
       `    echo "Expected running container for ${stack}_${part.name} was not found on dataNodeId." >&2`,
       `    exit 4`,
       `  fi`,
-      `  (umask 077 && docker exec "$_cid" sh -c '${cmd}') > "$_dir/${part.file}.tmp"`,
+      `  (umask 077 && docker exec "$_cid" sh -c ${shellQuote(cmd)}) > "$_dir/${part.file}.tmp"`,
       `  [ -s "$_dir/${part.file}.tmp" ] || { echo "Empty dump for ${part.name}" >&2; exit 4; }`,
       `  mv -f "$_dir/${part.file}.tmp" "$_dir/${part.file}"`,
       `  _sz="$(stat -c %s "$_dir/${part.file}")"`,
@@ -677,10 +727,14 @@ export function renderOwnSwarmSnapshotUnits(
     "  exit 7",
     "fi",
     "",
-    "# Verify every scaled service returns to its recorded count BEFORE clearing record/hold (B2, B4)",
+    "# Verify every scaled service returns to its recorded count BEFORE clearing record/hold (B2, B4, R1)",
     "restore_scaled() {",
     "  _restore_failed=0",
     '  if [ -f "$SCALE_RECORD" ]; then',
+    '    if grep -q "^# status=partial-restore$" "$SCALE_RECORD"; then',
+    '      echo "Refusing to start services on a partially restored volume; run opscrew restore to complete recovery." >&2',
+    "      return 12",
+    "    fi",
     "    while IFS= read -r _line; do",
     '      case "$_line" in ""|"#"*) continue ;; esac',
     '      _svc="${_line%%=*}"',
@@ -817,24 +871,16 @@ export function renderOwnSwarmSnapshotUnits(
       const svc = enabledServices(plan).find((s) => s.name === part.name);
       const restoreCmd = swarmOnlineExecRestoreCommand(part);
       const countCmd = swarmOnlineExecCountCommand(part);
-      if (svc !== undefined && restoreCmd !== undefined && countCmd !== undefined) {
+      const initEnv = swarmDrillContainerInitEnv(part);
+      const waitCmd = swarmDrillReadinessCommand(part);
+      if (
+        svc !== undefined &&
+        restoreCmd !== undefined &&
+        countCmd !== undefined &&
+        initEnv !== undefined &&
+        waitCmd !== undefined
+      ) {
         const container = `${drillStack}-${part.name}`;
-        const initEnv =
-          part.kind === "postgres"
-            ? '-e POSTGRES_USER=app -e POSTGRES_DB=app -e "POSTGRES_PASSWORD=$_drill_pw"'
-            : part.kind === "mysql"
-              ? '-e MYSQL_DATABASE=app -e "MYSQL_ROOT_PASSWORD=$_drill_pw"'
-              : part.kind === "mariadb"
-                ? '-e MARIADB_DATABASE=app -e "MARIADB_ROOT_PASSWORD=$_drill_pw"'
-                : '-e MONGO_INITDB_ROOT_USERNAME=app -e "MONGO_INITDB_ROOT_PASSWORD=$_drill_pw"';
-        const waitCmd =
-          part.kind === "postgres"
-            ? "pg_isready -q -h 127.0.0.1 -U app -d app"
-            : part.kind === "mysql"
-              ? 'export MYSQL_PWD="$MYSQL_ROOT_PASSWORD" && mysqladmin -h 127.0.0.1 -u root ping >/dev/null'
-              : part.kind === "mariadb"
-                ? 'export MYSQL_PWD="$MARIADB_ROOT_PASSWORD" && mariadb-admin -h 127.0.0.1 -u root ping >/dev/null'
-                : 'mongosh --quiet --eval "db.runCommand({ ping: 1 }).ok" >/dev/null';
         drillSteps.push(
           `if [ -f "$latest/${part.file}" ]; then`,
           `  _c="${container}"`,
@@ -843,15 +889,15 @@ export function renderOwnSwarmSnapshotUnits(
           `  docker run -d --network none --name "$_c" ${initEnv} ${serviceImageRef(svc)} >/dev/null`,
           `  _tries=60; _ready=0`,
           `  while [ "$_tries" -gt 0 ]; do`,
-          `    if docker exec "$_c" sh -c '${waitCmd}' >/dev/null 2>&1; then _ready=1; break; fi`,
+          `    if docker exec "$_c" sh -c ${shellQuote(waitCmd)} >/dev/null 2>&1; then _ready=1; break; fi`,
           `    _tries=$((_tries - 1)); sleep 1`,
           `  done`,
           `  [ "$_ready" = "1" ] || { _drill_ok=0; echo "Drill container $_c did not become ready" >&2; }`,
           `  if [ "$_drill_ok" = "1" ]; then`,
-          `    if ! docker exec -i "$_c" sh -c '${restoreCmd}' < "$latest/${part.file}" >/dev/null 2>&1; then _drill_ok=0; fi`,
+          `    if ! docker exec -i "$_c" sh -c ${shellQuote(restoreCmd)} < "$latest/${part.file}" >/dev/null 2>&1; then _drill_ok=0; fi`,
           `  fi`,
           `  if [ "$_drill_ok" = "1" ]; then`,
-          `    _cnt="$(docker exec "$_c" sh -c '${countCmd}' 2>/dev/null || true)"`,
+          `    _cnt="$(docker exec "$_c" sh -c ${shellQuote(countCmd)} 2>/dev/null || true)"`,
           `    [ -n "$_cnt" ] || _drill_ok=0`,
           `  fi`,
           `  docker rm -f "$_c" >/dev/null 2>&1 || true`,
@@ -941,73 +987,5 @@ export function renderOwnSwarmSnapshotUnits(
     serviceUnit,
     timerUnit,
     ...(drill === undefined ? {} : { drill }),
-  };
-}
-
-/** Rendered isolated Swarm restore-drill stack (ADR 0034). */
-export interface RenderedSwarmDrillStack {
-  stackName: string;
-  compose: string;
-  sha256: string;
-  volumes: string[];
-  external: string[];
-}
-
-/**
- * Renders an isolated Compose v3.8 Swarm restore-drill stack (`opscrew-<app>-drill`) pinned to
- * `dataNodeId` with an `internal: true` overlay network, zero published ports, no Docker socket,
- * and `<stack>_snapshots` mounted read-only (FR-11311, ADR 0034).
- */
-export function renderSwarmDrillStack(
-  plan: DeployPlan,
-  options: { dataNodeId: string; snapshotId: string },
-): RenderedSwarmDrillStack {
-  const stack = portainerStackName(plan);
-  const drillStack = swarmDrillStackName(plan.app.name);
-  const services: Record<string, unknown> = {};
-  const volumes: Record<string, Record<string, never>> = {};
-  const createdVolumes: string[] = [];
-
-  for (const svc of enabledServices(plan)) {
-    const volKey = `${svc.name}_data`;
-    volumes[volKey] = {};
-    createdVolumes.push(`${drillStack}_${volKey}`);
-    const env = portainerServiceEnvironment(plan, svc);
-    services[svc.name] = {
-      image: serviceImageRef(svc),
-      ...(Object.keys(env).length > 0 ? { environment: env } : {}),
-      volumes: [`${volKey}:/data`, `${SNAPSHOTS_VOLUME}:/snapshots:ro`],
-      networks: ["drill_internal"],
-      cap_drop: ["ALL"],
-      logging: serviceLogging(),
-      deploy: pinnedDeploy(options.dataNodeId, svc.memoryMb ?? 256),
-    };
-  }
-
-  const document = {
-    version: "3.8",
-    services,
-    networks: {
-      drill_internal: {
-        driver: "overlay",
-        internal: true,
-      },
-    },
-    volumes: {
-      [SNAPSHOTS_VOLUME]: {
-        name: `${stack}_${SNAPSHOTS_VOLUME}`,
-        external: true,
-      },
-      ...volumes,
-    },
-  };
-
-  const compose = `# Isolated Swarm restore drill (${drillStack}, snapshot ${options.snapshotId})\n${stringify(document, { lineWidth: 0, aliasDuplicateObjects: false })}`;
-  return {
-    stackName: drillStack,
-    compose,
-    sha256: sha256Hex(compose),
-    volumes: createdVolumes,
-    external: [`${stack}_${SNAPSHOTS_VOLUME}`],
   };
 }

@@ -52,7 +52,7 @@ import {
   unseenDeployLines,
 } from "./run";
 import { SNAPSHOT_ID, snapshotIdAt, versionLine } from "./store";
-import { takeOnOwnSwarm } from "./swarm";
+import { refusePortainerSwarmManualSnapshot, takeOnOwnSwarm } from "./swarm";
 import type { SnapshotService, TakenSnapshot, TakeSnapshotOptions } from "./types";
 
 /** How long the copies of one machine's parts may take. */
@@ -456,6 +456,7 @@ export async function takeSnapshot(
   });
   if (run.plan.target.provider === "hosting") return takeHostingSnapshot(run, options);
   requireNoRetarget(run, "take a snapshot");
+  refusePortainerSwarmManualSnapshot(run.plan, "take a snapshot", run.flags);
   if (snapshotsAtCloud(run)) return takeCloudSnapshot(run, options);
   const skip = new Set(options.skip ?? []);
   const places = placesOf(run, skip);

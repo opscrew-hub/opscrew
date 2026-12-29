@@ -1,25 +1,22 @@
 /**
  * Docker Swarm snapshot, crash-safe scale-to-0, restore, and ADR 0034 restore-drill orchestration
- * for both Own Swarm (SSH) and Portainer Swarm (Feature 113, T11309, FR-11309..11311).
+ * for Own Swarm (SSH), plus the explicit Portainer Swarm refusal for manual snapshot/restore/drill
+ * commands (Feature 113, T11309, FR-11309..11311).
  *
- * Wired directly into `takeSnapshot`, `restoreSnapshot`, `drillSnapshot`, `portainerTake`,
- * `restoreInPortainer`, and `drillInPortainer` (B1):
+ * Wired directly into `takeSnapshot`, `restoreSnapshot`, and `drillSnapshot` (B1):
  * - NEVER runs `docker stop` on a Swarm task container (Swarm respawns it immediately).
  * - Uses ONE canonical `.swarm-scale` format shared by TypeScript and `swarm-snapshot.sh` (B3).
- * - Acquires `.swarm.lock` and `.snapshots/.held` BEFORE writing `.swarm-scale` and scaling down,
- *   and releases them only after every service is verified scaled back (B4).
- * - Keeps services scaled at `0` when restore archive extraction fails mid-volume (`L1`).
- * - Real `PortainerSwarmScaler` scales Swarm services through Portainer's Docker proxy API.
+ * - Acquires `.swarm.lock` and `.snapshots/.held` BEFORE reading or writing `.swarm-scale` and
+ *   scaling down, and releases them only after every service is verified scaled back (B4, R1).
+ * - Marks `# status=partial-restore` and keeps services scaled at `0` when restore deletion or
+ *   extraction fails mid-volume (`L1`, `R1`); snapshots and timers refuse to start services until
+ *   a completed `opscrew restore` clears it.
+ * - On Portainer Swarm, scheduled online snapshots & scheduled ADR 0034 drills run in the
+ *   `dataNodeId`-pinned static `opscrew-<app>-snapshots` stack; manual `snapshot`, `restore`, and
+ *   `restore --drill` are refused honestly (R4) because Portainer's Docker proxy cannot pin
+ *   one-off containers to `dataNodeId`, attach them to a non-`attachable` `_internal` network, or
+ *   lock out webhook deploys while scaling services to `0`.
  */
-import { mkdir, readFile, rm } from "node:fs/promises";
-import { join } from "node:path";
-import {
-  createDrillStack,
-  type PortainerClient,
-  planDrillStack,
-  removeDrillStack,
-  stackPlanHash,
-} from "@opscrew/connector-portainer";
 import {
   acquireSwarmSnapshotHold,
   clearSwarmScaleRecord,
@@ -27,14 +24,12 @@ import {
   inspectSwarmHost,
   inspectSwarmServiceReplicas,
   listOwnSwarmSnapshots,
-  parseSwarmScaleRecordText,
+  markSwarmScalePartialRestore,
   readSwarmScaleRecord,
   releaseSwarmSnapshotHold,
   type SwarmScaleRecord,
-  SwarmScaleRecordSchema,
   SwarmVolumePartialRestoreError,
   scaleSwarmService,
-  serializeSwarmScaleRecord,
   swarmOnlineDump,
   swarmOnlineRestore,
   swarmStackName,
@@ -43,15 +38,15 @@ import {
   writeSwarmScaleRecord,
 } from "@opscrew/connector-ssh-host";
 import type { RemoteExec } from "@opscrew/contracts";
-import { listText, OpsCrewError, type ProjectPaths, writeFileAtomic } from "@opscrew/core";
+import { listText, OpsCrewError } from "@opscrew/core";
 import {
   DRILL_RECORD_PREFIX,
   IMAGES,
-  renderSwarmDrillStack,
   type SnapshotPart,
-  SWARM_SCALE_RECORD_FILE,
   shellQuote,
   snapshotParts,
+  swarmDrillContainerInitEnv,
+  swarmDrillReadinessCommand,
   swarmDrillStackName,
   swarmOnlineExecCountCommand,
   swarmOnlineExecDumpCommand,
@@ -60,6 +55,7 @@ import {
 } from "@opscrew/iac-templates";
 import { APP_SERVER, type DeployPlan } from "@opscrew/plan-schema";
 import { resolveOwnSwarmNode } from "../own/swarm";
+import { NOTHING_CHANGED } from "../promote/shared";
 import { connectOwnServer } from "../shared/own-server";
 import { drillReport } from "./drill-report";
 import {
@@ -80,16 +76,28 @@ function parseAboutLine(line: string): About | undefined {
   }
 }
 
-const NON_TERMINAL_DOCKER_STATES = new Set([
-  "new",
-  "pending",
-  "assigned",
-  "accepted",
-  "ready",
-  "preparing",
-  "starting",
-  "running",
-]);
+/**
+ * Refuses manual `opscrew snapshot`, `opscrew restore`, and `opscrew restore --drill` on a
+ * Portainer Swarm with a plain-English message (R4).
+ *
+ * Scheduled online snapshots and scheduled ADR 0034 restore drills ARE supported on Portainer
+ * Swarm via the `dataNodeId`-pinned static `opscrew-<app>-snapshots` stack (which joins
+ * `<stack>_internal` as an external Swarm overlay network).
+ */
+export function refusePortainerSwarmManualSnapshot(
+  plan: DeployPlan,
+  what: "take a snapshot" | "restore a snapshot" | "run a restore drill",
+  flags: string,
+): void {
+  if (plan.target.provider !== "portainer" || plan.target.swarm !== true) return;
+  throw new OpsCrewError(
+    "PHASE_PRECONDITION",
+    `Manual \`opscrew ${what === "take a snapshot" ? "snapshot" : what === "restore a snapshot" ? "restore" : "restore --drill"}${flags}\` is not supported on a Portainer Swarm: Portainer's Docker proxy cannot pin one-off containers to the data node, attach them to the non-attachable internal overlay network, or lock out webhook deploys while services are scaled to 0. ${NOTHING_CHANGED}`,
+    {
+      hint: "For online database and cache backups (and scheduled restore drills) on Portainer Swarm, enable scheduled snapshots with `opscrew snapshot schedule on` and `opscrew provision`. For manual snapshots, restores, and drills on a Docker Swarm, deploy to your own Docker Swarm over SSH (`target.provider: own, swarm: true`).",
+    },
+  );
+}
 
 /** Transport interface implementing crash-safe scale-to-0 storage and Swarm service scaling. */
 export interface SwarmScaleTransport {
@@ -97,28 +105,28 @@ export interface SwarmScaleTransport {
   readRecord(): Promise<SwarmScaleRecord | undefined>;
   /** Writes the scale record BEFORE scaling any service down. MUST refuse overwriting an existing record. */
   writeRecord(record: SwarmScaleRecord): Promise<void>;
+  /**
+   * Marks the persisted scale record with `# status=partial-restore` (R1) so snapshots and
+   * scheduled timers refuse to scale services back up on a partially modified volume.
+   */
+  markPartialRestore?(record: SwarmScaleRecord): Promise<void>;
   /** Removes the scale record after every service has been verified scaled back. */
   clearRecord(): Promise<void>;
-  /** Acquires deploy/autoscaler lock & hold BEFORE scaling down (B4). */
+  /** Acquires deploy/autoscaler lock & hold BEFORE inspecting `.swarm-scale` or scaling down (B4, R1). */
   acquireHold?(): Promise<void>;
   /** Releases deploy/autoscaler lock & hold AFTER scaling back (B4). */
   releaseHold?(): Promise<void>;
   /** Reads the current desired replica count for `service`. */
   getReplicas(service: string): Promise<number>;
-  /** Scales `service` to `replicas` (via `docker service scale` or Docker ServiceUpdate API). */
+  /** Scales `service` to `replicas` (via `docker service scale`). */
   setReplicas(service: string, replicas: number): Promise<void>;
   /** Waits until all tasks of `service` have reached a terminal state. */
   waitStopped(service: string): Promise<void>;
 }
 
-/** Local scale-record path for Portainer Swarm (`<stateDir>/.swarm-scale`, B3). */
-export function portainerSwarmScaleRecordFile(paths: Pick<ProjectPaths, "stateDir">): string {
-  return join(paths.stateDir, SWARM_SCALE_RECORD_FILE);
-}
-
 /**
  * Own Swarm SSH transport for crash-safe scale-to-0 (record stored at `.snapshots/.swarm-scale`
- * on `dataNodeId`, protected by `.swarm.lock` and `.snapshots/.held`, B3 & B4).
+ * on `dataNodeId`, protected by `.swarm.lock` and `.snapshots/.held`, B3, B4, R1).
  */
 export function ownSwarmScaleTransport(
   remote: RemoteExec,
@@ -133,7 +141,7 @@ export function ownSwarmScaleTransport(
     sleep?: (ms: number) => Promise<void>;
   },
 ): SwarmScaleTransport {
-  const holder = input.holder ?? `swarm-snapshot-${input.app}`;
+  const holder = input.holder ?? `opscrew-swarm-scale-${input.app}`;
   return {
     readRecord: () =>
       readSwarmScaleRecord(remote, input.app, {
@@ -142,6 +150,7 @@ export function ownSwarmScaleTransport(
         dataNodeId: input.dataNodeId,
       }),
     writeRecord: (record) => writeSwarmScaleRecord(remote, input.app, record),
+    markPartialRestore: (record) => markSwarmScalePartialRestore(remote, input.app, record),
     clearRecord: () =>
       clearSwarmScaleRecord(remote, input.app, {
         clusterId: input.clusterId,
@@ -183,191 +192,6 @@ export function ownSwarmScaleTransport(
   };
 }
 
-/** Minimal Portainer Swarm service scaling client (wraps Docker ServiceInspect + ServiceUpdate). */
-export interface PortainerSwarmScaler {
-  getReplicas(service: string): Promise<number>;
-  setReplicas(service: string, replicas: number): Promise<void>;
-  waitStopped(service: string): Promise<void>;
-}
-
-/**
- * Real {@link PortainerSwarmScaler} backed by Portainer's Docker proxy transport (B1):
- * - `getReplicas`: `GET /services/<stack>_<service>`
- * - `setReplicas`: `GET /services/<stack>_<service>` then `POST /services/<id>/update?version=<v>`
- * - `waitStopped`: polls `GET /tasks?filters={"service":["<stack>_<service>"]}` until zero tasks
- *   remain in non-terminal states.
- */
-export function createPortainerSwarmScaler(
-  client: Pick<PortainerClient, "dockerProxyTransport">,
-  input: {
-    environmentId: number;
-    stackName: string;
-    timeoutMs?: number;
-    pollIntervalMs?: number;
-    sleep?: (ms: number) => Promise<void>;
-    now?: () => number;
-  },
-): PortainerSwarmScaler {
-  const transport = client.dockerProxyTransport(input.environmentId);
-  const timeoutMs = input.timeoutMs ?? 120_000;
-  const pollIntervalMs = input.pollIntervalMs ?? 1_000;
-  const now = input.now ?? (() => Date.now());
-  const sleep = input.sleep ?? ((ms) => new Promise((resolve) => setTimeout(resolve, ms)));
-
-  async function inspectService(service: string): Promise<{
-    ID: string;
-    Version: { Index: number };
-    Spec: { Mode?: { Replicated?: { Replicas?: number } }; [k: string]: unknown };
-  }> {
-    const full = `${input.stackName}_${service}`;
-    const res = await transport.request({
-      method: "GET",
-      path: `/services/${encodeURIComponent(full)}`,
-    });
-    if (res.status !== 200) {
-      throw new OpsCrewError(
-        "COMMAND_FAILED",
-        `Could not inspect Swarm service ${full} through Portainer (HTTP ${res.status}).`,
-      );
-    }
-    const parsed = JSON.parse(res.body.toString()) as {
-      ID?: string;
-      Version?: { Index?: number };
-      Spec?: { Mode?: { Replicated?: { Replicas?: number } }; [k: string]: unknown };
-    };
-    if (
-      typeof parsed.ID !== "string" ||
-      typeof parsed.Version?.Index !== "number" ||
-      parsed.Spec === undefined
-    ) {
-      throw new OpsCrewError(
-        "COMMAND_FAILED",
-        `Unexpected Swarm service payload for ${full} from Portainer.`,
-      );
-    }
-    return parsed as {
-      ID: string;
-      Version: { Index: number };
-      Spec: { Mode?: { Replicated?: { Replicas?: number } }; [k: string]: unknown };
-    };
-  }
-
-  return {
-    async getReplicas(service) {
-      const svc = await inspectService(service);
-      const count = svc.Spec.Mode?.Replicated?.Replicas;
-      if (typeof count !== "number" || !Number.isInteger(count) || count < 0 || count > 50) {
-        throw new OpsCrewError(
-          "COMMAND_FAILED",
-          `Could not read replicated count for Swarm service ${input.stackName}_${service}.`,
-        );
-      }
-      return count;
-    },
-    async setReplicas(service, replicas) {
-      const svc = await inspectService(service);
-      const updatedSpec = {
-        ...svc.Spec,
-        Mode: {
-          ...(svc.Spec.Mode ?? {}),
-          Replicated: {
-            ...(svc.Spec.Mode?.Replicated ?? {}),
-            Replicas: replicas,
-          },
-        },
-      };
-      const res = await transport.request({
-        method: "POST",
-        path: `/services/${encodeURIComponent(svc.ID)}/update?version=${svc.Version.Index}`,
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify(updatedSpec),
-      });
-      if (res.status < 200 || res.status >= 300) {
-        throw new OpsCrewError(
-          "COMMAND_FAILED",
-          `Could not scale Swarm service ${input.stackName}_${service} to ${replicas} through Portainer (HTTP ${res.status}).`,
-        );
-      }
-    },
-    async waitStopped(service) {
-      const full = `${input.stackName}_${service}`;
-      const filters = encodeURIComponent(JSON.stringify({ service: [full] }));
-      const deadline = now() + timeoutMs;
-      while (true) {
-        const res = await transport.request({
-          method: "GET",
-          path: `/tasks?filters=${filters}`,
-        });
-        if (res.status !== 200) {
-          throw new OpsCrewError(
-            "COMMAND_FAILED",
-            `Could not inspect tasks for Swarm service ${full} through Portainer (HTTP ${res.status}).`,
-          );
-        }
-        const tasks = JSON.parse(res.body.toString()) as {
-          Status?: { State?: string };
-        }[];
-        const active = tasks.filter((t) =>
-          NON_TERMINAL_DOCKER_STATES.has((t.Status?.State ?? "").toLowerCase()),
-        );
-        if (active.length === 0) return;
-        if (now() >= deadline) {
-          throw new OpsCrewError(
-            "COMMAND_FAILED",
-            `Swarm service ${full} still has ${active.length} non-terminal task(s) after scaling to 0.`,
-          );
-        }
-        await sleep(pollIntervalMs);
-      }
-    },
-  };
-}
-
-/**
- * Portainer Swarm transport for crash-safe scale-to-0: stores the replica record atomically in
- * `.opscrew/.swarm-scale` on the operator's machine using the canonical line format (B3) BEFORE
- * the first scale-down and refuses to overwrite an existing unfinished record.
- */
-export function portainerSwarmScaleTransport(
-  paths: Pick<ProjectPaths, "stateDir">,
-  scaler: PortainerSwarmScaler,
-): SwarmScaleTransport {
-  const file = portainerSwarmScaleRecordFile(paths);
-  return {
-    async readRecord() {
-      let text: string;
-      try {
-        text = await readFile(file, "utf8");
-      } catch (error) {
-        if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
-        throw error;
-      }
-      return parseSwarmScaleRecordText(text, file);
-    },
-    async writeRecord(record) {
-      const valid = SwarmScaleRecordSchema.parse(record);
-      const existing = await this.readRecord();
-      if (existing !== undefined) {
-        throw new OpsCrewError(
-          "PHASE_PRECONDITION",
-          `An unfinished Swarm scale-to-0 record already exists at ${file}. OpsCrew will not overwrite it.`,
-          {
-            hint: "Run with `--resume` (or re-run the snapshot/restore) to restore recorded replica counts first.",
-          },
-        );
-      }
-      await mkdir(paths.stateDir, { recursive: true });
-      await writeFileAtomic(file, serializeSwarmScaleRecord(valid));
-    },
-    async clearRecord() {
-      await rm(file, { force: true });
-    },
-    getReplicas: (service) => scaler.getReplicas(service),
-    setReplicas: (service, replicas) => scaler.setReplicas(service, replicas),
-    waitStopped: (service) => scaler.waitStopped(service),
-  };
-}
-
 /** Lifecycle checkpoints emitted for deterministic crash-recovery tests. */
 export type SwarmScaleStep =
   | "after-record"
@@ -388,15 +212,35 @@ export interface RunSwarmScaledInput {
 }
 
 /**
- * Restores any services recorded in an unfinished on-disk scale record (`--resume` or start of next
- * run). Verifies every service scales back before clearing the record and releasing the hold (B2).
+ * Restores any services recorded in an unfinished on-disk scale record after acquiring `.swarm.lock`
+ * / `.snapshots/.held` (R1). Refuses to start services if the record is marked `partial-restore`
+ * (only a completed `opscrew restore` may clear a `partial-restore` record).
  */
 export async function resumeSwarmScale(
   transport: SwarmScaleTransport,
   onStep?: (step: SwarmScaleStep) => void | Promise<void>,
 ): Promise<Record<string, number> | undefined> {
-  const existing = await transport.readRecord();
-  if (existing === undefined) return undefined;
+  await transport.acquireHold?.();
+  let existing: SwarmScaleRecord | undefined;
+  try {
+    existing = await transport.readRecord();
+  } catch (error) {
+    await transport.releaseHold?.();
+    throw error;
+  }
+  if (existing === undefined) {
+    await transport.releaseHold?.();
+    return undefined;
+  }
+  if (existing.status === "partial-restore") {
+    throw new OpsCrewError(
+      "PHASE_PRECONDITION",
+      `A previous Swarm restore of ${existing.stack} stopped after modifying a volume, so OpsCrew keeps its services scaled to 0 instead of starting half-restored data.`,
+      {
+        hint: "Run `opscrew restore <id>` with a known-good snapshot to finish restoring and bring the services back up.",
+      },
+    );
+  }
   for (const [service, replicas] of Object.entries(existing.services)) {
     await transport.setReplicas(service, replicas);
     await onStep?.(`after-scale-back:${service}`);
@@ -407,41 +251,98 @@ export async function resumeSwarmScale(
 }
 
 /**
- * Runs a stop-only Swarm snapshot or restore operation safely:
- * 1. If a previous run crashed leaving `.swarm-scale` on disk, restores those replica counts first.
- * 2. Acquires `.swarm.lock` / `.snapshots/.held` (B4), inspects live replica counts, and persists
- *    them to `.swarm-scale` BEFORE scaling any service to 0 (B3).
- * 3. Scales each service to 0 (never `docker stop`) and waits for all tasks to reach terminal state.
- * 4. Executes `operation`.
- * 5. On `SwarmVolumePartialRestoreError` (L1), keeps services at 0 and leaves `.swarm-scale` /
- *    `.held` in place rather than starting half-restored data. Otherwise scales every service back
- *    to its recorded count on EVERY exit, then clears the record and releases the hold.
+ * Runs a stop-only Swarm snapshot or restore operation safely (FR-11310, B3, B4, L1, R1):
+ * 1. Acquires `.swarm.lock` / `.snapshots/.held` FIRST — before reading or modifying `.swarm-scale`.
+ * 2. Inspects `.swarm-scale` while holding the lock:
+ *    - If a `partial-restore` record is present:
+ *      - `snapshot` refuses immediately, leaving services at `0`, `.swarm-scale`, and `.held` intact.
+ *      - `restore` preserves the original recorded replica counts (never overwriting with `0`) and
+ *        only scales back and clears the record/hold once the new restore completes cleanly.
+ *    - If a normal crashed scale-down record is present: scales those services back and clears it
+ *      first before recording fresh counts.
+ * 3. Persists live replica counts to `.swarm-scale` BEFORE scaling any service to `0`.
+ * 4. Scales each service to `0` (never `docker stop`), waits for zero non-terminal tasks, and runs
+ *    `operation`.
+ * 5. On `SwarmVolumePartialRestoreError`, marks `# status=partial-restore`, keeps services at `0`,
+ *    and leaves `.swarm-scale` and `.held` intact. Otherwise scales every service back on EVERY
+ *    exit, then clears the record and releases the hold.
  */
 export async function runSwarmScaledOperation<T>(
   transport: SwarmScaleTransport,
   input: RunSwarmScaledInput,
   operation: () => Promise<T>,
 ): Promise<{ recoveredPrevious: boolean; restored: Record<string, number>; result: T }> {
-  const recovered = await resumeSwarmScale(transport);
+  // R1: acquire lock & hold FIRST, before inspecting `.swarm-scale`.
   await transport.acquireHold?.();
+
+  let recoveredPrevious = false;
+  let continuingPartialRestore = false;
+  let record: SwarmScaleRecord;
   let recorded: Record<string, number>;
+  let keepHoldOnSetupError = false;
+
   try {
-    recorded = {};
-    for (const service of input.services) {
-      recorded[service] = await transport.getReplicas(service);
+    const existing = await transport.readRecord();
+    if (existing !== undefined) {
+      if (existing.status === "partial-restore") {
+        if (input.reason !== "restore") {
+          keepHoldOnSetupError = true;
+          throw new OpsCrewError(
+            "PHASE_PRECONDITION",
+            `A previous Swarm restore of ${existing.stack} stopped after modifying a volume, so OpsCrew keeps its services scaled to 0 and refuses to run a snapshot on half-restored data.`,
+            {
+              hint: "Run `opscrew restore <id>` with a known-good snapshot to finish restoring and bring the services back up.",
+            },
+          );
+        }
+        // Completing a previously failed restore: preserve the original replica counts on disk
+        // (never overwrite them with the current 0 replicas!).
+        continuingPartialRestore = true;
+        recoveredPrevious = true;
+        record = existing;
+        recorded = { ...existing.services };
+      } else {
+        for (const [service, replicas] of Object.entries(existing.services)) {
+          await transport.setReplicas(service, replicas);
+          await input.onStep?.(`after-scale-back:${service}`);
+        }
+        await transport.clearRecord();
+        recoveredPrevious = true;
+        recorded = {};
+        for (const service of input.services) {
+          recorded[service] = await transport.getReplicas(service);
+        }
+        record = {
+          version: 1,
+          stack: input.stack,
+          clusterId: input.clusterId,
+          dataNodeId: input.dataNodeId,
+          recordedAt: (input.now ?? (() => new Date().toISOString()))(),
+          reason: input.reason,
+          services: recorded,
+        };
+        await transport.writeRecord(record);
+      }
+    } else {
+      recorded = {};
+      for (const service of input.services) {
+        recorded[service] = await transport.getReplicas(service);
+      }
+      record = {
+        version: 1,
+        stack: input.stack,
+        clusterId: input.clusterId,
+        dataNodeId: input.dataNodeId,
+        recordedAt: (input.now ?? (() => new Date().toISOString()))(),
+        reason: input.reason,
+        services: recorded,
+      };
+      await transport.writeRecord(record);
     }
-    const record: SwarmScaleRecord = {
-      version: 1,
-      stack: input.stack,
-      clusterId: input.clusterId,
-      dataNodeId: input.dataNodeId,
-      recordedAt: (input.now ?? (() => new Date().toISOString()))(),
-      reason: input.reason,
-      services: recorded,
-    };
-    await transport.writeRecord(record);
   } catch (error) {
-    await transport.releaseHold?.();
+    if (!keepHoldOnSetupError) {
+      await transport.releaseHold?.();
+    }
     throw error;
   }
 
@@ -460,8 +361,9 @@ export async function runSwarmScaledOperation<T>(
     result = await operation();
     await input.onStep?.("after-operation");
   } catch (error) {
-    if (error instanceof SwarmVolumePartialRestoreError) {
+    if (error instanceof SwarmVolumePartialRestoreError || continuingPartialRestore) {
       keepScaledDown = true;
+      await transport.markPartialRestore?.({ ...record, status: "partial-restore" });
     }
     throw error;
   } finally {
@@ -474,7 +376,7 @@ export async function runSwarmScaledOperation<T>(
       await transport.releaseHold?.();
     }
   }
-  return { recoveredPrevious: recovered !== undefined, restored: recorded, result };
+  return { recoveredPrevious, restored: recorded, result };
 }
 
 /**
@@ -763,6 +665,19 @@ export async function restoreOnOwnSwarm(
       });
       continue;
     }
+    if (part.kind === "valkey" || part.kind === "redis" || part.kind === "dragonfly") {
+      if (part.mode === "cache") {
+        deps.reporter.info(
+          `Skipping ephemeral cache part "${part.name}" during restore; it rebuilds from live traffic.`,
+        );
+        continue;
+      }
+      throw new OpsCrewError(
+        "PHASE_PRECONDITION",
+        `Restoring ${part.kind} queue service "${part.name}" from an .rdb dump is not supported on Own Swarm yet.`,
+        { hint: `Pass \`--only <part>\` to restore another part from snapshot ${id}.` },
+      );
+    }
     const volumeKey = swarmPartVolumeKey(part);
     if (volumeKey === undefined) {
       throw new OpsCrewError(
@@ -894,25 +809,38 @@ export async function drillOnOwnSwarm(
     const svc = plan.services.find((s) => s.enabled && s.name === part.name);
     const restoreCmd = swarmOnlineExecRestoreCommand(part);
     const countCmd = swarmOnlineExecCountCommand(part);
-    if (svc !== undefined && restoreCmd !== undefined && countCmd !== undefined) {
+    const initEnv = swarmDrillContainerInitEnv(part);
+    const waitCmd = swarmDrillReadinessCommand(part);
+    if (
+      svc !== undefined &&
+      restoreCmd !== undefined &&
+      countCmd !== undefined &&
+      initEnv !== undefined &&
+      waitCmd !== undefined
+    ) {
       const container = `${drillStack}-${part.name}`;
-      const imageRef = `${svc.kind === "postgres" ? "postgres" : svc.kind === "mariadb" ? "mariadb" : svc.kind === "mysql" ? "mysql" : "mongo"}:${svc.version}`;
-      const initEnv =
-        part.kind === "postgres"
-          ? '-e POSTGRES_USER=app -e POSTGRES_DB=app -e "POSTGRES_PASSWORD=$_pw"'
-          : part.kind === "mysql"
-            ? '-e MYSQL_DATABASE=app -e "MYSQL_ROOT_PASSWORD=$_pw"'
-            : part.kind === "mariadb"
-              ? '-e MARIADB_DATABASE=app -e "MARIADB_ROOT_PASSWORD=$_pw"'
-              : '-e MONGO_INITDB_ROOT_USERNAME=app -e "MONGO_INITDB_ROOT_PASSWORD=$_pw"';
+      // R5: always use the pinned catalog image ref from snapshotParts (`serviceImageRef`).
+      const imageRef = part.image;
+      if (imageRef === undefined) {
+        throw new OpsCrewError(
+          "INTERNAL",
+          `Snapshot part "${part.name}" has no pinned image reference for restore drill.`,
+        );
+      }
       const script = [
         "set -eu",
         `_c=${shellQuote(container)}`,
         'cleanup() { docker rm -f "$_c" >/dev/null 2>&1 || true; }',
         "trap cleanup EXIT INT TERM",
-        '_pw="$(od -An -tx1 -N16 /dev/urandom | tr -d " \\n")"',
+        '_drill_pw="$(od -An -tx1 -N16 /dev/urandom | tr -d " \\n")"',
         'docker rm -f "$_c" >/dev/null 2>&1 || true',
         `docker run -d --network none --name "$_c" ${initEnv} ${shellQuote(imageRef)} >/dev/null`,
+        "_tries=60; _ready=0",
+        'while [ "$_tries" -gt 0 ]; do',
+        `  if docker exec "$_c" sh -c ${shellQuote(waitCmd)} >/dev/null 2>&1; then _ready=1; break; fi`,
+        "  _tries=$((_tries - 1)); sleep 1",
+        "done",
+        '[ "$_ready" = "1" ] || { echo "Drill container $_c did not become ready" >&2; exit 1; }',
         `docker exec -i "$_c" sh -c ${shellQuote(restoreCmd)} < ${shellQuote(`${snapDir}/${part.file}`)} >/dev/null`,
         `docker exec "$_c" sh -c ${shellQuote(countCmd)}`,
       ].join("\n");
@@ -923,7 +851,13 @@ export async function drillOnOwnSwarm(
       } else {
         tables.push({ service: part.name, count: parsedCount });
       }
-    } else {
+    } else if (
+      !part.online ||
+      part.kind === "sqlite" ||
+      part.kind === "files" ||
+      part.kind === "volume"
+    ) {
+      // R5: only archive parts (.tar/.tar.gz) go to tar -tf; cache .rdb parts are skipped.
       const verifyFlags = part.file.endsWith(".gz") || part.file.endsWith(".tgz") ? "-tzf" : "-tf";
       const res = await session.remote.run(
         `docker run --rm --network none -v ${shellQuote(`${snapDir}:/snap:ro`)} ${shellQuote(IMAGES.busybox.ref)} tar ${verifyFlags} ${shellQuote(`/snap/${part.file}`)} >/dev/null`,
@@ -977,62 +911,4 @@ export async function drillOnOwnSwarm(
     target: "server",
     app: plan.app.name,
   });
-}
-
-/**
- * Runs an isolated ADR 0034 restore drill on Portainer Swarm via a static non-Git `dataNodeId`-
- * pinned drill stack (`opscrew-<app>-drill`) with `internal: true` network, zero published ports,
- * no Docker socket, and guaranteed removal on exit.
- */
-export async function runPortainerSwarmDrill(
-  client: PortainerClient,
-  plan: DeployPlan,
-  input: {
-    environmentId: number;
-    swarmId: string;
-    dataNodeId: string;
-    snapshotId: string;
-    env: Readonly<Record<string, string>>;
-    verify?: (stackId: number) => Promise<void>;
-    wait?: { timeoutMs?: number; intervalMs?: number; sleep?: (ms: number) => Promise<void> };
-  },
-): Promise<{ stackId: number; removed: boolean; planHash: string }> {
-  const rendered = renderSwarmDrillStack(plan, {
-    dataNodeId: input.dataNodeId,
-    snapshotId: input.snapshotId,
-  });
-  const [stacks, volumes] = await Promise.all([
-    client.listStacks(input.environmentId),
-    client.listVolumes(input.environmentId),
-  ]);
-  const drillPlan = planDrillStack(
-    { stacks, volumes },
-    {
-      app: plan.app.name,
-      environmentId: input.environmentId,
-      swarmId: input.swarmId,
-      snapshot: input.snapshotId,
-      services: rendered.compose,
-      withApp: rendered.compose,
-      volumes: rendered.volumes,
-      external: rendered.external,
-    },
-  );
-  const planHash = stackPlanHash(drillPlan);
-  const created = await createDrillStack(client, drillPlan, {
-    approvedHash: planHash,
-    env: input.env,
-    ...(input.wait === undefined ? {} : { wait: input.wait }),
-  });
-  let removed = false;
-  try {
-    if (created.failure !== undefined) {
-      throw new OpsCrewError("COMMAND_FAILED", `Swarm restore drill failed: ${created.failure}`);
-    }
-    await input.verify?.(created.stackId);
-  } finally {
-    const cleanup = await removeDrillStack(client, drillPlan, created.stackId);
-    removed = cleanup.removed;
-  }
-  return { stackId: created.stackId, removed, planHash };
 }

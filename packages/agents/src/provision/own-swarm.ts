@@ -1,9 +1,10 @@
 import { mkdir, rm, writeFile } from "node:fs/promises";
-import { basename, join, posix } from "node:path";
+import { dirname, join, posix } from "node:path";
 import { setTimeout } from "node:timers/promises";
 import {
   applySwarmPlan,
   applySwarmSnapshotSchedule,
+  inspectOwnSwarmSnapshotSchedule,
   inspectSwarmHost,
   lastSwarmRotation,
   planSwarmDeploy,
@@ -182,11 +183,15 @@ async function applyOwnSwarmCloudflareAccess(
   } else if (!(await exists(infraDir))) {
     previewDir = join(deps.paths.stateDir, "plans", "own-swarm-cf-access-preview");
     await rm(previewDir, { recursive: true, force: true });
-    await mkdir(previewDir, { recursive: true });
+    // R6: preserve exact repo-relative layout (`<root>/<plan.infra.dir>/main.tf` and sibling
+    // `<root>/opscrew/infra/modules/.../main.tf`) so `source = "../modules/..."` resolves cleanly
+    // in `--plan-only` without overwriting root `main.tf`.
     for (const file of infraFiles) {
-      await writeFile(join(previewDir, basename(file.path)), file.content);
+      const dest = join(previewDir, file.path);
+      await mkdir(dirname(dest), { recursive: true });
+      await writeFile(dest, file.content);
     }
-    planDir = previewDir;
+    planDir = join(previewDir, plan.infra.dir);
   }
   try {
     const { engine, env } = await provisionEngine(deps, plan, options);
@@ -817,7 +822,15 @@ export async function provisionOwnSwarm(
     ? await applyOwnSwarmCloudflareAccess(deps, plan, options, rerun)
     : undefined;
 
-  // Own Swarm scheduled snapshot & ADR 0034 restore drill systemd units (B1, FR-11311).
+  // Own Swarm scheduled snapshot & ADR 0034 restore drill systemd units (B1, R3, FR-11311).
+  // Probe existing systemd units on the manager so turning off snapshots.schedule (or drills)
+  // plans and removes stale timers/units/scripts instead of leaving them running behind.
+  const existingSchedule = await inspectOwnSwarmSnapshotSchedule(session.remote, plan.app.name);
+  const drillMetaAll = {
+    serviceName: `opscrew-swarm-drill-${plan.app.name}.service`,
+    timerName: `opscrew-swarm-drill-${plan.app.name}.timer`,
+    scriptPath: `/srv/apps/${plan.app.name}/swarm-drill.sh`,
+  };
   const scheduleUnits =
     snapshotScheduleOf(plan) !== undefined
       ? renderOwnSwarmSnapshotUnits(plan, {
@@ -826,9 +839,8 @@ export async function provisionOwnSwarm(
         })
       : undefined;
   const schedulePlan =
-    scheduleUnits === undefined
-      ? undefined
-      : planSwarmSnapshotSchedule({
+    scheduleUnits !== undefined
+      ? planSwarmSnapshotSchedule({
           action: "install",
           app: plan.app.name,
           clusterId: resolved.clusterId,
@@ -851,7 +863,9 @@ export async function provisionOwnSwarm(
                 }),
           },
           ...(scheduleUnits.drill === undefined
-            ? {}
+            ? existingSchedule.hasDrill
+              ? { removeDrillMeta: drillMetaAll }
+              : {}
             : {
                 drillMeta: {
                   serviceName: scheduleUnits.drill.serviceName,
@@ -859,7 +873,19 @@ export async function provisionOwnSwarm(
                   scriptPath: scheduleUnits.drill.scriptPath,
                 },
               }),
-        });
+        })
+      : existingSchedule.hasSnapshot || existingSchedule.hasDrill
+        ? planSwarmSnapshotSchedule({
+            action: "remove",
+            app: plan.app.name,
+            clusterId: resolved.clusterId,
+            dataNodeId: resolved.dataNodeId,
+            serviceName: `opscrew-swarm-snapshot-${plan.app.name}.service`,
+            timerName: `opscrew-swarm-snapshot-${plan.app.name}.timer`,
+            scriptPath: `/srv/apps/${plan.app.name}/swarm-snapshot.sh`,
+            drillMeta: drillMetaAll,
+          })
+        : undefined;
   const scheduleHash =
     schedulePlan === undefined ? undefined : swarmSnapshotScheduleHash(schedulePlan);
 
@@ -869,10 +895,12 @@ export async function provisionOwnSwarm(
       [
         details,
         `Saved Swarm host plan (${toPosixRelative(deps.paths.root, savedFile)}). Approve it with \`${rerun} --approve ${hash}\`.`,
-        ...(scheduleHash === undefined
+        ...(scheduleHash === undefined || schedulePlan === undefined
           ? []
           : [
-              `Planned Swarm snapshot schedule systemd units (${scheduleUnits?.timerName}). Approve with \`${rerun} --approve ${scheduleHash}\`.`,
+              schedulePlan.action === "remove"
+                ? `Planned removal of stale Swarm snapshot & drill systemd timers (${schedulePlan.timerName}, ${drillMetaAll.timerName}). Approve with \`${rerun} --approve ${scheduleHash}\`.`
+                : `Planned Swarm snapshot schedule systemd units (${schedulePlan.timerName}). Approve with \`${rerun} --approve ${scheduleHash}\`.`,
             ]),
       ].join("\n"),
     );
@@ -1098,50 +1126,76 @@ export async function provisionOwnSwarm(
       },
     );
   }
-  // B1: install hash-approved Own Swarm snapshot & ADR 0034 restore drill systemd timers once
-  // the stack is deployed and healthy.
-  if (schedulePlan !== undefined && scheduleUnits !== undefined && scheduleHash !== undefined) {
+  // B1 & R3: install or remove hash-approved Own Swarm snapshot & ADR 0034 restore drill systemd
+  // timers once the stack is deployed and healthy.
+  if (schedulePlan !== undefined && scheduleHash !== undefined) {
+    const isRemoval = schedulePlan.action === "remove";
     const scheduleDecision = await deps.approvals.request({
       kind: "host-apply",
       planHash: scheduleHash,
-      title: `Install Swarm snapshot schedule systemd timer (${scheduleUnits.timerName}) on node ${resolved.dataNodeId}`,
-      details: [
-        `Snapshot timer: ${scheduleUnits.timerName} (${scheduleUnits.scriptPath})`,
-        ...(scheduleUnits.drill === undefined
-          ? []
-          : [
-              `Restore drill timer: ${scheduleUnits.drill.timerName} (${scheduleUnits.drill.scriptPath})`,
-            ]),
-      ].join("\n"),
+      title: isRemoval
+        ? `Remove stale Swarm snapshot & drill systemd timers (${schedulePlan.timerName}) on node ${resolved.dataNodeId}`
+        : `Install Swarm snapshot schedule systemd timer (${schedulePlan.timerName}) on node ${resolved.dataNodeId}`,
+      details: isRemoval
+        ? [
+            `Remove snapshot timer/unit/script: ${schedulePlan.timerName} (${schedulePlan.scriptPath})`,
+            ...(schedulePlan.drill === undefined
+              ? []
+              : [
+                  `Remove restore drill timer/unit/script: ${schedulePlan.drill.timerName} (${schedulePlan.drill.scriptPath})`,
+                ]),
+          ].join("\n")
+        : [
+            `Snapshot timer: ${schedulePlan.timerName} (${schedulePlan.scriptPath})`,
+            ...(scheduleUnits?.drill === undefined
+              ? []
+              : [
+                  `Restore drill timer: ${scheduleUnits.drill.timerName} (${scheduleUnits.drill.scriptPath})`,
+                ]),
+            ...(schedulePlan.removeDrill === undefined
+              ? []
+              : [
+                  `Remove stale restore drill timer: ${schedulePlan.removeDrill.timerName} (${schedulePlan.removeDrill.scriptPath})`,
+                ]),
+          ].join("\n"),
+      ...(isRemoval ? { allowDestroy: true, confirmPhrase: stackName } : {}),
     });
     if (scheduleDecision.approved) {
-      await applySwarmSnapshotSchedule(session.remote, schedulePlan, {
-        approvedHash: scheduleHash,
-        files: {
-          script: scheduleUnits.script,
-          serviceUnit: scheduleUnits.serviceUnit,
-          timerUnit: scheduleUnits.timerUnit,
-          ...(scheduleUnits.drill === undefined
-            ? {}
-            : {
-                drill: {
-                  script: scheduleUnits.drill.script,
-                  serviceUnit: scheduleUnits.drill.serviceUnit,
-                  timerUnit: scheduleUnits.drill.timerUnit,
-                },
-              }),
-        },
-      });
+      if (isRemoval) {
+        await applySwarmSnapshotSchedule(session.remote, schedulePlan, {
+          approvedHash: scheduleHash,
+          allowDestroy: true,
+          confirmStackName: stackName,
+        });
+      } else if (scheduleUnits !== undefined) {
+        await applySwarmSnapshotSchedule(session.remote, schedulePlan, {
+          approvedHash: scheduleHash,
+          files: {
+            script: scheduleUnits.script,
+            serviceUnit: scheduleUnits.serviceUnit,
+            timerUnit: scheduleUnits.timerUnit,
+            ...(scheduleUnits.drill === undefined
+              ? {}
+              : {
+                  drill: {
+                    script: scheduleUnits.drill.script,
+                    serviceUnit: scheduleUnits.drill.serviceUnit,
+                    timerUnit: scheduleUnits.drill.timerUnit,
+                  },
+                }),
+          },
+        });
+      }
       await deps.audit.append({
         kind: "remote-exec",
         actor: "opscrew",
-        action: `install Swarm snapshot schedule ${scheduleUnits.timerName} (${scheduleHash.slice(0, 12)})`,
+        action: `${isRemoval ? "remove" : "install"} Swarm snapshot schedule ${schedulePlan.timerName} (${scheduleHash.slice(0, 12)})`,
         target: "own server",
         decision: "allow",
       });
     } else {
       deps.reporter.warn(
-        `Swarm snapshot schedule (${scheduleUnits.timerName}) was not approved; run \`${rerun} --approve ${scheduleHash}\` to install it.`,
+        `Swarm snapshot schedule ${isRemoval ? "removal" : "installation"} (${schedulePlan.timerName}) was not approved; run \`${rerun} --approve ${scheduleHash}\` to apply it.`,
       );
     }
   }

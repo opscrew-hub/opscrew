@@ -50,6 +50,7 @@ export const SwarmScaleRecordSchema = z.strictObject({
   dataNodeId: z.string().regex(SWARM_NODE_RE),
   recordedAt: z.iso.datetime(),
   reason: z.enum(["snapshot", "restore"]),
+  status: z.enum(["scaled", "partial-restore"]).optional(),
   services: z.record(z.string().regex(SWARM_SERVICE_RE), z.int().min(0).max(50)),
 });
 export type SwarmScaleRecord = z.output<typeof SwarmScaleRecordSchema>;
@@ -91,6 +92,7 @@ export function serializeSwarmScaleRecord(record: SwarmScaleRecord): string {
     `# cluster=${valid.clusterId}`,
     `# node=${valid.dataNodeId}`,
     `# reason=${valid.reason}`,
+    ...(valid.status === "partial-restore" ? ["# status=partial-restore"] : []),
     `# recorded=${valid.recordedAt}`,
     ...entries.map(([service, replicas]) => `${service}=${replicas}`),
   ].join("\n")}\n`;
@@ -152,6 +154,7 @@ export function parseSwarmScaleRecordText(
     dataNodeId: meta.node ?? fallback?.dataNodeId ?? "",
     recordedAt: meta.recorded ?? "1970-01-01T00:00:00.000Z",
     reason: meta.reason ?? fallback?.reason ?? "snapshot",
+    ...(meta.status === undefined ? {} : { status: meta.status }),
     services,
   });
   if (!checked.success) {
@@ -299,7 +302,7 @@ export async function writeSwarmScaleRecord(
       "PHASE_PRECONDITION",
       `An unfinished Swarm scale-to-0 record already exists at ${path}. OpsCrew will not overwrite it.`,
       {
-        hint: "Run with `--resume` (or run the next snapshot/restore) to restore the recorded replica counts first.",
+        hint: "Re-run `opscrew snapshot` (or `opscrew restore <id>` if a restore stopped mid-way) to finish recovery.",
       },
     );
   }
@@ -307,6 +310,37 @@ export async function writeSwarmScaleRecord(
     throw new OpsCrewError(
       "COMMAND_FAILED",
       `Failed to write Swarm scale record on the manager (exit code ${res.exitCode}).`,
+    );
+  }
+}
+
+/**
+ * Atomically marks the existing `.snapshots/.swarm-scale` record with `# status=partial-restore`
+ * (R1), preserving its original recorded replica counts while blocking any snapshot or scheduled
+ * timer from starting services on the partially modified volume until a completed `opscrew restore`
+ * clears it.
+ */
+export async function markSwarmScalePartialRestore(
+  remote: RemoteExec,
+  app: string,
+  record: SwarmScaleRecord,
+): Promise<void> {
+  const marked = SwarmScaleRecordSchema.parse({ ...record, status: "partial-restore" });
+  const path = swarmScaleRecordPath(app);
+  const dir = path.slice(0, path.lastIndexOf("/"));
+  const body = serializeSwarmScaleRecord(marked);
+  const script = [
+    "set -eu",
+    SWARM_GUARD_SCRIPT(marked.clusterId, marked.dataNodeId),
+    `mkdir -p ${shellQuote(dir)}`,
+    `cat > ${shellQuote(`${path}.tmp`)}`,
+    `mv -f ${shellQuote(`${path}.tmp`)} ${shellQuote(path)}`,
+  ].join("\n");
+  const res = await remote.run(script, { input: body, timeoutMs: 15_000 });
+  if (res.exitCode !== 0) {
+    throw new OpsCrewError(
+      "COMMAND_FAILED",
+      `Failed to mark Swarm scale record as partial-restore on the manager (exit code ${res.exitCode}).`,
     );
   }
 }
@@ -591,7 +625,7 @@ export async function swarmVolumeArchive(
       : [
           "set -eu",
           `if ! [ -s ${shellQuote(`/out/${file}`)} ] || ! tar ${verifyFlag} ${shellQuote(`/out/${file}`)} >/dev/null; then echo "Snapshot archive failed integrity check before touching the volume." >&2; exit 10; fi`,
-          "find /data -mindepth 1 -delete",
+          'if ! find /data -mindepth 1 -delete; then echo "Emptying the volume failed; keeping services scaled to 0." >&2; exit 11; fi',
           `if ! tar -C /data ${extractFlag} ${shellQuote(`/out/${file}`)}; then echo "Extraction failed after emptying the volume; keeping services scaled to 0." >&2; exit 11; fi`,
         ].join("; ");
 
@@ -615,8 +649,8 @@ export async function swarmVolumeArchive(
   }
   if (res.exitCode === 11) {
     throw new SwarmVolumePartialRestoreError(
-      `Restoring ${volume} from ${file} failed after emptying the volume, so OpsCrew kept its services scaled to 0 to avoid starting half-restored data.`,
-      `Inspect the archive and volume on node ${input.dataNodeId}, retry \`opscrew restore\` with a known-good snapshot, or run \`--resume\` once the volume is repaired.`,
+      `Restoring ${volume} from ${file} failed after touching the volume, so OpsCrew kept its services scaled to 0 to avoid starting half-restored data.`,
+      `Inspect the archive and volume on node ${input.dataNodeId}, then run \`opscrew restore <id>\` with a known-good snapshot to finish restoring and scale the services back up.`,
     );
   }
   if (res.exitCode !== 0) {
@@ -694,13 +728,50 @@ export async function listOwnSwarmSnapshots(remote: RemoteExec, app: string): Pr
     .filter((line) => line.startsWith("{"));
 }
 
-/** Read-only schedule & drill log probe for `opscrew status` on Own Swarm (B1). */
+/**
+ * Read-only check on the Own Swarm manager for whether snapshot or drill systemd units/scripts
+ * currently exist on disk (R3), so provision/destroy remove stale schedules even after
+ * `snapshots.schedule` is removed from `plan.yaml`.
+ */
+export async function inspectOwnSwarmSnapshotSchedule(
+  remote: RemoteExec,
+  app: string,
+): Promise<{ hasSnapshot: boolean; hasDrill: boolean }> {
+  if (!SWARM_APP_RE.test(app)) {
+    throw new OpsCrewError("INVALID_INPUT", `Invalid Swarm app name "${app}".`);
+  }
+  const snapTimer = `/etc/systemd/system/opscrew-swarm-snapshot-${app}.timer`;
+  const snapService = `/etc/systemd/system/opscrew-swarm-snapshot-${app}.service`;
+  const snapScript = `${APPS_DIR}/${app}/swarm-snapshot.sh`;
+  const drillTimer = `/etc/systemd/system/opscrew-swarm-drill-${app}.timer`;
+  const drillService = `/etc/systemd/system/opscrew-swarm-drill-${app}.service`;
+  const drillScript = `${APPS_DIR}/${app}/swarm-drill.sh`;
+  const script = [
+    `if [ -e ${shellQuote(snapTimer)} ] || [ -e ${shellQuote(snapService)} ] || [ -e ${shellQuote(snapScript)} ]; then echo "HAS_SNAPSHOT=1"; else echo "HAS_SNAPSHOT=0"; fi`,
+    `if [ -e ${shellQuote(drillTimer)} ] || [ -e ${shellQuote(drillService)} ] || [ -e ${shellQuote(drillScript)} ]; then echo "HAS_DRILL=1"; else echo "HAS_DRILL=0"; fi`,
+  ].join("\n");
+  const res = await remote.run(script, { timeoutMs: 15_000 });
+  if (res.exitCode !== 0) {
+    throw new OpsCrewError(
+      "COMMAND_FAILED",
+      `Could not inspect Own Swarm snapshot schedule files for "${app}" (exit code ${res.exitCode}).`,
+    );
+  }
+  return {
+    hasSnapshot: res.stdout.includes("HAS_SNAPSHOT=1"),
+    hasDrill: res.stdout.includes("HAS_DRILL=1"),
+  };
+}
+
+/** Read-only schedule & drill log probe for `opscrew status` on Own Swarm (B1, R7). */
 export async function readOwnSwarmScheduleStatus(
   remote: RemoteExec,
   app: string,
 ): Promise<{
   timerActive: boolean;
   drillTimerActive: boolean;
+  serviceResult: string;
+  drillServiceResult: string;
   drillLog: string;
   snapshots: string[];
 }> {
@@ -709,12 +780,18 @@ export async function readOwnSwarmScheduleStatus(
   }
   const dir = `${APPS_DIR}/${app}/.snapshots`;
   const timer = `opscrew-swarm-snapshot-${app}.timer`;
+  const service = `opscrew-swarm-snapshot-${app}.service`;
   const drillTimer = `opscrew-swarm-drill-${app}.timer`;
+  const drillService = `opscrew-swarm-drill-${app}.service`;
   const script = [
     `echo "---TIMER---"`,
     `systemctl is-active ${shellQuote(timer)} 2>/dev/null || true`,
+    `echo "---SERVICE_RESULT---"`,
+    `systemctl show -p Result --value ${shellQuote(service)} 2>/dev/null || true`,
     `echo "---DRILL_TIMER---"`,
     `systemctl is-active ${shellQuote(drillTimer)} 2>/dev/null || true`,
+    `echo "---DRILL_SERVICE_RESULT---"`,
+    `systemctl show -p Result --value ${shellQuote(drillService)} 2>/dev/null || true`,
     `echo "---DRILL_LOG---"`,
     `if [ -f ${shellQuote(`${dir}/drills.log`)} ]; then tail -n 5 ${shellQuote(`${dir}/drills.log`)}; fi`,
     `echo "---SNAPSHOTS---"`,
@@ -738,6 +815,8 @@ export async function readOwnSwarmScheduleStatus(
   return {
     timerActive: section("TIMER") === "active",
     drillTimerActive: section("DRILL_TIMER") === "active",
+    serviceResult: section("SERVICE_RESULT"),
+    drillServiceResult: section("DRILL_SERVICE_RESULT"),
     drillLog: section("DRILL_LOG"),
     snapshots: section("SNAPSHOTS")
       .split(/\r?\n/)
@@ -754,9 +833,9 @@ const DrillUnitsPlanSchema = z.strictObject({
   serviceName: z.string().regex(SWARM_UNIT_RE),
   timerName: z.string().regex(SWARM_UNIT_RE),
   scriptPath: z.string().min(1),
-  scriptSha256: z.string().regex(SHA256_RE),
-  serviceUnitSha256: z.string().regex(SHA256_RE),
-  timerUnitSha256: z.string().regex(SHA256_RE),
+  scriptSha256: z.string().regex(SHA256_RE).optional(),
+  serviceUnitSha256: z.string().regex(SHA256_RE).optional(),
+  timerUnitSha256: z.string().regex(SHA256_RE).optional(),
 });
 
 export const SwarmSnapshotSchedulePlanSchema = z.strictObject({
@@ -773,6 +852,14 @@ export const SwarmSnapshotSchedulePlanSchema = z.strictObject({
   serviceUnitSha256: z.string().regex(SHA256_RE).optional(),
   timerUnitSha256: z.string().regex(SHA256_RE).optional(),
   drill: DrillUnitsPlanSchema.optional(),
+  /** Optional stale drill timer/unit/script to remove when installing snapshot-only schedule (R3). */
+  removeDrill: z
+    .strictObject({
+      serviceName: z.string().regex(SWARM_UNIT_RE),
+      timerName: z.string().regex(SWARM_UNIT_RE),
+      scriptPath: z.string().min(1),
+    })
+    .optional(),
 });
 export type SwarmSnapshotSchedulePlan = z.output<typeof SwarmSnapshotSchedulePlanSchema>;
 
@@ -798,6 +885,7 @@ export function planSwarmSnapshotSchedule(input: {
   scriptPath: string;
   files?: SwarmSnapshotScheduleFiles;
   drillMeta?: { serviceName: string; timerName: string; scriptPath: string };
+  removeDrillMeta?: { serviceName: string; timerName: string; scriptPath: string };
 }): SwarmSnapshotSchedulePlan {
   const stackName = `opscrew-${input.app}`;
   return SwarmSnapshotSchedulePlanSchema.parse({
@@ -817,18 +905,24 @@ export function planSwarmSnapshotSchedule(input: {
           serviceUnitSha256: sha256Hex(input.files.serviceUnit),
           timerUnitSha256: sha256Hex(input.files.timerUnit),
         }),
-    ...(input.drillMeta !== undefined && input.files?.drill !== undefined
+    ...(input.drillMeta !== undefined &&
+    (input.action === "remove" || input.files?.drill !== undefined)
       ? {
           drill: {
             serviceName: input.drillMeta.serviceName,
             timerName: input.drillMeta.timerName,
             scriptPath: input.drillMeta.scriptPath,
-            scriptSha256: sha256Hex(input.files.drill.script),
-            serviceUnitSha256: sha256Hex(input.files.drill.serviceUnit),
-            timerUnitSha256: sha256Hex(input.files.drill.timerUnit),
+            ...(input.files?.drill === undefined
+              ? {}
+              : {
+                  scriptSha256: sha256Hex(input.files.drill.script),
+                  serviceUnitSha256: sha256Hex(input.files.drill.serviceUnit),
+                  timerUnitSha256: sha256Hex(input.files.drill.timerUnit),
+                }),
           },
         }
       : {}),
+    ...(input.removeDrillMeta === undefined ? {} : { removeDrill: input.removeDrillMeta }),
   });
 }
 
@@ -943,6 +1037,12 @@ export async function applySwarmSnapshotSchedule(
           ),
         ]
       : []),
+    ...(valid.removeDrill === undefined
+      ? []
+      : [
+          `systemctl disable --now ${shellQuote(valid.removeDrill.timerName)} >/dev/null 2>&1 || true`,
+          `rm -f ${shellQuote(`/etc/systemd/system/${valid.removeDrill.timerName}`)} ${shellQuote(`/etc/systemd/system/${valid.removeDrill.serviceName}`)} ${shellQuote(valid.removeDrill.scriptPath)}`,
+        ]),
     "systemctl daemon-reload",
     `systemctl enable --now ${shellQuote(valid.timerName)}`,
     ...(valid.drill === undefined

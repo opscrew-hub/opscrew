@@ -1,9 +1,12 @@
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
-import type { PortainerClient } from "@opscrew/connector-portainer";
-import { SwarmVolumePartialRestoreError } from "@opscrew/connector-ssh-host";
+import { rm } from "node:fs/promises";
+import {
+  parseSwarmScaleRecordText,
+  type SwarmScaleRecord,
+  SwarmVolumePartialRestoreError,
+  serializeSwarmScaleRecord,
+} from "@opscrew/connector-ssh-host";
 import type { CommandResult, RemoteExec } from "@opscrew/contracts";
+import { OpsCrewError } from "@opscrew/core";
 import { DeployPlanSchema, writeArtifact } from "@opscrew/plan-schema";
 import { afterEach, describe, expect, it } from "vitest";
 import { recordOwnSwarmPin } from "../own/swarm";
@@ -13,12 +16,8 @@ import { createTestPhaseDeps, ownPlan, ScriptedApprovalHandler } from "../testin
 import { drillSnapshot } from "./drill";
 import { restoreSnapshot } from "./restore";
 import {
-  createPortainerSwarmScaler,
-  portainerSwarmScaleRecordFile,
-  portainerSwarmScaleTransport,
   resumeSwarmScale,
   runOwnSwarmVolumeOperation,
-  runPortainerSwarmDrill,
   runSwarmScaledOperation,
   type SwarmScaleStep,
   type SwarmScaleTransport,
@@ -28,11 +27,89 @@ import { takeSnapshot } from "./take";
 
 const NODE = "x7g2m9k4p1q8r5t3v6w0y2z4a";
 const CLUSTER = "cluster111111111111111111";
+const HOST_KEY_LINE =
+  "203.0.113.10 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl";
+const HOST_KEY_FP = "SHA256:+DiY3wvvV6TuJJhbpZisF/zLDA0zPMSvHdkr4UvCOqU";
 
 const dirs: string[] = [];
 afterEach(async () => {
   for (const dir of dirs.splice(0)) await rm(dir, { recursive: true, force: true });
 });
+
+function memoryTransport(live: Record<string, number>, events?: string[]): SwarmScaleTransport {
+  let raw: string | undefined;
+  let held = false;
+  return {
+    async acquireHold() {
+      events?.push("acquire-hold");
+      held = true;
+    },
+    async releaseHold() {
+      events?.push("release-hold");
+      held = false;
+    },
+    async readRecord() {
+      events?.push("read-record");
+      if (raw === undefined) return undefined;
+      return parseSwarmScaleRecordText(raw, ".swarm-scale");
+    },
+    async writeRecord(rec: SwarmScaleRecord) {
+      events?.push("write-record");
+      if (raw !== undefined) {
+        throw new OpsCrewError(
+          "PHASE_PRECONDITION",
+          "An unfinished Swarm scale-to-0 record already exists.",
+        );
+      }
+      raw = serializeSwarmScaleRecord(rec);
+    },
+    async markPartialRestore(rec: SwarmScaleRecord) {
+      events?.push("mark-partial-restore");
+      raw = serializeSwarmScaleRecord({ ...rec, status: "partial-restore" });
+    },
+    async clearRecord() {
+      events?.push("clear-record");
+      raw = undefined;
+    },
+    async getReplicas(s) {
+      return live[s] ?? 0;
+    },
+    async setReplicas(s, r) {
+      events?.push(`scale:${s}=${r}`);
+      live[s] = r;
+    },
+    async waitStopped(s) {
+      events?.push(`wait:${s}`);
+    },
+    // Helper state accessible in tests via closure
+    ...(held ? {} : {}),
+  };
+}
+
+async function makeOwnSwarmDeps() {
+  const baseDeps = await createTestPhaseDeps({
+    approvalHandler: new ScriptedApprovalHandler(() => true),
+  });
+  return {
+    ...baseDeps,
+    runner: {
+      async run(cmd: string, args: readonly string[]) {
+        if (cmd === "ssh-keyscan") {
+          return { exitCode: 0, stdout: `${HOST_KEY_LINE}\n`, stderr: "", timedOut: false };
+        }
+        if (cmd === "ssh-keygen" && args.includes("-lf")) {
+          return {
+            exitCode: 0,
+            stdout: `256 ${HOST_KEY_FP} 203.0.113.10 (ED25519)\n`,
+            stderr: "",
+            timedOut: false,
+          };
+        }
+        return { exitCode: 0, stdout: "", stderr: "", timedOut: false };
+      },
+    },
+  };
+}
 
 describe("Swarm snapshots, crash-safe scale-to-0, restore, and drills (T11309)", () => {
   it("runs online dump on Own Swarm via docker exec on dataNodeId without attachable", async () => {
@@ -57,7 +134,7 @@ describe("Swarm snapshots, crash-safe scale-to-0, restore, and drills (T11309)",
     expect(cmds[0]).not.toContain("attachable");
   });
 
-  it("writes replica counts BEFORE scaling to 0, scales back on every error, and recovers after a hard crash at every step (FR-11310)", async () => {
+  it("acquires lock BEFORE reading record, writes replica counts BEFORE scaling to 0, and scales back on every error (FR-11310, R1)", async () => {
     const steps: SwarmScaleStep[] = [
       "after-record",
       "after-scale-down:app",
@@ -68,36 +145,10 @@ describe("Swarm snapshots, crash-safe scale-to-0, restore, and drills (T11309)",
     ];
 
     for (const failAt of steps) {
-      const dir = await mkdtemp(join(tmpdir(), "opscrew-swarm-scale-"));
-      dirs.push(dir);
       const live: Record<string, number> = { app: 3, worker: 2 };
       const order: string[] = [];
-      const baseTransport = portainerSwarmScaleTransport(
-        { stateDir: dir },
-        {
-          getReplicas: async (s) => live[s] ?? 0,
-          setReplicas: async (s, r) => {
-            order.push(`scale:${s}=${r}`);
-            live[s] = r;
-          },
-          waitStopped: async (s) => {
-            order.push(`wait:${s}`);
-          },
-        },
-      );
-      const transport: SwarmScaleTransport = {
-        ...baseTransport,
-        writeRecord: async (rec) => {
-          order.push("write-record");
-          await baseTransport.writeRecord(rec);
-        },
-        clearRecord: async () => {
-          order.push("clear-record");
-          await baseTransport.clearRecord();
-        },
-      };
+      const transport = memoryTransport(live, order);
 
-      // Case A: normal thrown error -> finally immediately scales every service back.
       await expect(
         runSwarmScaledOperation(
           transport,
@@ -117,7 +168,10 @@ describe("Swarm snapshots, crash-safe scale-to-0, restore, and drills (T11309)",
         ),
       ).rejects.toThrow(`stop at ${failAt}`);
 
-      // Record was written BEFORE the first scale-down, and no service was left at 0.
+      // R1: acquire-hold MUST happen BEFORE read-record!
+      expect(order.indexOf("acquire-hold")).toBeGreaterThan(-1);
+      expect(order.indexOf("acquire-hold")).toBeLessThan(order.indexOf("read-record"));
+      // Record written BEFORE the first scale-down, and no service left at 0.
       const writeIdx = order.indexOf("write-record");
       const firstScaleIdx = order.findIndex((e) => e.startsWith("scale:"));
       if (firstScaleIdx !== -1) expect(writeIdx).toBeLessThan(firstScaleIdx);
@@ -126,22 +180,11 @@ describe("Swarm snapshots, crash-safe scale-to-0, restore, and drills (T11309)",
     }
   });
 
-  it("recovers from a simulated hard process crash (finally skipped) on both --resume and the next run without overwriting the record", async () => {
-    const dir = await mkdtemp(join(tmpdir(), "opscrew-swarm-crash-"));
-    dirs.push(dir);
+  it("recovers from a hard crash on normal records, and refuses to start services on partial-restore until restore completes (R1, B3)", async () => {
     const live: Record<string, number> = { app: 4, worker: 2 };
-    const transport = portainerSwarmScaleTransport(
-      { stateDir: dir },
-      {
-        getReplicas: async (s) => live[s] ?? 0,
-        setReplicas: async (s, r) => {
-          live[s] = r;
-        },
-        waitStopped: async () => undefined,
-      },
-    );
+    const transport = memoryTransport(live);
 
-    // Simulate hard crash right after scaling app=0 (worker still 2, record left on disk).
+    // 1. Normal crashed snapshot record (no partial-restore status) -> next run recovers cleanly.
     await transport.writeRecord({
       version: 1,
       stack: "opscrew-shop",
@@ -166,43 +209,65 @@ describe("Swarm snapshots, crash-safe scale-to-0, restore, and drills (T11309)",
       }),
     ).rejects.toThrow(/unfinished Swarm scale-to-0 record/);
 
-    // Explicit --resume restores app=4, worker=2 and clears the record.
     const resumed = await resumeSwarmScale(transport);
     expect(resumed).toEqual({ app: 4, worker: 2 });
     expect(live).toEqual({ app: 4, worker: 2 });
     expect(await transport.readRecord()).toBeUndefined();
 
-    // Simulate another hard crash where BOTH services were left at 0, and verify next run recovers first!
-    await transport.writeRecord({
-      version: 1,
-      stack: "opscrew-shop",
-      clusterId: CLUSTER,
-      dataNodeId: NODE,
-      recordedAt: "2026-12-28T12:10:00.000Z",
-      reason: "restore",
-      services: { app: 4, worker: 2 },
-    });
-    live.app = 0;
-    live.worker = 0;
+    // 2. Partial-restore failure marks # status=partial-restore and keeps services at 0.
+    await expect(
+      runSwarmScaledOperation(
+        transport,
+        {
+          stack: "opscrew-shop",
+          clusterId: CLUSTER,
+          dataNodeId: NODE,
+          reason: "restore",
+          services: ["app"],
+        },
+        async () => {
+          throw new SwarmVolumePartialRestoreError("failed", "run opscrew restore");
+        },
+      ),
+    ).rejects.toBeInstanceOf(SwarmVolumePartialRestoreError);
+    expect(live.app).toBe(0);
+    expect((await transport.readRecord())?.status).toBe("partial-restore");
 
-    const next = await runSwarmScaledOperation(
+    // 3. resumeSwarmScale MUST refuse on partial-restore and leave app at 0!
+    await expect(resumeSwarmScale(transport)).rejects.toThrow(/stopped after modifying a volume/i);
+    expect(live.app).toBe(0);
+
+    // 4. Snapshot MUST refuse on partial-restore and leave app at 0!
+    await expect(
+      runSwarmScaledOperation(
+        transport,
+        {
+          stack: "opscrew-shop",
+          clusterId: CLUSTER,
+          dataNodeId: NODE,
+          reason: "snapshot",
+          services: ["app"],
+        },
+        async () => "never",
+      ),
+    ).rejects.toThrow(/refuses to run a snapshot on half-restored data/i);
+    expect(live.app).toBe(0);
+
+    // 5. A subsequent completed restore clears partial-restore and restores ORIGINAL count (4, not 0)!
+    const completed = await runSwarmScaledOperation(
       transport,
       {
         stack: "opscrew-shop",
         clusterId: CLUSTER,
         dataNodeId: NODE,
-        reason: "snapshot",
-        services: ["app", "worker"],
+        reason: "restore",
+        services: ["app"],
       },
-      async () => {
-        expect(live).toEqual({ app: 0, worker: 0 });
-        return "archived";
-      },
+      async () => "restored-ok",
     );
-    expect(next.recoveredPrevious).toBe(true);
-    expect(next.restored).toEqual({ app: 4, worker: 2 });
-    expect(next.result).toBe("archived");
-    expect(live).toEqual({ app: 4, worker: 2 });
+    expect(completed.recoveredPrevious).toBe(true);
+    expect(completed.restored).toEqual({ app: 4 });
+    expect(live.app).toBe(4);
     expect(await transport.readRecord()).toBeUndefined();
   });
 
@@ -264,233 +329,11 @@ describe("Swarm snapshots, crash-safe scale-to-0, restore, and drills (T11309)",
     expect(cmds.every((c) => !c.includes("docker stop"))).toBe(true);
   });
 
-  it("runs isolated Portainer Swarm restore drill and removes the drill stack + volumes on every exit", async () => {
+  it("wires takeSnapshot, restoreSnapshot, drillSnapshot, and snapshotStatusReport end-to-end on Own Swarm — including R1 partial-restore guard, R5 readiness/pinned-image/cache-skip, and R7 failed service status", async () => {
+    const deps = await makeOwnSwarmDeps();
+    const base = ownPlan();
     const plan = DeployPlanSchema.parse({
-      ...ownPlan(),
-      target: {
-        provider: "portainer",
-        mode: "portainer-stack",
-        environmentId: 3,
-        arch: "amd64",
-        redeploy: "updater",
-        web: { mode: "caddy" },
-        swarm: true,
-      },
-    });
-    const stacks = new Map<
-      number,
-      {
-        id: number;
-        name: string;
-        status: number;
-        envKeys: string[];
-        deploymentStatus: { status: number; time: number }[];
-      }
-    >();
-    const volumes = new Set<string>(["opscrew-shop_snapshots"]);
-    let swarmStackCreated = false;
-    let capturedCompose = "";
-
-    const client = {
-      registerSecret() {},
-      redact: (t: string) => t,
-      async listStacks() {
-        return [...stacks.values()];
-      },
-      async listVolumes() {
-        return [...volumes].map((name) => ({ name }));
-      },
-      async getStack(id: number) {
-        return stacks.get(id);
-      },
-      async createSwarmStringStack(
-        _envId: number,
-        _swarmId: string,
-        input: { name: string; compose: string },
-      ) {
-        swarmStackCreated = true;
-        capturedCompose = input.compose;
-        const created = {
-          id: 42,
-          name: input.name,
-          status: 1,
-          envKeys: [],
-          deploymentStatus: [{ status: 1, time: 1_760_000_000 }],
-        };
-        stacks.set(42, created);
-        volumes.add("opscrew-shop-drill_db_data");
-        return created;
-      },
-      async removeStack(id: number) {
-        stacks.delete(id);
-      },
-      async removeVolume(_envId: number, name: string) {
-        volumes.delete(name);
-      },
-    } as unknown as PortainerClient;
-
-    const drill = await runPortainerSwarmDrill(client, plan, {
-      environmentId: 3,
-      swarmId: CLUSTER,
-      dataNodeId: NODE,
-      snapshotId: "20261228T120000Z",
-      env: {
-        OPSCREW_DB_NAME: "app",
-        OPSCREW_DB_USER: "app",
-        OPSCREW_DB_PASSWORD: "drill-only-password",
-      },
-      wait: { timeoutMs: 1_000, intervalMs: 1, sleep: async () => undefined },
-    });
-    expect(swarmStackCreated).toBe(true);
-    expect(drill.removed).toBe(true);
-    expect(stacks.size).toBe(0);
-    expect([...volumes]).toEqual(["opscrew-shop_snapshots"]);
-    expect(capturedCompose).toContain("internal: true");
-    expect(capturedCompose).not.toContain("docker.sock");
-    expect(capturedCompose).not.toContain("PORTAINER_API_KEY");
-  });
-
-  it("cross-recovers .swarm-scale written by shell script in TypeScript and vice versa (B3) and keeps services at 0 on partial restore failure (L1)", async () => {
-    const dir = await mkdtemp(join(tmpdir(), "opscrew-swarm-b3-l1-"));
-    dirs.push(dir);
-    const live: Record<string, number> = { app: 0, worker: 0 };
-    const transport = portainerSwarmScaleTransport(
-      { stateDir: dir },
-      {
-        getReplicas: async (s) => live[s] ?? 0,
-        setReplicas: async (s, r) => {
-          live[s] = r;
-        },
-        waitStopped: async () => undefined,
-      },
-    );
-
-    // B3: simulate shell script (swarm-snapshot.sh) writing .swarm-scale and crashing.
-    const shellFormat = [
-      "# version=1",
-      "# stack=opscrew-shop",
-      `# cluster=${CLUSTER}`,
-      `# node=${NODE}`,
-      "# reason=snapshot",
-      "# recorded=2026-12-28T12:00:00Z",
-      "app=3",
-      "worker=2",
-      "",
-    ].join("\n");
-    await writeFile(portainerSwarmScaleRecordFile({ stateDir: dir }), shellFormat);
-    const resumed = await resumeSwarmScale(transport);
-    expect(resumed).toEqual({ app: 3, worker: 2 });
-    expect(live).toEqual({ app: 3, worker: 2 });
-
-    // L1: when volume extraction fails AFTER emptying (SwarmVolumePartialRestoreError), keep services at 0 & keep .swarm-scale!
-    await expect(
-      runSwarmScaledOperation(
-        transport,
-        {
-          stack: "opscrew-shop",
-          clusterId: CLUSTER,
-          dataNodeId: NODE,
-          reason: "restore",
-          services: ["app"],
-        },
-        async () => {
-          throw new SwarmVolumePartialRestoreError("extraction failed", "retry restore");
-        },
-      ),
-    ).rejects.toBeInstanceOf(SwarmVolumePartialRestoreError);
-    expect(live.app).toBe(0);
-    expect(await transport.readRecord()).toMatchObject({ services: { app: 3 } });
-  });
-
-  it("drives real Portainer Docker proxy API in createPortainerSwarmScaler (B1)", async () => {
-    let replicas = 3;
-    let version = 10;
-    let taskPoll = 0;
-    const requests: string[] = [];
-    const client = {
-      dockerProxyTransport: () => ({
-        async request(req: { method: string; path: string; body?: string }) {
-          requests.push(`${req.method} ${req.path}`);
-          if (req.method === "GET" && req.path === "/services/opscrew-shop_app") {
-            return {
-              status: 200,
-              headers: {},
-              body: Buffer.from(
-                JSON.stringify({
-                  ID: "svc-1",
-                  Version: { Index: version },
-                  Spec: { Name: "opscrew-shop_app", Mode: { Replicated: { Replicas: replicas } } },
-                }),
-              ),
-            };
-          }
-          if (req.method === "POST" && req.path.startsWith("/services/svc-1/update?version=")) {
-            const parsed = JSON.parse(req.body ?? "{}") as {
-              Mode: { Replicated: { Replicas: number } };
-            };
-            replicas = parsed.Mode.Replicated.Replicas;
-            version += 1;
-            return { status: 200, headers: {}, body: Buffer.from("{}") };
-          }
-          if (req.method === "GET" && req.path.startsWith("/tasks?filters=")) {
-            taskPoll += 1;
-            return {
-              status: 200,
-              headers: {},
-              body: Buffer.from(
-                JSON.stringify([{ Status: { State: taskPoll < 2 ? "running" : "shutdown" } }]),
-              ),
-            };
-          }
-          return { status: 404, headers: {}, body: Buffer.from("") };
-        },
-      }),
-    } as unknown as PortainerClient;
-
-    const scaler = createPortainerSwarmScaler(client, {
-      environmentId: 3,
-      stackName: "opscrew-shop",
-      pollIntervalMs: 1,
-      sleep: async () => undefined,
-    });
-    expect(await scaler.getReplicas("app")).toBe(3);
-    await scaler.setReplicas("app", 0);
-    expect(replicas).toBe(0);
-    await scaler.waitStopped("app");
-    expect(taskPoll).toBe(2);
-    await scaler.setReplicas("app", 3);
-    expect(replicas).toBe(3);
-    expect(requests.some((r) => r.startsWith("POST /services/svc-1/update?version=10"))).toBe(true);
-  });
-
-  it("wires takeSnapshot, restoreSnapshot, drillSnapshot, and snapshotStatusReport end-to-end on Own Swarm (B1, B4)", async () => {
-    const HOST_KEY_LINE =
-      "203.0.113.10 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl";
-    const HOST_KEY_FP = "SHA256:+DiY3wvvV6TuJJhbpZisF/zLDA0zPMSvHdkr4UvCOqU";
-    const baseDeps = await createTestPhaseDeps({
-      approvalHandler: new ScriptedApprovalHandler(() => true),
-    });
-    const deps = {
-      ...baseDeps,
-      runner: {
-        async run(cmd: string, args: readonly string[]) {
-          if (cmd === "ssh-keyscan") {
-            return { exitCode: 0, stdout: `${HOST_KEY_LINE}\n`, stderr: "", timedOut: false };
-          }
-          if (cmd === "ssh-keygen" && args.includes("-lf")) {
-            return {
-              exitCode: 0,
-              stdout: `256 ${HOST_KEY_FP} 203.0.113.10 (ED25519)\n`,
-              stderr: "",
-              timedOut: false,
-            };
-          }
-          return { exitCode: 0, stdout: "", stderr: "", timedOut: false };
-        },
-      },
-    };
-    const plan = DeployPlanSchema.parse({
-      ...ownPlan(),
+      ...base,
       target: {
         provider: "own",
         mode: "vps-compose",
@@ -498,6 +341,19 @@ describe("Swarm snapshots, crash-safe scale-to-0, restore, and drills (T11309)",
         access: "public",
         swarm: true,
       },
+      services: [
+        ...base.services,
+        {
+          name: "cache",
+          kind: "valkey",
+          version: "8",
+          memoryMb: 128,
+          enabled: true,
+          reason: "Cache",
+          licence: "BSD-3-Clause",
+          options: { mode: "cache" },
+        },
+      ],
       storage: { files: { dir: "uploads" } },
       snapshots: { schedule: { every: "daily", keep: 4 }, drills: { schedule: "weekly" } },
     });
@@ -509,7 +365,7 @@ describe("Swarm snapshots, crash-safe scale-to-0, restore, and drills (T11309)",
       agent: true,
       reachable: true,
       serve: "dns-only",
-      hostKey: "SHA256:+DiY3wvvV6TuJJhbpZisF/zLDA0zPMSvHdkr4UvCOqU",
+      hostKey: HOST_KEY_FP,
       swarm: true,
     });
     await recordOwnSwarmPin(deps.paths, { clusterId: CLUSTER, dataNodeId: NODE });
@@ -525,7 +381,7 @@ describe("Swarm snapshots, crash-safe scale-to-0, restore, and drills (T11309)",
         Cluster: { ID: CLUSTER },
       }),
       "---OPSCREW_SWARM_STACKS---",
-      JSON.stringify({ Name: "opscrew-shop", Services: 2 }),
+      JSON.stringify({ Name: "opscrew-shop", Services: 3 }),
       "---OPSCREW_SWARM_SERVICES---",
       "---OPSCREW_SWARM_COMPOSE---",
     ].join("\n");
@@ -534,15 +390,22 @@ describe("Swarm snapshots, crash-safe scale-to-0, restore, and drills (T11309)",
     let scaleFile: string | undefined;
     let holdFile: string | undefined;
     let savedAbout: string | undefined;
+    let failVolumeDeleteOnce = false;
+    let serviceResult = "success";
+    let drillServiceResult = "success";
     const live: Record<string, number> = { app: 2 };
+
     const remote: RemoteExec = {
       host: "203.0.113.10",
       async run(cmd, opts): Promise<CommandResult> {
         cmds.push(cmd);
         if (cmd.includes("swarm-inspect")) return { exitCode: 0, stdout: inspectOut, stderr: "" };
         if (cmd.includes(".snapshots/.held") && cmd.includes("mv -f")) {
-          if (holdFile !== undefined) return { exitCode: 7, stdout: "", stderr: "held" };
-          holdFile = "held";
+          const nextHolder = /printf '%s\\n' '([^']+)'/.exec(cmd)?.[1] ?? "held";
+          if (holdFile !== undefined && holdFile !== nextHolder) {
+            return { exitCode: 7, stdout: "", stderr: "held" };
+          }
+          holdFile = nextHolder;
           return { exitCode: 0, stdout: "", stderr: "" };
         }
         if (cmd.includes(".snapshots/.held") && cmd.includes("rm -f")) {
@@ -550,6 +413,10 @@ describe("Swarm snapshots, crash-safe scale-to-0, restore, and drills (T11309)",
           return { exitCode: 0, stdout: "", stderr: "" };
         }
         if (cmd.includes(".swarm-scale") && cmd.includes("cat >")) {
+          // Only writeSwarmScaleRecord checks `if [ -e ... ]; then ... exit 8`; markSwarmScalePartialRestore overwrites.
+          if (cmd.includes("exit 8") && scaleFile !== undefined) {
+            return { exitCode: 8, stdout: "", stderr: "exists" };
+          }
           scaleFile = opts?.input;
           return { exitCode: 0, stdout: "", stderr: "" };
         }
@@ -560,18 +427,26 @@ describe("Swarm snapshots, crash-safe scale-to-0, restore, and drills (T11309)",
         if (cmd.includes(".swarm-scale") && cmd.includes("if [ -f")) {
           return { exitCode: 0, stdout: scaleFile ?? "", stderr: "" };
         }
+        if (cmd.includes("find /data -mindepth 1 -delete") && failVolumeDeleteOnce) {
+          failVolumeDeleteOnce = false;
+          return { exitCode: 11, stdout: "", stderr: "delete failed" };
+        }
         if (cmd.includes("about.json.tmp")) {
           savedAbout = opts?.input?.trim();
           return { exitCode: 0, stdout: "", stderr: "" };
         }
-        if (cmd.includes("---TIMER---")) {
+        if (cmd.includes("---SERVICE_RESULT---")) {
           return {
             exitCode: 0,
             stdout: [
               "---TIMER---",
               "active",
+              "---SERVICE_RESULT---",
+              serviceResult,
               "---DRILL_TIMER---",
               "active",
+              "---DRILL_SERVICE_RESULT---",
+              drillServiceResult,
               "---DRILL_LOG---",
               "2026-12-28T12:00:00Z manual healthy id=20261228T120000Z",
               "---SNAPSHOTS---",
@@ -600,32 +475,112 @@ describe("Swarm snapshots, crash-safe scale-to-0, restore, and drills (T11309)",
     };
 
     const services = { remote: () => remote, github: null };
-    // 1. Real takeSnapshot command on Own Swarm (never calls snapshot.sh or docker stop).
+
+    // 1. Real takeSnapshot command on Own Swarm (lock acquired BEFORE reading .swarm-scale).
     const taken = await takeSnapshot(deps, { services });
-    expect(taken.services.map((s) => s.name)).toEqual(expect.arrayContaining(["db", "files"]));
+    expect(taken.services.map((s) => s.name)).toEqual(
+      expect.arrayContaining(["db", "cache", "files"]),
+    );
     expect(live.app).toBe(2);
     expect(holdFile).toBeUndefined();
     expect(scaleFile).toBeUndefined();
     expect(cmds.every((c) => !c.includes("snapshot.sh") && !c.includes("docker stop"))).toBe(true);
-    expect(cmds.some((c) => c.includes(".swarm.lock") && c.includes(".snapshots/.held"))).toBe(
-      true,
+    const holdIdx = cmds.findIndex(
+      (c) => c.includes(".swarm.lock") && c.includes(".snapshots/.held"),
     );
+    const readScaleIdx = cmds.findIndex((c) => c.includes(".swarm-scale") && c.includes("if [ -f"));
+    expect(holdIdx).toBeGreaterThan(-1);
+    expect(holdIdx).toBeLessThan(readScaleIdx);
 
-    // 2. Real restoreSnapshot command on Own Swarm.
+    // 2. R1: simulate restoreSnapshot where `find /data -mindepth 1 -delete` fails (exit 11).
+    failVolumeDeleteOnce = true;
+    await expect(restoreSnapshot(deps, taken.id, { services })).rejects.toSatisfy(
+      (err: unknown) =>
+        err instanceof SwarmVolumePartialRestoreError && !(err.hint ?? "").includes("--resume"),
+    );
+    expect(live.app).toBe(0);
+    expect(scaleFile).toContain("# status=partial-restore");
+    expect(scaleFile).toContain("app=2");
+    expect(holdFile).toBeDefined();
+
+    // 3. R1: subsequent takeSnapshot MUST refuse instead of starting services on half-restored data!
+    await expect(takeSnapshot(deps, { services })).rejects.toThrow(
+      /refuses to run a snapshot on half-restored data/i,
+    );
+    expect(live.app).toBe(0);
+    expect(scaleFile).toContain("# status=partial-restore");
+    expect(holdFile).toBeDefined();
+
+    // 4. R1: subsequent completed restoreSnapshot clears partial-restore and restores ORIGINAL app=2!
     const restored = await restoreSnapshot(deps, taken.id, { services });
     expect(restored.id).toBe(taken.id);
-    expect(restored.services.map((s) => s.name)).toEqual(expect.arrayContaining(["db", "files"]));
     expect(live.app).toBe(2);
+    expect(scaleFile).toBeUndefined();
+    expect(holdFile).toBeUndefined();
 
-    // 3. Real drillSnapshot command on Own Swarm.
+    // 5. R5: real drillSnapshot on Own Swarm waits for DB readiness, uses pinned image ref, and skips Valkey .rdb!
+    const beforeDrillCount = cmds.length;
     const drilled = await drillSnapshot(deps, taken.id, { services });
     expect(drilled.outcome).toBe("healthy");
-    expect(cmds.some((c) => c.includes("docker run -d --network none"))).toBe(true);
+    const drillCmds = cmds.slice(beforeDrillCount);
+    const pgDrillCmd = drillCmds.find((c) => c.includes("docker run -d --network none"));
+    expect(pgDrillCmd).toBeDefined();
+    expect(pgDrillCmd).toContain("_tries=60");
+    expect(pgDrillCmd).toContain("pg_isready");
+    // Pinned image ref from serviceImageRef (contains @sha256:), NEVER bare unpinned postgres:17!
+    expect(pgDrillCmd).toContain("@sha256:");
+    // Valkey cache .rdb part MUST NOT be sent to tar -tf!
+    expect(drillCmds.some((c) => c.includes("cache.rdb"))).toBe(false);
+    // Files archive IS checked with tar -tf.
+    expect(drillCmds.some((c) => c.includes("tar -tf") && c.includes("files.tar"))).toBe(true);
 
-    // 4. Real snapshotStatusReport on Own Swarm (reports snapshot + drillLog without snapshot.sh).
-    const status = await snapshotStatusReport(deps, plan, services);
-    expect(status.snapshot?.last?.id).toBe(taken.id);
-    expect(status.snapshot?.scheduledFailures).toEqual([]);
-    expect(status.drillLog).toContain("manual healthy");
+    // 6. R7: snapshotStatusReport reports failed systemd service Results even when timers are active!
+    const healthyStatus = await snapshotStatusReport(deps, plan, services);
+    expect(healthyStatus.snapshot?.last?.id).toBe(taken.id);
+    expect(healthyStatus.snapshot?.scheduledFailures).toEqual([]);
+    expect(healthyStatus.drillLog).toContain("manual healthy");
+
+    serviceResult = "exit-code";
+    drillServiceResult = "failed";
+    const failingStatus = await snapshotStatusReport(deps, plan, services);
+    expect(failingStatus.snapshot?.scheduledFailures).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          said: expect.stringContaining(
+            "opscrew-swarm-snapshot-shop.service last run result: exit-code",
+          ),
+        }),
+        expect.objectContaining({
+          said: expect.stringContaining("opscrew-swarm-drill-shop.service last run result: failed"),
+        }),
+      ]),
+    );
+  });
+
+  it("refuses manual takeSnapshot, restoreSnapshot, and drillSnapshot cleanly on Portainer Swarm (R4)", async () => {
+    const deps = await createTestPhaseDeps({
+      approvalHandler: new ScriptedApprovalHandler(() => true),
+    });
+    const plan = DeployPlanSchema.parse({
+      ...ownPlan(),
+      target: {
+        provider: "portainer",
+        mode: "portainer-stack",
+        environmentId: 3,
+        arch: "amd64",
+        redeploy: "updater",
+        web: { mode: "caddy" },
+        swarm: true,
+      },
+    });
+    await writeArtifact("plan", deps.paths.files.plan, plan);
+
+    await expect(takeSnapshot(deps)).rejects.toThrow(/not supported on a Portainer Swarm/i);
+    await expect(restoreSnapshot(deps, "20261228T120000Z")).rejects.toThrow(
+      /not supported on a Portainer Swarm/i,
+    );
+    await expect(drillSnapshot(deps, "20261228T120000Z")).rejects.toThrow(
+      /not supported on a Portainer Swarm/i,
+    );
   });
 });

@@ -4,8 +4,11 @@ import {
   acquireSwarmSnapshotHold,
   applySwarmSnapshotSchedule,
   clearSwarmScaleRecord,
+  inspectOwnSwarmSnapshotSchedule,
   inspectSwarmServiceReplicas,
+  markSwarmScalePartialRestore,
   planSwarmSnapshotSchedule,
+  readOwnSwarmScheduleStatus,
   readSwarmScaleRecord,
   releaseSwarmSnapshotHold,
   SwarmVolumePartialRestoreError,
@@ -200,6 +203,9 @@ describe("Own Swarm snapshots SSH connector (T11309, FR-11309..11311)", () => {
     expect(restoreCmd.indexOf("tar -tzf")).toBeLessThan(
       restoreCmd.indexOf("find /data -mindepth 1 -delete"),
     );
+    // R1: failed find -delete ALSO exits 11 so services stay scaled to 0.
+    expect(restoreCmd).toContain("if ! find /data -mindepth 1 -delete; then");
+    expect(restoreCmd).toContain("exit 11; fi");
     expect(restoreCmd).not.toContain("2>/dev/null || true");
 
     // Corrupt archive (exit 10) fails BEFORE emptying the volume.
@@ -216,7 +222,8 @@ describe("Own Swarm snapshots SSH connector (T11309, FR-11309..11311)", () => {
       }),
     ).rejects.toThrow(/live volume was not modified/i);
 
-    // Failed extraction after emptying (exit 11) throws SwarmVolumePartialRestoreError (keepScaledDown).
+    // Failed emptying or extraction (exit 11) throws SwarmVolumePartialRestoreError (keepScaledDown)
+    // and never suggests a nonexistent --resume flag (R1).
     const { remote: partialRemote } = fakeRemote(() => ({ exitCode: 11 }));
     await expect(
       swarmVolumeArchive(partialRemote, {
@@ -228,7 +235,68 @@ describe("Own Swarm snapshots SSH connector (T11309, FR-11309..11311)", () => {
         archivePath: "/srv/apps/shop/.snapshots/20261228T120000Z/files.tar.gz",
         busyboxImage: "busybox:1.36",
       }),
-    ).rejects.toBeInstanceOf(SwarmVolumePartialRestoreError);
+    ).rejects.toSatisfy(
+      (err: unknown) =>
+        err instanceof SwarmVolumePartialRestoreError &&
+        !(err.hint ?? "").includes("--resume") &&
+        (err.hint ?? "").includes("opscrew restore"),
+    );
+  });
+
+  it("marks # status=partial-restore, inspects stale schedules, and reads systemctl service Result (R1, R3, R7)", async () => {
+    let onDisk = "";
+    const { remote } = fakeRemote((cmd, opts) => {
+      if (cmd.includes("cat >")) {
+        onDisk = opts?.input ?? "";
+        return { exitCode: 0 };
+      }
+      if (cmd.includes("HAS_SNAPSHOT=1")) {
+        return { exitCode: 0, stdout: "HAS_SNAPSHOT=1\nHAS_DRILL=1\n" };
+      }
+      if (cmd.includes("---SERVICE_RESULT---")) {
+        return {
+          exitCode: 0,
+          stdout: [
+            "---TIMER---",
+            "active",
+            "---SERVICE_RESULT---",
+            "exit-code",
+            "---DRILL_TIMER---",
+            "active",
+            "---DRILL_SERVICE_RESULT---",
+            "failed",
+            "---DRILL_LOG---",
+            "",
+            "---SNAPSHOTS---",
+            "",
+          ].join("\n"),
+        };
+      }
+      return { exitCode: 0, stdout: onDisk };
+    });
+
+    await markSwarmScalePartialRestore(remote, "shop", {
+      version: 1,
+      stack: "opscrew-shop",
+      clusterId: CLUSTER,
+      dataNodeId: NODE,
+      recordedAt: "2026-12-28T12:00:00.000Z",
+      reason: "restore",
+      services: { app: 2 },
+    });
+    expect(onDisk).toContain("# status=partial-restore\n");
+    expect((await readSwarmScaleRecord(remote, "shop"))?.status).toBe("partial-restore");
+
+    expect(await inspectOwnSwarmSnapshotSchedule(remote, "shop")).toEqual({
+      hasSnapshot: true,
+      hasDrill: true,
+    });
+
+    const status = await readOwnSwarmScheduleStatus(remote, "shop");
+    expect(status.timerActive).toBe(true);
+    expect(status.serviceResult).toBe("exit-code");
+    expect(status.drillTimerActive).toBe(true);
+    expect(status.drillServiceResult).toBe("failed");
   });
 
   it("enforces SHA-256 plan hash and allowDestroy on systemd schedule & drill unit plans", async () => {
@@ -278,7 +346,7 @@ describe("Own Swarm snapshots SSH connector (T11309, FR-11309..11311)", () => {
     expect(calls[0]?.cmd).toContain("systemctl enable --now 'opscrew-swarm-snapshot-shop.timer'");
     expect(calls[0]?.cmd).toContain("systemctl enable --now 'opscrew-swarm-drill-shop.timer'");
 
-    // Removal requires allowDestroy + typed stack name
+    // Removal requires allowDestroy + typed stack name and also removes drill units when passed (R3)
     const removePlan = planSwarmSnapshotSchedule({
       action: "remove",
       app: "shop",
@@ -287,6 +355,11 @@ describe("Own Swarm snapshots SSH connector (T11309, FR-11309..11311)", () => {
       serviceName: "opscrew-swarm-snapshot-shop.service",
       timerName: "opscrew-swarm-snapshot-shop.timer",
       scriptPath: "/srv/apps/shop/swarm-snapshot.sh",
+      drillMeta: {
+        serviceName: "opscrew-swarm-drill-shop.service",
+        timerName: "opscrew-swarm-drill-shop.timer",
+        scriptPath: "/srv/apps/shop/swarm-drill.sh",
+      },
     });
     const removeHash = swarmSnapshotScheduleHash(removePlan);
     await expect(
@@ -300,5 +373,6 @@ describe("Own Swarm snapshots SSH connector (T11309, FR-11309..11311)", () => {
     expect(calls.at(-1)?.cmd).toContain(
       "systemctl disable --now 'opscrew-swarm-snapshot-shop.timer'",
     );
+    expect(calls.at(-1)?.cmd).toContain("systemctl disable --now 'opscrew-swarm-drill-shop.timer'");
   });
 });

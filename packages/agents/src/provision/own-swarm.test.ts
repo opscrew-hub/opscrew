@@ -1949,5 +1949,206 @@ describe("own Swarm lifecycle: interview, design, provision, verify, drift, dest
         (r) => r.address === `systemd_timer.opscrew-swarm-snapshot-${plan.app.name}`,
       ),
     ).toBe(true);
+    expect(
+      destroyed.destroyed.some(
+        (r) => r.address === `systemd_timer.opscrew-swarm-drill-${plan.app.name}`,
+      ),
+    ).toBe(true);
+  });
+
+  it("removes stale snapshot & drill systemd timers when schedule is turned off in provisionOwnSwarm AND in destroyOwnSwarm even with no schedule in plan.yaml (R3)", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "opscrew-own-swarm-r3-"));
+    dirs.push(dir);
+    const deps = await makeDeps(dir);
+    const base = await makeOwnSwarmPlan();
+    const planWithSched = DeployPlanSchema.parse({
+      ...base,
+      snapshots: { schedule: { every: "daily", keep: 4 }, drills: { schedule: "weekly" } },
+    });
+    const planNoSched = DeployPlanSchema.parse({ ...base, snapshots: undefined });
+
+    // 0. Initial provision installs the stack, pin, generated DB values, and snapshot+drill timers.
+    const initFake = makeFakeRemote(swarmInspectStdout({}));
+    const initRes = await provisionOwnSwarm(deps, planWithSched, {
+      services: { own: { remote: () => initFake.remote } },
+    });
+    expect(initRes.applied).toBe(true);
+    const calls: { cmd: string; input?: string }[] = [];
+    const baseFake = makeFakeRemote(
+      swarmInspectStdout({ stacks: [{ Name: `opscrew-${planNoSched.app.name}`, Services: 2 }] }),
+    );
+    const remote: RemoteExec = {
+      host: "203.0.113.10",
+      async run(command, options) {
+        calls.push({
+          cmd: command,
+          ...(options?.input === undefined ? {} : { input: options.input }),
+        });
+        if (command.includes("HAS_SNAPSHOT=1")) {
+          return {
+            exitCode: 0,
+            stdout: "HAS_SNAPSHOT=1\nHAS_DRILL=1\n",
+            stderr: "",
+            timedOut: false,
+          };
+        }
+        return baseFake.remote.run(command, options);
+      },
+    };
+
+    // 1. --plan-only mentions the planned removal of stale timers without mutating.
+    const planOnly = await provisionOwnSwarm(deps, planNoSched, {
+      planOnly: true,
+      services: { own: { remote: () => remote } },
+    });
+    expect(planOnly.applied).toBe(false);
+    expect(calls.some((c) => c.cmd.includes("systemctl disable --now"))).toBe(false);
+
+    // 2. Apply removes BOTH snapshot AND drill timers/units/scripts!
+    const applied = await provisionOwnSwarm(deps, planNoSched, {
+      services: { own: { remote: () => remote } },
+    });
+    expect(applied.applied).toBe(true);
+    expect(
+      calls.some(
+        (c) =>
+          c.cmd.includes(
+            `systemctl disable --now 'opscrew-swarm-snapshot-${planNoSched.app.name}.timer'`,
+          ) &&
+          c.cmd.includes(
+            `systemctl disable --now 'opscrew-swarm-drill-${planNoSched.app.name}.timer'`,
+          ),
+      ),
+    ).toBe(true);
+
+    // 3. destroyOwnSwarm removes BOTH snapshot & drill timers even when plan.snapshots is absent!
+    const destroyCalls: string[] = [];
+    const destroyRemote: RemoteExec = {
+      host: "203.0.113.10",
+      async run(command, options) {
+        destroyCalls.push(command);
+        if (command.includes("HAS_SNAPSHOT=1")) {
+          return {
+            exitCode: 0,
+            stdout: "HAS_SNAPSHOT=1\nHAS_DRILL=1\n",
+            stderr: "",
+            timedOut: false,
+          };
+        }
+        return baseFake.remote.run(command, options);
+      },
+    };
+    const destroyed = await destroyOwnSwarm(deps, planNoSched, {
+      services: { own: { remote: () => destroyRemote } },
+    });
+    expect(
+      destroyCalls.some(
+        (c) =>
+          c.includes(
+            `systemctl disable --now 'opscrew-swarm-snapshot-${planNoSched.app.name}.timer'`,
+          ) &&
+          c.includes(`systemctl disable --now 'opscrew-swarm-drill-${planNoSched.app.name}.timer'`),
+      ),
+    ).toBe(true);
+    expect(
+      destroyed.destroyed.some(
+        (r) => r.address === `systemd_timer.opscrew-swarm-drill-${planNoSched.app.name}`,
+      ),
+    ).toBe(true);
+  });
+
+  it("preserves nested module paths (modules/.../main.tf) in --plan-only Cloudflare Access preview dir without overwriting root main.tf (R6)", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "opscrew-own-swarm-r6-"));
+    dirs.push(dir);
+    const deps = await makeDeps(dir);
+    deps.env = { CLOUDFLARE_API_TOKEN: fakeSecret("cloudflare-token") };
+    const base = await makeOwnSwarmPlan();
+    const cfPlan = DeployPlanSchema.parse({
+      ...base,
+      dns: {
+        ...base.dns,
+        provider: "cloudflare",
+        domain: "shop.example.com",
+        zone: "example.com",
+        proxied: true,
+      },
+      infra: { ...base.infra, stateEncryption: false },
+      security: {
+        ...base.security,
+        httpAllowedFrom: "edge",
+        cloudflareAccess: { allowedEmails: ["owner@example.com"] },
+      },
+    });
+    const { remote } = makeFakeRemote(swarmInspectStdout({}));
+    let rootMainContent = "";
+    let moduleMainContent = "";
+    const fakeEngine = {
+      info: { name: "tofu" as const, version: "1.8.0", binary: "tofu" },
+      async init() {},
+      async validate() {
+        return { valid: true, diagnostics: [] };
+      },
+      async plan(planDir: string, planFile: string) {
+        rootMainContent = await readFile(join(planDir, "main.tf"), "utf8");
+        moduleMainContent = await readFile(
+          join(planDir, "..", "modules", "cloudflare-access", "main.tf"),
+          "utf8",
+        );
+        return {
+          engine: { name: "tofu" as const, version: "1.8.0", binary: "tofu" },
+          dir: planDir,
+          planFile,
+          planHash: "f".repeat(64),
+          createdAt: "2026-12-28T12:00:00.000Z",
+          changes: [
+            {
+              address: "module.access.cloudflare_zero_trust_access_application.app[0]",
+              type: "cloudflare_zero_trust_access_application",
+              name: "app",
+              provider: "cloudflare",
+              action: "create" as const,
+            },
+          ],
+          counts: { create: 1, update: 0, delete: 0, replace: 0, noop: 0 },
+          hasDestroy: false,
+          planJson: {},
+        };
+      },
+      async apply() {
+        throw new Error("apply must not run in --plan-only");
+      },
+      async output() {
+        return {};
+      },
+      async providerSchemas() {
+        return {};
+      },
+      async listState() {
+        return [];
+      },
+      async removeFromState() {},
+      async importResource() {},
+    } as unknown as IacEngine;
+
+    const cf = fakeCloudflare();
+    const zone = await cf.findZone("example.com");
+    const sharedCf = fakeSharedCloudflare();
+    await sharedCf.createAccessOrganization(zone?.accountId ?? "", "team.cloudflareaccess.com");
+    await sharedCf.createOneTimePinProvider(zone?.accountId ?? "");
+    const result = await provisionOwnSwarm(deps, cfPlan, {
+      planOnly: true,
+      services: {
+        own: { remote: () => remote },
+        engine: async () => fakeEngine,
+        cloudflare: cf,
+        sharedCloudflare: sharedCf,
+      },
+    });
+    expect(result.applied).toBe(false);
+    expect(result.planHash).toBe("f".repeat(64));
+    // Root main.tf and nested modules/cloudflare-access/main.tf MUST BOTH exist and be distinct!
+    expect(rootMainContent).toContain("cloudflare-access");
+    expect(moduleMainContent).toContain("cloudflare_zero_trust_access_application");
+    expect(rootMainContent).not.toBe(moduleMainContent);
   });
 });
