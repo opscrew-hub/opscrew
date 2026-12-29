@@ -16,11 +16,13 @@ import {
   type AwsTarget,
   AwsTargetSchema,
   awsCloudFrontOrigin,
+  isAwsEc2EbsDatabaseService,
   type ProjectFacts,
   type Requirements,
 } from "@opscrew/plan-schema";
 import { AWS_CACHE_SERVICE, awsAppServices, requireAwsAppServices } from "./app-services";
 import { AwsProviderError } from "./connector";
+import { ec2DbPriceComparison } from "./ec2-db";
 import { checkEcsEc2Fit } from "./ecs-task";
 import { awsBucketDecision } from "./file-access";
 import {
@@ -67,6 +69,8 @@ export interface DesignAwsResult {
   readonly target: AwsTarget;
   readonly totalMonthlyUsd: number;
   readonly warnings: readonly string[];
+  /** Additional plain-English design notes (such as all-in database price comparisons). */
+  readonly notes?: readonly string[];
 }
 
 /** Chooses the default AWS preset from interview requirements when the user didn't pick one explicitly. */
@@ -516,6 +520,52 @@ export function designAwsTarget(input: DesignAwsInput): DesignAwsResult {
 
   if (database !== undefined) components.database = database;
 
+  // Wave 1 (FR-11407, SC-11402): whenever a SQL database is designed on AWS, show the all-in
+  // monthly price comparison including VPC endpoints and public IPv4.
+  const notes: string[] = [];
+  if (
+    database !== undefined &&
+    (database.service === "rds-postgres" ||
+      database.service === "rds-mysql" ||
+      isAwsEc2EbsDatabaseService(database.service))
+  ) {
+    const comparison = ec2DbPriceComparison({
+      region,
+      compute,
+      behindNat: useNat,
+      storageGb: typeof database.config.storageGb === "number" ? database.config.storageGb : 20,
+    });
+    notes.push(comparison.summary);
+    if (database.service === "rds-postgres" || database.service === "rds-mysql") {
+      const ec2Service =
+        database.service === "rds-postgres"
+          ? "ec2-ebs-postgres"
+          : detectedServices.includes("mariadb")
+            ? "ec2-ebs-mariadb"
+            : "ec2-ebs-mysql";
+      const viableRow = comparison.rows.find(
+        (r) => r.viableForCurrentTarget && r.id !== "rds-micro",
+      );
+      const trapRow = comparison.rows.find((r) => r.id === "ec2-ebs-ssm-endpoints-trap");
+      const alts = [...database.alternatives];
+      if (viableRow !== undefined) {
+        alts.push({
+          service: ec2Service,
+          monthlyCostUsd: viableRow.lowMonthlyUsd,
+          whyNot: `Opt-in cheaper container DB (--set database.service=${ec2Service}): ${viableRow.notes}`,
+        });
+      }
+      if (trapRow !== undefined) {
+        alts.push({
+          service: `${ec2Service}-ssm-endpoints`,
+          monthlyCostUsd: trapRow.lowMonthlyUsd,
+          whyNot: trapRow.notes,
+        });
+      }
+      components.database = { ...database, alternatives: alts };
+    }
+  }
+
   if (usesCache) {
     // One node: the serverless cache runs as a cluster, which job libraries and commands on several
     // keys don't work with.
@@ -593,5 +643,6 @@ export function designAwsTarget(input: DesignAwsInput): DesignAwsResult {
     target,
     totalMonthlyUsd: estimate.totalMonthlyUsd,
     warnings: [...warnings, ...estimate.warnings],
+    ...(notes.length === 0 ? {} : { notes }),
   };
 }

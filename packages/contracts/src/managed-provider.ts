@@ -159,7 +159,11 @@ export interface ManagedCloudSecretWrite {
  * that says OpsCrew sets the password, so the approved plan's hash covers it.
  */
 export interface ManagedCloudAppServices {
-  readonly database?: { readonly engine: "postgres" | "mysql" };
+  readonly database?: {
+    readonly engine: "postgres" | "mysql";
+    readonly kind?: "managed" | "ec2-ebs";
+    readonly placement?: "colocated" | "dedicated";
+  };
   readonly cache?: {
     /** Whether the cache is reached over TLS, with a certificate the app's image trusts. */
     readonly tls: boolean;
@@ -246,6 +250,18 @@ export interface ManagedCloudDatabaseFacts {
   readonly monthlyUsd?: number;
   /** The version it runs, as the cloud writes it (`17.5`, `POSTGRES_16`). Absent: not said. */
   readonly version?: string;
+  /** For EC2+EBS container databases: whether the DB disk is co-located on the app host or on a dedicated DB host. */
+  readonly placement?: "colocated" | "dedicated";
+  /** EBS volume id backing an EC2+EBS database. */
+  readonly volumeId?: string;
+  /** EC2 instance id running an EC2+EBS database. */
+  readonly instanceId?: string;
+  /** DLM lifecycle policy id scheduling daily EBS snapshots, when present. */
+  readonly dlmPolicyId?: string;
+  /** Available memory on the DB host in MiB (checked before starting an on-host restore or drill copy). */
+  readonly freeMemoryMb?: number;
+  /** Minimum free memory in MiB required to run a restore/drill copy container on the DB host. */
+  readonly requiredCopyMemoryMb?: number;
 }
 
 /** The database that an app has already, before its infrastructure files are rendered again. */
@@ -264,6 +280,28 @@ export interface ManagedCloudDatabaseCopy {
   readonly marks: ManagedCloudMarks;
   /** When it was made, where the cloud says. */
   readonly createdAt?: string;
+  /** Kind of copy artifact (managed DB server, EBS copy volume, or on-host copy container). */
+  readonly kind?: "server" | "volume" | "container";
+  /** Attached or detached EBS volume id for an EC2+EBS copy. */
+  readonly volumeId?: string;
+  /** Current state reported by the cloud (e.g. `available`, `in-use`, `running`). */
+  readonly state?: string;
+}
+
+/** Result of preparing a cloud database (such as EC2+EBS) before `opscrew destroy`. */
+export interface ManagedCloudDatabaseDestroyResult {
+  /** Final snapshot taken before destroy (omitted when `--delete-data` skips it). */
+  readonly finalSnapshotId?: string;
+  /** Estimated monthly USD cost of keeping the final snapshot. */
+  readonly finalSnapshotMonthlyUsd?: number;
+  /** DB EC2 instance stopped before volume detachment to avoid stuck `in-use` detaches. */
+  readonly stoppedInstanceId?: string;
+  /** Tagged DLM/manual EBS snapshots deleted when `--delete-data` was approved. */
+  readonly deletedSnapshots?: readonly string[];
+  /** Tagged DLM/manual snapshots still present outside Terraform state (billed at $0.05/GB-mo). */
+  readonly remainingSnapshots?: readonly ManagedCloudSnapshotEntry[];
+  /** Plain-English teardown warnings shown to the user. */
+  readonly warnings?: readonly string[];
 }
 
 /** Dependencies injected by core into a managed-cloud connector (never global network/env). */
@@ -679,6 +717,18 @@ export interface ManagedCloudConnector {
   deleteDatabaseCopy?(
     input: ManagedCloudDatabase & { readonly copyId: string; readonly marks: ManagedCloudMarks },
   ): Promise<void>;
+  /**
+   * Prepares an EC2+EBS (or similar) database for `opscrew destroy`: takes a final snapshot by
+   * default (or deletes tagged DLM snapshots when `deleteData` is true after approval), stops the
+   * DB instance before volume detachment, and reports any remaining out-of-state snapshots.
+   * Called only after an approval that names the destroy. Optional.
+   */
+  prepareDatabaseDestroy?(
+    input: ManagedCloudDatabase & {
+      readonly deleteData?: boolean;
+      readonly finalSnapshotId?: string;
+    },
+  ): Promise<ManagedCloudDatabaseDestroyResult>;
 }
 
 /** An app's file bucket as its cloud shows it. What the cloud didn't say is absent. */

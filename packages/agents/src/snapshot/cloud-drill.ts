@@ -440,6 +440,33 @@ async function approved(
 }
 
 /**
+ * Stops an on-machine EC2+EBS restore or drill before taking any safety snapshot or creating a
+ * copy volume when the DB machine does not have enough free memory for the copy container (D1.5).
+ */
+export function requireEnoughCopyMemory(facts: ManagedCloudDatabaseFacts): void {
+  const { freeMemoryMb, requiredCopyMemoryMb } = facts;
+  if (requiredCopyMemoryMb === undefined) return;
+  if (freeMemoryMb === undefined) {
+    throw new OpsCrewError(
+      "PHASE_PRECONDITION",
+      `Could not read free memory on database host ${facts.instanceId ?? facts.size}; refusing to run a copy container without confirming at least ${requiredCopyMemoryMb} MiB is free. ${NOTHING_CHANGED}`,
+      {
+        hint: "Check that the database EC2 instance is running and reachable over SSM, then try again.",
+      },
+    );
+  }
+  if (freeMemoryMb < requiredCopyMemoryMb) {
+    throw new OpsCrewError(
+      "PHASE_PRECONDITION",
+      `Not enough free memory on database host ${facts.instanceId ?? facts.size} to run a copy container: ${freeMemoryMb} MiB free, need at least ${requiredCopyMemoryMb} MiB. ${NOTHING_CHANGED}`,
+      {
+        hint: "Retry at a quieter time or resize the database instance (`opscrew design --set database.instanceType=t4g.small` or larger).",
+      },
+    );
+  }
+}
+
+/**
  * The drill of `request` at the app's cloud (see the module's comment).
  * @throws OpsCrewError `PHASE_PRECONDITION` for a snapshot that isn't there or an infrastructure
  * without the data task, `CREDENTIALS_INVALID` and `APPROVAL_REFUSED`; nothing changed.
@@ -465,6 +492,7 @@ export async function drillAtCloud(
   warnUnmarked(run, found);
   const leftovers = found.own;
   const facts = await connector.readDatabase({ region, service, instance });
+  requireEnoughCopyMemory(facts);
 
   const appName = plan.app.name;
   // Not only after the paid restore.
@@ -567,7 +595,7 @@ export async function drillAtCloud(
           outputs,
           password,
           run: `drill-${stamp}`,
-          job: { job: "check", at: server },
+          job: { job: "check", at: { ...server, id: copyId } },
           ...(signal === undefined ? {} : { stop: signal }),
         }),
         signal,

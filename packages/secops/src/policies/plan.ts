@@ -1005,7 +1005,14 @@ function providerPolicies(
  * server's policies, which find nothing in a cloud's plan (feature 119).
  */
 export const CLOUD_POLICIES: Readonly<
-  Record<ManagedCloudProviderId, (planJson: unknown, deployPlan: DeployPlan) => PolicyResult[]>
+  Record<
+    ManagedCloudProviderId,
+    (
+      planJson: unknown,
+      deployPlan: DeployPlan,
+      options?: Pick<EvaluatePlanPoliciesOptions, "planKind">,
+    ) => PolicyResult[]
+  >
 > = {
   aws: evaluateAwsPlanPolicies,
   azure: evaluateAzurePlanPolicies,
@@ -1027,7 +1034,7 @@ export function evaluatePlanPolicies(
 ): PolicyResult[] {
   if (isManagedCloudTarget(deployPlan.target)) {
     return [
-      ...CLOUD_POLICIES[deployPlan.target.provider](planJson, deployPlan),
+      ...CLOUD_POLICIES[deployPlan.target.provider](planJson, deployPlan, options),
       ...evaluateGameServerPolicies(deployPlan),
       ...evaluateCompanionPolicies(deployPlan),
     ];
