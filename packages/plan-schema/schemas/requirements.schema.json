@@ -56,7 +56,8 @@
         "hosting",
         "aws",
         "azure",
-        "gcp"
+        "gcp",
+        "kubernetes"
       ]
     },
     "region": {

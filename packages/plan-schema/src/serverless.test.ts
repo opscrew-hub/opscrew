@@ -897,6 +897,12 @@ describe("onServer: the runners that deploy on or to a server", () => {
       compute: { service: "cloud-run", why: "scale-to-zero", monthlyCostUsd: 5 },
     },
   } as const;
+  const kubernetesTarget = {
+    provider: "kubernetes",
+    mode: "kubernetes",
+    namespace: "example-app-staging",
+    clusterKind: "eks",
+  } as const;
 
   /** A staging plan of `target` (its DNS as the target needs it) with `environment`. */
   async function staging(target: string, environment: Record<string, unknown>) {
@@ -908,6 +914,7 @@ describe("onServer: the runners that deploy on or to a server", () => {
           ? await serverlessPlan(pages())
           : {
               ...server,
+              ...(target === "kubernetes" ? { services: [] } : {}),
               target:
                 target === "own"
                   ? own
@@ -923,7 +930,9 @@ describe("onServer: the runners that deploy on or to a server", () => {
                             ? azureTarget
                             : target === "gcp"
                               ? gcpTarget
-                              : { ...server.target, provider: target },
+                              : target === "kubernetes"
+                                ? kubernetesTarget
+                                : { ...server.target, provider: target },
               ...(target === "portainer" || target === "localhost" ? { dns: noDns } : {}),
             };
     return {
@@ -945,6 +954,7 @@ describe("onServer: the runners that deploy on or to a server", () => {
       "aws",
       "azure",
       "gcp",
+      "kubernetes",
     ]);
     const onServer = new Set<string>(VpsProviderSchema.options);
     const runnerHost = { name: "home-box", arch: "amd64" };

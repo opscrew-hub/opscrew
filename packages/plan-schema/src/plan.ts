@@ -66,6 +66,7 @@ import {
   IsoDateTimeSchema,
   isCloudProvider,
   isHostingProvider,
+  isKubernetesProvider,
   isManagedCloudProvider,
   isServerlessProvider,
   type ManagedCloudProvider,
@@ -102,6 +103,7 @@ import {
 } from "./health-check";
 import { checkHome } from "./home";
 import { JS_BUILD_FIELDS, jsBuildIssues } from "./js-runtime";
+import { checkKubernetesTarget, KubernetesTargetSchema } from "./kubernetes";
 import { checkMailServer, MailServerSchema } from "./mail-server";
 import { MigrationsSchema } from "./migrations";
 import { isOutsideMember, monitoringOf } from "./monitoring";
@@ -893,7 +895,15 @@ export const DeployTargetSchema = z.discriminatedUnion("provider", [
   AwsTargetSchema,
   AzureTargetSchema,
   GcpTargetSchema,
+  KubernetesTargetSchema,
 ]);
+
+/** True for a Kubernetes cluster target, narrowing it to one. */
+export function isKubernetesTarget<T extends { provider: string }>(
+  target: T,
+): target is Extract<T, { provider: "kubernetes" }> {
+  return isKubernetesProvider(target.provider);
+}
 
 /** True for a managed-cloud target (AWS, Azure, GCP), narrowing it to one. */
 export function isManagedCloudTarget<T extends { provider: string }>(
@@ -3911,11 +3921,12 @@ const DeployPlanObjectSchema = DeployPlanFieldsSchema.superRefine((plan, ctx) =>
   if (plan.target.provider === "localhost") checkLocalhostTarget(plan, ctx);
   if (isServerlessTarget(plan.target)) checkServerlessTarget(plan.target, plan, ctx);
   if (isHostingTarget(plan.target)) checkHostingTarget(plan, ctx);
+  if (plan.target.provider === "kubernetes") checkKubernetesTarget(plan.target, plan, ctx);
   checkHome(plan, ctx);
   checkHealthCheck(plan, ctx);
   checkPublicPorts(plan, ctx);
   checkSingleWeb(plan, ctx);
-  checkSwarmCopies(plan, ctx);
+  if (plan.target.provider !== "kubernetes") checkSwarmCopies(plan, ctx);
   checkSharedPorts(plan, ctx);
   checkSharedWeb(plan, ctx);
   checkCompanions(plan, ctx);
@@ -5033,6 +5044,8 @@ export type CloudflareWorkersDeployTarget = Extract<
 export type GithubPagesDeployTarget = Extract<DeployTarget, { provider: "github-pages" }>;
 /** A shared hosting account, with its defaults filled in. */
 export type HostingDeployTarget = Extract<DeployTarget, { provider: "hosting" }>;
+/** An existing Kubernetes cluster target, with its defaults filled in. */
+export type KubernetesDeployTarget = Extract<DeployTarget, { provider: "kubernetes" }>;
 /** How the deploy job builds a server-less site. */
 export type Site = z.output<typeof SiteSchema>;
 /**

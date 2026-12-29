@@ -262,6 +262,9 @@ export function edgeProxy(plan: DeployPlan): EdgeProxy {
       `OpsCrew's server reverse proxy isn't available for a ${plan.target.provider.toUpperCase()} managed target.`,
     );
   }
+  if (plan.target.provider === "kubernetes") {
+    throw wrongTarget("OpsCrew's server reverse proxy isn't available for a Kubernetes target.");
+  }
   return plan.target.provider === "portainer" ? "caddy" : plan.target.edge;
 }
 

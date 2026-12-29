@@ -4040,6 +4040,7 @@ function providerName(id: DeployProvider): string {
   if (id === "localhost") return "this computer";
   if (isServerlessProvider(id)) return serverlessName(id);
   if (id === "hosting") return "a hosting account";
+  if (id === "kubernetes") return "your Kubernetes cluster";
   if (isManagedCloudProvider(id)) return MANAGED_CLOUD_NAMES[id].name;
   return providerProfile(id).displayName;
 }

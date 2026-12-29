@@ -1948,6 +1948,88 @@
           },
           "required": ["provider", "mode", "region", "preset", "compute", "components"],
           "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "provider": {
+              "type": "string",
+              "const": "kubernetes"
+            },
+            "mode": {
+              "default": "kubernetes",
+              "type": "string",
+              "const": "kubernetes"
+            },
+            "namespace": {
+              "type": "string",
+              "pattern": "^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$"
+            },
+            "clusterKind": {
+              "type": "string",
+              "enum": ["eks", "gke", "aks", "doks", "k3s", "other"]
+            },
+            "ingressClassName": {
+              "type": "string",
+              "pattern": "^(?=.{1,253}$)[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*$"
+            },
+            "ingressAnnotations": {
+              "type": "object",
+              "propertyNames": {
+                "type": "string",
+                "minLength": 1
+              },
+              "additionalProperties": {
+                "type": "string"
+              }
+            },
+            "tlsSecretName": {
+              "type": "string",
+              "pattern": "^(?=.{1,253}$)[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*$"
+            },
+            "networkPolicy": {
+              "default": true,
+              "type": "boolean"
+            },
+            "tunnel": {
+              "type": "string",
+              "const": "cloudflare"
+            },
+            "hpa": {
+              "type": "object",
+              "properties": {
+                "minReplicas": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 50
+                },
+                "maxReplicas": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 50
+                },
+                "targetCpuPercent": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 100
+                },
+                "targetMemoryPercent": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 100
+                },
+                "scaleDownStabilizationSeconds": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 3600
+                }
+              },
+              "required": ["minReplicas", "maxReplicas"],
+              "additionalProperties": false
+            }
+          },
+          "required": ["provider", "namespace", "clusterKind"],
+          "additionalProperties": false
         }
       ]
     },

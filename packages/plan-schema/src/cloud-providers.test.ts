@@ -46,6 +46,7 @@ describe("the cloud server providers' ids", () => {
       | "aws"
       | "azure"
       | "gcp"
+      | "kubernetes"
     >();
   });
 
