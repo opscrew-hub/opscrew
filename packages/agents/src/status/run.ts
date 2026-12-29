@@ -8,6 +8,8 @@ import {
   portainerTarget,
   publishedOnNetwork,
   publishedPages,
+  renderSwarmScalerRecipe,
+  swarmScalerStackName,
 } from "@opscrew/iac-templates";
 import {
   APP_SERVER,
@@ -78,7 +80,11 @@ import { monitoringStatusReport } from "./monitoring";
 import { networkStatusLines, type UnpublishedPort } from "./network";
 import { readOriginRenewal } from "./origin-renewal";
 import { otherAppsLines, secondAppPortsLines } from "./other-apps";
-import { ownSwarmStatusReport } from "./own-swarm";
+import {
+  formatSwarmAutoscaleStatusLines,
+  ownSwarmStatusReport,
+  type SwarmAutoscaleStatusSnapshot,
+} from "./own-swarm";
 import { promotionStatusReport } from "./promotion";
 import { replicaStatusLines } from "./replica";
 import {
@@ -263,6 +269,84 @@ async function readStackContainers(
       ? [{ service, running }]
       : [],
   );
+}
+
+async function portainerSwarmAutoscaleLines(
+  deps: PhaseDeps,
+  plan: DeployPlan,
+  services: ComponentStatusOptions["services"],
+  components: readonly { readonly service: string; readonly running: number }[] | undefined,
+): Promise<string[]> {
+  if (
+    plan.target.provider !== "portainer" ||
+    plan.target.swarm !== true ||
+    plan.scaling?.swarmAutoscale === undefined
+  ) {
+    return [];
+  }
+  const policy = plan.scaling.swarmAutoscale;
+  const approvedRecipe = renderSwarmScalerRecipe(plan, {
+    billing: "kept",
+    monthlyTotal: plan.cost.monthly.amount,
+    currency: policy.monthlyBudgetCap.currency,
+  });
+  const target = portainerTarget(plan.target);
+  const scalerName = swarmScalerStackName(plan.app.name);
+  let state: "armed" | "paused" = "paused";
+  let pauseReason: string | undefined = `static stack ${scalerName} is not installed in Portainer`;
+  let installedRecipeHash: string | undefined;
+  try {
+    const client = portainerClientFor(deps, {
+      connection: await requirePortainerConnection(deps, plan),
+      token: requirePortainerToken(deps),
+      client: services?.portainer?.client,
+    });
+    const stacks = await client.listStacks(target.environmentId);
+    const scaler = stacks.find((s) => s.name === scalerName);
+    if (scaler !== undefined) {
+      if (scaler.status === 1) {
+        state = "armed";
+        pauseReason = undefined;
+      } else {
+        pauseReason = `static stack ${scalerName} is stopped in Portainer (status ${scaler.status})`;
+      }
+      const compose = await client.getStackFile(scaler.id).catch(() => undefined);
+      const match =
+        compose === undefined
+          ? null
+          : /OPSCREW_RECIPE_SHA256:\s*["']?([0-9a-f]{64})["']?/.exec(compose);
+      if (match?.[1]) installedRecipeHash = match[1];
+    }
+  } catch (error) {
+    pauseReason = `could not inspect ${scalerName} in Portainer (${errorText(error)})`;
+  }
+  const byService = new Map((components ?? []).map((c) => [c.service, c.running]));
+  const svcStatuses: SwarmAutoscaleStatusSnapshot["services"][number][] = [
+    ...(policy.web === undefined
+      ? []
+      : [
+          {
+            service: "app",
+            currentCopies: byService.get("app") ?? policy.web.minCopies,
+            minCopies: policy.web.minCopies,
+            maxCopies: policy.web.maxCopies,
+          },
+        ]),
+    ...(policy.workers ?? []).map((w) => ({
+      service: w.worker,
+      currentCopies: byService.get(w.worker) ?? w.minCopies,
+      minCopies: w.minCopies,
+      maxCopies: w.maxCopies,
+    })),
+  ];
+  return formatSwarmAutoscaleStatusLines({
+    state,
+    ...(pauseReason === undefined ? {} : { pauseReason }),
+    approvedRecipeHash: approvedRecipe.recipeSha256,
+    ...(installedRecipeHash === undefined ? {} : { installedRecipeHash }),
+    services: svcStatuses,
+    actions: [],
+  });
 }
 
 /** What {@link componentStatusReport} read, with its lines. */
@@ -513,6 +597,12 @@ async function serverStatusReport(
     : report.status === undefined || deploys.controllersOutput === undefined
       ? await unreadPoolReport(deps, plan, { pool })
       : await controllerStatusReport(deps, plan, deploys.controllersOutput, { pool });
+  const portainerScalerLines = await portainerSwarmAutoscaleLines(
+    deps,
+    plan,
+    options.services,
+    report.status?.components,
+  );
   const state = await checkStateReport(deps, plan, options.services?.github);
   const termination = await emailTerminationStatusReport(
     deps,
@@ -541,7 +631,7 @@ async function serverStatusReport(
       gameMigration.lines,
       deploys.lines,
       [...snapshots.lines, ...drills.lines],
-      controllers.lines,
+      [...controllers.lines, ...portainerScalerLines],
       state.lines,
     ),
     ...(deploys.deploys !== undefined ? { deploys: { ...versions, ...deploys.deploys } } : {}),

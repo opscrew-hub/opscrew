@@ -3,15 +3,18 @@ import { join } from "node:path";
 import {
   type applyStackPlan,
   applySwarmAddonStack,
+  applySwarmScalerStack,
   applySwarmScheduleStack,
   PORTAINER_SWARM_ADDON_NAMES,
   type PortainerClient,
   planStackTeardown,
   planSwarmAddonStack,
+  planSwarmScalerStack,
   planSwarmScheduleStack,
   type StackPlan,
   stackPlanHash,
   swarmAddonStackName,
+  swarmScalerStackName,
   swarmScheduleStackName,
 } from "@opscrew/connector-portainer";
 import type { ApprovalRecord, PhaseName, ResourceChange } from "@opscrew/contracts";
@@ -732,6 +735,33 @@ export async function destroyPortainer(
         if (removeSched.changes.some((c) => c.state === "change")) {
           await applySwarmScheduleStack(client, removeSched, {
             approvedHash: stackPlanHash(removeSched),
+            allowDestroy: true,
+          });
+        }
+      }
+      // B3: remove OpsCrew-managed static Swarm autoscaler stack (`opscrew-<app>-scaler`).
+      const scalerName = swarmScalerStackName(plan.app.name);
+      const existingScaler = allStacks.find((s) => s.name.toLowerCase() === scalerName);
+      if (existingScaler !== undefined && existingScaler.gitConfig === undefined) {
+        const existingCompose = await client.getStackFile(existingScaler.id).catch(() => undefined);
+        const environment = plan.environment?.name ?? "prod";
+        const removeScaler = planSwarmScalerStack(
+          {
+            stacks: allStacks,
+            ...(existingCompose === undefined ? {} : { existingCompose }),
+          },
+          {
+            app: plan.app.name,
+            environment,
+            environmentId: pt.environmentId,
+            swarmId: facts.environment?.swarm?.id ?? "swarm",
+            action: "remove",
+          },
+        );
+        if (removeScaler.changes.some((c) => c.state === "change")) {
+          await applySwarmScalerStack(client, removeScaler, {
+            approvedHash: stackPlanHash(removeScaler),
+            confirmPhrase: `${plan.app.name}-${environment}`,
             allowDestroy: true,
           });
         }

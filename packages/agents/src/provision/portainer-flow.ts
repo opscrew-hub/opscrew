@@ -27,8 +27,8 @@ import {
   valueFingerprint,
   valueFingerprints,
 } from "@opscrew/connector-portainer";
-import { swarmAutoscaleDisclosure } from "@opscrew/connector-ssh-host";
 import type { ApprovalRecord, DockerTransport, PhaseName } from "@opscrew/contracts";
+import { SWARM_GATE_SCRIPT } from "@opscrew/controllers";
 import { listText, OpsCrewError, plural, tfstateFile, writeFileAtomic } from "@opscrew/core";
 import {
   checkEnvironmentKey,
@@ -59,11 +59,13 @@ import {
   siteHosts,
   snapshotParts,
   swarmAppVariable,
+  swarmAutoscaleDisclosure,
   swarmOneShots,
 } from "@opscrew/iac-templates";
 import {
   APP_SERVER,
   backupsBucketOf,
+  controllerInstallIssues,
   type DeployPlan,
   type Requirements,
   snapshotOffsiteOf,
@@ -2064,6 +2066,17 @@ export async function provisionPortainer(
         ? {}
         : { preResolvedEnv: preResolvedSwarmAddonEnvs }),
     });
+    if (
+      plan.scaling?.swarmAutoscale !== undefined ||
+      facts.stacks.some((s) => s.name === swarmScalerStackName(plan.app.name))
+    ) {
+      await syncPortainerSwarmScalerStack(deps, client, plan, {
+        environmentId: target.environmentId,
+        swarmId: facts.environment.swarm.id,
+        dataNodeId: swarm.dataNodeId,
+        nodeCount: facts.environment.swarm.nodes ?? 1,
+      });
+    }
   }
 
   // 8. The deploy secrets: the build's values, and the webhook through Cloudflare Access.
@@ -2592,6 +2605,47 @@ export async function syncPortainerSwarmScalerStack(
     };
   }
 
+  // B5: enforce Constitution I / ADR 0042 isolation and alert-path rules before planning install.
+  const ownStackName = portainerStackName(plan);
+  const sharedWithPreviews =
+    plan.environment?.previews !== undefined ||
+    allStacks.some(
+      (s) => s.name === "opscrew-preview-edge" || s.name.startsWith("opscrew-preview-"),
+    );
+  const otherAppRunner = allStacks.some(
+    (s) => s.name.startsWith("opscrew-runner-") && s.name !== `opscrew-runner-${plan.app.name}`,
+  );
+  const hasAlertPath =
+    plan.observability?.check?.enabled === true ||
+    plan.observability?.monitoring?.enabled === true ||
+    plan.observability?.grafanaCloud?.enabled === true ||
+    plan.observability?.beszel?.enabled === true;
+  const installIssues = controllerInstallIssues(plan, {
+    swarmAutoscale: autoscale,
+    otherApps: allStacks
+      .filter(
+        (s) => s.name.startsWith("opscrew-") && s.name !== ownStackName && s.name !== stackName,
+      )
+      .map((s) => s.name.slice("opscrew-".length)),
+    sharedWithPreviews,
+    otherAppRunner,
+    copyKeyMisplaced: false,
+    hasAlertPath,
+    fullPoolMonthlyCost: {
+      amount: plan.cost.monthly.amount,
+      currency: autoscale.monthlyBudgetCap.currency,
+    },
+  });
+  if (installIssues.length > 0) {
+    throw new OpsCrewError(
+      "PHASE_PRECONDITION",
+      `Cannot install the Swarm autoscaler: ${installIssues.join(" ")} Nothing was changed.`,
+      {
+        hint: "Fix the isolation or alert-path precondition(s) above, then run `opscrew provision` again.",
+      },
+    );
+  }
+
   const allowScaleInRemoval =
     autoscale.web?.allowScaleInRemoval === true ||
     (autoscale.workers ?? []).some((w) => w.allowScaleInRemoval);
@@ -2603,6 +2657,7 @@ export async function syncPortainerSwarmScalerStack(
       monthlyTotal: plan.cost.monthly.amount,
       currency: autoscale.monthlyBudgetCap.currency,
     },
+    gateScript: SWARM_GATE_SCRIPT,
   });
   const installPlan = planSwarmScalerStack(
     {
@@ -2629,6 +2684,9 @@ export async function syncPortainerSwarmScalerStack(
     );
   }
   const planHash = stackPlanHash(installPlan);
+  if (installPlan.changes.every((c) => c.state === "in-place")) {
+    return { action: "noop", stackName, planHash };
+  }
   if (options.planOnly === true) {
     return { action: "planned", stackName, planHash };
   }

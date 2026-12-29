@@ -2425,8 +2425,8 @@ export function planSwarmScalerStack(
 
   if (
     existing !== undefined &&
-    facts.existingCompose !== undefined &&
-    !facts.existingCompose.includes(SWARM_SCALER_MANAGED_MARKER)
+    (facts.existingCompose === undefined ||
+      !facts.existingCompose.includes(SWARM_SCALER_MANAGED_MARKER))
   ) {
     return {
       schemaVersion: STACK_PLAN_SCHEMA_VERSION,
@@ -2439,7 +2439,10 @@ export function planSwarmScalerStack(
           id: "scaler-stack",
           title: `Refuse to touch unmanaged stack ${name}`,
           state: "blocked",
-          reason: `Stack ${name} already exists in Portainer without OpsCrew's managed marker (${SWARM_SCALER_MANAGED_MARKER}). Remove or rename it first.`,
+          reason:
+            facts.existingCompose === undefined
+              ? `Stack ${name} already exists in Portainer, but its compose file could not be read to verify OpsCrew's managed marker (${SWARM_SCALER_MANAGED_MARKER}).`
+              : `Stack ${name} already exists in Portainer without OpsCrew's managed marker (${SWARM_SCALER_MANAGED_MARKER}). Remove or rename it first.`,
           params: { action: desired.action, name, stackId: existing.id },
         },
       ],
@@ -2529,6 +2532,38 @@ export function planSwarmScalerStack(
   const configNames = configs.map((c) => c.name);
   const configHashes = configs.map((c) => `${c.name}=${c.sha256}`);
   const allowScaleInRemoval = desired.allowScaleInRemoval === true;
+  const composeSha256 = sha256Hex(compose);
+
+  if (
+    existing !== undefined &&
+    facts.existingCompose !== undefined &&
+    sha256Hex(facts.existingCompose) === composeSha256
+  ) {
+    return {
+      schemaVersion: STACK_PLAN_SCHEMA_VERSION,
+      purpose: "scaler",
+      app: desired.app,
+      environmentId: desired.environmentId,
+      swarmId: desired.swarmId,
+      changes: [
+        {
+          id: "scaler-stack",
+          title: `Static non-Git Swarm autoscaler stack ${name} is up to date`,
+          state: "in-place",
+          params: {
+            action: "noop",
+            name,
+            stackId: existing.id,
+            confirmPhrase,
+            recipeSha256,
+            composeSha256,
+          },
+        },
+      ],
+      findings: [],
+      record: { stacks: [], volumes: [] },
+    };
+  }
 
   return {
     schemaVersion: STACK_PLAN_SCHEMA_VERSION,

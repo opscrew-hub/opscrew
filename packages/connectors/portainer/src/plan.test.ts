@@ -1706,5 +1706,43 @@ describe("planSwarmScalerStack (Feature 113, T11323)", () => {
       },
     );
     expect(blocked.changes[0]?.state).toBe("blocked");
+
+    // L2: missing existingCompose on an existing stack also blocks instead of overwriting
+    const blockedUnread = planSwarmScalerStack(
+      {
+        stacks: [{ id: 91, name: "opscrew-shop-scaler" }],
+      },
+      {
+        app: "shop",
+        environment: "prod",
+        environmentId: 3,
+        swarmId: "swarm-1",
+        action: "install",
+        compose: VALID_COMPOSE,
+        recipeSha256: RECIPE_SHA,
+      },
+    );
+    expect(blockedUnread.changes[0]?.state).toBe("blocked");
+
+    // L2: unchanged compose returns in-place / noop (no delete+recreate churn)
+    const unchanged = planSwarmScalerStack(
+      {
+        stacks: [{ id: 91, name: "opscrew-shop-scaler" }],
+        existingCompose: VALID_COMPOSE,
+      },
+      {
+        app: "shop",
+        environment: "prod",
+        environmentId: 3,
+        swarmId: "swarm-1",
+        action: "install",
+        compose: VALID_COMPOSE,
+        recipeSha256: RECIPE_SHA,
+      },
+    );
+    expect(unchanged.changes[0]).toMatchObject({
+      state: "in-place",
+      params: { action: "noop", stackId: 91 },
+    });
   });
 });

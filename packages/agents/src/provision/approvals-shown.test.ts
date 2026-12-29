@@ -51,7 +51,7 @@ const APPROVALS: Record<string, Partial<Record<Shown, number>>> = {
   // A server that leaves the plan: its delete protection is lifted before the plan can be made.
   "destroy/deletion.ts": { stops: 1 },
   "destroy/mail-dns.ts": { elsewhere: 1 },
-  "destroy/own-swarm.ts": { elsewhere: 4 },
+  "destroy/own-swarm.ts": { elsewhere: 5 },
   "destroy/own.ts": { elsewhere: 1 },
   "destroy/portainer.ts": { elsewhere: 3 },
   "destroy/previews.ts": { elsewhere: 2 },
@@ -113,7 +113,7 @@ const APPROVALS: Record<string, Partial<Record<Shown, number>>> = {
   "provision/mail-server.ts": { planned: 1 },
   "provision/monitoring.ts": { planned: 1 },
   "provision/network.ts": { planned: 1 },
-  "provision/own-swarm.ts": { planned: 5, applying: 1 },
+  "provision/own-swarm.ts": { planned: 5, applying: 2 },
   "provision/own.ts": { planned: 4 },
   "provision/plan-apply.ts": { planned: 1 },
   // The servers on demand that left the plan: one plan, by the program on `app` or from here.

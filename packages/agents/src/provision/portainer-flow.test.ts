@@ -100,6 +100,7 @@ function makePortainerSwarmPlan(withAutoscale: boolean) {
       wafCustomRules: false,
       imageScan: true,
     },
+    observability: { check: { enabled: true, intervalMinutes: 5 } },
     supplyChain: { sign: false },
     approvals: [],
   });
@@ -208,7 +209,7 @@ describe("Portainer Swarm static non-Git autoscaler stack installer (T11323)", (
     expect(installed.action).toBe("installed");
     expect(installed.stackName).toBe("opscrew-shop-scaler");
     expect(stacks).toHaveLength(1);
-    expect(createdConfigs).toHaveLength(2); // recipe + global collector script
+    expect(createdConfigs).toHaveLength(3); // recipe + bundled gate script + global collector script
     expect(approvals[0]).toMatchObject({
       kind: "stack-apply",
       confirmPhrase: "shop-prod",
@@ -216,6 +217,42 @@ describe("Portainer Swarm static non-Git autoscaler stack installer (T11323)", (
     });
     expect(approvals[0]?.details).toContain("zero PORTAINER_API_KEY");
     expect(approvals[0]?.details).toContain("/var/run/docker.sock");
+
+    // L2: re-syncing unchanged compose is a no-op with zero extra approvals or churn
+    const secondSync = await syncPortainerSwarmScalerStack(deps, client, withAutoscale, {
+      environmentId: 2,
+      swarmId: "swarm-1",
+      dataNodeId: DATA_NODE_ID,
+      nodeCount: 2,
+    });
+    expect(secondSync.action).toBe("noop");
+    expect(approvals).toHaveLength(1);
+
+    // B5: refuses install when alert path is absent
+    const noAlert = DeployPlanSchema.parse({
+      ...withAutoscale,
+      observability: { check: { enabled: false } },
+    });
+    await expect(
+      syncPortainerSwarmScalerStack(deps, client, noAlert, {
+        environmentId: 2,
+        swarmId: "swarm-1",
+        dataNodeId: DATA_NODE_ID,
+        nodeCount: 2,
+      }),
+    ).rejects.toThrow(/alert path/i);
+
+    // B5: refuses install when Swarm is shared with PR previews
+    stacks.push({ id: 799, name: "opscrew-preview-edge", compose: "" });
+    await expect(
+      syncPortainerSwarmScalerStack(deps, client, withAutoscale, {
+        environmentId: 2,
+        swarmId: "swarm-1",
+        dataNodeId: DATA_NODE_ID,
+        nodeCount: 2,
+      }),
+    ).rejects.toThrow(/pull-request previews/i);
+    stacks.pop();
 
     // Removing scaling.swarmAutoscale deletes the static stack cleanly
     const withoutAutoscale = makePortainerSwarmPlan(false);

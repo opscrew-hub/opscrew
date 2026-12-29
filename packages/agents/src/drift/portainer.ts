@@ -11,7 +11,8 @@ import {
   valueFingerprints,
 } from "@opscrew/connector-portainer";
 import type { ResourceChange, ResourceDrift } from "@opscrew/contracts";
-import { exists, OpsCrewError, readTextIfExists, tfstateFile } from "@opscrew/core";
+import { SWARM_GATE_SCRIPT } from "@opscrew/controllers";
+import { exists, OpsCrewError, readTextIfExists, sha256Hex, tfstateFile } from "@opscrew/core";
 import {
   fillPortainerStack,
   PORTAINER_RELEASE_PLACEHOLDER,
@@ -23,7 +24,10 @@ import {
   portainerTarget,
   type RenderedSwarmStack,
   renderPlaceholderStack,
+  renderSwarmScalerStack,
+  SWARM_SCALER_MANAGED_MARKER,
   swarmAppVariable,
+  swarmScalerStackName,
 } from "@opscrew/iac-templates";
 import { type DeployPlan, ghcrImageFor, type PortainerDeployTarget } from "@opscrew/plan-schema";
 import type { PhaseDeps } from "../context";
@@ -695,14 +699,12 @@ export async function portainerDrift(
   }
   // On a Swarm, the stack provision sets up: on the recorded node (a refusal when Portainer now
   // reaches another), else on the node Portainer reaches, which provision records.
-  const swarm =
+  const swarmPinNodeId =
     target.swarm === true
-      ? portainerSwarmStack(
-          current,
-          ctx,
-          await swarmDataNode(deps.paths, current, facts, "opscrew provision"),
-        )
+      ? await swarmDataNode(deps.paths, current, facts, "opscrew provision")
       : undefined;
+  const swarm =
+    swarmPinNodeId !== undefined ? portainerSwarmStack(current, ctx, swarmPinNodeId) : undefined;
   const arch = facts.environment?.arch;
   if (arch !== undefined && arch !== target.arch) {
     differences.push({
@@ -759,6 +761,54 @@ export async function portainerDrift(
           fingerprints === undefined ? [] : heldPreviousValues(current, fingerprints.app),
         );
   differences.push(...stackDifferences(planStacks(facts, desired)));
+
+  // B3: check static non-Git Swarm autoscaler stack (`opscrew-<app>-scaler`) drift on Portainer Swarm.
+  if (target.swarm === true) {
+    const scalerName = swarmScalerStackName(current.app.name);
+    const scalerStack = facts.stacks.find((s) => s.name === scalerName);
+    if (current.scaling?.swarmAutoscale !== undefined) {
+      if (scalerStack === undefined) {
+        differences.push({
+          area: "portainer",
+          title: `Swarm autoscaler stack ${scalerName} is missing in Portainer`,
+          detail: "Run `opscrew provision` to deploy the static non-Git autoscaler stack.",
+        });
+      } else if (scalerStack.status !== 1) {
+        differences.push({
+          area: "portainer",
+          title: `Swarm autoscaler stack ${scalerName} is not active in Portainer`,
+          detail: "Run `opscrew provision` to restore the static non-Git autoscaler stack.",
+        });
+      } else if (scalerStack.file !== undefined && swarmPinNodeId !== undefined) {
+        const expected = renderSwarmScalerStack(current, {
+          dataNodeId: swarmPinNodeId,
+          nodeCount: facts.environment?.swarm?.nodes ?? 1,
+          pricing: {
+            billing: "kept",
+            monthlyTotal: current.cost.monthly.amount,
+            currency: current.scaling.swarmAutoscale.monthlyBudgetCap.currency,
+          },
+          gateScript: SWARM_GATE_SCRIPT,
+        });
+        if (sha256Hex(scalerStack.file) !== expected.stackSha256) {
+          differences.push({
+            area: "portainer",
+            title: `Swarm autoscaler stack ${scalerName} differs from opscrew/plan.yaml`,
+            detail: "Run `opscrew provision` to update the static non-Git autoscaler stack.",
+          });
+        }
+      }
+    } else if (
+      scalerStack !== undefined &&
+      scalerStack.file?.includes(SWARM_SCALER_MANAGED_MARKER) === true
+    ) {
+      differences.push({
+        area: "portainer",
+        title: `Swarm autoscaler stack ${scalerName} is still present after removal from plan.yaml`,
+        detail: "Run `opscrew provision` to remove it.",
+      });
+    }
+  }
 
   // 5. The deploy branch's head against the committed template with its image.
   differences.push(
