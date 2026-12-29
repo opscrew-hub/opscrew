@@ -346,7 +346,9 @@ export interface PublicPortsPlanFields {
     readonly access?: string | undefined;
     readonly home?: unknown;
     readonly swarm?: true | undefined;
+    readonly web?: { readonly mode: string; readonly port?: number | undefined } | undefined;
   };
+  readonly gameServer?: unknown;
   readonly deploy: {
     readonly strategy: string;
   };
@@ -448,9 +450,23 @@ export function checkPublicPorts(plan: PublicPortsPlanFields, ctx: z.RefinementC
     plan.gitea?.enabled === true && plan.gitea.ssh?.enabled === true
       ? plan.gitea.ssh.port
       : undefined;
+  // L4: Portainer Swarm proxy-mode target.web.port TCP collision.
+  const portainerProxyPort =
+    onSwarm &&
+    plan.target.provider === "portainer" &&
+    plan.target.web?.mode === "proxy" &&
+    plan.target.web.port !== undefined
+      ? plan.target.web.port
+      : undefined;
 
   for (let i = 0; i < ports.length; i += 1) {
     const entry = ports[i] as PublicPort;
+    if (onSwarm && plan.gameServer !== undefined && entry.publishMode === "ingress") {
+      issue(
+        ["app", "publicPorts", i, "publishMode"],
+        'cannot be "ingress" for a game server (gameServer): game traffic needs real client source IPs and UDP session affinity on dataNodeId; set publishMode to "host" or remove publishMode',
+      );
+    }
     if (wgPort !== undefined && entry.protocol === "udp" && entry.port === wgPort) {
       issue(
         ["app", "publicPorts", i, "port"],
@@ -461,6 +477,16 @@ export function checkPublicPorts(plan: PublicPortsPlanFields, ctx: z.RefinementC
       issue(
         ["app", "publicPorts", i, "port"],
         `${entry.port}/tcp is already used by self-hosted Gitea SSH (gitea.ssh.port); choose a different TCP port`,
+      );
+    }
+    if (
+      portainerProxyPort !== undefined &&
+      entry.protocol === "tcp" &&
+      entry.port === portainerProxyPort
+    ) {
+      issue(
+        ["app", "publicPorts", i, "port"],
+        `${entry.port}/tcp is already used by Portainer's reverse-proxy port (target.web.port); choose a different TCP port or change target.web.port`,
       );
     }
   }

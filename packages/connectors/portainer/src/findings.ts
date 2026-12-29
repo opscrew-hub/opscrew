@@ -118,10 +118,13 @@ export const findings = {
       return Number(ap) - Number(bp) || aproto.localeCompare(bproto);
     });
     const owners = [...new Set(taken.map((item) => item.project ?? "a container outside Compose"))];
+    const hasCustomPort = taken.some((item) => item.port !== 80 && item.port !== 443);
     return {
       code: "ports-taken",
       message: `Host port${labels.length === 1 ? "" : "s"} ${labels.join(", ")} ${labels.length === 1 ? "is" : "are"} already in use on environment "${envName}" (by ${owners.join(", ")}), and the app stack needs ${labels.length === 1 ? "it" : "them"}.`,
-      hint: "Free the ports, or choose the Cloudflare Tunnel or your own reverse proxy (with another port) in `opscrew interview`, then run the command again.",
+      hint: hasCustomPort
+        ? "Free the conflicting ports, or change the port numbers in app.publicPorts / companions[].publicPorts (or choose a different proxy port in `opscrew interview`), then run the command again."
+        : "Free the ports, or choose the Cloudflare Tunnel or your own reverse proxy (with another port) in `opscrew interview`, then run the command again.",
     };
   },
 } as const;

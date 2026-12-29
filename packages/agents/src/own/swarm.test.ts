@@ -1,7 +1,7 @@
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { SwarmHostFacts } from "@opscrew/connector-ssh-host";
+import { planSwarmDeploy, type SwarmHostFacts } from "@opscrew/connector-ssh-host";
 import { OpsCrewError, resolveProjectPaths } from "@opscrew/core";
 import { type DeployPlan, DeployPlanSchema, parseArtifact } from "@opscrew/plan-schema";
 import { afterEach, describe, expect, it } from "vitest";
@@ -270,6 +270,44 @@ describe("own Swarm helpers (T7507 / ADR 0045)", () => {
       deploy: { ...publicPlan.deploy, strategy: "recreate" },
     });
     expect(() => requireOwnSwarmStack(withPorts)).not.toThrow();
+    expect(ownSwarmPublishedPorts(withPorts)).toEqual([80, 443, { port: 25565, protocol: "tcp" }]);
+
+    // B1: containerized game (no web process) wires publicPorts into planSwarmDeploy conflict checks.
+    const { port: _p, healthPath: _h, ...noWebApp } = publicPlan.app;
+    const gamePlan = DeployPlanSchema.parse({
+      ...publicPlan,
+      app: {
+        ...noWebApp,
+        healthCheck: { kind: "process" },
+        publicPorts: [{ port: 25565, protocol: "udp", purpose: "Game UDP" }],
+      },
+      deploy: { ...publicPlan.deploy, strategy: "recreate" },
+      dns: { provider: "none", proxied: false },
+      gameServer: { runtime: "docker" },
+    });
+    const gameStack = ownSwarmStack(gamePlan, {}, NODE_A);
+    expect(gameStack.ports).toEqual([{ port: 25565, protocol: "udp" }]);
+    const factsWithConflict = activeManagerFacts({
+      stacks: [{ name: "other-game", services: 1 }],
+      services: [
+        {
+          id: "svc-other",
+          name: "other-game_app",
+          stack: "other-game",
+          replicas: "1/1",
+          publishedPorts: [25565],
+          publishedPortSpecs: [{ port: 25565, protocol: "udp" }],
+        },
+      ],
+    });
+    const conflictPlan = planSwarmDeploy(factsWithConflict, {
+      app: gamePlan.app.name,
+      stackContent: gameStack.rendered.stack.content,
+      configFiles: gameStack.configFiles,
+      ports: gameStack.ports,
+    });
+    expect(conflictPlan.findings.map((f) => f.code)).toEqual(["ports-taken"]);
+    expect(conflictPlan.findings[0]?.message).toContain("25565/udp");
 
     const withSshCidrs = DeployPlanSchema.parse({
       ...publicPlan,

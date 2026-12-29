@@ -266,9 +266,13 @@ Both your own Swarm over SSH and a Portainer Swarm support custom TCP and UDP po
 - **TCP and UDP conflict checks:** `opscrew provision` checks every declared `(port, protocol)`
   pair across existing Swarm services and distinguishes `tcp` from `udp`, so a game server can open
   the same port number on both TCP and UDP simultaneously while still catching true conflicts.
+- **Node and cloud firewalls:** OpsCrew does not change your Swarm nodes' firewalls or cloud
+  security groups. Open every declared TCP and UDP port in your cloud firewall and on the node
+  firewall (`dataNodeId` for `mode: host`, or all nodes for `mode: ingress`), and keep in mind that
+  Docker's own `iptables` rules bypass `ufw` on Linux hosts.
 - **Containerized game servers (`gameServer.runtime: "docker"`):** deploy on both your own Swarm
   and Portainer Swarm with `replicas: 1`, `dataNodeId` pin, `order: stop-first`, `mode: host` on
-  all game public ports, and RCON kept internal-only on the `internal` overlay network. Bare-metal
+  all game public ports, and RCON never published unless listed in `app.publicPorts`. Bare-metal
   LinuxGSM (`gameServer.runtime: "linuxgsm"`) and the game-server action agent
   (`gameServer.agent.enabled: true`) stay refused on Swarm because they require host OS packages,
   systemd, or Docker-Compose sidecar access on a standalone server.

@@ -507,15 +507,14 @@ interface Placement {
 /**
  * Renders `app.publicPorts` or `companions[].publicPorts` as Compose v3.8 long-syntax `ports:`
  * (`target`, `published`, `protocol`, `mode: host | ingress`), with NO `host_ip` (FR-11321).
- * Containerized game servers force `mode: "host"` on every port (FR-11323).
  */
-function swarmPublicPorts(ports: readonly PublicPort[] | undefined, forceHost = false) {
+function swarmPublicPorts(ports: readonly PublicPort[] | undefined) {
   if (ports === undefined || ports.length === 0) return [];
   return ports.map((entry) => ({
     target: entry.containerPort ?? entry.port,
     published: entry.port,
     protocol: entry.protocol,
-    mode: forceHost ? "host" : (entry.publishMode ?? "host"),
+    mode: entry.publishMode ?? "host",
   }));
 }
 
@@ -1022,7 +1021,7 @@ export function renderSwarmStack(
   // 1. App service (zero-downtime start-first rolling updates when stateless)
   const isContainerGameServer =
     plan.gameServer !== undefined && plan.gameServer.runtime !== "linuxgsm";
-  const appPublicPorts = swarmPublicPorts(plan.app.publicPorts, isContainerGameServer);
+  const appPublicPorts = swarmPublicPorts(plan.app.publicPorts);
   const appHasHostPort = isContainerGameServer || hasHostPublicPort(plan.app.publicPorts);
   const appBase: Record<string, unknown> = {
     image,

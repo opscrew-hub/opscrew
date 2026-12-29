@@ -1489,7 +1489,7 @@ describe("non-Caddy web servers on Swarm (T11314, FR-11319)", () => {
         app: {
           ...base.app,
           publicPorts: [
-            { port: 25565, protocol: "tcp", publishMode: "ingress", purpose: "Game TCP" },
+            { port: 25565, protocol: "tcp", publishMode: "host", purpose: "Game TCP" },
             { port: 25565, protocol: "udp", purpose: "Game UDP" },
           ],
         },

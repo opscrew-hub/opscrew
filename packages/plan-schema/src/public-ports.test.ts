@@ -433,7 +433,59 @@ describe("DeployPlan app.publicPorts rules (FR-6702, FR-6703)", () => {
           message: expect.stringContaining("Docker Swarm"),
         }),
       ]);
+
+      // L1: refuse explicit publishMode: "ingress" on a gameServer (app and companions).
+      const ingressGame = issuesOf(
+        DeployPlanSchema.safeParse({
+          ...noWeb,
+          cost: zeroCost,
+          target,
+          app: {
+            ...noWeb.app,
+            publicPorts: [{ port: 25565, protocol: "tcp", publishMode: "ingress" }],
+          },
+          gameServer: { runtime: "docker" },
+        }),
+      );
+      expect(ingressGame).toEqual([
+        expect.objectContaining({
+          path: "app.publicPorts.0.publishMode",
+          message: expect.stringContaining('cannot be "ingress" for a game server'),
+        }),
+      ]);
     }
+
+    // L4: Portainer Swarm proxy-mode target.web.port collides with TCP publicPorts (not UDP).
+    const proxyCollision = issuesOf(
+      DeployPlanSchema.safeParse({
+        ...noWeb,
+        cost: zeroCost,
+        target: portainerSwarm,
+        app: {
+          ...noWeb.app,
+          publicPorts: [{ port: 8080, protocol: "tcp" }],
+        },
+        gameServer: { runtime: "docker" },
+      }),
+    );
+    expect(proxyCollision).toEqual([
+      expect.objectContaining({
+        path: "app.publicPorts.0.port",
+        message: expect.stringContaining("target.web.port"),
+      }),
+    ]);
+    // Same port on UDP is allowed alongside Portainer's TCP proxy port.
+    const proxyUdpOk = DeployPlanSchema.safeParse({
+      ...noWeb,
+      cost: zeroCost,
+      target: portainerSwarm,
+      app: {
+        ...noWeb.app,
+        publicPorts: [{ port: 8080, protocol: "udp" }],
+      },
+      gameServer: { runtime: "docker" },
+    });
+    expect(proxyUdpOk.error?.issues ?? []).toEqual([]);
   });
 
   it("refuses scaling and app.servers when app.publicPorts is set", async () => {

@@ -223,6 +223,9 @@ export async function inspectPortainer(
           projects.set(project, (projects.get(project) ?? 0) + 1);
         }
         if (!container.running) continue;
+        // Swarm task containers are already reported via `swarmServices` with their stack name;
+        // skipping them here prevents duplicate/unowned port entries and self-collision (L2).
+        if (container.swarm !== undefined) continue;
         if (container.publishedPortSpecs !== undefined && container.publishedPortSpecs.length > 0) {
           for (const spec of container.publishedPortSpecs) {
             ports.set(`${spec.port}/${spec.protocol}/${container.project ?? ""}`, {

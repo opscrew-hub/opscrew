@@ -17,7 +17,12 @@ import {
   SWARM_STATUS_SERVICE,
   serviceSpec,
 } from "@opscrew/iac-templates";
-import type { DeployPlan, PortainerDeployTarget } from "@opscrew/plan-schema";
+import {
+  allPublicPortsOf,
+  type DeployPlan,
+  type PortainerDeployTarget,
+  webProcessOf,
+} from "@opscrew/plan-schema";
 import { parse } from "yaml";
 import type { PhaseDeps } from "../context";
 import { PORTAINER_HOST_NOTE, portainerBackupsNote, portainerHasData } from "../design/portainer";
@@ -496,8 +501,17 @@ export async function portainerSecurityChecks(
     const stack = recordedStack(connection, facts, role);
     checks.push(stackState(role, name, stack, flag));
     if (stack !== undefined) {
+      const allowedPorts =
+        role === "app"
+          ? [
+              ...new Set([
+                ...(webProcessOf(plan) === undefined ? [] : publishedPorts(target)),
+                ...(target.swarm === true ? allPublicPortsOf(plan).map((p) => p.port) : []),
+              ]),
+            ]
+          : [];
       checks.push(
-        ...fileChecks(role, name, stack.file, role === "app" ? publishedPorts(target) : [], {
+        ...fileChecks(role, name, stack.file, allowedPorts, {
           flag,
           branch: portainerDeployBranch(plan),
           swarm: target.swarm === true,

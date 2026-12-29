@@ -331,6 +331,74 @@ describe("inspectPortainer", () => {
     ]);
   });
 
+  it("skips Swarm task containers when collecting container publishedPorts to prevent self-collision (L2)", async () => {
+    const fake = fakePortainer({
+      environments: [
+        {
+          Id: 3,
+          Name: "swarm",
+          Type: 1,
+          Status: 1,
+          arch: "x86_64",
+          dockerVersion: "29.9.1",
+          users: [2],
+          swarm: true,
+          swarmId: "c1",
+          swarmNodeId: "n1",
+          swarmNodes: 1,
+          swarmManagers: 1,
+        },
+      ],
+      override: (call) => {
+        if (call.path === "/api/endpoints/3/docker/services") {
+          return {
+            status: 200,
+            body: [
+              {
+                ID: "svc1",
+                Spec: {
+                  Name: "opscrew-shop_app",
+                  Labels: { "com.docker.stack.namespace": "opscrew-shop" },
+                  TaskTemplate: { ContainerSpec: {} },
+                },
+                Endpoint: {
+                  Ports: [{ PublishedPort: 25565, Protocol: "udp" }],
+                },
+              },
+            ],
+          };
+        }
+        if (call.path === "/api/endpoints/3/docker/containers/json?all=1") {
+          return {
+            status: 200,
+            body: [
+              {
+                Id: "c-swarm-task",
+                State: "running",
+                Labels: {
+                  "com.docker.stack.namespace": "opscrew-shop",
+                  "com.docker.swarm.service.name": "opscrew-shop_app",
+                  "com.docker.swarm.node.id": "n1",
+                },
+                Ports: [{ PublicPort: 25565, Type: "udp" }],
+              },
+            ],
+          };
+        }
+        return undefined;
+      },
+    });
+    const facts = await inspectPortainer(connect(fake), {
+      environmentId: 3,
+      names,
+      allowSwarm: true,
+    });
+    // Only the Swarm service entry (owned by opscrew-shop), never an unowned container entry.
+    expect(facts.publishedPorts).toEqual([
+      { port: 25565, protocol: "udp", project: "opscrew-shop" },
+    ]);
+  });
+
   it("refuses names that are not OpsCrew's", async () => {
     const client = connect(fakePortainer());
     await expect(inspectPortainer(client, { names: ["jellyfin"] })).rejects.toThrow(/opscrew-/);
