@@ -424,6 +424,51 @@ function hostingInTerminal(flag: string): OpsCrewError {
   );
 }
 
+/** Where a Kubernetes target is provisioned: in the user's terminal under hash-bound `k8s-apply`. */
+function kubernetesTerminal(flag: string): string {
+  return `Kubernetes targets are provisioned from the user's terminal so OpsCrew can apply Server-Side Apply plans under hash-bound \`k8s-apply\` approval and keep Secrets in memory only. Ask the user to run \`npx opscrew provision${flag}\` in the project directory.`;
+}
+
+/** `opscrew_apply` on a Kubernetes target: {@link kubernetesTerminal}. */
+function kubernetesInTerminal(flag: string): OpsCrewError {
+  return new OpsCrewError(
+    "PHASE_PRECONDITION",
+    "opscrew_apply does not apply Kubernetes plans directly. Nothing in the cluster was changed.",
+    { hint: kubernetesTerminal(flag) },
+  );
+}
+
+/** `opscrew_plan` on a Kubernetes target: returns the planned hashes and terminal apply command. */
+function kubernetesPlanReply(
+  messages: readonly { message: string }[],
+  input: { pending: readonly PendingPlan[]; plan: DeployPlan; result: ProvisionResult },
+  flag: string,
+): { text: string; data: Record<string, unknown> } {
+  const { pending, plan, result } = input;
+  const hashes = pending.map(({ hash }) => hash);
+  if (hashes.length === 0) {
+    return {
+      text: `Your Kubernetes cluster already matches the plan; nothing would change. ${kubernetesTerminal(flag)}`,
+      data: { upToDate: true },
+    };
+  }
+  const command = applyCommand(`provision${flag}`, hashes);
+  const texts = planTexts(messages, pending, plan);
+  const infra = pending.find(({ field }) => field === "planHash")?.saved;
+  return {
+    text: [
+      ...texts.flatMap((text) => [text, ""]),
+      `Nothing in the Kubernetes cluster was changed. Show ${hashes.length === 1 ? "this plan" : "these plans"} to the user. ${kubernetesTerminal(flag)} To apply these exact reviewed plans in a terminal: \`npx ${command}\`.`,
+    ].join("\n"),
+    data: {
+      ...plansData(pending),
+      ...(infra !== undefined ? planData(infra) : {}),
+      ...morePlansData(result),
+      applyCommand: command,
+    },
+  };
+}
+
 /**
  * The answer while only a database's promotion waits to be published (the app's zone moves to
  * another Cloudflare account): what provision said, then the terminal command, since it stores
@@ -875,6 +920,9 @@ export function registerDeployTools(
         if (plan.target.provider === "hosting") {
           return hostingPlanReply(messages, { pending, plan, result }, flag);
         }
+        if (plan.target.provider === "kubernetes") {
+          return kubernetesPlanReply(messages, { pending, plan, result }, flag);
+        }
         const own = plan.target.provider === "own";
         const portainer = plan.target.provider === "portainer";
         const local = plan.target.provider === "localhost";
@@ -1225,9 +1273,10 @@ export function registerDeployTools(
           app: appKey,
           environment: name,
         });
-        // A hosting account is set up in the terminal, before any dialog.
+        // A hosting account or Kubernetes target is set up in the terminal, before any dialog.
         const target = await readArtifact("plan", paths.files.plan).catch(() => undefined);
         if (target?.target.provider === "hosting") throw hostingInTerminal(flag);
+        if (target?.target.provider === "kubernetes") throw kubernetesInTerminal(flag);
         if (target !== undefined) {
           await requireNoUnmigratedRuntimeSwitch(
             { paths: paths, runner: deps.runner },

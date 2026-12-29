@@ -141,7 +141,8 @@ export class TypedConfirmationHandler implements ApprovalHandler {
       request.kind === "stack-apply" ||
       request.kind === "cloudflare-apply" ||
       request.kind === "pages-apply" ||
-      request.kind === "hosting-apply"
+      request.kind === "hosting-apply" ||
+      request.kind === "k8s-apply"
     ) {
       // The user's Portainer's teardown, this app's hostnames leaving OpsCrew's shared Cloudflare
       // rules, the GitHub Pages site's removal and the app's removal from a hosting account (its
@@ -326,7 +327,8 @@ export async function runDestroyCommand(
     const local = provider === "localhost";
     const site = isServerlessProvider(provider);
     const hosting = provider === "hosting";
-    const app = own || portainer || local || site || hosting;
+    const kubernetes = provider === "kubernetes";
+    const app = own || portainer || local || site || hosting || kubernetes;
     const what = hosting ? "the app's hostname" : app ? "the app's name" : "the server name";
     const confirms = (flags.confirm ?? []).map((value) => value.trim());
     const scripted = confirms.length > 0;
@@ -340,7 +342,7 @@ export async function runDestroyCommand(
     const poolPhrase = `${plan.app.name}-${plan.environment?.name ?? "prod"}`;
     const poolName = pool !== undefined || hashes.length > 0 ? poolPhrase : undefined;
     const confirmFlags = [name, ...extras].map((value) => ` --confirm ${value}`).join("");
-    const howTo = `To ${own ? "remove the app from your server" : portainer ? "remove the app from your Portainer" : local ? "remove the app from this computer" : site ? "remove the site" : hosting ? "remove the app from your hosting account" : "delete the deployment"}, run \`${again}${confirmFlags}\`.${pool === undefined ? "" : ` Its servers on demand go first, with an approval of their own: \`${again} --plan-only\` prints its hash, and a script adds \`--approve <hash> --confirm ${pool}\`.`}`;
+    const howTo = `To ${own ? "remove the app from your server" : portainer ? "remove the app from your Portainer" : local ? "remove the app from this computer" : site ? "remove the site" : hosting ? "remove the app from your hosting account" : kubernetes ? "remove the app from your Kubernetes cluster" : "delete the deployment"}, run \`${again}${confirmFlags}\`.${pool === undefined ? "" : ` Its servers on demand go first, with an approval of their own: \`${again} --plan-only\` prints its hash, and a script adds \`--approve <hash> --confirm ${pool}\`.`}`;
     // A value that names no server stops; so does a script without the deployment's own name.
     checkConfirmName(
       confirms.find((value) => value !== name && value !== poolName && !extras.includes(value)),
@@ -379,6 +381,16 @@ export async function runDestroyCommand(
         "INVALID_INPUT",
         "--undo-host applies only to a server you already own; OpsCrew changes nothing on a hosting account but what it made there, which the removal takes away.",
         { hint: `Run \`${again}\` without it.` },
+      );
+    }
+    if (
+      kubernetes &&
+      (flags.undoHost === true || flags.snapshot !== undefined || flags.deleteData === true)
+    ) {
+      throw new OpsCrewError(
+        "INVALID_INPUT",
+        "--undo-host, --snapshot and --delete-data do not apply to a Kubernetes cluster: OpsCrew deletes only OpsCrew-labeled workloads in the namespace and leaves the Namespace, bootstrap RBAC and external databases untouched.",
+        { hint: `Run \`${again}\` without them.` },
       );
     }
     if ((portainer || local) && flags.undoHost === true) {
@@ -469,7 +481,9 @@ export async function runDestroyCommand(
                         ? "pages-apply"
                         : preview.provider === "hosting"
                           ? "hosting-apply"
-                          : "iac-apply",
+                          : preview.provider === "kubernetes"
+                            ? "k8s-apply"
+                            : "iac-apply",
                 title: `Destroy ${preview.name}`,
                 details,
                 allowDestroy: true,
@@ -524,6 +538,16 @@ export async function runDestroyCommand(
   }
   if (provider === "localhost") {
     ctx.stdout(`\nWhat remains:\n${result.remaining.map((item) => `  - ${item}`).join("\n")}\n`);
+    printNextSteps(ctx, [deployAgainStep(flag)]);
+    return;
+  }
+  if (provider === "kubernetes") {
+    if (result.k8sPlan !== undefined) {
+      ctx.stdout(`\nApplied Kubernetes teardown plan ${result.k8sPlan}.\n`);
+    }
+    if (result.remaining.length > 0) {
+      ctx.stdout(`\nWhat remains:\n${result.remaining.map((item) => `  - ${item}`).join("\n")}\n`);
+    }
     printNextSteps(ctx, [deployAgainStep(flag)]);
     return;
   }

@@ -26,7 +26,7 @@ const ELSEWHERE = new Set(
    DB_NAME DB_PASSWORD DB_USER DEPLOY DEPLOY_GID DEPLOY_UID DNSSRV_ACME_TOKEN DNSSRV_TOKEN
    DNS_UPDATER_TOKEN EOF FPM_MAX_CHILDREN GAME_STEAM_PASSWORD GAME_STEAM_USER GCORE_ACME_TOKEN
    GHCR_READ_TOKEN GRAFANA_CLOUD_TOKEN HOME HOST_KEY
-   HOSTING_TOKEN HOSTING_URL HOSTING_USER IDENTITY IMAGE IMAGE_BASE MODE NATIVE NEW
+   HOSTING_TOKEN HOSTING_URL HOSTING_USER IDENTITY IMAGE IMAGE_BASE K8S_NAMESPACE MODE NATIVE NEW
    NEW_CLOUDFLARE_API_TOKEN NEW_CLOUDFLARE_DEPLOY_TOKEN NEW_DNS_UPDATER_TOKEN
    NEW_OFFSITE_ACCESS_KEY_ID NEW_OFFSITE_SECRET_ACCESS_KEY NEW_STORAGE_ACCESS_KEY_ID
    NEW_STORAGE_SECRET_ACCESS_KEY OFFSITE_ACCESS_KEY_ID OFFSITE_ENDPOINT OFFSITE_RECIPIENT
@@ -59,17 +59,30 @@ const FAMILIES = {
  */
 const PREFIXED = ["agents/src/provision/publish.ts", "plan-schema/src/apps.ts"];
 
+const SKIP_DIRS = new Set(["node_modules", "dist", "generated", "testing", "__fixtures__"]);
+
 /** Every source file but tests, their fixtures and fakes, and generated scripts. */
 async function sources(): Promise<string[]> {
-  const files = await readdir(PACKAGES, { recursive: true });
-  return files
-    .map((file) => file.replaceAll("\\", "/"))
-    .filter(
-      (file) =>
-        /(^|\/)src\/.*\.ts$/.test(file) &&
-        !/(^|\/)(node_modules|dist|generated|testing|__fixtures__)\//.test(file) &&
-        !/\.(test|fakes|d)\.ts$/.test(file),
-    );
+  const out: string[] = [];
+  async function walk(dir: string, relPrefix: string): Promise<void> {
+    const entries = await readdir(dir, { withFileTypes: true });
+    for (const entry of entries) {
+      if (entry.isDirectory()) {
+        if (SKIP_DIRS.has(entry.name)) continue;
+        await walk(
+          join(dir, entry.name),
+          relPrefix === "" ? entry.name : `${relPrefix}/${entry.name}`,
+        );
+      } else if (entry.isFile()) {
+        const file = relPrefix === "" ? entry.name : `${relPrefix}/${entry.name}`;
+        if (/(^|\/)src\/.*\.ts$/.test(file) && !/\.(test|fakes|d)\.ts$/.test(file)) {
+          out.push(file);
+        }
+      }
+    }
+  }
+  await walk(PACKAGES, "");
+  return out;
 }
 
 describe("the names OpsCrew may store in a Git host", () => {

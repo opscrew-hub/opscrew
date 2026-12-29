@@ -323,6 +323,13 @@ export {
   PIPELINES,
 } from "./workflow/git-hosts";
 export { dockerIgnoreRules } from "./workflow/ignore";
+export {
+  K8S_CI_FIELD_MANAGER,
+  K8S_DEPLOY_SECRETS,
+  K8S_OIDC_VARS,
+  renderKubernetesGitLabPipeline,
+  renderKubernetesWorkflow,
+} from "./workflow/kubernetes";
 export { workflowStepPaths } from "./workflow/long-runs";
 export { MAILCOW_SETS, MAILCOW_SETTINGS_PART } from "./workflow/mailcow-snapshots";
 export {

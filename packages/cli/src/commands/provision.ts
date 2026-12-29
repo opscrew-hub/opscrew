@@ -587,6 +587,7 @@ export async function runInfraCommand(
       const own = plan?.target.provider === "own";
       const portainer = plan?.target.provider === "portainer";
       const hosting = plan?.target.provider === "hosting";
+      const kubernetes = plan?.target.provider === "kubernetes";
       // Cloudflare's hosting or GitHub Pages: no server.
       const site = plan !== undefined && isServerlessProvider(plan.target.provider);
       // Every plan that waits, from the list the MCP server reads too.
@@ -620,6 +621,7 @@ export async function runInfraCommand(
         own,
         portainer,
         hosting,
+        kubernetes,
         site,
         plan,
         runbook: toPosixRelative(deps.paths.root, deps.paths.files.runbook),
@@ -634,6 +636,7 @@ export async function runInfraCommand(
         // said what it needs, and one that seals its secrets needs nothing.
         keyWanted:
           planOnly &&
+          !kubernetes &&
           !(
             isActionsRun(ctx.env) &&
             (ctx.report?.sealedSecrets !== undefined ||
@@ -779,6 +782,10 @@ export async function runInfraCommand(
       ctx.stdout("\nNothing to apply: the app on this computer already matches the local plan.\n");
       return;
     }
+    if (result.kubernetes) {
+      ctx.stdout("\nNothing to apply: your Kubernetes cluster already matches the plan.\n");
+      return;
+    }
     const matched = result.own
       ? "Cloudflare and your server already match the plans"
       : result.portainer
@@ -846,6 +853,22 @@ export async function runInfraCommand(
       ...push,
       verifyStep(flag, result.runbook, deploys),
       `run \`opscrew status${flag}\` to see the release your hosting account runs and the agent's last attempt.`,
+    ]);
+    return;
+  }
+
+  if (result.kubernetes) {
+    if (result.result.k8sPlanHash !== undefined) {
+      ctx.stdout(
+        result.result.k8sApplied === true
+          ? `\nApplied the Kubernetes plan ${result.result.k8sPlanHash} to your cluster.\n`
+          : `\nYour Kubernetes cluster already matches the plan ${result.result.k8sPlanHash}; nothing changed.\n`,
+      );
+    }
+    printNextSteps(ctx, [
+      ...push,
+      `run \`opscrew status${flag}\` to inspect Deployments, Pods, HPA, CronJobs and events.`,
+      `run \`opscrew drift${flag}\` to verify cluster state with Server-Side Apply dry-run.`,
     ]);
     return;
   }
