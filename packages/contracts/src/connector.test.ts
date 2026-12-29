@@ -7,7 +7,7 @@ describe("provider ids", () => {
   it("come from the generated list of cloud server providers", () => {
     expectTypeOf<CloudProviderId>().toEqualTypeOf<(typeof CLOUD_PROVIDER_IDS)[number]>();
     expectTypeOf<ProviderId>().toEqualTypeOf<
-      CloudProviderId | "cloudflare" | "github" | "own" | "portainer"
+      CloudProviderId | "cloudflare" | "github" | "own" | "portainer" | "kubernetes"
     >();
     expectTypeOf<VpsProviderId>().toEqualTypeOf<CloudProviderId | "own">();
     expect(CLOUD_PROVIDER_IDS.length).toBeGreaterThan(0);

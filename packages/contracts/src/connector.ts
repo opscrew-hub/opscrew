@@ -4,11 +4,18 @@ import type { CloudProviderId } from "./generated/cloud-providers";
 /**
  * Every provider a connector talks to: the built-in cloud server providers (generated from their
  * declarations, ADR 0041 D5), Cloudflare, GitHub, a server the user already owns, reached over SSH
- * (`own`, no provider API), and a Portainer the user already runs (`portainer`: OpsCrew deploys
- * the app as Portainer stacks and never creates, sizes or prices a server, so it is not a
- * {@link VpsProviderId}).
+ * (`own`, no provider API), a Portainer the user already runs (`portainer`, ADR 0012), and a
+ * Kubernetes cluster the user already runs (`kubernetes`, ADR 0046: OpsCrew deploys into one
+ * namespace and never creates, sizes or prices cluster nodes, so neither `portainer` nor
+ * `kubernetes` is a {@link VpsProviderId}).
  */
-export type ProviderId = CloudProviderId | "cloudflare" | "github" | "own" | "portainer";
+export type ProviderId =
+  | CloudProviderId
+  | "cloudflare"
+  | "github"
+  | "own"
+  | "portainer"
+  | "kubernetes";
 
 /** What credentials a connector needs and how to create them with the least privilege. */
 export interface CredentialRequirement {

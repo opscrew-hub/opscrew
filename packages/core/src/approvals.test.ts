@@ -1196,6 +1196,41 @@ describe("pages-apply approvals", () => {
     });
   });
 
+  it("keeps k8s-apply records in the JSONL store", async () => {
+    const store = new JsonlApprovalStore(join(root, "k8s", "approvals.jsonl"));
+    await store.append(record({ id: "k1", kind: "k8s-apply", planHash: HASH_A }));
+    expect((await store.list()).map((r) => r.kind)).toEqual(["k8s-apply"]);
+  });
+
+  describe.each([
+    ["MemoryApprovalStore", () => new MemoryApprovalStore()],
+    ["JsonlApprovalStore", () => new JsonlApprovalStore(join(root, "approvals.jsonl"))],
+  ])("assertApprovedK8sPlan with %s", (_name, makeStore) => {
+    it("returns the latest approved k8s-apply record, and refuses another kind's or hash", async () => {
+      const store = makeStore();
+      await store.append(record({ id: "1", kind: "k8s-apply", planHash: HASH_A }));
+      await store.append(record({ id: "2", kind: "stack-apply", planHash: HASH_B }));
+      expect((await gateOver(store).assertApprovedK8sPlan(HASH_A)).id).toBe("1");
+      const error = await gateOver(store)
+        .assertApprovedK8sPlan(HASH_B)
+        .catch((e: unknown) => e);
+      expect(error).toMatchObject({
+        code: "PLAN_NOT_APPROVED",
+        message:
+          "This Kubernetes plan has not been approved, so OpsCrew will not change anything in the cluster.",
+        hint: `Review the Kubernetes plan, then approve it when asked or re-run with --approve ${HASH_B}.`,
+      });
+    });
+
+    it("refuses deleting unless the approval allowed it", async () => {
+      const store = makeStore();
+      await store.append(record({ id: "k", kind: "k8s-apply", planHash: HASH_A }));
+      await expect(
+        gateOver(store).assertApprovedK8sPlan(HASH_A, { allowDestroy: true }),
+      ).rejects.toMatchObject({ code: "DESTROY_NOT_APPROVED" });
+    });
+  });
+
   it("never lets a pages-apply approval authorise another kind, nor another kind a Pages plan", async () => {
     const { gate } = makeGate();
     await gate.request({ ...pagesRequest, planHash: HASH_A });

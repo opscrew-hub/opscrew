@@ -36,6 +36,7 @@ const APPROVAL_KINDS = [
   "cloudflare-apply",
   "pages-apply",
   "hosting-apply",
+  "k8s-apply",
   "promote",
   "github-settings",
 ] as const satisfies readonly ApprovalKind[];
@@ -70,6 +71,7 @@ type HashBoundKind =
   | "cloudflare-apply"
   | "pages-apply"
   | "hosting-apply"
+  | "k8s-apply"
   | "promote";
 /** Hash-bound kinds whose approval may also allow deleting; a promotion deletes nothing. */
 type DestroyingKind = Exclude<HashBoundKind, "promote">;
@@ -198,6 +200,25 @@ const HASH_BOUND: {
         "This hosting plan deletes what OpsCrew made on the hosting account, but the approval did not allow deleting it.",
       hint: "Run the command interactively and type the confirmation phrase to approve deleting it.",
       audit: "hosting plan deletes objects on the account; deleting them was not approved",
+    },
+  },
+  "k8s-apply": {
+    noHash: {
+      message:
+        "A change in a Kubernetes cluster can only be approved for a specific Kubernetes plan, but no valid plan hash was given.",
+      hint: "Pass the Kubernetes plan's SHA-256 hash (64 hexadecimal characters) with the request.",
+    },
+    notApproved: (planHash) => ({
+      message:
+        "This Kubernetes plan has not been approved, so OpsCrew will not change anything in the cluster.",
+      hint: `Review the Kubernetes plan, then approve it when asked or re-run with --approve ${planHash}.`,
+      audit: "no approval recorded for this Kubernetes plan",
+    }),
+    destroyNotApproved: {
+      message:
+        "This Kubernetes plan deletes resources in the namespace, but the approval did not allow deleting them.",
+      hint: "Run the command interactively and type the confirmation phrase to approve deleting them.",
+      audit: "Kubernetes plan deletes resources in the namespace; deleting them was not approved",
     },
   },
   promote: {
@@ -429,6 +450,18 @@ export class ApprovalGate {
     options: { allowDestroy?: boolean } = {},
   ): Promise<ApprovalRecord> {
     return this.assertApproved("hosting-apply", planHash, options);
+  }
+
+  /**
+   * {@link assertApprovedPlan} for the `k8s-apply` approval of a Kubernetes plan (ADR 0046;
+   * `allowDestroy` for a plan that prunes or deletes resources in the namespace). Call before
+   * every Kubernetes apply.
+   */
+  assertApprovedK8sPlan(
+    planHash: string,
+    options: { allowDestroy?: boolean } = {},
+  ): Promise<ApprovalRecord> {
+    return this.assertApproved("k8s-apply", planHash, options);
   }
 
   /**

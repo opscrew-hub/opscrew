@@ -204,6 +204,7 @@ export {
   JsRuntimeSchema,
 } from "./js-runtime";
 export { ENABLED_JS_RUNTIMES } from "./js-runtime-gate";
+export * from "./kubernetes";
 export {
   DOCKER_COMMAND_RCON_PROTOCOLS,
   type DockerCommandRconProtocol,

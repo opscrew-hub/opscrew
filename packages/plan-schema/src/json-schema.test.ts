@@ -91,6 +91,12 @@ describe("JSON Schema export", () => {
             { properties: { provider: { const: "aws" } } },
             { properties: { provider: { const: "azure" } } },
             { properties: { provider: { const: "gcp" } } },
+            {
+              properties: {
+                provider: { const: "kubernetes" },
+                mode: { const: "kubernetes" },
+              },
+            },
           ],
         },
         environment: {

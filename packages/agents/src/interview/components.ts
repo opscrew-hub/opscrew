@@ -263,6 +263,7 @@ export async function hostedAdditions(
   if (
     isServerlessProvider(provider) ||
     provider === "hosting" ||
+    provider === "kubernetes" ||
     isManagedCloudProvider(provider)
   ) {
     return additions;

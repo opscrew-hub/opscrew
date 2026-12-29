@@ -63,9 +63,11 @@ function unsupported(plan: DeployPlan): string | undefined {
         ? "in your Portainer"
         : target.provider === "localhost"
           ? "on this computer"
-          : isHostingTarget(target)
-            ? "on a hosting account"
-            : `on ${serverlessName(target.provider)}`;
+          : target.provider === "kubernetes"
+            ? "in your Kubernetes cluster"
+            : isHostingTarget(target)
+              ? "on a hosting account"
+              : `on ${serverlessName(target.provider)}`;
     return `\`opscrew workflows update\` writes the pipeline files of an app on a server; this app runs ${where}.`;
   }
   const ci = plan.cicd.provider;

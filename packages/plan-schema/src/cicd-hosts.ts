@@ -79,6 +79,8 @@ export interface CicdHost {
   readonly sshOnly: boolean;
   /** Whether its pipelines can skip a push by the paths it changes (`cicd.skipPaths`). */
   readonly filtersPaths: boolean;
+  /** Whether its pipelines support deploying to an existing Kubernetes cluster (ADR 0046). */
+  readonly kubernetes: boolean;
   /**
    * How long the platform's own runners let one job run, in minutes. A runner of the user's may
    * have another limit, which OpsCrew doesn't see.
@@ -106,6 +108,7 @@ export const CICD_HOSTS: Readonly<Record<CicdProvider, CicdHost>> = {
     registryLogin: () => undefined,
     sshOnly: false,
     filtersPaths: true,
+    kubernetes: true,
     // https://docs.github.com/en/actions/reference/limits
     jobMinutes: 360,
     refuses: [],
@@ -123,6 +126,7 @@ export const CICD_HOSTS: Readonly<Record<CicdProvider, CicdHost>> = {
     registryLogin: () => undefined,
     sshOnly: true,
     filtersPaths: false,
+    kubernetes: true,
     // https://docs.gitlab.com/ci/runners/hosted_runners/ (3 hours, whatever the job says)
     jobMinutes: 180,
     refuses: [],
@@ -139,6 +143,7 @@ export const CICD_HOSTS: Readonly<Record<CicdProvider, CicdHost>> = {
     registryLogin: () => "optional-token",
     sshOnly: false,
     filtersPaths: true,
+    kubernetes: false,
     // 3 hours unless their administrator set another limit
     jobMinutes: 180,
     refuses: ["deployTags", "sign", "previews"],
@@ -155,6 +160,7 @@ export const CICD_HOSTS: Readonly<Record<CicdProvider, CicdHost>> = {
     registryLogin: () => "optional-token",
     sshOnly: false,
     filtersPaths: true,
+    kubernetes: false,
     // 3 hours unless their administrator set another limit
     jobMinutes: 180,
     refuses: ["deployTags", "sign", "previews"],
@@ -172,6 +178,7 @@ export const CICD_HOSTS: Readonly<Record<CicdProvider, CicdHost>> = {
     registryLogin: () => "user-and-token",
     sshOnly: true,
     filtersPaths: false,
+    kubernetes: false,
     // https://learn.microsoft.com/azure/devops/pipelines/process/phases (a private
     // project's free jobs end after 60 minutes)
     jobMinutes: 360,
@@ -190,6 +197,7 @@ export const CICD_HOSTS: Readonly<Record<CicdProvider, CicdHost>> = {
     registryLogin: (registry) => (registry === "bitbucket-packages" ? undefined : "user-and-token"),
     sshOnly: true,
     filtersPaths: false,
+    kubernetes: false,
     // https://support.atlassian.com/bitbucket-cloud/docs/step-options/ (`max-time`)
     jobMinutes: 720,
     refuses: [],
