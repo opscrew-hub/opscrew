@@ -33,7 +33,7 @@ import declaration from "../declaration.json";
 import { LINODE_API_URL, LINODE_TOKEN_ENV, LINODE_TOKEN_HINT, readLinodeToken } from "./client";
 
 /** The variable that holds the token of the pool's dedicated Akamai account. */
-export const LINODE_CONTROLLER_TOKEN_ENV = "OPSCREW_CONTROLLER_LINODE_TOKEN";
+export const LINODE_CONTROLLER_TOKEN_ENV: string = declaration.controllerToken.envVars[0] ?? "";
 
 const FIX =
   "Open a second Akamai account for this pool alone, and create a Personal Access Token with only Linodes and Firewalls set to Read and Write and an expiry you will renew.";

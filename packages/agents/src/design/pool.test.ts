@@ -158,7 +158,7 @@ describe("designPool", () => {
   });
 
   it.each([
-    ["a provider with no token for the pool", { provider: "linode" as const }, /can't be "linode"/],
+    ["a provider with no token for the pool", { provider: "vultr" as const }, /can't be "vultr"/],
     ["a type that is not offered", size("cx99"), /no server type cx99 in nbg1/],
     ["a type that is too small", size("cx13"), /cx13 .* has 0\.5 GB of memory/],
     ["another processor", size("cax11"), /has an ARM processor/],
