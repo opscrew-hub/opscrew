@@ -921,13 +921,19 @@ idle() {
 }
 
 # Reload the per-app preview edge Caddy container via its loopback admin API (http://127.0.0.1:2019/load),
-# matching CADDY_RELOAD, with \`docker service update --force\` fallback. Propagates failure so \`up\`
-# never reports a preview running when the edge failed to load its site (B1).
+# matching CADDY_RELOAD. Only falls back to \`docker service update --force\` when no container is
+# running or the admin API is unreachable; if Caddy answered and rejected the config (HTTP 4xx/5xx ->
+# exit 42), returns 42 without force-restarting the edge stack so sibling previews stay up (B1, L2).
 reload_edge() {
   _cid="$(docker ps -q --filter "label=com.docker.swarm.service.name=\${EDGE_STACK}_caddy" --filter status=running 2>/dev/null | head -n 1 || true)"
   if [ -n "$_cid" ]; then
-    if docker exec "$_cid" sh -c 'if command -v curl >/dev/null 2>&1; then curl -sS --fail-with-body -H Content-Type:text/caddyfile --data-binary @/etc/caddy/Caddyfile http://127.0.0.1:2019/load; elif command -v wget >/dev/null 2>&1; then wget -qO- --header="Content-Type: text/caddyfile" --post-file=/etc/caddy/Caddyfile http://127.0.0.1:2019/load; else caddy reload --config /etc/caddy/Caddyfile --adapter caddyfile; fi' >/dev/null 2>&1; then
+    _rc=0
+    docker exec "$_cid" sh -c 'if command -v curl >/dev/null 2>&1; then curl -sS --fail-with-body -H Content-Type:text/caddyfile --data-binary @/etc/caddy/Caddyfile http://127.0.0.1:2019/load; _c=$?; if [ "$_c" -eq 22 ]; then exit 42; fi; exit "$_c"; elif command -v wget >/dev/null 2>&1; then wget -qO- --header="Content-Type: text/caddyfile" --post-file=/etc/caddy/Caddyfile http://127.0.0.1:2019/load; _c=$?; if [ "$_c" -eq 8 ]; then exit 42; fi; exit "$_c"; else caddy reload --config /etc/caddy/Caddyfile --adapter caddyfile; fi' >/dev/null 2>&1 || _rc=$?
+    if [ "$_rc" -eq 0 ]; then
       return 0
+    fi
+    if [ "$_rc" -eq 42 ]; then
+      return 42
     fi
   fi
   docker service update --force "\${EDGE_STACK}_caddy" >/dev/null 2>&1
@@ -1115,7 +1121,15 @@ step=start
 ) || finish failed start 4
 
 step=edge
-reload_edge || finish failed edge 4
+_edge_rc=0
+reload_edge || _edge_rc=$?
+if [ "$_edge_rc" -ne 0 ]; then
+  if [ "$_edge_rc" -eq 42 ]; then
+    rm -f "$SITES_DIR/\${STACK_NAME}.caddy"
+    reload_edge >/dev/null 2>&1 || true
+  fi
+  finish failed edge 4
+fi
 
 printf 'state=running\\ndigest=%s\\ncreated=%s\\nupdated=%s\\nrandom=%s\\n' "$DIGEST" "$created" "$(date +%s)" "$random" > "$P/.preview.new"
 mv -f "$P/.preview.new" "$P/.preview"

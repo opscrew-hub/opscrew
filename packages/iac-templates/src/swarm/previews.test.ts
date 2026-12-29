@@ -1,6 +1,14 @@
 // biome-ignore-all lint/suspicious/noTemplateCurlyInString: Swarm stack YAML and shell assertions, not JS templates.
 import { spawnSync } from "node:child_process";
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fakeSecret } from "@opscrew/core/testing";
@@ -215,6 +223,7 @@ case "$1 $2" in
     ;;
   "exec edge-caddy-cid")
     echo "$*" >> "$S/reloads.log"
+    if [ "\${FAKE_RELOAD_REJECT:-}" = "1" ] && [ -f "${toPosix(this.recipeDir)}/sites/opscrew-${this.app}-pr-42.caddy" ]; then exit 42; fi
     if [ "\${FAKE_RELOAD_FAIL:-}" = "1" ]; then exit 1; fi
     exit 0
     ;;
@@ -768,12 +777,13 @@ describe.skipIf(!SH_WORKS)("opscrew-swarm-preview forced-command helper (real sh
     expect(h.readState("removed.log")).toContain("opscrew-shop-preview-pr-42");
   });
 
-  it("reloads edge via http://127.0.0.1:2019/load and fails up instead of swallowing reload errors (B1)", () => {
+  it("reloads edge via http://127.0.0.1:2019/load, falls back only when unreachable, and rolls back rejected site configs without restarting edge (B1, L2)", () => {
     const h = createHarness();
     const ok = h.run({ sshOriginalCommand: `up 42 ${DIGEST_A}` });
     expect(ok.status, ok.stderr).toBe(0);
     expect(h.readState("reloads.log")).toContain("http://127.0.0.1:2019/load");
 
+    // Admin API unreachable -> falls back to `docker service update --force`, fails up if both fail.
     const hFail = createHarness();
     const failed = hFail.run({
       sshOriginalCommand: `up 42 ${DIGEST_A}`,
@@ -783,6 +793,21 @@ describe.skipIf(!SH_WORKS)("opscrew-swarm-preview forced-command helper (real sh
     expect(failed.stdout).toBe("opscrew-swarm-preview: failed edge\n");
     expect(hFail.readState("reloads.log")).toContain("http://127.0.0.1:2019/load");
     expect(hFail.readState("reloads.log")).toContain("service update --force");
+
+    // L2: Admin API answered and rejected config (exit 42) -> does NOT force-restart edge,
+    // removes the bad site file, reloads previous good config, and fails up cleanly.
+    const hReject = createHarness();
+    const rejected = hReject.run({
+      sshOriginalCommand: `up 42 ${DIGEST_A}`,
+      env: { FAKE_RELOAD_REJECT: "1" },
+    });
+    expect(rejected.status).toBe(4);
+    expect(rejected.stdout).toBe("opscrew-swarm-preview: failed edge\n");
+    expect(hReject.readState("reloads.log")).not.toContain("service update --force");
+    expect(hReject.readState("reloads.log").trim().split("\n")).toHaveLength(2);
+    expect(existsSync(join(hReject.recipeDir, "sites", "opscrew-shop-preview-pr-42.caddy"))).toBe(
+      false,
+    );
   });
 
   it("unescapes dotenvLine double-quote escapes losslessly without shell expansion (L3)", () => {

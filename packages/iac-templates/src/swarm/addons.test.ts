@@ -419,7 +419,9 @@ describe("Swarm add-on dedicated stacks (Feature 113, T11313, FR-11318)", () => 
     const grafanaLoopbackCfg = mon.rendered.configFiles.find(
       (c) => c.path === "configs/ui-loopback-caddyfile",
     );
-    expect(grafanaLoopbackCfg?.content).toContain("http://127.0.0.1:3000");
+    expect(grafanaLoopbackCfg?.content).toContain("http://:3000 {");
+    expect(grafanaLoopbackCfg?.content).toContain("\tbind 127.0.0.1");
+    expect(grafanaLoopbackCfg?.content).not.toContain("http://127.0.0.1:");
 
     // Beszel hub: ZERO 0.0.0.0 ports, internal overlay for global agents, loopback bridge on 127.0.0.1:8090.
     const beszelHubPlan = ownSwarmPlan({
@@ -430,9 +432,12 @@ describe("Swarm add-on dedicated stacks (Feature 113, T11313, FR-11318)", () => 
     const bHub = parseAddon(beszelHubPlan, "beszel", "file");
     expect(bHub.doc.services.beszel?.ports).toBeUndefined();
     expect(bHub.doc.services["beszel-loopback"]?.networks).toEqual(["host"]);
-    expect(
-      bHub.rendered.configFiles.find((c) => c.path === "configs/ui-loopback-caddyfile")?.content,
-    ).toContain("http://127.0.0.1:8090");
+    const beszelLoopbackCfg = bHub.rendered.configFiles.find(
+      (c) => c.path === "configs/ui-loopback-caddyfile",
+    )?.content;
+    expect(beszelLoopbackCfg).toContain("http://:8090 {");
+    expect(beszelLoopbackCfg).toContain("\tbind 127.0.0.1");
+    expect(beszelLoopbackCfg).not.toContain("http://127.0.0.1:");
 
     // Gitea: loopback-only 127.0.0.1:3001 on host network + GITEA__service__DISABLE_REGISTRATION (B2, L1).
     const git = parseAddon(plan, "gitea", "file").doc;
@@ -478,6 +483,7 @@ describe("Swarm add-on dedicated stacks (Feature 113, T11313, FR-11318)", () => 
     expect(pt.doc.services.portainer?.command).toEqual([
       "--http-disabled",
       "--bind-https=127.0.0.1:9443",
+      "--tunnel-addr=127.0.0.1",
       "-H",
       "unix:///run/opscrew-docker-ro/docker.sock",
     ]);

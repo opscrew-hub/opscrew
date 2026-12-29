@@ -1972,6 +1972,16 @@ export async function provisionPortainer(
         ? await uncommittedRemovals(deps, plan)
         : [];
 
+  // L1 (Round 3): pre-resolve & validate Portainer Swarm add-on env values BEFORE recording the
+  // plan or deploying the app stack, matching Own Swarm (own-swarm.ts).
+  const preResolvedSwarmAddonEnvs =
+    swarm !== undefined && facts.environment?.swarm?.id !== undefined
+      ? await preResolvePortainerSwarmAddonEnvs(deps, {
+          plan,
+          dataNodeId: swarm.dataNodeId,
+        })
+      : undefined;
+
   // 5. Record the infrastructure apply in the plan (never Portainer's address).
   const record = deploymentRecord(deps, {
     plan,
@@ -2045,6 +2055,9 @@ export async function provisionPortainer(
       environmentId: target.environmentId,
       swarmId: facts.environment.swarm.id,
       dataNodeId: swarm.dataNodeId,
+      ...(preResolvedSwarmAddonEnvs === undefined
+        ? {}
+        : { preResolvedEnv: preResolvedSwarmAddonEnvs }),
     });
   }
 
@@ -2270,6 +2283,33 @@ export interface PortainerSwarmAddonOutcome {
 }
 
 /**
+ * Pre-resolves and validates every enabled Portainer Swarm add-on stack's required env values
+ * before `writePlanIfChanged` and `stackStep` mutate Portainer (L1).
+ */
+export async function preResolvePortainerSwarmAddonEnvs(
+  deps: PhaseDeps,
+  input: {
+    plan: DeployPlan;
+    dataNodeId: string;
+  },
+): Promise<Map<PortainerSwarmAddonName, Record<string, string>>> {
+  const { plan, dataNodeId } = input;
+  const refusal = portainerSwarmPortainerAddonRefusal(plan);
+  if (refusal !== undefined) {
+    throw new OpsCrewError("PHASE_PRECONDITION", refusal.problem, { hint: refusal.fix });
+  }
+  const enabled = enabledSwarmAddons(plan).filter(
+    (addon): addon is PortainerSwarmAddonName => addon !== "portainer",
+  );
+  const resolved = new Map<PortainerSwarmAddonName, Record<string, string>>();
+  for (const addon of enabled) {
+    const rendered = renderSwarmAddonStack(plan, addon, { dataNodeId, configs: "inline" });
+    resolved.set(addon, await resolveSwarmAddonEnv(deps, plan, rendered.kind, rendered.envKeys));
+  }
+  return resolved;
+}
+
+/**
  * Reconciles dedicated static non-Git add-on stacks (`opscrew-<addon>`) on Portainer Swarm
  * (T11313, FR-11318):
  * - Refuses the `portainer` add-on on `target.provider === "portainer"`.
@@ -2288,9 +2328,18 @@ export async function reconcilePortainerSwarmAddons(
     swarmId: string;
     dataNodeId: string;
     planOnly?: boolean;
+    preResolvedEnv?: ReadonlyMap<PortainerSwarmAddonName, Record<string, string>>;
   },
 ): Promise<{ actions: PortainerSwarmAddonOutcome[] }> {
-  const { plan, client, environmentId, swarmId, dataNodeId, planOnly = false } = input;
+  const {
+    plan,
+    client,
+    environmentId,
+    swarmId,
+    dataNodeId,
+    planOnly = false,
+    preResolvedEnv,
+  } = input;
   const refusal = portainerSwarmPortainerAddonRefusal(plan);
   if (refusal !== undefined) {
     throw new OpsCrewError("PHASE_PRECONDITION", refusal.problem, { hint: refusal.fix });
@@ -2396,10 +2445,11 @@ export async function reconcilePortainerSwarmAddons(
       continue;
     }
     const isRemoval = mode === "remove";
-    // L4: validate required add-on values before requesting approval or applying anything.
+    // L4 / L1: use pre-resolved add-on env values (or resolve before requesting approval).
     const addonEnv =
       !isRemoval && rendered !== undefined
-        ? await resolveSwarmAddonEnv(deps, plan, rendered.kind, rendered.envKeys)
+        ? (preResolvedEnv?.get(addon) ??
+          (await resolveSwarmAddonEnv(deps, plan, rendered.kind, rendered.envKeys)))
         : undefined;
     const approval = await deps.approvals.request({
       kind: "stack-apply",

@@ -193,7 +193,9 @@ separate from your app stack so add-on updates never restart your app:
   `dataNodeId`-pinned loopback Caddy bridge) on distinct ports so multiple add-ons never collide:
   - Grafana (`opscrew-monitoring`): `127.0.0.1:3000`
   - Gitea (`opscrew-gitea`): `127.0.0.1:3001` (with `GITEA__service__DISABLE_REGISTRATION` carried
-    from `gitea.disableRegistration`, defaulting to `true`)
+    from `gitea.disableRegistration`, defaulting to `true`). When `gitea.ssh.enabled` is true on
+    Swarm, Gitea's built-in SSH server also binds loopback-only (`SSH_LISTEN_HOST=127.0.0.1`), so
+    reach it over an SSH tunnel or reverse proxy on the data node.
   - Headscale (`opscrew-headscale`): plain HTTP on `127.0.0.1:8080` (`server_url: https://<hostname>`,
     `tls_cert_path: ""`) — put a TLS-terminating reverse proxy in front of `127.0.0.1:8080` for
     `<hostname>`

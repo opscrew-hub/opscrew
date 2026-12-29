@@ -30,6 +30,7 @@ import {
 } from "../testing";
 import {
   preparePortainerStacks,
+  preResolvePortainerSwarmAddonEnvs,
   reconcilePortainerSwarmAddons,
   reconcilePortainerSwarmScheduleStack,
   stagedDeployWords,
@@ -525,6 +526,62 @@ describe("the app's stacks in a Swarm Portainer (FR-7513, FR-7514)", () => {
         dataNodeId: NODE_ID,
       }),
     ).rejects.toThrow(/already runs in your existing Portainer/i);
+  });
+
+  it("pre-resolves and validates Portainer Swarm add-on env values before app stack deploy (L1)", async () => {
+    const base = swarmPlan();
+    const withGrafanaCloud: DeployPlan = {
+      ...base,
+      observability: {
+        grafanaCloud: {
+          enabled: true,
+          version: "1.21.3",
+          metrics: { url: "https://prom.example.com/push", user: "123" },
+          logs: { url: "https://logs.example.com/push", user: "456" },
+          logSampling: 1,
+          memoryMb: { alloy: 128, proxy: 32 },
+        },
+      },
+    };
+    const deps = await createTestPhaseDeps({
+      env: { PORTAINER_API_KEY: TOKEN },
+      approvalHandler: new ScriptedApprovalHandler(() => true),
+    });
+    const fake = swarmPortainer({ token: TOKEN });
+
+    // Missing GRAFANA_API_KEY fails closed BEFORE any stack is deployed to Portainer.
+    await expect(
+      preResolvePortainerSwarmAddonEnvs(deps, { plan: withGrafanaCloud, dataNodeId: NODE_ID }),
+    ).rejects.toThrow(/missing required value \(GRAFANA_API_KEY\)/);
+    expect(fake.stacks).toHaveLength(0);
+
+    // When provided, pre-resolved values are reused cleanly without re-resolving.
+    const apiKey = fakeSecret("generic-password", "portainer-grafana-cloud");
+    deps.env = { PORTAINER_API_KEY: TOKEN, OPSCREW_GRAFANA_CLOUD_TOKEN: apiKey };
+    const preResolved = await preResolvePortainerSwarmAddonEnvs(deps, {
+      plan: withGrafanaCloud,
+      dataNodeId: NODE_ID,
+    });
+    expect(preResolved.get("grafana-cloud")?.GRAFANA_API_KEY).toBe(apiKey);
+    const client = portainerClient(
+      { url: PORTAINER_URL, certFingerprint: CERT.fingerprint },
+      TOKEN,
+      { redactor: deps.redactor, valueKey: new Uint8Array(32).fill(7), request: fake.request },
+    );
+    const reconciled = await reconcilePortainerSwarmAddons(deps, {
+      plan: withGrafanaCloud,
+      client,
+      environmentId: 3,
+      swarmId: SWARM_ID,
+      dataNodeId: NODE_ID,
+      preResolvedEnv: preResolved,
+    });
+    expect(reconciled.actions).toEqual([
+      expect.objectContaining({ addon: "grafana-cloud", action: "installed" }),
+    ]);
+    const gcStack = fake.stacks.find((s) => s.Name === "opscrew-grafana-cloud");
+    const gcEnv = Object.fromEntries((gcStack?.Env ?? []).map((e) => [e.name, e.value]));
+    expect(gcEnv.GRAFANA_API_KEY).toBe(apiKey);
   });
 
   it("prepares Portainer Swarm stacks with target.edge: nginx and openlitespeed (T11314)", async () => {
