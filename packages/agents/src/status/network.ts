@@ -146,7 +146,7 @@ export function networkStatusLines(
           ? `Cloudflare Access (${listText(page.public.cloudflareAccess.allowedEmails)})`
           : `allowed addresses (${listText(page.public.allowedCidrs ?? [])})`;
       lines.push(
-        `  Public access to ${pageWords(page)}: https://${page.public.hostname} (${gate}); port ${page.port} stays closed to the internet`,
+        `  Public access to ${pageWords(page)} (from plan): https://${page.public.hostname} (${gate}); planned with port ${page.port} closed to the internet`,
       );
     }
     if (network.grants.some((grant) => grant.service === page.name)) continue;

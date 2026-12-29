@@ -217,10 +217,10 @@ describe("public admin pages (feature 120, wave 2, T12007)", () => {
       .map((f) => f.content)
       .join("\n");
     expect(workflow).toContain(
-      "kamal-proxy deploy shop-admin-dashboard --target \"${_ap_name#/}:8080\" --host admin.example.com --force",
+      'kamal-proxy deploy shop-admin-dashboard --target "${_ap_name#/}:8080" --host admin.example.com --force',
     );
     expect(workflow).toContain(
-      "kamal-proxy deploy shop-admin-search-admin --target \"${_ap_name#/}:9001\" --host search-admin.example.com --force",
+      'kamal-proxy deploy shop-admin-search-admin --target "${_ap_name#/}:9001" --host search-admin.example.com --force',
     );
   });
 

@@ -192,7 +192,6 @@ import {
 } from "./services";
 
 export {
-  adminPageAlias,
   adminPageUpstream,
   hasPublicNativeAdminPage,
   type PublishedPage,
@@ -1222,10 +1221,11 @@ function openlitespeedSiteFiles(
     const targetComment = site.local
       ? `# ${app}'s site on this computer's shared edge (OpenLiteSpeed): the local deploy copies it to the edge's sites.`
       : `# ${app}'s site on the server's shared edge (OpenLiteSpeed): the deploy copies it to /srv/edge/sites/${name}.`;
-    return siteFile(before ? `${app}.http.vhconf` : name, [targetComment], [
-      ...(files[name] ?? []),
-      ...extra,
-    ]);
+    return siteFile(
+      before ? `${app}.http.vhconf` : name,
+      [targetComment],
+      [...(files[name] ?? []), ...extra],
+    );
   });
   return [...baseFiles, ...adminVhconfs()];
 }

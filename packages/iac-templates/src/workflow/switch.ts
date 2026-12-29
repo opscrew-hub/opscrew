@@ -3082,9 +3082,7 @@ function edgeCommands(plan: DeployPlan, o: EdgeFiles): string[] {
   const app = plan.app.name;
   const site = `${EDGE}/sites/${app}.${ext}`;
   const adminOlsVhosts =
-    proxy === "openlitespeed"
-      ? publicPages.map((page) => adminPageOlsVhost(app, page.name))
-      : [];
+    proxy === "openlitespeed" ? publicPages.map((page) => adminPageOlsVhost(app, page.name)) : [];
   const local = plan.target.provider === "localhost";
   const hasCryptEdge = !local && (proxy === "caddy" || proxy === "nginx");
   /** The edge file the deploy compares and installs: resolved when Caddy limits or shared crypt mounts apply. */

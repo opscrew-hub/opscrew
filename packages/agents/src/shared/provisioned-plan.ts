@@ -29,6 +29,7 @@ function withoutRecords(text: string): Record<string, unknown> {
     provisionedPlanSha256: _provisioned,
     provisionedBy: _provisionedBy,
     gameRuntime: _gameRuntime,
+    publicAdminPages: _publicAdminPages,
     webPortsOpenTo: _web,
     generatedBy: _generatedBy,
     ...kept

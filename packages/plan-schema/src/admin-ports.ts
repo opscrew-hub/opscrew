@@ -443,7 +443,7 @@ export function checkAdminPorts(plan: AdminPortsPlanFields, ctx: z.RefinementCtx
       if (plan.target.provider === "own" && plan.target.home !== undefined) {
         issue(
           at("public"),
-          'cannot be used in home mode (target.home): the home address updater keeps only the app\'s domain, not an admin page\'s hostname; use target.access "tunnel" with cloudflareAccess, or remove public',
+          "cannot be used in home mode (target.home): the home address updater keeps only the app's domain, not an admin page's hostname; use target.access \"tunnel\" with cloudflareAccess, or remove public",
         );
       }
       if (usesServerTunnel && linuxGsmOf(plan) !== undefined) {

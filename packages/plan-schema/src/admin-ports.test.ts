@@ -647,7 +647,10 @@ describe("public admin pages (feature 120, wave 2, FR-12008)", () => {
       await webPlan({
         dns: baseDns,
         adminPorts: [
-          { ...PAGE, public: { hostname: "admin.example.com", allowedCidrs: ["0.0.0.0/1", "128.0.0.0/1"] } },
+          {
+            ...PAGE,
+            public: { hostname: "admin.example.com", allowedCidrs: ["0.0.0.0/1", "128.0.0.0/1"] },
+          },
         ],
       }),
     );
@@ -664,7 +667,13 @@ describe("public admin pages (feature 120, wave 2, FR-12008)", () => {
         await webPlan({
           dns: baseDns,
           adminPorts: [
-            { ...PAGE, public: { hostname: "admin.example.com", allowedCidrs: ["10.0.0.0/8", "198.50.0.0/15"] } },
+            {
+              ...PAGE,
+              public: {
+                hostname: "admin.example.com",
+                allowedCidrs: ["10.0.0.0/8", "198.50.0.0/15"],
+              },
+            },
           ],
         }),
       ),
@@ -679,7 +688,13 @@ describe("public admin pages (feature 120, wave 2, FR-12008)", () => {
         await webPlan({
           dns: baseDns,
           adminPorts: [
-            { ...PAGE, public: { hostname: "admin.example.com", allowedCidrs: ["2000::/3", "2001:db8::/31"] } },
+            {
+              ...PAGE,
+              public: {
+                hostname: "admin.example.com",
+                allowedCidrs: ["2000::/3", "2001:db8::/31"],
+              },
+            },
           ],
         }),
       ),
@@ -692,7 +707,13 @@ describe("public admin pages (feature 120, wave 2, FR-12008)", () => {
       await webPlan({
         dns: baseDns,
         adminPorts: [
-          { ...PAGE, public: { hostname: "admin.example.com", allowedCidrs: ["198.51.0.0/16", "2001:db8::/32"] } },
+          {
+            ...PAGE,
+            public: {
+              hostname: "admin.example.com",
+              allowedCidrs: ["198.51.0.0/16", "2001:db8::/32"],
+            },
+          },
         ],
       }),
     );
@@ -783,10 +804,14 @@ describe("public admin pages (feature 120, wave 2, FR-12008)", () => {
       },
     });
     expect(issues).toContainEqual(
-      expect.stringContaining('target.access: cannot be "tunnel" when gameServer.runtime is "linuxgsm"'),
+      expect.stringContaining(
+        'target.access: cannot be "tunnel" when gameServer.runtime is "linuxgsm"',
+      ),
     );
     expect(issues).toContainEqual(
-      expect.stringContaining("adminPorts.0.public: cannot be used on a bare-metal LinuxGSM game server in Cloudflare Tunnel mode"),
+      expect.stringContaining(
+        "adminPorts.0.public: cannot be used on a bare-metal LinuxGSM game server in Cloudflare Tunnel mode",
+      ),
     );
   });
 });

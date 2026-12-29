@@ -1301,7 +1301,8 @@ export function evaluateTunnelPolicies(
 }
 
 const ADMIN_PAGE_ACCESS_POLICY_ID = "admin-page-cloudflare-access-applied";
-const ADMIN_PAGE_ACCESS_TITLE = "Cloudflare Access protects every public admin page configured with it";
+const ADMIN_PAGE_ACCESS_TITLE =
+  "Cloudflare Access protects every public admin page configured with it";
 
 /**
  * Strict Cloudflare Access checks for every public admin page configured with `cloudflareAccess`

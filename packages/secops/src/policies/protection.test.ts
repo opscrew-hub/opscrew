@@ -300,7 +300,9 @@ describe("environment protection SecOps policies (055)", () => {
                       ...(unknownIds ? {} : { id: "pol-admin-1" }),
                       name: "OpsCrew admin page dashboard (shop)",
                       decision: overrides?.policyDecision ?? "allow",
-                      include: overrides?.policyInclude ?? [{ email: { email: "ops@example.com" } }],
+                      include: overrides?.policyInclude ?? [
+                        { email: { email: "ops@example.com" } },
+                      ],
                     },
                   },
                   {
@@ -322,8 +324,7 @@ describe("environment protection SecOps policies (055)", () => {
                   ...(overrides?.extraApp
                     ? [
                         {
-                          address:
-                            "module.access.cloudflare_zero_trust_access_application.stray",
+                          address: "module.access.cloudflare_zero_trust_access_application.stray",
                           mode: "managed",
                           type: "cloudflare_zero_trust_access_application",
                           name: "stray",

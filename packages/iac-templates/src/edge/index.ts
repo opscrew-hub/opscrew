@@ -122,13 +122,7 @@ export {
   type SharedOriginHeader,
 } from "./origin-token";
 
-export {
-  appProxyAlias,
-  appProxyUpstream,
-  EDGE_HOST_GATEWAY,
-  EDGE_HOST_NETWORK,
-  EDGE_HOST_SUBNET,
-};
+export { appProxyAlias, appProxyUpstream, EDGE_HOST_GATEWAY, EDGE_HOST_NETWORK, EDGE_HOST_SUBNET };
 
 /** The edge's Compose project, and the external network the edge and every app's web service join. */
 export const EDGE_PROJECT = "opscrew-edge";

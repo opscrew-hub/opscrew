@@ -311,6 +311,7 @@ import {
 } from "../storage-server/provision";
 import { tuneCreatedServers, withTuned } from "../tuning";
 import { checkAdditions } from "./additions";
+import { provisionedPublicAdminPagesOf, requireSafeAdminPageTransition } from "./admin-pages";
 import { adoptApproved, adoptedTarget, adoptionNotes, requireAdoptableServer } from "./adopted";
 import {
   agentPullRequestParagraph,
@@ -885,6 +886,7 @@ async function provisionFlow(
   await requireNoUnmigratedRuntimeSwitch(deps, plan, `opscrew ${phase}${flagsEarly}`, {
     flags: flagsEarly,
   });
+  await requireSafeAdminPageTransition(deps, plan, `opscrew ${phase}${flagsEarly}`);
   if (linuxGsmOf(plan) !== undefined) checkGameServerAgent(plan);
   // A live service's move stops the app's containers during its window; a native game has none,
   // so it would go on writing to the old copy (093, D7): neither a placement edited by hand nor a
@@ -3891,7 +3893,12 @@ async function provisionFlow(
   // `opscrew workflows update` compares the plan with. For games, also record the deployed game
   // runtime so the migration guard can trust it directly without looking at HEAD (#632).
   const provisioned = provisionedPlanSha256(persisted(plan), deps.version);
-  const { gameRuntime: _previousGameRuntime, ...restDeployment } = plan.deployment;
+  const {
+    gameRuntime: _previousGameRuntime,
+    publicAdminPages: _previousPublicAdminPages,
+    ...restDeployment
+  } = plan.deployment;
+  const publicAdminPages = provisionedPublicAdminPagesOf(plan);
   plan = {
     ...plan,
     deployment: {
@@ -3899,6 +3906,7 @@ async function provisionFlow(
       provisionedPlanSha256: provisioned,
       provisionedBy: deps.version,
       ...(plan.gameServer !== undefined ? { gameRuntime: gameServerRuntimeOf(plan) } : {}),
+      ...(publicAdminPages.length > 0 ? { publicAdminPages } : {}),
     },
   };
 

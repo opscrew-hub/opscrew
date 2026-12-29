@@ -309,7 +309,10 @@ export function cloudLinuxGsmPlan(
       ...(startScript === undefined ? {} : { startScript }),
       ...(ports === undefined ? {} : { ports }),
       ...(ufwPublicPorts === undefined ? {} : { ufwPublicPorts }),
-      ...(adminEdgePorts.length > 0 ? { adminEdgePorts } : {}),
+      // Always pass `adminEdgePorts` (even when empty) so `planLinuxGsm` detects and removes stale
+      // `opscrew-admin-edge-<app>` ufw rules and `/srv/edge/sites/<app>.*` files after `public` is
+      // removed (B3), while omitting params on clean servers with none (SC-12002).
+      adminEdgePorts,
       ...(steamLogin ? { steamLogin: true } : {}),
       current,
     });
