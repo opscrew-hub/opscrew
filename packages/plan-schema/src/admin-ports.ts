@@ -451,6 +451,11 @@ export function checkAdminPorts(plan: AdminPortsPlanFields, ctx: z.RefinementCtx
           at("public"),
           'cannot be used on a bare-metal LinuxGSM game server in Cloudflare Tunnel mode (target.access "tunnel"): native games run on a server with a public address, not through a Cloudflare Tunnel; set target.access to "public" or remove public',
         );
+      } else if (usesServerTunnel && plan.dns.domain === undefined) {
+        issue(
+          at("public"),
+          'cannot be used in Cloudflare Tunnel mode (target.access "tunnel") without dns.domain: a tunnel needs a web domain for its routes and SSH hostname; set target.access to "public" or remove public',
+        );
       }
       const { dns } = plan;
       if (dns.provider !== "cloudflare" && dns.provider !== "none") {

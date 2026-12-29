@@ -2468,13 +2468,23 @@ function afterSwitch(plan: DeployPlan): string[] {
 }
 
 /**
+ * True when `plan` declares `adminPorts` now or previously provisioned `deployment.publicAdminPages`.
+ * Plans with neither keep rendered deploy scripts byte-identical (SC-12002), while plans that
+ * remove `public` (or even drop `adminPorts` after provisioning a public page) still run stale
+ * admin-page cleanup for `app-proxy` routes and OpenLiteSpeed `_admin_*.vhconf` files (L6, B3).
+ */
+function hasAdminPagesOrHistory(plan: DeployPlan): boolean {
+  return adminPortsOf(plan).length > 0 || (plan.deployment.publicAdminPages?.length ?? 0) > 0;
+}
+
+/**
  * Registers every Docker public admin page (`adminPorts[].public`, non-native) as its own
  * host-routed service on this app's `app-proxy` (kamal-proxy), and removes stale
  * `<app>-admin-*` routes (feature 120 wave 2, B1). Keeps every app and companion container
- * strictly off `opscrew-edge`. Empty when the plan has no `adminPorts` (SC-12002).
+ * strictly off `opscrew-edge`. Empty when the plan has no `adminPorts` or prior public pages (SC-12002).
  */
 function deployAdminPagesToProxy(plan: DeployPlan): string[] {
-  if (adminPortsOf(plan).length === 0) return [];
+  if (!hasAdminPagesOrHistory(plan)) return [];
   const dockerPages = publicAdminPortsOf(plan).filter((page) => !isNativeGamePage(plan, page));
   const app = plan.app.name;
   const wantedRoutes = dockerPages.map((page) => `${app}-admin-${page.name}`).join(" ");
@@ -3058,12 +3068,16 @@ function edgeCommands(plan: DeployPlan, o: EdgeFiles): string[] {
       "        _had_site=1",
       "      fi",
       "    done",
-      `    for _vh in ${EDGE}/sites/${app}_admin_*.vhconf; do`,
-      '      if [ -e "$_vh" ] || [ -L "$_vh" ]; then',
-      '        rm -f "$_vh"',
-      "        _had_site=1",
-      "      fi",
-      "    done",
+      ...(hasAdminPagesOrHistory(plan)
+        ? [
+            `    for _vh in ${EDGE}/sites/${app}_admin_*.vhconf; do`,
+            '      if [ -e "$_vh" ] || [ -L "$_vh" ]; then',
+            '        rm -f "$_vh"',
+            "        _had_site=1",
+            "      fi",
+            "    done",
+          ]
+        : []),
       `    if [ "$_had_site" -eq 1 ] && [ -f ${EDGE}/compose.yaml ]; then`,
       `      _proxy="$(sed -n 's/^${EDGE_PROXY_KEY}: //p' ${EDGE}/compose.yaml 2> /dev/null || true)"`,
       '      case "$_proxy" in',
@@ -3405,16 +3419,16 @@ function edgeCommands(plan: DeployPlan, o: EdgeFiles): string[] {
       ? [`  rmdir ${marker} 2> /dev/null || true`]
       : []),
     ...certificate,
-    ...(proxy === "openlitespeed"
-      ? [
-          `  for _vh in ${EDGE}/sites/${app}_admin_*.vhconf; do`,
-          '    [ -e "$_vh" ] || [ -L "$_vh" ] || continue',
-          `    case " ${adminOlsVhosts.map((v) => `${v}.vhconf`).join(" ")} " in *" $(basename "$_vh") "*) ;; *) rm -f "$_vh" ;; esac`,
-          "  done",
-        ]
-      : adminPortsOf(plan).length > 0
-        ? [`  rm -f ${EDGE}/sites/${app}_admin_*.vhconf`]
-        : []),
+    ...(hasAdminPagesOrHistory(plan)
+      ? proxy === "openlitespeed"
+        ? [
+            `  for _vh in ${EDGE}/sites/${app}_admin_*.vhconf; do`,
+            '    [ -e "$_vh" ] || [ -L "$_vh" ] || continue',
+            `    case " ${adminOlsVhosts.map((v) => `${v}.vhconf`).join(" ")} " in *" $(basename "$_vh") "*) ;; *) rm -f "$_vh" ;; esac`,
+            "  done",
+          ]
+        : [`  rm -f ${EDGE}/sites/${app}_admin_*.vhconf`]
+      : []),
     // Only now: a switch that failed above puts the previous proxy back with these files.
     `  rm -f ${replacedProxies(proxy)
       .map((p) => `${EDGE}/sites/${app}.${EDGE_PROXIES[p].site}`)
@@ -4242,7 +4256,7 @@ export function switchCommands(
 export function nativeEdgeCommands(plan: DeployPlan, edgeFiles: EdgeFiles): string[] {
   if (linuxGsmOf(plan) === undefined) return [];
   const hasPublic = hasPublicAdminPorts(plan);
-  if (!hasPublic && adminPortsOf(plan).length === 0) return [];
+  if (!hasPublic && !hasAdminPagesOrHistory(plan)) return [];
   const dockerPages = publicAdminPortsOf(plan).filter((page) => !isNativeGamePage(plan, page));
   return [
     ...SCRIPT_ROOTS,

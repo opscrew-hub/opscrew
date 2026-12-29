@@ -1585,14 +1585,6 @@ function checkGameServer(plan: DeployPlanFields, ctx: z.RefinementCtx): void {
         "cannot be used in a preview environment: bare-metal LinuxGSM runs on a persistent Linux server",
       );
     }
-    if (plan.target.provider === "own" && plan.target.access === "tunnel") {
-      ctx.addIssue({
-        code: "custom",
-        path: ["target", "access"],
-        message:
-          'cannot be "tunnel" when gameServer.runtime is "linuxgsm": bare-metal LinuxGSM game servers require a public address rather than a Cloudflare Tunnel; set target.access to "public" or choose a cloud server',
-      });
-    }
     if (plan.deploy.strategy !== "recreate") {
       ctx.addIssue({
         code: "custom",
@@ -3843,8 +3835,11 @@ const DeployPlanObjectSchema = DeployPlanFieldsSchema.superRefine((plan, ctx) =>
     plan.target.access === "tunnel" &&
     // A preview environment has its own refusal, as it has no domain.
     environment?.previews === undefined &&
-    // A native LinuxGSM game server has its own refusal for tunnel mode above.
-    linuxGsmOf(plan) === undefined &&
+    // A public admin page on a native game or no-web app has its own tunnel-mode refusal in checkAdminPorts.
+    !(
+      hasPublicAdminPorts(plan) &&
+      (linuxGsmOf(plan) !== undefined || plan.dns.domain === undefined)
+    ) &&
     // The zone is learned from Cloudflare at provision, before rendering (the renderer requires it).
     (plan.dns.provider !== "cloudflare" || plan.dns.domain === undefined)
   ) {

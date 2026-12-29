@@ -805,11 +805,6 @@ describe("public admin pages (feature 120, wave 2, FR-12008)", () => {
     });
     expect(issues).toContainEqual(
       expect.stringContaining(
-        'target.access: cannot be "tunnel" when gameServer.runtime is "linuxgsm"',
-      ),
-    );
-    expect(issues).toContainEqual(
-      expect.stringContaining(
         "adminPorts.0.public: cannot be used on a bare-metal LinuxGSM game server in Cloudflare Tunnel mode",
       ),
     );
