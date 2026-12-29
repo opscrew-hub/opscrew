@@ -543,4 +543,43 @@ describe("keptEdits: app.single (#623)", () => {
       ]);
     }
   });
+
+  it("keeps scaling.swarmAutoscale across design on Swarm targets and drops it on non-Swarm targets (L4)", () => {
+    const swarmAutoscale = {
+      app: "shop",
+      environment: "prod",
+      billing: "kept" as const,
+      monthlyBudgetCap: { amount: 50, currency: "EUR" as const },
+      web: {
+        minCopies: 2,
+        maxCopies: 5,
+        triggers: [{ metric: "cpu_percent" as const, scaleOutAbove: 75, scaleInBelow: 30 }],
+        allowScaleInRemoval: true,
+      },
+    };
+    const swarmFresh = DeployPlanSchema.parse({
+      ...testPlan(),
+      target: {
+        provider: "own",
+        mode: "vps-compose",
+        arch: "amd64",
+        access: "public",
+        swarm: true,
+      },
+    });
+    const swarmPrev = DeployPlanSchema.parse({
+      ...swarmFresh,
+      scaling: { swarmAutoscale },
+    });
+    const kept = keptEdits(swarmFresh, swarmPrev, swarmPrev);
+    expect(kept.plan.scaling?.swarmAutoscale).toEqual(swarmPrev.scaling?.swarmAutoscale);
+    expect(kept.lines.some((line) => line.includes("Kept scaling.swarmAutoscale"))).toBe(true);
+
+    const nonSwarmFresh = testPlan();
+    const dropped = keptEdits(nonSwarmFresh, swarmPrev, swarmPrev);
+    expect(dropped.plan.scaling?.swarmAutoscale).toBeUndefined();
+    expect(dropped.lines.some((line) => line.includes("Left out scaling.swarmAutoscale"))).toBe(
+      true,
+    );
+  });
 });

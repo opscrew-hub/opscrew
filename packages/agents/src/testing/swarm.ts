@@ -61,6 +61,16 @@ export class FakeSwarmManager {
   #looks = 0;
   /** What `docker service logs` answers for the task of a service, by the service's name. */
   readonly output = new Map<string, string>();
+  /** Simulated Own Swarm autoscaler state on the fake manager. */
+  autoscale: {
+    hasDropIn: boolean;
+    hasTimer: boolean;
+    hasHelper: boolean;
+    installedRecipeSha256?: string;
+    installedGateSha256?: string;
+  } = { hasDropIn: false, hasTimer: false, hasHelper: false };
+  /** Extra stack names reported alongside the app stack (e.g. previews or runners). */
+  extraStacks: { name: string; services: number }[] = [];
   /**
    * Called with the name of each stack file that was deployed, for what happens on the Swarm right
    * then; an answer is an error the deploy ends with all the same.
@@ -110,6 +120,43 @@ export class FakeSwarmManager {
     const script = command.replaceAll("'\\''", "'");
     const param = (name: string) => new RegExp(`^${name}='([^']*)'$`, "m").exec(script)?.[1] ?? "";
     const stack = "opscrew-shop";
+    if (script.includes("---SWARM---")) {
+      return [
+        "---SWARM---",
+        `active true cluster-11111111111111111 ${"a".repeat(25)}`,
+        "---FILES---",
+        `RECIPE_SHA=${this.autoscale.installedRecipeSha256 ?? ""}`,
+        `GATE_SHA=${this.autoscale.installedGateSha256 ?? ""}`,
+        `DROPIN=${this.autoscale.hasDropIn ? "1" : "0"}`,
+        `TIMER=${this.autoscale.hasTimer ? "1" : "0"}`,
+        `HELPER=${this.autoscale.hasHelper ? "1" : "0"}`,
+      ].join("\n");
+    }
+    if (script.includes("systemctl enable --now 'opscrew-swarm-autoscale@")) {
+      this.autoscale.hasDropIn = true;
+      this.autoscale.hasTimer = true;
+      this.autoscale.hasHelper = true;
+      const dropInText = Buffer.from(
+        /printf '%s' '([^']+)' \| base64 -d \| sudo tee '\/etc\/systemd\/system\/opscrew-swarm-autoscale@/.exec(
+          script,
+        )?.[1] ?? "",
+        "base64",
+      ).toString("utf8");
+      const shaMatch = /OPSCREW_RECIPE_SHA256=([0-9a-f]{64})/.exec(dropInText);
+      const gateShaMatch = /OPSCREW_GATE_SHA256=([0-9a-f]{64})/.exec(dropInText);
+      if (shaMatch?.[1]) this.autoscale.installedRecipeSha256 = shaMatch[1];
+      if (gateShaMatch?.[1]) this.autoscale.installedGateSha256 = gateShaMatch[1];
+      return "";
+    }
+    if (script.includes("systemctl disable --now 'opscrew-swarm-autoscale@")) {
+      this.autoscale = { hasDropIn: false, hasTimer: false, hasHelper: false };
+      return "";
+    }
+    if (script.includes("swarm-replicas")) {
+      return [...this.services]
+        .map(([name, { replicas }]) => `${stack}_${name} ${replicas.split("/")[1] ?? "1"}`)
+        .join("\n");
+    }
     if (script.includes("swarm-image-access")) return `${this.access}\n`;
     if (script.includes("id -u")) return "0\n";
     if (script.includes("swarm-write-file")) this.files.set(param("FILE"), input);
@@ -172,6 +219,7 @@ export class FakeSwarmManager {
       ...(this.services.size === 0
         ? []
         : [JSON.stringify({ Name: stack, Services: this.services.size })]),
+      ...this.extraStacks.map((s) => JSON.stringify({ Name: s.name, Services: s.services })),
       "---OPSCREW_SWARM_SERVICES---",
       ...[...this.services].map(([name, { replicas }]) =>
         JSON.stringify({ ID: name, Name: `${stack}_${name}`, Replicas: replicas, Ports: "" }),
@@ -180,26 +228,39 @@ export class FakeSwarmManager {
     ].join("\n");
   }
 
-  /** Each service with one task of its present settings. */
+  /** Each service with its running tasks of its present settings. */
   #state(stack: string): string {
     this.#looks += 1;
-    const lines = [...this.services].flatMap(([name, { env, update, ended, replicas }]) => [
-      `service ${JSON.stringify({
-        name: `${stack}_${name}`,
-        replicas: Number(replicas.split("/")[1]),
-        update: update ?? "",
-        run: env.OPSCREW_RUN ?? "",
-        release: env.OPSCREW_RELEASE ?? "",
-      })}`,
-      "spec now",
-      `task ${JSON.stringify({
-        id: taskId(this.restarting.has(name) ? `${name}${this.#looks}` : name),
-        state: ended?.state ?? "running",
-        exit: ended === undefined || ended.state === "running" ? null : ended.exit,
-        error: ended?.error ?? "",
-      })}`,
-      "made now",
-    ]);
+    const lines = [...this.services].flatMap(([name, { env, update, ended, replicas }]) => {
+      const desired = Number(replicas.split("/")[1]);
+      const taskCount = Math.max(1, Number.isFinite(desired) ? desired : 1);
+      const tasks = Array.from({ length: taskCount }, (_, i) => [
+        `task ${JSON.stringify({
+          id: taskId(
+            this.restarting.has(name)
+              ? `${name}${this.#looks}${i}`
+              : i === 0
+                ? name
+                : `${name}${i}`,
+          ),
+          state: ended?.state ?? "running",
+          exit: ended === undefined || ended.state === "running" ? null : ended.exit,
+          error: ended?.error ?? "",
+        })}`,
+        "made now",
+      ]).flat();
+      return [
+        `service ${JSON.stringify({
+          name: `${stack}_${name}`,
+          replicas: desired,
+          update: update ?? "",
+          run: env.OPSCREW_RUN ?? "",
+          release: env.OPSCREW_RELEASE ?? "",
+        })}`,
+        "spec now",
+        ...tasks,
+      ];
+    });
     return [...lines, "end"].join("\n");
   }
 
@@ -222,7 +283,7 @@ export class FakeSwarmManager {
           environment?: Record<string, string | null>;
           volumes?: (string | object)[];
           deploy: {
-            replicas: number;
+            replicas: number | string;
             restart_policy: { condition: string };
             labels?: Record<string, string>;
           };
@@ -238,7 +299,13 @@ export class FakeSwarmManager {
             : text.replaceAll(/\$\{(\w+)\}/g, (_, variable) => values.get(variable) ?? "");
         return value === undefined ? [] : [[key, value]];
       });
-      const { replicas, restart_policy, labels = {} } = deploy;
+      const { replicas: rawReplicas, restart_policy, labels = {} } = deploy;
+      const replicas =
+        typeof rawReplicas === "string"
+          ? Number(
+              rawReplicas.replaceAll(/\$\{(\w+)\}/g, (_, variable) => values.get(variable) ?? "1"),
+            )
+          : rawReplicas;
       const once = restart_policy.condition === "none";
       const idle = Object.fromEntries(env).OPSCREW_RELEASE === "skip";
       const complete = { state: "complete", exit: 0 };

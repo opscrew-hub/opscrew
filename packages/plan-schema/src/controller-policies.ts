@@ -1,9 +1,11 @@
 /**
- * Policy input schemas for bounded autoscaling and one-time crash-loop rollback (Feature 058).
+ * Policy input schemas for bounded autoscaling and one-time crash-loop rollback (Feature 058)
+ * and bounded Docker Swarm autoscaling (Feature 113, ADR 0042 Swarm amendment).
  *
- * Both `CrashLoopRollbackPolicySchema` (`scaling.crashLoopRollback`) and `AutoscalePolicySchema`
- * (`scaling.autoscale`) are attached to `DeployPlanSchema` alongside their host-plan installers
- * (ADR 0042 D12).
+ * `CrashLoopRollbackPolicySchema` (`scaling.crashLoopRollback`), `AutoscalePolicySchema`
+ * (`scaling.autoscale`), `WorkerAutoscalePolicySchema` (`scaling.workerAutoscale`), and
+ * `SwarmAutoscalePolicySchema` (`scaling.swarmAutoscale`) are attached to `DeployPlanSchema`
+ * alongside their installers (ADR 0042 D12).
  */
 import { listText } from "@opscrew/core";
 import { z } from "zod";
@@ -419,6 +421,260 @@ export function workerAutoscaleIssues(
   return issues;
 }
 
+/** Web replica autoscaling bounds on a Docker Swarm (Feature 113, ADR 0042 Swarm amendment). */
+export const SwarmWebAutoscaleSchema = z
+  .strictObject({
+    minCopies: z.number().int().min(1).max(50),
+    maxCopies: z.number().int().min(2).max(50),
+    cooldownSeconds: z
+      .number()
+      .int()
+      .min(60)
+      .max(86_400)
+      .default(DEFAULT_AUTOSCALE_COOLDOWN_SECONDS),
+    triggers: z
+      .array(MetricTriggerSchema)
+      .min(1)
+      .max(5)
+      .refine((ts) => new Set(ts.map((t) => t.metric)).size === ts.length, {
+        message: "triggers must not repeat the same metric",
+      }),
+    allowScaleInRemoval: z.boolean().default(false),
+  })
+  .refine((w) => w.maxCopies > w.minCopies, {
+    path: ["maxCopies"],
+    message: "maxCopies must be greater than minCopies",
+  });
+export type SwarmWebAutoscale = z.infer<typeof SwarmWebAutoscaleSchema>;
+export type SwarmWebAutoscaleInput = z.input<typeof SwarmWebAutoscaleSchema>;
+
+/** Worker replica autoscaling bounds on a Docker Swarm (Feature 113, ADR 0042 Swarm amendment). */
+export const SwarmWorkerAutoscaleSchema = z
+  .strictObject({
+    /** `processes.workers[].name`; single-instance workers, `release`, and `cron` are refused. */
+    worker: z
+      .string()
+      .regex(/^[a-z][a-z0-9-]*$/, { message: "must be the name of one of processes.workers" }),
+    /** 0..50; 0 allows scaling to zero when the queue is empty. */
+    minCopies: z.number().int().min(0).max(50).default(1),
+    maxCopies: z.number().int().min(1).max(50),
+    cooldownSeconds: z
+      .number()
+      .int()
+      .min(60)
+      .max(86_400)
+      .default(DEFAULT_AUTOSCALE_COOLDOWN_SECONDS),
+    backlog: WorkerBacklogSchema,
+    allowScaleInRemoval: z.boolean().default(false),
+  })
+  .refine((w) => w.maxCopies > w.minCopies, {
+    path: ["maxCopies"],
+    message: "maxCopies must be greater than minCopies",
+  });
+export type SwarmWorkerAutoscale = z.infer<typeof SwarmWorkerAutoscaleSchema>;
+export type SwarmWorkerAutoscaleInput = z.input<typeof SwarmWorkerAutoscaleSchema>;
+
+/**
+ * Policy input for bounded Docker Swarm autoscaling (`scaling.swarmAutoscale`, Feature 113,
+ * ADR 0042 Swarm amendment). Scales `deploy.replicas` on `app` and/or named `processes.workers`
+ * services on an existing Swarm (`billing: "kept"` only; adding Swarm nodes is out of scope).
+ */
+export const SwarmAutoscalePolicySchema = z
+  .strictObject({
+    app: AppNameSchema,
+    environment: EnvironmentNameSchema,
+    billing: z
+      .literal("kept", {
+        error:
+          'Swarm autoscaling only supports billing: "kept" (containers scale on existing Swarm nodes)',
+      })
+      .default("kept"),
+    monthlyBudgetCap: BudgetAmountSchema,
+    web: SwarmWebAutoscaleSchema.optional(),
+    workers: z
+      .array(SwarmWorkerAutoscaleSchema)
+      .min(1, "must name at least one worker to scale; omit workers to scale web only")
+      .max(10)
+      .refine((ws) => new Set(ws.map((w) => w.worker)).size === ws.length, {
+        message: "must not name a worker twice: keep one entry per worker",
+      })
+      .optional(),
+  })
+  .refine((p) => p.web !== undefined || (p.workers !== undefined && p.workers.length > 0), {
+    path: ["web"],
+    message: "must configure at least one of web or workers",
+  });
+export type SwarmAutoscalePolicy = z.infer<typeof SwarmAutoscalePolicySchema>;
+export type SwarmAutoscalePolicyInput = z.input<typeof SwarmAutoscalePolicySchema>;
+
+/** A refusal of `scaling.swarmAutoscale`, with its path under that field. */
+export interface SwarmAutoscaleIssue {
+  path: (string | number)[];
+  message: string;
+}
+
+/**
+ * Checks `scaling.swarmAutoscale` against the plan it is in (Feature 113, ADR 0042 Swarm
+ * amendment): Swarm target required, `app`/`environment` match, and single-instance / `recreate` /
+ * local-volume / `mode: host` services refused.
+ */
+export function swarmAutoscaleIssues(
+  policy: SwarmAutoscalePolicy,
+  plan: Pick<DeployPlan, "app" | "storage"> &
+    Partial<Pick<DeployPlan, "environment" | "processes" | "gameServer">> & {
+      readonly deploy: { readonly strategy: string };
+      readonly target: { readonly provider: string; readonly swarm?: true | undefined };
+    },
+): SwarmAutoscaleIssue[] {
+  const issues: SwarmAutoscaleIssue[] = [];
+  const issue = (path: (string | number)[], message: string) => issues.push({ path, message });
+  const isSwarm = plan.target.swarm === true;
+  if (!isSwarm) {
+    issue(
+      [],
+      `is only for a Docker Swarm target (target.swarm: true), not "${plan.target.provider}": remove scaling.swarmAutoscale or use scaling.autoscale on servers`,
+    );
+    return issues;
+  }
+  const planEnv = plan.environment?.name ?? "prod";
+  if (policy.app !== plan.app.name) {
+    issue(["app"], `("${policy.app}") does not match the plan's app ("${plan.app.name}")`);
+  }
+  if (policy.environment !== planEnv) {
+    issue(
+      ["environment"],
+      `("${policy.environment}") does not match the plan's environment ("${planEnv}")`,
+    );
+  }
+  const hasSqlite = plan.storage?.sqlite !== undefined;
+  const hasFiles = plan.storage?.files !== undefined;
+  const hasLocalVolumes = storageVolumesOf(plan).length > 0;
+  const isRecreate = plan.deploy.strategy === "recreate";
+
+  if (policy.web !== undefined) {
+    if (hasSqlite) {
+      issue(
+        ["web"],
+        "cannot autoscale web copies with local SQLite storage (storage.sqlite): move data to a database service such as PostgreSQL",
+      );
+    }
+    if (hasFiles) {
+      issue(
+        ["web"],
+        "cannot autoscale web copies with a local kept folder (storage.files): keep files in object storage",
+      );
+    }
+    if (hasLocalVolumes) {
+      issue(
+        ["web"],
+        "cannot autoscale web copies with local persistent volumes (storage.volumes): keep files in object storage",
+      );
+    }
+    if (plan.app.single === true) {
+      issue(["web"], "cannot autoscale web copies when app.single is true");
+    }
+    if (plan.gameServer !== undefined) {
+      issue(
+        ["web"],
+        "cannot autoscale web copies for a game server (gameServer): its world lives in one process",
+      );
+    }
+    if (plan.gameServer === undefined && plan.app.healthCheck !== undefined) {
+      issue(
+        ["web"],
+        "cannot autoscale web copies when the app has no web process (app.healthCheck)",
+      );
+    }
+    if (
+      plan.gameServer === undefined &&
+      (plan.app.publicPorts ?? []).some((p) => (p.publishMode ?? "host") === "host")
+    ) {
+      issue(
+        ["web"],
+        'cannot autoscale web copies when app.publicPorts uses publishMode "host": two copies cannot bind the same host port on one node; set publishMode to "ingress" or remove web autoscaling',
+      );
+    }
+    if (isRecreate) {
+      issue(
+        ["web"],
+        'cannot autoscale web copies with deploy.strategy "recreate": set deploy.strategy to "rolling"',
+      );
+    }
+  }
+
+  if (policy.workers !== undefined) {
+    const workers = plan.processes?.workers ?? [];
+    const cron = plan.processes?.cron ?? [];
+    if (plan.gameServer !== undefined) {
+      issue(
+        ["workers"],
+        "cannot autoscale workers for a game server (gameServer): its world lives in one process",
+      );
+    }
+    if (hasSqlite) {
+      issue(
+        ["workers"],
+        "cannot autoscale workers with local SQLite storage (storage.sqlite): move data to a database service such as PostgreSQL",
+      );
+    }
+    if (hasFiles) {
+      issue(
+        ["workers"],
+        "cannot autoscale workers with a local kept folder (storage.files): keep files in object storage",
+      );
+    }
+    if (hasLocalVolumes) {
+      issue(
+        ["workers"],
+        "cannot autoscale workers with local persistent volumes (storage.volumes): keep files in object storage",
+      );
+    }
+    if (isRecreate) {
+      issue(
+        ["workers"],
+        'cannot autoscale workers with deploy.strategy "recreate": set deploy.strategy to "rolling"',
+      );
+    }
+    for (const [i, entry] of policy.workers.entries()) {
+      const worker = workers.find((w) => w.name === entry.worker);
+      if (worker === undefined) {
+        if (entry.worker === "release") {
+          issue(
+            ["workers", i, "worker"],
+            'can\'t be "release": the release command runs once per deploy; name one of processes.workers',
+          );
+        } else if (cron.some((job) => job.name === entry.worker) || entry.worker === "cron") {
+          issue(
+            ["workers", i, "worker"],
+            `can't be cron ("${entry.worker}"): a second copy would run every job twice; name one of processes.workers`,
+          );
+        } else {
+          const names = workers.map((w) => w.name).join(", ");
+          issue(
+            ["workers", i, "worker"],
+            `names no worker of the plan: "${entry.worker}"; ${names === "" ? "add it to processes.workers first" : `use one of ${names}`}`,
+          );
+        }
+        continue;
+      }
+      if (worker.single) {
+        issue(
+          ["workers", i, "worker"],
+          `can't be "${worker.name}": it is single, a scheduler that must run exactly once; remove this entry`,
+        );
+        continue;
+      }
+      if (!worker.enabled) {
+        issue(
+          ["workers", i, "worker"],
+          `can't be "${worker.name}": it is turned off (enabled: false); turn it on or remove this entry`,
+        );
+      }
+    }
+  }
+  return issues;
+}
+
 /** Policy input for the one-time crash-loop auto-rollback evaluator (ADR 0042 D7). */
 export const CrashLoopRollbackPolicySchema = z.strictObject({
   app: AppNameSchema,
@@ -526,6 +782,8 @@ export interface ControllerInstallFacts {
   autoscale?: AutoscalePolicyInput;
   /** Worker scaling being installed with (or without) the web copies' (feature 100). */
   workerAutoscale?: WorkerAutoscalePolicyInput;
+  /** Swarm autoscaling policy being installed on a Docker Swarm target (feature 113). */
+  swarmAutoscale?: SwarmAutoscalePolicyInput;
   /**
    * Monthly cost of each scaled worker's copy servers in the cap's currency, checked against its
    * `monthlyShare` (0 for own servers already paid for). A worker left out has no known price.
@@ -637,25 +895,105 @@ export function controllerInstallIssues(
     | "observability"
     | "scaling"
   > &
-    Partial<Pick<DeployPlan, "processes" | "gameServer" | "companions" | "network">>,
+    Partial<Pick<DeployPlan, "deploy" | "processes" | "gameServer" | "companions" | "network">>,
   facts: ControllerInstallFacts,
 ): string[] {
   if (
     facts.autoscale === undefined &&
     facts.crashLoop === undefined &&
-    facts.workerAutoscale === undefined
+    facts.workerAutoscale === undefined &&
+    facts.swarmAutoscale === undefined
   ) {
-    return ["Specify at least one controller policy (autoscale or crashLoop) to check."];
+    return [
+      "Specify at least one controller policy (autoscale, workerAutoscale, swarmAutoscale, or crashLoop) to check.",
+    ];
   }
 
   const issues: string[] = [];
+  const isSwarm = "swarm" in plan.target && plan.target.swarm === true;
   const isServer = onOneServer(plan.target.provider);
   const isHomeServer = plan.target.provider === "own" && plan.target.home !== undefined;
   const isSharedServer = plan.target.provider === "own" && plan.target.shares !== undefined;
   const planEnv = plan.environment?.name ?? "prod";
+  const hasServerControllers =
+    facts.autoscale !== undefined ||
+    facts.workerAutoscale !== undefined ||
+    facts.crashLoop !== undefined;
 
-  // D4: target kind
-  if (!isServer) {
+  // ADR 0042 Swarm amendment (2026-12-28): Swarm autoscaling on Own Swarm or Portainer Swarm.
+  if (facts.swarmAutoscale !== undefined) {
+    if (!isSwarm) {
+      issues.push(
+        `Swarm autoscaling only runs on a Docker Swarm target (target.swarm: true), not ${plan.target.provider}.`,
+      );
+    }
+    if (plan.environment?.previews !== undefined) {
+      issues.push("Autonomous controllers cannot be installed in a preview environment.");
+    }
+    if (
+      typeof facts.sharedWithPreviews !== "boolean" ||
+      typeof facts.otherAppRunner !== "boolean"
+    ) {
+      const missing: string[] = [];
+      if (typeof facts.sharedWithPreviews !== "boolean") missing.push("sharedWithPreviews");
+      if (typeof facts.otherAppRunner !== "boolean") missing.push("otherAppRunner");
+      issues.push(
+        `Inspect the Swarm manager first: missing isolation facts (${missing.join(", ")}).`,
+      );
+    } else {
+      // Per ADR 0042 Swarm amendment point 7 (founder Option B, 2026-12-28), other stacks on the
+      // Swarm (`otherApps`) are allowed with plain disclosure, while PR previews and another app's
+      // deploy runner on the manager remain refused.
+      if (facts.sharedWithPreviews) {
+        issues.push(
+          "Cannot install a Swarm autoscaler on a manager shared with pull-request previews.",
+        );
+      }
+      if (facts.otherAppRunner) {
+        issues.push(
+          "Cannot install a Swarm autoscaler on a manager running another app's deploy runner.",
+        );
+      }
+    }
+    if (typeof facts.hasAlertPath !== "boolean") {
+      issues.push(
+        "Inspect the Swarm manager first: missing alert path verification (hasAlertPath).",
+      );
+    } else if (!facts.hasAlertPath) {
+      issues.push(
+        "An alert path (scheduled check or uptime reports) is required before installing a Swarm autoscaler.",
+      );
+    }
+    const parsedSwarm = SwarmAutoscalePolicySchema.safeParse(facts.swarmAutoscale);
+    if (!parsedSwarm.success) {
+      issues.push(
+        ...parsedSwarm.error.issues.map(
+          (i) => `scaling.swarmAutoscale.${i.path.join(".") || "policy"}: ${i.message}`,
+        ),
+      );
+    } else {
+      const policy = parsedSwarm.data;
+      if (isSwarm) {
+        issues.push(
+          ...swarmAutoscaleIssues(policy, {
+            ...plan,
+            deploy: plan.deploy ?? { strategy: "rolling" },
+          }).map((i) => `${["scaling.swarmAutoscale", ...i.path].join(".")} ${i.message}`),
+        );
+      }
+      issues.push(...fullPoolCostIssues(policy.monthlyBudgetCap, facts.fullPoolMonthlyCost));
+    }
+    if (!hasServerControllers) {
+      return issues;
+    }
+  }
+
+  // D4: target kind (Compose server controllers)
+  if (isSwarm) {
+    issues.push(
+      "Compose server scaling controllers do not run on a Docker Swarm target; use scaling.swarmAutoscale instead.",
+    );
+  } else if (!isServer) {
     issues.push(
       `Autonomous scaling controllers only run on a cloud server OpsCrew created or your own Linux server (not ${plan.target.provider}).`,
     );

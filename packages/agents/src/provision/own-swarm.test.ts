@@ -37,7 +37,11 @@ import { fakeCloudflare, fakeSharedCloudflare } from "../testing";
 import { writeAppValues } from "../values/record";
 import { verifyOwnSwarmStack } from "../verify/own-swarm";
 import { followingPlans } from "./more-plans";
-import { ownSwarmNextVersion, provisionOwnSwarm as provisionForReal } from "./own-swarm";
+import {
+  ownSwarmNextVersion,
+  provisionOwnSwarm as provisionForReal,
+  resolveOwnSwarmAutoscaleReplicas,
+} from "./own-swarm";
 import type { OwnSwarmRepository } from "./own-swarm-repository";
 import type { ProvisionOptions } from "./types";
 
@@ -596,6 +600,7 @@ describe("own Swarm lifecycle: interview, design, provision, verify, drift, dest
     ).rejects.toMatchObject({
       code: "PHASE_PRECONDITION",
       message: expect.stringContaining("security.sshAllowedCidrs"),
+      hint: expect.stringContaining("remove security.sshAllowedCidrs"),
     });
     expect(calls).toEqual([]);
   });
@@ -2388,5 +2393,76 @@ describe("own Swarm lifecycle: interview, design, provision, verify, drift, dest
       }),
     ).rejects.toThrow(/missing required value \(GRAFANA_API_KEY\)/);
     expect(mutatingCalls).toHaveLength(0);
+  });
+
+  it("preserves and clamps live Swarm replica counts for Own Swarm autoscaled deploys (T11322)", async () => {
+    const base = await makeOwnSwarmPlan();
+    const scaled = DeployPlanSchema.parse({
+      ...base,
+      storage: undefined,
+      deploy: { ...base.deploy, strategy: "rolling" },
+      processes: {
+        workers: [
+          {
+            name: "jobs",
+            command: "node worker.js",
+            count: 1,
+            enabled: true,
+            source: "user",
+            stopGraceSeconds: 30,
+          },
+        ],
+        cron: [],
+      },
+      scaling: {
+        swarmAutoscale: {
+          app: base.app.name,
+          environment: "prod",
+          billing: "kept",
+          monthlyBudgetCap: { amount: 50, currency: "EUR" },
+          web: {
+            minCopies: 2,
+            maxCopies: 6,
+            triggers: [{ metric: "cpu_percent", scaleOutAbove: 75, scaleInBelow: 30 }],
+            allowScaleInRemoval: true,
+          },
+          workers: [
+            {
+              worker: "jobs",
+              minCopies: 1,
+              maxCopies: 4,
+              backlog: {
+                command: "node queue.js",
+                unit: "jobs",
+                scaleOutAbove: 10,
+                scaleInBelow: 2,
+              },
+              allowScaleInRemoval: true,
+            },
+          ],
+        },
+      },
+    });
+
+    // First deploy (no live services) -> defaults to minCopies
+    const first = resolveOwnSwarmAutoscaleReplicas(scaled, {});
+    expect(first.env).toEqual({
+      OPSCREW_APP_REPLICAS: "2",
+      OPSCREW_WORKER_JOBS_REPLICAS: "1",
+    });
+
+    // Live counts inside bounds -> preserved verbatim
+    const live = resolveOwnSwarmAutoscaleReplicas(scaled, { app: 4, jobs: 3 });
+    expect(live.env).toEqual({
+      OPSCREW_APP_REPLICAS: "4",
+      OPSCREW_WORKER_JOBS_REPLICAS: "3",
+    });
+
+    // Out-of-bounds live counts -> clamped to [minCopies, maxCopies]
+    const clamped = resolveOwnSwarmAutoscaleReplicas(scaled, { app: 10, jobs: 0 });
+    expect(clamped.env).toEqual({
+      OPSCREW_APP_REPLICAS: "6",
+      OPSCREW_WORKER_JOBS_REPLICAS: "1",
+    });
   });
 });

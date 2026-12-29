@@ -16,7 +16,7 @@ import {
 import { webProcessOf } from "./health-check";
 import { MAIL_SERVER_PORTS } from "./mail-server";
 import { AppNameSchema } from "./names";
-import { targetName } from "./placement";
+import { isSwarmAutoscaleOnly, targetName } from "./placement";
 
 /** Transport protocol for a public port outside the web edge. */
 export const PublicPortProtocolSchema = z.enum(["tcp", "udp"]);
@@ -430,10 +430,13 @@ export function checkPublicPorts(plan: PublicPortsPlanFields, ctx: z.RefinementC
     );
   }
   if (plan.scaling !== undefined) {
-    issue(
-      ["scaling"],
-      "is refused when app.publicPorts is set: scaling and canary rollouts run multiple copies on the same host ports; remove scaling, or remove app.publicPorts",
-    );
+    // On Swarm, scaling.swarmAutoscale checks mode: host ports itself (mode: ingress is allowed).
+    if (!isSwarmAutoscaleOnly(plan)) {
+      issue(
+        ["scaling"],
+        "is refused when app.publicPorts is set: scaling and canary rollouts run multiple copies on the same host ports; remove scaling, or remove app.publicPorts",
+      );
+    }
   }
   if (plan.environment?.previews !== undefined) {
     issue(

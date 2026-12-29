@@ -1,10 +1,13 @@
 import {
+  inspectSwarmAutoscaleHost,
   inspectSwarmHost,
   planSwarmDeploy,
   swarmServiceVersions,
   swarmStackName,
 } from "@opscrew/connector-ssh-host";
+import { SWARM_GATE_SHA256 } from "@opscrew/controllers";
 import { listText } from "@opscrew/core";
+import { renderSwarmScalerRecipe } from "@opscrew/iac-templates";
 import type { DeployPlan } from "@opscrew/plan-schema";
 import type { PhaseDeps } from "../context";
 import {
@@ -145,6 +148,50 @@ export async function ownSwarmDrift(
       notes.push(
         `Swarm cluster has ${facts.managers} managers; stateful services remain pinned to node ${facts.nodeId ?? "unknown"}.`,
       );
+    }
+    // B4: check Own Swarm autoscaler installation / recipe drift or stale leftover units.
+    const hostAutoscale = await inspectSwarmAutoscaleHost(session.remote, plan.app.name);
+    if (plan.scaling?.swarmAutoscale !== undefined) {
+      const expectedRecipe = renderSwarmScalerRecipe(plan, {
+        billing: "kept",
+        monthlyTotal: plan.cost.monthly.amount,
+        currency: plan.scaling.swarmAutoscale.monthlyBudgetCap.currency,
+      });
+      if (!hostAutoscale.hasTimer || !hostAutoscale.hasDropIn || !hostAutoscale.hasHelper) {
+        differences.push({
+          area: "app",
+          title: `Swarm autoscaler (opscrew-swarm-autoscale@${plan.app.name})`,
+          detail:
+            "The Own Swarm autoscaler timer, drop-in, or helper script is missing or disabled on the manager. Run `opscrew provision` to install it.",
+          restoredByProvision: true,
+        });
+      } else if (hostAutoscale.installedRecipeSha256 !== expectedRecipe.recipeSha256) {
+        differences.push({
+          area: "app",
+          title: `Swarm autoscaler recipe (opscrew-swarm-autoscale@${plan.app.name})`,
+          detail: `Installed recipe SHA-256 (${hostAutoscale.installedRecipeSha256 ?? "missing"}) does not match the current plan (${expectedRecipe.recipeSha256}). Run \`opscrew provision\` to update it.`,
+          restoredByProvision: true,
+        });
+      } else if (hostAutoscale.installedGateSha256 !== SWARM_GATE_SHA256) {
+        differences.push({
+          area: "app",
+          title: `Swarm autoscaler gate script (opscrew-swarm-autoscale@${plan.app.name})`,
+          detail: `Installed gate script SHA-256 (${hostAutoscale.installedGateSha256 ?? "missing"}) does not match the current OpsCrew runtime (${SWARM_GATE_SHA256}). Run \`opscrew provision\` to update it.`,
+          restoredByProvision: true,
+        });
+      }
+    } else if (
+      hostAutoscale.hasTimer ||
+      hostAutoscale.hasDropIn ||
+      hostAutoscale.installedRecipeSha256 !== undefined
+    ) {
+      differences.push({
+        area: "app",
+        title: `Swarm autoscaler (opscrew-swarm-autoscale@${plan.app.name})`,
+        detail:
+          "An Own Swarm autoscaler timer or recipe is still installed on the manager even though scaling.swarmAutoscale was removed from plan.yaml. Run `opscrew provision` to remove it.",
+        restoredByProvision: true,
+      });
     }
     if (facts.nodeId !== undefined) {
       const { rendered, configFiles, ports } = ownSwarmStack(plan, {}, facts.nodeId, pin?.image);

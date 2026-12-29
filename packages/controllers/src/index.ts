@@ -19,6 +19,17 @@ export {
   MetricTriggerSchema,
   type PinnedReleaseDigest,
   PinnedReleaseDigestSchema,
+  type SwarmAutoscaleIssue,
+  type SwarmAutoscalePolicy,
+  type SwarmAutoscalePolicyInput,
+  SwarmAutoscalePolicySchema,
+  type SwarmWebAutoscale,
+  type SwarmWebAutoscaleInput,
+  SwarmWebAutoscaleSchema,
+  type SwarmWorkerAutoscale,
+  type SwarmWorkerAutoscaleInput,
+  SwarmWorkerAutoscaleSchema,
+  swarmAutoscaleIssues,
   type WorkerAutoscalePolicy,
   WorkerAutoscalePolicySchema,
 } from "@opscrew/plan-schema";
@@ -61,6 +72,7 @@ export {
 } from "./decision";
 export { CONTROLLER_DECISION_SCRIPT, CONTROLLER_DECISION_SHA256 } from "./generated/bundle";
 export { POOL_SCRIPT, POOL_SHA256 } from "./generated/pool-bundle";
+export { SWARM_GATE_SCRIPT, SWARM_GATE_SHA256 } from "./generated/swarm-gate-bundle";
 export { CONTROLLER_DECISION_VERSION } from "./generated/version";
 export {
   bootIdOf,
@@ -74,6 +86,46 @@ export {
   parsePoolSlots,
   parsePoolWanted,
 } from "./pool";
+export {
+  evaluateSwarmAutoscaleDecision,
+  type SwarmAutoscaleObservations,
+  SwarmAutoscaleObservationsSchema,
+  type SwarmAutoscalePricing,
+  SwarmAutoscalePricingSchema,
+  type SwarmAutoscaleRunDecision,
+  type SwarmAutoscaleState,
+  type SwarmAutoscaleStateInput,
+  SwarmAutoscaleStateSchema,
+  type SwarmServiceDecision,
+  type SwarmServiceState,
+  type SwarmServiceStateInput,
+  SwarmServiceStateSchema,
+} from "./swarm-autoscale";
+export {
+  applySwarmReplicaChange,
+  buildSwarmBacklogContainerSpec,
+  parseSwarmBacklogResult,
+  runSwarmBacklogProbe,
+  runSwarmScaleGateTick,
+  SWARM_BACKLOG_MAX_STDOUT_BYTES,
+  SWARM_GATE_LEASE_MS,
+  SWARM_STACK_NAMESPACE_LABEL,
+  type SwarmActionLogEntry,
+  type SwarmBacklogContainerSpec,
+  type SwarmBacklogExecResult,
+  type SwarmDockerApi,
+  type SwarmGateLock,
+  type SwarmGatePersistedState,
+  type SwarmGateStore,
+  type SwarmScaleGateMutationResult,
+  type SwarmScaleGateTickResult,
+  type SwarmScalerRecipe,
+  SwarmScalerRecipeSchema,
+  type SwarmServiceInspect,
+  type SwarmServiceUpdateResult,
+  swarmRecipeServiceBounds,
+  verifySwarmScalerRecipe,
+} from "./swarm-gate";
 export {
   evaluateWorkersRun,
   type ScalingRunDecision,

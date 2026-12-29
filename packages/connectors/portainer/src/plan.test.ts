@@ -12,7 +12,7 @@ import {
   world,
 } from "./__fixtures__/scenario";
 import type { PortainerFacts } from "./facts";
-import type { DeployBranch } from "./names";
+import { type DeployBranch, SWARM_SCALER_MANAGED_MARKER, swarmScalerStackName } from "./names";
 import {
   applySwarmAddonStack,
   applySwarmScheduleStack,
@@ -22,6 +22,7 @@ import {
   planStacks,
   planStackTeardown,
   planSwarmAddonStack,
+  planSwarmScalerStack,
   planSwarmScheduleStack,
   type StackPlan,
   StackPlanSchema,
@@ -1585,5 +1586,163 @@ describe("planSwarmAddonStack & applySwarmAddonStack (Feature 113, T11313, FR-11
     expect(updated).toEqual([
       { id: 99, env: [{ name: "OPSCREW_GRAFANA_PASSWORD", value: "real-secret-value" }] },
     ]);
+  });
+});
+
+describe("planSwarmScalerStack (Feature 113, T11323)", () => {
+  const VALID_COMPOSE = [
+    SWARM_SCALER_MANAGED_MARKER,
+    'version: "3.8"',
+    "services:",
+    "  scale-gate:",
+    "    image: node:24-alpine",
+    "    read_only: true",
+    "    cap_drop:",
+    "      - ALL",
+    "    deploy:",
+    "      placement:",
+    "        constraints:",
+    "          - node.id == a1b2c3d4e5f6g7h8i9j0k1l2m",
+    "          - node.role == manager",
+    "networks:",
+    "  scaler_internal:",
+    "    driver: overlay",
+    "    internal: true",
+  ].join("\n");
+  const RECIPE_SHA = "a".repeat(64);
+
+  it("plans a separate static non-Git stack opscrew-<app>-scaler binding immutable Swarm config hashes into stackPlanHash", () => {
+    const plan = planSwarmScalerStack(
+      { stacks: [] },
+      {
+        app: "shop",
+        environment: "prod",
+        environmentId: 3,
+        swarmId: "swarm-1",
+        action: "install",
+        allowScaleInRemoval: true,
+        compose: VALID_COMPOSE,
+        recipeSha256: RECIPE_SHA,
+        configs: [{ name: "opscrew-shop-scaler-recipe-aaaaaaaaaaaa", sha256: RECIPE_SHA }],
+      },
+    );
+
+    expect(plan.purpose).toBe("scaler");
+    expect(plan.changes[0]).toMatchObject({
+      id: "scaler-stack",
+      state: "change",
+      params: {
+        action: "create",
+        name: swarmScalerStackName("shop"),
+        confirmPhrase: "shop-prod",
+        allowScaleInRemoval: true,
+        requiresAllowDestroy: true,
+        recipeSha256: RECIPE_SHA,
+      },
+    });
+
+    // Changing recipeSha256 changes stackPlanHash
+    const changed = planSwarmScalerStack(
+      { stacks: [] },
+      {
+        app: "shop",
+        environment: "prod",
+        environmentId: 3,
+        swarmId: "swarm-1",
+        action: "install",
+        allowScaleInRemoval: true,
+        compose: VALID_COMPOSE,
+        recipeSha256: "b".repeat(64),
+        configs: [{ name: "opscrew-shop-scaler-recipe-bbbbbbbbbbbb", sha256: "b".repeat(64) }],
+      },
+    );
+    expect(stackPlanHash(changed)).not.toBe(stackPlanHash(plan));
+  });
+
+  it("refuses PORTAINER_API_KEY, published ports, missing hardening, and unmanaged stack collisions", () => {
+    expect(() =>
+      planSwarmScalerStack(
+        { stacks: [] },
+        {
+          app: "shop",
+          environment: "prod",
+          environmentId: 3,
+          swarmId: "swarm-1",
+          action: "install",
+          compose: `${VALID_COMPOSE}\n    environment:\n      PORTAINER_API_KEY: bad\n`,
+          recipeSha256: RECIPE_SHA,
+        },
+      ),
+    ).toThrow(/PORTAINER_API_KEY/);
+
+    expect(() =>
+      planSwarmScalerStack(
+        { stacks: [] },
+        {
+          app: "shop",
+          environment: "prod",
+          environmentId: 3,
+          swarmId: "swarm-1",
+          action: "install",
+          compose: `${VALID_COMPOSE}\n    ports:\n      - "8080:8080"\n`,
+          recipeSha256: RECIPE_SHA,
+        },
+      ),
+    ).toThrow(/zero ports/);
+
+    const blocked = planSwarmScalerStack(
+      {
+        stacks: [{ id: 91, name: "opscrew-shop-scaler" }],
+        existingCompose: 'version: "3.8"\nservices:\n  user:\n    image: alpine\n',
+      },
+      {
+        app: "shop",
+        environment: "prod",
+        environmentId: 3,
+        swarmId: "swarm-1",
+        action: "install",
+        compose: VALID_COMPOSE,
+        recipeSha256: RECIPE_SHA,
+      },
+    );
+    expect(blocked.changes[0]?.state).toBe("blocked");
+
+    // L2: missing existingCompose on an existing stack also blocks instead of overwriting
+    const blockedUnread = planSwarmScalerStack(
+      {
+        stacks: [{ id: 91, name: "opscrew-shop-scaler" }],
+      },
+      {
+        app: "shop",
+        environment: "prod",
+        environmentId: 3,
+        swarmId: "swarm-1",
+        action: "install",
+        compose: VALID_COMPOSE,
+        recipeSha256: RECIPE_SHA,
+      },
+    );
+    expect(blockedUnread.changes[0]?.state).toBe("blocked");
+
+    // L2: unchanged compose returns in-place / noop (no delete+recreate churn)
+    const unchanged = planSwarmScalerStack(
+      {
+        stacks: [{ id: 91, name: "opscrew-shop-scaler" }],
+        existingCompose: VALID_COMPOSE,
+      },
+      {
+        app: "shop",
+        environment: "prod",
+        environmentId: 3,
+        swarmId: "swarm-1",
+        action: "install",
+        compose: VALID_COMPOSE,
+        recipeSha256: RECIPE_SHA,
+      },
+    );
+    expect(unchanged.changes[0]).toMatchObject({
+      state: "in-place",
+      params: { action: "noop", stackId: 91 },
+    });
   });
 });

@@ -111,7 +111,12 @@ const SERVICE_OPTIONS = [
 const REFUSED = [
   "servers[].**",
   "security.sshAllowedCidrs",
-  "scaling.**",
+  "scaling.loadBalancer.**",
+  "scaling.canary.**",
+  "scaling.crashLoopRollback.**",
+  "scaling.autoscale.**",
+  "scaling.workerAutoscale.**",
+  "scaling.pool.**",
   "network.**",
   "gameServer.linuxgsm.**",
   "gameServer.agent.**",
@@ -188,6 +193,9 @@ const COMMANDS = [
   "observability.beszel.**",
   "observability.grafanaCloud.**",
   "observability.monitoring.**",
+  // Bounded Docker Swarm autoscaling (Feature 113 Wave 4, FR-11324..FR-11330): renderSwarmStack
+  // substitutes replica vars / minCopies; renderSwarmScalerStack & provision install the scale-gate.
+  "scaling.swarmAutoscale.**",
   // Not set up on the user's own Swarm yet: provision and the guide say so.
   ...under("observability.check", "enabled intervalMinutes webhook credentials runner"),
 ];
@@ -494,5 +502,26 @@ describe("the fields of a plan on a Docker Swarm (#670)", () => {
     expect(refusal({ ...portainer(), portainer: { enabled: true } } as DeployPlan)).toMatch(
       /Portainer add-on \(portainer\) on a Portainer target/,
     );
+  });
+
+  it("allows scaling.swarmAutoscale on Own Swarm and Portainer Swarm while refusing non-Swarm scaling fields (T11324)", () => {
+    const withSwarmAutoscale = {
+      scaling: {
+        swarmAutoscale: {
+          app: own().app.name,
+          environment: "prod",
+          billing: "kept",
+          monthlyBudgetCap: { amount: 50, currency: "EUR" },
+          web: {
+            minCopies: 2,
+            maxCopies: 6,
+            triggers: [{ metric: "cpu_percent", scaleOutAbove: 75, scaleInBelow: 30 }],
+            allowScaleInRemoval: true,
+          },
+        },
+      },
+    };
+    expect(refusal({ ...own(), ...withSwarmAutoscale } as unknown as DeployPlan)).toBe("");
+    expect(refusal({ ...portainer(), ...withSwarmAutoscale } as unknown as DeployPlan)).toBe("");
   });
 });

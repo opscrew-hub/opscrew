@@ -1517,4 +1517,90 @@ describe("non-Caddy web servers on Swarm (T11314, FR-11319)", () => {
       expect(doc.networks.internal).toMatchObject({ driver: "overlay", internal: true });
     }
   });
+
+  it("renders ${OPSCREW_APP_REPLICAS} and worker replica vars on Own Swarm autoscaled stacks, and minCopies on Portainer Swarm (T11322)", () => {
+    const base = portainerTestPlan();
+    const autoscale = {
+      app: base.app.name,
+      environment: "prod",
+      billing: "kept" as const,
+      monthlyBudgetCap: { amount: 50, currency: "EUR" as const },
+      web: {
+        minCopies: 2,
+        maxCopies: 6,
+        triggers: [{ metric: "cpu_percent" as const, scaleOutAbove: 75, scaleInBelow: 30 }],
+        allowScaleInRemoval: true,
+      },
+      workers: [
+        {
+          worker: "jobs",
+          minCopies: 1,
+          maxCopies: 4,
+          backlog: {
+            command: "node queue.js",
+            unit: "jobs" as const,
+            scaleOutAbove: 10,
+            scaleInBelow: 2,
+          },
+          allowScaleInRemoval: true,
+        },
+      ],
+    };
+    const withWorker = {
+      ...base,
+      storage: undefined,
+      deploy: { ...base.deploy, strategy: "rolling" as const },
+      processes: {
+        workers: [
+          {
+            name: "jobs",
+            command: "node worker.js",
+            count: 1,
+            enabled: true,
+            source: "user" as const,
+            stopGraceSeconds: 30,
+          },
+        ],
+        cron: [],
+      },
+      scaling: { swarmAutoscale: autoscale },
+    };
+
+    const ownPlan = DeployPlanSchema.parse({
+      ...withWorker,
+      target: {
+        provider: "own",
+        mode: "vps-compose",
+        arch: "amd64",
+        access: "public",
+        swarm: true,
+      },
+    });
+    const ownRendered = renderSwarmStack(ownPlan, testContext(), FILE);
+    const ownDoc = parse(ownRendered.stack.content) as SwarmDoc;
+    expect(ownDoc.services.app?.deploy).toMatchObject({ replicas: "${OPSCREW_APP_REPLICAS}" });
+    expect(ownDoc.services.jobs?.deploy).toMatchObject({
+      replicas: "${OPSCREW_WORKER_JOBS_REPLICAS}",
+    });
+    // L1: internal overlay is attachable when worker backlog probes exist
+    expect(ownDoc.networks.internal).toMatchObject({ internal: true, attachable: true });
+
+    const portainerPlan = DeployPlanSchema.parse({
+      ...withWorker,
+      target: {
+        provider: "portainer",
+        mode: "portainer-stack",
+        environmentId: 2,
+        arch: "amd64",
+        redeploy: "updater",
+        web: { mode: "caddy" },
+        swarm: true,
+      },
+    });
+    const portainerRendered = renderSwarmStack(portainerPlan, testContext(), FILE);
+    const portainerDoc = parse(portainerRendered.stack.content) as SwarmDoc;
+    expect(portainerDoc.services.app?.deploy).toMatchObject({ replicas: 2 });
+    expect(portainerDoc.services.jobs?.deploy).toMatchObject({ replicas: 1 });
+    expect(portainerDoc.networks.internal).toMatchObject({ internal: true, attachable: true });
+  });
 });
