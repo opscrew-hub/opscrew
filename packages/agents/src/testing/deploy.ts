@@ -668,9 +668,14 @@ export class FakeGitHub implements GitHubApi {
   /** Whether the repository's issues are on. */
   hasIssues = true;
   /** Open pull request returned for every head (see `openPulls` for one per head). */
-  openPull: { number: number; url: string } | undefined;
+  openPull:
+    | { number: number; url: string; title?: string; head?: string; base?: string }
+    | undefined;
   /** Open pull requests by head branch. */
-  readonly openPulls = new Map<string, { number: number; url: string }>();
+  readonly openPulls = new Map<
+    string,
+    { number: number; url: string; title?: string; head?: string; base?: string }
+  >();
   /** Heads looked up with `findOpenPullRequest`. */
   readonly lookups: string[] = [];
   /** The app's images on GHCR, and the runs that built them or the site. */

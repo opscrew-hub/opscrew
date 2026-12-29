@@ -241,6 +241,7 @@ describe("the changes job", () => {
       "d+ ^(Dockerfile[.]dockerignore)(/.*)?$",
       "d+ ^(opscrew/runtime/compose[.]yaml)(/.*)?$",
       "d+ ^(opscrew/runtime/edge/.*)(/.*)?$",
+      "d+ ^(opscrew/plan[.]yaml)(/.*)?$",
       "d+ ^(opscrew/deploy-steps/.*)(/.*)?$",
       "d+ ^([.]github/workflows/opscrew-deploy[.]yml)(/.*)?$",
       "d+ ^(opscrew/secrets[.]sops[.]json)(/.*)?$",
@@ -518,14 +519,16 @@ describe.skipIf(!shWorks())(
 
     it.each([
       ["the compose file", "opscrew/runtime/compose.yaml"],
+      ["the environment's plan file", "opscrew/plan.yaml"],
       ["the recovery copy", "opscrew/secrets.sops.json"],
       ["the workflow file", ".github/workflows/opscrew-deploy.yml"],
-    ])("deploys a change to %s, which the deploy reads", (_what, path) => {
+    ])("deploys a change to %s, which triggers a deploy", (_what, path) => {
       const ignore = "opscrew\n.github\n";
       const running = repository({ ...app(ignore), [path]: "a\n" }, { [path]: "b\n" });
       const result = check(running, ignoreFile(ignore));
       expect(result.outputs).toEqual({ image: "same", decision: "deploy", reason: "deploy-input" });
       expect(result.stdout).toContain(`${path} changed`);
+      expect(result.stdout).toContain("triggers a deploy");
     });
 
     it("deploys when the running commit is not in the repository", () => {

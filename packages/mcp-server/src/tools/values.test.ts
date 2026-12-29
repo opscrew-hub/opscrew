@@ -689,4 +689,152 @@ describe.skipIf(!findExecutable("git"))("app values MCP tools (#175)", () => {
     expect(committed).toContain("opscrew/secrets.sops.json");
     expect(committed).not.toContain("opscrew/plan.yaml");
   });
+
+  describe("Feature 121: open PR wait mode, redeployNow, requireDialogs fallback, and server instructions (T12105)", () => {
+    it("lists redeploy and redeployNow as user-choice-only inputs in server instructions and reflects --redeploy-now in requireDialogs fallback", async () => {
+      const h = await connect({ dialogs: false });
+      const mcp = createOpscrewMcpServer({
+        version: "0.2.15",
+        env: h.env,
+        fetch: forbiddenFetch,
+        runner: projectRunner(),
+        clock: { now: () => new Date("2026-12-05T12:00:00.000Z") },
+        cwd: h.root,
+      });
+      const client = new Client({ name: "inst-client", version: "0.0.0" });
+      const [ct, st] = InMemoryTransport.createLinkedPair();
+      await Promise.all([client.connect(ct), mcp.connect(st)]);
+      const instructions = client.getInstructions() ?? "";
+      await client.close();
+      await mcp.close();
+      expect(instructions).toContain("redeploy, redeployNow");
+
+      const noDialogNow = await h.call("opscrew_values_set", {
+        values: { FEATURE_FLAG: "on" },
+        redeployNow: true,
+      });
+      expect(noDialogNow.isError).toBe(true);
+      expect(textOf(noDialogNow)).toContain("--redeploy-now");
+
+      const noDialogRed = await h.call("opscrew_values_set", {
+        values: { FEATURE_FLAG: "on" },
+        redeploy: true,
+      });
+      expect(noDialogRed.isError).toBe(true);
+      expect(textOf(noDialogRed)).toContain("--redeploy");
+      expect(textOf(noDialogRed)).not.toContain("--redeploy-now");
+    });
+
+    it("waits when an open OpsCrew PR has non-recovery changes, returns waitingForPr + deployAfterMergeCommand, and deploys on redeployNow: true", async () => {
+      const h = await connect({ dialogs: true });
+      // Commit an older workflow skipping plan.yaml on main.
+      const wfDir = path.join(h.root, ".github", "workflows");
+      await mkdir(wfDir, { recursive: true });
+      await writeFile(
+        path.join(wfDir, "opscrew-deploy.yml"),
+        [
+          "name: OpsCrew deploy",
+          "on:",
+          "  push:",
+          '    branches: ["main"]',
+          "    paths:",
+          '      - "**"',
+          '      - "!opscrew/**"',
+          '      - ".github/workflows/opscrew-deploy.yml"',
+          "jobs: {}",
+          "",
+        ].join("\n"),
+      );
+      await h.git(h.root, "add", ".github/workflows/opscrew-deploy.yml", "opscrew/plan.yaml");
+      await h.git(h.root, "commit", "-q", "-m", "old workflow");
+      await h.git(h.root, "push", "-q", "origin", "main");
+
+      // Open OpsCrew PR changing only opscrew/plan.yaml.
+      await h.git(h.root, "checkout", "-q", "-b", "opscrew/deploy-setup");
+      await writeFile(
+        path.join(h.root, "opscrew", "plan.yaml"),
+        `${await readFile(path.join(h.root, "opscrew", "plan.yaml"), "utf8")}# change\n`,
+      );
+      await h.git(h.root, "add", "opscrew/plan.yaml");
+      await h.git(h.root, "commit", "-q", "-m", "plan update");
+      await h.git(h.root, "push", "-q", "origin", "opscrew/deploy-setup");
+      await h.git(h.root, "checkout", "-q", "main");
+      h.github.openPulls.set("opscrew/deploy-setup", {
+        number: 14,
+        url: "https://github.com/acme/shop/pull/14",
+        head: "opscrew/deploy-setup",
+        base: "main",
+      });
+
+      // 1. redeploy: true -> waits for PR, does not dispatch, evaluates waiting PR diff against old workflow.
+      const waited = await h.call("opscrew_values_set", {
+        values: { FEATURE_FLAG: "on" },
+        redeploy: true,
+      });
+      expect(waited.isError, textOf(waited)).toBeFalsy();
+      expect(h.github.dispatches).toEqual([]);
+      expect(dataOf(waited)).toMatchObject({
+        waitingForPr: true,
+        prUrl: "https://github.com/acme/shop/pull/14",
+        deployAfterMergeCommand: "gh workflow run opscrew-deploy.yml --ref main",
+      });
+      expect(textOf(waited)).toContain(
+        "at the merge or the next deploy of main, whichever comes first",
+      );
+      expect(textOf(waited)).toContain("gh workflow run opscrew-deploy.yml --ref main");
+
+      // 2. redeployNow: true -> approval says deploying without PR, dispatches immediately!
+      h.elicited.length = 0;
+      const forced = await h.call("opscrew_values_set", {
+        values: { FEATURE_FLAG: "off" },
+        redeployNow: true,
+      });
+      expect(forced.isError, textOf(forced)).toBeFalsy();
+      expect(h.github.dispatches).toHaveLength(1);
+      expect(JSON.stringify(h.elicited)).toContain(
+        "deploying current main without the pull request",
+      );
+      expect(dataOf(forced)).toMatchObject({
+        waitingForPr: false,
+        runUrl: "https://github.com/acme/shop/actions/runs/42",
+      });
+    });
+
+    it("deploys right away with redeploy: true when only a recovery-copy PR (including .gitattributes) is open", async () => {
+      const h = await connect({ dialogs: true });
+      await h.git(h.root, "checkout", "-q", "-b", "opscrew/deploy-setup");
+      await writeFile(path.join(h.root, "opscrew", "secrets.sops.json"), '{"sops":{}}\n');
+      await writeFile(path.join(h.root, "opscrew", ".sops.yaml"), "creation_rules: []\n");
+      await writeFile(path.join(h.root, ".gitattributes"), "opscrew/secrets.sops.json -text\n");
+      await h.git(
+        h.root,
+        "add",
+        "-f",
+        "--",
+        "opscrew/secrets.sops.json",
+        "opscrew/.sops.yaml",
+        ".gitattributes",
+      );
+      await h.git(h.root, "commit", "-q", "-m", "recovery only");
+      await h.git(h.root, "push", "-q", "origin", "opscrew/deploy-setup");
+      await h.git(h.root, "checkout", "-q", "main");
+      h.github.openPulls.set("opscrew/deploy-setup", {
+        number: 15,
+        url: "https://github.com/acme/shop/pull/15",
+        head: "opscrew/deploy-setup",
+        base: "main",
+      });
+
+      const res = await h.call("opscrew_values_set", {
+        values: { FEATURE_FLAG: "on" },
+        redeploy: true,
+      });
+      expect(res.isError, textOf(res)).toBeFalsy();
+      expect(h.github.dispatches).toHaveLength(1);
+      expect(dataOf(res)).toMatchObject({
+        waitingForPr: false,
+        runUrl: "https://github.com/acme/shop/actions/runs/42",
+      });
+    });
+  });
 });

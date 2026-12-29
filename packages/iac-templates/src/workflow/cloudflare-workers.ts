@@ -34,6 +34,7 @@ import {
   githubEnvironment,
   job,
   opscrew,
+  planFilePath,
   promoteCommand,
   promoted,
   refuse,
@@ -650,6 +651,7 @@ export function renderCloudflareWorkersWorkflow(
     ...siteReads(plan),
     wranglerConfigPath(plan),
     ...(files.entry === undefined ? [] : [`${cloudflareDir(plan)}/${HEADERS_ENTRY}`]),
+    planFilePath(plan),
   ];
   const dispatch = promoted(plan) ? DISPATCH_WITH_BUILD : DISPATCH_BY_HAND;
   const lines = [

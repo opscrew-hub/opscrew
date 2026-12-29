@@ -11,6 +11,7 @@ import { testContext, testPlan } from "../__fixtures__/plans";
 import type { RuntimeContext } from "../runtime";
 import type { RenderedFile } from "../types";
 import { forgeHosts, onForge } from "./forgejo-gitea";
+import { PIPELINE_FACTS } from "./git-host-facts";
 import { type GitHubRenderers, PIPELINES } from "./git-hosts";
 import { renderWorkflowFiles } from "./index";
 
@@ -284,6 +285,31 @@ describe("PIPELINES", () => {
       "forgejo-actions",
       "gitea-actions",
     ]);
+  });
+
+  it("provides manualDeployHint (and manualDeployCommand on GitHub) for every CicdProvider", () => {
+    for (const provider of CICD_PROVIDERS) {
+      const plan = planOn(provider);
+      const hint = PIPELINE_FACTS[provider].manualDeployHint(plan, "deploy/staging");
+      expect(hint, provider).toContain("deploy/staging");
+      expect(PIPELINES[provider].manualDeployHint(plan, "deploy/staging")).toBe(hint);
+    }
+    const ghPlan = planOn("github-actions");
+    expect(PIPELINE_FACTS["github-actions"].manualDeployCommand?.(ghPlan, "main")).toBe(
+      "gh workflow run opscrew-deploy.yml --ref main",
+    );
+    expect(PIPELINE_FACTS["github-actions"].manualDeployHint(ghPlan, "main")).toContain(
+      "`gh workflow run opscrew-deploy.yml --ref main`",
+    );
+    expect(PIPELINE_FACTS["github-actions"].manualDeployHint(ghPlan, "main")).toContain(
+      "Run workflow",
+    );
+    expect(
+      PIPELINE_FACTS["forgejo-actions"].manualDeployHint(planOn("forgejo-actions"), "main"),
+    ).toContain("Forgejo Actions (Run workflow)");
+    expect(
+      PIPELINE_FACTS["gitea-actions"].manualDeployHint(planOn("gitea-actions"), "main"),
+    ).toContain("Gitea Actions (Run workflow)");
   });
 
   it("chooses the renderer from PIPELINES with no fallback to GitHub", () => {

@@ -17,7 +17,12 @@ import {
   sopsDotenv,
   sopsValue,
 } from "@opscrew/core/testing";
-import { DeployPlanSchema, readArtifact, setCurrentOpscrewVersion } from "@opscrew/plan-schema";
+import {
+  DeployPlanSchema,
+  readArtifact,
+  setCurrentOpscrewVersion,
+  writeArtifact,
+} from "@opscrew/plan-schema";
 import { afterEach, describe, expect, it } from "vitest";
 import { type DeployProject, DeployRunner, deployProject } from "../ui/__fixtures__/deploy";
 import {
@@ -758,6 +763,695 @@ describe.skipIf(!GIT)("opscrew values", () => {
         true,
       );
       expect(createdMrs).toEqual([{ head: "opscrew/deploy-setup-2", base: "main" }]);
+    });
+  });
+
+  describe("Feature 121: values set/unset --redeploy with open PRs and --redeploy-now (SC-12101)", () => {
+    const OLD_WORKFLOW = [
+      "name: OpsCrew deploy",
+      "on:",
+      "  push:",
+      '    branches: ["main"]',
+      "    paths:",
+      '      - "**"',
+      '      - "!opscrew/**"',
+      '      - ".github/workflows/opscrew-deploy.yml"',
+      '      - "opscrew/secrets.sops.json"',
+      "jobs:",
+      "  deploy:",
+      "    runs-on: ubuntu-latest",
+      "    steps: []",
+      "",
+    ].join("\n");
+
+    const NEW_WORKFLOW = OLD_WORKFLOW.replace(
+      '      - ".github/workflows/opscrew-deploy.yml"\n',
+      '      - "opscrew/plan.yaml"\n      - ".github/workflows/opscrew-deploy.yml"\n',
+    );
+
+    async function commitPlanOnMain(p: DeployProject) {
+      await git(p.env, p.root, "add", "opscrew/plan.yaml");
+      await git(p.env, p.root, "commit", "-q", "-m", "commit plan");
+      await git(p.env, p.root, "push", "-q", "origin", "main");
+    }
+
+    async function writeWorkflow(
+      p: DeployProject,
+      content: string,
+      rel = ".github/workflows/opscrew-deploy.yml",
+    ) {
+      const full = path.join(p.root, rel);
+      await mkdir(path.dirname(full), { recursive: true });
+      await writeFile(full, content);
+      await git(p.env, p.root, "add", rel);
+      await git(p.env, p.root, "commit", "-q", "-m", "add workflow");
+      await git(p.env, p.root, "push", "-q", "origin", "main");
+    }
+
+    async function enableSops(p: DeployProject) {
+      const recipient = generateAgeIdentity(undefined, { postQuantum: false }).recipient;
+      await writeFile(
+        path.join(p.root, "opscrew", ".sops.yaml"),
+        `creation_rules:\n  - path_regex: 'secrets\\.sops\\.json$'\n    age: ${recipient}\n`,
+      );
+      await git(p.env, p.root, "add", "opscrew/.sops.yaml");
+      await git(p.env, p.root, "commit", "-q", "-m", "add sops");
+      await git(p.env, p.root, "push", "-q", "origin", "main");
+    }
+
+    it("(a) new variable name with --redeploy waits, opens PR, does not dispatch, and states honest merge/next-deploy timing", async () => {
+      const p = await setup();
+      await writeWorkflow(p, NEW_WORKFLOW);
+      const c = context(p, { stdin: `${NEW_KEY}\n` });
+      expect(await run(c.ctx, "values", "set", "NEW_API_KEY", "--redeploy"), c.ctx.errors).toBe(0);
+      expect(c.github.dispatches).toEqual([]);
+      expect(c.github.pulls).toHaveLength(1);
+      expect(c.approvals.requests[0]?.details).toContain("No deploy starts now");
+      expect(c.approvals.requests[0]?.details).toContain(
+        "at the merge or the next deploy of main, whichever comes first",
+      );
+      expect(c.ctx.output).toContain(
+        "No deploy was started now. Merge this pull request to deploy them:",
+      );
+      expect(c.ctx.output).toContain(
+        "at the merge or the next deploy of main, whichever comes first",
+      );
+      expect(await everything(p, c)).not.toContain(NEW_KEY);
+    });
+
+    it("(b) removed variable name with --redeploy waits, opens PR, and includes early-removal warning", async () => {
+      const p = await setup();
+      await writeWorkflow(p, NEW_WORKFLOW);
+      const c = context(p);
+      expect(
+        await run(c.ctx, "values", "unset", "STRIPE_SECRET_KEY", "--redeploy"),
+        c.ctx.errors,
+      ).toBe(0);
+      expect(c.github.dispatches).toEqual([]);
+      expect(c.github.pulls).toHaveLength(1);
+      expect(c.approvals.requests[0]?.details).toContain("Warning:");
+      expect(c.approvals.requests[0]?.details).toContain("STRIPE_SECRET_KEY");
+      expect(c.approvals.requests[0]?.details).toContain("No deploy starts now");
+      expect(c.ctx.output).toContain("No deploy was started now");
+    });
+
+    it("(c) existing name with --redeploy deploys right away; with recovery copy notes [skip ci]", async () => {
+      const p = await setup();
+      await enableSops(p);
+      const c = context(p, { stdin: `${NEW_KEY}\n` });
+      expect(
+        await run(c.ctx, "values", "set", "STRIPE_SECRET_KEY", "--redeploy"),
+        c.ctx.errors,
+      ).toBe(0);
+      expect(c.github.dispatches).toEqual([{ workflowFile: "opscrew-deploy.yml", ref: "main" }]);
+      expect(c.github.pulls).toHaveLength(1);
+      expect(c.ctx.output).toContain("holds only the encrypted recovery copy");
+      expect(c.ctx.output).toContain("[skip ci]");
+      expect(await everything(p, c)).not.toContain(NEW_KEY);
+    });
+
+    it("(d) open PR with recovery copy alone (including .gitattributes) deploys right away; non-recovery PR waits", async () => {
+      const p = await setup();
+      await writeWorkflow(p, NEW_WORKFLOW);
+      await git(p.env, p.root, "checkout", "-q", "-b", "opscrew/deploy-setup");
+      await writeFile(path.join(p.root, "opscrew", "secrets.sops.json"), '{"sops":{}}\n');
+      await writeFile(path.join(p.root, "opscrew", ".sops.yaml"), "creation_rules: []\n");
+      await writeFile(path.join(p.root, ".gitattributes"), "opscrew/secrets.sops.json -text\n");
+      await git(
+        p.env,
+        p.root,
+        "add",
+        "-f",
+        "--",
+        "opscrew/secrets.sops.json",
+        "opscrew/.sops.yaml",
+        ".gitattributes",
+      );
+      await git(p.env, p.root, "commit", "-q", "-m", "recovery only");
+      await git(p.env, p.root, "push", "-q", "origin", "opscrew/deploy-setup");
+      await git(p.env, p.root, "checkout", "-q", "main");
+
+      // Recovery-copy-only PR -> deploys right away.
+      const c1 = context(p, { stdin: `${NEW_KEY}\n` });
+      c1.github.openPulls.set("opscrew/deploy-setup", {
+        number: 1,
+        url: "https://github.com/acme/shop/pull/1",
+        head: "opscrew/deploy-setup",
+        base: "main",
+      });
+      expect(
+        await run(c1.ctx, "values", "set", "STRIPE_SECRET_KEY", "--redeploy"),
+        c1.ctx.errors,
+      ).toBe(0);
+      expect(c1.github.dispatches).toHaveLength(1);
+
+      // Add a non-recovery file to the open PR -> waits!
+      await git(p.env, p.root, "checkout", "-q", "opscrew/deploy-setup");
+      await writeFile(path.join(p.root, "src-change.txt"), "x\n");
+      await git(p.env, p.root, "add", "--", "src-change.txt");
+      await git(p.env, p.root, "commit", "-q", "-m", "code");
+      await git(p.env, p.root, "push", "-q", "origin", "opscrew/deploy-setup");
+      await git(p.env, p.root, "checkout", "-q", "main");
+
+      const c2 = context(p, { stdin: `${KEY}\n` });
+      c2.github.openPulls.set("opscrew/deploy-setup", {
+        number: 1,
+        url: "https://github.com/acme/shop/pull/1",
+        head: "opscrew/deploy-setup",
+        base: "main",
+      });
+      expect(
+        await run(c2.ctx, "values", "set", "STRIPE_SECRET_KEY", "--redeploy"),
+        c2.ctx.errors,
+      ).toBe(0);
+      expect(c2.github.dispatches).toEqual([]);
+      expect(c2.ctx.output).toContain("No deploy was started now");
+      expect(c2.ctx.output).toContain("https://github.com/acme/shop/pull/1");
+    });
+
+    it("(e) multiple open PRs and unfetched open PR wait with URLs and unblock hint", async () => {
+      const p = await setup();
+      await git(p.env, p.root, "checkout", "-q", "-b", "opscrew/deploy-setup");
+      await writeFile(path.join(p.root, "a.txt"), "a\n");
+      await git(p.env, p.root, "add", "--", "a.txt");
+      await git(p.env, p.root, "commit", "-q", "-m", "a");
+      await git(p.env, p.root, "push", "-q", "origin", "opscrew/deploy-setup");
+      await git(p.env, p.root, "checkout", "-q", "main");
+
+      // Remote-only commit on opscrew/deploy-setup so it is unfetched here.
+      const remoteTip = await git(
+        p.env,
+        p.bare,
+        "commit-tree",
+        "opscrew/deploy-setup^{tree}",
+        "-p",
+        "opscrew/deploy-setup",
+        "-m",
+        "remote commit",
+      );
+      await git(p.env, p.bare, "update-ref", "refs/heads/opscrew/deploy-setup", remoteTip);
+
+      const c1 = context(p, { stdin: `${NEW_KEY}\n` });
+      c1.github.openPulls.set("opscrew/deploy-setup", {
+        number: 1,
+        url: "https://github.com/acme/shop/pull/1",
+        head: "opscrew/deploy-setup",
+        base: "main",
+      });
+      expect(
+        await run(c1.ctx, "values", "set", "STRIPE_SECRET_KEY", "--redeploy"),
+        c1.ctx.errors,
+      ).toBe(0);
+      expect(c1.github.dispatches).toEqual([]);
+      expect(c1.ctx.output).toContain(
+        "could not inspect the files in https://github.com/acme/shop/pull/1",
+      );
+      expect(c1.ctx.output).toContain("git fetch origin opscrew/deploy-setup");
+      expect(c1.ctx.output).toContain("--redeploy-now");
+
+      // Add a second open PR targeting main -> lists both URLs.
+      await git(p.env, p.root, "checkout", "-q", "-b", "opscrew/deploy-setup-2");
+      await writeFile(path.join(p.root, "b.txt"), "b\n");
+      await git(p.env, p.root, "add", "--", "b.txt");
+      await git(p.env, p.root, "commit", "-q", "-m", "b");
+      await git(p.env, p.root, "push", "-q", "origin", "opscrew/deploy-setup-2");
+      await git(p.env, p.root, "checkout", "-q", "main");
+
+      const c2 = context(p, { stdin: `${KEY}\n` });
+      c2.github.openPulls.set("opscrew/deploy-setup", {
+        number: 1,
+        url: "https://github.com/acme/shop/pull/1",
+        head: "opscrew/deploy-setup",
+        base: "main",
+      });
+      c2.github.openPulls.set("opscrew/deploy-setup-2", {
+        number: 2,
+        url: "https://github.com/acme/shop/pull/2",
+        head: "opscrew/deploy-setup-2",
+        base: "main",
+      });
+      expect(
+        await run(c2.ctx, "values", "set", "STRIPE_SECRET_KEY", "--redeploy"),
+        c2.ctx.errors,
+      ).toBe(0);
+      expect(c2.github.dispatches).toEqual([]);
+      expect(c2.ctx.output).toContain("https://github.com/acme/shop/pull/1");
+      expect(c2.ctx.output).toContain("https://github.com/acme/shop/pull/2");
+    });
+
+    it("(f) ignores another environment's PR (different base) and another app's deploy-setup-<key> branch", async () => {
+      const p = await setup();
+      await git(p.env, p.root, "checkout", "-q", "-b", "opscrew/deploy-setup");
+      await writeFile(path.join(p.root, "staging.txt"), "staging\n");
+      await git(p.env, p.root, "add", "--", "staging.txt");
+      await git(p.env, p.root, "commit", "-q", "-m", "staging PR");
+      await git(p.env, p.root, "push", "-q", "origin", "opscrew/deploy-setup");
+      await git(p.env, p.root, "checkout", "-q", "main");
+
+      await git(p.env, p.root, "checkout", "-q", "-b", "opscrew/deploy-setup-api");
+      await writeFile(path.join(p.root, "api.txt"), "api\n");
+      await git(p.env, p.root, "add", "--", "api.txt");
+      await git(p.env, p.root, "commit", "-q", "-m", "api app PR");
+      await git(p.env, p.root, "push", "-q", "origin", "opscrew/deploy-setup-api");
+      await git(p.env, p.root, "checkout", "-q", "main");
+
+      const c = context(p, { stdin: `${NEW_KEY}\n` });
+      c.github.openPulls.set("opscrew/deploy-setup", {
+        number: 1,
+        url: "https://github.com/acme/shop/pull/1",
+        head: "opscrew/deploy-setup",
+        base: "deploy/staging",
+      });
+      c.github.openPulls.set("opscrew/deploy-setup-api", {
+        number: 2,
+        url: "https://github.com/acme/shop/pull/2",
+        head: "opscrew/deploy-setup-api",
+        base: "main",
+      });
+      // Existing name -> deploys right away (both PRs ignored!).
+      expect(
+        await run(c.ctx, "values", "set", "STRIPE_SECRET_KEY", "--redeploy"),
+        c.ctx.errors,
+      ).toBe(0);
+      expect(c.github.dispatches).toHaveLength(1);
+
+      // New name -> picks next free branch opscrew/deploy-setup-2 (skipping staging PR on deploy-setup).
+      const c2 = context(p, { stdin: `${NEW_KEY}\n` });
+      c2.github.openPulls.set("opscrew/deploy-setup", {
+        number: 1,
+        url: "https://github.com/acme/shop/pull/1",
+        head: "opscrew/deploy-setup",
+        base: "deploy/staging",
+      });
+      expect(await run(c2.ctx, "values", "set", "NEW_KEY_2", "--redeploy"), c2.ctx.errors).toBe(0);
+      expect(c2.github.pulls[0]?.head).toBe("opscrew/deploy-setup-2");
+    });
+
+    it("(g) --redeploy-now deploys current branch without PR on set/unset (with warning) and is refused for Steam login", async () => {
+      const p = await setup();
+      await commitPlanOnMain(p);
+      const cSet = context(p, { stdin: `${NEW_KEY}\n` });
+      expect(
+        await run(cSet.ctx, "values", "set", "EXTRA_KEY", "--redeploy-now"),
+        cSet.ctx.errors,
+      ).toBe(0);
+      expect(cSet.github.dispatches).toEqual([{ workflowFile: "opscrew-deploy.yml", ref: "main" }]);
+      expect(cSet.github.pulls).toHaveLength(1);
+      expect(cSet.approvals.requests[0]?.details).toContain(
+        "deploying current main without the pull request",
+      );
+      expect(cSet.ctx.output).toContain("[skip ci]");
+
+      // Switch back to main and test unset --redeploy-now.
+      await git(p.env, p.root, "checkout", "-q", "main");
+      const cUnset = context(p);
+      expect(
+        await run(cUnset.ctx, "values", "unset", "STRIPE_SECRET_KEY", "--redeploy-now"),
+        cUnset.ctx.errors,
+      ).toBe(0);
+      expect(cUnset.github.dispatches).toEqual([
+        { workflowFile: "opscrew-deploy.yml", ref: "main" },
+      ]);
+      expect(cUnset.approvals.requests[0]?.details).toContain("Warning:");
+      expect(cUnset.approvals.requests[0]?.details).toContain("STRIPE_SECRET_KEY");
+
+      // Steam login refuses --redeploy-now.
+      const cSteam = context(p);
+      expect(
+        await run(cSteam.ctx, "values", "set", "OPSCREW_GAME_STEAM_USER", "--redeploy-now"),
+      ).toBe(2);
+      expect(cSteam.ctx.errors).toContain("--redeploy-now");
+    });
+
+    it("(h) --plan-only prints exact wait-mode approval text and changes nothing; --yes still waits under --redeploy", async () => {
+      const p = await setup();
+      await writeWorkflow(p, NEW_WORKFLOW);
+      const cPlan = context(p, { stdin: `${NEW_KEY}\n` });
+      expect(
+        await run(cPlan.ctx, "values", "set", "PLAN_ONLY_KEY", "--redeploy", "--plan-only"),
+        cPlan.ctx.errors,
+      ).toBe(0);
+      expect(cPlan.github.secrets.size).toBe(0);
+      expect(cPlan.github.dispatches).toEqual([]);
+      expect(cPlan.github.pulls).toEqual([]);
+      expect(cPlan.ctx.output).toContain("No deploy starts now");
+      expect(cPlan.ctx.output).toContain("Stopped after planning (--plan-only)");
+
+      // --yes in a script still waits when plan.yaml changes!
+      const cYes = context(p, { stdin: `${NEW_KEY}\n` });
+      expect(
+        await run(cYes.ctx, "values", "set", "SCRIPT_KEY", "--redeploy", "--yes"),
+        cYes.ctx.errors,
+      ).toBe(0);
+      expect(cYes.github.dispatches).toEqual([]);
+      expect(cYes.github.pulls).toHaveLength(1);
+    });
+
+    it("(i, k) older workflow skipping plan.yaml prints gh workflow run + Run workflow + workflows update, both published and waiting without publishing, and without --redeploy", async () => {
+      const p = await setup();
+      await commitPlanOnMain(p);
+      await writeWorkflow(p, OLD_WORKFLOW);
+
+      // 1. New variable without --redeploy on older workflow -> post-PR hint with exact manual deploy command.
+      const cNoRed = context(p, { stdin: `${NEW_KEY}\n` });
+      expect(await run(cNoRed.ctx, "values", "set", "NEW_KEY_OLD"), cNoRed.ctx.errors).toBe(0);
+      expect(cNoRed.ctx.output).toContain("gh workflow run opscrew-deploy.yml --ref main");
+      expect(cNoRed.ctx.output).toContain("Run workflow");
+      expect(cNoRed.ctx.output).toContain("opscrew workflows update");
+      expect(cNoRed.ctx.output).toContain("Pull request: ");
+
+      // 2. Waiting without publishing on an open plan.yaml-only PR with older workflow.
+      await git(p.env, p.root, "checkout", "-q", "main");
+      const cWait = context(p, { stdin: `${NEW_KEY}\n` });
+      cWait.github.openPulls.set("opscrew/deploy-setup", {
+        number: 1,
+        url: "https://github.com/acme/shop/pull/1",
+        head: "opscrew/deploy-setup",
+        base: "main",
+      });
+      expect(
+        await run(cWait.ctx, "values", "set", "STRIPE_SECRET_KEY", "--redeploy"),
+        cWait.ctx.errors,
+      ).toBe(0);
+      expect(cWait.github.dispatches).toEqual([]);
+      expect(cWait.ctx.output).toContain("gh workflow run opscrew-deploy.yml --ref main");
+      expect(cWait.ctx.output).toContain("Run workflow");
+      expect(cWait.ctx.output).toContain("opscrew workflows update");
+    });
+
+    it("(j) promoted environment refuses --redeploy-now and instructs merge + opscrew promote without it", async () => {
+      const base = testPlan({ deployed: true });
+      const promotedPlan = DeployPlanSchema.parse({
+        ...base,
+        app: { ...base.app, name: `${base.app.name}-staging` },
+        environment: {
+          name: "staging",
+          deploySource: { from: "promote", source: "prod" },
+          secrets: "prefixed",
+        },
+      });
+      project = await deployProject(base);
+      const envDir = path.join(project.root, "opscrew", "environments", "staging");
+      await mkdir(envDir, { recursive: true });
+      await writeArtifact("plan", path.join(envDir, "plan.yaml"), promotedPlan);
+      await git(
+        project.env,
+        project.root,
+        "add",
+        "opscrew/plan.yaml",
+        "opscrew/environments/staging/plan.yaml",
+      );
+      await git(project.env, project.root, "commit", "-q", "-m", "staging plan");
+      await git(project.env, project.root, "push", "-q", "origin", "main");
+      const home = resolveProjectPaths(project.root, {
+        env: project.env,
+        environment: "staging",
+      }).projectHomeDir;
+      await mkdir(home, { recursive: true });
+      await writeFile(
+        path.join(home, "app_values.json"),
+        `${JSON.stringify({ app: { SESSION_SECRET: SESSION, STRIPE_SECRET_KEY: KEY }, build: {} })}\n`,
+      );
+
+      const cRefuse = context(project, { stdin: `${NEW_KEY}\n` });
+      expect(
+        await run(
+          cRefuse.ctx,
+          "values",
+          "set",
+          "--env",
+          "staging",
+          "NEW_PROMO_KEY",
+          "--redeploy-now",
+        ),
+      ).toBe(2);
+      expect(cRefuse.ctx.errors).toContain("--redeploy-now can't start");
+
+      const cOk = context(project, { stdin: `${NEW_KEY}\n` });
+      expect(
+        await run(cOk.ctx, "values", "set", "--env", "staging", "NEW_PROMO_KEY"),
+        cOk.ctx.errors,
+      ).toBe(0);
+      expect(cOk.github.pulls).toHaveLength(1);
+      expect(cOk.ctx.output).toContain("opscrew promote --to staging");
+    });
+
+    it("(l) non-GitHub platform (GitLab) waits for merge request on new name and deploys with --redeploy-now", async () => {
+      const base = testPlan({ deployed: true });
+      const gitlabPlan = DeployPlanSchema.parse({
+        ...base,
+        cicd: {
+          provider: "gitlab-ci",
+          registry: "gitlab-registry",
+          branch: "main",
+          workflowPath: ".gitlab-ci.yml",
+        },
+      });
+      project = await deployProject(gitlabPlan, "https://gitlab.com/acme/shop.git");
+      await commitPlanOnMain(project);
+      project.env.GITLAB_TOKEN = fakeSecret("gitlab-token", "cli-values-gl-121");
+      const home = resolveProjectPaths(project.root, { env: project.env }).projectHomeDir;
+      await mkdir(home, { recursive: true });
+      await writeFile(
+        path.join(home, "app_values.json"),
+        `${JSON.stringify({ app: { SESSION_SECRET: SESSION, STRIPE_SECRET_KEY: KEY }, build: {} })}\n`,
+      );
+      await writeFile(
+        path.join(home, "deploy_secrets.json"),
+        JSON.stringify({ repo: "acme/shop", names: ["OPSCREW_APP_ENV"] }),
+      );
+      const triggered: unknown[] = [];
+      const gitlabClient = {
+        getRepo: async () => ({ defaultBranch: "main", private: true }),
+        environmentCapability: async () => ({ available: true, protectedAvailable: true }),
+        secretExists: async () => true,
+        ensureEnvironment: async () => {},
+        setSecret: async () => {},
+        findOpenChangeRequest: async () => undefined,
+        createChangeRequest: async (_remote: unknown, req: { head: string; base: string }) => ({
+          number: 9,
+          url: "https://gitlab.com/acme/shop/-/merge_requests/9",
+          head: req.head,
+          base: req.base,
+        }),
+        triggerPipeline: async (_remote: unknown, opts: unknown) => {
+          triggered.push(opts);
+          return { url: "https://gitlab.com/acme/shop/-/pipelines/99" };
+        },
+      } as unknown as GitPlatformClient;
+
+      // --redeploy with new variable waits and uses "merge request" noun.
+      const cWait = context(project, { stdin: `${NEW_KEY}\n`, gitPlatform: gitlabClient });
+      expect(
+        await run(cWait.ctx, "values", "set", "GL_NEW_KEY", "--redeploy"),
+        cWait.ctx.errors,
+      ).toBe(0);
+      expect(triggered).toEqual([]);
+      expect(cWait.ctx.output).toContain("Merge this merge request to deploy them:");
+      expect(cWait.ctx.output).toContain(
+        "Merge request: https://gitlab.com/acme/shop/-/merge_requests/9",
+      );
+
+      // --redeploy-now triggers pipeline immediately!
+      await git(project.env, project.root, "checkout", "-q", "main");
+      const cForce = context(project, { stdin: `${NEW_KEY}\n`, gitPlatform: gitlabClient });
+      expect(
+        await run(cForce.ctx, "values", "set", "GL_FORCE_KEY", "--redeploy-now"),
+        cForce.ctx.errors,
+      ).toBe(0);
+      expect(triggered).toHaveLength(1);
+    });
+
+    it("(l2) non-GitHub platforms: Forgejo old workflow (Run workflow hint, no dispatch), Azure Pipelines, and Bitbucket Pipelines (B2)", async () => {
+      // 1. Forgejo Actions with an old workflow that skips opscrew/plan.yaml
+      const base = testPlan({ deployed: true });
+      const forgejoPlan = DeployPlanSchema.parse({
+        ...base,
+        cicd: {
+          provider: "forgejo-actions",
+          registry: "forgejo-registry",
+          branch: "main",
+          workflowPath: ".forgejo/workflows/opscrew-deploy.yml",
+        },
+      });
+      project = await deployProject(forgejoPlan, "https://codeberg.org/acme/shop.git");
+      await commitPlanOnMain(project);
+      await mkdir(path.join(project.root, ".forgejo", "workflows"), { recursive: true });
+      await writeFile(
+        path.join(project.root, ".forgejo", "workflows", "opscrew-deploy.yml"),
+        "on:\n  push:\n    branches: [main]\n    paths:\n      - 'src/**'\n  workflow_dispatch:\n",
+      );
+      await git(project.env, project.root, "add", ".forgejo/workflows/opscrew-deploy.yml");
+      await git(project.env, project.root, "commit", "-q", "-m", "old forgejo workflow");
+      await git(project.env, project.root, "push", "-q", "origin", "main");
+      project.env.FORGEJO_TOKEN = fakeSecret("forgejo-token", "cli-values-fg-121");
+      const fgHome = resolveProjectPaths(project.root, { env: project.env }).projectHomeDir;
+      await mkdir(fgHome, { recursive: true });
+      await writeFile(
+        path.join(fgHome, "app_values.json"),
+        `${JSON.stringify({ app: { SESSION_SECRET: SESSION, STRIPE_SECRET_KEY: KEY }, build: {} })}\n`,
+      );
+      await writeFile(
+        path.join(fgHome, "deploy_secrets.json"),
+        JSON.stringify({ repo: "acme/shop", names: ["OPSCREW_APP_ENV"] }),
+      );
+      const fgTriggered: unknown[] = [];
+      const makePlatformClient = (prUrl: string, triggered: unknown[]) =>
+        ({
+          getRepo: async () => ({ defaultBranch: "main", private: true }),
+          environmentCapability: async () => ({ available: true, protectedAvailable: true }),
+          secretExists: async () => true,
+          ensureEnvironment: async () => {},
+          setSecret: async () => {},
+          findOpenChangeRequest: async () => undefined,
+          createChangeRequest: async (_remote: unknown, req: { head: string; base: string }) => ({
+            number: 11,
+            url: prUrl,
+            head: req.head,
+            base: req.base,
+          }),
+          triggerPipeline: async (_remote: unknown, opts: unknown) => {
+            triggered.push(opts);
+            return { url: `${prUrl}/run/1` };
+          },
+        }) as unknown as GitPlatformClient;
+
+      const cFg = context(project, {
+        stdin: `${NEW_KEY}\n`,
+        gitPlatform: makePlatformClient("https://codeberg.org/acme/shop/pulls/11", fgTriggered),
+      });
+      expect(await run(cFg.ctx, "values", "set", "FG_NEW_KEY", "--redeploy"), cFg.ctx.errors).toBe(
+        0,
+      );
+      expect(fgTriggered).toEqual([]);
+      expect(cFg.ctx.output).toContain("Forgejo Actions (Run workflow)");
+      expect(cFg.ctx.output).toContain("opscrew workflows update");
+
+      // 2. Azure Pipelines & Bitbucket Pipelines: wait on --redeploy, trigger on --redeploy-now
+      for (const spec of [
+        {
+          provider: "azure-pipelines" as const,
+          registry: "acr" as const,
+          registryHost: "acmeshop.azurecr.io",
+          workflowPath: "azure-pipelines.yml",
+          remoteUrl: "https://dev.azure.com/acme/shop/_git/shop",
+          tokenEnv: "AZURE_DEVOPS_TOKEN",
+          tokenKind: "azure-devops-token" as const,
+          prUrl: "https://dev.azure.com/acme/shop/_git/shop/pullrequest/11",
+        },
+        {
+          provider: "bitbucket-pipelines" as const,
+          registry: "docker-hub" as const,
+          registryHost: "docker.io/acme",
+          workflowPath: "bitbucket-pipelines.yml",
+          remoteUrl: "https://bitbucket.org/acme/shop.git",
+          tokenEnv: "BITBUCKET_TOKEN",
+          tokenKind: "bitbucket-token" as const,
+          prUrl: "https://bitbucket.org/acme/shop/pull-requests/11",
+        },
+      ]) {
+        const pPlan = DeployPlanSchema.parse({
+          ...base,
+          cicd: {
+            provider: spec.provider,
+            registry: spec.registry,
+            registryHost: spec.registryHost,
+            branch: "main",
+            workflowPath: spec.workflowPath,
+          },
+        });
+        const pProj = await deployProject(pPlan, spec.remoteUrl);
+        await commitPlanOnMain(pProj);
+        pProj.env[spec.tokenEnv] = fakeSecret(spec.tokenKind, `cli-values-${spec.provider}-121`);
+        const pHome = resolveProjectPaths(pProj.root, { env: pProj.env }).projectHomeDir;
+        await mkdir(pHome, { recursive: true });
+        await writeFile(
+          path.join(pHome, "app_values.json"),
+          `${JSON.stringify({ app: { SESSION_SECRET: SESSION, STRIPE_SECRET_KEY: KEY }, build: {} })}\n`,
+        );
+        await writeFile(
+          path.join(pHome, "deploy_secrets.json"),
+          JSON.stringify({ repo: "acme/shop", names: ["OPSCREW_APP_ENV"] }),
+        );
+        const trig: unknown[] = [];
+        const client = makePlatformClient(spec.prUrl, trig);
+        const cW = context(pProj, { stdin: `${NEW_KEY}\n`, gitPlatform: client });
+        expect(
+          await run(cW.ctx, "values", "set", "PLAT_NEW_KEY", "--redeploy"),
+          `${spec.provider}: ${cW.ctx.errors}`,
+        ).toBe(0);
+        expect(trig, spec.provider).toEqual([]);
+        expect(cW.ctx.output, spec.provider).toContain("Merge this pull request to deploy them:");
+
+        await git(pProj.env, pProj.root, "checkout", "-q", "main");
+        const cF = context(pProj, { stdin: `${NEW_KEY}\n`, gitPlatform: client });
+        expect(
+          await run(cF.ctx, "values", "set", "PLAT_FORCE_KEY", "--redeploy-now"),
+          `${spec.provider}: ${cF.ctx.errors}`,
+        ).toBe(0);
+        expect(trig, spec.provider).toHaveLength(1);
+        await pProj.cleanup();
+      }
+    });
+
+    it("(n) --redeploy-now on a checked-out PR containing a non-recovery file does not suggest [skip ci] (B1)", async () => {
+      const p = await setup();
+      await commitPlanOnMain(p);
+      await writeWorkflow(p, NEW_WORKFLOW);
+      const branch = "opscrew/deploy-setup";
+      await git(p.env, p.root, "checkout", "-q", "-b", branch);
+      await writeFile(path.join(p.root, "app.ts"), "export const v = 2;\n");
+      await git(p.env, p.root, "add", "app.ts");
+      await git(p.env, p.root, "commit", "-q", "-m", "non-recovery change");
+      await git(p.env, p.root, "push", "-q", "origin", branch);
+
+      const c = context(p, { stdin: `${NEW_KEY}\n` });
+      c.github.openPulls.set(branch, {
+        number: 7,
+        url: "https://github.com/acme/shop/pull/7",
+        head: branch,
+        base: "main",
+      });
+      expect(
+        await run(c.ctx, "values", "set", "FORCED_ON_DIRTY_PR", "--redeploy-now"),
+        c.ctx.errors,
+      ).toBe(0);
+      expect(c.github.dispatches).toHaveLength(1);
+      expect(c.ctx.output).not.toContain("[skip ci]");
+      expect(c.ctx.output).toContain("pull request's other changes");
+    });
+
+    it("(m) declined git push still says no deploy was started and what to push/merge", async () => {
+      const p = await setup();
+      await commitPlanOnMain(p);
+      await writeWorkflow(p, NEW_WORKFLOW);
+      const github = new FakeGitHub();
+      const approvals: ApprovalHandler = {
+        async request(request) {
+          return {
+            approved: request.kind !== "git-push",
+            approver: "test",
+            decidedAt: "2026-11-25T12:00:00.000Z",
+          };
+        },
+      };
+      const ctx = projectContext(p, {
+        services: {
+          runner: new FakeSops().runner(new DeployRunner()),
+          approvalHandler: approvals,
+          provision: { github },
+          valueInput: { isTTY: false, read: async () => `${NEW_KEY}\n` },
+        },
+      });
+      expect(await run(ctx, "values", "set", "DECLINED_PUSH_KEY", "--redeploy"), ctx.errors).toBe(
+        0,
+      );
+      expect(github.dispatches).toEqual([]);
+      expect(github.pulls).toEqual([]);
+      expect(ctx.output).toContain("No deploy was started now. Push branch");
+      expect(ctx.output).toContain(
+        "at the merge or the next deploy of main, whichever comes first",
+      );
     });
   });
 });

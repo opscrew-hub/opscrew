@@ -63,6 +63,7 @@ interface Input {
   unset?: string[];
   plain?: boolean;
   redeploy?: boolean;
+  redeployNow?: boolean;
 }
 
 /** `input`'s names, as `checkValueChange` takes them. */
@@ -72,6 +73,7 @@ function namesOf(input: Input) {
     unset: input.unset ?? [],
     ...(input.plain === undefined ? {} : { plain: input.plain }),
     ...(input.redeploy === undefined ? {} : { redeploy: input.redeploy }),
+    ...(input.redeployNow === undefined ? {} : { redeployNow: input.redeployNow }),
   };
 }
 
@@ -410,14 +412,24 @@ describe("changeAppValues on a server", () => {
       }
     });
 
-    it("asks nothing without --redeploy", async () => {
+    it("asks nothing without --redeploy, and skips crash-loop check when waiting for a PR (FR-12109)", async () => {
       const { w, server } = await crashed();
       await w.change({ set: change.set }, server.remote);
       expect(server.commands).toEqual([]);
+
+      const waiting = await crashed();
+      waiting.server.goBack(LABELLED, EARLIER);
+      const res = await waiting.w.change(
+        { set: { NEW_VAR: NEW_KEY }, redeploy: true },
+        waiting.server.remote,
+      );
+      expect(waiting.server.commands).toEqual([]);
+      expect(waiting.w.github.dispatches).toEqual([]);
+      expect(res.waitingForPr).toBe(true);
     });
   });
 
-  it("starts a full build with --redeploy when a set or removed name is a build value", async () => {
+  it("starts a full build with --redeploy when a set build value changes, waits when a build value is removed unless --redeploy-now is passed", async () => {
     const base = testPlan({ deployed: true });
     const plan = DeployPlanSchema.parse({
       ...base,
@@ -427,19 +439,42 @@ describe("changeAppValues on a server", () => {
       },
     });
     const record = { ...RECORDED, build: { VITE_API_URL: "https://a" } };
-    for (const input of <Input[]>[
-      { set: { VITE_API_URL: "https://b" } },
-      { set: { STRIPE_SECRET_KEY: NEW_KEY }, unset: ["VITE_API_URL"] },
-    ]) {
-      const w = await world(plan, { record });
-      const inputs = dispatchedInputs(w.github);
-      await w.change({ ...input, redeploy: true });
-      expect(inputs).toEqual([{}]);
-      const [request] = (w.deps.approvalHandler as ScriptedApprovalHandler).requests;
-      expect(request?.details).toContain(
-        "Then opscrew-deploy.yml is started on main, which deploys the app with them.",
-      );
-    }
+    // Existing build value changed -> deploys right away with full build.
+    const wSet = await world(plan, { record });
+    const setInputs = dispatchedInputs(wSet.github);
+    await wSet.change({ set: { VITE_API_URL: "https://b" }, redeploy: true });
+    expect(setInputs).toEqual([{}]);
+    const [setReq] = (wSet.deps.approvalHandler as ScriptedApprovalHandler).requests;
+    expect(setReq?.details).toContain(
+      "Then opscrew-deploy.yml is started on main, which deploys the app with them.",
+    );
+
+    // Declared build value removed -> waits for PR under --redeploy, warns about early removal.
+    const wWait = await world(plan, { record });
+    const waitInputs = dispatchedInputs(wWait.github);
+    const waitResult = await wWait.change({
+      set: { STRIPE_SECRET_KEY: NEW_KEY },
+      unset: ["VITE_API_URL"],
+      redeploy: true,
+    });
+    expect(waitInputs).toEqual([]);
+    expect(waitResult.waitingForPr).toBe(true);
+    const [waitReq] = (wWait.deps.approvalHandler as ScriptedApprovalHandler).requests;
+    expect(waitReq?.details).toContain("No deploy starts now");
+    expect(waitReq?.details).toContain("Warning:");
+
+    // Declared build value removed with --redeploy-now -> starts full build right away without PR.
+    const wForce = await world(plan, { record });
+    const forceInputs = dispatchedInputs(wForce.github);
+    await wForce.change({
+      set: { STRIPE_SECRET_KEY: NEW_KEY },
+      unset: ["VITE_API_URL"],
+      redeployNow: true,
+    });
+    expect(forceInputs).toEqual([{}]);
+    const [forceReq] = (wForce.deps.approvalHandler as ScriptedApprovalHandler).requests;
+    expect(forceReq?.details).toContain("deploying current main without the pull request");
+    expect(forceReq?.details).toContain("Warning:");
   });
 
   it("starts the deploy again without values_only when the workflow is older, and says so", async () => {
@@ -603,10 +638,21 @@ describe("changePlatformAppValues", () => {
     expect(await readAppValues(f.deps)).toEqual(RECORDED);
   });
 
-  it("starts the whole pipeline with --redeploy, as before", async () => {
+  it("starts the whole pipeline with --redeploy, waits when plan changes, and deploys with --redeploy-now", async () => {
     const f = await forgejo();
     await f.change({ set: { STRIPE_SECRET_KEY: NEW_KEY }, redeploy: true });
     expect(f.triggered).toEqual([
+      { ref: "main", workflowFile: ".forgejo/workflows/opscrew-deploy.yml" },
+    ]);
+
+    const fWait = await forgejo();
+    const waited = await fWait.change({ set: { NEW_VAR: NEW_KEY }, redeploy: true });
+    expect(waited.waitingForPr).toBe(true);
+    expect(fWait.triggered).toEqual([]);
+
+    const fForce = await forgejo();
+    await fForce.change({ set: { NEW_VAR: NEW_KEY }, redeployNow: true });
+    expect(fForce.triggered).toEqual([
       { ref: "main", workflowFile: ".forgejo/workflows/opscrew-deploy.yml" },
     ]);
   });
@@ -760,6 +806,12 @@ describe("checkValueChange's refusals", () => {
       plan,
       { set: { API_KEY: "x" }, redeploy: true },
       "--redeploy can't start",
+      options,
+    );
+    await refused(
+      plan,
+      { set: { API_KEY: "x" }, redeployNow: true },
+      "--redeploy-now can't start",
       options,
     );
     await refused(plan, { set: { API_KEY: "x" } }, "its own value would change nothing", options);

@@ -39,13 +39,13 @@ import { registerValuesTools } from "./tools/values";
  * opscrew-deploy skill; the tool descriptions say the rest.
  */
 const INSTRUCTIONS = [
-  "OpsCrew's deterministic tools deploy an app from its repository to the user's cloud, server or Portainer. They never call a model or print secrets; opscrew_status names the next step.",
+  "OpsCrew's deterministic tools deploy an app from its repo to the user's cloud, server or Portainer. They never call a model or print secrets; opscrew_status names the next step.",
   "Planning: opscrew_scan → opscrew_detect → opscrew_interview_questions → opscrew_save_requirements → opscrew_design_options → opscrew_select_design.",
   "Deploy, only after the app is adapted and merged: opscrew_render → opscrew_plan → show the user the plan, its cost and policy results → opscrew_apply → the user merges the pull request → opscrew_verify and opscrew_secure.",
   "Shared inputs: projectDir is the repository root's absolute path (default: the server's working directory). app is a further app's key (opscrew_app_list; . is the first app) and environment one from opscrew_env_list; leave each out while there is only one (the first app, prod), and with several name the one the user means.",
   "Hard rules:",
   "- A tool that changes something asks the user in a dialog and refuses when the client cannot show dialogs. Pass opscrew_apply every hash opscrew_plan returned, under the same names, with the same choices.",
-  "- Inputs that are the user's choice (passwordLogins, publicImage, replaceTokens, harden, sshFrom, noHarden, skipOtherAppsCheck, onConflict, allowOldSecrets, digest, version, deep, url): only when the user says so; ask, never guess.",
+  "- Inputs that are the user's choice (passwordLogins, publicImage, replaceTokens, harden, sshFrom, noHarden, skipOtherAppsCheck, onConflict, allowOldSecrets, digest, version, deep, url, redeploy, redeployNow): only when the user says so; ask, never guess.",
   "- Never read a key file the user names (an age key, an SSH private key), and never pass a token as a tool input.",
   "- Only the user approves a change, each plan in its own OpsCrew dialog: never approve or claim approval yourself. The user also confirms the SSH host key of their server or runner machine and the certificate fingerprint of their Portainer in a dialog: never confirm one for them or pass one yourself.",
   "- Never ask the user to paste tokens, passwords, passphrases, private keys or .env values into the chat. Tokens and API keys come only from the environment or the user's terminal, where `npx opscrew credentials set <NAME>` stores one for the next call (the user's Portainer: PORTAINER_API_KEY); a server the user has is reached with a key file or the SSH agent, never a password. Never read Portainer's password file into the chat. Use opscrew_values_list/set only for declared plain values (`secret: false`); secrets stay in `npx opscrew values set`.",

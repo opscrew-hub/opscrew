@@ -3263,3 +3263,33 @@ describe("the user's own Bitbucket runner (cicd.runnerLabels, #638)", () => {
     ]);
   });
 });
+
+describe.skipIf(!findExecutable("git"))(
+  "publishPlatformDeployment branch and changed paths (T12102)",
+  () => {
+    it("uses an explicit DeployBranch and populates published.changed relative to base", async () => {
+      const plan = platformPlan("gitlab");
+      const project = await createProject(plan);
+      const deps = await createTestPhaseDeps({
+        root: project.root,
+        env: { ...process.env, OPSCREW_HOME: join(project.root, ".home-opscrew") },
+        runner: projectRunner(),
+        approvalHandler: new ScriptedApprovalHandler(() => true),
+      });
+      const { published } = await publishPlatformDeployment(deps, {
+        git: gitClient(deps),
+        setup: platformSetup("gitlab", []),
+        plan,
+        files: [],
+        push: true,
+        secretsStored: true,
+        phase: "provision",
+        branch: { branch: `${DEPLOY_SETUP_BRANCH}-2` },
+      });
+      expect(published.branch).toBe(`${DEPLOY_SETUP_BRANCH}-2`);
+      expect(published.pushed).toBe(true);
+      expect(published.changed).toEqual(["opscrew/plan.yaml"]);
+      expect(published.prUrl).toBeDefined();
+    });
+  },
+);

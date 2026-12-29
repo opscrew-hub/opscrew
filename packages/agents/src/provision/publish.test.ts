@@ -926,4 +926,28 @@ describe.skipIf(!findExecutable("git"))("chooseDeployBranch UX (#717)", () => {
     expect(multiInfos[0]?.message).toContain("5 local branches from earlier runs");
     expect(multiInfos[0]?.message).toContain(DEPLOY_SETUP_BRANCH);
   });
+
+  it("skips an open PR targeting a different base branch and picks the next free branch (T12103)", async () => {
+    const p = await provisioned();
+    await p.git(p.root, "push", "-q", "origin", "main");
+    await p.git(p.root, "checkout", "-q", "-b", DEPLOY_SETUP_BRANCH);
+    await p.git(p.root, "push", "-q", "origin", DEPLOY_SETUP_BRANCH);
+    await p.git(p.root, "checkout", "-q", "main");
+    p.github.openPulls.set(DEPLOY_SETUP_BRANCH, {
+      number: 21,
+      url: "https://github.com/acme/shop/pull/21",
+      head: DEPLOY_SETUP_BRANCH,
+      base: "deploy/staging",
+    });
+
+    const chosen = await chooseDeployBranch(
+      p.deps,
+      gitClient(p.deps),
+      { api: p.github, owner: "acme", repo: "shop", defaultBranch: "main" },
+      p.plan,
+    );
+    expect(chosen.branch).toBe(`${DEPLOY_SETUP_BRANCH}-2`);
+    expect(chosen.pullRequest).toBeUndefined();
+    expect(p.deps.reporter.text()).toContain("into deploy/staging");
+  });
 });
