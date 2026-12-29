@@ -11,7 +11,6 @@ import { edgeProvider } from "@opscrew/edge-providers";
 import {
   activeEdgeProvider,
   allPublicPortsOf,
-  cloudflareAccessAdminPortsOf,
   type DeployPlan,
   isManagedCloudTarget,
   requireWebProcess,
@@ -26,7 +25,7 @@ import { evaluateGameServerPolicies } from "./game-server";
 import { evaluateGcpPlanPolicies } from "./gcp";
 import { evaluateMailServerPolicies } from "./mail-server";
 import { accessApplicationsHeldBack } from "./plan-json";
-import { evaluateTunnelPolicies } from "./tunnel";
+import { evaluateAdminPageAccessPolicies, evaluateTunnelPolicies } from "./tunnel";
 
 const OPEN_TO_ALL = new Set(["0.0.0.0/0", "::/0"]);
 const PUBLIC_TCP_PORTS = new Set(["22", "80", "443"]);
@@ -1181,43 +1180,8 @@ function environmentProtectionPolicies(
     );
   }
 
-  const accessAdminPages = cloudflareAccessAdminPortsOf(deployPlan);
-  if (accessAdminPages.length > 0 && planKind === "app-root") {
-    const expectedHosts = accessAdminPages.map((page) => page.public.hostname);
-    const allowPolicies = resources.filter(
-      (r) => r.type === "cloudflare_zero_trust_access_policy" && r.values.decision === "allow",
-    );
-    const apps = resources.filter(
-      (r) =>
-        r.type === "cloudflare_zero_trust_access_application" && r.values.type === "self_hosted",
-    );
-    const coveredHosts = new Set<string>();
-    for (const app of apps) {
-      if (typeof app.values.domain === "string") coveredHosts.add(app.values.domain);
-      if (Array.isArray(app.values.destinations)) {
-        for (const dest of app.values.destinations) {
-          if (isRecord(dest) && typeof dest.uri === "string") coveredHosts.add(dest.uri);
-        }
-      }
-    }
-    const missing = expectedHosts.filter((host) => !coveredHosts.has(host));
-    const heldBack = accessApplicationsHeldBack(planJson);
-    const ok = heldBack
-      ? allowPolicies.length >= accessAdminPages.length
-      : allowPolicies.length >= accessAdminPages.length && apps.length > 0 && missing.length === 0;
-    results.push(
-      result(
-        "admin-page-cloudflare-access-applied",
-        "Cloudflare Access protects every public admin page configured with it",
-        "high",
-        ok,
-        ok
-          ? heldBack
-            ? `Cloudflare Access allow policies are planned for ${listText(accessAdminPages.map((p) => p.name))}; Access applications are held back (access_applications = false) until the new zone is active.`
-            : `Cloudflare Access protects public admin ${accessAdminPages.length === 1 ? "page" : "pages"} ${listText(expectedHosts)}.`
-          : `Public admin page Cloudflare Access is configured, but the infrastructure plan is missing a Cloudflare Access allow policy or self-hosted application covering ${listText(missing.length > 0 ? missing : expectedHosts)}. Run \`opscrew provision\` again to render module.access.`,
-      ),
-    );
+  if (planKind === "app-root") {
+    results.push(...evaluateAdminPageAccessPolicies(resources, planJson, deployPlan));
   }
 
   if (basicAuth !== undefined || cloudflareAccess !== undefined) {

@@ -5,7 +5,12 @@ import {
 } from "@opscrew/contracts";
 import { listText, orText } from "@opscrew/core";
 import { z } from "zod";
-import { AdminPortsSchema, checkAdminPorts, hasPublicAdminPorts } from "./admin-ports";
+import {
+  AdminPortsSchema,
+  checkAdminPorts,
+  hasPublicAdminPorts,
+  ProvisionedPublicAdminPageSchema,
+} from "./admin-ports";
 import { AppKeySchema, infraDirFor, workflowPathFor } from "./apps";
 import { AwsTargetSchema, isAwsGravitonInstanceType } from "./aws";
 import { AzureTargetSchema } from "./azure";
@@ -1579,6 +1584,14 @@ function checkGameServer(plan: DeployPlanFields, ctx: z.RefinementCtx): void {
         ["runtime"],
         "cannot be used in a preview environment: bare-metal LinuxGSM runs on a persistent Linux server",
       );
+    }
+    if (plan.target.provider === "own" && plan.target.access === "tunnel") {
+      ctx.addIssue({
+        code: "custom",
+        path: ["target", "access"],
+        message:
+          'cannot be "tunnel" when gameServer.runtime is "linuxgsm": bare-metal LinuxGSM game servers require a public address rather than a Cloudflare Tunnel; set target.access to "public" or choose a cloud server',
+      });
     }
     if (plan.deploy.strategy !== "recreate") {
       ctx.addIssue({
@@ -3570,6 +3583,12 @@ const DeployPlanFieldsSchema = z.strictObject({
        * older.
        */
       gameRuntime: GameServerRuntimeSchema.optional(),
+      /**
+       * Public admin pages as the last successful `opscrew provision` applied them (feature 120
+       * wave 2): name, hostname and gate kind. Used to refuse changing a page's gate or hostname in
+       * one step before the server's edge site updates. Excluded from `provisionedPlanSha256`.
+       */
+      publicAdminPages: z.array(ProvisionedPublicAdminPageSchema).optional(),
       lastApplyAt: IsoDateTimeSchema.optional(),
       /**
        * Whom the last successful apply opened ports 80 and 443 of the server OpsCrew created to:
@@ -3824,6 +3843,8 @@ const DeployPlanObjectSchema = DeployPlanFieldsSchema.superRefine((plan, ctx) =>
     plan.target.access === "tunnel" &&
     // A preview environment has its own refusal, as it has no domain.
     environment?.previews === undefined &&
+    // A native LinuxGSM game server has its own refusal for tunnel mode above.
+    linuxGsmOf(plan) === undefined &&
     // The zone is learned from Cloudflare at provision, before rendering (the renderer requires it).
     (plan.dns.provider !== "cloudflare" || plan.dns.domain === undefined)
   ) {

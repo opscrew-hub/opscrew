@@ -436,7 +436,7 @@ describe("public admin pages (feature 120, wave 2, FR-12008)", () => {
           }),
         ),
       ).toContainEqual(
-        `adminPorts.0.public.allowedCidrs.0: ${wildcard} opens the admin page to the whole internet; list only the specific IPv4 or IPv6 CIDR ranges that should reach it`,
+        `adminPorts.0.public.allowedCidrs.0: ${wildcard} opens the admin page to the whole internet; list only specific IPv4 (/16 to /32) or IPv6 (/32 to /128) CIDR ranges`,
       );
     },
   );
@@ -632,5 +632,161 @@ describe("public admin pages (feature 120, wave 2, FR-12008)", () => {
       }),
     );
     expect(cloudflareAccessAdminPortsOf(plan)).toHaveLength(1);
+  });
+
+  it("refuses broad IPv4 (< /16) and IPv6 (< /32) CIDR ranges in allowedCidrs (L4)", async () => {
+    const baseDns = {
+      provider: "cloudflare" as const,
+      domain: "shop.example.com",
+      zone: "example.com",
+      proxied: false,
+      www: false,
+    };
+    // 0.0.0.0/1 + 128.0.0.0/1 together cover the whole IPv4 internet
+    const halfInternet = issuesOf(
+      await webPlan({
+        dns: baseDns,
+        adminPorts: [
+          { ...PAGE, public: { hostname: "admin.example.com", allowedCidrs: ["0.0.0.0/1", "128.0.0.0/1"] } },
+        ],
+      }),
+    );
+    expect(halfInternet).toContainEqual(
+      expect.stringContaining("adminPorts.0.public.allowedCidrs.0: 0.0.0.0/1 is too broad"),
+    );
+    expect(halfInternet).toContainEqual(
+      expect.stringContaining("adminPorts.0.public.allowedCidrs.1: 128.0.0.0/1 is too broad"),
+    );
+
+    // IPv4 /8 and /15 refused; /16 accepted
+    expect(
+      issuesOf(
+        await webPlan({
+          dns: baseDns,
+          adminPorts: [
+            { ...PAGE, public: { hostname: "admin.example.com", allowedCidrs: ["10.0.0.0/8", "198.50.0.0/15"] } },
+          ],
+        }),
+      ),
+    ).toEqual([
+      expect.stringContaining("IPv4 ranges must be /16 or more specific"),
+      expect.stringContaining("IPv4 ranges must be /16 or more specific"),
+    ]);
+
+    // IPv6 /3 and /31 refused; /32 accepted
+    expect(
+      issuesOf(
+        await webPlan({
+          dns: baseDns,
+          adminPorts: [
+            { ...PAGE, public: { hostname: "admin.example.com", allowedCidrs: ["2000::/3", "2001:db8::/31"] } },
+          ],
+        }),
+      ),
+    ).toEqual([
+      expect.stringContaining("IPv6 ranges must be /32 or more specific"),
+      expect.stringContaining("IPv6 ranges must be /32 or more specific"),
+    ]);
+
+    const boundaryOk = DeployPlanSchema.parse(
+      await webPlan({
+        dns: baseDns,
+        adminPorts: [
+          { ...PAGE, public: { hostname: "admin.example.com", allowedCidrs: ["198.51.0.0/16", "2001:db8::/32"] } },
+        ],
+      }),
+    );
+    expect(publicAdminPortsOf(boundaryOk)).toHaveLength(1);
+  });
+
+  it("refuses public admin pages in preview environments (L7)", async () => {
+    const issues = issuesOf(
+      await webPlan({
+        environment: {
+          name: "preview",
+          previews: {
+            domain: "preview.example.com",
+            max: 3,
+            ttlHours: 24,
+            cleanup: "on-close",
+          },
+        },
+        dns: {
+          provider: "cloudflare",
+          zone: "example.com",
+          proxied: true,
+          www: false,
+        },
+        security: { httpAllowedFrom: "edge" },
+        adminPorts: [{ ...PAGE, public: ACCESS }],
+      }),
+    );
+    expect(issues).toContainEqual(
+      expect.stringContaining("adminPorts.0.public: is refused in a preview environment"),
+    );
+  });
+
+  it("refuses public admin pages with Bunny, Gcore, dnssrv, or home mode (L2)", async () => {
+    for (const provider of ["bunny", "gcore", "dnssrv"] as const) {
+      const issues = issuesOf(
+        await webPlan({
+          dns: {
+            provider,
+            domain: "shop.example.com",
+            zone: "example.com",
+            proxied: false,
+            www: false,
+          },
+          adminPorts: [{ ...PAGE, public: CIDRS }],
+        }),
+      );
+      expect(issues).toContainEqual(
+        expect.stringContaining(`is not supported with dns.provider "${provider}" yet`),
+      );
+    }
+
+    const homeIssues = issuesOf(
+      await webPlan({
+        target: {
+          provider: "own",
+          mode: "vps-compose",
+          arch: "amd64",
+          access: "public",
+          home: { ipv4: true },
+        },
+        dns: {
+          provider: "cloudflare",
+          domain: "shop.example.com",
+          zone: "example.com",
+          proxied: true,
+          www: false,
+        },
+        security: { httpAllowedFrom: "edge" },
+        adminPorts: [{ ...PAGE, public: ACCESS }],
+      }),
+    );
+    expect(homeIssues).toContainEqual(
+      expect.stringContaining("cannot be used in home mode (target.home)"),
+    );
+  });
+
+  it("refuses a bare-metal LinuxGSM game server in Cloudflare Tunnel mode (L3)", async () => {
+    const plan = await gamePlan("sdtdserver", { ...PAGE, public: ACCESS });
+    const issues = issuesOf({
+      ...plan,
+      target: { provider: "own", mode: "vps-compose", arch: "amd64", access: "tunnel" },
+      dns: {
+        provider: "cloudflare",
+        zone: "example.com",
+        proxied: false,
+        www: false,
+      },
+    });
+    expect(issues).toContainEqual(
+      expect.stringContaining('target.access: cannot be "tunnel" when gameServer.runtime is "linuxgsm"'),
+    );
+    expect(issues).toContainEqual(
+      expect.stringContaining("adminPorts.0.public: cannot be used on a bare-metal LinuxGSM game server in Cloudflare Tunnel mode"),
+    );
   });
 });

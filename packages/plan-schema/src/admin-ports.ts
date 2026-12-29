@@ -22,6 +22,24 @@ const MAX_ADMIN_PORTS = 16;
 /** The most CIDR ranges one public admin page may allowlist. */
 const MAX_ADMIN_PORT_CIDRS = 64;
 
+/** Narrowest allowed prefix length for IPv4 CIDR entries (blocks /0–/15, including 0.0.0.0/1 + 128.0.0.0/1). */
+export const MIN_ADMIN_PORT_IPV4_PREFIX = 16;
+
+/** Narrowest allowed prefix length for IPv6 CIDR entries (blocks /0–/31). */
+export const MIN_ADMIN_PORT_IPV6_PREFIX = 32;
+
+/** Gate kind recorded on `deployment.publicAdminPages` for safe two-step transition checks (feature 120). */
+export const AdminPortGateSchema = z.enum(["cloudflare-access", "allowed-cidrs"]);
+export type AdminPortGate = z.output<typeof AdminPortGateSchema>;
+
+/** Provisioned public admin page snapshot recorded in `deployment.publicAdminPages`. */
+export const ProvisionedPublicAdminPageSchema = z.strictObject({
+  name: ComponentNameSchema,
+  hostname: FqdnSchema,
+  gate: AdminPortGateSchema,
+});
+export type ProvisionedPublicAdminPage = z.output<typeof ProvisionedPublicAdminPageSchema>;
+
 /**
  * Cloudflare Access gate for a public admin page (`adminPorts[].public.cloudflareAccess`):
  * one-time PIN login for the listed email addresses.
@@ -33,9 +51,23 @@ export const AdminPortCloudflareAccessSchema = z.strictObject({
 });
 export type AdminPortCloudflareAccess = z.output<typeof AdminPortCloudflareAccessSchema>;
 
-/** True when a CIDR covers every IPv4 or IPv6 address (`0.0.0.0/0`, `::/0`, or any `/0`). */
-function isWildcardCidr(cidr: string): boolean {
-  return cidr.endsWith("/0");
+/** Plain-English reason a CIDR is too broad for an admin page allowlist, or `undefined` when narrow enough. */
+function cidrTooBroadReason(cidr: string): string | undefined {
+  const slash = cidr.lastIndexOf("/");
+  if (slash === -1) return undefined;
+  const prefix = Number(cidr.slice(slash + 1));
+  if (!Number.isInteger(prefix)) return undefined;
+  if (prefix === 0) {
+    return `${cidr} opens the admin page to the whole internet; list only specific IPv4 (/${MIN_ADMIN_PORT_IPV4_PREFIX} to /32) or IPv6 (/${MIN_ADMIN_PORT_IPV6_PREFIX} to /128) CIDR ranges`;
+  }
+  const isV6 = cidr.includes(":");
+  if (!isV6 && prefix < MIN_ADMIN_PORT_IPV4_PREFIX) {
+    return `${cidr} is too broad for an admin page allowlist (IPv4 ranges must be /${MIN_ADMIN_PORT_IPV4_PREFIX} or more specific, up to /32); list only the specific IPv4 or IPv6 CIDR ranges that should reach it`;
+  }
+  if (isV6 && prefix < MIN_ADMIN_PORT_IPV6_PREFIX) {
+    return `${cidr} is too broad for an admin page allowlist (IPv6 ranges must be /${MIN_ADMIN_PORT_IPV6_PREFIX} or more specific, up to /128); list only the specific IPv4 or IPv6 CIDR ranges that should reach it`;
+  }
+  return undefined;
 }
 
 /**
@@ -59,7 +91,7 @@ export const AdminPortPublicSchema = z
       })
       .optional()
       .describe(
-        "IPv4/IPv6 CIDR ranges allowed to reach the page over HTTPS; wildcard /0 ranges are refused.",
+        `IPv4 (/${MIN_ADMIN_PORT_IPV4_PREFIX} to /32) or IPv6 (/${MIN_ADMIN_PORT_IPV6_PREFIX} to /128) CIDR ranges allowed to reach the page over HTTPS; broader ranges are refused.`,
       ),
   })
   .superRefine((pub, ctx) => {
@@ -81,11 +113,12 @@ export const AdminPortPublicSchema = z
     }
     if (pub.allowedCidrs !== undefined) {
       for (const [index, cidr] of pub.allowedCidrs.entries()) {
-        if (isWildcardCidr(cidr)) {
+        const reason = cidrTooBroadReason(cidr);
+        if (reason !== undefined) {
           ctx.addIssue({
             code: "custom",
             path: ["allowedCidrs", index],
-            message: `${cidr} opens the admin page to the whole internet; list only the specific IPv4 or IPv6 CIDR ranges that should reach it`,
+            message: reason,
           });
         }
       }
@@ -175,6 +208,7 @@ interface AdminPortsPlanFields {
   readonly target: {
     readonly provider: string;
     readonly access?: string | undefined;
+    readonly home?: unknown;
     readonly swarm?: boolean | undefined;
     readonly sharedPorts?: readonly SharedPort[] | undefined;
   };
@@ -406,7 +440,25 @@ export function checkAdminPorts(plan: AdminPortsPlanFields, ctx: z.RefinementCtx
           "is refused in a preview environment: a public admin page runs on a persistent server; remove public",
         );
       }
+      if (plan.target.provider === "own" && plan.target.home !== undefined) {
+        issue(
+          at("public"),
+          'cannot be used in home mode (target.home): the home address updater keeps only the app\'s domain, not an admin page\'s hostname; use target.access "tunnel" with cloudflareAccess, or remove public',
+        );
+      }
+      if (usesServerTunnel && linuxGsmOf(plan) !== undefined) {
+        issue(
+          at("public"),
+          'cannot be used on a bare-metal LinuxGSM game server in Cloudflare Tunnel mode (target.access "tunnel"): native games run on a server with a public address, not through a Cloudflare Tunnel; set target.access to "public" or remove public',
+        );
+      }
       const { dns } = plan;
+      if (dns.provider !== "cloudflare" && dns.provider !== "none") {
+        issue(
+          at("public"),
+          `is not supported with dns.provider "${dns.provider}" yet: OpsCrew currently creates public admin page DNS records only on Cloudflare (dns.provider "cloudflare") or with your own DNS (dns.provider "none"); switch dns.provider or remove public`,
+        );
+      }
       if (dns.domain === undefined && dns.zone === undefined) {
         issue(
           at("public"),

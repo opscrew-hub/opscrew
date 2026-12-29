@@ -137,14 +137,22 @@ adminPorts:
   domain and other add-ons, and **either** `cloudflareAccess` (one-time PIN for listed emails,
   requiring Cloudflare proxying with `security.httpAllowedFrom: edge` or a Cloudflare Tunnel so
   nobody can bypass Access by calling the server IP directly) **or** `allowedCidrs` (specific
-  IPv4/IPv6 CIDR ranges; wildcard `0.0.0.0/0` and `::/0` are refused). HTTP Basic Auth is not
-  accepted here because admin pages may use the `Authorization` header for their own login.
+  specific IPv4 (`/16` to `/32`) or IPv6 (`/32` to `/128`) CIDR ranges; broader ranges and
+  wildcards are refused). HTTP Basic Auth is not accepted here because admin pages may use the
+  `Authorization` header for their own login.
 - **Port stays closed around the edge:** the page's own TCP port (such as `8080`) is never opened
   in the server's cloud firewall or public `ufw` rules. For a Docker app or companion, the container
-  joins OpsCrew's internal `opscrew-edge` network with an app-scoped alias and no published host
-  port. For a native LinuxGSM game, OpsCrew installs its edge proxy on the game host and allows
-  only the private `opscrew-edge` Docker bridge subnet (never the internet) to reach that TCP port
-  in `ufw`.
+  stays isolated on its own `internal` network and traffic flows through the app's own
+  `kamal-proxy` (`app-proxy`), never directly onto `opscrew-edge` and with no published host port.
+  For a native LinuxGSM game, OpsCrew installs its edge proxy on the game host, attaches only the
+  edge proxy to a dedicated fixed-subnet Docker network (`opscrew-edge-host`, `172.30.254.0/28`),
+  and allows only that subnet (never other containers and never the internet) to reach that TCP
+  port in `ufw`.
+- **Changing a gate or hostname takes two steps:** to switch a public page between
+  `cloudflareAccess` and `allowedCidrs` (or to change its hostname), remove `public`, run
+  `npx opscrew provision` and let the deploy finish, then add `public` back with the new gate or
+  hostname. OpsCrew refuses switching in one step so Cloudflare Access is never removed before the
+  server's edge site enforces the address list.
 - **Design and approvals:** `opscrew design` and every provisioning approval name the page as an
   admin page, its HTTPS hostname, its gate, and that its login is the app's own, not one from
   OpsCrew.

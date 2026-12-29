@@ -219,7 +219,6 @@ function mainTf(
   lines.push(...extraServerModules(plan, extras, { bothSides: false, finishing: false }, checkKey));
   if (zone === "records" && mode === "home") {
     lines.push(...HOME_DNS_MODULE);
-    lines.push(...adminPageDnsModules(plan, undefined, undefined, "false", "false"));
   } else if (zone === "records" || zone === "previews" || zone === "zone") {
     const ipv4Expr = ordered ? "module.server.ipv4" : "var.server_ipv4";
     const ipv6Expr = ordered ? "module.server.ipv6" : "var.server_ipv6";

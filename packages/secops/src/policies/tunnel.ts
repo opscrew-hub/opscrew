@@ -416,10 +416,14 @@ function referencedResource(
 /**
  * True when the configuration's expression `field` of the resource at `address` references only
  * `target`, a resource of its own module. On a first plan the ids are unknown, so these references
- * are the only link between the two.
+ * are the only link between the two. For `for_each` instances (`address` has `[…]`), Terraform
+ * also lists `each.key` alongside the target resource reference.
  */
 function refersOnlyTo(address: string, field: string, target: string, plan: CheckPlan): boolean {
-  const references = referencesOf(address, field, plan);
+  const isForEach = address.includes("[");
+  const references = referencesOf(address, field, plan).filter(
+    (ref) => !(isForEach && ref === "each.key"),
+  );
   return (
     references.length > 0 &&
     references.every((reference) => referencedResource(address, reference)?.address === target)
@@ -480,7 +484,10 @@ function unknownAllowed(
     return true;
   }
   const idType = UNKNOWN_IDS[type]?.[attribute];
-  const references = referencesOf(resource.address, attribute, plan);
+  const isForEach = resource.address.includes("[");
+  const references = referencesOf(resource.address, attribute, plan).filter(
+    (ref) => !(isForEach && ref === "each.key"),
+  );
   return (
     idType !== undefined &&
     onlyIdsUnknown(attribute, resource.unknown[attribute]) &&
@@ -1289,6 +1296,68 @@ export function evaluateTunnelPolicies(
         ),
       );
     }
+  }
+  return results;
+}
+
+const ADMIN_PAGE_ACCESS_POLICY_ID = "admin-page-cloudflare-access-applied";
+const ADMIN_PAGE_ACCESS_TITLE = "Cloudflare Access protects every public admin page configured with it";
+
+/**
+ * Strict Cloudflare Access checks for every public admin page configured with `cloudflareAccess`
+ * (`adminPorts[].public.cloudflareAccess`), reusing the same `guard("admin_page", …)` checks as
+ * tunnel mode so an "everyone" policy, extra emails, wrong policy reference, or
+ * `options_preflight_bypass` always fails (feature 120 wave 2, L5).
+ */
+export function evaluateAdminPageAccessPolicies(
+  resources: readonly PlannedResourceJson[],
+  planJson: unknown,
+  deployPlan: DeployPlan,
+): PolicyResult[] {
+  const pages = cloudflareAccessAdminPortsOf(deployPlan);
+  if (pages.length === 0) return [];
+  const changes = resourceChanges(planJson);
+  const plan: CheckPlan = {
+    resources,
+    expressions: configResourceExpressions(planJson),
+    created: createdResources(changes),
+  };
+  const heldBack = accessApplicationsHeldBack(planJson);
+  const results: PolicyResult[] = [];
+  for (const page of pages) {
+    const pageGuard = guard("admin_page", page.public.cloudflareAccess.allowedEmails, page.name);
+    const host: TunnelHost = {
+      name: page.public.hostname,
+      tunnel: "",
+      serves: `the admin page ${page.name}`,
+      guard: pageGuard,
+      access: {
+        id: ADMIN_PAGE_ACCESS_POLICY_ID,
+        title: ADMIN_PAGE_ACCESS_TITLE,
+      },
+      dns: { id: ADMIN_PAGE_ACCESS_POLICY_ID, title: ADMIN_PAGE_ACCESS_TITLE },
+    };
+    if (heldBack) {
+      const policy = single(plan, pageGuard.policy);
+      const policyOk =
+        policy !== undefined &&
+        !hasUnknown(policy.unknown.include) &&
+        policy.values.decision === pageGuard.decision &&
+        emailInclude(policy.values.include, pageGuard.emails ?? []);
+      results.push(
+        high(
+          ADMIN_PAGE_ACCESS_POLICY_ID,
+          ADMIN_PAGE_ACCESS_TITLE,
+          policyOk,
+          policyOk
+            ? `Cloudflare Access allow policy for admin page ${page.name} (${page.public.hostname}) restricts access to ${pageGuard.words.whom}; Access applications are held back (access_applications = false) until the new zone is active.`
+            : `Cloudflare Access allow policy ${pageGuard.policy} for admin page ${page.name} (${page.public.hostname}) is missing or lets in more than ${pageGuard.words.whom}. ${RENDER_AGAIN}`,
+          policy?.address,
+        ),
+      );
+      continue;
+    }
+    results.push(accessResult(host, pageGuard, plan, [], false, false));
   }
   return results;
 }
