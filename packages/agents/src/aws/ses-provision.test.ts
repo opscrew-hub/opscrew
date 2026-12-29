@@ -1278,4 +1278,121 @@ describe("114 Wave 2 Amazon SES design & provision orchestration (T11406)", () =
     expect(apiReq?.details).toContain("SES_REGION");
     expect(apiReq?.details).toContain("MAIL_FROM");
   });
+
+  it("checks the IAM 2-key ceiling before approval: refuses 2 unmatched active keys and discloses inactive-key deletion (Round-4 B1)", async () => {
+    const { root, deps } = await makeWorkspace();
+    const designed = await runAwsDesign(deps, {
+      facts: emailAppFacts,
+      requirements: { ...baseRequirements, dnsProvider: "none" },
+      optionId: "aws-balanced",
+      allowWorkspaceFallback: true,
+    });
+
+    const keyA = fakeSecret("aws-access-key-id", "r4-key-a");
+    const keyB = fakeSecret("aws-access-key-id", "r4-key-b");
+    const outputs = {
+      app_endpoint: "opscrew-mailer-prod-123.us-east-1.elb.amazonaws.com",
+      ses_mode: "smtp",
+      ses_domain: "mailer.example.com",
+      ses_smtp_host: "email-smtp.us-east-1.amazonaws.com",
+      ses_smtp_port: 587,
+      ses_smtp_user_name: "opscrew-mailer-prod-ses-smtp",
+    };
+
+    let applyCount = 0;
+    const trackingEngine: IacEngine = {
+      ...makeFakeEngine(outputs),
+      apply: async () => {
+        applyCount += 1;
+        return { ok: true, log: "", outputs };
+      },
+    };
+
+    const baseConnector: ManagedCloudConnector = {
+      verifyCredentials: async () => ({ ok: true, accountId: "123456789012" }),
+      readStatus: async () => ({
+        healthy: true,
+        region: "us-east-1",
+        compute: { kind: "ecs-fargate", status: "ACTIVE" },
+        services: [],
+      }),
+      readLogs: async () => [],
+      storedSecrets: async () => [],
+      writeSecrets: async () => ({ written: [] }),
+      listSnapshots: async () => [],
+      takeSnapshot: async () => {
+        throw new Error("not used");
+      },
+      readEmailStatus: async () => ({
+        domain: "mailer.example.com",
+        productionAccess: true,
+        identityExists: false,
+        verifiedForSending: false,
+      }),
+    };
+
+    // 1. Two unmatched Active keys MUST fail closed BEFORE iac-apply approval and BEFORE tofu apply!
+    const twoActiveHandler = new ScriptedApprovalHandler(() => true);
+    const twoActiveDeps = await createTestPhaseDeps({
+      root,
+      environment: "prod",
+      approvalHandler: twoActiveHandler,
+    });
+    await expect(
+      runAwsProvision(twoActiveDeps, {
+        engine: trackingEngine,
+        githubRepo: "acme/mailer",
+        plan: designed.plan,
+        connector: {
+          ...baseConnector,
+          emailSmtpKeys: () => ({
+            list: async () => [
+              { accessKeyId: keyA, status: "Active" },
+              { accessKeyId: keyB, status: "Active" },
+            ],
+            create: async () => {
+              throw new Error("should not create");
+            },
+            remove: async () => {},
+          }),
+        },
+        allowWorkspaceFallback: true,
+      }),
+    ).rejects.toThrow(/already has 2 active access keys.*Nothing was changed/i);
+    expect(twoActiveHandler.requests.some((r) => r.kind === "iac-apply")).toBe(false);
+    expect(applyCount).toBe(0);
+
+    // 2. 1 Active + 1 Inactive unmatched key MUST disclose deleting the inactive key in approvalDetails!
+    const inactiveHandler = new ScriptedApprovalHandler((req) => req.kind !== "iac-apply");
+    const inactiveDeps = await createTestPhaseDeps({
+      root,
+      environment: "prod",
+      approvalHandler: inactiveHandler,
+    });
+    await expect(
+      runAwsProvision(inactiveDeps, {
+        engine: trackingEngine,
+        githubRepo: "acme/mailer",
+        plan: designed.plan,
+        connector: {
+          ...baseConnector,
+          emailSmtpKeys: () => ({
+            list: async () => [
+              { accessKeyId: keyA, status: "Active" },
+              { accessKeyId: keyB, status: "Inactive" },
+            ],
+            create: async () => {
+              throw new Error("should not create when declined");
+            },
+            remove: async () => {},
+          }),
+        },
+        allowWorkspaceFallback: true,
+      }),
+    ).rejects.toThrow(/not approved/i);
+    const req = inactiveHandler.requests.find((r) => r.kind === "iac-apply");
+    expect(req?.details).toContain(`delete inactive access key(s) (${keyB})`);
+    expect(req?.details).toContain("2-key limit");
+    expect(applyCount).toBe(0);
+  });
 });

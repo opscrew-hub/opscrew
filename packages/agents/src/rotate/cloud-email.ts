@@ -184,6 +184,7 @@ export async function rotateCloudEmail(
   // - "fresh": normal full dual-key swap (cleaning up any stale inactive key or orphaned unstored
   //   key from an earlier crash between create() and writeManagedSecrets()).
   let mode: "fresh" | "resume-deploy" | "finish-delete" = "fresh";
+  let deletesUnstoredActiveKey = false;
   let cleanupKeys: string[] = inactiveKeys.map((k) => k.accessKeyId);
   let oldKeys: string[] = [];
 
@@ -251,6 +252,7 @@ export async function rotateCloudEmail(
           matchingTime < otherTime
         ) {
           mode = "fresh";
+          deletesUnstoredActiveKey = true;
           cleanupKeys = [other.accessKeyId];
           oldKeys = [matching.accessKeyId];
         } else {
@@ -316,10 +318,9 @@ export async function rotateCloudEmail(
         ? `Finish rotating ${emailInfo.displayName} SMTP credentials for ${plan.app.name} (${region})`
         : `Rotate ${emailInfo.displayName} SMTP credentials for ${plan.app.name} (${region})`;
 
-  const unstoredKeyWarning =
-    mode === "fresh" && pending === undefined && cleanupKeys.length > 0
-      ? " Note: deleting the unstored active key may affect another machine or service if that key is in use elsewhere."
-      : "";
+  const unstoredKeyWarning = deletesUnstoredActiveKey
+    ? " Note: deleting the unstored active key may affect another machine or service if that key is in use elsewhere."
+    : "";
   const details =
     mode === "finish-delete"
       ? `On IAM user ${userName} in ${cloudName} account ${account}, the app already runs with the rotated SMTP key: OpsCrew ${steps[0]}.`

@@ -1525,6 +1525,7 @@ async function sesNeedsProvisionWrite(
     readonly outputs: Readonly<Record<string, unknown>>;
     readonly ec2Compose: boolean;
     readonly storeName: string;
+    readonly again: string;
   },
 ): Promise<{ readonly pending: boolean; readonly summary?: string }> {
   const emailComp = input.target.components.email;
@@ -1560,10 +1561,29 @@ async function sesNeedsProvisionWrite(
   if (keyApi === undefined) return { pending: false };
   const existingKeys = await keyApi.list();
   const existingActive = existingKeys.filter((k) => k.status === "Active");
+  const existingInactive = existingKeys.filter((k) => k.status === "Inactive");
   const existingActiveWarning =
     existingActive.length > 0
       ? ` Existing active key(s) (${existingActive.map((k) => k.accessKeyId).join(", ")}) will remain active until removed in AWS IAM (2-key limit).`
       : "";
+  const checkTwoKeyLimit = (): string => {
+    if (existingKeys.length < 2) return "";
+    if (existingInactive.length === 0) {
+      const listed = existingKeys.map((k) => k.accessKeyId).join(", ");
+      throw new OpsCrewError(
+        "PHASE_PRECONDITION",
+        input.ec2Compose
+          ? `IAM user ${userName} already has 2 active access keys (${listed}) and neither matches this computer's recorded SMTP_USER. Nothing was changed.`
+          : `IAM user ${userName} already has 2 active access keys (${listed}) and neither matches the SMTP_USER in AWS's secret store. Nothing was changed.`,
+        {
+          hint: input.ec2Compose
+            ? `Delete an unused access key on IAM user ${userName} in the AWS IAM console (or restore this computer's record with \`opscrew secrets restore\`), then run \`${input.again}\` again.`
+            : `Delete an unused access key on IAM user ${userName} in the AWS IAM console, then run \`${input.again}\` again.`,
+        },
+      );
+    }
+    return `delete inactive access key(s) (${existingInactive.map((k) => k.accessKeyId).join(", ")}) on ${userName} to stay within IAM's 2-key limit, `;
+  };
 
   if (input.ec2Compose) {
     const record = await readAppValues(deps);
@@ -1574,9 +1594,10 @@ async function sesNeedsProvisionWrite(
         ? existingKeys.find((k) => k.status === "Active" && k.accessKeyId === storedUser)
         : undefined;
     if (matchingActive !== undefined) return { pending: false };
+    const inactiveClause = checkTwoKeyLimit();
     return {
       pending: true,
-      summary: `Will also create an IAM access key on ${userName} and write SMTP_HOST, SMTP_PORT, SMTP_USER, SMTP_PASS, MAIL_FROM to app_values.json.${existingActiveWarning}`,
+      summary: `Will also ${inactiveClause}create an IAM access key on ${userName} and write SMTP_HOST, SMTP_PORT, SMTP_USER, SMTP_PASS, MAIL_FROM to app_values.json.${existingActiveWarning}`,
     };
   }
 
@@ -1586,9 +1607,10 @@ async function sesNeedsProvisionWrite(
       ? existingKeys.find((k) => k.status === "Active" && k.accessKeyId === storedUser)
       : undefined;
   if (matchingActive === undefined) {
+    const inactiveClause = checkTwoKeyLimit();
     return {
       pending: true,
-      summary: `Will also create an IAM access key on ${userName} and write SMTP_HOST, SMTP_PORT, MAIL_FROM, SMTP_PASS, SMTP_USER to ${input.storeName}.${existingActiveWarning}`,
+      summary: `Will also ${inactiveClause}create an IAM access key on ${userName} and write SMTP_HOST, SMTP_PORT, MAIL_FROM, SMTP_PASS, SMTP_USER to ${input.storeName}.${existingActiveWarning}`,
     };
   }
   const reader = awsStoreReader(deps, plan, target, connector);
@@ -2797,6 +2819,7 @@ async function provision(
     outputs: previous,
     ec2Compose,
     storeName: STORE,
+    again,
   });
   if (
     planChangesNothing(planSummary) &&
