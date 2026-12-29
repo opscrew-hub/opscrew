@@ -35,6 +35,7 @@ export {
 } from "./credentials";
 export {
   type GitPlatformSetup,
+  platformRepository,
   publishPlatformChangeRequest,
   publishPlatformDeployment,
   RECOVERY_KEY_SECRET,
@@ -101,6 +102,7 @@ export {
   retirePostgresSource,
 } from "./postgres-rebuild-retire";
 export {
+  type ChooseDeployBranchOptions,
   chooseDeployBranch,
   DEPLOY_SETUP_BRANCH,
   type DeployBranch,

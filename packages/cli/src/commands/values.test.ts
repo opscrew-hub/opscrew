@@ -1,9 +1,15 @@
 // Feature 048 (T4803): `opscrew values set|unset|list`.
-import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { mkdir, readdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
+import { setRecoveryFolder } from "@opscrew/agents";
 import { FAKE_SOPS, FakeGitHub, FakeSops, testPlan } from "@opscrew/agents/testing";
-import type { ApprovalDecision, ApprovalHandler, ApprovalRequest } from "@opscrew/contracts";
-import { resolveProjectPaths } from "@opscrew/core";
+import type {
+  ApprovalDecision,
+  ApprovalHandler,
+  ApprovalRequest,
+  GitPlatformClient,
+} from "@opscrew/contracts";
+import { generateAgeIdentity, resolveProjectPaths } from "@opscrew/core";
 import {
   dotenvxValue,
   fakeSecret,
@@ -11,13 +17,14 @@ import {
   sopsDotenv,
   sopsValue,
 } from "@opscrew/core/testing";
-import { readArtifact, setCurrentOpscrewVersion } from "@opscrew/plan-schema";
+import { DeployPlanSchema, readArtifact, setCurrentOpscrewVersion } from "@opscrew/plan-schema";
 import { afterEach, describe, expect, it } from "vitest";
 import { type DeployProject, DeployRunner, deployProject } from "../ui/__fixtures__/deploy";
 import {
   auditText,
   CANCEL,
   GIT,
+  git,
   projectContext,
   run,
   ScriptedPrompts,
@@ -57,14 +64,20 @@ async function setup() {
 }
 
 /** A script's run with `stdin` piped in (a terminal's prompt with `prompts`). */
-function context(p: DeployProject, options: { stdin?: string; prompts?: ScriptedPrompts } = {}) {
+function context(
+  p: DeployProject,
+  options: { stdin?: string; prompts?: ScriptedPrompts; gitPlatform?: GitPlatformClient } = {},
+) {
   const github = new FakeGitHub();
   const approvals = new ApproveAll();
   const ctx = projectContext(p, {
     services: {
       runner: new FakeSops().runner(new DeployRunner()),
       approvalHandler: approvals,
-      provision: { github },
+      provision: {
+        github,
+        ...(options.gitPlatform !== undefined ? { gitPlatform: options.gitPlatform } : {}),
+      },
       valueInput:
         options.prompts === undefined
           ? { isTTY: false, read: async () => options.stdin ?? "" }
@@ -505,5 +518,246 @@ describe.skipIf(!GIT)("opscrew values", () => {
     expect(await run(refused.ctx, "values", "set", "STRIPE_SECRET_KEY")).toBe(2);
     expect(refused.ctx.errors).toContain("sops edit .env.production");
     expect(prompts.calls).toEqual([]);
+  });
+
+  describe("git base-branch UX (#717)", () => {
+    /** Pushes `main` to `p.bare` and adds one upstream commit so local `main` is behind `origin/main`. */
+    async function putMainBehindOrigin(p: DeployProject): Promise<void> {
+      await git(p.env, p.root, "push", "-q", "origin", "main");
+      const ahead = await git(
+        p.env,
+        p.root,
+        "commit-tree",
+        "HEAD^{tree}",
+        "-p",
+        "HEAD",
+        "-m",
+        "upstream",
+      );
+      await git(p.env, p.root, "push", "-q", "origin", `${ahead}:refs/heads/main`);
+    }
+
+    it("updates an already-declared variable even when local main is behind origin/main, without opening a PR", async () => {
+      const p = await setup();
+      await putMainBehindOrigin(p);
+      const c = context(p, { stdin: `${NEW_KEY}\n` });
+
+      expect(await run(c.ctx, "values", "set", "STRIPE_SECRET_KEY"), c.ctx.errors).toBe(0);
+      expect(c.github.secrets.get("OPSCREW_APP_ENV")).toBe(
+        `SESSION_SECRET=${SESSION}\nSTRIPE_SECRET_KEY=${NEW_KEY}\n`,
+      );
+      expect(c.github.pulls).toEqual([]);
+      expect(c.ctx.output).not.toContain("Pull request:");
+    });
+
+    it("stops before prompting for a brand-new variable when local main is behind origin/main, with an `opscrew values set` hint", async () => {
+      const p = await setup();
+      await putMainBehindOrigin(p);
+      const prompts = new ScriptedPrompts([]);
+      const c = context(p, { prompts });
+
+      expect(await run(c.ctx, "values", "set", "NEW_API_KEY")).toBe(1);
+      expect(prompts.calls).toEqual([]);
+      expect(c.ctx.errors).toContain("This clone's main is behind GitHub");
+      expect(c.ctx.errors).toContain("Run `git pull`, then run `opscrew values set` again.");
+      expect(c.ctx.errors).not.toContain("opscrew provision");
+      expect(c.github.secrets.size).toBe(0);
+    });
+
+    it("gives an `opscrew values unset` hint when unsetting a declared variable with local main behind origin/main", async () => {
+      const p = await setup();
+      await putMainBehindOrigin(p);
+      const c = context(p);
+
+      expect(await run(c.ctx, "values", "unset", "STRIPE_SECRET_KEY")).toBe(1);
+      expect(c.ctx.errors).toContain("This clone's main is behind GitHub");
+      expect(c.ctx.errors).toContain("Run `git pull`, then run `opscrew values unset` again.");
+      expect(c.ctx.errors).not.toContain("opscrew provision");
+      expect(c.github.secrets.size).toBe(0);
+    });
+
+    it("refreshes the encrypted recovery copy and checks git before prompting when a recovery copy is configured", async () => {
+      const p = await setup();
+      const recipient = generateAgeIdentity(undefined, { postQuantum: false }).recipient;
+      await writeFile(
+        path.join(p.root, "opscrew", ".sops.yaml"),
+        `creation_rules:\n  - path_regex: 'secrets\\.sops\\.json$'\n    age: ${recipient}\n`,
+      );
+      await git(p.env, p.root, "add", "opscrew/.sops.yaml");
+      await git(p.env, p.root, "commit", "-q", "-m", "add sops config");
+
+      // When local main is behind origin/main, even an already-declared variable stops before prompting
+      // because updating app_values.json refreshes opscrew/secrets.sops.json.
+      await putMainBehindOrigin(p);
+      const prompts = new ScriptedPrompts([]);
+      const blocked = context(p, { prompts });
+      expect(await run(blocked.ctx, "values", "set", "STRIPE_SECRET_KEY")).toBe(1);
+      expect(prompts.calls).toEqual([]);
+      expect(blocked.ctx.errors).toContain("This clone's main is behind GitHub");
+      expect(blocked.ctx.errors).toContain("Run `git pull`, then run `opscrew values set` again.");
+      expect(blocked.github.secrets.size).toBe(0);
+
+      // Once local main is up to date, updating the declared variable proposes a recovery-copy-only PR.
+      await git(p.env, p.root, "pull", "-q", "--ff-only", p.bare, "main");
+      const ok = context(p, { stdin: `${NEW_KEY}\n` });
+      expect(await run(ok.ctx, "values", "set", "STRIPE_SECRET_KEY"), ok.ctx.errors).toBe(0);
+      expect(ok.github.secrets.get("OPSCREW_APP_ENV")).toBe(
+        `SESSION_SECRET=${SESSION}\nSTRIPE_SECRET_KEY=${NEW_KEY}\n`,
+      );
+      expect(ok.github.pulls).toHaveLength(1);
+      expect(ok.ctx.output).toContain("Pull request: ");
+      const committed = (
+        await git(p.env, p.root, "show", "--name-only", "--format=", "HEAD")
+      ).split("\n");
+      expect(committed).toContain("opscrew/secrets.sops.json");
+      expect(committed).not.toContain("opscrew/plan.yaml");
+    });
+
+    it("refreshes a folder-only recovery copy (publicConfirmed: false) without requiring a fresh git base (B1)", async () => {
+      const p = await setup();
+      const recipient = generateAgeIdentity(undefined, { postQuantum: false }).recipient;
+      const paths = resolveProjectPaths(p.root, { env: p.env });
+      const folder = path.join(p.dir, "recovery-folder");
+      await setRecoveryFolder({ paths }, folder);
+      await mkdir(paths.stateDir, { recursive: true });
+      await writeFile(
+        path.join(paths.stateDir, "recovery.json"),
+        `${JSON.stringify({ publicConfirmed: false, recipients: [recipient] })}\n`,
+      );
+      await putMainBehindOrigin(p);
+
+      const c = context(p, { stdin: `${NEW_KEY}\n` });
+      expect(await run(c.ctx, "values", "set", "STRIPE_SECRET_KEY"), c.ctx.errors).toBe(0);
+      expect(c.github.secrets.get("OPSCREW_APP_ENV")).toContain(`STRIPE_SECRET_KEY=${NEW_KEY}`);
+      expect(c.github.pulls).toEqual([]);
+      const files = await readdir(folder);
+      expect(files.some((file) => file.endsWith(".sops.json"))).toBe(true);
+    });
+
+    it("handles an unchanged recovery copy cleanly even when unrelated files are staged (B2)", async () => {
+      const p = await setup();
+      const recipient = generateAgeIdentity(undefined, { postQuantum: false }).recipient;
+      await writeFile(
+        path.join(p.root, "opscrew", ".sops.yaml"),
+        `creation_rules:\n  - path_regex: 'secrets\\.sops\\.json$'\n    age: ${recipient}\n`,
+      );
+      await git(p.env, p.root, "add", "opscrew/.sops.yaml");
+      await git(p.env, p.root, "commit", "-q", "-m", "add sops config");
+      await git(p.env, p.root, "push", "-q", "origin", "main");
+
+      // First run creates and commits opscrew/secrets.sops.json; merge it back to main.
+      const first = context(p, { stdin: `${NEW_KEY}\n` });
+      expect(await run(first.ctx, "values", "set", "STRIPE_SECRET_KEY"), first.ctx.errors).toBe(0);
+      expect(first.github.pulls).toHaveLength(1);
+      await git(p.env, p.root, "checkout", "-q", "main");
+      await git(p.env, p.root, "merge", "-q", "opscrew/deploy-setup");
+      await git(p.env, p.root, "branch", "-q", "-D", "opscrew/deploy-setup");
+      await git(p.env, p.root, "push", "-q", "origin", "main");
+
+      // Stage an unrelated user file and re-set STRIPE_SECRET_KEY to the exact same value.
+      const headBefore = await git(p.env, p.root, "rev-parse", "HEAD");
+      await writeFile(path.join(p.root, "draft.txt"), "user draft\n");
+      await git(p.env, p.root, "add", "draft.txt");
+
+      const second = context(p, { stdin: `${NEW_KEY}\n` });
+      expect(await run(second.ctx, "values", "set", "STRIPE_SECRET_KEY"), second.ctx.errors).toBe(
+        0,
+      );
+      expect(second.github.pulls).toEqual([]);
+      expect(await git(p.env, p.root, "rev-parse", "--abbrev-ref", "HEAD")).toBe("main");
+      expect(await git(p.env, p.root, "rev-parse", "HEAD")).toBe(headBefore);
+      expect(await git(p.env, p.root, "diff", "--cached", "--name-only")).toBe("draft.txt");
+    });
+
+    it("refreshes the recovery copy on `values unset` of a declared variable (L3)", async () => {
+      const p = await setup();
+      const recipient = generateAgeIdentity(undefined, { postQuantum: false }).recipient;
+      await writeFile(
+        path.join(p.root, "opscrew", ".sops.yaml"),
+        `creation_rules:\n  - path_regex: 'secrets\\.sops\\.json$'\n    age: ${recipient}\n`,
+      );
+      await git(p.env, p.root, "add", "opscrew/.sops.yaml");
+      await git(p.env, p.root, "commit", "-q", "-m", "add sops config");
+      await git(p.env, p.root, "push", "-q", "origin", "main");
+
+      const c = context(p);
+      expect(await run(c.ctx, "values", "unset", "STRIPE_SECRET_KEY"), c.ctx.errors).toBe(0);
+      expect(c.github.pulls).toHaveLength(1);
+      const committed = (
+        await git(p.env, p.root, "show", "--name-only", "--format=", "HEAD")
+      ).split("\n");
+      expect(committed).toContain("opscrew/plan.yaml");
+      expect(committed).toContain("opscrew/secrets.sops.json");
+    });
+
+    it("checks git before prompting and opens an MR on the chosen branch for GitLab when a recovery copy is configured (L1/L3)", async () => {
+      const base = testPlan({ deployed: true });
+      const gitlabPlan = DeployPlanSchema.parse({
+        ...base,
+        cicd: {
+          provider: "gitlab-ci",
+          registry: "gitlab-registry",
+          branch: "main",
+          workflowPath: ".gitlab-ci.yml",
+        },
+      });
+      project = await deployProject(gitlabPlan, "https://gitlab.com/acme/shop.git");
+      project.env.OPSCREW_SOPS_BIN = FAKE_SOPS;
+      project.env.GITLAB_TOKEN = fakeSecret("gitlab-token", "cli-values-gl");
+      const home = resolveProjectPaths(project.root, { env: project.env }).projectHomeDir;
+      await mkdir(home, { recursive: true });
+      await writeFile(
+        path.join(home, "app_values.json"),
+        `${JSON.stringify({ app: { SESSION_SECRET: SESSION, STRIPE_SECRET_KEY: KEY }, build: {} })}\n`,
+      );
+      await writeFile(
+        path.join(home, "deploy_secrets.json"),
+        JSON.stringify({ repo: "acme/shop", names: ["OPSCREW_APP_ENV"] }),
+      );
+      const recipient = generateAgeIdentity(undefined, { postQuantum: false }).recipient;
+      await writeFile(
+        path.join(project.root, "opscrew", ".sops.yaml"),
+        `creation_rules:\n  - path_regex: 'secrets\\.sops\\.json$'\n    age: ${recipient}\n`,
+      );
+      await git(project.env, project.root, "add", "opscrew/.sops.yaml");
+      await git(project.env, project.root, "commit", "-q", "-m", "add sops config");
+
+      const createdMrs: Array<{ head: string; base: string }> = [];
+      const setCalls: Array<{ name: string; value: string }> = [];
+      const gitlabClient = {
+        getRepo: async () => ({ defaultBranch: "main", private: true }),
+        environmentCapability: async () => ({ available: true, protectedAvailable: true }),
+        secretExists: async () => true,
+        ensureEnvironment: async () => {},
+        setSecret: async (_remote: unknown, name: string, value: string) => {
+          setCalls.push({ name, value });
+        },
+        findOpenChangeRequest: async () => undefined,
+        createChangeRequest: async (_remote: unknown, req: { head: string; base: string }) => {
+          createdMrs.push({ head: req.head, base: req.base });
+          return { number: 7, url: "https://gitlab.com/acme/shop/-/merge_requests/7" };
+        },
+      } as unknown as GitPlatformClient;
+
+      // Behind origin/main: stops BEFORE prompting with `opscrew values set` hint.
+      await putMainBehindOrigin(project);
+      const prompts = new ScriptedPrompts([]);
+      const blocked = context(project, { prompts, gitPlatform: gitlabClient });
+      expect(await run(blocked.ctx, "values", "set", "STRIPE_SECRET_KEY")).toBe(1);
+      expect(prompts.calls).toEqual([]);
+      expect(blocked.ctx.errors).toContain("This clone's main is behind GitLab");
+      expect(blocked.ctx.errors).toContain("Run `git pull`, then run `opscrew values set` again.");
+      expect(setCalls).toEqual([]);
+
+      // Up to date with a stale local deploy-setup branch: chooses -2 and opens MR on -2.
+      await git(project.env, project.root, "pull", "-q", "--ff-only", project.bare, "main");
+      await git(project.env, project.root, "branch", "opscrew/deploy-setup");
+      const ok = context(project, { stdin: `${NEW_KEY}\n`, gitPlatform: gitlabClient });
+      expect(await run(ok.ctx, "values", "set", "STRIPE_SECRET_KEY"), ok.ctx.errors).toBe(0);
+      expect(setCalls.some((c) => c.name === "OPSCREW_APP_ENV" && c.value.includes(NEW_KEY))).toBe(
+        true,
+      );
+      expect(createdMrs).toEqual([{ head: "opscrew/deploy-setup-2", base: "main" }]);
+    });
   });
 });

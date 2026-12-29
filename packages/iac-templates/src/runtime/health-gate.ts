@@ -73,14 +73,15 @@ export const HEALTH_GATE_MEMORY_MB = 48;
 
 /**
  * True when `plan` combines a provider's managed load balancer with kept-server web autoscaling
- * (Feature 112). Plans without this combination render byte-identical files (SC-11203).
+ * (Feature 112) or multi-server crash-loop rollback (Feature 115 D5). Plans without either render
+ * byte-identical files (SC-11203).
  */
 export function usesProviderBalancerGate(plan: Pick<DeployPlan, "scaling">): boolean {
-  return (
-    plan.scaling?.loadBalancer?.kind === "provider" &&
-    plan.scaling.autoscale !== undefined &&
-    plan.scaling.autoscale.poolMode !== "on-demand"
-  );
+  if (plan.scaling?.loadBalancer?.kind !== "provider") return false;
+  if (plan.scaling.autoscale !== undefined && plan.scaling.autoscale.poolMode !== "on-demand") {
+    return true;
+  }
+  return plan.scaling.crashLoopRollback !== undefined;
 }
 
 /**

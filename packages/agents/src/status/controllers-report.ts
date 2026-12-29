@@ -286,6 +286,30 @@ export function controllerStatusLines(
       lines.push(lastRunLine(ctrl.controller, ctrl.lastRun, flags));
     }
 
+    if (ctrl.controller === "crash-loop") {
+      if (ctrl.rollbackProgress === "failed" || ctrl.rollbackProgress === "interrupted") {
+        const where =
+          ctrl.failedServer === undefined
+            ? ""
+            : ` on server ${ctrl.failedServer} (kept out of load)`;
+        lines.push(
+          `    Rollback stopped halfway${where}; deploys remain paused until you recover and run \`npx opscrew rollback${flags} --resume\`.`,
+        );
+      } else if (ctrl.rollbackProgress === "in-progress") {
+        lines.push("    Rollback in progress.");
+      }
+      if (ctrl.serverReleases !== undefined) {
+        const entries = Object.entries(ctrl.serverReleases);
+        if (entries.length > 0) {
+          const formatted = entries.map(([server, digest]) => {
+            const label = digest === "unknown" ? "unknown" : shortImage(digest);
+            return `${server}: ${label}${server === ctrl.failedServer ? " (out of load)" : ""}`;
+          });
+          lines.push(`    Server releases: ${formatted.join(", ")}`);
+        }
+      }
+    }
+
     if (ctrl.activeCopies !== undefined || ctrl.cooldownLeftSeconds !== undefined) {
       const parts: string[] = [];
       if (ctrl.activeCopies !== undefined) {
