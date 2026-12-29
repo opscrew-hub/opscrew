@@ -107,6 +107,53 @@ describe("KubernetesTargetSchema and DeployPlanSchema Kubernetes rules (FR-11101
     expect(DeployPlanSchema.safeParse(withTunnelAndFixedReplicas).success).toBe(true);
   });
 
+  it("accepts gitlab-ci (skipping SSH pipeline checks) and deploy.releaseTimeoutMinutes, and refuses unsupported CI hosts", async () => {
+    const base = await readArtifact("plan", PLAN_FIXTURE);
+    const withGitLabAndTimeout = await baseK8sPlan({
+      app: {
+        ...base.app,
+        releaseCommand: "npx prisma migrate deploy",
+      },
+      deploy: {
+        ...base.deploy,
+        releaseTimeoutMinutes: 45,
+      },
+      cicd: {
+        ...base.cicd,
+        provider: "gitlab-ci",
+        workflowPath: ".gitlab-ci.yml",
+        registry: "gitlab-registry",
+      },
+      target: {
+        provider: "kubernetes",
+        mode: "kubernetes",
+        namespace: "acme-prod",
+        clusterKind: "k3s",
+        tunnel: "cloudflare",
+      },
+    });
+    const gitlabResult = DeployPlanSchema.safeParse(withGitLabAndTimeout);
+    expect(gitlabResult.success).toBe(true);
+    if (gitlabResult.success) {
+      expect(gitlabResult.data.cicd.provider).toBe("gitlab-ci");
+      expect(gitlabResult.data.deploy.releaseTimeoutMinutes).toBe(45);
+    }
+
+    const withUnsupportedCi = await baseK8sPlan({
+      cicd: {
+        ...base.cicd,
+        provider: "forgejo-actions",
+        workflowPath: ".forgejo/workflows/opscrew-deploy.yml",
+        registry: "forgejo-registry",
+      },
+    });
+    const unsupportedResult = DeployPlanSchema.safeParse(withUnsupportedCi);
+    expect(unsupportedResult.success).toBe(false);
+    expect(unsupportedResult.error?.issues.some((i) => i.path.join(".") === "cicd.provider")).toBe(
+      true,
+    );
+  });
+
   it.each(["", "UPPER", "-leading", "trailing-", "has space", "a".repeat(64), "a.b"])(
     "refuses invalid Kubernetes namespace %j",
     (badNamespace) => {

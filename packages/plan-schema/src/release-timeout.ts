@@ -70,7 +70,13 @@ export function mostReleaseMinutes({
   | { readonly minutes: number; readonly why: string }
   | undefined {
   const portainer = provider === "portainer";
-  if (!portainer && !onOneServer(provider) && provider !== "localhost" && provider !== "hosting") {
+  if (
+    !portainer &&
+    !onOneServer(provider) &&
+    provider !== "localhost" &&
+    provider !== "hosting" &&
+    provider !== "kubernetes"
+  ) {
     return undefined;
   }
   const { jobMinutes: most, pipeline: name } = CICD_HOSTS[cicd.provider];
