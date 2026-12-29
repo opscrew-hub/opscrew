@@ -289,9 +289,7 @@ export async function provisionKubernetes(
     externalPlanHash !== undefined &&
     !externalApplied
   ) {
-    deps.reporter.info(
-      `Saved the external infrastructure plan (${externalPlanHash}). The Kubernetes plan for namespace "${target.namespace}" will follow once the external Cloudflare Tunnel plan is applied and produces its tunnel token.`,
-    );
+    deps.reporter.info(`Saved the external infrastructure plan (${externalPlanHash}).`);
     return {
       applied: false,
       planHash: externalPlanHash,
