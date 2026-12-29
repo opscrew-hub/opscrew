@@ -347,4 +347,29 @@ describe("the drill's stack calls", () => {
     const removal = await removeDrillStack(world.client, plan, 201);
     expect(removal).toEqual({ removed: false, left: [`${NAME}_db_data`] });
   });
+
+  it("refuses docker.sock and PORTAINER_API_KEY in drill compose and binds swarmId for Swarm drills (T11309)", () => {
+    expect(() =>
+      planDrillStack(
+        { stacks: [], volumes: [] },
+        desired({
+          services: `${SERVICES}\n    volumes: ["/var/run/docker.sock:/var/run/docker.sock"]`,
+        }),
+      ),
+    ).toThrow(/Docker socket/);
+    expect(() =>
+      planDrillStack(
+        { stacks: [], volumes: [] },
+        desired({
+          services: `${SERVICES}\n    environment: { PORTAINER_API_KEY: "x" }`,
+        }),
+      ),
+    ).toThrow(/PORTAINER_API_KEY/);
+
+    const swarmPlan = planDrillStack(
+      { stacks: [], volumes: [] },
+      desired({ swarmId: "swarm-cluster-1" }),
+    );
+    expect(swarmPlan.swarmId).toBe("swarm-cluster-1");
+  });
 });

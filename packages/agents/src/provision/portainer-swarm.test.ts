@@ -28,7 +28,12 @@ import {
   portainerPlan,
   ScriptedApprovalHandler,
 } from "../testing";
-import { preparePortainerStacks, stagedDeployWords, swarmConfigsInUseText } from "./portainer-flow";
+import {
+  preparePortainerStacks,
+  reconcilePortainerSwarmScheduleStack,
+  stagedDeployWords,
+  swarmConfigsInUseText,
+} from "./portainer-flow";
 
 const TOKEN = fakeSecret("generic-password", "portainer-token");
 const STRIPE = fakeSecret("stripe-live-key");
@@ -329,5 +334,81 @@ describe("the app's stacks in a Swarm Portainer (FR-7513, FR-7514)", () => {
     await expect(prepared(portainerPlan(), { dataNodeId: NODE_ID })).rejects.toMatchObject({
       code: "INTERNAL",
     });
+  });
+
+  it("prepares a Portainer Swarm stack with security.cloudflareAccess enabled (T11310, FR-11313)", async () => {
+    const base = swarmPlan();
+    const plan: DeployPlan = {
+      ...base,
+      security: {
+        ...base.security,
+        cloudflareAccess: { allowedEmails: ["ops@example.com"] },
+      },
+    };
+    const { stacks, fake } = await prepared(plan, { dataNodeId: NODE_ID });
+    const result = await stacks.step({ tunnel_token: TUNNEL_TOKEN }, { planOnly: false });
+    expect(result.applied).toBe(true);
+    expect(fake.swarmIds.get(`opscrew-${plan.app.name}`)).toBe(SWARM_ID);
+  });
+
+  it("installs Portainer Swarm schedule stack when enabled and removes it when turned off in plan.yaml (R3, L5)", async () => {
+    const base = swarmPlan();
+    const withSchedule: DeployPlan = {
+      ...base,
+      snapshots: { schedule: { every: "daily", keep: 4 }, drills: { schedule: "weekly" } },
+    };
+    const withoutSchedule: DeployPlan = { ...base, snapshots: undefined };
+    const deps = await createTestPhaseDeps({
+      env: { PORTAINER_API_KEY: TOKEN },
+      approvalHandler: new ScriptedApprovalHandler(() => true),
+    });
+    const fake = swarmPortainer({ token: TOKEN });
+    const valueKey = new Uint8Array(32).fill(7);
+    const client = portainerClient(
+      { url: PORTAINER_URL, certFingerprint: CERT.fingerprint },
+      TOKEN,
+      { redactor: deps.redactor, valueKey, request: fake.request },
+    );
+    const appEnv = async () => ({
+      values: {
+        db: { user: "shop", name: "shop" },
+        services: { db: { password: fakeSecret("generic-password", "db") } },
+      },
+    });
+
+    // 1. Schedule enabled -> installs opscrew-shop-snapshots stack.
+    const installed = await reconcilePortainerSwarmScheduleStack(deps, {
+      plan: withSchedule,
+      client,
+      environmentId: 3,
+      swarmId: SWARM_ID,
+      dataNodeId: NODE_ID,
+      appEnvironment: appEnv,
+    });
+    expect(installed.action).toBe("installed");
+    expect(fake.stacks.some((s) => s.Name === "opscrew-shop-snapshots")).toBe(true);
+
+    // 2. Schedule turned off -> removes opscrew-shop-snapshots stack cleanly!
+    const removed = await reconcilePortainerSwarmScheduleStack(deps, {
+      plan: withoutSchedule,
+      client,
+      environmentId: 3,
+      swarmId: SWARM_ID,
+      dataNodeId: NODE_ID,
+      appEnvironment: appEnv,
+    });
+    expect(removed.action).toBe("removed");
+    expect(fake.stacks.some((s) => s.Name === "opscrew-shop-snapshots")).toBe(false);
+
+    // 3. No schedule and no existing stack -> noop.
+    const noop = await reconcilePortainerSwarmScheduleStack(deps, {
+      plan: withoutSchedule,
+      client,
+      environmentId: 3,
+      swarmId: SWARM_ID,
+      dataNodeId: NODE_ID,
+      appEnvironment: appEnv,
+    });
+    expect(noop.action).toBe("noop");
   });
 });

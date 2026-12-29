@@ -287,6 +287,42 @@ describe("environment protection schema (055)", () => {
       }),
     );
     expect(portainerBasicAuth.success).toBe(true);
+
+    // Portainer Swarm accepts security.cloudflareAccess in tunnel mode and proxied caddy+edge mode (FR-11313).
+    const portainerSwarmTunnel = DeployPlanSchema.safeParse(
+      basePlan({
+        target: {
+          provider: "portainer",
+          mode: "portainer-stack",
+          environmentId: 1,
+          arch: "amd64",
+          redeploy: "updater",
+          web: { mode: "tunnel" },
+          swarm: true,
+        },
+        security: { cloudflareAccess: { allowedEmails: ["a@example.com"] } },
+      }),
+    );
+    expect(portainerSwarmTunnel.success).toBe(true);
+
+    const portainerSwarmCaddy = DeployPlanSchema.safeParse(
+      basePlan({
+        target: {
+          provider: "portainer",
+          mode: "portainer-stack",
+          environmentId: 1,
+          arch: "amd64",
+          redeploy: "updater",
+          web: { mode: "caddy" },
+          swarm: true,
+        },
+        security: {
+          httpAllowedFrom: "edge",
+          cloudflareAccess: { allowedEmails: ["a@example.com"] },
+        },
+      }),
+    );
+    expect(portainerSwarmCaddy.success).toBe(true);
   });
 
   it("refuses security.cloudflareAccess on shared hosting and managed clouds (AWS, Azure, GCP)", () => {

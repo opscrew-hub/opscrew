@@ -905,6 +905,10 @@
             "overlayEncrypted": {
               "type": "boolean",
               "const": true
+            },
+            "edge": {
+              "type": "string",
+              "enum": ["caddy", "nginx", "openlitespeed"]
             }
           },
           "required": ["provider", "mode", "environmentId", "arch", "redeploy", "web"],
@@ -7711,6 +7715,10 @@
                     "overlayEncrypted": {
                       "type": "boolean",
                       "const": true
+                    },
+                    "edge": {
+                      "type": "string",
+                      "enum": ["caddy", "nginx", "openlitespeed"]
                     }
                   },
                   "required": ["provider", "mode", "environmentId", "arch", "redeploy", "web"],

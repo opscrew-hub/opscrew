@@ -7,7 +7,11 @@
  */
 
 import { listText, OpsCrewError } from "@opscrew/core";
-import { drillSlotText, snapshotParts } from "@opscrew/iac-templates";
+import {
+  drillSlotText,
+  portainerSwarmScheduleRefusal,
+  snapshotParts,
+} from "@opscrew/iac-templates";
 import {
   type DeployPlan,
   isHostingTarget,
@@ -145,6 +149,19 @@ export async function snapshotScheduleOn(
       `In Portainer a scheduled snapshot can't stop a service: stopping one needs Docker on the host, which the app's stack has no access to. ${NOTHING_CHANGED}`,
       {
         hint: `Leave out --stop; take a snapshot with those services by hand with \`opscrew snapshot${run.flags}\`, which stops each alone for its copy.`,
+      },
+    );
+  }
+  const swarmRefusal = portainerSwarmScheduleRefusal({
+    ...plan,
+    snapshots: { ...plan.snapshots, schedule: {} },
+  });
+  if (swarmRefusal !== undefined) {
+    throw new OpsCrewError(
+      "PHASE_PRECONDITION",
+      `OpsCrew refuses ${swarmRefusal.problem}. ${NOTHING_CHANGED}`,
+      {
+        hint: swarmRefusal.fix,
       },
     );
   }

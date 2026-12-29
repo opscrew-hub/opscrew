@@ -510,12 +510,15 @@ const CHARACTER_SET =
 function mysqlCommands(client: string, dump: string, rootPassword: string): DatabaseCommands {
   return {
     login: `export MYSQL_PWD="$${rootPassword}"`,
-    dump: (host, file) =>
-      `{ ${client} -h ${host} -u root -N -B -e "${CHARACTER_SET}" && ${dump} -h ${host} -u root ${LARGE_ROWS} --single-transaction --routines --events --triggers --no-tablespaces app; } > ${file}`,
+    dump: (host, file) => {
+      const stream = `{ ${client} -h ${host} -u root -N -B -e "${CHARACTER_SET}" && ${dump} -h ${host} -u root ${LARGE_ROWS} --single-transaction --routines --events --triggers --no-tablespaces app; }`;
+      return file === "-" ? stream : `${stream} > ${file}`;
+    },
     restore: (host, file) => {
       const run = `${client} -h ${host} -u root`;
       const answers = `{ tries=0; until ${run} -e "SELECT 1" > /dev/null 2>&1; do tries=$((tries + 1)); [ "$tries" -lt 60 ] || break; sleep 1; done; }`;
-      return `${answers} && most="$(${run} -N -B -e "SELECT @@GLOBAL.max_allowed_packet")" && ${run} -e "SET GLOBAL max_allowed_packet = 1073741824; DROP DATABASE IF EXISTS app; CREATE DATABASE app" && { loaded=yes; ${run} ${LARGE_ROWS} app < ${file} || loaded=no; ${run} -e "SET GLOBAL max_allowed_packet = $most" && [ "$loaded" = yes ]; }`;
+      const load = file === "-" ? `${run} ${LARGE_ROWS} app` : `${run} ${LARGE_ROWS} app < ${file}`;
+      return `${answers} && most="$(${run} -N -B -e "SELECT @@GLOBAL.max_allowed_packet")" && ${run} -e "SET GLOBAL max_allowed_packet = 1073741824; DROP DATABASE IF EXISTS app; CREATE DATABASE app" && { loaded=yes; ${load} || loaded=no; ${run} -e "SET GLOBAL max_allowed_packet = $most" && [ "$loaded" = yes ]; }`;
     },
   };
 }
@@ -534,22 +537,35 @@ function mongoLogin(host: string): string {
  * each comes from the service's env file inside the container, in the client's variable or a file
  * there. Each restore is exact: the tables and collections created since go too.
  */
-const DATABASES: Record<(typeof DATABASE_KINDS)[number], DatabaseCommands> = {
+export const DATABASES: Record<(typeof DATABASE_KINDS)[number], DatabaseCommands> = {
   postgres: {
     login: 'export PGPASSWORD="$POSTGRES_PASSWORD"',
-    dump: (host, file) => `pg_dump -h ${host} -U app -Fc -f ${file} app`,
+    dump: (host, file) =>
+      file === "-"
+        ? `pg_dump -h ${host} -U app -Fc app`
+        : `pg_dump -h ${host} -U app -Fc -f ${file} app`,
     // `--clean` would drop only the objects in the dump: the database is made anew instead.
-    restore: (host, file) =>
-      `psql -X -q -h ${host} -U app -d postgres -v ON_ERROR_STOP=1 -c "DROP DATABASE IF EXISTS app WITH (FORCE)" -c "CREATE DATABASE app OWNER app" && pg_restore -h ${host} -U app -d app --no-owner --single-transaction ${file}`,
+    restore: (host, file) => {
+      const load =
+        file === "-"
+          ? `pg_restore -h ${host} -U app -d app --no-owner --single-transaction`
+          : `pg_restore -h ${host} -U app -d app --no-owner --single-transaction ${file}`;
+      return `psql -X -q -h ${host} -U app -d postgres -v ON_ERROR_STOP=1 -c "DROP DATABASE IF EXISTS app WITH (FORCE)" -c "CREATE DATABASE app OWNER app" && ${load}`;
+    },
   },
   mysql: mysqlCommands("mysql", "mysqldump", "MYSQL_ROOT_PASSWORD"),
   mariadb: mysqlCommands("mariadb", "mariadb-dump", "MARIADB_ROOT_PASSWORD"),
   mongodb: {
     login: `printf "password: '%s'\\n" "$MONGO_INITDB_ROOT_PASSWORD" > ${MONGO_CONFIG}`,
-    dump: (host, file) => `mongodump ${mongoLogin(host)} --db app --archive=${file} --gzip`,
+    dump: (host, file) =>
+      file === "-"
+        ? `mongodump ${mongoLogin(host)} --db app --archive --gzip`
+        : `mongodump ${mongoLogin(host)} --db app --archive=${file} --gzip`,
     // `mongorestore --drop` would keep the collections that aren't in the dump.
-    restore: (host, file) =>
-      `HOME=/tmp mongosh --quiet --nodb --eval 'const c = connect("mongodb://${host}:27017/admin"); c.auth("app", process.env.MONGO_INITDB_ROOT_PASSWORD); c.getSiblingDB("app").dropDatabase()' && mongorestore ${mongoLogin(host)} --nsInclude="app.*" --archive=${file} --gzip`,
+    restore: (host, file) => {
+      const archive = file === "-" ? "--archive" : `--archive=${file}`;
+      return `HOME=/tmp mongosh --quiet --nodb --eval 'const c = connect("mongodb://${host}:27017/admin"); c.auth("app", process.env.MONGO_INITDB_ROOT_PASSWORD); c.getSiblingDB("app").dropDatabase()' && mongorestore ${mongoLogin(host)} --nsInclude="app.*" ${archive} --gzip`;
+    },
   },
 };
 
@@ -558,7 +574,9 @@ const DATABASES: Record<(typeof DATABASE_KINDS)[number], DatabaseCommands> = {
  * gives its sessions, which `--role` takes back. pg_dump lifts the time limits itself.
  */
 function loginsDump(host: string, file: string): string {
-  return `pg_dump -h ${host} -U app --role=app -Fc -f ${file} app`;
+  return file === "-"
+    ? `pg_dump -h ${host} -U app --role=app -Fc app`
+    : `pg_dump -h ${host} -U app --role=app -Fc -f ${file} app`;
 }
 
 /**
@@ -569,7 +587,7 @@ function loginsDump(host: string, file: string): string {
  * extensions ({@link SnapshotPart.extensions}) are checked on the image before anything is dropped
  * and installed into the new database, so a dump without them never removes them (T4508).
  */
-function databaseRestore(
+export function databaseRestore(
   part: SnapshotPart & { kind: (typeof DATABASE_KINDS)[number] },
   host: string,
   file: string,
@@ -578,7 +596,7 @@ function databaseRestore(
   if (part.logins === true) {
     return loginsLoad({
       host,
-      file,
+      file: file === "-" ? "/dev/stdin" : file,
       setup: true,
       ...(extensions.length > 0 ? { extensions } : {}),
     });
@@ -597,8 +615,8 @@ function databaseRestore(
  * `logins: separate` once its logins check passes (047): the tables of the database `app`, or for
  * MongoDB its collections. Undefined for a part that is none of the four databases.
  */
-export function databaseCount(part: SnapshotPart): string | undefined {
-  const { name: host, kind } = part;
+export function databaseCount(part: SnapshotPart, host: string = part.name): string | undefined {
+  const { kind } = part;
   if (!databaseKind(kind)) return undefined;
   const { login } = DATABASES[kind];
   const tables = "SELECT COUNT(*) FROM information_schema.tables";
@@ -760,8 +778,12 @@ function redisLogin(kind: keyof typeof REDIS_CLIENTS): string {
  * dumps (019 research R9), and Valkey's and Redis's `--rdb`. Undefined for the other parts, which
  * Dragonfly, SQLite and the stop-only kinds copy their own way. Servers and Portainer both run it.
  */
-export function onlineCopy(part: SnapshotPart, file: string): string | undefined {
-  const { name: host, kind } = part;
+export function onlineCopy(
+  part: SnapshotPart,
+  file: string,
+  host: string = part.name,
+): string | undefined {
+  const { kind } = part;
   if (databaseKind(kind)) {
     const commands = DATABASES[kind];
     const { dump } = part.logins === true ? { dump: loginsDump } : commands;

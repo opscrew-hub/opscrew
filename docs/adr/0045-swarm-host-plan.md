@@ -126,3 +126,41 @@ deploying and removing an app's Docker Swarm stack over SSH on an existing Swarm
   project of a server, which a Swarm doesn't have. Each names the way that works.
 - **Rollback and promotion** are refused: both start from GitHub, which doesn't know what this Swarm
   runs. The way back is an earlier image through `opscrew provision`.
+
+## Amendment (2026-12-28, feature 113 T11309): snapshots, schedules, restore, and restore drills
+
+The snapshot refusal in section 5 ends here for the user's own Docker Swarm:
+
+- **Online dumps and restores without `attachable: true` or passwords on argv.** The stack's
+  `internal` overlay network stays non-attachable. Online database and cache dumps and restores
+  execute inside the running backing-service task container on `dataNodeId` (found by
+  `com.docker.stack.namespace` and `com.docker.swarm.service.name`), reading credentials only from
+  container environment variables (`PGPASSWORD`, `MYSQL_PWD`, `REDISCLI_AUTH`) or a mode-600
+  temporary config file (`/tmp/opscrew-mongo.yaml`) — never command-line arguments — and writing
+  atomically to `/srv/apps/<app>/.snapshots/<id>/` on `dataNodeId`.
+- **Crash-safe scale-to-0 under `.swarm.lock` and `.snapshots/.held`.** OpsCrew never runs
+  `docker stop` on a Swarm task container (Swarm immediately respawns it). Both manual commands
+  (`opscrew snapshot`, `opscrew restore`) and the scheduled script acquire `.swarm.lock` (`flock`)
+  and `.snapshots/.held` **first**, before inspecting `.snapshots/.swarm-scale`. They validate
+  exact integer replica counts (never defaulting unreadable counts to `1`), write every affected
+  service's desired count to `/srv/apps/<app>/.snapshots/.swarm-scale` (one canonical `# key=value`
+  + `service=N` format shared by TypeScript and POSIX shell) **before** the first
+  `docker service scale ...=0`, wait for all tasks to reach terminal states (failing closed on
+  timeout), archive or restore each volume on `dataNodeId` with `--network none`, verify every
+  service scales back to its recorded count, and only then clear `.swarm-scale` and release
+  `.snapshots/.held`. Backups write to `.tmp`, verify archive integrity, and move atomically;
+  restores verify archive integrity **before** emptying the volume and mark `# status=partial-restore`
+  while keeping services at `0` if either emptying or extraction fails mid-restore. Snapshots and
+  scheduled timers refuse to start services on a `# status=partial-restore` record; only a
+  completed `opscrew restore` clears it and restores the original replica counts.
+- **Scheduled snapshots and ADR 0034 restore drills.** Provision installs/updates (and removes when
+  turned off in `plan.yaml`, as well as unconditionally on `destroy`) systemd service and timer
+  units on `dataNodeId` (`opscrew-swarm-snapshot-<app>.*` and optional
+  `opscrew-swarm-drill-<app>.*`) through a SHA-256 hash-bound `SwarmSnapshotSchedulePlan` (with
+  `SWARM_GUARD` and `allowDestroy` + typed stack confirmation on removal). Both manual
+  (`opscrew restore --drill`) and scheduled drills wait for database readiness inside isolated
+  `--network none` throwaway containers (using pinned catalog images) on `dataNodeId`, verify
+  database table/collection counts (and archive integrity for stop-only volumes, skipping `.rdb`
+  cache parts), remove every throwaway container on exit, and record the outcome in
+  `/srv/apps/<app>/.snapshots/drills.log` (`opscrew status` also checks `systemctl show -p Result`
+  for failed service runs).

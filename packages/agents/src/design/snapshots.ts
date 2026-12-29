@@ -7,6 +7,7 @@
 import { listText } from "@opscrew/core";
 import {
   drillSlotText,
+  portainerSwarmScheduleStopReasons,
   serviceSpec,
   storageDrillName,
   storageDrillPartName,
@@ -79,8 +80,6 @@ export function withDesignedSnapshots(
   requirements: Pick<Requirements, "dataCriticality">,
 ): DeployPlan {
   const { snapshots: _fresh, ...rest } = plan;
-  // A Docker Swarm stack refuses snapshots (FR-7509): none, and none before a release either.
-  if (onSwarm(plan)) return { ...rest, deploy: { ...rest.deploy, snapshots: false } };
   if (previous !== undefined && previous.target.provider === plan.target.provider) {
     return previous.snapshots === undefined ? rest : { ...rest, snapshots: previous.snapshots };
   }
@@ -96,6 +95,16 @@ export function withDesignedSnapshots(
     ownsData(plan) &&
     requirements.dataCriticality !== "none" &&
     dataServers(plan).length > 0;
+  // On Portainer Swarm, scheduled snapshots run without a Docker socket and cannot stop services;
+  // only propose snapshots.schedule when no stop-required data is present (FR-11311).
+  const portainerSwarmStopRequired =
+    plan.target.provider === "portainer" &&
+    plan.target.swarm === true &&
+    portainerSwarmScheduleStopReasons({
+      ...plan,
+      snapshots: { ...plan.snapshots, schedule: {} },
+    }).length > 0;
+  const proposeSchedule = proposed && !portainerSwarmStopRequired;
   const r2 = plan.dns.provider === "cloudflare" && plan.dns.domain !== undefined;
   const offsite =
     kept ??
@@ -103,15 +112,15 @@ export function withDesignedSnapshots(
       ? { provider: "r2" as const, bucket: backupsBucketName(plan), days: 90 }
       : undefined);
   const snapshots = {
-    ...(proposed ? { schedule: { every: "weekly", keep: 4 } } : {}),
+    ...(proposeSchedule ? { schedule: { every: "weekly", keep: 4 } } : {}),
     ...(offsite === undefined ? {} : { offsite }),
   };
   return Object.keys(snapshots).length === 0 ? rest : { ...rest, snapshots };
 }
 
-/** Said of an app on a Docker Swarm in Portainer instead of its snapshots. */
+/** Said on Portainer Swarm when stop-required data prevents scheduled snapshots (FR-11311). */
 export const SWARM_SNAPSHOTS_LINE =
-  "No snapshots of the app's data (deploy.snapshots: false): on a Docker Swarm each service's data stays in a volume on its node, which OpsCrew's snapshots do not reach yet. Back the data up yourself.";
+  "Scheduled snapshots are off on this Portainer Swarm because stopping services requires a Docker socket, which the scheduled stack never holds. Take snapshots by hand with `opscrew snapshot`.";
 
 /** True for a plan on a Docker Swarm (Portainer or own server, `target.swarm`). */
 function onSwarm(plan: Pick<DeployPlan, "target">): boolean {
@@ -166,15 +175,32 @@ function folderSnapshotLines(plan: DeployPlan): string[] {
  * `flags` (` --app …`/` --env …`).
  */
 export function snapshotDesignLines(plan: DeployPlan, flags: string): string[] {
-  if (onSwarm(plan)) return [SWARM_SNAPSHOTS_LINE];
   const stopped = stoppedForReleaseText(plan);
   const lines: string[] = [
     ...(stopped === undefined ? [] : [stopped]),
     ...folderSnapshotLines(plan),
   ];
   const { snapshots } = plan;
+  if (
+    plan.target.provider === "portainer" &&
+    plan.target.swarm === true &&
+    snapshots?.schedule === undefined &&
+    portainerSwarmScheduleStopReasons({
+      ...plan,
+      snapshots: { ...plan.snapshots, schedule: {} },
+    }).length > 0
+  ) {
+    lines.push(SWARM_SNAPSHOTS_LINE);
+  }
   if (snapshots === undefined) return lines;
-  const where = plan.target.provider === "portainer" ? "the Portainer host" : "the server";
+  const where =
+    onSwarm(plan) && plan.target.provider === "portainer"
+      ? "the Portainer Swarm data node (static non-Git stack, no Docker socket or Portainer token)"
+      : onSwarm(plan)
+        ? "the Swarm manager data node (systemd timer)"
+        : plan.target.provider === "portainer"
+          ? "the Portainer host"
+          : "the server";
   if (snapshots.schedule !== undefined) {
     lines.push(
       `Scheduled snapshots of the app's data (snapshots.schedule): ${scheduleText(plan)}, on ${where}; \`opscrew snapshot schedule off${flags}\` turns them off.`,

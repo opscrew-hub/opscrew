@@ -597,6 +597,7 @@ export async function drillInPortainer(
   const { client, place, environmentId } = await connect(run);
   const { about } = pickSnapshot(run, await portainerListingText(place), request.id, WHERE);
   const parts = pickParts(run, snapshotParts(plan), about, request.only);
+
   const running =
     request.allowOtherVersion === true ? (await portainerProbe(place, about.id)).version : "";
   const image = await drillImage(run, about, request, running, {

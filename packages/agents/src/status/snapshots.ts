@@ -4,12 +4,16 @@
  * scheduled snapshot, or its copy off the server, failed, read from `.snapshots/scheduled.log`:
  * the snapshot's id once it was taken, then what the off-server copy said. Read-only.
  */
+import { swarmScheduleStackName } from "@opscrew/connector-portainer";
+import { readOwnSwarmScheduleStatus } from "@opscrew/connector-ssh-host";
 import { errorText, isUserFacingError, listText, redactOutput } from "@opscrew/core";
 import { DRILLS_LOG, SCHEDULED_LOG, scheduledFailed, scheduledLog } from "@opscrew/iac-templates";
 import { APP_SERVER, type DeployPlan, onOneServer, snapshotScheduleOf } from "@opscrew/plan-schema";
 import { formatUtc } from "@opscrew/secops";
 import type { PhaseDeps } from "../context";
 import { commandFlags } from "../environments/choice";
+import { isOwnSwarmPlan } from "../own/swarm";
+import { connectOwnServer } from "../shared/own-server";
 import { dataServers, type ScriptHost, serverHost } from "../snapshot/hosts";
 import {
   hostListing,
@@ -29,7 +33,7 @@ import {
   stackContainers,
 } from "../snapshot/portainer";
 import { type SnapshotRun, snapshotTarget } from "../snapshot/run";
-import { SERVER_SNAPSHOTS } from "../snapshot/store";
+import { AboutSchema, SERVER_SNAPSHOTS } from "../snapshot/store";
 import type { SnapshotEntry, SnapshotServices } from "../snapshot/types";
 
 /** A scheduled snapshot on a server that failed, or whose copy off the server failed. */
@@ -147,10 +151,108 @@ async function readSnapshotStatus(
   const scheduledFailures: ScheduledFailure[] = [];
   let drillLog: string | undefined;
   let partly: string | undefined;
+  if (isOwnSwarmPlan(run.plan)) {
+    const remoteFn = run.services.remote;
+    const session = await connectOwnServer(run.deps, {
+      ...(remoteFn === undefined
+        ? {}
+        : { services: { remote: (conn: { host: string }) => remoteFn(conn.host) } }),
+    });
+    const read = await readOwnSwarmScheduleStatus(session.remote, run.plan.app.name);
+    const entries: SnapshotEntry[] = read.snapshots
+      .map((line) => {
+        try {
+          const parsed = AboutSchema.safeParse(JSON.parse(line));
+          return parsed.success ? parsed.data : undefined;
+        } catch {
+          return undefined;
+        }
+      })
+      .filter((a) => a !== undefined)
+      .map((about) => ({
+        id: about.id,
+        kind: about.kind,
+        taken: about.taken,
+        version: about.version,
+        where: "on your Docker Swarm",
+        offsite: false,
+        services: about.services.map((svc) => ({
+          name: svc.name,
+          kind: svc.kind,
+          state:
+            "failed" in svc
+              ? ("failed" as const)
+              : "skipped" in svc
+                ? ("skipped" as const)
+                : ("copied" as const),
+          ...("size" in svc ? { size: svc.size } : {}),
+        })),
+      }))
+      .sort(newestFirst);
+    const [last] = entries;
+    const offsite = offsiteText(run.plan);
+    const nowIso = run.deps.clock.now().toISOString();
+    if (snapshotScheduleOf(run.plan) !== undefined) {
+      if (!read.timerActive) {
+        scheduledFailures.push({
+          where: "on your Docker Swarm (systemd timer inactive)",
+          at: nowIso,
+          said: `opscrew-swarm-snapshot-${run.plan.app.name}.timer is not active`,
+        });
+      }
+      if (read.serviceResult !== "" && read.serviceResult !== "success") {
+        scheduledFailures.push({
+          where: "on your Docker Swarm (scheduled snapshot service failed)",
+          at: nowIso,
+          said: `opscrew-swarm-snapshot-${run.plan.app.name}.service last run result: ${read.serviceResult}`,
+        });
+      }
+    }
+    if (run.plan.snapshots?.drills?.schedule !== undefined) {
+      if (!read.drillTimerActive) {
+        scheduledFailures.push({
+          where: "on your Docker Swarm (restore drill timer inactive)",
+          at: nowIso,
+          said: `opscrew-swarm-drill-${run.plan.app.name}.timer is not active`,
+        });
+      }
+      if (read.drillServiceResult !== "" && read.drillServiceResult !== "success") {
+        scheduledFailures.push({
+          where: "on your Docker Swarm (scheduled restore drill service failed)",
+          at: nowIso,
+          said: `opscrew-swarm-drill-${run.plan.app.name}.service last run result: ${read.drillServiceResult}`,
+        });
+      }
+    }
+    const status: SnapshotStatus = {
+      ...(last === undefined ? {} : { last }),
+      scheduledFailures,
+      ...(offsite === "off" ? {} : { offsite }),
+    };
+    return { status, drillLog: read.drillLog };
+  }
   if (snapshotTarget(run) === "portainer") {
     const place = await portainerPlace(run);
     places.push(await portainerPlaceListing(place));
     partly = await partlyText(run, place);
+    if (
+      run.plan.target.provider === "portainer" &&
+      run.plan.target.swarm === true &&
+      snapshotScheduleOf(run.plan) !== undefined &&
+      place.client !== undefined
+    ) {
+      const stacks = await place.client
+        .listStacks(place.environmentId ?? run.plan.target.environmentId)
+        .catch(() => []);
+      const schedName = swarmScheduleStackName(run.plan.app.name);
+      if (!stacks.some((s) => s.name.toLowerCase() === schedName)) {
+        scheduledFailures.push({
+          where: `in your Portainer (schedule stack ${schedName} is not deployed)`,
+          at: run.deps.clock.now().toISOString(),
+          said: `Run \`opscrew provision${run.flags}\` to deploy ${schedName}.`,
+        });
+      }
+    }
   } else {
     const scheduled = snapshotScheduleOf(run.plan) !== undefined;
     for (const server of dataServers(run.plan)) {

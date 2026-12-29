@@ -56,4 +56,31 @@ describe("target.swarm on a Portainer target (FR-7513)", () => {
     expect(result.success).toBe(false);
     expect(result.error?.issues.some((i) => i.path.join(".") === "target.swarm")).toBe(true);
   });
+
+  it("accepts target.edge (caddy, nginx, openlitespeed) on Portainer Swarm and refuses it on Portainer standalone (FR-11319)", () => {
+    for (const edge of ["caddy", "nginx", "openlitespeed"] as const) {
+      const parsed = DeployPlanSchema.parse(
+        portainerPlan({ ...portainerTarget, swarm: true, edge }),
+      );
+      expect(parsed.target.provider === "portainer" && parsed.target.edge).toBe(edge);
+
+      const standalone = DeployPlanSchema.safeParse(portainerPlan({ ...portainerTarget, edge }));
+      expect(standalone.success, `standalone should refuse edge=${edge}`).toBe(false);
+      expect(standalone.error?.issues.some((i) => i.path.join(".") === "target.edge")).toBe(true);
+    }
+
+    // caddyMemoryMb still works when target.edge is absent on Portainer Swarm, and is refused for nginx.
+    expect(
+      DeployPlanSchema.safeParse(
+        portainerPlan({ ...portainerTarget, swarm: true, caddyMemoryMb: 256 }),
+      ).success,
+    ).toBe(true);
+    const nginxWithCaddyMem = DeployPlanSchema.safeParse(
+      portainerPlan({ ...portainerTarget, swarm: true, edge: "nginx", caddyMemoryMb: 256 }),
+    );
+    expect(nginxWithCaddyMem.success).toBe(false);
+    expect(
+      nginxWithCaddyMem.error?.issues.some((i) => i.path.join(".") === "target.caddyMemoryMb"),
+    ).toBe(true);
+  });
 });

@@ -1,8 +1,13 @@
 // biome-ignore-all lint/suspicious/noTemplateCurlyInString: these strings are HCL interpolation, not JavaScript templates.
 import { OpsCrewError } from "@opscrew/core";
-import type { DeployPlan, PortainerDeployTarget } from "@opscrew/plan-schema";
+import {
+  type DeployPlan,
+  type PortainerDeployTarget,
+  requireWebProcess,
+} from "@opscrew/plan-schema";
 import { usesCloudflare } from "../predicates";
 import { portainerTarget } from "../providers";
+import { PORTAINER_VERSION_PATH } from "../runtime/services";
 import type { RenderContext } from "../types";
 import {
   accessArguments,
@@ -52,6 +57,8 @@ interface Shape {
   webhook: boolean;
   /** `module "dns"`: the app's records, which OpsCrew manages (web mode `caddy`, `records`). */
   dns: boolean;
+  /** `module "access"` for the app's hostnames (`security.cloudflareAccess` on Portainer Swarm). */
+  appAccess: boolean;
 }
 
 function shape(plan: DeployPlan): Shape {
@@ -61,13 +68,19 @@ function shape(plan: DeployPlan): Shape {
     appTunnel: cloudflare && target.web.mode === "tunnel",
     webhook: cloudflare && target.redeploy === "cloudflare",
     dns: cloudflare && managesPortainerRecords(target),
+    appAccess: cloudflare && target.swarm === true && plan.security.cloudflareAccess !== undefined,
   };
 }
 
-/** What the root needs from the zone: the domain for the app's tunnel, its records, or neither. */
+/** What the root needs from the zone: the domain for the app's tunnel or Access, its records, or neither. */
 function zoneUse(s: Shape): ZoneUse {
-  if (s.appTunnel) return "domain";
+  if (s.appTunnel || s.appAccess) return "domain";
   return s.dns ? "records" : "zone";
+}
+
+function portainerAppHealthPath(plan: DeployPlan): string | undefined {
+  const path = requireWebProcess(plan, "Cloudflare Access").healthPath;
+  return path.startsWith("/") && path !== "/" ? path : undefined;
 }
 
 /**
@@ -130,6 +143,7 @@ function mainTf(plan: DeployPlan, s: Shape): string {
   }
   if (s.appTunnel) {
     const www = plan.dns.www;
+    const protect = s.appAccess ? ", protected = true" : "";
     lines.push(
       ...moduleBlock({
         comment: [
@@ -142,9 +156,19 @@ function mainTf(plan: DeployPlan, s: Shape): string {
         args: tunnelArguments('"opscrew-${var.app_name}"'),
         body: [
           "  routes = [",
-          `    { hostname = var.domain, service = ${APP_ORIGIN} },`,
-          ...(www ? [`    { hostname = "www.\${var.domain}", service = ${APP_ORIGIN} },`] : []),
+          `    { hostname = var.domain, service = ${APP_ORIGIN}${protect} },`,
+          ...(www
+            ? [`    { hostname = "www.\${var.domain}", service = ${APP_ORIGIN}${protect} },`]
+            : []),
           "  ]",
+          ...(s.appAccess
+            ? [
+                "",
+                "  protected_records = var.protected_route_records",
+                "",
+                "  depends_on = [module.access]",
+              ]
+            : []),
         ],
       }),
     );
@@ -179,30 +203,60 @@ function mainTf(plan: DeployPlan, s: Shape): string {
           "  depends_on = [module.access]",
         ],
       }),
+    );
+  }
+  if (s.webhook || s.appAccess) {
+    const healthPath = s.appAccess ? portainerAppHealthPath(plan) : undefined;
+    const hostnamesExpr = plan.dns.www ? '[var.domain, "www.${var.domain}"]' : "[var.domain]";
+    const accessArgs: [string, string][] = [
+      ...(s.webhook
+        ? ([
+            ["service_hostname", "var.portainer_hostname"],
+            ["service_label", '"Portainer webhook"'],
+          ] as [string, string][])
+        : []),
+      ...(s.appAccess
+        ? ([
+            ["app_hostnames", hostnamesExpr],
+            ["app_allowed_emails", "var.app_allowed_emails"],
+            ...(healthPath === undefined ? [] : [["app_health_path", "var.app_health_path"]]),
+            ["app_version_path", "var.app_version_path"],
+            ["one_time_pin_identity_provider_id", "var.one_time_pin_identity_provider_id"],
+          ] as [string, string][])
+        : []),
+    ];
+    lines.push(
       ...moduleBlock({
         comment: [
-          "# Cloudflare Access in front of Portainer's whole hostname: a Service Auth policy that lets only",
-          "# the deploy workflow's service token through (the module's service-token hostname).",
+          ...(s.webhook
+            ? [
+                "# Cloudflare Access in front of Portainer's whole hostname: a Service Auth policy that lets only",
+                "# the deploy workflow's service token through (the module's service-token hostname).",
+              ]
+            : []),
+          ...(s.appAccess
+            ? [
+                "# Cloudflare Access in front of this Swarm app's hostnames (security.cloudflareAccess),",
+                `# keeping ${PORTAINER_VERSION_PATH} open for staged deploy checks.`,
+              ]
+            : []),
         ],
         name: "access",
         source: "cloudflare-access",
-        args: accessArguments([
-          ["service_hostname", "var.portainer_hostname"],
-          ["service_label", '"Portainer webhook"'],
-        ]),
+        args: accessArguments(accessArgs),
       }),
     );
   }
   return lines.join("\n");
 }
 
-function variables(s: Shape): VariableSpec[] {
+function variables(plan: DeployPlan, s: Shape): VariableSpec[] {
   const specs: VariableSpec[] = [
     APP_NAME_VARIABLE,
     ...(s.dns ? addressVariables("", "your Portainer environment") : []),
     ...zoneVariables(zoneUse(s)),
   ];
-  if (s.appTunnel || s.webhook) {
+  if (s.appTunnel || s.webhook || s.appAccess) {
     specs.push({
       name: "cloudflare_account_id",
       type: "string",
@@ -225,8 +279,43 @@ function variables(s: Shape): VariableSpec[] {
         // The engines never show Portainer's address in a plan.
         sensitive: true,
       },
-      ...ACCESS_HOLD_VARIABLES,
     );
+  }
+  if (s.appAccess) {
+    const healthPath = portainerAppHealthPath(plan);
+    specs.push(
+      {
+        name: "app_allowed_emails",
+        type: "list(string)",
+        description: "Email addresses Cloudflare Access lets through to this environment.",
+      },
+      ...(healthPath === undefined
+        ? []
+        : [
+            {
+              name: "app_health_path",
+              type: "string",
+              description:
+                "Exact health-check path bypassed in Cloudflare Access for uptime checks.",
+            },
+          ]),
+      {
+        name: "app_version_path",
+        type: "string",
+        description:
+          "Exact version-check path bypassed in Cloudflare Access so staged deploy checks pass without login.",
+      },
+      {
+        name: "one_time_pin_identity_provider_id",
+        type: "string",
+        description: "Id of the account's one-time PIN login method for Cloudflare Access.",
+      },
+    );
+  }
+  if (s.webhook || (s.appAccess && s.appTunnel)) {
+    specs.push(...ACCESS_HOLD_VARIABLES);
+  } else if (s.appAccess) {
+    specs.push(ACCESS_HOLD_VARIABLES[0] as VariableSpec);
   }
   return specs;
 }
@@ -255,14 +344,40 @@ function outputsTf(plan: DeployPlan, s: Shape): string {
 }
 
 function tfvars(plan: DeployPlan, ctx: RenderContext, s: Shape): Record<string, unknown> {
+  let appAccessVars: Record<string, unknown> = {};
+  if (s.appAccess) {
+    const pin = ctx.cloudflare?.oneTimePinIdentityProviderId;
+    if (pin === undefined) {
+      throw new OpsCrewError(
+        "PHASE_PRECONDITION",
+        "Cloudflare Access for this environment needs the account's one-time PIN login method, and OpsCrew does not know its id yet.",
+        {
+          hint: "Run `opscrew provision` again: it sets up the Cloudflare Zero Trust organization and one-time PIN login before rendering the infrastructure.",
+        },
+      );
+    }
+    const healthPath = portainerAppHealthPath(plan);
+    appAccessVars = {
+      app_allowed_emails: plan.security.cloudflareAccess?.allowedEmails ?? [],
+      ...(healthPath === undefined ? {} : { app_health_path: healthPath }),
+      app_version_path: PORTAINER_VERSION_PATH,
+      one_time_pin_identity_provider_id: pin,
+    };
+  }
+  const holdVars =
+    s.webhook || (s.appAccess && s.appTunnel)
+      ? ACCESS_HOLD_TFVARS
+      : s.appAccess
+        ? { access_applications: true }
+        : {};
   // Never Portainer's address: it reaches the engine only as TF_VAR_portainer_origin.
   return {
     app_name: plan.app.name,
     ...zoneTfvars(plan, ctx, zoneUse(s)),
-    ...(s.appTunnel || s.webhook ? { cloudflare_account_id: accountId(ctx) } : {}),
-    ...(s.webhook
-      ? { portainer_hostname: portainerWebhookHostname(plan), ...ACCESS_HOLD_TFVARS }
-      : {}),
+    ...(s.appTunnel || s.webhook || s.appAccess ? { cloudflare_account_id: accountId(ctx) } : {}),
+    ...(s.webhook ? { portainer_hostname: portainerWebhookHostname(plan) } : {}),
+    ...appAccessVars,
+    ...holdVars,
   };
 }
 
@@ -283,7 +398,7 @@ function tfvars(plan: DeployPlan, ctx: RenderContext, s: Shape): Record<string, 
  */
 export function portainerRoot(plan: DeployPlan, ctx: RenderContext): RootFiles | undefined {
   const s = shape(plan);
-  if (!s.appTunnel && !s.webhook && !s.dns) return undefined;
+  if (!s.appTunnel && !s.webhook && !s.dns && !s.appAccess) return undefined;
   if (!ctx.cloudflare?.zoneId) {
     throw new Error(
       "A Cloudflare zone id is required to render the Cloudflare Tunnel or DNS records for this plan.",
@@ -292,13 +407,13 @@ export function portainerRoot(plan: DeployPlan, ctx: RenderContext): RootFiles |
   return {
     versions: versionsTf(plan, [CLOUDFLARE_PROVIDER]),
     main: mainTf(plan, s),
-    variables: variablesTf(plan, variables(s)),
+    variables: variablesTf(plan, variables(plan, s)),
     outputs: outputsTf(plan, s),
     tfvars: tfvars(plan, ctx, s),
     modules: [
       ...(s.dns ? ["cloudflare-dns"] : []),
       ...(s.appTunnel || s.webhook ? ["cloudflare-tunnel"] : []),
-      ...(s.webhook ? ["cloudflare-access"] : []),
+      ...(s.webhook || s.appAccess ? ["cloudflare-access"] : []),
     ],
   };
 }
