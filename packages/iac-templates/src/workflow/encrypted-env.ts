@@ -29,6 +29,38 @@ import { shellQuote } from "../runtime/services";
 import { PIPELINE_FACTS } from "./git-host-facts";
 import { imageOutput, provisionCommand } from "./shared";
 
+/**
+ * File written beside `app.env` on the server (mode 0600, variable names only — never any values)
+ * listing the names decrypted from `environment.encryptedEnvFile`, replaced together with `app.env`
+ * on deploys and rollbacks (feature 116, M1).
+ */
+export const ENCRYPTED_ENV_NAMES_FILE = ".encrypted-env-names";
+
+/** Shell variable holding the sorted decrypted variable names in memory during a deploy step. */
+export const ENCRYPTED_ENV_NAMES_VAR = "_OPSCREW_ENCRYPTED_ENV_NAMES";
+
+/**
+ * Remote command writing {@link ENCRYPTED_ENV_NAMES_FILE} beside `app.env` in `dir`, owner-only
+ * (`0600`), keeping the previous copy as `${ENCRYPTED_ENV_NAMES_FILE}.previous` for rollbacks.
+ */
+export function encryptedEnvNamesWrite(dir: string): string {
+  const path = `${dir}/${ENCRYPTED_ENV_NAMES_FILE}`;
+  return `umask 077 && { if [ -f ${path} ]; then cp -p ${path} ${path}.previous; else rm -f ${path}.previous; fi; } && cat > ${path}`;
+}
+
+/**
+ * Shell command piping the in-memory decrypted variable names (never any values) into
+ * {@link encryptedEnvNamesWrite} via `on`; `undefined` when `encryptedEnvFile` is absent.
+ */
+export function encryptedEnvNamesWriteCommand(
+  plan: DeployPlan,
+  dir: string,
+  on: (cmd: string) => string,
+): string | undefined {
+  if (plan.environment?.encryptedEnvFile === undefined) return undefined;
+  return `{ if [ -n "\${${ENCRYPTED_ENV_NAMES_VAR}:-}" ]; then printf '%s\\n' "\${${ENCRYPTED_ENV_NAMES_VAR}}"; fi; } | ${on(encryptedEnvNamesWrite(dir))}`;
+}
+
 /** Where `runner-sops` installs the pinned `sops` binary and the runner's age key. */
 export function runnerSopsDir(app: string): string {
   return `/srv/runners/${app}/.sops`;
@@ -406,6 +438,7 @@ export function decryptEncryptedEnvLines(
     ...FORMAT_COMPOSE_DOTENV_AWK.split("\n"),
     "')\"",
     "unset _opscrew_dec_raw",
+    `${ENCRYPTED_ENV_NAMES_VAR}="$(printf '%s\\n' "$_opscrew_dec" | awk '{ sub(/\\r$/, ""); eq = index($0, "="); if (eq > 1) { k = substr($0, 1, eq - 1); if (k ~ /^[A-Za-z_][A-Za-z0-9_]*$/ && !seen[k]++) print k } }' | LC_ALL=C sort)"`,
     readBaseLine,
     '_opscrew_dups="$(',
     "  {",

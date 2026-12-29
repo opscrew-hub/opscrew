@@ -87,6 +87,7 @@ import { edgeCheckStep } from "./edge-check";
 import {
   decryptEncryptedEnvLines,
   encryptedEnvCheckoutWith,
+  encryptedEnvNamesWriteCommand,
   encryptedEnvStepEnv,
 } from "./encrypted-env";
 import {
@@ -814,12 +815,20 @@ function releaseDbEnvPreflightStep(plan: DeployPlan): string[] {
  * variable of the same name), never in a command line or the log; `dir` is the app's folder.
  * `app.env` keeps the one it replaces for the rollback ({@link appEnvWrite}).
  */
-function envFileWrites(envFiles: readonly EnvFile[], dir: string, on: On): string[] {
-  return envFiles.map((env) => {
+function envFileWrites(
+  envFiles: readonly EnvFile[],
+  dir: string,
+  on: On,
+  plan?: DeployPlan,
+): string[] {
+  return envFiles.flatMap((env) => {
     const value = env.required ? `"\${${env.secret}}"` : `"\${${env.secret}:-}"`;
     const write =
       env.file === APP_ENV_FILE.file ? appEnvWrite(dir) : `umask 077 && cat > ${dir}/${env.file}`;
-    return `    printf '%s\\n' ${value} | ${on(write)}`;
+    const line = `    printf '%s\\n' ${value} | ${on(write)}`;
+    if (env.file !== APP_ENV_FILE.file || plan === undefined) return [line];
+    const names = encryptedEnvNamesWriteCommand(plan, dir, on);
+    return names === undefined ? [line] : [line, `    ${names}`];
   });
 }
 
@@ -835,8 +844,8 @@ const THIS_RUN = '"$GITHUB_RUN_ID.${GITHUB_RUN_ATTEMPT:-1}"';
  * ({@link keepValues}). When this or a later step fails before the start, the rollback step puts
  * them back ({@link valuesBackBeforeStart}); the switch there removes them ({@link VALUES_BEFORE}).
  */
-function keepValuesLine(dir: string, on: On): string {
-  return `    printf '%s\\n' ${THIS_RUN} | ${on(keepValues(dir))}`;
+function keepValuesLine(dir: string, on: On, plan?: DeployPlan): string {
+  return `    printf '%s\\n' ${THIS_RUN} | ${on(keepValues(dir, plan))}`;
 }
 
 /** The `id` of the upload, the step that keeps the values on the app's machine. */
@@ -1559,8 +1568,8 @@ function sshDeploy(plan: DeployPlan, ctx: RuntimeContext, upload: Upload): Deplo
     `    ${OVER_SSH(`mkdir -p ${dir}`)}`,
     ...composeTakeOver(plan, dir, OVER_SSH).map((line) => `    ${line}`),
     `    scp -r "\${ssh_opts[@]}" ${upload.files.join(" ")} "deploy@\${HOST}:${dir}/"`,
-    ...(linuxGsmOf(plan) === undefined ? [keepValuesLine(dir, OVER_SSH)] : []),
-    ...envFileWrites(upload.envFiles, dir, OVER_SSH),
+    ...(linuxGsmOf(plan) === undefined ? [keepValuesLine(dir, OVER_SSH, plan)] : []),
+    ...envFileWrites(upload.envFiles, dir, OVER_SSH, plan),
     ...(upload.serverAgent === "on" ? agentUploadLines(dir, OVER_SSH, plan) : []),
     ...gameAgentUploadLines(plan, dir, OVER_SSH),
     ...maskFileWrite(plan, APP_SERVER, appEnvFiles(plan), dir, OVER_SSH).map(
@@ -2167,8 +2176,8 @@ function extraServerSteps(
           : [
               `    scp -r "\${ssh_opts[@]}" ${folders.join(" ")} "deploy@\${HOST}:${dir}/services/"`,
             ]),
-        ...(isCopy ? [keepValuesLine(dir, OVER_SSH)] : []),
-        ...envFileWrites(envFiles, dir, OVER_SSH),
+        ...(isCopy ? [keepValuesLine(dir, OVER_SSH, plan)] : []),
+        ...envFileWrites(envFiles, dir, OVER_SSH, isCopy ? plan : undefined),
         ...mask.map((line) => `    ${line}`),
         ...snapshotUpload(plan, server.name, dir, OVER_SSH),
         release
@@ -2295,8 +2304,8 @@ function copyPrepullSteps(
         : [
             `    ${OVER_SSH(`mkdir -p ${dir}`)}`,
             `    scp "\${ssh_opts[@]}" ${serverComposePath(plan, name)} "deploy@\${HOST}:${dir}/compose.yaml"`,
-            keepValuesLine(dir, OVER_SSH),
-            ...envFileWrites(envFiles, dir, OVER_SSH),
+            keepValuesLine(dir, OVER_SSH, plan),
+            ...envFileWrites(envFiles, dir, OVER_SSH, plan),
             ...mask.map((line) => `    ${line}`),
           ]),
       `    printf '%s\\n' "$REGISTRY_TOKEN" | ssh "\${ssh_opts[@]}" "deploy@\${HOST}" "DOCKER_CONFIG=${dockerConfig(plan)} docker login ghcr.io -u '\${GITHUB_ACTOR}' --password-stdin"`,
@@ -2547,8 +2556,8 @@ function localDeploy(plan: DeployPlan, upload: Upload): Deploy {
     '    mkdir -p "$dir"',
     ...composeTakeOver(plan, '"$dir"', HERE).map((line) => `    ${line}`),
     `    cp -r ${upload.files.join(" ")} "$dir"/`,
-    ...(linuxGsmOf(plan) === undefined ? [keepValuesLine('"$dir"', HERE)] : []),
-    ...envFileWrites(upload.envFiles, '"$dir"', HERE),
+    ...(linuxGsmOf(plan) === undefined ? [keepValuesLine('"$dir"', HERE, plan)] : []),
+    ...envFileWrites(upload.envFiles, '"$dir"', HERE, plan),
     ...(upload.serverAgent === "on" ? agentUploadLines('"$dir"', HERE, plan) : []),
     ...gameAgentUploadLines(plan, '"$dir"', HERE),
     ...maskFileWrite(plan, APP_SERVER, appEnvFiles(plan), '"$dir"', HERE).map(
@@ -3201,7 +3210,7 @@ function gameLoginStep(plan: DeployPlan, reach: Reach): string[] {
     }).map((line) => `    ${line}`),
     ...reach.prelude,
     `    ${on(`mkdir -p ${dir}`)}`,
-    ...envFileWrites([APP_ENV_FILE], dir, on),
+    ...envFileWrites([APP_ENV_FILE], dir, on, plan),
     ...maskFileWrite(plan, APP_SERVER, [APP_ENV_FILE], dir, on).map((line) => `    ${line}`),
   ];
 }

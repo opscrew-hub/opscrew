@@ -32,7 +32,7 @@ import { testPlan } from "../__fixtures__/plans";
 import { GRAFANA_CLOUD } from "../addons/__fixtures__/plans";
 import { IMAGES, LOCAL_TOOLS } from "../pins";
 import { skipReason } from "./__fixtures__/sh";
-import { decryptEncryptedEnvLines } from "./encrypted-env";
+import { decryptEncryptedEnvLines, encryptedEnvNamesWriteCommand } from "./encrypted-env";
 import { APP_ENV_FILE, HERE, maskFileWrite } from "./env-files";
 import { DEPLOY_SECRETS } from "./shared";
 
@@ -122,6 +122,9 @@ describe.skipIf(Boolean(reason))(
           sopsDir: "/srv/runners/shop/.sops",
         }),
         "printf '%s\\n' \"$OPSCREW_APP_ENV\" > /work/app/app.env",
+        ...(encryptedEnvNamesWriteCommand(plan, "/work/app", HERE)
+          ? [encryptedEnvNamesWriteCommand(plan, "/work/app", HERE) as string]
+          : []),
         ...maskFileWrite(plan, "app", [APP_ENV_FILE], "/work/app", HERE),
       ].join("\n");
       writeFileSync(join(scriptsDir, "deploy.sh"), `${deployScript}\n`, { mode: 0o755 });
@@ -151,11 +154,15 @@ describe.skipIf(Boolean(reason))(
         // 1. Normal deploy (verify mask.re stays owner-only 0600 in container-local /work/app)
         'MODE=deploy OPSCREW_APP_ENV="DATABASE_URL=$DB_URL" /scripts/deploy.sh',
         '[ "$(stat -c %a /work/app/mask.re)" = 600 ]',
+        '[ "$(stat -c %a /work/app/.encrypted-env-names)" = 600 ]',
         "cp /work/app/app.env /work/out/v2.app.env",
         "cp /work/app/mask.re /work/out/v2.mask.re",
+        "cp /work/app/.encrypted-env-names /work/out/v2.names",
         // 2. Rollback to v1 commit
         'MODE=rollback TAG="ghcr.io/acme/shop:$V1_SHA" OPSCREW_APP_ENV="DATABASE_URL=$DB_URL" /scripts/deploy.sh',
+        '[ "$(stat -c %a /work/app/.encrypted-env-names)" = 600 ]',
         "cp /work/app/app.env /work/out/v1.app.env",
+        "cp /work/app/.encrypted-env-names /work/out/v1.names",
         // 3. Wrong age key must fail closed
         "printf '%s\\n' \"$WRONG_IDENTITY\" > /srv/runners/shop/.sops/age.key",
         'if MODE=deploy OPSCREW_APP_ENV="DATABASE_URL=$DB_URL" /scripts/deploy.sh 2>/work/out/wrong.err; then echo "WRONG_KEY_PASSED" >&2; exit 1; fi',
@@ -256,6 +263,17 @@ describe.skipIf(Boolean(reason))(
       expect(v2Env).toContain(`DATABASE_URL=${dbUrl}`);
       expect(v2Env).toContain(`STRIPE_SECRET_KEY=${v2Stripe}`);
       expect(v2Env).not.toContain(v1Stripe);
+
+      // M1: names-only file beside app.env (mode 0600, no values) replaced together on rollback
+      const v2Names = readFileSync(join(outDir, "v2.names"), "utf8");
+      expect(v2Names).toBe(
+        "DOLLAR_SECRET\nHASH_SECRET\nPCT_SECRET\nPEM_KEY\nSTRIPE_SECRET_KEY\nTRICKY_SECRET\n",
+      );
+      expect(v2Names).not.toContain("DATABASE_URL");
+      expect(v2Names).not.toContain(v2Stripe);
+      const v1Names = readFileSync(join(outDir, "v1.names"), "utf8");
+      expect(v1Names).toBe("STRIPE_SECRET_KEY\n");
+      expect(v1Names).not.toContain(v1Stripe);
 
       // B3: Run REAL `docker compose` with `env_file: v2.app.env` and verify the container receives
       // every special-char ($, #, ', ", \, %) and multi-line PEM value byte-for-byte!

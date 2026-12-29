@@ -28,7 +28,7 @@ import { tunnelMode } from "../tunnel";
 import { agentConnectionLines, agentUploadLines, agentVariables, withRunId } from "./agent";
 import { composeTakeOver } from "./crypt-unlock";
 import { COMMIT_LABEL, pipelineDeployedLines, sayNotDeployed, saysDeployed } from "./deployed-line";
-import { decryptEncryptedEnvLines } from "./encrypted-env";
+import { decryptEncryptedEnvLines, encryptedEnvNamesWriteCommand } from "./encrypted-env";
 import {
   gameAgentConnectionLines,
   gameAgentUploadLines,
@@ -548,13 +548,19 @@ export function serverSteps(
       ]
     : [];
 
-  const envWriteLines = envFiles.map(({ file, variable }) =>
-    file === "app.env"
-      ? hasEncryptedEnv
-        ? `printf '%s\\n' "$${joinedAppEnvVar}" | ${onTarget(appEnvWrite(targetDir))}`
-        : `(${readVar(variable)}) | ${onTarget(appEnvWrite(targetDir))}`
-      : `(${readVar(variable)}) | ${onTarget(`umask 077 && cat > ${targetDir}/${file}`)}`,
-  );
+  const envWriteLines = envFiles.flatMap(({ file, variable }) => {
+    if (file !== "app.env") {
+      return [`(${readVar(variable)}) | ${onTarget(`umask 077 && cat > ${targetDir}/${file}`)}`];
+    }
+    if (!hasEncryptedEnv) {
+      return [`(${readVar(variable)}) | ${onTarget(appEnvWrite(targetDir))}`];
+    }
+    const namesLine = encryptedEnvNamesWriteCommand(plan, targetDir, onTarget);
+    return [
+      `printf '%s\\n' "$${joinedAppEnvVar}" | ${onTarget(appEnvWrite(targetDir))}`,
+      ...(namesLine === undefined ? [] : [namesLine]),
+    ];
+  });
   const agent = gameAgentLines(plan, targetDir, onTarget);
   const serverAgent = dashboard
     ? serverAgentLines(plan, targetDir, onTarget)

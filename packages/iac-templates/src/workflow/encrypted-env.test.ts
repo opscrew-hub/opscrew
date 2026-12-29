@@ -535,5 +535,23 @@ describe.skipIf(!shWorks())(
       expect(written).not.toContain(v2Secret);
       expect(written).toContain("APP_URL=https://shop.example.com");
     });
+
+    it("writes .encrypted-env-names (0600, names only) beside app.env and restores it on rollback in rendered workflows (116, M1)", () => {
+      const plan = runnerPlan({ runner: "server", encryptedEnvFile: ".env.production" });
+      const gh = renderWorkflowFiles(plan, testContext())
+        .map((f) => f.content)
+        .join("\n");
+      expect(gh).toContain(".encrypted-env-names");
+      expect(gh).toContain(".encrypted-env-names.previous");
+      expect(gh).toContain("_OPSCREW_ENCRYPTED_ENV_NAMES");
+      expect(gh).toContain("cp -p .encrypted-env-names.previous .encrypted-env-names");
+
+      const plainPlan = runnerPlan({ runner: "server" });
+      const ghPlain = renderWorkflowFiles(plainPlan, testContext())
+        .map((f) => f.content)
+        .join("\n");
+      expect(ghPlain).not.toContain(".encrypted-env-names");
+      expect(ghPlain).not.toContain("_OPSCREW_ENCRYPTED_ENV_NAMES");
+    });
   },
 );

@@ -71,7 +71,7 @@ import { requireNewestValues } from "../provision/known-values";
 import { dbEnvFiles, deploySecretPlace, setSecretAt } from "../provision/secrets";
 import type { ProvisionServices } from "../provision/types";
 import { type RefreshRecoveryResult, refreshRecoveryCopy } from "../secrets/copy";
-import { stripEncryptedEnvText } from "../shared/app-env";
+import { readServerEncryptedEnvNames, stripEncryptedEnvText } from "../shared/app-env";
 import { registerAppSecrets } from "../shared/app-secrets";
 import { APPROVAL_SECONDS } from "../shared/approvals";
 import { bringCreatedCopies } from "../shared/created-copies";
@@ -586,6 +586,7 @@ async function replaceSecrets(
   github: RotateServicesOptions["github"],
   plan: DeployPlan,
   secrets: Readonly<Record<string, string>>,
+  serverNames?: ReadonlySet<string>,
 ): Promise<void> {
   const appEnvSecretNames = new Set<string>([
     DEPLOY_SECRETS.appEnv,
@@ -602,6 +603,7 @@ async function replaceSecrets(
           plan,
           value,
           "OpsCrew stopped before updating the Git host's deploy secrets so decrypted values are not stored there.",
+          serverNames,
         )
       : value;
   }
@@ -749,8 +751,13 @@ async function rotateOnServers(
   const multiCopy = hasRemoteAppCopies(plan);
   let stage: "secrets" | "servers" | "finish" = "secrets";
   try {
+    const serverNames = await readServerEncryptedEnvNames(
+      hostOf(rotation, APP_SERVER),
+      plan,
+      "OpsCrew stopped before updating the Git host's deploy secrets so decrypted values are not stored there.",
+    );
     deps.reporter.step("Replacing the deploy secrets in GitHub with the new values");
-    await replaceSecrets(deps, github, plan, secrets);
+    await replaceSecrets(deps, github, plan, secrets, serverNames);
     stage = "servers";
     if (!multiCopy) {
       for (const run of extras) {
@@ -830,8 +837,13 @@ async function undoOnServers(
       await runScript(rotation, run, "undo");
     }
     await bringCreatedCopies(deps, plan, hostOf(rotation, APP_SERVER).run);
+    const serverNames = await readServerEncryptedEnvNames(
+      hostOf(rotation, APP_SERVER),
+      plan,
+      "OpsCrew stopped before updating the Git host's deploy secrets so decrypted values are not stored there.",
+    );
     deps.reporter.step("Putting the old values back in GitHub's deploy secrets");
-    await replaceSecrets(deps, github, plan, secrets);
+    await replaceSecrets(deps, github, plan, secrets, serverNames);
   } catch (error) {
     throw continued(error, {
       said: `The old and the new values stay on this computer until the rotation is done or undone, and the app's deploys stay paused (${DEPLOY_PAUSED_VARIABLE}) until \`${again} --undo\` or \`${again}\` finishes.`,

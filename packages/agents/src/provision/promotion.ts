@@ -67,6 +67,7 @@ import {
   appEnvText,
   copyServerAppEnv,
   readAppEnvText,
+  readServerEncryptedEnvNames,
   registerAppValues,
   serviceFilledNames,
   storageVariableKind,
@@ -258,8 +259,10 @@ interface SecretChange {
   hash: string;
 }
 
-/** The app's settings on its server, as its last deploy and the promotion left them. */
-async function serverAppEnv(run: Run): Promise<string> {
+/** The app's settings on its server (plus any deployed encrypted variable names, M1). */
+async function serverAppEnv(
+  run: Run,
+): Promise<{ text: string; encryptedNames: ReadonlySet<string> | undefined }> {
   const { deps, plan, services, rerun } = run;
   const words = serverWords(APP_SERVER);
   const failed = (said: string, host?: string) =>
@@ -285,7 +288,12 @@ async function serverAppEnv(run: Run): Promise<string> {
   if (result.exitCode !== 0) {
     throw failed(result.stderr.trim() || `exit code ${result.exitCode}`, remote.host);
   }
-  return result.stdout;
+  const encryptedNames = await readServerEncryptedEnvNames(
+    remote,
+    plan,
+    "OpsCrew stopped before updating the Git host's deploy secrets so decrypted values are not stored there.",
+  );
+  return { text: result.stdout, encryptedNames };
 }
 
 /**
@@ -357,13 +365,18 @@ async function changedSecrets(run: Run): Promise<SecretChange> {
       "OpsCrew stopped before updating the Git host's deploy secrets so decrypted values are not stored there.",
     );
     const changes = own.find(({ file }) => file === "app.env")?.changes ?? new Map();
-    appEnv = withEnvChanges(await serverAppEnv(run), changes);
+    const serverRead = await serverAppEnv(run);
+    appEnv = withEnvChanges(serverRead.text, changes);
     for (const [name, value] of readAppEnvText(appEnv)) values.set(name, value);
     // Before any is left out: none may be shown.
     registerAppValues(deps, plan, values);
+    const encryptedNames =
+      encrypted === undefined && serverRead.encryptedNames === undefined
+        ? undefined
+        : new Set([...(encrypted?.names ?? []), ...(serverRead.encryptedNames ?? [])]);
     let strippedEncrypted = false;
-    if (encrypted !== undefined) {
-      for (const name of encrypted.names) {
+    if (encryptedNames !== undefined) {
+      for (const name of encryptedNames) {
         if (values.delete(name)) strippedEncrypted = true;
       }
     }
@@ -374,7 +387,7 @@ async function changedSecrets(run: Run): Promise<SecretChange> {
     const record = (await readAppValues(deps))?.app ?? {};
     const { mine, filled } = ownValues(plan);
     for (const name of mine) {
-      if (encrypted?.names.has(name)) continue;
+      if (encryptedNames?.has(name)) continue;
       const value = record[name];
       if (value === undefined || changes.has(name) || values.get(name) === value) continue;
       (values.has(name) ? recorded : added).push(name);
@@ -388,7 +401,7 @@ async function changedSecrets(run: Run): Promise<SecretChange> {
         values.has(name) ||
         isBuildValue(variable) ||
         name === "PORT" ||
-        encrypted?.names.has(name)
+        encryptedNames?.has(name)
       ) {
         continue;
       }
