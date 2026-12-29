@@ -5,6 +5,7 @@ import type { GitClient } from "@opscrew/connector-github";
 import {
   type ApplySecrets,
   applySwarmAddonStack,
+  applySwarmScalerStack,
   applySwarmScheduleStack,
   DEPLOY_COMPOSE_FILE,
   type DesiredStacks,
@@ -16,14 +17,17 @@ import {
   type PortainerSwarmAddonName,
   planStacks,
   planSwarmAddonStack,
+  planSwarmScalerStack,
   planSwarmScheduleStack,
   type StackPlan,
   stackPlanHash,
   swarmAddonStackName,
+  swarmScalerStackName,
   swarmScheduleStackName,
   valueFingerprint,
   valueFingerprints,
 } from "@opscrew/connector-portainer";
+import { swarmAutoscaleDisclosure } from "@opscrew/connector-ssh-host";
 import type { ApprovalRecord, DockerTransport, PhaseName } from "@opscrew/contracts";
 import { listText, OpsCrewError, plural, tfstateFile, writeFileAtomic } from "@opscrew/core";
 import {
@@ -51,6 +55,7 @@ import {
   renderPortainerSwarmScheduleStack,
   renderStorage,
   renderSwarmAddonStack,
+  renderSwarmScalerStack,
   siteHosts,
   snapshotParts,
   swarmAppVariable,
@@ -2486,4 +2491,185 @@ export async function reconcilePortainerSwarmAddons(
     actions.push({ addon, action: isRemoval ? "removed" : "installed", planHash: addonHash });
   }
   return { actions };
+}
+
+/**
+ * Installs, updates, or removes the separate static non-Git Portainer Swarm autoscaler stack
+ * (`opscrew-<app>-scaler`) with immutable content-hashed Swarm `config` recipe, zero
+ * `PORTAINER_API_KEY`, typed `<app>-<env>`, and `allowDestroy: true` when `allowScaleInRemoval`
+ * is true (Feature 113, T11323, FR-11324, FR-11325, FR-11328).
+ */
+export async function syncPortainerSwarmScalerStack(
+  deps: PhaseDeps,
+  client: Pick<
+    PortainerClient,
+    | "listStacks"
+    | "getStackFile"
+    | "createSwarmStringStack"
+    | "removeStack"
+    | "createSwarmConfig"
+    | "listSwarmConfigs"
+  >,
+  plan: DeployPlan,
+  options: {
+    readonly environmentId: number;
+    readonly swarmId: string;
+    readonly dataNodeId: string;
+    readonly nodeCount: number;
+    readonly planOnly?: boolean;
+  },
+): Promise<{
+  readonly action: "installed" | "removed" | "planned" | "noop";
+  readonly stackName: string;
+  readonly planHash?: string;
+  readonly stackId?: number;
+}> {
+  const stackName = swarmScalerStackName(plan.app.name);
+  const environment = plan.environment?.name ?? "prod";
+  const allStacks = await client.listStacks(options.environmentId);
+  const existing = allStacks.find((s) => s.name === stackName);
+  const existingCompose =
+    existing === undefined ? undefined : await client.getStackFile(existing.id);
+
+  const autoscale = plan.scaling?.swarmAutoscale;
+  if (autoscale === undefined) {
+    if (existing === undefined) {
+      return { action: "noop", stackName };
+    }
+    const removePlan = planSwarmScalerStack(
+      {
+        stacks: allStacks,
+        ...(existingCompose === undefined ? {} : { existingCompose }),
+      },
+      {
+        app: plan.app.name,
+        environment,
+        environmentId: options.environmentId,
+        swarmId: options.swarmId,
+        action: "remove",
+      },
+    );
+    const blocked = removePlan.changes.find((c) => c.state === "blocked");
+    if (blocked !== undefined) {
+      throw new OpsCrewError(
+        "PHASE_PRECONDITION",
+        blocked.reason ?? `Cannot remove ${stackName} in Portainer.`,
+      );
+    }
+    const planHash = stackPlanHash(removePlan);
+    if (options.planOnly === true) {
+      return { action: "planned", stackName, planHash };
+    }
+    const confirmPhrase = `${plan.app.name}-${environment}`;
+    const approval = await deps.approvals.request({
+      kind: "stack-apply",
+      planHash,
+      title: `Remove static Swarm autoscaler stack "${stackName}" from Portainer`,
+      details: removePlan.changes.map((c) => c.title).join("\n"),
+      confirmPhrase,
+      allowDestroy: true,
+    });
+    if (!approval.approved) {
+      return { action: "noop", stackName, planHash };
+    }
+    const result = await applySwarmScalerStack(client, removePlan, {
+      approvedHash: planHash,
+      confirmPhrase,
+      allowDestroy: true,
+    });
+    await deps.audit.append({
+      kind: "provider-call",
+      actor: "opscrew",
+      action: `remove static Swarm autoscaler stack ${stackName} (${planHash.slice(0, 12)})`,
+      target: "portainer",
+      decision: "allow",
+    });
+    return {
+      action: "removed",
+      stackName,
+      planHash,
+      ...(result.stackId === undefined ? {} : { stackId: result.stackId }),
+    };
+  }
+
+  const allowScaleInRemoval =
+    autoscale.web?.allowScaleInRemoval === true ||
+    (autoscale.workers ?? []).some((w) => w.allowScaleInRemoval);
+  const rendered = renderSwarmScalerStack(plan, {
+    dataNodeId: options.dataNodeId,
+    nodeCount: options.nodeCount,
+    pricing: {
+      billing: "kept",
+      monthlyTotal: plan.cost.monthly.amount,
+      currency: autoscale.monthlyBudgetCap.currency,
+    },
+  });
+  const installPlan = planSwarmScalerStack(
+    {
+      stacks: allStacks,
+      ...(existingCompose === undefined ? {} : { existingCompose }),
+    },
+    {
+      app: plan.app.name,
+      environment,
+      environmentId: options.environmentId,
+      swarmId: options.swarmId,
+      action: "install",
+      allowScaleInRemoval,
+      compose: rendered.yaml,
+      recipeSha256: rendered.recipeSha256,
+      configs: rendered.configs.map((c) => ({ name: c.name, sha256: c.sha256 })),
+    },
+  );
+  const blocked = installPlan.changes.find((c) => c.state === "blocked");
+  if (blocked !== undefined) {
+    throw new OpsCrewError(
+      "PHASE_PRECONDITION",
+      blocked.reason ?? `Cannot deploy ${stackName} in Portainer.`,
+    );
+  }
+  const planHash = stackPlanHash(installPlan);
+  if (options.planOnly === true) {
+    return { action: "planned", stackName, planHash };
+  }
+  const confirmPhrase = `${plan.app.name}-${environment}`;
+  const approval = await deps.approvals.request({
+    kind: "stack-apply",
+    planHash,
+    title: `Deploy static non-Git Swarm autoscaler stack "${stackName}" in Portainer`,
+    details: [
+      `Stack: ${stackName} (separate static string stack, non-Git, non-webhook, zero PORTAINER_API_KEY)`,
+      `Recipe SHA-256: ${rendered.recipeSha256}`,
+      `Metrics mode: ${rendered.hasGlobalCollector ? "global collector (multi-node)" : "local manager stats (single-node)"}`,
+      `Scale-in removal: ${allowScaleInRemoval ? "enabled (requires allowDestroy)" : "disabled"}`,
+      "Note: Portainer Git redeploys briefly return services to minCopies until the rolling update settles and the scale-gate reconciles.",
+      swarmAutoscaleDisclosure(plan.app.name, "portainer"),
+    ].join("\n"),
+    confirmPhrase,
+    ...(allowScaleInRemoval ? { allowDestroy: true } : {}),
+  });
+  if (!approval.approved) {
+    return { action: "noop", stackName, planHash };
+  }
+  const configContents = Object.fromEntries(rendered.configs.map((c) => [c.name, c.content]));
+  const result = await applySwarmScalerStack(client, installPlan, {
+    approvedHash: planHash,
+    confirmPhrase,
+    ...(allowScaleInRemoval ? { allowDestroy: true } : {}),
+    compose: rendered.yaml,
+    configs: configContents,
+  });
+  await deps.audit.append({
+    kind: "provider-call",
+    actor: "opscrew",
+    action: `deploy static Swarm autoscaler stack ${stackName} (${planHash.slice(0, 12)})`,
+    target: "portainer",
+    decision: "allow",
+  });
+  return {
+    action: "installed",
+    stackName,
+    planHash,
+    ...(result.stackId === undefined ? {} : { stackId: result.stackId }),
+  };
 }

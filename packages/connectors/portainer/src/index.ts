@@ -13,6 +13,7 @@ export {
   type ApplyStackOptions,
   type ApplyStackResult,
   applyStackPlan,
+  applySwarmScalerStack,
   StackApplyError,
   snapshotStepHint,
 } from "./apply";
@@ -64,6 +65,9 @@ export {
   isDeployBranch,
   opscrewNames,
   opscrewStackNames,
+  SWARM_SCALER_MANAGED_MARKER,
+  SWARM_SCALER_STACK_SUFFIX,
+  swarmScalerStackName,
 } from "./names";
 export {
   type CertificateDetails,
@@ -88,6 +92,7 @@ export {
   type DesiredNextStacks,
   type DesiredStacks,
   type DesiredSwarmAddonStack,
+  type DesiredSwarmScalerStack,
   type DesiredSwarmScheduleStack,
   type DesiredValueFingerprints,
   PORTAINER_SWARM_ADDON_NAMES,
@@ -96,6 +101,7 @@ export {
   planStacks,
   planStackTeardown,
   planSwarmAddonStack,
+  planSwarmScalerStack,
   planSwarmScheduleStack,
   type StackChange,
   type StackPlan,

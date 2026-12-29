@@ -18,8 +18,10 @@ import {
   ROLE_NAMES,
   ROLES,
   type Role,
+  SWARM_SCALER_MANAGED_MARKER,
   SwarmConfigNameSchema,
   stackName,
+  swarmScalerStackName,
   VolumeNameSchema,
 } from "./names";
 
@@ -45,6 +47,7 @@ export const STACK_CHANGE_IDS = [
   "drill-stack",
   "snapshot-schedule-stack",
   "addon-stack",
+  "scaler-stack",
 ] as const;
 export type StackChangeId = (typeof STACK_CHANGE_IDS)[number];
 
@@ -159,7 +162,7 @@ const FindingSchema = z.strictObject({
  */
 export const StackPlanSchema = z.strictObject({
   schemaVersion: z.literal(STACK_PLAN_SCHEMA_VERSION),
-  purpose: z.enum(["setup", "teardown", "drill", "snapshot-schedule", "addon"]),
+  purpose: z.enum(["setup", "teardown", "drill", "snapshot-schedule", "addon", "scaler"]),
   app: AppNameSchema,
   environmentId: z.int().positive(),
   /** Present when the target environment is a Docker Swarm manager (bound by `stackPlanHash`). */
@@ -2381,6 +2384,180 @@ export async function applySwarmAddonStack(
     env,
   });
   return { applied: true, stackId: created.id };
+}
+
+/** Input for planning the static non-Git Portainer Swarm autoscaler stack (`opscrew-<app>-scaler`, T11323). */
+export interface DesiredSwarmScalerStack {
+  readonly app: string;
+  readonly environment: string;
+  readonly environmentId: number;
+  readonly swarmId: string;
+  readonly action: "install" | "remove";
+  readonly allowScaleInRemoval?: boolean;
+  readonly compose?: string;
+  readonly recipeSha256?: string;
+  readonly configs?: readonly { readonly name: string; readonly sha256: string }[];
+}
+
+/**
+ * Plans installation, update, or removal of a separate static (string-created, non-Git,
+ * non-webhook) Swarm autoscaler stack `opscrew-<app>-scaler` in Portainer (FR-11324, FR-11325,
+ * ADR 0042 Swarm amendment).
+ *
+ * Security invariants enforced at plan time:
+ * - Refuses any compose carrying `PORTAINER_API_KEY`.
+ * - Refuses any compose lacking `read_only: true`, `cap_drop`, `node.role == manager`, or
+ *   `internal: true`, or declaring published `ports:`.
+ * - Binds the immutable content-hashed Swarm `config` recipe digest and compose digest into
+ *   `stackPlanHash`.
+ * - Requires typed `<app>-<env>` and `allowDestroy: true` when `allowScaleInRemoval` is true.
+ */
+export function planSwarmScalerStack(
+  facts: {
+    readonly stacks: readonly { readonly id: number; readonly name: string }[];
+    readonly existingCompose?: string;
+  },
+  desired: DesiredSwarmScalerStack,
+): StackPlan {
+  const name = swarmScalerStackName(desired.app);
+  const confirmPhrase = `${desired.app}-${desired.environment}`;
+  const existing = facts.stacks.find((s) => s.name === name);
+
+  if (
+    existing !== undefined &&
+    facts.existingCompose !== undefined &&
+    !facts.existingCompose.includes(SWARM_SCALER_MANAGED_MARKER)
+  ) {
+    return {
+      schemaVersion: STACK_PLAN_SCHEMA_VERSION,
+      purpose: "scaler",
+      app: desired.app,
+      environmentId: desired.environmentId,
+      swarmId: desired.swarmId,
+      changes: [
+        {
+          id: "scaler-stack",
+          title: `Refuse to touch unmanaged stack ${name}`,
+          state: "blocked",
+          reason: `Stack ${name} already exists in Portainer without OpsCrew's managed marker (${SWARM_SCALER_MANAGED_MARKER}). Remove or rename it first.`,
+          params: { action: desired.action, name, stackId: existing.id },
+        },
+      ],
+      findings: [],
+      record: { stacks: [], volumes: [] },
+    };
+  }
+
+  if (desired.action === "remove") {
+    if (existing === undefined) {
+      return {
+        schemaVersion: STACK_PLAN_SCHEMA_VERSION,
+        purpose: "scaler",
+        app: desired.app,
+        environmentId: desired.environmentId,
+        swarmId: desired.swarmId,
+        changes: [
+          {
+            id: "scaler-stack",
+            title: `Swarm autoscaler stack ${name} is already absent`,
+            state: "in-place",
+            params: { action: "noop", name, confirmPhrase },
+          },
+        ],
+        findings: [],
+        record: { stacks: [], volumes: [] },
+      };
+    }
+    return {
+      schemaVersion: STACK_PLAN_SCHEMA_VERSION,
+      purpose: "scaler",
+      app: desired.app,
+      environmentId: desired.environmentId,
+      swarmId: desired.swarmId,
+      changes: [
+        {
+          id: "scaler-stack",
+          title: `Remove static Swarm autoscaler stack ${name}`,
+          state: "change",
+          params: {
+            action: "remove",
+            name,
+            stackId: existing.id,
+            confirmPhrase,
+            requiresAllowDestroy: true,
+          },
+        },
+      ],
+      findings: [],
+      record: { stacks: [], volumes: [] },
+    };
+  }
+
+  const compose = desired.compose;
+  if (compose === undefined || !compose.includes(SWARM_SCALER_MANAGED_MARKER)) {
+    throw new OpsCrewError(
+      "INVALID_INPUT",
+      `Installing static Swarm autoscaler stack ${name} requires OpsCrew-rendered compose text.`,
+    );
+  }
+  if (compose.includes("PORTAINER_API_KEY")) {
+    throw new OpsCrewError(
+      "INVALID_INPUT",
+      "A Swarm autoscaler stack must NEVER contain PORTAINER_API_KEY (ADR 0042 Swarm amendment).",
+    );
+  }
+  if (
+    !compose.includes("read_only: true") ||
+    !compose.includes("cap_drop:") ||
+    !compose.includes("node.role == manager") ||
+    !compose.includes("internal: true") ||
+    /^\s+ports:/m.test(compose)
+  ) {
+    throw new OpsCrewError(
+      "INVALID_INPUT",
+      `Static Swarm autoscaler stack ${name} must be read_only, cap_drop ALL, manager-pinned, internal-only, and publish zero ports.`,
+    );
+  }
+  const recipeSha256 = desired.recipeSha256 ?? "";
+  if (!/^[0-9a-f]{64}$/.test(recipeSha256)) {
+    throw new OpsCrewError(
+      "INVALID_INPUT",
+      `Installing static Swarm autoscaler stack ${name} requires a valid 64-hex recipeSha256.`,
+    );
+  }
+  const configs = desired.configs ?? [];
+  const configNames = configs.map((c) => c.name);
+  const configHashes = configs.map((c) => `${c.name}=${c.sha256}`);
+  const allowScaleInRemoval = desired.allowScaleInRemoval === true;
+
+  return {
+    schemaVersion: STACK_PLAN_SCHEMA_VERSION,
+    purpose: "scaler",
+    app: desired.app,
+    environmentId: desired.environmentId,
+    swarmId: desired.swarmId,
+    changes: [
+      {
+        id: "scaler-stack",
+        title: `${existing === undefined ? "Create" : "Update"} static non-Git Swarm autoscaler stack ${name}`,
+        state: "change",
+        params: {
+          action: existing === undefined ? "create" : "update",
+          name,
+          ...(existing === undefined ? {} : { stackId: existing.id }),
+          confirmPhrase,
+          allowScaleInRemoval,
+          requiresAllowDestroy: allowScaleInRemoval,
+          composeSha256: sha256Hex(compose),
+          recipeSha256,
+          configNames,
+          configHashes,
+        },
+      },
+    ],
+    findings: [],
+    record: { stacks: [], volumes: [] },
+  };
 }
 
 // --- Helpers -------------------------------------------------------------------------------------
