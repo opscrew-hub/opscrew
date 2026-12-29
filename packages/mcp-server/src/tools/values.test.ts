@@ -6,13 +6,20 @@ import type { CallToolResult, ElicitResult } from "@modelcontextprotocol/server"
 import { InMemoryTransport, McpServer } from "@modelcontextprotocol/server";
 import {
   createProject,
+  FAKE_SOPS,
   FakeGitHub,
+  FakeSops,
   forbiddenFetch,
   projectRunner,
   testPlan,
 } from "@opscrew/agents/testing";
 import type { GitPlatformClient } from "@opscrew/contracts";
-import { findExecutable, prepareProjectHome, resolveProjectPaths } from "@opscrew/core";
+import {
+  findExecutable,
+  generateAgeIdentity,
+  prepareProjectHome,
+  resolveProjectPaths,
+} from "@opscrew/core";
 import { fakeSecret } from "@opscrew/core/testing";
 import { type DeployPlan, DeployPlanSchema, setCurrentOpscrewVersion } from "@opscrew/plan-schema";
 import { afterEach, describe, expect, it } from "vitest";
@@ -72,13 +79,14 @@ async function connect(
     gitPlatform?: GitPlatformClient;
     remoteUrl?: string;
     extraEnv?: Record<string, string>;
+    sops?: boolean;
   } = {},
 ) {
   const plan = options.plan ?? valuesPlan();
   const project = await createProject(plan);
   cleanups.push(() => rm(project.root, { recursive: true, force: true, maxRetries: 3 }));
   cleanups.push(() => rm(project.bare, { recursive: true, force: true, maxRetries: 3 }));
-  const runner = projectRunner();
+  const runner = options.sops === true ? new FakeSops().runner(projectRunner()) : projectRunner();
   if (options.remoteUrl !== undefined) {
     await project.git(project.root, "remote", "set-url", "origin", options.remoteUrl);
   }
@@ -87,6 +95,7 @@ async function connect(
     GITHUB_TOKEN: undefined,
     GH_TOKEN: undefined,
     OPSCREW_HOME: await tempDir("opscrew-mcp-values-home-"),
+    ...(options.sops === true ? { OPSCREW_SOPS_BIN: FAKE_SOPS } : {}),
     ...options.extraEnv,
   };
   // createProject cached the GitHub origin while recording the server. Resolve the
@@ -154,6 +163,8 @@ async function connect(
   });
   return {
     root: project.root,
+    bare: project.bare,
+    git: project.git,
     recordPath,
     env,
     github,
@@ -647,5 +658,35 @@ describe.skipIf(!findExecutable("git"))("app values MCP tools (#175)", () => {
     expect(h.elicited).toHaveLength(0);
     expect(h.github.secrets.size).toBe(0);
     expect(await readFile(h.recordPath, "utf8")).toBe(recordBefore);
+  });
+
+  it("checks git with an `opscrew_values_set` hint and opens a copy-only PR when a recovery copy is configured (#717)", async () => {
+    const h = await connect({ dialogs: true, sops: true });
+    const recipient = generateAgeIdentity(undefined, { postQuantum: false }).recipient;
+    await writeFile(
+      path.join(h.root, "opscrew", ".sops.yaml"),
+      `creation_rules:\n  - path_regex: 'secrets\\.sops\\.json$'\n    age: ${recipient}\n`,
+    );
+    await h.git(h.root, "add", "opscrew/.sops.yaml");
+    await h.git(h.root, "commit", "-q", "-m", "add sops config");
+    await h.git(h.root, "push", "-q", "origin", "main");
+    const ahead = await h.git(h.root, "commit-tree", "HEAD^{tree}", "-p", "HEAD", "-m", "upstream");
+    await h.git(h.root, "push", "-q", "origin", `${ahead}:refs/heads/main`);
+
+    const blocked = await h.call("opscrew_values_set", { values: { FEATURE_FLAG: "on" } });
+    expect(blocked.isError).toBe(true);
+    expect(textOf(blocked)).toContain("This clone's main is behind GitHub");
+    expect(textOf(blocked)).toContain("Run `git pull`, then run `opscrew_values_set` again.");
+    expect(h.github.secrets.size).toBe(0);
+
+    await h.git(h.root, "pull", "-q", "--ff-only", h.bare, "main");
+    const ok = await h.call("opscrew_values_set", { values: { FEATURE_FLAG: "on" } });
+    expect(ok.isError, textOf(ok)).toBeFalsy();
+    expect(h.github.secrets.get("OPSCREW_APP_ENV")).toContain("FEATURE_FLAG=on");
+    expect(h.github.pulls).toHaveLength(1);
+    expect(textOf(ok)).toContain("Pull request:");
+    const committed = (await h.git(h.root, "show", "--name-only", "--format=", "HEAD")).split("\n");
+    expect(committed).toContain("opscrew/secrets.sops.json");
+    expect(committed).not.toContain("opscrew/plan.yaml");
   });
 });

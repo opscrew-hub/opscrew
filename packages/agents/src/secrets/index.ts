@@ -6,6 +6,7 @@ export {
   type RefreshRecoveryResult,
   recoveryStatus,
   recoveryStatusLines,
+  refreshFolderRecoveryCopy,
   refreshRecoveryCopy,
   rotateRecoveryKey,
   stateFileNote,

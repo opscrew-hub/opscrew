@@ -20,6 +20,7 @@ import {
   readAppValues,
   readEncryptedEnvNames,
   recordedSecretValues,
+  refreshFolderRecoveryCopy,
   requireDecrypted,
   requireGitRepo,
   setupGitHub,
@@ -278,7 +279,7 @@ async function change(
   const planWillChange =
     setNames.some((item) => !plan.app.env.some((variable) => variable.name === item)) ||
     unsetNames.some((item) => plan.app.env.some((variable) => variable.name === item));
-  const copyWillChange = await willWriteRecoveryCopy(deps.paths);
+  const copyWillChange = checked.kind !== "site" && (await willWriteRecoveryCopy(deps.paths));
   const needsPublish = planWillChange || copyWillChange;
   const [one] = setNames;
   const readValues = async () =>
@@ -289,14 +290,18 @@ async function change(
     const setup = await setupGitPlatform(deps, plan, {
       ...(services.gitPlatform !== undefined ? { client: services.gitPlatform } : {}),
     });
-    if (needsPublish) {
-      await chooseDeployBranch(deps, git, platformRepository(setup), plan, "provision", { again });
-    }
+    const branch = needsPublish
+      ? await chooseDeployBranch(deps, git, platformRepository(setup), plan, "provision", { again })
+      : undefined;
     const values = await readValues();
     const changed = await runApprovalPlanOnly(ctx, flags.planOnly, () =>
       changePlatformAppValues(deps, plan, checked, values, setup),
     );
-    if (changed === undefined || (!changed.planChanged && !copyWillChange)) return;
+    if (changed === undefined) return;
+    if (!changed.planChanged && !copyWillChange) {
+      if (checked.kind !== "site") await refreshFolderRecoveryCopy(deps, changed.plan);
+      return;
+    }
     const published = await publishPlatformDeployment(deps, {
       git,
       setup,
@@ -305,6 +310,7 @@ async function change(
       push: true,
       secretsStored: true,
       phase: "provision",
+      ...(branch !== undefined ? { branch } : {}),
     });
     if (published.published.prUrl !== undefined) {
       ctx.stdout(`${setup.platform.texts.changeRequestNoun}: ${published.published.prUrl}\n`);
@@ -320,7 +326,11 @@ async function change(
   const changed = await runApprovalPlanOnly(ctx, flags.planOnly, () =>
     changeAppValues(deps, plan, checked, values, github),
   );
-  if (changed === undefined || (!changed.planChanged && !copyWillChange)) return;
+  if (changed === undefined) return;
+  if (!changed.planChanged && !copyWillChange) {
+    if (checked.kind !== "site") await refreshFolderRecoveryCopy(deps, changed.plan);
+    return;
+  }
   const published = await publishDeploySetup(deps, {
     git,
     github,

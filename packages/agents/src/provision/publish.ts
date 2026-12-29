@@ -1524,6 +1524,16 @@ export async function publishDeploySetup(
   const file = planFile(plan);
   const base = workflowBranch(plan, github.defaultBranch);
   const current = await git.currentBranch();
+  if (paths.length === 0) {
+    const open = chosen.branch === current ? chosen.pullRequest?.url : undefined;
+    return {
+      branch: current,
+      base,
+      published: false,
+      pushed: false,
+      ...(open !== undefined ? { prUrl: open } : {}),
+    };
+  }
   if (
     recovery.length === 0 &&
     (await onlyPlanRecords(deps, git, paths, file)) &&
