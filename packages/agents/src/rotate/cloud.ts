@@ -29,6 +29,7 @@ import { requireOwnPlace } from "../shared/managed-place";
 import { isAppName } from "./app-values";
 import { forgetCloudCandidates, newCloudValue } from "./cloud-candidates";
 import { CLOUD_DATABASE, rotateCloudDatabase, rotateHostDatabase } from "./cloud-database";
+import { awsSesServiceOf, CLOUD_EMAIL, noManagedEmail, rotateCloudEmail } from "./cloud-email";
 import { CLOUD_STORAGE, noStorageKey, rotateCloudStorageKey } from "./cloud-storage";
 
 export interface CloudRotationOptions {
@@ -49,6 +50,8 @@ export interface CloudRotationOptions {
 export interface CloudRotation {
   hash?: string;
   names: string[];
+  /** Optional plain-English summary printed when `names` is empty (e.g. `ses-api` auto-rotation). */
+  summary?: string;
   next: string;
 }
 
@@ -111,15 +114,20 @@ export async function rotateCloudAppSecrets(
   const flags = await commandFlags(root, environment, app);
   const database = names.length === 1 && names[0] === CLOUD_DATABASE;
   const storage = names.length === 1 && names[0] === CLOUD_STORAGE;
+  const email = names.length === 1 && names[0] === CLOUD_EMAIL;
   const keepsOld = options.undo !== true && options.dropPrevious !== true;
   if (storage && storageKeyVariables(plan) === undefined) throw noStorageKey(plan, cloud, flags);
+  if (email && awsSesServiceOf(plan) === undefined) throw noManagedEmail(plan, cloud, flags);
+  if (email && awsSesServiceOf(plan) === "ses-api" && keepsOld) {
+    return rotateCloudEmail(deps, plan, { ...options, flags });
+  }
   if (isCloudHost(plan) && database && keepsOld) {
     const { engine } = options;
     await requireOwnPlace(deps, plan, { command: `rotate ${CLOUD_DATABASE}` });
     await cloudOfPlan(plan).requireStoreInUse(deps, plan);
     return rotateHostDatabase(deps, plan, engine === undefined ? {} : { engine });
   }
-  if (isCloudHost(plan)) {
+  if (isCloudHost(plan) && !email) {
     throw notOnManagedCloud(
       plan,
       "rotate the app's secrets of an EC2 server",
@@ -133,7 +141,7 @@ export async function rotateCloudAppSecrets(
       `To go back, set the variable to its old value in this terminal and run \`opscrew rotate app:<NAME>${flags}\`.`,
     );
   }
-  const variables = database || storage ? [] : chosen(plan, names, cloud, flags);
+  const variables = database || storage || email ? [] : chosen(plan, names, cloud, flags);
   if (!(await managedDeployed(deps.paths, plan))) {
     throw await noManagedState(deps, plan, "OpsCrew can't tell whether the secrets exist there");
   }
@@ -144,6 +152,7 @@ export async function rotateCloudAppSecrets(
     return rotateCloudDatabase(deps, plan, { flags, ...(engine === undefined ? {} : { engine }) });
   }
   if (storage) return rotateCloudStorageKey(deps, plan, { ...options, flags });
+  if (email) return rotateCloudEmail(deps, plan, { ...options, flags });
   const given = (name: string) => deps.env[name] ?? "";
   const missing = variables.filter((name) => given(name) === "" && !generates(plan, name));
   if (missing.length > 0) {
@@ -223,13 +232,24 @@ export function cloudRotationLine(plan: DeployPlan, flags: string): string | und
       : [
           `\`opscrew rotate ${CLOUD_STORAGE}${flags}\` replaces the key that the app's S3 client signs in to its bucket with, deploys the app and deletes the old key.`,
         ];
-  if (cloud === undefined || isCloudHost(plan)) return undefined;
+  const sesService = awsSesServiceOf(plan);
+  const emailLine =
+    sesService === "ses-smtp"
+      ? [
+          `\`opscrew rotate ${CLOUD_EMAIL}${flags}\` performs a zero-downtime dual-key swap of Amazon SES SMTP credentials (SMTP_USER, SMTP_PASS), deploys the app and deletes the old key.`,
+        ]
+      : sesService === "ses-api"
+        ? [
+            `Amazon SES (ses-api) uses the app's AWS IAM role with zero static keys (credentials rotate automatically).`,
+          ]
+        : [];
+  if (cloud === undefined || (isCloudHost(plan) && emailLine.length === 0)) return undefined;
   const secrets =
-    known.length === 0
+    known.length === 0 || isCloudHost(plan)
       ? []
       : [
           `The app's secrets on ${cloud} (${listText(known)}) are in its own store: set one to its new value in this terminal, then \`opscrew rotate app:<NAME>${flags}\` writes it there. For one OpsCrew generates it makes the new value itself, and \`opscrew rotate ${CLOUD_DATABASE}${flags}\` gives the app's database a new password.`,
         ];
-  const lines = [...secrets, ...key];
+  const lines = [...secrets, ...key, ...emailLine];
   return lines.length === 0 ? undefined : lines.join(" ");
 }

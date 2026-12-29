@@ -14,16 +14,21 @@ import type {
   ManagedCloudStatusSummary,
   PlanSummary,
 } from "@opscrew/contracts";
-import { OpsCrewError, readTextIfExists } from "@opscrew/core";
+import { OpsCrewError, readTextIfExists, resolveProjectPaths } from "@opscrew/core";
 import {
   type AwsPreset,
   type AwsTarget,
   AwsTargetSchema,
+  appsOf,
   awsCloudFrontLiveNames,
   type DeployPlan,
+  environmentsOf,
   isAwsEc2EbsDatabaseService,
+  isAwsSesEmailService,
   type ProjectFacts,
+  type RepositoryApp,
   readArtifact,
+  readOptionalArtifact,
   requireWebProcess,
 } from "@opscrew/plan-schema";
 import type { PhaseDeps } from "../context";
@@ -86,6 +91,9 @@ import {
   oidcProviderInState,
   probeRenderInputs,
   proxyRanges,
+  sesDnsRecordsFromOutputs,
+  sesDomainForPlan,
+  sesStatusWarnings,
   webAllowedCidrs,
 } from "./provision";
 
@@ -181,6 +189,74 @@ async function ec2DbStatusLines(
   return [`Database (${db.service}): ${dlmText}.`];
 }
 
+/** Formats Amazon SES live status lines (`GetAccount` Sandbox/quota + `GetEmailIdentity` DKIM/MAIL FROM). */
+async function sesStatusLines(
+  deps: PhaseDeps,
+  plan: DeployPlan,
+  target: AwsTarget,
+  connector: ManagedCloudConnector,
+): Promise<string[]> {
+  const email = target.components.email;
+  if (email === undefined || !isAwsSesEmailService(email.service)) return [];
+  const sesDomain = sesDomainForPlan(plan, deps.paths.environment);
+  if (sesDomain === undefined || connector.readEmailStatus === undefined) {
+    return [`Email (${email.service}): configured (domain: ${sesDomain ?? "unset"}).`];
+  }
+  const status = await connector
+    .readEmailStatus({ region: target.region, domain: sesDomain })
+    .catch(() => undefined);
+  if (status === undefined) {
+    return [`Email (${email.service}, ${sesDomain}): could not read live SES status.`];
+  }
+  const access = status.productionAccess ? "production" : "SANDBOX";
+  const quota =
+    status.sendQuota === undefined
+      ? ""
+      : `, quota ${status.sendQuota.sentLast24Hours}/${status.sendQuota.max24HourSend} per 24h (${status.sendQuota.maxSendRate}/sec)`;
+  const lines = [
+    `Email (${email.service}): domain ${status.domain} — ${status.identityExists ? (status.verifiedForSending ? "verified" : "unverified") : "missing"}, DKIM: ${status.dkimStatus ?? "UNKNOWN"}, MAIL FROM (${status.mailFromDomain ?? "unset"}): ${status.mailFromStatus ?? "UNKNOWN"}, access: ${access}${quota}.`,
+    ...sesStatusWarnings(status, target.region),
+  ];
+  return lines;
+}
+
+/**
+ * Checks whether any other OpsCrew environment/app in the repository uses the same Amazon SES
+ * domain identity in the same AWS region (Feature 114, D2.7 shared-domain destroy protection).
+ * Returns the names of other environments sharing the identity.
+ */
+async function otherEnvsUsingSesDomain(
+  deps: PhaseDeps,
+  region: string,
+  sesDomain: string,
+): Promise<string[]> {
+  const sharers: string[] = [];
+  const apps = await appsOf(deps.paths.root).catch((): RepositoryApp[] => [{ dir: "." }]);
+  for (const app of apps) {
+    const envs = await environmentsOf(deps.paths.root, app.key).catch(() => [] as string[]);
+    for (const env of envs) {
+      if (app.key === deps.paths.app && env === deps.paths.environment) continue;
+      const otherPaths = resolveProjectPaths(deps.paths.root, {
+        ...(app.key === undefined ? {} : { app: app.key }),
+        environment: env,
+      });
+      const otherPlan = await readOptionalArtifact("plan", otherPaths.files.plan).catch(
+        () => undefined,
+      );
+      if (otherPlan?.target.provider !== "aws") continue;
+      if (otherPlan.target.region !== region) continue;
+      const otherEmail = otherPlan.target.components.email?.service;
+      if (otherEmail === undefined || !isAwsSesEmailService(otherEmail)) continue;
+      const otherDomain = sesDomainForPlan(otherPlan, env);
+      if (otherDomain?.toLowerCase() === sesDomain.toLowerCase()) {
+        const label = app.key === undefined ? env : `${app.key}/${env}`;
+        sharers.push(label);
+      }
+    }
+  }
+  return sharers;
+}
+
 /**
  * `opscrew status` for AWS targets: compute health, the app's address (`app_endpoint`), managed
  * services, and CloudWatch alarms.
@@ -199,6 +275,7 @@ export async function runAwsStatus(
   const connector = resolveAwsConnector(plugin, deps, options);
   const files = await bucketStatusLines(deps, { plan, connector, region: target.region });
   const ec2DbLines = await ec2DbStatusLines(deps, plan, target, connector, options.engine);
+  const emailLines = await sesStatusLines(deps, plan, target, connector);
   if (!readsCompute(target)) {
     await requireManagedAccess(deps, plugin, connector);
     const address = await readManagedAddress(deps, plan, ADDRESS_OUTPUTS, options.engine);
@@ -212,6 +289,7 @@ export async function runAwsStatus(
       ...(address === undefined ? [] : [`App address: ${address}`]),
       ...services.map(serviceLine),
       ...ec2DbLines,
+      ...emailLines,
       ...files,
     ].map((line) => deps.redactor.redact(line));
     return { lines, ...(address === undefined ? {} : { address }) };
@@ -224,6 +302,7 @@ export async function runAwsStatus(
     `Compute: ${status.compute.kind} — ${status.compute.status}${status.compute.runningCount === undefined ? "" : ` (${status.compute.runningCount}/${status.compute.desiredCount ?? status.compute.runningCount} running)`}`,
     ...status.services.map(serviceLine),
     ...ec2DbLines,
+    ...emailLines,
     ...(status.alarms ?? []).map(
       (a) => `Alarm ${a.name}: ${a.state}${a.reason === undefined ? "" : ` — ${a.reason}`}`,
     ),
@@ -359,6 +438,49 @@ export async function runAwsVerify(
           `${probeUrl} probe failed: ${error instanceof Error ? error.message : String(error)}`,
         ),
       });
+    }
+  }
+
+  // Wave 2 Amazon SES checks: live GetAccount (Sandbox vs Production) and GetEmailIdentity (DKIM / MAIL FROM).
+  const emailComp = target.components.email;
+  if (emailComp !== undefined && isAwsSesEmailService(emailComp.service)) {
+    const sesDomain = sesDomainForPlan(plan, deps.paths.environment);
+    if (sesDomain !== undefined && connector.readEmailStatus !== undefined) {
+      try {
+        const emailStatus = await connector.readEmailStatus({
+          region: target.region,
+          domain: sesDomain,
+        });
+        const quotaDetail =
+          emailStatus.sendQuota === undefined
+            ? "200/24h, 1/sec"
+            : `${emailStatus.sendQuota.sentLast24Hours}/${emailStatus.sendQuota.max24HourSend} per 24h (${emailStatus.sendQuota.maxSendRate}/sec)`;
+        checks.push({
+          id: "aws-ses-account",
+          ok: emailStatus.productionAccess,
+          detail: emailStatus.productionAccess
+            ? `Amazon SES in ${target.region} has production access (${quotaDetail})`
+            : `Amazon SES in ${target.region} is in Sandbox mode (${quotaDetail}; verified recipients only). Request production access in the AWS SES console before sending to real users.`,
+        });
+        const dkimOk = emailStatus.dkimStatus === undefined || emailStatus.dkimStatus === "SUCCESS";
+        const mailFromOk =
+          emailStatus.mailFromStatus === undefined || emailStatus.mailFromStatus === "SUCCESS";
+        checks.push({
+          id: "aws-ses-identity",
+          ok: emailStatus.identityExists && emailStatus.verifiedForSending && dkimOk && mailFromOk,
+          detail: emailStatus.identityExists
+            ? `${emailStatus.domain}: verified=${String(emailStatus.verifiedForSending)}, DKIM=${emailStatus.dkimStatus ?? "UNKNOWN"}, MAIL FROM (${emailStatus.mailFromDomain ?? "unset"})=${emailStatus.mailFromStatus ?? "UNKNOWN"}`
+            : `Amazon SES domain identity ${sesDomain} was not found in ${target.region}`,
+        });
+      } catch (error) {
+        checks.push({
+          id: "aws-ses-identity",
+          ok: false,
+          detail: deps.redactor.redact(
+            `Amazon SES verification check failed: ${error instanceof Error ? error.message : String(error)}`,
+          ),
+        });
+      }
     }
   }
 
@@ -922,6 +1044,34 @@ async function destroy(
     );
     // The outputs that name the domain's records, read before the destroy removes them.
     const outputs = await outputsBeforeDestroy(deps, options.engine, plan);
+
+    // Wave 2 Amazon SES shared-domain destroy protection (D2.7, FR-11414):
+    // If this destroy plan would delete a managed aws_sesv2_email_identity that another OpsCrew
+    // environment in the same region shares, stop before asking or deleting (never state rm).
+    const emailService = target.components.email?.service;
+    const isSes = emailService !== undefined && isAwsSesEmailService(emailService);
+    const destroysSesIdentity = planSummary.changes.some(
+      (c) => c.address === "aws_sesv2_email_identity.app" && c.action === "delete",
+    );
+    if (isSes && destroysSesIdentity && outputs.ses_identity_managed !== false) {
+      const sesDomain =
+        typeof outputs.ses_domain === "string" && outputs.ses_domain.trim() !== ""
+          ? outputs.ses_domain.trim()
+          : sesDomainForPlan(plan, deps.paths.environment);
+      if (sesDomain !== undefined) {
+        const sharers = await otherEnvsUsingSesDomain(deps, target.region, sesDomain);
+        if (sharers.length > 0) {
+          throw new OpsCrewError(
+            "PHASE_PRECONDITION",
+            `Refusing to destroy Amazon SES domain identity ${sesDomain} in ${target.region}: it is still used by another environment (${sharers.join(", ")}). Nothing was deleted.`,
+            {
+              hint: `Move the other environment to its own domain/subdomain or destroy ${sharers.join(", ")} first so production mail is never broken.`,
+            },
+          );
+        }
+      }
+    }
+
     const dbService = target.components.database?.service ?? "";
     const isEc2Db = isAwsEc2EbsDatabaseService(dbService);
     const ec2DbDestroyHint = isEc2Db
@@ -995,6 +1145,29 @@ async function destroy(
     }
     await forgetDatabaseLogin(deps, plan);
 
+    // Wave 2 Amazon SES: delete out-of-band IAM access keys on aws_iam_user.ses_smtp before
+    // `tofu destroy` so IAM never fails with DeleteConflict.
+    if (emailService === "ses-smtp") {
+      const plugin = await loadAwsPlugin(deps, options);
+      const connector = resolveAwsConnector(plugin, deps, options);
+      const userName =
+        typeof outputs.ses_smtp_user_name === "string" && outputs.ses_smtp_user_name !== ""
+          ? outputs.ses_smtp_user_name
+          : `opscrew-${plan.app.name}-${deps.paths.environment}-ses-smtp`;
+      const keyApi = connector.emailSmtpKeys?.({ region: target.region, userName });
+      if (keyApi !== undefined) {
+        const keys = await keyApi.list();
+        for (const k of keys) {
+          await keyApi.remove(k.accessKeyId);
+        }
+        if (keys.length > 0) {
+          deps.reporter.info(
+            `Deleted ${keys.length} out-of-band IAM access key(s) on ${userName} before destroying AWS resources.`,
+          );
+        }
+      }
+    }
+
     const applyResult = await options.engine.apply(
       infraDir,
       planFile,
@@ -1030,12 +1203,23 @@ async function destroy(
       },
       noted,
     );
+    const sesRecordsToRemove =
+      isSes && target.components.edge?.config.keepCloudflareDns !== false
+        ? sesDnsRecordsFromOutputs(outputs, {
+            dmarcPolicy:
+              typeof target.components.email?.config.dmarcPolicy === "string"
+                ? target.components.email.config.dmarcPolicy
+                : "none",
+            includeDmarc: true,
+          })
+        : [];
     const records = () =>
       removeManagedDns(deps, {
         ...(options.backAt === undefined ? {} : { backAt: options.backAt }),
         plan,
         provider: "AWS",
         ...written,
+        records: [...written.records, ...sesRecordsToRemove],
       });
     const recordsLeft = [...(await endDestroy(deps, records, bucket)), ...ec2DbWarnings];
     return { planSummary, destroyed: true, recordsLeft };

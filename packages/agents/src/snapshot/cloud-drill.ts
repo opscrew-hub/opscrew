@@ -23,6 +23,7 @@ import {
   sha256Hex,
 } from "@opscrew/core";
 import { drillName } from "@opscrew/iac-templates";
+import { isAwsSesEmailService } from "@opscrew/plan-schema";
 import { formatUtc } from "@opscrew/secops";
 import { cloudFacts, factsOfTarget } from "../clouds/facts";
 import { NOTHING_CHANGED } from "../promote/shared";
@@ -634,6 +635,12 @@ export async function drillAtCloud(
     hash,
     `${id}: ${ended.outcome}${ended.reason === undefined ? "" : ` (${ended.reason})`}; ${copyId} ${removal.state === "deleted" ? "removed" : removal.state === "none" ? "not made" : "not confirmed as removed"}`,
   );
+  const sesService =
+    plan.target.provider === "aws" ? plan.target.components.email?.service : undefined;
+  const sesStatelessNote =
+    sesService !== undefined && isAwsSesEmailService(sesService)
+      ? ` Amazon SES (${sesService}) is stateless outbound email (N/A for restore drills) and received no production email credentials during this drill.`
+      : "";
   const report: DrillReport = {
     ...base,
     ...ended,
@@ -641,10 +648,10 @@ export async function drillAtCloud(
       ? {
           outcome: "failed",
           reason: "not-removed",
-          summary: `${ended.summary} ${leftText(run, [{ id: copyId, ...removal }])}`,
+          summary: `${ended.summary} ${leftText(run, [{ id: copyId, ...removal }])}${sesStatelessNote}`,
         }
       : {
-          summary: `${ended.summary} ${removal.state === "deleted" ? "The throwaway server is deleted." : "No throwaway server was made."}`,
+          summary: `${ended.summary} ${removal.state === "deleted" ? "The throwaway server is deleted." : "No throwaway server was made."}${sesStatelessNote}`,
         }),
     tables: count === undefined ? [] : [{ service: kind, count }],
     ...(removal.state === "none"
