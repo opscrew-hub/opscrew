@@ -41,6 +41,7 @@ import {
   regionalUsd,
   roundUsd,
 } from "./pricing";
+import { buildSesDecision, hasExternalEmailProvider } from "./ses-smtp";
 
 export interface DesignAwsInput {
   readonly facts: Pick<ProjectFacts, "appKind" | "languages" | "services" | "cronJobs"> & {
@@ -587,6 +588,18 @@ export function designAwsTarget(input: DesignAwsInput): DesignAwsResult {
 
   if (input.appBucket !== undefined) {
     components.storage = awsBucketDecision(input.appBucket, region);
+  }
+
+  // Wave 2 (FR-11411): offer Amazon SES (`ses-smtp` default) when `@opscrew/detect` finds `email`
+  // and no external mail provider env var (RESEND_API_KEY, POSTMARK_API_TOKEN, SENDGRID_API_KEY,
+  // MAILGUN_API_KEY, SMTP_HOST) is already configured by the user.
+  const detectedEnvNames = (input.facts.envVars ?? []).map((v) => v.name);
+  if (detectedServices.includes("email") && !hasExternalEmailProvider(detectedEnvNames)) {
+    components.email = buildSesDecision({
+      service: "ses-smtp",
+      compute,
+      expectedMonthlyUsers: input.requirements.expectedMonthlyUsers,
+    });
   }
 
   const useSecretsManager = preset === "production-ha";

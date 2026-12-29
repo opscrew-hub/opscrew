@@ -115,6 +115,26 @@ export {
   roundUsd,
 } from "./pricing";
 export {
+  type AwsSesConfig,
+  awsSesConfig,
+  buildSesDecision,
+  deriveSesSmtpPassword,
+  EXTERNAL_EMAIL_ENV_VARS,
+  hasExternalEmailProvider,
+  SES_A_LA_CARTE_PER_1000_USD,
+  SES_ATTACHMENTS_PER_GB_USD,
+  SES_ESSENTIALS_PER_1000_USD,
+  SES_PRICES_AS_OF,
+  SES_SANDBOX_WARNING,
+  SES_SMTP_PORT,
+  SES_TRAFFIC_MONTHLY_EMAILS,
+  sesIdentityDomain,
+  sesMailFromDomain,
+  sesMonthlyUsd,
+  sesSmtpHost,
+  sesSmtpUserName,
+} from "./ses-smtp";
+export {
   AWS_WORKFLOW_ACTIONS,
   type RenderAwsWorkflowInput,
   renderAwsDeployWorkflow,
@@ -237,6 +257,7 @@ export const AWS_MANAGED_PROVIDER: ManagedCloudProviderDefinition = {
       ...(input.keptBucket === undefined ? {} : { keptBucket: input.keptBucket }),
       ...(input.stateResources === undefined ? {} : { stateResources: input.stateResources }),
       ...(input.deployedDatabase === undefined ? {} : { deployedDatabase: input.deployedDatabase }),
+      ...(input.existingEmailIdentity === true ? { existingEmailIdentity: true } : {}),
     });
   },
   renderWorkflow: (input) =>

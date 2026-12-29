@@ -86,9 +86,11 @@ import {
   ec2Profile,
   ecsAppRole,
   hostHasDnsRole,
+  needsAppRole,
   renderFileAccess,
 } from "./files";
 import { ARCHIVE_PROVIDER, callsRoutes, hclMoveJobsStatements, renderJobs } from "./jobs";
+import { renderSesTf } from "./ses";
 
 /** Pinned AWS Terraform provider constraint (verified v6.74.0 in `specs/034-aws/research.md` R5). */
 export const AWS_PROVIDER_VERSION = "~> 6.0" as const;
@@ -273,6 +275,11 @@ export interface RenderAwsHclContext {
   readonly stateResources?: readonly string[];
   /** The database the app has already (the contract's `deployedDatabase`). */
   readonly deployedDatabase?: ManagedCloudDeployedDatabase;
+  /**
+   * When true, the SES domain identity already exists in this AWS account and region, so HCL
+   * reads it via a `data` source instead of managing or destroying it (Feature 114, D2.7).
+   */
+  readonly existingEmailIdentity?: boolean;
 }
 
 /** Builds the exact, wildcard-free GitHub OIDC `sub` claim (research R4). */
@@ -750,12 +757,12 @@ ${hclSecretsReadStatement(secrets, "ReadAppSecretsForDeployment")}`
     ctx.target.components.database?.service === "ec2-ebs-postgres" &&
     ctx.release !== undefined &&
     secrets.names.some(isAwsDatabaseSecretName);
-  // With a bucket the tasks also run as the app's own role; with ec2-ebs-postgres + release,
+  // With a bucket or SES API the tasks also run as the app's own role; with ec2-ebs-postgres + release,
   // the release task uses its own execution role to read the database owner login (ADR 0037).
   const passedRoles = [
     role("-ecs-exec"),
     ...(hasReleaseDbOwner ? [role("-ecs-release-exec")] : []),
-    ...(awsAppBucket(ctx.target) === undefined ? [] : [role(ECS_APP_ROLE_SUFFIX)]),
+    ...(needsAppRole(ctx.target) ? [role(ECS_APP_ROLE_SUFFIX)] : []),
   ];
   const passed =
     passedRoles.length === 1
@@ -1842,7 +1849,7 @@ ${secretsPolicy}${ctx.appImage === undefined ? lambdaWaitsForImage : lambdaFunct
             ? cfg.desiredCount
             : 1;
     const { launchType } = task;
-    const appRole = awsAppBucket(ctx.target) !== undefined;
+    const appRole = needsAppRole(ctx.target);
     // ADR 0040 D9: lean/noNat tasks use public subnets + assign_public_ip=true + strict SG so ECR/Secrets Manager work without a $36/mo NAT Gateway.
     const subnetsExpr = useNat ? "local.private_subnet_ids" : "local.public_subnet_ids";
     const assignPublicIp = useNat ? "false" : "true";
@@ -2568,6 +2575,10 @@ export function renderAwsHcl(ctx: RenderAwsHclContext): ManagedCloudRenderedFile
   const storageTf = renderStorageTf(ctx);
   if (storageTf !== undefined) {
     files.push({ path: `${dir}/storage.tf`, content: storageTf, kind: "iac" });
+  }
+  const sesTf = renderSesTf(ctx);
+  if (sesTf !== undefined) {
+    files.push({ path: `${dir}/ses.tf`, content: sesTf, kind: "iac" });
   }
 
   return files;

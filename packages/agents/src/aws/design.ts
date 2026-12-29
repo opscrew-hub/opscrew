@@ -19,6 +19,7 @@ import {
   type DesignOption,
   infraDirFor,
   isAwsEc2EbsDatabaseService,
+  isAwsSesEmailService,
   type ProjectFacts,
   type Requirements,
   readArtifact,
@@ -641,7 +642,35 @@ export async function runAwsDesign(
 
   const applied = applyDeclared(basePlan, declared, rawFacts, previous?.app);
   const needs = withCronNeeds(applied.plan, facts, previous);
-  const { plan } = needs;
+  const emailSvc = finalTarget.components.email?.service;
+  const emailVars: DeployPlan["app"]["env"] =
+    emailSvc === "ses-smtp"
+      ? [
+          { name: "SMTP_HOST", secret: false, source: "derived" },
+          { name: "SMTP_PORT", secret: false, source: "derived" },
+          { name: "SMTP_USER", secret: true, source: "derived" },
+          { name: "SMTP_PASS", secret: true, source: "derived" },
+          { name: "MAIL_FROM", secret: false, source: "derived" },
+        ]
+      : emailSvc === "ses-api"
+        ? [
+            { name: "SES_REGION", secret: false, source: "derived" },
+            { name: "MAIL_FROM", secret: false, source: "derived" },
+          ]
+        : [];
+  const plan: DeployPlan =
+    emailVars.length > 0 && isAwsSesEmailService(emailSvc ?? "")
+      ? {
+          ...needs.plan,
+          app: {
+            ...needs.plan.app,
+            env: [
+              ...needs.plan.app.env.filter((v) => !emailVars.some((ev) => ev.name === v.name)),
+              ...emailVars,
+            ],
+          },
+        }
+      : needs.plan;
   refuseRootProbes(
     plan,
     facts.frameworks.some((framework) => framework.name === "wordpress"),
