@@ -45,6 +45,8 @@ export interface DesiredDrillStack {
   /** The app's name in its plan; the stack is {@link drillStackName}. */
   app: string;
   environmentId: number;
+  /** Present when the drill runs on a Portainer Docker Swarm environment. */
+  swarmId?: string;
   /** The snapshot it restores (letters and digits). */
   snapshot: string;
   /** The stack's file with the restored services only: the app is not started yet. */
@@ -63,16 +65,24 @@ export interface DrillFound {
   volumes: readonly VolumeSummary[];
 }
 
-/** A file that publishes no port and has its one network cut off (`internal: true`). */
+/** A file that publishes no port, mounts no Docker socket, holds no Portainer token, and has its network cut off (`internal: true`). */
 const DrillComposeSchema = ComposeTextSchema.refine((text) => !/^\s*ports\s*:/m.test(text), {
   message: "must publish no port",
-}).refine((text) => /^\s*internal: true$/m.test(text), {
-  message: "must have its network cut off (internal: true)",
-});
+})
+  .refine((text) => /^\s*internal: true$/m.test(text), {
+    message: "must have its network cut off (internal: true)",
+  })
+  .refine((text) => !/docker\.sock/i.test(text), {
+    message: "must not mount the Docker socket",
+  })
+  .refine((text) => !/PORTAINER_API_KEY/.test(text), {
+    message: "must not reference PORTAINER_API_KEY",
+  });
 
 const DesiredDrillStackSchema = z.strictObject({
   app: z.string(),
   environmentId: z.int().positive(),
+  swarmId: z.string().min(1).max(128).optional(),
   snapshot: z.string().regex(/^[0-9A-Za-z]+$/, { message: "must be a snapshot's id" }),
   services: DrillComposeSchema,
   withApp: DrillComposeSchema,
@@ -187,6 +197,7 @@ export function planDrillStack(found: DrillFound, desired: DesiredDrillStack): S
     purpose: "drill",
     app: d.app,
     environmentId: d.environmentId,
+    ...(d.swarmId === undefined ? {} : { swarmId: d.swarmId }),
     changes,
     findings: [],
     record: { stacks: [], volumes: [] },
@@ -328,11 +339,18 @@ export async function createDrillStack(
     }
     for (const volume of strings(leftover.volumes)) await client.removeVolume(envId, volume);
   }
-  const created = await client.createStringStack(envId, {
-    name,
-    compose: text(drill.compose),
-    env,
-  });
+  const created =
+    valid.swarmId !== undefined
+      ? await client.createSwarmStringStack(envId, valid.swarmId, {
+          name,
+          compose: text(drill.compose),
+          env,
+        })
+      : await client.createStringStack(envId, {
+          name,
+          compose: text(drill.compose),
+          env,
+        });
   try {
     await waitForDeploy(
       { client, wait: deployWait(opts.wait), again: DRILL },

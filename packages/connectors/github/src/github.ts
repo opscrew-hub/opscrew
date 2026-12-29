@@ -1429,6 +1429,71 @@ export class GitHubClient {
     );
   }
 
+  /**
+   * Creates an annotated Git tag `tag` pointing at commit `sha` via GitHub's Git Data API
+   * (`POST /git/tags` then `POST /git/refs`, FR-11317). Needs Contents: Read and write.
+   */
+  async createAnnotatedTag(input: {
+    owner: string;
+    repo: string;
+    tag: string;
+    sha: string;
+    message: string;
+    tagger?: { name: string; email: string; date: string };
+  }): Promise<{ tag: string; sha: string }> {
+    const { owner, repo, tag, sha, message, tagger } = input;
+    const what = `create the deploy tag ${tag}`;
+    const createdTag = this.#parse(
+      ContentSchema,
+      (
+        await this.#request("POST", `/repos/${owner}/${repo}/git/tags`, what, {
+          body: {
+            tag,
+            message,
+            object: sha,
+            type: "commit",
+            ...(tagger === undefined ? {} : { tagger }),
+          },
+        })
+      ).json,
+      what,
+    );
+    await this.#request("POST", `/repos/${owner}/${repo}/git/refs`, what, {
+      body: { ref: `refs/tags/${tag}`, sha: createdTag.sha },
+    });
+    return { tag, sha: createdTag.sha };
+  }
+
+  /**
+   * Creates a GitHub Release for `tag` (`POST /releases`, FR-11317). Needs Contents: Read and write.
+   */
+  async createRelease(input: {
+    owner: string;
+    repo: string;
+    tag: string;
+    targetCommitish?: string;
+    name: string;
+    body: string;
+  }): Promise<{ url: string }> {
+    const { owner, repo, tag, targetCommitish, name, body } = input;
+    const what = `create the GitHub release for ${tag}`;
+    const created = this.#parse(
+      z.looseObject({ html_url: z.string().min(1) }),
+      (
+        await this.#request("POST", `/repos/${owner}/${repo}/releases`, what, {
+          body: {
+            tag_name: tag,
+            name,
+            body,
+            ...(targetCommitish === undefined ? {} : { target_commitish: targetCommitish }),
+          },
+        })
+      ).json,
+      what,
+    );
+    return { url: created.html_url };
+  }
+
   async findOpenPullRequest(
     owner: string,
     repo: string,

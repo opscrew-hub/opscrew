@@ -138,4 +138,68 @@ describe("Cloudflare Access environment protection (055)", () => {
     expect(main).toContain('app_hostnames                     = ["*.${var.preview_domain}"]');
     expect(main).not.toContain("app_health_path");
   });
+
+  it("bypasses /.well-known/opscrew-version in Cloudflare Access on Portainer Swarm (T11310, FR-11313)", () => {
+    const base = testPlan({ domain: "staging.example.com" });
+    const plan = DeployPlanSchema.parse({
+      ...base,
+      target: {
+        provider: "portainer",
+        mode: "portainer-stack",
+        environmentId: 1,
+        arch: "amd64",
+        redeploy: "updater",
+        web: { mode: "tunnel" },
+        swarm: true,
+      },
+      security: {
+        ...base.security,
+        cloudflareAccess: { allowedEmails: ["ops@example.com"] },
+      },
+    });
+    const files = renderInfra(plan, ctx);
+    const main = files.find((f) => f.path.endsWith("/main.tf"))?.content ?? "";
+    const vars = files.find((f) => f.path.endsWith("/variables.tf"))?.content ?? "";
+    const tfvars = JSON.parse(
+      files.find((f) => f.path.endsWith("/terraform.tfvars.json"))?.content ?? "{}",
+    );
+    const accessMod =
+      files.find((f) => f.path.endsWith("/modules/cloudflare-access/main.tf"))?.content ?? "";
+    expect(main).toContain('module "access"');
+    expect(main).toContain("app_version_path                  = var.app_version_path");
+    expect(main).toContain("depends_on = [module.access]");
+    expect(vars).toContain('variable "app_version_path"');
+    expect(tfvars.app_version_path).toBe("/.well-known/opscrew-version");
+    expect(tfvars.app_allowed_emails).toEqual(["ops@example.com"]);
+    expect(accessMod).toContain('resource "cloudflare_zero_trust_access_policy" "app_version"');
+    expect(accessMod).toContain('decision   = "bypass"');
+  });
+
+  it("renders Cloudflare Access-only root on Own Swarm without DNS or server_ipv4 (T11310, FR-11313)", () => {
+    const base = testPlan({ domain: "staging.example.com" });
+    const plan = DeployPlanSchema.parse({
+      ...base,
+      target: {
+        provider: "own",
+        mode: "vps-compose",
+        arch: "amd64",
+        access: "public",
+        swarm: true,
+      },
+      security: {
+        ...base.security,
+        httpAllowedFrom: "edge",
+        cloudflareAccess: { allowedEmails: ["ops@example.com"] },
+      },
+    });
+    const files = renderInfra(plan, ctx);
+    const main = files.find((f) => f.path.endsWith("/main.tf"))?.content ?? "";
+    const tfvars = JSON.parse(
+      files.find((f) => f.path.endsWith("/terraform.tfvars.json"))?.content ?? "{}",
+    );
+    expect(main).toContain('module "access"');
+    expect(main).not.toContain('module "dns"');
+    expect(main).not.toContain("server_ipv4");
+    expect(tfvars.app_allowed_emails).toEqual(["ops@example.com"]);
+  });
 });

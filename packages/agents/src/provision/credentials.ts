@@ -315,8 +315,16 @@ export function cloudflareTokenMissing(
  * proxy (web mode `caddy`), so the app's origin TLS is set up at Cloudflare.
  */
 export function portainerCloudflare(
-  plan: Pick<DeployPlan, "target" | "dns">,
-): { appTunnel: boolean; webhook: boolean; originTls: boolean; records: boolean } | undefined {
+  plan: Pick<DeployPlan, "target" | "dns"> & Partial<Pick<DeployPlan, "security">>,
+):
+  | {
+      appTunnel: boolean;
+      webhook: boolean;
+      originTls: boolean;
+      records: boolean;
+      appAccess: boolean;
+    }
+  | undefined {
   const { target, dns } = plan;
   if (target.provider !== "portainer") return undefined;
   const cloudflare = dns.provider === "cloudflare" && dns.domain !== undefined;
@@ -326,6 +334,7 @@ export function portainerCloudflare(
     originTls: cloudflare && target.web.mode === "caddy" && dns.proxied,
     // The app's records, which OpsCrew manages since a move adopted them.
     records: cloudflare && managesPortainerRecords(target),
+    appAccess: cloudflare && target.swarm === true && plan.security?.cloudflareAccess !== undefined,
   };
 }
 
@@ -390,6 +399,7 @@ export async function setupCloudflare(
     !portainer.webhook &&
     !portainer.originTls &&
     !portainer.records &&
+    !portainer.appAccess &&
     !r2
   ) {
     return undefined;

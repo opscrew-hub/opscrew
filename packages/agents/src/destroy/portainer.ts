@@ -2,10 +2,13 @@ import { readdir, rm } from "node:fs/promises";
 import { join } from "node:path";
 import {
   type applyStackPlan,
+  applySwarmScheduleStack,
   type PortainerClient,
   planStackTeardown,
+  planSwarmScheduleStack,
   type StackPlan,
   stackPlanHash,
+  swarmScheduleStackName,
 } from "@opscrew/connector-portainer";
 import type { ApprovalRecord, PhaseName, ResourceChange } from "@opscrew/contracts";
 import {
@@ -703,6 +706,32 @@ export async function destroyPortainer(
       connection = await recordConnection(deps, connection, {
         created: { stacks: [], volumes: [...record.volumes] },
       });
+    }
+    // B1 & L5: remove OpsCrew-managed static Swarm snapshot schedule stack (`opscrew-<app>-snapshots`)
+    // when destroying a Portainer Swarm app, refusing to touch any user-owned stack of that name.
+    const pt = portainerTarget(plan.target);
+    if (removeApp && pt.swarm === true) {
+      const allStacks = await client.listStacks(pt.environmentId).catch(() => []);
+      const schedName = swarmScheduleStackName(plan.app.name);
+      const existingSched = allStacks.find((s) => s.name.toLowerCase() === schedName);
+      if (existingSched !== undefined && existingSched.gitConfig === undefined) {
+        const existingCompose = await client.getStackFile(existingSched.id).catch(() => "");
+        const removeSched = planSwarmScheduleStack(
+          { stacks: allStacks, existingCompose },
+          {
+            app: plan.app.name,
+            environmentId: pt.environmentId,
+            swarmId: facts.environment?.swarm?.id ?? "swarm",
+            action: "remove",
+          },
+        );
+        if (removeSched.changes.some((c) => c.state === "change")) {
+          await applySwarmScheduleStack(client, removeSched, {
+            approvedHash: stackPlanHash(removeSched),
+            allowDestroy: true,
+          });
+        }
+      }
     }
     if (connection.created.stacks.length === 0) await forgetLocalStackFiles(deps);
     // The Swarm node the data was pinned to means nothing once the data is gone: a later

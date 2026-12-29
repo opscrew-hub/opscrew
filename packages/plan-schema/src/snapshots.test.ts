@@ -148,7 +148,7 @@ describe("storage.volumes[].snapshot (#617)", () => {
     expect(DeployPlanSchema.safeParse({ ...plan, storage: volume("dump") }).success).toBe(false);
   });
 
-  it("refuses stopped on Portainer and on a Swarm, and none nowhere", async () => {
+  it("refuses stopped on Portainer (standalone and Swarm), accepts it on Own Swarm, and allows none everywhere", async () => {
     const plan = await targetPlan("portainer");
     expect(issues({ ...plan, storage: volume("stopped") })).toEqual([
       {
@@ -158,12 +158,94 @@ describe("storage.volumes[].snapshot (#617)", () => {
       },
     ]);
     expect(DeployPlanSchema.safeParse({ ...plan, storage: volume("none") }).success).toBe(true);
-    const swarm = { ...plan, target: { ...plan.target, swarm: true }, storage: volume("stopped") };
-    expect(issues(swarm)).toContainEqual({
-      path: "storage.volumes.0.snapshot",
-      message:
-        'can\'t be "stopped" on a Docker Swarm: OpsCrew takes no snapshots there; use "none", or remove it',
-    });
+    const portainerSwarm = {
+      ...plan,
+      target: { ...(plan.target as Loose), swarm: true },
+      storage: volume("stopped"),
+    };
+    expect(issues(portainerSwarm)).toEqual([
+      {
+        path: "storage.volumes.0.snapshot",
+        message:
+          'can\'t be "stopped" on a Portainer target: stopping the app for a copy needs Docker on the host, which the stack has no access to; use "none" and back the folder up yourself, or choose a server target',
+      },
+    ]);
+
+    const own = await targetPlan("own");
+    const ownSwarm = {
+      ...own,
+      target: { ...(own.target as Loose), swarm: true },
+      storage: volume("stopped"),
+    };
+    expect(DeployPlanSchema.safeParse(ownSwarm).success).toBe(true);
+  });
+
+  it("accepts deploy.snapshots and snapshots.* on Own Swarm and Portainer Swarm, while refusing stop-only snapshotStop and schedule.stop on Portainer Swarm (S5)", async () => {
+    const portainer: Loose = await targetPlan("portainer");
+    const mq = { ...portainer.services[0], name: "mq", kind: "rabbitmq", options: {} };
+    const services = [...portainer.services, mq];
+    const portainerSwarm: Loose = {
+      ...portainer,
+      target: { ...portainer.target, swarm: true },
+      services,
+    };
+    expect(
+      DeployPlanSchema.safeParse({
+        ...portainerSwarm,
+        deploy: { ...portainerSwarm.deploy, snapshots: true },
+        snapshots: {
+          schedule: { every: "daily", keep: 4 },
+          offsite,
+          drills: { schedule: "weekly" },
+        },
+      }).success,
+    ).toBe(true);
+    // Neither manual commands nor scheduled stacks stop services on Portainer Swarm (S5).
+    expect(
+      issues({
+        ...portainerSwarm,
+        deploy: { ...portainerSwarm.deploy, snapshotStop: ["mq"] },
+      }),
+    ).toEqual([
+      {
+        path: "deploy.snapshotStop",
+        message:
+          "must be empty on a Portainer Swarm target: neither the scheduled snapshot stack nor manual commands stop services on Portainer Swarm; use your own Docker Swarm over SSH or a standalone Portainer for stop-only snapshots, and remove deploy.snapshotStop",
+      },
+    ]);
+    expect(
+      issues({
+        ...portainerSwarm,
+        snapshots: { schedule: { every: "daily", stop: ["mq"] } },
+      }),
+    ).toEqual([
+      {
+        path: "snapshots.schedule.stop",
+        message:
+          "must be empty on a Portainer Swarm target: neither the scheduled snapshot stack nor manual commands stop services on Portainer Swarm; use your own Docker Swarm over SSH or a standalone Portainer for stop-only snapshots, and remove snapshots.schedule.stop",
+      },
+    ]);
+
+    const own: Loose = await targetPlan("own");
+    const ownSwarm: Loose = {
+      ...own,
+      target: { ...own.target, swarm: true },
+      services: [
+        ...own.services,
+        { ...own.services[0], name: "mq", kind: "rabbitmq", options: {} },
+      ],
+    };
+    expect(
+      DeployPlanSchema.safeParse({
+        ...ownSwarm,
+        deploy: { ...ownSwarm.deploy, snapshots: true, snapshotStop: ["mq"] },
+        snapshots: {
+          schedule: { every: "daily", keep: 4, stop: ["mq"] },
+          offsite,
+          drills: { schedule: "weekly" },
+        },
+      }).success,
+    ).toBe(true);
   });
 
   it("leaves a release without a snapshot when every folder is none and nothing else is copied", async () => {
@@ -682,5 +764,46 @@ describe("snapshots.drills", () => {
           "is refused on an SFTP host, which keeps no snapshots: no agent of OpsCrew's runs there to take them; remove snapshots.drills",
       },
     ]);
+  });
+
+  it("refuses deploy.snapshotStop and storage.volumes[].snapshot: 'stopped' on Portainer Swarm while allowing them on Own Swarm (S5)", async () => {
+    const basePortainer = await targetPlan("portainer");
+    const mq = {
+      name: "mq",
+      kind: "rabbitmq" as const,
+      version: "4",
+      memoryMb: 256,
+      enabled: true,
+      reason: "Queue",
+      licence: "MPL-2.0",
+      options: {},
+    };
+    const portainerSwarm = {
+      ...basePortainer,
+      target: { ...(basePortainer.target as Loose), swarm: true },
+      services: [...(basePortainer.services as Loose[]), mq],
+    };
+    const stopIssues = issues({
+      ...portainerSwarm,
+      deploy: { ...(basePortainer.deploy as Loose), snapshotStop: ["mq"] },
+    });
+    expect(stopIssues.some((i) => i.path === "deploy.snapshotStop")).toBe(true);
+
+    const volIssues = issues({
+      ...portainerSwarm,
+      storage: { volumes: [{ name: "media", dir: "media", snapshot: "stopped" }] },
+    });
+    expect(volIssues.some((i) => i.path === "storage.volumes.0.snapshot")).toBe(true);
+
+    // Own Swarm DOES support both deploy.snapshotStop and stopped volumes.
+    const baseOwn = await targetPlan("own");
+    const ownSwarm = {
+      ...baseOwn,
+      target: { ...(baseOwn.target as Loose), swarm: true },
+      services: [...(baseOwn.services as Loose[]), mq],
+      deploy: { ...(baseOwn.deploy as Loose), snapshotStop: ["mq"] },
+      storage: { volumes: [{ name: "media", dir: "media", snapshot: "stopped" }] },
+    };
+    expect(DeployPlanSchema.safeParse(ownSwarm).error?.issues ?? []).toEqual([]);
   });
 });

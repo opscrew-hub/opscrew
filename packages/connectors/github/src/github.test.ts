@@ -271,6 +271,47 @@ describe("GitHubClient", () => {
     ).toBe(at);
   });
 
+  it("creates an annotated deploy tag and optional GitHub Release (T11311, FR-11317)", async () => {
+    const commitSha = "a".repeat(40);
+    const tagSha = "b".repeat(40);
+    const { fetch, calls } = fakeFetch({
+      "POST /repos/acme/shop/git/tags": { status: 201, body: { sha: tagSha } },
+      "POST /repos/acme/shop/git/refs": {
+        status: 201,
+        body: { ref: "refs/tags/deploy-20261228-120000" },
+      },
+      "POST /repos/acme/shop/releases": {
+        status: 201,
+        body: { html_url: "https://github.com/acme/shop/releases/tag/deploy-20261228-120000" },
+      },
+    });
+    const client = new GitHubClient({ token: TOKEN, fetch });
+    const tagged = await client.createAnnotatedTag({
+      owner: "acme",
+      repo: "shop",
+      tag: "deploy-20261228-120000",
+      sha: commitSha,
+      message: "Deployed image: ghcr.io/acme/shop@sha256:abc",
+    });
+    expect(tagged).toEqual({ tag: "deploy-20261228-120000", sha: tagSha });
+    const released = await client.createRelease({
+      owner: "acme",
+      repo: "shop",
+      tag: "deploy-20261228-120000",
+      targetCommitish: commitSha,
+      name: "deploy-20261228-120000",
+      body: "Deployed image: `ghcr.io/acme/shop@sha256:abc`",
+    });
+    expect(released).toEqual({
+      url: "https://github.com/acme/shop/releases/tag/deploy-20261228-120000",
+    });
+    expect(calls.map((c) => `${c.method} ${c.path}`)).toEqual([
+      "POST /repos/acme/shop/git/tags",
+      "POST /repos/acme/shop/git/refs",
+      "POST /repos/acme/shop/releases",
+    ]);
+  });
+
   it("names Secrets: Read when GitHub refuses to say whether a secret exists (403)", async () => {
     const { fetch } = fakeFetch({
       "GET /repos/acme/shop/actions/secrets/OPSCREW_CHECK_WEBHOOK": {

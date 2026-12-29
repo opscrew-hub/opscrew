@@ -230,10 +230,12 @@ function versionWords(image: string, view: VersionView | undefined): string {
 
 /**
  * True when its workflow deploys the environment on its own: every target but this computer
- * without the local runner, and no mail server, which has no workflow.
+ * without the local runner, the user's own Docker Swarm (where only `opscrew provision` deploys),
+ * and no mail server, which has no workflow.
  */
 export function deploysOnTheirOwn(plan: DeployPlan): boolean {
   if (plan.mailServer !== undefined) return false;
+  if (plan.target.provider === "own" && plan.target.swarm === true) return false;
   return plan.target.provider !== "localhost" || plan.environment?.runner === "local";
 }
 

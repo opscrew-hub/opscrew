@@ -1094,6 +1094,7 @@ describe("DeployPlan target on an existing Portainer", () => {
       caddyMemoryMb?: number | undefined;
       swarm?: true | undefined;
       overlayEncrypted?: true | undefined;
+      edge?: "caddy" | "nginx" | "openlitespeed" | undefined;
     }>();
     for (const variant of [
       target({ arch: "arm64", redeploy: "cloudflare" }),
@@ -1112,8 +1113,6 @@ describe("DeployPlan target on an existing Portainer", () => {
       { image: "ubuntu-24.04" },
       { backups: true },
       { access: "tunnel" },
-      // Portainer stacks keep Caddy: no proxy choice.
-      { edge: "caddy" },
       { url: "https://portainer.example.com:9443" },
       { token: "never" },
     ]) {
@@ -1121,6 +1120,8 @@ describe("DeployPlan target on an existing Portainer", () => {
       expect(pathsOf(result), Object.keys(extra)[0]).toEqual(["target"]);
     }
     const cases: [Record<string, unknown>, string][] = [
+      // Standalone Portainer stacks keep Caddy: target.edge is Swarm-only.
+      [{ edge: "caddy" }, "target.edge"],
       [{ mode: "vps-compose" }, "target.mode"],
       [{ environmentId: 0 }, "target.environmentId"],
       [{ environmentId: 1.5 }, "target.environmentId"],

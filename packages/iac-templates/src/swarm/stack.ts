@@ -30,6 +30,7 @@ import {
   type DeployPlan,
   type PlanService,
   type PortainerWeb,
+  snapshotOffsiteOf,
   snapshotsOn,
   webProcessOf,
 } from "@opscrew/plan-schema";
@@ -46,9 +47,16 @@ import type { ServiceSpec } from "../catalog/types";
 import { compiledRuntimeEnvironment } from "../compiled/server";
 import { isBuildValue } from "../docker";
 import { caddyMemoryMb } from "../edge";
+import {
+  BASIC_AUTH_FILE,
+  basicAuthShellCheck,
+  basicAuthShellRender,
+  basicAuthSiteFor,
+} from "../edge/basic-auth";
 import { jsRuntimeEnvironment } from "../js/server";
 import { PHP_DEPLOY_TIMEOUT_SECONDS, phpRuntimeOf } from "../php/server";
 import { IMAGES } from "../pins";
+import { SNAPSHOTS_VOLUME } from "../portainer-target/snapshots";
 import {
   limitedRelease,
   PORTAINER_IMAGE_PLACEHOLDER,
@@ -85,6 +93,7 @@ import {
   caddyfile,
   cloudflaredService,
   composeLiteral,
+  PORTAINER_VERSION_PATH,
   serviceLogging,
   shellQuote,
 } from "../runtime/services";
@@ -92,6 +101,7 @@ import { runtimeDir } from "../runtime-dir";
 import { CONNECTOR_MEMORY_MB } from "../tunnel";
 import type { RenderedFile } from "../types";
 import { DIGEST_REF_PATTERN, hasCronJobs, planFilePath } from "../workflow/shared";
+import { snapshotParts } from "../workflow/snapshots";
 import type { ServiceInitStep } from "../workflow/switch";
 import { ignoredByStack, type SwarmRefusal } from "./ignored";
 import {
@@ -103,6 +113,7 @@ import {
   swarmReleaseIdle,
 } from "./one-shot";
 import { isOwnSwarmPlan, swarmOverlayEncrypted } from "./own";
+import { portainerSwarmScheduleRefusal } from "./snapshots";
 import {
   type StageServices,
   stageFunctions,
@@ -403,25 +414,14 @@ function unsupported(
       fix: `remove servers, and what is placed on them, from ${file}`,
     });
   }
-  if (plan.security.basicAuth !== undefined) {
-    found.push({
-      problem:
-        "HTTP Basic Auth (security.basicAuth), and OpsCrew never serves the app without the login the plan asks for",
-      fix: `protect the app another way, then remove security.basicAuth from ${file}`,
-    });
-  }
   if (web.mode === "caddy" && ctx.originTls !== undefined) {
     found.push({
       problem: "Cloudflare origin TLS between Cloudflare and the stack's Caddy",
       fix: "serve the app through a Cloudflare Tunnel (`opscrew interview`)",
     });
   }
-  if (snapshotsOn(plan) || plan.snapshots !== undefined) {
-    found.push({
-      problem: "snapshots of the app's data (deploy.snapshots, snapshots)",
-      fix: `back the data up yourself, set deploy.snapshots: false and remove snapshots from ${file}`,
-    });
-  }
+  const scheduleRefusal = portainerSwarmScheduleRefusal(plan);
+  if (scheduleRefusal !== undefined) found.push(scheduleRefusal);
   found.push(...ignoredByStack(plan));
   const own = swarmOwnVariables(plan);
   const setTwice = swarmAppEnvKeys(plan).filter((name) => own.includes(name));
@@ -642,6 +642,32 @@ export function swarmChecksHealthPath(plan: DeployPlan): boolean {
  */
 function memoryFolders(...targets: string[]): { type: "tmpfs"; target: string }[] {
   return targets.map((target) => ({ type: "tmpfs", target }));
+}
+
+/** Where the Swarm edge container renders its in-memory HTTP Basic Auth include (FR-11312). */
+const SWARM_BASIC_AUTH_DIR = "/run/opscrew-auth";
+
+/**
+ * Entrypoint for Caddy on Swarm when `security.basicAuth` is enabled: validates
+ * `OPSCREW_BASIC_AUTH` from stack env (never Swarm `configs:`), writes the `0600` Caddy auth
+ * include into its tmpfs directory exempting `healthPath` and `/.well-known/opscrew-version`,
+ * unsets the secret variable, and execs Caddy.
+ */
+function swarmBasicAuthEntrypoint(
+  dir: string,
+  auth: { realm: string; healthPath: string },
+): string {
+  const variable = PORTAINER_STACK_VARIABLES.basicAuth;
+  return [
+    "set -e",
+    "umask 077",
+    `chmod 700 "${dir}" 2>/dev/null || true`,
+    `IFS=: read -r _ba_user _ba_hash <<EOF\n$${variable}\nEOF`,
+    basicAuthShellCheck('echo "OPSCREW_BASIC_AUTH is missing or invalid" >&2; exit 1'),
+    `${basicAuthShellRender("caddy", auth, [PORTAINER_VERSION_PATH])} > "${dir}/${BASIC_AUTH_FILE.caddy}"`,
+    `unset _ba_user _ba_hash ${variable}`,
+    "exec caddy run --config /etc/caddy/Caddyfile --adapter caddyfile",
+  ].join("\n");
 }
 
 function resolveSwarmWeb(
@@ -1053,15 +1079,25 @@ export function renderSwarmStack(
     stackVariable: swarmAppVariable,
   });
   for (const [name, raw] of Object.entries(companions.services)) {
-    const { shm_size: _shm, ...rec } = raw as Record<string, unknown>;
+    const { shm_size: _shm, tmpfs: _tmpfs, ...rec } = raw as Record<string, unknown>;
     const hasVolumes = Array.isArray(rec.volumes) && rec.volumes.length > 0;
-    // `docker stack deploy` ignores `shm_size`: a tmpfs of that size on /dev/shm takes its place.
-    const shmSizeMb = companionsOf(plan).find((each) => each.name === name)?.shmSizeMb;
-    if (shmSizeMb !== undefined) {
-      rec.volumes = [
-        ...(hasVolumes ? (rec.volumes as unknown[]) : []),
-        { type: "tmpfs", target: "/dev/shm", tmpfs: { size: shmSizeMb * 1024 * 1024 } },
-      ];
+    const companion = companionsOf(plan).find((each) => each.name === name);
+    const extraMounts: unknown[] = [
+      // `docker stack deploy` ignores `shm_size`: a tmpfs of that size on /dev/shm takes its place.
+      ...(companion?.shmSizeMb === undefined
+        ? []
+        : [
+            {
+              type: "tmpfs",
+              target: "/dev/shm",
+              tmpfs: { size: companion.shmSizeMb * 1024 * 1024 },
+            },
+          ]),
+      // `docker stack deploy` ignores top-level `tmpfs:`: emit long-syntax tmpfs mounts (FR-11315).
+      ...memoryFolders(...(companion?.tmpfs ?? [])),
+    ];
+    if (extraMounts.length > 0) {
+      rec.volumes = [...(hasVolumes ? (rec.volumes as unknown[]) : []), ...extraMounts];
     }
     services[name] = toSwarmService(rec, {
       fallbackMemoryMb: 256,
@@ -1125,6 +1161,11 @@ export function renderSwarmStack(
   // 6. Optional ingress (Caddy and/or cloudflared)
   const extraVolumes: string[] = [];
   if (web.mode !== "none" && appWeb !== undefined) {
+    const basicAuthSite = basicAuthSiteFor(plan, "caddy");
+    const swarmBasicAuth =
+      basicAuthSite === undefined
+        ? undefined
+        : { ...basicAuthSite, file: `${SWARM_BASIC_AUTH_DIR}/${BASIC_AUTH_FILE.caddy}` };
     files.set(
       "caddyfile",
       caddyfile({
@@ -1133,18 +1174,36 @@ export function renderSwarmStack(
         upstream: `app:${appWeb.port}`,
         ...(ctx.acmeEmail === undefined ? {} : { acmeEmail: ctx.acmeEmail }),
         versionDir: CADDY_VERSION_DIR,
+        ...(swarmBasicAuth === undefined ? {} : { basicAuth: swarmBasicAuth }),
       }).join("\n"),
     );
 
     const ports = swarmCaddyPorts(web);
+    const basicAuthVariable = PORTAINER_STACK_VARIABLES.basicAuth;
     const caddyRaw: Record<string, unknown> = {
       image: IMAGES.caddy.ref,
       ...(ports === undefined ? {} : { ports }),
+      ...(swarmBasicAuth === undefined
+        ? {}
+        : {
+            environment: { [basicAuthVariable]: `\${${basicAuthVariable}}` },
+            entrypoint: [
+              "/bin/sh",
+              "-c",
+              composeLiteral(
+                swarmBasicAuthEntrypoint(SWARM_BASIC_AUTH_DIR, {
+                  realm: swarmBasicAuth.realm,
+                  healthPath: swarmBasicAuth.healthPath,
+                }),
+              ),
+            ],
+          }),
       configs: [{ source: "caddyfile", target: "/etc/caddy/Caddyfile" }],
       volumes: [
         ...(web.mode === "caddy" ? ["caddy_data:/data", "caddy_config:/config"] : []),
         `${VERSION_VOLUME}:${CADDY_VERSION_DIR}:ro`,
         ...(web.mode === "caddy" ? [] : memoryFolders("/data", "/config")),
+        ...(swarmBasicAuth === undefined ? [] : memoryFolders(SWARM_BASIC_AUTH_DIR)),
       ],
       ...(web.mode === "caddy" ? {} : { read_only: true }),
       cap_drop: ["ALL"],
@@ -1214,6 +1273,12 @@ export function renderSwarmStack(
   };
 
   // 8. Top-level named volumes
+  if (
+    (snapshotsOn(plan) || plan.snapshots !== undefined) &&
+    (snapshotParts(plan).length > 0 || snapshotOffsiteOf(plan) !== undefined)
+  ) {
+    extraVolumes.push(SNAPSHOTS_VOLUME);
+  }
   const seenVolumes = new Set<string>();
   const volumes: Record<string, Record<string, never>> = {};
   for (const vol of [...backing.volumes, ...companions.volumes, ...extraVolumes]) {

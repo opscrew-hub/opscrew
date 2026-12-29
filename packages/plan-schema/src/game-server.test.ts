@@ -1507,6 +1507,10 @@ describe("typed writableConfigs entries (feature 089, ADR 0043 2026-12-16 amendm
             encryptedNetworks.push(value);
             continue;
           }
+          // Feature 113 (Wave 2): optional reverse proxy choice on a Portainer Swarm (`target.edge`).
+          if (key === "edge" && "environmentId" in node) {
+            continue;
+          }
           // Feature 112: `deployment.loadBalancer.healthGate` cutover state for adding the gate to an active LB.
           if (key === "healthGate" && "rollbackAt" in node && "stage" in node) continue;
           // Feature 116 (T11607): optional `environment.encryptedEnvFile`.
