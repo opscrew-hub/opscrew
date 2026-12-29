@@ -1,5 +1,5 @@
 import { execFile } from "node:child_process";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, rm, utimes, writeFile } from "node:fs/promises";
 import http from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
@@ -7,6 +7,7 @@ import { join } from "node:path";
 import { promisify } from "node:util";
 import { sha256Hex } from "@opscrew/core";
 import { describe, expect, it } from "vitest";
+import { buildSwarmGateScript } from "../scripts/gen-swarm-gate-bundle";
 import { SWARM_GATE_SCRIPT, SWARM_GATE_SHA256 } from "./generated/swarm-gate-bundle";
 import {
   applySwarmReplicaChange,
@@ -15,6 +16,7 @@ import {
   runSwarmBacklogProbe,
   runSwarmScaleGateTick,
   SWARM_BACKLOG_MAX_STDOUT_BYTES,
+  SWARM_GATE_LEASE_MS,
   SWARM_STACK_NAMESPACE_LABEL,
   type SwarmActionLogEntry,
   type SwarmBacklogContainerSpec,
@@ -26,6 +28,8 @@ import {
   type SwarmServiceInspect,
   verifySwarmScalerRecipe,
 } from "./swarm-gate";
+import { createFileLock } from "./swarm-gate-cli";
+import { decodeDockerLogFrames } from "./swarm-gate-runtime";
 
 const NOW = 1_760_000_000_000;
 const NOW_ISO = new Date(NOW).toISOString();
@@ -637,5 +641,175 @@ describe("swarm-gate: target-enforced scale-gate runtime (T11321)", () => {
       await new Promise<void>((resolve) => server.close(() => resolve()));
       await rm(dir, { recursive: true, force: true });
     }
+  });
+
+  it("keeps SWARM_GATE_SCRIPT fresh and well under Docker Swarm's 500 KB config limit (B1-R2)", async () => {
+    const built = await buildSwarmGateScript();
+    expect(SWARM_GATE_SCRIPT).toBe(built);
+    expect(sha256Hex(SWARM_GATE_SCRIPT)).toBe(SWARM_GATE_SHA256);
+    expect(Buffer.byteLength(SWARM_GATE_SCRIPT, "utf8")).toBeLessThan(450 * 1024);
+  });
+
+  it("persists worker backlog sustained samples across ticks and scales out on Tick 2 (B2-R2)", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "opscrew-swarm-worker-e2e-"));
+    const scriptPath = join(dir, "swarm-gate.mjs");
+    const recipePath = join(dir, "recipe.json");
+    const stateDir = join(dir, "state");
+
+    const workerRecipe: SwarmScalerRecipe = {
+      ...RECIPE,
+      policy: {
+        ...RECIPE.policy,
+        web: undefined,
+        workers: [
+          {
+            worker: "jobs",
+            minCopies: 0,
+            maxCopies: 4,
+            cooldownSeconds: 60,
+            backlog: {
+              command: "node queue.js",
+              unit: "jobs",
+              scaleOutAbove: 10,
+              scaleInBelow: 2,
+              sustainedSeconds: 60,
+              timeoutSeconds: 15,
+            },
+            allowScaleInRemoval: true,
+          },
+        ],
+      },
+    };
+    const rawWorker = JSON.stringify(workerRecipe);
+    const workerHash = sha256Hex(rawWorker);
+
+    await writeFile(scriptPath, SWARM_GATE_SCRIPT, "utf8");
+    await writeFile(recipePath, rawWorker, "utf8");
+
+    const updates: Array<{ url: string; body: SwarmServiceInspect["Spec"] }> = [];
+    const server = http.createServer(async (req, res) => {
+      const url = req.url ?? "";
+      if (req.method === "GET" && url === "/services/opscrew-shop_jobs") {
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(
+          JSON.stringify(
+            makeService({
+              ID: "svc-jobs-1",
+              Version: { Index: 12 },
+              Spec: {
+                ...makeService().Spec,
+                Name: "opscrew-shop_jobs",
+                Mode: { Replicated: { Replicas: 1 } },
+              },
+            }),
+          ),
+        );
+        return;
+      }
+      if (req.method === "POST" && url === "/containers/create") {
+        res.writeHead(201, { "content-type": "application/json" });
+        res.end(JSON.stringify({ Id: "probe-1" }));
+        return;
+      }
+      if (req.method === "POST" && url === "/containers/probe-1/start") {
+        res.writeHead(204);
+        res.end();
+        return;
+      }
+      if (req.method === "POST" && url === "/containers/probe-1/wait") {
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(JSON.stringify({ StatusCode: 0 }));
+        return;
+      }
+      if (req.method === "GET" && url.startsWith("/containers/probe-1/logs")) {
+        const payload = Buffer.from("25\n", "utf8");
+        const header = Buffer.alloc(8);
+        header[0] = 1;
+        header.writeUInt32BE(payload.length, 4);
+        res.writeHead(200);
+        res.end(Buffer.concat([header, payload]));
+        return;
+      }
+      if (req.method === "DELETE" && url.startsWith("/containers/probe-1")) {
+        res.writeHead(204);
+        res.end();
+        return;
+      }
+      if (req.method === "POST" && url.startsWith("/services/svc-jobs-1/update?version=12")) {
+        const chunks: Buffer[] = [];
+        for await (const chunk of req) chunks.push(Buffer.from(chunk));
+        updates.push({
+          url,
+          body: JSON.parse(Buffer.concat(chunks).toString("utf8")) as SwarmServiceInspect["Spec"],
+        });
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(JSON.stringify({ Warnings: null }));
+        return;
+      }
+      res.writeHead(404);
+      res.end();
+    });
+
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    try {
+      const port = (server.address() as AddressInfo).port;
+      const execFileAsync = promisify(execFile);
+      const baseEnv = {
+        ...process.env,
+        OPSCREW_DOCKER_SOCKET: `http://127.0.0.1:${port}`,
+        OPSCREW_RECIPE_PATH: recipePath,
+        OPSCREW_RECIPE_SHA256: workerHash,
+        OPSCREW_STATE_DIR: stateDir,
+      };
+      // Tick 1: starts sustained worker backlog window (does not scale yet)
+      await execFileAsync(process.execPath, [scriptPath, "--once"], {
+        env: { ...baseEnv, OPSCREW_NOW_MS: String(NOW) },
+        timeout: 15_000,
+      });
+      expect(updates).toHaveLength(0);
+
+      // Tick 2: 70s later (> sustainedSeconds 60) -> scales worker jobs 1 -> 2
+      await execFileAsync(process.execPath, [scriptPath, "--once"], {
+        env: { ...baseEnv, OPSCREW_NOW_MS: String(NOW + 70_000) },
+        timeout: 15_000,
+      });
+      expect(updates).toHaveLength(1);
+      expect(updates[0]?.body.Mode?.Replicated?.Replicas).toBe(2);
+    } finally {
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("reclaims stale lockfiles older than 2x lease duration while refusing fresh locks (B3-R2)", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "opscrew-swarm-lock-"));
+    const lockPath = join(dir, "scaler.lock");
+    try {
+      const currentNow = NOW;
+      const lock = createFileLock(dir, lockPath, { nowMs: () => currentNow });
+
+      // Acquire fresh lock -> second concurrent acquire returns undefined
+      const release1 = await lock.tryAcquire();
+      expect(release1).toBeDefined();
+      expect(await lock.tryAcquire()).toBeUndefined();
+
+      // Simulate crashed process leaving lockfile with old mtime (> 2 * SWARM_GATE_LEASE_MS)
+      const oldSec = Math.floor((NOW - SWARM_GATE_LEASE_MS * 2 - 5_000) / 1000);
+      await utimes(lockPath, oldSec, oldSec);
+      const release2 = await lock.tryAcquire();
+      expect(release2).toBeDefined();
+      await release2?.();
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("decodes Docker multiplexed log frames > 127 bytes from raw Buffer without UTF-8 corruption (L1-R2)", () => {
+    const payload = "x".repeat(200);
+    const header = Buffer.alloc(8);
+    header[0] = 1; // stdout
+    header.writeUInt32BE(payload.length, 4); // byte 7 is 0xC8 (> 127, invalid single-byte UTF-8)
+    const raw = Buffer.concat([header, Buffer.from(payload, "utf8")]);
+    expect(decodeDockerLogFrames(raw)).toBe(payload);
   });
 });

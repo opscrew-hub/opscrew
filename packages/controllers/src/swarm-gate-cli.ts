@@ -12,26 +12,38 @@
  * Zero external credentials; every mutation goes through `applySwarmReplicaChange`.
  */
 import { resolve4 } from "node:dns/promises";
-import { appendFile, mkdir, open, readFile, rename, unlink, writeFile } from "node:fs/promises";
+import {
+  appendFile,
+  mkdir,
+  open,
+  readFile,
+  rename,
+  stat,
+  unlink,
+  writeFile,
+} from "node:fs/promises";
 import http from "node:http";
 import { join } from "node:path";
 import process from "node:process";
-import type { AutoscaleMetrics, MetricReading } from "./autoscale";
-import {
-  runSwarmBacklogProbe,
-  runSwarmScaleGateTick,
-  SWARM_STACK_NAMESPACE_LABEL,
-  type SwarmActionLogEntry,
-  type SwarmBacklogContainerSpec,
-  type SwarmBacklogExecResult,
-  type SwarmDockerApi,
-  type SwarmGateLock,
-  type SwarmGatePersistedState,
-  type SwarmGateStore,
-  type SwarmServiceInspect,
-  type SwarmServiceUpdateResult,
-  verifySwarmScalerRecipe,
+import type {
+  SwarmActionLogEntry,
+  SwarmBacklogContainerSpec,
+  SwarmBacklogExecResult,
+  SwarmDockerApi,
+  SwarmGateLock,
+  SwarmGatePersistedState,
+  SwarmGateStore,
+  SwarmServiceInspect,
+  SwarmServiceUpdateResult,
 } from "./swarm-gate";
+import {
+  decodeDockerLogFrames,
+  runSwarmBacklogProbeLite,
+  runSwarmScaleGateTickLite,
+  SWARM_GATE_LEASE_MS,
+  SWARM_STACK_NAMESPACE_LABEL,
+  verifySwarmScalerRecipeLite,
+} from "./swarm-gate-runtime";
 
 interface DockerTransport {
   request(
@@ -39,7 +51,7 @@ interface DockerTransport {
     path: string,
     body?: string,
     timeoutMs?: number,
-  ): Promise<{ status: number; body: string }>;
+  ): Promise<{ status: number; body: string; rawBody: Buffer }>;
 }
 
 function createDockerTransport(endpoint: string): DockerTransport {
@@ -78,9 +90,11 @@ function createDockerTransport(endpoint: string): DockerTransport {
           const chunks: Buffer[] = [];
           res.on("data", (c) => chunks.push(Buffer.isBuffer(c) ? c : Buffer.from(c)));
           res.on("end", () => {
+            const rawBody = Buffer.concat(chunks);
             resolve({
               status: res.statusCode ?? 0,
-              body: Buffer.concat(chunks).toString("utf8"),
+              body: rawBody.toString("utf8"),
+              rawBody,
             });
           });
         });
@@ -184,16 +198,8 @@ function createSwarmDockerApi(transport: DockerTransport): SwarmDockerApi {
           "GET",
           `/containers/${encodeURIComponent(containerId)}/logs?stdout=1&stderr=0`,
         );
-        // Strip Docker 8-byte multiplexed stream header if present
-        const rawBuf = Buffer.from(logRes.body, "utf8");
-        const text =
-          rawBuf.length >= 8 &&
-          rawBuf[0] === 1 &&
-          rawBuf[1] === 0 &&
-          rawBuf[2] === 0 &&
-          rawBuf[3] === 0
-            ? rawBuf.subarray(8).toString("utf8")
-            : logRes.body;
+        // L1-R2: decode Docker 8-byte multiplexed frames from raw Buffer bytes before UTF-8
+        const text = decodeDockerLogFrames(logRes.rawBody);
         const truncated = Buffer.byteLength(text, "utf8") > spec.maxStdoutBytes;
         return {
           exitCode,
@@ -220,19 +226,40 @@ interface PersistedStateFile extends SwarmGatePersistedState {
   samples?: Record<string, SampleTracker>;
 }
 
-function createFileLock(stateDir: string, lockPath: string): SwarmGateLock {
+/**
+ * Exclusive file lock with stale-lock recovery (B3-R2): reclaims locks whose mtime is older than
+ * `staleMs` (default `SWARM_GATE_LEASE_MS * 2`) so SIGKILL/OOM/reboot never wedges scaling.
+ */
+export function createFileLock(
+  stateDir: string,
+  lockPath: string,
+  options?: { readonly nowMs?: () => number; readonly staleMs?: number },
+): SwarmGateLock {
+  const staleMs = options?.staleMs ?? SWARM_GATE_LEASE_MS * 2;
+  const now = options?.nowMs ?? (() => Date.now());
+  const tryOpen = async (): Promise<(() => Promise<void>) | undefined> => {
+    await mkdir(stateDir, { recursive: true });
+    const fh = await open(lockPath, "wx");
+    await fh.writeFile(`${process.pid}\n`, "utf8");
+    await fh.close();
+    return async () => {
+      await unlink(lockPath).catch(() => {});
+    };
+  };
   return {
     async tryAcquire() {
       try {
-        await mkdir(stateDir, { recursive: true });
-        const fh = await open(lockPath, "wx");
-        await fh.writeFile(`${process.pid}\n`, "utf8");
-        await fh.close();
-        return async () => {
+        return await tryOpen();
+      } catch (err) {
+        if ((err as NodeJS.ErrnoException | undefined)?.code !== "EEXIST") return undefined;
+        try {
+          const st = await stat(lockPath);
+          if (now() - st.mtimeMs <= staleMs) return undefined;
           await unlink(lockPath).catch(() => {});
-        };
-      } catch {
-        return undefined;
+          return await tryOpen();
+        } catch {
+          return undefined;
+        }
       }
     },
   };
@@ -424,7 +451,7 @@ function updateSustained(
   scaleOutAbove: number,
   scaleInBelow: number,
   nowMs: number,
-): MetricReading {
+): { value: number; sustainedSeconds: number } {
   const prev = samples[key] ?? { metric: key };
   let aboveSinceMs: number | undefined;
   let belowSinceMs: number | undefined;
@@ -469,9 +496,9 @@ async function runOnce(): Promise<void> {
   const nowMs = env.OPSCREW_NOW_MS ? Number(env.OPSCREW_NOW_MS) : Date.now();
   const holder = `swarm-gate-${process.pid}-${nowMs}`;
 
-  const verified = verifySwarmScalerRecipe(rawRecipe, expectedSha);
+  const verified = verifySwarmScalerRecipeLite(rawRecipe, expectedSha);
   const samples = await store.readSamples();
-  const webMetrics: AutoscaleMetrics = {};
+  const webMetrics: Record<string, { value: number; sustainedSeconds: number }> = {};
 
   if (verified.ok && verified.recipe.policy.web !== undefined) {
     const rawStats =
@@ -493,9 +520,7 @@ async function runOnce(): Promise<void> {
     }
   }
 
-  await store.writeSamples(samples);
-
-  await runSwarmScaleGateTick({
+  await runSwarmScaleGateTickLite({
     rawRecipe,
     expectedRecipeSha256: expectedSha,
     docker,
@@ -508,7 +533,7 @@ async function runOnce(): Promise<void> {
       if (!verified.ok) return undefined;
       const entry = verified.recipe.policy.workers?.find((w) => w.worker === worker);
       if (entry === undefined) return undefined;
-      const probed = await runSwarmBacklogProbe({
+      const probed = await runSwarmBacklogProbeLite({
         docker,
         stackName: verified.recipe.stackName,
         image,
@@ -526,6 +551,8 @@ async function runOnce(): Promise<void> {
       );
     },
   });
+  // B2-R2: persist BOTH web and worker sustained samples AFTER runSwarmScaleGateTickLite
+  await store.writeSamples(samples);
 }
 
 async function main(): Promise<void> {
@@ -553,4 +580,7 @@ async function main(): Promise<void> {
   }
 }
 
-await main();
+// Only execute CLI loop when invoked as entrypoint (allows importing helpers in unit tests).
+if (process.argv[1]?.endsWith(".mjs")) {
+  await main();
+}

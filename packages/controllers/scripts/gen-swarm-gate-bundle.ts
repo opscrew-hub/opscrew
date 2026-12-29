@@ -28,7 +28,7 @@ export async function buildSwarmGateScript(): Promise<string> {
     platform: "node",
     format: "esm",
     target: "node24",
-    minify: false,
+    minify: true,
     banner: { js: HEADER },
     charset: "utf8",
     write: false,
