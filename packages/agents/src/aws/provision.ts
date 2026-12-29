@@ -1524,15 +1524,18 @@ async function sesNeedsProvisionWrite(
     readonly connector: ManagedCloudConnector;
     readonly outputs: Readonly<Record<string, unknown>>;
     readonly ec2Compose: boolean;
+    readonly storeName: string;
   },
-): Promise<boolean> {
+): Promise<{ readonly pending: boolean; readonly summary?: string }> {
   const emailComp = input.target.components.email;
-  if (emailComp === undefined || !isAwsSesEmailService(emailComp.service)) return false;
+  if (emailComp === undefined || !isAwsSesEmailService(emailComp.service)) {
+    return { pending: false };
+  }
   const { plan, target, connector, outputs } = input;
   const { region } = target;
   const { environment } = deps.paths;
   if (emailComp.service === "ses-api") {
-    if (input.ec2Compose) return false;
+    if (input.ec2Compose) return { pending: false };
     const reader = awsStoreReader(deps, plan, target, connector);
     const stored =
       (await reader.storedSecrets?.({
@@ -1541,7 +1544,12 @@ async function sesNeedsProvisionWrite(
         environment,
         names: ["SES_REGION", "MAIL_FROM"],
       })) ?? [];
-    return !stored.includes("SES_REGION") || !stored.includes("MAIL_FROM");
+    const missing = ["SES_REGION", "MAIL_FROM"].filter((name) => !stored.includes(name));
+    if (missing.length === 0) return { pending: false };
+    return {
+      pending: true,
+      summary: `Will also write Amazon SES settings (${missing.join(", ")}) to ${input.storeName}.`,
+    };
   }
 
   const userName =
@@ -1549,8 +1557,13 @@ async function sesNeedsProvisionWrite(
       ? outputs.ses_smtp_user_name
       : `opscrew-${plan.app.name}-${environment}-ses-smtp`;
   const keyApi = connector.emailSmtpKeys?.({ region, userName });
-  if (keyApi === undefined) return false;
+  if (keyApi === undefined) return { pending: false };
   const existingKeys = await keyApi.list();
+  const existingActive = existingKeys.filter((k) => k.status === "Active");
+  const existingActiveWarning =
+    existingActive.length > 0
+      ? ` Existing active key(s) (${existingActive.map((k) => k.accessKeyId).join(", ")}) will remain active until removed in AWS IAM (2-key limit).`
+      : "";
 
   if (input.ec2Compose) {
     const record = await readAppValues(deps);
@@ -1560,7 +1573,11 @@ async function sesNeedsProvisionWrite(
       storedUser !== "" && storedPass !== ""
         ? existingKeys.find((k) => k.status === "Active" && k.accessKeyId === storedUser)
         : undefined;
-    return matchingActive === undefined;
+    if (matchingActive !== undefined) return { pending: false };
+    return {
+      pending: true,
+      summary: `Will also create an IAM access key on ${userName} and write SMTP_HOST, SMTP_PORT, SMTP_USER, SMTP_PASS, MAIL_FROM to app_values.json.${existingActiveWarning}`,
+    };
   }
 
   const storedUser = await readStoredAwsSmtpUser(deps, plan, target, connector);
@@ -1568,7 +1585,12 @@ async function sesNeedsProvisionWrite(
     storedUser !== undefined && storedUser !== ""
       ? existingKeys.find((k) => k.status === "Active" && k.accessKeyId === storedUser)
       : undefined;
-  if (matchingActive === undefined) return true;
+  if (matchingActive === undefined) {
+    return {
+      pending: true,
+      summary: `Will also create an IAM access key on ${userName} and write SMTP_HOST, SMTP_PORT, MAIL_FROM, SMTP_PASS, SMTP_USER to ${input.storeName}.${existingActiveWarning}`,
+    };
+  }
   const reader = awsStoreReader(deps, plan, target, connector);
   const alreadyStored =
     (await reader.storedSecrets?.({
@@ -1577,11 +1599,14 @@ async function sesNeedsProvisionWrite(
       environment,
       names: ["SMTP_HOST", "SMTP_PORT", "MAIL_FROM"],
     })) ?? [];
-  return (
-    !alreadyStored.includes("SMTP_HOST") ||
-    !alreadyStored.includes("SMTP_PORT") ||
-    !alreadyStored.includes("MAIL_FROM")
+  const missing = ["SMTP_HOST", "SMTP_PORT", "MAIL_FROM"].filter(
+    (name) => !alreadyStored.includes(name),
   );
+  if (missing.length === 0) return { pending: false };
+  return {
+    pending: true,
+    summary: `Will also write Amazon SES settings (${missing.join(", ")}) to ${input.storeName}.`,
+  };
 }
 
 /**
@@ -1798,15 +1823,15 @@ async function provisionSesCredentials(
         const created = await keyApi.create();
         createdKeyId = created.accessKeyId;
         deps.redactor.addLiteral(created.smtpPassword, "SMTP_PASS");
-        // Write non-credential settings first and SMTP_USER/SMTP_PASS last (L1) so a partial
-        // failure on SMTP_HOST/SMTP_PORT/MAIL_FROM never leaves stored credentials pointing at a
-        // deleted key.
+        // Write non-credential settings first, SMTP_PASS second-to-last, and SMTP_USER LAST so
+        // SMTP_USER acts as the commit marker: if SMTP_PASS fails, persistedUser !== createdKeyId
+        // and the catch block cleanly deletes the newly created IAM key (B2).
         toWrite.push(
           { name: "SMTP_HOST", value: smtpHost },
           { name: "SMTP_PORT", value: smtpPort },
           { name: "MAIL_FROM", value: mailFrom },
-          { name: "SMTP_USER", value: created.accessKeyId },
           { name: "SMTP_PASS", value: created.smtpPassword },
+          { name: "SMTP_USER", value: created.accessKeyId },
         );
       } else {
         // Active key matches stored SMTP_USER; ensure non-secret endpoint settings exist without overwriting rotated creds.
@@ -2414,7 +2439,7 @@ async function provision(
           skipDmarcRecord = inspected.skipDmarcRecord;
           if (skipDmarcRecord) {
             deps.reporter.info(
-              `Route 53 already has a _dmarc.${sesDomain} TXT record outside OpsCrew's state; OpsCrew will keep your existing DMARC policy untouched.`,
+              `Route 53 already has a _dmarc.${sesDomain} record outside OpsCrew's state; OpsCrew will keep your existing DMARC policy untouched.`,
             );
           }
         } else {
@@ -2765,17 +2790,18 @@ async function provision(
   // The app's values (and out-of-band SES credentials, B1) are written only after an approved
   // apply, so when any IAM key or secret needs to be written, the plan is asked and approved even
   // when OpenTofu changes no resources.
-  const sesPendingWrite = await sesNeedsProvisionWrite(deps, {
+  const sesPending = await sesNeedsProvisionWrite(deps, {
     plan,
     target,
     connector,
     outputs: previous,
     ec2Compose,
+    storeName: STORE,
   });
   if (
     planChangesNothing(planSummary) &&
     !(await hasManagedValues(values, previous)) &&
-    !sesPendingWrite
+    !sesPending.pending
   ) {
     deps.reporter.success(`The AWS infrastructure of ${plan.app.name} is up to date.`);
     for (const text of stop.texts) deps.reporter.info(text);
@@ -2817,7 +2843,8 @@ async function provision(
       ? ""
       : await switchApprovalText(plan, { outputs: previous, values, creates });
   const approvalTitle = `Apply AWS ${target.preset} plan for ${plan.app.name} (${target.region})`;
-  const baseDetails = `${planSummary.counts.create} to create, ${planSummary.counts.update} to update, ${planSummary.counts.delete} to delete, ${planSummary.counts.replace} to replace (~$${plan.cost.monthly.amount.toFixed(2)}/mo USD).${dropped?.text ?? ""}${keptBucket.text}${effects.map((text) => ` ${text}`).join("")}${dataTaskText(planSummary.changes)}${releaseTaskText(plan, planSummary)}${fileVersionsText(planSummary)}${databaseTlsText(target)}${await managedValuesText(values, previous, STORE)}${filesText}`;
+  const sesText = sesPending.summary === undefined ? "" : ` ${sesPending.summary}`;
+  const baseDetails = `${planSummary.counts.create} to create, ${planSummary.counts.update} to update, ${planSummary.counts.delete} to delete, ${planSummary.counts.replace} to replace (~$${plan.cost.monthly.amount.toFixed(2)}/mo USD).${dropped?.text ?? ""}${keptBucket.text}${effects.map((text) => ` ${text}`).join("")}${dataTaskText(planSummary.changes)}${releaseTaskText(plan, planSummary)}${fileVersionsText(planSummary)}${databaseTlsText(target)}${await managedValuesText(values, previous, STORE)}${filesText}${sesText}`;
   const approvalDetails =
     autoscale === undefined ? baseDetails : `${baseDetails} ${autoscale.summary}`;
   const decision = await deps.approvals.request({

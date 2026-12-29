@@ -313,6 +313,7 @@ export async function runAwsDesign(
     const value = (raw ?? "").trim();
     if (value === "" || value.startsWith("$") || isExampleValue(value)) return false;
     const lower = value.toLowerCase();
+    if (lower.startsWith("encrypted:")) return false;
     if (lower.endsWith(".amazonaws.com")) return false;
     return !["localhost", "127.0.0.1", "mailhog", "mailpit"].includes(lower);
   };
@@ -326,14 +327,12 @@ export async function runAwsDesign(
     deps.env.SMTP_HOST,
     (await readAppValues(deps))?.app.SMTP_HOST,
     ...(envFile ? [await readDotenvSmtpHost(envFile)] : []),
-    ...(deps.paths.environment === "prod"
-      ? [await readDotenvSmtpHost(".env")]
-      : [
-          await readDotenvSmtpHost(`.env.${deps.paths.environment}`),
-          await readDotenvSmtpHost(".env"),
-        ]),
+    await readDotenvSmtpHost(
+      deps.paths.environment === "prod" ? ".env" : `.env.${deps.paths.environment}`,
+    ),
   ];
-  const externalEmailConfigured = envCandidates.some(isExternalSmtpHost);
+  const effectiveSmtpHost = envCandidates.find((value) => (value ?? "").trim() !== "");
+  const externalEmailConfigured = isExternalSmtpHost(effectiveSmtpHost);
 
   const recommendedPreset = defaultPresetFor(requirements);
   const designedByPreset = new Map<

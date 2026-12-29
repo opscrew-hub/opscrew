@@ -316,10 +316,14 @@ export async function rotateCloudEmail(
         ? `Finish rotating ${emailInfo.displayName} SMTP credentials for ${plan.app.name} (${region})`
         : `Rotate ${emailInfo.displayName} SMTP credentials for ${plan.app.name} (${region})`;
 
+  const unstoredKeyWarning =
+    mode === "fresh" && pending === undefined && cleanupKeys.length > 0
+      ? " Note: deleting the unstored active key may affect another machine or service if that key is in use elsewhere."
+      : "";
   const details =
     mode === "finish-delete"
       ? `On IAM user ${userName} in ${cloudName} account ${account}, the app already runs with the rotated SMTP key: OpsCrew ${steps[0]}.`
-      : `Zero-downtime dual-key swap on IAM user ${userName} in ${cloudName} account ${account}: OpsCrew ${steps.slice(0, -1).join(", ")}, and then ${steps.at(-1)}. The old key remains valid throughout the deploy so in-flight mail never fails.`;
+      : `Zero-downtime dual-key swap on IAM user ${userName} in ${cloudName} account ${account}: OpsCrew ${steps.slice(0, -1).join(", ")}, and then ${steps.at(-1)}. The old key remains valid throughout the deploy so in-flight mail never fails.${unstoredKeyWarning}`;
 
   await requestApproval(deps, {
     title,

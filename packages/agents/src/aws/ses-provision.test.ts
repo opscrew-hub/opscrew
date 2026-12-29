@@ -918,7 +918,11 @@ describe("114 Wave 2 Amazon SES design & provision orchestration (T11406)", () =
         allowWorkspaceFallback: true,
       }),
     ).rejects.toThrow(/not approved/i);
-    expect(declinedHandler.requests.some((r) => r.kind === "iac-apply")).toBe(true);
+    const iacReq = declinedHandler.requests.find((r) => r.kind === "iac-apply");
+    expect(iacReq).toBeDefined();
+    expect(iacReq?.details).toContain("opscrew-mailer-prod-ses-smtp");
+    expect(iacReq?.details).toContain("SMTP_PASS");
+    expect(iacReq?.details).toContain("SMTP_USER");
     expect(createCalls).toBe(0);
     expect(writeCalls).toBe(0);
 
@@ -1062,5 +1066,217 @@ describe("114 Wave 2 Amazon SES design & provision orchestration (T11406)", () =
     expect(res.applied).toBe(true);
     const sesTf = await readFile(path.join(root, designed.plan.infra.dir, "ses.tf"), "utf8");
     expect(sesTf).not.toContain('resource "aws_route53_record" "ses_dmarc"');
+  });
+
+  it("writes SMTP_PASS before SMTP_USER and deletes the new IAM key if SMTP_PASS fails (Round-3 B2)", async () => {
+    const { deps } = await makeWorkspace();
+    const designed = await runAwsDesign(deps, {
+      facts: emailAppFacts,
+      requirements: { ...baseRequirements, dnsProvider: "none" },
+      optionId: "aws-balanced",
+      allowWorkspaceFallback: true,
+    });
+
+    const keyId = fakeSecret("aws-access-key-id", "pass-fail-key-1");
+    const smtpPass = `B${fakeSecret("aws-secret-access-key", "pass-fail-secret-1").slice(0, 43)}`;
+    const removedKeys: string[] = [];
+    const writtenOrder: string[] = [];
+
+    const connector: ManagedCloudConnector = {
+      verifyCredentials: async () => ({ ok: true, accountId: "123456789012" }),
+      readStatus: async () => ({
+        healthy: true,
+        region: "us-east-1",
+        compute: { kind: "ecs-fargate", status: "ACTIVE" },
+        services: [],
+      }),
+      readLogs: async () => [],
+      storedSecrets: async () => [],
+      readSecretValues: async () => ({}),
+      writeSecrets: async (input) => {
+        for (const s of input.secrets) {
+          writtenOrder.push(s.name);
+          if (s.name.endsWith("/SMTP_PASS") || s.name === "SMTP_PASS") {
+            throw new Error("Simulated SMTP_PASS write failure");
+          }
+        }
+        return { written: input.secrets.map((s) => s.name) };
+      },
+      listSnapshots: async () => [],
+      takeSnapshot: async () => {
+        throw new Error("not used");
+      },
+      readEmailStatus: async () => ({
+        domain: "mailer.example.com",
+        productionAccess: true,
+        identityExists: false,
+        verifiedForSending: false,
+      }),
+      emailSmtpKeys: () => ({
+        list: async () => [],
+        create: async () => ({ accessKeyId: keyId, smtpPassword: smtpPass }),
+        remove: async (id) => {
+          removedKeys.push(id);
+        },
+      }),
+    };
+
+    await expect(
+      runAwsProvision(deps, {
+        engine: makeFakeEngine({
+          app_endpoint: "opscrew-mailer-prod-123.us-east-1.elb.amazonaws.com",
+          ses_mode: "smtp",
+          ses_domain: "mailer.example.com",
+          ses_smtp_host: "email-smtp.us-east-1.amazonaws.com",
+          ses_smtp_port: 587,
+          ses_smtp_user_name: "opscrew-mailer-prod-ses-smtp",
+        }),
+        githubRepo: "acme/mailer",
+        plan: designed.plan,
+        connector,
+        allowWorkspaceFallback: true,
+      }),
+    ).rejects.toThrow(/Simulated SMTP_PASS write failure/);
+
+    // SMTP_PASS must be attempted before SMTP_USER so SMTP_USER acts as the commit marker,
+    // and the newly created IAM key MUST be deleted on SMTP_PASS failure.
+    expect(writtenOrder.some((n) => n.endsWith("SMTP_PASS"))).toBe(true);
+    expect(writtenOrder.some((n) => n.endsWith("SMTP_USER"))).toBe(false);
+    expect(removedKeys).toEqual([keyId]);
+  });
+
+  it("discloses SES writes on ec2-compose missing record (with active-key warning) and ses-api missing settings (Round-3 B1/L4)", async () => {
+    const { root, deps } = await makeWorkspace();
+    const ec2Design = await runAwsDesign(deps, {
+      facts: emailAppFacts,
+      requirements: { ...baseRequirements, dnsProvider: "none" },
+      optionId: "aws-lean",
+      setFlags: ["compute.service=ec2-compose"],
+      allowWorkspaceFallback: true,
+    });
+
+    const existingKeyId = fakeSecret("aws-access-key-id", "existing-ec2-key");
+    const noChangeEngine = (outputs: Record<string, unknown>): IacEngine => ({
+      ...makeFakeEngine(outputs),
+      plan: async (_dir: string, planFile: string) =>
+        ({
+          planFile,
+          planHash: "f".repeat(64),
+          counts: { create: 0, update: 0, delete: 0, replace: 0 },
+          hasDestroy: false,
+          changes: [],
+          planJson: { resource_changes: [] },
+        }) as unknown as PlanSummary,
+      stateResources: async () => ["aws_instance.app", "aws_iam_user.ses_smtp"],
+    });
+
+    // 1. ec2-compose with missing local record & an existing active IAM key requests approval with disclosure + warning
+    const ec2Handler = new ScriptedApprovalHandler((req) => req.kind !== "iac-apply");
+    const ec2Deps = await createTestPhaseDeps({
+      root,
+      environment: "prod",
+      approvalHandler: ec2Handler,
+    });
+    await expect(
+      runAwsProvision(ec2Deps, {
+        engine: noChangeEngine({
+          app_endpoint: "203.0.113.10",
+          server_host: "203.0.113.10",
+          ses_mode: "smtp",
+          ses_domain: "mailer.example.com",
+          ses_smtp_host: "email-smtp.us-east-1.amazonaws.com",
+          ses_smtp_port: 587,
+          ses_smtp_user_name: "opscrew-mailer-prod-ses-smtp",
+        }),
+        githubRepo: "acme/mailer",
+        plan: ec2Design.plan,
+        connector: {
+          verifyCredentials: async () => ({ ok: true, accountId: "123456789012" }),
+          readStatus: async () => ({
+            healthy: true,
+            region: "us-east-1",
+            compute: { kind: "ec2-compose", status: "ACTIVE" },
+            services: [],
+          }),
+          readLogs: async () => [],
+          writeSecrets: async () => ({ written: [] }),
+          listSnapshots: async () => [],
+          takeSnapshot: async () => {
+            throw new Error("not used");
+          },
+          readEmailStatus: async () => ({
+            domain: "mailer.example.com",
+            productionAccess: true,
+            identityExists: false,
+            verifiedForSending: false,
+          }),
+          emailSmtpKeys: () => ({
+            list: async () => [{ accessKeyId: existingKeyId, status: "Active" }],
+            create: async () => {
+              throw new Error("should not create when declined");
+            },
+            remove: async () => {},
+          }),
+        },
+        valueServices: {},
+        allowWorkspaceFallback: true,
+      }),
+    ).rejects.toThrow(/not approved/i);
+    const ec2Req = ec2Handler.requests.find((r) => r.kind === "iac-apply");
+    expect(ec2Req?.details).toContain("app_values.json");
+    expect(ec2Req?.details).toContain(existingKeyId);
+    expect(ec2Req?.details).toContain("2-key limit");
+
+    // 2. ses-api with missing SES_REGION/MAIL_FROM requests approval disclosing both names
+    const apiDesign = await runAwsDesign(deps, {
+      facts: emailAppFacts,
+      requirements: { ...baseRequirements, dnsProvider: "none" },
+      optionId: "aws-balanced",
+      setFlags: ["email.service=ses-api"],
+      allowWorkspaceFallback: true,
+    });
+    const apiHandler = new ScriptedApprovalHandler((req) => req.kind !== "iac-apply");
+    const apiDeps = await createTestPhaseDeps({
+      root,
+      environment: "prod",
+      approvalHandler: apiHandler,
+    });
+    await expect(
+      runAwsProvision(apiDeps, {
+        engine: noChangeEngine({
+          app_endpoint: "opscrew-mailer-prod-123.us-east-1.elb.amazonaws.com",
+          ses_mode: "api",
+          ses_domain: "mailer.example.com",
+        }),
+        githubRepo: "acme/mailer",
+        plan: apiDesign.plan,
+        connector: {
+          verifyCredentials: async () => ({ ok: true, accountId: "123456789012" }),
+          readStatus: async () => ({
+            healthy: true,
+            region: "us-east-1",
+            compute: { kind: "ecs-fargate", status: "ACTIVE" },
+            services: [],
+          }),
+          readLogs: async () => [],
+          storedSecrets: async () => [],
+          writeSecrets: async () => ({ written: [] }),
+          listSnapshots: async () => [],
+          takeSnapshot: async () => {
+            throw new Error("not used");
+          },
+          readEmailStatus: async () => ({
+            domain: "mailer.example.com",
+            productionAccess: true,
+            identityExists: false,
+            verifiedForSending: false,
+          }),
+        },
+        allowWorkspaceFallback: true,
+      }),
+    ).rejects.toThrow(/not approved/i);
+    const apiReq = apiHandler.requests.find((r) => r.kind === "iac-apply");
+    expect(apiReq?.details).toContain("SES_REGION");
+    expect(apiReq?.details).toContain("MAIL_FROM");
   });
 });
