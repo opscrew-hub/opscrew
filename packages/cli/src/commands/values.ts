@@ -9,16 +9,21 @@ import {
   checkValueChange,
   chooseDeployBranch,
   cloudValuesNote,
+  copyPath,
+  decideRedeploy,
   encryptedValues,
   encryptedValuesNote,
   encryptedValuesStop,
   formatPlainAppValue,
+  inspectOpenPullRequests,
+  type PublishResult,
   parseDotenv,
   platformRepository,
   publishDeploySetup,
   publishPlatformDeployment,
   readAppValues,
   readEncryptedEnvNames,
+  readWorkflowPushPaths,
   recordedSecretValues,
   refreshFolderRecoveryCopy,
   requireDecrypted,
@@ -27,9 +32,18 @@ import {
   setupGitPlatform,
   steamLoginRows,
   usesDirectPlatformSecrets,
+  valuesNextStepNote,
   willWriteRecoveryCopy,
+  workflowBranch,
 } from "@opscrew/agents";
-import { errorText, listText, OpsCrewError, Redactor, toPosixRelative } from "@opscrew/core";
+import {
+  errorText,
+  listText,
+  OpsCrewError,
+  Redactor,
+  toPosixRelative,
+  upperFirst,
+} from "@opscrew/core";
 import { readArtifact } from "@opscrew/plan-schema";
 import type { Command } from "commander";
 import type { CliContext } from "../context";
@@ -46,6 +60,7 @@ interface ChangeFlags extends AppEnvFlags {
   fromFile?: string;
   plain?: boolean;
   redeploy?: boolean;
+  redeployNow?: boolean;
   /** `--yes`: in a script, store the secrets and propose the plan's change. */
   yes?: boolean;
 }
@@ -243,6 +258,7 @@ async function change(
       ...login,
       plain: flags.plain,
       redeploy: flags.redeploy,
+      redeployNow: flags.redeployNow,
     });
     const [only] = setNames;
     const set =
@@ -271,6 +287,7 @@ async function change(
       unset: unsetNames,
       ...(flags.plain === true ? { plain: true } : {}),
       ...(flags.redeploy === true ? { redeploy: true } : {}),
+      ...(flags.redeployNow === true ? { redeployNow: true } : {}),
     },
     services,
   );
@@ -281,65 +298,138 @@ async function change(
     unsetNames.some((item) => plan.app.env.some((variable) => variable.name === item));
   const copyWillChange = checked.kind !== "site" && (await willWriteRecoveryCopy(deps.paths));
   const needsPublish = planWillChange || copyWillChange;
+  const planPath = toPosixRelative(deps.paths.root, deps.paths.files.plan);
+  const copy = copyPath(deps.paths);
   const [one] = setNames;
   const readValues = async () =>
     fromFile ??
     (one === undefined ? {} : { [one]: await inputValueOf(ctx, one, flags, name, again) });
+  // FR-12100: check git, open PRs, deploy branch, and workflow paths BEFORE prompting for a secret.
   const git = await requireGitRepo(deps);
   if (usesDirectPlatformSecrets(plan.cicd.provider)) {
     const setup = await setupGitPlatform(deps, plan, {
       ...(services.gitPlatform !== undefined ? { client: services.gitPlatform } : {}),
     });
+    const repo = platformRepository(setup);
+    const openPrs = await inspectOpenPullRequests(deps, git, repo, plan);
     const branch = needsPublish
-      ? await chooseDeployBranch(deps, git, platformRepository(setup), plan, "provision", { again })
+      ? await chooseDeployBranch(deps, git, repo, plan, "provision", { again })
       : undefined;
+    const workflowPaths = await readWorkflowPushPaths(deps.paths.root, plan);
+    const decision = decideRedeploy({
+      plan,
+      redeploy: flags.redeploy === true,
+      redeployNow: flags.redeployNow === true,
+      planWillChange,
+      copyWillChange,
+      planPath,
+      copyPath: copy,
+      openPrs,
+      workflowPaths,
+    });
     const values = await readValues();
     const changed = await runApprovalPlanOnly(ctx, flags.planOnly, () =>
-      changePlatformAppValues(deps, plan, checked, values, setup),
+      changePlatformAppValues(deps, plan, checked, values, setup, {
+        decision,
+        deferNextStepNote: true,
+      }),
     );
-    if (changed === undefined) return;
-    if (!changed.planChanged && !copyWillChange) {
-      if (checked.kind !== "site") await refreshFolderRecoveryCopy(deps, changed.plan);
-      return;
+    if (changed === undefined || changed.unchanged === true) return;
+    let published: PublishResult | undefined;
+    if (changed.planChanged || copyWillChange) {
+      published = (
+        await publishPlatformDeployment(deps, {
+          git,
+          setup,
+          plan: changed.plan,
+          files: changed.planChanged ? [planPath] : [],
+          push: true,
+          secretsStored: true,
+          phase: "provision",
+          ...(branch !== undefined ? { branch } : {}),
+        })
+      ).published;
+    } else if (checked.kind !== "site") {
+      await refreshFolderRecoveryCopy(deps, changed.plan);
     }
-    const published = await publishPlatformDeployment(deps, {
-      git,
-      setup,
+    const noun = setup.platform.texts.changeRequestNoun;
+    const note = valuesNextStepNote({
       plan: changed.plan,
-      files: changed.planChanged ? [toPosixRelative(deps.paths.root, deps.paths.files.plan)] : [],
-      push: true,
-      secretsStored: true,
-      phase: "provision",
-      ...(branch !== undefined ? { branch } : {}),
+      branch: workflowBranch(changed.plan, setup.defaultBranch),
+      flags: checked.flags,
+      environment: name,
+      noun,
+      decision,
+      ...(published !== undefined ? { published } : {}),
+      ...(changed.runUrl !== undefined ? { runUrl: changed.runUrl } : {}),
+      workflowPaths,
+      planChanged: changed.planChanged,
+      copyChanged: copyWillChange,
+      planPath,
+      copyPath: copy,
     });
-    if (published.published.prUrl !== undefined) {
-      ctx.stdout(`${setup.platform.texts.changeRequestNoun}: ${published.published.prUrl}\n`);
+    for (const line of note.lines) deps.reporter.info(line);
+    if (published?.prUrl !== undefined) {
+      ctx.stdout(`${upperFirst(noun)}: ${published.prUrl}\n`);
     }
     return;
   }
   const github = await setupGitHub(deps, git, services);
-  // Check git freshness before prompting for a secret when plan.yaml or the recovery copy will change (#717).
+  const openPrs = await inspectOpenPullRequests(deps, git, github, plan);
   const branch = needsPublish
     ? await chooseDeployBranch(deps, git, github, plan, "provision", { again })
     : undefined;
+  const workflowPaths = await readWorkflowPushPaths(deps.paths.root, plan);
+  const decision = decideRedeploy({
+    plan,
+    redeploy: flags.redeploy === true,
+    redeployNow: flags.redeployNow === true,
+    planWillChange,
+    copyWillChange,
+    planPath,
+    copyPath: copy,
+    openPrs,
+    workflowPaths,
+  });
   const values = await readValues();
   const changed = await runApprovalPlanOnly(ctx, flags.planOnly, () =>
-    changeAppValues(deps, plan, checked, values, github),
+    changeAppValues(deps, plan, checked, values, github, {
+      ...(services.remote !== undefined ? { remote: services.remote } : {}),
+      decision,
+      deferNextStepNote: true,
+    }),
   );
-  if (changed === undefined) return;
-  if (!changed.planChanged && !copyWillChange) {
-    if (checked.kind !== "site") await refreshFolderRecoveryCopy(deps, changed.plan);
-    return;
+  if (changed === undefined || changed.unchanged === true) return;
+  let published: PublishResult | undefined;
+  if (changed.planChanged || copyWillChange) {
+    published = await publishDeploySetup(deps, {
+      git,
+      github,
+      plan: changed.plan,
+      paths: changed.planChanged ? [planPath] : [],
+      push: true,
+      branch,
+    });
+  } else if (checked.kind !== "site") {
+    await refreshFolderRecoveryCopy(deps, changed.plan);
   }
-  const published = await publishDeploySetup(deps, {
-    git,
-    github,
+  const note = valuesNextStepNote({
     plan: changed.plan,
-    paths: changed.planChanged ? [toPosixRelative(deps.paths.root, deps.paths.files.plan)] : [],
-    push: true,
-    branch,
+    branch: workflowBranch(changed.plan, github.defaultBranch),
+    flags: checked.flags,
+    environment: name,
+    noun: "pull request",
+    decision,
+    ...(published !== undefined ? { published } : {}),
+    ...(changed.runUrl !== undefined ? { runUrl: changed.runUrl } : {}),
+    workflowPaths,
+    planChanged: changed.planChanged,
+    copyChanged: copyWillChange,
+    planPath,
+    copyPath: copy,
   });
-  if (published.prUrl !== undefined) ctx.stdout(`Pull request: ${published.prUrl}\n`);
+  for (const line of note.lines) deps.reporter.info(line);
+  if (published?.prUrl !== undefined) ctx.stdout(`Pull request: ${published.prUrl}\n`);
 }
 
 /** `values list`: each name, secret flag, source, set/unset state, and plain value (never secrets). */
@@ -396,7 +486,7 @@ async function list(ctx: CliContext, flags: AppEnvFlags): Promise<void> {
   }
 }
 
-/** Adds `--redeploy` and `--yes` to `command`. */
+/** Adds `--plan-only`, `--redeploy`, `--redeploy-now`, and `--yes` to `command`. */
 function addChangeOptions(command: Command): Command {
   return command
     .option(
@@ -405,7 +495,11 @@ function addChangeOptions(command: Command): Command {
     )
     .option(
       "--redeploy",
-      "Start the environment's deploy workflow afterwards, so the app gets them now",
+      "Start the environment's deploy workflow afterwards (or wait for the pull or merge request when needed)",
+    )
+    .option(
+      "--redeploy-now",
+      "Start the environment's deploy workflow on its current branch right away, even when a pull or merge request is needed or open",
     )
     .option(
       "--yes",

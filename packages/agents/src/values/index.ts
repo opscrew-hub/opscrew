@@ -518,6 +518,8 @@ export interface ChangedValues {
   runUrl?: string;
   /** True when `--redeploy` waited for a pull/merge request instead of deploying immediately. */
   waitingForPr?: boolean;
+  /** True when the environment already had these values and nothing changed. */
+  unchanged?: boolean;
 }
 
 /** What the approval says before the secrets' names, as provision's secret step says it. */
@@ -592,7 +594,7 @@ export async function changeAppValues(
     deps.reporter.info(
       `The ${environment} environment has these values already; nothing was changed.`,
     );
-    return { plan, planChanged: false };
+    return { plan, planChanged: false, unchanged: true };
   }
   const workflowFile = posix.basename(plan.cicd.workflowPath);
   const branch = workflowBranch(plan, github.defaultBranch);
@@ -793,7 +795,7 @@ export async function changePlatformAppValues(
     deps.reporter.info(
       `The ${environment} environment has these values already; nothing was changed.`,
     );
-    return { plan, planChanged: false };
+    return { plan, planChanged: false, unchanged: true };
   }
   // The secret holds the app's other values too, from this computer's record (#580).
   if (kind !== "site") {
