@@ -58,6 +58,7 @@ import {
 } from "@opscrew/iac-templates";
 import {
   APP_SERVER,
+  appCopyServers,
   type DeployPlan,
   onOneServer,
   poolMonthlyMost,
@@ -881,7 +882,10 @@ async function removeLeftCopyKeys(
   apply: HostAdapterApi["apply"],
 ): Promise<HostPlanOutcome[]> {
   const { app } = input.plan;
-  const controlled = new Set(controlledCopies(input.plan).map((copy) => copy.name));
+  const controlled = new Set([
+    ...controlledCopies(input.plan).map((copy) => copy.name),
+    ...(input.plan.scaling?.crashLoopRollback !== undefined ? appCopyServers(input.plan) : []),
+  ]);
   const outcomes: HostPlanOutcome[] = [];
   for (const server of extraServers(input.plan).filter((name) => !controlled.has(name))) {
     try {
@@ -1485,6 +1489,7 @@ export async function applyAutoscaleController(
         app: plan.app.name,
         enabled: true,
         publicKey: copyKey.publicKey,
+        ...(plan.scaling?.crashLoopRollback !== undefined ? { rollback: true } : {}),
         ...(workers !== undefined ? { workers } : {}),
         ...(memberAddress !== undefined
           ? {

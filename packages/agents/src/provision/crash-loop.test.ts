@@ -4,6 +4,7 @@ import { dirname, join } from "node:path";
 import {
   CRASH_LOOP_CREDENTIAL_DISCLOSURE,
   type CrashLoopFacts,
+  crashLoopCredentialDisclosure,
   crashLoopRecipeText,
   type HostPlan,
   hostPlanHash,
@@ -28,6 +29,7 @@ import { installedCrashLoopFacts } from "../testing/controllers";
 import { withCreatedCopies } from "../testing/on-demand";
 import {
   applyCloudCrashLoop,
+  applyMultiServerCrashLoop,
   buildCloudIsolationProbeCommand,
   type CloudCrashLoopContext,
   type CloudCrashLoopHost,
@@ -37,11 +39,9 @@ import {
   desiredCrashLoopOf,
   hadCrashLoopController,
   parseCloudIsolationProbe,
-  requireCrashLoopOnOneServer,
   requireDeployWorkflowSupportsCrashLoop,
   requireValidCrashLoopInstall,
 } from "./crash-loop";
-import { runProvision } from "./run";
 
 const EMPTY_FACTS: CrashLoopFacts = {
   version: null,
@@ -166,10 +166,14 @@ describe("crash-loop controller provision approval and install checks (ADR 0042 
       }),
     ).toThrow(OpsCrewError);
 
-    // 9. Multi-server app (extra web copies in app.servers) -> refused for single-server PR 3 controller
+    // 9. Multi-server app (extra web and worker copies) -> accepted since Feature 115
     const multiServerPlan = {
       ...plan,
       app: { ...plan.app, servers: ["web-2"] },
+      processes: {
+        ...plan.processes,
+        workers: [{ name: "mailer", enabled: true, servers: ["w-2"] }],
+      },
     } as unknown as DeployPlan;
     expect(() =>
       requireValidCrashLoopInstall(multiServerPlan, {
@@ -180,66 +184,28 @@ describe("crash-loop controller provision approval and install checks (ADR 0042 
         copyKeyMisplaced: false,
         hasAlertPath: true,
       }),
-    ).toThrow(/extra web copies.*web-2/i);
-  });
-
-  it("refuses worker copies on other servers, and only of workers that run (100, T10016)", () => {
-    const plan = crashLoopCloudPlan();
-    const withWorker = (worker: object) =>
-      ({
-        ...plan,
-        processes: { ...plan.processes, workers: [{ name: "mailer", enabled: true, ...worker }] },
-      }) as unknown as DeployPlan;
-    expect(() => cloudCrashLoopPlan(withWorker({ servers: ["w-2"] }), cleanContext())).toThrow(
-      /workers run on other servers \(w-2\).*Remove scaling\.crashLoopRollback/,
-    );
-    expect(() => cloudCrashLoopPlan(withWorker({}), cleanContext())).not.toThrow();
-    expect(() =>
-      cloudCrashLoopPlan(withWorker({ servers: ["w-2"], enabled: false }), cleanContext()),
     ).not.toThrow();
   });
 
-  it.each([
-    ["web", true],
-    ["web", false],
-    ["worker", true],
-    ["worker", false],
-  ])(
-    "stops a provision with a %s copy before anything (--plan-only: %s) (100, T10016)",
-    async (kind, planOnly) => {
-      const base = networked(splitPlan()).plan;
-      const plan = DeployPlanSchema.parse({
-        ...base,
-        app: { ...base.app, ...(kind === "web" ? { servers: ["data"] } : {}) },
-        processes: {
-          ...base.processes,
-          workers:
-            kind === "worker"
-              ? [{ name: "mailer", command: "node mailer.js", source: "user", servers: ["data"] }]
-              : base.processes.workers,
-        },
-        scaling: crashLoopCloudPlan().scaling,
-      });
-      const project = await createProject(plan);
-      const handler = new ScriptedApprovalHandler(() => true);
-      const deps = await createTestPhaseDeps({ root: project.root, approvalHandler: handler });
-      const reached = async () => {
-        throw new Error("nothing may be reached");
-      };
-      await expect(
-        runProvision(deps, {
-          planOnly,
-          services: { engine: reached, remote: () => ({ host: "server", run: reached }) },
-        }),
-      ).rejects.toMatchObject({
-        code: "PHASE_PRECONDITION",
-        message: expect.stringMatching(
-          /^Cannot install the crash-loop rollback controller: .*\(data\).* Nothing was changed\.$/,
-        ),
-      });
-      expect(handler.requests).toEqual([]);
-    },
-  );
+  it("allows created copies alongside crash-loop rollback (Feature 115, FR-11509)", () => {
+    const base = withCreatedCopies(testPlan());
+    const policy = crashLoopCloudPlan().scaling?.crashLoopRollback;
+    if (policy === undefined) throw new Error("expected crashLoopRollback policy");
+    const plan = {
+      ...base,
+      scaling: { ...base.scaling, crashLoopRollback: policy },
+    } as DeployPlan;
+    expect(() =>
+      requireValidCrashLoopInstall(plan, {
+        crashLoop: policy,
+        otherApps: [],
+        sharedWithPreviews: false,
+        otherAppRunner: false,
+        copyKeyMisplaced: false,
+        hasAlertPath: true,
+      }),
+    ).not.toThrow();
+  });
 
   it("refuses install when the deploy workflow does not write .release and .controllers/start.sh yet", async () => {
     const plan = crashLoopCloudPlan();
@@ -558,18 +524,230 @@ describe("crash-loop controller provision approval and install checks (ADR 0042 
   });
 });
 
-describe("with copies on servers created on demand (100, T10017)", () => {
-  it("refuses the web's and the workers'", () => {
-    const only = (options: { web?: boolean; worker?: boolean }) => () => {
-      const plan = withCreatedCopies(testPlan(), options);
-      requireCrashLoopOnOneServer({
-        ...plan,
-        scaling: { ...plan.scaling, crashLoopRollback: {} as never },
-      });
-    };
-    expect(only({ worker: false })).toThrow(/extra web copies \(web-9\)/);
-    expect(only({ web: false })).toThrow(
-      /workers run on other servers \(job-9\).*and from scaling\.workerAutoscale in the plan/,
+describe("multi-server crash-loop controller provisioning (Feature 115, T11503)", () => {
+  function multiServerCrashLoopPlan(): DeployPlan {
+    const base = networked(splitPlan()).plan;
+    const extraTarget = base.servers?.[0]?.target;
+    if (extraTarget === undefined) throw new Error("expected extra server target");
+    const network = base.network as NonNullable<DeployPlan["network"]>;
+    const workerIp = network.range.replace(/\.0\/\d+$/, ".3");
+    return DeployPlanSchema.parse({
+      ...base,
+      app: { ...base.app, servers: ["data"] },
+      processes: {
+        ...base.processes,
+        workers: [
+          {
+            name: "mailer",
+            command: "node mailer.js",
+            source: "user",
+            servers: ["worker1"],
+          },
+        ],
+      },
+      servers: [...(base.servers ?? []), { name: "worker1", target: extraTarget }],
+      network: {
+        ...network,
+        members: [
+          ...network.members,
+          {
+            name: "worker1",
+            address: workerIp,
+            port: 51820,
+            publicKey: "CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCA=",
+          },
+        ],
+      },
+      scaling: crashLoopCloudPlan().scaling,
+    });
+  }
+
+  it("lists every server it may switch, what it never does (FR-11507), and D4 disclosure in approval details", () => {
+    const plan = multiServerCrashLoopPlan();
+    const details = crashLoopApprovalDetails(plan).join("\n");
+    expect(details).toContain(crashLoopCredentialDisclosure(["data", "worker1"]));
+    expect(details).toContain("servers it may switch in order=[app, data, worker1]");
+    expect(details).toContain("web copies: data");
+    expect(details).toContain("worker servers: worker1");
+    expect(details).toContain("edge active-copies list");
+    expect(details).toContain("never runs a migration or release command");
+    expect(details).toContain("never changes or restores a database or volume");
+    expect(details).toContain("never creates, resizes, or deletes a server");
+    expect(details).toContain("never takes the last healthy copy out of the load");
+    expect(details).toContain("stops halfway");
+
+    // Single-server plans keep single-server disclosure byte-identical (SC-11504).
+    const single = crashLoopApprovalDetails(crashLoopCloudPlan());
+    expect(single).toHaveLength(2);
+    expect(single[0]).toBe(CRASH_LOOP_CREDENTIAL_DISCLOSURE);
+  });
+
+  it("requires copy-server start.sh and settingsHash in the deploy workflow for multi-server plans", async () => {
+    const plan = multiServerCrashLoopPlan();
+    const project = await createProject(plan);
+    const wfFile = join(project.root, plan.cicd.workflowPath);
+    mkdirSync(dirname(wfFile), { recursive: true });
+    writeFileSync(
+      wfFile,
+      `name: deploy\n# writes ${RELEASE_RECORD} and ${KEPT_START_SCRIPT}\n`,
+      "utf8",
+    );
+    await expect(requireDeployWorkflowSupportsCrashLoop(project.root, plan)).rejects.toThrow(
+      /does not save \.controllers\/start\.sh and settingsHash on copy servers yet/i,
+    );
+
+    writeFileSync(
+      wfFile,
+      `name: deploy\n# ${RELEASE_RECORD} ${KEPT_START_SCRIPT} opscrew-copy-start.sh settingsHash\n`,
+      "utf8",
+    );
+    await expect(
+      requireDeployWorkflowSupportsCrashLoop(project.root, plan),
+    ).resolves.toBeUndefined();
+  });
+
+  it("refuses install when a kept copy server hosts another app (ADR 0042 D4)", async () => {
+    const plan = multiServerCrashLoopPlan();
+    const project = await createProject(plan);
+    const wfFile = join(project.root, plan.cicd.workflowPath);
+    mkdirSync(dirname(wfFile), { recursive: true });
+    writeFileSync(
+      wfFile,
+      `name: deploy\n# ${RELEASE_RECORD} ${KEPT_START_SCRIPT} opscrew-copy-start.sh settingsHash\n`,
+      "utf8",
+    );
+    const handler = new ScriptedApprovalHandler(() => true);
+    const deps = await createTestPhaseDeps({ root: project.root, approvalHandler: handler });
+    const fakeRemote = (host: string) => ({
+      host,
+      run: async () => ({ exitCode: 0, stdout: "", stderr: "" }),
+    });
+
+    await expect(
+      applyMultiServerCrashLoop(deps, {
+        plan,
+        services: { remote: fakeRemote },
+        phase: "provision",
+        command: "opscrew provision",
+        host: {
+          appRemote: async () => fakeRemote("app"),
+          copyRemote: async (server) => fakeRemote(server),
+          inspectApp: async () => cleanContext(),
+          inspectCopy: async (_r, _app, server) => ({
+            otherApps: server === "worker1" ? ["other-app"] : [],
+            sharedWithPreviews: false,
+            otherAppRunner: false,
+            copyKeyMisplaced: false,
+            hasAlertPath: false,
+          }),
+          apply: async () => {
+            throw new Error("must not apply");
+          },
+        },
+      }),
+    ).rejects.toThrow(/shared with other app.*other-app/i);
+    expect(handler.requests).toEqual([]);
+  });
+
+  it("installs copy-control v8 on web and worker copies and multi-server crash-loop v9 on app, and skips single-server applyCloudCrashLoop", async () => {
+    const plan = multiServerCrashLoopPlan();
+    const project = await createProject(plan);
+    const wfFile = join(project.root, plan.cicd.workflowPath);
+    mkdirSync(dirname(wfFile), { recursive: true });
+    writeFileSync(
+      wfFile,
+      `name: deploy\n# ${RELEASE_RECORD} ${KEPT_START_SCRIPT} opscrew-copy-start.sh settingsHash\n`,
+      "utf8",
+    );
+
+    const requests: ApprovalRequest[] = [];
+    const deps = await createTestPhaseDeps({
+      root: project.root,
+      approvalHandler: new ScriptedApprovalHandler((r) => {
+        requests.push(r);
+        return { approved: true, confirmation: r.confirmPhrase };
+      }),
+    });
+
+    // applyCloudCrashLoop is a no-op for multi-server plans.
+    expect(
+      await applyCloudCrashLoop(deps, {
+        plan,
+        services: {
+          remote: () => {
+            throw new Error("should not connect");
+          },
+        },
+        phase: "provision",
+        command: "opscrew provision",
+      }),
+    ).toBeUndefined();
+
+    const appliedSteps: Array<{ host: string; id: string; params: Record<string, unknown> }> = [];
+    const fakeRemote = (host: string) => ({
+      host,
+      run: async () => ({ exitCode: 1, stdout: "", stderr: "" }),
+    });
+    const copyKeySha = sha256Hex("ssh-ed25519 AAAA copy-key");
+    const dataIp = plan.network?.members.find((m) => m.name === "data")?.address ?? "";
+    const workerIp = plan.network?.members.find((m) => m.name === "worker1")?.address ?? "";
+    const outcomes = await applyMultiServerCrashLoop(deps, {
+      plan,
+      services: { remote: fakeRemote },
+      phase: "provision",
+      command: "opscrew provision",
+      serverReach: [
+        { name: "data", host: dataIp, knownHosts: `${dataIp} ssh-ed25519 AAAA_DATA\n` },
+        {
+          name: "worker1",
+          host: workerIp,
+          knownHosts: `${workerIp} ssh-ed25519 AAAA_WORKER1\n`,
+        },
+      ],
+      host: {
+        appRemote: async () => fakeRemote("app"),
+        copyRemote: async (server) => fakeRemote(server),
+        inspectApp: async () => cleanContext(),
+        inspectCopy: async () => ({
+          otherApps: [],
+          sharedWithPreviews: false,
+          otherAppRunner: false,
+          copyKeyMisplaced: false,
+          hasAlertPath: false,
+        }),
+        ensureCopyKey: async () => ({
+          publicKey: "ssh-ed25519 AAAA copy-key",
+          sha256: copyKeySha,
+        }),
+        apply: async (r, p) => {
+          for (const step of p.steps) {
+            appliedSteps.push({ host: r.host, id: step.id, params: step.params });
+          }
+          return { applied: p.steps.map((s) => s.id), skipped: [] };
+        },
+      },
+    });
+
+    expect(outcomes).toHaveLength(3);
+    expect(appliedSteps.map((s) => `${s.host}:${s.id}`)).toEqual([
+      "data:copy-control",
+      "worker1:copy-control",
+      "app:crash-loop",
+    ]);
+    // Both kept copies get rollback: true; worker-only copy gets least-privilege workers list.
+    expect(appliedSteps[0]?.params.rollback).toBe(true);
+    expect(appliedSteps[0]?.params.workers).toBeUndefined();
+    expect(appliedSteps[1]?.params.rollback).toBe(true);
+    expect(appliedSteps[1]?.params.workers).toBe("mailer");
+    // App crash-loop approval requires typed <app>-<env>, NO allowDestroy, and lists servers + FR-11507.
+    const appReq = requests.at(-1);
+    expect(appReq?.confirmPhrase).toBe(`${plan.app.name}-prod`);
+    expect(appReq?.allowDestroy).toBeUndefined();
+    expect(appReq?.details).toContain("servers it may switch in order=[app, data, worker1]");
+    expect(appReq?.details).toContain("never runs a migration or release command");
+    // Approved controller recipe hash recorded locally.
+    expect((await readApprovedControllerHashes(deps.paths))["crash-loop"]).toMatch(
+      /^[0-9a-f]{64}$/,
     );
   });
 });

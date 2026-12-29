@@ -49,6 +49,7 @@ import {
 } from "@opscrew/iac-templates";
 import {
   APP_SERVER,
+  appCopyServers,
   backupsBucketOf,
   type CloudProvider,
   type DeployPlan,
@@ -330,8 +331,8 @@ import {
 } from "./cancel";
 import {
   applyCloudCrashLoop,
+  applyMultiServerCrashLoop,
   hadCrashLoopController,
-  requireCrashLoopOnOneServer,
 } from "./crash-loop";
 import {
   createdHandOffPending,
@@ -902,8 +903,6 @@ async function provisionFlow(
   await requireMovable(deps, plan);
   // Nor for an app renamed while servers on demand carry its old name (100, T10021).
   await leftPool(deps, plan);
-  // Nor is anything applied for a crash-loop rollback the plan's own copies rule out.
-  requireCrashLoopOnOneServer(plan);
   /**
    * The plan a connection to a server before the infrastructure apply reaches it by: with
    * `privateSshUntilApply`, over the private network, as with public SSH closed.
@@ -2980,6 +2979,7 @@ async function provisionFlow(
         encryption: encryptionInput,
         loadBalancer: { stage: lbStage, managed: lbManaged, healthGate: lbHealthGate },
         hadAutoscale: there.autoscale,
+        hadCrashLoop: there.crashLoop,
         ...(previewsInput === undefined
           ? {}
           : {
@@ -3007,8 +3007,14 @@ async function provisionFlow(
         why: "Managed load balancer cutover run 2 (health gate + DNS cutover) follows on a later `opscrew provision` after this prepare plan is applied and the deploy publishes port 18090.",
       });
     } else if (lbStage === "active" && lbHealthGate === "prepare") {
+      const controllers =
+        plan.scaling?.crashLoopRollback !== undefined && plan.scaling?.autoscale === undefined
+          ? "the crash-loop rollback controller"
+          : plan.scaling?.crashLoopRollback !== undefined
+            ? "the autoscaler and crash-loop rollback controller"
+            : "the autoscaler";
       follows(deps, later, {
-        plan: "the switch of the load balancer health check to port 18091 and the autoscaler",
+        plan: `the switch of the load balancer health check to port 18091 and ${controllers}`,
         why: "Run 2 follows on a later `opscrew provision` after this prepare plan is applied and the deploy publishes port 18091 on every web server.",
       });
     } else if (lbStage === "rollback") {
@@ -3581,6 +3587,29 @@ async function provisionFlow(
       if (outcome.approval) approvals.push(approvalEntry(outcome.approval));
     }
     plan = record(autoscaleHosts.some((outcome) => outcome.applied) || host?.applied === true);
+    await writePlanIfChanged(deps, persisted(plan));
+  }
+
+  // 7d-2b. Multi-server crash-loop rollback controller (Feature 115, ADR 0042 Amendment):
+  // installs `opscrew-copy-control` v8 on every kept copy and the multi-server controller on `app`
+  // once extra servers have joined the private WireGuard network.
+  const crashLoopHosts =
+    appCopyServers(plan).length === 0 ||
+    (lbHealthGate === "prepare" && plan.scaling?.crashLoopRollback !== undefined)
+      ? []
+      : await applyMultiServerCrashLoop(deps, {
+          plan,
+          services,
+          phase,
+          command,
+          hadCrashLoop: there.crashLoop,
+          serverReach,
+        });
+  if (crashLoopHosts.some((outcome) => outcome.approval !== undefined)) {
+    for (const outcome of crashLoopHosts) {
+      if (outcome.approval) approvals.push(approvalEntry(outcome.approval));
+    }
+    plan = record(crashLoopHosts.some((outcome) => outcome.applied) || host?.applied === true);
     await writePlanIfChanged(deps, persisted(plan));
   }
 

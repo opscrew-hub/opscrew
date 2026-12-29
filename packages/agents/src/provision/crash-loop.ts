@@ -1,19 +1,23 @@
 /**
  * Provisioning and isolation checks for the one-time crash-loop auto-rollback controller
- * (Feature 058 Wave B, ADR 0042 Follow-up PR 3).
+ * (Feature 058 Wave B, ADR 0042 Follow-up PR 3; multi-server extension in Feature 115, ADR 0042
+ * Amendment of 2026-12-27 point 4).
  *
  * Enforces {@link controllerInstallIssues} before any host plan is shown or applied (refusing
- * shared servers, previews, non-server targets, `opscrew-previous-tag`, and missing alert paths),
- * attaches ADR 0042 D4's disclosure text and every policy bound to the approval details, and
+ * shared servers, previews, non-server targets, `opscrew-previous-tag`, and missing alert paths)
+ * across `app` and every kept copy server, attaches ADR 0042 D4's disclosure text, every policy
+ * bound, the servers it may switch, and what it never does (FR-11507) to the approval details, and
  * requires `ApprovalGate` `kind: "host-apply"` with `planHash` and `confirmPhrase: "<app>-<env>"`
  * (NO `allowDestroy` per ADR 0042 D10).
  */
 import { relative } from "node:path";
 import {
+  AUTOSCALE_COPY_PROXY_PORT,
   applyHostPlan,
   CRASH_LOOP_CREDENTIAL_DISCLOSURE,
   CRASH_LOOP_DEFAULT_TIMER_INTERVAL_SEC,
   type CrashLoopFacts,
+  crashLoopCredentialDisclosure,
   crashLoopRecipeText,
   type DesiredCrashLoop,
   type HostFacts,
@@ -21,7 +25,9 @@ import {
   type HostStep,
   inspectCrashLoop,
   otherActiveApps,
+  planCopyControl,
   planCrashLoop,
+  settleHostPlan,
 } from "@opscrew/connector-ssh-host";
 import type { PhaseName, RemoteExec } from "@opscrew/contracts";
 import {
@@ -30,27 +36,47 @@ import {
   controllerInstallIssues,
 } from "@opscrew/controllers";
 import { OpsCrewError, readTextIfExists, sha256Hex } from "@opscrew/core";
-import { IMAGES, KEPT_START_SCRIPT, RELEASE_RECORD, shellQuote } from "@opscrew/iac-templates";
+import {
+  IMAGES,
+  KEPT_START_SCRIPT,
+  LB_HEALTH_CHECK_RETRIES,
+  loadBalancerHealthIntervalSeconds,
+  RELEASE_RECORD,
+  shellQuote,
+  usesProviderBalancerGate,
+} from "@opscrew/iac-templates";
 import {
   APP_SERVER,
-  appCopies,
+  appCopyServers,
+  createdCopies,
   type DeployPlan,
   isCloudTarget,
   onOneServer,
+  requireWebProcess,
 } from "@opscrew/plan-schema";
 import type { PhaseDeps } from "../context";
 import { approveAndApplyHostPlan, type HostAdapterApi, type HostPlanOutcome } from "../shared";
+import { loginShell } from "../shared/servers";
 import { deployShell } from "../status/certificates";
 import {
   clearApprovedControllerHash,
   readApprovedControllerHashes,
   recordApprovedControllerHash,
 } from "../status/controllers";
+import {
+  buildCopyKeyMisplacedProbeCommand,
+  controlledCopies,
+  ensureCopyControlKeyOnApp,
+  knownHostLineForAddress,
+  planCopiesOf,
+  readCopyControlKeyOnApp,
+} from "./autoscale";
 import { readDeployWorkflow } from "./deploy-workflow";
 import { follows } from "./plan-steps";
+import type { ServerReach } from "./secrets";
 import type { LaterPlan, ProvisionServices } from "./types";
 
-/** Inspected context needed on a cloud server before installing or removing the crash-loop controller. */
+/** Inspected context needed on a server before installing or removing the crash-loop controller. */
 export interface CloudCrashLoopContext {
   crashLoopFacts: CrashLoopFacts;
   otherApps: readonly string[];
@@ -66,37 +92,90 @@ export interface CloudCrashLoopHost {
   apply?: HostAdapterApi["apply"];
 }
 
+/** Optional host adapter overrides for testing {@link applyMultiServerCrashLoop}. */
+export interface MultiServerCrashLoopHost {
+  inspectApp?: (remote: RemoteExec, app: string) => Promise<CloudCrashLoopContext>;
+  inspectCopy?: (
+    remote: RemoteExec,
+    app: string,
+    server: string,
+  ) => Promise<Omit<CloudCrashLoopContext, "crashLoopFacts">>;
+  ensureCopyKey?: (
+    remote: RemoteExec,
+    app: string,
+  ) => Promise<{ publicKey: string; sha256: string }>;
+  apply?: HostAdapterApi["apply"];
+  copyRemote?: (server: string) => Promise<RemoteExec>;
+  appRemote?: () => Promise<RemoteExec | undefined>;
+}
+
 /** Typed confirmation phrase `<app>-<env>` required by ADR 0042 D10 (no `allowDestroy`). */
 export function crashLoopConfirmPhrase(plan: Pick<DeployPlan, "app" | "environment">): string {
   const env = plan.environment?.name ?? "prod";
   return `${plan.app.name}-${env}`;
 }
 
+/** Kept web and worker copy servers in switch order (web copies first, then worker servers). */
+export function crashLoopKeptCopies(
+  plan: Pick<DeployPlan, "app"> & Partial<Pick<DeployPlan, "processes" | "scaling">>,
+): Array<{ name: string; role: "web" | "worker" }> {
+  const webSet = new Set(plan.app.servers ?? []);
+  return appCopyServers(plan).map((name) => ({
+    name,
+    role: webSet.has(name) ? "web" : "worker",
+  }));
+}
+
 /**
- * Approval disclosure lines required by Constitution I & ADR 0042 D4/D10: names every policy bound
- * and states where the credential lives, what it reaches, and who can exceed the recipe's limits.
+ * Approval disclosure lines required by Constitution I, ADR 0042 D4/D10, and Feature 115:
+ * names every policy bound, the servers it may switch, what it never does (FR-11507), and where
+ * the credential lives, what it reaches, and who can exceed the recipe's limits.
  */
 export function crashLoopApprovalDetails(
-  plan: Pick<DeployPlan, "app" | "environment" | "scaling">,
+  plan: Pick<DeployPlan, "app" | "environment" | "scaling"> &
+    Partial<Pick<DeployPlan, "processes">>,
   options: { timerIntervalSec?: number } = {},
 ): string[] {
   const policy = plan.scaling?.crashLoopRollback;
   if (policy === undefined) return [];
   const interval = options.timerIntervalSec ?? CRASH_LOOP_DEFAULT_TIMER_INTERVAL_SEC;
+  const keptCopies = crashLoopKeptCopies(plan);
+  if (keptCopies.length === 0) {
+    return [
+      CRASH_LOOP_CREDENTIAL_DISCLOSURE,
+      `Crash-loop rollback bounds for ${policy.app} (${policy.environment}) on server "${APP_SERVER}": restartThreshold=${policy.restartThreshold}, observationWindowSeconds=${policy.observationWindowSeconds}s, previousReleaseSource="${policy.previousReleaseSource}", timerInterval=${interval}s, one-time rollback per release (servers, data volumes, and database kept; deploys paused and controller disarmed until \`opscrew rollback --env ${policy.environment} --resume\`).`,
+    ];
+  }
+  const webCopies = keptCopies.filter((c) => c.role === "web").map((c) => c.name);
+  const workerCopies = keptCopies.filter((c) => c.role === "worker").map((c) => c.name);
+  const allServers = [APP_SERVER, ...keptCopies.map((c) => c.name)];
+  const lbKind = usesProviderBalancerGate(plan)
+    ? "provider health gate"
+    : "edge active-copies list";
+  const created = createdCopies(plan);
   return [
-    CRASH_LOOP_CREDENTIAL_DISCLOSURE,
-    `Crash-loop rollback bounds for ${policy.app} (${policy.environment}) on server "${APP_SERVER}": restartThreshold=${policy.restartThreshold}, observationWindowSeconds=${policy.observationWindowSeconds}s, previousReleaseSource="${policy.previousReleaseSource}", timerInterval=${interval}s, one-time rollback per release (servers, data volumes, and database kept; deploys paused and controller disarmed until \`opscrew rollback --env ${policy.environment} --resume\`).`,
+    crashLoopCredentialDisclosure(keptCopies.map((c) => c.name)),
+    `Crash-loop rollback bounds for ${policy.app} (${policy.environment}): servers it may switch in order=[${allServers.join(", ")}]${webCopies.length > 0 ? ` (web copies: ${webCopies.join(", ")})` : ""}${workerCopies.length > 0 ? ` (worker servers: ${workerCopies.join(", ")})` : ""}, load balancer=${lbKind}, restartThreshold=${policy.restartThreshold} per web copy (worker restarts do not trigger it), observationWindowSeconds=${policy.observationWindowSeconds}s, previousReleaseSource="${policy.previousReleaseSource}", timerInterval=${interval}s, one-time rollback per release across the whole app (deploys paused and controller disarmed until \`opscrew rollback --env ${policy.environment} --resume\`).`,
+    `What it checks before switching anything and what it never does: every kept web and worker server must answer, run the same release, hold the same previous release with its image, have matching migration records, unchanged settings since the previous release, and no other deploy or hold running. It never runs a migration or release command, never changes or restores a database or volume, never creates, resizes, or deletes a server, never chooses any release other than the recorded previous one, never takes the last healthy copy out of the load, and never retries automatically after a failure or crash (it stops halfway, keeps any failed server out of the load and deploys paused, and names which server runs which release).${created.length > 0 ? ` Created servers (${created.map((c) => c.server).join(", ")}) follow server "${APP_SERVER}"'s release as today.` : ""}`,
   ];
 }
 
 /** Converts a plan's `scaling.crashLoopRollback` into {@link DesiredCrashLoop} for `planHost`/`planCrashLoop`. */
 export function desiredCrashLoopOf(
-  plan: Pick<DeployPlan, "scaling" | "deploy">,
-  options: { timerIntervalSec?: number; nodeImage?: string } = {},
+  plan: Pick<DeployPlan, "app" | "scaling" | "deploy"> &
+    Partial<Pick<DeployPlan, "processes" | "network" | "dns">>,
+  options: {
+    timerIntervalSec?: number;
+    nodeImage?: string;
+    copyKeySha256?: string;
+    hostKeys?: Readonly<Record<string, readonly string[]>>;
+    sshPorts?: Readonly<Record<string, number>>;
+  } = {},
 ): DesiredCrashLoop | undefined {
   const policy = plan.scaling?.crashLoopRollback;
   if (policy === undefined) return undefined;
-  return {
+  const keptCopies = crashLoopKeptCopies(plan);
+  const base: DesiredCrashLoop = {
     environment: policy.environment,
     server: APP_SERVER,
     restartThreshold: policy.restartThreshold,
@@ -107,6 +186,56 @@ export function desiredCrashLoopOf(
       ? {}
       : { healthTimeoutSeconds: plan.deploy.healthTimeoutSeconds }),
     nodeImage: options.nodeImage ?? IMAGES.nodeAlpine.ref,
+  };
+  if (keptCopies.length === 0) return base;
+  if (options.copyKeySha256 === undefined) {
+    throw new OpsCrewError(
+      "PHASE_PRECONDITION",
+      "Cannot configure multi-server crash-loop rollback without the copy-control key SHA-256 on app. Nothing was changed.",
+    );
+  }
+  const members = plan.network?.members ?? [];
+  const copies = keptCopies.map(({ name, role }) => {
+    const member = members.find((m) => m.name === name);
+    if (member === undefined) {
+      throw new OpsCrewError(
+        "PHASE_PRECONDITION",
+        `Cannot configure crash-loop rollback: copy server "${name}" has no private WireGuard address in opscrew/plan.yaml. Nothing was changed.`,
+        {
+          hint: "Run `opscrew provision` so the private WireGuard network assigns addresses to every copy server, then configure crash-loop rollback.",
+        },
+      );
+    }
+    const sshPort = options.sshPorts?.[name] ?? 22;
+    const hostKey = knownHostLineForAddress(member.address, sshPort, options.hostKeys?.[name]);
+    return {
+      name,
+      address: member.address,
+      sshPort,
+      role,
+      ...(hostKey !== undefined ? { hostKey } : {}),
+    };
+  });
+  const providerGate = usesProviderBalancerGate(plan);
+  const healthCheckPath = providerGate
+    ? requireWebProcess(plan as DeployPlan, "crash-loop rollback").healthPath
+    : (plan.app.healthPath ?? "/");
+  const healthCheckIntervalSeconds = providerGate
+    ? Math.max(5, Math.min(300, loadBalancerHealthIntervalSeconds(plan as DeployPlan)))
+    : Math.max(5, Math.min(300, plan.scaling?.loadBalancer?.healthCheckIntervalSeconds ?? 10));
+  return {
+    ...base,
+    copies,
+    loadBalancerKind: providerGate ? "provider" : "edge",
+    copyKeySha256: options.copyKeySha256,
+    drainSeconds: 15,
+    healthCheckIntervalSeconds,
+    ...(providerGate ? { healthCheckRetries: LB_HEALTH_CHECK_RETRIES } : {}),
+    healthCheckPath,
+    ...(plan.dns?.domain !== undefined && plan.dns.domain !== ""
+      ? { primaryHost: plan.dns.domain }
+      : {}),
+    copyProxyPort: AUTOSCALE_COPY_PROXY_PORT,
   };
 }
 
@@ -134,32 +263,6 @@ export function crashLoopInstallFactsFromHost(
   };
 }
 
-/** Why the plan alone rules the controller out: the app's web or worker copies on other servers. */
-function crashLoopCopyIssues(
-  plan: Pick<DeployPlan, "app"> & Partial<Pick<DeployPlan, "processes" | "scaling">>,
-): string[] {
-  const issues: string[] = [];
-  const copies = appCopies(plan);
-  const extraWebCopies = copies
-    .filter((copy) => copy.services.includes(APP_SERVER))
-    .map((copy) => copy.server);
-  if (extraWebCopies.length > 0) {
-    issues.push(
-      `Single-server crash-loop rollback cannot be installed while the app runs extra web copies (${extraWebCopies.join(", ")}): rolling back only the app server would leave those copies on the failing release.`,
-    );
-  }
-  const workerCopies = copies
-    .filter((copy) => copy.services.some((service) => service !== APP_SERVER))
-    .map((copy) => copy.server);
-  if (workerCopies.length > 0) {
-    const created = copies.some((copy) => copy.created && !copy.services.includes(APP_SERVER));
-    issues.push(
-      `Crash-loop rollback cannot be installed while workers run on other servers (${workerCopies.join(", ")}): it rolls back only server app, so those workers would stay on the failing release. Remove scaling.crashLoopRollback, or remove those servers from the workers' servers${created ? " and from scaling.workerAutoscale" : ""} in the plan.`,
-    );
-  }
-  return issues;
-}
-
 /** Stops when `issues` says why the controller can't be installed. */
 function refuseCrashLoop(issues: readonly string[]): void {
   if (issues.length === 0) return;
@@ -173,18 +276,8 @@ function refuseCrashLoop(issues: readonly string[]): void {
 }
 
 /**
- * The part of {@link requireValidCrashLoopInstall} the plan alone answers, for the start of a run:
- * on a server OpsCrew creates, the rest is checked only once its infrastructure was applied.
- * @throws OpsCrewError `PHASE_PRECONDITION` when the app has web or worker copies on other servers.
- */
-export function requireCrashLoopOnOneServer(plan: DeployPlan): void {
-  if (plan.scaling?.crashLoopRollback === undefined || !onOneServer(plan.target.provider)) return;
-  refuseCrashLoop(crashLoopCopyIssues(plan));
-}
-
-/**
- * Enforces {@link controllerInstallIssues} and the PR-3 single-server gate before any crash-loop
- * host plan is shown or applied.
+ * Enforces {@link controllerInstallIssues} before any crash-loop host plan is shown or applied
+ * (multi-server apps with kept or created copies are allowed since Feature 115).
  * @throws OpsCrewError `PHASE_PRECONDITION` listing every plain-English refusal when any check fails.
  */
 export function requireValidCrashLoopInstall(
@@ -203,14 +296,14 @@ export function requireValidCrashLoopInstall(
     Partial<Pick<DeployPlan, "processes">>,
   facts: ControllerInstallFacts,
 ): void {
-  refuseCrashLoop([...controllerInstallIssues(plan, facts), ...crashLoopCopyIssues(plan)]);
+  refuseCrashLoop(controllerInstallIssues(plan, facts));
 }
 
 /**
  * True when the committed plan file (`HEAD:<planRelPath>`, falling back to the on-disk file only
  * when not inside a git checkout with `HEAD`) declares `crashLoopRollback:`. Mirrors
  * {@link committedHasGameAgent} so removing `scaling.crashLoopRollback` from `opscrew/plan.yaml`
- * still removes the controller from a cloud server.
+ * still removes the controller from a server.
  */
 export async function committedHasCrashLoop(
   root: string,
@@ -248,9 +341,9 @@ export async function hadCrashLoopController(
 
 /**
  * Verifies that the environment's deploy workflow writes `.release` records and keeps
- * `.controllers/start.sh` before installing the crash-loop controller (ADR 0042 Consequences).
- * Checks `HEAD:<workflowPath>` first when present in git (so an unmerged workflow PR cannot be
- * bypassed), falling back to the working-tree workflow for a brand-new environment.
+ * `.controllers/start.sh` (and on multi-server apps, saves `.controllers/start.sh` and
+ * `settingsHash` on every kept copy) before installing the crash-loop controller (ADR 0042
+ * Consequences, Feature 115 D3/D4).
  */
 export async function requireDeployWorkflowSupportsCrashLoop(
   root: string,
@@ -258,15 +351,24 @@ export async function requireDeployWorkflowSupportsCrashLoop(
   runner?: Pick<PhaseDeps["runner"], "run">,
 ): Promise<void> {
   const { path, committed, holds } = await readDeployWorkflow(root, plan, runner);
-  if (holds(RELEASE_RECORD) && holds(KEPT_START_SCRIPT)) return;
+  const multi = appCopyServers(plan).length > 0;
+  const ok =
+    holds(RELEASE_RECORD) &&
+    holds(KEPT_START_SCRIPT) &&
+    (!multi || (holds("opscrew-copy-start.sh") && holds("settingsHash")));
+  if (ok) return;
   const where = committed
     ? `The committed deploy workflow (${path})`
     : `The deploy workflow (${path})`;
   throw new OpsCrewError(
     "PHASE_PRECONDITION",
-    `Cannot install the crash-loop rollback controller: ${where} does not write ${RELEASE_RECORD} records and ${KEPT_START_SCRIPT} yet. Nothing was changed.`,
+    multi
+      ? `Cannot install the crash-loop rollback controller: ${where} does not save ${KEPT_START_SCRIPT} and settingsHash on copy servers yet. Nothing was changed.`
+      : `Cannot install the crash-loop rollback controller: ${where} does not write ${RELEASE_RECORD} records and ${KEPT_START_SCRIPT} yet. Nothing was changed.`,
     {
-      hint: "Run `opscrew provision` and merge its pull request so the deploy workflow writes `.release` and `.controllers/start.sh`, then install the crash-loop controller.",
+      hint: multi
+        ? "Run `opscrew provision` and merge its pull request so the deploy workflow saves `.release` (with settingsHash) and `.controllers/start.sh` on every copy server, then install the crash-loop controller."
+        : "Run `opscrew provision` and merge its pull request so the deploy workflow writes `.release` and `.controllers/start.sh`, then install the crash-loop controller.",
     },
   );
 }
@@ -331,15 +433,26 @@ export function parseCloudIsolationProbe(
 }
 
 /**
- * Read-only inspection on a cloud server (`deploy` login, `docker` privilege via pinned Caddy image)
+ * Read-only inspection on a server (`deploy` login, `docker` or `root` privilege)
  * to gather both {@link CrashLoopFacts} and the D4/D7 isolation and alert-path facts.
  */
 async function defaultInspectCloudCrashLoopContext(
   remote: RemoteExec,
   app: string,
   rootImage: string,
+  privilege: "root" | "docker" = "docker",
+  includeCrashLoop = true,
 ): Promise<CloudCrashLoopContext> {
-  const crashLoopFacts = await inspectCrashLoop(remote, "docker", rootImage);
+  const crashLoopFacts = includeCrashLoop
+    ? await inspectCrashLoop(remote, privilege, rootImage)
+    : {
+        version: null,
+        script: null,
+        bundle: null,
+        service: null,
+        timer: null,
+        instances: [],
+      };
   const res = await remote.run(buildCloudIsolationProbeCommand(app), { timeoutMs: 30_000 });
   if (res.exitCode !== 0) {
     throw new OpsCrewError(
@@ -348,21 +461,25 @@ async function defaultInspectCloudCrashLoopContext(
       { hint: "Verify SSH access as the deploy user and run provision again." },
     );
   }
+  const keyRes = await remote.run(buildCopyKeyMisplacedProbeCommand(), { timeoutMs: 15_000 });
+  const misplaced = keyRes.exitCode === 0 && keyRes.stdout.includes("copy_key_misplaced:yes");
   return {
     crashLoopFacts,
     ...parseCloudIsolationProbe(res.stdout),
+    copyKeyMisplaced: misplaced,
   };
 }
 
 /**
- * Builds the standalone hash-bindable {@link HostPlan} for a cloud server's crash-loop controller,
+ * Builds the standalone hash-bindable {@link HostPlan} for a server's crash-loop controller,
  * or `undefined` when neither enabled nor currently installed on the server.
  */
 export function cloudCrashLoopPlan(
   plan: DeployPlan,
   context: CloudCrashLoopContext,
+  options: Parameters<typeof desiredCrashLoopOf>[1] = {},
 ): HostPlan | undefined {
-  const desired = desiredCrashLoopOf(plan);
+  const desired = desiredCrashLoopOf(plan, options);
   if (desired !== undefined && plan.scaling?.crashLoopRollback !== undefined) {
     requireValidCrashLoopInstall(plan, {
       crashLoop: plan.scaling.crashLoopRollback,
@@ -406,24 +523,27 @@ export async function keepCrashLoopRecord(
     steps: readonly Pick<HostStep, "id" | "state">[];
     outcome?: Pick<HostPlanOutcome, "steps">;
     planOnly?: boolean | undefined;
+    desired?: DesiredCrashLoop | undefined;
   },
 ): Promise<void> {
   if (input.planOnly === true) return;
   const step = input.steps.find((item) => item.id === "crash-loop");
   const done = step?.state === "in-place" || input.outcome?.steps.includes("crash-loop") === true;
-  const desired = desiredCrashLoopOf(input.plan);
-  if (desired === undefined) {
+  const desired =
+    input.desired ??
+    (appCopyServers(input.plan).length === 0 ? desiredCrashLoopOf(input.plan) : undefined);
+  if (input.plan.scaling?.crashLoopRollback === undefined) {
     if (step === undefined || done) await clearApprovedControllerHash(deps.paths, "crash-loop");
-  } else if (done) {
+  } else if (done && desired !== undefined) {
     const recipeSha256 = sha256Hex(crashLoopRecipeText(input.plan.app.name, desired));
     await recordApprovedControllerHash(deps.paths, "crash-loop", recipeSha256);
   }
 }
 
 /**
- * On a cloud VPS OpsCrew created, installs, updates, or removes the crash-loop rollback controller
- * via a SHA-256 hash-approved host plan with `confirmPhrase: "<app>-<env>"` and NO `allowDestroy`
- * (ADR 0042 D4, D7, D10).
+ * On a single-server cloud VPS OpsCrew created, installs, updates, or removes the crash-loop
+ * rollback controller via a SHA-256 hash-approved host plan with `confirmPhrase: "<app>-<env>"`
+ * and NO `allowDestroy` (ADR 0042 D4, D7, D10). Multi-server apps use {@link applyMultiServerCrashLoop}.
  */
 export async function applyCloudCrashLoop(
   deps: PhaseDeps,
@@ -442,6 +562,7 @@ export async function applyCloudCrashLoop(
 ): Promise<HostPlanOutcome | undefined> {
   const { plan } = input;
   if (!isCloudTarget(plan.target)) return undefined;
+  if (appCopyServers(plan).length > 0) return undefined;
   const enabled = plan.scaling?.crashLoopRollback !== undefined;
   const hadCrashLoop =
     enabled ||
@@ -524,4 +645,285 @@ export async function applyCloudCrashLoop(
     planOnly: input.planOnly,
   });
   return outcome;
+}
+
+/**
+ * Installs, updates, or removes the multi-server crash-loop rollback controller (Feature 115) on
+ * `app` and `opscrew-copy-control` v8 (`rollback: true`) on every kept web and worker copy server
+ * after extra servers have joined the private WireGuard network. Works uniformly for both cloud
+ * VPS and own-server multi-server plans.
+ */
+export async function applyMultiServerCrashLoop(
+  deps: PhaseDeps,
+  input: {
+    plan: DeployPlan;
+    services: Pick<ProvisionServices, "remote" | "own">;
+    phase: PhaseName;
+    command: string;
+    planOnly?: boolean;
+    later?: LaterPlan[];
+    hadCrashLoop?: boolean;
+    serverReach?: readonly ServerReach[];
+    host?: MultiServerCrashLoopHost;
+  },
+): Promise<HostPlanOutcome[]> {
+  const { plan } = input;
+  if (!onOneServer(plan.target.provider)) return [];
+  const keptCopies = crashLoopKeptCopies(plan);
+  if (keptCopies.length === 0) return [];
+  const enabled = plan.scaling?.crashLoopRollback !== undefined;
+  const hadCrashLoop =
+    enabled ||
+    input.host?.inspectApp !== undefined ||
+    (input.hadCrashLoop ?? (await hadCrashLoopController(deps)));
+  if (!enabled && !hadCrashLoop) return [];
+  if (enabled) {
+    await requireDeployWorkflowSupportsCrashLoop(deps.paths.root, plan, deps.runner);
+  }
+
+  const appRemote =
+    input.host?.appRemote !== undefined
+      ? await input.host.appRemote()
+      : await deployShell(deps, plan, input.services);
+  if (appRemote === undefined) {
+    if (input.planOnly === true) {
+      follows(deps, input.later, {
+        plan: "the crash-loop controller's host plans",
+        why: "The server does not exist yet, so the crash-loop rollback controller host plans will be shown and approved once the servers are created.",
+      });
+      return [];
+    }
+    throw new OpsCrewError(
+      "PHASE_PRECONDITION",
+      "OpsCrew could not connect to the app server over SSH to configure the crash-loop rollback controller. Nothing was changed.",
+      { hint: `Run \`${input.command}\` again once the server is reachable over SSH.` },
+    );
+  }
+
+  const rootImage = IMAGES.caddy.ref;
+  const appPrivilege: "root" | "docker" = plan.target.provider === "own" ? "root" : "docker";
+  const inspectApp =
+    input.host?.inspectApp ??
+    ((r: RemoteExec, app: string) =>
+      defaultInspectCloudCrashLoopContext(r, app, rootImage, appPrivilege, true));
+  const appCtx = await inspectApp(appRemote, plan.app.name);
+  await deps.audit.append({
+    kind: "remote-exec",
+    actor: "opscrew",
+    action: "inspect server isolation, alert path, and crash-loop controller state (read-only)",
+    target: APP_SERVER,
+    decision: "allow",
+  });
+
+  const baseApply = input.host?.apply ?? input.services.own?.host?.apply ?? applyHostPlan;
+  const apply: HostAdapterApi["apply"] = (r, p, opts) => baseApply(r, p, { ...opts, rootImage });
+  const phrase = crashLoopConfirmPhrase(plan);
+  const outcomes: HostPlanOutcome[] = [];
+
+  if (!enabled) {
+    const removePlan = cloudCrashLoopPlan(plan, appCtx);
+    if (removePlan === undefined) {
+      await keepCrashLoopRecord(deps, { plan, steps: [], planOnly: input.planOnly });
+      return outcomes;
+    }
+    const outcome = await approveAndApplyHostPlan(deps, {
+      plan: removePlan,
+      remote: appRemote,
+      apply,
+      verifyLogin: async () => true,
+      title: `Remove crash-loop auto-rollback controller for "${plan.app.name}"`,
+      server: "the app server",
+      planOf: "the crash-loop rollback controller",
+      upToDate: `No crash-loop rollback controller is installed for "${plan.app.name}".`,
+      command: input.command,
+      phase: input.phase,
+      confirmPhrase: phrase,
+      ...(input.planOnly === true ? { planOnly: true } : {}),
+      secrets: async () => ({}),
+      applying: `Removing crash-loop rollback controller for "${plan.app.name}"`,
+    });
+    await keepCrashLoopRecord(deps, {
+      plan,
+      steps: removePlan.steps,
+      outcome,
+      planOnly: input.planOnly,
+    });
+    outcomes.push(outcome);
+    return outcomes;
+  }
+
+  // Inspect every kept copy server for ADR 0042 D4 isolation.
+  const copyShell = async (server: string) =>
+    input.host?.copyRemote !== undefined
+      ? await input.host.copyRemote(server)
+      : (await loginShell(deps, plan, server, input.services)).remote;
+  const copyRemotes = new Map<string, RemoteExec>();
+  const allOtherApps = new Set<string>(appCtx.otherApps);
+  let sharedWithPreviews = appCtx.sharedWithPreviews;
+  let otherAppRunner = appCtx.otherAppRunner;
+  let copyKeyMisplaced = appCtx.copyKeyMisplaced;
+
+  for (const { name: copyServer } of keptCopies) {
+    const copyRemote = await copyShell(copyServer);
+    copyRemotes.set(copyServer, copyRemote);
+    const extra = plan.servers?.find((s) => s.name === copyServer);
+    const copyPrivilege: "root" | "docker" = extra?.target.provider === "own" ? "root" : "docker";
+    const inspectCopy =
+      input.host?.inspectCopy ??
+      ((r: RemoteExec, app: string) =>
+        defaultInspectCloudCrashLoopContext(r, app, rootImage, copyPrivilege, false));
+    const copyCtx = await inspectCopy(copyRemote, plan.app.name, copyServer);
+    await deps.audit.append({
+      kind: "remote-exec",
+      actor: "opscrew",
+      action: `inspect copy server "${copyServer}" isolation state (read-only)`,
+      target: copyServer,
+      decision: "allow",
+    });
+    for (const other of copyCtx.otherApps) allOtherApps.add(other);
+    if (copyCtx.sharedWithPreviews) sharedWithPreviews = true;
+    if (copyCtx.otherAppRunner) otherAppRunner = true;
+    if (copyCtx.copyKeyMisplaced) copyKeyMisplaced = true;
+  }
+
+  const combinedCtx: CloudCrashLoopContext = {
+    crashLoopFacts: appCtx.crashLoopFacts,
+    otherApps: [...allOtherApps],
+    sharedWithPreviews,
+    otherAppRunner,
+    copyKeyMisplaced,
+    hasAlertPath: appCtx.hasAlertPath,
+  };
+
+  requireValidCrashLoopInstall(plan, {
+    crashLoop: plan.scaling?.crashLoopRollback,
+    otherApps: combinedCtx.otherApps,
+    sharedWithPreviews: combinedCtx.sharedWithPreviews,
+    otherAppRunner: combinedCtx.otherAppRunner,
+    copyKeyMisplaced: combinedCtx.copyKeyMisplaced,
+    hasAlertPath: combinedCtx.hasAlertPath,
+  });
+
+  // Ensure copy-control SSH keypair on `app` (shared with autoscaler, ADR 0042 D2/D4).
+  const ensureKey: (
+    remote: RemoteExec,
+    app: string,
+  ) => Promise<{ publicKey: string; sha256: string } | undefined> =
+    input.host?.ensureCopyKey ??
+    (input.planOnly === true ? readCopyControlKeyOnApp : ensureCopyControlKeyOnApp);
+  const copyKey = await ensureKey(appRemote, plan.app.name);
+  if (copyKey === undefined) {
+    follows(deps, input.later, {
+      plan: "the crash-loop controller's host plans",
+      why: `The crash-loop rollback controller's host plans follow once its copy-control SSH key is on the app's server: \`${input.command}\` makes the key there, then shows each plan and asks for its approval separately.`,
+    });
+    return outcomes;
+  }
+
+  // Install `opscrew-copy-control` v8 (`rollback: true`) on every kept copy server.
+  // Aligns `workers`, `gate`, and `selfStart` with autoscaling so neither controller fights the other.
+  const autoscaleCopies = new Map(controlledCopies(plan).map((c) => [c.name, c.workers]));
+  const planned = Object.entries(planCopiesOf(plan).workers);
+  const providerGate = usesProviderBalancerGate(plan);
+  const webAutoscale =
+    plan.scaling?.autoscale !== undefined && plan.scaling.autoscale.poolMode !== "on-demand";
+
+  for (const { name: copyServer, role } of keptCopies) {
+    const copyRemote = copyRemotes.get(copyServer);
+    if (copyRemote === undefined) continue;
+    const serverWorkers = planned.filter(([, on]) => on.includes(copyServer)).map(([name]) => name);
+    const workers =
+      autoscaleCopies.get(copyServer) ??
+      (role === "worker" && serverWorkers.length > 0 ? serverWorkers : undefined);
+    const memberAddress =
+      providerGate && role === "web" && workers === undefined
+        ? plan.network?.members.find((m) => m.name === copyServer)?.address
+        : undefined;
+    const copyPlan: HostPlan = await settleHostPlan(
+      copyRemote,
+      planCopyControl({
+        app: plan.app.name,
+        enabled: true,
+        publicKey: copyKey.publicKey,
+        rollback: true,
+        ...(workers !== undefined ? { workers } : {}),
+        ...(providerGate && role === "web" && workers === undefined ? { gate: true } : {}),
+        ...(webAutoscale && memberAddress !== undefined
+          ? {
+              selfStart: {
+                proxyAddress: memberAddress,
+                healthCheckPath: requireWebProcess(plan, "crash-loop rollback").healthPath,
+                ...(plan.dns.domain !== undefined && plan.dns.domain !== ""
+                  ? { primaryHost: plan.dns.domain }
+                  : {}),
+                ...(plan.deploy.healthTimeoutSeconds !== undefined
+                  ? { healthTimeoutSeconds: plan.deploy.healthTimeoutSeconds }
+                  : {}),
+              },
+            }
+          : {}),
+        planWorkers: serverWorkers,
+      }),
+      { rootImage },
+    );
+    const copyOutcome = await approveAndApplyHostPlan(deps, {
+      plan: copyPlan,
+      remote: copyRemote,
+      apply,
+      verifyLogin: async () => true,
+      title: `Install copy-control command (with rollback) on server "${copyServer}" for "${plan.app.name}"`,
+      server: `server "${copyServer}"`,
+      planOf: `copy-control on "${copyServer}"`,
+      upToDate: `Copy-control on server "${copyServer}" for "${plan.app.name}" is already up to date.`,
+      command: input.command,
+      phase: input.phase,
+      ...(input.planOnly === true ? { planOnly: true } : {}),
+      secrets: async () => ({}),
+      applying: `Installing copy-control (with rollback) on server "${copyServer}"`,
+    });
+    outcomes.push(copyOutcome);
+  }
+
+  const hostKeys: Record<string, readonly string[]> = {};
+  for (const reach of input.serverReach ?? []) {
+    hostKeys[reach.name] = reach.knownHosts
+      .split(/\r?\n/)
+      .map((line) => line.trim())
+      .filter((line) => line.length > 0);
+  }
+  const desired = desiredCrashLoopOf(plan, { copyKeySha256: copyKey.sha256, hostKeys });
+  const hostPlan = cloudCrashLoopPlan(plan, combinedCtx, {
+    copyKeySha256: copyKey.sha256,
+    hostKeys,
+  });
+  if (hostPlan === undefined || desired === undefined) return outcomes;
+
+  const intro = crashLoopApprovalDetails(plan);
+  const outcome = await approveAndApplyHostPlan(deps, {
+    plan: hostPlan,
+    remote: appRemote,
+    apply,
+    verifyLogin: async () => true,
+    title: `Install multi-server crash-loop auto-rollback controller for "${plan.app.name}"`,
+    server: "the app server",
+    planOf: "the crash-loop rollback controller",
+    upToDate: `The crash-loop rollback controller for "${plan.app.name}" is already up to date.`,
+    ...(intro.length > 0 ? { intro } : {}),
+    command: input.command,
+    phase: input.phase,
+    // ADR 0042 D10 & Amendment point 5: typed `<app>-<env>`, NO `allowDestroy`.
+    confirmPhrase: phrase,
+    ...(input.planOnly === true ? { planOnly: true } : {}),
+    secrets: async () => ({}),
+    applying: `Installing multi-server crash-loop rollback controller for "${plan.app.name}"`,
+  });
+  await keepCrashLoopRecord(deps, {
+    plan,
+    steps: hostPlan.steps,
+    outcome,
+    planOnly: input.planOnly,
+    desired,
+  });
+  outcomes.push(outcome);
+  return outcomes;
 }

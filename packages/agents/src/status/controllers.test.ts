@@ -944,3 +944,67 @@ describe.skipIf(!hasShTools())("controllersCommand in a real shell", () => {
     expect(parsed.controllers[0]?.pause).toBeUndefined();
   });
 });
+
+describe("multi-server crash-loop halfway-stop status (Feature 115, FR-11506)", () => {
+  it("parses rollbackProgress, failedServer, and serverReleases and renders which server failed and each server's release", () => {
+    const stdout = fakeControllersOutput({
+      crashLoopHash: CRASH_HASH,
+      crashLoopState: {
+        armed: false,
+        disarmed: true,
+        disarmedReason: "rollback failed on web2",
+        lastRollbackAt: "2026-12-04T20:15:00Z",
+        rolledBackReleases: [FROM_DIGEST],
+        rollbackProgress: "failed",
+        failedServer: "web2",
+        serverReleases: {
+          app: TO_DIGEST,
+          web2: FROM_DIGEST,
+          worker1: FROM_DIGEST,
+        },
+      },
+      paused: {
+        fromDigest: FROM_DIGEST,
+        toDigest: TO_DIGEST,
+        pausedAt: "2026-12-04T20:15:00Z",
+        reason: "crash-loop-rollback-failed",
+      },
+      actions: [
+        actionLine({
+          time: "2026-12-04T20:15:00Z",
+          action: "rollback-failed",
+          reason: "Rollback stopped on web2; kept out of load.",
+          alertOwner: true,
+        }),
+      ],
+    });
+
+    const parsed = parseControllersOutput(stdout, {
+      nowMs: NOW.getTime(),
+      approvedHashes: { "crash-loop": CRASH_HASH },
+    });
+    const crash = parsed.controllers[0];
+    expect(crash).toMatchObject({
+      controller: "crash-loop",
+      state: "paused",
+      rollbackProgress: "failed",
+      failedServer: "web2",
+      serverReleases: {
+        app: TO_DIGEST,
+        web2: FROM_DIGEST,
+        worker1: FROM_DIGEST,
+      },
+    });
+    expect(crash?.openAlert?.action).toBe("rollback-failed");
+
+    const lines = controllerStatusLines(
+      { controllers: parsed.controllers, syncedAuditCount: 0 },
+      "",
+    ).join("\n");
+    expect(lines).toContain("Rollback stopped halfway on server web2 (kept out of load)");
+    expect(lines).toContain(`app: sha256:${"b".repeat(12)}`);
+    expect(lines).toContain(`web2: sha256:${"a".repeat(12)} (out of load)`);
+    expect(lines).toContain(`worker1: sha256:${"a".repeat(12)}`);
+    expect(lines).toContain("Open alert: rollback-failed");
+  });
+});

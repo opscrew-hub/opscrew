@@ -1071,6 +1071,11 @@ export const DesiredHostSchema = z
      * neither installs, changes nor removes it.
      */
     autoscaleApart: z.boolean().optional(),
+    /**
+     * Multi-server crash-loop rollback has a host plan of its own (after extra servers join the
+     * private network): this plan neither installs, changes nor removes it (Feature 115).
+     */
+    crashLoopApart: z.boolean().optional(),
     /** What a removal of the controller goes by: see {@link PlanCopiesSchema}. */
     planCopies: PlanCopiesSchema.optional(),
     /** A server at home (see {@link HomeModeSchema}), kept in the app's record. */

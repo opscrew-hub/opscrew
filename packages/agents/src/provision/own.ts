@@ -47,6 +47,7 @@ import {
 import {
   APP_SERVER,
   allPublicPortsOf,
+  appCopyServers,
   type DeployPlan,
   gameServerAgentOf,
   linuxGsmOf,
@@ -465,7 +466,8 @@ export async function desiredHost(
   const gameAgentCfg = linuxGsmOf(plan) === undefined ? gameServerAgentOf(plan) : undefined;
   const gameBounds = gameAgentCfg === undefined ? undefined : renderGameAgentBounds(plan);
   const gameBoundsHash = gameAgentCfg === undefined ? undefined : gameAgentBoundsHash(plan);
-  const crashLoop = desiredCrashLoopOf(plan);
+  const multiCopy = appCopyServers(plan).length > 0;
+  const crashLoop = multiCopy ? undefined : desiredCrashLoopOf(plan);
   const first =
     run.target.shares === undefined ? undefined : (run.first ?? (await readFirst(deps)));
   if (plan.mailServer !== undefined) {
@@ -514,7 +516,7 @@ export async function desiredHost(
           },
         }
       : {}),
-    ...(crashLoop !== undefined ? { crashLoop } : {}),
+    ...(multiCopy ? { crashLoopApart: true } : crashLoop !== undefined ? { crashLoop } : {}),
     ...(plan.scaling?.autoscale !== undefined || plan.scaling?.workerAutoscale !== undefined
       ? { autoscaleApart: true }
       : { planCopies: planCopiesOf(plan) }),
@@ -1589,7 +1591,10 @@ export async function applyOwnHostPlan(
       { hint: companionBlocking.map((p) => p.message).join(" ") },
     );
   }
-  if (input.plan.scaling?.crashLoopRollback !== undefined) {
+  if (
+    input.plan.scaling?.crashLoopRollback !== undefined &&
+    appCopyServers(input.plan).length === 0
+  ) {
     await requireDeployWorkflowSupportsCrashLoop(deps.paths.root, input.plan, deps.runner);
     requireValidCrashLoopInstall(
       input.plan,
@@ -1687,12 +1692,14 @@ export async function applyOwnHostPlan(
         : `Setting up "${app}" on ${where} (${changes})`,
     ...(input.shown !== undefined ? { shown: input.shown } : {}),
   });
-  await keepCrashLoopRecord(deps, {
-    plan: input.plan,
-    steps: plan.steps,
-    outcome,
-    planOnly: input.planOnly,
-  });
+  if (appCopyServers(input.plan).length === 0) {
+    await keepCrashLoopRecord(deps, {
+      plan: input.plan,
+      steps: plan.steps,
+      outcome,
+      planOnly: input.planOnly,
+    });
+  }
   // The updater writes there no more: its records are as they stay.
   if (leavingName !== undefined && outcome.applied) await noteLeftName(deps, leavingName);
   if (shares !== undefined && input.planOnly !== true) await recordJoined(deps, plan, outcome);
