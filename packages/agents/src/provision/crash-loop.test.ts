@@ -530,7 +530,7 @@ describe("multi-server crash-loop controller provisioning (Feature 115, T11503)"
     const extraTarget = base.servers?.[0]?.target;
     if (extraTarget === undefined) throw new Error("expected extra server target");
     const network = base.network as NonNullable<DeployPlan["network"]>;
-    const workerIp = network.range.replace(/\.0\/\d+$/, ".3");
+    const workerIp = (network.range ?? "10.200.4.0/24").replace(/\.0\/\d+$/, ".3");
     return DeployPlanSchema.parse({
       ...base,
       app: { ...base.app, servers: ["data"] },

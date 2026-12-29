@@ -155,7 +155,7 @@ NOW_ISO=$(date -u +%Y-%m-%dT%H:%M:%SZ)
 FIN_MS=$(( (NOW_SEC - 30) * 1000 ))
 
 for d in "$APP_DIR" "$WEB2_DIR" "$WORKER1_DIR"; do
-  printf '%s' ${JSON.stringify(appEnv)} > "$d/app.env"
+  printf 'APP_SECRET=container-test-secret\\n' > "$d/app.env"
   printf 'services:\\n  app:\\n    image: x\\n' > "$d/compose.yaml"
   printf 'APP_IMAGE=${CURR}\\n' > "$d/.env"
   printf 'APP_IMAGE=${PREV}\\n' > "$d/.env.previous"
