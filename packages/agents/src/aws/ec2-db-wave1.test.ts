@@ -9,22 +9,33 @@ import type {
   IacApplyResult,
   IacEngine,
   ManagedCloudConnector,
+  ManagedCloudDataTaskRun,
   PlanSummary,
 } from "@opscrew/contracts";
+import { fakeSecret } from "@opscrew/core/testing";
 import {
   type DeployPlan,
   type ProjectFacts,
   type Requirements,
   RequirementsSchema,
 } from "@opscrew/plan-schema";
-import { afterEach, describe, expect, it } from "vitest";
-import { storeManagedValues } from "../provision/managed-values";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { keepDatabasePassword, storeManagedValues } from "../provision/managed-values";
 import { requireEnoughCopyMemory } from "../snapshot/cloud-drill";
-import { createTestPhaseDeps } from "../testing";
+import { restoreSnapshot } from "../snapshot/restore";
+import {
+  createTestPhaseDeps,
+  DATA_TASK_OUTPUTS,
+  fakeRestorableDatabase,
+  managedCloudProject,
+  ScriptedRunner,
+} from "../testing";
 import { readAppValues, writeAppValues } from "../values/record";
+import { AWS_CLOUD } from "./cloud";
 import { runAwsDesign } from "./design";
+import { loadAwsPlugin } from "./loader";
 import { runAwsDestroy, runAwsSnapshotList, runAwsStatus } from "./operations";
-import { awsValueStore } from "./provision";
+import { awsValueStore, grownEc2DbVolumeTexts, runAwsProvision } from "./provision";
 
 const cleanupDirs: string[] = [];
 
@@ -182,7 +193,7 @@ describe("114 Wave 1 — Agent integration & 6-dimension gate (T11404, B1, B6, B
     ).rejects.toThrow(/not supported yet/i);
   });
 
-  it("B8: awsValueStore sets BOTH app_runtime AND app_owner passwords and writes separate release-db secret on provision and rotate", async () => {
+  it("B8 + R3: awsValueStore sets app_owner password always, writes release-db secret only when app.releaseCommand is set", async () => {
     const { deps } = await makeWorkspace();
     const designed = await runAwsDesign(deps, {
       facts: baseFacts,
@@ -191,6 +202,14 @@ describe("114 Wave 1 — Agent integration & 6-dimension gate (T11404, B1, B6, B
       setFlags: ["database.service=ec2-ebs-postgres"],
       allowWorkspaceFallback: true,
     });
+    const planWithRelease: DeployPlan = {
+      ...designed.plan,
+      app: { ...designed.plan.app, releaseCommand: "pnpm db:migrate" },
+    };
+    const planWithoutRelease: DeployPlan = {
+      ...designed.plan,
+      app: { ...designed.plan.app, releaseCommand: undefined },
+    };
 
     const setPwCalls: Array<{ user: string; password: string; instance: string }> = [];
     const secretWrites: Array<{ store: string; name: string; value: string }> = [];
@@ -212,39 +231,40 @@ describe("114 Wave 1 — Agent integration & 6-dimension gate (T11404, B1, B6, B
       database_instance: "ec2-ebs:i-0db1234:vol-0live1234",
     };
     const runtimePw = ["Synthetic", "Runtime", "Pw123"].join("-");
-    const store = awsValueStore(deps, {
-      plan: designed.plan,
-      target: designed.target,
-      connector,
-    });
+    const valuesInput = {
+      names: ["DATABASE_URL"],
+      buildArgs: {},
+      connected: { database: true },
+      changes: async () => ({
+        values: [
+          {
+            name: "DATABASE_URL",
+            value: `postgresql://app_runtime:${runtimePw}@10.0.10.5:5432/app?sslmode=require`,
+          },
+        ],
+        waiting: [],
+        password: {
+          user: "app_runtime",
+          instance: "ec2-ebs:i-0db1234:vol-0live1234",
+          password: runtimePw,
+        },
+      }),
+      keep: async () => undefined,
+      record: async () => undefined,
+    };
 
+    // 1. With app.releaseCommand: sets BOTH app_runtime and app_owner AND writes release-db secret.
     await storeManagedValues(deps, {
-      ...store,
+      ...awsValueStore(deps, {
+        plan: planWithRelease,
+        target: designed.target,
+        connector,
+      }),
       outputs,
       hash: "h".repeat(64),
       action: "aws-secrets-write",
       again: "opscrew provision",
-      values: {
-        names: ["DATABASE_URL"],
-        buildArgs: {},
-        connected: { database: true },
-        changes: async () => ({
-          values: [
-            {
-              name: "DATABASE_URL",
-              value: `postgresql://app_runtime:${runtimePw}@10.0.10.5:5432/app?sslmode=require`,
-            },
-          ],
-          waiting: [],
-          password: {
-            user: "app_runtime",
-            instance: "ec2-ebs:i-0db1234:vol-0live1234",
-            password: runtimePw,
-          },
-        }),
-        keep: async () => undefined,
-        record: async () => undefined,
-      },
+      values: valuesInput,
     });
 
     expect(setPwCalls.map((c) => c.user)).toEqual(["app_runtime", "app_owner"]);
@@ -258,6 +278,38 @@ describe("114 Wave 1 — Agent integration & 6-dimension gate (T11404, B1, B6, B
     const appWrite = secretWrites.find((w) => !w.name.includes("release"));
     expect(appWrite?.value).toContain(`app_runtime:${runtimePw}`);
     expect(appWrite?.value).not.toContain("app_owner");
+
+    // 2. R3: Without app.releaseCommand: still sets app_owner password, writes NO release-db secret.
+    setPwCalls.length = 0;
+    secretWrites.length = 0;
+    const noReleaseStore = awsValueStore(deps, {
+      plan: planWithoutRelease,
+      target: designed.target,
+      connector,
+    });
+    await storeManagedValues(deps, {
+      ...noReleaseStore,
+      outputs,
+      hash: "h".repeat(64),
+      action: "aws-secrets-write",
+      again: "opscrew provision",
+      values: valuesInput,
+    });
+    expect(setPwCalls.map((c) => c.user)).toEqual(["app_runtime", "app_owner"]);
+    expect(secretWrites.some((w) => w.name.includes("release"))).toBe(false);
+
+    // Rotation without releaseCommand also succeeds without writing a release secret.
+    setPwCalls.length = 0;
+    secretWrites.length = 0;
+    await noReleaseStore.syncOwnerLogin?.({
+      instance: "ec2-ebs:i-0db1234:vol-0live1234",
+      runtimePassword: runtimePw,
+      outputs,
+      hash: "h".repeat(64),
+      rotate: true,
+    });
+    expect(setPwCalls.map((c) => c.user)).toEqual(["app_owner"]);
+    expect(secretWrites).toEqual([]);
   });
 
   it("status shows DB instance, EBS volume, and DLM daily snapshots; L5 snapshot list requires known database_instance", async () => {
@@ -378,5 +430,250 @@ describe("114 Wave 1 — Agent integration & 6-dimension gate (T11404, B1, B6, B
         requiredCopyMemoryMb: 384,
       }),
     ).toThrow(/Not enough free memory.*128 MiB free.*384 MiB/i);
+  });
+
+  it("R2: cloud-restore forwards copy id and instance onto job.source so runDataTask receives DATA_COPY_ID and DATA_COPY_INSTANCE", async () => {
+    // Load the real workspace AWS provider plugin before managedCloudProject installs its fake plugin.
+    const { deps: freshDeps } = await makeWorkspace();
+    const awsPlugin = await loadAwsPlugin(freshDeps, { allowWorkspaceFallback: true });
+    const fake = fakeRestorableDatabase({ engine: "postgres" });
+    const copyTaskRuns: ManagedCloudDataTaskRun[] = [];
+    const project = await managedCloudProject("aws", {
+      runner: new ScriptedRunner((command, args) =>
+        command === "git" && args.includes("get-url")
+          ? { exitCode: 0, stdout: "https://github.com/acme/shop.git\n", stderr: "" }
+          : { exitCode: 0, stdout: "", stderr: "" },
+      ),
+      cloud: {
+        ...fake.cloud,
+        runDataTask: async (input) => {
+          if (input.variables.DATA_JOB === "copy" && input.lookOnly !== true) {
+            copyTaskRuns.push(input);
+          }
+          const delegate = fake.cloud.runDataTask;
+          if (delegate === undefined) throw new Error("missing fake runDataTask");
+          return delegate(input);
+        },
+      },
+    });
+    Object.assign(project.engine.outputs, DATA_TASK_OUTPUTS);
+    await keepDatabasePassword(
+      project.deps,
+      "postgres",
+      ["Synthetic", "Restore", "Pw456"].join("-"),
+    );
+
+    const github = { listWorkflowRuns: async () => [] } as unknown as NonNullable<
+      NonNullable<Parameters<typeof restoreSnapshot>[2]>["services"]
+    >["github"];
+    const result = await restoreSnapshot(project.deps, "backup-1", {
+      services: { ...project.services, sleep: async () => undefined, github },
+    });
+    expect(result.id).toBe("backup-1");
+    expect(copyTaskRuns.length).toBeGreaterThanOrEqual(1);
+    const copyVars = copyTaskRuns[0]?.variables;
+    expect(copyVars?.DATA_COPY_ID).toMatch(/^opscrew-.*-restore-/);
+    expect(copyVars?.DATA_COPY_INSTANCE).toBeTruthy();
+
+    // Feed the exact copy task input produced by cloud-restore into the real AWS provider connector
+    // (runEc2DbDataTask) to prove DATA_COPY_ID reaches SSM with `label=opscrew-copy=<id>`.
+    const ssmCommands: string[] = [];
+    const awsConn = awsPlugin.createConnector({
+      env: {
+        AWS_ACCESS_KEY_ID: "TESTACCESSKEY0000001",
+        AWS_SECRET_ACCESS_KEY: fakeSecret("generic-password", "r2-aws-secret"),
+      },
+      fetch: async (_url, init) => {
+        const target = new Headers(init?.headers).get("x-amz-target") ?? "";
+        const body = typeof init?.body === "string" ? init.body : "";
+        if (target === "AmazonSSM.SendCommand") {
+          const parsed = JSON.parse(body) as { Parameters?: { commands?: string[] } };
+          ssmCommands.push(...(parsed.Parameters?.commands ?? []));
+          return new Response(JSON.stringify({ Command: { CommandId: "cmd-r2-test" } }), {
+            status: 200,
+          });
+        }
+        if (target === "AmazonSSM.GetCommandInvocation") {
+          return new Response(
+            JSON.stringify({
+              Status: "Success",
+              ResponseCode: 0,
+              StandardOutputContent:
+                "opscrew-data count of=source tables=1 rows=3\nopscrew-data done tables=1 rows=3\n",
+              StandardErrorContent: "",
+            }),
+            { status: 200 },
+          );
+        }
+        return new Response(
+          `<DescribeVolumesResponse><volumeSet><item><volumeId>vol-0live1234</volumeId><tagSet><item><key>OpsCrewDbEngine</key><value>ec2-ebs-postgres</value></item></tagSet></item></volumeSet></DescribeVolumesResponse>`,
+          { status: 200 },
+        );
+      },
+      redactor: freshDeps.redactor,
+      maxPollAttempts: 3,
+    });
+    const copyRun = copyTaskRuns[0];
+    expect(copyRun).toBeDefined();
+    if (copyRun !== undefined && awsConn.runDataTask !== undefined) {
+      const end = await awsConn.runDataTask({
+        ...copyRun,
+        task: {
+          mode: "ec2-ebs",
+          instance_id: "i-0db1234",
+          volume_id: "vol-0live1234",
+          engine: "postgres",
+          service: "ec2-ebs-postgres",
+        },
+      });
+      expect(end).toEqual({
+        lines: [
+          "opscrew-data count of=source tables=1 rows=3",
+          "opscrew-data done tables=1 rows=3",
+        ],
+      });
+      expect(ssmCommands.join("\n")).toContain(`label=opscrew-copy=${copyVars?.DATA_COPY_ID}`);
+    }
+  });
+
+  it("R4: AWS_CLOUD.snapshotList and AWS_CLOUD.database resolve database_instance with and without an explicit engine", async () => {
+    const { root, deps } = await makeWorkspace();
+    const designed = await runAwsDesign(deps, {
+      facts: baseFacts,
+      requirements: haRequirements,
+      optionId: "aws-production-ha",
+      setFlags: ["database.service=ec2-ebs-postgres"],
+      allowWorkspaceFallback: true,
+    });
+    const infraDir = path.join(root, designed.plan.infra.dir);
+    await mkdir(infraDir, { recursive: true });
+    await writeFile(path.join(infraDir, "terraform.tfstate"), '{"version":4}', "utf8");
+
+    const expectedInstance = "ec2-ebs:i-0db9876:vol-0live9876";
+    // 1. With engine explicitly passed through AWS_CLOUD.database:
+    const engine = makeFakeEngine({ database_instance: expectedInstance });
+    const dbWithEngine = await AWS_CLOUD.database(deps, { plan: designed.plan, engine });
+    expect(dbWithEngine.instance).toBe(expectedInstance);
+
+    // 2. Without passing engine (CLI path): readManagedAddress falls back to chooseEngine + tofu output -json.
+    const cliDeps = await createTestPhaseDeps({
+      root,
+      env: { OPSCREW_TOFU_BIN: process.execPath },
+      runner: new ScriptedRunner((_cmd, args) => {
+        if (args.includes("version")) {
+          return { exitCode: 0, stdout: '{"terraform_version":"1.13.1"}\n', stderr: "" };
+        }
+        if (args.includes("output") && args.includes("-json")) {
+          return {
+            exitCode: 0,
+            stdout: JSON.stringify({
+              database_instance: { value: expectedInstance, type: "string", sensitive: false },
+            }),
+            stderr: "",
+          };
+        }
+        return { exitCode: 0, stdout: "", stderr: "" };
+      }),
+    });
+    const dbFromCli = await AWS_CLOUD.database(cliDeps, { plan: designed.plan });
+    expect(dbFromCli.instance).toBe(expectedInstance);
+  });
+
+  it("R5: growing aws_ebs_volume.db warns after apply that reboot or resize2fs is needed to claim the new space", async () => {
+    const growPlanSummary: Pick<PlanSummary, "changes" | "planJson"> = {
+      changes: [
+        {
+          address: "aws_ebs_volume.db",
+          type: "aws_ebs_volume",
+          name: "db",
+          provider: "aws",
+          action: "update",
+        },
+      ],
+      planJson: {
+        resource_changes: [
+          {
+            address: "aws_ebs_volume.db",
+            type: "aws_ebs_volume",
+            change: { before: { size: 20 }, after: { size: 40 } },
+          },
+        ],
+      },
+    };
+    const warnings = grownEc2DbVolumeTexts(growPlanSummary, {
+      database_instance: "ec2-ebs:i-0db1234:vol-0abcd1234",
+    });
+    expect(warnings).toHaveLength(1);
+    expect(warnings[0]).toMatch(/grew from 20 GiB to 40 GiB/i);
+    expect(warnings[0]).toMatch(/Reboot the database server.*resize2fs/i);
+    expect(warnings[0]).toContain(
+      "sudo resize2fs /dev/disk/by-id/nvme-Amazon_Elastic_Block_Store_vol0abcd1234",
+    );
+
+    // End-to-end through runAwsProvision: reporter.warn receives the post-apply resize2fs guidance.
+    const { deps } = await makeWorkspace();
+    const designed = await runAwsDesign(deps, {
+      facts: baseFacts,
+      requirements: haRequirements,
+      optionId: "aws-production-ha",
+      setFlags: ["database.service=ec2-ebs-postgres"],
+      allowWorkspaceFallback: true,
+    });
+    const warnSpy = vi.spyOn(deps.reporter, "warn");
+    const growEngine: IacEngine = {
+      name: "tofu",
+      init: async () => undefined,
+      validate: async () => ({ valid: true, diagnostics: [] }),
+      plan: async (_dir: string, planFile: string) =>
+        ({
+          planFile,
+          planHash: "b".repeat(64),
+          counts: { create: 0, update: 1, delete: 0, replace: 0 },
+          hasDestroy: false,
+          changes: growPlanSummary.changes,
+          planJson: {
+            planned_values: { root_module: { resources: [] } },
+            configuration: { root_module: { resources: [] } },
+            resource_changes: (growPlanSummary.planJson as { resource_changes: unknown[] })
+              .resource_changes,
+          },
+        }) as unknown as PlanSummary,
+      apply: async () =>
+        ({
+          ok: true,
+          outputs: {
+            app_endpoint: "https://shop.example.com",
+            database_instance: "ec2-ebs:i-0db1234:vol-0abcd1234",
+            database_host: "10.0.10.5",
+            database_port: "5432",
+            database_name: "app",
+            database_user: "app_runtime",
+          },
+          rawOutput: "",
+          durationMs: 10,
+        }) as unknown as IacApplyResult,
+      output: async () => ({
+        database_instance: "ec2-ebs:i-0db1234:vol-0abcd1234",
+      }),
+      stateResources: async () => ["aws_instance.db", "aws_ebs_volume.db"],
+    } as unknown as IacEngine;
+
+    await runAwsProvision(deps, {
+      plan: designed.plan,
+      engine: growEngine,
+      githubRepo: "acme/shop",
+      connector: makeFakeConnector({
+        setDatabasePassword: async () => undefined,
+      }),
+      allowWorkspaceFallback: true,
+    });
+    expect(
+      warnSpy.mock.calls.some(
+        ([msg]) =>
+          typeof msg === "string" &&
+          msg.includes("grew from 20 GiB to 40 GiB") &&
+          msg.includes("resize2fs /dev/disk/by-id/nvme-Amazon_Elastic_Block_Store_vol0abcd1234"),
+      ),
+    ).toBe(true);
   });
 });

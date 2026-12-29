@@ -144,7 +144,7 @@ async function resolveAwsDbInstance(
         return outputs.database_instance;
       }
     }
-    return "";
+    return (await readManagedAddress(deps, plan, ["database_instance"], engine)) ?? "";
   }
   return awsDbIdentifier(plan.app.name, deps.paths.environment);
 }

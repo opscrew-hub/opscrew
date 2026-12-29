@@ -522,7 +522,7 @@ describe("114 Wave 1 — B10 & L1 offline execution of disk mount script against
 });
 
 describe("114 Wave 1 — scripts & connector invariants (B2, B3, B4, B5, B6, B7, B8, L2, L5, L6, L7, L9)", () => {
-  it("B2 + B3 + B4 + B5 + L6: password script uses Python 3 SigV4 (no aws CLI), -e NEW_PW (no value in argv), stdin sh -s for MySQL/MariaDB, truncates .bootstrap, waits for .initialized", () => {
+  it("B2 + B3 + B4 + B5 + L6 + R1: password script uses Python 3 SigV4 (no aws CLI), -e NEW_PW (no value in argv), parses under bash -n, stdin sh -s for MySQL/MariaDB, truncates .bootstrap, waits for .initialized", async () => {
     const pgScript = buildEc2DbPasswordScript({
       region: "us-east-1",
       paramName: "/opscrew-db/shop/prod/password",
@@ -551,6 +551,45 @@ describe("114 Wave 1 — scripts & connector invariants (B2, B3, B4, B5, B6, B7,
     );
     expect(mariaScript).toContain("mariadb --protocol=socket -u root");
     expect(mariaScript).not.toContain("'''%s'''");
+
+    // R1: Default script (with embedded Python IMDSv2+SigV4 SSM fetch, no passwordFetchCmd override)
+    // must parse cleanly under `bash -n` and use `urllib.parse.urlparse`.
+    expect(pgScript).toContain(
+      "import datetime, hashlib, hmac, json, os, sys, urllib.parse, urllib.request",
+    );
+    expect(pgScript).toContain("urllib.parse.urlparse(ssm_url).netloc");
+    expect(pgScript).not.toContain("urllib.request.urlparse");
+    expect(pgScript).toContain('\nPY\n)"');
+    const mysqlScript = buildEc2DbPasswordScript({
+      region: "us-east-1",
+      paramName: "/opscrew-db/shop/prod/password",
+      user: "opscrew",
+      isPostgres: false,
+      isMariaDb: false,
+    });
+    const bashBin = resolveBashBin();
+    const tmp = await mkdtemp(
+      path.join(process.env.OPSCREW_TEST_TMP || os.tmpdir(), "ec2-pw-syntax-"),
+    );
+    try {
+      for (const [label, script] of [
+        ["postgres", pgScript],
+        ["mysql", mysqlScript],
+        ["mariadb", mariaScript],
+      ] as const) {
+        const scriptFile = path.join(tmp, `${label}.sh`);
+        await writeFile(scriptFile, `${script}\n`, "utf8");
+        const posixPath =
+          process.platform === "win32"
+            ? scriptFile
+                .replace(/^([A-Za-z]):/, (_, d: string) => `/${d.toLowerCase()}`)
+                .replace(/\\/g, "/")
+            : scriptFile;
+        await execFileAsync(bashBin, ["-n", posixPath]);
+      }
+    } finally {
+      await rm(tmp, { recursive: true, force: true });
+    }
   });
 
   it("B7 + B8 + L9: data task requires exact copy label (never falls back to live), restores PG as app_owner, and uses exact COUNT(*)", () => {

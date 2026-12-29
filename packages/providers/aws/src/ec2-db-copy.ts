@@ -339,7 +339,7 @@ async function describeInstance(
  * using the EC2 instance's IMDSv2 role credentials — zero AWS CLI required (B2).
  */
 const PYTHON_SSM_GET_PARAMETER = `python3 - "$SSM_REGION" "$SSM_PARAM" <<'PY'
-import datetime, hashlib, hmac, json, os, sys, urllib.request
+import datetime, hashlib, hmac, json, os, sys, urllib.parse, urllib.request
 
 region, param = sys.argv[1], sys.argv[2]
 imds = os.environ.get("EC2_DB_IMDS_URL", "http://169.254.169.254").rstrip("/")
@@ -354,7 +354,7 @@ body = json.dumps({"Name": param, "WithDecryption": True}).encode()
 now = datetime.datetime.now(datetime.timezone.utc)
 amz_date = now.strftime("%Y%m%dT%H%M%SZ")
 date_stamp = now.strftime("%Y%m%d")
-host = urllib.request.urlparse(ssm_url).netloc
+host = urllib.parse.urlparse(ssm_url).netloc
 payload_hash = hashlib.sha256(body).hexdigest()
 target = "AmazonSSM.GetParameter"
 ctype = "application/x-amz-json-1.1"
@@ -434,7 +434,7 @@ export function buildEc2DbPasswordScript(input: {
       : [
           `SSM_REGION=${shellSingleQuote(input.region)}`,
           `SSM_PARAM=${shellSingleQuote(input.paramName)}`,
-          `NEW_PW="$(${PYTHON_SSM_GET_PARAMETER})"`,
+          `NEW_PW="$(${PYTHON_SSM_GET_PARAMETER}\n)"`,
           "export NEW_PW",
           'if [ -z "$NEW_PW" ]; then echo "Failed to read database password from SSM." >&2; exit 1; fi',
         ].join("\n");
