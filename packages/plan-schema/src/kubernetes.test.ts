@@ -294,7 +294,7 @@ describe("KubernetesTargetSchema and DeployPlanSchema Kubernetes rules (FR-11101
   it("refuses every VPS/host-only field on a Kubernetes target", async () => {
     const base = await readArtifact("plan", PLAN_FIXTURE);
     const cases: readonly [string, Record<string, unknown>, string][] = [
-      ["dataEncryption", { dataEncryption: { enabled: true, backing: "file" } }, "dataEncryption"],
+      ["dataEncryption", { dataEncryption: { backing: "file", sizeGb: 10 } }, "dataEncryption"],
       [
         "servers",
         {
@@ -416,11 +416,7 @@ describe("KubernetesTargetSchema and DeployPlanSchema Kubernetes rules (FR-11101
         },
         "adminPorts",
       ],
-      [
-        "gameServer",
-        { gameServer: { agent: { enabled: false, allowedActions: ["status"] } } },
-        "gameServer",
-      ],
+      ["gameServer", { gameServer: { runtime: "docker" } }, "gameServer"],
       [
         "mailServer",
         {
@@ -475,10 +471,14 @@ describe("KubernetesTargetSchema and DeployPlanSchema Kubernetes rules (FR-11101
       const plan = await baseK8sPlan(override);
       const result = DeployPlanSchema.safeParse(plan);
       expect(result.success, `expected ${label} to be refused`).toBe(false);
+      const matching = result.error?.issues.find((i) => i.path.join(".") === expectedPath);
       expect(
-        result.error?.issues.some((i) => i.path.join(".") === expectedPath),
+        matching,
         `expected issue at ${expectedPath} for ${label}, got: ${JSON.stringify(result.error?.issues.map((i) => i.path.join(".")))}`,
-      ).toBe(true);
+      ).toBeDefined();
+      if (label === "scaling.pool") {
+        expect(matching?.message, `label=${label}`).toMatch(/is refused on a Kubernetes target/);
+      }
     }
   });
 });

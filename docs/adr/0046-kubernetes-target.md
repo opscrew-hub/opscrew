@@ -8,8 +8,8 @@
 ## Context
 
 Teams that already run a Kubernetes cluster (Amazon EKS, Google GKE, Azure AKS, DigitalOcean DOKS,
-or k3s) want OpsCrew to deploy and operate their application inside one namespace of the app's own
-with the same safety model OpsCrew enforces everywhere else (Constitution 1.18.0, Principles I, II,
+or k3s) want OpsCrew to deploy and operate their application inside a dedicated namespace with the
+same safety model OpsCrew enforces everywhere else (Constitution 1.18.0, Principles I, II,
 IV, and X). Unlike a cloud VPS or an own Linux server (ADR 0011), OpsCrew must never create,
 upgrade, size, or price cluster nodes, must never request cluster-wide permissions (`ClusterRole`,
 `ClusterRoleBinding`, `cluster-admin`, `system:masters`), and must never install cluster-wide

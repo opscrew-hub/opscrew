@@ -45,12 +45,6 @@ import { credentialsRecordFile } from "./record";
 import { type GrantLogin, replicatorKept } from "./values";
 import type { RotationValues, ValuePair } from "./values-pending";
 
-export {
-  type RotateKubernetesOptions,
-  type RotateKubernetesResult,
-  rotateKubernetesSecrets,
-} from "./kubernetes";
-
 /**
  * About how long the app's switch to the new values takes, which a swap's or a restart's window
  * adds to the service's own seconds (plan, Decisions 2).

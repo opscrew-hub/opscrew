@@ -267,7 +267,10 @@ function targetFor(
     );
   }
   if (provider === "kubernetes") {
-    throw new Error("Kubernetes designs are built by the Kubernetes designer, not VPS planTarget.");
+    throw new OpsCrewError(
+      "INVALID_INPUT",
+      "Kubernetes designs are built by the Kubernetes designer, not VPS planTarget.",
+    );
   }
   return {
     provider,
