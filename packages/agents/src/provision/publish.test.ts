@@ -22,6 +22,7 @@ import {
   testPlan,
 } from "../testing";
 import {
+  chooseDeployBranch,
   DEPLOY_SETUP_BRANCH,
   deploySetupPullRequestBody,
   publishDeploySetup,
@@ -864,5 +865,65 @@ describe("managed-cloud pull request text (061)", () => {
       "pushes it to Azure Container Registry and deploys it on every push to `main`, rolling back to the previous version when the deploy fails or is canceled.",
     );
     expect(azureBody).not.toContain("GitHub Container Registry");
+  });
+});
+
+describe.skipIf(!findExecutable("git"))("chooseDeployBranch UX (#717)", () => {
+  it("uses options.again in stop hints instead of defaulting to `opscrew provision`", async () => {
+    const p = await provisioned();
+    await p.git(p.root, "push", "-q", "origin", "main");
+    const ahead = await p.git(p.root, "commit-tree", "HEAD^{tree}", "-p", "HEAD", "-m", "upstream");
+    await p.git(p.root, "push", "-q", "origin", `${ahead}:refs/heads/main`);
+
+    await expect(
+      chooseDeployBranch(
+        p.deps,
+        gitClient(p.deps),
+        { api: p.github, owner: "acme", repo: "shop", defaultBranch: "main" },
+        p.plan,
+        "provision",
+        { again: "opscrew values set" },
+      ),
+    ).rejects.toMatchObject({
+      code: "PHASE_PRECONDITION",
+      hint: "Run `git pull`, then run `opscrew values set` again.",
+    });
+  });
+
+  it("summarizes multiple stale local deploy-setup branches in one concise line while preserving single-branch wording", async () => {
+    const single = await provisioned();
+    await single.git(single.root, "push", "-q", "origin", "main");
+    await single.git(single.root, "branch", DEPLOY_SETUP_BRANCH);
+
+    const singleChosen = await chooseDeployBranch(
+      single.deps,
+      gitClient(single.deps),
+      { api: single.github, owner: "acme", repo: "shop", defaultBranch: "main" },
+      single.plan,
+    );
+    expect(singleChosen.branch).toBe(`${DEPLOY_SETUP_BRANCH}-2`);
+    const singleInfos = single.deps.reporter.lines.filter((line) => line.level === "info");
+    expect(singleInfos).toHaveLength(1);
+    expect(singleInfos[0]?.message).toBe(
+      `${DEPLOY_SETUP_BRANCH} is only in this clone, from an earlier run, and you are not on it, so OpsCrew leaves it alone.`,
+    );
+
+    const multi = await provisioned();
+    await multi.git(multi.root, "push", "-q", "origin", "main");
+    for (const suffix of ["", "-2", "-3", "-4", "-5"]) {
+      await multi.git(multi.root, "branch", `${DEPLOY_SETUP_BRANCH}${suffix}`);
+    }
+
+    const multiChosen = await chooseDeployBranch(
+      multi.deps,
+      gitClient(multi.deps),
+      { api: multi.github, owner: "acme", repo: "shop", defaultBranch: "main" },
+      multi.plan,
+    );
+    expect(multiChosen.branch).toBe(`${DEPLOY_SETUP_BRANCH}-6`);
+    const multiInfos = multi.deps.reporter.lines.filter((line) => line.level === "info");
+    expect(multiInfos).toHaveLength(1);
+    expect(multiInfos[0]?.message).toContain("5 local branches from earlier runs");
+    expect(multiInfos[0]?.message).toContain(DEPLOY_SETUP_BRANCH);
   });
 });

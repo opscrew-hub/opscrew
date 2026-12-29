@@ -12,6 +12,7 @@ import {
   auditText,
   CANCEL,
   GIT,
+  git,
   projectContext,
   run,
   ScriptedPrompts,
@@ -464,5 +465,62 @@ describe.skipIf(!GIT)("opscrew values", () => {
       2,
     );
     expect(prompts.calls).toEqual([]);
+  });
+
+  describe("git base-branch UX (#717)", () => {
+    /** Pushes `main` to `p.bare` and adds one upstream commit so local `main` is behind `origin/main`. */
+    async function putMainBehindOrigin(p: DeployProject): Promise<void> {
+      await git(p.env, p.root, "push", "-q", "origin", "main");
+      const ahead = await git(
+        p.env,
+        p.root,
+        "commit-tree",
+        "HEAD^{tree}",
+        "-p",
+        "HEAD",
+        "-m",
+        "upstream",
+      );
+      await git(p.env, p.root, "push", "-q", "origin", `${ahead}:refs/heads/main`);
+    }
+
+    it("updates an already-declared variable even when local main is behind origin/main, without opening a PR", async () => {
+      const p = await setup();
+      await putMainBehindOrigin(p);
+      const c = context(p, { stdin: `${NEW_KEY}\n` });
+
+      expect(await run(c.ctx, "values", "set", "STRIPE_SECRET_KEY"), c.ctx.errors).toBe(0);
+      expect(c.github.secrets.get("OPSCREW_APP_ENV")).toBe(
+        `SESSION_SECRET=${SESSION}\nSTRIPE_SECRET_KEY=${NEW_KEY}\n`,
+      );
+      expect(c.github.pulls).toEqual([]);
+      expect(c.ctx.output).not.toContain("Pull request:");
+    });
+
+    it("stops before prompting for a brand-new variable when local main is behind origin/main, with an `opscrew values set` hint", async () => {
+      const p = await setup();
+      await putMainBehindOrigin(p);
+      const prompts = new ScriptedPrompts([]);
+      const c = context(p, { prompts });
+
+      expect(await run(c.ctx, "values", "set", "NEW_API_KEY")).toBe(1);
+      expect(prompts.calls).toEqual([]);
+      expect(c.ctx.errors).toContain("This clone's main is behind GitHub");
+      expect(c.ctx.errors).toContain("Run `git pull`, then run `opscrew values set` again.");
+      expect(c.ctx.errors).not.toContain("opscrew provision");
+      expect(c.github.secrets.size).toBe(0);
+    });
+
+    it("gives an `opscrew values unset` hint when unsetting a declared variable with local main behind origin/main", async () => {
+      const p = await setup();
+      await putMainBehindOrigin(p);
+      const c = context(p);
+
+      expect(await run(c.ctx, "values", "unset", "STRIPE_SECRET_KEY")).toBe(1);
+      expect(c.ctx.errors).toContain("This clone's main is behind GitHub");
+      expect(c.ctx.errors).toContain("Run `git pull`, then run `opscrew values unset` again.");
+      expect(c.ctx.errors).not.toContain("opscrew provision");
+      expect(c.github.secrets.size).toBe(0);
+    });
   });
 });

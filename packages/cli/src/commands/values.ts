@@ -255,6 +255,7 @@ async function change(
     if (flags.planOnly === true) ctx.report?.markPlanOnly();
     return;
   }
+  const unsetNames = command === "unset" ? names : [];
   const services = servicesOf(ctx).provision ?? {};
   // Every check that needs no value runs before one is asked for or read.
   const checked = await checkValueChange(
@@ -262,14 +263,19 @@ async function change(
     plan,
     {
       set: setNames,
-      unset: command === "unset" ? names : [],
+      unset: unsetNames,
       ...(flags.plain === true ? { plain: true } : {}),
       ...(flags.redeploy === true ? { redeploy: true } : {}),
     },
     services,
   );
+  // Updating an already-declared variable changes no git-tracked file; only adding or removing a
+  // plan entry needs a deploy branch and pull/merge request (#717).
+  const planWillChange =
+    setNames.some((item) => !plan.app.env.some((variable) => variable.name === item)) ||
+    unsetNames.some((item) => plan.app.env.some((variable) => variable.name === item));
   const [one] = setNames;
-  const values =
+  const readValues = async () =>
     fromFile ??
     (one === undefined ? {} : { [one]: await inputValueOf(ctx, one, flags, name, again) });
   const git = await requireGitRepo(deps);
@@ -277,15 +283,16 @@ async function change(
     const setup = await setupGitPlatform(deps, plan, {
       ...(services.gitPlatform !== undefined ? { client: services.gitPlatform } : {}),
     });
+    const values = await readValues();
     const changed = await runApprovalPlanOnly(ctx, flags.planOnly, () =>
       changePlatformAppValues(deps, plan, checked, values, setup),
     );
-    if (changed === undefined) return;
+    if (changed === undefined || !changed.planChanged) return;
     const published = await publishPlatformDeployment(deps, {
       git,
       setup,
       plan: changed.plan,
-      files: changed.planChanged ? [toPosixRelative(deps.paths.root, deps.paths.files.plan)] : [],
+      files: [toPosixRelative(deps.paths.root, deps.paths.files.plan)],
       push: true,
       secretsStored: true,
       phase: "provision",
@@ -296,16 +303,20 @@ async function change(
     return;
   }
   const github = await setupGitHub(deps, git, services);
-  const branch = await chooseDeployBranch(deps, git, github, plan);
+  // Check git freshness before prompting for a secret when opscrew/plan.yaml will change (#717).
+  const branch = planWillChange
+    ? await chooseDeployBranch(deps, git, github, plan, "provision", { again })
+    : undefined;
+  const values = await readValues();
   const changed = await runApprovalPlanOnly(ctx, flags.planOnly, () =>
     changeAppValues(deps, plan, checked, values, github),
   );
-  if (changed === undefined) return;
+  if (changed === undefined || !changed.planChanged) return;
   const published = await publishDeploySetup(deps, {
     git,
     github,
     plan: changed.plan,
-    paths: changed.planChanged ? [toPosixRelative(deps.paths.root, deps.paths.files.plan)] : [],
+    paths: [toPosixRelative(deps.paths.root, deps.paths.files.plan)],
     push: true,
     branch,
   });
