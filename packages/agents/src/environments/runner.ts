@@ -1,6 +1,7 @@
 import { canonicalJson, listText, OpsCrewError, type ProjectPaths } from "@opscrew/core";
 import {
   type DeployPlan,
+  DeployPlanSchema,
   type DeployProvider,
   EnvironmentSchema,
   isCloudProvider,
@@ -196,5 +197,14 @@ export async function withRunner(
   const { runner: _runner, runnerHost: _host, build: _build, ...rest } = current ?? {};
   const environment = EnvironmentSchema.parse({ ...rest, ...choice });
   if (current !== undefined && canonicalJson(current) === canonicalJson(environment)) return plan;
-  return { ...plan, environment };
+  const parsed = DeployPlanSchema.safeParse({ ...plan, environment });
+  if (!parsed.success) {
+    const first = parsed.error.issues[0];
+    const field = first && first.path.length > 0 ? `${first.path.join(".")} ` : "";
+    throw new OpsCrewError(
+      "INVALID_INPUT",
+      `${field}${first?.message ?? "Invalid runner setting."} Nothing was changed.`,
+    );
+  }
+  return parsed.data;
 }

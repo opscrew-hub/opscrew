@@ -204,6 +204,7 @@ import { poolRemovalStepScripts } from "./pool-removal";
 import { postgresColdFenceScripts } from "./postgres-cold-fence";
 import { PINNED_IMAGE_RE } from "./privilege";
 import { networkSshRule, PublicSshFieldsSchema, publicSshRules } from "./public-ssh";
+import { runnerSopsScripts } from "./runner-sops";
 import { runnerUnitText } from "./runner-unit";
 import {
   SERVER_FIREWALL_FUNCTIONS,
@@ -6322,6 +6323,7 @@ const LOGIN_STEPS: ReadonlySet<HostStepId> = new Set([
   "tunnel-connector",
   "github-runner",
   "platform-runner",
+  "runner-sops",
   "check-key",
   "unlock-key",
   "previews",
@@ -6406,6 +6408,8 @@ export function stepScripts(plan: HostPlan, step: HostStep): StepScripts {
       return platformRunnerScripts(plan, step);
     case "github-runner":
       return runnerScripts(plan, step);
+    case "runner-sops":
+      return runnerSopsScripts(plan, step);
     case "edge":
       return edgeScripts(plan, step);
     case "tunnel-connector":

@@ -8,6 +8,7 @@ import { posix } from "node:path";
 import { listText, OpsCrewError, sha256Hex } from "@opscrew/core";
 import { gitPlatformWording } from "@opscrew/git-platforms";
 import {
+  composeEnvironmentNames,
   DEPLOY_SECRETS,
   deploySecretName,
   deploySecretNamesFor,
@@ -68,6 +69,7 @@ import { writePlanIfChanged } from "../shared/plan-file";
 import { mayGoBack, releaseText, runningRelease } from "../shared/running-release";
 import { type DatedRepository, keptSecretDate, readSecretDates } from "../shared/secret-dates";
 import { hasDeployment } from "../shared/server-address";
+import { type EncryptedEnvNames, readEncryptedEnvNames } from "../shared/values-file";
 import { bucketKeyVariable, type RecordedValues, readAppValues, writeAppValues } from "./record";
 
 /** What `opscrew values set` or `unset` changes, by name: no value is read yet. */
@@ -116,6 +118,13 @@ const refuse = (message: string, hint?: string) =>
   new OpsCrewError("INVALID_INPUT", nothing(message), hint ? { hint } : {});
 const stop = (message: string, hint: string) =>
   new OpsCrewError("PHASE_PRECONDITION", nothing(message), { hint });
+
+/** What `opscrew values list` says of an environment that decrypts `environment.encryptedEnvFile` on its runner (FR-11610, FR-11611). */
+export function encryptedValuesNote(plan: DeployPlan): string | undefined {
+  const file = plan.environment?.encryptedEnvFile;
+  if (file === undefined) return undefined;
+  return `Values in ${file} stay encrypted on the Git host and are decrypted on the runner at deploy time; change them with \`sops edit ${file}\`. OpsCrew's own values (such as a database's password) still live in the Git host's secrets.`;
+}
 
 /** What `opscrew values list` says of an app a cloud runs, whose values are there; else nothing. */
 export function cloudValuesNote(plan: DeployPlan, flags: string): string | undefined {
@@ -212,6 +221,19 @@ export async function checkValueChange(
   }
   const read = new Set(deploySecretNamesFor(plan));
   const filled = serviceFilledNames(plan);
+  const composeReserved = new Set(composeEnvironmentNames(plan));
+  const encryptedEnv = await readEncryptedEnvNames(deps, plan, "Nothing was changed.");
+  if (encryptedEnv !== undefined) {
+    const reservedInEncrypted = [...composeReserved]
+      .filter((name) => encryptedEnv.names.has(name))
+      .sort();
+    if (reservedInEncrypted.length > 0) {
+      throw refuse(
+        `Both ${encryptedEnv.file} and OpsCrew's generated compose.yaml define ${listText(reservedInEncrypted)}, so OpsCrew's setting would silently override ${encryptedEnv.file}.`,
+        `Remove ${listText(reservedInEncrypted)} from ${encryptedEnv.file} with \`sops edit ${encryptedEnv.file}\`.`,
+      );
+    }
+  }
   for (const name of [...names.set, ...names.unset]) {
     if (!EnvVarNameSchema.safeParse(name).success) {
       throw refuse(
@@ -220,6 +242,12 @@ export async function checkValueChange(
       );
     }
     const variable = variableOf(plan, name);
+    if (encryptedEnv?.names.has(name) && !isBuildValue(variable ?? { name })) {
+      throw refuse(
+        `${name} comes from ${encryptedEnv.file}, which the runner decrypts at deploy time, so \`opscrew values\` doesn't change it.`,
+        `Change ${name} in ${encryptedEnv.file} with \`sops edit ${encryptedEnv.file}\` and push the change.`,
+      );
+    }
     if (variable?.source === "generated") {
       throw refuse(
         `OpsCrew generates ${name}, a random secret it keeps, so it has no value of yours to set.`,
@@ -884,6 +912,8 @@ export interface AppValueRow {
    * or server addresses).
    */
   value?: string;
+  /** Encrypted dotenv file that provides this variable at deploy time (FR-11610); never holds a value. */
+  encryptedFile?: string;
 }
 
 /**
@@ -905,7 +935,11 @@ export function formatPlainAppValue(value: string): string {
  * includes the recorded value ONLY for user-sourced non-secret (`secret: false`, `source: "user"`)
  * variables; secret, generated, and derived values are never returned.
  */
-export function appValueRows(plan: DeployPlan, record?: RecordedValues): AppValueRow[] {
+export function appValueRows(
+  plan: DeployPlan,
+  record?: RecordedValues,
+  encryptedEnv?: EncryptedEnvNames,
+): AppValueRow[] {
   const recordedValue = (name: string): string | undefined => {
     if (record === undefined) return undefined;
     if (Object.hasOwn(record.app, name)) return record.app[name];
@@ -917,6 +951,15 @@ export function appValueRows(plan: DeployPlan, record?: RecordedValues): AppValu
     secret: boolean;
     source: "user" | "generated" | "derived";
   }): AppValueRow => {
+    const variable = variableOf(plan, base.name);
+    if (
+      encryptedEnv !== undefined &&
+      base.source === "user" &&
+      !isBuildValue(variable ?? { name: base.name }) &&
+      encryptedEnv.names.has(base.name)
+    ) {
+      return { ...base, set: true, encryptedFile: encryptedEnv.file };
+    }
     if (record === undefined || bucketKeyVariable(plan, base.name)) return base;
     const raw = recordedValue(base.name);
     const isSet = raw !== undefined;

@@ -398,7 +398,10 @@ export function renderGitLabPipeline(plan: DeployPlan, ctx: RuntimeContext): Ren
   const rollbackJob: Record<string, unknown> = {
     stage: "deploy",
     ...sshMachine,
-    variables: rollbackTimeouts,
+    variables:
+      plan.environment?.encryptedEnvFile === undefined
+        ? rollbackTimeouts
+        : { ...rollbackTimeouts, GIT_DEPTH: "0" },
     resource_group: `opscrew-${app}`,
     environment: {
       name: envName,

@@ -85,6 +85,12 @@ import {
 } from "./deployed-line";
 import { edgeCheckStep } from "./edge-check";
 import {
+  decryptEncryptedEnvLines,
+  encryptedEnvCheckoutWith,
+  encryptedEnvNamesWriteCommand,
+  encryptedEnvStepEnv,
+} from "./encrypted-env";
+import {
   APP_ENV_FILE,
   appEnvFiles,
   copyServerEnvFiles,
@@ -117,7 +123,12 @@ import {
   PORTAINER_DEPLOY_SECRETS_NEW,
   renderPortainerWorkflow,
 } from "./portainer";
-import { publicSshClosed, serverDeploySecrets, storageVolumeCheck } from "./servers";
+import {
+  copyServerEnvSecrets,
+  publicSshClosed,
+  serverDeploySecrets,
+  storageVolumeCheck,
+} from "./servers";
 import {
   appFlag,
   block,
@@ -804,12 +815,20 @@ function releaseDbEnvPreflightStep(plan: DeployPlan): string[] {
  * variable of the same name), never in a command line or the log; `dir` is the app's folder.
  * `app.env` keeps the one it replaces for the rollback ({@link appEnvWrite}).
  */
-function envFileWrites(envFiles: readonly EnvFile[], dir: string, on: On): string[] {
-  return envFiles.map((env) => {
+function envFileWrites(
+  envFiles: readonly EnvFile[],
+  dir: string,
+  on: On,
+  plan?: DeployPlan,
+): string[] {
+  return envFiles.flatMap((env) => {
     const value = env.required ? `"\${${env.secret}}"` : `"\${${env.secret}:-}"`;
     const write =
       env.file === APP_ENV_FILE.file ? appEnvWrite(dir) : `umask 077 && cat > ${dir}/${env.file}`;
-    return `    printf '%s\\n' ${value} | ${on(write)}`;
+    const line = `    printf '%s\\n' ${value} | ${on(write)}`;
+    if (env.file !== APP_ENV_FILE.file || plan === undefined) return [line];
+    const names = encryptedEnvNamesWriteCommand(plan, dir, on);
+    return names === undefined ? [line] : [line, `    ${names}`];
   });
 }
 
@@ -825,8 +844,8 @@ const THIS_RUN = '"$GITHUB_RUN_ID.${GITHUB_RUN_ATTEMPT:-1}"';
  * ({@link keepValues}). When this or a later step fails before the start, the rollback step puts
  * them back ({@link valuesBackBeforeStart}); the switch there removes them ({@link VALUES_BEFORE}).
  */
-function keepValuesLine(dir: string, on: On): string {
-  return `    printf '%s\\n' ${THIS_RUN} | ${on(keepValues(dir))}`;
+function keepValuesLine(dir: string, on: On, plan?: DeployPlan): string {
+  return `    printf '%s\\n' ${THIS_RUN} | ${on(keepValues(dir, plan))}`;
 }
 
 /** The `id` of the upload, the step that keeps the values on the app's machine. */
@@ -1530,9 +1549,14 @@ function sshDeploy(plan: DeployPlan, ctx: RuntimeContext, upload: Upload): Deplo
     ...hostEnv,
     ...upload.env,
     ...(upload.held ? [modeEnv(plan), ...valuesOnlyEnv(plan)] : []),
+    ...encryptedEnvStepEnv(plan, { hasMode: upload.held, modeLine: modeEnv(plan) }),
     "  run: |",
     "    set -euo pipefail",
     ...releaseDbEnvCheck(plan),
+    ...decryptEncryptedEnvLines(plan, {
+      baseVar: DEPLOY_SECRETS.appEnv,
+      rollback: { kind: "tag" },
+    }).map((line) => `    ${line}`),
     sshOpts,
     ...(upload.held
       ? [
@@ -1544,8 +1568,8 @@ function sshDeploy(plan: DeployPlan, ctx: RuntimeContext, upload: Upload): Deplo
     `    ${OVER_SSH(`mkdir -p ${dir}`)}`,
     ...composeTakeOver(plan, dir, OVER_SSH).map((line) => `    ${line}`),
     `    scp -r "\${ssh_opts[@]}" ${upload.files.join(" ")} "deploy@\${HOST}:${dir}/"`,
-    ...(linuxGsmOf(plan) === undefined ? [keepValuesLine(dir, OVER_SSH)] : []),
-    ...envFileWrites(upload.envFiles, dir, OVER_SSH),
+    ...(linuxGsmOf(plan) === undefined ? [keepValuesLine(dir, OVER_SSH, plan)] : []),
+    ...envFileWrites(upload.envFiles, dir, OVER_SSH, plan),
     ...(upload.serverAgent === "on" ? agentUploadLines(dir, OVER_SSH, plan) : []),
     ...gameAgentUploadLines(plan, dir, OVER_SSH),
     ...maskFileWrite(plan, APP_SERVER, appEnvFiles(plan), dir, OVER_SSH).map(
@@ -2116,6 +2140,7 @@ function extraServerSteps(
           : isCopy
             ? [`    IMAGE: ${imageOutput(plan, "image")}`]
             : []),
+        ...(isCopy ? encryptedEnvStepEnv(plan, { hasMode: release, modeLine: modeEnv(plan) }) : []),
         "  run: |",
         "    set -euo pipefail",
         // The server's shell reads the arguments again: only checked words reach it.
@@ -2133,6 +2158,12 @@ function extraServerSteps(
           : isCopy
             ? block(CHECK_IMAGE, 4)
             : []),
+        ...(isCopy
+          ? decryptEncryptedEnvLines(plan, {
+              baseVar: copyServerEnvSecrets(server.name).appEnv,
+              rollback: { kind: "tag" },
+            }).map((line) => `    ${line}`)
+          : []),
         `    ssh_opts=(-i ${serversFile("key")} -o UserKnownHostsFile=${serversFile("known_hosts")} -F ${serversFile("config")} ${SSH_OPTS_BASE}${portOption(port)})`,
         // The storage server's volume first: nothing changes there without it.
         ...(storage.length === 0
@@ -2145,8 +2176,8 @@ function extraServerSteps(
           : [
               `    scp -r "\${ssh_opts[@]}" ${folders.join(" ")} "deploy@\${HOST}:${dir}/services/"`,
             ]),
-        ...(isCopy ? [keepValuesLine(dir, OVER_SSH)] : []),
-        ...envFileWrites(envFiles, dir, OVER_SSH),
+        ...(isCopy ? [keepValuesLine(dir, OVER_SSH, plan)] : []),
+        ...envFileWrites(envFiles, dir, OVER_SSH, isCopy ? plan : undefined),
         ...mask.map((line) => `    ${line}`),
         ...snapshotUpload(plan, server.name, dir, OVER_SSH),
         release
@@ -2253,19 +2284,28 @@ function copyPrepullSteps(
       "  env:",
       `    HOST: ${extraServerHost(plan, server)}`,
       ...envFileEnv(plan, envFiles),
+      ...(hasServices
+        ? []
+        : encryptedEnvStepEnv(plan, { hasMode: false, modeLine: modeEnv(plan) })),
       `    IMAGE: ${imageOutput(plan, "image")}`,
       "    REGISTRY_TOKEN: ${{ secrets.GITHUB_TOKEN }}",
       "  run: |",
       "    set -euo pipefail",
       ...block(CHECK_IMAGE, 4),
+      ...(hasServices
+        ? []
+        : decryptEncryptedEnvLines(plan, {
+            baseVar: copyServerEnvSecrets(name).appEnv,
+            rollback: { kind: "tag" },
+          }).map((line) => `    ${line}`)),
       `    ssh_opts=(-i ${serversFile("key")} -o UserKnownHostsFile=${serversFile("known_hosts")} -F ${serversFile("config")} ${SSH_OPTS_BASE}${portOption(port)})`,
       ...(hasServices
         ? []
         : [
             `    ${OVER_SSH(`mkdir -p ${dir}`)}`,
             `    scp "\${ssh_opts[@]}" ${serverComposePath(plan, name)} "deploy@\${HOST}:${dir}/compose.yaml"`,
-            keepValuesLine(dir, OVER_SSH),
-            ...envFileWrites(envFiles, dir, OVER_SSH),
+            keepValuesLine(dir, OVER_SSH, plan),
+            ...envFileWrites(envFiles, dir, OVER_SSH, plan),
             ...mask.map((line) => `    ${line}`),
           ]),
       `    printf '%s\\n' "$REGISTRY_TOKEN" | ssh "\${ssh_opts[@]}" "deploy@\${HOST}" "DOCKER_CONFIG=${dockerConfig(plan)} docker login ghcr.io -u '\${GITHUB_ACTOR}' --password-stdin"`,
@@ -2489,6 +2529,7 @@ function localDeploy(plan: DeployPlan, upload: Upload): Deploy {
     "  env:",
     ...upload.env,
     ...(upload.held ? [modeEnv(plan), ...valuesOnlyEnv(plan)] : []),
+    ...encryptedEnvStepEnv(plan, { hasMode: upload.held, modeLine: modeEnv(plan) }),
     "  run: |",
     "    set -euo pipefail",
     ...(local
@@ -2500,6 +2541,10 @@ function localDeploy(plan: DeployPlan, upload: Upload): Deploy {
         ]
       : []),
     ...releaseDbEnvCheck(plan),
+    ...decryptEncryptedEnvLines(plan, {
+      baseVar: DEPLOY_SECRETS.appEnv,
+      rollback: { kind: "tag" },
+    }).map((line) => `    ${line}`),
     dir,
     ...(upload.held
       ? [
@@ -2511,8 +2556,8 @@ function localDeploy(plan: DeployPlan, upload: Upload): Deploy {
     '    mkdir -p "$dir"',
     ...composeTakeOver(plan, '"$dir"', HERE).map((line) => `    ${line}`),
     `    cp -r ${upload.files.join(" ")} "$dir"/`,
-    ...(linuxGsmOf(plan) === undefined ? [keepValuesLine('"$dir"', HERE)] : []),
-    ...envFileWrites(upload.envFiles, '"$dir"', HERE),
+    ...(linuxGsmOf(plan) === undefined ? [keepValuesLine('"$dir"', HERE, plan)] : []),
+    ...envFileWrites(upload.envFiles, '"$dir"', HERE, plan),
     ...(upload.serverAgent === "on" ? agentUploadLines('"$dir"', HERE, plan) : []),
     ...gameAgentUploadLines(plan, '"$dir"', HERE),
     ...maskFileWrite(plan, APP_SERVER, appEnvFiles(plan), '"$dir"', HERE).map(
@@ -2875,7 +2920,9 @@ function renderVpsFiles(
       : []),
     `- uses: ${ACTIONS.checkout}`,
     // A self-hosted runner keeps its workspace: the job's token stays out of its git settings.
-    ...(selfHosted(plan) ? ["  with:", "    persist-credentials: false"] : []),
+    ...(selfHosted(plan)
+      ? ["  with:", "    persist-credentials: false", ...encryptedEnvCheckoutWith(plan)]
+      : []),
     ...edgeCheckStep(plan, edgeFiles),
     ...(early
       ? [...releaseDbEnvPreflightStep(plan), ...connect, ...outgoingStep(plan, reach)]
@@ -2932,6 +2979,9 @@ function renderVpsFiles(
   const reads = [
     ...buildReads(plan, ctx),
     ...uploadReads(plan, upload.files, ctx.serverAgent),
+    ...(plan.environment?.encryptedEnvFile === undefined
+      ? []
+      : [plan.environment.encryptedEnvFile]),
     ...(plan.servers ?? []).map((server) => serverComposePath(plan, server.name)),
     ...(moved.files.length > 0 ? [inFolder(stepsFolder)] : []),
   ];
@@ -3154,9 +3204,13 @@ function gameLoginStep(plan: DeployPlan, reach: Reach): string[] {
     ...envFileEnv(plan, [APP_ENV_FILE]),
     "  run: |",
     "    set -euo pipefail",
+    ...decryptEncryptedEnvLines(plan, {
+      baseVar: DEPLOY_SECRETS.appEnv,
+      rollback: { kind: "none" },
+    }).map((line) => `    ${line}`),
     ...reach.prelude,
     `    ${on(`mkdir -p ${dir}`)}`,
-    ...envFileWrites([APP_ENV_FILE], dir, on),
+    ...envFileWrites([APP_ENV_FILE], dir, on, plan),
     ...maskFileWrite(plan, APP_SERVER, [APP_ENV_FILE], dir, on).map((line) => `    ${line}`),
   ];
 }

@@ -44,6 +44,7 @@ import {
 import { CostEstimateSchema, CostItemSchema } from "./design";
 import { EDGES, type EdgeProviderId, SEPARATE_EDGE_PROVIDER_IDS } from "./edges";
 import { ELIXIR_BUILD_FIELDS, elixirBuildIssues } from "./elixir-runtime";
+import { checkEncryptedEnvFile, EncryptedEnvFileSchema } from "./encrypted-env";
 import {
   CLOUD_TARGET_PROVIDER_IDS,
   type CloudProvider,
@@ -1060,6 +1061,11 @@ export const EnvironmentSchema = z.strictObject({
   secrets: z.enum(["environment", "prefixed"]).optional(),
   /** Set for a preview environment only: its previews' bounds, base name and seed. */
   previews: PreviewsSchema.optional(),
+  /**
+   * Repo-relative path to a SOPS-encrypted dotenv file decrypted on the environment's own runner
+   * (`server` or `host`) during deploy (feature 116, FR-11607). Never used on hosted runners.
+   */
+  encryptedEnvFile: EncryptedEnvFileSchema.optional(),
 });
 
 /**
@@ -3877,6 +3883,7 @@ const DeployPlanObjectSchema = DeployPlanFieldsSchema.superRefine((plan, ctx) =>
   checkCompanions(plan, ctx);
   checkAdminPorts(plan, ctx);
   if (environment !== undefined) checkEnvironment(environment, plan, ctx);
+  checkEncryptedEnvFile(plan, ctx);
   if (environment?.previews !== undefined) {
     checkPreviews(environment, environment.previews, plan, ctx);
   }
