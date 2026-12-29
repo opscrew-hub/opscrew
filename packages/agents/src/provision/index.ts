@@ -45,6 +45,25 @@ export {
   usesDirectPlatformSecrets,
 } from "./git-platform";
 export { type MoveInProgress, moveInProgress, requireNoMoveInProgress } from "./guard";
+export {
+  type BuiltK8sSecrets,
+  buildK8sSecrets,
+  describeK8sPlan,
+  ensureK8sValueKey,
+  type KubernetesDeploymentRecord,
+  KubernetesDeploymentRecordSchema,
+  type KubernetesServices,
+  k8sPlanFile,
+  k8sValueKeyFile,
+  kubernetesRecordFile,
+  provisionKubernetes,
+  type ResolvedK8sClient,
+  readKubernetesRecord,
+  readSavedK8sPlan,
+  resolveK8sClient,
+  saveK8sPlan,
+  writeKubernetesRecord,
+} from "./kubernetes";
 export { type GiveUpServerOptions, giveUpExtraServer } from "./lost-extra";
 export { remakesLostServer } from "./lost-guard";
 export {

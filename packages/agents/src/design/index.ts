@@ -3,6 +3,24 @@ export { backupsOnOrderPage, orderPageBackupsText } from "./backups";
 export { convertMoney, costFor, EXCHANGE_RATE_NOTE, priceLabel } from "./cost";
 export { CICD_SET_FIELDS } from "./git-host";
 export { JS_SET_FIELDS } from "./js-runtime";
+export {
+  buildKubernetesOption,
+  isKubernetesPlan,
+  KUBERNETES_ETCD_ENCRYPTION_NOTE,
+  KUBERNETES_HPA_METRICS_NOTE,
+  KUBERNETES_MIN_VERSION,
+  KUBERNETES_OPTION_ID,
+  KUBERNETES_PRICE_NOTE,
+  KUBERNETES_SERVER_TYPE,
+  type KubernetesOptionInput,
+  kubernetesBootstrapRbacPath,
+  kubernetesDisclosureLines,
+  kubernetesIngressNote,
+  kubernetesRbacScopeNote,
+  kubernetesTokenExpiryNote,
+  renderKubernetesBootstrapFile,
+  writeKubernetesBootstrapRbac,
+} from "./kubernetes";
 export { type BuildDesignOptionsInput, buildDesignOptions } from "./options";
 export { OWN_SERVER_BACKUPS_NOTE, OWN_SERVER_LOCATION } from "./own";
 export { PHP_SET_FIELDS } from "./php-runtime";

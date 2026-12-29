@@ -49,6 +49,7 @@ import type { TypedApproval } from "../shared/host-plan";
 import type { ProviderBackupsApis } from "../shared/provider-backups";
 import type { PublicAddressLookup } from "../shared/public-dns";
 import type { OtherAppsServices } from "../shares/guard";
+import type { KubernetesServices } from "./kubernetes";
 import type { LoadBalancerHttpsProbeInput } from "./load-balancer";
 import type { LoginsSnapshot } from "./postgres-logins";
 import type { PostgresRebuildSummary } from "./postgres-rebuild";
@@ -337,6 +338,8 @@ export interface ProvisionServices {
   runnerMachine?: RunnerHostServices;
   /** Opens the on-demand pool with this id at its provider (tests; default the provider's calls). */
   serverPool?: (poolId: string) => ServerPoolApi;
+  /** Existing Kubernetes cluster target (`target.provider: kubernetes`): client/transport/wait fakes. */
+  kubernetes?: KubernetesServices;
 }
 
 /**
@@ -660,6 +663,13 @@ export interface ProvisionResult {
   localPlanHash?: string;
   /** The localhost target: true when this run changed the stack on this computer. */
   localApplied?: boolean;
+  /**
+   * An existing Kubernetes cluster (`target.provider: kubernetes`): the `K8sPlan`'s SHA-256 hash
+   * (`.opscrew/plans/k8s-<hash>.json`). With `--plan-only` it is the hash to approve (`k8s-apply`).
+   */
+  k8sPlanHash?: string;
+  /** An existing Kubernetes cluster: true when this run applied manifests or secrets to the namespace. */
+  k8sApplied?: boolean;
   /**
    * GitHub Pages: the Pages plan's SHA-256 hash (its file is `.opscrew/plans/pages-<hash>.json`),
    * when it has changes. With `--plan-only` it is the hash to approve.

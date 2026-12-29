@@ -26,6 +26,7 @@
     "zod": "^4.6.5"
   },
   "devDependencies": {
-    "@modelcontextprotocol/client": "^2.4.0"
+    "@modelcontextprotocol/client": "^2.4.0",
+    "@opscrew/connector-kubernetes": "workspace:*"
   }
 }

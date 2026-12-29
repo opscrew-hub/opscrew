@@ -402,6 +402,7 @@ import {
   requireNewestValues,
   storedAppValues,
 } from "./known-values";
+import { k8sPlanFile, provisionKubernetes } from "./kubernetes";
 import {
   applyCloudLinuxGsm,
   applyOwnLinuxGsm,
@@ -773,6 +774,7 @@ async function namesHostOrLocalPlan(deps: PhaseDeps, hash: string): Promise<bool
     (await exists(mailDnsPlanFile(deps.paths, name))) ||
     (await exists(poolDeletionFile(deps.paths, name))) ||
     (await exists(serverInstallFile(deps.paths, name))) ||
+    (await exists(k8sPlanFile(deps.paths, name))) ||
     exists(shownHashFile(deps.paths, name))
   );
 }
@@ -917,6 +919,16 @@ async function provisionFlow(
   if (plan.target.provider === "localhost") {
     if (phase !== "provision") throw localhostNotSupported(`\`${command}\``);
     return provisionLocalhost(deps, plan, options, extras.beforeSwitch);
+  }
+  if (plan.target.provider === "kubernetes") {
+    if (phase !== "provision") {
+      throw new OpsCrewError(
+        "PHASE_PRECONDITION",
+        `\`${command}\` is not used on Kubernetes targets: \`opscrew provision\` manages external DNS/Tunnel and Kubernetes manifests together.`,
+        { hint: "Run `opscrew provision` instead." },
+      );
+    }
+    return provisionKubernetes(deps, plan, options);
   }
   // `opscrew dns` stays refused for the server-less targets: provision manages their DNS.
   if (isServerlessProvider(plan.target.provider) && phase !== "provision") {

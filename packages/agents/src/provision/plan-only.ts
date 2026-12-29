@@ -85,6 +85,7 @@ export async function planAfterInfrastructure(
   const { command, phase, services } = input.servers;
   const { later } = unplanned;
   const plans: AfterInfrastructurePlans = { outcomes: [], fields: {}, typed: {} };
+  if (plan.target.provider === "kubernetes") return plans;
   const step = <T>(what: string, run: () => Promise<T>) => planStep(deps, unplanned, what, run);
   const add = (outcomes: readonly HostPlanOutcome[] | undefined) =>
     plans.outcomes.push(...(outcomes ?? []));

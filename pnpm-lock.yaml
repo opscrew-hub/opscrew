@@ -68,6 +68,9 @@ importers:
       '@opscrew/connector-godaddy':
         specifier: workspace:*
         version: link:../connectors/godaddy
+      '@opscrew/connector-kubernetes':
+        specifier: workspace:*
+        version: link:../connectors/kubernetes
       '@opscrew/connector-namecheap':
         specifier: workspace:*
         version: link:../connectors/namecheap
@@ -204,6 +207,9 @@ importers:
       '@opscrew/connector-godaddy':
         specifier: workspace:*
         version: link:../connectors/godaddy
+      '@opscrew/connector-kubernetes':
+        specifier: workspace:*
+        version: link:../connectors/kubernetes
       '@opscrew/connector-namecheap':
         specifier: workspace:*
         version: link:../connectors/namecheap
@@ -766,6 +772,9 @@ importers:
       '@modelcontextprotocol/client':
         specifier: ^2.4.0
         version: 2.4.0
+      '@opscrew/connector-kubernetes':
+        specifier: workspace:*
+        version: link:../connectors/kubernetes
 
   packages/plan-schema:
     dependencies:

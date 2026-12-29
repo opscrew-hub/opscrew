@@ -81,6 +81,7 @@
     "@opscrew/connector-docker": "workspace:*",
     "@opscrew/connector-github": "workspace:*",
     "@opscrew/connector-godaddy": "workspace:*",
+    "@opscrew/connector-kubernetes": "workspace:*",
     "@opscrew/connector-namecheap": "workspace:*",
     "@opscrew/connector-plesk": "workspace:*",
     "@opscrew/connector-porkbun": "workspace:*",
