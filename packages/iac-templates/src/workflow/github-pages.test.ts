@@ -67,6 +67,7 @@ describe("renderGithubPagesWorkflow", () => {
           "!opscrew/**",
           "!.github/workflows/opscrew-deploy*.yml",
           "!.github/workflows/opscrew-preview*.yml",
+          "opscrew/plan.yaml",
           ".github/workflows/opscrew-deploy.yml",
           "opscrew/secrets.sops.json",
         ],

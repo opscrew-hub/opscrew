@@ -110,6 +110,7 @@ describe("a workflow per environment", () => {
           "Dockerfile",
           "opscrew/environments/staging/runtime/compose.yaml",
           "opscrew/environments/staging/runtime/edge/**",
+          "opscrew/environments/staging/plan.yaml",
           "opscrew/environments/staging/deploy-steps/**",
           ".github/workflows/opscrew-deploy-staging.yml",
           "opscrew/environments/staging/secrets.sops.json",

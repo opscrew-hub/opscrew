@@ -2,6 +2,7 @@
  * The facts of {@link PIPELINES} (`./git-hosts`) that the pipelines' own parts read: a file of its
  * own, since the table with the renderers imports those parts.
  */
+import { posix } from "node:path";
 import type { CicdProvider, DeployPlan } from "@opscrew/plan-schema";
 import { opscrew, provisionCommand } from "./shared";
 
@@ -56,6 +57,16 @@ export interface GitHostFacts {
   valuesPlace(names: readonly string[]): string;
   /** The command that stores the app's value `name`, and what follows it in the sentence. */
   storeValue(plan: DeployPlan, name: string): string;
+  /**
+   * Plain-English instruction for starting a deploy of `branch` by hand after merging a change
+   * request that does not trigger CI on push (for example an older workflow that skips `plan.yaml`).
+   */
+  manualDeployHint(plan: Pick<DeployPlan, "cicd">, branch: string): string;
+  /**
+   * Exact CLI command to start a deploy of `branch` by hand when the Git host has a standard CLI
+   * trigger (such as `gh workflow run <file> --ref <branch>` on GitHub); undefined otherwise.
+   */
+  manualDeployCommand?: (plan: Pick<DeployPlan, "cicd">, branch: string) => string;
 }
 
 const PLAIN = {
@@ -79,17 +90,29 @@ const askedByProvision: GitHostFacts["storeValue"] = (plan, name) =>
 const actionsPlace: GitHostFacts["valuesPlace"] = ([variable, secret]) =>
   `the repository's Actions variable ${variable} and its Actions secret ${secret}`;
 
-const FORGE: GitHostFacts = {
+const forgeFacts = (platform: string): GitHostFacts => ({
   ...PLAIN,
   secretsByEnvironment: false,
   namesInstance: true,
   valuesPlace: actionsPlace,
   storeValue: setValue,
-};
+  manualDeployHint: (plan, branch) =>
+    `run ${posix.basename(plan.cicd.workflowPath)} by hand on ${branch} in ${platform} Actions (Run workflow)`,
+});
+
+const githubManualCommand: NonNullable<GitHostFacts["manualDeployCommand"]> = (plan, branch) =>
+  `gh workflow run ${posix.basename(plan.cicd.workflowPath)} --ref ${branch}`;
 
 /** The facts of each Git host's pipeline, by `cicd.provider`. */
 export const PIPELINE_FACTS: Readonly<Record<CicdProvider, GitHostFacts>> = {
-  "github-actions": { ...PLAIN, valuesPlace: actionsPlace, storeValue: setValue },
+  "github-actions": {
+    ...PLAIN,
+    valuesPlace: actionsPlace,
+    storeValue: setValue,
+    manualDeployCommand: githubManualCommand,
+    manualDeployHint: (plan, branch) =>
+      `run \`${githubManualCommand(plan, branch)}\` or click Run workflow on ${branch} in GitHub Actions`,
+  },
   "gitlab-ci": {
     ...PLAIN,
     supportsAddMask: false,
@@ -102,9 +125,11 @@ export const PIPELINE_FACTS: Readonly<Record<CicdProvider, GitHostFacts>> = {
     valuesPlace: ([variable, secret]) =>
       `the project's CI/CD variables ${variable} and ${secret} (masked) on GitLab`,
     storeValue: setValue,
+    manualDeployHint: (_plan, branch) =>
+      `run a pipeline on ${branch} in GitLab CI/CD (Run pipeline)`,
   },
-  "forgejo-actions": FORGE,
-  "gitea-actions": FORGE,
+  "forgejo-actions": forgeFacts("Forgejo"),
+  "gitea-actions": forgeFacts("Gitea"),
   "azure-pipelines": {
     ...PLAIN,
     supportsAddMask: false,
@@ -113,6 +138,8 @@ export const PIPELINE_FACTS: Readonly<Record<CicdProvider, GitHostFacts>> = {
     valuesPlace: ([variable, secret]) =>
       `the variables ${variable} and ${secret} (secret) of the environment's variable group in Azure Pipelines`,
     storeValue: askedByProvision,
+    manualDeployHint: (_plan, branch) =>
+      `run the pipeline on ${branch} in Azure Pipelines (Run pipeline)`,
   },
   "bitbucket-pipelines": {
     ...PLAIN,
@@ -124,5 +151,7 @@ export const PIPELINE_FACTS: Readonly<Record<CicdProvider, GitHostFacts>> = {
     valuesPlace: ([variable]) =>
       `the secured variable ${variable} (the address, a space and the token) of the environment's deployment variables on Bitbucket`,
     storeValue: askedByProvision,
+    manualDeployHint: (_plan, branch) =>
+      `run the pipeline on ${branch} in Bitbucket Pipelines (Run pipeline)`,
   },
 };

@@ -37,6 +37,7 @@ import {
 } from "./__fixtures__/plans";
 import { renderWorkflowFiles } from "./index";
 import { renderPreviewWorkflow } from "./preview";
+import { planFilePath } from "./shared";
 
 type Step = {
   name?: string;
@@ -296,6 +297,81 @@ describe("a deploy workflow's push filter", () => {
     );
   });
 
+  it("deploys for a change to the environment's plan file on supported targets only (FR-12104)", () => {
+    const staging = (plan: DeployPlan) => inEnvironment(plan, { name: "staging" });
+    const forgejo = DeployPlanSchema.parse({
+      ...serverPlan(),
+      cicd: {
+        ...serverPlan().cicd,
+        provider: "forgejo-actions",
+        registry: "forgejo-registry",
+        workflowPath: undefined,
+      },
+    });
+    const gitea = DeployPlanSchema.parse({
+      ...serverPlan(),
+      cicd: {
+        ...serverPlan().cicd,
+        provider: "gitea-actions",
+        registry: "gitea-registry",
+        workflowPath: undefined,
+      },
+    });
+    const supported = [
+      serverPlan(),
+      inFolder(serverPlan(), "services/api"),
+      staging(serverPlan()),
+      staging(inFolder(serverPlan(), "services/api")),
+      forgejo,
+      gitea,
+      cloudflarePlan(),
+      cloudflarePlan({ buildContext: "sites/landing" }),
+      pagesPlan(),
+      inFolder(pagesPlan(), "sites/docs"),
+    ];
+    for (const plan of supported) {
+      const { flow } = deployment(plan);
+      const filter = filterOf(flow);
+      const ownPlan = planFilePath(plan);
+      expect(filter, `${flow.path} contains ${ownPlan}`).toContain(ownPlan);
+      expect(filter.at(-1), `${flow.path} ends with recovery copy`).toBe(recoveryCopyPath(plan));
+      expect(runs(flow, [ownPlan]), `${flow.path} ${ownPlan}`).toBe(true);
+      const otherEnv =
+        ownPlan === "opscrew/plan.yaml"
+          ? "opscrew/environments/staging/plan.yaml"
+          : "opscrew/plan.yaml";
+      expect(runs(flow, [otherEnv]), `${flow.path} ${otherEnv}`).toBe(false);
+      expect(runs(flow, ["opscrew/apps/other/plan.yaml"]), `${flow.path} other app`).toBe(false);
+      expect(runs(flow, ["opscrew/infra/prod/main.tf"]), `${flow.path} infra`).toBe(false);
+    }
+
+    // Unsupported targets keep their workflows byte-identical without planFilePath.
+    const ownSwarm = DeployPlanSchema.parse({
+      ...testPlan({ provider: "own" }),
+      target: {
+        provider: "own",
+        mode: "vps-compose",
+        arch: "amd64",
+        access: "public",
+        swarm: true,
+      },
+    });
+    for (const plan of [
+      PLANS["an app on this computer"] as DeployPlan,
+      portainerTestPlan(),
+      inFolder(portainerTestPlan(), "apps/web"),
+      ownSwarm,
+    ]) {
+      const { flow } = deployment(plan);
+      expect(filterOf(flow), `${plan.target.provider} has no plan.yaml`).not.toContain(
+        planFilePath(plan),
+      );
+      expect(runs(flow, [planFilePath(plan)]), `${plan.target.provider} skips plan.yaml`).toBe(
+        false,
+      );
+    }
+  });
+
   it("deploys for a change to the environment's app values alone (its recovery copy)", () => {
     const staging = (plan: DeployPlan) => inEnvironment(plan, { name: "staging" });
     for (const [plan, copy] of [
@@ -385,13 +461,13 @@ describe("a deploy workflow's push filter", () => {
 });
 
 describe("two apps in one repository", () => {
-  /** Changes that deploy no app: lock files, reports, the apps' other OpsCrew files. */
+  /** Changes that deploy no app: lock files, reports, other environments' and apps' OpsCrew files. */
   const OPSCREW_ONLY = [
     "opscrew/infra/prod/.terraform.lock.hcl",
     "opscrew/infra/docs/.terraform.lock.hcl",
     "opscrew/SECURITY_SCAN.md",
     "opscrew/apps/docs/ARCHITECTURE.md",
-    "opscrew/plan.yaml",
+    "opscrew/environments/staging/plan.yaml",
   ];
 
   describe("both in folders, sharing a workspace package", () => {
@@ -463,6 +539,7 @@ describe("two apps in one repository", () => {
         "Dockerfile",
         "opscrew/runtime/compose.yaml",
         "opscrew/runtime/edge/**",
+        "opscrew/plan.yaml",
         "opscrew/deploy-steps/**",
         ".github/workflows/opscrew-deploy.yml",
         "opscrew/secrets.sops.json",
@@ -614,6 +691,7 @@ describe("the plan's skip list (cicd.skipPaths)", () => {
       "Dockerfile",
       "opscrew/runtime/compose.yaml",
       "opscrew/runtime/edge/**",
+      "opscrew/plan.yaml",
       "opscrew/deploy-steps/**",
       ".github/workflows/opscrew-deploy.yml",
       "opscrew/secrets.sops.json",
