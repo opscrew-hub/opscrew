@@ -317,6 +317,10 @@ describe.skipIf(!findExecutable("git"))("inspectOpenPullRequests", () => {
     // Create a brand-new commit directly on the bare remote that this clone has never fetched.
     const remoteHead = await project.git(
       project.bare,
+      "-c",
+      "user.name=Test",
+      "-c",
+      "user.email=test@example.com",
       "commit-tree",
       `${DEPLOY_SETUP_BRANCH}-3^{tree}`,
       "-p",

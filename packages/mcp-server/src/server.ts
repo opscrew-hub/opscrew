@@ -39,7 +39,7 @@ import { registerValuesTools } from "./tools/values";
  * opscrew-deploy skill; the tool descriptions say the rest.
  */
 const INSTRUCTIONS = [
-  "OpsCrew's deterministic tools deploy an app from its repository to the user's cloud, server or Portainer. They never call a model or print secrets; opscrew_status names the next step.",
+  "OpsCrew's deterministic tools deploy an app from its repo to the user's cloud, server or Portainer. They never call a model or print secrets; opscrew_status names the next step.",
   "Planning: opscrew_scan → opscrew_detect → opscrew_interview_questions → opscrew_save_requirements → opscrew_design_options → opscrew_select_design.",
   "Deploy, only after the app is adapted and merged: opscrew_render → opscrew_plan → show the user the plan, its cost and policy results → opscrew_apply → the user merges the pull request → opscrew_verify and opscrew_secure.",
   "Shared inputs: projectDir is the repository root's absolute path (default: the server's working directory). app is a further app's key (opscrew_app_list; . is the first app) and environment one from opscrew_env_list; leave each out while there is only one (the first app, prod), and with several name the one the user means.",
