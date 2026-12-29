@@ -54,7 +54,7 @@
  */
 import type { PlannedResourceJson, PolicyResult } from "@opscrew/contracts";
 import { isRecord } from "@opscrew/core";
-import type { DeployPlan } from "@opscrew/plan-schema";
+import { cloudflareAccessAdminPortsOf, type DeployPlan } from "@opscrew/plan-schema";
 import {
   accessApplicationsHeldBack,
   configResourceExpressions,
@@ -239,8 +239,15 @@ export function expectedTunnelIngress(
     typeof port === "number" && Number.isInteger(port) ? `ssh://localhost:${port}` : null;
   const { portainer } = plan;
   const beszel = plan.observability?.beszel;
+  const adminPages = cloudflareAccessAdminPortsOf(plan);
   add("tunnel", [
-    ...(ssh === undefined ? [] : [...app("http://localhost:18080"), route(ssh, sshService)]),
+    ...(ssh === undefined
+      ? []
+      : [
+          ...app("http://localhost:18080"),
+          ...adminPages.map((page) => route(page.public.hostname, "http://localhost:18080")),
+          route(ssh, sshService),
+        ]),
     ...(portainer?.enabled && portainer.access === "subdomain" && portainer.hostname !== undefined
       ? [route(portainer.hostname, "https://localhost:9443", { noTlsVerify: true })]
       : []),
@@ -369,9 +376,12 @@ function createdResources(changes: readonly ResourceChange[]): Set<string> {
   return new Set([...created].filter(([, fresh]) => fresh).map(([resource]) => resource));
 }
 
-/** The one planned resource at `address` (without instance keys), or `undefined`. */
+/** The one planned resource at `address` (exact match when `address` has an instance key, else without instance keys), or `undefined`. */
 function single(plan: CheckPlan, address: string): PlannedResourceJson | undefined {
-  const found = plan.resources.filter((r) => configAddress(r.address) === address);
+  const exact = address.includes("[");
+  const found = plan.resources.filter((r) =>
+    exact ? r.address === address : configAddress(r.address) === address,
+  );
   return found.length === 1 ? found[0] : undefined;
 }
 
@@ -406,10 +416,14 @@ function referencedResource(
 /**
  * True when the configuration's expression `field` of the resource at `address` references only
  * `target`, a resource of its own module. On a first plan the ids are unknown, so these references
- * are the only link between the two.
+ * are the only link between the two. For `for_each` instances (`address` has `[…]`), Terraform
+ * also lists `each.key` alongside the target resource reference.
  */
 function refersOnlyTo(address: string, field: string, target: string, plan: CheckPlan): boolean {
-  const references = referencesOf(address, field, plan);
+  const isForEach = address.includes("[");
+  const references = referencesOf(address, field, plan).filter(
+    (ref) => !(isForEach && ref === "each.key"),
+  );
   return (
     references.length > 0 &&
     references.every((reference) => referencedResource(address, reference)?.address === target)
@@ -470,7 +484,10 @@ function unknownAllowed(
     return true;
   }
   const idType = UNKNOWN_IDS[type]?.[attribute];
-  const references = referencesOf(resource.address, attribute, plan);
+  const isForEach = resource.address.includes("[");
+  const references = referencesOf(resource.address, attribute, plan).filter(
+    (ref) => !(isForEach && ref === "each.key"),
+  );
   return (
     idType !== undefined &&
     onlyIdsUnknown(attribute, resource.unknown[attribute]) &&
@@ -755,11 +772,12 @@ interface Guard {
   words: { policy: string; whom: string };
 }
 
-/** The guard `name` of the access module (`ssh` for the deploy, `portainer`, `beszel`). */
-function guard(name: string, emails?: readonly string[]): Guard {
+/** The guard `name` of the access module (`ssh` for the deploy, `portainer`, `beszel`, or `admin_page[<key>]`). */
+function guard(name: string, emails?: readonly string[], instanceKey?: string): Guard {
+  const key = instanceKey === undefined ? "" : `[${JSON.stringify(instanceKey)}]`;
   const at = {
-    application: `module.access.${ACCESS_APPLICATION}.${name}`,
-    policy: `module.access.${ACCESS_POLICY}.${name}`,
+    application: `module.access.${ACCESS_APPLICATION}.${name}${key}`,
+    policy: `module.access.${ACCESS_POLICY}.${name}${key}`,
   };
   return emails === undefined
     ? {
@@ -835,7 +853,7 @@ function applicationProblems(
     policy.unknown.id !== true ||
     !isRecord(unknownEntry) ||
     unknownEntry.id !== true ||
-    !refersOnlyTo(address, "policies", guard.policy, plan)
+    !refersOnlyTo(address, "policies", configAddress(guard.policy), plan)
   ) {
     problems.push(`OpsCrew cannot tell which policy ${address} uses`);
   }
@@ -1003,6 +1021,15 @@ function tunnelHosts(plan: DeployPlan): TunnelHost[] {
   if (appTunnel && dns.domain !== undefined) {
     other(dns.domain, "the app");
     if (dns.www) other(`www.${dns.domain}`, "the app");
+    if (target.provider === "own") {
+      for (const page of cloudflareAccessAdminPortsOf(plan)) {
+        other(
+          page.public.hostname,
+          `the admin page ${page.name}`,
+          guard("admin_page", page.public.cloudflareAccess.allowedEmails, page.name),
+        );
+      }
+    }
   }
   if (target.provider === "portainer") return hosts;
   if (portainer?.enabled && portainer.access === "subdomain" && portainer.hostname !== undefined) {
@@ -1039,10 +1066,15 @@ function wildcardCovers(
   );
 }
 
+/** True when `address` matches `expected` (exact when `expected` has an instance key, else ignoring instance keys). */
+function matchesAddress(address: string, expected: string): boolean {
+  return expected.includes("[") ? address === expected : configAddress(address) === expected;
+}
+
 /** True for the guard's own application on `host`: self-hosted on exactly that hostname. */
 function guardApplication(application: PlannedResourceJson, guard: Guard, host: string): boolean {
   return (
-    configAddress(application.address) === guard.application &&
+    matchesAddress(application.address, guard.application) &&
     application.values.type === "self_hosted" &&
     covers(application, host, true)
   );
@@ -1083,7 +1115,7 @@ function accessResult(
       ? [`no self-hosted application ${guard.application} covers exactly ${host.name}`]
       : []),
     ...applications.flatMap((application) =>
-      configAddress(application.address) === guard.application
+      matchesAddress(application.address, guard.application)
         ? applicationProblems(application, guard, plan)
         : shadowedAppApplication(application, guard, host.name)
           ? []
@@ -1264,6 +1296,69 @@ export function evaluateTunnelPolicies(
         ),
       );
     }
+  }
+  return results;
+}
+
+const ADMIN_PAGE_ACCESS_POLICY_ID = "admin-page-cloudflare-access-applied";
+const ADMIN_PAGE_ACCESS_TITLE =
+  "Cloudflare Access protects every public admin page configured with it";
+
+/**
+ * Strict Cloudflare Access checks for every public admin page configured with `cloudflareAccess`
+ * (`adminPorts[].public.cloudflareAccess`), reusing the same `guard("admin_page", …)` checks as
+ * tunnel mode so an "everyone" policy, extra emails, wrong policy reference, or
+ * `options_preflight_bypass` always fails (feature 120 wave 2, L5).
+ */
+export function evaluateAdminPageAccessPolicies(
+  resources: readonly PlannedResourceJson[],
+  planJson: unknown,
+  deployPlan: DeployPlan,
+): PolicyResult[] {
+  const pages = cloudflareAccessAdminPortsOf(deployPlan);
+  if (pages.length === 0) return [];
+  const changes = resourceChanges(planJson);
+  const plan: CheckPlan = {
+    resources,
+    expressions: configResourceExpressions(planJson),
+    created: createdResources(changes),
+  };
+  const heldBack = accessApplicationsHeldBack(planJson);
+  const results: PolicyResult[] = [];
+  for (const page of pages) {
+    const pageGuard = guard("admin_page", page.public.cloudflareAccess.allowedEmails, page.name);
+    const host: TunnelHost = {
+      name: page.public.hostname,
+      tunnel: "",
+      serves: `the admin page ${page.name}`,
+      guard: pageGuard,
+      access: {
+        id: ADMIN_PAGE_ACCESS_POLICY_ID,
+        title: ADMIN_PAGE_ACCESS_TITLE,
+      },
+      dns: { id: ADMIN_PAGE_ACCESS_POLICY_ID, title: ADMIN_PAGE_ACCESS_TITLE },
+    };
+    if (heldBack) {
+      const policy = single(plan, pageGuard.policy);
+      const policyOk =
+        policy !== undefined &&
+        !hasUnknown(policy.unknown.include) &&
+        policy.values.decision === pageGuard.decision &&
+        emailInclude(policy.values.include, pageGuard.emails ?? []);
+      results.push(
+        high(
+          ADMIN_PAGE_ACCESS_POLICY_ID,
+          ADMIN_PAGE_ACCESS_TITLE,
+          policyOk,
+          policyOk
+            ? `Cloudflare Access allow policy for admin page ${page.name} (${page.public.hostname}) restricts access to ${pageGuard.words.whom}; Access applications are held back (access_applications = false) until the new zone is active.`
+            : `Cloudflare Access allow policy ${pageGuard.policy} for admin page ${page.name} (${page.public.hostname}) is missing or lets in more than ${pageGuard.words.whom}. ${RENDER_AGAIN}`,
+          policy?.address,
+        ),
+      );
+      continue;
+    }
+    results.push(accessResult(host, pageGuard, plan, [], false, false));
   }
   return results;
 }

@@ -164,3 +164,27 @@ resource "cloudflare_zero_trust_access_application" "app_version" {
     { id = cloudflare_zero_trust_access_policy.app_version[0].id, precedence = 1 },
   ]
 }
+
+resource "cloudflare_zero_trust_access_policy" "admin_page" {
+  for_each   = var.admin_pages
+  account_id = var.account_id
+  name       = "OpsCrew admin page ${each.key} (${var.app_name})"
+  decision   = "allow"
+  include    = [for email in each.value.allowed_emails : { email = { email = email } }]
+}
+
+resource "cloudflare_zero_trust_access_application" "admin_page" {
+  for_each                  = var.applications ? var.admin_pages : {}
+  account_id                = var.account_id
+  name                      = "OpsCrew admin page ${each.key} (${var.app_name})"
+  type                      = "self_hosted"
+  domain                    = each.value.hostname
+  destinations              = [{ type = "public", uri = each.value.hostname }]
+  allowed_idps              = [var.one_time_pin_identity_provider_id]
+  auto_redirect_to_identity = true
+  app_launcher_visible      = false
+  session_duration          = "24h"
+  policies = [
+    { id = cloudflare_zero_trust_access_policy.admin_page[each.key].id, precedence = 1 },
+  ]
+}

@@ -45,6 +45,8 @@ export interface SwarmPortainerOptions extends FakePortainerOptions {
   networks?: Record<string, boolean>;
   /** Configs a service uses: Docker refuses to remove them (400, "… is in use …"). */
   inUse?: readonly string[];
+  /** Add-on labels (`dev.opscrew.addon.<addon>`) carried by running app stacks, keyed by stack name. */
+  serviceAddonLabels?: Record<string, readonly string[]>;
 }
 
 /** {@link FakePortainer} as a Swarm, with what was asked of the Swarm. */
@@ -59,6 +61,8 @@ export interface SwarmPortainer extends FakePortainer {
   readonly swarmIds: Map<string, string>;
   /** The Swarm stacks whose services someone removed by hand, by name. */
   readonly emptied: Set<string>;
+  /** Mutable map of stack name -> enabled add-on names emitted as `dev.opscrew.addon.<addon>` service labels. */
+  readonly serviceAddonLabels: Map<string, string[]>;
 }
 
 /**
@@ -85,6 +89,9 @@ export function swarmPortainer(options: SwarmPortainerOptions): SwarmPortainer {
   const swarmCalls: string[] = [];
   const swarmIds = new Map<string, string>();
   const emptied = new Set<string>();
+  const serviceAddonLabels = new Map<string, string[]>(
+    Object.entries(options.serviceAddonLabels ?? {}).map(([k, v]) => [k, [...v]]),
+  );
   const json = (status: number, body?: unknown) => ({
     status,
     body: body === undefined ? "" : JSON.stringify(body),
@@ -150,13 +157,40 @@ export function swarmPortainer(options: SwarmPortainerOptions): SwarmPortainer {
     }
     if (authorized && init.method === "GET" && path === `${docker}/services`) {
       const running = fake.stacks.filter(({ Name }) => swarmIds.has(Name) && !emptied.has(Name));
-      return json(
-        200,
-        running.map(({ Name }) => ({
+      const knownNames = new Set(running.map((s) => s.Name));
+      const extraStacks = [...serviceAddonLabels.keys()].filter((name) => !knownNames.has(name));
+      return json(200, [
+        ...running.map(({ Name }) => ({
           ID: sha256Hex(Name).slice(0, 25),
-          Spec: { Name: `${Name}_app`, Labels: { [STACK_NAMESPACE_LABEL]: Name } },
+          Spec: {
+            Name: `${Name}_app`,
+            Labels: {
+              [STACK_NAMESPACE_LABEL]: Name,
+              ...Object.fromEntries(
+                (serviceAddonLabels.get(Name) ?? []).map((addon) => [
+                  `dev.opscrew.addon.${addon}`,
+                  "true",
+                ]),
+              ),
+            },
+          },
         })),
-      );
+        ...extraStacks.map((Name) => ({
+          ID: sha256Hex(Name).slice(0, 25),
+          Spec: {
+            Name: `${Name}_app`,
+            Labels: {
+              [STACK_NAMESPACE_LABEL]: Name,
+              ...Object.fromEntries(
+                (serviceAddonLabels.get(Name) ?? []).map((addon) => [
+                  `dev.opscrew.addon.${addon}`,
+                  "true",
+                ]),
+              ),
+            },
+          },
+        })),
+      ]);
     }
     const network = path.startsWith(`${docker}/networks/`) ? path.split("/").at(-1) : undefined;
     const encrypted = options.networks?.[network ?? ""];
@@ -183,5 +217,14 @@ export function swarmPortainer(options: SwarmPortainerOptions): SwarmPortainer {
     relabel();
     return response;
   };
-  return { ...fake, request, configs, configApps, swarmCalls, swarmIds, emptied };
+  return {
+    ...fake,
+    request,
+    configs,
+    configApps,
+    swarmCalls,
+    swarmIds,
+    emptied,
+    serviceAddonLabels,
+  };
 }

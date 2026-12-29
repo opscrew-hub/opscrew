@@ -25,7 +25,7 @@ import { evaluateGameServerPolicies } from "./game-server";
 import { evaluateGcpPlanPolicies } from "./gcp";
 import { evaluateMailServerPolicies } from "./mail-server";
 import { accessApplicationsHeldBack } from "./plan-json";
-import { evaluateTunnelPolicies } from "./tunnel";
+import { evaluateAdminPageAccessPolicies, evaluateTunnelPolicies } from "./tunnel";
 
 const OPEN_TO_ALL = new Set(["0.0.0.0/0", "::/0"]);
 const PUBLIC_TCP_PORTS = new Set(["22", "80", "443"]);
@@ -1185,6 +1185,10 @@ function environmentProtectionPolicies(
           : `security.cloudflareAccess is enabled, but the infrastructure plan is missing a Cloudflare Access allow policy or application covering ${listText(missing.length > 0 ? missing : expectedHosts)}. Run \`opscrew provision\` again to render module.access.`,
       ),
     );
+  }
+
+  if (planKind === "app-root") {
+    results.push(...evaluateAdminPageAccessPolicies(resources, planJson, deployPlan));
   }
 
   if (basicAuth !== undefined || cloudflareAccess !== undefined) {

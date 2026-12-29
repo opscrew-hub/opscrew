@@ -239,6 +239,12 @@ const LISTED: readonly ListedDifference[] = [
     ),
   },
   {
+    // Server-side shared edge preserves `opscrew-edge-host` when another native game on the server
+    // has a public admin page; localhost never runs bare-metal native games with public admin pages (120).
+    item: "120: no native game public admin pages on localhost, so switch script omits the shared-edge opscrew-edge-host preservation check",
+    server: new RegExp(`^${SCRIPT}: .*opscrew-edge-host.*$`),
+  },
+  {
     item: "R4: the data folders become named volumes",
     server: new RegExp(`^${COMPOSE}: services\\.[\\w-]+\\.volumes\\[\\] = /srv/data/`),
     local: new RegExp(

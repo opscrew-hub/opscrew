@@ -116,6 +116,8 @@ export interface SwarmServiceSummary {
   publishedPorts: number[];
   /** The names of the Swarm configs its current spec uses (a failed update rolls back to them). */
   configs: string[];
+  /** Add-on names declared via `dev.opscrew.addon.<addon>` labels on this service (FR-11318). */
+  addonLabels?: string[];
 }
 
 /** A Docker Swarm config, reduced to its name, the SHA-256 (hex) of its data and its app. */
@@ -718,12 +720,18 @@ export function portainerClient(
         const configs = (svc.Spec?.TaskTemplate?.ContainerSpec?.Configs ?? []).flatMap((config) =>
           config.ConfigName === undefined ? [] : [config.ConfigName],
         );
+        const addonLabels = Object.keys(svc.Spec?.Labels ?? {})
+          .filter((key) => key.startsWith("dev.opscrew.addon."))
+          .map((key) => key.slice("dev.opscrew.addon.".length))
+          .filter(Boolean)
+          .sort();
         return {
           id: svc.ID,
           name: svc.Spec?.Name ?? svc.ID,
           ...(stack !== undefined && stack !== "" && { stack }),
           publishedPorts: [...ports].sort((a, b) => a - b),
           configs: [...new Set(configs)].sort(),
+          ...(addonLabels.length > 0 ? { addonLabels } : {}),
         };
       });
     },

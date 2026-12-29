@@ -4,14 +4,16 @@
  * as `deploy` with the environment's deploy key and the pinned host key, the request as its
  * arguments. Its last line, `opscrew-preview: <state> <detail>`, is checked with zod.
  */
-import { previewCommand } from "@opscrew/connector-ssh-host";
+import { previewCommand, swarmPreviewCommand } from "@opscrew/connector-ssh-host";
 import type { RemoteExec } from "@opscrew/contracts";
 import { OpsCrewError } from "@opscrew/core";
 import type { DeployPlan, Previews } from "@opscrew/plan-schema";
 import { z } from "zod";
 import type { PhaseDeps } from "../context";
 import { commandFlags } from "../environments/choice";
+import { isOwnSwarmPlan } from "../own/swarm";
 import type { ProvisionServices } from "../provision/types";
+import { connectOwnServer } from "../shared/own-server";
 import { deployShell } from "../status/certificates";
 import { previewServer } from "./host";
 
@@ -84,6 +86,10 @@ export async function previewShell(
   services: PreviewServices = {},
 ): Promise<RemoteExec> {
   const server = await previewServer(deps, plan);
+  if (isOwnSwarmPlan(server.plan) && services.remote === undefined) {
+    const session = await connectOwnServer(server.deps);
+    return session.remote;
+  }
   const remote = await deployShell(server.deps, server.plan, services);
   if (remote !== undefined) return remote;
   throw new OpsCrewError(
@@ -108,7 +114,10 @@ export async function runPreviewCommand(
   request: string,
   timeoutMs: number,
 ): Promise<PreviewReply> {
-  const result = await remote.run(`${previewCommand(plan.app.name)} ${request}`, {
+  const cmd = isOwnSwarmPlan(plan)
+    ? swarmPreviewCommand(plan.app.name)
+    : previewCommand(plan.app.name);
+  const result = await remote.run(`${cmd} ${request}`, {
     timeoutMs,
   });
   if (result.exitCode === 255 || result.timedOut === true) {
@@ -119,7 +128,7 @@ export async function runPreviewCommand(
     );
   }
   const lines = result.stdout.split(/\r?\n/).filter((line) => line.trim() !== "");
-  const last = /^opscrew-preview: (\S+) (\S+)$/.exec(lines.at(-1)?.trim() ?? "");
+  const last = /^opscrew(?:-swarm)?-preview: (\S+) (\S+)$/.exec(lines.at(-1)?.trim() ?? "");
   const reply = ReplySchema.safeParse({ state: last?.[1], detail: last?.[2] });
   if (!reply.success) {
     throw new OpsCrewError(

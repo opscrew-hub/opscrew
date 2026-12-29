@@ -43,13 +43,16 @@ import {
   gameServerRuntimeOf,
   isCloudTarget,
   isMeshOnlyNetwork,
+  isNativeGamePage,
   type LinuxGsmRconGame,
   linuxGsmOf,
   linuxGsmPortSpecs,
   linuxGsmRconGame,
+  publicAdminPortsOf,
 } from "@opscrew/plan-schema";
 import { parse as parseYaml } from "yaml";
 import type { PhaseDeps } from "../context";
+import { adminPageApprovalNotes } from "../design/admin-pages";
 import { MIGRATE_COMMAND } from "../game-migrate/texts";
 import { keepSteamLogin, requireSteamLogin } from "../game-steam/login";
 import { planFile } from "../runners/words";
@@ -275,6 +278,11 @@ export function cloudLinuxGsmPlan(
     const bounds = renderGameAgentBounds(plan);
     const ports = linuxGsmPortsOf(plan);
     const ufwPublicPorts = gameUfwPorts(plan);
+    const publicPages = publicAdminPortsOf(plan);
+    const adminEdgePorts = publicPages
+      .filter((page) => isNativeGamePage(plan, page))
+      .map((page) => page.port);
+    const keepAdminEdgeSite = publicPages.length > 0 && adminEdgePorts.length === 0;
     const { startScript } = options;
     const steamLogin = gameNeedsSteamLogin(plan);
     if (lgsm.startScript !== undefined && startScript === undefined) {
@@ -303,6 +311,11 @@ export function cloudLinuxGsmPlan(
       ...(startScript === undefined ? {} : { startScript }),
       ...(ports === undefined ? {} : { ports }),
       ...(ufwPublicPorts === undefined ? {} : { ufwPublicPorts }),
+      // Always pass `adminEdgePorts` (even when empty) so `planLinuxGsm` detects and removes stale
+      // `opscrew-admin-edge-<app>` ufw rules (and `/srv/edge/sites/<app>.*` only when no companion
+      // public admin page remains, Round-2 B2) while omitting params on clean servers (SC-12002).
+      adminEdgePorts,
+      ...(keepAdminEdgeSite ? { keepAdminEdgeSite: true } : {}),
       ...(steamLogin ? { steamLogin: true } : {}),
       current,
     });
@@ -403,6 +416,7 @@ async function applyLinuxGsmOnRemote(
           droppedRconNote(plan, current),
           steamLogin === undefined ? undefined : STEAM_LOGIN_NOTE,
           bedrockPreexecutableNote(plan, current),
+          ...adminPageApprovalNotes(plan),
         ]
       : input.skipNativeToDockerNote === true
         ? []

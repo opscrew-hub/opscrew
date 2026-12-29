@@ -14,7 +14,10 @@ import {
   linuxGsmOf,
   networkMemberAddress,
   type PlanService,
+  type PublicAdminPort,
+  publicAdminPortsOf,
 } from "@opscrew/plan-schema";
+import { appProxyUpstream, EDGE_HOST_GATEWAY } from "../edge/host-network";
 import type { RenderContext } from "../types";
 import { placedReplica } from "./move";
 
@@ -117,6 +120,32 @@ export function pagePorts(plan: DeployPlan, service: string): string[] {
   return publishedPages(plan)
     .filter((page) => page.service === service)
     .map(({ address, port }) => `${address}:${port}:${port}`);
+}
+
+/**
+ * OpenLiteSpeed virtual host name for a public admin page (feature 120 wave 2, L6):
+ * uses `_` (forbidden in `AppNameSchema`) so `<app>_admin_<page>.vhconf` can never collide with
+ * another OpsCrew app named `<app>-admin-<page>`.
+ */
+export function adminPageOlsVhost(app: string, page: string): string {
+  return `${app}_admin_${page}`;
+}
+
+/**
+ * Edge proxy upstream (`host:port`) for a public admin page (feature 120 wave 2):
+ * - native LinuxGSM game page on the host: `172.30.254.1:<port>` (the dedicated `opscrew-edge-host`
+ *   bridge gateway, joined ONLY by the front edge proxy; B2);
+ * - Docker app or companion page: `<app>-kamal-proxy:80` via the app's own `app-proxy`, keeping
+ *   every app and companion container strictly off `opscrew-edge` (feature 049 isolation; B1).
+ */
+export function adminPageUpstream(plan: DeployPlan, page: PublicAdminPort): string {
+  if (isNativeGamePage(plan, page)) return `${EDGE_HOST_GATEWAY}:${page.port}`;
+  return appProxyUpstream(plan.app.name);
+}
+
+/** True when `plan` has at least one public admin page on a native LinuxGSM game host. */
+export function hasPublicNativeAdminPage(plan: DeployPlan): boolean {
+  return publicAdminPortsOf(plan).some((page) => isNativeGamePage(plan, page));
 }
 
 /**

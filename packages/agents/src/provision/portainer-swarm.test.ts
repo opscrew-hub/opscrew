@@ -30,6 +30,8 @@ import {
 } from "../testing";
 import {
   preparePortainerStacks,
+  preResolvePortainerSwarmAddonEnvs,
+  reconcilePortainerSwarmAddons,
   reconcilePortainerSwarmScheduleStack,
   stagedDeployWords,
   swarmConfigsInUseText,
@@ -410,5 +412,200 @@ describe("the app's stacks in a Swarm Portainer (FR-7513, FR-7514)", () => {
       appEnvironment: appEnv,
     });
     expect(noop.action).toBe("noop");
+  });
+
+  it("deploys, reuses across a second app, keeps while shared, and removes unused Swarm add-on stacks on Portainer Swarm (T11313, FR-11318)", async () => {
+    const base = swarmPlan();
+    const withBeszel: DeployPlan = {
+      ...base,
+      observability: {
+        beszel: {
+          enabled: true,
+          version: "0.21.1",
+          mode: "hub",
+          access: "local",
+          memoryMb: { hub: 192, agent: 64, proxy: 32 },
+        },
+      },
+    };
+    const app2WithBeszel: DeployPlan = {
+      ...withBeszel,
+      app: { ...withBeszel.app, name: "shop2" },
+    };
+    const withoutBeszel: DeployPlan = { ...base, observability: undefined };
+
+    const deps = await createTestPhaseDeps({
+      env: { PORTAINER_API_KEY: TOKEN },
+      approvalHandler: new ScriptedApprovalHandler(() => true),
+    });
+    const fake = swarmPortainer({
+      token: TOKEN,
+      serviceAddonLabels: {
+        "opscrew-shop": ["beszel"],
+      },
+    });
+    const valueKey = new Uint8Array(32).fill(7);
+    const client = portainerClient(
+      { url: PORTAINER_URL, certFingerprint: CERT.fingerprint },
+      TOKEN,
+      { redactor: deps.redactor, valueKey, request: fake.request },
+    );
+
+    // 1. First app enables Beszel -> deploys dedicated `opscrew-beszel` with non-empty redacted secrets (B3) and warns about bind mounts.
+    const first = await reconcilePortainerSwarmAddons(deps, {
+      plan: withBeszel,
+      client,
+      environmentId: 3,
+      swarmId: SWARM_ID,
+      dataNodeId: NODE_ID,
+    });
+    expect(first.actions).toEqual([
+      expect.objectContaining({ addon: "beszel", action: "installed" }),
+    ]);
+    const beszelStack = fake.stacks.find((s) => s.Name === "opscrew-beszel");
+    expect(beszelStack).toBeDefined();
+    const beszelEnv = Object.fromEntries((beszelStack?.Env ?? []).map((e) => [e.name, e.value]));
+    expect(beszelEnv.BESZEL_KEY).toMatch(/^ssh-ed25519 /);
+    expect(beszelEnv.BESZEL_TOKEN).toMatch(/^[0-9a-f]{48}$/);
+    expect(beszelEnv.BESZEL_PASSWORD?.length).toBeGreaterThanOrEqual(24);
+    expect(beszelEnv.BESZEL_USER_EMAIL).toBe("admin@opscrew.invalid");
+    expect(deps.reporter.text()).toContain("AllowBindMountsForRegularUsers");
+    expect(deps.reporter.text()).not.toContain(beszelEnv.BESZEL_TOKEN ?? "");
+    expect(deps.redactor.redact(`tok=${beszelEnv.BESZEL_TOKEN}`)).not.toContain(
+      beszelEnv.BESZEL_TOKEN ?? "",
+    );
+
+    // 2. Second app on the same Swarm enables Beszel -> reuses `opscrew-beszel` without recreating.
+    fake.serviceAddonLabels.set("opscrew-shop2", ["beszel"]);
+    const second = await reconcilePortainerSwarmAddons(deps, {
+      plan: app2WithBeszel,
+      client,
+      environmentId: 3,
+      swarmId: SWARM_ID,
+      dataNodeId: NODE_ID,
+    });
+    expect(second.actions).toEqual([{ addon: "beszel", action: "reused" }]);
+
+    // 3. First app turns Beszel off while `opscrew-shop2` still uses it -> kept!
+    fake.serviceAddonLabels.delete("opscrew-shop");
+    const kept = await reconcilePortainerSwarmAddons(deps, {
+      plan: withoutBeszel,
+      client,
+      environmentId: 3,
+      swarmId: SWARM_ID,
+      dataNodeId: NODE_ID,
+    });
+    expect(kept.actions).toEqual([{ addon: "beszel", action: "kept", usedBy: ["opscrew-shop2"] }]);
+    expect(fake.stacks.some((s) => s.Name === "opscrew-beszel")).toBe(true);
+
+    // 4. Second app also turns Beszel off -> no remaining users -> removed cleanly.
+    fake.serviceAddonLabels.delete("opscrew-shop2");
+    const removed = await reconcilePortainerSwarmAddons(deps, {
+      plan: { ...withoutBeszel, app: { ...withoutBeszel.app, name: "shop2" } },
+      client,
+      environmentId: 3,
+      swarmId: SWARM_ID,
+      dataNodeId: NODE_ID,
+    });
+    expect(removed.actions).toEqual([
+      expect.objectContaining({ addon: "beszel", action: "removed" }),
+    ]);
+    expect(fake.stacks.some((s) => s.Name === "opscrew-beszel")).toBe(false);
+
+    // 5. Portainer add-on stays refused on Portainer Swarm.
+    const withPortainerAddon: DeployPlan = {
+      ...base,
+      portainer: { enabled: true, version: "2.33.7", access: "local" },
+    };
+    await expect(
+      reconcilePortainerSwarmAddons(deps, {
+        plan: withPortainerAddon,
+        client,
+        environmentId: 3,
+        swarmId: SWARM_ID,
+        dataNodeId: NODE_ID,
+      }),
+    ).rejects.toThrow(/already runs in your existing Portainer/i);
+  });
+
+  it("pre-resolves and validates Portainer Swarm add-on env values before app stack deploy (L1)", async () => {
+    const base = swarmPlan();
+    const withGrafanaCloud: DeployPlan = {
+      ...base,
+      observability: {
+        grafanaCloud: {
+          enabled: true,
+          version: "1.21.3",
+          metrics: { url: "https://prom.example.com/push", user: "123" },
+          logs: { url: "https://logs.example.com/push", user: "456" },
+          logSampling: 1,
+          memoryMb: { alloy: 128, proxy: 32 },
+        },
+      },
+    };
+    const deps = await createTestPhaseDeps({
+      env: { PORTAINER_API_KEY: TOKEN },
+      approvalHandler: new ScriptedApprovalHandler(() => true),
+    });
+    const fake = swarmPortainer({ token: TOKEN });
+
+    // Missing GRAFANA_API_KEY fails closed BEFORE any stack is deployed to Portainer.
+    await expect(
+      preResolvePortainerSwarmAddonEnvs(deps, { plan: withGrafanaCloud, dataNodeId: NODE_ID }),
+    ).rejects.toThrow(/missing required value \(GRAFANA_API_KEY\)/);
+    expect(fake.stacks).toHaveLength(0);
+
+    // When provided, pre-resolved values are reused cleanly without re-resolving.
+    const apiKey = fakeSecret("generic-password", "portainer-grafana-cloud");
+    deps.env = { PORTAINER_API_KEY: TOKEN, OPSCREW_GRAFANA_CLOUD_TOKEN: apiKey };
+    const preResolved = await preResolvePortainerSwarmAddonEnvs(deps, {
+      plan: withGrafanaCloud,
+      dataNodeId: NODE_ID,
+    });
+    expect(preResolved.get("grafana-cloud")?.GRAFANA_API_KEY).toBe(apiKey);
+    const client = portainerClient(
+      { url: PORTAINER_URL, certFingerprint: CERT.fingerprint },
+      TOKEN,
+      { redactor: deps.redactor, valueKey: new Uint8Array(32).fill(7), request: fake.request },
+    );
+    const reconciled = await reconcilePortainerSwarmAddons(deps, {
+      plan: withGrafanaCloud,
+      client,
+      environmentId: 3,
+      swarmId: SWARM_ID,
+      dataNodeId: NODE_ID,
+      preResolvedEnv: preResolved,
+    });
+    expect(reconciled.actions).toEqual([
+      expect.objectContaining({ addon: "grafana-cloud", action: "installed" }),
+    ]);
+    const gcStack = fake.stacks.find((s) => s.Name === "opscrew-grafana-cloud");
+    const gcEnv = Object.fromEntries((gcStack?.Env ?? []).map((e) => [e.name, e.value]));
+    expect(gcEnv.GRAFANA_API_KEY).toBe(apiKey);
+  });
+
+  it("prepares Portainer Swarm stacks with target.edge: nginx and openlitespeed (T11314)", async () => {
+    for (const edge of ["nginx", "openlitespeed"] as const) {
+      const base = swarmPlan();
+      if (base.target.provider !== "portainer") throw new Error("expected portainer target");
+      const plan: DeployPlan = {
+        ...base,
+        target: { ...base.target, edge },
+      };
+      const { stacks, fake } = await prepared(plan, { dataNodeId: NODE_ID });
+      const result = await stacks.step({ tunnel_token: TUNNEL_TOKEN }, { planOnly: false });
+      expect(result.applied, edge).toBe(true);
+      const { stack, configs } = portainerSwarmStack(plan, {}, NODE_ID);
+      expect(stack.content, edge).toContain(`  ${edge}:`);
+      expect(stack.content, edge).not.toContain("\n  caddy:\n");
+      const appChange = result.plan.changes.find((change) => change.id === "app-stack");
+      expect(appChange?.params.stackSha256, edge).toBe(sha256Hex(stack.content));
+      if (edge === "nginx") {
+        expect(configs.some((c) => c.name.includes("nginx_conf"))).toBe(true);
+      } else {
+        expect(configs.some((c) => c.name.includes("ols_httpd"))).toBe(true);
+      }
+      expect(fake.swarmIds.get(`opscrew-${plan.app.name}`)).toBe(SWARM_ID);
+    }
   });
 });

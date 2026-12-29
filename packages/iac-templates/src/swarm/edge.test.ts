@@ -1,0 +1,246 @@
+// biome-ignore-all lint/suspicious/noTemplateCurlyInString: Swarm YAML, Nginx, and OpenLiteSpeed assertions, not JS templates.
+import { type DeployPlan, DeployPlanSchema } from "@opscrew/plan-schema";
+import { describe, expect, it } from "vitest";
+import { parse } from "yaml";
+import { testContext } from "../__fixtures__/plans";
+import { IMAGES } from "../pins";
+import { portainerTestPlan } from "../portainer-target/__fixtures__/plans";
+import { PORTAINER_STACK_VARIABLES } from "../portainer-target/stack";
+import {
+  SWARM_CERTBOT_VOLUMES,
+  SWARM_EDGE_AUTH_DIR,
+  SWARM_EDGE_TLS_DIR,
+  SWARM_EDGE_VERSION_DIR,
+  swarmEdgeProxy,
+} from "./edge";
+import { renderSwarmStack, requireSwarmStackSupport } from "./stack";
+
+const NODE = "x7g2m9k4p1q8r5t3v6w0y2z4a";
+
+type SwarmDoc = {
+  version: string;
+  services: Record<string, Record<string, unknown>>;
+  networks: Record<string, Record<string, unknown>>;
+  volumes?: Record<string, unknown>;
+  configs?: Record<string, Record<string, unknown>>;
+};
+
+function ownSwarmEdgePlan(
+  edge: "caddy" | "nginx" | "openlitespeed",
+  overrides: Record<string, unknown> = {},
+): DeployPlan {
+  const base = portainerTestPlan({ web: { mode: "caddy" }, proxied: false });
+  return DeployPlanSchema.parse({
+    ...base,
+    deploy: { ...base.deploy, snapshots: false },
+    target: {
+      provider: "own",
+      mode: "vps-compose",
+      arch: "amd64",
+      access: "public",
+      swarm: true,
+      edge,
+    },
+    ...overrides,
+  });
+}
+
+function portainerSwarmEdgePlan(
+  edge: "caddy" | "nginx" | "openlitespeed",
+  web: { mode: "caddy" } | { mode: "tunnel" } | { mode: "proxy"; port: number } = { mode: "caddy" },
+  overrides: Record<string, unknown> = {},
+): DeployPlan {
+  const base = portainerTestPlan({ web, proxied: web.mode === "tunnel" });
+  return DeployPlanSchema.parse({
+    ...base,
+    deploy: { ...base.deploy, snapshots: false },
+    target: { ...base.target, swarm: true, edge },
+    ...overrides,
+  });
+}
+
+describe("Non-Caddy web servers on Swarm (Feature 113, T11314, FR-11319)", () => {
+  it("renders Nginx on Own Swarm and Portainer Swarm with Docker DNS resolver, dynamic upstream, tmpfs Basic Auth, and unauthenticated version endpoint", () => {
+    for (const plan of [
+      ownSwarmEdgePlan("nginx", {
+        security: { basicAuth: { username: "ops", realm: "Restricted" } },
+      }),
+      portainerSwarmEdgePlan(
+        "nginx",
+        { mode: "proxy", port: 8080 },
+        {
+          security: { basicAuth: { username: "ops", realm: "Restricted" } },
+        },
+      ),
+    ]) {
+      expect(swarmEdgeProxy(plan)).toBe("nginx");
+      expect(() => requireSwarmStackSupport(plan, {})).not.toThrow();
+
+      const rendered = renderSwarmStack(plan, testContext(), {
+        configs: "file",
+        dataNodeId: NODE,
+      });
+      const doc = parse(rendered.stack.content) as SwarmDoc;
+      expect(doc.services.caddy).toBeUndefined();
+      const nginx = doc.services.nginx;
+      expect(nginx).toBeDefined();
+      expect(nginx?.image).toBe(IMAGES.nginx.ref);
+      expect(nginx?.read_only).toBe(true);
+      expect(nginx?.networks).toEqual(["edge"]);
+      expect(
+        (nginx?.deploy as { placement?: { constraints?: string[] } } | undefined)?.placement
+          ?.constraints,
+      ).toEqual([`node.id == ${NODE}`]);
+
+      // Version volume mounted :ro + tmpfs mount for Basic Auth (never top-level tmpfs:).
+      expect(nginx?.tmpfs).toBeUndefined();
+      expect(nginx?.volumes).toEqual(
+        expect.arrayContaining([
+          `version:${SWARM_EDGE_VERSION_DIR}:ro`,
+          { type: "tmpfs", target: SWARM_EDGE_AUTH_DIR },
+          { type: "tmpfs", target: "/tmp" },
+        ]),
+      );
+      expect(
+        (nginx?.environment as Record<string, string> | undefined)?.[
+          PORTAINER_STACK_VARIABLES.basicAuth
+        ],
+      ).toBe(`\${${PORTAINER_STACK_VARIABLES.basicAuth}}`);
+
+      // Nginx config uses Docker embedded DNS resolver, dynamic upstream, and auth_basic off on version + health.
+      const conf = rendered.configs.find((c) => c.path === "configs/nginx_conf")?.content ?? "";
+      expect(conf).toContain("resolver 127.0.0.11 valid=10s ipv6=off;");
+      expect(conf).toContain("set $upstream http://app:3000;");
+      expect(conf).toContain("proxy_pass $upstream;");
+      expect(conf).toContain(`location = /.well-known/opscrew-version {\n\t\t\tauth_basic off;`);
+      expect(conf).toContain(`alias ${SWARM_EDGE_VERSION_DIR}/version;`);
+      expect(conf).toContain('auth_basic "Restricted";');
+      expect(conf).toContain(`auth_basic_user_file ${SWARM_EDGE_AUTH_DIR}/basic-auth.htpasswd;`);
+      expect(conf).toContain(`location = ${plan.app.healthPath} {\n\t\t\tauth_basic off;`);
+      // Zero password hashes in rendered Swarm config.
+      expect(conf).not.toMatch(/\$2[aby]\$/);
+    }
+  });
+
+  it("renders OpenLiteSpeed on Own Swarm and Portainer Swarm with ADR 0031 PID-1 wrapper, init: true, page cache off, Basic Auth, and version endpoint", () => {
+    for (const plan of [
+      ownSwarmEdgePlan("openlitespeed", {
+        security: { basicAuth: { username: "ops", realm: "Restricted" } },
+      }),
+      portainerSwarmEdgePlan(
+        "openlitespeed",
+        { mode: "proxy", port: 8080 },
+        {
+          security: { basicAuth: { username: "ops", realm: "Restricted" } },
+        },
+      ),
+    ]) {
+      expect(swarmEdgeProxy(plan)).toBe("openlitespeed");
+      expect(() => requireSwarmStackSupport(plan, {})).not.toThrow();
+
+      const rendered = renderSwarmStack(plan, testContext(), {
+        configs: "file",
+        dataNodeId: NODE,
+      });
+      const doc = parse(rendered.stack.content) as SwarmDoc;
+      expect(doc.services.caddy).toBeUndefined();
+      const ols = doc.services.openlitespeed;
+      expect(ols).toBeDefined();
+      expect(ols?.image).toBe(IMAGES.openlitespeed.ref);
+      expect(ols?.init).toBe(true);
+      expect(ols?.networks).toEqual(["edge"]);
+      expect(ols?.tmpfs).toBeUndefined();
+      expect(ols?.volumes).toEqual(
+        expect.arrayContaining([
+          `version:${SWARM_EDGE_VERSION_DIR}:ro`,
+          { type: "tmpfs", target: SWARM_EDGE_AUTH_DIR },
+        ]),
+      );
+      expect(
+        (ols?.environment as Record<string, string> | undefined)?.[
+          PORTAINER_STACK_VARIABLES.basicAuth
+        ],
+      ).toBe(`\${${PORTAINER_STACK_VARIABLES.basicAuth}}`);
+      const entrypoint = (ols?.entrypoint as string[] | undefined)?.[2] ?? "";
+      expect(entrypoint).toContain("^openlitespeed \\(lshttpd - main\\)");
+      expect(entrypoint).toContain("/usr/local/lsws/bin/openlitespeed -t");
+      expect(entrypoint).toContain("trap stop TERM INT QUIT");
+
+      const httpd = rendered.configs.find((c) => c.path === "configs/ols_httpd")?.content ?? "";
+      const vhconf = rendered.configs.find((c) => c.path === "configs/ols_vhconf")?.content ?? "";
+      expect(httpd).toContain("disableWebAdmin           1");
+      expect(httpd).toContain("enableCache             0");
+      expect(httpd).toContain("enablePrivateCache      0");
+      expect(vhconf).toContain("enableCache             0");
+      expect(vhconf).toContain("enablePrivateCache      0");
+      expect(vhconf).toContain("address                 app:3000");
+      expect(vhconf).toContain("context /.well-known/opscrew-version {");
+      expect(vhconf).toContain(`location                ${SWARM_EDGE_VERSION_DIR}/version`);
+      expect(vhconf).toContain("realm opscrew_basic_auth {");
+      expect(vhconf).toContain(`location              ${SWARM_EDGE_AUTH_DIR}/basic-auth.htpasswd`);
+      expect(vhconf).toContain(`context exp:^${plan.app.healthPath}$ {`);
+      expect(vhconf).not.toMatch(/\$2[aby]\$/);
+    }
+  });
+
+  it("supports Cloudflare Tunnel, tmpfs Origin Cert, and dataNodeId-pinned certbot TLS sidecar for both Nginx and OpenLiteSpeed", () => {
+    for (const edge of ["nginx", "openlitespeed"] as const) {
+      // 1. Cloudflare Tunnel mode: cloudflared service present, no ports published on edge, no certbot.
+      const tunnelPlan = portainerSwarmEdgePlan(edge, { mode: "tunnel" });
+      const tunnelRendered = renderSwarmStack(tunnelPlan, testContext(), {
+        configs: "external",
+        dataNodeId: NODE,
+      });
+      const tunnelDoc = parse(tunnelRendered.stack.content) as SwarmDoc;
+      expect(tunnelDoc.services[edge]?.ports).toBeUndefined();
+      expect(tunnelDoc.services.cloudflared).toBeDefined();
+      expect(tunnelDoc.services.certbot).toBeUndefined();
+
+      // 2. Tmpfs Origin Certificate mode: OPSCREW_ORIGIN_TLS env + tmpfs mount, no certbot, no refusal.
+      const originPlan = portainerSwarmEdgePlan(edge, { mode: "caddy" });
+      const originCtx = { ...testContext(), originTls: { hostnames: ["shop.example.com"] } };
+      expect(() => requireSwarmStackSupport(originPlan, originCtx)).not.toThrow();
+      const originRendered = renderSwarmStack(originPlan, originCtx, {
+        configs: "external",
+        dataNodeId: NODE,
+      });
+      const originDoc = parse(originRendered.stack.content) as SwarmDoc;
+      expect(originDoc.services.certbot).toBeUndefined();
+      expect(originDoc.services[edge]?.volumes).toEqual(
+        expect.arrayContaining([{ type: "tmpfs", target: SWARM_EDGE_TLS_DIR }]),
+      );
+      expect(
+        (originDoc.services[edge]?.environment as Record<string, string> | undefined)?.[
+          PORTAINER_STACK_VARIABLES.originTls
+        ],
+      ).toBe(`\${${PORTAINER_STACK_VARIABLES.originTls}}`);
+      const cfgAll = originRendered.configs.map((c) => c.content).join("\n");
+      expect(cfgAll).toContain(`${SWARM_EDGE_TLS_DIR}/origin.pem`);
+      expect(cfgAll).toContain(`${SWARM_EDGE_TLS_DIR}/origin.key`);
+      expect(cfgAll).toContain(`${SWARM_EDGE_TLS_DIR}/pull.pem`);
+
+      // 3. Direct HTTPS without Origin Cert: dataNodeId-pinned certbot sidecar + shared volumes.
+      const certbotPlan = ownSwarmEdgePlan(edge);
+      const certbotRendered = renderSwarmStack(certbotPlan, testContext(), {
+        configs: "file",
+        dataNodeId: NODE,
+      });
+      const certbotDoc = parse(certbotRendered.stack.content) as SwarmDoc;
+      const certbot = certbotDoc.services.certbot;
+      expect(certbot).toBeDefined();
+      expect(certbot?.image).toBe(IMAGES.certbot.ref);
+      const certbotDeploy = certbot?.deploy as {
+        replicas: number;
+        update_config: { order: string };
+        placement: { constraints: string[] };
+      };
+      expect(certbotDeploy.replicas).toBe(1);
+      expect(certbotDeploy.update_config.order).toBe("stop-first");
+      expect(certbotDeploy.placement.constraints).toEqual([`node.id == ${NODE}`]);
+      for (const vol of SWARM_CERTBOT_VOLUMES) {
+        expect(certbotDoc.volumes?.[vol]).toBeDefined();
+      }
+      expect(certbotDoc.services[edge]?.ports).toBeDefined();
+    }
+  });
+});
