@@ -381,12 +381,14 @@ describe("Portainer Swarm static non-Git autoscaler stack installer (T11323)", (
       },
     });
 
+    if (base.target.provider !== "portainer") throw new Error("expected portainer target");
+    const envId = base.target.environmentId;
     const sPreview = await portainerProject({ plan: autoscalePlan, swarm: true });
     sPreview.fake.stacks.push({
       Id: 901,
       Name: "opscrew-preview-edge",
       Type: 1,
-      EndpointId: base.target.environmentId,
+      EndpointId: envId,
       Status: 1,
       Env: [],
       DeploymentStatus: [],
@@ -405,7 +407,7 @@ describe("Portainer Swarm static non-Git autoscaler stack installer (T11323)", (
       Id: 902,
       Name: "opscrew-runner-other",
       Type: 1,
-      EndpointId: base.target.environmentId,
+      EndpointId: envId,
       Status: 1,
       Env: [],
       DeploymentStatus: [],
