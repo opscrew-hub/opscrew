@@ -1,6 +1,11 @@
 // biome-ignore-all lint/suspicious/noTemplateCurlyInString: these strings are HCL interpolation, not JavaScript templates.
 import { OpsCrewError } from "@opscrew/core";
-import { activeEdgeProvider, type DeployPlan } from "@opscrew/plan-schema";
+import {
+  activeEdgeProvider,
+  type DeployPlan,
+  hasPublicAdminPorts,
+  publicAdminPortsOf,
+} from "@opscrew/plan-schema";
 import type { EdgeProxy } from "../edge";
 import { usesCloudflare } from "../predicates";
 import type { RenderContext } from "../types";
@@ -34,11 +39,13 @@ export type ZoneUse = "records" | "previews" | "domain" | "zone";
  * (`previews`: `environment.previews`, whose plan has a zone and no domain), the app's domain on
  * Cloudflare (`records`), or none.
  */
-export function serverZoneUse(plan: DeployPlan): "records" | "previews" | undefined {
+export function serverZoneUse(plan: DeployPlan): "records" | "previews" | "zone" | undefined {
   if (plan.environment?.previews !== undefined) {
     return plan.dns.provider === "cloudflare" ? "previews" : undefined;
   }
-  return usesCloudflare(plan) ? "records" : undefined;
+  if (usesCloudflare(plan)) return "records";
+  if (plan.dns.provider === "cloudflare" && hasPublicAdminPorts(plan)) return "zone";
+  return undefined;
 }
 
 /** The `www` root variable. */
@@ -235,6 +242,79 @@ export function accessArguments(hostnames: readonly [string, string][]): [string
     ["app_name", "var.app_name"],
     ...hostnames,
     ["applications", "var.access_applications"],
+  ];
+}
+
+/**
+ * `cloudflare-dns` module calls for each public admin page (feature 120 wave 2, FR-12008) when
+ * the plan's DNS is on Cloudflare (and not in tunnel mode, where the tunnel module writes the
+ * proxied CNAME). Pages gated by Cloudflare Access are always proxied and depend on `module.access`
+ * so their hostname is never publicly reachable before Access is in front of it.
+ */
+export function adminPageDnsModules(
+  plan: DeployPlan,
+  ipv4: string | undefined,
+  ipv6: string | undefined,
+  ipv6Record?: string,
+  ipv4Record?: string,
+): string[] {
+  const pages = publicAdminPortsOf(plan);
+  if (plan.dns.provider !== "cloudflare" || pages.length === 0) return [];
+  const edge = ("edge" in plan.target ? plan.target.edge : undefined) ?? "caddy";
+  const zone = plan.dns.zone;
+  const optional = (name: string, value: string | undefined) =>
+    value === undefined ? [] : [[name, value] as const];
+  return pages.flatMap((page) => {
+    const safeName = page.name.replaceAll("-", "_");
+    const hasAccess = page.public.cloudflareAccess !== undefined;
+    const proxied = hasAccess || (activeEdgeProvider(plan) === "cloudflare" && plan.dns.proxied);
+    const issuers =
+      proxied || zone === undefined || page.public.hostname === zone ? [] : CAA_ISSUERS[edge];
+    return moduleBlock({
+      comment: [
+        `# Public admin page "${page.name}" (${page.public.hostname}), HTTPS only; port ${page.port}/tcp stays closed to the internet.`,
+      ],
+      name: `admin_page_dns_${safeName}`,
+      source: "cloudflare-dns",
+      args: [
+        ["zone_id", "var.cloudflare_zone_id"],
+        ["domain", JSON.stringify(page.public.hostname)],
+        ...optional("ipv4", ipv4),
+        ...optional("ipv6", ipv6),
+        ...optional("ipv4_record", ipv4Record),
+        ...optional("ipv6_record", ipv6Record),
+        ["proxied", String(proxied)],
+        ["www", "false"],
+        ["caa_issuers", `[${issuers.map((issuer) => JSON.stringify(issuer)).join(", ")}]`],
+      ],
+      ...(hasAccess
+        ? {
+            body: [
+              "  # Create Cloudflare Access before this admin page's DNS record, and remove it only after,",
+              "  # so the admin page is never publicly reachable before Access is in front of it.",
+              "  depends_on = [module.access]",
+            ],
+          }
+        : {}),
+    });
+  });
+}
+
+/** `output "admin_page_urls"` mapping each public admin page's name to its HTTPS URL; empty without any. */
+export function adminPageUrlsOutput(plan: DeployPlan): string[] {
+  const pages = publicAdminPortsOf(plan);
+  if (pages.length === 0) return [];
+  return [
+    "# Public HTTPS URLs of the plan's public admin pages (feature 120).",
+    'output "admin_page_urls" {',
+    "  value = {",
+    ...pages.map(
+      (page) =>
+        `    ${JSON.stringify(page.name)} = ${JSON.stringify(`https://${page.public.hostname}`)}`,
+    ),
+    "  }",
+    "}",
+    "",
   ];
 }
 

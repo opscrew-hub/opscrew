@@ -54,6 +54,8 @@ reachable without HTTPS and a gate in front.
 
 - **SC-12001:** with one device granted, the port answers that device, and not another device of the same
   network nor the internet. After `revoke` it answers nobody.
-- **SC-12002:** a plan without `adminPorts` renders byte-identical files and host plans.
+- **SC-12002:** a plan without `adminPorts` renders byte-identical files and host plans, except for the
+  shared-edge `opscrew-edge-host` preservation check added in Wave 2 so deploying another app on a shared
+  server does not detach a native game's public admin page.
 - **SC-12003:** Unreal Tournament's `admin`/`admin` and Killing Floor 2's empty password each refuse the
   grant, and no secret is printed.

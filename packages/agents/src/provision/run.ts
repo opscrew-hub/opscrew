@@ -89,6 +89,7 @@ import { checkLeftOut, requireCheckSettingsPlace, requireUptimeSettings } from "
 import { planProvisionUptime, provisionUptime } from "../check/uptime";
 import { cloudOfPlan } from "../clouds";
 import type { PhaseDeps } from "../context";
+import { adminPageApprovalNotes } from "../design/admin-pages";
 import { requireCronInImage } from "../design/cloud-processes";
 import { setupFeeOf } from "../design/cost";
 import { serverOf } from "../design/idle-processes";
@@ -312,6 +313,7 @@ import {
 } from "../storage-server/provision";
 import { tuneCreatedServers, withTuned } from "../tuning";
 import { checkAdditions } from "./additions";
+import { provisionedPublicAdminPagesOf, requireSafeAdminPageTransition } from "./admin-pages";
 import { adoptApproved, adoptedTarget, adoptionNotes, requireAdoptableServer } from "./adopted";
 import {
   agentPullRequestParagraph,
@@ -886,6 +888,7 @@ async function provisionFlow(
   await requireNoUnmigratedRuntimeSwitch(deps, plan, `opscrew ${phase}${flagsEarly}`, {
     flags: flagsEarly,
   });
+  await requireSafeAdminPageTransition(deps, plan, `opscrew ${phase}${flagsEarly}`);
   if (linuxGsmOf(plan) !== undefined) checkGameServerAgent(plan);
   // A live service's move stops the app's containers during its window; a native game has none,
   // so it would go on writing to the old copy (093, D7): neither a placement edited by hand nor a
@@ -2179,6 +2182,7 @@ async function provisionFlow(
         );
   const publicPortWarnings = previews ? [] : publicPortsWarnings(plan);
   for (const warning of publicPortWarnings) deps.reporter.warn(warning);
+  const adminPageNotes = previews ? [] : adminPageApprovalNotes(plan);
   const approvalNotes = [
     ...(extras.approvalNotes ?? []),
     ...(lbStageNote === undefined ? [] : [lbStageNote]),
@@ -2186,6 +2190,7 @@ async function provisionFlow(
     ...restarts,
     ...replicas.lines,
     ...publicPortWarnings,
+    ...adminPageNotes,
   ];
   const warnings = previews ? [] : tlsWarnings(plan, cloudflare, shared?.main?.plan, deps.clock);
   for (const warning of warnings) deps.reporter.warn(warning);
@@ -3929,7 +3934,12 @@ async function provisionFlow(
   // `opscrew workflows update` compares the plan with. For games, also record the deployed game
   // runtime so the migration guard can trust it directly without looking at HEAD (#632).
   const provisioned = provisionedPlanSha256(persisted(plan), deps.version);
-  const { gameRuntime: _previousGameRuntime, ...restDeployment } = plan.deployment;
+  const {
+    gameRuntime: _previousGameRuntime,
+    publicAdminPages: _previousPublicAdminPages,
+    ...restDeployment
+  } = plan.deployment;
+  const publicAdminPages = provisionedPublicAdminPagesOf(plan);
   plan = {
     ...plan,
     deployment: {
@@ -3937,6 +3947,11 @@ async function provisionFlow(
       provisionedPlanSha256: provisioned,
       provisionedBy: deps.version,
       ...(plan.gameServer !== undefined ? { gameRuntime: gameServerRuntimeOf(plan) } : {}),
+      // Keep `publicAdminPages: []` when clearing previously provisioned pages so step 2 of a
+      // two-step gate/hostname change never falls back to stale `HEAD:<planFile>` (Round-2 L2).
+      ...(publicAdminPages.length > 0 || _previousPublicAdminPages !== undefined
+        ? { publicAdminPages }
+        : {}),
     },
   };
 

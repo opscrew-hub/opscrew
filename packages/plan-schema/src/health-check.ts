@@ -146,9 +146,11 @@ export interface HealthCheckPlanFields {
   readonly dns: {
     readonly provider: string;
     readonly domain?: string | undefined;
+    readonly zone?: string | undefined;
     readonly edge?: unknown;
     readonly www?: boolean | undefined;
   };
+  readonly adminPorts?: readonly { readonly public?: unknown }[] | undefined;
   readonly deploy: {
     readonly strategy: string;
   };
@@ -247,10 +249,21 @@ export function checkHealthCheck(plan: HealthCheckPlanFields, ctx: z.RefinementC
   }
 
   // FR-6803: DNS restrictions (dns.provider: none, no domain, no edge, www false).
-  if (plan.dns.provider !== "none") {
+  // Feature 120 wave 2: a non-web app (such as a native game) with a public admin page may use
+  // Cloudflare DNS (with dns.zone, no dns.domain) or dns.provider: "none" with dns.zone.
+  const hasPublicPages = plan.adminPorts?.some((page) => page.public !== undefined) === true;
+  if (plan.dns.provider !== "none" && !(hasPublicPages && plan.dns.provider === "cloudflare")) {
     issue(
       ["dns", "provider"],
-      'must be "none" for an app without a web process: there is no web site to point a domain at; set dns.provider to "none", or remove app.healthCheck',
+      hasPublicPages
+        ? 'must be "cloudflare" or "none" for an app without a web process that serves a public admin page; set dns.provider to "cloudflare" (with dns.zone) or "none"'
+        : 'must be "none" for an app without a web process: there is no web site to point a domain at; set dns.provider to "none", or remove app.healthCheck',
+    );
+  }
+  if (hasPublicPages && plan.dns.provider === "cloudflare" && plan.dns.zone === undefined) {
+    issue(
+      ["dns", "zone"],
+      'is required when dns.provider is "cloudflare" for an app without a web process that serves a public admin page; set dns.zone to the page\'s Cloudflare zone',
     );
   }
   if (plan.dns.domain !== undefined) {

@@ -3243,10 +3243,11 @@ fi`
       DATA_DIR: dirs.data,
       SITE: runtimeFilePath(p.app, "site"),
       NGINX_SITE: `${EDGE_DIR}/sites/${p.app}.conf`,
-      // OpenLiteSpeed's site is three files.
+      // OpenLiteSpeed's site is three files, plus any per-admin-page vhconf files (L6).
       OLS_SITE: `${EDGE_DIR}/sites/${p.app}.vhconf`,
       OLS_VHOST: `${EDGE_DIR}/sites/${p.app}.vhost`,
       OLS_MAP: `${EDGE_DIR}/sites/${p.app}.map`,
+      EDGE_SITES_DIR: `${EDGE_DIR}/sites`,
       ADDITIONS: `${EDGE_DIR}/sites/${p.app}.additions`,
       // The page `opscrew maintenance on` left: an app installed again under this name is open.
       CLOSED_PAGE: `${EDGE_DIR}/sites/${p.app}.closed`,
@@ -3307,6 +3308,9 @@ clear_app_dir() {
   for f in "$SITE" "$NGINX_SITE" "$OLS_SITE" "$OLS_VHOST" "$OLS_MAP" "$ADDITIONS" "$CLOSED_PAGE" "$TLS_DIR"; do
     [ ! -e "$f" ] && [ ! -L "$f" ] || return 1
   done
+  for f in "$EDGE_SITES_DIR/$APP"_admin_*.vhconf; do
+    [ ! -e "$f" ] && [ ! -L "$f" ] || return 1
+  done
   if [ "$DELETE_DATA" = true ] && [ -e "$DATA_DIR" ]; then return 1; fi
   if [ "$DELETE_DATA" = true ] && { [ -f "$CRYPT_CONFIG" ] || [ -e "$CRYPT_MOUNT" ] || [ -f "$CRYPT_FILE" ]; }; then return 1; fi
   read_schedule || return 1
@@ -3330,6 +3334,9 @@ reload=''
 if [ -e "$SITE" ] || [ -L "$SITE" ]; then rm -f "$SITE"; reload=caddy; fi
 if [ -e "$NGINX_SITE" ] || [ -L "$NGINX_SITE" ]; then rm -f "$NGINX_SITE"; reload=nginx; fi
 for f in "$OLS_SITE" "$OLS_VHOST" "$OLS_MAP"; do
+  if [ -e "$f" ] || [ -L "$f" ]; then rm -f "$f"; reload=openlitespeed; fi
+done
+for f in "$EDGE_SITES_DIR/$APP"_admin_*.vhconf; do
   if [ -e "$f" ] || [ -L "$f" ]; then rm -f "$f"; reload=openlitespeed; fi
 done
 rm -f "$ADDITIONS" "$CLOSED_PAGE"

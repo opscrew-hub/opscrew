@@ -40,8 +40,8 @@ Read `spec.md`, `plan.md` and `research.md` first. One pull request for wave 1. 
 
 ## Wave 2: public (approved by the founder, 2026-12-28)
 
-- [ ] T12006 `public` with its hostname and gate, in the schema, design and the approval
-- [ ] T12007 The edge in front of a page, on Docker and on a game's host, with the port closed around it
+- [x] T12006 `public` with its hostname and gate, in the schema, design and the approval
+- [x] T12007 The edge in front of a page, on Docker and on a game's host, with the port closed around it
 
 ## Later, after the release
 

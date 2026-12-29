@@ -5,7 +5,12 @@ import {
 } from "@opscrew/contracts";
 import { listText, orText } from "@opscrew/core";
 import { z } from "zod";
-import { AdminPortsSchema, checkAdminPorts } from "./admin-ports";
+import {
+  AdminPortsSchema,
+  checkAdminPorts,
+  hasPublicAdminPorts,
+  ProvisionedPublicAdminPageSchema,
+} from "./admin-ports";
 import { AppKeySchema, infraDirFor, workflowPathFor } from "./apps";
 import { AwsTargetSchema, isAwsGravitonInstanceType } from "./aws";
 import { AzureTargetSchema } from "./azure";
@@ -89,7 +94,12 @@ import {
 import { GcpTargetSchema } from "./gcp";
 import { GiteaSchema, giteaOf } from "./gitea";
 import { HeadscaleSchema, headscaleOf } from "./headscale";
-import { checkHealthCheck, HealthCheckSchema, HealthTimeoutSecondsSchema } from "./health-check";
+import {
+  checkHealthCheck,
+  HealthCheckSchema,
+  HealthTimeoutSecondsSchema,
+  webProcessOf,
+} from "./health-check";
 import { checkHome } from "./home";
 import { JS_BUILD_FIELDS, jsBuildIssues } from "./js-runtime";
 import { checkMailServer, MailServerSchema } from "./mail-server";
@@ -3585,6 +3595,12 @@ const DeployPlanFieldsSchema = z.strictObject({
        * older.
        */
       gameRuntime: GameServerRuntimeSchema.optional(),
+      /**
+       * Public admin pages as the last successful `opscrew provision` applied them (feature 120
+       * wave 2): name, hostname and gate kind. Used to refuse changing a page's gate or hostname in
+       * one step before the server's edge site updates. Excluded from `provisionedPlanSha256`.
+       */
+      publicAdminPages: z.array(ProvisionedPublicAdminPageSchema).optional(),
       lastApplyAt: IsoDateTimeSchema.optional(),
       /**
        * Whom the last successful apply opened ports 80 and 443 of the server OpsCrew created to:
@@ -3749,6 +3765,8 @@ const DeployPlanObjectSchema = DeployPlanFieldsSchema.superRefine((plan, ctx) =>
     plan.dns.provider !== "none" &&
     plan.dns.domain === undefined &&
     environment?.previews === undefined &&
+    // A non-web app with a public admin page uses dns.zone without dns.domain (feature 120 wave 2).
+    !(webProcessOf(plan) === undefined && hasPublicAdminPorts(plan)) &&
     // A hosting account has its own refusal (checkHostingTarget).
     !isHostingTarget(plan.target)
   ) {
@@ -3837,6 +3855,11 @@ const DeployPlanObjectSchema = DeployPlanFieldsSchema.superRefine((plan, ctx) =>
     plan.target.access === "tunnel" &&
     // A preview environment has its own refusal, as it has no domain.
     environment?.previews === undefined &&
+    // A public admin page on a native game or no-web app has its own tunnel-mode refusal in checkAdminPorts.
+    !(
+      hasPublicAdminPorts(plan) &&
+      (linuxGsmOf(plan) !== undefined || plan.dns.domain === undefined)
+    ) &&
     // The zone is learned from Cloudflare at provision, before rendering (the renderer requires it).
     (plan.dns.provider !== "cloudflare" || plan.dns.domain === undefined)
   ) {

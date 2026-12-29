@@ -242,4 +242,189 @@ describe("environment protection SecOps policies (055)", () => {
       expect(access({ planKind: "app-root" }, deleting).map((r) => r.passed)).toEqual([false]);
     });
   });
+
+  describe("admin-page-cloudflare-access-applied (feature 120 wave 2)", () => {
+    const withPublicAdminPage = () => {
+      const base = serverPlan();
+      return DeployPlanSchema.parse({
+        ...base,
+        deploy: { ...base.deploy, strategy: "recreate" },
+        dns: { ...base.dns, zone: "example.com", proxied: true },
+        security: { ...base.security, httpAllowedFrom: "edge" },
+        adminPorts: [
+          {
+            name: "dashboard",
+            port: 8080,
+            public: {
+              hostname: "admin.example.com",
+              cloudflareAccess: { allowedEmails: ["ops@example.com"] },
+            },
+          },
+        ],
+      });
+    };
+
+    it("fails blocking (high) when a public admin page's Cloudflare Access application is missing", () => {
+      const plan = withPublicAdminPage();
+      const results = evaluatePlanPolicies({ planned_values: { root_module: {} } }, plan);
+      const check = results.find((r) => r.policyId === "admin-page-cloudflare-access-applied");
+      expect(check?.passed).toBe(false);
+      expect(check?.severity).toBe("high");
+      expect(blockingPolicyFailures(results).map((r) => r.policyId)).toContain(
+        "admin-page-cloudflare-access-applied",
+      );
+    });
+
+    const strictPlanJson = (overrides?: {
+      policyInclude?: unknown[];
+      policyDecision?: string;
+      optionsPreflightBypass?: boolean;
+      extraApp?: boolean;
+      unknownIds?: boolean;
+    }) => {
+      const unknownIds = overrides?.unknownIds === true;
+      return {
+        planned_values: {
+          root_module: {
+            child_modules: [
+              {
+                address: "module.access",
+                resources: [
+                  {
+                    address:
+                      'module.access.cloudflare_zero_trust_access_policy.admin_page["dashboard"]',
+                    mode: "managed",
+                    type: "cloudflare_zero_trust_access_policy",
+                    name: "admin_page",
+                    values: {
+                      ...(unknownIds ? {} : { id: "pol-admin-1" }),
+                      name: "OpsCrew admin page dashboard (shop)",
+                      decision: overrides?.policyDecision ?? "allow",
+                      include: overrides?.policyInclude ?? [
+                        { email: { email: "ops@example.com" } },
+                      ],
+                    },
+                  },
+                  {
+                    address:
+                      'module.access.cloudflare_zero_trust_access_application.admin_page["dashboard"]',
+                    mode: "managed",
+                    type: "cloudflare_zero_trust_access_application",
+                    name: "admin_page",
+                    values: {
+                      type: "self_hosted",
+                      domain: "admin.example.com",
+                      destinations: [{ type: "public", uri: "admin.example.com" }],
+                      ...(overrides?.optionsPreflightBypass
+                        ? { options_preflight_bypass: true }
+                        : {}),
+                      policies: [unknownIds ? {} : { id: "pol-admin-1", precedence: 1 }],
+                    },
+                  },
+                  ...(overrides?.extraApp
+                    ? [
+                        {
+                          address: "module.access.cloudflare_zero_trust_access_application.stray",
+                          mode: "managed",
+                          type: "cloudflare_zero_trust_access_application",
+                          name: "stray",
+                          values: {
+                            type: "self_hosted",
+                            domain: "admin.example.com",
+                            policies: [{ id: "pol-admin-1" }],
+                          },
+                        },
+                      ]
+                    : []),
+                ],
+              },
+            ],
+          },
+        },
+        ...(unknownIds
+          ? {
+              resource_changes: [
+                {
+                  address:
+                    'module.access.cloudflare_zero_trust_access_policy.admin_page["dashboard"]',
+                  mode: "managed",
+                  change: { actions: ["create"], after_unknown: { id: true } },
+                },
+                {
+                  address:
+                    'module.access.cloudflare_zero_trust_access_application.admin_page["dashboard"]',
+                  mode: "managed",
+                  change: {
+                    actions: ["create"],
+                    after_unknown: { policies: [{ id: true }] },
+                  },
+                },
+              ],
+              configuration: {
+                root_module: {
+                  module_calls: {
+                    access: {
+                      module: {
+                        resources: [
+                          {
+                            address: "cloudflare_zero_trust_access_policy.admin_page",
+                            expressions: {},
+                          },
+                          {
+                            address: "cloudflare_zero_trust_access_application.admin_page",
+                            expressions: {
+                              policies: {
+                                references: [
+                                  "cloudflare_zero_trust_access_policy.admin_page[each.key].id",
+                                  "cloudflare_zero_trust_access_policy.admin_page",
+                                  "each.key",
+                                ],
+                              },
+                            },
+                          },
+                        ],
+                      },
+                    },
+                  },
+                },
+              },
+            }
+          : {}),
+      };
+    };
+
+    it("passes when module.access enforces exactly the listed emails (known or first-apply unknown ids)", () => {
+      const plan = withPublicAdminPage();
+      for (const planJson of [strictPlanJson(), strictPlanJson({ unknownIds: true })]) {
+        const results = evaluatePlanPolicies(planJson, plan);
+        expect(
+          results.find((r) => r.policyId === "admin-page-cloudflare-access-applied")?.passed,
+        ).toBe(true);
+        expect(blockingPolicyFailures(results)).toEqual([]);
+      }
+    });
+
+    it("fails blocking (high) on an everyone policy, extra email, preflight bypass, or stray app (L5)", () => {
+      const plan = withPublicAdminPage();
+      for (const bad of [
+        strictPlanJson({ policyInclude: [{ everyone: {} }] }),
+        strictPlanJson({
+          policyInclude: [
+            { email: { email: "ops@example.com" } },
+            { email: { email: "intruder@example.com" } },
+          ],
+        }),
+        strictPlanJson({ optionsPreflightBypass: true }),
+        strictPlanJson({ extraApp: true }),
+      ]) {
+        const results = evaluatePlanPolicies(bad, plan);
+        const check = results.find((r) => r.policyId === "admin-page-cloudflare-access-applied");
+        expect(check?.passed).toBe(false);
+        expect(check?.severity).toBe("high");
+        expect(blockingPolicyFailures(results).map((r) => r.policyId)).toContain(
+          "admin-page-cloudflare-access-applied",
+        );
+      }
+    });
+  });
 });

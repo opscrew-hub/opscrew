@@ -10,9 +10,11 @@ import { siteHosts } from "@opscrew/iac-templates";
 import {
   allPublicPortsOf,
   type DeployPlan,
+  hasPublicAdminPorts,
   isCloudTarget,
   linuxGsmOf,
   linuxGsmPortSpecs,
+  publicAdminPortsOf,
   readOptionalArtifact,
   webProcessOf,
 } from "@opscrew/plan-schema";
@@ -168,11 +170,15 @@ export async function firstAppView(deps: FirstAppDeps, ref: OwnShares): Promise<
 }
 
 /**
- * Whether the app of `plan` serves the web: it has a web process and is no native LinuxGSM game.
+ * Whether the app of `plan` serves the web: it has a web process and is no native LinuxGSM game,
+ * or it exposes at least one public admin page over HTTPS (feature 120 wave 2).
  * An app that doesn't holds no port 80 or 443 on its server (feature 094).
  */
-export function servesWeb(plan: Pick<DeployPlan, "app" | "gameServer">): boolean {
-  return webProcessOf(plan) !== undefined && linuxGsmOf(plan) === undefined;
+export function servesWeb(plan: Pick<DeployPlan, "app" | "gameServer" | "adminPorts">): boolean {
+  return (
+    (webProcessOf(plan) !== undefined && linuxGsmOf(plan) === undefined) ||
+    hasPublicAdminPorts(plan)
+  );
 }
 
 /**
@@ -228,6 +234,7 @@ export function hostDescription(plan: DeployPlan): {
     ),
     ...(plan.gitea?.enabled === true ? [plan.gitea.hostname] : []),
     ...(plan.headscale?.enabled === true ? [plan.headscale.hostname] : []),
+    ...publicAdminPortsOf(plan).map((page) => page.public.hostname),
   ];
   const publicPorts = allPublicPortsOf(plan).map((entry) => `${entry.port}/${entry.protocol}`);
   const linuxGsmPorts = linuxGsmPortSpecs(plan);
