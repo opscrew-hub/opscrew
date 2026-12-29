@@ -602,6 +602,19 @@ describe("Swarm snapshots, crash-safe scale-to-0, restore, and drills (T11309)",
         access: "public",
         swarm: true,
       },
+      services: [
+        ...base.services,
+        {
+          name: "jobs",
+          kind: "valkey",
+          version: "8",
+          memoryMb: 128,
+          enabled: true,
+          reason: "Job queue",
+          licence: "BSD-3-Clause",
+          options: { mode: "queue" },
+        },
+      ],
       storage: {
         sqlite: { dir: "data" },
         files: { dir: "uploads" },
@@ -749,6 +762,10 @@ describe("Swarm snapshots, crash-safe scale-to-0, restore, and drills (T11309)",
 
     await restoreSnapshot(deps, taken.id, { only: "sqlite", services });
     expect(live.app).toBe(0);
+    // The restore worked, but the app is still stopped: the user is told so, and what to run.
+    const told = deps.reporter.text();
+    expect(told).toContain("The app stays stopped, because an earlier restore stopped partway");
+    expect(told).toContain("--only files");
     expect(scaleFile).toContain("# status=partial-restore");
     expect(scaleFile).toContain("# partial-volumes=files");
     expect(scaleFile).not.toContain("sqlite");
@@ -758,6 +775,18 @@ describe("Swarm snapshots, crash-safe scale-to-0, restore, and drills (T11309)",
     expect(live.app).toBe(2);
     expect(scaleFile).toBeUndefined();
     expect(holdFile).toBeUndefined();
+
+    // A queue can't be put back on a Swarm yet: alone it is refused before anything changes, and a
+    // full restore leaves it as it is, says so, and doesn't list it as restored.
+    await expect(restoreSnapshot(deps, taken.id, { only: "jobs", services })).rejects.toThrow(
+      'Restoring valkey queue service "jobs"',
+    );
+    expect(scaleFile).toBeUndefined();
+    expect(live.app).toBe(2);
+    const full = await restoreSnapshot(deps, taken.id, { services });
+    expect(full.services.map((s) => s.name)).toEqual(expect.arrayContaining(["db", "files"]));
+    expect(full.services.map((s) => s.name)).not.toContain("jobs");
+    expect(deps.reporter.text()).toContain('Left the queue "jobs" as it is');
 
     // 5. S2: manual Own Swarm drill MUST fail on "0", "", and "ERR" (only strictly > 0 passes).
     for (const bad of ["0\n", "\n", "ERR\n"]) {

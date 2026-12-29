@@ -689,6 +689,21 @@ export async function restoreOnOwnSwarm(
         : `Snapshot ${id} has no part named "${options.only}". Nothing was changed.`,
     );
   }
+  // A queue's .rdb can't be put back on a Swarm yet: a full restore leaves the queue as it is, and
+  // asking for that part alone is refused before anything is approved or touched.
+  const unsupported = chosen.find(
+    (part) =>
+      (part.kind === "valkey" || part.kind === "redis" || part.kind === "dragonfly") &&
+      part.mode !== "cache" &&
+      (part.online ? swarmOnlineExecRestoreCommand(part) : undefined) === undefined,
+  );
+  if (unsupported !== undefined && options.only !== undefined) {
+    throw new OpsCrewError(
+      "PHASE_PRECONDITION",
+      `Restoring ${unsupported.kind} queue service "${unsupported.name}" from an .rdb dump is not supported on Own Swarm yet. Nothing was changed.`,
+      { hint: `Pass \`--only <part>\` to restore another part from snapshot ${id}.` },
+    );
+  }
   // S1: if an earlier restore left specific volume(s) partial, refuse any restore whose selected
   // parts do NOT include at least one of those partial volumes — before asking or touching data!
   const existingScale = await readSwarmScaleRecord(session.remote, plan.app.name, {
@@ -729,6 +744,7 @@ export async function restoreOnOwnSwarm(
   });
 
   const snapDir = `/srv/apps/${plan.app.name}/.snapshots/${id}`;
+  const skipped = new Set<string>();
   for (const part of chosen) {
     const archivePath = `${snapDir}/${part.file}`;
     const restoreCmd = part.online ? swarmOnlineExecRestoreCommand(part) : undefined;
@@ -745,17 +761,17 @@ export async function restoreOnOwnSwarm(
       continue;
     }
     if (part.kind === "valkey" || part.kind === "redis" || part.kind === "dragonfly") {
+      skipped.add(part.name);
       if (part.mode === "cache") {
         deps.reporter.info(
           `Skipping ephemeral cache part "${part.name}" during restore; it rebuilds from live traffic.`,
         );
-        continue;
+      } else {
+        deps.reporter.warn(
+          `Left the queue "${part.name}" as it is: OpsCrew can't restore a ${part.kind} queue on Own Swarm yet.`,
+        );
       }
-      throw new OpsCrewError(
-        "PHASE_PRECONDITION",
-        `Restoring ${part.kind} queue service "${part.name}" from an .rdb dump is not supported on Own Swarm yet.`,
-        { hint: `Pass \`--only <part>\` to restore another part from snapshot ${id}.` },
-      );
+      continue;
     }
     const volumeKey = swarmPartVolumeKey(part);
     if (volumeKey === undefined) {
@@ -785,10 +801,18 @@ export async function restoreOnOwnSwarm(
     });
   }
 
+  const restored = chosen.filter((p) => !skipped.has(p.name));
+  const stillPartial = partialVolumes.filter((v) => !chosenNames.has(v));
+  if (stillPartial.length > 0) {
+    deps.reporter.warn(
+      `The app stays stopped, because an earlier restore stopped partway through ${listText(stillPartial)}. Run \`opscrew restore ${id}${flags} --only ${stillPartial[0]}\` to finish and start it again.`,
+    );
+  }
+
   await deps.audit.append({
     kind: "remote-exec",
     actor: "opscrew",
-    action: `restore Own Swarm snapshot ${id} (${chosen.map((p) => p.name).join(", ")})`,
+    action: `restore Own Swarm snapshot ${id} (${restored.map((p) => p.name).join(", ")})`,
     target: "own server",
     decision: "allow",
   });
@@ -796,7 +820,7 @@ export async function restoreOnOwnSwarm(
     id,
     saved: { [APP_SERVER]: id },
     where,
-    services: chosen.map((p) => ({ name: p.name })),
+    services: restored.map((p) => ({ name: p.name })),
   };
 }
 
