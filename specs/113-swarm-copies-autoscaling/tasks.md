@@ -273,7 +273,7 @@ most tasks change `swarm/ignored.ts`, and several `swarm/stack.ts` and `provisio
   - **Verify:** `pnpm --filter @opscrew/iac-templates exec vitest run src/swarm && pnpm --filter @opscrew/agents exec vitest run src/provision/own-swarm src/destroy/own-swarm src/own/swarm`
   - **Effort:** high. **Size:** M.
 
-- [ ] T11312 Pull-request previews (`environment.previews`) on Own Swarm
+- [x] T11312 Pull-request previews (`environment.previews`) on Own Swarm
   - **Owns:** `packages/iac-templates/src/swarm/{previews,previews.test,ignored}.ts`,
     `packages/connectors/ssh-host/src/{swarm-previews,swarm-previews.test}.ts`,
     `packages/agents/src/previews/{host,host.test,swarm,swarm.test}.ts`,
@@ -297,7 +297,7 @@ most tasks change `swarm/ignored.ts`, and several `swarm/stack.ts` and `provisio
   - **Verify:** `pnpm turbo run typecheck test --filter=@opscrew/iac-templates --filter=@opscrew/connector-ssh-host && pnpm --filter @opscrew/agents exec vitest run src/previews`
   - **Effort:** xhigh. **Size:** L.
 
-- [ ] T11313 Add-ons on Swarm as dedicated stacks/services with global monitoring agents
+- [x] T11313 Add-ons on Swarm as dedicated stacks/services with global monitoring agents
   - **Owns:** `packages/iac-templates/src/swarm/{addons,addons.test,ignored}.ts`,
     `packages/connectors/ssh-host/src/{swarm,swarm.test}.ts`,
     `packages/connectors/portainer/src/{plan,plan.test}.ts`,
@@ -324,7 +324,7 @@ most tasks change `swarm/ignored.ts`, and several `swarm/stack.ts` and `provisio
   - **Verify:** `pnpm turbo run typecheck test --filter=@opscrew/iac-templates --filter=@opscrew/connector-ssh-host --filter=@opscrew/connector-portainer && pnpm --filter @opscrew/agents exec vitest run src/addons src/monitoring src/provision/own-swarm src/provision/portainer-flow`
   - **Effort:** xhigh. **Size:** L.
 
-- [ ] T11314 Non-Caddy web servers (`target.edge`: `nginx`, `openlitespeed`) on Swarm
+- [x] T11314 Non-Caddy web servers (`target.edge`: `nginx`, `openlitespeed`) on Swarm
   - **Owns:** `packages/iac-templates/src/swarm/{edge,edge.test,stack,stack.test,ignored}.ts`,
     `packages/agents/src/provision/{own-swarm,portainer-flow}.ts`
   - **Reads:** `plan.md` D9; `research.md` R6.8; ADR 0031
@@ -341,7 +341,7 @@ most tasks change `swarm/ignored.ts`, and several `swarm/stack.ts` and `provisio
   - **Verify:** `pnpm turbo run typecheck test --filter=@opscrew/iac-templates && pnpm --filter @opscrew/agents exec vitest run src/provision/own-swarm src/provision/portainer-flow`
   - **Effort:** xhigh. **Size:** L.
 
-- [ ] T11315 Remaining refusal messages, exhaustive `plan-fields.test.ts` sweep, and Wave 2 docs
+- [x] T11315 Remaining refusal messages, exhaustive `plan-fields.test.ts` sweep, and Wave 2 docs
   - **Owns:** `packages/iac-templates/src/swarm/{ignored,plan-fields.test}.ts`,
     `docs/guide/docker-swarm.md`
   - **Reads:** `plan.md` D12; `research.md` R5
