@@ -40,7 +40,7 @@
 
 - [ ] **T11106** Implement `K8sPlan`, `k8sPlanHash`, keyed HMAC-SHA-256 secret fingerprints, SSA `dryRun=All` planner (`planK8s`), `metrics.k8s.io/v1beta1` probe, and hash-bound executor (`applyK8s`) with release `Job` gating and namespace-only pruning (`FR-11104`, `FR-11105`, `SC-11101`, `SC-11104`, `SC-11105`).
   - **Owns:** `packages/connectors/kubernetes/src/{plan,hash,apply,release-job,observe}.ts`, `packages/connectors/kubernetes/src/{plan,apply,release-job}.test.ts`
-  - **Accept:** Refuses mismatched `approvedHash`, mismatched `clusterServer`/`clusterCaSha256`/`namespace`, GitOps presence, or unapproved `prune[]`/`destroy`; release `Job` failure halts before patching any `Deployment`/`CronJob` and returns redacted logs; zero plaintext secrets in `K8sPlan` or audit data.
+  - **Accept:** Refuses mismatched `approvedHash`, mismatched `clusterServer`/`clusterCaSha256`/`namespace`, GitOps presence, or unapproved `prune[]`/`destroy`; release `Job` failure halts before patching any `Deployment`/`CronJob` and returns redacted logs; zero plaintext secrets in `K8sPlan` or audit data; tests verify `opscrew` ↔ `opscrew-ci` SSA handoff (routine `planK8s` preserves live `opscrew-ci`-owned `containers[].image` without `409 Conflict`, and `rollback` reclaims `containers[].image` with `force=true`).
   - **Verify:** `pnpm turbo run typecheck test --filter=@opscrew/connector-kubernetes`
 
 ---
@@ -54,7 +54,7 @@
 
 - [ ] **T11108** Render GitHub Actions and GitLab CI deploy & rollback workflows for Kubernetes targets (`FR-11110`).
   - **Owns:** `packages/iac-templates/src/workflow/kubernetes.ts`, `packages/iac-templates/src/workflow/kubernetes.test.ts`, `packages/iac-templates/src/workflow/index.ts`, `packages/iac-templates/src/workflow/gitlab.ts`
-  - **Accept:** OIDC auth for EKS/GKE/AKS and namespace-scoped SA token auth for DOKS/k3s; invokes OpsCrew's adapter (no `kubectl`) to re-check RBAC/GitOps, run the release `Job` to completion, and update only `containers[].image` under dedicated `fieldManager=opscrew-ci` (never pruning, never wiping `fieldManager=opscrew`-owned fields); includes a unit test verifying probes, `resources`, `securityContext`, `envFrom`, and `opscrew.dev/secret-hash` are preserved across a CI image update; never references admin kubeconfigs; existing workflow snapshots unchanged (`FR-11112`).
+  - **Accept:** OIDC auth for EKS/GKE/AKS and namespace-scoped SA token auth for DOKS/k3s; invokes OpsCrew's adapter (no `kubectl`) to re-check RBAC/GitOps, run the release `Job` to completion, and update only `containers[].image` under dedicated `fieldManager=opscrew-ci&force=true` (never pruning, never wiping `fieldManager=opscrew`-owned fields); includes a unit test verifying probes, `resources`, `securityContext`, `envFrom`, and `opscrew.dev/secret-hash` are preserved across a CI image update; never references admin kubeconfigs; existing workflow snapshots unchanged (`FR-11112`).
   - **Verify:** `pnpm --filter @opscrew/iac-templates exec vitest run src/workflow/kubernetes.test.ts`
 
 ---
@@ -68,7 +68,7 @@
 
 - [ ] **T11110** Implement `status`, `logs`, and `drift` for Kubernetes targets (`FR-11109`).
   - **Owns:** `packages/agents/src/status/kubernetes.ts`, `packages/agents/src/logs/kubernetes.ts`, `packages/agents/src/drift/kubernetes.ts`, `packages/agents/src/status/run.ts`, `packages/agents/src/logs/{index,targets,read}.ts`, `packages/agents/src/drift/run.ts`, `packages/agents/src/kubernetes/ops.test.ts`
-  - **Accept:** `status` reports Deployments, Pod waiting/terminated reasons, HPA, CronJobs, and Warning events; `logs` supports `--previous`, `--follow`, `--tail`, `--since`, and redacts secrets; `drift` uses SSA `dryRun=All` ignoring `spec.replicas` on HPA Deployments and plaintext `Secret.data`.
+  - **Accept:** `status` reports Deployments, Pod waiting/terminated reasons, HPA, CronJobs, and Warning events; `logs` supports `--previous`, `--follow`, `--tail`, `--since`, and redacts secrets; `drift` uses SSA `dryRun=All` ignoring `spec.replicas` on HPA Deployments, `opscrew-ci`-owned `containers[].image` digest updates (tested so CI deploys never trigger false drift conflicts), and plaintext `Secret.data`.
   - **Verify:** `pnpm --filter @opscrew/agents exec vitest run src/kubernetes/ops.test.ts`
 
 - [ ] **T11111** Implement `rollback`, `rotate`, and `destroy` for Kubernetes targets (`FR-11109`).
