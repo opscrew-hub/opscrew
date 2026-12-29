@@ -1363,6 +1363,12 @@ async function destroy(
           ec2DbWarnings.push(msg);
           deps.reporter.warn(msg);
         }
+      } else if (snapId !== undefined) {
+        const msg = deps.redactor.redact(
+          `This AWS plugin version cannot delete final Aurora cluster snapshot ${snapId} under --delete-data. Delete it in the AWS RDS console (Snapshots) to stop $0.021/GB-month backup charges.`,
+        );
+        ec2DbWarnings.push(msg);
+        deps.reporter.warn(msg);
       } else {
         const msg =
           "Could not determine the final Aurora cluster snapshot ID after --delete-data destroy. Check the AWS RDS console (Snapshots) and delete any `-final-` cluster snapshot to stop $0.021/GB-month charges.";

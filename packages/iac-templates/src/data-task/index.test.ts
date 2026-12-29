@@ -44,13 +44,22 @@ describe("dataTask", () => {
     }
   });
 
-  it("enforces SCRAM-SHA-256 verifiers (no log_statement / no plaintext SQL) and restores ADR 0037 ownership & grants (B2, B3)", () => {
+  it("enforces SCRAM-SHA-256 verifiers (no log_statement / no plaintext SQL), guards ownership locks, and reassigns routines/aggregates/types/domains (B2, B3, B1-R2, B2-R2)", () => {
     const { script } = dataTask("postgres", { roles: true });
     expect(script).not.toContain("log_statement");
     expect(script).toContain("'SCRAM-SHA-256$'*");
     expect(script).toContain('apply_adr0037_grants "$new"');
+    expect(script).toContain("SET LOCAL lock_timeout = '15s';");
+    expect(script).toContain("n.nspowner <> 'app_owner'::regrole");
+    expect(script).toContain("d.classid = 'pg_namespace'::regclass");
+    expect(script).toContain("c.relowner <> 'app_owner'::regrole");
     expect(script).toContain("ALTER TABLE %I.%I OWNER TO app_owner");
     expect(script).toContain("ALTER SEQUENCE %I.%I OWNER TO app_owner");
+    expect(script).toContain("CASE WHEN p.prokind = 'a' THEN 'AGGREGATE' ELSE 'ROUTINE' END");
+    expect(script).toContain("p.proowner <> 'app_owner'::regrole");
+    expect(script).toContain("CASE WHEN t.typtype = 'd' THEN 'DOMAIN' ELSE 'TYPE' END");
+    expect(script).toContain("t.typowner <> 'app_owner'::regrole");
+    expect(script).toContain("c.relkind = 'c'");
     expect(script).toContain(
       "GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA %I TO app_runtime",
     );
