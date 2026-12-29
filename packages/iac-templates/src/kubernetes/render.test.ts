@@ -556,10 +556,18 @@ describe("Kubernetes manifest renderer (T11107)", () => {
     ).toEqual({ [K8S_SECRET_HASH_ANNOTATION]: "e".repeat(64) });
   });
 
-  it("refuses unpinned floating image tags", () => {
+  it("refuses unpinned floating image tags, missing image, and all-zero placeholder digests (B1)", () => {
     const plan = k8sPlan();
     expect(() =>
       renderKubernetesManifests(plan, testContext(), { image: "ghcr.io/acme/shop:latest" }),
-    ).toThrow(/pinned by digest/);
+    ).toThrow(/pinned by a real SHA-256 digest/);
+    expect(() => renderKubernetesManifests(plan, testContext())).toThrow(
+      /real pinned container image digest/i,
+    );
+    expect(() =>
+      renderKubernetesManifests(plan, testContext(), {
+        image: `ghcr.io/acme/shop@sha256:${"0".repeat(64)}`,
+      }),
+    ).toThrow(/placeholder/i);
   });
 });

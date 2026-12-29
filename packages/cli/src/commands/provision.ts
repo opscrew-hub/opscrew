@@ -125,6 +125,8 @@ export interface InfraFlags {
   skipOtherAppsCheck?: boolean;
   /** `--rotate-storage-key`: replace the saved object-storage key instead of reusing it. */
   rotateStorageKey?: boolean;
+  /** `--image <repo@sha256:64hex>` (Kubernetes targets): pinned image digest to deploy. */
+  image?: string;
   /** `--app <key>`: the repository's app. */
   app?: string;
   /** `--env <name>`: the app's environment. */
@@ -570,6 +572,7 @@ export async function runInfraCommand(
           : { pagesVerification: flags.pagesVerification }),
         ...(flags.skipOtherAppsCheck === true ? { skipOtherAppsCheck: true } : {}),
         ...(flags.rotateStorageKey === true ? { rotateStorageKey: true } : {}),
+        ...(flags.image === undefined ? {} : { image: flags.image.trim() }),
         services: {
           ...(ctx.isInteractive
             ? {
@@ -729,7 +732,7 @@ export async function runInfraCommand(
               ...(flags.yes === true ? { yes: true } : {}),
               ...(flags.keyOut === undefined ? {} : { keyOut: userPath(ctx, flags.keyOut) }),
             },
-          )}${result.recipients.map((key) => ` --recipient ${key}`).join("")}${skipOtherAppsFlag(flags)}${confirmFlags}${repository === undefined ? "" : ` --confirm ${repository}`}`,
+          )}${result.recipients.map((key) => ` --recipient ${key}`).join("")}${flags.image === undefined ? "" : ` --image ${flags.image.trim()}`}${skipOtherAppsFlag(flags)}${confirmFlags}${repository === undefined ? "" : ` --confirm ${repository}`}`,
         );
         if (result.keyWanted) {
           ctx.stdout(
@@ -1167,6 +1170,10 @@ export function register(program: Command, ctx: CliContext): void {
     .option(
       "--rotate-storage-key",
       "Replace the saved object-storage key (re-prompt in a terminal or read from OPSCREW_STORAGE_* / OPSCREW_OFFSITE_* environment variables)",
+    )
+    .option(
+      "--image <repo@sha256:digest>",
+      "Kubernetes targets: pinned container image digest (<registry>/<owner>/<repo>@sha256:<64-hex>) to deploy",
     )
     .addOption(skipOtherAppsOption())
     .action((flags: InfraFlags) =>

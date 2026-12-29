@@ -7,6 +7,8 @@ import {
   DEFAULT_DEPLOYER_ROLE,
   DEFAULT_DEPLOYER_SERVICE_ACCOUNT,
   FORBIDDEN_ROLE_RESOURCES,
+  IN_NAMESPACE_WARNING_PROBES,
+  OVER_PRIVILEGE_PROBES,
   REQUIRED_NAMESPACE_RULES,
   renderBootstrapRbac,
   requiredRbacRules,
@@ -112,8 +114,12 @@ describe("checkNamespaceRbac & assertNamespaceRbac", () => {
     expect(result.ok).toBe(true);
     expect(result.overPrivileged).toBe(false);
     expect(result.missingRules).toEqual([]);
-    // 3 cluster-scope probes + all required namespace rules.
-    expect(calls.length).toBe(3 + REQUIRED_NAMESPACE_RULES.length);
+    // 3 cluster-scope probes + all required namespace rules + 2 in-namespace warning probes.
+    expect(calls.length).toBe(
+      OVER_PRIVILEGE_PROBES.length +
+        REQUIRED_NAMESPACE_RULES.length +
+        IN_NAMESPACE_WARNING_PROBES.length,
+    );
   });
 
   it("fails fast naming exact missing namespace verbs and provides a Role snippet", async () => {
@@ -192,5 +198,15 @@ describe("checkNamespaceRbac & assertNamespaceRbac", () => {
     expect(withMetrics.some((r) => r.group === "metrics.k8s.io" && r.resource === "pods")).toBe(
       true,
     );
+  });
+
+  it("warns without blocking when caller has in-namespace create rolebindings or serviceaccounts/token (L5)", async () => {
+    const broadInNamespace = makeSsarClient((attrs) => attrs.namespace === "shop-prod");
+    const check = await assertNamespaceRbac(broadInNamespace.client, "shop-prod");
+    expect(check.ok).toBe(true);
+    expect(check.overPrivileged).toBe(false);
+    expect(check.warnings).toHaveLength(2);
+    expect(check.warnings.some((w) => w.includes("create rolebindings"))).toBe(true);
+    expect(check.warnings.some((w) => w.includes("create serviceaccounts/token"))).toBe(true);
   });
 });

@@ -396,4 +396,144 @@ describe("provision/kubernetes", () => {
     const { runPhaseFlow } = await import("./run");
     await expect(runPhaseFlow(deps, "dns", {})).rejects.toBeInstanceOf(OpsCrewError);
   });
+
+  it("refuses provision when no pinned image digest is supplied or when an all-zero digest is passed (B1)", async () => {
+    const plan = testKubernetesPlan({ namespace: "shop-prod" });
+    const deps = await createTestPhaseDeps({
+      approvalHandler: new ScriptedApprovalHandler(() => true),
+    });
+    await writeArtifact("plan", deps.paths.files.plan, plan);
+    const cluster = new FakeK8sCluster({ namespace: "shop-prod" });
+
+    await expect(
+      provisionKubernetes(deps, plan, {
+        services: { kubernetes: { client: cluster.createClient(deps.redactor) } },
+      }),
+    ).rejects.toMatchObject({ code: "PHASE_PRECONDITION" });
+
+    await expect(
+      provisionKubernetes(deps, plan, {
+        image: `ghcr.io/acme/shop@sha256:${"0".repeat(64)}`,
+        services: { kubernetes: { client: cluster.createClient(deps.redactor) } },
+      }),
+    ).rejects.toThrow(/placeholder/i);
+  });
+
+  it("produces deterministic k8sPlanHash across --plan-only and --approve with Cloudflare tunnel, refuses missing tunnel token, and never prunes tunnel Secret (B4)", async () => {
+    const tunnelToken = fakeSecret("cloudflare-token", "b4-tunnel");
+    const plan = testKubernetesPlan({
+      namespace: "shop-prod",
+      dnsProvider: "cloudflare",
+      domain: "shop.example.com",
+      tunnel: "cloudflare",
+    });
+    const approvals = new ScriptedApprovalHandler(() => true);
+    const deps = await createTestPhaseDeps({
+      approvalHandler: approvals,
+      env: { OPSCREW_TUNNEL_TOKEN: tunnelToken },
+    });
+    await writeArtifact("plan", deps.paths.files.plan, plan);
+
+    const cluster = new FakeK8sCluster({ namespace: "shop-prod" });
+    const k8sSvc = {
+      client: cluster.createClient(deps.redactor),
+      image: TEST_K8S_IMAGE,
+      randomBytes: () => TEST_VALUE_KEY,
+      wait: { intervalMs: 1, timeoutMs: 5_000 },
+    };
+
+    const planOnly = await provisionKubernetes(deps, plan, {
+      planOnly: true,
+      services: { kubernetes: k8sSvc },
+    });
+    expect(planOnly.k8sPlanHash).toMatch(/^[0-9a-f]{64}$/);
+    expect(cluster.get("v1", "Secret", "shop-cloudflared-token")).toBeUndefined();
+
+    const applied = await provisionKubernetes(deps, plan, {
+      services: { kubernetes: k8sSvc },
+    });
+    expect(applied.k8sApplied).toBe(true);
+    expect(applied.k8sPlanHash).toBe(planOnly.k8sPlanHash);
+    expect(cluster.get("v1", "Secret", "shop-cloudflared-token")).toBeDefined();
+
+    // Missing tunnel token must refuse cleanly before planning.
+    const noTokenDeps = await createTestPhaseDeps({
+      approvalHandler: new ScriptedApprovalHandler(() => true),
+    });
+    await writeArtifact("plan", noTokenDeps.paths.files.plan, plan);
+    await expect(
+      provisionKubernetes(noTokenDeps, plan, {
+        planOnly: true,
+        services: { kubernetes: k8sSvc },
+      }),
+    ).rejects.toMatchObject({ code: "PHASE_PRECONDITION" });
+  });
+
+  it("binds deterministic releaseRunId into the release Job name on provision (B3)", async () => {
+    const plan = testKubernetesPlan({
+      namespace: "shop-prod",
+      releaseCommand: "npx prisma migrate deploy",
+    });
+    const deps = await createTestPhaseDeps({
+      approvalHandler: new ScriptedApprovalHandler(() => true),
+    });
+    await writeArtifact("plan", deps.paths.files.plan, plan);
+    const cluster = new FakeK8sCluster({ namespace: "shop-prod" });
+
+    const res = await provisionKubernetes(deps, plan, {
+      services: {
+        kubernetes: {
+          client: cluster.createClient(deps.redactor),
+          image: TEST_K8S_IMAGE,
+          randomBytes: () => TEST_VALUE_KEY,
+          wait: { intervalMs: 1, timeoutMs: 5_000 },
+        },
+      },
+    });
+    expect(res.k8sApplied).toBe(true);
+    const expectedJobName = `shop-release-${"1".repeat(12)}`;
+    expect(cluster.get("batch/v1", "Job", expectedJobName)).toBeDefined();
+  });
+
+  it("refuses when connected clusterServer or clusterCaSha256 mismatches .opscrew/kubernetes.<env>.json (L4)", async () => {
+    const plan = testKubernetesPlan({ namespace: "shop-prod" });
+    const deps = await createTestPhaseDeps({
+      approvalHandler: new ScriptedApprovalHandler(() => true),
+    });
+    await writeArtifact("plan", deps.paths.files.plan, plan);
+
+    const clusterA = new FakeK8sCluster({
+      namespace: "shop-prod",
+      clusterServer: "https://cluster-a.example.com:6443",
+      clusterCaSha256: "a".repeat(64),
+    });
+    await provisionKubernetes(deps, plan, {
+      services: {
+        kubernetes: {
+          client: clusterA.createClient(deps.redactor),
+          image: TEST_K8S_IMAGE,
+          randomBytes: () => TEST_VALUE_KEY,
+          wait: { intervalMs: 1, timeoutMs: 5_000 },
+        },
+      },
+    });
+
+    const clusterB = new FakeK8sCluster({
+      namespace: "shop-prod",
+      clusterServer: "https://cluster-b.example.com:6443",
+      clusterCaSha256: "b".repeat(64),
+    });
+    await expect(
+      provisionKubernetes(deps, plan, {
+        services: {
+          kubernetes: {
+            client: clusterB.createClient(deps.redactor),
+            image: TEST_K8S_IMAGE,
+            randomBytes: () => TEST_VALUE_KEY,
+            wait: { intervalMs: 1, timeoutMs: 5_000 },
+          },
+        },
+      }),
+    ).rejects.toThrow(/does not match the recorded cluster/i);
+  });
 });

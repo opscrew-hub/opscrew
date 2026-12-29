@@ -380,6 +380,78 @@ function diffPaths(before: unknown, after: unknown, prefix = "", out: string[] =
 }
 
 /**
+ * Collects every `Secret` name referenced by rendered manifests (`envFrom[].secretRef.name`,
+ * `env[].valueFrom.secretKeyRef.name`, `volumes[].secret.secretName`, `imagePullSecrets[].name`,
+ * and `Ingress` `spec.tls[].secretName`) so `planK8s` never prunes a referenced Secret on
+ * non-destroy operations.
+ */
+export function referencedSecretNames(manifests: readonly K8sResource[]): Set<string> {
+  const names = new Set<string>();
+  const scanPodSpec = (podSpec: Record<string, unknown> | undefined) => {
+    if (podSpec === undefined) return;
+    for (const key of ["containers", "initContainers"] as const) {
+      const list = podSpec[key];
+      if (!Array.isArray(list)) continue;
+      for (const item of list) {
+        const container = asRecord(item);
+        const envFrom = container?.envFrom;
+        if (Array.isArray(envFrom)) {
+          for (const entry of envFrom) {
+            const secretRef = asRecord(asRecord(entry)?.secretRef);
+            if (typeof secretRef?.name === "string" && secretRef.name !== "") {
+              names.add(secretRef.name);
+            }
+          }
+        }
+        const env = container?.env;
+        if (Array.isArray(env)) {
+          for (const entry of env) {
+            const keyRef = asRecord(asRecord(asRecord(entry)?.valueFrom)?.secretKeyRef);
+            if (typeof keyRef?.name === "string" && keyRef.name !== "") {
+              names.add(keyRef.name);
+            }
+          }
+        }
+      }
+    }
+    const volumes = podSpec.volumes;
+    if (Array.isArray(volumes)) {
+      for (const vol of volumes) {
+        const secret = asRecord(asRecord(vol)?.secret);
+        if (typeof secret?.secretName === "string" && secret.secretName !== "") {
+          names.add(secret.secretName);
+        }
+      }
+    }
+    const pullSecrets = podSpec.imagePullSecrets;
+    if (Array.isArray(pullSecrets)) {
+      for (const ref of pullSecrets) {
+        const name = asRecord(ref)?.name;
+        if (typeof name === "string" && name !== "") names.add(name);
+      }
+    }
+  };
+
+  for (const manifest of manifests) {
+    const spec = asRecord(manifest.spec);
+    if (manifest.kind === "Deployment" || manifest.kind === "Job") {
+      scanPodSpec(asRecord(asRecord(spec?.template)?.spec));
+    } else if (manifest.kind === "CronJob") {
+      scanPodSpec(asRecord(asRecord(asRecord(asRecord(spec?.jobTemplate)?.spec)?.template)?.spec));
+    } else if (manifest.kind === "Ingress") {
+      const tls = spec?.tls;
+      if (Array.isArray(tls)) {
+        for (const entry of tls) {
+          const secretName = asRecord(entry)?.secretName;
+          if (typeof secretName === "string" && secretName !== "") names.add(secretName);
+        }
+      }
+    }
+  }
+  return names;
+}
+
+/**
  * Plans a Kubernetes mutation (`apply`, `rotate`, `rollback`, or `destroy`):
  * 1. Verifies namespace RBAC (`SelfSubjectAccessReview` + cluster-scope over-privilege refusal).
  * 2. Verifies absence of Argo CD / Flux CD markers in the namespace.
@@ -408,13 +480,13 @@ export async function planK8s(client: K8sClient, input: PlanK8sInput): Promise<P
   // 1. RBAC pre-flight (refuses over-privileged credentials in every mode).
   const rbacRules =
     input.requiredRbacRules ?? requiredRbacRules({ includeMetrics: input.hpaEnabled === true });
-  await assertNamespaceRbac(client, input.namespace, rbacRules);
+  const rbacResult = await assertNamespaceRbac(client, input.namespace, rbacRules);
 
   // 2. GitOps conflict check.
   await assertNoGitOps(client, input.namespace);
 
   // 3. Optional metrics-server probe for HPA.
-  const warnings: string[] = [];
+  const warnings: string[] = [...rbacResult.warnings];
   let metricsAvailable: boolean | undefined;
   if (input.hpaEnabled === true) {
     const probe = await probeMetricsServer(client, input.namespace);
@@ -636,6 +708,16 @@ export async function planK8s(client: K8sClient, input: PlanK8sInput): Promise<P
   }
   for (const s of planSecrets) {
     desiredKeys.add(`v1|Secret|${s.name}`);
+  }
+  // Never prune any Secret still referenced by a rendered manifest or release Job on non-destroy.
+  if (input.action !== "destroy") {
+    const referenced = referencedSecretNames([
+      ...boundManifests,
+      ...(input.releaseJob !== undefined ? [input.releaseJob] : []),
+    ]);
+    for (const secretName of referenced) {
+      desiredKeys.add(`v1|Secret|${secretName}`);
+    }
   }
 
   const liveOwned = await listOpsCrewResources(

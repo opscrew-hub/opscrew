@@ -2,7 +2,6 @@ import { listText, OpsCrewError } from "@opscrew/core";
 import type { DeployPlan } from "@opscrew/plan-schema";
 import { stringify } from "yaml";
 import type { RenderContext, RenderedFile } from "../types";
-import { PIPELINES } from "../workflow/git-hosts";
 import { hasReleaseDbEnv, planFilePath } from "../workflow/shared";
 import { assertHpaContainerRequests, renderHpa } from "./hpa";
 import { renderCloudflaredDeployment, renderIngress } from "./ingress";
@@ -14,6 +13,7 @@ import {
   containerResources,
   containerSecurityContext,
   DEFAULT_K8S_MEMORY_MB,
+  isPlaceholderImageDigest,
   K8S_LABELS,
   K8S_MANAGED_BY_VALUE,
   K8S_SECRET_HASH_ANNOTATION,
@@ -46,6 +46,7 @@ export {
   containerResources,
   containerSecurityContext,
   DEFAULT_K8S_MEMORY_MB,
+  isPlaceholderImageDigest,
   K8S_LABELS,
   K8S_MANAGED_BY_VALUE,
   K8S_SECRET_HASH_ANNOTATION,
@@ -255,14 +256,22 @@ export function injectSecretHashAnnotation(
  */
 export function renderKubernetesManifests(
   plan: DeployPlan,
-  ctx: Pick<RenderContext, "github">,
+  _ctx: Pick<RenderContext, "github">,
   options: RenderKubernetesOptions = {},
 ): RenderedKubernetesBundle {
   requireKubernetesSupport(plan);
   const target = kubernetesTarget(plan);
 
-  const defaultImage = `${PIPELINES[plan.cicd.provider].image(plan, ctx.github)}@sha256:${"0".repeat(64)}`;
-  const image = assertPinnedImageDigest(options.image ?? defaultImage);
+  if (options.image === undefined || options.image.trim() === "") {
+    throw new OpsCrewError(
+      "INVALID_INPUT",
+      "Rendering Kubernetes manifests requires a real pinned container image digest (<repo>@sha256:<64 hex chars>); placeholder digests are refused.",
+      {
+        hint: "Build and push the image first, then pass `--image <registry>/<owner>/<repo>@sha256:<64-hex>`.",
+      },
+    );
+  }
+  const image = assertPinnedImageDigest(options.image);
   const workloadOpts: WorkloadRenderOptions = {
     image,
     ...(options.imagePullSecrets !== undefined && { imagePullSecrets: options.imagePullSecrets }),

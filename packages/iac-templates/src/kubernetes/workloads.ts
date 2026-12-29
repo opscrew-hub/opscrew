@@ -43,6 +43,14 @@ const MAX_CPU_REQUEST_MILLICORES = 2000;
 /** Strict pattern for digest-pinned container images (`<repo>@sha256:<64-hex>`). */
 export const PINNED_IMAGE_DIGEST_RE = /^[^@\s]+@sha256:[0-9a-f]{64}$/;
 
+/** Pattern matching all-zero placeholder SHA-256 digests, which are always refused (B1). */
+export const PLACEHOLDER_IMAGE_DIGEST_RE = /@sha256:0{64}$/;
+
+/** True when `image` ends with an all-zero placeholder SHA-256 digest. */
+export function isPlaceholderImageDigest(image: string): boolean {
+  return PLACEHOLDER_IMAGE_DIGEST_RE.test(image);
+}
+
 /** Standard Kubernetes `ObjectMeta` structure compatible with `@opscrew/connector-kubernetes`. */
 export interface K8sObjectMeta {
   name: string;
@@ -95,13 +103,15 @@ export function kubernetesTarget(plan: DeployPlan): KubernetesTarget {
   return plan.target;
 }
 
-/** Validates that a container image reference is pinned by a SHA-256 digest (never a floating tag). */
+/** Validates that a container image reference is pinned by a non-placeholder SHA-256 digest. */
 export function assertPinnedImageDigest(image: string): string {
-  if (!PINNED_IMAGE_DIGEST_RE.test(image)) {
+  if (!PINNED_IMAGE_DIGEST_RE.test(image) || isPlaceholderImageDigest(image)) {
     throw new OpsCrewError(
       "INVALID_INPUT",
-      `Kubernetes workload image "${image}" must be pinned by digest (<repo>@sha256:<64 hex chars>).`,
-      { hint: "Pass an immutable image digest from the build pipeline, never a floating tag." },
+      `Kubernetes workload image "${image}" must be pinned by a real SHA-256 digest (<repo>@sha256:<64 hex chars>, never a floating tag or all-zero placeholder).`,
+      {
+        hint: "Build and push the image first, then pass an immutable digest with `--image <registry>/<owner>/<repo>@sha256:<64-hex>`.",
+      },
     );
   }
   return image;

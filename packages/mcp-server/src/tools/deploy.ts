@@ -1776,7 +1776,7 @@ function refusalWithNextStep(
         : "The user declined the stack plan; nothing in the user's Portainer was changed."
       : k8sRefused
         ? applyApproved
-          ? "The user declined the Kubernetes plan. External infrastructure changes (Cloudflare DNS/Tunnel) were applied; nothing in the Kubernetes cluster was changed."
+          ? "The user declined the Kubernetes plan. External infrastructure changes were applied; nothing in the Kubernetes cluster was changed."
           : "The user declined the Kubernetes plan; nothing in the Kubernetes cluster was changed."
         : `${error.message}${applyApproved ? " The Cloudflare changes are applied." : ""}`;
     return new OpsCrewError("APPROVAL_REFUSED", declined, {

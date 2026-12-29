@@ -442,9 +442,75 @@ describe("planK8s — post-strip hashing, rollback split reclaim, pruning, and m
     });
 
     expect(res.metricsAvailable).toBe(false);
-    expect(res.warnings[0]).toMatch(/metrics\.k8s\.io\/v1beta1/);
+    expect(res.warnings.some((w) => /metrics\.k8s\.io\/v1beta1/.test(w))).toBe(true);
     expect(res.plan.prune).toEqual([{ apiVersion: "v1", kind: "Service", name: "old-worker-svc" }]);
     expect(res.hasDestroy).toBe(true);
+  });
+
+  it("never prunes a Secret referenced by rendered manifests on non-destroy apply (B4)", async () => {
+    const tunnelSecret: K8sResource = {
+      apiVersion: "v1",
+      kind: "Secret",
+      metadata: {
+        name: "shop-cloudflared-token",
+        namespace: "shop-prod",
+        labels: {
+          [OPSCREW_MANAGED_BY_LABEL]: OPSCREW_MANAGED_BY_VALUE,
+          [OPSCREW_APP_LABEL]: "shop",
+          [OPSCREW_ENV_LABEL]: "prod",
+        },
+      },
+    };
+    const orphanSecret: K8sResource = {
+      apiVersion: "v1",
+      kind: "Secret",
+      metadata: {
+        name: "shop-old-unused",
+        namespace: "shop-prod",
+        labels: {
+          [OPSCREW_MANAGED_BY_LABEL]: OPSCREW_MANAGED_BY_VALUE,
+          [OPSCREW_APP_LABEL]: "shop",
+          [OPSCREW_ENV_LABEL]: "prod",
+        },
+      },
+    };
+    const cloudflaredDep: K8sResource = {
+      apiVersion: "apps/v1",
+      kind: "Deployment",
+      metadata: { name: "shop-cloudflared", namespace: "shop-prod" },
+      spec: {
+        template: {
+          spec: {
+            containers: [
+              {
+                name: "cloudflared",
+                image: "cloudflare/cloudflared@sha256:1111",
+                env: [
+                  {
+                    name: "TUNNEL_TOKEN",
+                    valueFrom: {
+                      secretKeyRef: { name: "shop-cloudflared-token", key: "TUNNEL_TOKEN" },
+                    },
+                  },
+                ],
+              },
+            ],
+          },
+        },
+      },
+    };
+
+    const { client } = makePlanTransport({ liveObjects: [tunnelSecret, orphanSecret] });
+    const res = await planK8s(client, {
+      action: "apply",
+      app: "shop",
+      environment: "prod",
+      namespace: "shop-prod",
+      manifests: [cloudflaredDep],
+      secrets: [],
+    });
+
+    expect(res.plan.prune).toEqual([{ apiVersion: "v1", kind: "Secret", name: "shop-old-unused" }]);
   });
 
   it("strips CronJob container images cleanly too", () => {

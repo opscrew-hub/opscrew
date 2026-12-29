@@ -236,4 +236,92 @@ describe("runReleaseJob & applyK8s release Job gating (SC-11104)", () => {
       }),
     ).rejects.toThrow(/timed out/i);
   });
+
+  it("handles 409 AlreadyExists by deleting a finished Job with propagationPolicy=Background and recreating it (B3)", async () => {
+    let posts = 0;
+    const deletedQueries: Array<Record<string, unknown> | undefined> = [];
+    const transport: K8sTransport = {
+      clusterServer: "https://k8s.example.com:6443",
+      clusterCaSha256: "a".repeat(64),
+      async request(req) {
+        if (req.method === "POST") {
+          posts += 1;
+          if (posts === 1) {
+            return {
+              status: 409,
+              headers: {},
+              body: JSON.stringify({
+                reason: "AlreadyExists",
+                message: 'jobs.batch "shop-release-1" already exists',
+              }),
+            };
+          }
+          return { status: 201, headers: {}, body: req.body ?? "{}" };
+        }
+        if (req.method === "DELETE") {
+          deletedQueries.push(req.query);
+          return { status: 200, headers: {}, body: "{}" };
+        }
+        return {
+          status: 200,
+          headers: {},
+          body: JSON.stringify({
+            apiVersion: "batch/v1",
+            kind: "Job",
+            metadata: { name: "shop-release-1", namespace: "shop-prod" },
+            status: { conditions: [{ type: "Complete", status: "True" }] },
+          }),
+        };
+      },
+    };
+    const client = createK8sClient(transport);
+    const res = await runReleaseJob(client, "shop-prod", makeReleaseJob(), {
+      intervalMs: 1,
+      timeoutMs: 5_000,
+      sleep: async () => {},
+    });
+    expect(res.status).toBe("complete");
+    expect(posts).toBe(2);
+    expect(deletedQueries).toEqual([{ propagationPolicy: "Background" }]);
+  });
+
+  it("refuses 409 AlreadyExists when an active release Job is still running (B3)", async () => {
+    let deleted = false;
+    const transport: K8sTransport = {
+      clusterServer: "https://k8s.example.com:6443",
+      clusterCaSha256: "a".repeat(64),
+      async request(req) {
+        if (req.method === "POST") {
+          return {
+            status: 409,
+            headers: {},
+            body: JSON.stringify({ reason: "AlreadyExists", message: "already exists" }),
+          };
+        }
+        if (req.method === "DELETE") {
+          deleted = true;
+          return { status: 200, headers: {}, body: "{}" };
+        }
+        return {
+          status: 200,
+          headers: {},
+          body: JSON.stringify({
+            apiVersion: "batch/v1",
+            kind: "Job",
+            metadata: { name: "shop-release-1", namespace: "shop-prod" },
+            status: { active: 1 },
+          }),
+        };
+      },
+    };
+    const client = createK8sClient(transport);
+    await expect(
+      runReleaseJob(client, "shop-prod", makeReleaseJob(), {
+        intervalMs: 1,
+        timeoutMs: 5_000,
+        sleep: async () => {},
+      }),
+    ).rejects.toMatchObject({ code: "PHASE_PRECONDITION" });
+    expect(deleted).toBe(false);
+  });
 });

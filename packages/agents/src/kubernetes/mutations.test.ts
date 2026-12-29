@@ -336,6 +336,7 @@ describe("Kubernetes mutations: rollback, rotate, destroy (T11111)", () => {
       expect(confirmCalled).toBe(true);
       expect(result.k8sPlan).toMatch(/^[0-9a-f]{64}$/);
       expect(result.destroyed.length).toBeGreaterThan(0);
+      expect(result.secretsRemoved).toContain("shop-env");
 
       // Every OpsCrew-labeled resource is deleted.
       expect(cluster.get("apps/v1", "Deployment", "shop-web")).toBeUndefined();
@@ -392,6 +393,67 @@ describe("Kubernetes mutations: rollback, rotate, destroy (T11111)", () => {
 
       expect(cluster.get("apps/v1", "Deployment", "shop-web")).toBeDefined();
       expect(cluster.deleteCalls).toHaveLength(0);
+    });
+  });
+
+  describe("rotate with generated secrets and Cloudflare tunnel (L3)", () => {
+    it("generates fresh values for generated secrets and includes tunnel Secret in aggregate hash", async () => {
+      const tunnelToken = fakeSecret("cloudflare-token", "l3-rotate");
+      const plan = testKubernetesPlan({
+        namespace: "shop-prod",
+        dnsProvider: "cloudflare",
+        domain: "shop.example.com",
+        tunnel: "cloudflare",
+        env: [
+          {
+            name: "SESSION_SECRET",
+            source: "generated",
+            secret: true,
+          },
+        ],
+      });
+      const deps = await createTestPhaseDeps({
+        approvalHandler: new ScriptedApprovalHandler(() => true),
+        env: { OPSCREW_TUNNEL_TOKEN: tunnelToken },
+      });
+      await writeArtifact("plan", deps.paths.files.plan, plan);
+      const cluster = new FakeK8sCluster({ namespace: "shop-prod" });
+
+      await provisionKubernetes(deps, plan, {
+        services: {
+          kubernetes: {
+            client: cluster.createClient(deps.redactor),
+            image: TEST_K8S_IMAGE,
+            randomBytes: () => TEST_VALUE_KEY,
+            wait: { intervalMs: 1, timeoutMs: 5_000 },
+          },
+        },
+      });
+      const hashBefore = podAnnotationOf(cluster, "shop-web", OPSCREW_SECRET_HASH_ANNOTATION);
+      const secretBefore = (cluster.get("v1", "Secret", "shop-env")?.data as Record<string, string>)
+        ?.SESSION_SECRET;
+
+      let callNum = 0;
+      const rotated = await rotateKubernetesSecrets(deps, plan, {
+        services: {
+          kubernetes: {
+            client: cluster.createClient(deps.redactor),
+            image: TEST_K8S_IMAGE,
+            randomBytes: () => {
+              callNum += 1;
+              return new Uint8Array(32).fill(callNum === 1 ? 0x99 : 0xaa);
+            },
+            wait: { intervalMs: 1, timeoutMs: 5_000 },
+          },
+        },
+      });
+
+      expect(rotated.applied).toBe(true);
+      expect(rotated.secretsRotated).toEqual(["shop-cloudflared-token", "shop-env"]);
+      expect(rotated.secretHash).not.toBe(hashBefore);
+      const secretAfter = (cluster.get("v1", "Secret", "shop-env")?.data as Record<string, string>)
+        ?.SESSION_SECRET;
+      expect(secretAfter).not.toBe(secretBefore);
     });
   });
 });

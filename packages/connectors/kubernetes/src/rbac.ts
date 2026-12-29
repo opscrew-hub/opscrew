@@ -116,6 +116,28 @@ export const OVER_PRIVILEGE_PROBES: readonly (RbacRuleRequirement & { readonly l
     },
   ] as const;
 
+/**
+ * In-namespace privilege-escalation warning probes (L5): warn without blocking when the caller
+ * holds broader in-namespace RBAC permissions than OpsCrew's bootstrap Role requests.
+ */
+export const IN_NAMESPACE_WARNING_PROBES: readonly (RbacRuleRequirement & {
+  readonly label: string;
+})[] = [
+  {
+    group: "rbac.authorization.k8s.io",
+    resource: "rolebindings",
+    verb: "create",
+    label: "in-namespace RBAC modification (create rolebindings)",
+  },
+  {
+    group: "",
+    resource: "serviceaccounts",
+    subresource: "token",
+    verb: "create",
+    label: "in-namespace token minting (create serviceaccounts/token)",
+  },
+] as const;
+
 /** Additional RoleBinding subject (e.g. an EKS/GKE/AKS OIDC/IAM User or Group). */
 export interface BootstrapRbacSubject {
   readonly kind: "User" | "Group" | "ServiceAccount";
@@ -150,6 +172,7 @@ export interface RbacCheckResult {
   readonly missingRules: readonly RbacRuleRequirement[];
   readonly overPrivileged: boolean;
   readonly overPrivilegeFindings: readonly OverPrivilegeFinding[];
+  readonly warnings: readonly string[];
   readonly roleSnippet?: string;
 }
 
@@ -452,6 +475,24 @@ export async function checkNamespaceRbac(
     }
   }
 
+  // 3. Warn (without blocking) if the caller can also mint tokens or alter RoleBindings inside
+  //    the namespace (broader than OpsCrew's least-privilege bootstrap Role).
+  const warnings: string[] = [];
+  for (const probe of IN_NAMESPACE_WARNING_PROBES) {
+    const allowed = await runSelfSubjectAccessReview(client, {
+      namespace,
+      group: probe.group,
+      resource: probe.resource,
+      ...(probe.subresource !== undefined && { subresource: probe.subresource }),
+      verb: probe.verb,
+    });
+    if (allowed) {
+      warnings.push(
+        `Kubernetes credential in namespace "${namespace}" has extra permission (${probe.label}) not needed by OpsCrew; consider tightening Role/${DEFAULT_DEPLOYER_ROLE} to match opscrew/k8s/bootstrap-rbac.yaml.`,
+      );
+    }
+  }
+
   const overPrivileged = overPrivilegeFindings.length > 0;
   const ok = !overPrivileged && missingRules.length === 0;
   return {
@@ -460,6 +501,7 @@ export async function checkNamespaceRbac(
     missingRules,
     overPrivileged,
     overPrivilegeFindings,
+    warnings,
     ...(missingRules.length > 0
       ? { roleSnippet: formatMissingRoleSnippet(namespace, missingRules) }
       : {}),

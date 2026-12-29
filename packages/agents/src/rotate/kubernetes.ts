@@ -1,3 +1,4 @@
+import { randomBytes as nodeRandomBytes } from "node:crypto";
 import {
   applyK8s,
   type K8sPlanSecretInput,
@@ -11,6 +12,7 @@ import {
   K8S_LABELS,
   k8sAppSecretName,
   k8sReleaseDbSecretName,
+  k8sTunnelSecretName,
   kubernetesTarget,
   renderKubernetesManifests,
 } from "@opscrew/iac-templates";
@@ -22,6 +24,8 @@ import {
   ensureK8sValueKey,
   readKubernetesRecord,
   resolveK8sClient,
+  resolveKubernetesImage,
+  resolveKubernetesRepoCoords,
   saveK8sPlan,
   writeKubernetesRecord,
 } from "../provision/kubernetes-client";
@@ -37,6 +41,8 @@ export interface RotateKubernetesOptions {
   appSecrets?: Readonly<Record<string, string>>;
   /** Optional updated release DB-owner secret values (`<app>-release-db-env`). */
   releaseDbSecrets?: Readonly<Record<string, string>>;
+  /** Optional Cloudflare Tunnel token override (required when `target.tunnel === "cloudflare"` if not in env/services). */
+  tunnelToken?: string;
   /** Optional pre-approved plan hash (`--approve <hash>`). */
   approveHash?: string;
   /** Plan and print hash without mutating the cluster (`--plan-only`). */
@@ -103,25 +109,69 @@ export async function rotateKubernetesSecrets(
       planSecrets.push({ name, type: "Opaque", values: copy });
       secretValues[name] = copy;
     }
+    // Include the tunnel Secret when `target.tunnel === "cloudflare"` so the aggregate
+    // `opscrew.dev/secret-hash` stays consistent with `provisionKubernetes` (L3).
+    if (target.tunnel === "cloudflare") {
+      const token =
+        options.tunnelToken ?? k8sServices?.tunnelToken ?? deps.env.OPSCREW_TUNNEL_TOKEN;
+      if (token === undefined || token.trim() === "") {
+        throw new OpsCrewError(
+          "PHASE_PRECONDITION",
+          `Cloudflare Tunnel is enabled (target.tunnel: "cloudflare"), but no tunnel token is available for Secret "${k8sTunnelSecretName(plan)}". Nothing was changed.`,
+          {
+            hint: "Set OPSCREW_TUNNEL_TOKEN in your environment and re-run `opscrew rotate app`.",
+          },
+        );
+      }
+      const trimmed = token.trim();
+      deps.redactor.addLiteral(trimmed, "tunnel_token");
+      const tunnelName = k8sTunnelSecretName(plan);
+      planSecrets.push({ name: tunnelName, type: "Opaque", values: { TUNNEL_TOKEN: trimmed } });
+      secretValues[tunnelName] = { TUNNEL_TOKEN: trimmed };
+    }
     aggregateHash = k8sSecretAggregateHash(valueKey, planSecrets);
   } else {
-    const built = await buildK8sSecrets(deps, plan, valueKey, services);
-    planSecrets = [...built.planSecrets];
+    const built = await buildK8sSecrets(deps, plan, valueKey, services, {
+      ...(options.tunnelToken !== undefined && { tunnelToken: options.tunnelToken }),
+    });
+    planSecrets = built.planSecrets.map((s) => ({ ...s, values: { ...s.values } }));
     secretValues = Object.fromEntries(
       Object.entries(built.secretValues).map(([k, v]) => [k, { ...v }]),
     );
-    aggregateHash = built.aggregateHash;
+    // Rotate generated app secrets (source: "generated") with fresh random bytes (L3).
+    const generatedNames = plan.app.env.filter((v) => v.source === "generated").map((v) => v.name);
+    if (generatedNames.length > 0) {
+      const appName = k8sAppSecretName(plan);
+      const appSec = planSecrets.find((s) => s.name === appName);
+      const appVals = secretValues[appName];
+      const genBytes = k8sServices?.randomBytes ?? nodeRandomBytes;
+      if (appSec !== undefined && appVals !== undefined) {
+        const mutableValues: Record<string, string> = { ...appSec.values };
+        for (const name of generatedNames) {
+          const fresh = Buffer.from(genBytes(32)).toString("base64url");
+          deps.redactor.addLiteral(fresh, name);
+          mutableValues[name] = fresh;
+          appVals[name] = fresh;
+        }
+        const idx = planSecrets.findIndex((s) => s.name === appName);
+        if (idx >= 0) planSecrets[idx] = { ...appSec, values: mutableValues };
+      }
+    }
+    aggregateHash = k8sSecretAggregateHash(valueKey, planSecrets);
   }
+
+  deps.reporter.step(`Planning Kubernetes secret rotation in namespace "${target.namespace}"`);
+  const { client, contextName } = await resolveK8sClient(deps, plan, k8sServices);
 
   // Render ONLY web/worker Deployments and bump `opscrew.dev/secret-hash` in memory.
   const record = await readKubernetesRecord(deps.paths).catch(() => undefined);
-  const image = k8sServices?.image ?? record?.lastDeployedDigest;
-  const repoCoords = k8sServices?.github ?? { owner: "org", repo: plan.app.name };
-  const bundle = renderKubernetesManifests(
-    plan,
-    { github: repoCoords },
-    { ...(image !== undefined && { image }) },
-  );
+  const image = await resolveKubernetesImage(deps, plan, {
+    ...(k8sServices !== undefined && { services: k8sServices }),
+    allowLiveFallback: true,
+    client,
+  });
+  const repoCoords = await resolveKubernetesRepoCoords(deps, plan, k8sServices, image);
+  const bundle = renderKubernetesManifests(plan, { github: repoCoords }, { image });
   const workloadDeployments = bundle.manifests.filter((obj) => {
     const comp = obj.metadata.labels[K8S_LABELS.component];
     return (
@@ -132,8 +182,6 @@ export async function rotateKubernetesSecrets(
   });
   const bumpedDeployments = injectSecretHashAnnotation(workloadDeployments, aggregateHash);
 
-  deps.reporter.step(`Planning Kubernetes secret rotation in namespace "${target.namespace}"`);
-  const { client, contextName } = await resolveK8sClient(deps, plan, k8sServices);
   const planResult = await planK8s(client, {
     action: "rotate",
     app: plan.app.name,

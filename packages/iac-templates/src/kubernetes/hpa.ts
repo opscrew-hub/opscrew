@@ -64,6 +64,14 @@ export function renderHpa(plan: DeployPlan, webDeployment: K8sObject): K8sObject
   const hpa = target.hpa;
   if (hpa === undefined) return undefined;
 
+  if (plan.app.single === true) {
+    throw new OpsCrewError(
+      "INVALID_INPUT",
+      "HorizontalPodAutoscaler cannot target an app with app.single: true (singleton processes must never scale above 1 replica).",
+      { hint: "Remove target.hpa or remove app.single from opscrew/plan.yaml." },
+    );
+  }
+
   assertHpaContainerRequests(webDeployment, hpa);
 
   const metrics: Record<string, unknown>[] = [];

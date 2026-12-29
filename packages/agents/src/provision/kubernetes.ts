@@ -28,7 +28,10 @@ import {
   describeK8sPlan,
   ensureK8sValueKey,
   readKubernetesRecord,
+  releaseRunIdFromImage,
   resolveK8sClient,
+  resolveKubernetesImage,
+  resolveKubernetesRepoCoords,
   saveK8sPlan,
   writeKubernetesRecord,
 } from "./kubernetes-client";
@@ -40,6 +43,7 @@ import type { ProvisionOptions, ProvisionResult, ProvisionServices } from "./typ
 export {
   describeK8sPlan,
   ensureK8sValueKey,
+  K8S_ENV_IMAGE,
   type KubernetesDeploymentRecord,
   KubernetesDeploymentRecordSchema,
   type KubernetesServices,
@@ -49,7 +53,10 @@ export {
   type ResolvedK8sClient,
   readKubernetesRecord,
   readSavedK8sPlan,
+  releaseRunIdFromImage,
   resolveK8sClient,
+  resolveKubernetesImage,
+  resolveKubernetesRepoCoords,
   saveK8sPlan,
   writeKubernetesRecord,
 } from "./kubernetes-client";
@@ -99,17 +106,26 @@ export async function buildK8sSecrets(
   }
 
   if (target.tunnel === "cloudflare") {
-    const token = options.tunnelToken ?? services.kubernetes?.tunnelToken;
-    if (token !== undefined && token.trim() !== "") {
-      deps.redactor.addLiteral(token, "tunnel_token");
-      const tunnelSecretName = k8sTunnelSecretName(plan);
-      planSecrets.push({
-        name: tunnelSecretName,
-        type: "Opaque",
-        values: { TUNNEL_TOKEN: token },
-      });
-      secretValues[tunnelSecretName] = { TUNNEL_TOKEN: token };
+    const token =
+      options.tunnelToken ?? services.kubernetes?.tunnelToken ?? deps.env.OPSCREW_TUNNEL_TOKEN;
+    if (token === undefined || token.trim() === "") {
+      throw new OpsCrewError(
+        "PHASE_PRECONDITION",
+        `Cloudflare Tunnel is enabled (target.tunnel: "cloudflare"), but no tunnel token is available for Secret "${k8sTunnelSecretName(plan)}". Nothing was changed.`,
+        {
+          hint: "Apply the Cloudflare external infrastructure plan first (so tunnel_token is available in outputs), or set OPSCREW_TUNNEL_TOKEN in your environment and re-run `opscrew provision`.",
+        },
+      );
     }
+    const trimmed = token.trim();
+    deps.redactor.addLiteral(trimmed, "tunnel_token");
+    const tunnelSecretName = k8sTunnelSecretName(plan);
+    planSecrets.push({
+      name: tunnelSecretName,
+      type: "Opaque",
+      values: { TUNNEL_TOKEN: trimmed },
+    });
+    secretValues[tunnelSecretName] = { TUNNEL_TOKEN: trimmed };
   }
 
   const aggregateHash = k8sSecretAggregateHash(valueKey, planSecrets);
@@ -204,15 +220,36 @@ export async function provisionKubernetes(
     externalPlanHash = iacResult.planHash;
     externalApplied = iacResult.applied;
     externalOutputs = iacResult.outputs;
+    // In `--plan-only`, read existing IaC state outputs (if any) so `tunnel_token` stays
+    // deterministic between `--plan-only` and `--approve` (B4).
+    if (
+      target.tunnel === "cloudflare" &&
+      stringOutput(externalOutputs, "tunnel_token") === undefined
+    ) {
+      const existingOutputs = await engine
+        .output(infraDir, { env: { ...deps.env } })
+        .catch(() => ({}));
+      const existingToken = stringOutput(existingOutputs, "tunnel_token");
+      if (existingToken !== undefined) {
+        externalOutputs = { ...externalOutputs, tunnel_token: existingToken };
+      }
+    }
   }
 
-  // 3. Render committed YAML files (`opscrew/k8s/*.yaml` + `bootstrap-rbac.yaml`, zero secrets).
-  const repoCoords = k8sServices?.github ?? { owner: "org", repo: plan.app.name };
+  // 3. Resolve a real pinned image digest & repository coordinates (refusing placeholders, B1),
+  //    then render committed YAML (`opscrew/k8s/*.yaml` + `bootstrap-rbac.yaml`, zero secrets).
+  const resolvedImage = await resolveKubernetesImage(deps, plan, {
+    ...(options.image !== undefined && { image: options.image }),
+    ...(k8sServices !== undefined && { services: k8sServices }),
+  });
+  const repoCoords = await resolveKubernetesRepoCoords(deps, plan, k8sServices, resolvedImage);
+  const releaseRunId = releaseRunIdFromImage(resolvedImage);
   const bundle = renderKubernetesManifests(
     plan,
     { github: repoCoords },
     {
-      ...(k8sServices?.image !== undefined && { image: k8sServices.image }),
+      image: resolvedImage,
+      releaseRunId,
       ...(k8sServices?.releaseDbSecrets !== undefined &&
         Object.keys(k8sServices.releaseDbSecrets).length > 0 && {
           separateReleaseDbLogin: true,
@@ -238,7 +275,10 @@ export async function provisionKubernetes(
 
   // 4. Build in-memory Secrets + keyed `opscrew.dev/secret-hash` (in memory only).
   const valueKey = await ensureK8sValueKey(deps, k8sServices?.randomBytes);
-  const tunnelToken = stringOutput(externalOutputs, "tunnel_token") ?? k8sServices?.tunnelToken;
+  const tunnelToken =
+    stringOutput(externalOutputs, "tunnel_token") ??
+    k8sServices?.tunnelToken ??
+    deps.env.OPSCREW_TUNNEL_TOKEN;
   const builtSecrets = await buildK8sSecrets(deps, plan, valueKey, services, {
     ...(tunnelToken !== undefined && { tunnelToken }),
   });

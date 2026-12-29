@@ -7,10 +7,17 @@ import {
   TEST_K8S_IMAGE_PREV,
   testKubernetesPlan,
 } from "@opscrew/agents/testing";
+import { OPSCREW_CI_FIELD_MANAGER } from "@opscrew/connector-kubernetes";
 import { resolveProjectPaths } from "@opscrew/core";
 import { fakeSecret } from "@opscrew/core/testing";
+import {
+  K8S_CLI_PACKAGE_SPEC,
+  renderKubernetesGitLabPipeline,
+  renderKubernetesWorkflow,
+} from "@opscrew/iac-templates";
 import { writeArtifact } from "@opscrew/plan-schema";
 import { afterEach, describe, expect, it } from "vitest";
+import { parseAllDocuments, parse as parseYaml } from "yaml";
 import { withServices } from "../deps";
 import { projectContext, run, type TempProject, tempProject } from "../ui/__fixtures__/harness";
 
@@ -200,5 +207,132 @@ describe("Kubernetes CLI commands (T11112)", () => {
     expect(destroyCtx.output).toContain("Applied Kubernetes teardown plan");
     expect(destroyCtx.output).toContain("kubectl delete -f opscrew/k8s/bootstrap-rbac.yaml");
     expect(cluster.get("apps/v1", "Deployment", "shop-web")).toBeUndefined();
+  });
+
+  it("refuses provision without --image when no digest is injected or recorded, and succeeds with --image (B1)", async () => {
+    const { project: temp, env } = await setupKubernetesProject();
+    const cluster = new FakeK8sCluster({ namespace: "shop-prod" });
+    const k8sOnlyClient = {
+      client: cluster.createClient(),
+      randomBytes: () => TEST_VALUE_KEY,
+      wait: { intervalMs: 1, timeoutMs: 5_000 },
+    };
+
+    // Without --image and without injected services.kubernetes.image, provision refuses cleanly.
+    const noImgCtx = projectContext({ ...temp, env });
+    withServices(noImgCtx, { provision: { kubernetes: k8sOnlyClient } });
+    expect(await run(noImgCtx, "provision", "--plan-only", "--yes")).toBe(1);
+    expect(noImgCtx.errors).toContain("--image");
+
+    // With --image <repo>@sha256:<64hex>, provision --plan-only succeeds without any injected image/github.
+    const withImgCtx = projectContext({ ...temp, env });
+    withServices(withImgCtx, { provision: { kubernetes: k8sOnlyClient } });
+    expect(
+      await run(withImgCtx, "provision", "--plan-only", "--yes", "--image", TEST_K8S_IMAGE),
+      withImgCtx.errors,
+    ).toBe(0);
+    expect(withImgCtx.output).toMatch(/--approve [0-9a-f]{64}/);
+    expect(withImgCtx.output).toContain(`--image ${TEST_K8S_IMAGE}`);
+  });
+
+  it("executes rendered GitHub Actions and GitLab CI `opscrew k8s ci-deploy` argv end-to-end (B2, L6)", async () => {
+    const cluster = new FakeK8sCluster({ namespace: "shop-prod" });
+    project = await tempProject();
+    const env = { ...project.env };
+    const paths = resolveProjectPaths(project.root, { env });
+    const plan = testKubernetesPlan({
+      namespace: "shop-prod",
+      releaseCommand: "npx prisma migrate deploy",
+      deployed: true,
+    });
+    await writeArtifact("plan", paths.files.plan, plan);
+
+    // Seed cluster via provision so Deployment + opscrew/k8s/release-job.yaml exist.
+    const planCtx = makeCtx(project, env, cluster, { image: TEST_K8S_IMAGE_PREV });
+    expect(await run(planCtx, "provision", "--plan-only", "--yes"), planCtx.errors).toBe(0);
+    const hash = planCtx.output.match(/--approve ([0-9a-f]{64})/)?.[1] ?? "";
+    const applyCtx = makeCtx(project, env, cluster, { image: TEST_K8S_IMAGE_PREV });
+    expect(await run(applyCtx, "provision", "--approve", hash, "--yes"), applyCtx.errors).toBe(0);
+
+    // 1. Render real GitHub Actions workflow & verify pinned CLI spec.
+    const gha = renderKubernetesWorkflow(plan, {});
+    expect(gha.content).toContain(`npx --yes ${K8S_CLI_PACKAGE_SPEC} k8s ci-deploy`);
+    const ghaDoc = parseYaml(gha.content) as {
+      jobs: { deploy: { steps: Array<{ id?: string; run?: string }> } };
+    };
+    const deployStepRun = ghaDoc.jobs.deploy.steps.find((s) => s.id === "deploy")?.run ?? "";
+    expect(deployStepRun).toContain("--release-job 'opscrew/k8s/release-job.yaml'");
+
+    // 2. Render real GitLab CI pipeline, extract exact `k8s ci-deploy ...` argv, and execute it!
+    const gitlabPlan = { ...plan, cicd: { ...plan.cicd, provider: "gitlab-ci" as const } };
+    const gl = renderKubernetesGitLabPipeline(gitlabPlan, {
+      opscrewVersion: "0.2.18",
+      github: { owner: "acme", repo: "shop" },
+      deploySshPublicKey: "",
+    });
+    expect(gl.content).toContain(`npx --yes ${K8S_CLI_PACKAGE_SPEC} k8s ci-deploy`);
+    const glDocs = parseAllDocuments(gl.content).map((d) => d.toJS() as Record<string, unknown>);
+    const pipeline = glDocs[1] as Record<string, { script: string[] }>;
+
+    const extractArgv = (script: string[], image: string): string[] => {
+      const line = script.find((s) => s.includes("k8s ci-deploy")) ?? "";
+      const cmdMatch = line.match(/k8s ci-deploy[^)]+/);
+      expect(cmdMatch?.[0], line).toBeDefined();
+      const raw = (cmdMatch?.[0] ?? "")
+        .replaceAll("$APP_IMAGE", image)
+        .replaceAll("$TARGET_IMAGE", image);
+      const tokens: string[] = [];
+      for (const m of raw.matchAll(/'([^']*)'|"([^"]*)"|(\S+)/g)) {
+        tokens.push(m[1] ?? m[2] ?? m[3] ?? "");
+      }
+      return tokens;
+    };
+
+    // Deploy mode: runs release Job and updates containers[].image under fieldManager=opscrew-ci.
+    const deployArgv = extractArgv(pipeline.deploy?.script ?? [], TEST_K8S_IMAGE_CI);
+    const ciDeployCtx = makeCtx(project, env, cluster);
+    expect(await run(ciDeployCtx, ...deployArgv), ciDeployCtx.errors).toBe(0);
+    expect(ciDeployCtx.output).toContain(`previous_image=${TEST_K8S_IMAGE_PREV}`);
+    const liveDep = cluster.get("apps/v1", "Deployment", "shop-web");
+    const liveContainers = (
+      (liveDep?.spec as Record<string, unknown>)?.template as {
+        spec: { containers: Array<{ name: string; image: string }> };
+      }
+    )?.spec.containers;
+    expect(liveContainers.find((c) => c.name === "web")?.image).toBe(TEST_K8S_IMAGE_CI);
+    expect(
+      liveDep?.metadata.managedFields?.some((m) => m.manager === OPSCREW_CI_FIELD_MANAGER),
+    ).toBe(true);
+    // Release Job for the new digest ran!
+    expect(cluster.get("batch/v1", "Job", `shop-release-${"3".repeat(12)}`)).toBeDefined();
+
+    // Rollback mode: skips release Job and rolls image back to previous digest.
+    const rollbackArgv = extractArgv(pipeline.rollback?.script ?? [], TEST_K8S_IMAGE_PREV);
+    expect(rollbackArgv).toContain("--mode");
+    expect(rollbackArgv).toContain("rollback");
+    expect(rollbackArgv).not.toContain("--release-job");
+    const ciRollbackCtx = makeCtx(project, env, cluster);
+    expect(await run(ciRollbackCtx, ...rollbackArgv), ciRollbackCtx.errors).toBe(0);
+    expect(ciRollbackCtx.output).toContain(`previous_image=${TEST_K8S_IMAGE_CI}`);
+  });
+
+  it("refuses verify, secure, snapshot, and db commands cleanly on Kubernetes targets (L8)", async () => {
+    const { project: temp, env, cluster } = await setupKubernetesProject();
+
+    const verifyCtx = makeCtx(temp, env, cluster);
+    expect(await run(verifyCtx, "verify")).toBe(1);
+    expect(verifyCtx.errors).toContain("Kubernetes");
+
+    const secureCtx = makeCtx(temp, env, cluster);
+    expect(await run(secureCtx, "secure")).toBe(1);
+    expect(secureCtx.errors).toContain("Kubernetes");
+
+    const snapshotCtx = makeCtx(temp, env, cluster);
+    expect(await run(snapshotCtx, "snapshot")).toBe(1);
+    expect(snapshotCtx.errors).toContain("Kubernetes");
+
+    const dbCtx = makeCtx(temp, env, cluster);
+    expect(await run(dbCtx, "db", "promote")).toBe(1);
+    expect(dbCtx.errors).toContain("Kubernetes");
   });
 });

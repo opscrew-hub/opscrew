@@ -707,6 +707,7 @@ async function rotate(
       );
     }
     const rotated = await rotateKubernetesSecrets(deps, plan, {
+      ...(hashes[0] !== undefined ? { approveHash: hashes[0] } : {}),
       services: provision,
     });
     ctx.stdout(

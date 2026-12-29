@@ -152,7 +152,9 @@ export async function destroyKubernetes(
       provider: "kubernetes",
       action: "delete" as const,
     })),
-    secretsRemoved: [],
+    secretsRemoved: applyResult.pruned
+      .filter((ref) => ref.kind === "Secret")
+      .map((ref) => ref.name),
     remaining: [
       bootstrapCleanup,
       "External databases and container registry images are untouched.",

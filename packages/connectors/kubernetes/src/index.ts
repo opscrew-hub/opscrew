@@ -88,6 +88,7 @@ export {
   planK8s,
   probeMetricsServer,
   readWorkloadContainers,
+  referencedSecretNames,
   stripContainerImages,
 } from "./plan";
 export {
@@ -103,6 +104,7 @@ export {
   FORBIDDEN_ROLE_RESOURCES,
   formatMissingRoleSnippet,
   formatRbacRule,
+  IN_NAMESPACE_WARNING_PROBES,
   type K8sPolicyRule,
   OVER_PRIVILEGE_PROBES,
   type OverPrivilegeFinding,

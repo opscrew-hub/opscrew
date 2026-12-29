@@ -23,6 +23,7 @@ import {
   renderWorkflow,
   renderWorkflowFiles,
 } from "./index";
+import { K8S_CLI_PACKAGE_SPEC } from "./kubernetes";
 
 type GhaStep = {
   id?: string;
@@ -179,7 +180,8 @@ describe("Kubernetes CI/CD workflows (T11108)", () => {
       const deploy = doc.jobs.deploy;
       expect(deploy).toBeDefined();
       const deployStep = deploy?.steps.find((s) => s.id === "deploy");
-      expect(deployStep?.run).toContain("opscrew k8s ci-deploy");
+      expect(deployStep?.run).toContain(`npx --yes ${K8S_CLI_PACKAGE_SPEC} k8s ci-deploy`);
+      expect(deployStep?.run).not.toContain("npx --yes opscrew k8s");
       expect(deployStep?.run).toContain(`--field-manager ${K8S_CI_FIELD_MANAGER}`);
       expect(deployStep?.run).toContain("--force-image-only");
       expect(deployStep?.run).toContain("--namespace 'shop-prod'");
@@ -249,14 +251,16 @@ describe("Kubernetes CI/CD workflows (T11108)", () => {
 
       const deployScript = (deploy.script as string[]).join("\n");
       const rollbackScript = (rollback.script as string[]).join("\n");
-      expect(deployScript).toContain("opscrew k8s ci-deploy");
+      expect(deployScript).toContain(`npx --yes ${K8S_CLI_PACKAGE_SPEC} k8s ci-deploy`);
+      expect(deployScript).not.toContain("npx --yes opscrew k8s");
       expect(deployScript).toContain(`--field-manager ${K8S_CI_FIELD_MANAGER}`);
       expect(deployScript).toContain("--force-image-only");
       expect(deployScript).toContain("--mode deploy");
       expect(deployScript).toContain("--release-job 'opscrew/k8s/release-job.yaml'");
 
       // Rollback job uses --mode rollback and omits --release-job.
-      expect(rollbackScript).toContain("opscrew k8s ci-deploy");
+      expect(rollbackScript).toContain(`npx --yes ${K8S_CLI_PACKAGE_SPEC} k8s ci-deploy`);
+      expect(rollbackScript).not.toContain("npx --yes opscrew k8s");
       expect(rollbackScript).toContain(`--field-manager ${K8S_CI_FIELD_MANAGER}`);
       expect(rollbackScript).toContain("--mode rollback");
       expect(rollbackScript).not.toContain("--release-job");

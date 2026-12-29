@@ -74,6 +74,10 @@ export const AKS_AAD_SERVER_APP_ID = "6dae42f8-4368-4678-94ff-3960e28e3630";
 /** Dedicated SSA field manager used exclusively by CI workflows for `containers[].image`. */
 export const K8S_CI_FIELD_MANAGER = "opscrew-ci";
 
+/** Pinned OpsCrew CLI package version invoked in Kubernetes CI workflows (L6). */
+export const K8S_CLI_VERSION = "0.2.18";
+export const K8S_CLI_PACKAGE_SPEC = `opscrew@${K8S_CLI_VERSION}`;
+
 /** Namespace-scoped ServiceAccount token secrets used by DOKS, k3s, and other clusters. */
 export const K8S_DEPLOY_SECRETS = {
   token: "OPSCREW_K8S_TOKEN",
@@ -403,7 +407,7 @@ export function renderKubernetesWorkflow(
           "fi",
         ]
       : []),
-    'out="$(npx --yes opscrew k8s ci-deploy "${args[@]}")"',
+    `out="$(npx --yes ${K8S_CLI_PACKAGE_SPEC} k8s ci-deploy "\${args[@]}")"`,
     "printf '%s\\n' \"$out\"",
     "previous=\"$(printf '%s\\n' \"$out\" | sed -n 's/^previous_image=//p' | tail -n 1)\"",
     'echo "previous=$previous" >> "$GITHUB_OUTPUT"',
@@ -673,7 +677,7 @@ export function renderKubernetesGitLabPipeline(
   const k8sAdapterCmd = (mode: "deploy" | "rollback", imageVar: string) => {
     const releaseFlag =
       mode === "deploy" && hasRelease ? ` --release-job ${shellQuote(releaseManifest)}` : "";
-    return `npx --yes opscrew k8s ci-deploy --namespace ${shellQuote(target.namespace)} --app ${shellQuote(app)} --env ${shellQuote(environmentName(plan))} --image "${imageVar}" --mode ${mode} --field-manager ${K8S_CI_FIELD_MANAGER} --force-image-only --workloads ${shellQuote(workloads)}${releaseFlag}`;
+    return `npx --yes ${K8S_CLI_PACKAGE_SPEC} k8s ci-deploy --namespace ${shellQuote(target.namespace)} --app ${shellQuote(app)} --env ${shellQuote(environmentName(plan))} --image "${imageVar}" --mode ${mode} --field-manager ${K8S_CI_FIELD_MANAGER} --force-image-only --workloads ${shellQuote(workloads)}${releaseFlag}`;
   };
 
   const k8sDeployJob: Record<string, unknown> = {

@@ -400,7 +400,11 @@ export async function applyK8s(
     if (ref.kind === "Namespace") {
       throw new OpsCrewError("PHASE_PRECONDITION", "Refusing to delete a Namespace resource.");
     }
-    const outcome = await client.deleteResource(valid.namespace, ref);
+    const deleteQuery =
+      ref.apiVersion === "batch/v1" && ref.kind === "Job"
+        ? { propagationPolicy: "Background" }
+        : undefined;
+    const outcome = await client.deleteResource(valid.namespace, ref, deleteQuery);
     if (outcome === "deleted") {
       pruned.push(ref);
     }

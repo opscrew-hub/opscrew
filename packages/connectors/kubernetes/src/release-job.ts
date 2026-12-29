@@ -98,11 +98,26 @@ export async function fetchJobPodLogs(
   return sections.join("\n");
 }
 
+function isJobFinished(job: K8sResource): boolean {
+  const conditions = jobConditions(job);
+  return conditions.some(
+    (c) => (c.type === "Complete" || c.type === "Failed") && c.status === "True",
+  );
+}
+
+function isJobActive(job: K8sResource): boolean {
+  const status = job.status as Record<string, unknown> | undefined;
+  if (typeof status?.active === "number" && status.active > 0) return true;
+  return !isJobFinished(job);
+}
+
 /**
  * Creates a `batch/v1` release `Job` in `namespace` and waits until `Complete=True` or
- * `Failed=True`. On failure or timeout, fetches redacted pod logs and throws
- * {@link K8sReleaseJobError} BEFORE any `Deployment` or `CronJob` is patched (`FR-11105`,
- * `SC-11104`).
+ * `Failed=True`. If a finished `Job` of the same name already exists (`409 AlreadyExists`),
+ * deletes it with `propagationPolicy=Background` and recreates it cleanly; if an active `Job` of
+ * the same name is still running, refuses before touching workloads. On failure or timeout,
+ * fetches redacted pod logs and throws {@link K8sReleaseJobError} BEFORE any `Deployment` or
+ * `CronJob` is patched (`FR-11105`, `SC-11104`).
  */
 export async function runReleaseJob(
   client: K8sClient,
@@ -121,10 +136,36 @@ export async function runReleaseJob(
   const logTailLines = options.logTailLines ?? 200;
 
   const startedAt = now();
-  await client.createResource(namespace, {
+  const namespacedManifest: K8sResource = {
     ...jobManifest,
     metadata: { ...jobManifest.metadata, namespace },
-  });
+  };
+  try {
+    await client.createResource(namespace, namespacedManifest);
+  } catch (error) {
+    if (!(error instanceof K8sApiError && error.status === 409)) throw error;
+    const existing = await client.getResource(namespace, {
+      apiVersion: "batch/v1",
+      kind: "Job",
+      name: jobName,
+    });
+    if (existing !== undefined && isJobActive(existing)) {
+      throw new OpsCrewError(
+        "PHASE_PRECONDITION",
+        `Release Job "${jobName}" in namespace "${namespace}" is already running. Existing Deployments and CronJobs were NOT changed.`,
+        {
+          hint: "Wait for the in-progress release Job to finish, or inspect it with `opscrew status` and `opscrew logs`, then retry.",
+          cause: error,
+        },
+      );
+    }
+    await client.deleteResource(
+      namespace,
+      { apiVersion: "batch/v1", kind: "Job", name: jobName },
+      { propagationPolicy: "Background" },
+    );
+    await client.createResource(namespace, namespacedManifest);
+  }
 
   for (;;) {
     const live = await client.getResource(namespace, {

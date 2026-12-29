@@ -67,6 +67,15 @@ export async function snapshotRun(
   services: SnapshotServices = {},
 ): Promise<SnapshotRun> {
   const plan = await readArtifact("plan", deps.paths.files.plan);
+  if (plan.target.provider === "kubernetes") {
+    throw new OpsCrewError(
+      "PHASE_PRECONDITION",
+      `Snapshots do not apply to Kubernetes targets: OpsCrew keeps databases external to the cluster in this step. ${NOTHING_CHANGED}`,
+      {
+        hint: "Manage snapshots and restores through your external database provider.",
+      },
+    );
+  }
   const environment = deps.paths.environment;
   const flags = await commandFlags(deps.paths.root, environment, deps.paths.app);
   return { deps, plan, environment, flags, services };
@@ -84,6 +93,13 @@ export function snapshotTarget(run: SnapshotRun): SnapshotTarget {
   if (provider === "localhost") return "computer";
   if (provider === "portainer") return "portainer";
   if (onOneServer(provider)) return "servers";
+  if (provider === "kubernetes") {
+    throw new OpsCrewError(
+      "PHASE_PRECONDITION",
+      `${run.environment} runs in a Kubernetes cluster with an external database, so OpsCrew has no local server data to snapshot. ${NOTHING_CHANGED}`,
+      { hint: "Manage backups and restores through your external database provider." },
+    );
+  }
   if (provider === "hosting") {
     throw new OpsCrewError(
       "PHASE_PRECONDITION",

@@ -246,15 +246,26 @@ export class FakeK8sCluster {
       request: async (req) => {
         if (req.path === "/apis/authorization.k8s.io/v1/selfsubjectaccessreviews") {
           const parsed = JSON.parse(req.body ?? "{}") as {
-            spec?: { resourceAttributes?: { namespace?: string; verb?: string } };
+            spec?: {
+              resourceAttributes?: { namespace?: string; resource?: string; verb?: string };
+            };
           };
           const ns = parsed.spec?.resourceAttributes?.namespace ?? "";
+          const resource = parsed.spec?.resourceAttributes?.resource ?? "";
           const verb = parsed.spec?.resourceAttributes?.verb ?? "";
           if (ns === "") {
             return {
               status: 201,
               headers: {},
               body: JSON.stringify({ status: { allowed: this.overPrivileged } }),
+            };
+          }
+          // Least-privilege bootstrap Role never grants rolebindings or serviceaccounts/token.
+          if (resource === "rolebindings" || resource === "serviceaccounts") {
+            return {
+              status: 201,
+              headers: {},
+              body: JSON.stringify({ status: { allowed: false } }),
             };
           }
           const allowed = ns === this.namespace && !this.missingRbacVerbs.has(verb);
@@ -534,11 +545,44 @@ export class FakeK8sCluster {
       base.metadata.generation = 1;
     }
 
-    // Update managedFields when reclaiming image with force=true
+    // Update managedFields when CI claims image or OpsCrew reclaims it with force=true.
     if (force && manager === OPSCREW_FIELD_MANAGER && base.metadata.managedFields) {
       base.metadata.managedFields = base.metadata.managedFields.filter(
         (m) => m.manager !== OPSCREW_CI_FIELD_MANAGER,
       );
+    } else if (manager === OPSCREW_CI_FIELD_MANAGER && base.kind === "Deployment") {
+      const pContainers = (
+        (
+          (patch.spec as Record<string, unknown> | undefined)?.template as
+            | Record<string, unknown>
+            | undefined
+        )?.spec as Record<string, unknown> | undefined
+      )?.containers as Array<Record<string, unknown>> | undefined;
+      const imageEntries: Record<string, unknown> = {};
+      for (const c of pContainers ?? []) {
+        if (typeof c.name === "string" && typeof c.image === "string") {
+          imageEntries[`k:{"name":${JSON.stringify(c.name)}}`] = { "f:image": {} };
+        }
+      }
+      if (Object.keys(imageEntries).length > 0) {
+        const existingFields = base.metadata.managedFields ?? [];
+        base.metadata.managedFields = [
+          ...existingFields.filter((m) => m.manager !== OPSCREW_CI_FIELD_MANAGER),
+          {
+            manager: OPSCREW_CI_FIELD_MANAGER,
+            operation: "Apply",
+            fieldsV1: {
+              "f:spec": {
+                "f:template": {
+                  "f:spec": {
+                    "f:containers": imageEntries,
+                  },
+                },
+              },
+            },
+          },
+        ];
+      }
     }
 
     // Mark Deployments as immediately ready for rollout waits

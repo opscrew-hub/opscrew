@@ -458,6 +458,11 @@ export interface ProvisionOptions {
    * for (or read from environment variables) a replacement key, saving the new key on success.
    */
   rotateStorageKey?: boolean;
+  /**
+   * `--image <repo@sha256:64hex>` (Kubernetes targets): pinned container image digest to render
+   * and apply when no previous digest is recorded yet or when deploying a new digest.
+   */
+  image?: string;
   services?: ProvisionServices;
 }
 

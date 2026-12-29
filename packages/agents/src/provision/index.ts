@@ -50,6 +50,7 @@ export {
   buildK8sSecrets,
   describeK8sPlan,
   ensureK8sValueKey,
+  K8S_ENV_IMAGE,
   type KubernetesDeploymentRecord,
   KubernetesDeploymentRecordSchema,
   type KubernetesServices,
@@ -60,7 +61,10 @@ export {
   type ResolvedK8sClient,
   readKubernetesRecord,
   readSavedK8sPlan,
+  releaseRunIdFromImage,
   resolveK8sClient,
+  resolveKubernetesImage,
+  resolveKubernetesRepoCoords,
   saveK8sPlan,
   writeKubernetesRecord,
 } from "./kubernetes";

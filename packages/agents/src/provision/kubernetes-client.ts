@@ -1,5 +1,6 @@
 import { randomBytes as nodeRandomBytes } from "node:crypto";
 import { join } from "node:path";
+import { parseGitHubRepo } from "@opscrew/connector-github";
 import {
   createK8sClient,
   createK8sTransport,
@@ -15,11 +16,20 @@ import {
   type TokenExpiryInfo,
 } from "@opscrew/connector-kubernetes";
 import { OpsCrewError, type ProjectPaths, readTextIfExists, writeFileAtomic } from "@opscrew/core";
-import { kubernetesTarget } from "@opscrew/iac-templates";
+import {
+  assertPinnedImageDigest,
+  isPlaceholderImageDigest,
+  k8sWorkloadName,
+  kubernetesTarget,
+  PINNED_IMAGE_DIGEST_RE,
+} from "@opscrew/iac-templates";
 import type { DeployPlan } from "@opscrew/plan-schema";
 import { z } from "zod";
 import type { PhaseDeps } from "../context";
 import { ensureSecretFile } from "../shared/secret-files";
+
+/** Environment variable supplying a pinned container image digest for Kubernetes provision/drift. */
+export const K8S_ENV_IMAGE = "OPSCREW_K8S_IMAGE";
 
 /**
  * Injectable collaborators for Kubernetes target commands (`provision`, `status`, `logs`,
@@ -184,41 +194,221 @@ export interface ResolvedK8sClient {
 }
 
 /**
- * Connects to the Kubernetes API using either an injected test client, or kubeconfig /
- * `OPSCREW_K8S_*` environment variables. Registers bearer tokens with `deps.redactor` and warns
- * via `deps.reporter.warn` when a time-bounded ServiceAccount JWT is expired or expiring soon.
+ * Extracts a deterministic 12-character hex suffix from a pinned image digest
+ * (`<repo>@sha256:<64-hex>`) for naming immutable `batch/v1` release Jobs (B3).
  */
-export async function resolveK8sClient(
-  deps: Pick<PhaseDeps, "env" | "redactor" | "reporter" | "clock">,
-  plan: DeployPlan,
-  services?: KubernetesServices,
-): Promise<ResolvedK8sClient> {
-  const target = kubernetesTarget(plan);
-  if (services?.client !== undefined) {
-    return { client: services.client };
+export function releaseRunIdFromImage(image: string): string {
+  const pinned = assertPinnedImageDigest(image);
+  const idx = pinned.indexOf("@sha256:");
+  return pinned.slice(idx + 8, idx + 20);
+}
+
+/** Parses owner/repo coordinates from a generic git remote URL (GitHub, GitLab, SSH, HTTPS). */
+function parseGenericGitRemote(remote: string): { owner: string; repo: string } | undefined {
+  const github = parseGitHubRepo(remote);
+  if (github !== undefined) return github;
+  const trimmed = remote.trim().replace(/\.git$/i, "");
+  // SSH form: git@gitlab.com:owner/repo or ssh://git@host/owner/repo
+  const scp = /^[^@\s]+@[^:\s]+:([^/\s]+)\/([^/\s]+)$/.exec(trimmed);
+  if (scp?.[1] && scp[2]) return { owner: scp[1], repo: scp[2] };
+  try {
+    const parsed = new URL(trimmed);
+    const segments = parsed.pathname.split("/").filter((s) => s.length > 0);
+    if (segments.length >= 2) {
+      const repo = segments[segments.length - 1];
+      const owner = segments.slice(0, -1).join("/");
+      if (owner && repo) return { owner, repo };
+    }
+  } catch {
+    // Ignore non-URL strings.
   }
-  const config = await loadK8sConnectionConfig({
-    env: deps.env,
-    ...(services?.config ?? {}),
-  });
-  let tokenExpiry: TokenExpiryInfo | undefined;
-  if (config.auth.kind === "bearer") {
-    deps.redactor.addLiteral(config.auth.token, "OPSCREW_K8S_TOKEN");
-    tokenExpiry = inspectTokenExpiry(config.auth.token, {
-      now: deps.clock.now(),
-      namespace: target.namespace,
+  return undefined;
+}
+
+/** Extracts `{ owner, repo }` from a pinned container image reference (`<registry>/<owner>/<repo>@sha256:...`). */
+function coordsFromImageRef(
+  image: string | undefined,
+): { owner: string; repo: string } | undefined {
+  if (image === undefined) return undefined;
+  const at = image.indexOf("@sha256:");
+  if (at <= 0) return undefined;
+  const parts = image
+    .slice(0, at)
+    .split("/")
+    .filter((s) => s.length > 0);
+  if (parts.length < 2) return undefined;
+  const repo = parts[parts.length - 1];
+  const owner = parts[parts.length - 2];
+  return owner && repo ? { owner, repo } : undefined;
+}
+
+/**
+ * Resolves repository `{ owner, repo }` coordinates from injected services, the local git `origin`
+ * remote, or the pinned image reference — never falling back to a fabricated `"org"` placeholder (B1).
+ */
+export async function resolveKubernetesRepoCoords(
+  deps: Pick<PhaseDeps, "paths" | "runner">,
+  _plan: DeployPlan,
+  services?: KubernetesServices,
+  image?: string,
+): Promise<{ owner: string; repo: string }> {
+  if (services?.github !== undefined) return services.github;
+  try {
+    const res = await deps.runner.run("git", ["remote", "get-url", "origin"], {
+      cwd: deps.paths.root,
     });
-    if (tokenExpiry.warning !== undefined) {
-      deps.reporter.warn(deps.redactor.redact(tokenExpiry.warning));
+    if (res.exitCode === 0 && res.stdout.trim() !== "") {
+      const parsed = parseGenericGitRemote(res.stdout.trim());
+      if (parsed !== undefined) return parsed;
+    }
+  } catch {
+    // Not a git checkout or no origin remote; fall through to image coords check.
+  }
+  const fromImage = coordsFromImageRef(image);
+  if (fromImage !== undefined) return fromImage;
+  throw new OpsCrewError(
+    "PHASE_PRECONDITION",
+    "Could not determine repository owner/name from the git origin remote or container image reference.",
+    {
+      hint: "Configure a git `origin` remote or pass a full pinned image digest with `--image <registry>/<owner>/<repo>@sha256:<64-hex>`.",
+    },
+  );
+}
+
+/**
+ * Resolves a real, non-placeholder pinned container image digest (`<repo>@sha256:<64-hex>`) for
+ * Kubernetes provision, drift, and secret rotation (B1):
+ * 1. Explicit `--image` CLI option (`options.image`).
+ * 2. Test-injected `services.image`.
+ * 3. `OPSCREW_K8S_IMAGE` environment variable.
+ * 4. Valid non-placeholder `lastDeployedDigest` recorded in `.opscrew/kubernetes.<env>.json`.
+ * 5. Live web Deployment container image in the cluster (when `allowLiveFallback: true`).
+ *
+ * Refuses missing or all-zero placeholder digests cleanly instead of fabricating a dummy image.
+ */
+export async function resolveKubernetesImage(
+  deps: Pick<PhaseDeps, "env" | "paths">,
+  plan: DeployPlan,
+  options: {
+    image?: string;
+    services?: KubernetesServices;
+    allowLiveFallback?: boolean;
+    client?: K8sClient;
+  } = {},
+): Promise<string> {
+  const candidates: Array<string | undefined> = [
+    options.image?.trim() || undefined,
+    options.services?.image?.trim() || undefined,
+    deps.env[K8S_ENV_IMAGE]?.trim() || undefined,
+  ];
+  for (const candidate of candidates) {
+    if (candidate !== undefined) return assertPinnedImageDigest(candidate);
+  }
+
+  const record = await readKubernetesRecord(deps.paths).catch(() => undefined);
+  if (
+    record?.lastDeployedDigest !== undefined &&
+    PINNED_IMAGE_DIGEST_RE.test(record.lastDeployedDigest) &&
+    !isPlaceholderImageDigest(record.lastDeployedDigest)
+  ) {
+    return record.lastDeployedDigest;
+  }
+
+  if (options.allowLiveFallback === true && options.client !== undefined) {
+    const target = kubernetesTarget(plan);
+    const liveWeb = await options.client
+      .getResource(target.namespace, {
+        apiVersion: "apps/v1",
+        kind: "Deployment",
+        name: k8sWorkloadName(plan.app.name, "web"),
+      })
+      .catch(() => undefined);
+    const spec = liveWeb?.spec as Record<string, unknown> | undefined;
+    const tpl = spec?.template as Record<string, unknown> | undefined;
+    const podSpec = tpl?.spec as Record<string, unknown> | undefined;
+    const containers = podSpec?.containers as Array<Record<string, unknown>> | undefined;
+    const liveImg = containers?.find((c) => c.name === "web")?.image;
+    if (
+      typeof liveImg === "string" &&
+      PINNED_IMAGE_DIGEST_RE.test(liveImg) &&
+      !isPlaceholderImageDigest(liveImg)
+    ) {
+      return liveImg;
     }
   }
-  const transport = services?.transport ?? createK8sTransport(config);
-  const client = createK8sClient(transport, { redactor: deps.redactor });
-  return {
-    client,
-    ...(config.contextName !== undefined && { contextName: config.contextName }),
-    ...(tokenExpiry !== undefined && { tokenExpiry }),
-  };
+
+  throw new OpsCrewError(
+    "PHASE_PRECONDITION",
+    `No pinned container image digest is available for Kubernetes app "${plan.app.name}". Nothing was changed.`,
+    {
+      hint: `Build and push your container image first, then run with \`--image <registry>/<owner>/<repo>@sha256:<64-hex>\` or set ${K8S_ENV_IMAGE}.`,
+    },
+  );
+}
+
+/**
+ * Connects to the Kubernetes API using either an injected test client, or kubeconfig /
+ * `OPSCREW_K8S_*` environment variables. Registers bearer tokens with `deps.redactor`, warns
+ * via `deps.reporter.warn` when a time-bounded ServiceAccount JWT is expired or expiring soon,
+ * and refuses if the connected cluster server or CA fingerprint does not match the recorded
+ * `.opscrew/kubernetes.<env>.json` cluster (L4).
+ */
+export async function resolveK8sClient(
+  deps: Pick<PhaseDeps, "env" | "redactor" | "reporter" | "clock"> & {
+    paths?: PhaseDeps["paths"];
+  },
+  plan: DeployPlan,
+  services?: KubernetesServices,
+  options: { skipClusterMatch?: boolean } = {},
+): Promise<ResolvedK8sClient> {
+  const target = kubernetesTarget(plan);
+  let resolved: ResolvedK8sClient;
+  if (services?.client !== undefined) {
+    resolved = { client: services.client };
+  } else {
+    const config = await loadK8sConnectionConfig({
+      env: deps.env,
+      ...(services?.config ?? {}),
+    });
+    let tokenExpiry: TokenExpiryInfo | undefined;
+    if (config.auth.kind === "bearer") {
+      deps.redactor.addLiteral(config.auth.token, "OPSCREW_K8S_TOKEN");
+      tokenExpiry = inspectTokenExpiry(config.auth.token, {
+        now: deps.clock.now(),
+        namespace: target.namespace,
+      });
+      if (tokenExpiry.warning !== undefined) {
+        deps.reporter.warn(deps.redactor.redact(tokenExpiry.warning));
+      }
+    }
+    const transport = services?.transport ?? createK8sTransport(config);
+    const client = createK8sClient(transport, { redactor: deps.redactor });
+    resolved = {
+      client,
+      ...(config.contextName !== undefined && { contextName: config.contextName }),
+      ...(tokenExpiry !== undefined && { tokenExpiry }),
+    };
+  }
+
+  // L4: Verify connected clusterServer and clusterCaSha256 match .opscrew/kubernetes.<env>.json.
+  if (options.skipClusterMatch !== true && deps.paths !== undefined) {
+    const record = await readKubernetesRecord(deps.paths).catch(() => undefined);
+    if (
+      record !== undefined &&
+      (record.clusterServer !== resolved.client.clusterServer ||
+        record.clusterCaSha256 !== resolved.client.clusterCaSha256)
+    ) {
+      throw new OpsCrewError(
+        "PHASE_PRECONDITION",
+        `Connected Kubernetes cluster (${resolved.client.clusterServer}, CA ${resolved.client.clusterCaSha256.slice(0, 12)}) does not match the recorded cluster in .opscrew/kubernetes.${deps.paths.environment}.json (${record.clusterServer}, CA ${record.clusterCaSha256.slice(0, 12)}). Nothing was changed.`,
+        {
+          hint: `Switch back to the recorded kubeconfig context or OPSCREW_K8S_SERVER/OPSCREW_K8S_CA_DATA. If you intentionally moved to a new cluster, delete .opscrew/kubernetes.${deps.paths.environment}.json and re-provision.`,
+        },
+      );
+    }
+  }
+
+  return resolved;
 }
 
 /** Formats a plain-English summary of a {@link PlanK8sResult} (zero secret values). */

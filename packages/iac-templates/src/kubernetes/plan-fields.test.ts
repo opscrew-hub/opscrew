@@ -79,7 +79,6 @@ const RENDERED = [
     "minReplicas maxReplicas targetCpuPercent targetMemoryPercent scaleDownStabilizationSeconds",
   ),
   "environment.name",
-  "cicd.provider",
 ];
 
 /** Refused by `requireKubernetesSupport`, each tested below. */
@@ -133,7 +132,7 @@ const BUILD = [
   ...under("app.build", "rubyVersion rubyWorkers rubyThreads rubyYjit rubyJemalloc"),
   ...under("app.build", "jvmMaxRamPercentage javaNativeImage goCgoEnabled dotnetNativeAot"),
   ...under("app.build", "elixirVersion otpVersion"),
-  ...under("cicd", "workflowPath registry host registryHost pool runnerLabels branch"),
+  ...under("cicd", "provider workflowPath registry host registryHost pool runnerLabels branch"),
   "cicd.skipPaths",
   ...under("cicd.deployTags", "enabled release"),
   ...under("cicd.imageRetention", "enabled keep"),
