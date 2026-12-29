@@ -224,7 +224,7 @@ first_run() {
       [ -x "$bin" ] || continue
       n=$((n + 1))
       printf 'php.%s.path=%s\\n' "$n" "$bin"
-      printf 'php.%s.version=%s\\n' "$n" "$(one_line "$("$bin" -v 2>&1 | head -n 1)")"
+      printf 'php.%s.version=%s\\n' "$n" "$(one_line "$("$bin" -v 2>&1 | sed -n '1p')")"
       printf 'php.%s.modules=%s\\n' "$n" "$("$bin" -m 2>/dev/null | tr -d '\\r' | grep -v -e '^\\[' -e '^$' | paste -s -d , -)"
     done
     for tool in git openssl flock $db_tools tar curl ssh ssh-keygen; do
