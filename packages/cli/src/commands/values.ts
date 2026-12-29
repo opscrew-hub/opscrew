@@ -14,6 +14,7 @@ import {
   encryptedValuesStop,
   formatPlainAppValue,
   parseDotenv,
+  platformRepository,
   publishDeploySetup,
   publishPlatformDeployment,
   readAppValues,
@@ -25,6 +26,7 @@ import {
   setupGitPlatform,
   steamLoginRows,
   usesDirectPlatformSecrets,
+  willWriteRecoveryCopy,
 } from "@opscrew/agents";
 import { errorText, listText, OpsCrewError, Redactor, toPosixRelative } from "@opscrew/core";
 import { readArtifact } from "@opscrew/plan-schema";
@@ -271,11 +273,13 @@ async function change(
     },
     services,
   );
-  // Updating an already-declared variable changes no git-tracked file; only adding or removing a
-  // plan entry needs a deploy branch and pull/merge request (#717).
+  // Updating an already-declared variable needs a deploy branch and pull/merge request only when
+  // opscrew/plan.yaml or the encrypted recovery copy (opscrew/secrets.sops.json) will change (#717).
   const planWillChange =
     setNames.some((item) => !plan.app.env.some((variable) => variable.name === item)) ||
     unsetNames.some((item) => plan.app.env.some((variable) => variable.name === item));
+  const copyWillChange = await willWriteRecoveryCopy(deps.paths);
+  const needsPublish = planWillChange || copyWillChange;
   const [one] = setNames;
   const readValues = async () =>
     fromFile ??
@@ -285,16 +289,19 @@ async function change(
     const setup = await setupGitPlatform(deps, plan, {
       ...(services.gitPlatform !== undefined ? { client: services.gitPlatform } : {}),
     });
+    if (needsPublish) {
+      await chooseDeployBranch(deps, git, platformRepository(setup), plan, "provision", { again });
+    }
     const values = await readValues();
     const changed = await runApprovalPlanOnly(ctx, flags.planOnly, () =>
       changePlatformAppValues(deps, plan, checked, values, setup),
     );
-    if (changed === undefined || !changed.planChanged) return;
+    if (changed === undefined || (!changed.planChanged && !copyWillChange)) return;
     const published = await publishPlatformDeployment(deps, {
       git,
       setup,
       plan: changed.plan,
-      files: [toPosixRelative(deps.paths.root, deps.paths.files.plan)],
+      files: changed.planChanged ? [toPosixRelative(deps.paths.root, deps.paths.files.plan)] : [],
       push: true,
       secretsStored: true,
       phase: "provision",
@@ -305,20 +312,20 @@ async function change(
     return;
   }
   const github = await setupGitHub(deps, git, services);
-  // Check git freshness before prompting for a secret when opscrew/plan.yaml will change (#717).
-  const branch = planWillChange
+  // Check git freshness before prompting for a secret when plan.yaml or the recovery copy will change (#717).
+  const branch = needsPublish
     ? await chooseDeployBranch(deps, git, github, plan, "provision", { again })
     : undefined;
   const values = await readValues();
   const changed = await runApprovalPlanOnly(ctx, flags.planOnly, () =>
     changeAppValues(deps, plan, checked, values, github),
   );
-  if (changed === undefined || !changed.planChanged) return;
+  if (changed === undefined || (!changed.planChanged && !copyWillChange)) return;
   const published = await publishDeploySetup(deps, {
     git,
     github,
     plan: changed.plan,
-    paths: [toPosixRelative(deps.paths.root, deps.paths.files.plan)],
+    paths: changed.planChanged ? [toPosixRelative(deps.paths.root, deps.paths.files.plan)] : [],
     push: true,
     branch,
   });

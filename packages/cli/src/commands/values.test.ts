@@ -3,7 +3,7 @@ import { mkdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { FAKE_SOPS, FakeGitHub, FakeSops, testPlan } from "@opscrew/agents/testing";
 import type { ApprovalDecision, ApprovalHandler, ApprovalRequest } from "@opscrew/contracts";
-import { resolveProjectPaths } from "@opscrew/core";
+import { generateAgeIdentity, resolveProjectPaths } from "@opscrew/core";
 import {
   dotenvxValue,
   fakeSecret,
@@ -562,6 +562,43 @@ describe.skipIf(!GIT)("opscrew values", () => {
       expect(c.ctx.errors).toContain("Run `git pull`, then run `opscrew values unset` again.");
       expect(c.ctx.errors).not.toContain("opscrew provision");
       expect(c.github.secrets.size).toBe(0);
+    });
+
+    it("refreshes the encrypted recovery copy and checks git before prompting when a recovery copy is configured", async () => {
+      const p = await setup();
+      const recipient = generateAgeIdentity(undefined, { postQuantum: false }).recipient;
+      await writeFile(
+        path.join(p.root, "opscrew", ".sops.yaml"),
+        `creation_rules:\n  - path_regex: 'secrets\\.sops\\.json$'\n    age: ${recipient}\n`,
+      );
+      await git(p.env, p.root, "add", "opscrew/.sops.yaml");
+      await git(p.env, p.root, "commit", "-q", "-m", "add sops config");
+
+      // When local main is behind origin/main, even an already-declared variable stops before prompting
+      // because updating app_values.json refreshes opscrew/secrets.sops.json.
+      await putMainBehindOrigin(p);
+      const prompts = new ScriptedPrompts([]);
+      const blocked = context(p, { prompts });
+      expect(await run(blocked.ctx, "values", "set", "STRIPE_SECRET_KEY")).toBe(1);
+      expect(prompts.calls).toEqual([]);
+      expect(blocked.ctx.errors).toContain("This clone's main is behind GitHub");
+      expect(blocked.ctx.errors).toContain("Run `git pull`, then run `opscrew values set` again.");
+      expect(blocked.github.secrets.size).toBe(0);
+
+      // Once local main is up to date, updating the declared variable proposes a recovery-copy-only PR.
+      await git(p.env, p.root, "pull", "-q", "--ff-only", p.bare, "main");
+      const ok = context(p, { stdin: `${NEW_KEY}\n` });
+      expect(await run(ok.ctx, "values", "set", "STRIPE_SECRET_KEY"), ok.ctx.errors).toBe(0);
+      expect(ok.github.secrets.get("OPSCREW_APP_ENV")).toBe(
+        `SESSION_SECRET=${SESSION}\nSTRIPE_SECRET_KEY=${NEW_KEY}\n`,
+      );
+      expect(ok.github.pulls).toHaveLength(1);
+      expect(ok.ctx.output).toContain("Pull request: ");
+      const committed = (
+        await git(p.env, p.root, "show", "--name-only", "--format=", "HEAD")
+      ).split("\n");
+      expect(committed).toContain("opscrew/secrets.sops.json");
+      expect(committed).not.toContain("opscrew/plan.yaml");
     });
   });
 });

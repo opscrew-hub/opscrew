@@ -1083,7 +1083,6 @@ export async function chooseDeployBranch(
     for (const branch of names) {
       const sha = await remoteSha(branch);
       if (sha === null) {
-        flushStaleLocal();
         return { branch: await localDeployBranch(git, check.base, key, phase, words, again) };
       }
       if (sha === undefined) {
@@ -1091,7 +1090,6 @@ export async function chooseDeployBranch(
           staleLocal.push(branch);
           continue;
         }
-        flushStaleLocal();
         await requireLatestBase(git, check, { branch, baseTip });
         return { branch };
       }
@@ -1128,7 +1126,6 @@ export async function chooseDeployBranch(
         },
       );
     }
-    flushStaleLocal();
     throw branchStop(phase, `there are already 100 ${names[0]} branches on ${host}`, {
       rerun: `Delete the old ones on ${host}, then try again.`,
       retarget: `Delete the old ones on ${host}, then ${PUBLISH_BY_HAND}`,

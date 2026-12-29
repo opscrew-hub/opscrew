@@ -356,23 +356,21 @@ describe.skipIf(!findExecutable("git"))("app values MCP tools (#175)", () => {
       redeploy: true,
     });
     expect(result.isError, textOf(result)).toBeFalsy();
-    // 1: store CI secret; 2: commit/push untracked plan.yaml; 3: open GitLab MR.
-    expect(h.elicited).toHaveLength(3);
+    // 1: store CI secret only — neither plan.yaml nor a recovery copy changed (#717), so no MR is opened.
+    expect(h.elicited).toHaveLength(1);
     expect(
       setCalls.some(
         (c) => c.name === "OPSCREW_APP_ENV" && c.value.includes("FEATURE_FLAG=gitlab-on"),
       ),
     ).toBe(true);
     expect(triggered).toBe(true);
-    expect(textOf(result)).toContain(
-      "Merge request: https://gitlab.com/acme/shop/-/merge_requests/7",
-    );
+    expect(textOf(result)).not.toContain("Merge request:");
     expect(dataOf(result)).toMatchObject({
       environment: "prod",
       updated: ["FEATURE_FLAG"],
       runUrl: "https://gitlab.com/acme/shop/-/pipelines/99",
-      prUrl: "https://gitlab.com/acme/shop/-/merge_requests/7",
     });
+    expect(dataOf(result).prUrl).toBeUndefined();
   });
 
   it.each([

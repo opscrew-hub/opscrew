@@ -10,6 +10,7 @@ export {
   rotateRecoveryKey,
   stateFileNote,
   UPDATE_NODE,
+  willWriteRecoveryCopy,
 } from "./copy";
 export { COPY_PATH, copyPath } from "./files";
 export { type RestoreResult, restoreConflictText, restoreRecoveryCopy } from "./restore";
