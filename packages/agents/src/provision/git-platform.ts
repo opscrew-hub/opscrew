@@ -70,6 +70,7 @@ import { recordStoredValues } from "../values/record";
 import { platformEnvironmentName } from "./platform-environment";
 import {
   DEPLOY_SETUP_BRANCH,
+  type DeployBranch,
   deploySetupPullRequestBody,
   hasUnpublishedFiles,
   type PublishResult,
@@ -1102,6 +1103,8 @@ export async function publishPlatformDeployment(
     push: boolean;
     secretsStored: boolean;
     phase: ProvisionPhase;
+    /** The branch from {@link chooseDeployBranch}, when the caller chose it up front. */
+    branch?: DeployBranch;
     recovery?: RecoveryInput;
     recoveryCopy?: RecoveryCopy;
     /** From {@link prepareFirstRecoveryKey}; without it, a run that makes a first key asks here. */
@@ -1113,7 +1116,7 @@ export async function publishPlatformDeployment(
   const { git, setup, plan } = input;
   await writePlanIfChanged(deps, plan);
   const base = workflowBranch(plan, setup.defaultBranch);
-  const branch = setupBranch(plan);
+  const branch = input.branch?.branch ?? setupBranch(plan);
   const current = await git.currentBranch();
   const recoveryFiles =
     input.recoveryCopy?.files ?? (await platformRecoveryCopyFiles(deps, input, input.recovery));

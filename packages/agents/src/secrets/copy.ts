@@ -354,6 +354,41 @@ async function planApp(deps: PhaseDeps): Promise<string> {
 }
 
 /**
+ * True when updating this computer's local files (such as `app_values.json`) will refresh the
+ * encrypted recovery copy in the repository (`copyPath(paths)`), so a command that otherwise
+ * changes no git-tracked file still needs a deploy branch and pull request.
+ */
+export async function willWriteRecoveryCopy(paths: ProjectPaths): Promise<boolean> {
+  if ((await readRepositoryCopy(paths)) !== undefined) return true;
+  const record = await readRecord(paths);
+  if (record.publicConfirmed === false) return false;
+  if (record.recipients !== undefined) return true;
+  try {
+    return (await readCopyRule(paths)) !== undefined;
+  } catch {
+    return true;
+  }
+}
+
+/**
+ * Refreshes a folder-only recovery copy on disk without touching git or asking about a public
+ * repository. No-op when no folder copy is configured.
+ */
+export async function refreshFolderRecoveryCopy(
+  deps: PhaseDeps,
+  plan: { app: Pick<DeployPlan["app"], "name"> },
+): Promise<void> {
+  if ((await folderCopyFor(deps, async () => plan.app.name)) === undefined) return;
+  const result = await refreshRecoveryCopy(deps, plan, {
+    repositoryPrivate: async () => false,
+  });
+  if (result.changed && result.folderCopy !== undefined) {
+    deps.reporter.info(`Wrote the encrypted recovery copy to ${result.folderCopy}.`);
+  }
+  if (result.warning !== undefined) deps.reporter.warn(deps.redactor.redact(result.warning));
+}
+
+/**
  * Brings the recovery copy up to date with this computer's files, comparing their SHA-256 hashes
  * with `.opscrew/recovery.json`. On a change, or when the copy is sealed to other keys than the
  * app's rule (another environment's rotation, 078 FR-7811), it encrypts them with sops to the app's recipients

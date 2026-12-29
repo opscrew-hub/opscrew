@@ -856,13 +856,16 @@ interface BaseCheck {
   current: string;
   /** The host the messages name; GitHub when absent. */
   words?: HostWords;
+  /** Command to suggest running again in stop hints (defaults to `rerunCommand(phase)`). */
+  again?: string;
 }
 
 /** The stop when the deployment files would not start from the latest {@link BaseCheck.base}. */
 function baseStop(check: BaseCheck, reason: string, rerun: string): OpsCrewError {
   const { phase, base } = check;
+  const command = check.again ?? rerunCommand(phase);
   return branchStop(phase, reason, {
-    rerun: `${rerun}, then run \`${rerunCommand(phase)}\` again.`,
+    rerun: `${rerun}, then run \`${command}\` again.`,
     retarget: `Switch to the latest ${base} (\`git checkout ${base} && git pull\`), then ${PUBLISH_BY_HAND}`,
     destroy: `${rerun}, then ${PROPOSE_BY_HAND}`,
   });
@@ -962,9 +965,16 @@ export async function localDeployBranch(
   key: string | undefined,
   phase: PublishPhase = "provision",
   words?: HostWords,
+  again?: string,
 ): Promise<string> {
   const current = await git.currentBranch();
-  const check: BaseCheck = { phase, base, current, ...(words ? { words } : {}) };
+  const check: BaseCheck = {
+    phase,
+    base,
+    current,
+    ...(words ? { words } : {}),
+    ...(again !== undefined ? { again } : {}),
+  };
   const names = appBranchNames(DEPLOY_SETUP_BRANCH, key);
   for (const branch of names) {
     if (branch === current || !(await git.branchExists(branch))) {
@@ -1004,27 +1014,60 @@ export async function localDeployBranch(
  * `provision`) words a stop for the command that publishes: a finished retarget says the final
  * files were not published.
  */
+/** Options for {@link chooseDeployBranch}. */
+export interface ChooseDeployBranchOptions {
+  /** Command to suggest running again in stop hints (defaults to `rerunCommand(phase)`). */
+  again?: string;
+}
+
 export async function chooseDeployBranch(
   deps: PhaseDeps,
   git: GitClient,
   github: BranchGitHub,
   plan: Pick<DeployPlan, "app" | "cicd" | "environment">,
   phase: PublishPhase = "provision",
+  options?: ChooseDeployBranchOptions,
 ): Promise<DeployBranch> {
-  const command = rerunCommand(phase);
+  const again = options?.again;
+  const command = again ?? rerunCommand(phase);
   const key = plan.app.key;
   const names = appBranchNames(DEPLOY_SETUP_BRANCH, key);
   const current = await git.currentBranch();
   const words = github.words ?? GITHUB_WORDS;
   const { name: host, noun } = words;
   const base = workflowBranch(plan, github.defaultBranch);
-  const check: BaseCheck = { phase, base, current, words };
+  const check: BaseCheck = {
+    phase,
+    base,
+    current,
+    words,
+    ...(again !== undefined ? { again } : {}),
+  };
+  const staleLocal: string[] = [];
+  const flushStaleLocal = () => {
+    if (staleLocal.length === 0) return;
+    if (staleLocal.length === 1) {
+      deps.reporter.info(
+        `${staleLocal[0]} is only in this clone, from an earlier run, and you are not on it, so OpsCrew leaves it alone.`,
+      );
+    } else {
+      const shown =
+        staleLocal.length <= 3
+          ? listText(staleLocal)
+          : `${staleLocal[0]}, ${staleLocal[1]}, and ${staleLocal.length - 2} more`;
+      deps.reporter.info(
+        `Leaving ${staleLocal.length} local branches from earlier runs alone (${shown}), since you are not on them.`,
+      );
+    }
+    staleLocal.length = 0;
+  };
   /** A branch's sha on GitHub; `null` when GitHub cannot be reached (this clone decides then). */
   const remoteSha = async (branch: string): Promise<string | undefined | null> => {
     try {
       return await git.remoteBranchSha(branch);
     } catch (error) {
       if (!isUserFacingError(error)) throw error;
+      flushStaleLocal();
       deps.reporter.warn(
         deps.redactor.redact(
           `OpsCrew could not check ${host} for the latest ${check.base} or a branch left by an earlier run (${error.message}). It continues with what this clone knows.`,
@@ -1035,58 +1078,62 @@ export async function chooseDeployBranch(
   };
   const baseTip = await remoteSha(check.base);
   if (baseTip === null)
-    return { branch: await localDeployBranch(git, check.base, key, phase, words) };
-  for (const branch of names) {
-    const sha = await remoteSha(branch);
-    if (sha === null)
-      return { branch: await localDeployBranch(git, check.base, key, phase, words) };
-    if (sha === undefined) {
-      if (branch !== current && (await git.branchExists(branch))) {
+    return { branch: await localDeployBranch(git, check.base, key, phase, words, again) };
+  try {
+    for (const branch of names) {
+      const sha = await remoteSha(branch);
+      if (sha === null) {
+        return { branch: await localDeployBranch(git, check.base, key, phase, words, again) };
+      }
+      if (sha === undefined) {
+        if (branch !== current && (await git.branchExists(branch))) {
+          staleLocal.push(branch);
+          continue;
+        }
+        await requireLatestBase(git, check, { branch, baseTip });
+        return { branch };
+      }
+      flushStaleLocal();
+      const open = await github.api.findOpenPullRequest(github.owner, github.repo, branch);
+      if (open === undefined) {
         deps.reporter.info(
-          `${branch} is only in this clone, from an earlier run, and you are not on it, so OpsCrew leaves it alone.`,
+          `${branch} is already on ${host} from an earlier run, and no ${noun} from it is open, so OpsCrew leaves it alone.`,
         );
         continue;
       }
-      await requireLatestBase(git, check, { branch, baseTip });
-      return { branch };
-    }
-    const open = await github.api.findOpenPullRequest(github.owner, github.repo, branch);
-    if (open === undefined) {
-      deps.reporter.info(
-        `${branch} is already on ${host} from an earlier run, and no ${noun} from it is open, so OpsCrew leaves it alone.`,
-      );
-      continue;
-    }
-    if ((await git.branchExists(branch)) && (await git.isAncestor(sha, branch))) {
-      if (current === branch) {
-        deps.reporter.info(`Adding to the open ${noun} ${open.url} (branch ${branch}).`);
-        return { branch, pullRequest: open };
+      if ((await git.branchExists(branch)) && (await git.isAncestor(sha, branch))) {
+        if (current === branch) {
+          deps.reporter.info(`Adding to the open ${noun} ${open.url} (branch ${branch}).`);
+          return { branch, pullRequest: open };
+        }
+        throw branchStop(
+          phase,
+          `the ${noun} ${open.url} from an earlier OpsCrew run is still open and the files belong on its branch ${branch}, but this clone is on ${current}`,
+          {
+            rerun: `Run \`git checkout ${branch}\`, then run \`${command}\` again. To start a new ${noun} instead, merge or close ${open.url} first.`,
+            retarget: `Add them to ${open.url} by committing the changed files under opscrew/ on ${branch} and pushing it, or merge or close that ${noun}, then ${PUBLISH_BY_HAND}`,
+            destroy: `Merge or close ${open.url} on ${host}, then ${PROPOSE_BY_HAND}`,
+          },
+        );
       }
       throw branchStop(
         phase,
-        `the ${noun} ${open.url} from an earlier OpsCrew run is still open and the files belong on its branch ${branch}, but this clone is on ${current}`,
+        `the ${noun} ${open.url} from an earlier OpsCrew run is still open, and its branch ${branch} has commits this clone does not have`,
         {
-          rerun: `Run \`git checkout ${branch}\`, then run \`${command}\` again. To start a new ${noun} instead, merge or close ${open.url} first.`,
-          retarget: `Add them to ${open.url} by committing the changed files under opscrew/ on ${branch} and pushing it, or merge or close that ${noun}, then ${PUBLISH_BY_HAND}`,
-          destroy: `Merge or close ${open.url} on ${host}, then ${PROPOSE_BY_HAND}`,
+          rerun: `Merge or close it on ${host}, then run \`${command}\` again. To add to it instead, bring its commits here first (\`git fetch origin ${branch}\`, \`git checkout ${branch}\`, \`git pull\`).`,
+          retarget: `Merge or close it on ${host}, then ${PUBLISH_BY_HAND}`,
+          destroy: `Merge or close it on ${host}, then ${PROPOSE_BY_HAND}`,
         },
       );
     }
-    throw branchStop(
-      phase,
-      `the ${noun} ${open.url} from an earlier OpsCrew run is still open, and its branch ${branch} has commits this clone does not have`,
-      {
-        rerun: `Merge or close it on ${host}, then run \`${command}\` again. To add to it instead, bring its commits here first (\`git fetch origin ${branch}\`, \`git checkout ${branch}\`, \`git pull\`).`,
-        retarget: `Merge or close it on ${host}, then ${PUBLISH_BY_HAND}`,
-        destroy: `Merge or close it on ${host}, then ${PROPOSE_BY_HAND}`,
-      },
-    );
+    throw branchStop(phase, `there are already 100 ${names[0]} branches on ${host}`, {
+      rerun: `Delete the old ones on ${host}, then try again.`,
+      retarget: `Delete the old ones on ${host}, then ${PUBLISH_BY_HAND}`,
+      destroy: `Delete the old ones on ${host}, then ${PROPOSE_BY_HAND}`,
+    });
+  } finally {
+    flushStaleLocal();
   }
-  throw branchStop(phase, `there are already 100 ${names[0]} branches on ${host}`, {
-    rerun: `Delete the old ones on ${host}, then try again.`,
-    retarget: `Delete the old ones on ${host}, then ${PUBLISH_BY_HAND}`,
-    destroy: `Delete the old ones on ${host}, then ${PROPOSE_BY_HAND}`,
-  });
 }
 
 /**
@@ -1477,6 +1524,16 @@ export async function publishDeploySetup(
   const file = planFile(plan);
   const base = workflowBranch(plan, github.defaultBranch);
   const current = await git.currentBranch();
+  if (paths.length === 0) {
+    const open = chosen.branch === current ? chosen.pullRequest?.url : undefined;
+    return {
+      branch: current,
+      base,
+      published: false,
+      pushed: false,
+      ...(open !== undefined ? { prUrl: open } : {}),
+    };
+  }
   if (
     recovery.length === 0 &&
     (await onlyPlanRecords(deps, git, paths, file)) &&

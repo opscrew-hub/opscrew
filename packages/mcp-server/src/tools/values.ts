@@ -11,16 +11,19 @@ import {
   formatPlainAppValue,
   isBuildValue,
   type ProvisionServices,
+  platformRepository,
   publishDeploySetup,
   publishPlatformDeployment,
   readAppValues,
   readEncryptedEnvNames,
   recordedSecretValues,
+  refreshFolderRecoveryCopy,
   requireGitRepo,
   setupGitHub,
   setupGitPlatform,
   steamLoginRows,
   usesDirectPlatformSecrets,
+  willWriteRecoveryCopy,
 } from "@opscrew/agents";
 import { listText, OpsCrewError, Redactor, toPosixRelative, upperFirst } from "@opscrew/core";
 import { EnvVarNameSchema, isGameSteamLoginName, readArtifact } from "@opscrew/plan-schema";
@@ -279,29 +282,48 @@ export function registerValuesTools(
           services,
         );
         const git = await requireGitRepo(callPhase);
+        const copyWillChange =
+          checked.kind !== "site" && (await willWriteRecoveryCopy(callPhase.paths));
         if (usesDirectPlatformSecrets(plan.cicd.provider)) {
           const setup = await setupGitPlatform(callPhase, plan, {
             ...(services.gitPlatform !== undefined ? { client: services.gitPlatform } : {}),
           });
+          const branch = copyWillChange
+            ? await chooseDeployBranch(
+                callPhase,
+                git,
+                platformRepository(setup),
+                plan,
+                "provision",
+                {
+                  again: "opscrew_values_set",
+                },
+              )
+            : undefined;
           const changed = await changePlatformAppValues(callPhase, plan, checked, values, setup);
-          const published = await publishPlatformDeployment(callPhase, {
-            git,
-            setup,
-            plan: changed.plan,
-            files: changed.planChanged
-              ? [toPosixRelative(callPhase.paths.root, callPhase.paths.files.plan)]
-              : [],
-            push: true,
-            secretsStored: true,
-            phase: "provision",
-          });
+          let prUrl: string | undefined;
+          if (changed.planChanged || copyWillChange) {
+            const published = await publishPlatformDeployment(callPhase, {
+              git,
+              setup,
+              plan: changed.plan,
+              files: changed.planChanged
+                ? [toPosixRelative(callPhase.paths.root, callPhase.paths.files.plan)]
+                : [],
+              push: true,
+              secretsStored: true,
+              phase: "provision",
+              ...(branch !== undefined ? { branch } : {}),
+            });
+            prUrl = published.published.prUrl;
+          } else if (checked.kind !== "site") {
+            await refreshFolderRecoveryCopy(callPhase, changed.plan);
+          }
           const lines = [
             `Updated ${listText(names)} in ${name}.`,
             ...(changed.runUrl !== undefined ? [`Deploy run: ${changed.runUrl}`] : []),
-            ...(published.published.prUrl !== undefined
-              ? [
-                  `${upperFirst(setup.platform.texts.changeRequestNoun)}: ${published.published.prUrl}`,
-                ]
+            ...(prUrl !== undefined
+              ? [`${upperFirst(setup.platform.texts.changeRequestNoun)}: ${prUrl}`]
               : []),
           ];
           return {
@@ -310,29 +332,37 @@ export function registerValuesTools(
               environment: name,
               updated: names,
               ...(changed.runUrl !== undefined ? { runUrl: changed.runUrl } : {}),
-              ...(published.published.prUrl !== undefined
-                ? { prUrl: published.published.prUrl }
-                : {}),
+              ...(prUrl !== undefined ? { prUrl } : {}),
             },
           };
         }
         const github = await setupGitHub(callPhase, git, services);
-        const branch = await chooseDeployBranch(callPhase, git, github, plan);
+        const branch = copyWillChange
+          ? await chooseDeployBranch(callPhase, git, github, plan, "provision", {
+              again: "opscrew_values_set",
+            })
+          : undefined;
         const changed = await changeAppValues(callPhase, plan, checked, values, github);
-        const published = await publishDeploySetup(callPhase, {
-          git,
-          github,
-          plan: changed.plan,
-          paths: changed.planChanged
-            ? [toPosixRelative(callPhase.paths.root, callPhase.paths.files.plan)]
-            : [],
-          push: true,
-          branch,
-        });
+        let prUrl: string | undefined;
+        if (changed.planChanged || copyWillChange) {
+          const published = await publishDeploySetup(callPhase, {
+            git,
+            github,
+            plan: changed.plan,
+            paths: changed.planChanged
+              ? [toPosixRelative(callPhase.paths.root, callPhase.paths.files.plan)]
+              : [],
+            push: true,
+            branch,
+          });
+          prUrl = published.prUrl;
+        } else if (checked.kind !== "site") {
+          await refreshFolderRecoveryCopy(callPhase, changed.plan);
+        }
         const lines = [
           `Updated ${listText(names)} in ${name}.`,
           ...(changed.runUrl !== undefined ? [`Deploy run: ${changed.runUrl}`] : []),
-          ...(published.prUrl !== undefined ? [`Pull request: ${published.prUrl}`] : []),
+          ...(prUrl !== undefined ? [`Pull request: ${prUrl}`] : []),
         ];
         return {
           text: lines.join("\n"),
@@ -340,7 +370,7 @@ export function registerValuesTools(
             environment: name,
             updated: names,
             ...(changed.runUrl !== undefined ? { runUrl: changed.runUrl } : {}),
-            ...(published.prUrl !== undefined ? { prUrl: published.prUrl } : {}),
+            ...(prUrl !== undefined ? { prUrl } : {}),
           },
         };
       }),
