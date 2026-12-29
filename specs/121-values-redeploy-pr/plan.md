@@ -1,108 +1,145 @@
 # Implementation plan: `values set` and `values unset` with `--redeploy` and an open pull request (121)
 
+See [research.md](research.md) for official documentation citations and the codebase audit.
+
 ## Workflow trigger audit across all 6 Git hosts
 
 | Git host (`cicd.provider`) | `CICD_HOSTS.filtersPaths` | Current push trigger in rendered pipeline | Merging `opscrew/plan.yaml` alone deploys today? | Merging `opscrew/secrets.sops.json` deploys today? | Change in this feature |
 |---|---|---|---|---|---|
-| `github-actions` | `true` | `workflowStart` (`on.push.paths`: `[...pushPaths, recoveryCopyPath]`) + `changes` job (`deployRules`) | **No** (`!opscrew/**` drops it, except `linuxGsmWorkflow`) | Yes | Add `planFilePath(plan)` before `recoveryCopyPath(plan)` in `workflowStart` and `deployRules`; check actual workflow file via `workflowPushPaths` + `pushStartsRun` for older workflows |
-| `forgejo-actions` | `true` | Adapts GitHub VPS inline workflow (`renderForgejoOrGiteaWorkflow`) | **No** (same `!opscrew/**` rule) | Yes | Inherited automatically from `workflowStart` + `deployRules`; align `publishPlatformDeployment` to populate `changed` so `workflowPushPaths` check works identically |
-| `gitea-actions` | `true` | Same as Forgejo | **No** (same `!opscrew/**` rule) | Yes | Same as Forgejo |
+| `github-actions` | `true` | `workflowStart` (`on.push.paths`: `[...pushPaths, recoveryCopyPath]`) + `changes` job (`deployRules`) | **No** (`!opscrew/**` drops it for root apps; sub-folder apps omit it; only `linuxGsmWorkflow` includes it) | Yes | Pass `planFilePath(plan)` in `reads` ONLY for targets `opscrew values` supports (non-localhost servers, Cloudflare Workers, GitHub Pages); check actual workflow via `workflowPushPaths` + `pushStartsRun` for older workflows |
+| `forgejo-actions` | `true` | Adapts GitHub VPS inline workflow (`renderForgejoOrGiteaWorkflow`) | **No** (same root/sub-folder rule) | Yes | Inherited automatically from server `reads`; align `publishPlatformDeployment` to accept `branch` and populate `changed` |
+| `gitea-actions` | `true` | Same as Forgejo | **No** (same root/sub-folder rule) | Yes | Same as Forgejo |
 | `gitlab-ci` | `false` | `rules`: `$CI_COMMIT_BRANCH == "<branch>"` (no path filter) | **Yes** | Yes | No template change needed; merge into `base` already deploys once |
 | `azure-pipelines` | `false` | `trigger: { branches: { include: [branch] } }` (no path filter) | **Yes** | Yes | No template change needed; merge into `base` already deploys once |
 | `bitbucket-pipelines` | `false` | `pipelines.branches[branch]` (no path filter) | **Yes** | Yes | No template change needed; merge into `base` already deploys once |
 
-Notes:
-- **Promoted environments** (`!followsBranch(plan)`) have no `on.push` trigger on GitHub Actions;
-  `checkValueChange` already refuses `--redeploy` (and will refuse `--redeploy-now`). Without
-  `--redeploy`, a PR into `defaultBranch` is followed by `opscrew promote --to <env>`.
-- **Recovery copy stays last** in `workflowStart`'s `on.push.paths` (`[...dedupedPaths,
-  planFilePath(plan), recoveryCopyPath(plan)]`), preserving feature 077 FR-7703 and existing
-  invariants (`paths.test.ts`). Adding `planFilePath(plan)` scopes strictly to this app and
-  environment's plan file, so `!opscrew/**` still skips `opscrew/infra/**`, reports, other apps'
-  plans and other environments' plans. `onlyPlanRecords` in `publishDeploySetup` already prevents
-  metadata-only plan edits from opening PRs.
+### Scoping `planFilePath(plan)` and side-effect audit (B3)
+
+- **Why `reads`, not `workflowStart`:** `opscrew values` refuses Portainer, own Docker Swarm,
+  hosting accounts (cPanel/Plesk/DirectAdmin/SFTP), previews, `localhost`, mailcow, and managed
+  clouds (`values/index.ts:107, 152`). Adding `planFilePath(plan)` to `reads` ONLY in:
+  1. `packages/iac-templates/src/workflow/index.ts` (`deployWorkflow`, guarded by
+     `plan.target.provider !== "localhost"`; `linuxGsmWorkflow` already includes `planFilePath(plan)`),
+  2. `packages/iac-templates/src/workflow/cloudflare-workers.ts` (`reads`), and
+  3. `packages/iac-templates/src/workflow/github-pages.ts` (`[...siteReads(plan), planFilePath(plan)]`)
+  automatically covers GitHub Actions, Forgejo Actions, Gitea Actions, and `changes.ts`
+  `deployRules(plan, reads)` (which consumes the same `reads` array) while keeping
+  `recoveryCopyPath(plan)` last in `workflowStart` AND keeping Portainer, own Swarm, hosting, SFTP,
+  preview, and localhost workflows **byte-identical**.
+- **Root vs sub-folder apps (L7):** Passing `planFilePath(plan)` in `reads` places it in `always`
+  inside `pushPaths` (`paths.ts:62`), which re-includes it after `!opscrew/**` and `cicd.skipPaths`
+  for root apps and adds it to the include list for sub-folder apps. Other apps' plans, other
+  environments' plans, `opscrew/infra/**`, and reports remain excluded.
+- **Other commands that can open `plan.yaml`-only PRs:** Audited in [research.md](research.md) R3.4:
+  - `onlyPlanRecords` (`publish.ts:1244, 1487`) already suppresses PRs when only plan metadata
+    records (`deployment.firstDeployAt`, etc.) differ.
+  - `values set` / `unset` without `--redeploy` (no recovery copy): deploying on merge is desired.
+  - `provision` / `dns` / `addon`: usually also change runtime/infra/workflow; a rare `plan.yaml`-only
+    merge doing one idempotent deploy is harmless.
+  - `env set` / `design`: local-only; opens no PR.
+  - `retarget` mid-move (`proposeRenderedDeployFiles`): commits only `workflow` and `runtime`
+    files, not `plan.yaml` alone; final retarget PR deploys the finished state, and active moves
+    are guarded by the workflow's move-hold marker.
+  - `workflows update`: commits workflow + `plan.yaml` (already triggers deploy, documents `[skip ci]`).
+- **077 rationale & `changes` job wording:** Amend `docs/guide/when-deploys-run.md` to list the
+  environment's `plan.yaml` beside the recovery copy for server and site targets, and reword the
+  `changes` job's `deploy-input` log/summary line in `packages/iac-templates/src/workflow/changes.ts`
+  so it says the changed file triggers a deploy (not solely "the deploy reads it").
 
 ## Decisions
 
-- **D1, flag name `--redeploy-now`:** Pairs directly with `--redeploy` on both `opscrew values set`
-  and `opscrew values unset` (and `redeployNow?: boolean` on MCP `opscrew_values_set`). Implies
-  redeploying on its own so users don't have to pass both flags, while accepting
-  `--redeploy --redeploy-now` cleanly. Checked in `checkValueChange` alongside `redeploy` so
-  promoted-environment and Steam-login refusals match automatically.
-- **D2, one shared pre-flight inspector (`packages/agents/src/values/redeploy.ts`):**
-  - `inspectOpenPullRequests(deps, git, repo, plan)` inspects remote OpsCrew deploy-setup branches
-    for `plan.app.key` targeting `base = workflowBranch(plan, repo.defaultBranch)`.
-  - Add `remoteBranchesWithPrefix(prefix, remote?)` on `GitClient` (`git ls-remote --heads <target>
-    refs/heads/<prefix>*`) so scanning all existing `opscrew/deploy-setup*` branches takes a single
-    remote round trip (falling back cleanly to `remoteBranchSha` when a fake `GitClient` omits it).
-  - Filter open PRs/MRs to `pr.base === base` (when `pr.base` is provided by the host/fake), so an
-    open PR for `deploy/staging` never blocks `prod` on `main`.
-  - For each matching open PR/MR, inspect its diff against `base` (`changesOf` from
-    `lastFetchedTip(git, base) ?? base` to the remote branch SHA when present locally, or `HEAD`
-    when checked out on that branch).
-  - **Recovery-copy-only set:** `{ copyPath(deps.paths), SOPS_CONFIG_PATH }`. If the diff is known,
-    non-empty, and every path is in this set, the PR does **not** count as a waiting change. If the
-    diff is unknown (unfetched remote commit or shallow clone) or contains any other path (such as
-    `opscrew/plan.yaml`, runtime, workflow, or app code), it counts as a waiting PR (fail-safe;
-    requires no new `@opscrew/contracts` API method across the 6 Git platform clients).
-- **D3, pure `decideRedeploy` + post-publish `valuesNextStepNote`:**
+- **D1, flag name `--redeploy-now` and Steam-login parity (L2):**
+  - Add `--redeploy-now` on both `opscrew values set` and `opscrew values unset`, and
+    `redeployNow?: boolean` on MCP `opscrew_values_set`.
+  - Implies redeploying on its own (combining `--redeploy --redeploy-now` is also accepted).
+  - Checked in `checkValueChange` alongside `redeploy` (promoted-environment refusal) **and**
+    added to `SteamLoginChange` / `checkSteamLoginChange` (`packages/agents/src/game-steam/login.ts`)
+    and passed from `packages/cli/src/commands/values.ts:236-241` so Steam-login changes refuse
+    `--redeploy-now` by name too.
+- **D2, one shared recovery-copy predicate, base-aware `chooseDeployBranch`, and pre-flight
+  `inspectOpenPullRequests` (B1, B2, L5):**
+  - **Single recovery-copy predicate (`publish.ts`):** Extract and export
+    `isRecoveryCopyPath(path: string, copy: string): boolean` returning
+    `path === copy || path === SOPS_CONFIG_PATH || path === ".gitattributes"`, reused by BOTH
+    `changeGroups` in `publish.ts` and `inspectOpenPullRequests` in `values/redeploy.ts`. No
+    second list anywhere.
+  - **Base-aware `chooseDeployBranch` (`publish.ts`):** When `findOpenPullRequest` returns an open
+    PR whose `base` is defined and differs from `workflowBranch(plan, github.defaultBranch)` (for
+    example a `staging` PR targeting `deploy/staging` while updating `prod` on `main`), log that
+    the branch has an open PR into `open.base` and `continue` to the next free name in
+    `appBranchNames(DEPLOY_SETUP_BRANCH, key)`.
+  - **Remote prefix scan filtered strictly to `appBranchNames`:** Add
+    `remoteBranchesWithPrefix(prefix, remote?)` on `GitClient` (`git ls-remote --heads <target>
+    refs/heads/<prefix>*`, single round trip; falls back cleanly to `remoteBranchSha` when omitted
+    on test fakes). `inspectOpenPullRequests` filters results strictly to
+    `new Set(appBranchNames(DEPLOY_SETUP_BRANCH, plan.app.key))`, so another app's
+    `opscrew/deploy-setup-<key>` branch is never matched.
+  - **Consistent handling of unfetched commits and several open PRs:**
+    - When `planWillChange || copyWillChange`, `chooseDeployBranch` runs first (before stdin prompt)
+      and already stops with `PHASE_PRECONDITION` if the open PR targeting `base` has unfetched
+      commits or is not checked out here. If checked out on one open PR targeting `base` while a
+      second OpsCrew PR also targets `base`, `inspectOpenPullRequests` reports both so
+      `decideRedeploy` waits and lists every open URL.
+    - When `!planWillChange && !copyWillChange` (`chooseDeployBranch` skipped),
+      `inspectOpenPullRequests` inspects every open OpsCrew PR targeting `base`. For each, it diffs
+      `base` against the remote branch SHA (when present in local git) or `HEAD` (when checked out
+      on it). If every changed path satisfies `isRecoveryCopyPath`, that PR does not count as
+      waiting. If the diff cannot be read locally (unfetched remote commits / shallow clone), it
+      counts conservatively as waiting with `unreadableReason: "unfetched"`, and the approval and
+      final output state why OpsCrew waited and how to unblock (`git fetch origin <branch>`, merge
+      `<url>`, or `--redeploy-now`).
+- **D3, pure `decideRedeploy` + post-publish `valuesNextStepNote` (B4, L6, L9):**
+  - Pre-prompt check order follows `FR-12100` unconditionally (does not rely on PR #719 being
+    merged first, and cleanly builds on PR #719 once merged).
   - `decideRedeploy` computes `{ mode: "no-redeploy" | "wait-for-pr" | "deploy-now", forced,
-    willMergeDeploy, waitingPrs, reasons }` before asking for secret values (building cleanly on
-    PR #719's `#717` ordering: git/PR checks run before hidden stdin prompts).
-  - `changeAppValues` and `changePlatformAppValues` take the resolved `RedeployPlan` (defaulting to
-    a backward-compatible behaviour for direct unit callers when omitted, or updated cleanly across
-    callers) and **no longer emit the "next deploy" hint prematurely** when the caller will publish
-    afterwards.
-  - When `mode === "wait-for-pr"`: skip `requireLabelledRelease` (no values-only dispatch occurs)
-    and skip workflow/pipeline dispatch completely.
-  - When `mode === "deploy-now"`: dispatch immediately (with `values_only: true` on GitHub server
-    targets when no build value changed), with explicit approval wording when `forced === true`
-    (naming `<base>`, stating it deploys without the pull/merge request, and warning on `values
-    unset` that removing `<names>` early can break the running app if `<base>` still reads them).
-  - After `publishDeploySetup` / `publishPlatformDeployment`, `valuesNextStepNote` re-evaluates
-    `willMergeDeploy` against the actual `published.changed` paths + `workflowPushPaths` (when
-    `CICD_HOSTS[provider].filtersPaths === true`) and produces the single authoritative final
-    message for both CLI and MCP:
-    - Wait-for-PR + merge deploys: `Merge this <changeRequestNoun> to deploy them: <prUrl>`
-    - Wait-for-PR + merge won't deploy: `Merge this <changeRequestNoun>: <prUrl>` + why the current
-      workflow on `<base>` skips those files + exact post-merge command from
-      `PIPELINE_FACTS[provider].manualDeployHint(plan, base)` (plus `opscrew workflows update` hint
-      when supported).
-    - Multiple waiting PRs: lists every open URL.
-    - Declined push or PR: clearly states no deploy started and what to push/merge (and run, if
-      needed).
-    - Deployed now + recovery-copy PR (or `--redeploy-now` PR): prints deploy run URL and PR URL,
-      noting `[skip ci]` on merge avoids a repeat deploy.
-    - No `--redeploy`: prints the PR merge instruction when a PR was opened/updated (or
-      `opscrew promote` for promoted environments), or `nextDeployHint` when no PR exists.
+    willMergeDeploy, waitingPrs, reasons }`.
+  - **Merge-result workflow check (L6):** When `filtersPaths === true`, read `workflowPushPaths`
+    from the working tree (which reflects the PR's workflow copy when on the PR branch); if an
+    inspected PR's changed paths include `plan.cicd.workflowPath` itself, `willMergeDeploy` is
+    `true` because OpsCrew deploy workflows always list themselves in `on.push.paths`.
+  - **Wait-mode honesty (B4):**
+    - Both approval text and final output say plainly that values are stored now, so the app gets
+      them **at the merge or the next deploy of `<branch>`, whichever comes first**.
+    - For `values unset`, approval text warns in **both** wait mode (and without `--redeploy`) AND
+      `--redeploy-now` that removing `<names>` from the stored secrets now means any deploy of
+      `<branch>` before the pull/merge request merges will run without `<names>`, which can break
+      the running app if `<branch>` still reads them.
+    - When this run publishes nothing (`!needsPublish`) while a waiting PR is open,
+      `valuesNextStepNote` evaluates `willMergeDeploy` against the inspected waiting PR's `changed`
+      paths rather than `published.changed` (which is absent).
+  - When `mode === "wait-for-pr"`: skip `requireLabelledRelease` and skip workflow/pipeline
+    dispatch completely.
+  - When `mode === "deploy-now"`: dispatch immediately; when `forced === true` (`--redeploy-now`),
+    approval explicitly states it deploys current `<branch>` without the pull/merge request. When a
+    recovery-copy-only PR (or `--redeploy-now` PR) is also opened/updated, note `[skip ci]` in the
+    merge commit message avoids a second deploy (portable across all 6 Git hosts; [research.md](research.md)
+    R2).
 - **D4, align `publishPlatformDeployment` with `publishDeploySetup`:**
-  - Accept optional `branch?: DeployBranch` (from `chooseDeployBranch`, using `platformRepository`)
-    so non-GitHub platforms use the chosen numbered branch and open-PR metadata instead of
-    hardcoding `setupBranch(plan)`.
-  - Populate `result.changed` after pushing (using the same `changesOf` diff against `base`), so
-    Forgejo and Gitea get exact `pushStartsRun` evaluation on merged PR paths.
-- **D5, host-specific post-merge deploy command in `PIPELINE_FACTS` (ADR 0039 / feature 119):**
-  - Add `manualDeployHint(plan, branch)` to `GitHostFacts` (`packages/iac-templates/src/workflow/git-host-facts.ts`):
+  - Accept optional `branch?: DeployBranch` (from `chooseDeployBranch` via `platformRepository`)
+    and populate `result.changed` after pushing, so Forgejo and Gitea get identical numbered branch
+    selection, base-branch filtering, and `pushStartsRun` checks as GitHub.
+- **D5, host-specific post-merge manual deploy hint in `PIPELINE_FACTS` (ADR 0039, L8):**
+  - Add `manualDeployHint(plan, branch)` to `GitHostFacts`
+    (`packages/iac-templates/src/workflow/git-host-facts.ts`):
     - `github-actions`: `` `gh workflow run ${posix.basename(plan.cicd.workflowPath)} --ref ${branch}` ``
-    - `forgejo-actions` / `gitea-actions`: `run ${posix.basename(plan.cicd.workflowPath)} by hand on ${branch} in ${platform} Actions (Run workflow)`
+      **or** **Run workflow** on `<branch>` in GitHub Actions (web UI).
+    - `forgejo-actions` / `gitea-actions`: run `<workflowFile>` by hand on `<branch>` in
+      `<Platform> Actions` (**Run workflow**).
     - `gitlab-ci` / `azure-pipelines` / `bitbucket-pipelines`: plain-English manual pipeline hint
-      for completeness (not hit by path filters since `filtersPaths` is `false`).
+      for completeness.
   - Zero `if (provider === ...)` branches in `packages/agents`, `packages/cli`, or
     `packages/mcp-server`.
-- **D6, interaction with PR #719 (`#717`):**
-  - PR #719 introduces `willWriteRecoveryCopy`, `planWillChange`, and checking `chooseDeployBranch`
-    before prompting for secrets. Implementation tasks rebase on `main` once PR #719 merges (or
-    carry forward the same pre-prompt check order): note that even when `!planWillChange &&
-    !copyWillChange`, `--redeploy` (without `--redeploy-now`) still runs `inspectOpenPullRequests`
-    so an already-open OpsCrew PR with waiting changes is never bypassed!
+- **D6, MCP parity (`L4`):**
+  - Add `redeploy` and `redeployNow` to the "Inputs that are the user's choice ... ask, never
+    guess" instruction line in `packages/mcp-server/src/server.ts`.
+  - Update `requireDialogs` in `packages/mcp-server/src/tools/values.ts` to emit `--redeploy-now`
+    when `redeployNow === true` (and `--redeploy` when only `redeploy === true`).
 
 ## Shared files
 
 - `packages/connectors/github/src/git.ts`: additive `remoteBranchesWithPrefix` method on `GitClient`.
-- `packages/iac-templates/src/markers/index.ts`: bump `TEMPLATE_REVISIONS` for the path-filtered
-  workflow templates whose `on.push.paths` / `deployRules` output changes (`gha-deploy`,
-  `forgejo-gitea-deploy`, `gha-cloudflare-workers`, `gha-pages`, `gha-portainer`, `gha-own-swarm`,
-  `gha-hosting`, `gha-sftp`).
+- `packages/iac-templates/src/markers/index.ts`: bump `TEMPLATE_REVISIONS` ONLY for the 4 affected
+  templates (`gha-deploy`, `forgejo-gitea-deploy`, `gha-cloudflare-workers`, `gha-pages`).
 - **No changes** to `packages/contracts`, `packages/plan-schema`, `packages/providers/registry`,
   root config, or `pnpm-lock.yaml`.
 
@@ -110,13 +147,16 @@ Notes:
 
 - **I (Safety Gate):** Every mutation stays behind explicit approvals (`github-secrets`, `git-push`,
   `pull-request`); no standing approval is added or widened. `--redeploy-now` is opt-in and its
-  approval explicitly states that it deploys the unmerged `<branch>` (and warns on `values unset`).
-  `--yes` never silently deploys the old branch behind an open PR.
-- **IV (Secrets Never Leak):** Secret values are still registered with the redactor immediately on
-  read and never appear in approval details, PR bodies, errors, stdout/stderr, or audit logs.
+  approval states it deploys unmerged `<branch>`. `--yes` never silently deploys the old branch
+  behind an open PR.
+- **IV (Secrets Never Leak):** Secret values are registered with the redactor immediately on read
+  and never appear in approval details, PR bodies, errors, stdout/stderr, or audit logs. Pre-prompt
+  checks run before stdin secret entry (`FR-12100`).
 - **VI (Contracts-First):** No contract changes needed; all cross-package imports stay on package
-  roots (`@opscrew/iac-templates`, `@opscrew/agents`, `@opscrew/plan-schema`).
+  roots.
 - **VII (Test-First):** Every task writes failing tests first covering unit and CLI/MCP end-to-end
-  command flows with fake GitHub/GitPlatform/Git collaborators (no network).
-- **IX (Plain Language and Honest UX):** Every run explains before approval what will happen and
-  ends by stating plainly when the app gets the values.
+  command flows with fakes (no network).
+- **IX (Plain Language and Honest UX):** Wait-mode approvals and outputs state honestly that values
+  are stored immediately (taking effect at merge or the next deploy of `<branch>`, whichever comes
+  first), warn on early `unset` removal in wait mode and `--redeploy-now`, explain unreadable PR
+  diffs with concrete unblock steps, and end every run by stating when the app gets the values.
