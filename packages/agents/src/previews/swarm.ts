@@ -14,6 +14,7 @@
  * - Portainer Swarm previews stay refused with a plain explanation of why and what to use instead.
  */
 import { mkdir, rm, writeFile } from "node:fs/promises";
+import { isIP } from "node:net";
 import { dirname, join } from "node:path";
 import type { GitClient } from "@opscrew/connector-github";
 import {
@@ -36,6 +37,7 @@ import {
   OpsCrewError,
   plural,
   readTextIfExists,
+  sha256Hex,
   toPosixRelative,
   writeFileAtomic,
 } from "@opscrew/core";
@@ -78,6 +80,9 @@ import {
   diffRenderedFiles,
   existingStateEngine,
   hasState,
+  type ServerAddress,
+  serverAddress,
+  setAddressVariables,
   writePlanIfChanged,
 } from "../shared";
 import { appMemoryMb } from "../shared/memory";
@@ -177,11 +182,12 @@ function swarmPreviewsPlanFile(deps: Pick<PhaseDeps, "paths">, hash: string): st
 
 /**
  * True when the Own Swarm manager already has the exact helper, manifest, GC units, preview edge
- * stack + overlay network, and forced-command key line installed (L1).
+ * stack + overlay network, forced-command key line, and `values.env` digest installed (L1, L2).
  */
 function swarmPreviewsHostInPlace(
   facts: SwarmPreviewsHostFacts,
   plan: Extract<SwarmPreviewsHostPlan, { action: "install" }>,
+  expectedValuesSha256: string,
 ): boolean {
   return (
     facts.hasHelper &&
@@ -195,20 +201,51 @@ function swarmPreviewsHostInPlace(
     facts.hasEdgeNetwork &&
     facts.edgeStackSha256 === plan.edgeStackSha256 &&
     facts.edgeCaddyfileSha256 === plan.edgeCaddyfileSha256 &&
-    facts.hasKeyLine
+    facts.hasKeyLine &&
+    facts.valuesSha256 === expectedValuesSha256
+  );
+}
+
+/**
+ * Resolves the Own Swarm manager's public IPv4/IPv6 address for wildcard preview DNS (`L5`):
+ * prefers recorded `ServerAddress` via {@link serverAddress}, falling back to `ownHost` only when
+ * it is already an IPv4 literal (never passing a raw hostname as `TF_VAR_server_ipv4`).
+ */
+async function resolveOwnSwarmPreviewAddress(
+  deps: PhaseDeps,
+  plan: DeployPlan,
+  options: ProvisionOptions,
+  ownHost: string | undefined,
+  rerun: string,
+): Promise<ServerAddress> {
+  const recorded = await serverAddress(
+    deps,
+    plan,
+    options.services?.engine === undefined ? {} : { engine: options.services.engine },
+  );
+  if (recorded !== undefined) return recorded;
+  if (ownHost !== undefined && isIP(ownHost) === 4) {
+    return { ipv4: ownHost };
+  }
+  throw new OpsCrewError(
+    "PHASE_PRECONDITION",
+    `Wildcard Cloudflare DNS for Own Swarm previews needs the Swarm manager's public IPv4 address, but "${ownHost ?? "(unset)"}" is not an IPv4 address and none is recorded in .opscrew/server.json. Nothing was changed.`,
+    {
+      hint: `Record the manager's public IPv4 address in .opscrew/server.json (or use an IPv4 address for the Own Swarm host), then run \`${rerun}\` again.`,
+    },
   );
 }
 
 /**
  * Provisions wildcard DNS (`*.<preview-domain>`) or Cloudflare Tunnel route for Own Swarm
  * pull-request previews when `dns.provider === "cloudflare"` and Cloudflare credentials or
- * services are configured (B1).
+ * services are configured (B1, L5).
  */
 async function applyOwnSwarmPreviewCloudflare(
   deps: PhaseDeps,
   plan: DeployPlan,
   options: ProvisionOptions,
-  input: { serverIpv4?: string; rerun: string },
+  input: { ownHost?: string; rerun: string },
 ): Promise<{ planHash?: string; applied: boolean; changed: boolean; tunnelToken?: string }> {
   if (plan.dns.provider !== "cloudflare") {
     return { applied: false, changed: false };
@@ -228,7 +265,7 @@ async function applyOwnSwarmPreviewCloudflare(
     }
     if (!tunnelMode && plan.environment?.previews !== undefined) {
       deps.reporter.warn(
-        `CLOUDFLARE_API_TOKEN is not set: point wildcard DNS *.${plan.environment.previews.domain} at your Swarm manager (${input.serverIpv4 ?? "your server IP"}) yourself, or export CLOUDFLARE_API_TOKEN so OpsCrew manages it automatically.`,
+        `CLOUDFLARE_API_TOKEN is not set: point wildcard DNS *.${plan.environment.previews.domain} at your Swarm manager (${input.ownHost ?? "your server IP"}) yourself, or export CLOUDFLARE_API_TOKEN so OpsCrew manages it automatically.`,
       );
     }
     return {
@@ -239,6 +276,9 @@ async function applyOwnSwarmPreviewCloudflare(
         : {}),
     };
   }
+  const resolvedAddress = tunnelMode
+    ? undefined
+    : await resolveOwnSwarmPreviewAddress(deps, plan, options, input.ownHost, input.rerun);
   const services = options.services ?? {};
   const cloudflare = await setupCloudflare(deps, plan, services);
   if (cloudflare === undefined) return { applied: false, changed: false };
@@ -268,15 +308,16 @@ async function applyOwnSwarmPreviewCloudflare(
   }
   try {
     const { engine, env: baseEnv } = await provisionEngine(deps, plan, options);
-    const env: Record<string, string> = {
-      ...baseEnv,
-      ...(input.serverIpv4 ? { TF_VAR_server_ipv4: input.serverIpv4 } : {}),
-    };
-    await engine.init(planDir, { env });
+    const env: Record<string, string | undefined> = { ...baseEnv };
+    setAddressVariables(env, resolvedAddress);
+    const engineEnv = Object.fromEntries(
+      Object.entries(env).filter((entry): entry is [string, string] => entry[1] !== undefined),
+    );
+    await engine.init(planDir, { env: engineEnv });
     const planFile = join(deps.paths.stateDir, "plans", "own-swarm-previews-cf.tfplan");
-    const summary = await engine.plan(planDir, planFile, { env });
+    const summary = await engine.plan(planDir, planFile, { env: engineEnv });
     if (summary.changes.length === 0) {
-      const out = await engine.output(planDir, { env }).catch(() => ({}));
+      const out = await engine.output(planDir, { env: engineEnv }).catch(() => ({}));
       const token =
         typeof (out as Record<string, { value?: unknown }>).tunnel_token?.value === "string"
           ? ((out as Record<string, { value?: unknown }>).tunnel_token?.value as string)
@@ -311,7 +352,7 @@ async function applyOwnSwarmPreviewCloudflare(
       planDir,
       planFile,
       { approvedPlanHash: summary.planHash, allowDestroy: summary.hasDestroy },
-      { env },
+      { env: engineEnv },
     );
     await deps.audit.append({
       kind: "iac",
@@ -320,7 +361,7 @@ async function applyOwnSwarmPreviewCloudflare(
       target: "cloudflare",
       decision: "allow",
     });
-    const out = await engine.output(planDir, { env }).catch(() => ({}));
+    const out = await engine.output(planDir, { env: engineEnv }).catch(() => ({}));
     const token =
       typeof (out as Record<string, { value?: unknown }>).tunnel_token?.value === "string"
         ? ((out as Record<string, { value?: unknown }>).tunnel_token?.value as string)
@@ -468,9 +509,9 @@ export async function provisionOwnSwarmPreviews(
   const savedFile = swarmPreviewsPlanFile(deps, hash);
   await writeFileAtomic(savedFile, `${JSON.stringify(installPlan, null, 2)}\n`);
 
-  // B1: provision wildcard DNS (*.<preview-domain>) or Cloudflare Tunnel route when configured.
+  // B1 & L5: provision wildcard DNS (*.<preview-domain>) or Cloudflare Tunnel route when configured.
   const cfResult = await applyOwnSwarmPreviewCloudflare(deps, plan, options, {
-    ...(ownRecord?.host === undefined ? {} : { serverIpv4: ownRecord.host }),
+    ...(ownRecord?.host === undefined ? {} : { ownHost: ownRecord.host }),
     rerun,
   });
 
@@ -510,15 +551,16 @@ export async function provisionOwnSwarmPreviews(
     };
   }
 
-  // L1: settle to in-place with zero approval prompts when host digests and repo files already match.
+  // L1 & L2: settle to in-place with zero approval prompts when host digests (including values.env) and repo files already match.
   const allRepoFiles = [workflowFile, ...renderedRecipe.repoFiles];
   const repoDiff = await diffRenderedFiles(deps.paths.root, allRepoFiles, {
     version: deps.version,
   });
   const repoFilesMatch = repoDiff.created.length === 0 && repoDiff.changed.length === 0;
+  const expectedValuesSha256 = sha256Hex(previewEnv.values);
   if (
     installPlan.action === "install" &&
-    swarmPreviewsHostInPlace(previewFacts, installPlan) &&
+    swarmPreviewsHostInPlace(previewFacts, installPlan, expectedValuesSha256) &&
     repoFilesMatch &&
     !cfResult.changed
   ) {

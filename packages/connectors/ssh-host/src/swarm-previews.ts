@@ -116,6 +116,8 @@ export interface SwarmPreviewsHostFacts {
   gcTimerSha256?: string;
   edgeStackSha256?: string;
   edgeCaddyfileSha256?: string;
+  /** SHA-256 digest of installed `values.env` (L2, read-only local check — never placed in plans or logs). */
+  valuesSha256?: string;
 }
 
 /**
@@ -160,6 +162,8 @@ export async function inspectSwarmPreviewsHost(
     shaLine("GC_TMR_SHA", gcTimer),
     shaLine("EDGE_STACK_SHA", `${edgeDir}/swarm-stack.yaml`),
     shaLine("EDGE_CADDY_SHA", `${edgeDir}/Caddyfile`),
+    `_val=${shellQuote(`${APPS_DIR}/${app}/previews/values.env`)}`,
+    'if [ -f "$_val" ] && [ -r "$_val" ]; then printf \'VALUES_SHA=%s\\n\' "$(sha256sum "$_val" 2>/dev/null | awk \'{print $1}\')"; elif command -v sudo >/dev/null 2>&1; then printf \'VALUES_SHA=%s\\n\' "$(sudo -n sha256sum "$_val" 2>/dev/null | awk \'{print $1}\')"; else echo "VALUES_SHA="; fi',
   ].join("\n");
   const res = await remote.run(script, { timeoutMs: 20_000 });
   if (res.exitCode !== 0) {
@@ -203,6 +207,7 @@ export async function inspectSwarmPreviewsHost(
   const gcTimerSha256 = readSha("GC_TMR_SHA");
   const edgeStackSha256 = readSha("EDGE_STACK_SHA");
   const edgeCaddyfileSha256 = readSha("EDGE_CADDY_SHA");
+  const valuesSha256 = readSha("VALUES_SHA");
   return {
     active,
     controlAvailable,
@@ -222,6 +227,7 @@ export async function inspectSwarmPreviewsHost(
     ...(gcTimerSha256 === undefined ? {} : { gcTimerSha256 }),
     ...(edgeStackSha256 === undefined ? {} : { edgeStackSha256 }),
     ...(edgeCaddyfileSha256 === undefined ? {} : { edgeCaddyfileSha256 }),
+    ...(valuesSha256 === undefined ? {} : { valuesSha256 }),
   };
 }
 

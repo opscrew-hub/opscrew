@@ -2357,4 +2357,39 @@ describe("own Swarm lifecycle: interview, design, provision, verify, drift, dest
       destroyed2.destroyed.some((r) => r.address === "docker_swarm_stack.opscrew-beszel"),
     ).toBe(true);
   });
+
+  it("validates required add-on secrets BEFORE deploying the app stack or mutating the Swarm (L4)", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "opscrew-own-swarm-addon-l4-"));
+    dirs.push(dir);
+    const deps = await makeDeps(dir);
+    const base = await makeOwnSwarmPlan();
+    const withGrafanaCloud = DeployPlanSchema.parse({
+      ...base,
+      observability: {
+        grafanaCloud: {
+          enabled: true,
+          version: "1.21.3",
+          metrics: { url: "https://prom.example.com/push", user: "123" },
+          logs: { url: "https://logs.example.com/push", user: "456" },
+        },
+      },
+    });
+    const baseFake = makeFakeRemote(swarmInspectStdout({ stacks: [] }));
+    const mutatingCalls: string[] = [];
+    const remote: RemoteExec = {
+      host: "203.0.113.10",
+      async run(command, options) {
+        if (command.includes("docker stack deploy") || command.includes("swarm-addon-write")) {
+          mutatingCalls.push(command);
+        }
+        return baseFake.remote.run(command, options);
+      },
+    };
+    await expect(
+      provisionOwnSwarm(deps, withGrafanaCloud, {
+        services: { own: { remote: () => remote } },
+      }),
+    ).rejects.toThrow(/missing required value \(GRAFANA_API_KEY\)/);
+    expect(mutatingCalls).toHaveLength(0);
+  });
 });

@@ -190,6 +190,9 @@ case "$1 $2" in
     if [ -n "\${LITERAL_TEST_VAL:-}" ]; then
       printf '%s\\n' "$LITERAL_TEST_VAL" > "$S/deploy-env-literal"
     fi
+    if [ -n "\${DOTENV_TEST_VAL:-}" ]; then
+      printf '%s' "$DOTENV_TEST_VAL" > "$S/deploy-env-dotenv"
+    fi
     exit 0
     ;;
   "stack rm")
@@ -212,6 +215,12 @@ case "$1 $2" in
     ;;
   "exec edge-caddy-cid")
     echo "$*" >> "$S/reloads.log"
+    if [ "\${FAKE_RELOAD_FAIL:-}" = "1" ]; then exit 1; fi
+    exit 0
+    ;;
+  "service update")
+    echo "$*" >> "$S/reloads.log"
+    if [ "\${FAKE_RELOAD_FAIL:-}" = "1" ]; then exit 1; fi
     exit 0
     ;;
   "volume ls")
@@ -421,10 +430,12 @@ describe("Own Swarm pull-request previews renderer (T11312, FR-11314)", () => {
     expect(wf.content).toContain("opscrew-swarm-preview: ");
   });
 
-  it("renders per-app preview edge stack pinned to dataNodeId with sites mount, origin-ca TLS, and tunnel mode (B1)", () => {
+  it("renders per-app preview edge stack pinned to dataNodeId with admin localhost:2019, sites mount, origin-ca TLS, and tunnel mode (B1)", () => {
     const plan = ownSwarmPreviewPlan();
     const edge = renderSwarmPreviewEdgeStack(plan, { dataNodeId: NODE, tlsMode: "origin-ca" });
     expect(edge.stackName).toBe(swarmPreviewEdgeStackName("shop-preview"));
+    expect(edge.caddyfile).toContain("admin localhost:2019");
+    expect(edge.caddyfile).not.toContain("admin off");
     expect(edge.caddyfile).toContain("import /etc/caddy/sites/*.caddy");
     const doc = parse(edge.stackYaml) as {
       services: Record<string, Record<string, unknown>>;
@@ -755,6 +766,41 @@ describe.skipIf(!SH_WORKS)("opscrew-swarm-preview forced-command helper (real sh
     expect(gc.status).toBe(0);
     expect(gc.stdout).toBe("");
     expect(h.readState("removed.log")).toContain("opscrew-shop-preview-pr-42");
+  });
+
+  it("reloads edge via http://127.0.0.1:2019/load and fails up instead of swallowing reload errors (B1)", () => {
+    const h = createHarness();
+    const ok = h.run({ sshOriginalCommand: `up 42 ${DIGEST_A}` });
+    expect(ok.status, ok.stderr).toBe(0);
+    expect(h.readState("reloads.log")).toContain("http://127.0.0.1:2019/load");
+
+    const hFail = createHarness();
+    const failed = hFail.run({
+      sshOriginalCommand: `up 42 ${DIGEST_A}`,
+      env: { FAKE_RELOAD_FAIL: "1" },
+    });
+    expect(failed.status).toBe(4);
+    expect(failed.stdout).toBe("opscrew-swarm-preview: failed edge\n");
+    expect(hFail.readState("reloads.log")).toContain("http://127.0.0.1:2019/load");
+    expect(hFail.readState("reloads.log")).toContain("service update --force");
+  });
+
+  it("unescapes dotenvLine double-quote escapes losslessly without shell expansion (L3)", () => {
+    const h = createHarness();
+    const original = "pa'ss\"w\\tail\n$HOME`id`$(echo pwn)$$";
+    const encoded = original
+      .replace(/\\/g, "\\\\")
+      .replace(/"/g, '\\"')
+      .replace(/\n/g, "\\n")
+      .replace(/\$/g, "$$$$");
+    writeFileSync(
+      join(h.recipeDir, "values.env"),
+      `STRIPE_KEY=${h.secretVal}\nDOTENV_TEST_VAL="${encoded}"\n`,
+      "utf8",
+    );
+    const res = h.run({ sshOriginalCommand: `up 42 ${DIGEST_A}` });
+    expect(res.status, res.stderr).toBe(0);
+    expect(h.readState("deploy-env-dotenv")).toBe(original);
   });
 
   it("refuses invocation from non-canonical path", () => {

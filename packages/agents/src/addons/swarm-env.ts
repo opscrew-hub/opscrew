@@ -12,7 +12,7 @@ import { randomBytes } from "node:crypto";
 import { mkdir } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { OpsCrewError, readTextIfExists, writeFileAtomic } from "@opscrew/core";
-import type { SwarmAddonKind } from "@opscrew/iac-templates";
+import { SWARM_GITEA_HTTP_PORT, type SwarmAddonKind } from "@opscrew/iac-templates";
 import type { DeployPlan } from "@opscrew/plan-schema";
 import type { PhaseDeps } from "../context";
 import {
@@ -83,7 +83,9 @@ export async function resolveSwarmAddonEnv(
     }
     const rootUrl =
       deps.env.GITEA_ROOT_URL?.trim() ||
-      (plan.gitea?.hostname ? `https://${plan.gitea.hostname}/` : "http://127.0.0.1:3000/");
+      (plan.gitea?.hostname
+        ? `https://${plan.gitea.hostname}/`
+        : `http://127.0.0.1:${SWARM_GITEA_HTTP_PORT}/`);
     values.GITEA_ROOT_URL = rootUrl;
   } else if (kind === "beszel") {
     const beszel = plan.observability?.beszel;

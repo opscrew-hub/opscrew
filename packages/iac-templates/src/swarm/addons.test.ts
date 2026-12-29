@@ -6,6 +6,7 @@ import { testContext } from "../__fixtures__/plans";
 import { portainerTestPlan } from "../portainer-target/__fixtures__/plans";
 import {
   enabledSwarmAddons,
+  PORTAINER_SWARM_PROXY_PATTERN,
   portainerSwarmBindMountWarning,
   portainerSwarmPortainerAddonRefusal,
   renderSwarmAddonStack,
@@ -13,6 +14,7 @@ import {
   SWARM_ADDON_MANAGED_MARKER,
   SWARM_ADDON_SPEC_HASH_LABEL,
   SWARM_ADDON_STACK_LABEL,
+  SWARM_GITEA_HTTP_PORT,
   type SwarmAddonKind,
   swarmAddonLabel,
   swarmAddonProxyPattern,
@@ -106,9 +108,11 @@ describe("Swarm add-on dedicated stacks (Feature 113, T11313, FR-11318)", () => 
       expect(doc.version).toBe("3.8");
 
       for (const [svcName, svc] of Object.entries(doc.services)) {
-        // No service uses network_mode (unsupported by docker stack deploy) or top-level tmpfs.
+        // No service uses network_mode (unsupported by docker stack deploy), top-level tmpfs, or
+        // 0.0.0.0-published Swarm ports (B2: every UI binds strictly to 127.0.0.1 on host network).
         expect(svc.network_mode, `${kind}/${svcName}`).toBeUndefined();
         expect(svc.tmpfs, `${kind}/${svcName}`).toBeUndefined();
+        expect(svc.ports, `${kind}/${svcName} must never publish 0.0.0.0 ports`).toBeUndefined();
 
         const volumes = Array.isArray(svc.volumes) ? svc.volumes : [];
         const mountsRawSocket = volumes.some(
@@ -373,7 +377,7 @@ describe("Swarm add-on dedicated stacks (Feature 113, T11313, FR-11318)", () => 
     }
   });
 
-  it("gives outbound agents egress overlay, UI add-ons host ports, Headscale valid config, and Portainer socket-proxy access (B5)", () => {
+  it("binds every add-on UI to distinct 127.0.0.1 loopback ports with zero 0.0.0.0 ports, keeps Gitea DISABLE_REGISTRATION, and gives Portainer its own Swarm proxy allowlist (B2, B5, L1, L6)", () => {
     const plan = ownSwarmPlan({
       portainer: { enabled: true, version: "2.45.2", access: "local" },
       gitea: GITEA_ON,
@@ -407,40 +411,103 @@ describe("Swarm add-on dedicated stacks (Feature 113, T11313, FR-11318)", () => 
       expect(doc.services["docker-proxy"]?.networks).toEqual(["internal"]);
     }
 
-    // UI add-ons publish host-mode ports on pinned dataNodeId.
-    const mon = parseAddon(plan, "monitoring", "file").doc;
-    expect(mon.services.grafana?.ports).toEqual([
-      { target: 3000, published: 3000, protocol: "tcp", mode: "host" },
-    ]);
-    const git = parseAddon(plan, "gitea", "file").doc;
-    expect(git.services.gitea?.ports).toEqual([
-      { target: 3000, published: 3000, protocol: "tcp", mode: "host" },
-    ]);
-    expect(git.services.gitea?.networks).toEqual(["internal", "egress"]);
+    // Monitoring (Grafana) + Gitea both enabled: ZERO 0.0.0.0 ports and distinct loopback ports (3000 vs 3001, B2 + L1).
+    const mon = parseAddon(plan, "monitoring", "file");
+    expect(mon.doc.services.grafana?.ports).toBeUndefined();
+    expect(mon.doc.networks.host).toEqual({ external: true, name: "host" });
+    expect(mon.doc.services["grafana-loopback"]?.networks).toEqual(["host"]);
+    const grafanaLoopbackCfg = mon.rendered.configFiles.find(
+      (c) => c.path === "configs/ui-loopback-caddyfile",
+    );
+    expect(grafanaLoopbackCfg?.content).toContain("http://127.0.0.1:3000");
 
-    // Headscale has valid config.yaml and host port 8080.
+    // Beszel hub: ZERO 0.0.0.0 ports, internal overlay for global agents, loopback bridge on 127.0.0.1:8090.
+    const beszelHubPlan = ownSwarmPlan({
+      observability: {
+        beszel: { enabled: true, version: "0.21.1", mode: "hub", access: "local" },
+      },
+    });
+    const bHub = parseAddon(beszelHubPlan, "beszel", "file");
+    expect(bHub.doc.services.beszel?.ports).toBeUndefined();
+    expect(bHub.doc.services["beszel-loopback"]?.networks).toEqual(["host"]);
+    expect(
+      bHub.rendered.configFiles.find((c) => c.path === "configs/ui-loopback-caddyfile")?.content,
+    ).toContain("http://127.0.0.1:8090");
+
+    // Gitea: loopback-only 127.0.0.1:3001 on host network + GITEA__service__DISABLE_REGISTRATION (B2, L1).
+    const git = parseAddon(plan, "gitea", "file").doc;
+    expect(git.services.gitea?.ports).toBeUndefined();
+    expect(git.networks.host).toEqual({ external: true, name: "host" });
+    expect(git.services.gitea?.networks).toEqual(["host"]);
+    const gitEnv = git.services.gitea?.environment as Record<string, string>;
+    expect(gitEnv.GITEA__server__HTTP_ADDR).toBe("127.0.0.1");
+    expect(gitEnv.GITEA__server__HTTP_PORT).toBe(String(SWARM_GITEA_HTTP_PORT));
+    expect(SWARM_GITEA_HTTP_PORT).toBe(3001);
+    expect(gitEnv.GITEA__service__DISABLE_REGISTRATION).toBe("true");
+    expect(gitEnv.GITEA__openid__ENABLE_OPENID_SIGNUP).toBe("false");
+
+    // Gitea respects disableRegistration: false when explicitly enabled.
+    const gitOpen = parseAddon(
+      ownSwarmPlan({ gitea: { ...GITEA_ON, disableRegistration: false } }),
+      "gitea",
+      "file",
+    ).doc;
+    expect(
+      (gitOpen.services.gitea?.environment as Record<string, string> | undefined)
+        ?.GITEA__service__DISABLE_REGISTRATION,
+    ).toBe("false");
+
+    // Headscale: loopback-only listen_addr 127.0.0.1:8080 on host network + server_url https://... (B2, L6).
     const hs = parseAddon(plan, "headscale", "file");
-    expect(hs.doc.services.headscale?.ports).toEqual([
-      { target: 8080, published: 8080, protocol: "tcp", mode: "host" },
-    ]);
+    expect(hs.doc.services.headscale?.ports).toBeUndefined();
+    expect(hs.doc.networks.host).toEqual({ external: true, name: "host" });
+    expect(hs.doc.services.headscale?.networks).toEqual(["host"]);
     expect(hs.doc.services.headscale?.configs).toEqual([
       { source: "headscale_config", target: "/etc/headscale/config.yaml" },
     ]);
     const hsCfg = hs.rendered.configFiles.find((c) => c.path === "configs/headscale-config.yaml");
     expect(hsCfg?.content).toContain("server_url: https://mesh.example.com");
-    expect(hsCfg?.content).toContain("listen_addr: 0.0.0.0:8080");
+    expect(hsCfg?.content).toContain("listen_addr: 127.0.0.1:8080");
+    expect(hsCfg?.content).not.toContain("listen_addr: 0.0.0.0:8080");
 
-    // Portainer connects through allowlist docker-proxy and publishes HTTPS 9443 on dataNodeId.
-    const pt = parseAddon(plan, "portainer", "file").doc;
-    expect(pt.services.portainer?.ports).toEqual([
-      { target: 9443, published: 9443, protocol: "tcp", mode: "host" },
-    ]);
-    expect(pt.services.portainer?.command).toEqual([
+    // Portainer: loopback-only --bind-https=127.0.0.1:9443 on host network + dedicated Swarm proxy allowlist (B2, L6).
+    const pt = parseAddon(plan, "portainer", "file");
+    expect(pt.doc.services.portainer?.ports).toBeUndefined();
+    expect(pt.doc.networks.host).toEqual({ external: true, name: "host" });
+    expect(pt.doc.services.portainer?.networks).toEqual(["host"]);
+    expect(pt.doc.services.portainer?.command).toEqual([
       "--http-disabled",
+      "--bind-https=127.0.0.1:9443",
       "-H",
       "unix:///run/opscrew-docker-ro/docker.sock",
     ]);
-    expect(pt.services["docker-proxy"]).toBeDefined();
+    expect(pt.doc.services["docker-proxy"]).toBeDefined();
+    const ptProxyCfg = pt.rendered.configFiles.find(
+      (c) => c.path === "configs/proxy-caddyfile",
+    )?.content;
+    expect(ptProxyCfg).toContain(PORTAINER_SWARM_PROXY_PATTERN);
+    expect(ptProxyCfg).toContain("method GET HEAD POST PUT DELETE");
+    expect(ptProxyCfg).toContain("respond 403");
+    const ptRe = new RegExp(PORTAINER_SWARM_PROXY_PATTERN);
+    for (const allowed of [
+      "/_ping",
+      "/v1.47/version",
+      "/info",
+      "/containers/json",
+      "/images/json",
+      "/volumes",
+      "/networks",
+      "/services",
+      "/v1.47/services/create",
+      "/nodes",
+      "/tasks",
+      "/swarm",
+    ]) {
+      expect(ptRe.test(allowed), `portainer proxy allows ${allowed}`).toBe(true);
+    }
+    for (const denied of ["/build", "/plugins", "/auth", "/commit", "/session", "/system/df"]) {
+      expect(ptRe.test(denied), `portainer proxy denies ${denied}`).toBe(false);
+    }
   });
 
   it("stamps managed marker and spec hash labels onto every add-on service and changes specSha256 on config change (L2, L3)", () => {

@@ -51,6 +51,7 @@ import {
   renderOwnSwarmSnapshotUnits,
   renderStorage,
   renderSwarmAddonStack,
+  type SwarmAddonKind,
   secretVariables,
   swarmAppVariable,
   swarmOneShots,
@@ -1025,6 +1026,18 @@ export async function provisionOwnSwarm(
     );
   }
 
+  // L4: resolve and validate every add-on stack's required env values BEFORE writing repo files
+  // or deploying the app stack, so missing add-on secrets fail closed with zero server mutations.
+  const resolvedAddonEnvs = new Map<SwarmAddonKind, Record<string, string>>();
+  for (const { plan: addonPlan, rendered: renderedAddon } of addonPlans) {
+    if (addonPlan.action === "deploy" && renderedAddon !== undefined) {
+      resolvedAddonEnvs.set(
+        renderedAddon.kind,
+        await resolveSwarmAddonEnv(deps, plan, renderedAddon.kind, addonPlan.envKeys),
+      );
+    }
+  }
+
   // L3: if the plan dropped security.cloudflareAccess while a previous Access IaC state exists,
   // tear down the stale Access resources cleanly.
   if (!ownSwarmNeedsCloudflareAccess(plan) && (await hasState(deps.paths))) {
@@ -1331,12 +1344,9 @@ export async function provisionOwnSwarm(
           confirmStackName: addonPlan.stackName,
         });
       } else if (renderedAddon !== undefined) {
-        const addonEnv = await resolveSwarmAddonEnv(
-          deps,
-          plan,
-          renderedAddon.kind,
-          addonPlan.envKeys,
-        );
+        const addonEnv =
+          resolvedAddonEnvs.get(renderedAddon.kind) ??
+          (await resolveSwarmAddonEnv(deps, plan, renderedAddon.kind, addonPlan.envKeys));
         await applySwarmAddonPlan(session.remote, addonPlan, {
           approvedHash: addonHash,
           stackContent: renderedAddon.compose,

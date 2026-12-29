@@ -8,7 +8,7 @@ import { type DeployPlan, DeployPlanSchema, writeArtifact } from "@opscrew/plan-
 import { describe, expect, it } from "vitest";
 import { environmentPaths } from "../environments/paths";
 import { readOwnSwarmPin } from "../own/swarm";
-import { recordOwnServer } from "../shared";
+import { recordOwnServer, updateServerAddresses } from "../shared";
 import { fakeCloudflare, ownPlan, portainerPlan, previewTestPlan } from "../testing";
 import { previewProject } from "./__fixtures__/plan";
 import { destroyPreview } from "./destroy";
@@ -71,6 +71,7 @@ function makeFakeSwarmRemote(
       gcTimerSha256: string;
       edgeStackSha256: string;
       edgeCaddyfileSha256: string;
+      valuesSha256: string;
     };
     privilege?: "root" | "sudo";
   } = {},
@@ -131,6 +132,7 @@ function makeFakeSwarmRemote(
                   `GC_TMR_SHA=${inst.gcTimerSha256}`,
                   `EDGE_STACK_SHA=${inst.edgeStackSha256}`,
                   `EDGE_CADDY_SHA=${inst.edgeCaddyfileSha256}`,
+                  `VALUES_SHA=${inst.valuesSha256}`,
                 ]),
           ].join("\n"),
           stderr: "",
@@ -325,6 +327,10 @@ describe("Own Swarm pull-request previews (Feature 113, T11312, FR-11314)", () =
       keyPath: deps.paths.files.deployKey,
       agent: false,
     });
+    await updateServerAddresses(deps.paths, (current) => ({
+      ...current,
+      deployment: { ipv4: HOST, ipv6: "2001:db8::88" },
+    }));
     await writeFile(deps.paths.files.knownHosts, `${HOST_KEY_LINE}\n`);
     deps.runner = {
       async run(cmd, args) {
@@ -345,10 +351,13 @@ describe("Own Swarm pull-request previews (Feature 113, T11312, FR-11314)", () =
 
     const cfPlanHash = sha256Hex("preview-wildcard-dns");
     const engineCalls: string[] = [];
+    const seenEnvs: Record<string, string | undefined>[] = [];
     let cfPending = true;
     const fakeEngine = {
       info: { name: "tofu" as const, version: "1.8.0", binary: "tofu" },
-      async init() {},
+      async init(_d: string, opts?: { env?: Record<string, string | undefined> }) {
+        if (opts?.env !== undefined) seenEnvs.push({ ...opts.env });
+      },
       async validate() {
         return { valid: true, diagnostics: [] };
       },
@@ -411,6 +420,7 @@ describe("Own Swarm pull-request previews (Feature 113, T11312, FR-11314)", () =
     expect(installCall?.cmd).toMatch(/SSH_USER=(?:'|'\\'')ubuntu(?:'|'\\'')/);
     const stdinParts = (installCall?.input ?? "").split("\n");
     const installed = {
+      valuesSha256: sha256Hex(Buffer.from(stdinParts[0] ?? "", "base64").toString("utf8")),
       helperSha256: sha256Hex(Buffer.from(stdinParts[1] ?? "", "base64").toString("utf8")),
       manifestSha256: sha256Hex(Buffer.from(stdinParts[2] ?? "", "base64").toString("utf8")),
       gcServiceSha256: sha256Hex(Buffer.from(stdinParts[3] ?? "", "base64").toString("utf8")),
@@ -418,6 +428,10 @@ describe("Own Swarm pull-request previews (Feature 113, T11312, FR-11314)", () =
       edgeStackSha256: sha256Hex(Buffer.from(stdinParts[5] ?? "", "base64").toString("utf8")),
       edgeCaddyfileSha256: sha256Hex(Buffer.from(stdinParts[6] ?? "", "base64").toString("utf8")),
     };
+
+    // L5: Cloudflare engine received resolved IPv4 and IPv6 via setAddressVariables.
+    expect(seenEnvs[0]?.TF_VAR_server_ipv4).toBe(HOST);
+    expect(seenEnvs[0]?.TF_VAR_server_ipv6).toBe("2001:db8::88");
 
     // L1: second provision with matching installed digests & repo files settles to in-place with ZERO approval prompts!
     let approvalCalls = 0;
@@ -448,6 +462,64 @@ describe("Own Swarm pull-request previews (Feature 113, T11312, FR-11314)", () =
     expect(second.applied).toBe(false);
     expect(approvalCalls).toBe(0);
     expect(deps.reporter.text()).toContain("already in place");
+
+    // L2: editing a preview value changes values.env digest, so provision re-applies instead of settling to in-place!
+    const rotated = fakeSecret("stripe-live-key", "own-swarm-preview-rotated");
+    await writeFile(join(root, ".env.preview"), `STRIPE_SECRET_KEY=${rotated}\n`);
+    const thirdRemote = makeFakeSwarmRemote({
+      app: plan.app.name,
+      installed,
+      privilege: "sudo",
+    });
+    const third = await provisionOwnSwarmPreviews(
+      deps,
+      plan,
+      {
+        secrets: false,
+        hostKey: HOST_KEY_FP,
+        services: {
+          own: thirdRemote.own,
+          cloudflare: fakeCloudflare(),
+          engine: async () => fakeEngine,
+        },
+      },
+      { repository: { owner: "acme", repo: "shop" } },
+    );
+    expect(third.applied).toBe(true);
+    expect(approvalCalls).toBeGreaterThan(0);
+
+    // L5: a hostname in ownRecord.host with no recorded IPv4 in server.json is refused instead of passed raw to TF_VAR_server_ipv4.
+    await updateServerAddresses(deps.paths, (current) => {
+      const { deployment: _drop, ...rest } = current;
+      return rest;
+    });
+    await recordOwnServer(deps.paths, {
+      host: "swarm.example.com",
+      port: 22,
+      user: "ubuntu",
+      keyPath: deps.paths.files.deployKey,
+      agent: false,
+    });
+    await writeFile(
+      deps.paths.files.knownHosts,
+      `swarm.example.com ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl\n`,
+    );
+    await expect(
+      provisionOwnSwarmPreviews(
+        deps,
+        plan,
+        {
+          secrets: false,
+          hostKey: HOST_KEY_FP,
+          services: {
+            own: makeFakeSwarmRemote({ privilege: "sudo" }).own,
+            cloudflare: fakeCloudflare(),
+            engine: async () => fakeEngine,
+          },
+        },
+        { repository: { owner: "acme", repo: "shop" } },
+      ),
+    ).rejects.toThrow(/is not an IPv4 address/);
   });
 
   it("routes listPreviews, previewLogs, and destroyPreview through /usr/local/libexec/opscrew-swarm-preview on Own Swarm", async () => {

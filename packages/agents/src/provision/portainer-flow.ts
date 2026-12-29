@@ -2396,6 +2396,11 @@ export async function reconcilePortainerSwarmAddons(
       continue;
     }
     const isRemoval = mode === "remove";
+    // L4: validate required add-on values before requesting approval or applying anything.
+    const addonEnv =
+      !isRemoval && rendered !== undefined
+        ? await resolveSwarmAddonEnv(deps, plan, rendered.kind, rendered.envKeys)
+        : undefined;
     const approval = await deps.approvals.request({
       kind: "stack-apply",
       planHash: addonHash,
@@ -2415,11 +2420,10 @@ export async function reconcilePortainerSwarmAddons(
         allowDestroy: true,
       });
     } else if (rendered !== undefined) {
-      const addonEnv = await resolveSwarmAddonEnv(deps, plan, rendered.kind, rendered.envKeys);
       await applySwarmAddonStack(client, addonPlan, {
         approvedHash: addonHash,
         compose: rendered.compose,
-        env: addonEnv,
+        env: addonEnv ?? {},
       });
     }
     await deps.audit.append({
