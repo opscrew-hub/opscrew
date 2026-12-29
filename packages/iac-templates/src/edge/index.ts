@@ -38,6 +38,13 @@ import {
   webFilterMode,
 } from "../tunnel";
 import type { RenderedFile } from "../types";
+import {
+  appProxyAlias,
+  appProxyUpstream,
+  EDGE_HOST_GATEWAY,
+  EDGE_HOST_NETWORK,
+  EDGE_HOST_SUBNET,
+} from "./host-network";
 import { UNLOCKED_EDGE_MOUNT } from "./locked";
 import {
   ACME_WEBROOT,
@@ -115,6 +122,14 @@ export {
   type SharedOriginHeader,
 } from "./origin-token";
 
+export {
+  appProxyAlias,
+  appProxyUpstream,
+  EDGE_HOST_GATEWAY,
+  EDGE_HOST_NETWORK,
+  EDGE_HOST_SUBNET,
+};
+
 /** The edge's Compose project, and the external network the edge and every app's web service join. */
 export const EDGE_PROJECT = "opscrew-edge";
 
@@ -156,19 +171,6 @@ export const EDGE_UPSTREAM = "kamal-proxy:80";
  * with `/srv/edge`'s legacy shared `kamal-proxy` during the `0.2.12` -> `0.2.13` transition.
  */
 export const APP_KAMAL_PROXY_SERVICE = "app-proxy";
-
-/**
- * The per-app kamal-proxy's DNS alias on `opscrew-edge`: `<app>-kamal-proxy`. Only this container
- * bridges the app's private `internal` network and `opscrew-edge` (049).
- */
-export function appProxyAlias(app: string): string {
-  return `${app}-kamal-proxy`;
-}
-
-/** The per-app kamal-proxy upstream address on `opscrew-edge`: `<app>-kamal-proxy:80` (049). */
-export function appProxyUpstream(app: string): string {
-  return `${appProxyAlias(app)}:80`;
-}
 
 /**
  * Private WireGuard port on which a web copy server's `app-proxy` listens for requests from the
@@ -539,9 +541,7 @@ function caddyEdge(plan: DeployPlan, ranges: readonly string[]) {
     : "cloudflare";
   const main = caddyfile(local ? [] : ranges, local, edgeId);
   const dnsModule = caddyDnsModule(plan);
-  const hostGateway = hasPublicNativeAdminPage(plan)
-    ? { extra_hosts: ["host.docker.internal:host-gateway"] }
-    : {};
+  const nativeAdmin = hasPublicNativeAdminPage(plan);
   return {
     services: {
       caddy: {
@@ -551,7 +551,6 @@ function caddyEdge(plan: DeployPlan, ranges: readonly string[]) {
         restart: "unless-stopped",
         // The deploy reads and sets these two lines (`install_edge`): keep them in this form.
         ...memoryLimit(caddyMemoryMb(plan)),
-        ...hostGateway,
         ...(dnsModule === "github.com/caddy-dns/cloudflare"
           ? { env_file: [{ path: "./tls/cloudflare-dns.env", required: false }] }
           : {}),
@@ -569,7 +568,7 @@ function caddyEdge(plan: DeployPlan, ranges: readonly string[]) {
         labels: { "dev.opscrew.caddyfile-sha256": sha256Hex(main) },
         depends_on: ["kamal-proxy"],
         ...hardened(),
-        networks: [EDGE_PROJECT],
+        networks: nativeAdmin ? [EDGE_PROJECT, EDGE_HOST_NETWORK] : [EDGE_PROJECT],
       },
     },
     configs: { caddyfile: { content: composeLiteral(main) } },
@@ -591,9 +590,7 @@ const DEPLOY_USER =
  */
 function nginxEdge(plan: DeployPlan) {
   const certbot = plan.target.provider !== "localhost";
-  const hostGateway = hasPublicNativeAdminPage(plan)
-    ? { extra_hosts: ["host.docker.internal:host-gateway"] }
-    : {};
+  const nativeAdmin = hasPublicNativeAdminPage(plan);
   return {
     services: {
       nginx: {
@@ -602,7 +599,6 @@ function nginxEdge(plan: DeployPlan) {
         user: DEPLOY_USER,
         init: true,
         ...memoryLimit(NGINX_MEMORY_MB),
-        ...hostGateway,
         ports: edgePorts(plan, NGINX_PORTS.http, NGINX_PORTS.https),
         configs: [{ source: "nginx-conf", target: "/etc/nginx/nginx.conf" }],
         entrypoint: ["sh", "-c", composeLiteral(NGINX_LOOP)],
@@ -617,7 +613,7 @@ function nginxEdge(plan: DeployPlan) {
         labels: { "dev.opscrew.nginx-conf-sha256": sha256Hex(NGINX_CONF) },
         depends_on: ["kamal-proxy"],
         ...hardened({ noCapabilities: true }),
-        networks: [EDGE_PROJECT],
+        networks: nativeAdmin ? [EDGE_PROJECT, EDGE_HOST_NETWORK] : [EDGE_PROJECT],
       },
       ...(certbot ? { certbot: certbotService() } : {}),
     },
@@ -682,9 +678,7 @@ function openlitespeedEdge(plan: DeployPlan, ranges: readonly string[]) {
     "openlitespeed-check": { target: OPENLITESPEED_INPUT.check, content: OPENLITESPEED_CHECK },
     "openlitespeed-reload": { target: OPENLITESPEED_INPUT.reload, content: OPENLITESPEED_RELOAD },
   };
-  const hostGateway = hasPublicNativeAdminPage(plan)
-    ? { extra_hosts: ["host.docker.internal:host-gateway"] }
-    : {};
+  const nativeAdmin = hasPublicNativeAdminPage(plan);
   return {
     services: {
       openlitespeed: {
@@ -692,7 +686,6 @@ function openlitespeedEdge(plan: DeployPlan, ranges: readonly string[]) {
         restart: "unless-stopped",
         init: true,
         ...memoryLimit(OPENLITESPEED_MEMORY_MB),
-        ...hostGateway,
         ports: edgePorts(plan, 80, 443),
         configs: Object.entries(files).map(([source, { target }]) => ({ source, target })),
         entrypoint: ["sh", "-c", composeLiteral(OPENLITESPEED_LOOP)],
@@ -714,7 +707,7 @@ function openlitespeedEdge(plan: DeployPlan, ranges: readonly string[]) {
         depends_on: ["kamal-proxy"],
         ...hardened({ noCapabilities: true }),
         cap_add: OPENLITESPEED_CAPABILITIES,
-        networks: [EDGE_PROJECT],
+        networks: nativeAdmin ? [EDGE_PROJECT, EDGE_HOST_NETWORK] : [EDGE_PROJECT],
       },
       ...(certbot ? { certbot: certbotService() } : {}),
     },
@@ -802,7 +795,10 @@ export function renderEdgeCompose(
       ...front.services,
     },
     configs: front.configs,
-    networks: { [EDGE_PROJECT]: { external: true } },
+    networks: {
+      [EDGE_PROJECT]: { external: true },
+      ...(hasPublicNativeAdminPage(plan) ? { [EDGE_HOST_NETWORK]: { external: true } } : {}),
+    },
     volumes: { ...front.volumes, "kamal-proxy-config": {} },
   };
   return {

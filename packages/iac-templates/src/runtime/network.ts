@@ -17,6 +17,7 @@ import {
   type PublicAdminPort,
   publicAdminPortsOf,
 } from "@opscrew/plan-schema";
+import { appProxyUpstream, EDGE_HOST_GATEWAY } from "../edge/host-network";
 import type { RenderContext } from "../types";
 import { placedReplica } from "./move";
 
@@ -122,22 +123,24 @@ export function pagePorts(plan: DeployPlan, service: string): string[] {
 }
 
 /**
- * DNS alias on `opscrew-edge` for a Docker service (`app` or a companion) that serves a public
- * admin page (feature 120 wave 2): scoped by `app` so multiple OpsCrew apps never collide on the
- * shared edge network, and zero host ports are published (FR-12009).
+ * OpenLiteSpeed virtual host name for a public admin page (feature 120 wave 2, L6):
+ * uses `_` (forbidden in `AppNameSchema`) so `<app>_admin_<page>.vhconf` can never collide with
+ * another OpsCrew app named `<app>-admin-<page>`.
  */
-export function adminPageAlias(app: string, service: string): string {
-  return `${app}-admin-${service}`;
+export function adminPageOlsVhost(app: string, page: string): string {
+  return `${app}_admin_${page}`;
 }
 
 /**
  * Edge proxy upstream (`host:port`) for a public admin page (feature 120 wave 2):
- * - native LinuxGSM game page on the host: `host.docker.internal:<port>`;
- * - Docker app or companion page: `<app>-admin-<service>:<port>` on `opscrew-edge`.
+ * - native LinuxGSM game page on the host: `172.30.254.1:<port>` (the dedicated `opscrew-edge-host`
+ *   bridge gateway, joined ONLY by the front edge proxy; B2);
+ * - Docker app or companion page: `<app>-kamal-proxy:80` via the app's own `app-proxy`, keeping
+ *   every app and companion container strictly off `opscrew-edge` (feature 049 isolation; B1).
  */
 export function adminPageUpstream(plan: DeployPlan, page: PublicAdminPort): string {
-  if (isNativeGamePage(plan, page)) return `host.docker.internal:${page.port}`;
-  return `${adminPageAlias(plan.app.name, page.companion ?? "app")}:${page.port}`;
+  if (isNativeGamePage(plan, page)) return `${EDGE_HOST_GATEWAY}:${page.port}`;
+  return appProxyUpstream(plan.app.name);
 }
 
 /** True when `plan` has at least one public admin page on a native LinuxGSM game host. */

@@ -13,6 +13,7 @@ import {
 } from "@opscrew/core";
 import {
   APP_SERVER,
+  adminPortsOf,
   appCopyServers,
   companionsOf,
   type DeployPlan,
@@ -20,6 +21,7 @@ import {
   hasPublicAdminPorts,
   hasRemoteAppCopies,
   type ImageBuilder,
+  isNativeGamePage,
   linuxGsmOf,
   poolerName,
   postgresPooler,
@@ -45,6 +47,9 @@ import {
   caddyDnsModule,
   canClose,
   EDGE_DIR,
+  EDGE_HOST_GATEWAY,
+  EDGE_HOST_NETWORK,
+  EDGE_HOST_SUBNET,
   EDGE_PROJECT,
   EDGE_PROXIES,
   EDGE_PROXY_KEY,
@@ -114,7 +119,7 @@ import {
 } from "../runtime/health-gate";
 import { commandHealthWaitSeconds, linuxgsmInstallSeconds } from "../runtime/healthcheck";
 import { servicesRunningOn } from "../runtime/move";
-import { privateAddress } from "../runtime/network";
+import { adminPageOlsVhost, hasPublicNativeAdminPage, privateAddress } from "../runtime/network";
 import {
   allCompanionLines,
   companionsStartedLines,
@@ -2462,6 +2467,41 @@ function afterSwitch(plan: DeployPlan): string[] {
   ];
 }
 
+/**
+ * Registers every Docker public admin page (`adminPorts[].public`, non-native) as its own
+ * host-routed service on this app's `app-proxy` (kamal-proxy), and removes stale
+ * `<app>-admin-*` routes (feature 120 wave 2, B1). Keeps every app and companion container
+ * strictly off `opscrew-edge`. Empty when the plan has no `adminPorts` (SC-12002).
+ */
+function deployAdminPagesToProxy(plan: DeployPlan): string[] {
+  if (adminPortsOf(plan).length === 0) return [];
+  const dockerPages = publicAdminPortsOf(plan).filter((page) => !isNativeGamePage(plan, page));
+  const app = plan.app.name;
+  const wantedRoutes = dockerPages.map((page) => `${app}-admin-${page.name}`).join(" ");
+  const lines: string[] = [];
+  for (const page of dockerPages) {
+    const svc = page.companion ?? "app";
+    const routeName = `${app}-admin-${page.name}`;
+    lines.push(
+      `_ap_id="$(docker compose ps -aq ${svc} | head -n 1)"`,
+      'if [ -z "$_ap_id" ]; then',
+      `  echo ${shellQuote(`::error::The ${svc} container is not running, so OpsCrew could not route admin page ${page.name} (${page.public.hostname}) through ${APP_KAMAL_PROXY_SERVICE}.`)}`,
+      "  exit 1",
+      "fi",
+      '_ap_name="$(docker inspect --format \'{{.Name}}\' "$_ap_id")"',
+      kamalProxy(
+        `deploy ${routeName} --target "\${_ap_name#/}:${page.port}" --host ${page.public.hostname} --force --drain-timeout ${drainSecondsOf(plan)}s --target-timeout ${TARGET_TIMEOUT_SECONDS}s`,
+      ),
+    );
+  }
+  lines.push(
+    `for _ap_svc in $(${kamalProxy("list")} 2> /dev/null | awk '{gsub(/\\033\\[[0-9;]*m/, ""); if (NR>1) print $1}' | grep '^${app}-admin-' || true); do`,
+    `  case " ${wantedRoutes} " in *" $_ap_svc "*) ;; *) ${kamalProxy('remove "$_ap_svc"')} > /dev/null 2>&1 || true ;; esac`,
+    "done",
+  );
+  return lines;
+}
+
 /** Hands the container `$name` to the app's own kamal-proxy, which checks it before it gets a request. */
 export function deployToProxy(plan: DeployPlan, hosts: string): string {
   const { port } = requireWebProcess(plan, "the deploy switch");
@@ -2585,6 +2625,7 @@ function switchLines(
       ...leftovers,
       'new="$(docker compose ps -aq app)"',
       ...kamal,
+      ...deployAdminPagesToProxy(plan),
       ...(hooks.installEdge === true
         ? ['if [ -z "$_edge_installed" ]; then', "  install_edge", "fi"]
         : []),
@@ -2602,6 +2643,7 @@ function switchLines(
     '  case " $old " in *" $id "*) ;; *) new="$id" ;; esac',
     "done",
     ...kamal,
+    ...deployAdminPagesToProxy(plan),
     ...rollingInstallEdge,
     writeEnv,
     "for id in $old; do",
@@ -3016,6 +3058,12 @@ function edgeCommands(plan: DeployPlan, o: EdgeFiles): string[] {
       "        _had_site=1",
       "      fi",
       "    done",
+      `    for _vh in ${EDGE}/sites/${app}_admin_*.vhconf; do`,
+      '      if [ -e "$_vh" ] || [ -L "$_vh" ]; then',
+      '        rm -f "$_vh"',
+      "        _had_site=1",
+      "      fi",
+      "    done",
       `    if [ "$_had_site" -eq 1 ] && [ -f ${EDGE}/compose.yaml ]; then`,
       `      _proxy="$(sed -n 's/^${EDGE_PROXY_KEY}: //p' ${EDGE}/compose.yaml 2> /dev/null || true)"`,
       '      case "$_proxy" in',
@@ -3034,7 +3082,9 @@ function edgeCommands(plan: DeployPlan, o: EdgeFiles): string[] {
   const app = plan.app.name;
   const site = `${EDGE}/sites/${app}.${ext}`;
   const adminOlsVhosts =
-    proxy === "openlitespeed" ? publicPages.map((page) => `${app}-admin-${page.name}`) : [];
+    proxy === "openlitespeed"
+      ? publicPages.map((page) => adminPageOlsVhost(app, page.name))
+      : [];
   const local = plan.target.provider === "localhost";
   const hasCryptEdge = !local && (proxy === "caddy" || proxy === "nginx");
   /** The edge file the deploy compares and installs: resolved when Caddy limits or shared crypt mounts apply. */
@@ -3227,6 +3277,11 @@ function edgeCommands(plan: DeployPlan, o: EdgeFiles): string[] {
     "(",
     `  ${takeEdgeLock(plan)}`,
     `  docker network inspect ${EDGE_PROJECT} > /dev/null 2>&1 || docker network create ${EDGE_PROJECT} > /dev/null`,
+    ...(hasPublicNativeAdminPage(plan)
+      ? [
+          `  docker network inspect ${EDGE_HOST_NETWORK} > /dev/null 2>&1 || docker network create --subnet ${EDGE_HOST_SUBNET} --gateway ${EDGE_HOST_GATEWAY} ${EDGE_HOST_NETWORK} > /dev/null`,
+        ]
+      : []),
     ...deployUser,
     ...(replacesCertificate ? [`  ${NEW_CERTIFICATE}=`] : []),
     ...(usesSelfSignedOriginCertificate(plan) ? selfSignedCertificate(plan, restoreRoute) : []),
@@ -3352,6 +3407,16 @@ function edgeCommands(plan: DeployPlan, o: EdgeFiles): string[] {
       ? [`  rmdir ${marker} 2> /dev/null || true`]
       : []),
     ...certificate,
+    ...(proxy === "openlitespeed"
+      ? [
+          `  for _vh in ${EDGE}/sites/${app}_admin_*.vhconf; do`,
+          '    [ -e "$_vh" ] || [ -L "$_vh" ] || continue',
+          `    case " ${adminOlsVhosts.map((v) => `${v}.vhconf`).join(" ")} " in *" $(basename "$_vh") "*) ;; *) rm -f "$_vh" ;; esac`,
+          "  done",
+        ]
+      : adminPortsOf(plan).length > 0
+        ? [`  rm -f ${EDGE}/sites/${app}_admin_*.vhconf`]
+        : []),
     // Only now: a switch that failed above puts the previous proxy back with these files.
     `  rm -f ${replacedProxies(proxy)
       .map((p) => `${EDGE}/sites/${app}.${EDGE_PROXIES[p].site}`)
@@ -4115,6 +4180,10 @@ export function switchCommands(
     ...companionsStartedLines(plan),
     ...(agent ? ["progress start running"] : []),
     ...switching,
+    // B1: no-web Docker apps with Docker public admin pages route them through their own app-proxy.
+    ...(!hasWeb && publicAdminPortsOf(plan).some((page) => !isNativeGamePage(plan, page))
+      ? [...ensureAppProxy(plan), ...deployAdminPagesToProxy(plan)]
+      : []),
     // FR-6808: only once the no-web container passes its checks, remove any earlier web site files
     // from the shared edge under the edge lock and drop its shared route (so a failed migration
     // deploy leaves the previous web app serving).
@@ -4169,15 +4238,20 @@ export function switchCommands(
 
 /**
  * Installs `/srv/edge` and the app's public admin page sites on a native LinuxGSM game host
- * (feature 120 wave 2, T12007). Empty when the native game has no public admin pages.
+ * (feature 120 wave 2, T12007), or removes any leftover site files when `public` is removed from
+ * `adminPorts` (B3). Empty when the native game has no `adminPorts` (SC-12002).
  */
 export function nativeEdgeCommands(plan: DeployPlan, edgeFiles: EdgeFiles): string[] {
-  if (linuxGsmOf(plan) === undefined || !hasPublicAdminPorts(plan)) return [];
+  if (linuxGsmOf(plan) === undefined) return [];
+  const hasPublic = hasPublicAdminPorts(plan);
+  if (!hasPublic && adminPortsOf(plan).length === 0) return [];
+  const dockerPages = publicAdminPortsOf(plan).filter((page) => !isNativeGamePage(plan, page));
   return [
     ...SCRIPT_ROOTS,
     "set -eu",
-    `cd ${appFolder(plan)}`,
+    hasPublic ? `cd ${appFolder(plan)}` : `[ ! -d ${appFolder(plan)} ] || cd ${appFolder(plan)}`,
     EDGE_FUNCTION,
+    ...(dockerPages.length > 0 ? [...ensureAppProxy(plan), ...deployAdminPagesToProxy(plan)] : []),
     ...edgeCommands(plan, edgeFiles),
   ];
 }

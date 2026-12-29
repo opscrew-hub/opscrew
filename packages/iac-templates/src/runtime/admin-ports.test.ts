@@ -7,7 +7,7 @@ import { testCloudflareAccount, testContext } from "../__fixtures__/plans";
 import { withPlacement, withServices } from "../catalog/__fixtures__/plans";
 import { renderEdgeCompose } from "../edge";
 import { renderInfra } from "../infra";
-import { renderWorkflow } from "../workflow";
+import { renderWorkflow, renderWorkflowFiles } from "../workflow";
 import { nativePlan } from "../workflow/__fixtures__/native-servers";
 import {
   certbotHosts,
@@ -171,7 +171,7 @@ describe("public admin pages (feature 120, wave 2, T12007)", () => {
     });
   }
 
-  it("joins opscrew-edge on Docker without publishing any host port (FR-12009) and gates Caddy with client_ip", () => {
+  it("keeps app and companions off opscrew-edge (B1), routes via app-proxy without host ports (FR-12009), and gates Caddy with client_ip", () => {
     const plan = webWithPublicPages(
       "caddy",
       [
@@ -190,19 +190,18 @@ describe("public admin pages (feature 120, wave 2, T12007)", () => {
       true,
     );
     const compose = parse(renderCompose(plan).content) as {
-      services: Record<string, { ports?: string[]; networks?: Record<string, unknown> }>;
+      services: Record<string, { ports?: string[]; networks?: string[] | Record<string, unknown> }>;
       networks: Record<string, unknown>;
     };
     // FR-12009: zero host ports published for public admin pages.
     expect(compose.services.app?.ports).toBeUndefined();
     expect(compose.services.search?.ports).toEqual(["7700:7700/tcp"]);
-    expect(compose.services.app?.networks).toMatchObject({
+    // B1: neither app nor companions ever join opscrew-edge; only app-proxy bridges networks.
+    expect(compose.services.app?.networks).toEqual(["internal"]);
+    expect(compose.services.search?.networks).toEqual(["internal"]);
+    expect(compose.services["app-proxy"]?.networks).toEqual({
       internal: {},
-      "opscrew-edge": { aliases: ["shop-admin-app"] },
-    });
-    expect(compose.services.search?.networks).toMatchObject({
-      internal: {},
-      "opscrew-edge": { aliases: ["shop-admin-search"] },
+      "opscrew-edge": { aliases: ["shop-kamal-proxy"] },
     });
     expect(compose.networks["opscrew-edge"]).toEqual({ external: true });
 
@@ -210,12 +209,65 @@ describe("public admin pages (feature 120, wave 2, T12007)", () => {
     expect(site?.content).toContain("admin.example.com {");
     expect(site?.content).toContain("@opscrew_admin_denied not client_ip 203.0.113.10/32");
     expect(site?.content).toContain('respond @opscrew_admin_denied "403 Forbidden" 403');
-    expect(site?.content).toContain("reverse_proxy shop-admin-app:8080");
+    expect(site?.content).toContain("reverse_proxy shop-kamal-proxy:80");
     expect(site?.content).toContain("search-admin.example.com {");
-    expect(site?.content).toContain("reverse_proxy shop-admin-search:9001");
+
+    // Deploy script registers each Docker public admin page on app-proxy by hostname and port.
+    const workflow = renderWorkflowFiles(plan, ctx)
+      .map((f) => f.content)
+      .join("\n");
+    expect(workflow).toContain(
+      "kamal-proxy deploy shop-admin-dashboard --target \"${_ap_name#/}:8080\" --host admin.example.com --force",
+    );
+    expect(workflow).toContain(
+      "kamal-proxy deploy shop-admin-search-admin --target \"${_ap_name#/}:9001\" --host search-admin.example.com --force",
+    );
   });
 
-  it("renders nginx and OpenLiteSpeed sites with IP allowlists, certbot SANs, and no plain-HTTP proxy before cert", () => {
+  it("includes app-proxy on a no-web Docker app when it has a public admin page (B1)", () => {
+    const base = basePlan();
+    const noWeb = DeployPlanSchema.parse({
+      ...base,
+      app: {
+        ...base.app,
+        port: undefined,
+        healthPath: undefined,
+        healthCheck: { kind: "process" },
+        publicPorts: [{ port: 25565, protocol: "tcp" }],
+      },
+      dns: {
+        provider: "cloudflare",
+        zone: "example.com",
+        proxied: false,
+        www: false,
+      },
+      adminPorts: [
+        {
+          ...DASHBOARD,
+          public: { hostname: "admin.example.com", allowedCidrs: ["203.0.113.10/32"] },
+        },
+      ],
+    });
+    const compose = parse(renderCompose(noWeb).content) as {
+      services: Record<string, { networks?: string[] | Record<string, unknown> }>;
+      volumes: Record<string, unknown>;
+      networks: Record<string, unknown>;
+    };
+    expect(compose.services.app?.networks).toEqual(["internal"]);
+    expect(compose.services["app-proxy"]?.networks).toEqual({
+      internal: {},
+      "opscrew-edge": { aliases: ["shop-kamal-proxy"] },
+    });
+    expect(compose.volumes).toHaveProperty("kamal-proxy-config");
+    expect(compose.networks["opscrew-edge"]).toEqual({ external: true });
+    const workflow = renderWorkflowFiles(noWeb, ctx)
+      .map((f) => f.content)
+      .join("\n");
+    expect(workflow).toContain("docker compose up -d --no-deps app-proxy");
+    expect(workflow).toContain("kamal-proxy deploy shop-admin-dashboard");
+  });
+
+  it("renders nginx and OpenLiteSpeed sites with IP allowlists, certbot SANs, collision-free OLS vhosts (L6), and no plain-HTTP proxy before cert", () => {
     const page = {
       ...DASHBOARD,
       public: { hostname: "admin.example.com", allowedCidrs: ["203.0.113.10/32", "2001:db8::/32"] },
@@ -229,27 +281,35 @@ describe("public admin pages (feature 120, wave 2, T12007)", () => {
     expect(conf).toContain("allow 203.0.113.10/32;");
     expect(conf).toContain("allow 2001:db8::/32;");
     expect(conf).toContain("deny all;");
-    expect(conf).toContain("set $opscrew_upstream http://shop-admin-app:8080;");
+    expect(conf).toContain("set $opscrew_upstream http://shop-kamal-proxy:80;");
     // Before first certbot cert: never proxy the admin page over plain HTTP!
-    expect(httpConf).toContain("server_name admin.example.com;");
-    expect(httpConf).toContain("return 403;");
-    expect(httpConf).not.toContain("shop-admin-app:8080");
+    const adminHttpBlock = httpConf.slice(httpConf.indexOf("# Public admin page dashboard"));
+    expect(adminHttpBlock).toContain("server_name admin.example.com;");
+    expect(adminHttpBlock).toContain("return 403;");
+    expect(adminHttpBlock).not.toContain("proxy_pass");
+    expect(adminHttpBlock).not.toContain("shop-kamal-proxy");
 
     const olsPlan = webWithPublicPages("openlitespeed", [page], false);
     const olsFiles = renderEdgeSite(olsPlan, ctx);
+    // L6: underscore separator prevents collision with any app named `<app>-admin-<page>`.
     const adminVh =
-      olsFiles.find((f) => f.path.endsWith("/shop-admin-dashboard.vhconf"))?.content ?? "";
+      olsFiles.find((f) => f.path.endsWith("/shop_admin_dashboard.vhconf"))?.content ?? "";
     const adminHttpVh =
-      olsFiles.find((f) => f.path.endsWith("/shop-admin-dashboard.http.vhconf"))?.content ?? "";
+      olsFiles.find((f) => f.path.endsWith("/shop_admin_dashboard.http.vhconf"))?.content ?? "";
     const mapFile = olsFiles.find((f) => f.path.endsWith("/shop.map"))?.content ?? "";
-    expect(mapFile).toContain("map shop-admin-dashboard admin.example.com");
+    expect(mapFile).toContain("map shop_admin_dashboard admin.example.com");
     expect(adminVh).toContain("allow                   203.0.113.10/32, 2001:db8::/32");
     expect(adminVh).toContain("deny                    ALL");
-    expect(adminVh).toContain("address                 shop-admin-app:8080");
+    expect(adminVh).toContain("address                 shop-kamal-proxy:80");
     expect(adminHttpVh).toContain("RewriteRule ^ - [F]");
+    // L6: deploy workflow prunes removed OpenLiteSpeed admin vhconf files.
+    const olsWorkflow = renderWorkflowFiles(olsPlan, ctx)
+      .map((f) => f.content)
+      .join("\n");
+    expect(olsWorkflow).toContain("sites/shop_admin_*.vhconf");
   });
 
-  it("adds the shared edge with host-gateway on a native LinuxGSM game host and wires the deploy workflow", () => {
+  it("attaches only the front edge proxy to opscrew-edge-host (B2) on a native LinuxGSM game host and cleans up on removal (B3)", () => {
     const plan = nativeWithPublicPage(
       "caddy",
       {
@@ -262,37 +322,71 @@ describe("public admin pages (feature 120, wave 2, T12007)", () => {
     const edgeFile = runtimeFiles.find((f) => f.path.endsWith("/edge/compose.yaml"));
     expect(edgeFile).toBeDefined();
     const edgeDoc = parse(edgeFile?.content ?? "") as {
-      services: { caddy?: { extra_hosts?: string[] } };
+      services: {
+        caddy?: { networks?: string[]; extra_hosts?: string[] };
+        "kamal-proxy"?: { networks?: string[] };
+      };
+      networks: Record<string, unknown>;
     };
-    expect(edgeDoc.services.caddy?.extra_hosts).toEqual(["host.docker.internal:host-gateway"]);
+    // B2: only the front proxy joins opscrew-edge-host; kamal-proxy stays on opscrew-edge alone.
+    expect(edgeDoc.services.caddy?.networks).toEqual(["opscrew-edge", "opscrew-edge-host"]);
+    expect(edgeDoc.services.caddy?.extra_hosts).toBeUndefined();
+    expect(edgeDoc.services["kamal-proxy"]?.networks).toEqual(["opscrew-edge"]);
+    expect(edgeDoc.networks["opscrew-edge-host"]).toEqual({ external: true });
 
-    // Without public native admin pages, renderEdgeCompose stays byte-identical (no extra_hosts).
+    // Without public native admin pages, renderEdgeCompose stays byte-identical (no opscrew-edge-host).
     const plainWeb = webWithPublicPages("caddy", [DASHBOARD], true);
     const plainEdge = parse(renderEdgeCompose(plainWeb).content) as {
-      services: { caddy?: { extra_hosts?: string[] } };
+      services: { caddy?: { networks?: string[] } };
+      networks: Record<string, unknown>;
     };
-    expect(plainEdge.services.caddy?.extra_hosts).toBeUndefined();
+    expect(plainEdge.services.caddy?.networks).toEqual(["opscrew-edge"]);
+    expect(plainEdge.networks["opscrew-edge-host"]).toBeUndefined();
 
     const [site] = renderEdgeSite(plan, ctx);
     expect(site?.content).toContain("admin.example.com {");
-    expect(site?.content).toContain("reverse_proxy host.docker.internal:8080");
+    expect(site?.content).toContain("reverse_proxy 172.30.254.1:8080");
     expect(site?.content).not.toContain(":80 {");
 
     const workflow = renderWorkflow(plan, ctx).content;
     expect(workflow).toContain("Install the edge for the game's public admin pages");
+    expect(workflow).toContain(
+      "docker network create --subnet 172.30.254.0/28 --gateway 172.30.254.1 opscrew-edge-host",
+    );
 
-    // Static upstream on nginx for native game so /etc/hosts (host.docker.internal) resolves.
+    // Static upstream on nginx for native game pointing at the fixed bridge gateway.
     const nginxNative = nativeWithPublicPage(
       "nginx",
       { hostname: "admin.example.com", allowedCidrs: ["203.0.113.10/32"] },
       false,
     );
+    const nginxEdgeDoc = parse(renderEdgeCompose(nginxNative).content) as {
+      services: {
+        nginx?: { networks?: string[] };
+        certbot?: { networks?: string[] };
+        "kamal-proxy"?: { networks?: string[] };
+      };
+    };
+    expect(nginxEdgeDoc.services.nginx?.networks).toEqual(["opscrew-edge", "opscrew-edge-host"]);
+    expect(nginxEdgeDoc.services.certbot?.networks).toEqual(["opscrew-edge"]);
+    expect(nginxEdgeDoc.services["kamal-proxy"]?.networks).toEqual(["opscrew-edge"]);
     const nginxConf =
       renderEdgeSite(nginxNative, ctx).find(
         (f) => f.path.endsWith(".conf") && !f.path.endsWith(".http.conf"),
       )?.content ?? "";
-    expect(nginxConf).toContain("proxy_pass http://host.docker.internal:8080;");
-    expect(nginxConf).not.toContain("set $opscrew_upstream http://host.docker.internal:8080;");
+    expect(nginxConf).toContain("proxy_pass http://172.30.254.1:8080;");
+    expect(nginxConf).not.toContain("set $opscrew_upstream http://172.30.254.1:8080;");
+
+    // B3: when public is removed from a native game's admin page, workflow removes stale edge site files.
+    const baseNative = nativePlan("hetzner");
+    const removedPublic = DeployPlanSchema.parse({
+      ...baseNative,
+      adminPorts: [DASHBOARD],
+    });
+    const removedWorkflow = renderWorkflow(removedPublic, ctx).content;
+    expect(removedWorkflow).toContain("Remove stale edge sites for the game's admin pages");
+    expect(removedWorkflow).toContain("sites/bot.$_ext");
+    expect(removedWorkflow).toContain("sites/bot_admin_*.vhconf");
   });
 
   it("renders Cloudflare Access, proxied DNS with depends_on = [module.access], and keeps the admin port out of public_ports", () => {

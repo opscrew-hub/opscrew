@@ -3021,7 +3021,7 @@ function linuxGsmWorkflow(
     nativeEdge.length === 0
       ? []
       : [
-          "- name: Install the edge for the game's public admin pages",
+          `- name: ${publicPages ? "Install the edge for the game's public admin pages" : "Remove stale edge sites for the game's admin pages"}`,
           ...(reach.env.length > 0 ? ["  env:", ...reach.env] : []),
           "  run: |",
           "    set -euo pipefail",
