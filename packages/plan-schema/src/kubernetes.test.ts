@@ -200,7 +200,7 @@ describe("KubernetesTargetSchema and DeployPlanSchema Kubernetes rules (FR-11101
     expect(KubernetesHpaSchema.safeParse({ minReplicas: 1, maxReplicas: 50 }).success).toBe(true);
   });
 
-  it("refuses app.replicas when target.hpa is set, and refuses target.hpa with app.single or no web port", async () => {
+  it("refuses app.replicas when target.hpa is set, refuses app.replicas > 1 with app.single, and refuses target.hpa with app.single or no web port", async () => {
     const base = await readArtifact("plan", PLAN_FIXTURE);
     const withReplicasAndHpa = await baseK8sPlan({
       app: { ...base.app, replicas: 2 },
@@ -216,6 +216,20 @@ describe("KubernetesTargetSchema and DeployPlanSchema Kubernetes rules (FR-11101
     expect(r1.success).toBe(false);
     expect(r1.error?.issues.some((i) => i.path.join(".") === "app.replicas")).toBe(true);
 
+    const withSingleAndReplicas = await baseK8sPlan({
+      app: { ...base.app, single: true, replicas: 2 },
+      deploy: { ...base.deploy, strategy: "recreate" },
+      target: {
+        provider: "kubernetes",
+        mode: "kubernetes",
+        namespace: "acme-prod",
+        clusterKind: "eks",
+      },
+    });
+    const rSingle = DeployPlanSchema.safeParse(withSingleAndReplicas);
+    expect(rSingle.success).toBe(false);
+    expect(rSingle.error?.issues.some((i) => i.path.join(".") === "app.replicas")).toBe(true);
+
     const withSingle = await baseK8sPlan({
       app: { ...base.app, single: true },
       deploy: { ...base.deploy, strategy: "recreate" },
@@ -230,6 +244,23 @@ describe("KubernetesTargetSchema and DeployPlanSchema Kubernetes rules (FR-11101
     const r2 = DeployPlanSchema.safeParse(withSingle);
     expect(r2.success).toBe(false);
     expect(r2.error?.issues.some((i) => i.path.join(".") === "target.hpa")).toBe(true);
+
+    const { port: _port, healthPath: _healthPath, ...noPortApp } = base.app;
+    const withoutWebPort = await baseK8sPlan({
+      app: { ...noPortApp, healthCheck: { kind: "process" } },
+      dns: { provider: "none", proxied: false },
+      security: { httpAllowedFrom: "any", wafCustomRules: false },
+      target: {
+        provider: "kubernetes",
+        mode: "kubernetes",
+        namespace: "acme-prod",
+        clusterKind: "eks",
+        hpa: { minReplicas: 1, maxReplicas: 3, targetCpuPercent: 70 },
+      },
+    });
+    const r3 = DeployPlanSchema.safeParse(withoutWebPort);
+    expect(r3.success).toBe(false);
+    expect(r3.error?.issues.some((i) => i.path.join(".") === "target.hpa")).toBe(true);
   });
 
   it("refuses in-cluster self-hosted databases in plan.services", async () => {
@@ -322,6 +353,58 @@ describe("KubernetesTargetSchema and DeployPlanSchema Kubernetes rules (FR-11101
           },
         },
         "scaling.autoscale",
+      ],
+      [
+        "scaling.pool",
+        {
+          scaling: {
+            pool: {
+              provider: "hetzner",
+              location: "nbg1",
+              sizes: [],
+              slots: [],
+            },
+          },
+        },
+        "scaling.pool",
+      ],
+      [
+        "scaling.workerAutoscale",
+        {
+          processes: {
+            workers: [
+              {
+                name: "jobs",
+                command: "node dist/worker.js",
+                source: "user",
+                count: 1,
+                memoryMb: 256,
+              },
+            ],
+            cron: [],
+          },
+          scaling: {
+            workerAutoscale: {
+              monthlyBudgetCap: { amount: 50, currency: "EUR" },
+              workers: [
+                {
+                  worker: "jobs",
+                  copies: ["worker-2"],
+                  minCopies: 1,
+                  maxCopies: 2,
+                  backlog: {
+                    command: "node dist/queue-depth.js",
+                    unit: "jobs",
+                    scaleOutAbove: 100,
+                    scaleInBelow: 10,
+                  },
+                  monthlyShare: { amount: 25, currency: "EUR" },
+                },
+              ],
+            },
+          },
+        },
+        "scaling.workerAutoscale",
       ],
       ["tuning", { tuning: { host: { "net.core.somaxconn": 4096 } } }, "tuning"],
       [

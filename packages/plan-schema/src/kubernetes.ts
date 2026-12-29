@@ -268,7 +268,15 @@ export function checkKubernetesTarget(
     );
   }
 
-  // 6. HPA rules: omit app.replicas, require derivable container resources and a scalable web Deployment.
+  // 6. Fixed replicas cannot exceed 1 when app.single is true.
+  if (plan.app.single === true && plan.app.replicas !== undefined && plan.app.replicas > 1) {
+    issue(
+      ["app", "replicas"],
+      "can't be more than 1 when app.single is true: app.single forbids running more than one copy of the web process; set app.replicas to 1, remove app.replicas, or remove app.single",
+    );
+  }
+
+  // 7. HPA rules: omit app.replicas, require derivable container resources and a scalable web Deployment.
   if (target.hpa !== undefined) {
     if (plan.app.replicas !== undefined) {
       issue(
