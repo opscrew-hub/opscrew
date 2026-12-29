@@ -360,7 +360,7 @@ most tasks change `swarm/ignored.ts`, and several `swarm/stack.ts` and `provisio
 
 ## Wave 3: Public ports and containerized game servers on a Swarm
 
-- [ ] T11316 (shared: `plan-schema`) Swarm `publishMode` (`host` | `ingress`) on `PublicPortSchema` and containerized game server validation
+- [x] T11316 (shared: `plan-schema`) Swarm `publishMode` (`host` | `ingress`) on `PublicPortSchema` and containerized game server validation
   - **Owns:** `packages/plan-schema/src/{public-ports,public-ports.test,plan,plan.test}.ts`,
     `packages/plan-schema/schemas/plan.schema.json`
   - **Reads:** `plan.md` D10; `research.md` R3
@@ -377,7 +377,7 @@ most tasks change `swarm/ignored.ts`, and several `swarm/stack.ts` and `provisio
   - **Verify:** `pnpm turbo run typecheck test --filter=@opscrew/plan-schema`
   - **Effort:** medium. **Size:** M.
 
-- [ ] T11317 Render Swarm public ports (`mode: host` / `mode: ingress`) and TCP/UDP-aware port conflict inspection
+- [x] T11317 Render Swarm public ports (`mode: host` / `mode: ingress`) and TCP/UDP-aware port conflict inspection
   - **Owns:** `packages/iac-templates/src/swarm/{stack,ignored,stack.test,plan-fields.test}.ts`,
     `packages/connectors/ssh-host/src/{swarm,swarm.test}.ts`,
     `packages/connectors/portainer/src/{inspect,inspect.test,findings}.ts`
@@ -397,7 +397,7 @@ most tasks change `swarm/ignored.ts`, and several `swarm/stack.ts` and `provisio
   - **Verify:** `pnpm turbo run typecheck test --filter=@opscrew/iac-templates --filter=@opscrew/connector-ssh-host --filter=@opscrew/connector-portainer`
   - **Effort:** high. **Size:** M.
 
-- [ ] T11318 Containerized game servers on Swarm and Wave 3 docs
+- [x] T11318 Containerized game servers on Swarm and Wave 3 docs
   - **Owns:** `packages/iac-templates/src/swarm/{ignored,stack,stack.test,plan-fields.test}.ts`,
     `packages/agents/src/design/{game-runtime-switch,game-runtime-switch.test,run}.ts`,
     `packages/agents/src/game-migrate/{refusals,refusals.test}.ts`,
