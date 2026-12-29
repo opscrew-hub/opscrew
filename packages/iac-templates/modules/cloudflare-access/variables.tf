@@ -62,6 +62,12 @@ variable "app_health_path" {
   default     = null
 }
 
+variable "app_version_path" {
+  description = "Exact version-check path (for example /.well-known/opscrew-version) to bypass in Cloudflare Access on Portainer Swarm so staged deploy checks pass without login; null disables the bypass."
+  type        = string
+  default     = null
+}
+
 variable "one_time_pin_identity_provider_id" {
   description = "Id of the account's one-time PIN login method, used by Portainer, Beszel and app Access applications."
   type        = string

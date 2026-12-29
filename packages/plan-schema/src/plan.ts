@@ -246,7 +246,8 @@ export function canaryEnabled(plan: { readonly scaling?: Scaling | undefined }):
  * The reverse proxy in front of every OpsCrew app on a server: Caddy (the default), nginx with
  * certbot, or OpenLiteSpeed with certbot. Every OpsCrew app on one server uses the same one.
  */
-const EdgeSchema = z.enum(["caddy", "nginx", "openlitespeed"]).default("caddy");
+const EdgeNameSchema = z.enum(["caddy", "nginx", "openlitespeed"]);
+const EdgeSchema = EdgeNameSchema.default("caddy");
 
 /** The smallest and largest memory limit of Caddy that `target.caddyMemoryMb` accepts, in MB. */
 export const CADDY_MEMORY_MB_RANGE = { min: 64, max: 4096 } as const;
@@ -518,6 +519,11 @@ export const PortainerTargetSchema = z.strictObject({
   swarm: z.literal(true).optional(),
   /** As on a server of the user's own: encrypts the traffic between the Swarm's nodes. */
   overlayEncrypted: z.literal(true).optional(),
+  /**
+   * The reverse proxy in front of the app on a Docker Swarm in Portainer (`caddy`, `nginx`, or
+   * `openlitespeed`); absent defaults to `caddy`. Refused on a standalone Portainer environment.
+   */
+  edge: EdgeNameSchema.optional(),
 });
 
 /**
@@ -1968,6 +1974,14 @@ function checkPortainerTarget(
         "is not available with a Portainer target: OpsCrew deploys into your existing Portainer and does not install another one",
     });
   }
+  if (target.edge !== undefined && target.swarm !== true) {
+    ctx.addIssue({
+      code: "custom",
+      path: ["target", "edge"],
+      message:
+        "is only for a Docker Swarm in Portainer (target.swarm): standalone Portainer always uses Caddy; remove target.edge",
+    });
+  }
 }
 
 /**
@@ -2352,7 +2366,7 @@ function checkPreviews(
       "is only for a named environment: prod's plan can't hold previews; add a preview environment with opscrew env add preview --previews",
     );
   }
-  if ("edge" in plan.target && plan.target.edge !== "caddy") {
+  if ("edge" in plan.target && (plan.target.edge ?? "caddy") !== "caddy") {
     issue(
       ["target", "edge"],
       `must be "caddy" with previews: each preview's site is a Caddy site; set target.edge to "caddy"`,
@@ -3694,7 +3708,7 @@ const DeployPlanObjectSchema = DeployPlanFieldsSchema.superRefine((plan, ctx) =>
     "edge" in target &&
     "caddyMemoryMb" in target &&
     target.caddyMemoryMb !== undefined &&
-    target.edge !== "caddy"
+    (target.edge ?? "caddy") !== "caddy"
   ) {
     ctx.addIssue({
       code: "custom",
@@ -3954,7 +3968,7 @@ function checkEnvironmentProtection(plan: DeployPlanFields, ctx: z.RefinementCtx
       });
       return;
     }
-    if (target.provider === "portainer") {
+    if (target.provider === "portainer" && target.swarm !== true) {
       ctx.addIssue({
         code: "custom",
         path: ["security", "cloudflareAccess"],
@@ -3999,7 +4013,9 @@ function checkEnvironmentProtection(plan: DeployPlanFields, ctx: z.RefinementCtx
       }
       return;
     }
-    const usesServerTunnel = target.provider === "own" && target.access === "tunnel";
+    const usesServerTunnel =
+      (target.provider === "own" && target.access === "tunnel") ||
+      (target.provider === "portainer" && target.web.mode === "tunnel");
     const proxiedOnCloudflare =
       dns.provider === "cloudflare" &&
       dns.edge === undefined &&
@@ -4386,30 +4402,30 @@ function checkSnapshots(plan: DeployPlanFields, ctx: z.RefinementCtx): void {
   ];
   for (const [names, path] of stops) {
     checkStop(names, path);
+    // Neither standalone Portainer nor Portainer Swarm supports stopping services from the stack
+    // or schedule (no Docker socket on the host/schedule stack, and manual stop-only snapshots
+    // are refused on Portainer Swarm).
     if (plan.target.provider === "portainer" && (names ?? []).length > 0) {
+      const isSwarm = plan.target.swarm === true;
       ctx.addIssue({
         code: "custom",
         path,
-        message: `must be empty on a Portainer target: stopping a service needs Docker on the host, which the stack has no access to; snapshot those services by hand with opscrew snapshot, and remove ${path.join(".")}`,
+        message: isSwarm
+          ? `must be empty on a Portainer Swarm target: neither the scheduled snapshot stack nor manual commands stop services on Portainer Swarm; use your own Docker Swarm over SSH or a standalone Portainer for stop-only snapshots, and remove ${path.join(".")}`
+          : `must be empty on a Portainer target: stopping a service needs Docker on the host, which the stack has no access to; snapshot those services by hand with opscrew snapshot, and remove ${path.join(".")}`,
       });
     }
   }
-  const swarm =
-    (plan.target.provider === "own" || plan.target.provider === "portainer") &&
-    plan.target.swarm === true;
   for (const [index, volume] of storageVolumesOf(plan).entries()) {
     if (volume.snapshot !== "stopped") continue;
-    const refused = swarm
-      ? 'can\'t be "stopped" on a Docker Swarm: OpsCrew takes no snapshots there; use "none", or remove it'
-      : plan.target.provider === "portainer"
-        ? 'can\'t be "stopped" on a Portainer target: stopping the app for a copy needs Docker on the host, which the stack has no access to; use "none" and back the folder up yourself, or choose a server target'
-        : undefined;
-    if (refused === undefined) continue;
-    ctx.addIssue({
-      code: "custom",
-      path: ["storage", "volumes", index, "snapshot"],
-      message: refused,
-    });
+    if (plan.target.provider === "portainer") {
+      ctx.addIssue({
+        code: "custom",
+        path: ["storage", "volumes", index, "snapshot"],
+        message:
+          'can\'t be "stopped" on a Portainer target: stopping the app for a copy needs Docker on the host, which the stack has no access to; use "none" and back the folder up yourself, or choose a server target',
+      });
+    }
   }
   const { snapshots } = plan;
   if (snapshots === undefined) return;

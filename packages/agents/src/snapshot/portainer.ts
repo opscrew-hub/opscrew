@@ -76,6 +76,8 @@ const NOTHING = 3;
 
 /** The app's snapshots volume in the user's Portainer, and the Docker API that reaches it. */
 export interface PortainerPlace {
+  client?: PortainerClient;
+  environmentId?: number;
   docker: DockerClient;
   plan: DeployPlan;
   /** The app's stack: its containers' Compose project. */
@@ -141,6 +143,8 @@ export function placeOf(
   const stack = portainerStackName(of.plan);
   return {
     ...of,
+    client,
+    environmentId: portainerTarget(of.plan.target).environmentId,
     docker,
     stack,
     volume: portainerSnapshotsVolume(of.plan),
@@ -306,14 +310,20 @@ export function volumesOf(of: readonly DockerContainer[]): MountSpec[] {
   );
 }
 
-/** The stack's containers of the service `name` among `containers`. */
+/** The stack's containers of the service `name` among `containers` (Compose or Docker Swarm). */
 export function ofService(containers: readonly DockerContainer[], name: string): DockerContainer[] {
-  return containers.filter((container) => container.labels[COMPOSE_SERVICE_LABEL] === name);
+  return containers.filter(
+    (container) =>
+      container.labels[COMPOSE_SERVICE_LABEL] === name ||
+      container.labels["com.docker.swarm.service.name"]?.endsWith(`_${name}`) === true,
+  );
 }
 
-/** The app stack's containers. */
+/** The app stack's containers (Compose project label or Swarm stack namespace label). */
 export function stackContainers(place: PortainerPlace): Promise<DockerContainer[]> {
-  return place.docker.listContainers([`${COMPOSE_PROJECT_LABEL}=${place.stack}`]);
+  const swarm = portainerTarget(place.plan.target).swarm === true;
+  const label = swarm ? "com.docker.stack.namespace" : COMPOSE_PROJECT_LABEL;
+  return place.docker.listContainers([`${label}=${place.stack}`]);
 }
 
 /**

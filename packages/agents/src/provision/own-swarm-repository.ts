@@ -3,6 +3,7 @@ import { ownSwarmImageTag } from "@opscrew/iac-templates";
 import type { DeployPlan, Requirements } from "@opscrew/plan-schema";
 import type { PhaseDeps } from "../context";
 import { commandFlags } from "../environments/choice";
+import { formatOwnSwarmDeployTag } from "../own/swarm";
 import {
   appImageOf,
   checkProvenance,
@@ -46,6 +47,15 @@ export interface OwnSwarmRepository {
     environment: AppEnvironment,
     recorded: DeployPlan,
   ): Promise<PublishResult & { storedNow: boolean }>;
+  /**
+   * Creates the annotated deploy tag (and optional GitHub Release) on the deployed commit after
+   * `waitSwarmHealthy` confirms the new version is running cleanly (FR-11317).
+   */
+  tagDeploy?(input: {
+    image: string;
+    release: boolean;
+    now: Date;
+  }): Promise<{ tag: string; releaseUrl?: string } | undefined>;
 }
 
 /**
@@ -169,6 +179,39 @@ export async function ownSwarmRepository(
         ...(options.recovery !== undefined ? { recovery: options.recovery } : {}),
       });
       return { ...published, storedNow };
+    },
+    async tagDeploy(tagInput) {
+      if (github.api.createAnnotatedTag === undefined) return undefined;
+      // L2: only tag when we know the exact built commit SHA from image provenance; never guess
+      // with branch HEAD (which may have moved since the image was built).
+      const sha = build?.commit;
+      if (sha === undefined) return undefined;
+      const tag = formatOwnSwarmDeployTag(plan, tagInput.now);
+      await github.api.createAnnotatedTag({
+        owner,
+        repo,
+        tag,
+        sha,
+        message: `Deployed image: ${tagInput.image}`,
+        tagger: {
+          name: "OpsCrew",
+          email: "opscrew@users.noreply.github.com",
+          date: tagInput.now.toISOString(),
+        },
+      });
+      let releaseUrl: string | undefined;
+      if (tagInput.release && github.api.createRelease !== undefined) {
+        const created = await github.api.createRelease({
+          owner,
+          repo,
+          tag,
+          targetCommitish: sha,
+          name: tag,
+          body: `Deployed image: \`${tagInput.image}\``,
+        });
+        releaseUrl = created.url;
+      }
+      return { tag, ...(releaseUrl === undefined ? {} : { releaseUrl }) };
     },
   };
 }

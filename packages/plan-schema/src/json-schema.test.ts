@@ -127,9 +127,11 @@ describe("JSON Schema export", () => {
         portainer: { properties: { access: { enum: ["local", "subdomain"] } } },
       },
     });
-    // Portainer stacks keep Caddy: no proxy choice there.
+    // Portainer Swarm may choose a reverse proxy (`target.edge`; refused on standalone Portainer).
     const plan = schemas.plan as { properties: { target: { oneOf: { properties: object }[] } } };
-    expect(plan.properties.target.oneOf[2]?.properties).not.toHaveProperty("edge");
+    expect(plan.properties.target.oneOf[2]?.properties).toMatchObject({
+      edge: { type: "string", enum: ["caddy", "nginx", "openlitespeed"] },
+    });
     // A further app: its key in its plans, and its record.
     expect(schemas.plan).toMatchObject({
       properties: {

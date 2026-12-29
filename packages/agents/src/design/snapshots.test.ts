@@ -151,4 +151,45 @@ describe("snapshotDesignLines: the services stopped for the snapshot before each
       ),
     ).toBe(true);
   });
+
+  it("proposes scheduled snapshots on Own Swarm and online-only Portainer Swarm, and skips schedule on stop-required Portainer Swarm (T11309)", () => {
+    const ownSwarm = DeployPlanSchema.parse({
+      ...ownPlan(),
+      target: { ...ownPlan().target, swarm: true },
+    });
+    const designedOwn = withDesignedSnapshots(ownSwarm, undefined, important);
+    expect(designedOwn.snapshots?.schedule).toEqual(SCHEDULE);
+    expect(snapshotDesignLines(designedOwn, "")[0]).toContain(
+      "Swarm manager data node (systemd timer)",
+    );
+
+    const portainerSwarm = DeployPlanSchema.parse({
+      ...ownPlan(),
+      target: {
+        provider: "portainer",
+        mode: "portainer-stack",
+        environmentId: 1,
+        arch: "amd64",
+        redeploy: "updater",
+        web: { mode: "caddy" },
+        swarm: true,
+      },
+    });
+    const designedPortainer = withDesignedSnapshots(portainerSwarm, undefined, important);
+    expect(designedPortainer.snapshots?.schedule).toEqual(SCHEDULE);
+    expect(snapshotDesignLines(designedPortainer, "")[0]).toContain(
+      "static non-Git stack, no Docker socket or Portainer token",
+    );
+
+    const portainerSwarmSqlite = DeployPlanSchema.parse({
+      ...portainerSwarm,
+      deploy: { ...portainerSwarm.deploy, strategy: "recreate" },
+      storage: { sqlite: { dir: "data" } },
+    });
+    const designedSqlite = withDesignedSnapshots(portainerSwarmSqlite, undefined, important);
+    expect(designedSqlite.snapshots?.schedule).toBeUndefined();
+    expect(snapshotDesignLines(designedSqlite, "").join("\n")).toContain(
+      "Take snapshots by hand with `opscrew snapshot`",
+    );
+  });
 });

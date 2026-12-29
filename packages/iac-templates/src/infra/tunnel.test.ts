@@ -132,9 +132,15 @@ describe("Access applications and their hostnames' records, held back on a pendi
       'resource "cloudflare_zero_trust_access_policy" "app_health" {\n  count      = local.app_health ? 1 : 0\n',
     );
     expect(main).toContain(
+      'resource "cloudflare_zero_trust_access_application" "app_version" {\n  count                = local.app_version && var.applications ? 1 : 0\n',
+    );
+    expect(main).toContain(
+      'resource "cloudflare_zero_trust_access_policy" "app_version" {\n  count      = local.app_version ? 1 : 0\n',
+    );
+    expect(main).toContain(
       'resource "cloudflare_zero_trust_access_service_token" "ssh" {\n  count      = local.service ? 1 : 0\n',
     );
-    expect(main.match(/var\.applications/g)).toHaveLength(5);
+    expect(main.match(/var\.applications/g)).toHaveLength(6);
     expect(MODULE_FILES["cloudflare-access/variables.tf"]).toMatch(
       /variable "applications" \{\n {2}description = "[^"]+"\n {2}type {8}= bool\n {2}default {5}= true\n\}/,
     );

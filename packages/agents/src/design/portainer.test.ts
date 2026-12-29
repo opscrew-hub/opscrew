@@ -36,7 +36,7 @@ import {
   portainerDesignChoice,
 } from "./portainer";
 import { previewDesignOptions, runDesign } from "./run";
-import { SWARM_SNAPSHOTS_LINE } from "./snapshots";
+import { snapshotDesignLines } from "./snapshots";
 import { PORTAINER_RECREATE_NOTE } from "./strategy";
 
 const URL_ = "https://nas.home.example.com:9443";
@@ -445,7 +445,7 @@ describe("runDesign for an existing Portainer", () => {
 });
 
 describe("runDesign on a Docker Swarm in Portainer (FR-7513)", () => {
-  it("plans target.swarm from the interview's record, with no snapshots, saying why", async () => {
+  it("plans target.swarm from the interview's record, with snapshots enabled for online databases (T11309)", async () => {
     const deps = await setup(
       onCloudflare({ dataCriticality: "important" }),
       CONNECTION,
@@ -457,18 +457,15 @@ describe("runDesign on a Docker Swarm in Portainer (FR-7513)", () => {
     deps.reporter.lines.length = 0;
     const { plan } = await runDesign(deps);
     expect(plan.target).toMatchObject({ provider: "portainer", swarm: true, arch: "arm64" });
-    expect(plan.snapshots).toBeUndefined();
-    expect(plan.deploy.snapshots).toBe(false);
+    expect(plan.snapshots?.schedule).toEqual({ every: "weekly", keep: 4 });
+    expect(snapshotsOn(plan)).toBe(true);
     const said = deps.reporter.text();
-    expect(said).toContain(SWARM_SNAPSHOTS_LINE);
+    expect(said).toContain(snapshotDesignLines(plan, "")[0]);
     // `opscrew rotate` changes a service's password there too (#631).
     expect(said).not.toContain("the password of a service");
     expect(said).toContain(PORTAINER_SWARM_NOTE);
-    expect(said).not.toContain("opscrew snapshot");
     // Swarm starts the new version beside the old one; a single Docker host can't.
     expect(plan.deploy.strategy).toBe("rolling");
-    // What the Swarm stack checks before it refuses snapshots.
-    expect(snapshotsOn(plan)).toBe(false);
     // PostgreSQL has its two logins there too, made by the stack's one-time setup (#619).
     expect(serviceOf(plan, "postgres")?.options).toEqual({ logins: "separate" });
     // One that ran with a single login before keeps it.

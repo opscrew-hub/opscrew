@@ -123,6 +123,10 @@ export type GitHubApi = Pick<
   environmentSecretUpdatedAt?: GitHubClient["environmentSecretUpdatedAt"];
   /** Used only to verify the rollout workflow and exact committed runtime before a PostgreSQL cutover. */
   fileText?: GitHubClient["fileText"];
+  /** Used on Own Swarm to tag a healthy deploy commit and optionally publish a GitHub Release (FR-11317). */
+  branchHead?: GitHubClient["branchHead"];
+  createAnnotatedTag?: GitHubClient["createAnnotatedTag"];
+  createRelease?: GitHubClient["createRelease"];
   createOrphanBranch(input: DeployBranchInput): Promise<{ commit: string }>;
   replaceOrphanBranch(input: DeployBranchInput): Promise<{ commit: string; previous: string }>;
   branchHoldsOnly(
