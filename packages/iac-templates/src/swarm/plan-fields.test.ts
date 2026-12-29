@@ -94,6 +94,7 @@ const RENDERED = [
   "companions[].healthCheck.startPeriodSeconds",
   ...under("dns", "domain www"),
   "security.basicAuth.realm",
+  "gameServer.runtime",
   ...under("target", "provider swarm overlayEncrypted access edge caddyMemoryMb web.mode web.port"),
   "environment.name",
 ];
@@ -112,7 +113,6 @@ const REFUSED = [
   "security.sshAllowedCidrs",
   "scaling.**",
   "network.**",
-  "gameServer.runtime",
   "gameServer.linuxgsm.**",
   "gameServer.agent.**",
 ];
@@ -353,6 +353,7 @@ describe("the fields of a plan on a Docker Swarm (#670)", () => {
         app: { ...app, healthCheck: { kind: "command", command: "true" } },
         deploy: { ...base.deploy, strategy: "recreate" },
         dns: { provider: "none", proxied: false },
+        gameServer: { runtime: "docker" },
       }),
     );
     expect(RENDERED.filter((field) => !read.has(field.replace(/\.\*$/, "")))).toEqual([]);
@@ -400,8 +401,14 @@ describe("the fields of a plan on a Docker Swarm (#670)", () => {
         { network: {} },
         /a private network \(network\): a Docker Swarm already provides private overlay networks across all its nodes[\s\S]*target\.overlayEncrypted: true/,
       ],
-      [{ gameServer: { agent: { enabled: true } } }, /a game server's settings \(gameServer\)/],
-      [{ gameServer: { runtime: "linuxgsm", linuxgsm: {} } }, /\(gameServer\)/],
+      [
+        { gameServer: { agent: { enabled: true } } },
+        /game-server action agent \(gameServer\.agent\.enabled: true\)/,
+      ],
+      [
+        { gameServer: { runtime: "linuxgsm", linuxgsm: {} } },
+        /bare-metal LinuxGSM game server \(gameServer\.runtime: "linuxgsm"\)/,
+      ],
     ];
     const security: [Record<string, unknown>, RegExp][] = [
       [{ sshAllowedCidrs: ["203.0.113.4/32"] }, /\(security\.sshAllowedCidrs\)/],

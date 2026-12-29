@@ -1462,4 +1462,59 @@ describe("non-Caddy web servers on Swarm (T11314, FR-11319)", () => {
     });
     expect((doc.services.app?.deploy as Record<string, unknown>)?.placement).toBeUndefined();
   });
+
+  it("renders containerized game servers on Own Swarm and Portainer Swarm with replicas: 1, dataNodeId pin, stop-first, mode: host ports, and internal-only RCON (FR-11323)", () => {
+    const base = nonWebPlan({ kind: "process" });
+    const ownTarget = {
+      provider: "own" as const,
+      mode: "vps-compose" as const,
+      arch: "amd64" as const,
+      access: "public" as const,
+      swarm: true as const,
+    };
+    const portainerTarget = {
+      provider: "portainer" as const,
+      mode: "portainer-stack" as const,
+      environmentId: 2,
+      arch: "amd64" as const,
+      redeploy: "updater" as const,
+      web: { mode: "proxy" as const, port: 8080 },
+      swarm: true as const,
+    };
+
+    for (const target of [ownTarget, portainerTarget]) {
+      const plan = DeployPlanSchema.parse({
+        ...base,
+        target,
+        app: {
+          ...base.app,
+          publicPorts: [
+            { port: 25565, protocol: "tcp", publishMode: "ingress", purpose: "Game TCP" },
+            { port: 25565, protocol: "udp", purpose: "Game UDP" },
+          ],
+        },
+        gameServer: { runtime: "docker" },
+      });
+
+      expect(() => requireSwarmStackSupport(plan, {})).not.toThrow();
+      const rendered = renderSwarmStack(plan, testContext(), FILE);
+      const doc = parse(rendered.stack.content) as SwarmDoc;
+
+      // Forced mode: host on all game public ports, NO host_ip.
+      expect(doc.services.app?.ports).toEqual([
+        { target: 25565, published: 25565, protocol: "tcp", mode: "host" },
+        { target: 25565, published: 25565, protocol: "udp", mode: "host" },
+      ]);
+      expect(rendered.stack.content).not.toContain("host_ip");
+      // replicas: 1, dataNodeId pin, stop-first.
+      expect(doc.services.app?.deploy).toMatchObject({
+        replicas: 1,
+        update_config: { order: "stop-first" },
+        placement: { constraints: [`node.id == ${NODE}`] },
+      });
+      // Attached to internal overlay for internal-only RCON; no RCON port published.
+      expect(doc.services.app?.networks).toContain("internal");
+      expect(doc.networks.internal).toMatchObject({ driver: "overlay", internal: true });
+    }
+  });
 });

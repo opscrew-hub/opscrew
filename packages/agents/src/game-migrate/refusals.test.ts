@@ -1402,4 +1402,46 @@ describe("game-migrate refusals (T9209, FR-9212, SC-9205)", () => {
       }),
     ).toEqual([]);
   });
+
+  it("refuses Own Swarm and Portainer Swarm targets with a clear Docker Swarm message (FR-11323)", async () => {
+    const pair = await designGamePlanPair("armarserver", { direction: "docker-to-native" });
+    const ownSwarmSource = {
+      ...pair.docker,
+      target: {
+        provider: "own" as const,
+        mode: "vps-compose" as const,
+        arch: "amd64" as const,
+        access: "public" as const,
+        swarm: true as const,
+      },
+    } as DeployPlan;
+    const ownRefusals = evaluatePlanRefusals({
+      source: ownSwarmSource,
+      destination: pair.native,
+    });
+    expect(ownRefusals).toContainEqual(
+      expect.objectContaining({
+        code: "unsupported-target",
+        message: expect.stringContaining("a Docker Swarm"),
+      }),
+    );
+
+    const portainerSwarmSource = {
+      ...pair.docker,
+      target: {
+        ...portainerPlan().target,
+        swarm: true as const,
+      },
+    } as DeployPlan;
+    const portainerRefusals = evaluatePlanRefusals({
+      source: portainerSwarmSource,
+      destination: pair.native,
+    });
+    expect(portainerRefusals).toContainEqual(
+      expect.objectContaining({
+        code: "unsupported-target",
+        message: expect.stringContaining("a Docker Swarm"),
+      }),
+    );
+  });
 });

@@ -59,11 +59,18 @@ export function ignoredByStack(plan: DeployPlan): SwarmRefusal[] {
       fix: `remove scaling from ${file}`,
     });
   }
-  if (linuxGsmOf(plan) !== undefined || plan.gameServer?.agent?.enabled === true) {
+  if (linuxGsmOf(plan) !== undefined) {
     found.push({
       problem:
-        "a game server's settings (gameServer), whose agent and LinuxGSM need a server outside a Swarm",
-      fix: `remove gameServer from ${file}`,
+        'a bare-metal LinuxGSM game server (gameServer.runtime: "linuxgsm"), which installs host OS packages and systemd units rather than running in a Docker Swarm stack',
+      fix: `set gameServer.runtime to "docker" in ${file} for a containerized game server on Swarm, or deploy to a standalone Linux server`,
+    });
+  }
+  if (plan.gameServer?.agent?.enabled === true) {
+    found.push({
+      problem:
+        "the game-server action agent (gameServer.agent.enabled: true), which is not supported on a Docker Swarm yet",
+      fix: `set gameServer.agent.enabled to false (or remove gameServer.agent) in ${file} to run the containerized game on Swarm, or deploy to a standalone server`,
     });
   }
   const previewsRefusal = portainerSwarmPreviewsRefusal(plan);

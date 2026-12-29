@@ -194,7 +194,9 @@ export interface DockerToNativeSwitchInput {
 
 function targetLabel(plan: DeployPlan): string {
   const { target } = plan;
-  if (target.provider === "portainer") return "Portainer";
+  if (target.provider === "portainer") {
+    return target.swarm === true ? "a Portainer Docker Swarm" : "Portainer";
+  }
   if (target.provider === "own" && target.swarm === true) return "a Docker Swarm server";
   if (target.provider === "localhost") return "this computer (localhost)";
   return `"${target.provider}"`;
