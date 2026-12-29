@@ -17,6 +17,28 @@ export {
   type TokenExpiryInfo,
 } from "./kubeconfig";
 export {
+  assertNamespaceRbac,
+  BOOTSTRAP_ROLE_RULES,
+  type BootstrapRbacInput,
+  type BootstrapRbacSubject,
+  checkNamespaceRbac,
+  DEFAULT_DEPLOYER_ROLE,
+  DEFAULT_DEPLOYER_ROLE_BINDING,
+  DEFAULT_DEPLOYER_SERVICE_ACCOUNT,
+  expandPolicyRules,
+  FORBIDDEN_ROLE_RESOURCES,
+  formatMissingRoleSnippet,
+  formatRbacRule,
+  type K8sPolicyRule,
+  OVER_PRIVILEGE_PROBES,
+  type OverPrivilegeFinding,
+  type RbacCheckResult,
+  type RbacRuleRequirement,
+  REQUIRED_NAMESPACE_RULES,
+  renderBootstrapRbac,
+  requiredRbacRules,
+} from "./rbac";
+export {
   buildExecEnv,
   buildRequestPath,
   createK8sClient,
