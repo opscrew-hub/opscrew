@@ -113,6 +113,7 @@ import { gameReleaseFiles, gameReleaseLines } from "./game-release";
 import { PIPELINES } from "./git-hosts";
 import { renderGithubPagesWorkflow } from "./github-pages";
 import { afterDeployJobs, deployJob, jobsBeforeDeploy } from "./jobs";
+import { kubernetesDeploySecretsFor, renderKubernetesWorkflow } from "./kubernetes";
 import { linuxGsmCheckScript } from "./linuxgsm";
 import { moveLongRuns, runsFromFile, STEP_SCRIPTS_FOLDER } from "./long-runs";
 import { closedPagePath } from "./maintenance";
@@ -259,6 +260,20 @@ export {
 export { renderGithubPagesWorkflow } from "./github-pages";
 export { gitlabEnvironmentName, renderGitLabPipeline } from "./gitlab";
 export { serverDeployCondition } from "./jobs";
+export {
+  AKS_AAD_SERVER_APP_ID,
+  buildKubernetesCiImagePatches,
+  isOidcClusterKind,
+  K8S_CI_FIELD_MANAGER,
+  K8S_DEPLOY_SECRETS,
+  K8S_OIDC_VARS,
+  type K8sCiImagePatch,
+  KUBERNETES_WORKFLOW_ACTIONS,
+  kubernetesCiWorkloadTargets,
+  kubernetesDeploySecretsFor,
+  renderKubernetesGitLabPipeline,
+  renderKubernetesWorkflow,
+} from "./kubernetes";
 export { DEPLOY_PAUSED_VARIABLE, postgresPauseVariable } from "./pause";
 export {
   PORTAINER_DEPLOY_SECRETS,
@@ -2673,6 +2688,9 @@ export function deploySecretNamesFor(plan: DeployPlan): string[] {
     const cloudflare = plan.target.redeploy === "cloudflare";
     return [...build, ...(cloudflare ? Object.values(PORTAINER_DEPLOY_SECRETS) : [])];
   }
+  if (plan.target.provider === "kubernetes") {
+    return [...build, ...kubernetesDeploySecretsFor(plan)];
+  }
   if (isOwnSwarmPlan(plan)) return build;
   const tunnel = tunnelMode(plan);
   const connection = deploysInPlace(plan)
@@ -2828,6 +2846,7 @@ function renderGitHubWorkflowFiles(
         : renderHostingWorkflow(plan, ctx),
     ];
   if (plan.target.provider === "portainer") return [renderPortainerWorkflow(plan, ctx)];
+  if (plan.target.provider === "kubernetes") return [renderKubernetesWorkflow(plan, ctx)];
   if (isOwnSwarmPlan(plan)) return [renderOwnSwarmWorkflow(plan, ctx)];
   return renderVpsFiles(plan, ctx, true);
 }
