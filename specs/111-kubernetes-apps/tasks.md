@@ -9,12 +9,12 @@
 
 ## Wave 1 — Contracts, Plan Schema & ADR (Shared Files — Own PR First)
 
-- [ ] **T11101** *(shared)* Write `docs/adr/0046-kubernetes-target.md`, add `"kubernetes"` to `ProviderId` (`packages/contracts/src/connector.ts`), add `"k8s-apply"` to `APPROVAL_KINDS` (`packages/contracts/src/safety.ts`), and wire `"k8s-apply"` across approval/report/MCP helpers.
+- [x] **T11101** *(shared)* Write `docs/adr/0046-kubernetes-target.md`, add `"kubernetes"` to `ProviderId` (`packages/contracts/src/connector.ts`), add `"k8s-apply"` to `APPROVAL_KINDS` (`packages/contracts/src/safety.ts`), and wire `"k8s-apply"` across approval/report/MCP helpers.
   - **Owns:** `docs/adr/0046-kubernetes-target.md`, `packages/contracts/src/connector.ts`, `packages/contracts/src/safety.ts`, `packages/contracts/src/index.ts`, `packages/core/src/approvals.ts`, `packages/cli/src/approval.ts`, `packages/cli/src/report.ts`, `packages/mcp-server/src/tools/deploy.ts`, `packages/agents/src/destroy/__fixtures__/confirm.ts`
   - **Accept:** `"kubernetes"` is a `ProviderId` and NOT a `VpsProviderId`; `"k8s-apply"` is in `APPROVAL_KINDS` and wired cleanly across core/CLI/MCP/test approval helpers; existing tests pass.
   - **Verify:** `pnpm turbo run typecheck test --filter=@opscrew/contracts --filter=@opscrew/core --filter=@opscrew/mcp-server --filter=opscrew --filter=@opscrew/agents`
 
-- [ ] **T11102** *(shared)* Add Kubernetes target schema (`DeployProviderSchema` and `DeployTargetSchema`) and cross-field rules (`FR-11101`) in `@opscrew/plan-schema`, regenerate JSON schemas, and update `game-server.test.ts`.
+- [x] **T11102** *(shared)* Add Kubernetes target schema (`DeployProviderSchema` and `DeployTargetSchema`) and cross-field rules (`FR-11101`) in `@opscrew/plan-schema`, regenerate JSON schemas, and update `game-server.test.ts`.
   - **Owns:** `packages/plan-schema/src/enums.ts`, `packages/plan-schema/src/kubernetes.ts`, `packages/plan-schema/src/kubernetes.test.ts`, `packages/plan-schema/src/plan.ts`, `packages/plan-schema/src/index.ts`, `packages/plan-schema/src/game-server.test.ts`, `packages/plan-schema/schemas/plan.schema.json`
   - **Accept:** Valid Kubernetes plans (EKS/GKE/AKS/DOKS/k3s, Ingress/tunnel, workers, CronJobs, releaseCommand, HPA bounds) parse cleanly; in-cluster databases, VPS/host-only fields (`dataEncryption`, `servers`, `network`, `deploy.snapshots`, `snapshots`, `scaling.*` non-HPA, `tuning`, `adminPorts`, `gameServer`, `mailServer`, `gitea`, `headscale`, `portainer`, `companions`, `storage`), and invalid HPA bounds are refused with plain-English messages; `gen:schemas` has zero diff; `game-server.test.ts` passes.
   - **Verify:** `pnpm turbo run typecheck test --filter=@opscrew/plan-schema`
