@@ -1092,7 +1092,6 @@ describe("114 Wave 2 Amazon SES design & provision orchestration (T11406)", () =
       }),
       readLogs: async () => [],
       storedSecrets: async () => [],
-      readSecretValues: async () => ({}),
       writeSecrets: async (input) => {
         for (const s of input.secrets) {
           writtenOrder.push(s.name);
