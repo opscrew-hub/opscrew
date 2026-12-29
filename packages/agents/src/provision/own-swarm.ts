@@ -23,7 +23,6 @@ import {
   type SwarmStageName,
   swarmAddonPlanHash,
   swarmAddonStackName,
-  swarmAddonUsers,
   swarmAutoscaleDisclosure,
   swarmImageAccess,
   swarmNetworks,
