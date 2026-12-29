@@ -269,7 +269,13 @@ describe("own Swarm helpers (T7507 / ADR 0045)", () => {
       app: { ...publicPlan.app, publicPorts: [{ port: 25565, protocol: "tcp", purpose: "Game" }] },
       deploy: { ...publicPlan.deploy, strategy: "recreate" },
     });
-    expect(() => requireOwnSwarmStack(withPorts)).toThrow(/25565\/tcp \(app\.publicPorts\)/);
+    expect(() => requireOwnSwarmStack(withPorts)).not.toThrow();
+
+    const withSshCidrs = DeployPlanSchema.parse({
+      ...publicPlan,
+      security: { ...publicPlan.security, sshAllowedCidrs: ["203.0.113.4/32"] },
+    });
+    expect(() => requireOwnSwarmStack(withSshCidrs)).toThrow(/security\.sshAllowedCidrs/);
   });
 });
 

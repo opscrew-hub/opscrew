@@ -476,18 +476,18 @@ describe("runDesign for a server the user owns", () => {
     });
   });
 
-  it("refuses public ports on a Swarm before it writes the plan (#670)", async () => {
+  it("accepts public ports on a Swarm and writes them into the plan (T11317)", async () => {
     const deps = await setup(ownRequirements());
     await recordOwnServerAnswers(deps.paths, { ...answers(true), swarm: true });
     await writeFile(
       deps.paths.files.declared,
       "schemaVersion: 1\napp:\n  publicPorts:\n    - { port: 25565, protocol: tcp, purpose: Game }\n",
     );
-    await expect(runDesign(deps, { ownServer: { facts: BIG } })).rejects.toMatchObject({
-      code: "PHASE_PRECONDITION",
-      message: expect.stringContaining("25565/tcp (app.publicPorts)"),
-    });
-    await expect(readFile(deps.paths.files.plan, "utf8")).rejects.toThrow();
+    const result = await runDesign(deps, { ownServer: { facts: BIG } });
+    expect(result.plan.app.publicPorts).toEqual([
+      { port: 25565, protocol: "tcp", purpose: "Game" },
+    ]);
+    await expect(readFile(deps.paths.files.plan, "utf8")).resolves.toContain("25565");
   });
 
   it("plans the tunnel for a server the internet cannot reach, with a Cloudflare domain", async () => {
