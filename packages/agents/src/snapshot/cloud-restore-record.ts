@@ -11,7 +11,7 @@ import { z } from "zod";
 import { factsOfTarget } from "../clouds/facts";
 import type { PhaseDeps } from "../context";
 import { commandFlags } from "../environments/choice";
-import { databasePassword } from "../provision/managed-values";
+import { databaseAdminPassword, databasePassword } from "../provision/managed-values";
 import { DATA_TASK_NAME, type DataTaskFound, runDataTask } from "../shared/data-task";
 import { type ManagedDatabaseAt, managedCloudName, managedDatabase } from "../shared/managed-cloud";
 import { readRecord, writeRecord } from "../shared/records";
@@ -156,7 +156,8 @@ export function withoutPassword(
   }
   const { provider } = plan.target;
   const console = `${managedCloudName(provider)}'s console`;
-  const restoresToATime = factsOfTarget(plan.target)?.restoresToATime === true;
+  const restoresToATime =
+    factsOfTarget(plan.target)?.restoresServiceToATime(managedDatabase(plan) ?? "") === true;
   const steps = [
     ...(servers.length === 0
       ? []
@@ -204,7 +205,10 @@ async function looked(
         why: "The app's infrastructure has no data task to ask it with.",
       };
     }
-    const password = await databasePassword(deps);
+    const password =
+      typeof has.database_admin_user === "string" && has.database_admin_user !== ""
+        ? await databaseAdminPassword(deps)
+        : await databasePassword(deps);
     if (password === undefined) {
       return {
         reason: "no-password",

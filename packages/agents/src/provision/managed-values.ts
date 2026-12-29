@@ -351,6 +351,18 @@ export async function databasePassword(
 }
 
 /**
+ * The database's cluster-master / admin password as this computer keeps it (used when the database
+ * separates its cluster master login from the ADR 0037 `app_runtime` login, e.g. Aurora PG),
+ * falling back to {@link databasePassword} when no separate admin password is stored.
+ */
+export async function databaseAdminPassword(
+  deps: Pick<PhaseDeps, "paths">,
+): Promise<string | undefined> {
+  const kept = await generatedValues(deps);
+  return kept?.services?.["database-admin"]?.password ?? databasePassword(deps);
+}
+
+/**
  * The app's variables whose value the store has, in the plan's order: what the last provision gave
  * the infrastructure's files, for a render that compares with them (drift). Without a connector
  * that can tell, the plan's secret variables.
@@ -1707,6 +1719,18 @@ export interface ManagedStore {
   /** Reads a single stored value by environment variable name, if readable from this cloud's store. */
   readValue?: (name: string) => Promise<string | undefined>;
   /**
+   * Optional hook replacing the single `setDatabasePassword` call when a database uses distinct
+   * cluster-master and ADR 0037 `app_owner`/`app_runtime` logins (e.g. `aurora-postgres-serverless-v2`).
+   */
+  setDatabaseLogins?: (input: {
+    readonly instance: string;
+    readonly user: string;
+    readonly runtimePassword: string;
+    readonly outputs: Readonly<Record<string, unknown>>;
+    readonly hash: string;
+    readonly rotate: boolean;
+  }) => Promise<void>;
+  /**
    * Optional hook for databases with a separate migration/owner login (e.g. `ec2-ebs-postgres`
    * ADR 0037 `app_owner` for `app.releaseCommand`, B8): sets the owner role's password and writes
    * its separate release secret right after the app runtime password is set.
@@ -1774,18 +1798,29 @@ export async function storeManagedValues(
         detail,
       });
     try {
-      if (connector.setDatabasePassword === undefined) {
-        throw new Error("this version of the provider's package can't set it");
-      }
-      await connector.setDatabasePassword({ region, ...password });
-      if (input.syncOwnerLogin !== undefined) {
-        await input.syncOwnerLogin({
+      if (input.setDatabaseLogins !== undefined) {
+        await input.setDatabaseLogins({
           instance: password.instance,
+          user: password.user,
           runtimePassword: password.password,
           outputs,
           hash,
           rotate: input.action.endsWith("-rotate-database"),
         });
+      } else {
+        if (connector.setDatabasePassword === undefined) {
+          throw new Error("this version of the provider's package can't set it");
+        }
+        await connector.setDatabasePassword({ region, ...password });
+        if (input.syncOwnerLogin !== undefined) {
+          await input.syncOwnerLogin({
+            instance: password.instance,
+            runtimePassword: password.password,
+            outputs,
+            hash,
+            rotate: input.action.endsWith("-rotate-database"),
+          });
+        }
       }
     } catch (error) {
       const text = deps.redactor.redact(errorText(error).replace(/\.$/, ""));

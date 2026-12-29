@@ -20,6 +20,7 @@ import {
   DeployPlanSchema,
   type DesignOption,
   infraDirFor,
+  isAwsAuroraDatabaseService,
   isAwsEc2EbsDatabaseService,
   isAwsSesEmailService,
   type ProjectFacts,
@@ -494,6 +495,7 @@ export async function runAwsDesign(
   lines.push(...server.lines);
   warnings.push(...server.warnings);
   const ec2Db = isAwsEc2EbsDatabaseService(finalTarget.components.database?.service ?? "");
+  const auroraDb = isAwsAuroraDatabaseService(finalTarget.components.database?.service ?? "");
   const tls = withDatabaseTls(finalTarget, {
     services: managedAppServices(plugin, finalTarget),
     facts,
@@ -501,7 +503,9 @@ export async function runAwsDesign(
     sha2: true,
     set: ec2Db
       ? "The EC2 + EBS database container starts with TLS enabled on its private VPC port. Leave database.requireTls out of opscrew design unless you explicitly need non-TLS connections inside the private VPC."
-      : "RDS reads it from a parameter group, which a running database takes only at a restart. For connections without TLS, attach a parameter group with rds.force_ssl (PostgreSQL) or require_secure_transport (MySQL) set to 0 to the database in the AWS console, and restart it when it suits you. Leave database.requireTls out of opscrew design.",
+      : auroraDb
+        ? "Aurora Serverless v2 enforces TLS through its cluster parameter group (rds.force_ssl=1 for PostgreSQL, require_secure_transport=ON for MySQL). Keep TLS enforced on the cluster."
+        : "RDS reads it from a parameter group, which a running database takes only at a restart. For connections without TLS, attach a parameter group with rds.force_ssl (PostgreSQL) or require_secure_transport (MySQL) set to 0 to the database in the AWS console, and restart it when it suits you. Leave database.requireTls out of opscrew design.",
   });
   finalTarget = tls.target;
   warnings.push(...tls.warnings);

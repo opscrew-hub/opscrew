@@ -323,6 +323,8 @@ export async function deleteCloudSnapshot(run: SnapshotRun, id: string): Promise
 const KEEPS: Readonly<Record<string, readonly [least: number, most: number]>> = {
   "rds-postgres": [1, 35],
   "rds-mysql": [1, 35],
+  "aurora-postgres-serverless-v2": [1, 35],
+  "aurora-mysql-serverless-v2": [1, 35],
   "ec2-ebs-postgres": [1, 1000],
   "ec2-ebs-mysql": [1, 1000],
   "ec2-ebs-mariadb": [1, 1000],

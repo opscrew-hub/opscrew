@@ -161,8 +161,11 @@ export interface ManagedCloudSecretWrite {
 export interface ManagedCloudAppServices {
   readonly database?: {
     readonly engine: "postgres" | "mysql";
-    readonly kind?: "managed" | "ec2-ebs";
+    readonly kind?: "managed" | "ec2-ebs" | "aurora-serverless-v2";
     readonly placement?: "colocated" | "dedicated";
+    readonly minAcu?: number;
+    readonly maxAcu?: number;
+    readonly storageType?: "standard" | "aurora-iopt1";
   };
   readonly cache?: {
     /** Whether the cache is reached over TLS, with a certificate the app's image trusts. */
@@ -318,6 +321,18 @@ export interface ManagedCloudDatabaseFacts {
   readonly freeMemoryMb?: number;
   /** Minimum free memory in MiB required to run a restore/drill copy container on the DB host. */
   readonly requiredCopyMemoryMb?: number;
+  /** Aurora Serverless v2 minimum ACU capacity (`0` enables auto-pause; `0.5+` stays always-on). */
+  readonly minAcu?: number;
+  /** Aurora Serverless v2 maximum ACU capacity. */
+  readonly maxAcu?: number;
+  /** Aurora Serverless v2 idle auto-pause timeout in seconds (`300..86400`), when `minAcu === 0`. */
+  readonly secondsUntilAutoPause?: number;
+  /** Aurora storage mode: Standard (`"standard"`) vs I/O-Optimized (`"aurora-iopt1"`). */
+  readonly storageType?: "standard" | "aurora-iopt1";
+  /** Current cluster status reported by AWS (e.g., `available`, `paused`, `modifying`). */
+  readonly clusterStatus?: string;
+  /** Whether cluster/instance deletion protection is currently enabled. */
+  readonly deletionProtection?: boolean;
 }
 
 /** The database that an app has already, before its infrastructure files are rendered again. */
@@ -352,6 +367,8 @@ export interface ManagedCloudDatabaseDestroyResult {
   readonly finalSnapshotMonthlyUsd?: number;
   /** DB EC2 instance stopped before volume detachment to avoid stuck `in-use` detaches. */
   readonly stoppedInstanceId?: string;
+  /** Whether deletion protection was disabled on an Aurora cluster before destroy. */
+  readonly disabledDeletionProtection?: boolean;
   /** Tagged DLM/manual EBS snapshots deleted when `--delete-data` was approved. */
   readonly deletedSnapshots?: readonly string[];
   /** Tagged DLM/manual snapshots still present outside Terraform state (billed at $0.05/GB-mo). */
@@ -747,6 +764,11 @@ export interface ManagedCloudConnector {
       readonly snapshotId: string;
       /** When the backup was taken, as `listSnapshots` says. */
       readonly takenAt: string;
+      /**
+       * Optional ISO-8601 point-in-time timestamp for PITR restores (e.g. Aurora
+       * `RestoreDBClusterToPointInTime`) instead of restoring from `snapshotId`.
+       */
+      readonly pointInTime?: string;
       readonly copyId: string;
       readonly marks: ManagedCloudMarks;
       /** The infrastructure's output `data_task`, as the provider wrote it. */

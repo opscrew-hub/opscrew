@@ -47,6 +47,7 @@ import {
   awsCloudFrontLiveNames,
   awsCloudFrontNames,
   type DeployPlan,
+  isAwsAuroraDatabaseService,
   isAwsSesEmailService,
   readArtifact,
   requireWebProcess,
@@ -93,7 +94,7 @@ import { findKeptBucket, requireBucketKept, switchApprovalText } from "../shared
 import { deletedDataTexts, resizedServerTexts } from "../shared/cloud-data";
 import { cloudWorkerAndJobNames, cloudWorkersAndJobs, withRunJobs } from "../shared/cloud-jobs";
 import { provisionOfStopped } from "../shared/cloud-parts";
-import { dataTaskInput, dataTaskText } from "../shared/data-task";
+import { dataTaskInput, dataTaskText, runDataTask } from "../shared/data-task";
 import { deployedDatabaseInput } from "../shared/deployed-database";
 import { approveAndWriteRenderedFiles, readValidJson } from "../shared/files";
 import { requireManagedApplySucceeded } from "../shared/managed-apply";
@@ -118,8 +119,10 @@ import {
 import { noteManagedDomain, removeEarlierDns } from "../shared/managed-dns-left";
 import { AWS_RENDERED_FILES, removedText, removeUnrendered } from "../shared/managed-files";
 import { deployedResources } from "../shared/managed-place";
+import { managedAppServices } from "../shared/managed-services";
 import { releaseTaskText, serverReleaseText } from "../shared/release-task";
 import { type RunEnd, sayingAtTheEnd } from "../shared/run-end";
+import { pgScramSha256Verifier } from "../shared/scram";
 import { randomPassword } from "../shared/ssh-keys";
 import { siteForProbeRule } from "../shared/wordpress-site";
 import { fileRulesInput } from "../snapshot/cloud-files-rules";
@@ -1040,6 +1043,39 @@ export function awsValueStore(
   const { region } = target;
   const { environment } = deps.paths;
   const isEc2Pg = target.components.database?.service === "ec2-ebs-postgres";
+  const isAuroraPg = target.components.database?.service === "aurora-postgres-serverless-v2";
+  const writeReleaseDbSecrets = async (
+    kind: "ec2-ebs" | "aurora-serverless-v2",
+    outputs: Readonly<Record<string, unknown>>,
+    ownerPassword: string,
+  ): Promise<void> => {
+    if (plan.app.releaseCommand === undefined) return;
+    const ownerValues = await managedDatabaseValues(plan, {
+      managed: {
+        database: { engine: "postgres", kind, placement: "dedicated" },
+      },
+      facts: undefined,
+      outputs: { ...outputs, database_user: "app_owner" },
+      password: ownerPassword,
+    });
+    if (ownerValues.length === 0) return;
+    const writes: ManagedCloudSecretWrite[] = awsSecretsBundled(target)
+      ? [
+          {
+            store: "secrets-manager",
+            name: `opscrew/${plan.app.name}/${environment}/release-db`,
+            value: JSON.stringify(
+              Object.fromEntries(ownerValues.map(({ name, value }) => [name, value])),
+            ),
+          },
+        ]
+      : ownerValues.map(({ name, value }) => ({
+          store: "ssm-parameter",
+          name: `/opscrew/${plan.app.name}/${environment}/release/${name}`,
+          value,
+        }));
+    await connector.writeSecrets({ region, secrets: writes });
+  };
   return {
     provider: "aws",
     connector,
@@ -1075,6 +1111,71 @@ export function awsValueStore(
         .catch(() => undefined);
       return all?.find((v) => v.name === name)?.value;
     },
+    ...(isAuroraPg && connector.setDatabasePassword !== undefined
+      ? {
+          setDatabaseLogins: async ({ instance, runtimePassword, outputs, hash, rotate }) => {
+            const setPw = connector.setDatabasePassword;
+            if (setPw === undefined) return;
+            const kept = await readValidJson(
+              generatedValuesFile(deps),
+              GeneratedValuesSchema,
+            ).catch(() => undefined);
+            const existingMaster = kept?.services?.["database-admin"]?.password;
+            let masterPassword = !rotate && existingMaster ? existingMaster : randomPassword();
+            if (masterPassword === runtimePassword) masterPassword = randomPassword();
+            const existingOwner = kept?.services?.["database-owner"]?.password;
+            let ownerPassword = !rotate && existingOwner ? existingOwner : randomPassword();
+            while (ownerPassword === runtimePassword || ownerPassword === masterPassword) {
+              ownerPassword = randomPassword();
+            }
+            deps.redactor.addLiteral(masterPassword, "database-admin-password");
+            deps.redactor.addLiteral(ownerPassword, "database-owner-password");
+            await changeGenerated(deps, (cur) => ({
+              ...cur,
+              services: {
+                ...cur.services,
+                "database-admin": {
+                  ...cur.services?.["database-admin"],
+                  password: masterPassword,
+                },
+                "database-owner": {
+                  ...cur.services?.["database-owner"],
+                  password: ownerPassword,
+                },
+              },
+            }));
+            const adminUser =
+              typeof outputs.database_admin_user === "string" && outputs.database_admin_user !== ""
+                ? outputs.database_admin_user
+                : "opscrew";
+            await setPw({ region, instance, user: adminUser, password: masterPassword });
+            // B3 / Constitution IV: compute PostgreSQL SCRAM-SHA-256 verifiers client-side so no
+            // plaintext password ever reaches SQL statements or Aurora/CloudWatch query logs.
+            const ownerVerifier = pgScramSha256Verifier(ownerPassword);
+            const runtimeVerifier = pgScramSha256Verifier(runtimePassword);
+            deps.redactor.addLiteral(ownerVerifier, "database-owner-verifier");
+            deps.redactor.addLiteral(runtimeVerifier, "database-runtime-verifier");
+            const roleResult = await runDataTask({
+              connector,
+              appName: plan.app.name,
+              environment,
+              region,
+              outputs,
+              password: `${masterPassword}\n${ownerVerifier}\n${runtimeVerifier}`,
+              run: `roles-${hash.slice(0, 12)}`,
+              job: { job: "roles" },
+            });
+            if (!roleResult.ok) {
+              throw new OpsCrewError(
+                "COMMAND_FAILED",
+                `Aurora PostgreSQL master password was updated via ModifyDBCluster, but provisioning ADR 0037 roles (app_owner/app_runtime) failed: ${deps.redactor.redact(roleResult.message)}`,
+                { hint: roleResult.hint },
+              );
+            }
+            await writeReleaseDbSecrets("aurora-serverless-v2", outputs, ownerPassword);
+          },
+        }
+      : {}),
     ...(isEc2Pg && connector.setDatabasePassword !== undefined
       ? {
           syncOwnerLogin: async ({ instance, runtimePassword, outputs, rotate }) => {
@@ -1096,35 +1197,7 @@ export function awsValueStore(
               },
             }));
             await setPw({ region, instance, user: "app_owner", password: ownerPassword });
-            // Only write release-db secret(s) when app.releaseCommand is configured, matching
-            // needsReleaseOwnerRole in @opscrew/provider-aws (otherwise Secrets Manager bundle
-            // aws_secretsmanager_secret.release_db is not created, R3).
-            if (plan.app.releaseCommand === undefined) return;
-            const ownerValues = await managedDatabaseValues(plan, {
-              managed: {
-                database: { engine: "postgres", kind: "ec2-ebs", placement: "dedicated" },
-              },
-              facts: undefined,
-              outputs: { ...outputs, database_user: "app_owner" },
-              password: ownerPassword,
-            });
-            if (ownerValues.length === 0) return;
-            const writes: ManagedCloudSecretWrite[] = awsSecretsBundled(target)
-              ? [
-                  {
-                    store: "secrets-manager",
-                    name: `opscrew/${plan.app.name}/${environment}/release-db`,
-                    value: JSON.stringify(
-                      Object.fromEntries(ownerValues.map(({ name, value }) => [name, value])),
-                    ),
-                  },
-                ]
-              : ownerValues.map(({ name, value }) => ({
-                  store: "ssm-parameter",
-                  name: `/opscrew/${plan.app.name}/${environment}/release/${name}`,
-                  value,
-                }));
-            await connector.writeSecrets({ region, secrets: writes });
+            await writeReleaseDbSecrets("ec2-ebs", outputs, ownerPassword);
           },
         }
       : {}),
@@ -2239,6 +2312,24 @@ async function provision(
   const { region } = target;
   const plugin = await loadAwsPlugin(deps, options);
   const connector = resolveAwsConnector(plugin, deps, options);
+
+  // FR-11416: warn explicitly on Aurora Serverless v2 0 ACU resume latency and silent auto-pause blockers.
+  const dbComp = target.components.database;
+  if (dbComp !== undefined && isAwsAuroraDatabaseService(dbComp.service)) {
+    const managedDb = managedAppServices(plugin, target).database;
+    if (managedDb?.minAcu === 0) {
+      const pauseSec =
+        typeof dbComp.config.secondsUntilAutoPause === "number"
+          ? dbComp.config.secondsUntilAutoPause
+          : 300;
+      deps.reporter.warn(
+        `Aurora Serverless v2 auto-pause (0 ACU after ${pauseSec}s idle): first connection after pause adds ~15s resume latency (or >30s after 24h+ deep sleep), and pg_cron / MySQL Event Scheduler jobs do not run while paused.`,
+      );
+      deps.reporter.warn(
+        "Aurora 0 ACU silent blockers: idle connection pools (set min=0), DB-touching health checks (keep /health DB-free), RDS Proxy, logical/binlog replication, Aurora Global Database, Zero-ETL, and Babelfish keep the cluster from pausing and bill the 0.5 ACU floor ($43.80/mo Standard, $58.40/mo I/O-Optimized).",
+      );
+    }
+  }
 
   deps.reporter.step("Verifying AWS credentials");
   const identity = await connector.verifyCredentials();

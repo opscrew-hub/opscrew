@@ -7,6 +7,7 @@ import type { ManagedCloudCostLine, ManagedCloudRegion } from "@opscrew/contract
 import {
   AWS_CLOUDFRONT_EDGE_SERVICE,
   type AwsTarget,
+  isAwsAuroraDatabaseService,
   isAwsSesEmailService,
   type Region,
   type UserScale,
@@ -16,6 +17,7 @@ import {
   type AwsCpuArchitecture,
   awsComputeArchitecture,
 } from "./architecture";
+import { auroraConfig, auroraZeroAcuWarnings } from "./aurora";
 import { AwsProviderError } from "./connector";
 import {
   type AwsNetworkShape,
@@ -131,6 +133,13 @@ export const AWS_UNIT_RATES_USD = {
   sesEssentialsPerThousand: 0.16,
   sesALaCartePerThousand: 0.1,
   sesAttachmentGb: 0.12,
+  /** Amazon Aurora Serverless v2 (`us-east-1`, verified 2026-12-27): Standard vs I/O-Optimized (`aurora-iopt1`) and excess backup storage. */
+  auroraStandardAcuHourly: 0.12,
+  auroraStandardStorageGbMonthly: 0.1,
+  auroraStandardIoPerMillion: 0.2,
+  auroraIoOptimizedAcuHourly: 0.16,
+  auroraIoOptimizedStorageGbMonthly: 0.225,
+  auroraBackupExcessGbMonthly: 0.021,
 } as const;
 
 /**
@@ -492,6 +501,12 @@ export function estimateAwsMonthlyCost(target: AwsTarget): {
       warnings.push(
         "Amazon DocumentDB is wire-protocol-compatible with a subset of MongoDB APIs; verify your app's aggregation/index features or use MongoDB Atlas on AWS.",
       );
+    }
+    if (key === "database" && isAwsAuroraDatabaseService(comp.service)) {
+      const cfg = auroraConfig(target);
+      if (cfg !== undefined && cfg.minAcu === 0) {
+        warnings.push(...auroraZeroAcuWarnings(cfg.service, cfg.secondsUntilAutoPause));
+      }
     }
     if (key === "email" && isAwsSesEmailService(comp.service)) {
       warnings.push(

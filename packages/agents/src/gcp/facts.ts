@@ -81,6 +81,7 @@ export const GCP_FACTS: CloudFacts = {
   dailyBackups: () => true,
   expiresSnapshots: false,
   restoresToATime: false,
+  restoresServiceToATime: () => false,
   namesSnapshots: false,
   takesNone: () => false,
   wayBackKept: (_, until) =>

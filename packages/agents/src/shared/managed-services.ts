@@ -64,7 +64,15 @@ export function managedPlanServices(
 export interface ManagedAddresses {
   /** The name of the bucket for the app's files. */
   bucket?: string;
-  database?: { host: string; port: string; name: string; user: string; instance: string };
+  database?: {
+    host: string;
+    port: string;
+    name: string;
+    user: string;
+    /** Cluster master/admin login when distinct from the runtime `user` (e.g. ADR 0037 on Aurora PG). */
+    adminUser?: string;
+    instance: string;
+  };
   cache?: { host: string; port: string; password?: string };
 }
 
@@ -91,12 +99,15 @@ export function managedAddresses(outputs: Readonly<Record<string, unknown>>): Ma
       ? (part as { [K in keyof T]: string })
       : undefined;
   const [db, redis] = [whole(database), whole(cache)];
+  const adminUser = text("database_admin_user");
   const { files } = outputs;
   const bucket =
     typeof files === "object" && files !== null && "bucket" in files ? files.bucket : undefined;
   return {
     ...(typeof bucket === "string" && bucket !== "" ? { bucket } : {}),
-    ...(db === undefined ? {} : { database: db }),
+    ...(db === undefined
+      ? {}
+      : { database: { ...db, ...(adminUser === undefined ? {} : { adminUser }) } }),
     ...(redis === undefined ? {} : { cache: redis }),
   };
 }

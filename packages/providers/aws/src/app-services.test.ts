@@ -196,7 +196,7 @@ describe("the database and cache OpsCrew makes on AWS (#540)", () => {
   });
 
   it.each([
-    ["database", "aurora-postgres-serverless-v2"],
+    ["database", "keyspaces"],
     ["database", "documentdb"],
     ["cache", "elasticache-valkey-serverless"],
   ])("refuses a %s sold as %s before anything is planned", (component, service) => {

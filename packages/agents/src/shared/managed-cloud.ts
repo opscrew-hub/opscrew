@@ -40,6 +40,8 @@ import { stateHoldsNothing } from "./infra-state";
 const DATABASES: ReadonlySet<string> = new Set([
   "rds-postgres",
   "rds-mysql",
+  "aurora-postgres-serverless-v2",
+  "aurora-mysql-serverless-v2",
   "ec2-ebs-postgres",
   "ec2-ebs-mysql",
   "ec2-ebs-mariadb",

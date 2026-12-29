@@ -1,3 +1,4 @@
+import { fakeSecret } from "@opscrew/core/testing";
 import type { DeployPlan } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
 import { evaluateAwsPlanPolicies, evaluateAwsRenderedFilesPolicies } from "./aws";
@@ -1598,5 +1599,209 @@ describe("114 Wave 2 Amazon SES SecOps static policies (T11405)", () => {
         (f) => f.policyId === "aws-ses-least-privilege",
       ),
     ).toBe(true);
+  });
+});
+
+describe("114 Wave 3 Aurora Serverless v2 SecOps policies (T11409)", () => {
+  function cleanAuroraPlanJson(engine: "aurora-postgresql" | "aurora-mysql" = "aurora-postgresql") {
+    const isPg = engine === "aurora-postgresql";
+    return {
+      planned_values: {
+        root_module: {
+          resources: [
+            {
+              address: "aws_rds_cluster_parameter_group.app",
+              type: "aws_rds_cluster_parameter_group",
+              name: "app",
+              mode: "managed",
+              values: {
+                name: "opscrew-shop-prod-aurora",
+                family: isPg ? "aurora-postgresql16" : "aurora-mysql8.0",
+                parameter: [
+                  {
+                    name: isPg ? "rds.force_ssl" : "require_secure_transport",
+                    value: isPg ? "1" : "ON",
+                  },
+                ],
+              },
+            },
+            {
+              address: "aws_rds_cluster.app",
+              type: "aws_rds_cluster",
+              name: "app",
+              mode: "managed",
+              values: {
+                cluster_identifier: "opscrew-shop-prod",
+                engine,
+                storage_encrypted: true,
+                manage_master_user_password: true,
+                db_cluster_parameter_group_name: "opscrew-shop-prod-aurora",
+              },
+            },
+            {
+              address: "aws_rds_cluster_instance.writer",
+              type: "aws_rds_cluster_instance",
+              name: "writer",
+              mode: "managed",
+              values: {
+                identifier: "opscrew-shop-prod-writer",
+                instance_class: "db.serverless",
+                publicly_accessible: false,
+              },
+            },
+          ],
+        },
+      },
+      configuration: {
+        root_module: {
+          resources: [
+            {
+              address: "aws_rds_cluster.app",
+              expressions: {
+                db_cluster_parameter_group_name: {
+                  references: ["aws_rds_cluster_parameter_group.app.name"],
+                },
+              },
+            },
+          ],
+        },
+      },
+    };
+  }
+
+  it("passes clean encrypted private TLS-enforced Aurora PostgreSQL and MySQL plans", () => {
+    expect(
+      blockingPolicyFailures(
+        evaluateAwsPlanPolicies(cleanAuroraPlanJson("aurora-postgresql"), awsPlan()),
+      ),
+    ).toEqual([]);
+    expect(
+      blockingPolicyFailures(
+        evaluateAwsPlanPolicies(cleanAuroraPlanJson("aurora-mysql"), awsPlan()),
+      ),
+    ).toEqual([]);
+  });
+
+  it("fails closed when aws_rds_cluster has storage_encrypted != true (false, omitted, or unknown)", () => {
+    for (const [val, unknown] of [
+      [false, false],
+      [undefined, false],
+      [undefined, true],
+    ] as const) {
+      const plan = cleanAuroraPlanJson();
+      const cluster = plan.planned_values.root_module.resources[1]!;
+      if (val === undefined) {
+        delete (cluster.values as Record<string, unknown>).storage_encrypted;
+      } else {
+        (cluster.values as Record<string, unknown>).storage_encrypted = val;
+      }
+      if (unknown) {
+        (plan as Record<string, unknown>).resource_changes = [
+          {
+            address: "aws_rds_cluster.app",
+            type: "aws_rds_cluster",
+            change: {
+              actions: ["create"],
+              after: cluster.values,
+              after_unknown: { storage_encrypted: true },
+            },
+          },
+        ];
+      }
+      const failed = blockingPolicyFailures(evaluateAwsPlanPolicies(plan, awsPlan()));
+      expect(failed.some((f) => f.policyId === "aws-storage-encrypted-private")).toBe(true);
+    }
+  });
+
+  it("fails closed when aws_rds_cluster_instance has publicly_accessible != false (true, omitted, or unknown)", () => {
+    for (const [val, unknown] of [
+      [true, false],
+      [undefined, false],
+      [undefined, true],
+    ] as const) {
+      const plan = cleanAuroraPlanJson();
+      const inst = plan.planned_values.root_module.resources[2]!;
+      if (val === undefined) {
+        delete (inst.values as Record<string, unknown>).publicly_accessible;
+      } else {
+        (inst.values as Record<string, unknown>).publicly_accessible = val;
+      }
+      if (unknown) {
+        (plan as Record<string, unknown>).resource_changes = [
+          {
+            address: "aws_rds_cluster_instance.writer",
+            type: "aws_rds_cluster_instance",
+            change: {
+              actions: ["create"],
+              after: inst.values,
+              after_unknown: { publicly_accessible: true },
+            },
+          },
+        ];
+      }
+      const failed = blockingPolicyFailures(evaluateAwsPlanPolicies(plan, awsPlan()));
+      expect(failed.some((f) => f.policyId === "aws-rds-private")).toBe(true);
+    }
+  });
+
+  it("fails closed when cluster parameter group is missing or does not enforce TLS", () => {
+    const missingPg = cleanAuroraPlanJson("aurora-postgresql");
+    missingPg.planned_values.root_module.resources.shift();
+    expect(
+      blockingPolicyFailures(evaluateAwsPlanPolicies(missingPg, awsPlan())).some(
+        (f) => f.policyId === "aws-aurora-tls-enforced",
+      ),
+    ).toBe(true);
+
+    const disabledPgTls = cleanAuroraPlanJson("aurora-postgresql");
+    disabledPgTls.planned_values.root_module.resources[0]!.values.parameter = [
+      { name: "rds.force_ssl", value: "0" },
+    ];
+    expect(
+      blockingPolicyFailures(evaluateAwsPlanPolicies(disabledPgTls, awsPlan())).some(
+        (f) => f.policyId === "aws-aurora-tls-enforced",
+      ),
+    ).toBe(true);
+
+    const disabledMysqlTls = cleanAuroraPlanJson("aurora-mysql");
+    disabledMysqlTls.planned_values.root_module.resources[0]!.values.parameter = [
+      { name: "require_secure_transport", value: "OFF" },
+    ];
+    expect(
+      blockingPolicyFailures(evaluateAwsPlanPolicies(disabledMysqlTls, awsPlan())).some(
+        (f) => f.policyId === "aws-aurora-tls-enforced",
+      ),
+    ).toBe(true);
+  });
+
+  it("fails closed when aws_rds_cluster sets plaintext master_password in plan JSON or rendered HCL", () => {
+    const withMasterPw = cleanAuroraPlanJson("aurora-postgresql");
+    (
+      withMasterPw.planned_values.root_module.resources[1]!.values as Record<string, unknown>
+    ).master_password = fakeSecret("aws-secret-access-key");
+    expect(
+      blockingPolicyFailures(evaluateAwsPlanPolicies(withMasterPw, awsPlan())).some(
+        (f) => f.policyId === "aws-no-secret-in-state",
+      ),
+    ).toBe(true);
+
+    const hclWithPw = evaluateAwsRenderedFilesPolicies([
+      {
+        path: "database.tf",
+        content: `resource "aws_rds_cluster" "app" {\n  master_password = "${fakeSecret("aws-secret-access-key")}"\n}\n`,
+      },
+    ]);
+    expect(
+      blockingPolicyFailures(hclWithPw).some((f) => f.policyId === "aws-no-secret-in-state"),
+    ).toBe(true);
+
+    // ignore_changes = [manage_master_user_password, master_password] must NOT false-positive.
+    const cleanHcl = evaluateAwsRenderedFilesPolicies([
+      {
+        path: "database.tf",
+        content: `resource "aws_rds_cluster" "app" {\n  manage_master_user_password = true\n  lifecycle {\n    ignore_changes = [manage_master_user_password, master_password]\n  }\n}\n`,
+      },
+    ]);
+    expect(blockingPolicyFailures(cleanHcl)).toEqual([]);
   });
 });

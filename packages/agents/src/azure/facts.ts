@@ -98,6 +98,7 @@ export const AZURE_FACTS: CloudFacts = {
   dailyBackups: () => true,
   expiresSnapshots: true,
   restoresToATime: true,
+  restoresServiceToATime: () => true,
   namesSnapshots: true,
   // The burstable sizes.
   takesNone: (size) => size.startsWith("B_"),
