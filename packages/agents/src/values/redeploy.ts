@@ -79,7 +79,7 @@ export async function readWorkflowPushPaths(
  * PRs targeting a different branch).
  */
 export async function inspectOpenPullRequests(
-  deps: Pick<PhaseDeps, "paths" | "runner">,
+  deps: Pick<PhaseDeps, "paths" | "runner"> & { reporter?: PhaseDeps["reporter"] },
   git: Pick<GitClient, "currentBranch" | "remoteBranchSha" | "isAncestor"> & {
     remoteBranchesWithPrefix?: GitClient["remoteBranchesWithPrefix"];
   },
@@ -101,8 +101,8 @@ export async function inspectOpenPullRequests(
         .sort((a, b) => (order.get(a.branch) ?? 0) - (order.get(b.branch) ?? 0));
     } catch (error) {
       if (!isUserFacingError(error)) throw error;
-      deps.reporter.warn(
-        `Could not check ${repo.host} for open OpsCrew pull requests (${error instanceof Error ? error.message : String(error)}).`,
+      deps.reporter?.warn(
+        `Could not check the remote for open OpsCrew pull requests (${error instanceof Error ? error.message : String(error)}).`,
       );
       return [];
     }
@@ -115,8 +115,8 @@ export async function inspectOpenPullRequests(
         if (sha !== undefined) candidates.push({ branch, sha });
       } catch (error) {
         if (!isUserFacingError(error)) throw error;
-        deps.reporter.warn(
-          `Could not check ${repo.host} for open OpsCrew pull requests (${error instanceof Error ? error.message : String(error)}).`,
+        deps.reporter?.warn(
+          `Could not check the remote for open OpsCrew pull requests (${error instanceof Error ? error.message : String(error)}).`,
         );
         return [];
       }

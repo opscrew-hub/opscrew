@@ -1336,7 +1336,7 @@ describe.skipIf(!GIT)("opscrew values", () => {
           workflowPath: "azure-pipelines.yml",
           remoteUrl: "https://dev.azure.com/acme/shop/_git/shop",
           tokenEnv: "AZURE_DEVOPS_TOKEN",
-          tokenKind: "azure-devops-pat" as const,
+          tokenKind: "azure-devops-token" as const,
           prUrl: "https://dev.azure.com/acme/shop/_git/shop/pullrequest/11",
         },
         {
