@@ -5,6 +5,16 @@
  */
 
 export {
+  type ApplyK8sOptions,
+  type ApplyK8sResult,
+  applyCiImageUpdate,
+  applyK8s,
+  type CiImageUpdateInput,
+  type CiImageUpdateResult,
+  type K8sWaitOptions,
+  waitForDeploymentRollout,
+} from "./apply";
+export {
   ARGOCD_FIELD_MANAGERS,
   assertNoGitOps,
   detectGitOps,
@@ -18,6 +28,27 @@ export {
   inspectResourceForGitOps,
 } from "./gitops";
 export {
+  checkValueKey,
+  K8S_PLAN_SCHEMA_VERSION,
+  type K8sImageReclaimPatch,
+  K8sImageReclaimPatchSchema,
+  K8sManifestSchema,
+  type K8sPlan,
+  type K8sPlanAction,
+  K8sPlanActionSchema,
+  K8sPlanSchema,
+  type K8sPlanSecret,
+  K8sPlanSecretSchema,
+  K8sResourceRefSchema,
+  k8sPlanHash,
+  k8sSecretAggregateHash,
+  k8sSecretFingerprint,
+  k8sSecretFingerprints,
+  parseK8sPlan,
+  sortManifests,
+  sortResourceRefs,
+} from "./hash";
+export {
   computeCaSha256,
   inspectTokenExpiry,
   K8S_ENV_CA_DATA,
@@ -29,6 +60,36 @@ export {
   normalizeClusterServer,
   type TokenExpiryInfo,
 } from "./kubeconfig";
+export {
+  type NamespaceStatusSnapshot,
+  type ObservedCronJob,
+  type ObservedDeployment,
+  type ObservedHpa,
+  type ObservedPod,
+  type ObservedWarningEvent,
+  observeNamespaceStatus,
+  type PodLogOptions,
+  readPodLogs,
+  selectComponentPods,
+  streamPodLogs,
+} from "./observe";
+export {
+  buildImageOnlyPatch,
+  type K8sFieldConflict,
+  type K8sPlanSecretInput,
+  type K8sResourceDiff,
+  listOpsCrewResources,
+  type MetricsServerProbeResult,
+  managedContainerImageNames,
+  type PlanK8sInput,
+  type PlanK8sResult,
+  PRUNABLE_RESOURCE_KINDS,
+  type PreservedCiImage,
+  planK8s,
+  probeMetricsServer,
+  readWorkloadContainers,
+  stripContainerImages,
+} from "./plan";
 export {
   assertNamespaceRbac,
   BOOTSTRAP_ROLE_RULES,
@@ -51,6 +112,13 @@ export {
   renderBootstrapRbac,
   requiredRbacRules,
 } from "./rbac";
+export {
+  fetchJobPodLogs,
+  K8sReleaseJobError,
+  type ReleaseJobResult,
+  type ReleaseJobWaitOptions,
+  runReleaseJob,
+} from "./release-job";
 export {
   buildExecEnv,
   buildRequestPath,

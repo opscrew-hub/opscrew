@@ -1,0 +1,239 @@
+import { fakeSecret } from "@opscrew/core/testing";
+import { describe, expect, it } from "vitest";
+import { applyK8s } from "./apply";
+import { K8S_PLAN_SCHEMA_VERSION, type K8sPlan, k8sPlanHash } from "./hash";
+import { K8sReleaseJobError, runReleaseJob } from "./release-job";
+import { createK8sClient } from "./transport";
+import type { K8sResource, K8sTransport } from "./types";
+
+function makeReleaseJob(name = "shop-release-1"): K8sResource {
+  return {
+    apiVersion: "batch/v1",
+    kind: "Job",
+    metadata: { name, namespace: "shop-prod" },
+    spec: {
+      backoffLimit: 0,
+      activeDeadlineSeconds: 300,
+      ttlSecondsAfterFinished: 86400,
+      template: {
+        spec: {
+          restartPolicy: "Never",
+          containers: [{ name: "release", image: "ghcr.io/org/app@sha256:v2" }],
+        },
+      },
+    },
+  };
+}
+
+describe("runReleaseJob & applyK8s release Job gating (SC-11104)", () => {
+  it("completes cleanly when Job reaches Complete=True", async () => {
+    let polls = 0;
+    const transport: K8sTransport = {
+      clusterServer: "https://k8s.example.com:6443",
+      clusterCaSha256: "a".repeat(64),
+      async request(req) {
+        if (req.method === "POST" && req.path === "/apis/batch/v1/namespaces/shop-prod/jobs") {
+          return { status: 201, headers: {}, body: req.body ?? "{}" };
+        }
+        if (
+          req.method === "GET" &&
+          req.path === "/apis/batch/v1/namespaces/shop-prod/jobs/shop-release-1"
+        ) {
+          polls++;
+          return {
+            status: 200,
+            headers: {},
+            body: JSON.stringify({
+              apiVersion: "batch/v1",
+              kind: "Job",
+              metadata: { name: "shop-release-1", namespace: "shop-prod" },
+              status:
+                polls < 2 ? { active: 1 } : { conditions: [{ type: "Complete", status: "True" }] },
+            }),
+          };
+        }
+        return { status: 404, headers: {}, body: "{}" };
+      },
+    };
+    const client = createK8sClient(transport);
+    let clock = 1_000;
+    const res = await runReleaseJob(client, "shop-prod", makeReleaseJob(), {
+      now: () => clock,
+      sleep: async (ms) => {
+        clock += ms;
+      },
+      intervalMs: 500,
+    });
+    expect(res).toEqual({ jobName: "shop-release-1", status: "complete", durationMs: 500 });
+  });
+
+  it("halts applyK8s on Failed=True BEFORE patching any Deployment or CronJob and returns redacted pod logs", async () => {
+    const dbSecret = fakeSecret("generic-password", "release-job-fail-db");
+    const patchedResources: string[] = [];
+
+    const transport: K8sTransport = {
+      clusterServer: "https://k8s.example.com:6443",
+      clusterCaSha256: "a".repeat(64),
+      async request(req) {
+        if (req.path === "/apis/authorization.k8s.io/v1/selfsubjectaccessreviews") {
+          const parsed = JSON.parse(req.body ?? "{}") as {
+            spec?: { resourceAttributes?: { namespace?: string } };
+          };
+          return {
+            status: 201,
+            headers: {},
+            body: JSON.stringify({
+              status: { allowed: parsed.spec?.resourceAttributes?.namespace === "shop-prod" },
+            }),
+          };
+        }
+        if (req.path === "/api/v1/namespaces/shop-prod") {
+          return { status: 403, headers: {}, body: JSON.stringify({ reason: "Forbidden" }) };
+        }
+        if (req.method === "POST" && req.path === "/apis/batch/v1/namespaces/shop-prod/jobs") {
+          return { status: 201, headers: {}, body: req.body ?? "{}" };
+        }
+        if (
+          req.method === "GET" &&
+          req.path === "/apis/batch/v1/namespaces/shop-prod/jobs/shop-release-fail"
+        ) {
+          return {
+            status: 200,
+            headers: {},
+            body: JSON.stringify({
+              apiVersion: "batch/v1",
+              kind: "Job",
+              metadata: { name: "shop-release-fail", namespace: "shop-prod" },
+              status: {
+                conditions: [
+                  {
+                    type: "Failed",
+                    status: "True",
+                    reason: "BackoffLimitExceeded",
+                    message: "Job has reached the specified backoff limit",
+                  },
+                ],
+              },
+            }),
+          };
+        }
+        if (req.method === "GET" && req.path === "/api/v1/namespaces/shop-prod/pods") {
+          return {
+            status: 200,
+            headers: {},
+            body: JSON.stringify({
+              items: [
+                { apiVersion: "v1", kind: "Pod", metadata: { name: "shop-release-fail-pod" } },
+              ],
+            }),
+          };
+        }
+        if (
+          req.method === "GET" &&
+          req.path === "/api/v1/namespaces/shop-prod/pods/shop-release-fail-pod/log"
+        ) {
+          return {
+            status: 200,
+            headers: {},
+            body: `Running migration...\nERROR: connection failed with password=${dbSecret}\n`,
+          };
+        }
+        if (req.method === "PATCH") {
+          patchedResources.push(req.path);
+          return { status: 200, headers: {}, body: req.body ?? "{}" };
+        }
+        // Empty lists for GitOps inspection
+        if (req.method === "GET") {
+          return { status: 200, headers: {}, body: JSON.stringify({ items: [] }) };
+        }
+        return { status: 404, headers: {}, body: "{}" };
+      },
+    };
+
+    const client = createK8sClient(transport);
+    client.registerSecret(dbSecret, "DB_OWNER_PASSWORD");
+
+    const plan: K8sPlan = {
+      schemaVersion: K8S_PLAN_SCHEMA_VERSION,
+      action: "apply",
+      app: "shop",
+      environment: "prod",
+      clusterServer: "https://k8s.example.com:6443",
+      clusterCaSha256: "a".repeat(64),
+      namespace: "shop-prod",
+      releaseJob: makeReleaseJob("shop-release-fail"),
+      manifests: [
+        {
+          apiVersion: "apps/v1",
+          kind: "Deployment",
+          metadata: { name: "web", namespace: "shop-prod" },
+          spec: {
+            template: {
+              spec: { containers: [{ name: "web", image: "ghcr.io/org/app@sha256:v2" }] },
+            },
+          },
+        },
+        {
+          apiVersion: "batch/v1",
+          kind: "CronJob",
+          metadata: { name: "nightly", namespace: "shop-prod" },
+          spec: { schedule: "0 2 * * *" },
+        },
+      ],
+      secrets: [],
+      prune: [],
+    };
+    const hash = k8sPlanHash(plan);
+
+    await expect(
+      applyK8s(client, plan, {
+        approvedHash: hash,
+        wait: { intervalMs: 1, timeoutMs: 5_000, sleep: async () => {} },
+      }),
+    ).rejects.toSatisfy((err: unknown) => {
+      if (!(err instanceof K8sReleaseJobError)) return false;
+      expect(err.jobName).toBe("shop-release-fail");
+      expect(err.reason).toContain("BackoffLimitExceeded");
+      expect(err.redactedLogs).toContain("Running migration");
+      expect(err.redactedLogs).not.toContain(dbSecret);
+      return true;
+    });
+
+    // CRITICAL (SC-11104): Zero Deployments or CronJobs were patched!
+    expect(patchedResources).toEqual([]);
+  });
+
+  it("throws K8sReleaseJobError on timeout", async () => {
+    const transport: K8sTransport = {
+      clusterServer: "https://k8s.example.com:6443",
+      clusterCaSha256: "a".repeat(64),
+      async request(req) {
+        if (req.method === "POST") return { status: 201, headers: {}, body: req.body ?? "{}" };
+        if (req.path.endsWith("/pods"))
+          return { status: 200, headers: {}, body: JSON.stringify({ items: [] }) };
+        return {
+          status: 200,
+          headers: {},
+          body: JSON.stringify({
+            apiVersion: "batch/v1",
+            kind: "Job",
+            metadata: { name: "shop-release-1", namespace: "shop-prod" },
+            status: { active: 1 },
+          }),
+        };
+      },
+    };
+    const client = createK8sClient(transport);
+    let now = 0;
+    await expect(
+      runReleaseJob(client, "shop-prod", makeReleaseJob(), {
+        now: () => now,
+        sleep: async (ms) => {
+          now += ms;
+        },
+        intervalMs: 1_000,
+        timeoutMs: 2_000,
+      }),
+    ).rejects.toThrow(/timed out/i);
+  });
+});

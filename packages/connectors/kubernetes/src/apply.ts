@@ -1,0 +1,462 @@
+import { durationText, isPlanHash, OpsCrewError, realSleep } from "@opscrew/core";
+import { assertNoGitOps } from "./gitops";
+import {
+  type K8sPlan,
+  type K8sPlanAction,
+  k8sPlanHash,
+  k8sSecretFingerprints,
+  parseK8sPlan,
+} from "./hash";
+import { buildImageOnlyPatch } from "./plan";
+import { assertNamespaceRbac, type RbacRuleRequirement } from "./rbac";
+import { runReleaseJob } from "./release-job";
+import {
+  K8sApiError,
+  type K8sClient,
+  type K8sResource,
+  type K8sResourceRef,
+  OPSCREW_APP_LABEL,
+  OPSCREW_CI_FIELD_MANAGER,
+  OPSCREW_ENV_LABEL,
+  OPSCREW_FIELD_MANAGER,
+  OPSCREW_MANAGED_BY_LABEL,
+  OPSCREW_MANAGED_BY_VALUE,
+} from "./types";
+
+const DEFAULT_ROLLOUT_TIMEOUT_MS = 10 * 60_000;
+const DEFAULT_ROLLOUT_INTERVAL_MS = 2_000;
+
+/** Timing options for release Job & Deployment rollout polling (injectable for tests). */
+export interface K8sWaitOptions {
+  readonly timeoutMs?: number;
+  readonly intervalMs?: number;
+  readonly now?: () => number;
+  readonly sleep?: (ms: number) => Promise<void>;
+}
+
+/** Options passed to {@link applyK8s}. */
+export interface ApplyK8sOptions {
+  /** SHA-256 hash approved by the user (`k8s-apply`). Refuses any mismatch. */
+  readonly approvedHash: string;
+  /** Required (`true`) whenever `plan.prune` is non-empty or `plan.action === "destroy"`. */
+  readonly allowDestroy?: boolean;
+  /** Typed confirmation phrase required whenever `allowDestroy` is required. */
+  readonly confirmPhrase?: string;
+  /** Expected confirmation phrase (defaults to `plan.namespace`). */
+  readonly expectedConfirmPhrase?: string;
+  /** Plaintext secret values supplied in memory, keyed by Secret name -> key -> value. */
+  readonly secrets?: Readonly<Record<string, Readonly<Record<string, string>>>>;
+  /** Local value key used to verify `plan.secrets[].valueFingerprints` before any API write. */
+  readonly valueKey?: Uint8Array;
+  /** Optional custom RBAC rule subset (defaults to full R1.2 rules). */
+  readonly requiredRbacRules?: readonly RbacRuleRequirement[];
+  /** Wait/poll controls for release Jobs and Deployment rollouts. */
+  readonly wait?: K8sWaitOptions;
+}
+
+/** Redacted summary returned by {@link applyK8s} (zero secret values). */
+export interface ApplyK8sResult {
+  readonly planHash: string;
+  readonly action: K8sPlanAction;
+  readonly namespace: string;
+  /** Names only — NEVER secret values. */
+  readonly secretsApplied: readonly string[];
+  readonly releaseJobCompleted?: string;
+  readonly reclaimedImages: readonly K8sResourceRef[];
+  readonly applied: readonly K8sResourceRef[];
+  readonly pruned: readonly K8sResourceRef[];
+}
+
+/** Input for {@link applyCiImageUpdate} (CI-only minimal image patch). */
+export interface CiImageUpdateInput {
+  readonly namespace: string;
+  readonly target: {
+    readonly apiVersion: "apps/v1" | "batch/v1";
+    readonly kind: "Deployment" | "CronJob";
+    readonly name: string;
+  };
+  readonly containers: ReadonlyArray<{ readonly name: string; readonly image: string }>;
+  readonly requiredRbacRules?: readonly RbacRuleRequirement[];
+  readonly wait?: K8sWaitOptions;
+}
+
+/** Result of {@link applyCiImageUpdate}. */
+export interface CiImageUpdateResult {
+  readonly ref: K8sResourceRef;
+  readonly updatedContainers: readonly string[];
+}
+
+/**
+ * Waits until an `apps/v1` `Deployment` rollout completes (`observedGeneration >= generation`,
+ * `Available=True`, and `updatedReplicas` + `availableReplicas` match desired `replicas`), or
+ * fails fast on `ProgressDeadlineExceeded` or timeout.
+ */
+export async function waitForDeploymentRollout(
+  client: K8sClient,
+  namespace: string,
+  name: string,
+  options: K8sWaitOptions = {},
+): Promise<void> {
+  const now = options.now ?? Date.now;
+  const sleep = options.sleep ?? realSleep;
+  const timeoutMs = options.timeoutMs ?? DEFAULT_ROLLOUT_TIMEOUT_MS;
+  const intervalMs = options.intervalMs ?? DEFAULT_ROLLOUT_INTERVAL_MS;
+  const startedAt = now();
+
+  for (;;) {
+    const dep = await client.getResource(namespace, {
+      apiVersion: "apps/v1",
+      kind: "Deployment",
+      name,
+    });
+    if (dep !== undefined) {
+      const generation = dep.metadata.generation ?? 1;
+      const spec = (dep.spec ?? {}) as Record<string, unknown>;
+      const status = (dep.status ?? {}) as Record<string, unknown>;
+      const observedGeneration =
+        typeof status.observedGeneration === "number" ? status.observedGeneration : 0;
+      const desired =
+        typeof spec.replicas === "number"
+          ? spec.replicas
+          : typeof status.replicas === "number"
+            ? status.replicas
+            : 1;
+      const updated = typeof status.updatedReplicas === "number" ? status.updatedReplicas : 0;
+      const available = typeof status.availableReplicas === "number" ? status.availableReplicas : 0;
+      const conditions = Array.isArray(status.conditions)
+        ? (status.conditions as Array<Record<string, unknown>>)
+        : [];
+
+      const progressing = conditions.find((c) => c.type === "Progressing");
+      if (progressing?.status === "False" && progressing?.reason === "ProgressDeadlineExceeded") {
+        throw new OpsCrewError(
+          "COMMAND_FAILED",
+          `Deployment "${name}" in namespace "${namespace}" exceeded its progress deadline.`,
+          {
+            hint: `Run \`opscrew status\` and \`opscrew logs\` to inspect failing pods in namespace "${namespace}".`,
+          },
+        );
+      }
+
+      const availableCond = conditions.find((c) => c.type === "Available");
+      const ready =
+        observedGeneration >= generation &&
+        updated >= desired &&
+        available >= desired &&
+        (availableCond === undefined || availableCond.status === "True");
+      if (ready) return;
+    }
+
+    if (now() - startedAt >= timeoutMs) {
+      throw new OpsCrewError(
+        "COMMAND_FAILED",
+        `Deployment "${name}" in namespace "${namespace}" did not become ready within ${durationText(timeoutMs)}.`,
+        {
+          hint: `Run \`opscrew status\` and \`opscrew logs\` to inspect pod readiness in namespace "${namespace}".`,
+        },
+      );
+    }
+
+    await sleep(intervalMs);
+  }
+}
+
+/**
+ * Verifies every secret in `plan.secrets` against the caller's in-memory `secrets` using
+ * `valueKey` (HMAC-SHA-256) before any Kubernetes API mutation.
+ */
+function verifyAndRegisterSecrets(
+  client: K8sClient,
+  plan: K8sPlan,
+  secrets: Readonly<Record<string, Readonly<Record<string, string>>>> | undefined,
+  valueKey: Uint8Array | undefined,
+): void {
+  if (secrets !== undefined) {
+    for (const [secName, entries] of Object.entries(secrets)) {
+      for (const [k, v] of Object.entries(entries)) {
+        client.registerSecret(v, `${secName}.${k}`);
+      }
+    }
+  }
+  if (plan.secrets.length === 0) return;
+
+  if (valueKey === undefined) {
+    throw new OpsCrewError(
+      "INVALID_INPUT",
+      "This Kubernetes plan binds secret value fingerprints, but valueKey was not provided, so OpsCrew changes nothing.",
+      { hint: "Supply the project's local value key to verify secrets against the approved plan." },
+    );
+  }
+
+  for (const planned of plan.secrets) {
+    const provided = secrets?.[planned.name];
+    if (provided === undefined) {
+      throw new OpsCrewError(
+        "INVALID_INPUT",
+        `Secret "${planned.name}" is listed in the approved plan, but its values were not supplied in memory.`,
+        { hint: "Supply the values for every managed Secret before applying the plan." },
+      );
+    }
+    const providedKeys = Object.keys(provided).sort();
+    if (
+      providedKeys.length !== planned.keys.length ||
+      providedKeys.some((k, i) => k !== planned.keys[i])
+    ) {
+      throw new OpsCrewError(
+        "PLAN_HASH_MISMATCH",
+        `Secret "${planned.name}" keys do not match the approved Kubernetes plan, so OpsCrew changes nothing.`,
+        { hint: "Generate a fresh Kubernetes plan with the current secret keys and approve it." },
+      );
+    }
+    const computed = k8sSecretFingerprints(valueKey, provided);
+    for (const key of planned.keys) {
+      if (computed[key] !== planned.valueFingerprints[key]) {
+        throw new OpsCrewError(
+          "PLAN_HASH_MISMATCH",
+          `Secret "${planned.name}" values do not match the fingerprints in the approved Kubernetes plan, so OpsCrew changes nothing.`,
+          {
+            hint: "Generate a fresh Kubernetes plan with the current secret values and approve it.",
+          },
+        );
+      }
+    }
+  }
+}
+
+/**
+ * Executes a hash-approved {@link K8sPlan} against `client`:
+ * 1. Validates `plan` schema and checks `k8sPlanHash(plan) === approvedHash`.
+ * 2. Verifies `clusterServer`, `clusterCaSha256`, and `namespace` match the live client.
+ * 3. Enforces `allowDestroy` + typed confirmation when `prune[]` is non-empty or `action === "destroy"`.
+ * 4. Verifies secret HMAC-SHA-256 fingerprints in memory (zero plaintext in plan or logs).
+ * 5. Re-verifies namespace RBAC (refusing over-privileged credentials) and GitOps absence.
+ * 6. Upserts managed `Secret`s in memory over TLS.
+ * 7. Runs `releaseJob` to completion (stopping with redacted logs on failure BEFORE touching workloads).
+ * 8. For `rollback`, applies minimal image-only `imageReclaimPatches[]` (`force=true`) to reclaim
+ *    `containers[].image` cleanly without overriding any non-image fields.
+ * 9. Applies `plan.manifests[]` via SSA (`fieldManager=opscrew`, `force=false`), failing closed
+ *    on 409 if another manager changed ownership since plan time.
+ * 10. Waits for `Deployment` rollouts and deletes `prune[]` (NEVER deleting the `Namespace`).
+ */
+export async function applyK8s(
+  client: K8sClient,
+  plan: K8sPlan,
+  options: ApplyK8sOptions,
+): Promise<ApplyK8sResult> {
+  const valid = parseK8sPlan(plan);
+  const actualHash = k8sPlanHash(valid);
+
+  // 1. Hash check.
+  if (!isPlanHash(options.approvedHash) || options.approvedHash.toLowerCase() !== actualHash) {
+    throw new OpsCrewError(
+      "PLAN_HASH_MISMATCH",
+      "This Kubernetes plan does not match the approved SHA-256 hash, so OpsCrew changes nothing in the cluster.",
+      { hint: "Inspect the current Kubernetes plan and approve its exact SHA-256 hash." },
+    );
+  }
+
+  // 2. Cluster server & CA pin check.
+  if (valid.clusterServer !== client.clusterServer) {
+    throw new OpsCrewError(
+      "PHASE_PRECONDITION",
+      `Plan targets cluster "${valid.clusterServer}", but the connected client points to "${client.clusterServer}". OpsCrew changes nothing.`,
+      { hint: "Switch to the intended cluster context or generate a fresh plan for this cluster." },
+    );
+  }
+  if (valid.clusterCaSha256 !== client.clusterCaSha256) {
+    throw new OpsCrewError(
+      "PHASE_PRECONDITION",
+      "Cluster CA certificate fingerprint does not match the approved Kubernetes plan, so OpsCrew changes nothing.",
+      {
+        hint: "Verify the cluster CA certificate has not been tampered with, then generate and approve a fresh plan.",
+      },
+    );
+  }
+
+  // 3. Destructive confirmation gate.
+  const hasDestroy = valid.prune.length > 0 || valid.action === "destroy";
+  if (hasDestroy) {
+    const expectedPhrase = options.expectedConfirmPhrase ?? valid.namespace;
+    if (options.allowDestroy !== true) {
+      throw new OpsCrewError(
+        "DESTROY_NOT_APPROVED",
+        `This Kubernetes plan deletes ${valid.prune.length} resource${valid.prune.length === 1 ? "" : "s"} in namespace "${valid.namespace}", but allowDestroy was not granted.`,
+        {
+          hint: `Review the prune/delete list and confirm interactively by typing "${expectedPhrase}".`,
+        },
+      );
+    }
+    if ((options.confirmPhrase ?? "").trim() !== expectedPhrase) {
+      throw new OpsCrewError(
+        "DESTROY_NOT_APPROVED",
+        `Destructive confirmation phrase did not match "${expectedPhrase}", so OpsCrew changes nothing in namespace "${valid.namespace}".`,
+        { hint: `Type "${expectedPhrase}" exactly to approve resource deletion.` },
+      );
+    }
+  }
+
+  // 4. Secret verification & registration.
+  verifyAndRegisterSecrets(client, valid, options.secrets, options.valueKey);
+
+  // 5. Re-verify RBAC and GitOps absence right before mutation.
+  await assertNamespaceRbac(client, valid.namespace, options.requiredRbacRules);
+  await assertNoGitOps(client, valid.namespace);
+
+  // 6. Upsert managed Secrets in memory over TLS (base64 data never logged or returned).
+  const secretsApplied: string[] = [];
+  for (const plannedSecret of valid.secrets) {
+    const plain = options.secrets?.[plannedSecret.name] ?? {};
+    const encodedData: Record<string, string> = {};
+    for (const key of plannedSecret.keys) {
+      encodedData[key] = Buffer.from(plain[key] ?? "", "utf8").toString("base64");
+    }
+    const secretResource: K8sResource = {
+      apiVersion: "v1",
+      kind: "Secret",
+      type: plannedSecret.type,
+      metadata: {
+        name: plannedSecret.name,
+        namespace: valid.namespace,
+        labels: {
+          [OPSCREW_MANAGED_BY_LABEL]: OPSCREW_MANAGED_BY_VALUE,
+          [OPSCREW_APP_LABEL]: valid.app,
+          [OPSCREW_ENV_LABEL]: valid.environment,
+          ...(plannedSecret.labels ?? {}),
+        },
+      },
+      data: encodedData,
+    };
+    await client.applyManifest(valid.namespace, secretResource, {
+      fieldManager: OPSCREW_FIELD_MANAGER,
+      force: true,
+    });
+    secretsApplied.push(plannedSecret.name);
+  }
+
+  // 7. Run release Job to completion BEFORE touching any Deployment or CronJob.
+  let releaseJobCompleted: string | undefined;
+  if (valid.releaseJob !== undefined) {
+    const jobRes = await runReleaseJob(client, valid.namespace, valid.releaseJob, options.wait);
+    releaseJobCompleted = jobRes.jobName;
+  }
+
+  // 8. Rollback only: apply minimal image-only patches with force=true to reclaim containers[].image.
+  const reclaimedImages: K8sResourceRef[] = [];
+  if (valid.action === "rollback" && valid.imageReclaimPatches !== undefined) {
+    for (const patch of valid.imageReclaimPatches) {
+      await client.applyManifest(valid.namespace, patch as unknown as K8sResource, {
+        fieldManager: OPSCREW_FIELD_MANAGER,
+        force: true,
+      });
+      reclaimedImages.push({
+        apiVersion: patch.apiVersion,
+        kind: patch.kind,
+        name: patch.metadata.name,
+      });
+    }
+  }
+
+  // 9. Apply all planned manifests with force=false (fails closed on unexpected 409 conflicts).
+  const applied: K8sResourceRef[] = [];
+  const deploymentsToWait: string[] = [];
+  for (const manifest of valid.manifests) {
+    const ref: K8sResourceRef = {
+      apiVersion: manifest.apiVersion,
+      kind: manifest.kind,
+      name: manifest.metadata.name,
+    };
+    try {
+      await client.applyManifest(valid.namespace, manifest, {
+        fieldManager: OPSCREW_FIELD_MANAGER,
+        force: false,
+      });
+    } catch (error) {
+      if (error instanceof K8sApiError && error.status === 409) {
+        throw new OpsCrewError(
+          "PHASE_PRECONDITION",
+          `SSA field-manager conflict while applying ${ref.kind}/${ref.name} in namespace "${valid.namespace}": another manager (such as ${OPSCREW_CI_FIELD_MANAGER} or a manual edit) changed field ownership after the plan was created.`,
+          {
+            hint: "Run a fresh Kubernetes plan so OpsCrew can reconcile current field ownership and approve the new hash.",
+            cause: error,
+          },
+        );
+      }
+      throw error;
+    }
+    applied.push(ref);
+    if (manifest.apiVersion === "apps/v1" && manifest.kind === "Deployment") {
+      deploymentsToWait.push(manifest.metadata.name);
+    }
+  }
+
+  // 10. Wait for Deployment rollouts.
+  for (const depName of deploymentsToWait) {
+    await waitForDeploymentRollout(client, valid.namespace, depName, options.wait);
+  }
+
+  // 11. Prune / delete listed resources (NEVER deleting Namespace).
+  const pruned: K8sResourceRef[] = [];
+  for (const ref of valid.prune) {
+    if (ref.kind === "Namespace") {
+      throw new OpsCrewError("PHASE_PRECONDITION", "Refusing to delete a Namespace resource.");
+    }
+    const outcome = await client.deleteResource(valid.namespace, ref);
+    if (outcome === "deleted") {
+      pruned.push(ref);
+    }
+  }
+
+  return {
+    planHash: actualHash,
+    action: valid.action,
+    namespace: valid.namespace,
+    secretsApplied,
+    ...(releaseJobCompleted !== undefined && { releaseJobCompleted }),
+    reclaimedImages,
+    applied,
+    pruned,
+  };
+}
+
+/**
+ * CI-only image digest update: re-checks namespace RBAC and GitOps absence, then sends a minimal
+ * SSA patch with `fieldManager=opscrew-ci&force=true` updating ONLY `containers[].image`.
+ *
+ * Cleanly takes ownership of `containers[].image` from `opscrew` with no 409 while leaving all
+ * `opscrew`-owned fields (probes, `resources`, `securityContext`, `envFrom`,
+ * `opscrew.dev/secret-hash`) untouched (ADR 0046, `FR-11110`).
+ */
+export async function applyCiImageUpdate(
+  client: K8sClient,
+  input: CiImageUpdateInput,
+): Promise<CiImageUpdateResult> {
+  await assertNamespaceRbac(client, input.namespace, input.requiredRbacRules);
+  await assertNoGitOps(client, input.namespace);
+
+  const patch = buildImageOnlyPatch(
+    {
+      apiVersion: input.target.apiVersion,
+      kind: input.target.kind,
+      metadata: { name: input.target.name, namespace: input.namespace },
+    },
+    input.containers,
+  );
+
+  await client.applyManifest(input.namespace, patch as unknown as K8sResource, {
+    fieldManager: OPSCREW_CI_FIELD_MANAGER,
+    force: true,
+  });
+
+  if (input.target.apiVersion === "apps/v1" && input.target.kind === "Deployment") {
+    await waitForDeploymentRollout(client, input.namespace, input.target.name, input.wait);
+  }
+
+  return {
+    ref: {
+      apiVersion: input.target.apiVersion,
+      kind: input.target.kind,
+      name: input.target.name,
+    },
+    updatedContainers: input.containers.map((c) => c.name),
+  };
+}
