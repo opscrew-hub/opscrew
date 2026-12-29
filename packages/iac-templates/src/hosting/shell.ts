@@ -80,7 +80,7 @@ export function healthCheck(url: string, php: boolean | string): string {
     "  for ((try = 1; try <= 28; try++)); do",
     '    if [ "$try" -gt 1 ]; then sleep 5; fi',
     `    if answer=$(curl -sS -o /dev/null -D - --max-time 30 ${url} 2>&1); then`,
-    "      code=$(printf '%s\\n' \"$answer\" | head -n 1 | cut -d ' ' -f 2)",
+    "      code=$(printf '%s\\n' \"$answer\" | sed -n '1s/^[^ ]* \\([^ ]*\\).*/\\1/p')",
     '      served=$(header_of "$answer" X-OpsCrew-Release)',
     '      CHECK_SAID="it answered $code with release ${served:-none}"',
     '      if [[ $code =~ ^[23][0-9][0-9]$ ]] && [ "$served" = "$1" ]; then',

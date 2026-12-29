@@ -28,11 +28,14 @@ describe.skipIf(!runs)("the hosting agent's files", { timeout: 180_000 }, () => 
   it("are all writable by the account's user after two releases, so a panel can remove them", () => {
     const a = new Account();
     accounts.push(a);
-    expect(a.run().status).toBe(0);
+    const first = a.run();
+    expect(first.status, first.output).toBe(0);
     a.publish(laravelRelease("one"), { run: 101 });
-    expect(a.run().status).toBe(0);
+    const second = a.run();
+    expect(second.status, second.output).toBe(0);
     a.publish(laravelRelease("two"), { run: 102 });
-    expect(a.run().status).toBe(0);
+    const third = a.run();
+    expect(third.status, third.output).toBe(0);
     expect(a.keyValues("state/status")).toMatchObject({ running: "102-1" });
     const found = spawnSync("find", [a.dir, "!", "-perm", "-u+w"], { encoding: "utf8" });
     expect(found.status, found.stderr).toBe(0);
