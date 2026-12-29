@@ -1,11 +1,13 @@
 import type { PlannedResourceJson } from "@opscrew/contracts";
 import { describe, expect, it } from "vitest";
 import { definition } from "./definition";
+import { linodeServerPool } from "./pool";
 
 describe("linode provider definition", () => {
   it("exposes contract v1 metadata, vendored module files, and SecOps rules/attachment/backup checks", () => {
     expect(definition.contractVersion).toBe(1);
     expect(definition.id).toBe("linode");
+    expect(definition.serverPool).toBe(linodeServerPool);
     expect(definition.offering.currency).toBe("USD");
     expect(definition.offering.defaultImage).toBe("linode/ubuntu24.04");
     expect(definition.terraform.connectorFirewall).toBe(false);
