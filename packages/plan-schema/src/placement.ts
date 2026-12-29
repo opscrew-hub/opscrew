@@ -19,6 +19,21 @@ import type { MonitoringSettings } from "./plan";
 import { checkStorageServer, type StorageServerFields } from "./storage-server";
 import { type StorageVolume, storageVolumesOf } from "./storage-volumes";
 
+/**
+ * True when `plan` targets Docker Swarm and `scaling` contains ONLY `swarmAutoscale`
+ * (no Compose/multi-VPS `autoscale`, `workerAutoscale`, `pool`, `crashLoopRollback`, or `canary`).
+ */
+export function isSwarmAutoscaleOnly(plan: {
+  readonly target: { readonly provider?: string; readonly swarm?: unknown };
+  readonly scaling?: unknown;
+}): boolean {
+  if (plan.target.swarm !== true) return false;
+  if (typeof plan.scaling !== "object" || plan.scaling === null) return false;
+  const obj = plan.scaling as Record<string, unknown>;
+  if (obj.swarmAutoscale === undefined) return false;
+  return Object.entries(obj).every(([k, v]) => k === "swarmAutoscale" || v === undefined);
+}
+
 /** A device's name on an app's network (`network.devices[].name`). */
 export const DeviceNameSchema = z
   .string()
@@ -741,13 +756,7 @@ export function checkPlacement(plan: PlacementFields, ctx: z.RefinementCtx): voi
   }
 
   if (plan.scaling !== undefined) {
-    const onSwarm = "swarm" in plan.target && plan.target.swarm === true;
-    const scalingObj = plan.scaling as Record<string, unknown>;
-    const swarmAutoscaleOnly =
-      onSwarm &&
-      scalingObj.swarmAutoscale !== undefined &&
-      Object.entries(scalingObj).every(([k, v]) => k === "swarmAutoscale" || v === undefined);
-    if (nonVps && !swarmAutoscaleOnly) {
+    if (nonVps && !isSwarmAutoscaleOnly(plan)) {
       issue(
         ["scaling"],
         `is refused with ${nonVpsTarget}: scaling across servers runs on ${vpsChoice}; remove scaling, or choose such a target`,

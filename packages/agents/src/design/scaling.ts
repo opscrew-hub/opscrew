@@ -3,13 +3,13 @@ import {
   AUTOSCALE_V1_NO_SAVINGS_NOTICE,
   autoscaleCredentialDisclosure,
   crashLoopCredentialDisclosure,
-  swarmAutoscaleDisclosure,
 } from "@opscrew/connector-ssh-host";
 import { CLOUD_PROVIDER_DECLARATIONS } from "@opscrew/contracts";
 import { listText, OpsCrewError } from "@opscrew/core";
 import {
   KAMAL_PROXY_MEMORY_MB,
   managedLoadBalancerCost,
+  swarmAutoscaleDisclosure,
   usesProviderBalancerGate,
 } from "@opscrew/iac-templates";
 import {

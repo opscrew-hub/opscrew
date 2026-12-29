@@ -1582,6 +1582,8 @@ describe("non-Caddy web servers on Swarm (T11314, FR-11319)", () => {
     expect(ownDoc.services.jobs?.deploy).toMatchObject({
       replicas: "${OPSCREW_WORKER_JOBS_REPLICAS}",
     });
+    // L1: internal overlay is attachable when worker backlog probes exist
+    expect(ownDoc.networks.internal).toMatchObject({ internal: true, attachable: true });
 
     const portainerPlan = DeployPlanSchema.parse({
       ...withWorker,
@@ -1599,5 +1601,6 @@ describe("non-Caddy web servers on Swarm (T11314, FR-11319)", () => {
     const portainerDoc = parse(portainerRendered.stack.content) as SwarmDoc;
     expect(portainerDoc.services.app?.deploy).toMatchObject({ replicas: 2 });
     expect(portainerDoc.services.jobs?.deploy).toMatchObject({ replicas: 1 });
+    expect(portainerDoc.networks.internal).toMatchObject({ internal: true, attachable: true });
   });
 });

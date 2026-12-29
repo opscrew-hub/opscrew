@@ -1011,9 +1011,10 @@ full Swarm setup guide.
 - **Web and worker scaling on existing nodes (`billing: "kept"`):** scales `app` replicas on
   sustained `cpu_percent` / `memory_percent` triggers and/or named `processes.workers` replicas on
   queue backlog commands (`--read-only --cap-drop ALL --network <stack>_internal`, 5–30 s timeout,
-  64-byte stdout cap, raw output never logged). Multi-node Swarms deploy a read-only
+  64-byte stdout cap, raw output never logged). Multi-node Swarms deploy a `GET`-only
   `deploy.mode: global` (`node.platform.os == linux`) metrics collector on an `internal: true`
-  overlay network; single-node Swarms read local manager stats directly.
+  overlay network (mounting `/var/run/docker.sock` on every Linux node); single-node Swarms read
+  local manager stats directly.
 - **No external credentials and strict replicas-only updates:** the scale-gate holds no Portainer,
   cloud, GitHub, or registry token. On Own Swarm it installs as a local systemd unit
   (`opscrew-swarm-autoscale@<app>`) with a root-owned recipe and SHA-256 drop-in; on Portainer Swarm
@@ -1033,8 +1034,10 @@ full Swarm setup guide.
 > own Swarm) or a separate static non-Git Portainer stack `opscrew-<app>-scaler` (on Portainer
 > Swarm). It holds no Portainer, cloud, GitHub, or registry credential, checks its hashed recipe on
 > every run, and changes only the replica counts of `opscrew-<app>`'s allowlisted services within
-> `[min, max]`. Because Docker Swarm has no per-service access control, the scale-gate uses the
-> manager's Docker socket (`/var/run/docker.sock`); anyone with root on the Swarm manager, in its
+> `[min, max]`. Because Docker Swarm has no per-service access control, the scale-gate mounts the
+> manager's Docker socket (`/var/run/docker.sock`), and on multi-node Swarms the global
+> `metrics-collector` also mounts `/var/run/docker.sock` on every Linux node (bind-mounting a Unix
+> socket `read_only` does not restrict Docker API writes); anyone with root on a Swarm node, in its
 > `docker` group, or with Portainer administrator access can exceed the recipe's limits or reach
 > other stacks on the Swarm. With worker queue triggers, whoever can change the app's image can
 > change what the backlog command prints, and so when it scales, but never past the approved counts.

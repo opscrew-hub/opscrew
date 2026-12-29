@@ -19,6 +19,7 @@
  *   cleanly while preserving `actions.log`.
  */
 import type { RemoteExec } from "@opscrew/contracts";
+import { SWARM_GATE_SCRIPT, SWARM_GATE_SHA256 } from "@opscrew/controllers";
 import { canonicalJson, isPlanHash, OpsCrewError, sha256Hex } from "@opscrew/core";
 import { APPS_DIR } from "./constants";
 import { shellQuote } from "./shell";
@@ -32,6 +33,9 @@ export const SWARM_AUTOSCALE_RECIPE_DIR = "/etc/opscrew/swarm-autoscale";
 
 /** Root-owned optional forced-command helper path on the Own Swarm manager. */
 export const SWARM_AUTOSCALE_HELPER_PATH = "/usr/local/libexec/opscrew-swarm-scale";
+
+/** Root-owned bundled Swarm scale-gate runtime script on the Own Swarm manager. */
+export const SWARM_AUTOSCALE_GATE_SCRIPT_PATH = "/usr/local/libexec/opscrew-swarm-gate.mjs";
 
 /** Systemd template unit names for the Own Swarm autoscaler. */
 export const SWARM_AUTOSCALE_SERVICE_UNIT = "opscrew-swarm-autoscale@.service";
@@ -50,22 +54,6 @@ const SWARM_GUARD = (clusterId: string, dataNodeId: string) =>
     "  exit 3",
     "fi",
   ].join("\n");
-
-/** Mandatory ADR 0042 Swarm amendment point 7 disclosure text for Own Swarm or Portainer Swarm. */
-export function swarmAutoscaleDisclosure(app: string, target: "own" | "portainer"): string {
-  const where =
-    target === "own"
-      ? `a local systemd service (\`opscrew-swarm-autoscale@${app}\`)`
-      : `a separate static non-Git Portainer stack \`opscrew-${app}-scaler\``;
-  return (
-    `The Swarm autoscaler runs on your Swarm manager (\`dataNodeId\`) as ${where}. ` +
-    `It holds no Portainer, cloud, GitHub, or registry credential, checks its hashed recipe on every run, ` +
-    `and changes only the replica counts of \`opscrew-${app}\`'s allowlisted services within \`[min, max]\`. ` +
-    `Because Docker Swarm has no per-service access control, the scale-gate uses the manager's Docker socket (\`/var/run/docker.sock\`); ` +
-    `anyone with root on the Swarm manager, in its \`docker\` group, or with Portainer administrator access can exceed the recipe's limits or reach other stacks on the Swarm. ` +
-    `With worker queue triggers, whoever can change the app's image can change what the backlog command prints, and so when it scales, but never past the approved counts.`
-  );
-}
 
 /** Instance service name for `app`: `opscrew-swarm-autoscale@<app>.service`. */
 export function swarmAutoscaleServiceName(app: string): string {
@@ -118,7 +106,7 @@ export function renderOwnSwarmAutoscaleServiceUnit(): string {
     "NoNewPrivileges=true",
     "PrivateTmp=true",
     "ProtectSystem=strict",
-    `ReadWritePaths=${APPS_DIR}/%i/.controllers`,
+    `ReadWritePaths=${APPS_DIR}/%i /var/run/docker.sock`,
     "",
   ].join("\n");
 }
@@ -177,7 +165,8 @@ export function renderOwnSwarmAutoscaleHelperScript(): string {
     "  exit 4",
     "fi",
     `LOCK="${APPS_DIR}/$APP/.swarm.lock"`,
-    'exec flock -n "$LOCK" /bin/true',
+    `STATE_DIR="${APPS_DIR}/$APP/.controllers"`,
+    `exec flock -n "$LOCK" env OPSCREW_STACK_NAME="opscrew-$APP" OPSCREW_RECIPE_PATH="$RECIPE" OPSCREW_RECIPE_SHA256="$EXPECTED" OPSCREW_STATE_DIR="$STATE_DIR" OPSCREW_METRICS_MODE="local" node ${SWARM_AUTOSCALE_GATE_SCRIPT_PATH} --once`,
     "",
   ].join("\n");
 }
@@ -202,15 +191,15 @@ export async function inspectSwarmAutoscaleHost(
   assertSafeName(app, APP_RE, "app");
   const recipePath = swarmAutoscaleRecipePath(app);
   const dropInPath = swarmAutoscaleDropInPath(app);
-  const timerUnitPath = `/etc/systemd/system/${SWARM_AUTOSCALE_TIMER_UNIT}`;
+  const timerName = swarmAutoscaleTimerName(app);
   const script = [
     'echo "---SWARM---"',
     "docker info --format '{{.Swarm.LocalNodeState}} {{.Swarm.ControlAvailable}} {{if .Swarm.Cluster}}{{.Swarm.Cluster.ID}}{{end}} {{.Swarm.NodeID}}' 2>/dev/null || true",
     'echo "---FILES---"',
     `if [ -r ${shellQuote(recipePath)} ]; then sha256sum ${shellQuote(recipePath)} | awk '{print "RECIPE_SHA=" $1}'; else echo "RECIPE_SHA="; fi`,
     `[ -f ${shellQuote(dropInPath)} ] && echo "DROPIN=1" || echo "DROPIN=0"`,
-    `[ -f ${shellQuote(timerUnitPath)} ] && echo "TIMER=1" || echo "TIMER=0"`,
-    `[ -f ${shellQuote(SWARM_AUTOSCALE_HELPER_PATH)} ] && echo "HELPER=1" || echo "HELPER=0"`,
+    `if systemctl is-enabled --quiet ${shellQuote(timerName)} 2>/dev/null || systemctl is-active --quiet ${shellQuote(timerName)} 2>/dev/null; then echo "TIMER=1"; else echo "TIMER=0"; fi`,
+    `[ -f ${shellQuote(SWARM_AUTOSCALE_HELPER_PATH)} ] && [ -f ${shellQuote(SWARM_AUTOSCALE_GATE_SCRIPT_PATH)} ] && echo "HELPER=1" || echo "HELPER=0"`,
   ].join("\n");
   const res = await remote.run(script, { timeoutMs: 20_000 });
   if (res.exitCode !== 0) {
@@ -263,6 +252,7 @@ export interface SwarmAutoscaleHostPlan {
   readonly serviceUnitSha256?: string;
   readonly timerUnitSha256?: string;
   readonly helperSha256?: string;
+  readonly gateScriptSha256?: string;
   readonly forcedCommandKeySha256?: string;
   readonly intervalSeconds?: number;
 }
@@ -312,6 +302,7 @@ export function planSwarmAutoscaleInstall(
     readonly serviceUnit: string;
     readonly timerUnit: string;
     readonly helperScript: string;
+    readonly gateScript: string;
     readonly forcedCommandKeyLine?: string;
   };
 } {
@@ -345,6 +336,7 @@ export function planSwarmAutoscaleInstall(
     serviceUnitSha256: sha256Hex(serviceUnit),
     timerUnitSha256: sha256Hex(timerUnit),
     helperSha256: sha256Hex(helperScript),
+    gateScriptSha256: SWARM_GATE_SHA256,
     ...(forcedCommandKeyLine === undefined
       ? {}
       : { forcedCommandKeySha256: sha256Hex(forcedCommandKeyLine) }),
@@ -359,6 +351,7 @@ export function planSwarmAutoscaleInstall(
       serviceUnit,
       timerUnit,
       helperScript,
+      gateScript: SWARM_GATE_SCRIPT,
       ...(forcedCommandKeyLine === undefined ? {} : { forcedCommandKeyLine }),
     },
   };
@@ -405,6 +398,7 @@ export async function applySwarmAutoscalePlan(
       readonly serviceUnit: string;
       readonly timerUnit: string;
       readonly helperScript: string;
+      readonly gateScript: string;
       readonly forcedCommandKeyLine?: string;
     };
   },
@@ -472,6 +466,7 @@ export async function applySwarmAutoscalePlan(
     sha256Hex(files.serviceUnit) !== plan.serviceUnitSha256 ||
     sha256Hex(files.timerUnit) !== plan.timerUnitSha256 ||
     sha256Hex(files.helperScript) !== plan.helperSha256 ||
+    sha256Hex(files.gateScript) !== plan.gateScriptSha256 ||
     (plan.forcedCommandKeySha256 !== undefined &&
       (files.forcedCommandKeyLine === undefined ||
         sha256Hex(files.forcedCommandKeyLine) !== plan.forcedCommandKeySha256))
@@ -496,6 +491,8 @@ export async function applySwarmAutoscalePlan(
     `printf '%s' ${shellQuote(b64(files.timerUnit))} | base64 -d | sudo tee ${shellQuote(`/etc/systemd/system/${SWARM_AUTOSCALE_TIMER_UNIT}`)} >/dev/null`,
     `printf '%s' ${shellQuote(b64(files.helperScript))} | base64 -d | sudo tee ${shellQuote(SWARM_AUTOSCALE_HELPER_PATH)} >/dev/null`,
     `sudo chown root:root ${shellQuote(SWARM_AUTOSCALE_HELPER_PATH)} && sudo chmod 0755 ${shellQuote(SWARM_AUTOSCALE_HELPER_PATH)}`,
+    `printf '%s' ${shellQuote(b64(files.gateScript))} | base64 -d | sudo tee ${shellQuote(SWARM_AUTOSCALE_GATE_SCRIPT_PATH)} >/dev/null`,
+    `sudo chown root:root ${shellQuote(SWARM_AUTOSCALE_GATE_SCRIPT_PATH)} && sudo chmod 0644 ${shellQuote(SWARM_AUTOSCALE_GATE_SCRIPT_PATH)}`,
     ...(files.forcedCommandKeyLine === undefined
       ? []
       : [

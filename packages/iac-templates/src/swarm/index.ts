@@ -73,6 +73,7 @@ export {
   SWARM_SCALER_STACK_SUFFIX,
   SWARM_SCALER_STATE_VOLUME,
   type SwarmScalerRecipePricing,
+  swarmAutoscaleDisclosure,
   swarmBacklogDockerArgs,
   swarmScalerStackName,
 } from "./scaler";

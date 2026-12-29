@@ -72,6 +72,7 @@ export {
 } from "./decision";
 export { CONTROLLER_DECISION_SCRIPT, CONTROLLER_DECISION_SHA256 } from "./generated/bundle";
 export { POOL_SCRIPT, POOL_SHA256 } from "./generated/pool-bundle";
+export { SWARM_GATE_SCRIPT, SWARM_GATE_SHA256 } from "./generated/swarm-gate-bundle";
 export { CONTROLLER_DECISION_VERSION } from "./generated/version";
 export {
   bootIdOf,

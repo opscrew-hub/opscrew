@@ -13,7 +13,8 @@
     "typecheck": "tsc --noEmit -p tsconfig.json",
     "test": "vitest run --passWithNoTests",
     "gen:bundle": "tsx scripts/gen-bundle.ts",
-    "gen:pool-bundle": "tsx scripts/gen-pool-bundle.ts"
+    "gen:pool-bundle": "tsx scripts/gen-pool-bundle.ts",
+    "gen:swarm-gate-bundle": "tsx scripts/gen-swarm-gate-bundle.ts"
   },
   "dependencies": {
     "@opscrew/contracts": "workspace:*",

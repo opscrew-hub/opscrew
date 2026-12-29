@@ -1410,7 +1410,11 @@ export function renderSwarmStack(
   });
   const networks: Record<string, Record<string, unknown>> = {
     edge: overlay(),
-    internal: { ...overlay(), internal: true },
+    internal: {
+      ...overlay(),
+      internal: true,
+      ...((plan.scaling?.swarmAutoscale?.workers?.length ?? 0) > 0 ? { attachable: true } : {}),
+    },
     ...(services.stamp === undefined ? {} : { [STATUS_NETWORK]: { ...overlay(), internal: true } }),
   };
 

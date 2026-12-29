@@ -9,10 +9,12 @@
  * - `scale-gate` is pinned to `node.id == <dataNodeId>` AND `node.role == manager`, runs
  *   `read_only: true`, `cap_drop: ["ALL"]`, publishes zero ports, attaches to `internal: true`
  *   overlay `scaler_internal`, and mounts its immutable content-hashed Swarm `config` recipe.
- * - Multi-node Swarms (`nodeCount > 1`) render a read-only `deploy.mode: global`
+ * - Multi-node Swarms (`nodeCount > 1`) render a `GET`-only `deploy.mode: global`
  *   (`node.platform.os == linux`, no `replicas`, no `network_mode: host`, no published ports)
  *   `metrics-collector` on `scaler_internal`, filtered strictly to
- *   `com.docker.stack.namespace == opscrew-<app>`.
+ *   `com.docker.stack.namespace == opscrew-<app>`. Note: `metrics-collector` bind-mounts
+ *   `/var/run/docker.sock` on every Linux node (and `read_only: true` on a Unix socket does not
+ *   restrict Docker API writes), which is explicitly disclosed in {@link swarmAutoscaleDisclosure}.
  * - Single-node Swarms (`nodeCount === 1`) omit `metrics-collector` and read local manager stats
  *   directly (`OPSCREW_METRICS_MODE=local`).
  * - Worker backlog commands execute in `--read-only --cap-drop ALL --network <stack>_internal`
@@ -55,6 +57,29 @@ const NODE_ID_RE = /^[a-z0-9]{25}$/;
 /** Static scaler stack name for `app`: `opscrew-<app>-scaler`. */
 export function swarmScalerStackName(app: string): string {
   return `opscrew-${app}${SWARM_SCALER_STACK_SUFFIX}`;
+}
+
+/**
+ * Mandatory ADR 0042 Swarm amendment point 7 disclosure text for Own Swarm or Portainer Swarm.
+ * Explicitly discloses manager `/var/run/docker.sock` access and multi-node global
+ * `metrics-collector` worker-node `/var/run/docker.sock` access (bind-mounting a Unix socket
+ * `read_only` does not restrict Docker API writes).
+ */
+export function swarmAutoscaleDisclosure(app: string, target: "own" | "portainer"): string {
+  const where =
+    target === "own"
+      ? `a local systemd service (\`opscrew-swarm-autoscale@${app}\`)`
+      : `a separate static non-Git Portainer stack \`opscrew-${app}-scaler\``;
+  return (
+    `The Swarm autoscaler runs on your Swarm manager (\`dataNodeId\`) as ${where}. ` +
+    `It holds no Portainer, cloud, GitHub, or registry credential, checks its hashed recipe on every run, ` +
+    `and changes only the replica counts of \`opscrew-${app}\`'s allowlisted services within \`[min, max]\`. ` +
+    `Because Docker Swarm has no per-service access control, the scale-gate mounts the manager's Docker socket (\`/var/run/docker.sock\`), ` +
+    `and on multi-node Swarms the global \`metrics-collector\` also mounts \`/var/run/docker.sock\` on every Linux node ` +
+    `(bind-mounting a Unix socket \`read_only\` does not restrict Docker API writes); ` +
+    `anyone with root on a Swarm node, in its \`docker\` group, or with Portainer administrator access can exceed the recipe's limits or reach other stacks on the Swarm. ` +
+    `With worker queue triggers, whoever can change the app's image can change what the backlog command prints, and so when it scales, but never past the approved counts.`
+  );
 }
 
 /** Kept-cluster monthly pricing written into the hashed Swarm autoscaler recipe. */
@@ -152,14 +177,14 @@ export function swarmBacklogDockerArgs(options: {
 }
 
 /**
- * Renders the minimal read-only Node.js metrics collector script run as a `deploy.mode: global`
+ * Renders the minimal `GET`-only Node.js metrics collector script run as a `deploy.mode: global`
  * service on multi-node Swarms. Exposes `GET /metrics` on the internal overlay network, querying
  * ONLY containers whose `com.docker.stack.namespace` equals `stackName`. Zero write calls.
  */
 export function renderSwarmMetricsCollectorScript(stackName: string): string {
   return [
-    "// OpsCrew read-only Swarm metrics collector (Feature 113, ADR 0042 Swarm amendment).",
-    "// Read-only: lists and reads stats ONLY for containers in com.docker.stack.namespace.",
+    "// OpsCrew GET-only Swarm metrics collector (Feature 113, ADR 0042 Swarm amendment).",
+    "// Queries ONLY containers in com.docker.stack.namespace via GET /containers/json and /stats.",
     'import http from "node:http";',
     `const STACK = ${JSON.stringify(stackName)};`,
     `const PORT = Number(process.env.OPSCREW_COLLECTOR_PORT || ${SWARM_METRICS_COLLECTOR_PORT});`,
@@ -227,6 +252,8 @@ export interface RenderSwarmScalerStackOptions {
   readonly nodeCount: number;
   /** Kept-cluster monthly pricing written into the hashed recipe. */
   readonly pricing: SwarmScalerRecipePricing;
+  /** Bundled Swarm scale-gate ESM runtime script (`SWARM_GATE_SCRIPT` from `@opscrew/controllers`). */
+  readonly gateScript: string;
   /** Optional tick interval in seconds (default 60). */
   readonly intervalSeconds?: number;
 }
@@ -244,8 +271,9 @@ export interface RenderedSwarmScalerStack {
 
 /**
  * Renders the static (non-Git, non-webhook) Docker Swarm stack `opscrew-<app>-scaler` containing
- * the manager-pinned read-only `scale-gate` and — on multi-node Swarms (`nodeCount > 1`) — the
- * read-only `deploy.mode: global` `metrics-collector` on an `internal: true` overlay network.
+ * the manager-pinned `scale-gate` (running the bundled gate script in `--loop` mode) and — on
+ * multi-node Swarms (`nodeCount > 1`) — the `GET`-only `deploy.mode: global` `metrics-collector`
+ * on an `internal: true` overlay network.
  */
 export function renderSwarmScalerStack(
   plan: DeployPlan,
@@ -264,6 +292,9 @@ export function renderSwarmScalerStack(
       `Swarm nodeCount must be a positive integer (got ${options.nodeCount}).`,
     );
   }
+  if (options.gateScript.trim().length === 0) {
+    throw new OpsCrewError("INVALID_INPUT", "Swarm scaler stack requires the bundled gateScript.");
+  }
 
   const recipe = renderSwarmScalerRecipe(plan, options.pricing);
   const stackName = swarmScalerStackName(plan.app.name);
@@ -272,6 +303,8 @@ export function renderSwarmScalerStack(
   const intervalSeconds = options.intervalSeconds ?? 60;
 
   const recipeConfigName = `${stackName}-recipe-${recipe.recipeSha256.slice(0, 12)}`;
+  const gateScriptSha = sha256Hex(options.gateScript);
+  const gateConfigName = `${stackName}-gate-${gateScriptSha.slice(0, 12)}`;
   const configs: SwarmConfig[] = [
     {
       name: recipeConfigName,
@@ -279,9 +312,16 @@ export function renderSwarmScalerStack(
       content: recipe.recipeJson,
       sha256: recipe.recipeSha256,
     },
+    {
+      name: gateConfigName,
+      path: `opscrew/swarm-scaler/${plan.app.name}-gate.mjs`,
+      content: options.gateScript,
+      sha256: gateScriptSha,
+    },
   ];
   const composeConfigs: Record<string, Record<string, unknown>> = {
     [recipeConfigName]: { external: true },
+    [gateConfigName]: { external: true },
   };
 
   const scaleGateEnv: Record<string, string> = {
@@ -303,6 +343,7 @@ export function renderSwarmScalerStack(
   const services: Record<string, Record<string, unknown>> = {
     [SWARM_SCALER_SERVICE]: {
       image: IMAGES.nodeAlpine.ref,
+      command: ["node", "/run/opscrew/swarm-gate.mjs", "--loop"],
       read_only: true,
       cap_drop: ["ALL"],
       networks: [SWARM_SCALER_INTERNAL_NETWORK],
@@ -311,6 +352,11 @@ export function renderSwarmScalerStack(
         {
           source: recipeConfigName,
           target: "/run/opscrew/recipe.json",
+          mode: 0o444,
+        },
+        {
+          source: gateConfigName,
+          target: "/run/opscrew/swarm-gate.mjs",
           mode: 0o444,
         },
       ],
@@ -342,7 +388,7 @@ export function renderSwarmScalerStack(
           order: "stop-first",
         },
         restart_policy: {
-          condition: "on-failure",
+          condition: "any",
           delay: "10s",
         },
         resources: {

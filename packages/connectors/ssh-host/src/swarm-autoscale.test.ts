@@ -6,8 +6,8 @@ import {
   inspectSwarmAutoscaleHost,
   planSwarmAutoscaleInstall,
   planSwarmAutoscaleRemove,
+  SWARM_AUTOSCALE_GATE_SCRIPT_PATH,
   SWARM_AUTOSCALE_HELPER_PATH,
-  swarmAutoscaleDisclosure,
   swarmAutoscaleDropInPath,
   swarmAutoscaleKeyLine,
   swarmAutoscalePlanHash,
@@ -85,7 +85,9 @@ describe("Own Swarm autoscaler host-plan adapter (T11322)", () => {
       `restrict,command="${SWARM_AUTOSCALE_HELPER_PATH} shop"`,
     );
     expect(swarmAutoscaleKeyLine(TEST_SSH_PUBKEY, "shop")).toBe(files.forcedCommandKeyLine);
-    expect(swarmAutoscaleDisclosure("shop", "own")).toContain("/var/run/docker.sock");
+    expect(files.helperScript).toContain(`node ${SWARM_AUTOSCALE_GATE_SCRIPT_PATH} --once`);
+    expect(files.helperScript).not.toContain("/bin/true");
+    expect(files.gateScript.length).toBeGreaterThan(100);
 
     const { remote, commands } = fakeRemote(() => ({ exitCode: 0, stdout: "" }));
 
@@ -132,6 +134,7 @@ describe("Own Swarm autoscaler host-plan adapter (T11322)", () => {
     expect(script).toContain(DATA_NODE_ID);
     expect(script).toContain(swarmAutoscaleRecipePath("shop"));
     expect(script).toContain(swarmAutoscaleDropInPath("shop"));
+    expect(script).toContain(SWARM_AUTOSCALE_GATE_SCRIPT_PATH);
     expect(script).toContain(`systemctl enable --now '${swarmAutoscaleTimerName("shop")}'`);
     expect(script).toContain("opscrew-swarm-scale:shop");
   });
@@ -157,8 +160,8 @@ describe("Own Swarm autoscaler host-plan adapter (T11322)", () => {
     expect(script).toContain("systemctl daemon-reload");
   });
 
-  it("inspects Swarm manager autoscaler facts and reads live service replica counts", async () => {
-    const { remote } = fakeRemote((cmd) => {
+  it("inspects Swarm manager per-app timer facts, reads live replicas under lock, and fails closed on error (L3)", async () => {
+    const { remote, commands } = fakeRemote((cmd) => {
       if (cmd.includes("---SWARM---")) {
         return {
           exitCode: 0,
@@ -180,6 +183,9 @@ describe("Own Swarm autoscaler host-plan adapter (T11322)", () => {
     });
 
     const facts = await inspectSwarmAutoscaleHost(remote, "shop");
+    expect(commands[0]).toContain(
+      "systemctl is-enabled --quiet 'opscrew-swarm-autoscale@shop.timer'",
+    );
     expect(facts).toEqual({
       active: true,
       controlAvailable: true,
@@ -191,7 +197,19 @@ describe("Own Swarm autoscaler host-plan adapter (T11322)", () => {
       hasHelper: true,
     });
 
-    const replicas = await swarmServiceReplicas(remote, "opscrew-shop");
+    const replicas = await swarmServiceReplicas(remote, "opscrew-shop", { lockApp: "shop" });
     expect(replicas).toEqual({ app: 4, jobs: 2 });
+    expect(commands[1]).toContain("flock -w");
+    expect(commands[1]).toContain(".swarm.lock");
+
+    // Fail closed on error instead of silently returning {}
+    const failing = fakeRemote(() => ({
+      exitCode: 1,
+      stdout: "",
+      stderr: "docker daemon unreachable",
+    }));
+    await expect(swarmServiceReplicas(failing.remote, "opscrew-shop")).rejects.toThrow(
+      /Could not read live Swarm replica counts/,
+    );
   });
 });

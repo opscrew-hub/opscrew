@@ -1,5 +1,13 @@
+import { execFile } from "node:child_process";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import http from "node:http";
+import type { AddressInfo } from "node:net";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { promisify } from "node:util";
 import { sha256Hex } from "@opscrew/core";
 import { describe, expect, it } from "vitest";
+import { SWARM_GATE_SCRIPT, SWARM_GATE_SHA256 } from "./generated/swarm-gate-bundle";
 import {
   applySwarmReplicaChange,
   buildSwarmBacklogContainerSpec,
@@ -498,5 +506,136 @@ describe("swarm-gate: target-enforced scale-gate runtime (T11321)", () => {
       stdout: "",
     });
     expect(timedOut.ok).toBe(false);
+  });
+
+  it("bundled SWARM_GATE_SCRIPT executes a real --once tick against Docker Engine API and appends redacted actions.log (B1)", async () => {
+    expect(sha256Hex(SWARM_GATE_SCRIPT)).toBe(SWARM_GATE_SHA256);
+    const dir = await mkdtemp(join(tmpdir(), "opscrew-swarm-gate-e2e-"));
+    const scriptPath = join(dir, "swarm-gate.mjs");
+    const recipePath = join(dir, "recipe.json");
+    const stateDir = join(dir, "state");
+
+    const fastRecipe: SwarmScalerRecipe = {
+      ...RECIPE,
+      policy: {
+        ...RECIPE.policy,
+        web: {
+          minCopies: 2,
+          maxCopies: 5,
+          cooldownSeconds: 60,
+          triggers: [
+            { metric: "cpu_percent", scaleOutAbove: 70, scaleInBelow: 20, sustainedSeconds: 60 },
+          ],
+          allowScaleInRemoval: true,
+        },
+        workers: undefined,
+      },
+    };
+    const rawFast = JSON.stringify(fastRecipe);
+    const fastHash = sha256Hex(rawFast);
+
+    await writeFile(scriptPath, SWARM_GATE_SCRIPT, "utf8");
+    await writeFile(recipePath, rawFast, "utf8");
+
+    const updates: Array<{ url: string; body: SwarmServiceInspect["Spec"] }> = [];
+    const server = http.createServer(async (req, res) => {
+      const url = req.url ?? "";
+      if (req.method === "GET" && url.startsWith("/containers/json")) {
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(
+          JSON.stringify([
+            {
+              Id: "c1234567890abcdef",
+              Labels: {
+                [SWARM_STACK_NAMESPACE_LABEL]: "opscrew-shop",
+                "com.docker.swarm.service.name": "opscrew-shop_app",
+              },
+            },
+          ]),
+        );
+        return;
+      }
+      if (req.method === "GET" && url.startsWith("/containers/c1234567890abcdef/stats")) {
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(
+          JSON.stringify({
+            cpu_stats: {
+              cpu_usage: { total_usage: 900 },
+              system_cpu_usage: 1000,
+              online_cpus: 1,
+            },
+            precpu_stats: {
+              cpu_usage: { total_usage: 100 },
+              system_cpu_usage: 100,
+            },
+            memory_stats: { usage: 100, limit: 1000 },
+          }),
+        );
+        return;
+      }
+      if (req.method === "GET" && url === "/services/opscrew-shop_app") {
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(JSON.stringify(makeService()));
+        return;
+      }
+      if (req.method === "POST" && url.startsWith("/services/svc-app-1/update?version=42")) {
+        const chunks: Buffer[] = [];
+        for await (const chunk of req) chunks.push(Buffer.from(chunk));
+        updates.push({
+          url,
+          body: JSON.parse(Buffer.concat(chunks).toString("utf8")) as SwarmServiceInspect["Spec"],
+        });
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(JSON.stringify({ Warnings: null }));
+        return;
+      }
+      res.writeHead(404);
+      res.end();
+    });
+
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    try {
+      const port = (server.address() as AddressInfo).port;
+      const execFileAsync = promisify(execFile);
+      const baseEnv = {
+        ...process.env,
+        OPSCREW_DOCKER_SOCKET: `http://127.0.0.1:${port}`,
+        OPSCREW_RECIPE_PATH: recipePath,
+        OPSCREW_RECIPE_SHA256: fastHash,
+        OPSCREW_STATE_DIR: stateDir,
+        OPSCREW_METRICS_MODE: "local",
+      };
+      // Tick 1: starts sustained high-CPU window (does not scale yet)
+      await execFileAsync(process.execPath, [scriptPath, "--once"], {
+        env: { ...baseEnv, OPSCREW_NOW_MS: String(NOW) },
+        timeout: 15_000,
+      });
+      expect(updates).toHaveLength(0);
+
+      // Tick 2: 70s later (> sustainedSeconds 60) -> scales out 2 -> 3
+      await execFileAsync(process.execPath, [scriptPath, "--once"], {
+        env: { ...baseEnv, OPSCREW_NOW_MS: String(NOW + 70_000) },
+        timeout: 15_000,
+      });
+
+      expect(updates).toHaveLength(1);
+      expect(updates[0]?.url).toBe("/services/svc-app-1/update?version=42");
+      expect(updates[0]?.body.Mode?.Replicated?.Replicas).toBe(3);
+
+      const logText = await readFile(join(stateDir, "actions.log"), "utf8");
+      const lines = logText.trim().split(/\r?\n/);
+      expect(lines).toHaveLength(1);
+      const entry = JSON.parse(lines[0] ?? "{}") as SwarmActionLogEntry;
+      expect(entry).toMatchObject({
+        controller: "swarm-autoscale",
+        service: "app",
+        action: "scale-out",
+        fromCopies: 2,
+        targetCopies: 3,
+      });
+    } finally {
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+      await rm(dir, { recursive: true, force: true });
+    }
   });
 });

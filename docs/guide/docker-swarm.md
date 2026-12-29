@@ -334,10 +334,12 @@ on your existing Swarm nodes (`scaling.swarmAutoscale`, `billing: "kept"`):
   backlog command run in a short-lived `--read-only --cap-drop ALL --network <stack>_internal`
   container of the worker's currently running image digest (5–30 s timeout, 64-byte stdout cap;
   raw output is never logged).
-- **Cluster-wide metrics:** on multi-node Swarms (`Swarm.Nodes > 1`), OpsCrew deploys a read-only
+- **Cluster-wide metrics:** on multi-node Swarms (`Swarm.Nodes > 1`), OpsCrew deploys a `GET`-only
   `deploy.mode: global` (`node.platform.os == linux`) metrics collector on an `internal: true`
-  overlay network, filtered strictly to `com.docker.stack.namespace == opscrew-<app>`. Single-node
-  Swarms read local manager container stats directly without a global collector.
+  overlay network, filtered strictly to `com.docker.stack.namespace == opscrew-<app>`. It mounts
+  `/var/run/docker.sock` on every Linux node (bind-mounting a Unix socket `read_only` does not
+  restrict Docker API writes). Single-node Swarms read local manager container stats directly
+  without a global collector.
 - **Target-enforced scale-gate:** on every tick, the scale-gate verifies its recipe SHA-256, takes
   the exclusive lock and on-target lease, writes `lastScaleAtMs` before mutating, inspects
   `GET /services/<stack>_<svc>` (asserting stack namespace, allowlisted service name, replicated
@@ -362,8 +364,10 @@ on your existing Swarm nodes (`scaling.swarmAutoscale`, `billing: "kept"`):
 > own Swarm) or a separate static non-Git Portainer stack `opscrew-<app>-scaler` (on Portainer
 > Swarm). It holds no Portainer, cloud, GitHub, or registry credential, checks its hashed recipe on
 > every run, and changes only the replica counts of `opscrew-<app>`'s allowlisted services within
-> `[min, max]`. Because Docker Swarm has no per-service access control, the scale-gate uses the
-> manager's Docker socket (`/var/run/docker.sock`); anyone with root on the Swarm manager, in its
+> `[min, max]`. Because Docker Swarm has no per-service access control, the scale-gate mounts the
+> manager's Docker socket (`/var/run/docker.sock`), and on multi-node Swarms the global
+> `metrics-collector` also mounts `/var/run/docker.sock` on every Linux node (bind-mounting a Unix
+> socket `read_only` does not restrict Docker API writes); anyone with root on a Swarm node, in its
 > `docker` group, or with Portainer administrator access can exceed the recipe's limits or reach
 > other stacks on the Swarm. With worker queue triggers, whoever can change the app's image can
 > change what the backlog command prints, and so when it scales, but never past the approved counts.

@@ -10,12 +10,14 @@ import {
   SWARM_SCALER_INTERNAL_NETWORK,
   SWARM_SCALER_MANAGED_MARKER,
   SWARM_SCALER_SERVICE,
+  swarmAutoscaleDisclosure,
   swarmBacklogDockerArgs,
   swarmScalerStackName,
 } from "./scaler";
 
 const DATA_NODE_ID = "a1b2c3d4e5f6g7h8i9j0k1l2m";
 const PRICING = { billing: "kept" as const, monthlyTotal: 25, currency: "EUR" as const };
+const FAKE_GATE_SCRIPT = "// bundled swarm-gate test fixture\nconsole.log('tick');\n";
 
 function makeSwarmAutoscalePlan(options: { overlayEncrypted?: true } = {}) {
   return DeployPlanSchema.parse({
@@ -122,12 +124,13 @@ function makeSwarmAutoscalePlan(options: { overlayEncrypted?: true } = {}) {
 }
 
 describe("Swarm scaler stack and global metrics collector (T11321)", () => {
-  it("renders a read-only deploy.mode: global Linux metrics collector on internal: true overlay for multi-node Swarms", () => {
+  it("renders a GET-only deploy.mode: global Linux metrics collector on internal: true overlay for multi-node Swarms and mounts bundled gate script in --loop mode", () => {
     const plan = makeSwarmAutoscalePlan();
     const rendered = renderSwarmScalerStack(plan, {
       dataNodeId: DATA_NODE_ID,
       nodeCount: 3,
       pricing: PRICING,
+      gateScript: FAKE_GATE_SCRIPT,
     });
 
     expect(rendered.stackName).toBe(swarmScalerStackName("shop"));
@@ -151,9 +154,13 @@ describe("Swarm scaler stack and global metrics collector (T11321)", () => {
     const gate = doc.services[SWARM_SCALER_SERVICE];
     expect(gate).toBeDefined();
     if (!gate) throw new Error("expected scale-gate service");
+    expect(gate.command).toEqual(["node", "/run/opscrew/swarm-gate.mjs", "--loop"]);
     expect(gate.read_only).toBe(true);
     expect(gate.cap_drop).toEqual(["ALL"]);
     expect(gate.ports).toBeUndefined();
+    expect(
+      (gate.deploy as { restart_policy: { condition: string } }).restart_policy.condition,
+    ).toBe("any");
     expect((gate.deploy as { placement: { constraints: string[] } }).placement.constraints).toEqual(
       [`node.id == ${DATA_NODE_ID}`, "node.role == manager"],
     );
@@ -178,7 +185,7 @@ describe("Swarm scaler stack and global metrics collector (T11321)", () => {
     expect(collectorDeploy.mode).toBe("global");
     expect(collectorDeploy.replicas).toBeUndefined();
     expect(collectorDeploy.placement.constraints).toEqual(["node.platform.os == linux"]);
-    expect(rendered.configs).toHaveLength(2);
+    expect(rendered.configs).toHaveLength(3);
   });
 
   it("omits global metrics collector on single-node Swarms and uses local manager stats directly", () => {
@@ -187,6 +194,7 @@ describe("Swarm scaler stack and global metrics collector (T11321)", () => {
       dataNodeId: DATA_NODE_ID,
       nodeCount: 1,
       pricing: PRICING,
+      gateScript: FAKE_GATE_SCRIPT,
     });
 
     expect(rendered.hasGlobalCollector).toBe(false);
@@ -197,8 +205,9 @@ describe("Swarm scaler stack and global metrics collector (T11321)", () => {
     const singleGate = doc.services[SWARM_SCALER_SERVICE];
     expect(singleGate).toBeDefined();
     if (!singleGate) throw new Error("expected scale-gate service");
+    expect(singleGate.command).toEqual(["node", "/run/opscrew/swarm-gate.mjs", "--loop"]);
     expect((singleGate.environment as Record<string, string>).OPSCREW_METRICS_MODE).toBe("local");
-    expect(rendered.configs).toHaveLength(1);
+    expect(rendered.configs).toHaveLength(2);
   });
 
   it("enables overlay encryption on scaler_internal when target.overlayEncrypted is true", () => {
@@ -207,6 +216,7 @@ describe("Swarm scaler stack and global metrics collector (T11321)", () => {
       dataNodeId: DATA_NODE_ID,
       nodeCount: 2,
       pricing: PRICING,
+      gateScript: FAKE_GATE_SCRIPT,
     });
     const doc = parse(rendered.yaml) as {
       networks: Record<string, Record<string, unknown>>;
@@ -251,5 +261,12 @@ describe("Swarm scaler stack and global metrics collector (T11321)", () => {
     ]);
     expect(cmd.timeoutSeconds).toBe(15);
     expect(cmd.maxStdoutBytes).toBe(SWARM_SCALER_BACKLOG_MAX_BYTES);
+  });
+
+  it("explicitly discloses both manager and multi-node worker Docker socket access (B6)", () => {
+    const text = swarmAutoscaleDisclosure("shop", "portainer");
+    expect(text).toContain("/var/run/docker.sock");
+    expect(text).toContain("metrics-collector");
+    expect(text).toContain("does not restrict Docker API writes");
   });
 });
