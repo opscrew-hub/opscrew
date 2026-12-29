@@ -40,6 +40,7 @@ export const FAKE_SECRET_KINDS = [
   "godaddy-token",
   "dnssrv-cli-token",
   "dnssrv-acme-token",
+  "mongodb-atlas-sa-secret",
   "generic-password",
 ] as const;
 export type FakeSecretKind = (typeof FAKE_SECRET_KINDS)[number];
@@ -169,6 +170,8 @@ export function fakeSecret(kind: FakeSecretKind, seed = "opscrew"): string {
       ].join("-");
       return `dnssrv_${scope}_${uuid}_${filler(`${s}:tok`, 64, HEX)}`;
     }
+    case "mongodb-atlas-sa-secret":
+      return `mdb_sa_sk_${filler(s, 32, BASE64URL)}`;
     case "generic-password":
       return `FakeP4ss-${filler(s, 16)}`;
   }

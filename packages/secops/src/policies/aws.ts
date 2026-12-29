@@ -1288,7 +1288,7 @@ function isDbVolumeAddressOrTags(address: string, values: Record<string, unknown
  * Safe references (empty `""`, shell variables `$VAR`/`${VAR}`, command substitutions `$(...)`) are allowed.
  */
 const USER_DATA_SECRET_ASSIGNMENT =
-  /\b(?:POSTGRES_PASSWORD|MYSQL_ROOT_PASSWORD|MYSQL_PASSWORD|MARIADB_ROOT_PASSWORD|MARIADB_PASSWORD|DB_PASSWORD|DATABASE_PASSWORD|REDIS_PASSWORD|AWS_SECRET_ACCESS_KEY|SMTP_PASS|SMTP_PASSWORD|API_SECRET|APP_SECRET|MASTER_PASSWORD)\s*[:=]\s*(['"]?)([^'"\s\r\n]+)\1/gi;
+  /\b(?:POSTGRES_PASSWORD|MYSQL_ROOT_PASSWORD|MYSQL_PASSWORD|MARIADB_ROOT_PASSWORD|MARIADB_PASSWORD|MONGO_INITDB_ROOT_PASSWORD|MONGODB_ATLAS_CLIENT_SECRET|MONGODB_URI|DB_PASSWORD|DATABASE_PASSWORD|REDIS_PASSWORD|AWS_SECRET_ACCESS_KEY|SMTP_PASS|SMTP_PASSWORD|API_SECRET|APP_SECRET|MASTER_PASSWORD)\s*[:=]\s*(['"]?)([^'"\s\r\n]+)\1/gi;
 
 const USER_DATA_CREDENTIAL_URI =
   /\b(?:postgres(?:ql)?|mysql|mariadb|mongodb(?:\+srv)?|rediss?):\/\/[^:@/\s\r\n]+:([^@/\s\r\n]+)@/gi;
@@ -1391,11 +1391,16 @@ function extractHclUserDataTexts(hcl: string): string[] {
 
 const HCL_IAM_ACCESS_KEY_RESOURCE = /\bresource\s+"aws_iam_access_key"\s+"[^"]+"/;
 const HCL_MASTER_PASSWORD_ATTR = /^\s*master_password\s*=/m;
+const HCL_ATLAS_DB_USER_BLOCK =
+  /\bresource\s+"mongodbatlas_database_user"\s+"[^"]+"\s*\{[\s\S]*?\bpassword\s*=/;
+const HCL_ATLAS_OPEN_IP_ACCESS =
+  /\bresource\s+"mongodbatlas_project_ip_access_list"\s+"[^"]+"\s*\{[\s\S]*?(?:0\.0\.0\.0\/0|::\/0)/;
 
 /**
  * Evaluates rendered AWS HCL files directly for secret/password literals in EC2 `user_data` (L3),
- * forbidden secret-storing IAM access keys (`aws_iam_access_key`, Feature 114 T11405), and
- * plaintext `master_password` attributes on RDS/Aurora clusters (Feature 114 T11409).
+ * forbidden secret-storing IAM access keys (`aws_iam_access_key`, Feature 114 T11405),
+ * plaintext `master_password` attributes on RDS/Aurora clusters (Feature 114 T11409), and
+ * MongoDB Atlas `mongodbatlas_database_user` passwords / open `0.0.0.0/0` IP access lists (T11413).
  * AWS Terraform provider stores only a SHA-1 hash of `user_data` in plan/state values after apply,
  * so scanning rendered `user_data` / `user_data_base64` text guarantees plaintext secrets are caught.
  */
@@ -1424,6 +1429,30 @@ export function evaluateAwsRenderedFilesPolicies(
           "critical",
           false,
           `${file.path} sets a master_password attribute in HCL, which persists plaintext in .tfstate (Constitution IV); use manage_master_user_password = true and set the password out-of-band via OpsCrew's AWS connector.`,
+          file.path,
+        ),
+      );
+    }
+    if (file.path.endsWith(".tf") && HCL_ATLAS_DB_USER_BLOCK.test(file.content)) {
+      out.push(
+        policy(
+          "aws-atlas-no-db-user-in-state",
+          "No mongodbatlas_database_user with password in rendered AWS HCL",
+          "critical",
+          false,
+          `${file.path} declares mongodbatlas_database_user with a password attribute, which persists plaintext in .tfstate (Constitution IV); OpsCrew manages Atlas SCRAM-SHA-256 users out-of-band via the Atlas Admin API.`,
+          file.path,
+        ),
+      );
+    }
+    if (file.path.endsWith(".tf") && HCL_ATLAS_OPEN_IP_ACCESS.test(file.content)) {
+      out.push(
+        policy(
+          "aws-atlas-private-network",
+          "MongoDB Atlas project does not open 0.0.0.0/0 in rendered AWS HCL",
+          "critical",
+          false,
+          `${file.path} declares mongodbatlas_project_ip_access_list opening 0.0.0.0/0 or ::/0 to the internet; use private AWS VPC Peering or AWS PrivateLink instead.`,
           file.path,
         ),
       );
@@ -1758,6 +1787,137 @@ function checkEc2EbsDatabases(
   return out;
 }
 
+const ATLAS_PUBLIC_ONLY_SIZES = new Set(["M0", "M2", "M5", "FLEX", "TENANT"]);
+
+/**
+ * Checks Wave 4 MongoDB Atlas on AWS static policies (Feature 114, T11413):
+ * - `aws-atlas-no-db-user-in-state`: fails closed if `mongodbatlas_database_user` sets `password`
+ *   in planned values, `after_unknown`, or HCL config expressions (Constitution IV — Atlas SCRAM
+ *   users must be created out-of-band via the Atlas Admin API);
+ * - `aws-atlas-private-network`: fails closed if `mongodbatlas_project_ip_access_list` opens
+ *   `0.0.0.0/0` / `::/0` / `0.0.0.0` (or is unknown) under `guardrails.privateDatabase = true`, or
+ *   if a cluster uses a public-only tier (`M0`, `M2`, `M5`, `FLEX`, `TENANT`, or
+ *   `mongodbatlas_flex_cluster`);
+ * - `aws-atlas-backup-enabled`: fails closed if `mongodbatlas_advanced_cluster` omits
+ *   `backup_enabled = true` or `pit_enabled = true` when `guardrails.automatedBackups = true`.
+ */
+function checkMongoDbAtlas(
+  resources: readonly PlannedResourceJson[],
+  configExprs: ReadonlyMap<string, Record<string, unknown>>,
+  deployPlan: DeployPlan,
+): PolicyResult[] {
+  const out: PolicyResult[] = [];
+  const allowPublic =
+    deployPlan.target.provider === "aws" && deployPlan.target.guardrails.privateDatabase === false;
+  const allowNoBackups =
+    deployPlan.target.provider === "aws" && deployPlan.target.guardrails.automatedBackups === false;
+
+  for (const r of resources) {
+    if (r.type === "mongodbatlas_database_user") {
+      const hasPasswordVal = typeof r.values.password === "string" && r.values.password.length > 0;
+      const hasPasswordUnknown = r.unknown?.password === true;
+      const hasPasswordExpr = configExprs.get(r.address)?.password !== undefined;
+      if (hasPasswordVal || hasPasswordUnknown || hasPasswordExpr) {
+        out.push(
+          policy(
+            "aws-atlas-no-db-user-in-state",
+            "No mongodbatlas_database_user password in Terraform plan/state",
+            "critical",
+            false,
+            `${r.address} sets password on mongodbatlas_database_user in Terraform, which persists plaintext in .tfstate (Constitution IV); create SCRAM-SHA-256 users out-of-band via OpsCrew's Atlas connector or use MONGODB-AWS IAM auth.`,
+            r.address,
+          ),
+        );
+      }
+    }
+
+    if (r.type === "mongodbatlas_project_ip_access_list") {
+      const cidrUnknown = r.unknown?.cidr_block === true || r.unknown?.ip_address === true;
+      const cidr = typeof r.values.cidr_block === "string" ? r.values.cidr_block.trim() : "";
+      const ip = typeof r.values.ip_address === "string" ? r.values.ip_address.trim() : "";
+      const isOpen = OPEN_CIDRS.has(cidr) || cidr === "0.0.0.0" || ip === "0.0.0.0" || ip === "::";
+      if (!allowPublic && (cidrUnknown || isOpen)) {
+        out.push(
+          policy(
+            "aws-atlas-private-network",
+            "MongoDB Atlas project IP access list does not open 0.0.0.0/0",
+            "critical",
+            false,
+            cidrUnknown
+              ? `${r.address} has an unknown cidr_block/ip_address at plan time (fail-closed: cannot verify Atlas IP access list is not 0.0.0.0/0 under guardrails.privateDatabase).`
+              : `${r.address} opens MongoDB Atlas to ${cidr || ip} while guardrails.privateDatabase is true; use private AWS VPC Peering or AWS PrivateLink instead.`,
+            r.address,
+          ),
+        );
+      }
+    }
+
+    if (r.type === "mongodbatlas_flex_cluster") {
+      out.push(
+        policy(
+          "aws-atlas-private-network",
+          "MongoDB Atlas cluster uses a dedicated M10+ tier with private networking",
+          "critical",
+          false,
+          `${r.address} provisions a MongoDB Atlas Flex cluster, which is public-internet-only and cannot join AWS VPC Peering or PrivateLink; use a dedicated M10+ mongodbatlas_advanced_cluster or ec2-ebs-mongodb.`,
+          r.address,
+        ),
+      );
+    }
+
+    if (r.type === "mongodbatlas_advanced_cluster" || r.type === "mongodbatlas_cluster") {
+      const sizes: string[] = [];
+      if (typeof r.values.provider_instance_size_name === "string") {
+        sizes.push(r.values.provider_instance_size_name.trim().toUpperCase());
+      }
+      for (const spec of records(r.values.replication_specs)) {
+        for (const rc of records(spec.region_configs)) {
+          if (
+            isRecord(rc.electable_specs) &&
+            typeof rc.electable_specs.instance_size === "string"
+          ) {
+            sizes.push(rc.electable_specs.instance_size.trim().toUpperCase());
+          }
+          if (typeof rc.provider_name === "string" && rc.provider_name.toUpperCase() === "TENANT") {
+            sizes.push("TENANT");
+          }
+        }
+      }
+      const badSize = sizes.find((s) => ATLAS_PUBLIC_ONLY_SIZES.has(s));
+      if (badSize !== undefined) {
+        out.push(
+          policy(
+            "aws-atlas-private-network",
+            "MongoDB Atlas cluster uses a dedicated M10+ tier with private networking",
+            "critical",
+            false,
+            `${r.address} uses public-only Atlas tier "${badSize}"; OpsCrew requires dedicated M10+ clusters with private AWS VPC Peering or PrivateLink and Cloud Backup + PITR.`,
+            r.address,
+          ),
+        );
+      } else if (r.type === "mongodbatlas_advanced_cluster") {
+        const backupOk = r.unknown?.backup_enabled !== true && r.values.backup_enabled === true;
+        const pitOk = r.unknown?.pit_enabled !== true && r.values.pit_enabled === true;
+        out.push(
+          policy(
+            "aws-atlas-backup-enabled",
+            "MongoDB Atlas cluster enables Cloud Backup and Continuous PITR",
+            "high",
+            (backupOk && pitOk) || allowNoBackups,
+            backupOk && pitOk
+              ? `${r.address} enables backup_enabled = true and pit_enabled = true.`
+              : allowNoBackups
+                ? `${r.address} disables Atlas backups under a recorded guardrail exception.`
+                : `${r.address} must enable both backup_enabled = true and pit_enabled = true at plan time (fail-closed: backup_enabled=${String(r.values.backup_enabled)}, pit_enabled=${String(r.values.pit_enabled)}).`,
+            r.address,
+          ),
+        );
+      }
+    }
+  }
+  return out;
+}
+
 /** Evaluates all deterministic AWS SecOps policies against Terraform/OpenTofu plan JSON. */
 export function evaluateAwsPlanPolicies(
   planJson: unknown,
@@ -1773,6 +1933,7 @@ export function evaluateAwsPlanPolicies(
     ...checkDatabases(resources, configExprs, deployPlan),
     ...checkAuroraClusters(resources, configExprs),
     ...checkEc2EbsDatabases(planJson, resources, configExprs, deployPlan, planKind),
+    ...checkMongoDbAtlas(resources, configExprs, deployPlan),
     ...checkStorageAndSecrets(resources, configExprs, deployPlan),
     ...checkSesPolicies(resources),
     ...checkSecurityGroups(resources, configExprs, deployPlan),

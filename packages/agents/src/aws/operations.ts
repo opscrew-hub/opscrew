@@ -25,6 +25,7 @@ import {
   environmentsOf,
   isAwsAuroraDatabaseService,
   isAwsEc2EbsDatabaseService,
+  isAwsMongoDbAtlasService,
   isAwsSesEmailService,
   type ProjectFacts,
   type RepositoryApp,
@@ -136,7 +137,7 @@ function statusInput(deps: Pick<PhaseDeps, "paths">, plan: DeployPlan, target: A
 const serviceLine = (s: ManagedCloudStatusSummary["services"][number]) =>
   `Service ${s.name} (${s.service}): ${s.status}${s.detail === undefined ? "" : ` — ${s.detail}`}`;
 
-/** Resolves the database identifier: `database_instance` output for EC2+EBS or Aurora (with `aurora:` fallback), else canonical RDS id. */
+/** Resolves the database identifier: `database_instance` output for EC2+EBS, Aurora, or Atlas, else canonical RDS id. */
 async function resolveAwsDbInstance(
   deps: PhaseDeps,
   plan: DeployPlan,
@@ -144,7 +145,11 @@ async function resolveAwsDbInstance(
   engine?: IacEngine,
 ): Promise<string> {
   const service = target.components.database?.service ?? "";
-  if (isAwsEc2EbsDatabaseService(service) || isAwsAuroraDatabaseService(service)) {
+  if (
+    isAwsEc2EbsDatabaseService(service) ||
+    isAwsAuroraDatabaseService(service) ||
+    isAwsMongoDbAtlasService(service)
+  ) {
     if (engine !== undefined) {
       const infraDir = path.resolve(deps.paths.root, plan.infra.dir);
       const outputs = await previousOutputs(engine, infraDir, deps.env).catch(
@@ -215,6 +220,38 @@ async function auroraStatusLines(
     configuredStorage === "aurora-iopt1" ? "I/O-Optimized (aurora-iopt1)" : "Standard";
   return [
     `Database (${db.service}): ACU ${configuredMin}-${configuredMax} ACU, storage: ${storageMode}.`,
+  ];
+}
+
+/** Formats MongoDB Atlas on AWS live status lines (cluster state, tier, networking, auth, backups). */
+async function atlasStatusLines(
+  deps: PhaseDeps,
+  plan: DeployPlan,
+  target: AwsTarget,
+  connector: ManagedCloudConnector,
+  engine?: IacEngine,
+): Promise<string[]> {
+  const db = target.components.database;
+  if (db === undefined || !isAwsMongoDbAtlasService(db.service)) return [];
+  const instance = await resolveAwsDbInstance(deps, plan, target, engine);
+  const configuredTier = typeof db.config.tier === "string" ? db.config.tier : "M10";
+  const configuredNet = db.config.privateLink === true ? "AWS PrivateLink" : "AWS VPC Peering";
+  const configuredAuth = db.config.iamAuth === true ? "MONGODB-AWS IAM" : "SCRAM-SHA-256";
+  if (connector.readDatabase !== undefined && instance.startsWith("atlas:")) {
+    const facts = await connector
+      .readDatabase({ region: target.region, service: db.service, instance })
+      .catch(() => undefined);
+    if (facts !== undefined) {
+      const net = facts.atlasPrivateLink === true ? "AWS PrivateLink" : configuredNet;
+      const auth = facts.atlasIamAuth === true ? "MONGODB-AWS IAM" : configuredAuth;
+      const protectionNote = facts.deletionProtection === true ? ", termination protection on" : "";
+      return [
+        `Database (${db.service}): cluster ${facts.atlasClusterName ?? "app"} ${facts.clusterStatus ?? "IDLE"} (${facts.atlasTier ?? configuredTier}, ${facts.storageGb} GB), network: ${net}, auth: ${auth}, Cloud Backup + PITR: ${facts.keepsDays}d${protectionNote}.`,
+      ];
+    }
+  }
+  return [
+    `Database (${db.service}): tier ${configuredTier}, network: ${configuredNet}, auth: ${configuredAuth}.`,
   ];
 }
 
@@ -337,6 +374,7 @@ export async function runAwsStatus(
   const files = await bucketStatusLines(deps, { plan, connector, region: target.region });
   const ec2DbLines = await ec2DbStatusLines(deps, plan, target, connector, options.engine);
   const auroraLines = await auroraStatusLines(deps, plan, target, connector, options.engine);
+  const atlasLines = await atlasStatusLines(deps, plan, target, connector, options.engine);
   const emailLines = await sesStatusLines(deps, plan, target, connector);
   if (!readsCompute(target)) {
     await requireManagedAccess(deps, plugin, connector);
@@ -352,6 +390,7 @@ export async function runAwsStatus(
       ...services.map(serviceLine),
       ...ec2DbLines,
       ...auroraLines,
+      ...atlasLines,
       ...emailLines,
       ...files,
     ].map((line) => deps.redactor.redact(line));
@@ -366,6 +405,7 @@ export async function runAwsStatus(
     ...status.services.map(serviceLine),
     ...ec2DbLines,
     ...auroraLines,
+    ...atlasLines,
     ...emailLines,
     ...(status.alarms ?? []).map(
       (a) => `Alarm ${a.name}: ${a.state}${a.reason === undefined ? "" : ` — ${a.reason}`}`,
@@ -1135,10 +1175,16 @@ async function destroy(
   const dbService = target.components.database?.service ?? "";
   const isEc2Db = isAwsEc2EbsDatabaseService(dbService);
   const isAuroraDb = isAwsAuroraDatabaseService(dbService);
+  const isAtlasDb = isAwsMongoDbAtlasService(dbService);
+  const atlasOrgId = deps.env.MONGODB_ATLAS_ORG_ID?.trim();
+  const atlasDestroyEnv =
+    isAtlasDb && atlasOrgId && !deps.env.TF_VAR_atlas_org_id
+      ? { TF_VAR_atlas_org_id: atlasOrgId }
+      : {};
   try {
     const planSummary = await options.engine.plan(bucket.dir, planFile, {
       destroy: true,
-      env: bucket.env,
+      env: { ...bucket.env, ...atlasDestroyEnv },
     });
     bucket.check(planSummary);
 
@@ -1190,11 +1236,14 @@ async function destroy(
             : " Keeps a final Aurora cluster snapshot billed at $0.021/GB-month until you delete it (pass --delete-data to delete it right after destroy)."
         }`
       : "";
+    const atlasDestroyHint = isAtlasDb
+      ? `${target.preset === "production-ha" ? " Disables Atlas cluster termination protection after approval, then tears down PrivateLink / VPC Peering -> cluster -> project." : " Tears down Atlas PrivateLink / VPC Peering -> cluster -> project."} Deleting the Atlas cluster/project permanently removes its Cloud Backups unless you export a final snapshot to S3 first ($0.125/GB).`
+      : "";
 
     const decision = await deps.approvals.request({
       kind: "iac-apply",
       title: `Destroy AWS deployment ${plan.app.name} in ${target.region}`,
-      details: `Destroys ${planSummary.counts.delete} AWS resource(s) permanently.${ec2DbDestroyHint}${auroraDestroyHint}${bucket.text} Type "${plan.app.name}" to confirm.`,
+      details: `Destroys ${planSummary.counts.delete} AWS resource(s) permanently.${ec2DbDestroyHint}${auroraDestroyHint}${atlasDestroyHint}${bucket.text} Type "${plan.app.name}" to confirm.`,
       planHash: planSummary.planHash,
       allowDestroy: true,
       confirmPhrase: plan.app.name,
@@ -1285,6 +1334,32 @@ async function destroy(
         }
       }
     }
+    if (isAtlasDb) {
+      const dbInstance =
+        typeof outputs.database_instance === "string" ? outputs.database_instance : "";
+      if (dbInstance.startsWith("atlas:")) {
+        const plugin = await loadAwsPlugin(deps, options);
+        const connector = resolveAwsConnector(plugin, deps, options);
+        if (connector.prepareDatabaseDestroy !== undefined) {
+          const prep = await connector.prepareDatabaseDestroy({
+            region: target.region,
+            service: dbService,
+            instance: dbInstance,
+            deleteData: options.deleteData === true,
+          });
+          if (prep.disabledDeletionProtection === true) {
+            deps.reporter.info(
+              `Disabled termination protection on MongoDB Atlas cluster ${dbInstance} after destroy approval.`,
+            );
+          }
+          for (const w of prep.warnings ?? []) {
+            const redacted = deps.redactor.redact(w);
+            ec2DbWarnings.push(redacted);
+            deps.reporter.warn(redacted);
+          }
+        }
+      }
+    }
     await forgetDatabaseLogin(deps, plan);
 
     // Wave 2 Amazon SES: delete out-of-band IAM access keys on aws_iam_user.ses_smtp before
@@ -1317,7 +1392,7 @@ async function destroy(
         approvedPlanHash: planSummary.planHash,
         allowDestroy: true,
       },
-      { env: deps.env },
+      { env: { ...deps.env, ...atlasDestroyEnv } },
     );
     await requireManagedApplySucceeded(deps, {
       provider: "AWS",

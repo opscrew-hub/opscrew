@@ -45,6 +45,8 @@ const DATABASES: ReadonlySet<string> = new Set([
   "ec2-ebs-postgres",
   "ec2-ebs-mysql",
   "ec2-ebs-mariadb",
+  "ec2-ebs-mongodb",
+  "mongodb-atlas-aws",
   "flexible-postgres",
   "flexible-mysql",
   "cloud-sql-postgres",

@@ -84,7 +84,11 @@ export function priceText(
   provider: ManagedCloudProviderId,
   facts: ManagedCloudDatabaseFacts,
 ): string {
-  const { size, storageGb, monthlyUsd } = facts;
+  const { size, storageGb, monthlyUsd, atlasTier, copyHourlyUsd } = facts;
+  if (atlasTier !== undefined || copyHourlyUsd !== undefined) {
+    const hourly = copyHourlyUsd ?? 0.08;
+    return `about ${usd(hourly)} an hour for the isolated throwaway M10 cluster (zero public IP access list, private VPC peering / PrivateLink only); MongoDB Atlas bills dedicated clusters by the hour while they run.`;
+  }
   const what = `${size} with ${storageGb} GB`;
   return monthlyUsd === undefined
     ? `OpsCrew has no price for ${what}: it costs what the app's own database server costs, for as long as it runs; ${BILLED[provider]}.`
@@ -96,8 +100,10 @@ export const named = ({ id, createdAt }: ManagedCloudDatabaseCopy) =>
   createdAt === undefined ? id : `${id} (made ${formatUtc(createdAt)})`;
 
 /** What goes on in a copy of a database by itself, for an approval. */
-export const runsItself = (kind: "postgres" | "mysql") =>
-  `What runs by itself in the database runs in that server too, FOR REAL, for as long as it exists: ${kind === "mysql" ? "MySQL's events" : "jobs of pg_cron and subscriptions"}. A job there that sends mail, calls an address or writes to another server does so a second time.${kind === "mysql" ? "" : " An enabled subscription in it can take changes meant for the app's own database, which are then lost to that one."} If that would do harm, turn it off in the app's database, take a new snapshot and use that one.`;
+export const runsItself = (kind: "postgres" | "mysql" | "mongodb") =>
+  kind === "mongodb"
+    ? "The throwaway MongoDB copy has no public IP access list and only private VPC peering / PrivateLink access (or --network none on the DB host); no application containers connect to it while it runs."
+    : `What runs by itself in the database runs in that server too, FOR REAL, for as long as it exists: ${kind === "mysql" ? "MySQL's events" : "jobs of pg_cron and subscriptions"}. A job there that sends mail, calls an address or writes to another server does so a second time.${kind === "mysql" ? "" : " An enabled subscription in it can take changes meant for the app's own database, which are then lost to that one."} If that would do harm, turn it off in the app's database, take a new snapshot and use that one.`;
 
 /** How long a stopped run waits for the request under way, and for a login's clean-up. */
 const SETTLE_MS = 60_000;

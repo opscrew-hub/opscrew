@@ -169,9 +169,10 @@ approval names the account, subscription or project.
 | `snapshot schedule on --keep <days>` | Sets how many days the cloud keeps its daily backups, in the plan; `npx opscrew provision` then sets it. Without `--keep` it says how long now |
 
 The days `--keep` takes: 1 to 35 for RDS, Aurora Serverless v2, and Azure's MySQL, 7 to 35 for
-Azure's PostgreSQL, 1 to 365 for Cloud SQL, and 1 to 1000 for AWS EC2 + EBS container databases
-(`ec2-ebs-postgres`, `ec2-ebs-mysql`, `ec2-ebs-mariadb`, scheduled by Amazon DLM). On managed
-RDS/Aurora/Azure/Cloud SQL, the daily backups can't be turned off or taken more or less often.
+Azure's PostgreSQL, 1 to 365 for Cloud SQL and MongoDB Atlas on AWS (`mongodb-atlas-aws`), and 1 to
+1000 for AWS EC2 + EBS container databases (`ec2-ebs-postgres`, `ec2-ebs-mysql`,
+`ec2-ebs-mariadb`, `ec2-ebs-mongodb`, scheduled by Amazon DLM). On managed
+RDS/Aurora/Atlas/Azure/Cloud SQL, the daily backups can't be turned off or taken more or less often.
 
 ### Aurora Serverless v2 clusters on AWS (`aurora-*-serverless-v2`)
 
@@ -198,7 +199,7 @@ For an AWS app using `aurora-postgres-serverless-v2` or `aurora-mysql-serverless
 
 ### EC2 + EBS container databases on AWS (`ec2-ebs-*`)
 
-For an AWS app using `ec2-ebs-postgres`, `ec2-ebs-mysql`, or `ec2-ebs-mariadb`:
+For an AWS app using `ec2-ebs-postgres`, `ec2-ebs-mysql`, `ec2-ebs-mariadb`, or `ec2-ebs-mongodb`:
 
 - **Snapshots:** Amazon Data Lifecycle Manager schedules daily EBS snapshots of the dedicated
   encrypted data disk (holding both data files and write-ahead/redo logs on one disk so snapshots
@@ -213,6 +214,23 @@ For an AWS app using `ec2-ebs-postgres`, `ec2-ebs-mysql`, or `ec2-ebs-mariadb`:
   the live container (keeping PostgreSQL table ownership on `app_owner`) without changing the live
   machine, private IP, or Terraform state, and removes the container and volume on every outcome.
   `opscrew destroy` refuses while any copy volume or container remains.
+
+### MongoDB Atlas clusters on AWS (`mongodb-atlas-aws`)
+
+For an AWS app using `mongodb-atlas-aws` (Dedicated `M10+`):
+
+- **Cloud Backup snapshots & Continuous PITR:** `opscrew snapshot`, `snapshot list`, and
+  `snapshot delete` manage Atlas Cloud Backup snapshots out-of-band through the Atlas Admin API v2
+  (`backup_enabled = true`, `pit_enabled = true`). Both snapshot restore (`opscrew restore <id>`)
+  and point-in-time restore (`opscrew restore 2026-12-25T10:00:00Z`) are supported.
+- **Restore & ADR 0034 drill via isolated throwaway `M10`:** OpsCrew launches a throwaway `M10`
+  cluster (`~$0.08/hr`, disclosed in the hash-bound approval before anything is created) inside the
+  same Atlas project with **zero public IP access list entries** (reachable only over the project's
+  private VPC Peering or PrivateLink), restores the selected snapshot or PITR timestamp into it,
+  runs the in-VPC MongoDB 8.0 data task (`check` for drills, or `copy` into the live cluster via
+  `mongodump`/`mongorestore` without replacing the live cluster or Terraform state), and deletes the
+  throwaway `M10` cluster on every outcome (success or failure). `opscrew destroy` refuses while any
+  throwaway `M10` cluster remains.
 
 **On Azure, `--keep` counts for the snapshots you took by hand too:** Azure keeps both kinds equally
 long. A lower number deletes the older ones of both once `npx opscrew provision` has set it. On AWS and

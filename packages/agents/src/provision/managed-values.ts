@@ -316,7 +316,7 @@ async function requireDatabasePassword(
 /** Keeps `password` as the database's, where provision reads it. */
 export function keepDatabasePassword(
   deps: PhaseDeps,
-  engine: "postgres" | "mysql",
+  engine: "postgres" | "mysql" | "mongodb",
   password: string,
 ): Promise<void> {
   return changeGenerated(deps, (values) =>
@@ -1707,7 +1707,7 @@ export interface ManagedStore {
   provider: ManagedCloudProviderDefinition["id"];
   connector: Pick<
     ManagedCloudConnector,
-    "verifyCredentials" | "writeSecrets" | "setDatabasePassword"
+    "verifyCredentials" | "writeSecrets" | "setDatabasePassword" | "databaseDualUsers"
   >;
   region: string;
   /** The store in words: `Google Cloud's Secret Manager`. */

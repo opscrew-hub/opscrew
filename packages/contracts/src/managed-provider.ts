@@ -160,12 +160,18 @@ export interface ManagedCloudSecretWrite {
  */
 export interface ManagedCloudAppServices {
   readonly database?: {
-    readonly engine: "postgres" | "mysql";
-    readonly kind?: "managed" | "ec2-ebs" | "aurora-serverless-v2";
+    readonly engine: "postgres" | "mysql" | "mongodb";
+    readonly kind?: "managed" | "ec2-ebs" | "aurora-serverless-v2" | "mongodb-atlas";
     readonly placement?: "colocated" | "dedicated";
     readonly minAcu?: number;
     readonly maxAcu?: number;
     readonly storageType?: "standard" | "aurora-iopt1";
+    /** MongoDB Atlas dedicated cluster tier (e.g. `M10`, `M20`, `M30`). */
+    readonly tier?: string;
+    /** MongoDB Atlas private networking mode: `true` for AWS PrivateLink, `false` for AWS VPC Peering. */
+    readonly privateLink?: boolean;
+    /** MongoDB Atlas authentication mode: `true` for `MONGODB-AWS` IAM role auth (no static password). */
+    readonly iamAuth?: boolean;
   };
   readonly cache?: {
     /** Whether the cache is reached over TLS, with a certificate the app's image trusts. */
@@ -329,17 +335,42 @@ export interface ManagedCloudDatabaseFacts {
   readonly secondsUntilAutoPause?: number;
   /** Aurora storage mode: Standard (`"standard"`) vs I/O-Optimized (`"aurora-iopt1"`). */
   readonly storageType?: "standard" | "aurora-iopt1";
-  /** Current cluster status reported by AWS (e.g., `available`, `paused`, `modifying`). */
+  /** Current cluster status reported by AWS or Atlas (e.g., `available`, `paused`, `IDLE`, `modifying`). */
   readonly clusterStatus?: string;
-  /** Whether cluster/instance deletion protection is currently enabled. */
+  /** Whether cluster/instance deletion or termination protection is currently enabled. */
   readonly deletionProtection?: boolean;
+  /** MongoDB Atlas project id (group id) owning the cluster, when using `mongodb-atlas-aws`. */
+  readonly atlasProjectId?: string;
+  /** MongoDB Atlas cluster name, when using `mongodb-atlas-aws`. */
+  readonly atlasClusterName?: string;
+  /** MongoDB Atlas dedicated tier (e.g., `M10`, `M20`, `M30`). */
+  readonly atlasTier?: string;
+  /** True when the Atlas cluster uses AWS PrivateLink instead of AWS VPC Peering. */
+  readonly atlasPrivateLink?: boolean;
+  /** True when the Atlas cluster uses `MONGODB-AWS` IAM role authentication (auto-rotating, no static password). */
+  readonly atlasIamAuth?: boolean;
+  /** Hourly USD cost for an on-demand throwaway copy (e.g., Atlas `M10` `~$0.08/hr`). */
+  readonly copyHourlyUsd?: number;
 }
 
 /** The database that an app has already, before its infrastructure files are rendered again. */
 export interface ManagedCloudDeployedDatabase {
-  readonly engine: "postgres" | "mysql";
-  /** The version it runs, as the cloud writes it (`17.5`, `POSTGRES_16`). */
+  readonly engine: "postgres" | "mysql" | "mongodb";
+  /** The version it runs, as the cloud writes it (`17.5`, `POSTGRES_16`, `8.0`). */
   readonly version: string;
+}
+
+/**
+ * Out-of-band dual-user database credential manager (e.g., MongoDB Atlas `opscrew_a`/`opscrew_b`
+ * zero-downtime SCRAM-SHA-256 rotation, never stored in Terraform state).
+ */
+export interface ManagedCloudDatabaseDualUsers {
+  /** Lists existing database users belonging to this managed database (usernames only, never passwords). */
+  list(): Promise<readonly { readonly username: string; readonly awsIamType?: string }[]>;
+  /** Creates or updates a SCRAM-SHA-256 user with `password` (never in `.tfstate`). */
+  upsert(input: { readonly username: string; readonly password: string }): Promise<void>;
+  /** Deletes a database user; one that is already gone is no error. */
+  remove(username: string): Promise<void>;
 }
 
 /** What a throwaway copy of a database is marked with (tags, or labels), by name. */
@@ -616,6 +647,16 @@ export interface ManagedCloudConnector {
     readonly user: string;
     readonly password: string;
   }): Promise<void>;
+  /**
+   * Out-of-band dual-user manager for zero-downtime database password rotation (e.g., MongoDB Atlas
+   * `opscrew_a` / `opscrew_b` swap, Feature 114 Wave 4). Called only after an approval that names it.
+   * Optional.
+   */
+  databaseDualUsers?(input: {
+    readonly region: string;
+    readonly instance: string;
+    readonly databaseName?: string;
+  }): ManagedCloudDatabaseDualUsers;
   /**
    * The password of a cache that has one of its own, registered with the redactor. Read-only.
    * Optional: without it the app signs in to the cache with none.
@@ -1194,6 +1235,11 @@ export interface ManagedCloudProviderDefinition {
      * adding managed transactional email. Optional.
      */
     readonly externalEmailConfigured?: boolean;
+    /**
+     * Explicit database service requested via `--set database.service=<id>` (e.g. `mongodb-atlas-aws`
+     * on a preset without an automatic MongoDB placement). Optional.
+     */
+    readonly databaseService?: string;
   }) => {
     readonly target: unknown;
     readonly estimatedMonthlyUsd: number;

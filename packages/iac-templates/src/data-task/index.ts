@@ -25,12 +25,13 @@
  */
 import { IMAGES } from "../pins";
 import { DATA_TASK_MARK } from "./common";
+import { MONGODB_SCRIPT } from "./mongodb";
 import { EMPTY_MYSQL_DUMP, MYSQL_SCRIPT } from "./mysql";
 import { POSTGRES_ROLES_SCRIPT, POSTGRES_SCRIPT } from "./postgres";
 
 export { DATA_TASK_MARK, EMPTY_MYSQL_DUMP };
 
-export type DataTaskEngine = "postgres" | "mysql";
+export type DataTaskEngine = "postgres" | "mysql" | "mongodb";
 
 /**
  * Brings the file of a load from the bucket, or takes a dump's there: `sh -c <this> - fetch|store`
@@ -70,7 +71,9 @@ export function dataTask(engine: DataTaskEngine, options?: { readonly roles?: bo
         ? options?.roles === true
           ? POSTGRES_ROLES_SCRIPT
           : POSTGRES_SCRIPT
-        : MYSQL_SCRIPT,
+        : engine === "mysql"
+          ? MYSQL_SCRIPT
+          : MONGODB_SCRIPT,
     transferImage: byDigest(IMAGES.rclone.ref),
     transferScript: DATA_TASK_TRANSFER_SCRIPT,
   };

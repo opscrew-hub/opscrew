@@ -69,6 +69,8 @@ const VARIANTS: ReadonlyArray<{
   email?: true;
   /** Read an existing SES domain identity instead of managing it (shared-domain mode). */
   existingEmailIdentity?: true;
+  /** MongoDB app instead of PostgreSQL + Redis (feature 114 Wave 4). */
+  mongodb?: true;
 }> = [
   { name: "ecs-fargate with files", preset: "balanced", sets: [], files: "new", workers: true },
   {
@@ -407,6 +409,18 @@ const VARIANTS: ReadonlyArray<{
     preset: "lean",
     sets: ["compute.service=ec2-compose", "database.service=aurora-postgres-serverless-v2"],
   },
+  {
+    name: "ecs-fargate production-ha with dedicated private EC2+EBS MongoDB 8.0 (114 Wave 4)",
+    preset: "production-ha",
+    sets: [],
+    mongodb: true,
+  },
+  {
+    name: "ecs-ec2 production-ha with dedicated private EC2+EBS MongoDB 8.0 (114 Wave 4)",
+    preset: "production-ha",
+    sets: ["compute.service=ecs-ec2"],
+    mongodb: true,
+  },
 ];
 
 describe.skipIf(!IT_ENABLED)("034 AWS HCL passes tofu validate on every compute (#87)", () => {
@@ -446,10 +460,12 @@ describe.skipIf(!IT_ENABLED)("034 AWS HCL passes tofu validate on every compute 
           services: [
             ...(variant.sets.some((set) => /=(lambda|lightsail)-/.test(set))
               ? []
-              : [
-                  { kind: "postgres" as const, evidence: ["pg"] },
-                  { kind: "redis" as const, evidence: ["ioredis"] },
-                ]),
+              : variant.mongodb === true
+                ? [{ kind: "mongodb" as const, evidence: ["mongodb"] }]
+                : [
+                    { kind: "postgres" as const, evidence: ["pg"] },
+                    { kind: "redis" as const, evidence: ["ioredis"] },
+                  ]),
             ...(variant.email === true
               ? [{ kind: "email" as const, evidence: ["nodemailer"] }]
               : []),
@@ -486,9 +502,12 @@ describe.skipIf(!IT_ENABLED)("034 AWS HCL passes tofu validate on every compute 
         ...(variant.www === true ? { wwwAlias: true } : {}),
         github: { owner: "acme", repo: "shop", environmentName: "prod" },
         containerPort: 3000,
-        secretNames: variant.sets.some((set) => set.includes("ec2-ebs-") || set.includes("aurora-"))
-          ? ["API_KEY", "DATABASE_URL"]
-          : ["API_KEY"],
+        secretNames:
+          variant.mongodb === true
+            ? ["API_KEY", "MONGODB_URI"]
+            : variant.sets.some((set) => set.includes("ec2-ebs-") || set.includes("aurora-"))
+              ? ["API_KEY", "DATABASE_URL"]
+              : ["API_KEY"],
         dataTask: DATA_TASK,
         // Those two can't run one.
         ...(variant.sets.some((set) => /=(lambda|lightsail)-/.test(set))
@@ -546,3 +565,91 @@ describe.skipIf(!IT_ENABLED)("034 AWS HCL passes tofu validate on every compute 
     }, 120_000);
   }
 });
+
+const ATLAS_VARIANTS: ReadonlyArray<{
+  name: string;
+  preset: "balanced" | "production-ha";
+  sets: string[];
+}> = [
+  {
+    name: "ecs-fargate balanced with mongodb-atlas-aws VPC Peering + SCRAM (114 Wave 4)",
+    preset: "balanced",
+    sets: [],
+  },
+  {
+    name: "ecs-fargate production-ha with mongodb-atlas-aws PrivateLink + MONGODB-AWS IAM auth (114 Wave 4)",
+    preset: "production-ha",
+    sets: ["database.privateLink=true", "database.iamAuth=true"],
+  },
+];
+
+describe.skipIf(!IT_ENABLED)(
+  "114 Wave 4 MongoDB Atlas HCL passes validate against hashicorp/aws ~> 6.0 and mongodb/mongodbatlas ~> 2.0",
+  () => {
+    let dir = "";
+
+    beforeAll(async () => {
+      const base = process.env.OPSCREW_TEST_TMP || os.tmpdir();
+      dir = await mkdtemp(path.join(base, "opscrew-aws-atlas-validate-"));
+      const pluginCacheDir =
+        process.env.TF_PLUGIN_CACHE_DIR ?? path.join(base, "tofu-plugin-cache");
+      await mkdir(pluginCacheDir, { recursive: true });
+      process.env.TF_PLUGIN_CACHE_DIR = pluginCacheDir;
+      await writeFile(
+        path.join(dir, "versions.tf"),
+        'terraform {\n  required_providers {\n    aws = {\n      source  = "hashicorp/aws"\n      version = "~> 6.0"\n    }\n    mongodbatlas = {\n      source  = "mongodb/mongodbatlas"\n      version = "~> 2.0"\n    }\n  }\n}\n',
+      );
+      await execFileAsync(TOFU_BIN, ["init", "-backend=false", "-input=false", "-no-color"], {
+        cwd: dir,
+        timeout: 480_000,
+      });
+    }, 600_000);
+
+    afterAll(async () => {
+      if (dir !== "") await rm(dir, { recursive: true, force: true });
+    });
+
+    for (const variant of ATLAS_VARIANTS) {
+      it(variant.name, async () => {
+        for (const name of await readdir(dir)) {
+          if (name.endsWith(".tf") || ["cloud-init.yaml", "cron.py", "data-task.sh"].includes(name))
+            await rm(path.join(dir, name));
+        }
+        const { target } = designAwsTarget({
+          facts: {
+            appKind: "fullstack",
+            languages: ["typescript"],
+            services: [{ kind: "mongodb", evidence: ["mongodb"] }],
+            cronJobs: [],
+          },
+          requirements,
+          preset: variant.preset,
+          databaseService: "mongodb-atlas-aws",
+        });
+        const files = renderAwsHcl({
+          appName: "shop",
+          environment: "prod",
+          infraDir: ".",
+          target: applyAwsOverrides(target, variant.sets).target,
+          domain: "shop.example.com",
+          github: { owner: "acme", repo: "shop", environmentName: "prod" },
+          containerPort: 3000,
+          secretNames: ["API_KEY", "MONGODB_URI"],
+          dataTask: DATA_TASK,
+          release: RELEASE,
+          sshAllowedCidrs: ["0.0.0.0/0", "::/0"],
+        });
+        for (const file of files) await writeFile(path.join(dir, file.path), file.content, "utf8");
+        const result = await execFileAsync(TOFU_BIN, ["validate", "-json", "-no-color"], {
+          cwd: dir,
+        }).catch((error: { stdout?: string }) => ({ stdout: error.stdout ?? "" }));
+        const report = JSON.parse(result.stdout) as {
+          valid: boolean;
+          diagnostics: Array<{ severity: string; summary: string; detail?: string }>;
+        };
+        expect(report.diagnostics.filter((d) => d.severity === "error")).toEqual([]);
+        expect(report.valid).toBe(true);
+      }, 120_000);
+    }
+  },
+);

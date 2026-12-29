@@ -32,7 +32,7 @@ export type ChosenWay =
  * the disk has room for both, since the app is then away for seconds only; MySQL can't.
  */
 export function chooseWay(
-  kind: "postgres" | "mysql",
+  kind: "postgres" | "mysql" | "mongodb",
   disk: number,
   live: Pick<DataTaskFound, "bytes" | "others">,
   source: number,
@@ -101,7 +101,7 @@ function wayBackLine(
 
 /** How long the app is away, and how long that took the last time. */
 function awayLine(
-  kind: "postgres" | "mysql",
+  kind: "postgres" | "mysql" | "mongodb",
   chosen: { readonly way: RestoreWay; readonly lacks?: number },
   disk: number,
   times: RestoreRecord["loads"],
@@ -119,7 +119,9 @@ function awayLine(
     lacks === undefined
       ? kind === "mysql"
         ? "MySQL can't change a database's name"
-        : "the app's own database is already gone"
+        : kind === "mongodb"
+          ? "MongoDB restores collections in place via mongorestore --drop"
+          : "the app's own database is already gone"
       : `the disk has ${gb(disk)}, and ${gb(lacks)} are needed to keep both`;
   return `THE APP IS AWAY FOR AS LONG AS THE LOAD TAKES: ${why}, so its database is emptied first. ${took} If the load stops, the app stays away until this command, run again, has ended it.`;
 }
@@ -134,7 +136,7 @@ export function duration(seconds: number): string {
 /** What the approval's lines are made of. */
 export interface RestorePlanFacts {
   readonly provider: ManagedCloudProviderId;
-  readonly kind: "postgres" | "mysql";
+  readonly kind: "postgres" | "mysql" | "mongodb";
   readonly environment: string;
   readonly flags: string;
   /** The database's name on its server. */

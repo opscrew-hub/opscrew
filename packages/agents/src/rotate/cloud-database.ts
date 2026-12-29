@@ -68,8 +68,54 @@ export async function rotateCloudDatabase(
   await requireNoRestore(deps, plan, engine, outputs);
   const facts = await appFacts(deps);
   await requireManagedDatabase(deps, plan, managed, facts);
+
+  // Wave 4 (T11415): MongoDB Atlas with MONGODB-AWS IAM role auth rotates automatically via AWS STS.
+  if (managed.database.kind === "mongodb-atlas" && managed.database.iamAuth === true) {
+    deps.reporter.info(
+      "MongoDB Atlas is configured with MONGODB-AWS IAM role authentication: AWS STS short-lived credentials rotate automatically and there is no static database password to rotate.",
+    );
+    return {
+      names: [],
+      next: "no action needed: MONGODB-AWS IAM role credentials rotate automatically on every AWS STS token refresh.",
+    };
+  }
+
+  // Wave 4 (T11415): MongoDB Atlas SCRAM-SHA-256 zero-downtime dual-user swap (`opscrew_a` <-> `opscrew_b`).
+  const dualUsers =
+    managed.database.kind === "mongodb-atlas"
+      ? store.connector.databaseDualUsers?.({
+          region: store.region,
+          instance: database.instance,
+          databaseName: database.name,
+        })
+      : undefined;
+  let targetUser = database.user;
+  let retiredUser: string | undefined;
+  if (dualUsers !== undefined) {
+    const existing = await dualUsers.list();
+    const hasA = existing.some((u) => u.username === "opscrew_a");
+    const hasB = existing.some((u) => u.username === "opscrew_b");
+    if (hasA && !hasB) {
+      targetUser = "opscrew_b";
+      retiredUser = "opscrew_a";
+    } else if (hasB && !hasA) {
+      targetUser = "opscrew_a";
+      retiredUser = "opscrew_b";
+    } else {
+      targetUser = database.user === "opscrew_a" ? "opscrew_b" : "opscrew_a";
+      retiredUser = targetUser === "opscrew_b" ? "opscrew_a" : "opscrew_b";
+    }
+  }
+
   const password = await newCloudValue(deps, CLOUD_DATABASE);
-  const values = await managedDatabaseValues(plan, { managed, facts, outputs, password });
+  const rotatedOutputs =
+    targetUser === database.user ? outputs : { ...outputs, database_user: targetUser };
+  const values = await managedDatabaseValues(plan, {
+    managed,
+    facts,
+    outputs: rotatedOutputs,
+    password,
+  });
   const names = values.map(({ name }) => name);
   const account = await requireManagedAccount(deps, plugin, store.connector);
   const hash = sha256Hex(
@@ -81,7 +127,8 @@ export async function rotateCloudDatabase(
       account,
       region: store.region,
       instance: database.instance,
-      user: database.user,
+      user: targetUser,
+      ...(retiredUser === undefined ? {} : { retireUser: retiredUser }),
       names,
       new: sha256Hex(password),
     }),
@@ -90,9 +137,13 @@ export async function rotateCloudDatabase(
   const auroraNotes = isAurora
     ? ` Uses ModifyDBCluster${managed.database.minAcu === 0 ? " (waking the 0 ACU writer if auto-paused, which can take ~15-30 seconds)" : ""}${managed.database.engine === "postgres" ? " and rotates the non-superuser PostgreSQL roles (app_owner and app_runtime)" : ""}.`
     : "";
+  const dualUserNotes =
+    dualUsers !== undefined && retiredUser !== undefined
+      ? ` Zero-downtime dual-user swap on MongoDB Atlas: creates/updates ${targetUser}, updates ${listText(names)} in ${store.store}, and removes ${retiredUser} after the secret store write succeeds.`
+      : "";
   await requestApproval(deps, {
     title: `Give the database of ${plan.app.name} on ${cloud} a new password (${store.region})`,
-    details: `Sets a new password for the user ${database.user} of ${database.instance} in ${account}, then writes ${listText(names)} to ${store.store}.${auroraNotes} The app keeps its open connections, but can't open a new one until its next deploy, so deploy right after. An app that uses a database of your own moves to this one, and no data is copied.`,
+    details: `Sets a new password for the user ${targetUser} of ${database.instance} in ${account}, then writes ${listText(names)} to ${store.store}.${auroraNotes}${dualUserNotes} ${dualUsers !== undefined ? "Deploy right after so new containers switch to the rotated login." : "The app keeps its open connections, but can't open a new one until its next deploy, so deploy right after."} An app that uses a database of your own moves to this one, and no data is copied.`,
     hash,
     refused: { plan: "password rotation", unchanged: "Nothing was rotated.", again: command },
   });
@@ -100,6 +151,46 @@ export async function rotateCloudDatabase(
   await requireSameAccount(deps, plugin, store.connector, account);
   // Kept first: a run that stops after it is finished by the next provision, with this password.
   await keepDatabasePassword(deps, managed.database.engine, password);
+  if (dualUsers !== undefined) {
+    await dualUsers.upsert({ username: targetUser, password });
+    try {
+      await storeManagedValues(deps, {
+        ...store,
+        outputs: rotatedOutputs,
+        values: {
+          names,
+          connected: { database: true },
+          buildArgs: {},
+          changes: async () => ({
+            values,
+            waiting: [],
+          }),
+          keep: async () => undefined,
+          record: async (written) => {
+            await recordManagedValues(deps, plan, written);
+          },
+        },
+        action: `${store.provider}-rotate-database`,
+        hash,
+        again: await provisionCommand(deps),
+      });
+    } catch (error) {
+      // Secret store write failed: roll back the newly created alternate user so the live user stays intact.
+      if (retiredUser !== undefined) {
+        await dualUsers.remove(targetUser).catch(() => undefined);
+      }
+      throw error;
+    }
+    if (retiredUser !== undefined) {
+      await dualUsers.remove(retiredUser);
+    }
+    await forgetCloudCandidates(deps, [CLOUD_DATABASE]);
+    return {
+      hash,
+      names,
+      next: `run the ${posix.basename(plan.cicd.workflowPath)} workflow in GitHub (or push to ${plan.cicd.branch}) now so the app picks up the rotated ${targetUser} credentials.`,
+    };
+  }
   await storeManagedValues(deps, {
     ...store,
     outputs,

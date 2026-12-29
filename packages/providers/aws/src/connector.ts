@@ -32,8 +32,11 @@ import {
   type AwsTarget,
   isAwsAuroraDatabaseService,
   isAwsEc2EbsDatabaseService,
+  isAwsMongoDbAtlasService,
 } from "@opscrew/plan-schema";
 import { awsAppParts, type RestCall, startAwsApp, stopAwsApp } from "./app-stop";
+import { isAtlasInstanceId } from "./atlas";
+import { awsAtlasCopies } from "./atlas-copy";
 import { isAuroraInstanceId } from "./aurora";
 import { awsAuroraCopies } from "./aurora-copy";
 import { awsFilesBucket, emptyAwsBucket, readAwsBucket } from "./bucket";
@@ -64,12 +67,14 @@ import { deriveSesSmtpPassword } from "./ses-smtp";
 export class AwsProviderError extends Error {
   readonly code: string;
   readonly hint?: string;
+  readonly status?: number;
 
-  constructor(code: string, message: string, options?: { hint?: string }) {
+  constructor(code: string, message: string, options?: { hint?: string; status?: number }) {
     super(message);
     this.name = "AwsProviderError";
     this.code = code;
     if (options?.hint !== undefined) this.hint = options.hint;
+    if (options?.status !== undefined) this.status = options.status;
   }
 }
 
@@ -875,12 +880,16 @@ export function createAwsConnector(deps: ManagedCloudConnectorDeps): ManagedClou
     sleep,
     now,
   });
+  const atlasCopies = awsAtlasCopies({ deps, sleep, now });
   const isEc2Db = (service: string | undefined, instance?: string): boolean =>
     (service !== undefined && isAwsEc2EbsDatabaseService(service)) ||
     (instance !== undefined && isEc2DbInstanceId(instance));
   const isAurora = (service: string | undefined, instance?: string): boolean =>
     (service !== undefined && isAwsAuroraDatabaseService(service)) ||
     (instance !== undefined && isAuroraInstanceId(instance));
+  const isAtlas = (service: string | undefined, instance?: string): boolean =>
+    (service !== undefined && isAwsMongoDbAtlasService(service)) ||
+    (instance !== undefined && isAtlasInstanceId(instance));
 
   return {
     verifyCredentials,
@@ -1141,6 +1150,9 @@ export function createAwsConnector(deps: ManagedCloudConnectorDeps): ManagedClou
       if (isAurora(input.service, input.identifierPrefix)) {
         return auroraCopies.listSnapshots(input);
       }
+      if (isAtlas(input.service, input.identifierPrefix)) {
+        return atlasCopies.listSnapshots(input);
+      }
       const blocks: string[] = [];
       let marker: string | undefined;
       for (let page = 0; page < MAX_PAGES; page++) {
@@ -1245,6 +1257,9 @@ export function createAwsConnector(deps: ManagedCloudConnectorDeps): ManagedClou
       if (isAuroraInstanceId(input.instance)) {
         return auroraCopies.setDatabasePassword(input);
       }
+      if (isAtlasInstanceId(input.instance)) {
+        return atlasCopies.setDatabasePassword(input);
+      }
       deps.redactor.addLiteral(input.password, "database-password");
       const read = async () => {
         const xml = await callQueryApi({
@@ -1325,47 +1340,61 @@ export function createAwsConnector(deps: ManagedCloudConnectorDeps): ManagedClou
 
     fileRules: ({ region, outputs }) => awsFileRules(s3Tools(region), outputs.uploads_bucket_name),
 
+    databaseDualUsers: (input) => atlasCopies.databaseDualUsers(input),
+
     deleteSnapshot: (input) =>
       isEc2Db(input.service, input.instance)
         ? deleteEc2DbSnapshot(ec2DbTools, { region: input.region, snapshotId: input.snapshotId })
         : isAurora(input.service, input.instance)
           ? auroraCopies.deleteSnapshot(input)
-          : rdsCopies.deleteSnapshot(input),
+          : isAtlas(input.service, input.instance)
+            ? atlasCopies.deleteSnapshot(input)
+            : rdsCopies.deleteSnapshot(input),
 
     readDatabase: (input) =>
       isEc2Db(input.service, input.instance)
         ? readEc2DbFacts(ec2DbTools, input)
         : isAurora(input.service, input.instance)
           ? auroraCopies.readDatabase(input)
-          : rdsCopies.readDatabase(input),
+          : isAtlas(input.service, input.instance)
+            ? atlasCopies.readDatabase(input)
+            : rdsCopies.readDatabase(input),
 
     listDatabaseCopies: (input) =>
       isEc2Db(input.service, input.instance)
         ? listEc2DbCopies(ec2DbTools, input)
         : isAurora(input.service, input.instance)
           ? auroraCopies.listDatabaseCopies(input)
-          : rdsCopies.listDatabaseCopies(input),
+          : isAtlas(input.service, input.instance)
+            ? atlasCopies.listDatabaseCopies(input)
+            : rdsCopies.listDatabaseCopies(input),
 
     makeDatabaseCopy: (input) =>
       isEc2Db(input.service, input.instance)
         ? makeEc2DbCopy(ec2DbTools, input)
         : isAurora(input.service, input.instance)
           ? auroraCopies.makeDatabaseCopy(input)
-          : rdsCopies.makeDatabaseCopy(input),
+          : isAtlas(input.service, input.instance)
+            ? atlasCopies.makeDatabaseCopy(input)
+            : rdsCopies.makeDatabaseCopy(input),
 
     deleteDatabaseCopy: (input) =>
       isEc2Db(input.service, input.instance)
         ? deleteEc2DbCopy(ec2DbTools, input)
         : isAurora(input.service, input.instance)
           ? auroraCopies.deleteDatabaseCopy(input)
-          : rdsCopies.deleteDatabaseCopy(input),
+          : isAtlas(input.service, input.instance)
+            ? atlasCopies.deleteDatabaseCopy(input)
+            : rdsCopies.deleteDatabaseCopy(input),
 
     prepareDatabaseDestroy: (input) =>
       isEc2Db(input.service, input.instance)
         ? prepareEc2DbDestroy(ec2DbTools, input)
         : isAurora(input.service, input.instance)
           ? auroraCopies.prepareDatabaseDestroy(input)
-          : Promise.resolve({}),
+          : isAtlas(input.service, input.instance)
+            ? atlasCopies.prepareDatabaseDestroy(input)
+            : Promise.resolve({}),
 
     async readEmailStatus(input: {
       readonly region: string;
@@ -1607,6 +1636,9 @@ export function createAwsConnector(deps: ManagedCloudConnectorDeps): ManagedClou
       }
       if (isAurora(input.service, input.instanceId)) {
         return auroraCopies.takeSnapshot(input);
+      }
+      if (isAtlas(input.service, input.instanceId)) {
+        return atlasCopies.takeSnapshot(input);
       }
       const xml = await callQueryApi({
         service: "rds",

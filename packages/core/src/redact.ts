@@ -88,6 +88,11 @@ export const TOKEN_PATTERNS = {
   /** OpsCrew Managed DNS CLI (`dnssrv_cli_…`) and scoped ACME DNS-01 (`dnssrv_acme_…`) bearer tokens (#187). */
   "dnssrv-token":
     /(?<![A-Za-z0-9_])dnssrv_(?:cli|acme)_[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}_[0-9a-fA-F]{64}(?![0-9a-fA-F])/g,
+  /** MongoDB Atlas OAuth 2.0 Service Account secret (`mdb_sa_sk_…`, Feature 114 Wave 4). */
+  "mongodb-atlas-sa-secret": /(?<![A-Za-z0-9_-])mdb_sa_sk_[A-Za-z0-9_-]{16,}(?![A-Za-z0-9_-])/g,
+  /** MongoDB Atlas labelled OAuth client secret or API private key (`MONGODB_ATLAS_CLIENT_SECRET=…`). */
+  "mongodb-atlas-client-secret":
+    /mongodb_atlas_(?:client_secret|private_key)["']?\s*[=:]\s*["']?([^\s"'`,;]{12,})/gi,
 } as const satisfies Record<string, RegExp>;
 
 /**
@@ -125,6 +130,13 @@ export const DEFAULT_REDACTION_RULES: readonly RedactionRule[] = [
   { id: "jwt", pattern: TOKEN_PATTERNS.jwt },
   { id: "google-api-key", pattern: TOKEN_PATTERNS["google-api-key"] },
   { id: "dnssrv-token", pattern: TOKEN_PATTERNS["dnssrv-token"] },
+  { id: "mongodb-atlas-sa-secret", pattern: TOKEN_PATTERNS["mongodb-atlas-sa-secret"] },
+  {
+    id: "mongodb-atlas-client-secret",
+    pattern: TOKEN_PATTERNS["mongodb-atlas-client-secret"],
+    group: 1,
+    validate: (secret) => !isPlaceholder(secret),
+  },
   ...CLOUD_PROVIDER_DECLARATIONS.flatMap((declaration) => declaration.credentials.redaction),
   {
     id: "url-password",

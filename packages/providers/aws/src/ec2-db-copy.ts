@@ -392,6 +392,7 @@ export function buildEc2DbPasswordScript(input: {
   readonly user: string;
   readonly isPostgres: boolean;
   readonly isMariaDb: boolean;
+  readonly isMongoDb?: boolean;
   readonly mountPath?: string;
   readonly containerName?: string;
   readonly passwordFetchCmd?: string;
@@ -403,9 +404,11 @@ export function buildEc2DbPasswordScript(input: {
   const mountPath = input.mountPath ?? EC2_DB_MOUNT_PATH;
   const containerName = input.containerName ?? EC2_DB_CONTAINER_NAME;
   const clientBin = input.isMariaDb ? "mariadb" : "mysql";
-  const readyCheck = input.isPostgres
-    ? `docker exec ${shellSingleQuote(containerName)} pg_isready -h 127.0.0.1 -p 5432 -U ${EC2_DB_POSTGRES_ADMIN} -d app >/dev/null 2>&1 && docker exec ${shellSingleQuote(containerName)} psql -U ${EC2_DB_POSTGRES_ADMIN} -d app -tAc "SELECT 1" >/dev/null 2>&1`
-    : `[ "$(docker exec ${shellSingleQuote(containerName)} ${clientBin} --protocol=socket -u root -Nse "SELECT @@skip_networking" 2>/dev/null | tr -d '[:space:]')" = "0" ]`;
+  const readyCheck = input.isMongoDb
+    ? `[ "$(docker exec ${shellSingleQuote(containerName)} mongosh --quiet --tls --tlsAllowInvalidCertificates --eval 'db.runCommand({ ping: 1 }).ok' 2>/dev/null | tr -d '[:space:]')" = "1" ]`
+    : input.isPostgres
+      ? `docker exec ${shellSingleQuote(containerName)} pg_isready -h 127.0.0.1 -p 5432 -U ${EC2_DB_POSTGRES_ADMIN} -d app >/dev/null 2>&1 && docker exec ${shellSingleQuote(containerName)} psql -U ${EC2_DB_POSTGRES_ADMIN} -d app -tAc "SELECT 1" >/dev/null 2>&1`
+      : `[ "$(docker exec ${shellSingleQuote(containerName)} ${clientBin} --protocol=socket -u root -Nse "SELECT @@skip_networking" 2>/dev/null | tr -d '[:space:]')" = "0" ]`;
 
   const waitInit = [
     "set -euo pipefail",
@@ -440,6 +443,22 @@ export function buildEc2DbPasswordScript(input: {
         ].join("\n");
 
   const truncateBootstrap = `if [ -f ${shellSingleQuote(`${mountPath}/.bootstrap`)} ]; then umask 077 && : > ${shellSingleQuote(`${mountPath}/.bootstrap`)} && chmod 600 ${shellSingleQuote(`${mountPath}/.bootstrap`)}; fi`;
+
+  if (input.isMongoDb) {
+    return [
+      waitInit,
+      fetchPw,
+      `DB_USER=${shellSingleQuote(user)}`,
+      "export DB_USER",
+      `docker exec -i -e NEW_PW -e DB_USER ${shellSingleQuote(containerName)} mongosh --quiet --tls --tlsCAFile /etc/opscrew-tls/ca.crt --tlsCertificateKeyFile /etc/opscrew-tls/admin.pem --tlsAllowInvalidHostnames --authenticationDatabase '$external' --authenticationMechanism MONGODB-X509 --eval '`,
+      "const u = process.env.DB_USER;",
+      "const p = process.env.NEW_PW;",
+      'const admin = db.getSiblingDB("admin");',
+      'if (admin.getUser(u)) { admin.updateUser(u, { pwd: p }); } else { admin.createUser({ user: u, pwd: p, roles: [{ role: "readWrite", db: "app" }, { role: "dbAdmin", db: "app" }] }); }',
+      "'",
+      truncateBootstrap,
+    ].join("\n");
+  }
 
   if (input.isPostgres) {
     return [
@@ -519,11 +538,12 @@ export async function setEc2DbPassword(
   if (spec === undefined) {
     throw new AwsProviderError(
       "PROVIDER_ERROR",
-      `EBS volume ${parsed.volumeId} has missing or unrecognized OpsCrewDbEngine tag (${String(engineTag ?? "unset")}); cannot determine whether the container is PostgreSQL, MySQL, or MariaDB.`,
+      `EBS volume ${parsed.volumeId} has missing or unrecognized OpsCrewDbEngine tag (${String(engineTag ?? "unset")}); cannot determine whether the container is PostgreSQL, MySQL, MariaDB, or MongoDB.`,
     );
   }
   const isPostgres = spec.engine === "postgres";
   const isMariaDb = spec.isMariaDb;
+  const isMongoDb = spec.engine === "mongodb";
   const paramName = ec2DbPasswordParamName(appName, environment);
 
   await tools.callJson({
@@ -545,6 +565,7 @@ export async function setEc2DbPassword(
       user: input.user,
       isPostgres,
       isMariaDb,
+      isMongoDb,
     });
     const res = await runSsmShell(tools, {
       region: input.region,
@@ -619,8 +640,11 @@ export async function listEc2DbSnapshots(
     const status = statusRaw === "completed" ? "available" : statusRaw;
     const engineTag =
       tags.OpsCrewDbEngine ?? input.service ?? vol.tags.OpsCrewDbEngine ?? "ec2-ebs-postgres";
-    const engine =
-      engineTag.includes("mysql") || engineTag.includes("mariadb") ? "mysql" : "postgres";
+    const engine = engineTag.includes("mongodb")
+      ? "mongodb"
+      : engineTag.includes("mysql") || engineTag.includes("mariadb")
+        ? "mysql"
+        : "postgres";
     entries.push({
       id,
       ...(tags.Name ? { name: tags.Name } : {}),
@@ -864,6 +888,20 @@ export function buildEc2DbCopyStartScript(input: {
   const labelFlags = Object.entries(input.marks)
     .map(([k, v]) => `--label ${shellSingleQuote(`${k}=${v}`)}`)
     .join(" ");
+
+  if (spec.engine === "mongodb") {
+    return [
+      `docker run -d --name ${shellSingleQuote(input.containerName)} --network none --memory ${EC2_DB_COPY_CONTAINER_MEMORY_MB}m ${labelFlags} \\`,
+      `  -v ${shellSingleQuote(`${input.mountDir}/data/db:/data/db`)} \\`,
+      `  ${shellSingleQuote(spec.image)} --noauth`,
+      "READY=0",
+      "for _i in $(seq 1 60); do",
+      `  if [ "$(docker exec ${shellSingleQuote(input.containerName)} mongosh --quiet --eval 'db.runCommand({ ping: 1 }).ok' 2>/dev/null | tr -d '[:space:]')" = "1" ]; then READY=1; break; fi`,
+      "  sleep 2",
+      "done",
+      'if [ "$READY" -ne 1 ]; then echo "Copy database container did not become ready." >&2; exit 1; fi',
+    ].join("\n");
+  }
 
   if (spec.engine === "postgres") {
     return [
@@ -1122,7 +1160,7 @@ interface Ec2DbTaskPlacement {
   readonly mode: "ec2-ebs";
   readonly instance_id: string;
   readonly volume_id: string;
-  readonly engine: "postgres" | "mysql";
+  readonly engine: "postgres" | "mysql" | "mongodb";
   readonly service: string;
 }
 
@@ -1178,8 +1216,25 @@ function mysqlExactCountSnippet(
   ].join("\n");
 }
 
+function mongoExactCountSnippet(
+  containerExpr: string,
+  dbName: string,
+  outPrefix: string,
+  x509Auth: boolean,
+): string {
+  const authFlags = x509Auth
+    ? "--tls --tlsCAFile /etc/opscrew-tls/ca.crt --tlsCertificateKeyFile /etc/opscrew-tls/admin.pem --tlsAllowInvalidHostnames --authenticationDatabase '$external' --authenticationMechanism MONGODB-X509"
+    : "";
+  const safeDb = dbName.replace(/[^A-Za-z0-9_]/g, "");
+  return [
+    `${outPrefix}_COUNTS="$(docker exec ${containerExpr} mongosh --quiet ${authFlags} --eval 'const d = db.getSiblingDB("${safeDb}"); const cols = d.getCollectionInfos({ type: "collection" }).map((c) => c.name).filter((n) => !n.startsWith("system.")); let rows = 0; for (const c of cols) rows += d.getCollection(c).countDocuments({}); print(cols.length + " " + rows);' | tail -n 1 | tr -s ' ')"`,
+    `${outPrefix}_TABLES="$(printf '%s' "$${outPrefix}_COUNTS" | awk '{print $1}')"`,
+    `${outPrefix}_ROWS="$(printf '%s' "$${outPrefix}_COUNTS" | awk '{print $2}')"`,
+  ].join("\n");
+}
+
 export function buildEc2DbDataTaskScript(input: {
-  readonly engine: "postgres" | "mysql";
+  readonly engine: "postgres" | "mysql" | "mongodb";
   readonly isMariaDb: boolean;
   readonly job: string;
   readonly dbName: string;
@@ -1215,6 +1270,13 @@ export function buildEc2DbDataTaskScript(input: {
   };
 
   if (job === "look") {
+    if (engine === "mongodb") {
+      return [
+        "set -euo pipefail",
+        `BYTES="$(docker exec ${liveQ} mongosh --quiet --tls --tlsCAFile /etc/opscrew-tls/ca.crt --tlsCertificateKeyFile /etc/opscrew-tls/admin.pem --tlsAllowInvalidHostnames --authenticationDatabase '$external' --authenticationMechanism MONGODB-X509 --eval 'const s = db.getSiblingDB("${safeDb}").stats(1); print(Math.round((s.dataSize || 0) + (s.indexSize || 0)));' | tail -n 1 | tr -d '[:space:]')"`,
+        `echo "${DATA_TASK_MARK} done at=none app=in back=yes free=yes bytes=\${BYTES:-0}"`,
+      ].join("\n");
+    }
     return engine === "postgres"
       ? [
           "set -euo pipefail",
@@ -1237,9 +1299,11 @@ export function buildEc2DbDataTaskScript(input: {
       ? `${resolveExactCopy()}\nTARGET="$COPY_CTR"`
       : `TARGET=${liveQ}`;
     const countSnippet =
-      engine === "postgres"
-        ? pgExactCountSnippet('"$TARGET"', dbName, "CHK")
-        : mysqlExactCountSnippet('"$TARGET"', cliBin, dbName, "CHK");
+      engine === "mongodb"
+        ? mongoExactCountSnippet('"$TARGET"', dbName, "CHK", !isCopyCheck)
+        : engine === "postgres"
+          ? pgExactCountSnippet('"$TARGET"', dbName, "CHK")
+          : mysqlExactCountSnippet('"$TARGET"', cliBin, dbName, "CHK");
     return [
       "set -euo pipefail",
       targetSetup,
@@ -1251,6 +1315,17 @@ export function buildEc2DbDataTaskScript(input: {
 
   if (job === "copy") {
     const copySetup = resolveExactCopy();
+    if (engine === "mongodb") {
+      return [
+        "set -euo pipefail",
+        copySetup,
+        mongoExactCountSnippet('"$COPY_CTR"', dbName, "SRC", false),
+        `echo "${DATA_TASK_MARK} count of=source tables=\${SRC_TABLES:-0} rows=\${SRC_ROWS:-0}"`,
+        `docker exec "$COPY_CTR" mongodump --db=${shellSingleQuote(safeDb)} --archive --quiet | docker exec -i ${liveQ} mongorestore --ssl --sslCAFile /etc/opscrew-tls/ca.crt --sslPEMKeyFile /etc/opscrew-tls/admin.pem --sslAllowInvalidHostnames --authenticationDatabase '$external' --authenticationMechanism MONGODB-X509 --drop --archive --quiet --nsInclude=${shellSingleQuote(`${safeDb}.*`)}`,
+        mongoExactCountSnippet(liveQ, dbName, "DST", true),
+        `echo "${DATA_TASK_MARK} done tables=\${DST_TABLES:-0} rows=\${DST_ROWS:-0}"`,
+      ].join("\n");
+    }
     if (engine === "postgres") {
       return [
         "set -euo pipefail",

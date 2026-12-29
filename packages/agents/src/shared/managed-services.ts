@@ -36,7 +36,11 @@ export function managedPlanServices(
   managed: ManagedCloudAppServices,
   facts: Detected | undefined,
 ): PlanService[] {
-  const service = (kind: "postgres" | "mysql" | "valkey", name: string, detected: string[]) => {
+  const service = (
+    kind: "postgres" | "mysql" | "mongodb" | "valkey",
+    name: string,
+    detected: string[],
+  ) => {
     const spec = serviceSpec(kind);
     const variable = facts?.services.find((one) => detected.includes(one.kind))?.variable;
     return PlanServiceSchema.parse({
@@ -55,7 +59,9 @@ export function managedPlanServices(
       ? []
       : managed.database.engine === "postgres"
         ? [service("postgres", MANAGED_DATABASE, ["postgres", "supabase"])]
-        : [service("mysql", MANAGED_DATABASE, ["mysql", "mariadb"])]),
+        : managed.database.engine === "mongodb"
+          ? [service("mongodb", MANAGED_DATABASE, ["mongodb"])]
+          : [service("mysql", MANAGED_DATABASE, ["mysql", "mariadb"])]),
     ...(managed.cache === undefined ? [] : [service("valkey", MANAGED_CACHE, ["redis"])]),
   ];
 }
@@ -131,8 +137,16 @@ const TLS_BY_ADDRESS = [
 ];
 
 /** The app's drivers for a database of `engine`, by the package it depends on. */
-function databaseDrivers(engine: "postgres" | "mysql", facts: DriverFacts | undefined): string[] {
-  const kinds = engine === "postgres" ? ["postgres"] : ["mysql", "mariadb"];
+function databaseDrivers(
+  engine: "postgres" | "mysql" | "mongodb",
+  facts: DriverFacts | undefined,
+): string[] {
+  const kinds =
+    engine === "postgres"
+      ? ["postgres"]
+      : engine === "mongodb"
+        ? ["mongodb"]
+        : ["mysql", "mariadb"];
   return (
     (facts?.services ?? [])
       .filter(({ kind }) => kinds.includes(kind))
@@ -150,7 +164,11 @@ const usesRuby = (facts: DriverFacts | undefined) => facts?.languages?.includes(
  * the address in one variable, or the split settings, which say nothing of TLS. False too for a
  * driver OpsCrew doesn't know: the database then also takes connections without TLS.
  */
-export function databaseTakesTls(engine: "postgres" | "mysql", facts: DriverFacts): boolean {
+export function databaseTakesTls(
+  engine: "postgres" | "mysql" | "mongodb",
+  facts: DriverFacts,
+): boolean {
+  if (engine === "mongodb") return true;
   const drivers = databaseDrivers(engine, facts);
   const split = (facts.envVars ?? []).some(({ name }) => {
     const setting = splitSettingOf(name);
@@ -197,9 +215,15 @@ export function mysqlSignInNote(facts: DriverFacts): string | undefined {
  * as JSON. Ruby's `pg` and `mysql2` only share their names with Node's.
  */
 export function databaseTlsQuery(
-  engine: "postgres" | "mysql",
+  engine: "postgres" | "mysql" | "mongodb",
   facts: DriverFacts | undefined,
+  kind?: "managed" | "ec2-ebs" | "aurora-serverless-v2" | "mongodb-atlas",
 ): string {
+  if (engine === "mongodb") {
+    return kind === "mongodb-atlas"
+      ? "?authSource=admin&tls=true"
+      : "?authSource=admin&tls=true&tlsAllowInvalidCertificates=true";
+  }
   const drivers = databaseDrivers(engine, facts);
   const uses = (name: string) => drivers.includes(name);
   const ruby = usesRuby(facts);
@@ -266,9 +290,17 @@ export function atManagedAddress(
   const tls = rules.managed.cache?.tls === true;
   if (host === MANAGED_DATABASE && rules.managed.database !== undefined) {
     if (database === undefined) return undefined;
-    const user = encodeURIComponent(database.user);
+    const dbMeta = rules.managed.database;
     const path = `/${encodeURIComponent(database.name)}`;
-    const query = databaseTlsQuery(rules.managed.database.engine, rules.facts);
+    if (dbMeta.engine === "mongodb" && (dbMeta.kind === "mongodb-atlas" || database.port === "0")) {
+      if (dbMeta.iamAuth === true) {
+        return `mongodb+srv://${database.host}${path}?authMechanism=MONGODB-AWS&authSource=%24external&tls=true`;
+      }
+      const user = encodeURIComponent(database.user);
+      return `mongodb+srv://${user}:${password}@${database.host}${path}?authSource=admin&tls=true`;
+    }
+    const user = encodeURIComponent(database.user);
+    const query = databaseTlsQuery(dbMeta.engine, rules.facts, dbMeta.kind);
     return `${scheme}://${user}:${password}@${database.host}:${database.port}${path}${query}`;
   }
   if (host === MANAGED_CACHE && rules.managed.cache !== undefined) {

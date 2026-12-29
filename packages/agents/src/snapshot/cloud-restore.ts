@@ -724,7 +724,7 @@ function otherRun(s: Session): OpsCrewError {
 /** How the data gets in, and the stop where the disk has no room or its size isn't known. */
 function way(
   s: Session,
-  kind: "postgres" | "mysql",
+  kind: "postgres" | "mysql" | "mongodb",
   snapshot: string,
   course: Course,
 ): { way: RestoreWay; lacks?: number } {

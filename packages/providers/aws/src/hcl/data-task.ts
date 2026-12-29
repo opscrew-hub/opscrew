@@ -5,7 +5,9 @@
  * identity of its own to read the login with, and its only way in is SSH.
  */
 import type { ManagedCloudRenderedFile } from "@opscrew/contracts";
+import { isAwsMongoDbAtlasService } from "@opscrew/plan-schema";
 import { awsDatabaseDiskGb, awsDatabaseEngine } from "../app-services";
+import { atlasConfig } from "../atlas";
 import { awsBehindNat } from "../ecs-task";
 import { hclString, type RenderAwsHclContext } from "./index";
 
@@ -30,8 +32,34 @@ export function renderDataTask(ctx: RenderAwsHclContext, dir: string): ManagedCl
   const engine = awsDatabaseEngine(ctx.target);
   const task = ctx.dataTask;
   if (engine === undefined || task === undefined) return [];
-  const port = engine === "mysql" ? 3306 : 5432;
+  const isAtlas = isAwsMongoDbAtlasService(ctx.target.components.database?.service ?? "");
+  const atlas = isAtlas ? atlasConfig(ctx.target) : undefined;
+  const port = engine === "mysql" ? 3306 : engine === "mongodb" ? 27017 : 5432;
   const behindNat = awsBehindNat(ctx.target);
+  const dbEgressBlock =
+    atlas !== undefined && atlas.privateLink
+      ? `  egress {
+    description = "MongoDB Atlas PrivateLink endpoints inside the VPC"
+    from_port   = 1024
+    to_port     = 65535
+    protocol    = "tcp"
+    cidr_blocks = local.vpc_cidr_blocks
+  }`
+      : atlas !== undefined
+        ? `  egress {
+    description = "MongoDB Atlas private VPC peering CIDR (port 27017)"
+    from_port   = 27017
+    to_port     = 27017
+    protocol    = "tcp"
+    cidr_blocks = concat(local.vpc_cidr_blocks, ["${hclString(atlas.atlasCidrBlock)}"])
+  }`
+        : `  egress {
+    description = "The database of the app, and a restored copy of it"
+    from_port   = ${port}
+    to_port     = ${port}
+    protocol    = "tcp"
+    cidr_blocks = local.vpc_cidr_blocks
+  }`;
   const logs = (name: string) => `{
         logDriver = "awslogs"
         options = {
@@ -200,13 +228,7 @@ resource "aws_security_group" "data_task" {
   description = "The data task: nothing comes in; out to the databases of the app and over HTTPS."
   vpc_id      = local.vpc_id
 
-  egress {
-    description = "The database of the app, and a restored copy of it"
-    from_port   = ${port}
-    to_port     = ${port}
-    protocol    = "tcp"
-    cidr_blocks = local.vpc_cidr_blocks
-  }
+${dbEgressBlock}
 
   egress {
     description = "HTTPS: its images, the login, its log and the dumps"
@@ -289,8 +311,12 @@ output "data_task" {
     public_ip           = ${behindNat ? "false" : "true"}
     bucket              = aws_s3_bucket.data_task.bucket
     prefix              = "${AWS_DATA_PREFIX}"
-    copy_security_group = aws_security_group.data_copy.id
-    copy_subnet_group   = aws_db_subnet_group.app.name
+    copy_security_group = aws_security_group.data_copy.id${
+      isAtlas
+        ? ""
+        : `
+    copy_subnet_group   = aws_db_subnet_group.app.name`
+    }
   }
 }
 `;

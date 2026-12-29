@@ -336,6 +336,9 @@ export async function runAwsDesign(
   const externalEmailConfigured = isExternalSmtpHost(effectiveSmtpHost);
 
   const recommendedPreset = defaultPresetFor(requirements);
+  const explicitDatabaseService = (options.setFlags ?? [])
+    .map((flag) => /^database\.service=(.+)$/.exec(flag.trim())?.[1]?.trim())
+    .find((val): val is string => val !== undefined && val !== "");
   const designedByPreset = new Map<
     AwsPreset,
     {
@@ -345,27 +348,37 @@ export async function runAwsDesign(
       notes: readonly string[];
     }
   >();
+  const presetErrors = new Map<AwsPreset, unknown>();
 
   for (const preset of PRESETS) {
     // The plan's workers and jobs, the user's own too, steer the compute to one that runs them (lean
     // away from Lambda and Lightsail, which run only jobs on a route); only detected ones (facts.workers) add a queue cache.
-    const raw = plugin.designTarget({
-      facts: callsRoute
-        ? {
-            ...facts,
-            envVars: [
-              ...facts.envVars,
-              { name: "CRON_SECRET", files: [], clientExposed: false, secretLikely: true },
-            ],
-          }
-        : facts,
-      requirements,
-      preset,
-      runsWorkers: needsContainer,
-      ...probeRuleOff,
-      ...(files.make === undefined ? {} : { appBucket: files.make }),
-      ...(externalEmailConfigured ? { externalEmailConfigured: true } : {}),
-    });
+    let raw: ReturnType<LoadedAwsPlugin["designTarget"]>;
+    try {
+      raw = plugin.designTarget({
+        facts: callsRoute
+          ? {
+              ...facts,
+              envVars: [
+                ...facts.envVars,
+                { name: "CRON_SECRET", files: [], clientExposed: false, secretLikely: true },
+              ],
+            }
+          : facts,
+        requirements,
+        preset,
+        runsWorkers: needsContainer,
+        ...probeRuleOff,
+        ...(files.make === undefined ? {} : { appBucket: files.make }),
+        ...(externalEmailConfigured ? { externalEmailConfigured: true } : {}),
+        ...(explicitDatabaseService === undefined
+          ? {}
+          : { databaseService: explicitDatabaseService }),
+      });
+    } catch (error) {
+      presetErrors.set(preset, error);
+      continue;
+    }
     const designed = withKeptBucket(AwsTargetSchema.parse(raw.target), files.keep);
     // Each option's price is that of a server which holds them.
     const sized = AwsTargetSchema.parse(
@@ -387,7 +400,17 @@ export async function runAwsDesign(
     });
   }
 
-  const designOptions: DesignOption[] = PRESETS.map((preset) => {
+  if (designedByPreset.size === 0) {
+    const firstErr = presetErrors.get(recommendedPreset) ?? presetErrors.values().next().value;
+    if (firstErr !== undefined) throw firstErr;
+  }
+
+  const availablePresets = PRESETS.filter((p) => designedByPreset.has(p));
+  const effectiveRecommended: AwsPreset = designedByPreset.has(recommendedPreset)
+    ? recommendedPreset
+    : (availablePresets[0] ?? recommendedPreset);
+
+  const designOptions: DesignOption[] = availablePresets.map((preset) => {
     const entry = designedByPreset.get(preset);
     if (entry === undefined) {
       throw new OpsCrewError("INTERNAL", `Missing designed preset "${preset}".`);
@@ -416,18 +439,21 @@ export async function runAwsDesign(
       backups: requirements.dataCriticality !== "none",
       cost,
       fitsBudget: cost.monthly.amount <= requirements.budgetMonthly.amount,
-      recommended: preset === recommendedPreset,
+      recommended: preset === effectiveRecommended,
       tradeoffs: [...entry.notes, ...entry.costTrapWarnings],
     };
   });
 
-  let chosenPreset: AwsPreset = recommendedPreset;
+  let chosenPreset: AwsPreset = effectiveRecommended;
   if (options.optionId !== undefined) {
     const parsed = normalizePresetChoice(options.optionId);
     if (parsed === undefined) {
       throw new OpsCrewError("INVALID_INPUT", `Unknown AWS design option "${options.optionId}".`, {
         hint: `Choose one of: ${designOptions.map((o) => o.id).join(", ")}.`,
       });
+    }
+    if (!designedByPreset.has(parsed) && presetErrors.has(parsed)) {
+      throw presetErrors.get(parsed);
     }
     chosenPreset = parsed;
   } else if (options.choose !== undefined) {

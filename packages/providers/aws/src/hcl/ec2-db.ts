@@ -31,6 +31,7 @@ import {
   EC2_DB_CONTAINER_NAME,
   EC2_DB_DEFAULT_INSTANCE_TYPE,
   EC2_DB_DEFAULT_RETENTION_DAYS,
+  EC2_DB_MONGODB_DEFAULT_INSTANCE_TYPE,
   EC2_DB_MOUNT_PATH,
   EC2_DB_POSTGRES_ADMIN,
   EC2_DB_ROOT_VOLUME_GB,
@@ -156,7 +157,7 @@ export function renderEc2DbContainerStartScript(input: {
   ].join("\n");
 
   const initSqlSetup =
-    spec.engine === "postgres"
+    spec.engine === "postgres" || spec.engine === "mongodb"
       ? ""
       : spec.isMariaDb
         ? [
@@ -178,81 +179,127 @@ export function renderEc2DbContainerStartScript(input: {
           ].join("\n");
 
   const runContainer =
-    spec.engine === "postgres"
+    spec.engine === "mongodb"
       ? [
-          `mkdir -p "${mountPath}/data/pgdata"`,
-          `chown -R 70:70 "${mountPath}/data" "${mountPath}/tls" 2>/dev/null || true`,
+          `mkdir -p "${mountPath}/data/db"`,
+          `if [ ! -f "${mountPath}/tls/ca.crt" ] || [ ! -f "${mountPath}/tls/admin.pem" ]; then`,
+          `  openssl req -x509 -newkey rsa:2048 -nodes -days 3650 -subj "/CN=opscrew-db-ca" -keyout "${mountPath}/tls/ca.key" -out "${mountPath}/tls/ca.crt"`,
+          `  openssl req -newkey rsa:2048 -nodes -subj "/CN=opscrew-db" -keyout "${mountPath}/tls/srv.key" -out "${mountPath}/tls/srv.csr"`,
+          `  openssl x509 -req -in "${mountPath}/tls/srv.csr" -CA "${mountPath}/tls/ca.crt" -CAkey "${mountPath}/tls/ca.key" -CAcreateserial -days 3650 -out "${mountPath}/tls/srv.crt"`,
+          `  cat "${mountPath}/tls/srv.crt" "${mountPath}/tls/srv.key" > "${mountPath}/tls/server.pem"`,
+          `  openssl req -newkey rsa:2048 -nodes -subj "/CN=opscrew-local-admin" -keyout "${mountPath}/tls/adm.key" -out "${mountPath}/tls/adm.csr"`,
+          `  openssl x509 -req -in "${mountPath}/tls/adm.csr" -CA "${mountPath}/tls/ca.crt" -CAkey "${mountPath}/tls/ca.key" -CAcreateserial -days 3650 -out "${mountPath}/tls/adm.crt"`,
+          `  cat "${mountPath}/tls/adm.crt" "${mountPath}/tls/adm.key" > "${mountPath}/tls/admin.pem"`,
+          `  rm -f "${mountPath}/tls/srv.csr" "${mountPath}/tls/adm.csr" "${mountPath}/tls/ca.key" "${mountPath}/tls/srv.key" "${mountPath}/tls/adm.key"`,
+          `  chmod 600 "${mountPath}/tls/server.pem" "${mountPath}/tls/admin.pem"`,
+          `  chmod 644 "${mountPath}/tls/ca.crt"`,
+          "fi",
+          `cat > "${mountPath}/init/01-local-admin.js" <<'EOJS'`,
+          'db.getSiblingDB("$external").runCommand({',
+          '  createUser: "CN=opscrew-local-admin",',
+          '  roles: [{ role: "root", db: "admin" }]',
+          "});",
+          "EOJS",
+          `chmod 644 "${mountPath}/init/01-local-admin.js"`,
+          `chown -R 999:999 "${mountPath}/data" "${mountPath}/tls" 2>/dev/null || true`,
           `if ! docker inspect "${containerName}" >/dev/null 2>&1; then`,
           `  docker run -d --name "${containerName}" --restart unless-stopped \\`,
           `    -p "${portBind}" \\`,
-          `    -e "POSTGRES_USER=${EC2_DB_POSTGRES_ADMIN}" \\`,
-          `    -e "POSTGRES_DB=${AWS_DATABASE_NAME}" \\`,
-          `    -e "POSTGRES_INITDB_ARGS=--auth-host=scram-sha-256 --auth-local=trust" \\`,
-          `    -e "PGDATA=/var/lib/postgresql/data/pgdata" \\`,
-          `    -e "POSTGRES_PASSWORD_FILE=/run/opscrew-bootstrap" \\`,
-          `    -v "${mountPath}/data:/var/lib/postgresql/data" \\`,
+          '    -e "MONGO_INITDB_ROOT_USERNAME=opscrew" \\',
+          '    -e "MONGO_INITDB_ROOT_PASSWORD_FILE=/run/opscrew-bootstrap" \\',
+          `    -e "MONGO_INITDB_DATABASE=${AWS_DATABASE_NAME}" \\`,
+          `    -v "${mountPath}/data/db:/data/db" \\`,
           `    -v "${mountPath}/tls:/etc/opscrew-tls:ro" \\`,
+          `    -v "${mountPath}/init/01-local-admin.js:/docker-entrypoint-initdb.d/01-local-admin.js:ro" \\`,
           `    -v "${mountPath}/.bootstrap:/run/opscrew-bootstrap:ro" \\`,
-          `    --entrypoint sh \\`,
           `    "${spec.image}" \\`,
-          `    -c 'mkdir -p /tmp/opscrew-tls && cp /etc/opscrew-tls/server.crt /etc/opscrew-tls/server.key /tmp/opscrew-tls/ && chown postgres:postgres /tmp/opscrew-tls/server.crt /tmp/opscrew-tls/server.key && chmod 600 /tmp/opscrew-tls/server.key && exec docker-entrypoint.sh postgres -c ssl=on -c ssl_cert_file=/tmp/opscrew-tls/server.crt -c ssl_key_file=/tmp/opscrew-tls/server.key'`,
+          `    --auth --bind_ip_all --tlsMode ${input.requireTls ? "requireTLS" : "preferTLS"} \\`,
+          "    --tlsCertificateKeyFile /etc/opscrew-tls/server.pem \\",
+          "    --tlsCAFile /etc/opscrew-tls/ca.crt \\",
+          "    --tlsAllowConnectionsWithoutCertificates",
           "fi",
           "READY=0",
           "for _i in $(seq 1 90); do",
-          `  if docker exec "${containerName}" pg_isready -h 127.0.0.1 -p 5432 -U "${EC2_DB_POSTGRES_ADMIN}" -d "${AWS_DATABASE_NAME}" >/dev/null 2>&1 && docker exec "${containerName}" psql -U "${EC2_DB_POSTGRES_ADMIN}" -d "${AWS_DATABASE_NAME}" -tAc "SELECT 1" >/dev/null 2>&1; then READY=1; break; fi`,
+          `  if [ "$(docker exec "${containerName}" mongosh --quiet --tls --tlsAllowInvalidCertificates --eval 'db.runCommand({ ping: 1 }).ok' 2>/dev/null | tr -d '[:space:]')" = "1" ]; then READY=1; break; fi`,
           "  sleep 2",
           "done",
           'if [ "$READY" -ne 1 ]; then echo "Database container did not become ready." >&2; exit 1; fi',
         ].join("\n")
-      : spec.isMariaDb
+      : spec.engine === "postgres"
         ? [
-            `mkdir -p "${mountPath}/data/mysql"`,
+            `mkdir -p "${mountPath}/data/pgdata"`,
+            `chown -R 70:70 "${mountPath}/data" "${mountPath}/tls" 2>/dev/null || true`,
             `if ! docker inspect "${containerName}" >/dev/null 2>&1; then`,
             `  docker run -d --name "${containerName}" --restart unless-stopped \\`,
             `    -p "${portBind}" \\`,
-            `    -e "MARIADB_DATABASE=${AWS_DATABASE_NAME}" \\`,
-            '    -e "MARIADB_USER=opscrew" \\',
-            '    -e "MARIADB_ROOT_PASSWORD_FILE=/run/opscrew-bootstrap" \\',
-            '    -e "MARIADB_PASSWORD_FILE=/run/opscrew-bootstrap" \\',
-            `    -v "${mountPath}/data/mysql:/var/lib/mysql" \\`,
+            `    -e "POSTGRES_USER=${EC2_DB_POSTGRES_ADMIN}" \\`,
+            `    -e "POSTGRES_DB=${AWS_DATABASE_NAME}" \\`,
+            `    -e "POSTGRES_INITDB_ARGS=--auth-host=scram-sha-256 --auth-local=trust" \\`,
+            `    -e "PGDATA=/var/lib/postgresql/data/pgdata" \\`,
+            `    -e "POSTGRES_PASSWORD_FILE=/run/opscrew-bootstrap" \\`,
+            `    -v "${mountPath}/data:/var/lib/postgresql/data" \\`,
             `    -v "${mountPath}/tls:/etc/opscrew-tls:ro" \\`,
-            `    -v "${mountPath}/init/01-opscrew-socket.sql:/docker-entrypoint-initdb.d/01-opscrew-socket.sql:ro" \\`,
             `    -v "${mountPath}/.bootstrap:/run/opscrew-bootstrap:ro" \\`,
+            `    --entrypoint sh \\`,
             `    "${spec.image}" \\`,
-            "    --ssl-cert=/etc/opscrew-tls/server.crt \\",
-            `    --ssl-key=/etc/opscrew-tls/server.key${input.requireTls ? " \\\n    --require-secure-transport=ON" : ""}`,
+            `    -c 'mkdir -p /tmp/opscrew-tls && cp /etc/opscrew-tls/server.crt /etc/opscrew-tls/server.key /tmp/opscrew-tls/ && chown postgres:postgres /tmp/opscrew-tls/server.crt /tmp/opscrew-tls/server.key && chmod 600 /tmp/opscrew-tls/server.key && exec docker-entrypoint.sh postgres -c ssl=on -c ssl_cert_file=/tmp/opscrew-tls/server.crt -c ssl_key_file=/tmp/opscrew-tls/server.key'`,
             "fi",
             "READY=0",
             "for _i in $(seq 1 90); do",
-            `  if [ "$(docker exec "${containerName}" mariadb --protocol=socket -u root -Nse "SELECT @@skip_networking" 2>/dev/null | tr -d '[:space:]')" = "0" ]; then READY=1; break; fi`,
+            `  if docker exec "${containerName}" pg_isready -h 127.0.0.1 -p 5432 -U "${EC2_DB_POSTGRES_ADMIN}" -d "${AWS_DATABASE_NAME}" >/dev/null 2>&1 && docker exec "${containerName}" psql -U "${EC2_DB_POSTGRES_ADMIN}" -d "${AWS_DATABASE_NAME}" -tAc "SELECT 1" >/dev/null 2>&1; then READY=1; break; fi`,
             "  sleep 2",
             "done",
             'if [ "$READY" -ne 1 ]; then echo "Database container did not become ready." >&2; exit 1; fi',
           ].join("\n")
-        : [
-            `mkdir -p "${mountPath}/data/mysql"`,
-            `if ! docker inspect "${containerName}" >/dev/null 2>&1; then`,
-            `  docker run -d --name "${containerName}" --restart unless-stopped \\`,
-            `    -p "${portBind}" \\`,
-            `    -e "MYSQL_DATABASE=${AWS_DATABASE_NAME}" \\`,
-            '    -e "MYSQL_USER=opscrew" \\',
-            '    -e "MYSQL_ROOT_PASSWORD_FILE=/run/opscrew-bootstrap" \\',
-            '    -e "MYSQL_PASSWORD_FILE=/run/opscrew-bootstrap" \\',
-            `    -v "${mountPath}/data/mysql:/var/lib/mysql" \\`,
-            `    -v "${mountPath}/tls:/etc/opscrew-tls:ro" \\`,
-            `    -v "${mountPath}/init/01-opscrew-socket.sql:/docker-entrypoint-initdb.d/01-opscrew-socket.sql:ro" \\`,
-            `    -v "${mountPath}/.bootstrap:/run/opscrew-bootstrap:ro" \\`,
-            `    "${spec.image}" \\`,
-            "    --ssl-cert=/etc/opscrew-tls/server.crt \\",
-            `    --ssl-key=/etc/opscrew-tls/server.key${input.requireTls ? " \\\n    --require-secure-transport=ON" : ""}`,
-            "fi",
-            "READY=0",
-            "for _i in $(seq 1 90); do",
-            `  if [ "$(docker exec "${containerName}" mysql --protocol=socket -u root -Nse "SELECT @@skip_networking" 2>/dev/null | tr -d '[:space:]')" = "0" ]; then READY=1; break; fi`,
-            "  sleep 2",
-            "done",
-            'if [ "$READY" -ne 1 ]; then echo "Database container did not become ready." >&2; exit 1; fi',
-          ].join("\n");
+        : spec.isMariaDb
+          ? [
+              `mkdir -p "${mountPath}/data/mysql"`,
+              `if ! docker inspect "${containerName}" >/dev/null 2>&1; then`,
+              `  docker run -d --name "${containerName}" --restart unless-stopped \\`,
+              `    -p "${portBind}" \\`,
+              `    -e "MARIADB_DATABASE=${AWS_DATABASE_NAME}" \\`,
+              '    -e "MARIADB_USER=opscrew" \\',
+              '    -e "MARIADB_ROOT_PASSWORD_FILE=/run/opscrew-bootstrap" \\',
+              '    -e "MARIADB_PASSWORD_FILE=/run/opscrew-bootstrap" \\',
+              `    -v "${mountPath}/data/mysql:/var/lib/mysql" \\`,
+              `    -v "${mountPath}/tls:/etc/opscrew-tls:ro" \\`,
+              `    -v "${mountPath}/init/01-opscrew-socket.sql:/docker-entrypoint-initdb.d/01-opscrew-socket.sql:ro" \\`,
+              `    -v "${mountPath}/.bootstrap:/run/opscrew-bootstrap:ro" \\`,
+              `    "${spec.image}" \\`,
+              "    --ssl-cert=/etc/opscrew-tls/server.crt \\",
+              `    --ssl-key=/etc/opscrew-tls/server.key${input.requireTls ? " \\\n    --require-secure-transport=ON" : ""}`,
+              "fi",
+              "READY=0",
+              "for _i in $(seq 1 90); do",
+              `  if [ "$(docker exec "${containerName}" mariadb --protocol=socket -u root -Nse "SELECT @@skip_networking" 2>/dev/null | tr -d '[:space:]')" = "0" ]; then READY=1; break; fi`,
+              "  sleep 2",
+              "done",
+              'if [ "$READY" -ne 1 ]; then echo "Database container did not become ready." >&2; exit 1; fi',
+            ].join("\n")
+          : [
+              `mkdir -p "${mountPath}/data/mysql"`,
+              `if ! docker inspect "${containerName}" >/dev/null 2>&1; then`,
+              `  docker run -d --name "${containerName}" --restart unless-stopped \\`,
+              `    -p "${portBind}" \\`,
+              `    -e "MYSQL_DATABASE=${AWS_DATABASE_NAME}" \\`,
+              '    -e "MYSQL_USER=opscrew" \\',
+              '    -e "MYSQL_ROOT_PASSWORD_FILE=/run/opscrew-bootstrap" \\',
+              '    -e "MYSQL_PASSWORD_FILE=/run/opscrew-bootstrap" \\',
+              `    -v "${mountPath}/data/mysql:/var/lib/mysql" \\`,
+              `    -v "${mountPath}/tls:/etc/opscrew-tls:ro" \\`,
+              `    -v "${mountPath}/init/01-opscrew-socket.sql:/docker-entrypoint-initdb.d/01-opscrew-socket.sql:ro" \\`,
+              `    -v "${mountPath}/.bootstrap:/run/opscrew-bootstrap:ro" \\`,
+              `    "${spec.image}" \\`,
+              "    --ssl-cert=/etc/opscrew-tls/server.crt \\",
+              `    --ssl-key=/etc/opscrew-tls/server.key${input.requireTls ? " \\\n    --require-secure-transport=ON" : ""}`,
+              "fi",
+              "READY=0",
+              "for _i in $(seq 1 90); do",
+              `  if [ "$(docker exec "${containerName}" mysql --protocol=socket -u root -Nse "SELECT @@skip_networking" 2>/dev/null | tr -d '[:space:]')" = "0" ]; then READY=1; break; fi`,
+              "  sleep 2",
+              "done",
+              'if [ "$READY" -ne 1 ]; then echo "Database container did not become ready." >&2; exit 1; fi',
+            ].join("\n");
 
   return [
     tlsSetup,
@@ -483,10 +530,10 @@ ${hclReleaseSecretsReadStatement(secrets, releaseDbNames, "ReadReleaseAndAppSecr
 }
 `;
 
+  const defaultInstanceType =
+    spec.engine === "mongodb" ? EC2_DB_MONGODB_DEFAULT_INSTANCE_TYPE : EC2_DB_DEFAULT_INSTANCE_TYPE;
   const instanceType = hclString(
-    typeof db.config.instanceType === "string"
-      ? db.config.instanceType
-      : EC2_DB_DEFAULT_INSTANCE_TYPE,
+    typeof db.config.instanceType === "string" ? db.config.instanceType : defaultInstanceType,
   );
   const amiArch = isAwsGravitonInstanceType(instanceType) ? "arm64" : "amd64";
   const volumeIdPlaceholder = "__OPSCREW_AWS_EBS_VOLUME_DB_ID__";

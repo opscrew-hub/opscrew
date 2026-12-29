@@ -50,8 +50,12 @@ export const UNFINISHED =
   /creat|progress|queue|pending|running|fail|delet|skipped|overdue|unspecified/i;
 
 /** The kind of the database `service` is, as a snapshot's part names it. */
-export const engineOf = (service: string) =>
-  service.includes("mysql") || service.includes("mariadb") ? "mysql" : "postgres";
+export const engineOf = (service: string): "postgres" | "mysql" | "mongodb" =>
+  service.includes("mongodb")
+    ? "mongodb"
+    : service.includes("mysql") || service.includes("mariadb")
+      ? "mysql"
+      : "postgres";
 
 /** @throws OpsCrewError `PHASE_PRECONDITION` for an app without a database of the cloud's. */
 function plannedDatabase({ plan, environment }: SnapshotRun): string {
@@ -328,6 +332,8 @@ const KEEPS: Readonly<Record<string, readonly [least: number, most: number]>> = 
   "ec2-ebs-postgres": [1, 1000],
   "ec2-ebs-mysql": [1, 1000],
   "ec2-ebs-mariadb": [1, 1000],
+  "ec2-ebs-mongodb": [1, 1000],
+  "mongodb-atlas-aws": [1, 365],
   "flexible-postgres": [7, 35],
   "flexible-mysql": [1, 35],
   "cloud-sql-postgres": [1, 365],

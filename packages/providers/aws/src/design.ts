@@ -17,13 +17,15 @@ import {
   AwsTargetSchema,
   awsCloudFrontOrigin,
   isAwsEc2EbsDatabaseService,
+  isAwsMongoDbAtlasService,
   type ProjectFacts,
   type Requirements,
 } from "@opscrew/plan-schema";
 import { AWS_CACHE_SERVICE, awsAppServices, requireAwsAppServices } from "./app-services";
+import { buildAtlasDecision, mongoDbPriceComparison } from "./atlas";
 import { auroraPriceComparison } from "./aurora";
 import { AwsProviderError } from "./connector";
-import { ec2DbPriceComparison } from "./ec2-db";
+import { buildEc2DbDecision, ec2DbPriceComparison } from "./ec2-db";
 import { checkEcsEc2Fit } from "./ecs-task";
 import { awsBucketDecision } from "./file-access";
 import {
@@ -70,6 +72,11 @@ export interface DesignAwsInput {
    * third-party `SMTP_HOST` value in the environment or recorded values), so design skips SES.
    */
   readonly externalEmailConfigured?: boolean;
+  /**
+   * Explicit database service requested via `--set database.service=<id>` (e.g. `mongodb-atlas-aws`
+   * on a preset without an automatic MongoDB placement).
+   */
+  readonly databaseService?: string;
 }
 
 export interface DesignAwsResult {
@@ -289,6 +296,8 @@ function selectDatabase(
   preset: AwsPreset,
   region: string,
   pins: AwsPins,
+  useNat: boolean,
+  explicitDatabaseService: string | undefined,
   warnings: string[],
 ): AwsComponentDecision | undefined {
   if (pins.existingDb !== undefined) {
@@ -342,15 +351,39 @@ function selectDatabase(
     };
   }
   if (services.includes("mongodb")) {
-    return {
-      service: "mongodb-atlas-aws",
-      why: "MongoDB Atlas on AWS preserves 100% MongoDB driver and query compatibility with zero code rewrites.",
-      alternatives: [],
-      monthlyCostUsd: 0,
-      config: { externalManaged: true },
-    };
+    // Wave 4 (FR-11419–FR-11420): never auto-pick MongoDB Atlas without explicit `--set`;
+    // pick `ec2-ebs-mongodb` automatically where a Wave 1 placement exists (dedicated behind NAT),
+    // and stop with a clear comparison of what each option needs when neither placement nor choice exists.
+    if (explicitDatabaseService === "mongodb-atlas-aws") {
+      return buildAtlasDecision({ region, preset });
+    }
+    if (useNat) {
+      return buildEc2DbDecision({
+        service: "ec2-ebs-mongodb",
+        placement: "dedicated",
+        region,
+        backupRetentionDays: 7,
+      });
+    }
+    const cmp = mongoDbPriceComparison({
+      region,
+      compute: preset === "lean" ? "ec2-compose" : "ecs-fargate",
+      behindNat: false,
+    });
+    throw new AwsProviderError(
+      "INVALID_INPUT",
+      `MongoDB on AWS (${preset} preset) needs an explicit choice because no private EC2 + EBS placement is available without a NAT Gateway and OpsCrew never auto-selects MongoDB Atlas (a second vendor account).\n${cmp.summary}`,
+      {
+        hint: "Choose one: (1) use `--option aws-production-ha` for self-hosted `ec2-ebs-mongodb` (~$17.90-$19.40/mo on t4g.small + 50 GiB gp3 behind the NAT Gateway), (2) opt into managed MongoDB Atlas M10 (`--set database.service=mongodb-atlas-aws`, $56.94/mo + VPC Peering $0 or PrivateLink +$14.60/mo; requires a MongoDB Atlas account and OAuth Service Account), or (3) bring your own MongoDB with `--set pins.existingDb=<name>`.",
+      },
+    );
   }
-  const others = ["cassandra", "clickhouse", "neo4j"].filter((kind) => services.includes(kind));
+  if (services.includes("cassandra")) {
+    warnings.push(
+      "The app uses cassandra, which OpsCrew doesn't set up on AWS (Amazon Keyspaces is not offered because of Cassandra feature and billing differences). Give the app the address of a Cassandra cluster you run, as one of its variables.",
+    );
+  }
+  const others = ["clickhouse", "neo4j"].filter((kind) => services.includes(kind));
   if (others.length > 0) {
     warnings.push(
       `The app uses ${others.join(" and ")}, which OpsCrew doesn't set up on AWS. Give the app the address of one you have, as one of its variables.`,
@@ -467,7 +500,15 @@ export function designAwsTarget(input: DesignAwsInput): DesignAwsResult {
   // Network: lean & balanced avoid NAT Gateway ($36.50/mo) by default; production-ha uses one + a free S3 Gateway Endpoint unless pins.noNat.
   const useNat = preset === "production-ha" && pins.noNat !== true;
   const warnings: string[] = [];
-  const database = selectDatabase(detectedServices, preset, region, pins, warnings);
+  const database = selectDatabase(
+    detectedServices,
+    preset,
+    region,
+    pins,
+    useNat,
+    input.databaseService,
+    warnings,
+  );
   // Not for any worker: its jobs may be in the database, or it has none.
   const usesCache = detectedServices.includes("redis") || detectedServices.includes("queue");
 
@@ -527,10 +568,21 @@ export function designAwsTarget(input: DesignAwsInput): DesignAwsResult {
 
   if (database !== undefined) components.database = database;
 
-  // Wave 1 (FR-11407, SC-11402): whenever a SQL database is designed on AWS, show the all-in
-  // monthly price comparison including VPC endpoints and public IPv4.
+  // Wave 1 & Wave 4 (FR-11407, FR-11419, SC-11402, SC-11405): show all-in monthly database price
+  // comparisons including VPC endpoints and public IPv4.
   const notes: string[] = [];
   if (
+    database !== undefined &&
+    (database.service === "ec2-ebs-mongodb" || isAwsMongoDbAtlasService(database.service))
+  ) {
+    const mongoCmp = mongoDbPriceComparison({
+      region,
+      compute,
+      behindNat: useNat,
+      storageGb: typeof database.config.storageGb === "number" ? database.config.storageGb : 50,
+    });
+    notes.push(mongoCmp.summary);
+  } else if (
     database !== undefined &&
     (database.service === "rds-postgres" ||
       database.service === "rds-mysql" ||

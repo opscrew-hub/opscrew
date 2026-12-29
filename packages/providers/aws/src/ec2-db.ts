@@ -30,8 +30,14 @@ export const EC2_DB_ROOT_VOLUME_GB = 8 as const;
 /** Default dedicated gp3 data EBS volume size (GiB) for SQL container databases. */
 export const EC2_DB_DEFAULT_STORAGE_GB = 20 as const;
 
-/** Default Graviton EC2 instance type for a dedicated DB host behind an existing NAT Gateway. */
+/** Default Graviton EC2 instance type for a dedicated SQL DB host behind an existing NAT Gateway. */
 export const EC2_DB_DEFAULT_INSTANCE_TYPE = "t4g.micro" as const;
+
+/** Default dedicated gp3 data EBS volume size (GiB) for MongoDB (`ec2-ebs-mongodb`, WiredTiger data + journal). */
+export const EC2_DB_MONGODB_DEFAULT_STORAGE_GB = 50 as const;
+
+/** Default Graviton EC2 instance type for MongoDB (`ec2-ebs-mongodb`, 2 GiB RAM for WiredTiger cache). */
+export const EC2_DB_MONGODB_DEFAULT_INSTANCE_TYPE = "t4g.small" as const;
 
 /** Default DLM daily snapshot retention count (days). */
 export const EC2_DB_DEFAULT_RETENTION_DAYS = 7 as const;
@@ -80,13 +86,13 @@ export const EC2_DB_ALLOWED_INSTANCE_TYPES: readonly string[] = [
 
 export interface Ec2DbEngineSpec {
   readonly service: AwsEc2EbsDatabaseService;
-  readonly engine: "postgres" | "mysql";
-  readonly engineLabel: "PostgreSQL 17" | "MySQL 8.4" | "MariaDB 12.3";
-  readonly port: 5432 | 3306;
+  readonly engine: "postgres" | "mysql" | "mongodb";
+  readonly engineLabel: "PostgreSQL 17" | "MySQL 8.4" | "MariaDB 12.3" | "MongoDB 8.0";
+  readonly port: 5432 | 3306 | 27017;
   readonly version: string;
   /** Digest-pinned multi-arch (amd64 + arm64) image matching `packages/iac-templates/src/pins.ts` (read 2026-12-27). */
   readonly image: string;
-  /** Login user written to `DATABASE_URL` (`app_runtime` non-superuser for PostgreSQL per ADR 0037). */
+  /** Login user written to `DATABASE_URL` / `MONGODB_URI` (`app_runtime` non-superuser for PostgreSQL per ADR 0037). */
   readonly appUser: string;
   readonly isMariaDb: boolean;
 }
@@ -123,6 +129,16 @@ export const EC2_DB_SPECS: Readonly<Record<AwsEc2EbsDatabaseService, Ec2DbEngine
     image: "mariadb:12.3@sha256:99c125f103f5d081ebbc9ffe064e63daf7f688ac33a5f7f29af2d7260a96debf",
     appUser: "opscrew",
     isMariaDb: true,
+  },
+  "ec2-ebs-mongodb": {
+    service: "ec2-ebs-mongodb",
+    engine: "mongodb",
+    engineLabel: "MongoDB 8.0",
+    port: 27017,
+    version: "8.0",
+    image: "mongo:8.0@sha256:409c6c0c62512e19f2b24460e17d5114ed147d555ef4b782d72c902cb816c81c",
+    appUser: "opscrew",
+    isMariaDb: false,
   },
 };
 
@@ -403,7 +419,7 @@ export function ec2DbPriceComparison(input: {
   };
 }
 
-/** Builds a validated `AwsComponentDecision` for a Wave 1 EC2+EBS container database. */
+/** Builds a validated `AwsComponentDecision` for an EC2+EBS container database (Waves 1 & 4). */
 export function buildEc2DbDecision(input: {
   readonly service: AwsEc2EbsDatabaseService;
   readonly placement: AwsEc2EbsDatabasePlacement;
@@ -413,11 +429,23 @@ export function buildEc2DbDecision(input: {
   readonly backupRetentionDays?: number;
 }): AwsComponentDecision {
   const spec = EC2_DB_SPECS[input.service];
-  const storageGb = input.storageGb ?? EC2_DB_DEFAULT_STORAGE_GB;
-  const instanceType = input.instanceType ?? EC2_DB_DEFAULT_INSTANCE_TYPE;
+  const isMongo = spec.engine === "mongodb";
+  const storageGb =
+    input.storageGb ?? (isMongo ? EC2_DB_MONGODB_DEFAULT_STORAGE_GB : EC2_DB_DEFAULT_STORAGE_GB);
+  const instanceType =
+    input.instanceType ??
+    (isMongo ? EC2_DB_MONGODB_DEFAULT_INSTANCE_TYPE : EC2_DB_DEFAULT_INSTANCE_TYPE);
   const backupRetentionDays = input.backupRetentionDays ?? EC2_DB_DEFAULT_RETENTION_DAYS;
   const price = ec2DbMonthlyUsd({
     placement: input.placement,
+    instanceType,
+    storageGb,
+    region: input.region,
+  });
+  const endpoints2 = regionalUsd(AWS_INTERFACE_ENDPOINT_MONTHLY_USD * 2, input.region);
+  const endpoints3 = regionalUsd(AWS_INTERFACE_ENDPOINT_MONTHLY_USD * 3, input.region);
+  const dedicatedPrice = ec2DbMonthlyUsd({
+    placement: "dedicated",
     instanceType,
     storageGb,
     region: input.region,
@@ -427,26 +455,32 @@ export function buildEc2DbDecision(input: {
       Math.max(0, storageGb - 20) * AWS_UNIT_RATES_USD.rdsGp3GbMonthly,
     input.region,
   );
-  const endpoints2 = regionalUsd(AWS_INTERFACE_ENDPOINT_MONTHLY_USD * 2, input.region);
-  const endpoints3 = regionalUsd(AWS_INTERFACE_ENDPOINT_MONTHLY_USD * 3, input.region);
-  const dedicatedPrice = ec2DbMonthlyUsd({
-    placement: "dedicated",
-    instanceType,
-    storageGb,
-    region: input.region,
-  });
-  const alternatives: AwsComponentAlternative[] = [
-    {
-      service: spec.engine === "postgres" ? "rds-postgres" : "rds-mysql",
-      monthlyCostUsd: rdsUsd,
-      whyNot: `Managed RDS db.t4g.micro Single-AZ ($${rdsUsd.toFixed(2)}/mo, automated backups included, $0 VPC endpoints, $0 public IPv4).`,
-    },
-    {
-      service: `${input.service}-ssm-endpoints`,
-      monthlyCostUsd: roundUsd(dedicatedPrice.monthlyUsd + endpoints2),
-      whyNot: `Never offered: SSM Interface Endpoints without NAT add +$${endpoints2.toFixed(2)}-$${endpoints3.toFixed(2)}/mo (~$${roundUsd(dedicatedPrice.monthlyUsd + endpoints2).toFixed(2)}-$${roundUsd(dedicatedPrice.highMonthlyUsd + endpoints3).toFixed(2)}/mo total), wiping out savings over RDS.`,
-    },
-  ];
+  const atlasM10Usd = regionalUsd(56.94, input.region);
+  const alternatives: AwsComponentAlternative[] = isMongo
+    ? [
+        {
+          service: "mongodb-atlas-aws",
+          monthlyCostUsd: atlasM10Usd,
+          whyNot: `Opt-in managed MongoDB Atlas M10 on AWS ($${atlasM10Usd.toFixed(2)}/mo + AWS VPC Peering $0 Atlas fee, or +$${endpoints2.toFixed(2)}/mo for AWS PrivateLink = $${roundUsd(atlasM10Usd + endpoints2).toFixed(2)}/mo; requires a MongoDB Atlas account + OAuth Service Account; use --set database.service=mongodb-atlas-aws).`,
+        },
+        {
+          service: `${input.service}-ssm-endpoints`,
+          monthlyCostUsd: roundUsd(dedicatedPrice.monthlyUsd + endpoints2),
+          whyNot: `Never offered: SSM Interface Endpoints without NAT add +$${endpoints2.toFixed(2)}-$${endpoints3.toFixed(2)}/mo (~$${roundUsd(dedicatedPrice.monthlyUsd + endpoints2).toFixed(2)}-$${roundUsd(dedicatedPrice.highMonthlyUsd + endpoints3).toFixed(2)}/mo total).`,
+        },
+      ]
+    : [
+        {
+          service: spec.engine === "postgres" ? "rds-postgres" : "rds-mysql",
+          monthlyCostUsd: rdsUsd,
+          whyNot: `Managed RDS db.t4g.micro Single-AZ ($${rdsUsd.toFixed(2)}/mo, automated backups included, $0 VPC endpoints, $0 public IPv4).`,
+        },
+        {
+          service: `${input.service}-ssm-endpoints`,
+          monthlyCostUsd: roundUsd(dedicatedPrice.monthlyUsd + endpoints2),
+          whyNot: `Never offered: SSM Interface Endpoints without NAT add +$${endpoints2.toFixed(2)}-$${endpoints3.toFixed(2)}/mo (~$${roundUsd(dedicatedPrice.monthlyUsd + endpoints2).toFixed(2)}-$${roundUsd(dedicatedPrice.highMonthlyUsd + endpoints3).toFixed(2)}/mo total), wiping out savings over RDS.`,
+        },
+      ];
   const why =
     input.placement === "colocated"
       ? `${spec.engineLabel} in a container on the ec2-compose host with its own separate encrypted ${storageGb} GiB gp3 EBS data volume (+$${price.monthlyUsd.toFixed(2)}/mo, $0 extra EC2, $0 VPC endpoints, $0 extra public IPv4; daily DLM EBS snapshots).`

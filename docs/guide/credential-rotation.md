@@ -179,6 +179,24 @@ For an app on [AWS](aws.md#transactional-email-with-amazon-ses) using Amazon SES
 - **`ses-api`:** uses the app's IAM role with zero static SMTP keys; `npx opscrew rotate email`
   reports that AWS rotates short-lived role credentials automatically.
 
+### MongoDB on AWS (`database`)
+
+For an app on [AWS](aws.md#mongodb-on-aws-ec2-ebs-mongodb-and-mongodb-atlas-aws) using MongoDB:
+
+- **`ec2-ebs-mongodb`:** `npx opscrew rotate database` updates the database login in place via
+  `db.updateUser` over AWS Systems Manager using the machine's local X.509 admin certificate (never
+  restarting `mongod` and never writing passwords to disk, `user_data`, or `.tfstate`), then writes
+  the updated `MONGODB_URI` to your AWS secret store.
+- **`mongodb-atlas-aws` (SCRAM-SHA-256, default):** `npx opscrew rotate database` performs a
+  hash-approved, zero-downtime **dual-user swap** (`opscrew_a` <-> `opscrew_b`) strictly out-of-band
+  through the MongoDB Atlas Admin API v2 (OAuth 2.0 Service Account; `mongodbatlas_database_user` is
+  never in HCL or `.tfstate`): it creates the alternate user with a new password, writes the new
+  `MONGODB_URI` to your AWS secret store (rolling back the new user if the store write fails), and
+  only then removes the previous user once the new credentials are stored.
+- **`mongodb-atlas-aws` with `MONGODB-AWS` IAM auth (`database.iamAuth: true`):** uses the app's
+  IAM role with zero static database passwords; `npx opscrew rotate database` reports that AWS IAM
+  rotates short-lived role credentials automatically.
+
 ### SSH keys
 
 | Name | What it opens |

@@ -2716,8 +2716,20 @@ async function provision(
   if (workflowFile !== undefined) renderedFiles.push(plan.cicd.workflowPath);
 
   deps.reporter.step("Running OpenTofu init and plan for AWS");
-  await options.engine.init(infraDir, { env: deps.env });
-  const planEnv = { ...deps.env, ...stop.env };
+  const atlasOrgId = deps.env.MONGODB_ATLAS_ORG_ID?.trim();
+  const atlasClientSecret = deps.env.MONGODB_ATLAS_CLIENT_SECRET?.trim();
+  if (atlasClientSecret) {
+    deps.redactor.addLiteral(atlasClientSecret, "MONGODB_ATLAS_CLIENT_SECRET");
+  }
+  const atlasEnv =
+    target.components.database?.service === "mongodb-atlas-aws" &&
+    atlasOrgId &&
+    !deps.env.TF_VAR_atlas_org_id
+      ? { TF_VAR_atlas_org_id: atlasOrgId }
+      : {};
+  const iacEnv = { ...deps.env, ...atlasEnv };
+  await options.engine.init(infraDir, { env: iacEnv });
+  const planEnv = { ...iacEnv, ...stop.env };
   const planned = await managedPlan(
     { ...deps, env: planEnv },
     {
@@ -3021,7 +3033,7 @@ async function provision(
       approvedPlanHash: planSummary.planHash,
       ...(planSummary.hasDestroy ? { allowDestroy: true } : {}),
     },
-    { env: deps.env },
+    { env: iacEnv },
   );
   await requireManagedApplySucceeded(deps, {
     provider: "AWS",

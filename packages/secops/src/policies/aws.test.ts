@@ -1805,3 +1805,194 @@ describe("114 Wave 3 Aurora Serverless v2 SecOps policies (T11409)", () => {
     expect(blockingPolicyFailures(cleanHcl)).toEqual([]);
   });
 });
+
+describe("114 Wave 4 MongoDB Atlas SecOps policies (T11413)", () => {
+  function cleanAtlasPlanJson() {
+    return makePlanJson([
+      {
+        address: "mongodbatlas_project.app",
+        type: "mongodbatlas_project",
+        values: { name: "opscrew-shop-prod", org_id: "650000000000000000000001" },
+      },
+      {
+        address: "mongodbatlas_advanced_cluster.app",
+        type: "mongodbatlas_advanced_cluster",
+        values: {
+          name: "opscrew-shop-prod",
+          cluster_type: "REPLICASET",
+          backup_enabled: true,
+          pit_enabled: true,
+          replication_specs: [
+            {
+              region_configs: [
+                {
+                  provider_name: "AWS",
+                  region_name: "US_EAST_1",
+                  electable_specs: { instance_size: "M10", node_count: 3 },
+                },
+              ],
+            },
+          ],
+        },
+      },
+    ]);
+  }
+
+  it("passes clean dedicated M10+ Atlas cluster with backup_enabled + pit_enabled and zero DB users in state", () => {
+    expect(
+      blockingPolicyFailures(evaluateAwsPlanPolicies(cleanAtlasPlanJson(), awsPlan())),
+    ).toEqual([]);
+  });
+
+  it("fails closed if mongodbatlas_database_user sets password in plan JSON, unknown, config expressions, or rendered HCL", () => {
+    const withVal = makePlanJson([
+      {
+        address: "mongodbatlas_database_user.app",
+        type: "mongodbatlas_database_user",
+        values: {
+          username: "opscrew_a",
+          password: fakeSecret("aws-secret-access-key"),
+        },
+      },
+    ]);
+    expect(
+      blockingPolicyFailures(evaluateAwsPlanPolicies(withVal, awsPlan())).some(
+        (f) => f.policyId === "aws-atlas-no-db-user-in-state",
+      ),
+    ).toBe(true);
+
+    const withUnknown = makePlanJson([
+      {
+        address: "mongodbatlas_database_user.app",
+        type: "mongodbatlas_database_user",
+        values: { username: "opscrew_a" },
+        afterUnknown: { password: true },
+      },
+    ]);
+    expect(
+      blockingPolicyFailures(evaluateAwsPlanPolicies(withUnknown, awsPlan())).some(
+        (f) => f.policyId === "aws-atlas-no-db-user-in-state",
+      ),
+    ).toBe(true);
+
+    const hclWithDbUser = evaluateAwsRenderedFilesPolicies([
+      {
+        path: "database.tf",
+        content:
+          'resource "mongodbatlas_database_user" "app" {\n  username = "opscrew"\n  password = var.db_password\n}\n',
+      },
+    ]);
+    expect(
+      blockingPolicyFailures(hclWithDbUser).some(
+        (f) => f.policyId === "aws-atlas-no-db-user-in-state",
+      ),
+    ).toBe(true);
+  });
+
+  it("fails closed on Atlas 0.0.0.0/0 IP access list, public-only Flex/M0 tiers, or disabled backups/PITR", () => {
+    const openIp = makePlanJson([
+      {
+        address: "mongodbatlas_project_ip_access_list.open",
+        type: "mongodbatlas_project_ip_access_list",
+        values: { cidr_block: "0.0.0.0/0" },
+      },
+    ]);
+    expect(
+      blockingPolicyFailures(evaluateAwsPlanPolicies(openIp, awsPlan())).some(
+        (f) => f.policyId === "aws-atlas-private-network",
+      ),
+    ).toBe(true);
+
+    const unknownIp = makePlanJson([
+      {
+        address: "mongodbatlas_project_ip_access_list.unknown",
+        type: "mongodbatlas_project_ip_access_list",
+        values: {},
+        afterUnknown: { cidr_block: true },
+      },
+    ]);
+    expect(
+      blockingPolicyFailures(evaluateAwsPlanPolicies(unknownIp, awsPlan())).some(
+        (f) => f.policyId === "aws-atlas-private-network",
+      ),
+    ).toBe(true);
+
+    const flexCluster = makePlanJson([
+      {
+        address: "mongodbatlas_flex_cluster.app",
+        type: "mongodbatlas_flex_cluster",
+        values: { name: "opscrew-shop-prod" },
+      },
+    ]);
+    expect(
+      blockingPolicyFailures(evaluateAwsPlanPolicies(flexCluster, awsPlan())).some(
+        (f) => f.policyId === "aws-atlas-private-network",
+      ),
+    ).toBe(true);
+
+    const m0Cluster = makePlanJson([
+      {
+        address: "mongodbatlas_advanced_cluster.app",
+        type: "mongodbatlas_advanced_cluster",
+        values: {
+          name: "opscrew-shop-prod",
+          backup_enabled: true,
+          pit_enabled: true,
+          replication_specs: [
+            {
+              region_configs: [
+                {
+                  provider_name: "TENANT",
+                  electable_specs: { instance_size: "M0" },
+                },
+              ],
+            },
+          ],
+        },
+      },
+    ]);
+    expect(
+      blockingPolicyFailures(evaluateAwsPlanPolicies(m0Cluster, awsPlan())).some(
+        (f) => f.policyId === "aws-atlas-private-network",
+      ),
+    ).toBe(true);
+
+    const noPit = makePlanJson([
+      {
+        address: "mongodbatlas_advanced_cluster.app",
+        type: "mongodbatlas_advanced_cluster",
+        values: {
+          name: "opscrew-shop-prod",
+          backup_enabled: true,
+          pit_enabled: false,
+          replication_specs: [
+            {
+              region_configs: [
+                {
+                  provider_name: "AWS",
+                  electable_specs: { instance_size: "M10", node_count: 3 },
+                },
+              ],
+            },
+          ],
+        },
+      },
+    ]);
+    expect(
+      blockingPolicyFailures(evaluateAwsPlanPolicies(noPit, awsPlan())).some(
+        (f) => f.policyId === "aws-atlas-backup-enabled",
+      ),
+    ).toBe(true);
+
+    const hclOpenIp = evaluateAwsRenderedFilesPolicies([
+      {
+        path: "database.tf",
+        content:
+          'resource "mongodbatlas_project_ip_access_list" "all" {\n  cidr_block = "0.0.0.0/0"\n}\n',
+      },
+    ]);
+    expect(
+      blockingPolicyFailures(hclOpenIp).some((f) => f.policyId === "aws-atlas-private-network"),
+    ).toBe(true);
+  });
+});

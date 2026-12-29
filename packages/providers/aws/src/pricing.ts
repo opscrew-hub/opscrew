@@ -8,6 +8,7 @@ import {
   AWS_CLOUDFRONT_EDGE_SERVICE,
   type AwsTarget,
   isAwsAuroraDatabaseService,
+  isAwsMongoDbAtlasService,
   isAwsSesEmailService,
   type Region,
   type UserScale,
@@ -17,6 +18,7 @@ import {
   type AwsCpuArchitecture,
   awsComputeArchitecture,
 } from "./architecture";
+import { atlasConfig, atlasWarnings } from "./atlas";
 import { auroraConfig, auroraZeroAcuWarnings } from "./aurora";
 import { AwsProviderError } from "./connector";
 import {
@@ -506,6 +508,12 @@ export function estimateAwsMonthlyCost(target: AwsTarget): {
       const cfg = auroraConfig(target);
       if (cfg !== undefined && cfg.minAcu === 0) {
         warnings.push(...auroraZeroAcuWarnings(cfg.service, cfg.secondsUntilAutoPause));
+      }
+    }
+    if (key === "database" && isAwsMongoDbAtlasService(comp.service)) {
+      const cfg = atlasConfig(target);
+      if (cfg !== undefined) {
+        warnings.push(...atlasWarnings(cfg, target.region));
       }
     }
     if (key === "email" && isAwsSesEmailService(comp.service)) {
