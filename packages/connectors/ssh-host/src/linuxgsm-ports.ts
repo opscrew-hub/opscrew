@@ -24,7 +24,7 @@
 import { LINUXGSM_PORT_FORMATS, type LinuxGsmPortFileFormat } from "@opscrew/contracts";
 import { listText, OpsCrewError, sha256Hex } from "@opscrew/core";
 import { z } from "zod";
-import { UFW_PUBLIC_PORT_COMMENT } from "./constants";
+import { adminEdgeUfwComment, UFW_PUBLIC_PORT_COMMENT } from "./constants";
 import type { ScriptParams } from "./shell";
 import { type HostFinding, Sha256Schema } from "./types";
 
@@ -136,6 +136,13 @@ export const LINUXGSM_PORT_PARAMS = {
    */
   ufwPublicPorts: z.string().optional(),
   ufwComment: z.string().optional(),
+  /**
+   * Public admin page TCP ports on a native LinuxGSM game host (feature 120 wave 2, FR-12009):
+   * allowed in ufw ONLY from the `opscrew-edge` Docker bridge subnet (never the internet), under
+   * `adminEdgeComment` (`opscrew-admin-edge-<app>`). Absent without public admin pages.
+   */
+  adminEdgePorts: z.string().optional(),
+  adminEdgeComment: z.string().optional(),
 };
 
 const PortParamsSchema = z.object(LINUXGSM_PORT_PARAMS);
@@ -197,6 +204,23 @@ function parseUfwRules(text: string): string[] | string {
   return rules;
 }
 
+/** The TCP ports of an `adminEdgePorts` parameter, or why it is invalid. */
+function parseAdminEdgePorts(text: string): number[] | string {
+  if (text === "") return "no port";
+  const words = text.split(" ");
+  if (words.length > MAX_UFW_RULES) return `at most ${MAX_UFW_RULES} ports`;
+  const ports: number[] = [];
+  for (const word of words) {
+    if (!/^[1-9][0-9]{0,4}$/.test(word)) return "must be TCP port numbers separated by spaces";
+    const port = Number(word);
+    if (port < 1 || port > 65535) return "must be TCP ports from 1 to 65535";
+    if (port === 22 || port === 80 || port === 443) return `${port} is reserved`;
+    ports.push(port);
+  }
+  if (new Set(ports).size !== ports.length) return "a port is listed twice";
+  return ports;
+}
+
 /** Checks the port parameters together: each well formed, the helper's digest, the ufw comment. */
 export function checkLinuxGsmPortParams(
   p: LinuxGsmPortParams & { readonly app: string },
@@ -231,6 +255,16 @@ export function checkLinuxGsmPortParams(
   }
   if (p.ufwComment !== undefined && p.ufwComment !== linuxGsmUfwComment(p.app)) {
     issue("ufwComment", `must be "${linuxGsmUfwComment(p.app)}", the game's own comment`);
+  }
+  if ((p.adminEdgePorts === undefined) !== (p.adminEdgeComment === undefined)) {
+    issue("adminEdgeComment", "the admin edge ports and their ufw comment come together");
+  }
+  if (p.adminEdgePorts !== undefined && p.adminEdgePorts !== "") {
+    const parsed = parseAdminEdgePorts(p.adminEdgePorts);
+    if (typeof parsed === "string") issue("adminEdgePorts", parsed);
+  }
+  if (p.adminEdgeComment !== undefined && p.adminEdgeComment !== adminEdgeUfwComment(p.app)) {
+    issue("adminEdgeComment", `must be "${adminEdgeUfwComment(p.app)}", the game's own comment`);
   }
 }
 
@@ -267,6 +301,23 @@ export function retainPortsTitle(retainPorts: string | undefined): string {
     ? ""
     : `; ufw keeps allowing ${listText(retainPorts.split(" "))}, which the app still serves, under the comment "${UFW_PUBLIC_PORT_COMMENT}"`;
 }
+
+/**
+ * Shell snippet for `linuxgsm` removal: deletes any ufw edge-bridge rules under
+ * `$ADMIN_EDGE_COMMENT` (`opscrew-admin-edge-<app>`), leaving all other ufw rules untouched.
+ */
+export const ADMIN_EDGE_OWN_FUNCTION = `admin_edge_own() {
+  command -v ufw >/dev/null 2>&1 || return 0
+  ufw show added 2>/dev/null | sed -n "s/^ufw allow \\(from [^ ]* to any port [0-9]* proto tcp\\) comment '$ADMIN_EDGE_COMMENT'\\$/\\1/p" | sort
+}`;
+
+export const LINUXGSM_ADMIN_EDGE_UFW_REMOVAL = `admin_edge_own | while IFS= read -r rule; do
+  [ -n "$rule" ] || continue
+  ufw --force delete allow $rule >/dev/null
+done`;
+
+export const LINUXGSM_ADMIN_EDGE_UFW_VERIFY =
+  '[ -z "$(admin_edge_own)" ] || fail "ufw still has admin edge-bridge rules under the comment $ADMIN_EDGE_COMMENT." 5';
 
 /**
  * The removal's apply line for the game's ufw rules: it deletes every rule under the game's own
@@ -336,6 +387,7 @@ export function linuxGsmPortParams(input: {
   ports?: DesiredLinuxGsmPorts | undefined;
   ufwPublicPorts?: readonly string[] | undefined;
   ufwOwn?: readonly string[] | undefined;
+  adminEdgePorts?: readonly number[] | undefined;
   agentBringsNodejs: boolean;
 }): LinuxGsmPortParams {
   const variables = input.ports?.variables ?? [];
@@ -349,6 +401,7 @@ export function linuxGsmPortParams(input: {
   }
   const ufw = input.ufwPublicPorts ?? [];
   const stale = input.ufwPublicPorts !== undefined && (input.ufwOwn ?? []).length > 0;
+  const adminEdge = input.adminEdgePorts ?? [];
   return {
     ...(variables.length > 0 ? { portVariables: portVariablesParam(variables) } : {}),
     ...(files.length > 0 && helper !== undefined
@@ -361,6 +414,12 @@ export function linuxGsmPortParams(input: {
       : {}),
     ...(ufw.length > 0 || stale
       ? { ufwPublicPorts: ufw.join(" "), ufwComment: linuxGsmUfwComment(input.app) }
+      : {}),
+    ...(adminEdge.length > 0
+      ? {
+          adminEdgePorts: [...new Set(adminEdge)].sort((a, b) => a - b).join(" "),
+          adminEdgeComment: adminEdgeUfwComment(input.app),
+        }
       : {}),
   };
 }
@@ -405,6 +464,9 @@ export function linuxGsmPortScriptParams(
     ...(p.ufwPublicPorts === undefined || p.ufwComment === undefined
       ? {}
       : { UFW_PORTS: p.ufwPublicPorts, UFW_COMMENT: p.ufwComment }),
+    ...(p.adminEdgePorts === undefined || p.adminEdgeComment === undefined
+      ? {}
+      : { ADMIN_EDGE_PORTS: p.adminEdgePorts, ADMIN_EDGE_COMMENT: p.adminEdgeComment }),
   };
 }
 
@@ -523,10 +585,19 @@ export function linuxGsmPortScripts(p: LinuxGsmPortParams): LinuxGsmPortScripts 
   const vars = p.portVariables !== undefined;
   const files = p.portFiles !== undefined;
   const ufw = p.ufwPublicPorts !== undefined;
+  const adminEdge = p.adminEdgePorts !== undefined;
+  const adminEdgeHelpers = `admin_edge_subnet() {
+  docker network inspect opscrew-edge --format '{{(index .IPAM.Config 0).Subnet}}' 2>/dev/null || true
+}
+admin_edge_own() {
+  command -v ufw >/dev/null 2>&1 || return 0
+  ufw show added 2>/dev/null | sed -n "s/^ufw allow \\(from [^ ]* to any port [0-9]* proto tcp\\) comment '$ADMIN_EDGE_COMMENT'\\$/\\1/p" | sort
+}`;
   const functions = [
     ...(vars ? [BLOCK_FUNCTIONS] : []),
     ...(files ? [HELPER_FUNCTIONS] : []),
     ...(ufw ? [UFW_RULES_FUNCTION] : []),
+    ...(adminEdge ? [adminEdgeHelpers] : []),
   ].join("\n");
   const secretsCheck = `found=$(ports_secrets) || found=unreadable
 [ -z "$found" ] || ok=0
@@ -534,10 +605,18 @@ ports_block_ok || ok=0`;
   const ufwCheck = `open=" $(ufw_rules open)"
 for r in $UFW_PORTS; do case "$open " in *" $r "*) ;; *) ok=0 ;; esac; done
 for r in $(ufw_rules own); do case " $UFW_PORTS " in *" $r "*) ;; *) ok=0 ;; esac; done`;
+  const adminEdgeCheck = `subnet=$(admin_edge_subnet)
+if [ -z "$subnet" ]; then
+  ok=0
+else
+  want_edge=$(for p in $ADMIN_EDGE_PORTS; do echo "from $subnet to any port $p proto tcp"; done | sort)
+  [ "$(admin_edge_own)" = "$want_edge" ] || ok=0
+fi`;
   const check = [
     ...(vars ? [secretsCheck] : []),
     ...(files ? ["ports_files_ok || ok=0"] : []),
     ...(ufw ? [ufwCheck] : []),
+    ...(adminEdge ? [adminEdgeCheck] : []),
   ].join("\n");
 
   const applyStart = [
@@ -631,6 +710,27 @@ for r in $(ufw_rules own); do
   case " $UFW_PORTS " in *" $r "*) ;; *) ufw --force delete allow "$r" >/dev/null ;; esac
 done`
     : "";
+  const applyAdminEdge = adminEdge
+    ? `# Allow only the opscrew-edge Docker network (never the internet) to reach this game's public admin page ports (FR-12009).
+command -v ufw >/dev/null 2>&1 ||
+  fail "ufw is not installed on this server, so OpsCrew cannot keep the game's admin page port closed around the edge. Install ufw, then run the command again."
+docker network inspect opscrew-edge >/dev/null 2>&1 || docker network create opscrew-edge >/dev/null
+edge_subnet=$(admin_edge_subnet)
+case "$edge_subnet" in
+  "" | "0.0.0.0/0" | *"/0")
+    fail "Could not read a private IPv4 subnet for the opscrew-edge Docker network; nothing was opened for the admin page."
+    ;;
+esac
+want_edge=$(for p in $ADMIN_EDGE_PORTS; do echo "from $edge_subnet to any port $p proto tcp"; done | sort)
+admin_edge_own | while IFS= read -r rule; do
+  [ -n "$rule" ] || continue
+  printf '%s\\n' "$want_edge" | grep -qxF "$rule" || ufw --force delete allow $rule >/dev/null
+done
+printf '%s\\n' "$want_edge" | while IFS= read -r rule; do
+  [ -n "$rule" ] || continue
+  admin_edge_own | grep -qxF "$rule" || ufw allow $rule comment "$ADMIN_EDGE_COMMENT" >/dev/null
+done`
+    : "";
   const verify = [
     ...(vars
       ? [
@@ -651,13 +751,21 @@ for r in $UFW_PORTS; do case "$open " in *" $r "*) ;; *) fail "ufw does not allo
 for r in $(ufw_rules own); do case " $UFW_PORTS " in *" $r "*) ;; *) fail "ufw still allows $r under $UFW_COMMENT." 5 ;; esac; done`,
         ]
       : []),
+    ...(adminEdge
+      ? [
+          `edge_subnet=$(admin_edge_subnet)
+[ -n "$edge_subnet" ] || fail "The opscrew-edge Docker network has no IPv4 subnet." 5
+want_edge=$(for p in $ADMIN_EDGE_PORTS; do echo "from $edge_subnet to any port $p proto tcp"; done | sort)
+[ "$(admin_edge_own)" = "$want_edge" ] || fail "ufw edge-bridge rules for admin pages do not match the approved plan." 5`,
+        ]
+      : []),
   ].join("\n");
   return {
     functions: lines(functions),
     check: lines(check),
     applyStart: lines(applyStart),
     applyPorts: lines(applyPorts),
-    applyUfw: lines(applyUfw),
+    applyUfw: lines([applyUfw, applyAdminEdge].filter(Boolean).join("\n")),
     verify: verify === "" ? "" : `\n${verify}`,
   };
 }
@@ -797,8 +905,17 @@ export function linuxGsmPortState(
     p.ufwPublicPorts === undefined ||
     (wanted.every((rule) => current?.ufwOpen?.includes(rule) === true) &&
       (current?.ufwOwn ?? []).every((rule) => wanted.includes(rule)));
+  // Admin page edge-bridge rules depend on the live opscrew-edge Docker subnet, which the step's
+  // own check script verifies on the server.
+  const adminEdgeInPlace = p.adminEdgePorts === undefined;
   return {
-    inPlace: !blockChanges && !filesChange && helperInPlace && secretsClear && ufwInPlace,
+    inPlace:
+      !blockChanges &&
+      !filesChange &&
+      helperInPlace &&
+      secretsClear &&
+      ufwInPlace &&
+      adminEdgeInPlace,
     portsChange: blockChanges || filesChange,
   };
 }
@@ -869,5 +986,9 @@ export function linuxGsmPortTitle(
       : p.ufwPublicPorts === ""
         ? `, delete the ufw rules with the comment "${p.ufwComment}": the game has no public port any more`
         : `, allow ${listText(p.ufwPublicPorts.split(" "))} in ufw with the comment "${p.ufwComment}" and delete that comment's rules for other ports`;
-  return `${ports}${restarts}${ufw}`;
+  const adminEdge =
+    p.adminEdgePorts === undefined
+      ? ""
+      : `, allow only the opscrew-edge Docker network (never the internet) to reach admin page TCP ${p.adminEdgePorts.includes(" ") ? "ports" : "port"} ${listText(p.adminEdgePorts.split(" "))} in ufw (comment "${p.adminEdgeComment}")`;
+  return `${ports}${restarts}${ufw}${adminEdge}`;
 }

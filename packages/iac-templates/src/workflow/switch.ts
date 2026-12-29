@@ -17,11 +17,13 @@ import {
   companionsOf,
   type DeployPlan,
   gameServerAgentOf,
+  hasPublicAdminPorts,
   hasRemoteAppCopies,
   type ImageBuilder,
   linuxGsmOf,
   poolerName,
   postgresPooler,
+  publicAdminPortsOf,
   requireWebProcess,
   servicesOn,
   storageVolumeKey,
@@ -2964,7 +2966,9 @@ function filterActiveUpstreamsFunction(plan: DeployPlan): string[] {
 }
 
 function edgeCommands(plan: DeployPlan, o: EdgeFiles): string[] {
-  if (webProcessOf(plan) === undefined) {
+  const hasWebSite = linuxGsmOf(plan) === undefined && webProcessOf(plan) !== undefined;
+  const publicPages = publicAdminPortsOf(plan);
+  if (!hasWebSite && publicPages.length === 0) {
     const app = plan.app.name;
     const exts = [
       ...new Set([
@@ -3001,6 +3005,8 @@ function edgeCommands(plan: DeployPlan, o: EdgeFiles): string[] {
   const { site: ext } = EDGE_PROXIES[proxy];
   const app = plan.app.name;
   const site = `${EDGE}/sites/${app}.${ext}`;
+  const adminOlsVhosts =
+    proxy === "openlitespeed" ? publicPages.map((page) => `${app}-admin-${page.name}`) : [];
   const local = plan.target.provider === "localhost";
   const hasCryptEdge = !local && (proxy === "caddy" || proxy === "nginx");
   /** The edge file the deploy compares and installs: resolved when Caddy limits or shared crypt mounts apply. */
@@ -3039,21 +3045,23 @@ function edgeCommands(plan: DeployPlan, o: EdgeFiles): string[] {
    * route on this app's kamal-proxy to `$old` (if rolling had a previous container) BEFORE putting
    * the previous site file back, so traffic never points at a removed container or a missing route.
    */
-  const hosts = proxyHosts(plan, o.localhost);
-  const restoreRoute = [
-    'if [ "${_switch_mode:-}" = rolling ]; then',
-    '  if [ -n "${old:-}" ]; then',
-    "    _old_first=\"$(printf '%s' \"$old\" | awk '{print $1}')\"",
-    '    _old_name="$(docker inspect --format \'{{.Name}}\' "$_old_first" 2> /dev/null || true)"',
-    '    if [ -n "$_old_name" ]; then',
-    `      ${kamalProxy(`deploy ${app} --target "\${_old_name#/}:${requireWebProcess(plan, "the deploy switch").port}"${hosts} ${deployOptions(plan, "the deploy switch")}`)} > /dev/null 2>&1 || true`,
-    "    fi",
-    "  else",
-    `    ${kamalProxy(`remove ${app}`)} > /dev/null 2>&1 || true`,
-    "  fi",
-    '  if [ -n "${new:-}" ]; then docker rm -f "$new" > /dev/null 2>&1 || true; fi',
-    "fi",
-  ];
+  const hosts = hasWebSite ? proxyHosts(plan, o.localhost) : "";
+  const restoreRoute = hasWebSite
+    ? [
+        'if [ "${_switch_mode:-}" = rolling ]; then',
+        '  if [ -n "${old:-}" ]; then',
+        "    _old_first=\"$(printf '%s' \"$old\" | awk '{print $1}')\"",
+        '    _old_name="$(docker inspect --format \'{{.Name}}\' "$_old_first" 2> /dev/null || true)"',
+        '    if [ -n "$_old_name" ]; then',
+        `      ${kamalProxy(`deploy ${app} --target "\${_old_name#/}:${requireWebProcess(plan, "the deploy switch").port}"${hosts} ${deployOptions(plan, "the deploy switch")}`)} > /dev/null 2>&1 || true`,
+        "    fi",
+        "  else",
+        `    ${kamalProxy(`remove ${app}`)} > /dev/null 2>&1 || true`,
+        "  fi",
+        '  if [ -n "${new:-}" ]; then docker rm -f "$new" > /dev/null 2>&1 || true; fi',
+        "fi",
+      ]
+    : [];
   const restoreFiles = (pad: string) =>
     [
       ...restoreRoute,
@@ -3097,20 +3105,35 @@ function edgeCommands(plan: DeployPlan, o: EdgeFiles): string[] {
         ]
       : [];
   const filterUpstreams = edgeAutoscaleCopies(plan);
+  const installSiteFiles = (httpOnly: boolean) => {
+    const suffix = httpOnly ? `http.${ext}` : ext;
+    return [
+      ...(hasWebSite || proxy !== "openlitespeed"
+        ? [`    cp edge/sites/${app}.${suffix} ${site}`]
+        : []),
+      ...adminOlsVhosts.map(
+        (vhost) => `    cp edge/sites/${vhost}.${suffix} ${EDGE}/sites/${vhost}.vhconf`,
+      ),
+      ...(filterUpstreams ? [`    filter_active_upstreams ${site}`] : []),
+    ];
+  };
   const installSite = certbot
     ? [
         `  if ${certbotRun(`--entrypoint test certbot -f ${certbotLive(app)}/fullchain.pem`)}; then`,
-        `    cp edge/sites/${app}.${ext} ${site}`,
-        ...(filterUpstreams ? [`    filter_active_upstreams ${site}`] : []),
+        ...installSiteFiles(false),
         "    first=0",
         "  else",
-        `    cp edge/sites/${app}.http.${ext} ${site}`,
-        ...(filterUpstreams ? [`    filter_active_upstreams ${site}`] : []),
+        ...installSiteFiles(true),
         "    first=1",
         "  fi",
       ]
     : [
-        `  cp edge/sites/${app}.${ext} ${site}`,
+        ...(hasWebSite || proxy !== "openlitespeed"
+          ? [`  cp edge/sites/${app}.${ext} ${site}`]
+          : []),
+        ...adminOlsVhosts.map(
+          (vhost) => `  cp edge/sites/${vhost}.${ext} ${EDGE}/sites/${vhost}.vhconf`,
+        ),
         ...(filterUpstreams ? [`  filter_active_upstreams ${site}`] : []),
       ];
   let certificate: string[] = [];
@@ -3146,7 +3169,10 @@ function edgeCommands(plan: DeployPlan, o: EdgeFiles): string[] {
       "    exit 1",
       "  fi",
       `  ${certbotRun(`--entrypoint sh certbot -c ${shellQuote(certbotRenewBefore(app))}`)}`,
-      `  cp edge/sites/${app}.${ext} ${site}`,
+      ...(hasWebSite || proxy !== "openlitespeed" ? [`  cp edge/sites/${app}.${ext} ${site}`] : []),
+      ...adminOlsVhosts.map(
+        (vhost) => `  cp edge/sites/${vhost}.${ext} ${EDGE}/sites/${vhost}.vhconf`,
+      ),
       ...(filterUpstreams ? [`  filter_active_upstreams ${site}`] : []),
       `  if ! ${RELOAD[proxy]}; then`,
       `    if [ -f ${PREVIOUS_EDGE} ]; then`,
@@ -4110,6 +4136,21 @@ export function switchCommands(
     ...takeoverDone(plan),
     `echo finished > ${START_OUTCOME}`,
     ...(agent ? ["progress switch done"] : []),
+  ];
+}
+
+/**
+ * Installs `/srv/edge` and the app's public admin page sites on a native LinuxGSM game host
+ * (feature 120 wave 2, T12007). Empty when the native game has no public admin pages.
+ */
+export function nativeEdgeCommands(plan: DeployPlan, edgeFiles: EdgeFiles): string[] {
+  if (linuxGsmOf(plan) === undefined || !hasPublicAdminPorts(plan)) return [];
+  return [
+    ...SCRIPT_ROOTS,
+    "set -eu",
+    `cd ${appFolder(plan)}`,
+    EDGE_FUNCTION,
+    ...edgeCommands(plan, edgeFiles),
   ];
 }
 

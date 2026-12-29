@@ -14,6 +14,8 @@ import {
   linuxGsmOf,
   networkMemberAddress,
   type PlanService,
+  type PublicAdminPort,
+  publicAdminPortsOf,
 } from "@opscrew/plan-schema";
 import type { RenderContext } from "../types";
 import { placedReplica } from "./move";
@@ -117,6 +119,30 @@ export function pagePorts(plan: DeployPlan, service: string): string[] {
   return publishedPages(plan)
     .filter((page) => page.service === service)
     .map(({ address, port }) => `${address}:${port}:${port}`);
+}
+
+/**
+ * DNS alias on `opscrew-edge` for a Docker service (`app` or a companion) that serves a public
+ * admin page (feature 120 wave 2): scoped by `app` so multiple OpsCrew apps never collide on the
+ * shared edge network, and zero host ports are published (FR-12009).
+ */
+export function adminPageAlias(app: string, service: string): string {
+  return `${app}-admin-${service}`;
+}
+
+/**
+ * Edge proxy upstream (`host:port`) for a public admin page (feature 120 wave 2):
+ * - native LinuxGSM game page on the host: `host.docker.internal:<port>`;
+ * - Docker app or companion page: `<app>-admin-<service>:<port>` on `opscrew-edge`.
+ */
+export function adminPageUpstream(plan: DeployPlan, page: PublicAdminPort): string {
+  if (isNativeGamePage(plan, page)) return `host.docker.internal:${page.port}`;
+  return `${adminPageAlias(plan.app.name, page.companion ?? "app")}:${page.port}`;
+}
+
+/** True when `plan` has at least one public admin page on a native LinuxGSM game host. */
+export function hasPublicNativeAdminPage(plan: DeployPlan): boolean {
+  return publicAdminPortsOf(plan).some((page) => isNativeGamePage(plan, page));
 }
 
 /**

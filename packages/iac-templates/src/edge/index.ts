@@ -14,6 +14,7 @@ import {
   type DeployPlan,
   type EdgeProviderId,
   hasCloudFront,
+  hasPublicAdminPorts,
   isCloudHostTarget,
   isHostingTarget,
   isManagedCloudTarget,
@@ -26,7 +27,7 @@ import { IMAGES } from "../pins";
 import { trustsCompactEdgeRealIp, usesCloudflare } from "../predicates";
 import { notOnServer, wrongTarget } from "../providers";
 import { memoryLimit } from "../runtime/components";
-import { privateAddress } from "../runtime/network";
+import { hasPublicNativeAdminPage, privateAddress } from "../runtime/network";
 import { CATCH_ALL_SITES, composeLiteral, hardened, shellQuote } from "../runtime/services";
 import { artefactsFolder, runtimeDir } from "../runtime-dir";
 import {
@@ -538,6 +539,9 @@ function caddyEdge(plan: DeployPlan, ranges: readonly string[]) {
     : "cloudflare";
   const main = caddyfile(local ? [] : ranges, local, edgeId);
   const dnsModule = caddyDnsModule(plan);
+  const hostGateway = hasPublicNativeAdminPage(plan)
+    ? { extra_hosts: ["host.docker.internal:host-gateway"] }
+    : {};
   return {
     services: {
       caddy: {
@@ -547,6 +551,7 @@ function caddyEdge(plan: DeployPlan, ranges: readonly string[]) {
         restart: "unless-stopped",
         // The deploy reads and sets these two lines (`install_edge`): keep them in this form.
         ...memoryLimit(caddyMemoryMb(plan)),
+        ...hostGateway,
         ...(dnsModule === "github.com/caddy-dns/cloudflare"
           ? { env_file: [{ path: "./tls/cloudflare-dns.env", required: false }] }
           : {}),
@@ -586,6 +591,9 @@ const DEPLOY_USER =
  */
 function nginxEdge(plan: DeployPlan) {
   const certbot = plan.target.provider !== "localhost";
+  const hostGateway = hasPublicNativeAdminPage(plan)
+    ? { extra_hosts: ["host.docker.internal:host-gateway"] }
+    : {};
   return {
     services: {
       nginx: {
@@ -594,6 +602,7 @@ function nginxEdge(plan: DeployPlan) {
         user: DEPLOY_USER,
         init: true,
         ...memoryLimit(NGINX_MEMORY_MB),
+        ...hostGateway,
         ports: edgePorts(plan, NGINX_PORTS.http, NGINX_PORTS.https),
         configs: [{ source: "nginx-conf", target: "/etc/nginx/nginx.conf" }],
         entrypoint: ["sh", "-c", composeLiteral(NGINX_LOOP)],
@@ -673,6 +682,9 @@ function openlitespeedEdge(plan: DeployPlan, ranges: readonly string[]) {
     "openlitespeed-check": { target: OPENLITESPEED_INPUT.check, content: OPENLITESPEED_CHECK },
     "openlitespeed-reload": { target: OPENLITESPEED_INPUT.reload, content: OPENLITESPEED_RELOAD },
   };
+  const hostGateway = hasPublicNativeAdminPage(plan)
+    ? { extra_hosts: ["host.docker.internal:host-gateway"] }
+    : {};
   return {
     services: {
       openlitespeed: {
@@ -680,6 +692,7 @@ function openlitespeedEdge(plan: DeployPlan, ranges: readonly string[]) {
         restart: "unless-stopped",
         init: true,
         ...memoryLimit(OPENLITESPEED_MEMORY_MB),
+        ...hostGateway,
         ports: edgePorts(plan, 80, 443),
         configs: Object.entries(files).map(([source, { target }]) => ({ source, target })),
         entrypoint: ["sh", "-c", composeLiteral(OPENLITESPEED_LOOP)],
@@ -763,7 +776,11 @@ export function renderEdgeCompose(
   // real-IP header; keep compact-CIDR ranges only for compact-CIDR edges and Cloudflare hosts
   // sharing a server with Cloudflare previews.
   const trustedRanges =
-    trustsCompactEdgeRealIp(plan) || usesCloudflare(plan) ? cloudflareRanges : [];
+    trustsCompactEdgeRealIp(plan) ||
+    usesCloudflare(plan) ||
+    (hasPublicAdminPorts(plan) && plan.dns.provider === "cloudflare")
+      ? cloudflareRanges
+      : [];
   const front =
     proxy === "caddy"
       ? caddyEdge(plan, trustedRanges)

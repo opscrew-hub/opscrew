@@ -6,6 +6,8 @@ import { usesCloudflare } from "../predicates";
 import { ownAccessMode, tunnelMode, webFilterMode } from "../tunnel";
 import type { RenderContext } from "../types";
 import {
+  adminPageDnsModules,
+  adminPageUrlsOutput,
   dnsModule,
   previewsCertificatePack,
   serverZoneUse,
@@ -217,20 +219,21 @@ function mainTf(
   lines.push(...extraServerModules(plan, extras, { bothSides: false, finishing: false }, checkKey));
   if (zone === "records" && mode === "home") {
     lines.push(...HOME_DNS_MODULE);
-  } else if (zone === "records" || zone === "previews") {
+    lines.push(...adminPageDnsModules(plan, undefined, undefined, "false", "false"));
+  } else if (zone === "records" || zone === "previews" || zone === "zone") {
     const ipv4Expr = ordered ? "module.server.ipv4" : "var.server_ipv4";
     const ipv6Expr = ordered ? "module.server.ipv6" : "var.server_ipv6";
-    lines.push(
-      ...dnsModule(
-        zone,
-        ipv4Expr,
-        ipv6Expr,
-        // Behind OpsCrew's web filter the site is published on IPv4 only: no AAAA record.
-        webFilterMode(plan) ? "false" : `${ipv6Expr} != null`,
-        undefined,
-        { dependsOnAccess: plan.security.cloudflareAccess !== undefined && pieces !== undefined },
-      ),
-    );
+    const ipv6Rec = webFilterMode(plan) ? "false" : `${ipv6Expr} != null`;
+    if (zone === "records" || zone === "previews") {
+      lines.push(
+        ...dnsModule(zone, ipv4Expr, ipv6Expr, ipv6Rec, undefined, {
+          dependsOnAccess: plan.security.cloudflareAccess !== undefined && pieces !== undefined,
+        }),
+      );
+    }
+    if (mode !== "tunnel") {
+      lines.push(...adminPageDnsModules(plan, ipv4Expr, ipv6Expr, ipv6Rec));
+    }
   }
   lines.push(...(storage?.main ?? []));
   lines.push(...(previewsCertificatePack(plan)?.main ?? []));
@@ -315,6 +318,7 @@ function outputsTf(
   lines.push(...extraServersOutput(extras));
   lines.push(...(storage?.outputs ?? []));
   lines.push(...(previewsCertificatePack(plan)?.outputs ?? []));
+  lines.push(...adminPageUrlsOutput(plan));
   if (pieces) lines.push(...pieces.outputs);
   return lines.join("\n");
 }
@@ -384,7 +388,7 @@ export function ownRoot(plan: DeployPlan, ctx: RenderContext): RootFiles {
     },
     modules: [
       ...providers.map((provider) => provider.terraform.module.name),
-      ...(zone === "records" || zone === "previews" ? ["cloudflare-dns"] : []),
+      ...(zone === "records" || zone === "previews" || zone === "zone" ? ["cloudflare-dns"] : []),
       ...(storage?.modules ?? []),
       ...(pieces?.modules ?? []),
     ],

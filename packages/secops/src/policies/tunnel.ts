@@ -54,7 +54,7 @@
  */
 import type { PlannedResourceJson, PolicyResult } from "@opscrew/contracts";
 import { isRecord } from "@opscrew/core";
-import type { DeployPlan } from "@opscrew/plan-schema";
+import { cloudflareAccessAdminPortsOf, type DeployPlan } from "@opscrew/plan-schema";
 import {
   accessApplicationsHeldBack,
   configResourceExpressions,
@@ -239,8 +239,15 @@ export function expectedTunnelIngress(
     typeof port === "number" && Number.isInteger(port) ? `ssh://localhost:${port}` : null;
   const { portainer } = plan;
   const beszel = plan.observability?.beszel;
+  const adminPages = cloudflareAccessAdminPortsOf(plan);
   add("tunnel", [
-    ...(ssh === undefined ? [] : [...app("http://localhost:18080"), route(ssh, sshService)]),
+    ...(ssh === undefined
+      ? []
+      : [
+          ...app("http://localhost:18080"),
+          ...adminPages.map((page) => route(page.public.hostname, "http://localhost:18080")),
+          route(ssh, sshService),
+        ]),
     ...(portainer?.enabled && portainer.access === "subdomain" && portainer.hostname !== undefined
       ? [route(portainer.hostname, "https://localhost:9443", { noTlsVerify: true })]
       : []),
@@ -369,9 +376,12 @@ function createdResources(changes: readonly ResourceChange[]): Set<string> {
   return new Set([...created].filter(([, fresh]) => fresh).map(([resource]) => resource));
 }
 
-/** The one planned resource at `address` (without instance keys), or `undefined`. */
+/** The one planned resource at `address` (exact match when `address` has an instance key, else without instance keys), or `undefined`. */
 function single(plan: CheckPlan, address: string): PlannedResourceJson | undefined {
-  const found = plan.resources.filter((r) => configAddress(r.address) === address);
+  const exact = address.includes("[");
+  const found = plan.resources.filter((r) =>
+    exact ? r.address === address : configAddress(r.address) === address,
+  );
   return found.length === 1 ? found[0] : undefined;
 }
 
@@ -755,11 +765,12 @@ interface Guard {
   words: { policy: string; whom: string };
 }
 
-/** The guard `name` of the access module (`ssh` for the deploy, `portainer`, `beszel`). */
-function guard(name: string, emails?: readonly string[]): Guard {
+/** The guard `name` of the access module (`ssh` for the deploy, `portainer`, `beszel`, or `admin_page[<key>]`). */
+function guard(name: string, emails?: readonly string[], instanceKey?: string): Guard {
+  const key = instanceKey === undefined ? "" : `[${JSON.stringify(instanceKey)}]`;
   const at = {
-    application: `module.access.${ACCESS_APPLICATION}.${name}`,
-    policy: `module.access.${ACCESS_POLICY}.${name}`,
+    application: `module.access.${ACCESS_APPLICATION}.${name}${key}`,
+    policy: `module.access.${ACCESS_POLICY}.${name}${key}`,
   };
   return emails === undefined
     ? {
@@ -835,7 +846,7 @@ function applicationProblems(
     policy.unknown.id !== true ||
     !isRecord(unknownEntry) ||
     unknownEntry.id !== true ||
-    !refersOnlyTo(address, "policies", guard.policy, plan)
+    !refersOnlyTo(address, "policies", configAddress(guard.policy), plan)
   ) {
     problems.push(`OpsCrew cannot tell which policy ${address} uses`);
   }
@@ -1003,6 +1014,15 @@ function tunnelHosts(plan: DeployPlan): TunnelHost[] {
   if (appTunnel && dns.domain !== undefined) {
     other(dns.domain, "the app");
     if (dns.www) other(`www.${dns.domain}`, "the app");
+    if (target.provider === "own") {
+      for (const page of cloudflareAccessAdminPortsOf(plan)) {
+        other(
+          page.public.hostname,
+          `the admin page ${page.name}`,
+          guard("admin_page", page.public.cloudflareAccess.allowedEmails, page.name),
+        );
+      }
+    }
   }
   if (target.provider === "portainer") return hosts;
   if (portainer?.enabled && portainer.access === "subdomain" && portainer.hostname !== undefined) {
@@ -1039,10 +1059,15 @@ function wildcardCovers(
   );
 }
 
+/** True when `address` matches `expected` (exact when `expected` has an instance key, else ignoring instance keys). */
+function matchesAddress(address: string, expected: string): boolean {
+  return expected.includes("[") ? address === expected : configAddress(address) === expected;
+}
+
 /** True for the guard's own application on `host`: self-hosted on exactly that hostname. */
 function guardApplication(application: PlannedResourceJson, guard: Guard, host: string): boolean {
   return (
-    configAddress(application.address) === guard.application &&
+    matchesAddress(application.address, guard.application) &&
     application.values.type === "self_hosted" &&
     covers(application, host, true)
   );
@@ -1083,7 +1108,7 @@ function accessResult(
       ? [`no self-hosted application ${guard.application} covers exactly ${host.name}`]
       : []),
     ...applications.flatMap((application) =>
-      configAddress(application.address) === guard.application
+      matchesAddress(application.address, guard.application)
         ? applicationProblems(application, guard, plan)
         : shadowedAppApplication(application, guard, host.name)
           ? []

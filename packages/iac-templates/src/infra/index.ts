@@ -25,6 +25,8 @@ import {
 import { cloudTarget, wrongTarget } from "../providers";
 import type { InfraLayout, LayoutSide, RenderContext, RenderedFile, ServerModule } from "../types";
 import {
+  adminPageDnsModules,
+  adminPageUrlsOutput,
   dnsModule,
   previewsCertificatePack,
   serverZoneUse,
@@ -556,12 +558,15 @@ function mainTf(
     const ipv4 = lbRoot?.dnsIpv4 ?? liveAddr.ipv4;
     const ipv6 = lbRoot?.dnsIpv6 ?? liveAddr.ipv6;
     const ipv6Rec = lbRoot?.dnsIpv6Record ?? ipv6Record(plan, shape.live);
-    lines.push(
-      ...dnsModule(zone, ipv4, ipv6, ipv6Rec, undefined, {
-        dependsOnAccess: plan.security.cloudflareAccess !== undefined && pieces !== undefined,
-      }),
-    );
-    lines.push(...adoptingImports(shape, ctx));
+    if (zone === "records" || zone === "previews") {
+      lines.push(
+        ...dnsModule(zone, ipv4, ipv6, ipv6Rec, undefined, {
+          dependsOnAccess: plan.security.cloudflareAccess !== undefined && pieces !== undefined,
+        }),
+      );
+      lines.push(...adoptingImports(shape, ctx));
+    }
+    lines.push(...adminPageDnsModules(plan, ipv4, ipv6, ipv6Rec));
   }
   lines.push(...(storage?.main ?? []));
   for (const entry of edgeRoots) {
@@ -758,6 +763,7 @@ function outputsTf(
     ...wantedBackupsOutput(shape),
     ...(lbRoot?.outputs ?? []),
     ...(previewsCertificatePack(plan)?.outputs ?? []),
+    ...adminPageUrlsOutput(plan),
     ...(pieces?.outputs ?? []),
   ].join("\n");
 }

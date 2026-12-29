@@ -12,8 +12,10 @@ import {
 } from "./__fixtures__/helpers";
 import { ShellHarness } from "./__fixtures__/shell-harness";
 import { adminPageExposed, adminPortRules } from "./admin-ports";
-import { UFW_ADMIN_PAGE_COMMENT } from "./constants";
+import { UFW_ADMIN_EDGE_COMMENT_PREFIX, UFW_ADMIN_PAGE_COMMENT } from "./constants";
+import { hostPlanHash } from "./hash";
 import { inspectHost } from "./inspect";
+import { linuxGsmStepScripts, planLinuxGsm } from "./linuxgsm";
 import type { NetworkStepParams } from "./network";
 import { type NetworkFilterRule, networkFilterFields } from "./network-filter";
 import { planNetwork, planTeardown } from "./plan";
@@ -552,5 +554,75 @@ esac`;
     } finally {
       h.dispose();
     }
+  });
+});
+
+describe("native game edge-bridge ufw rules for public admin pages (feature 120 wave 2)", () => {
+  const baseOptions = {
+    app: "sdtd",
+    enabled: true as const,
+    serverScript: "sdtdserver",
+    aptPackages: [],
+    linuxgsmUrl:
+      "https://raw.githubusercontent.com/GameServerManagers/LinuxGSM/9ca2e951c6e15d4db7184a60e1fd8a831b2cdb0f/linuxgsm.sh",
+    linuxgsmSha256: "a".repeat(64),
+  };
+
+  it("adds scoped adminEdgePorts to the linuxgsm host plan and omits them when absent", () => {
+    const plain = planLinuxGsm(baseOptions);
+    expect(plain.steps[0]?.params).not.toHaveProperty("adminEdgePorts");
+
+    const withPublic = planLinuxGsm({ ...baseOptions, adminEdgePorts: [8080] });
+    expect(withPublic.steps[0]?.params).toMatchObject({
+      adminEdgePorts: "8080",
+      adminEdgeComment: `${UFW_ADMIN_EDGE_COMMENT_PREFIX}sdtd`,
+    });
+    expect(withPublic.steps[0]?.title).toContain(
+      "allow only the opscrew-edge Docker network (never the internet) to reach admin page TCP port 8080",
+    );
+    expect(hostPlanHash(withPublic)).not.toBe(hostPlanHash(plain));
+
+    const step = withPublic.steps[0];
+    expect(step).toBeDefined();
+    if (step) {
+      const scripts = linuxGsmStepScripts(step);
+      for (const script of [scripts.check, scripts.apply, scripts.verify]) {
+        const syntax = shSyntax(script);
+        if (syntax !== undefined) expect(syntax.ok, syntax.stderr).toBe(true);
+      }
+      expect(scripts.apply).toContain("opscrew-edge");
+      expect(scripts.apply).toContain("0.0.0.0/0");
+    }
+
+    const removal = planLinuxGsm({ app: "sdtd", enabled: false });
+    const rmStep = removal.steps[0];
+    expect(rmStep).toBeDefined();
+    if (rmStep) {
+      const rmScripts = linuxGsmStepScripts(rmStep);
+      expect(rmScripts.apply).toContain("admin_edge_own");
+      for (const script of [rmScripts.check, rmScripts.apply, rmScripts.verify]) {
+        const syntax = shSyntax(script);
+        if (syntax !== undefined) expect(syntax.ok, syntax.stderr).toBe(true);
+      }
+    }
+  });
+
+  it("ignores scoped opscrew-admin-edge rules in adminPortsBlocker but still blocks wildcard rules", async () => {
+    const scoped = await ownServer();
+    scoped.ufwRules.push({
+      rule: "allow from 172.18.0.0/16 to any port 8080 proto tcp",
+      comment: `${UFW_ADMIN_EDGE_COMMENT_PREFIX}sdtd`,
+    });
+    const plan = await planPages(scoped, [LAPTOP]);
+    expect(plan.findings).toEqual([]);
+
+    const tampered = await ownServer();
+    tampered.ufwRules.push({
+      rule: "allow from 0.0.0.0/0 to any port 8080 proto tcp",
+      comment: `${UFW_ADMIN_EDGE_COMMENT_PREFIX}sdtd`,
+    });
+    const blocked = await planPages(tampered, [LAPTOP]);
+    expect(blocked.findings.length).toBeGreaterThan(0);
+    expect(blocked.findings[0]).toMatchObject({ code: "admin-page-open" });
   });
 });

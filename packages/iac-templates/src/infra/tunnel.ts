@@ -1,6 +1,10 @@
 // biome-ignore-all lint/suspicious/noTemplateCurlyInString: these strings are HCL interpolation, not JavaScript templates.
 import { OpsCrewError } from "@opscrew/core";
-import { type DeployPlan, requireWebProcess } from "@opscrew/plan-schema";
+import {
+  cloudflareAccessAdminPortsOf,
+  type DeployPlan,
+  requireWebProcess,
+} from "@opscrew/plan-schema";
 import {
   BESZEL_PORT,
   beszelHostname,
@@ -76,13 +80,38 @@ function appAccessHealthPath(plan: DeployPlan): string | undefined {
   return path.startsWith("/") && path !== "/" ? path : undefined;
 }
 
+/** Map value for `var.admin_page_access`: each Cloudflare-Access-gated admin page's hostname and allowed emails. */
+function adminPageAccessTfvar(
+  plan: DeployPlan,
+): Record<string, { hostname: string; allowed_emails: string[] }> {
+  return Object.fromEntries(
+    cloudflareAccessAdminPortsOf(plan).map((page) => [
+      page.name,
+      {
+        hostname: page.public.hostname,
+        allowed_emails: [...page.public.cloudflareAccess.allowedEmails],
+      },
+    ]),
+  );
+}
+
+const ADMIN_PAGE_ACCESS_VARIABLE: VariableSpec = {
+  name: "admin_page_access",
+  type: "map(object({ hostname = string, allowed_emails = list(string) }))",
+  description:
+    "Public admin pages gated by Cloudflare Access (hostname and allowed email addresses).",
+};
+
 /**
  * Standalone `module "access"` for a Cloudflare-proxied server or preview environment that opts
- * into `security.cloudflareAccess` without a Cloudflare Tunnel.
+ * into `security.cloudflareAccess` or public admin pages gated by Cloudflare Access without a
+ * Cloudflare Tunnel.
  */
 function standaloneAppAccessPieces(plan: DeployPlan, ctx: RenderContext): TunnelPieces {
   const account = accountId(ctx);
   const pin = ctx.cloudflare?.oneTimePinIdentityProviderId;
+  const appAccess = plan.security.cloudflareAccess;
+  const accessPages = cloudflareAccessAdminPortsOf(plan);
   if (pin === undefined) {
     throw new OpsCrewError(
       "PHASE_PRECONDITION",
@@ -92,22 +121,36 @@ function standaloneAppAccessPieces(plan: DeployPlan, ctx: RenderContext): Tunnel
       },
     );
   }
-  const healthPath = appAccessHealthPath(plan);
+  const healthPath = appAccess !== undefined ? appAccessHealthPath(plan) : undefined;
+  const accessHostnames: [string, string][] = [];
+  if (appAccess !== undefined) {
+    accessHostnames.push(
+      ["app_hostnames", appAccessHostnamesExpr(plan)],
+      ["app_allowed_emails", "var.app_allowed_emails"],
+    );
+    if (healthPath !== undefined) {
+      accessHostnames.push(["app_health_path", "var.app_health_path"]);
+    }
+  }
+  if (accessPages.length > 0) {
+    accessHostnames.push(["admin_pages", "var.admin_page_access"]);
+  }
+  accessHostnames.push([
+    "one_time_pin_identity_provider_id",
+    "var.one_time_pin_identity_provider_id",
+  ]);
+  const comment =
+    appAccess !== undefined && accessPages.length > 0
+      ? "# Cloudflare Access in front of this environment's hostnames and public admin pages."
+      : accessPages.length > 0
+        ? "# Cloudflare Access in front of the plan's public admin pages (adminPorts)."
+        : "# Cloudflare Access in front of this environment's hostnames (security.cloudflareAccess).";
   return {
     main: moduleBlock({
-      comment: [
-        "# Cloudflare Access in front of this environment's hostnames (security.cloudflareAccess).",
-      ],
+      comment: [comment],
       name: "access",
       source: "cloudflare-access",
-      args: accessArguments([
-        ["app_hostnames", appAccessHostnamesExpr(plan)],
-        ["app_allowed_emails", "var.app_allowed_emails"],
-        ...(healthPath === undefined
-          ? []
-          : ([["app_health_path", "var.app_health_path"]] as [string, string][])),
-        ["one_time_pin_identity_provider_id", "var.one_time_pin_identity_provider_id"],
-      ]),
+      args: accessArguments(accessHostnames),
     }),
     variables: [
       {
@@ -115,11 +158,15 @@ function standaloneAppAccessPieces(plan: DeployPlan, ctx: RenderContext): Tunnel
         type: "string",
         description: "Cloudflare account id (Access belongs to it).",
       },
-      {
-        name: "app_allowed_emails",
-        type: "list(string)",
-        description: "Email addresses Cloudflare Access lets through to this environment.",
-      },
+      ...(appAccess === undefined
+        ? []
+        : [
+            {
+              name: "app_allowed_emails",
+              type: "list(string)",
+              description: "Email addresses Cloudflare Access lets through to this environment.",
+            },
+          ]),
       ...(healthPath === undefined
         ? []
         : [
@@ -130,6 +177,7 @@ function standaloneAppAccessPieces(plan: DeployPlan, ctx: RenderContext): Tunnel
                 "Exact health-check path bypassed in Cloudflare Access for uptime checks.",
             },
           ]),
+      ...(accessPages.length > 0 ? [ADMIN_PAGE_ACCESS_VARIABLE] : []),
       {
         name: "one_time_pin_identity_provider_id",
         type: "string",
@@ -140,8 +188,9 @@ function standaloneAppAccessPieces(plan: DeployPlan, ctx: RenderContext): Tunnel
     outputs: [],
     tfvars: {
       cloudflare_account_id: account,
-      app_allowed_emails: plan.security.cloudflareAccess?.allowedEmails ?? [],
+      ...(appAccess === undefined ? {} : { app_allowed_emails: appAccess.allowedEmails }),
       ...(healthPath === undefined ? {} : { app_health_path: healthPath }),
+      ...(accessPages.length > 0 ? { admin_page_access: adminPageAccessTfvar(plan) } : {}),
       one_time_pin_identity_provider_id: pin,
       access_applications: true,
     },
@@ -151,16 +200,23 @@ function standaloneAppAccessPieces(plan: DeployPlan, ctx: RenderContext): Tunnel
 
 export function tunnelPieces(plan: DeployPlan, ctx: RenderContext): TunnelPieces | undefined {
   const appAccess = plan.security.cloudflareAccess;
+  const accessPages = cloudflareAccessAdminPortsOf(plan);
   if (!usesTunnel(plan)) {
-    return appAccess === undefined ? undefined : standaloneAppAccessPieces(plan, ctx);
+    return appAccess === undefined && accessPages.length === 0
+      ? undefined
+      : standaloneAppAccessPieces(plan, ctx);
   }
   const tunnel = tunnelMode(plan);
   const ssh = sshHostname(plan); // throws first when tunnel mode has no Cloudflare domain
   const account = accountId(ctx);
   const portainer = portainerHostname(plan);
   const beszel = beszelHostname(plan);
-  // The listed emails' login (a one-time PIN), Portainer's, Beszel's, or the app's own Access.
-  const pinLogin = portainer !== undefined || beszel !== undefined || appAccess !== undefined;
+  // The listed emails' login (a one-time PIN), Portainer's, Beszel's, the app's, or admin pages'.
+  const pinLogin =
+    portainer !== undefined ||
+    beszel !== undefined ||
+    appAccess !== undefined ||
+    accessPages.length > 0;
   const domain = plan.dns.domain;
 
   const app = `"http://localhost:${TUNNEL_ORIGIN_PORT}"`;
@@ -170,6 +226,11 @@ export function tunnelPieces(plan: DeployPlan, ctx: RenderContext): TunnelPieces
     routes.push(`    { hostname = var.domain, service = ${app}${protect} },`);
     if (plan.dns.www) {
       routes.push(`    { hostname = "www.\${var.domain}", service = ${app}${protect} },`);
+    }
+    for (const page of accessPages) {
+      routes.push(
+        `    { hostname = ${JSON.stringify(page.public.hostname)}, service = ${app}, protected = true },`,
+      );
     }
   }
   if (ssh !== undefined) {
@@ -211,6 +272,9 @@ export function tunnelPieces(plan: DeployPlan, ctx: RenderContext): TunnelPieces
     if (healthPath !== undefined) {
       accessHostnames.push(["app_health_path", "var.app_health_path"]);
     }
+  }
+  if (accessPages.length > 0) {
+    accessHostnames.push(["admin_pages", "var.admin_page_access"]);
   }
   if (pinLogin) {
     accessHostnames.push([
@@ -336,11 +400,16 @@ export function tunnelPieces(plan: DeployPlan, ctx: RenderContext): TunnelPieces
       tfvars.app_health_path = healthPath;
     }
   }
+  if (accessPages.length > 0) {
+    variables.push(ADMIN_PAGE_ACCESS_VARIABLE);
+    tfvars.admin_page_access = adminPageAccessTfvar(plan);
+  }
   if (pinLogin) {
     const logins = [
       ...(portainer === undefined ? [] : ["Portainer's"]),
       ...(beszel === undefined ? [] : ["Beszel's"]),
       ...(appAccess === undefined ? [] : ["the environment's"]),
+      ...(accessPages.length === 0 ? [] : ["the admin pages'"]),
     ];
     variables.push({
       name: "one_time_pin_identity_provider_id",

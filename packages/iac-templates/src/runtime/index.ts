@@ -9,8 +9,12 @@ import {
   type DeployPlan,
   gameServerAgentOf,
   hasCloudFront,
+  hasPublicAdminPorts,
+  isNativeGamePage,
   isServerlessTarget,
   linuxGsmOf,
+  type PublicAdminPort,
+  publicAdminPortsOf,
   publicPortsOf,
   requireWebProcess,
   webProcessOf,
@@ -105,7 +109,13 @@ import {
 } from "./game-agent";
 import { appHealthcheck } from "./healthcheck";
 import { servicesRunningOn } from "./move";
-import { pagePorts, publishablePrivateAddress } from "./network";
+import {
+  adminPageAlias,
+  adminPageUpstream,
+  hasPublicNativeAdminPage,
+  pagePorts,
+  publishablePrivateAddress,
+} from "./network";
 
 export { cloudProcesses } from "./cloud-processes";
 export {
@@ -159,7 +169,13 @@ import {
   releaseNote,
 } from "./services";
 
-export { type PublishedPage, publishedPages } from "./network";
+export {
+  adminPageAlias,
+  adminPageUpstream,
+  hasPublicNativeAdminPage,
+  type PublishedPage,
+  publishedPages,
+} from "./network";
 export { shellQuote } from "./services";
 
 /** The app's Compose project on this computer: `opscrew-<app>`, apart from the user's own. */
@@ -361,6 +377,28 @@ export function renderCompose(
     ),
     ...pagePorts(plan, "app"),
   ];
+  const appPublicPages = publicAdminPortsOf(plan).filter(
+    (page) => !isNativeGamePage(plan, page) && page.companion === undefined,
+  );
+  const anyDockerPublicPage = publicAdminPortsOf(plan).some(
+    (page) => !isNativeGamePage(plan, page),
+  );
+  const gameAgentNets = gameAgentAppNetworks(plan) as {
+    networks?: string[] | Record<string, object>;
+  };
+  const appNetworks: Record<string, unknown> =
+    appPublicPages.length === 0
+      ? { ...hardened({ noCapabilities: true, internal: true }), ...gameAgentNets }
+      : {
+          ...hardened({ noCapabilities: true, internal: false }),
+          networks: {
+            internal: {},
+            ...(Array.isArray(gameAgentNets.networks)
+              ? Object.fromEntries(gameAgentNets.networks.map((name) => [name, {}]))
+              : (gameAgentNets.networks ?? {})),
+            [EDGE_PROJECT]: { aliases: [adminPageAlias(plan.app.name, "app")] },
+          },
+        };
   const app: Record<string, unknown> = {
     image,
     ...pull,
@@ -380,8 +418,7 @@ export function renderCompose(
     // Docker waits this long after SIGTERM: the drain, plus time to finish shutting down.
     stop_grace_period: `${appStopGraceSeconds(plan)}s`,
     ...memoryLimit(plan.app.memoryMb),
-    ...hardened({ noCapabilities: true, internal: true }),
-    ...gameAgentAppNetworks(plan),
+    ...appNetworks,
     ...appCapAdd(plan),
     ...containerTuning(plan, "app"),
     ...(Object.keys(backing.dependsOn).length > 0 ? { depends_on: backing.dependsOn } : {}),
@@ -475,7 +512,7 @@ export function renderCompose(
   );
   const networks: Record<string, object> = {
     internal: {},
-    ...(web !== undefined ? { [EDGE_PROJECT]: { external: true } } : {}),
+    ...(web !== undefined || anyDockerPublicPage ? { [EDGE_PROJECT]: { external: true } } : {}),
   };
   if (o.serverAgent === "on") {
     if (o.opscrewVersion === undefined) {
@@ -679,13 +716,14 @@ export function renderRuntimeFiles(
   const servers = [APP_SERVER, ...(plan.servers ?? []).map((server) => server.name)];
   const native = linuxGsmOf(plan) !== undefined;
   const web = !native && webProcessOf(plan) !== undefined;
-  const dnsModule = web ? caddyDnsModule(plan) : undefined;
+  const needsEdge = web || hasPublicAdminPorts(plan);
+  const dnsModule = needsEdge ? caddyDnsModule(plan) : undefined;
   return [
     ...servers.flatMap((server) => renderServices(plan, { kind: "server" }, server).files),
     ...(hasCronJobs(plan) && plan.target.provider !== "localhost"
       ? [{ path, content: crontab(plan), kind: "runtime" as const }]
       : []),
-    ...(web
+    ...(needsEdge
       ? [
           renderEdgeCompose(plan, ctx.edgeRanges ?? ctx.cloudflareRanges),
           ...(dnsModule !== undefined
@@ -782,9 +820,65 @@ function siteOrigin(plan: DeployPlan, ctx: SiteContext): CaddySite["origin"] {
  * without ACME, origin TLS or Cloudflare. Throws for a Portainer target, whose stack holds Caddy's
  * configuration inline.
  */
+/** Comment describing a public admin page block in the edge site file. */
+function adminPageComment(page: PublicAdminPort): string {
+  const gate =
+    page.public.cloudflareAccess !== undefined
+      ? "Cloudflare Access"
+      : `allowedCidrs (${(page.public.allowedCidrs ?? []).join(", ")})`;
+  return `# Public admin page ${page.name} (TCP port ${page.port}): HTTPS on ${page.public.hostname}, gate: ${gate}.`;
+}
+
+/** Caddy blocks for the plan's public admin pages (feature 120 wave 2, FR-12008). */
+function caddyAdminPageLines(plan: DeployPlan, ctx: SiteContext): string[] {
+  const pages = publicAdminPortsOf(plan);
+  if (pages.length === 0 || plan.target.provider === "localhost" || ctx.preview !== undefined) {
+    return [];
+  }
+  const mode = tunnelMode(plan) ? "tunnel" : "direct";
+  const realIp = realIpRanges(plan, ctx) !== undefined;
+  const folder = originCertificateFolder(plan);
+  return pages.flatMap((page) => {
+    const host = page.public.hostname;
+    const origin =
+      folder !== undefined
+        ? { hostnames: [host], dir: originTlsDir(folder), clientAuth: false as const }
+        : ctx.originTls?.hostnames.includes(host)
+          ? { hostnames: [host], dir: originTlsDir(plan.app.name) }
+          : undefined;
+    return [
+      adminPageComment(page),
+      ...caddySite({
+        mode,
+        hosts: [host],
+        upstream: adminPageUpstream(plan, page),
+        acmeEmail: ctx.acmeEmail,
+        origin,
+        realIp,
+        ...(page.public.allowedCidrs !== undefined
+          ? { allowedCidrs: page.public.allowedCidrs }
+          : {}),
+      }),
+    ];
+  });
+}
+
 export function renderCaddyfile(plan: DeployPlan, ctx: SiteContext): RenderedFile {
   if (plan.target.provider === "portainer") throw notForPortainer();
   const app = plan.app.name;
+  const hasWebSite = linuxGsmOf(plan) === undefined && webProcessOf(plan) !== undefined;
+  const adminLines = caddyAdminPageLines(plan, ctx);
+  if (!hasWebSite && adminLines.length > 0) {
+    return {
+      path: `${runtimeDir(plan)}/edge/sites/${plan.app.name}.caddy`,
+      content: [
+        `# Generated by OpsCrew from ${planFilePath(plan)}; \`opscrew provision\` regenerates it.`,
+        `# ${app}'s public admin pages on the server's shared edge: the deploy copies it to /srv/edge/sites.`,
+        ...adminLines,
+      ].join("\n"),
+      kind: "runtime",
+    };
+  }
   const additions = ctx.additions
     ? { file: caddyAdditionsFile(app), source: additionsPath(plan, "caddy") }
     : undefined;
@@ -844,6 +938,7 @@ export function renderCaddyfile(plan: DeployPlan, ctx: SiteContext): RenderedFil
       ? `# ${app}'s site on this computer's shared edge: the local deploy copies it to the edge's sites.`
       : `# ${app}'s site on the server's shared edge: the deploy copies it to /srv/edge/sites.`,
     ...caddySite(site),
+    ...adminLines,
   ];
   return {
     path: `${runtimeDir(plan)}/edge/sites/${plan.app.name}.caddy`,
@@ -863,7 +958,40 @@ export function certbotHosts(plan: DeployPlan, ctx: SiteContext): string[] {
     return [];
   }
   if (originCertificateFolder(plan) !== undefined) return [];
-  return siteHosts(plan).filter((host) => !ctx.originTls?.hostnames.includes(host));
+  const hasWebSite = linuxGsmOf(plan) === undefined && webProcessOf(plan) !== undefined;
+  const adminHosts =
+    ctx.preview === undefined ? publicAdminPortsOf(plan).map((page) => page.public.hostname) : [];
+  const hosts = [...(hasWebSite ? siteHosts(plan) : []), ...adminHosts];
+  return hosts.filter((host) => !ctx.originTls?.hostnames.includes(host));
+}
+
+function nginxAdminPageLines(plan: DeployPlan, ctx: SiteContext, before: boolean): string[] {
+  const pages = publicAdminPortsOf(plan);
+  if (pages.length === 0 || plan.target.provider === "localhost" || ctx.preview !== undefined) {
+    return [];
+  }
+  const activeEdge = activeEdgeProvider(plan);
+  const mode = tunnelMode(plan) ? "tunnel" : "direct";
+  return pages.flatMap((page) => [
+    adminPageComment(page),
+    ...nginxSite({
+      app: plan.app.name,
+      mode,
+      hosts: [page.public.hostname],
+      origin: ctx.originTls?.hostnames,
+      ownCertificate: originCertificateFolder(plan),
+      maxBodyMb: plan.app.maxBodyMb,
+      beforeCertificate: before,
+      realIpFrom: realIpRanges(plan, ctx),
+      realIpHeader:
+        activeEdge === undefined ? undefined : edgeProvider(activeEdge).capabilities.realIpHeader,
+      upstream: adminPageUpstream(plan, page),
+      staticUpstream: isNativeGamePage(plan, page),
+      httpsOnly: true,
+      skipPreamble: true,
+      ...(page.public.allowedCidrs !== undefined ? { allowedCidrs: page.public.allowedCidrs } : {}),
+    }),
+  ]);
 }
 
 /**
@@ -872,6 +1000,19 @@ export function certbotHosts(plan: DeployPlan, ctx: SiteContext): string[] {
  */
 function nginxSiteFile(plan: DeployPlan, ctx: SiteContext, before: boolean): RenderedFile {
   const app = plan.app.name;
+  const hasWebSite = linuxGsmOf(plan) === undefined && webProcessOf(plan) !== undefined;
+  const adminLines = nginxAdminPageLines(plan, ctx, before);
+  if (!hasWebSite && adminLines.length > 0) {
+    return {
+      path: `${runtimeDir(plan)}/edge/sites/${app}.${before ? "http.conf" : "conf"}`,
+      content: [
+        `# Generated by OpsCrew from ${planFilePath(plan)}; \`opscrew provision\` regenerates it.`,
+        `# ${app}'s public admin pages on the server's shared edge (nginx): the deploy copies it to /srv/edge/sites/${app}.conf.`,
+        ...adminLines,
+      ].join("\n"),
+      kind: "runtime",
+    };
+  }
   const additions = ctx.additions
     ? { file: nginxAdditionsFile(app), source: additionsPath(plan, "nginx") }
     : undefined;
@@ -923,6 +1064,7 @@ function nginxSiteFile(plan: DeployPlan, ctx: SiteContext, before: boolean): Ren
       ? `# ${app}'s site on this computer's shared edge (nginx): the local deploy copies it to the edge's sites.`
       : `# ${app}'s site on the server's shared edge (nginx): the deploy copies it to /srv/edge/sites/${app}.conf.`,
     ...nginxSite(site),
+    ...adminLines,
   ];
   return {
     path: `${runtimeDir(plan)}/edge/sites/${app}.${before ? "http.conf" : "conf"}`,
@@ -944,6 +1086,71 @@ function openlitespeedSiteFiles(
   before: boolean,
 ): RenderedFile[] {
   const app = plan.app.name;
+  const hasWebSite = linuxGsmOf(plan) === undefined && webProcessOf(plan) !== undefined;
+  const adminPages =
+    plan.target.provider === "localhost" || ctx.preview !== undefined
+      ? []
+      : publicAdminPortsOf(plan);
+  const mode = tunnelMode(plan) ? "tunnel" : "direct";
+  const adminFiles = adminPages.map((page) => {
+    const vhost = `${app}-admin-${page.name}`;
+    return {
+      page,
+      vhost,
+      files: openlitespeedSite({
+        app: vhost,
+        certApp: app,
+        mode,
+        hosts: [page.public.hostname],
+        origin: ctx.originTls?.hostnames,
+        ownCertificate: originCertificateFolder(plan),
+        beforeCertificate: before,
+        upstream: { name: vhost, address: adminPageUpstream(plan, page) },
+        httpsOnly: true,
+        ...(page.public.allowedCidrs !== undefined
+          ? { allowedCidrs: page.public.allowedCidrs }
+          : {}),
+      }),
+    };
+  });
+
+  if (!hasWebSite && adminFiles.length > 0) {
+    const rendered: RenderedFile[] = [];
+    for (const { page, vhost, files } of adminFiles) {
+      const targetName = `${vhost}.${before ? "http.vhconf" : "vhconf"}`;
+      rendered.push({
+        path: `${runtimeDir(plan)}/edge/sites/${targetName}`,
+        content: [
+          `# Generated by OpsCrew from ${planFilePath(plan)}; \`opscrew provision\` regenerates it.`,
+          adminPageComment(page),
+          ...(files[`${vhost}.vhconf`] ?? []),
+        ].join("\n"),
+        kind: "runtime",
+      });
+    }
+    if (!before) {
+      rendered.push(
+        {
+          path: `${runtimeDir(plan)}/edge/sites/${app}.vhost`,
+          content: [
+            `# Generated by OpsCrew from ${planFilePath(plan)}; \`opscrew provision\` regenerates it.`,
+            ...adminFiles.flatMap(({ vhost, files }) => files[`${vhost}.vhost`] ?? []),
+          ].join("\n"),
+          kind: "runtime",
+        },
+        {
+          path: `${runtimeDir(plan)}/edge/sites/${app}.map`,
+          content: [
+            `# Generated by OpsCrew from ${planFilePath(plan)}; \`opscrew provision\` regenerates it.`,
+            ...adminFiles.flatMap(({ vhost, files }) => files[`${vhost}.map`] ?? []),
+          ].join("\n"),
+          kind: "runtime",
+        },
+      );
+    }
+    return rendered;
+  }
+
   const additions = ctx.additions
     ? { file: openlitespeedAdditionsFile(app), source: additionsPath(plan, "openlitespeed") }
     : undefined;
@@ -964,7 +1171,7 @@ function openlitespeedSiteFiles(
         }
       : {
           app,
-          mode: tunnelMode(plan) ? "tunnel" : "direct",
+          mode,
           hosts: siteHosts(plan),
           origin: ctx.originTls?.hostnames,
           ownCertificate: originCertificateFolder(plan),
@@ -982,17 +1189,36 @@ function openlitespeedSiteFiles(
     `${app}.vhconf`,
     ...(before ? [] : OPENLITESPEED_SITE_FILES.map((file) => `${app}.${file}`)),
   ];
-  return names.map((name) => ({
-    path: `${runtimeDir(plan)}/edge/sites/${before ? `${app}.http.vhconf` : name}`,
+  const baseFiles: RenderedFile[] = names.map((name) => {
+    const extra =
+      name === `${app}.vhost`
+        ? adminFiles.flatMap(({ vhost, files: af }) => af[`${vhost}.vhost`] ?? [])
+        : name === `${app}.map`
+          ? adminFiles.flatMap(({ vhost, files: af }) => af[`${vhost}.map`] ?? [])
+          : [];
+    return {
+      path: `${runtimeDir(plan)}/edge/sites/${before ? `${app}.http.vhconf` : name}`,
+      content: [
+        `# Generated by OpsCrew from ${planFilePath(plan)}; \`opscrew provision\` regenerates it.`,
+        site.local
+          ? `# ${app}'s site on this computer's shared edge (OpenLiteSpeed): the local deploy copies it to the edge's sites.`
+          : `# ${app}'s site on the server's shared edge (OpenLiteSpeed): the deploy copies it to /srv/edge/sites/${name}.`,
+        ...(files[name] ?? []),
+        ...extra,
+      ].join("\n"),
+      kind: "runtime" as const,
+    };
+  });
+  const extraVhconfs: RenderedFile[] = adminFiles.map(({ page, vhost, files: af }) => ({
+    path: `${runtimeDir(plan)}/edge/sites/${vhost}.${before ? "http.vhconf" : "vhconf"}`,
     content: [
       `# Generated by OpsCrew from ${planFilePath(plan)}; \`opscrew provision\` regenerates it.`,
-      site.local
-        ? `# ${app}'s site on this computer's shared edge (OpenLiteSpeed): the local deploy copies it to the edge's sites.`
-        : `# ${app}'s site on the server's shared edge (OpenLiteSpeed): the deploy copies it to /srv/edge/sites/${name}.`,
-      ...(files[name] ?? []),
+      adminPageComment(page),
+      ...(af[`${vhost}.vhconf`] ?? []),
     ].join("\n"),
-    kind: "runtime" as const,
+    kind: "runtime",
   }));
+  return [...baseFiles, ...extraVhconfs];
 }
 
 /**
@@ -1005,7 +1231,12 @@ function openlitespeedSiteFiles(
  * a Portainer target.
  */
 export function renderEdgeSite(plan: DeployPlan, ctx: SiteContext): RenderedFile[] {
-  if (linuxGsmOf(plan) !== undefined || webProcessOf(plan) === undefined) return [];
+  if (
+    (linuxGsmOf(plan) !== undefined || webProcessOf(plan) === undefined) &&
+    !hasPublicAdminPorts(plan)
+  ) {
+    return [];
+  }
   const proxy = edgeProxy(plan);
   if (proxy === "caddy") return [renderCaddyfile(plan, ctx)];
   const certbot = certbotHosts(plan, ctx).length > 0;

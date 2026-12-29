@@ -242,4 +242,79 @@ describe("environment protection SecOps policies (055)", () => {
       expect(access({ planKind: "app-root" }, deleting).map((r) => r.passed)).toEqual([false]);
     });
   });
+
+  describe("admin-page-cloudflare-access-applied (feature 120 wave 2)", () => {
+    const withPublicAdminPage = () => {
+      const base = serverPlan();
+      return DeployPlanSchema.parse({
+        ...base,
+        deploy: { ...base.deploy, strategy: "recreate" },
+        dns: { ...base.dns, zone: "example.com", proxied: true },
+        security: { ...base.security, httpAllowedFrom: "edge" },
+        adminPorts: [
+          {
+            name: "dashboard",
+            port: 8080,
+            public: {
+              hostname: "admin.example.com",
+              cloudflareAccess: { allowedEmails: ["ops@example.com"] },
+            },
+          },
+        ],
+      });
+    };
+
+    it("fails blocking (high) when a public admin page's Cloudflare Access application is missing", () => {
+      const plan = withPublicAdminPage();
+      const results = evaluatePlanPolicies({ planned_values: { root_module: {} } }, plan);
+      const check = results.find((r) => r.policyId === "admin-page-cloudflare-access-applied");
+      expect(check?.passed).toBe(false);
+      expect(check?.severity).toBe("high");
+      expect(blockingPolicyFailures(results).map((r) => r.policyId)).toContain(
+        "admin-page-cloudflare-access-applied",
+      );
+    });
+
+    it("passes when module.access covers the admin page hostname", () => {
+      const plan = withPublicAdminPage();
+      const planJson = {
+        planned_values: {
+          root_module: {
+            child_modules: [
+              {
+                address: "module.access",
+                resources: [
+                  {
+                    address:
+                      'module.access.cloudflare_zero_trust_access_policy.admin_page["dashboard"]',
+                    mode: "managed",
+                    type: "cloudflare_zero_trust_access_policy",
+                    name: "admin_page",
+                    values: { decision: "allow" },
+                  },
+                  {
+                    address:
+                      'module.access.cloudflare_zero_trust_access_application.admin_page["dashboard"]',
+                    mode: "managed",
+                    type: "cloudflare_zero_trust_access_application",
+                    name: "admin_page",
+                    values: {
+                      type: "self_hosted",
+                      domain: "admin.example.com",
+                      destinations: [{ type: "public", uri: "admin.example.com" }],
+                    },
+                  },
+                ],
+              },
+            ],
+          },
+        },
+      };
+      const results = evaluatePlanPolicies(planJson, plan);
+      expect(
+        results.find((r) => r.policyId === "admin-page-cloudflare-access-applied")?.passed,
+      ).toBe(true);
+      expect(blockingPolicyFailures(results)).toEqual([]);
+    });
+  });
 });

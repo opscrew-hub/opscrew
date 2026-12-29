@@ -163,7 +163,18 @@ export function networkSection(plan: DeployPlan, environments?: readonly string[
       ...pages.map((page) => {
         const devices = network.grants.filter((g) => g.service === page.name);
         const where = server === undefined ? "" : `, at \`http://${server.address}:${page.port}\``;
-        return `- \`${page.name}\` (TCP port ${page.port}): ${devices.length === 0 ? "closed to every device" : `open to ${devices.map((g) => `\`${g.device}\``).join(", ")}${where}`}`;
+        const vpnText =
+          devices.length === 0
+            ? "closed to every device"
+            : `open to ${devices.map((g) => `\`${g.device}\``).join(", ")}${where}`;
+        if (page.public === undefined) {
+          return `- \`${page.name}\` (TCP port ${page.port}): ${vpnText}`;
+        }
+        const gate =
+          page.public.cloudflareAccess !== undefined
+            ? "Cloudflare Access"
+            : `allowed addresses (${(page.public.allowedCidrs ?? []).join(", ")})`;
+        return `- \`${page.name}\` (TCP port ${page.port}): public over HTTPS at \`https://${page.public.hostname}\` behind ${gate} (port ${page.port} stays closed to the internet); private network: ${vpnText}`;
       }),
       "",
       `${run("vpn grant <device> <page>")} opens a page to one device and ${run("vpn revoke <device> <page>")} closes it again. The browser says`,

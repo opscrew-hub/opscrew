@@ -73,3 +73,12 @@ variable "applications" {
   type        = bool
   default     = true
 }
+
+variable "admin_pages" {
+  description = "Public admin pages behind Cloudflare Access: each page name maps to its own HTTPS hostname and allowed email addresses."
+  type = map(object({
+    hostname       = string
+    allowed_emails = list(string)
+  }))
+  default = {}
+}

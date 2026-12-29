@@ -37,6 +37,7 @@ import {
   INSPECT_BEDROCK_PUBLIC_IP,
   parseBedrockPublicIpFacts,
 } from "./bedrock-public-ip";
+import { adminEdgeUfwComment } from "./constants";
 import type { HostFacts } from "./facts";
 import { GAME_MIGRATION_ID_RE, LINUXGSM_SERVER_SCRIPT_RE } from "./game-constants";
 import {
@@ -53,8 +54,11 @@ import {
 import { GAME_MIGRATE_SEED_HELPERS } from "./game-migrate-copy";
 import { DOCKER_LINUXGSM_HOME } from "./game-migrate-layout";
 import {
+  ADMIN_EDGE_OWN_FUNCTION,
   checkLinuxGsmPortParams,
   type DesiredLinuxGsmPorts,
+  LINUXGSM_ADMIN_EDGE_UFW_REMOVAL,
+  LINUXGSM_ADMIN_EDGE_UFW_VERIFY,
   LINUXGSM_PORT_FACTS,
   LINUXGSM_PORT_PARAMS,
   type LinuxGsmPortParams,
@@ -901,6 +905,7 @@ export async function inspectLinuxGsm(
         : linuxGsmPortScriptParams(portParams, portPaths(app, serverScript))),
       PORTS_HELPER_PATH: linuxGsmPortsHelperPath(app),
       UFW_COMMENT: linuxGsmUfwComment(app),
+      ADMIN_EDGE_COMMENT: adminEdgeUfwComment(app),
       ...startScriptPaths(app),
       ...(serverScript === undefined
         ? STEAM_MARKS
@@ -1048,6 +1053,11 @@ export type PlanLinuxGsmOptions =
        * a game without public ports, so the step deletes the rules an earlier plan left.
        */
       ufwPublicPorts?: readonly string[] | undefined;
+      /**
+       * Public admin page TCP ports on a native LinuxGSM game host (feature 120 wave 2):
+       * allowed in ufw ONLY from the `opscrew-edge` Docker bridge subnet (never the internet).
+       */
+      adminEdgePorts?: readonly number[] | undefined;
       /** The repository's script that runs before each start (issue #609). */
       startScript?: DesiredStartScript | undefined;
       /** Steam gives the game's files only to an account that owns it (#636): the step has a login. */
@@ -1217,6 +1227,7 @@ export function planLinuxGsm(options: PlanLinuxGsmOptions): HostPlan {
       ports: options.ports,
       ufwPublicPorts: options.ufwPublicPorts,
       ufwOwn: current?.ufwOwn,
+      adminEdgePorts: options.adminEdgePorts,
       // The agent's step installs Node.js after this one: only one already there brings it.
       agentBringsNodejs: options.nativeAgent !== undefined && current?.nativeAgentPresent === true,
     }),
@@ -1378,6 +1389,7 @@ export function linuxGsmStepScripts(step: HostStep): StepScripts {
       SEND_HELPER_PATH: linuxGsmSendHelperPath(app),
       PORTS_HELPER_PATH: linuxGsmPortsHelperPath(app),
       UFW_COMMENT: linuxGsmUfwComment(app),
+      ADMIN_EDGE_COMMENT: adminEdgeUfwComment(app),
       ...startScriptPaths(app),
       ...bedrockPublicIpPaths(app),
       PURGE_DATA: purge,
@@ -1388,7 +1400,8 @@ export function linuxGsmStepScripts(step: HostStep): StepScripts {
         "linuxgsm.remove.check",
         scriptParams,
         `${UFW_RULES_FUNCTION}
-${steam.functions}if ! systemctl is-active --quiet "$UNIT_NAME" 2>/dev/null && [ ! -e "$UNIT_PATH" ] && ! ${restoreGuardThere(linuxGsmUnitPath(app))} && [ ! -e "$JOURNAL_HELPER_PATH" ] && [ ! -e "$JOURNAL_SUDOERS_PATH" ] && [ ! -e "$SUDOERS_PATH" ] && [ ! -e "$UPDATE_HELPER_PATH" ] && [ ! -e "$SEND_HELPER_PATH" ] && [ ! -e "$PORTS_HELPER_PATH" ] && [ ! -e "$START_HELPER" ] && [ ! -e "$START_STATE" ] && [ ! -e "$BEDROCK_IP_HELPER" ] && [ ! -e "$ENV_PATH" ] && [ -z "$(ufw_rules own)" ]${steam.gone}; then
+${ADMIN_EDGE_OWN_FUNCTION}
+${steam.functions}if ! systemctl is-active --quiet "$UNIT_NAME" 2>/dev/null && [ ! -e "$UNIT_PATH" ] && ! ${restoreGuardThere(linuxGsmUnitPath(app))} && [ ! -e "$JOURNAL_HELPER_PATH" ] && [ ! -e "$JOURNAL_SUDOERS_PATH" ] && [ ! -e "$SUDOERS_PATH" ] && [ ! -e "$UPDATE_HELPER_PATH" ] && [ ! -e "$SEND_HELPER_PATH" ] && [ ! -e "$PORTS_HELPER_PATH" ] && [ ! -e "$START_HELPER" ] && [ ! -e "$START_STATE" ] && [ ! -e "$BEDROCK_IP_HELPER" ] && [ ! -e "$ENV_PATH" ] && [ -z "$(ufw_rules own)" ] && [ -z "$(admin_edge_own)" ]${steam.gone}; then
   if [ "$PURGE_DATA" != "1" ] || { [ ! -e "$HOME_DIR" ] && ! id -u "$GAME_USER" >/dev/null 2>&1; }; then
     echo state=in-place
     exit 0
@@ -1402,9 +1415,11 @@ echo state=change`,
         { ...scriptParams, ...retainPortsScriptParams(parsed.data.retainPorts) },
         `${FAIL_FUNCTION}
 ${UFW_RULES_FUNCTION}
+${ADMIN_EDGE_OWN_FUNCTION}
 ${steam.functions}# The game's ports close first, so a removal that stops halfway is planned again: only the rules
 # under its own comment, never another game's or another comment's (feature 094, FR-9417).
 ${linuxGsmUfwRemoval(parsed.data.retainPorts !== undefined)}
+${LINUXGSM_ADMIN_EDGE_UFW_REMOVAL}
 if command -v systemctl >/dev/null 2>&1; then
   systemctl disable "$UNIT_NAME" >/dev/null 2>&1 || true
   systemctl stop "$UNIT_NAME" >/dev/null 2>&1 || true
@@ -1453,7 +1468,9 @@ fi${steam.apply}`,
         { ...scriptParams, ...retainPortsScriptParams(parsed.data.retainPorts) },
         `${FAIL_FUNCTION}
 ${UFW_RULES_FUNCTION}
+${ADMIN_EDGE_OWN_FUNCTION}
 ${steam.functions}${linuxGsmUfwVerify(parsed.data.retainPorts !== undefined)}
+${LINUXGSM_ADMIN_EDGE_UFW_VERIFY}
 [ ! -e "$PORTS_HELPER_PATH" ] || fail "Ports helper $PORTS_HELPER_PATH still exists." 5
 [ ! -e "$START_HELPER" ] && [ ! -e "$START_STATE" ] || fail "The start script's helper $START_HELPER or its folder $START_STATE still exists." 5
 [ ! -e "$BEDROCK_IP_HELPER" ] || fail "Bedrock public-IP helper $BEDROCK_IP_HELPER still exists." 5

@@ -908,6 +908,13 @@ export const UFW_NETWORK_SSH_COMMENT = "opscrew-network-ssh";
 export const UFW_NETWORK_LOCAL_COMMENT = "opscrew-network-local";
 /** A device's rule to an admin page of a game that runs without Docker (feature 120). */
 export const UFW_ADMIN_PAGE_COMMENT = "opscrew-admin-page";
+/** Edge-bridge rule to a native game's public admin page (feature 120 wave 2): only `opscrew-edge`, never the internet. */
+export const UFW_ADMIN_EDGE_COMMENT_PREFIX = "opscrew-admin-edge-";
+
+/** ufw comment marking edge-bridge rules for a native game app's public admin pages. */
+export function adminEdgeUfwComment(app: string): string {
+  return `${UFW_ADMIN_EDGE_COMMENT_PREFIX}${app}`;
+}
 
 /** Web rules OpsCrew opens in public mode (HTTP, HTTPS and HTTP/3). */
 export const WEB_RULES = ["80/tcp", "443/tcp", "443/udp"] as const;

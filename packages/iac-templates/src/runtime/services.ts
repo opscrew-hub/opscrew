@@ -180,6 +180,12 @@ export interface CaddySite {
    * because HTTP-01 and TLS-ALPN-01 probes reach CloudFront instead of the EC2 host (R8.2).
    */
   dnsChallenge?: "route53" | "cloudflare" | undefined;
+  /**
+   * Public admin page IP allowlist (feature 120 wave 2, FR-12008): refuses every client IP outside
+   * these CIDRs with 403 before proxying. Uses Caddy's `client_ip` matcher (resolved from
+   * `trusted_proxies` / `CF-Connecting-IP` behind Cloudflare, direct peer IP otherwise).
+   */
+  allowedCidrs?: readonly string[] | undefined;
 }
 
 /**
@@ -457,6 +463,13 @@ function siteBlock(site: CaddySite, hosts: readonly string[], first: readonly st
       : ["\t\tlb_try_duration 30s", "\t\tlb_try_interval 250ms"]),
   ];
   const basicAuthLines = site.basicAuth === undefined ? [] : [`\timport ${site.basicAuth.file}`];
+  const allowedCidrsLines =
+    site.allowedCidrs !== undefined && site.allowedCidrs.length > 0
+      ? [
+          `\t@opscrew_admin_denied not client_ip ${site.allowedCidrs.join(" ")}`,
+          '\trespond @opscrew_admin_denied "403 Forbidden" 403',
+        ]
+      : [];
   const rolloutSecure = hsts || site.local !== undefined ? "; Secure" : "";
   const rolloutCookie =
     site.rolloutCookie === true
@@ -466,6 +479,7 @@ function siteBlock(site: CaddySite, hosts: readonly string[], first: readonly st
         ]
       : [];
   const unlockedBody = [
+    ...allowedCidrsLines,
     ...basicAuthLines,
     ...(site.versionDir === undefined
       ? []

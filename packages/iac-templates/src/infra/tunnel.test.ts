@@ -134,7 +134,13 @@ describe("Access applications and their hostnames' records, held back on a pendi
     expect(main).toContain(
       'resource "cloudflare_zero_trust_access_service_token" "ssh" {\n  count      = local.service ? 1 : 0\n',
     );
-    expect(main.match(/var\.applications/g)).toHaveLength(5);
+    expect(main).toContain(
+      'resource "cloudflare_zero_trust_access_application" "admin_page" {\n  for_each                  = var.applications ? var.admin_pages : {}\n',
+    );
+    expect(main).toContain(
+      'resource "cloudflare_zero_trust_access_policy" "admin_page" {\n  for_each   = var.admin_pages\n',
+    );
+    expect(main.match(/var\.applications/g)).toHaveLength(6);
     expect(MODULE_FILES["cloudflare-access/variables.tf"]).toMatch(
       /variable "applications" \{\n {2}description = "[^"]+"\n {2}type {8}= bool\n {2}default {5}= true\n\}/,
     );

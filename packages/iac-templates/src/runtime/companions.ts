@@ -9,11 +9,13 @@ import {
   companionImageRef,
   companionsOf,
   type DeployPlan,
+  publicAdminPortsOf,
   storageVolumeKey,
 } from "@opscrew/plan-schema";
+import { EDGE_PROJECT } from "../edge";
 import { companionFolders } from "./companion-folders";
 import { memoryLimit } from "./components";
-import { pagePorts } from "./network";
+import { adminPageAlias, pagePorts } from "./network";
 import { composeLiteral, hardened } from "./services";
 
 /** Where companion services are rendered. */
@@ -217,6 +219,10 @@ export function renderCompanions(
     const tmpfs = companion.tmpfs === undefined ? [] : [...companion.tmpfs];
     const capAdd = companion.capAdd === undefined ? [] : [...companion.capAdd];
 
+    const publicPage =
+      options.kind === "server" &&
+      publicAdminPortsOf(plan).some((page) => page.companion === companion.name);
+
     services[companion.name] = {
       image: companionImageRef(companion.image),
       restart: "unless-stopped",
@@ -236,7 +242,15 @@ export function renderCompanions(
       ...(Object.keys(dependsOn).length > 0 ? { depends_on: dependsOn } : {}),
       ...memoryLimit(companion.memoryMb),
       ...(companion.shmSizeMb === undefined ? {} : { shm_size: `${companion.shmSizeMb}m` }),
-      ...hardened({ noCapabilities: true, internal: true }),
+      ...hardened({ noCapabilities: true, internal: !publicPage }),
+      ...(publicPage
+        ? {
+            networks: {
+              internal: {},
+              [EDGE_PROJECT]: { aliases: [adminPageAlias(plan.app.name, companion.name)] },
+            },
+          }
+        : {}),
       ...(capAdd.length > 0 ? { cap_add: capAdd } : {}),
     };
   }
