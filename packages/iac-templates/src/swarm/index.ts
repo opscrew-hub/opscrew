@@ -58,6 +58,25 @@ export {
   swarmPreviewStackPrefix,
 } from "./previews";
 export {
+  type RenderedSwarmScalerRecipe,
+  type RenderedSwarmScalerStack,
+  type RenderSwarmScalerStackOptions,
+  renderSwarmMetricsCollectorScript,
+  renderSwarmScalerRecipe,
+  renderSwarmScalerStack,
+  SWARM_METRICS_COLLECTOR_PORT,
+  SWARM_METRICS_COLLECTOR_SERVICE,
+  SWARM_SCALER_BACKLOG_MAX_BYTES,
+  SWARM_SCALER_INTERNAL_NETWORK,
+  SWARM_SCALER_MANAGED_MARKER,
+  SWARM_SCALER_SERVICE,
+  SWARM_SCALER_STACK_SUFFIX,
+  SWARM_SCALER_STATE_VOLUME,
+  type SwarmScalerRecipePricing,
+  swarmBacklogDockerArgs,
+  swarmScalerStackName,
+} from "./scaler";
+export {
   formatSwarmScaleRecord,
   parseSwarmScaleRecord,
   portainerSwarmScheduleRefusal,

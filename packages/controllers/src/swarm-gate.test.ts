@@ -1,0 +1,502 @@
+import { sha256Hex } from "@opscrew/core";
+import { describe, expect, it } from "vitest";
+import {
+  applySwarmReplicaChange,
+  buildSwarmBacklogContainerSpec,
+  parseSwarmBacklogResult,
+  runSwarmBacklogProbe,
+  runSwarmScaleGateTick,
+  SWARM_BACKLOG_MAX_STDOUT_BYTES,
+  SWARM_STACK_NAMESPACE_LABEL,
+  type SwarmActionLogEntry,
+  type SwarmBacklogContainerSpec,
+  type SwarmDockerApi,
+  type SwarmGateLock,
+  type SwarmGatePersistedState,
+  type SwarmGateStore,
+  type SwarmScalerRecipe,
+  type SwarmServiceInspect,
+  verifySwarmScalerRecipe,
+} from "./swarm-gate";
+
+const NOW = 1_760_000_000_000;
+const NOW_ISO = new Date(NOW).toISOString();
+
+const RECIPE: SwarmScalerRecipe = {
+  app: "shop",
+  environment: "prod",
+  stackName: "opscrew-shop",
+  policy: {
+    app: "shop",
+    environment: "prod",
+    billing: "kept",
+    monthlyBudgetCap: { amount: 50, currency: "EUR" },
+    web: {
+      minCopies: 2,
+      maxCopies: 5,
+      cooldownSeconds: 120,
+      triggers: [
+        { metric: "cpu_percent", scaleOutAbove: 75, scaleInBelow: 30, sustainedSeconds: 60 },
+      ],
+      allowScaleInRemoval: true,
+    },
+    workers: [
+      {
+        worker: "jobs",
+        minCopies: 0,
+        maxCopies: 4,
+        cooldownSeconds: 120,
+        backlog: {
+          command: "node queue.js",
+          unit: "jobs",
+          scaleOutAbove: 10,
+          scaleInBelow: 2,
+          sustainedSeconds: 60,
+          timeoutSeconds: 15,
+        },
+        allowScaleInRemoval: true,
+      },
+    ],
+  },
+  pricing: { billing: "kept", monthlyTotal: 20, currency: "EUR" },
+};
+
+const RAW_RECIPE = JSON.stringify(RECIPE);
+const RECIPE_HASH = sha256Hex(RAW_RECIPE);
+
+function makeService(overrides: Partial<SwarmServiceInspect> = {}): SwarmServiceInspect {
+  return {
+    ID: "svc-app-1",
+    Version: { Index: 42 },
+    Spec: {
+      Name: "opscrew-shop_app",
+      Labels: {
+        [SWARM_STACK_NAMESPACE_LABEL]: "opscrew-shop",
+        "com.docker.stack.image": "ghcr.io/acme/shop@sha256:aaa",
+      },
+      Mode: { Replicated: { Replicas: 2 } },
+      TaskTemplate: {
+        ContainerSpec: {
+          Image: "ghcr.io/acme/shop@sha256:aaa",
+          Env: ["NODE_ENV=production"],
+        },
+      },
+      EndpointSpec: { Ports: [] },
+    },
+    ...overrides,
+  };
+}
+
+function makeMemoryStore(initial: SwarmGatePersistedState = {}): {
+  store: SwarmGateStore;
+  events: string[];
+  logs: SwarmActionLogEntry[];
+  getState: () => SwarmGatePersistedState;
+} {
+  let state: SwarmGatePersistedState = structuredClone(initial);
+  const events: string[] = [];
+  const logs: SwarmActionLogEntry[] = [];
+  return {
+    events,
+    logs,
+    getState: () => state,
+    store: {
+      async readState() {
+        return structuredClone(state);
+      },
+      async writeState(next) {
+        events.push(
+          next.web?.lastScaleAtMs !== undefined ||
+            Object.values(next.workers ?? {}).some((w) => w.lastScaleAtMs !== undefined)
+            ? "writeState:lastScaleAtMs"
+            : "writeState:lease",
+        );
+        state = structuredClone(next);
+      },
+      async appendActionLog(entry) {
+        events.push(`log:${entry.action}`);
+        logs.push(entry);
+      },
+    },
+  };
+}
+
+describe("swarm-gate: target-enforced scale-gate runtime (T11321)", () => {
+  it("verifies recipe SHA-256 and refuses tampered recipes, recording to actions.log", async () => {
+    expect(verifySwarmScalerRecipe(RAW_RECIPE, RECIPE_HASH).ok).toBe(true);
+
+    const tampered = RAW_RECIPE.replace('"maxCopies":5', '"maxCopies":50');
+    const bad = verifySwarmScalerRecipe(tampered, RECIPE_HASH);
+    expect(bad.ok).toBe(false);
+    if (!bad.ok) expect(bad.action).toBe("recipe-changed");
+
+    const { store, logs } = makeMemoryStore();
+    let dockerTouched = false;
+    const docker: SwarmDockerApi = {
+      async inspectService() {
+        dockerTouched = true;
+        return undefined;
+      },
+      async updateService() {
+        dockerTouched = true;
+        return { ok: true };
+      },
+    };
+    const lock: SwarmGateLock = {
+      async tryAcquire() {
+        return async () => {};
+      },
+    };
+
+    const res = await runSwarmScaleGateTick({
+      rawRecipe: tampered,
+      expectedRecipeSha256: RECIPE_HASH,
+      docker,
+      lock,
+      store,
+      holder: "tick-1",
+      nowMs: NOW,
+    });
+    expect(res).toMatchObject({ status: "refused", action: "recipe-changed" });
+    expect(dockerTouched).toBe(false);
+    expect(logs).toHaveLength(1);
+    expect(logs[0]).toMatchObject({ action: "recipe-changed", controller: "swarm-autoscale" });
+  });
+
+  it("returns busy without writing actions.log when exclusive lock is held", async () => {
+    const { store, logs } = makeMemoryStore();
+    const lock: SwarmGateLock = {
+      async tryAcquire() {
+        return undefined;
+      },
+    };
+    const docker: SwarmDockerApi = {
+      async inspectService() {
+        throw new Error("should not inspect while locked");
+      },
+      async updateService() {
+        throw new Error("should not update while locked");
+      },
+    };
+
+    const res = await runSwarmScaleGateTick({
+      rawRecipe: RAW_RECIPE,
+      expectedRecipeSha256: RECIPE_HASH,
+      docker,
+      lock,
+      store,
+      holder: "tick-busy",
+      nowMs: NOW,
+    });
+    expect(res).toEqual({ status: "busy" });
+    expect(logs).toEqual([]);
+  });
+
+  it("writes lastScaleAtMs BEFORE mutating Docker and modifies ONLY Spec.Mode.Replicated.Replicas", async () => {
+    const { store, events, logs, getState } = makeMemoryStore();
+    const original = makeService();
+    let updatedPayload: SwarmServiceInspect["Spec"] | undefined;
+    let updatedVersion: number | undefined;
+
+    const docker: SwarmDockerApi = {
+      async inspectService(name) {
+        if (name === "opscrew-shop_app") return structuredClone(original);
+        if (name === "opscrew-shop_jobs") {
+          return makeService({
+            ID: "svc-jobs-1",
+            Spec: {
+              ...original.Spec,
+              Name: "opscrew-shop_jobs",
+              Mode: { Replicated: { Replicas: 1 } },
+            },
+          });
+        }
+        return undefined;
+      },
+      async updateService(_id, versionIndex, spec) {
+        events.push("docker:updateService");
+        updatedVersion = versionIndex;
+        updatedPayload = spec;
+        return { ok: true };
+      },
+    };
+    const lock: SwarmGateLock = {
+      async tryAcquire() {
+        return async () => {};
+      },
+    };
+
+    const res = await runSwarmScaleGateTick({
+      rawRecipe: RAW_RECIPE,
+      expectedRecipeSha256: RECIPE_HASH,
+      docker,
+      lock,
+      store,
+      holder: "tick-2",
+      nowMs: NOW,
+      webMetrics: { cpu_percent: { value: 90, sustainedSeconds: 60 } },
+      workerReadings: { jobs: { value: 5, sustainedSeconds: 60 } },
+    });
+
+    expect(res).toMatchObject({
+      status: "scaled",
+      retriedConflict: false,
+      decision: { service: "app", action: "scale-out", targetCopies: 3 },
+    });
+    // Verify writeState(lastScaleAtMs) happened strictly BEFORE docker:updateService
+    expect(events.indexOf("writeState:lastScaleAtMs")).toBeGreaterThan(-1);
+    expect(events.indexOf("docker:updateService")).toBeGreaterThan(
+      events.indexOf("writeState:lastScaleAtMs"),
+    );
+    expect(getState().web?.lastScaleAtMs).toBe(NOW);
+    expect(updatedVersion).toBe(42);
+    // Only Replicas changed; every other field is identical
+    expect(updatedPayload).toEqual({
+      ...original.Spec,
+      Mode: { Replicated: { Replicas: 3 } },
+    });
+    expect(logs).toHaveLength(1);
+    expect(logs[0]).toMatchObject({
+      action: "scale-out",
+      service: "app",
+      fromCopies: 2,
+      targetCopies: 3,
+    });
+  });
+
+  it("retries once on HTTP 409 after re-inspecting, and refuses on a second 409", async () => {
+    const { store, logs } = makeMemoryStore();
+    let inspectCount = 0;
+    let updateVersions: number[] = [];
+
+    const dockerRetryOnce: SwarmDockerApi = {
+      async inspectService() {
+        inspectCount += 1;
+        return makeService({ Version: { Index: inspectCount === 1 ? 10 : 11 } });
+      },
+      async updateService(_id, versionIndex) {
+        updateVersions.push(versionIndex);
+        if (updateVersions.length === 1) {
+          return { ok: false, status: 409, message: "update out of sequence" };
+        }
+        return { ok: true };
+      },
+    };
+
+    const ok = await applySwarmReplicaChange({
+      docker: dockerRetryOnce,
+      recipe: RECIPE,
+      recipeHash: RECIPE_HASH,
+      service: "app",
+      targetCopies: 3,
+      holder: "tick-409",
+      nowIso: NOW_ISO,
+      log: store,
+    });
+    expect(ok).toEqual({
+      ok: true,
+      service: "app",
+      fromCopies: 2,
+      targetCopies: 3,
+      retriedConflict: true,
+    });
+    expect(inspectCount).toBe(2);
+    expect(updateVersions).toEqual([10, 11]);
+
+    // Second 409 must fail without retrying a third time
+    updateVersions = [];
+    const dockerAlways409: SwarmDockerApi = {
+      async inspectService() {
+        return makeService({ Version: { Index: 99 } });
+      },
+      async updateService(_id, versionIndex) {
+        updateVersions.push(versionIndex);
+        return { ok: false, status: 409, message: "update out of sequence" };
+      },
+    };
+    const failed = await applySwarmReplicaChange({
+      docker: dockerAlways409,
+      recipe: RECIPE,
+      recipeHash: RECIPE_HASH,
+      service: "app",
+      targetCopies: 3,
+      holder: "tick-409-fail",
+      nowIso: NOW_ISO,
+      log: store,
+    });
+    expect(failed).toMatchObject({ ok: false, action: "refused-docker" });
+    expect(updateVersions).toHaveLength(2);
+    expect(logs.at(-1)?.action).toBe("refused-docker");
+  });
+
+  it("refuses out-of-stack service, non-allowlisted service, global service, and out-of-bounds target, logging each", async () => {
+    const { store, logs } = makeMemoryStore();
+    let updateCalled = false;
+    const baseDocker = (svc: SwarmServiceInspect): SwarmDockerApi => ({
+      async inspectService() {
+        return svc;
+      },
+      async updateService() {
+        updateCalled = true;
+        return { ok: true };
+      },
+    });
+
+    // 1. Non-allowlisted service (e.g. database)
+    const nonAllowlisted = await applySwarmReplicaChange({
+      docker: baseDocker(makeService()),
+      recipe: RECIPE,
+      recipeHash: RECIPE_HASH,
+      service: "db",
+      targetCopies: 2,
+      holder: "h1",
+      nowIso: NOW_ISO,
+      log: store,
+    });
+    expect(nonAllowlisted).toMatchObject({ ok: false, action: "refused-service" });
+
+    // 2. Out-of-bounds target (> maxCopies and < minCopies)
+    const tooHigh = await applySwarmReplicaChange({
+      docker: baseDocker(makeService()),
+      recipe: RECIPE,
+      recipeHash: RECIPE_HASH,
+      service: "app",
+      targetCopies: 6,
+      holder: "h2",
+      nowIso: NOW_ISO,
+      log: store,
+    });
+    expect(tooHigh).toMatchObject({ ok: false, action: "refused-bounds" });
+
+    const tooLow = await applySwarmReplicaChange({
+      docker: baseDocker(makeService()),
+      recipe: RECIPE,
+      recipeHash: RECIPE_HASH,
+      service: "app",
+      targetCopies: 1,
+      holder: "h3",
+      nowIso: NOW_ISO,
+      log: store,
+    });
+    expect(tooLow).toMatchObject({ ok: false, action: "refused-bounds" });
+
+    // 3. Out-of-stack service (wrong com.docker.stack.namespace)
+    const wrongStack = await applySwarmReplicaChange({
+      docker: baseDocker(
+        makeService({
+          Spec: {
+            ...makeService().Spec,
+            Labels: { [SWARM_STACK_NAMESPACE_LABEL]: "opscrew-other-app" },
+          },
+        }),
+      ),
+      recipe: RECIPE,
+      recipeHash: RECIPE_HASH,
+      service: "app",
+      targetCopies: 3,
+      holder: "h4",
+      nowIso: NOW_ISO,
+      log: store,
+    });
+    expect(wrongStack).toMatchObject({ ok: false, action: "refused-namespace" });
+
+    // 4. Global service (Spec.Mode.Replicated is null / Global is set)
+    const globalSvc = await applySwarmReplicaChange({
+      docker: baseDocker(
+        makeService({
+          Spec: {
+            ...makeService().Spec,
+            Mode: { Replicated: null, Global: {} },
+          },
+        }),
+      ),
+      recipe: RECIPE,
+      recipeHash: RECIPE_HASH,
+      service: "app",
+      targetCopies: 3,
+      holder: "h5",
+      nowIso: NOW_ISO,
+      log: store,
+    });
+    expect(globalSvc).toMatchObject({ ok: false, action: "refused-mode" });
+
+    expect(updateCalled).toBe(false);
+    expect(logs.map((l) => l.action)).toEqual([
+      "refused-service",
+      "refused-bounds",
+      "refused-bounds",
+      "refused-namespace",
+      "refused-mode",
+    ]);
+  });
+
+  it("runs worker backlog commands in --read-only --cap-drop ALL --network <stack>_internal with 64-byte cap and never leaks raw stdout", async () => {
+    let capturedSpec: SwarmBacklogContainerSpec | undefined;
+    const docker: SwarmDockerApi = {
+      async inspectService() {
+        return undefined;
+      },
+      async updateService() {
+        return { ok: true };
+      },
+      async runBacklogContainer(spec) {
+        capturedSpec = spec;
+        return { exitCode: 0, timedOut: false, truncated: false, stdout: "42\n" };
+      },
+    };
+
+    const spec = buildSwarmBacklogContainerSpec({
+      stackName: "opscrew-shop",
+      image: "ghcr.io/acme/shop@sha256:aaa",
+      command: "node queue.js",
+      timeoutSeconds: 15,
+    });
+    expect(spec.HostConfig).toEqual({
+      ReadonlyRootfs: true,
+      CapDrop: ["ALL"],
+      NetworkMode: "opscrew-shop_internal",
+      AutoRemove: true,
+    });
+    expect(spec.AttachStderr).toBe(false);
+    expect(spec.maxStdoutBytes).toBe(SWARM_BACKLOG_MAX_STDOUT_BYTES);
+
+    const ok = await runSwarmBacklogProbe({
+      docker,
+      stackName: "opscrew-shop",
+      image: "ghcr.io/acme/shop@sha256:aaa",
+      command: "node queue.js",
+      timeoutSeconds: 15,
+    });
+    expect(ok).toEqual({ ok: true, value: 42 });
+    expect(capturedSpec?.HostConfig.ReadonlyRootfs).toBe(true);
+
+    // Non-numeric / secret-like stdout is refused WITHOUT echoing the raw stdout
+    const secretLike = "SUPER_SECRET_DB_PASSWORD_12345";
+    const badText = parseSwarmBacklogResult({
+      exitCode: 0,
+      timedOut: false,
+      truncated: false,
+      stdout: secretLike,
+    });
+    expect(badText.ok).toBe(false);
+    if (!badText.ok) expect(badText.reason).not.toContain(secretLike);
+
+    // Output > 64 bytes is refused
+    const tooLong = parseSwarmBacklogResult({
+      exitCode: 0,
+      timedOut: false,
+      truncated: false,
+      stdout: "1".repeat(65),
+    });
+    expect(tooLong.ok).toBe(false);
+
+    // Timeout is refused
+    const timedOut = parseSwarmBacklogResult({
+      exitCode: 124,
+      timedOut: true,
+      truncated: false,
+      stdout: "",
+    });
+    expect(timedOut.ok).toBe(false);
+  });
+});
