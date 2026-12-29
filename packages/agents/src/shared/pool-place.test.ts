@@ -59,7 +59,7 @@ import {
 } from "../testing/created-servers";
 import { withCreatedCopies } from "../testing/on-demand";
 import { requireSamePoolId } from "./pool-id";
-import { poolPlace } from "./pool-place";
+import { aPoolPlace, poolPlace } from "./pool-place";
 import { leftPoolLine, requireNoLeftPool, writePoolRecord } from "./pool-record";
 
 const VARIABLE = "OPSCREW_CONTROLLER_HCLOUD_TOKEN";
@@ -467,10 +467,18 @@ afterEach(() => {
 describe("what holds a pool's servers alone", () => {
   it("is a project unless the provider's declaration calls it something else", () => {
     expect(poolPlace("hetzner")).toBe("project");
+    expect(aPoolPlace("hetzner")).toBe("a project");
     // A record that can't be read names no provider.
     expect(poolPlace(undefined)).toBe("project");
+    expect(aPoolPlace(undefined)).toBe("a project");
     texts.hetzner = { place: "data centre" };
     expect(poolPlace("hetzner")).toBe("data centre");
+    expect(aPoolPlace("hetzner")).toBe("a data centre");
+    texts.hetzner = { place: "account" };
+    expect(poolPlace("hetzner")).toBe("account");
+    expect(aPoolPlace("hetzner")).toBe("an account");
+    texts.hetzner = { place: "organization" };
+    expect(aPoolPlace("hetzner")).toBe("an organization");
   });
 
   it.each(TEXTS)("%s: Hetzner's text is what it was", async (_what, text, ours) => {
@@ -482,6 +490,19 @@ describe("what holds a pool's servers alone", () => {
     const read = await said(text);
     expect(read).toContain(ours.replaceAll("project", "data centre"));
     // The console's address is Hetzner's own.
+    expect(read.replaceAll(consoleUrl, "")).not.toMatch(/\bprojects?\b/i);
+  });
+
+  it.each(TEXTS)("%s: renders clean English for place 'account'", async (_what, text, ours) => {
+    texts.hetzner = { place: "account" };
+    const read = await said(text);
+    const expected = ours
+      .replaceAll("a project", "an account")
+      .replaceAll("that project's or account's", "that account's")
+      .replaceAll("project", "account");
+    expect(read).toContain(expected);
+    expect(read).not.toMatch(/\ba account\b/i);
+    expect(read).not.toContain("account's or account's");
     expect(read.replaceAll(consoleUrl, "")).not.toMatch(/\bprojects?\b/i);
   });
 
