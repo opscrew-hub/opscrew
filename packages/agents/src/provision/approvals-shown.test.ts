@@ -93,7 +93,7 @@ const APPROVALS: Record<string, Partial<Record<Shown, number>>> = {
   "provision/autoscale-pool.ts": { elsewhere: 1 },
   // The program for servers on demand is planned too; `opscrew rotate network` renews its keys.
   "provision/autoscale.ts": { planned: 6, elsewhere: 1 },
-  "provision/crash-loop.ts": { planned: 1 },
+  "provision/crash-loop.ts": { planned: 4 },
   "provision/data-encryption.ts": { planned: 5 },
   "provision/deploy-branch.ts": { applying: 1 },
   // The certificate an edge issues only later (#599) is named: a plan of the infrastructure again.

@@ -180,6 +180,12 @@ Day-to-day commands cover all copy servers automatically:
   ([rollback](rollback.md)). Database-mutating rollbacks (`--database snapshot` or `migrations`) and
   `npx opscrew restore` are refused while remote copies run so no copy can write to a database being
   restored — scale back to one server first if you need to restore a database snapshot.
+- [Automatic rollback on a crash loop](rollback.md#automatic-rollback-on-a-crash-loop)
+  (`scaling.crashLoopRollback`) also works across all kept web and worker copies (behind either
+  `kind: edge` or a provider load balancer's `:18091` health gate, and alongside created servers on
+  demand): it pulls a crashing web copy out of load first, verifies every server agrees on the
+  release, previous image, migration records, and unchanged settings, and rolls back `app`, web
+  copies, and worker servers one by one.
 - `npx opscrew drift`, `npx opscrew verify`, `npx opscrew rotate` and `npx opscrew destroy` include
   every copy server cleanly (`verify` checks each copy server's WireGuard `app-proxy` port, running
   web/worker containers, and private network links).
@@ -320,7 +326,8 @@ price line in `plan.cost` before you approve any plan):
 
 - **What still stops if `app` fails:** Moving visitors behind a managed load balancer keeps web
   requests flowing to surviving copy servers, but deploys, scheduled jobs (cron and single
-  workers), scaling, and every backing service placed on `app` still stop while `app` is down. If
+  workers), scaling, automatic crash-loop rollback, and every backing service placed on `app` still
+  stop while `app` is down. If
   your database runs on `app`, your app will not survive losing `app` — place databases and caches
   on another server (`services[].server`), and note that a PostgreSQL standby is promoted by hand
   (`npx opscrew db promote`). Replacing a lost `app` behind a provider's balancer and deploying

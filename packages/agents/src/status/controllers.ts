@@ -81,6 +81,17 @@ const CrashLoopStateFileSchema = z.object({
   disarmedReason: z.string().max(500).transform(stripControlChars).optional(),
   lastRollbackAt: z.string().regex(ISO_UTC).optional(),
   rolledBackReleases: z.array(z.string().max(256)).optional(),
+  rollbackProgress: z.enum(["in-progress", "completed", "failed", "interrupted"]).optional(),
+  failedServer: z
+    .string()
+    .regex(/^[a-z0-9][a-z0-9-]{0,63}$/)
+    .optional(),
+  serverReleases: z
+    .record(
+      z.string().regex(/^[a-z0-9][a-z0-9-]{0,63}$/),
+      z.string().max(256).transform(stripControlChars),
+    )
+    .optional(),
 });
 
 /** `/srv/apps/<app>/.controllers/autoscale.state.json`. */
@@ -231,6 +242,12 @@ export interface ControllerStateSummary {
   disarmedReason?: string;
   lastRollbackAt?: string;
   rolledBackReleases?: string[];
+  /** Multi-server rollback progress recorded by crash-loop v9 (Feature 115, FR-11506). */
+  rollbackProgress?: "in-progress" | "completed" | "failed" | "interrupted";
+  /** Server whose switch failed during a multi-server rollback (kept out of load, FR-11506). */
+  failedServer?: string;
+  /** Per-server release digest recorded during or after a multi-server rollback (FR-11506). */
+  serverReleases?: Record<string, string>;
   pause?: ControllerPauseFile;
   installedRecipeHash?: string;
   approvedRecipeHash?: string;
@@ -578,6 +595,15 @@ export function parseControllersOutput(
         : {}),
       ...(crashLoopState?.rolledBackReleases !== undefined
         ? { rolledBackReleases: crashLoopState.rolledBackReleases }
+        : {}),
+      ...(crashLoopState?.rollbackProgress !== undefined
+        ? { rollbackProgress: crashLoopState.rollbackProgress }
+        : {}),
+      ...(crashLoopState?.failedServer !== undefined
+        ? { failedServer: crashLoopState.failedServer }
+        : {}),
+      ...(crashLoopState?.serverReleases !== undefined
+        ? { serverReleases: crashLoopState.serverReleases }
         : {}),
       ...(pause !== undefined ? { pause } : {}),
       ...(crashLoopHash !== undefined ? { installedRecipeHash: crashLoopHash } : {}),

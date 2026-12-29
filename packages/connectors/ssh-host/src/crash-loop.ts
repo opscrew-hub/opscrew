@@ -28,6 +28,11 @@ import {
   REFUSAL_REPEAT_SEC,
   SEE_WAITS_FN,
 } from "./controller-run";
+import {
+  CRASH_LOOP_KNOWN_HOSTS_REL,
+  CRASH_LOOP_MULTI_SCRIPT_VERSION,
+  renderCrashLoopMultiScript,
+} from "./crash-loop-multi";
 import { type CrashLoopFacts, CrashLoopFactsSchema, type HostFacts } from "./facts";
 import { type HostPrivilege, PINNED_IMAGE_RE, readAsRoot } from "./privilege";
 import { buildScript } from "./shell";
@@ -46,6 +51,8 @@ import {
 
 /** The crash-loop script and units' version: a step never replaces a newer copy on the server. */
 export const CRASH_LOOP_SCRIPT_VERSION = 8;
+
+export { CRASH_LOOP_KNOWN_HOSTS_REL, CRASH_LOOP_MULTI_SCRIPT_VERSION };
 
 /** Default timer interval in seconds (ADR 0042 D1). */
 export const CRASH_LOOP_DEFAULT_TIMER_INTERVAL_SEC = 30;
@@ -69,6 +76,15 @@ export const CRASH_LOOP_USER = "deploy";
 /** Disclosure text required by Constitution I & ADR 0042 D4 in plan, design summary, and guide. */
 export const CRASH_LOOP_CREDENTIAL_DISCLOSURE =
   "The crash-loop rollback runs on your server `app` as its deploy user. It holds no cloud, GitHub or registry credential. On `app` it can use Docker, which reaches every container and file on that server. It can reach this app's containers in this environment on this server, and nothing of another app or environment. Anyone with root on this server, or in its docker group, can use that access beyond the recipe's limits. That includes the deploy runner, so anyone who can push to the branch that deploys, edit the deploy workflow or read the deploy key in the repository's secrets.";
+
+/**
+ * Credential disclosure for single-server (identical to {@link CRASH_LOOP_CREDENTIAL_DISCLOSURE})
+ * or multi-server (Feature 115, ADR 0042 D4 & Amendment of 2026-12-27 point 4).
+ */
+export function crashLoopCredentialDisclosure(copies?: readonly string[]): string {
+  if (copies === undefined || copies.length === 0) return CRASH_LOOP_CREDENTIAL_DISCLOSURE;
+  return `The crash-loop rollback runs on your server \`app\` as its deploy user. It holds no cloud, GitHub or registry credential. On \`app\` it can use Docker, which reaches every container and file on that server; a key on \`app\` lets it run only OpsCrew's copy command for this app on each kept copy (${copies.join(", ")}), which accepts \`rollback\` only to the previous release that copy's own server recorded. It can reach this app's containers in this environment on these servers, and nothing of another app or environment. Anyone with root on these servers, or in their docker group, can use that access beyond the recipe's limits. That includes the deploy runner, so anyone who can push to the branch that deploys, edit the deploy workflow or read the deploy key in the repository's secrets.`;
+}
 
 /** Instance service name: `opscrew-crash-loop@<app>.service`. */
 export function crashLoopService(app: string): string {
@@ -110,8 +126,31 @@ export function crashLoopRecipePath(app: string): string {
   return `${crashLoopControllersDir(app)}/crash-loop.json`;
 }
 
+/** True when `desired` configures multi-server crash-loop rollback (Feature 115). */
+function isMultiServerCrashLoop(desired: Pick<DesiredCrashLoop, "copies">): boolean {
+  return desired.copies !== undefined && desired.copies.length > 0;
+}
+
 /** Canonical, deterministic recipe JSON for the crash-loop controller (ADR 0042 D6). */
 export function crashLoopRecipeText(app: string, desired: DesiredCrashLoop): string {
+  if (!isMultiServerCrashLoop(desired)) {
+    const recipe = {
+      schemaVersion: 1,
+      controller: "crash-loop",
+      server: desired.server,
+      policy: {
+        app,
+        environment: desired.environment,
+        restartThreshold: desired.restartThreshold,
+        observationWindowSeconds: desired.observationWindowSeconds,
+        previousReleaseSource: desired.previousReleaseSource,
+      },
+      ...(desired.healthTimeoutSeconds === undefined
+        ? {}
+        : { healthTimeoutSeconds: desired.healthTimeoutSeconds }),
+    };
+    return `${JSON.stringify(recipe, null, 2)}\n`;
+  }
   const recipe = {
     schemaVersion: 1,
     controller: "crash-loop",
@@ -123,6 +162,24 @@ export function crashLoopRecipeText(app: string, desired: DesiredCrashLoop): str
       observationWindowSeconds: desired.observationWindowSeconds,
       previousReleaseSource: desired.previousReleaseSource,
     },
+    copies: (desired.copies ?? []).map((c) => ({
+      name: c.name,
+      address: c.address,
+      sshPort: c.sshPort,
+      role: c.role,
+    })),
+    loadBalancerKind: desired.loadBalancerKind ?? "edge",
+    copyKeySha256: desired.copyKeySha256,
+    ...(desired.drainSeconds === undefined ? {} : { drainSeconds: desired.drainSeconds }),
+    ...(desired.healthCheckIntervalSeconds === undefined
+      ? {}
+      : { healthCheckIntervalSeconds: desired.healthCheckIntervalSeconds }),
+    ...(desired.healthCheckRetries === undefined
+      ? {}
+      : { healthCheckRetries: desired.healthCheckRetries }),
+    ...(desired.healthCheckPath === undefined ? {} : { healthCheckPath: desired.healthCheckPath }),
+    ...(desired.primaryHost === undefined ? {} : { primaryHost: desired.primaryHost }),
+    ...(desired.copyProxyPort === undefined ? {} : { copyProxyPort: desired.copyProxyPort }),
     ...(desired.healthTimeoutSeconds === undefined
       ? {}
       : { healthTimeoutSeconds: desired.healthTimeoutSeconds }),
@@ -175,18 +232,30 @@ export function crashLoopServiceDropInText(options: {
   nodeImage: string;
   /** The plan's `deploy.healthTimeoutSeconds`, when it has one. */
   healthTimeoutSeconds?: number | undefined;
+  /** Multi-server copy-control key SHA-256 (Feature 115; omitted on single server). */
+  copyKeySha256?: string | undefined;
+  /** Multi-server kept copy count for TimeoutStartSec scaling (Feature 115). */
+  copyCount?: number | undefined;
 }): string {
+  const copyCount = options.copyCount ?? 0;
+  const timeoutSec =
+    copyCount > 0
+      ? 900 + (1 + copyCount) * (300 + 2 * (options.healthTimeoutSeconds ?? 0))
+      : options.healthTimeoutSeconds === undefined
+        ? undefined
+        : 900 + 2 * options.healthTimeoutSeconds;
   return [
     `# ${crashLoopServiceDropInPath(options.app)}`,
     `# Managed by OpsCrew: approved recipe and bundle hashes for ${options.app} (ADR 0042 D6, D10).`,
     "[Service]",
     `Environment=OPSCREW_RECIPE_SHA256=${options.recipeSha256}`,
     `Environment=OPSCREW_BUNDLE_SHA256=${options.bundleSha256}`,
+    ...(options.copyKeySha256 === undefined
+      ? []
+      : [`Environment=OPSCREW_COPY_KEY_SHA256=${options.copyKeySha256}`]),
     `Environment=OPSCREW_NODE_IMAGE=${options.nodeImage}`,
     // The rollback waits that long for the previous version, and again when it puts this one back.
-    ...(options.healthTimeoutSeconds === undefined
-      ? []
-      : [`TimeoutStartSec=${900 + 2 * options.healthTimeoutSeconds}`]),
+    ...(timeoutSec === undefined ? [] : [`TimeoutStartSec=${timeoutSec}`]),
     "",
   ].join("\n");
 }
@@ -222,7 +291,13 @@ export function crashLoopTimerDropInText(app: string, timerIntervalSec: number):
  *   its health checks, or the recipe matches again. `rollback --resume` closes a rollback's;
  * - Leaves its mark in `.controllers/crash-loop.run` however it ends ({@link controllerRunFns}).
  */
-export function renderCrashLoopScript(): string {
+export function renderCrashLoopScript(o: { multiServer?: boolean } = {}): string {
+  if (o.multiServer === true) {
+    return renderCrashLoopMultiScript({
+      decisionBundle: CONTROLLER_DECISION_BUNDLE,
+      leaseTtlMs: CRASH_LOOP_LEASE_TTL_MS,
+    });
+  }
   return `#!/bin/sh
 # opscrew-crash-loop version ${CRASH_LOOP_SCRIPT_VERSION}
 # Managed by OpsCrew: one-time crash-loop auto-rollback controller for one app (ADR 0042).
@@ -736,14 +811,14 @@ esac
 }
 
 /** SHA-256 of the shared files this version writes. */
-export function crashLoopFileHashes(): {
+export function crashLoopFileHashes(o: { multiServer?: boolean } = {}): {
   script: string;
   bundle: string;
   service: string;
   timer: string;
 } {
   return {
-    script: sha256Hex(renderCrashLoopScript()),
+    script: sha256Hex(renderCrashLoopScript(o)),
     bundle: CONTROLLER_DECISION_SHA256,
     service: sha256Hex(CRASH_LOOP_SERVICE_TEXT),
     timer: sha256Hex(CRASH_LOOP_TIMER_TEXT),
@@ -908,7 +983,10 @@ export const CrashLoopInstallParamsSchema = z.strictObject({
   previousReleaseSource: z.literal("recorded-digest"),
   timerIntervalSec: z.number().int().min(10).max(300),
   healthTimeoutSeconds: HealthTimeoutSecondsSchema.optional(),
-  scriptVersion: z.literal(CRASH_LOOP_SCRIPT_VERSION),
+  scriptVersion: z.union([
+    z.literal(CRASH_LOOP_SCRIPT_VERSION),
+    z.literal(CRASH_LOOP_MULTI_SCRIPT_VERSION),
+  ]),
   scriptSha256: Sha256Schema,
   bundleVersion: z.literal(CONTROLLER_DECISION_VERSION),
   bundleSha256: Sha256Schema,
@@ -918,6 +996,18 @@ export const CrashLoopInstallParamsSchema = z.strictObject({
   nodeImage: z.string().regex(PINNED_IMAGE_RE, {
     message: "must be a pinned image digest (<repo>@sha256:<64 hex>)",
   }),
+  /** Feature 115 multi-server params (all omitted on single-server apps, SC-11504). */
+  copyKeySha256: Sha256Schema.optional(),
+  copiesJson: z.string().min(2).optional(),
+  loadBalancerKind: z.enum(["edge", "provider"]).optional(),
+  drainSeconds: z.number().int().min(0).max(3600).optional(),
+  healthCheckIntervalSeconds: z.number().int().min(5).max(300).optional(),
+  healthCheckRetries: z.number().int().min(1).max(10).optional(),
+  healthCheckPath: z.string().startsWith("/").optional(),
+  primaryHost: z.string().min(1).optional(),
+  copyProxyPort: z.number().int().min(1).max(65535).optional(),
+  knownHostsSha256: Sha256Schema.optional(),
+  knownHostsB64: z.string().optional(),
 });
 
 /** Validated `crash-loop` removal step parameters. */
@@ -937,11 +1027,12 @@ function rootOwned(file: { mode: string; owner: string } | null | undefined, mod
   return file?.mode === mode && file.owner === "root";
 }
 
-function sharedInPlace(facts: CrashLoopFacts | undefined): boolean {
+function sharedInPlace(facts: CrashLoopFacts | undefined, multiServer = false): boolean {
   if (facts === undefined || facts.version === null) return false;
-  const hashes = crashLoopFileHashes();
+  const expectedVer = multiServer ? CRASH_LOOP_MULTI_SCRIPT_VERSION : CRASH_LOOP_SCRIPT_VERSION;
+  const hashes = crashLoopFileHashes({ multiServer });
   return (
-    facts.version === CRASH_LOOP_SCRIPT_VERSION &&
+    facts.version === expectedVer &&
     facts.script?.sha256 === hashes.script &&
     facts.bundle?.sha256 === hashes.bundle &&
     facts.service?.sha256 === hashes.service &&
@@ -953,13 +1044,28 @@ function sharedInPlace(facts: CrashLoopFacts | undefined): boolean {
   );
 }
 
+/** Builds pinned `known_hosts` text for multi-server copy servers (when host keys are provided). */
+function crashLoopKnownHostsText(desired: DesiredCrashLoop): string | undefined {
+  const lines = (desired.copies ?? [])
+    .map((c) => c.hostKey?.trim())
+    .filter((line): line is string => line !== undefined && line.length > 0);
+  if (lines.length === 0) return undefined;
+  return `${[...new Set(lines)].sort().join("\n")}\n`;
+}
+
 function setupReason(app: string, desired: DesiredCrashLoop, recipeSha256: string): string {
   const interval = desired.timerIntervalSec;
+  const multi = isMultiServerCrashLoop(desired);
+  const ver = multi ? CRASH_LOOP_MULTI_SCRIPT_VERSION : CRASH_LOOP_SCRIPT_VERSION;
+  const copyNames = (desired.copies ?? []).map((c) => c.name);
+  const serversNote = multi
+    ? ` across servers "${desired.server}", ${copyNames.join(", ")} (load balancer: ${desired.loadBalancerKind ?? "edge"})`
+    : ` on server "${desired.server}"`;
   return [
-    `Installs ${CRASH_LOOP_SCRIPT} (v${CRASH_LOOP_SCRIPT_VERSION}), ${CONTROLLER_DECISION_BUNDLE} (v${CONTROLLER_DECISION_VERSION}), template units ${CRASH_LOOP_SERVICE_UNIT} and ${CRASH_LOOP_TIMER_UNIT}, root-owned drop-ins under ${crashLoopServiceDropInDir(app)} and ${crashLoopTimerDropInDir(app)}, and ${crashLoopRecipePath(app)} (SHA-256 ${recipeSha256.slice(0, 12)}).`,
-    `Bounds on server "${desired.server}": environment "${desired.environment}", restartThreshold ${desired.restartThreshold}, observationWindowSeconds ${desired.observationWindowSeconds}s, previousReleaseSource "${desired.previousReleaseSource}", timer interval ${interval}s.`,
+    `Installs ${CRASH_LOOP_SCRIPT} (v${ver}), ${CONTROLLER_DECISION_BUNDLE} (v${CONTROLLER_DECISION_VERSION}), template units ${CRASH_LOOP_SERVICE_UNIT} and ${CRASH_LOOP_TIMER_UNIT}, root-owned drop-ins under ${crashLoopServiceDropInDir(app)} and ${crashLoopTimerDropInDir(app)}, and ${crashLoopRecipePath(app)} (SHA-256 ${recipeSha256.slice(0, 12)}).`,
+    `Bounds${serversNote}: environment "${desired.environment}", restartThreshold ${desired.restartThreshold}, observationWindowSeconds ${desired.observationWindowSeconds}s, previousReleaseSource "${desired.previousReleaseSource}", timer interval ${interval}s.`,
     `Enables ${crashLoopTimer(app)} as ${CRASH_LOOP_USER}.`,
-    CRASH_LOOP_CREDENTIAL_DISCLOSURE,
+    crashLoopCredentialDisclosure(copyNames),
   ].join(" ");
 }
 
@@ -1015,7 +1121,9 @@ export function crashLoopStep(
     );
   }
   const d = parsedDesired.data;
-  const hashes = crashLoopFileHashes();
+  const multi = isMultiServerCrashLoop(d);
+  const scriptVersion = multi ? CRASH_LOOP_MULTI_SCRIPT_VERSION : CRASH_LOOP_SCRIPT_VERSION;
+  const hashes = crashLoopFileHashes({ multiServer: multi });
   const recipeText = crashLoopRecipeText(app, d);
   const recipeSha256 = sha256Hex(recipeText);
   const dropInSha = sha256Hex(
@@ -1025,9 +1133,12 @@ export function crashLoopStep(
       bundleSha256: hashes.bundle,
       nodeImage: d.nodeImage,
       healthTimeoutSeconds: d.healthTimeoutSeconds,
+      ...(multi ? { copyKeySha256: d.copyKeySha256, copyCount: d.copies?.length ?? 0 } : {}),
     }),
   );
   const timerDropInSha = sha256Hex(crashLoopTimerDropInText(app, d.timerIntervalSec));
+  const kh = multi ? crashLoopKnownHostsText(d) : undefined;
+  const khSha = kh === undefined ? undefined : sha256Hex(kh);
 
   const params: HostStep["params"] = {
     app,
@@ -1040,7 +1151,7 @@ export function crashLoopStep(
     ...(d.healthTimeoutSeconds === undefined
       ? {}
       : { healthTimeoutSeconds: d.healthTimeoutSeconds }),
-    scriptVersion: CRASH_LOOP_SCRIPT_VERSION,
+    scriptVersion,
     scriptSha256: hashes.script,
     bundleVersion: CONTROLLER_DECISION_VERSION,
     bundleSha256: hashes.bundle,
@@ -1048,21 +1159,55 @@ export function crashLoopStep(
     timerSha256: hashes.timer,
     recipeSha256,
     nodeImage: d.nodeImage,
+    ...(multi
+      ? {
+          copyKeySha256: d.copyKeySha256,
+          copiesJson: JSON.stringify(
+            (d.copies ?? []).map((c) => ({
+              name: c.name,
+              address: c.address,
+              sshPort: c.sshPort,
+              role: c.role,
+            })),
+          ),
+          loadBalancerKind: d.loadBalancerKind ?? "edge",
+          ...(d.drainSeconds === undefined ? {} : { drainSeconds: d.drainSeconds }),
+          ...(d.healthCheckIntervalSeconds === undefined
+            ? {}
+            : { healthCheckIntervalSeconds: d.healthCheckIntervalSeconds }),
+          ...(d.healthCheckRetries === undefined
+            ? {}
+            : { healthCheckRetries: d.healthCheckRetries }),
+          ...(d.healthCheckPath === undefined ? {} : { healthCheckPath: d.healthCheckPath }),
+          ...(d.primaryHost === undefined ? {} : { primaryHost: d.primaryHost }),
+          ...(d.copyProxyPort === undefined ? {} : { copyProxyPort: d.copyProxyPort }),
+          ...(kh !== undefined && khSha !== undefined
+            ? {
+                knownHostsSha256: khSha,
+                knownHostsB64: Buffer.from(kh, "utf8").toString("base64"),
+              }
+            : {}),
+        }
+      : {}),
   };
 
   const title = `Crash-loop auto-rollback controller for "${app}" (${d.environment}, ${d.restartThreshold} restarts within ${d.observationWindowSeconds}s, every ${d.timerIntervalSec}s)`;
-  if (facts !== undefined && facts.version !== null && facts.version > CRASH_LOOP_SCRIPT_VERSION) {
+  if (
+    facts !== undefined &&
+    facts.version !== null &&
+    facts.version > CRASH_LOOP_MULTI_SCRIPT_VERSION
+  ) {
     return {
       id: "crash-loop",
       title,
       state: "blocked",
       scope: "app",
-      reason: `The server already runs crash-loop controller v${facts.version}, which is newer than this OpsCrew CLI (v${CRASH_LOOP_SCRIPT_VERSION}). Upgrade OpsCrew before updating the controller so the unit hashes match the installed bundle.`,
+      reason: `The server already runs crash-loop controller v${facts.version}, which is newer than this OpsCrew CLI (v${CRASH_LOOP_MULTI_SCRIPT_VERSION}). Upgrade OpsCrew before updating the controller so the unit hashes match the installed bundle.`,
       params,
     };
   }
   const inPlace =
-    sharedInPlace(facts) &&
+    sharedInPlace(facts, multi) &&
     own !== undefined &&
     rootOwned(own.dropIn, "644") &&
     own.dropIn?.sha256 === dropInSha &&
@@ -1071,7 +1216,8 @@ export function crashLoopStep(
     rootOwned(own.recipe, "644") &&
     own.recipe?.sha256 === recipeSha256 &&
     own.timer.enabled &&
-    own.timer.active;
+    own.timer.active &&
+    kh === undefined;
 
   return {
     id: "crash-loop",
@@ -1291,7 +1437,7 @@ fi`,
         scriptParams,
         `left=no
 for a in $APPS; do
-  if [ -d "/etc/systemd/system/opscrew-crash-loop@$a.service.d" ] || [ -d "/etc/systemd/system/opscrew-crash-loop@$a.timer.d" ] || [ -e "$APPS_DIR/$a/.controllers/crash-loop.json" ] || [ -e "$APPS_DIR/$a/.controllers/crash-loop.state.json" ] || [ -e "$APPS_DIR/$a/.controllers/crash-loop.alerted" ] || [ -e "$APPS_DIR/$a/.controllers/${controllerRunFile("crash-loop")}" ]; then left=yes; fi
+  if [ -d "/etc/systemd/system/opscrew-crash-loop@$a.service.d" ] || [ -d "/etc/systemd/system/opscrew-crash-loop@$a.timer.d" ] || [ -e "$APPS_DIR/$a/.controllers/crash-loop.json" ] || [ -e "$APPS_DIR/$a/.controllers/crash-loop.state.json" ] || [ -e "$APPS_DIR/$a/.controllers/crash-loop.alerted" ] || [ -e "$APPS_DIR/$a/.controllers/crash-loop.known_hosts" ] || [ -e "$APPS_DIR/$a/.controllers/${controllerRunFile("crash-loop")}" ]; then left=yes; fi
   if systemctl is-enabled --quiet "opscrew-crash-loop@$a.timer" 2>/dev/null || systemctl is-active --quiet "opscrew-crash-loop@$a.timer" 2>/dev/null; then left=yes; fi
 done
 if [ "$SHARED" = yes ]; then
@@ -1319,7 +1465,7 @@ for a in $APPS; do
   close_alert "$APPS_DIR/$a/.controllers"
   rm -rf "/etc/systemd/system/opscrew-crash-loop@$a.service.d" "/etc/systemd/system/opscrew-crash-loop@$a.timer.d"
   if [ -d "$APPS_DIR/$a/.controllers" ] && [ ! -L "$APPS_DIR/$a/.controllers" ]; then
-    rm -f "$APPS_DIR/$a/.controllers/crash-loop.json" "$APPS_DIR/$a/.controllers/crash-loop.state.json" "$APPS_DIR/$a/.controllers/crash-loop.alerted" "$APPS_DIR/$a/.controllers/${controllerRunFile("crash-loop")}"
+    rm -f "$APPS_DIR/$a/.controllers/crash-loop.json" "$APPS_DIR/$a/.controllers/crash-loop.state.json" "$APPS_DIR/$a/.controllers/crash-loop.alerted" "$APPS_DIR/$a/.controllers/crash-loop.known_hosts" "$APPS_DIR/$a/.controllers/${controllerRunFile("crash-loop")}"
   fi
 done
 if [ "$SHARED" = yes ]; then
@@ -1364,9 +1510,12 @@ fi`,
     );
   }
   const p = parsed.data;
-  const scriptText = renderCrashLoopScript();
-  const hashes = crashLoopFileHashes();
+  const multi = p.scriptVersion === CRASH_LOOP_MULTI_SCRIPT_VERSION || p.copiesJson !== undefined;
+  const expectedVersion = multi ? CRASH_LOOP_MULTI_SCRIPT_VERSION : CRASH_LOOP_SCRIPT_VERSION;
+  const scriptText = renderCrashLoopScript({ multiServer: multi });
+  const hashes = crashLoopFileHashes({ multiServer: multi });
   if (
+    p.scriptVersion !== expectedVersion ||
     p.scriptSha256 !== hashes.script ||
     p.bundleSha256 !== hashes.bundle ||
     p.serviceSha256 !== hashes.service ||
@@ -1377,6 +1526,10 @@ fi`,
       "The host plan's crash-loop script, bundle, or unit SHA-256 does not match this OpsCrew version; re-plan before applying.",
     );
   }
+  const copies =
+    p.copiesJson === undefined
+      ? undefined
+      : (JSON.parse(p.copiesJson) as DesiredCrashLoop["copies"]);
   const recipeText = crashLoopRecipeText(p.app, {
     environment: p.environment,
     server: p.server,
@@ -1386,6 +1539,17 @@ fi`,
     timerIntervalSec: p.timerIntervalSec,
     healthTimeoutSeconds: p.healthTimeoutSeconds,
     nodeImage: p.nodeImage,
+    ...(copies === undefined ? {} : { copies }),
+    ...(p.copyKeySha256 === undefined ? {} : { copyKeySha256: p.copyKeySha256 }),
+    ...(p.loadBalancerKind === undefined ? {} : { loadBalancerKind: p.loadBalancerKind }),
+    ...(p.drainSeconds === undefined ? {} : { drainSeconds: p.drainSeconds }),
+    ...(p.healthCheckIntervalSeconds === undefined
+      ? {}
+      : { healthCheckIntervalSeconds: p.healthCheckIntervalSeconds }),
+    ...(p.healthCheckRetries === undefined ? {} : { healthCheckRetries: p.healthCheckRetries }),
+    ...(p.healthCheckPath === undefined ? {} : { healthCheckPath: p.healthCheckPath }),
+    ...(p.primaryHost === undefined ? {} : { primaryHost: p.primaryHost }),
+    ...(p.copyProxyPort === undefined ? {} : { copyProxyPort: p.copyProxyPort }),
   });
   if (sha256Hex(recipeText) !== p.recipeSha256) {
     throw new OpsCrewError(
@@ -1399,10 +1563,12 @@ fi`,
     bundleSha256: p.bundleSha256,
     nodeImage: p.nodeImage,
     healthTimeoutSeconds: p.healthTimeoutSeconds,
+    ...(multi ? { copyKeySha256: p.copyKeySha256, copyCount: copies?.length ?? 0 } : {}),
   });
   const timerDropInText = crashLoopTimerDropInText(p.app, p.timerIntervalSec);
   const dropInSha = sha256Hex(dropInText);
   const timerDropInSha = sha256Hex(timerDropInText);
+  const hasKnownHosts = p.knownHostsB64 !== undefined && p.knownHostsSha256 !== undefined;
 
   const scriptParams = {
     APP: p.app,
@@ -1418,10 +1584,14 @@ fi`,
     APP_DIR: `${APPS_DIR}/${p.app}`,
     CTRL_DIR: crashLoopControllersDir(p.app),
     RECIPE_FILE: crashLoopRecipePath(p.app),
+    KNOWN_HOSTS_FILE: `${APPS_DIR}/${p.app}/${CRASH_LOOP_KNOWN_HOSTS_REL}`,
+    HAS_KNOWN_HOSTS: hasKnownHosts ? "yes" : "no",
+    KNOWN_HOSTS_SHA: p.knownHostsSha256 ?? "",
     RUN_FILE: `${crashLoopControllersDir(p.app)}/${controllerRunFile("crash-loop")}`,
     TIMER_NAME: crashLoopTimer(p.app),
     NODE_IMAGE: p.nodeImage,
-    VERSION: CRASH_LOOP_SCRIPT_VERSION,
+    VERSION: expectedVersion,
+    MAX_VERSION: CRASH_LOOP_MULTI_SCRIPT_VERSION,
     SCRIPT_SHA: hashes.script,
     BUNDLE_SHA: hashes.bundle,
     SERVICE_SHA: hashes.service,
@@ -1439,6 +1609,7 @@ fi`,
     Buffer.from(dropInText, "utf8").toString("base64"),
     Buffer.from(timerDropInText, "utf8").toString("base64"),
     Buffer.from(recipeText, "utf8").toString("base64"),
+    ...(hasKnownHosts ? [p.knownHostsB64 as string] : []),
     "",
   ].join("\n");
 
@@ -1456,10 +1627,16 @@ cur_ver=''
 if [ -f "$SCRIPT" ] && [ ! -L "$SCRIPT" ]; then
   cur_ver=$(sed -n '2s/^# opscrew-crash-loop version \\([0-9][0-9]*\\)$/\\1/p' "$SCRIPT")
 fi
-if [ -n "$cur_ver" ] && [ "$cur_ver" -gt "$VERSION" ]; then
-  fail "Server has newer crash-loop controller v$cur_ver than this OpsCrew CLI (v$VERSION); upgrade OpsCrew first."
+if [ -n "$cur_ver" ] && [ "$cur_ver" -gt "$MAX_VERSION" ]; then
+  fail "Server has newer crash-loop controller v$cur_ver than this OpsCrew CLI (v$MAX_VERSION); upgrade OpsCrew first."
 fi
-if match_file "$SCRIPT" 755 "$SCRIPT_SHA" && match_file "$BUNDLE" 644 "$BUNDLE_SHA" && match_file "$SERVICE_UNIT" 644 "$SERVICE_SHA" && match_file "$TIMER_UNIT" 644 "$TIMER_SHA" && match_file "$DROPIN_FILE" 644 "$DROPIN_SHA" && match_file "$TIMER_DROPIN_FILE" 644 "$TIMER_DROPIN_SHA" && match_file "$RECIPE_FILE" 644 "$RECIPE_SHA" && docker image inspect "$NODE_IMAGE" >/dev/null 2>&1 && systemctl is-enabled --quiet "$TIMER_NAME" 2>/dev/null && systemctl is-active --quiet "$TIMER_NAME" 2>/dev/null; then
+kh_ok=yes
+if [ "$HAS_KNOWN_HOSTS" = yes ]; then
+  if ! match_file "$KNOWN_HOSTS_FILE" 644 "$KNOWN_HOSTS_SHA"; then kh_ok=no; fi
+elif [ -e "$KNOWN_HOSTS_FILE" ] || [ -L "$KNOWN_HOSTS_FILE" ]; then
+  kh_ok=no
+fi
+if [ "$kh_ok" = yes ] && match_file "$SCRIPT" 755 "$SCRIPT_SHA" && match_file "$BUNDLE" 644 "$BUNDLE_SHA" && match_file "$SERVICE_UNIT" 644 "$SERVICE_SHA" && match_file "$TIMER_UNIT" 644 "$TIMER_SHA" && match_file "$DROPIN_FILE" 644 "$DROPIN_SHA" && match_file "$TIMER_DROPIN_FILE" 644 "$TIMER_DROPIN_SHA" && match_file "$RECIPE_FILE" 644 "$RECIPE_SHA" && docker image inspect "$NODE_IMAGE" >/dev/null 2>&1 && systemctl is-enabled --quiet "$TIMER_NAME" 2>/dev/null && systemctl is-active --quiet "$TIMER_NAME" 2>/dev/null; then
   echo state=in-place
   exit 0
 fi
@@ -1475,6 +1652,10 @@ IFS= read -r TIMER_B64
 IFS= read -r DROPIN_B64
 IFS= read -r TIMER_DROPIN_B64
 IFS= read -r RECIPE_B64
+KNOWN_HOSTS_B64=''
+if [ "$HAS_KNOWN_HOSTS" = yes ]; then
+  IFS= read -r KNOWN_HOSTS_B64
+fi
 write_b64() {
   _wb_path=$1 _wb_mode=$2 _wb_sha=$3 _wb_b64=$4
   [ ! -L "$_wb_path" ] || fail "$_wb_path must not be a symlink."
@@ -1496,8 +1677,8 @@ cur_ver=''
 if [ -f "$SCRIPT" ] && [ ! -L "$SCRIPT" ]; then
   cur_ver=$(sed -n '2s/^# opscrew-crash-loop version \\([0-9][0-9]*\\)$/\\1/p' "$SCRIPT")
 fi
-if [ -n "$cur_ver" ] && [ "$cur_ver" -gt "$VERSION" ]; then
-  fail "Server has newer crash-loop controller v$cur_ver than this OpsCrew CLI (v$VERSION); upgrade OpsCrew first."
+if [ -n "$cur_ver" ] && [ "$cur_ver" -gt "$MAX_VERSION" ]; then
+  fail "Server has newer crash-loop controller v$cur_ver than this OpsCrew CLI (v$MAX_VERSION); upgrade OpsCrew first."
 fi
 install -d -m 0755 -o root -g root "$LIB_DIR" "$DROPIN_DIR" "$TIMER_DROPIN_DIR"
 install -d -m 0750 -o ${CRASH_LOOP_USER} -g ${CRASH_LOOP_USER} "$APP_DIR" "$CTRL_DIR"
@@ -1508,6 +1689,11 @@ write_b64 "$TIMER_UNIT" 0644 "$TIMER_SHA" "$TIMER_B64"
 write_b64 "$DROPIN_FILE" 0644 "$DROPIN_SHA" "$DROPIN_B64"
 write_b64 "$TIMER_DROPIN_FILE" 0644 "$TIMER_DROPIN_SHA" "$TIMER_DROPIN_B64"
 write_b64 "$RECIPE_FILE" 0644 "$RECIPE_SHA" "$RECIPE_B64"
+if [ "$HAS_KNOWN_HOSTS" = yes ]; then
+  write_b64 "$KNOWN_HOSTS_FILE" 0644 "$KNOWN_HOSTS_SHA" "$KNOWN_HOSTS_B64"
+else
+  rm -f "$KNOWN_HOSTS_FILE"
+fi
 docker image inspect "$NODE_IMAGE" >/dev/null 2>&1 || docker pull "$NODE_IMAGE"
 ${newRunMark(CRASH_LOOP_USER)}
 systemctl daemon-reload
@@ -1524,6 +1710,11 @@ systemctl enable --now --quiet "$TIMER_NAME"`,
 verify_file "$DROPIN_FILE" 644 "$DROPIN_SHA"
 verify_file "$TIMER_DROPIN_FILE" 644 "$TIMER_DROPIN_SHA"
 verify_file "$RECIPE_FILE" 644 "$RECIPE_SHA"
+if [ "$HAS_KNOWN_HOSTS" = yes ]; then
+  verify_file "$KNOWN_HOSTS_FILE" 644 "$KNOWN_HOSTS_SHA"
+else
+  [ ! -e "$KNOWN_HOSTS_FILE" ] && [ ! -L "$KNOWN_HOSTS_FILE" ] || fail "Stale $KNOWN_HOSTS_FILE still exists." 5
+fi
 docker image inspect "$NODE_IMAGE" >/dev/null 2>&1 || fail "Pinned Node image $NODE_IMAGE is not present locally." 5
 systemctl is-enabled --quiet "$TIMER_NAME" || fail "$TIMER_NAME is not enabled." 5
 systemctl is-active --quiet "$TIMER_NAME" || fail "$TIMER_NAME is not active." 5`,
