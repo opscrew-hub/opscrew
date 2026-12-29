@@ -161,6 +161,7 @@ export interface SteamLoginChange {
   readonly unset: readonly string[];
   readonly plain?: boolean | undefined;
   readonly redeploy?: boolean | undefined;
+  readonly redeployNow?: boolean | undefined;
 }
 
 /** True when a change of `opscrew values` names one of the login's values. */
@@ -191,10 +192,11 @@ export async function checkSteamLoginChange(
   if (change.plain === true) {
     throw refuse(`${both} are secrets, so --plain doesn't go with them.`, "Leave --plain out.");
   }
-  if (change.redeploy === true) {
+  if (change.redeploy === true || change.redeployNow === true) {
+    const flag = change.redeployNow === true ? "--redeploy-now" : "--redeploy";
     throw refuse(
-      `A deploy doesn't change the game's Steam login, so --redeploy doesn't go with ${both}.`,
-      "Leave --redeploy out and run `opscrew provision` afterwards.",
+      `A deploy doesn't change the game's Steam login, so ${flag} doesn't go with ${both}.`,
+      `Leave ${flag} out and run \`opscrew provision\` afterwards.`,
     );
   }
   if (gameNeedsSteamLogin(plan)) return;

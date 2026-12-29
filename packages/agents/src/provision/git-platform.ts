@@ -1143,9 +1143,16 @@ export async function publishPlatformDeployment(
     !(await isMerged(git, base)) &&
     (await hasUnpublishedFiles(deps, git, { branch, base, paths: earlier }));
   if (!staged && !unpushed) {
+    const open = input.branch?.branch === current ? input.branch.pullRequest?.url : undefined;
     return {
       plan,
-      published: { branch: current, base, published: false, pushed: false },
+      published: {
+        branch: current,
+        base,
+        published: false,
+        pushed: false,
+        ...(open !== undefined ? { prUrl: open } : {}),
+      },
     };
   }
   if (current !== branch) {
@@ -1175,6 +1182,27 @@ export async function publishPlatformDeployment(
   }
   await git.push(branch, { setUpstream: true });
   result.pushed = true;
+  try {
+    const originBase = `refs/remotes/origin/${base}`;
+    const from = (await git.isAncestor(originBase, originBase)) ? originBase : base;
+    const diff = await deps.runner.run("git", [
+      "-C",
+      deps.paths.root,
+      "diff",
+      "--name-only",
+      "--no-renames",
+      "--relative",
+      `${from}...HEAD`,
+    ]);
+    if (diff.exitCode === 0) {
+      result.changed = diff.stdout
+        .split(/\r?\n/)
+        .map((line) => line.trim())
+        .filter((line) => line.length > 0);
+    }
+  } catch {
+    // Unknown (no merge base, a shallow clone): callers fall back cleanly.
+  }
   await deps.audit.append({
     kind: "git",
     actor: "opscrew",

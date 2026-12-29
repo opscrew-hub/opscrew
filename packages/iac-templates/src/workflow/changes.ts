@@ -14,6 +14,7 @@ import {
   DIGEST_REF_PATTERN,
   GHCR_LOGIN,
   job,
+  planFilePath,
   provisionCommand,
   ROLLBACK_INPUTS,
   run,
@@ -142,6 +143,7 @@ function checkScript(
   deploy: readonly IgnoreRule[],
   files: readonly { path: string; sha256: string }[],
   rollout: boolean,
+  planTriggers: boolean,
 ): string[] {
   const rules = [
     ...image.map((rule) => `i${rule.exclude ? "-" : "+"} ${rule.re}`),
@@ -224,7 +226,9 @@ function checkScript(
     '    deploy image-input "$path changed since $RUNNING, and the image reads it." ;;',
     "  'deploy-input same')",
     '    echo "image=same" >> "$GITHUB_OUTPUT"',
-    '    deploy deploy-input "$path changed since $RUNNING, and the deploy reads it." ;;',
+    planTriggers
+      ? '    deploy deploy-input "$path changed since $RUNNING, which triggers a deploy (runtime, workflow, plan, or recovery copy)." ;;'
+      : '    deploy deploy-input "$path changed since $RUNNING, and the deploy reads it." ;;',
     '  \'none same\') echo "image=same" >> "$GITHUB_OUTPUT" ;;',
     '  *) deploy unknown "awk gave no verdict OpsCrew knows, so it could not tell what the image and the deploy read." ;;',
     "esac",
@@ -232,7 +236,9 @@ function checkScript(
     "{",
     "  echo '### Nothing to deploy'",
     "  echo",
-    `  printf '${runs} \`%s\`. Files changed since then: %s. Neither the image nor the deploy reads any of them, so this run builds and deploys nothing.\\n' "$RUNNING" "$count"`,
+    planTriggers
+      ? `  printf '${runs} \`%s\`. Files changed since then: %s. None of them is read by the image or triggers a deploy, so this run builds and deploys nothing.\\n' "$RUNNING" "$count"`
+      : `  printf '${runs} \`%s\`. Files changed since then: %s. Neither the image nor the deploy reads any of them, so this run builds and deploys nothing.\\n' "$RUNNING" "$count"`,
     '  if [ "$count" -gt 0 ]; then',
     "    echo",
     "    echo '```'",
@@ -243,7 +249,9 @@ function checkScript(
     '} >> "$GITHUB_STEP_SUMMARY"',
     "# Last: a step that fails before here builds and deploys.",
     'echo "decision=skip" >> "$GITHUB_OUTPUT"',
-    'echo "::notice::Nothing to deploy: none of the files changed since $RUNNING is read by the image or the deploy."',
+    planTriggers
+      ? 'echo "::notice::Nothing to deploy: none of the files changed since $RUNNING is read by the image or triggers a deploy."'
+      : 'echo "::notice::Nothing to deploy: none of the files changed since $RUNNING is read by the image or the deploy."',
   ];
 }
 
@@ -266,8 +274,9 @@ export function changesJob(plan: DeployPlan, ctx: BuildFiles, reads: readonly st
   const railpack = ctx.railpackConfig !== undefined && !("absent" in ctx.railpackConfig);
   const deploy = deployRules(plan, reads);
   const files = fingerprints(plan, ctx);
+  const planTriggers = reads.includes(planFilePath(plan));
   const scriptFor = (ignore: BuildFiles["buildIgnore"]) =>
-    checkScript(plan, imageRules(plan, ignore, railpack), deploy, files, rollout);
+    checkScript(plan, imageRules(plan, ignore, railpack), deploy, files, rollout, planTriggers);
   const exact = scriptFor(ctx.buildIgnore);
   const script = `${exact.join("\n")}\n`.length <= MAX_RUN_LENGTH ? exact : scriptFor(undefined);
   return job({

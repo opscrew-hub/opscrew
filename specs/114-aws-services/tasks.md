@@ -102,7 +102,7 @@ Goal: ship `ses-smtp` and `ses-api` end-to-end (out-of-band SigV4 SMTP connectio
 IAM role mode, Sandbox warning, DNS setup, zero-downtime dual-key `rotate email`, stateless N/A
 restore/drill verification, shared-domain-safe `destroy`, and 2026 Essentials vs à-la-carte price).
 
-- [ ] T11405 (shared: contracts, plan-schema) Wave 2 contracts, schema validation, and SecOps policies
+- [x] T11405 (shared: contracts, plan-schema) Wave 2 contracts, schema validation, and SecOps policies
   - **Owns:** `packages/contracts/src/managed-provider.ts`, `packages/plan-schema/src/aws.ts`,
     `packages/plan-schema/schemas/plan.schema.json`, `packages/secops/src/policies/aws.ts`,
     and their unit tests
@@ -117,7 +117,7 @@ restore/drill verification, shared-domain-safe `destroy`, and 2026 Essentials vs
   - **Verify:** `pnpm turbo run typecheck test --filter=@opscrew/contracts --filter=@opscrew/plan-schema --filter=@opscrew/secops`
   - **Effort:** high. **Size:** M.
 
-- [ ] T11406 Wave 2 Amazon SES design, 2026 pricing, HCL, DNS, out-of-band SMTP credentials, and Sandbox warning
+- [x] T11406 Wave 2 Amazon SES design, 2026 pricing, HCL, DNS, out-of-band SMTP credentials, and Sandbox warning
   - **Owns:** `packages/providers/aws/src/{pricing,design,overrides,ses-smtp,connector}.ts`,
     `packages/providers/aws/src/hcl/{index,ses}.ts`,
     `packages/agents/src/aws/{design,provision}.ts`,
@@ -139,7 +139,7 @@ restore/drill verification, shared-domain-safe `destroy`, and 2026 Essentials vs
   - **Verify:** `pnpm turbo run typecheck test --filter=@opscrew/provider-aws && pnpm --filter @opscrew/agents exec vitest run src/aws src/provision`
   - **Effort:** xhigh. **Size:** L.
 
-- [ ] T11407 Wave 2 Amazon SES dual-key `rotate email`, `status`/`verify` Sandbox checks, stateless N/A drill isolation, and shared-domain-safe `destroy`
+- [x] T11407 Wave 2 Amazon SES dual-key `rotate email`, `status`/`verify` Sandbox checks, stateless N/A drill isolation, and shared-domain-safe `destroy`
   - **Owns:** `packages/agents/src/rotate/{cloud,cloud-email}.ts`,
     `packages/agents/src/aws/operations.ts`, `packages/agents/src/snapshot/cloud-drill.ts`,
     `packages/cli/src/commands/rotate.ts`, and their unit tests
@@ -157,7 +157,7 @@ restore/drill verification, shared-domain-safe `destroy`, and 2026 Essentials vs
   - **Verify:** `pnpm --filter @opscrew/agents exec vitest run src/rotate/cloud src/aws src/snapshot/cloud && pnpm --filter @opscrew/cli typecheck`
   - **Effort:** xhigh. **Size:** L.
 
-- [ ] T11408 Wave 2 Amazon SES docs and 6-dimension gate
+- [x] T11408 Wave 2 Amazon SES docs and 6-dimension gate
   - **Owns:** `packages/providers/aws/src/app-services.ts` (enable Wave 2 service IDs once gate
     passes), `packages/providers/aws/src/hcl.validate.test.ts`, `docs/guide/aws.md`,
     `docs/guide/rotate.md`, and Wave 2 gate tests

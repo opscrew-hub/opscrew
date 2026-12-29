@@ -17,6 +17,9 @@ import {
 import type {
   ManagedCloudConnector,
   ManagedCloudConnectorDeps,
+  ManagedCloudEmailSmtpKey,
+  ManagedCloudEmailSmtpKeys,
+  ManagedCloudEmailStatus,
   ManagedCloudLogLine,
   ManagedCloudScalingSummary,
   ManagedCloudSecretWrite,
@@ -49,6 +52,7 @@ import {
 import { AWS_JOB_FAMILY } from "./ecs-task";
 import { awsNamesBucket } from "./file-access";
 import { awsFileRules, awsFileStore, type Tools } from "./file-store";
+import { deriveSesSmtpPassword } from "./ses-smtp";
 
 /** Standalone user-facing error matching OpsCrew's `{ code, message, hint }` contract without importing `@opscrew/core`. */
 export class AwsProviderError extends Error {
@@ -274,8 +278,11 @@ function endpointFor(deps: ManagedCloudConnectorDeps, service: string, region: s
   const custom = deps.env.AWS_ENDPOINT_URL?.trim();
   if (custom) return custom.replace(/\/+$/, "");
   if (service === "sts") return `https://sts.${region}.amazonaws.com`;
-  // IAM is global: one endpoint, signed for us-east-1.
+  // IAM and Route 53 are global: one endpoint, signed for us-east-1.
   if (service === "iam") return "https://iam.amazonaws.com";
+  if (service === "route53") return "https://route53.amazonaws.com";
+  // SESv2 REST API host is `email.<region>.amazonaws.com`, signed under service `ses`.
+  if (service === "ses") return `https://email.${region}.amazonaws.com`;
   // ECR's API host (its signing name stays `ecr`).
   if (service === "ecr") return `https://api.ecr.${region}.amazonaws.com`;
   return `https://${service}.${region}.amazonaws.com`;
@@ -1325,6 +1332,240 @@ export function createAwsConnector(deps: ManagedCloudConnectorDeps): ManagedClou
       isEc2Db(input.service, input.instance)
         ? prepareEc2DbDestroy(ec2DbTools, input)
         : Promise.resolve({}),
+
+    async readEmailStatus(input: {
+      readonly region: string;
+      readonly domain: string;
+    }): Promise<ManagedCloudEmailStatus> {
+      const account = await callRest({
+        service: "ses",
+        action: "GetAccount",
+        region: input.region,
+        path: "/v2/email/account",
+      });
+      const identity = await callRest({
+        service: "ses",
+        action: "GetEmailIdentity",
+        region: input.region,
+        path: `/v2/email/identities/${encodeURIComponent(input.domain)}`,
+      });
+      const quotaRaw = isPlainObject(account?.SendQuota) ? account.SendQuota : undefined;
+      const sendQuota =
+        quotaRaw !== undefined &&
+        typeof quotaRaw.Max24HourSend === "number" &&
+        typeof quotaRaw.MaxSendRate === "number"
+          ? {
+              max24HourSend: quotaRaw.Max24HourSend,
+              maxSendRate: quotaRaw.MaxSendRate,
+              sentLast24Hours:
+                typeof quotaRaw.SentLast24Hours === "number" ? quotaRaw.SentLast24Hours : 0,
+            }
+          : undefined;
+      const dkimRaw = isPlainObject(identity?.DkimAttributes) ? identity.DkimAttributes : undefined;
+      const mailFromRaw = isPlainObject(identity?.MailFromAttributes)
+        ? identity.MailFromAttributes
+        : undefined;
+      const tagsList = Array.isArray(identity?.Tags) ? identity.Tags : [];
+      const tags: Record<string, string> = {};
+      for (const entry of tagsList) {
+        if (
+          isPlainObject(entry) &&
+          typeof entry.Key === "string" &&
+          typeof entry.Value === "string"
+        ) {
+          tags[entry.Key] = entry.Value;
+        }
+      }
+      return {
+        domain: input.domain,
+        productionAccess: account?.ProductionAccessEnabled === true,
+        identityExists: identity !== undefined,
+        verifiedForSending: identity?.VerifiedForSendingStatus === true,
+        ...(typeof dkimRaw?.Status === "string" ? { dkimStatus: dkimRaw.Status } : {}),
+        ...(typeof mailFromRaw?.MailFromDomain === "string"
+          ? { mailFromDomain: mailFromRaw.MailFromDomain }
+          : {}),
+        ...(typeof mailFromRaw?.MailFromDomainStatus === "string"
+          ? { mailFromStatus: mailFromRaw.MailFromDomainStatus }
+          : {}),
+        ...(sendQuota === undefined ? {} : { sendQuota }),
+        ...(Object.keys(tags).length === 0 ? {} : { tags }),
+      };
+    },
+
+    emailSmtpKeys(input: {
+      readonly region: string;
+      readonly userName: string;
+    }): ManagedCloudEmailSmtpKeys {
+      const { region, userName } = input;
+      return {
+        async list(): Promise<readonly ManagedCloudEmailSmtpKey[]> {
+          try {
+            const xml = await callQueryApi({
+              service: "iam",
+              region: "us-east-1",
+              params: {
+                Action: "ListAccessKeys",
+                Version: "2010-05-08",
+                UserName: userName,
+              },
+            });
+            return xmlBlocks(xml, "member")
+              .map((block): ManagedCloudEmailSmtpKey | undefined => {
+                const accessKeyId = xmlTag(block, "AccessKeyId");
+                if (accessKeyId === undefined) return undefined;
+                const status = xmlTag(block, "Status") === "Inactive" ? "Inactive" : "Active";
+                const createdAt = xmlTag(block, "CreateDate");
+                return {
+                  accessKeyId,
+                  status,
+                  ...(createdAt === undefined ? {} : { createdAt }),
+                };
+              })
+              .filter((k): k is ManagedCloudEmailSmtpKey => k !== undefined);
+          } catch (error) {
+            if (error instanceof AwsProviderError && /NoSuchEntity/i.test(error.message)) {
+              return [];
+            }
+            throw error;
+          }
+        },
+
+        async create(): Promise<{ readonly accessKeyId: string; readonly smtpPassword: string }> {
+          const xml = await callQueryApi({
+            service: "iam",
+            region: "us-east-1",
+            params: {
+              Action: "CreateAccessKey",
+              Version: "2010-05-08",
+              UserName: userName,
+            },
+          });
+          const accessKeyId = xmlTag(xml, "AccessKeyId");
+          const secretAccessKey = xmlTag(xml, "SecretAccessKey");
+          if (accessKeyId === undefined || secretAccessKey === undefined) {
+            throw new AwsProviderError(
+              "PROVIDER_ERROR",
+              `AWS IAM CreateAccessKey for ${userName} returned an incomplete key response.`,
+            );
+          }
+          deps.redactor.addLiteral(secretAccessKey, "SES_IAM_SECRET_ACCESS_KEY");
+          const smtpPassword = deriveSesSmtpPassword(secretAccessKey, region);
+          deps.redactor.addLiteral(smtpPassword, "SMTP_PASS");
+          return { accessKeyId, smtpPassword };
+        },
+
+        async deactivate(accessKeyId: string): Promise<void> {
+          await callQueryApi({
+            service: "iam",
+            region: "us-east-1",
+            params: {
+              Action: "UpdateAccessKey",
+              Version: "2010-05-08",
+              UserName: userName,
+              AccessKeyId: accessKeyId,
+              Status: "Inactive",
+            },
+          });
+        },
+
+        async remove(accessKeyId: string): Promise<void> {
+          try {
+            await callQueryApi({
+              service: "iam",
+              region: "us-east-1",
+              params: {
+                Action: "DeleteAccessKey",
+                Version: "2010-05-08",
+                UserName: userName,
+                AccessKeyId: accessKeyId,
+              },
+            });
+          } catch (error) {
+            if (error instanceof AwsProviderError && /NoSuchEntity/i.test(error.message)) {
+              return;
+            }
+            throw error;
+          }
+        },
+      };
+    },
+
+    async listEmailDnsRecords(input: {
+      readonly region: string;
+      readonly zoneName: string;
+      readonly names: readonly string[];
+    }): Promise<
+      readonly {
+        readonly name: string;
+        readonly type: string;
+        readonly values: readonly string[];
+      }[]
+    > {
+      const normalizedZone = `${input.zoneName.trim().toLowerCase().replace(/\.+$/, "")}.`;
+      const callRoute53 = async (path: string, action: string): Promise<string> => {
+        const url = `${endpointFor(deps, "route53", "us-east-1")}${path}`;
+        const headers = signAwsV4Request({
+          method: "GET",
+          url,
+          service: "route53",
+          region: "us-east-1",
+          body: "",
+          credentials: readAwsCredentials(deps),
+          now: now(),
+        });
+        const res = await deps.fetch(url, { method: "GET", headers });
+        const text = await res.text();
+        if (!res.ok) {
+          throw new AwsProviderError(
+            "PROVIDER_ERROR",
+            `AWS route53 (${action}) returned HTTP ${res.status}: ${answered(deps, text)}`,
+            permissionHint(text, `route53:${action}`),
+          );
+        }
+        return text;
+      };
+
+      const zonesXml = await callRoute53(
+        `/2013-04-01/hostedzonesbyname?dnsname=${encodeURIComponent(normalizedZone)}&maxitems=10`,
+        "ListHostedZonesByName",
+      );
+      const matchingZone = xmlBlocks(zonesXml, "HostedZone").find((block) => {
+        const name = xmlTag(block, "Name")?.trim().toLowerCase();
+        const isPrivate = xmlTag(block, "PrivateZone")?.trim().toLowerCase() === "true";
+        return name === normalizedZone && !isPrivate;
+      });
+      const rawZoneId = matchingZone === undefined ? undefined : xmlTag(matchingZone, "Id");
+      if (rawZoneId === undefined) return [];
+      const zoneId = rawZoneId.replace(/^\/hostedzone\//, "");
+
+      const found: {
+        readonly name: string;
+        readonly type: string;
+        readonly values: readonly string[];
+      }[] = [];
+      for (const rawName of input.names) {
+        const fqdn = `${rawName.trim().toLowerCase().replace(/\.+$/, "")}.`;
+        const rrsetXml = await callRoute53(
+          `/2013-04-01/hostedzone/${encodeURIComponent(zoneId)}/rrset?name=${encodeURIComponent(fqdn)}&maxitems=20`,
+          "ListResourceRecordSets",
+        );
+        for (const rr of xmlBlocks(rrsetXml, "ResourceRecordSet")) {
+          const rrName = xmlTag(rr, "Name")?.trim().toLowerCase();
+          const rrType = xmlTag(rr, "Type")?.trim().toUpperCase();
+          if (rrName !== fqdn || rrType === undefined) continue;
+          const values = xmlBlocks(rr, "ResourceRecord")
+            .map((entry) => xmlTag(entry, "Value")?.trim())
+            .filter((v): v is string => v !== undefined && v !== "");
+          found.push({
+            name: rrName.replace(/\.+$/, ""),
+            type: rrType,
+            values,
+          });
+        }
+      }
+      return found;
+    },
 
     async takeSnapshot(input): Promise<ManagedCloudSnapshotEntry> {
       if (isEc2Db(input.service, input.instanceId)) {

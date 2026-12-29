@@ -1,9 +1,12 @@
 import { describe, expect, it } from "vitest";
 import {
   AWS_EC2_EBS_DB_SERVICES,
+  AWS_SES_DEFAULT_MAIL_FROM_SUBDOMAIN,
+  AWS_SES_EMAIL_SERVICES,
   AwsTargetSchema,
   isAwsEc2EbsDatabaseService,
   isAwsGravitonInstanceType,
+  isAwsSesEmailService,
 } from "./aws";
 import { DeployProviderSchema, isManagedCloudProvider } from "./enums";
 import { isManagedCloudTarget, targetArch } from "./plan";
@@ -480,5 +483,127 @@ describe("114 Wave 1 EC2 + EBS container database schema validation (T11401)", (
       );
       expect(unreachable.success).toBe(false);
     }
+  });
+});
+
+describe("114 Wave 2 Amazon SES email schema validation (T11405)", () => {
+  const emailComp = (service: string, config: Record<string, string | number | boolean> = {}) => ({
+    service,
+    why: "Amazon SES transactional email (2026 Essentials default)",
+    monthlyCostUsd: 1.6,
+    config,
+  });
+
+  it("identifies ses-smtp and ses-api as Wave 2 SES services", () => {
+    expect(AWS_SES_EMAIL_SERVICES).toEqual(["ses-smtp", "ses-api"]);
+    expect(AWS_SES_DEFAULT_MAIL_FROM_SUBDOMAIN).toBe("ses-bounce");
+    expect(isAwsSesEmailService("ses-smtp")).toBe(true);
+    expect(isAwsSesEmailService("ses-api")).toBe(true);
+    expect(isAwsSesEmailService("ses")).toBe(false);
+  });
+
+  it("accepts ses-smtp on all AWS computes including lightsail-containers and lambda-web", () => {
+    for (const compute of [
+      "ec2-compose",
+      "ecs-fargate",
+      "ecs-ec2",
+      "lightsail-containers",
+      "lambda-web",
+    ] as const) {
+      const parsed = AwsTargetSchema.safeParse(
+        baseAwsTarget({
+          compute,
+          components: {
+            compute: { service: compute, why: "c", monthlyCostUsd: 7, config: {} },
+            email: emailComp("ses-smtp", {
+              mailFromSubdomain: "ses-bounce",
+              behaviorOnMxFailure: "USE_DEFAULT_VALUE",
+              dmarcPolicy: "none",
+              pricingPlan: "essentials",
+              monthlyEmails: 10000,
+            }),
+          },
+        }),
+      );
+      expect(parsed.success, compute).toBe(true);
+    }
+  });
+
+  it("accepts ses-api on ec2-compose, ecs-fargate, ecs-ec2, and lambda-web, and refuses lightsail-containers", () => {
+    for (const compute of ["ec2-compose", "ecs-fargate", "ecs-ec2", "lambda-web"] as const) {
+      const parsed = AwsTargetSchema.safeParse(
+        baseAwsTarget({
+          compute,
+          components: {
+            compute: { service: compute, why: "c", monthlyCostUsd: 7, config: {} },
+            email: emailComp("ses-api", { mailFromSubdomain: "bounce" }),
+          },
+        }),
+      );
+      expect(parsed.success, compute).toBe(true);
+    }
+
+    const lightsailApi = AwsTargetSchema.safeParse(
+      baseAwsTarget({
+        compute: "lightsail-containers",
+        components: {
+          compute: { service: "lightsail-containers", why: "c", monthlyCostUsd: 7, config: {} },
+          email: emailComp("ses-api"),
+        },
+      }),
+    );
+    expect(lightsailApi.success).toBe(false);
+    if (!lightsailApi.success) {
+      expect(lightsailApi.error.issues[0]?.message).toContain("ses-api");
+      expect(lightsailApi.error.issues[0]?.message).toContain("lightsail-containers");
+    }
+  });
+
+  it("refuses invalid email service names, bad MAIL FROM subdomains, invalid enum fields, and dedicated IP", () => {
+    const unknownService = AwsTargetSchema.safeParse(
+      baseAwsTarget({
+        compute: "ecs-fargate",
+        components: {
+          compute: { service: "ecs-fargate", why: "c", monthlyCostUsd: 25, config: {} },
+          email: emailComp("ses"),
+        },
+      }),
+    );
+    expect(unknownService.success).toBe(false);
+
+    for (const badSubdomain of ["", "-bad", "bad-", "UPPER", "has space", "a..b"]) {
+      const parsed = AwsTargetSchema.safeParse(
+        baseAwsTarget({
+          compute: "ecs-fargate",
+          components: {
+            compute: { service: "ecs-fargate", why: "c", monthlyCostUsd: 25, config: {} },
+            email: emailComp("ses-smtp", { mailFromSubdomain: badSubdomain }),
+          },
+        }),
+      );
+      expect(parsed.success, `subdomain=${badSubdomain}`).toBe(false);
+    }
+
+    const badMxFailure = AwsTargetSchema.safeParse(
+      baseAwsTarget({
+        compute: "ecs-fargate",
+        components: {
+          compute: { service: "ecs-fargate", why: "c", monthlyCostUsd: 25, config: {} },
+          email: emailComp("ses-smtp", { behaviorOnMxFailure: "DROP" }),
+        },
+      }),
+    );
+    expect(badMxFailure.success).toBe(false);
+
+    const dedicatedIp = AwsTargetSchema.safeParse(
+      baseAwsTarget({
+        compute: "ecs-fargate",
+        components: {
+          compute: { service: "ecs-fargate", why: "c", monthlyCostUsd: 25, config: {} },
+          email: emailComp("ses-smtp", { dedicatedIp: true }),
+        },
+      }),
+    );
+    expect(dedicatedIp.success).toBe(false);
   });
 });

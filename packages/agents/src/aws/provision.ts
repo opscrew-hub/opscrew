@@ -13,11 +13,12 @@
 import { resolveCname } from "node:dns/promises";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
-import { CloudflareClient } from "@opscrew/connector-cloudflare";
+import { CloudflareClient, OPSCREW_MANAGED_COMMENT } from "@opscrew/connector-cloudflare";
 import type {
   IacApplyResult,
   IacEngine,
   ManagedCloudConnector,
+  ManagedCloudEmailStatus,
   ManagedCloudJob,
   ManagedCloudRenderedFile,
   ManagedCloudSecretWrite,
@@ -41,10 +42,12 @@ import {
 import {
   AWS_CLOUDFRONT_EDGE_SERVICE,
   AWS_CLOUDFRONT_VALIDATED_NAMES,
+  AWS_SES_DEFAULT_MAIL_FROM_SUBDOMAIN,
   type AwsTarget,
   awsCloudFrontLiveNames,
   awsCloudFrontNames,
   type DeployPlan,
+  isAwsSesEmailService,
   readArtifact,
   requireWebProcess,
 } from "@opscrew/plan-schema";
@@ -84,7 +87,7 @@ import { type RunningCompute, runningVariables } from "../provision/running-vari
 import type { LaterPlan, ProvisionServices } from "../provision/types";
 import { ensureDeployKey, writePlanIfChanged } from "../shared";
 import { addedProcesses, keepProcesses, mergeFirstText } from "../shared/added-processes";
-import type { AppEnvironment } from "../shared/app-env";
+import { type AppEnvironment, appEnvText, readAppEnvText } from "../shared/app-env";
 import { changeGenerated, GeneratedValuesSchema, generatedValuesFile } from "../shared/app-secrets";
 import { findKeptBucket, requireBucketKept, switchApprovalText } from "../shared/cloud-bucket-life";
 import { deletedDataTexts, resizedServerTexts } from "../shared/cloud-data";
@@ -121,7 +124,7 @@ import { randomPassword } from "../shared/ssh-keys";
 import { siteForProbeRule } from "../shared/wordpress-site";
 import { fileRulesInput } from "../snapshot/cloud-files-rules";
 import { deletesOldVersions, fileVersionsText } from "../snapshot/cloud-files-text";
-import { readAppValues } from "../values/record";
+import { readAppValues, writeAppValues } from "../values/record";
 import { awsHostFiles } from "./host";
 import {
   type AwsPluginOptions,
@@ -1054,6 +1057,24 @@ export function awsValueStore(
         : undefined;
       return awsSecretWrites(plan, target, environment, list, current, names);
     },
+    readValue: async (name) => {
+      if (awsSecretsBundled(target)) {
+        const bundle = await awsBundleValues(
+          deps,
+          connector,
+          region,
+          awsSecretBundleName(plan, environment),
+        ).catch(() => undefined);
+        return bundle?.[name];
+      }
+      const param = `/opscrew/${plan.app.name}/${environment}/${name}`;
+      const direct = await connector.readSecret?.({ region, name: param }).catch(() => undefined);
+      if (direct !== undefined && direct !== "") return direct;
+      const all = await connector
+        .storedValues?.({ region, appName: plan.app.name, environment })
+        .catch(() => undefined);
+      return all?.find((v) => v.name === name)?.value;
+    },
     ...(isEc2Pg && connector.setDatabasePassword !== undefined
       ? {
           syncOwnerLogin: async ({ instance, runtimePassword, outputs, rotate }) => {
@@ -1245,10 +1266,664 @@ function wwwRecord(
   return [{ type: "CNAME", name, content: address, purpose: `Points ${name} at the app on AWS.` }];
 }
 
+/** Resolves the SES domain identity for `plan` and `environment` (non-prod defaults to `<env>.<domain>`). */
+export function sesDomainForPlan(
+  plan: Pick<DeployPlan, "dns">,
+  environment: string,
+): string | undefined {
+  const raw = plan.dns.domain?.trim().toLowerCase().replace(/\.$/, "");
+  if (raw === undefined || raw === "") return undefined;
+  const env = environment.trim().toLowerCase();
+  if (env === "" || env === "prod" || env === "production") return raw;
+  if (raw.startsWith(`${env}.`)) return raw;
+  return `${env}.${raw}`;
+}
+
+/** Resolves the custom MAIL FROM subdomain label configured on `target.components.email`. */
+export function sesMailFromSubdomainFor(target: AwsTarget): string {
+  const sub = target.components.email?.config.mailFromSubdomain;
+  return typeof sub === "string" && sub.trim() !== ""
+    ? sub.trim().toLowerCase()
+    : AWS_SES_DEFAULT_MAIL_FROM_SUBDOMAIN;
+}
+
+/** Formats plain-English Sandbox and verification warnings from live SESv2 status. */
+export function sesStatusWarnings(status: ManagedCloudEmailStatus, region: string): string[] {
+  const warnings: string[] = [];
+  if (!status.productionAccess) {
+    const quota =
+      status.sendQuota === undefined
+        ? "200 messages/24 h, 1 message/sec"
+        : `${status.sendQuota.max24HourSend} messages/24 h, ${status.sendQuota.maxSendRate} message/sec`;
+    warnings.push(
+      `Amazon SES in ${region} is in Sandbox mode (${quota}; verified recipients only). Request production access in the AWS SES console (Account dashboard -> Request production access) before sending to real users.`,
+    );
+  }
+  if (status.identityExists && !status.verifiedForSending) {
+    warnings.push(
+      `Amazon SES domain identity ${status.domain} is not verified for sending yet (DKIM: ${status.dkimStatus ?? "PENDING"}, MAIL FROM: ${status.mailFromStatus ?? "PENDING"}).`,
+    );
+  }
+  return warnings;
+}
+
+/** Extracts Amazon SES DNS records (3 DKIM CNAMEs, 1 MAIL FROM MX, 1 SPF TXT, optional DMARC TXT) from apply outputs. */
+export function sesDnsRecordsFromOutputs(
+  outputs: Readonly<Record<string, unknown>>,
+  options: { readonly dmarcPolicy?: string; readonly includeDmarc?: boolean } = {},
+): ManagedDnsRecord[] {
+  if (outputs.ses_identity_managed === false) return [];
+  const records: ManagedDnsRecord[] = [];
+  for (const pair of validationPairs(outputs.ses_dkim_records)) {
+    records.push({
+      type: "CNAME",
+      name: pair.name,
+      content: pair.value,
+      proxied: false,
+      purpose: "Amazon SES Easy DKIM (2048-bit) domain verification and signing (DNS only).",
+    });
+  }
+  const mx = outputs.ses_mail_from_mx as Record<string, unknown> | undefined;
+  if (
+    mx !== undefined &&
+    mx !== null &&
+    typeof mx === "object" &&
+    typeof mx.name === "string" &&
+    typeof mx.value === "string" &&
+    mx.name !== "" &&
+    mx.value !== ""
+  ) {
+    records.push({
+      type: "MX",
+      name: mx.name,
+      content: mx.value,
+      priority: typeof mx.priority === "number" ? mx.priority : 10,
+      proxied: false,
+      purpose: "Amazon SES custom MAIL FROM MX record for bounce handling and DMARC alignment.",
+    });
+  }
+  const spf = outputs.ses_mail_from_spf as Record<string, unknown> | undefined;
+  if (
+    spf !== undefined &&
+    spf !== null &&
+    typeof spf === "object" &&
+    typeof spf.name === "string" &&
+    typeof spf.value === "string" &&
+    spf.name !== "" &&
+    spf.value !== ""
+  ) {
+    records.push({
+      type: "TXT",
+      name: spf.name,
+      content: spf.value,
+      proxied: false,
+      purpose: "Amazon SES custom MAIL FROM SPF record authorizing amazonses.com.",
+    });
+  }
+  const sesDomain = typeof outputs.ses_domain === "string" ? outputs.ses_domain.trim() : "";
+  const dmarcPolicy = options.dmarcPolicy ?? "none";
+  if (options.includeDmarc === true && sesDomain !== "" && dmarcPolicy !== "off") {
+    records.push({
+      type: "TXT",
+      name: `_dmarc.${sesDomain}`,
+      content: `v=DMARC1; p=${dmarcPolicy};`,
+      proxied: false,
+      purpose: "Non-destructive DMARC policy for Amazon SES sending domain.",
+    });
+  }
+  return records;
+}
+
 /**
- * The domain's records from the outputs: ACM's validation CNAMEs, and `app_endpoint` (the load
- * balancer's DNS name, or another compute's address) for the domain to point at. With CloudFront
- * and Route 53, Terraform writes them all in the domain's zone, so none is asked for here.
+ * Refuses before planning when a non-OpsCrew DNS record already occupies the chosen SES custom
+ * MAIL FROM subdomain (FR-11414, D2.2), preventing mail redirection on existing subdomains.
+ */
+async function checkSesMailFromConflict(
+  zone: ManagedDnsZone | undefined,
+  mailFromDomain: string,
+): Promise<void> {
+  if (zone === undefined) return;
+  const existing = await zone.client.listDnsRecords(zone.zoneId, {
+    name: normalizeHostName(mailFromDomain),
+  });
+  const foreign = existing.filter((r) => r.comment !== OPSCREW_MANAGED_COMMENT);
+  if (foreign.length === 0) return;
+  const listed = foreign.map((r) => `${r.type} ${r.name}`).join(", ");
+  throw new OpsCrewError(
+    "PHASE_PRECONDITION",
+    `Cannot configure Amazon SES custom MAIL FROM at ${mailFromDomain}: existing DNS record(s) not managed by OpsCrew were found (${listed}). Nothing was changed.`,
+    {
+      hint: "Choose a different unused subdomain with `opscrew design --set email.mailFromSubdomain=<subdomain>` (for example, `ses-bounce` or `mail-bounce`), then run `opscrew provision` again.",
+    },
+  );
+}
+
+/** Whether SES DNS records are written directly in Route 53 by OpenTofu. */
+function sesInRoute53(target: AwsTarget): boolean {
+  return (
+    target.components.email !== undefined &&
+    isAwsSesEmailService(target.components.email.service) &&
+    target.components.edge?.config.keepCloudflareDns === false
+  );
+}
+
+/**
+ * Refuses before planning when a non-OpsCrew DNS record already occupies the chosen SES custom
+ * MAIL FROM subdomain in Route 53, and reports whether `_dmarc.<domain>` already exists so HCL
+ * omits `aws_route53_record.ses_dmarc` instead of failing `tofu apply` (B4).
+ */
+async function inspectRoute53SesDns(
+  connector: ManagedCloudConnector,
+  input: {
+    readonly region: string;
+    readonly zoneName: string;
+    readonly sesDomain: string;
+    readonly mailFromDomain: string;
+    readonly held: readonly string[];
+  },
+): Promise<{ readonly skipDmarcRecord: boolean }> {
+  if (connector.listEmailDnsRecords === undefined) return { skipDmarcRecord: false };
+  const dmarcName = `_dmarc.${input.sesDomain}`;
+  const records = await connector.listEmailDnsRecords({
+    region: input.region,
+    zoneName: input.zoneName,
+    names: [input.mailFromDomain, dmarcName],
+  });
+  const norm = (value: string) => value.trim().toLowerCase().replace(/\.+$/, "");
+  const mailFromTarget = norm(input.mailFromDomain);
+  const dmarcTarget = norm(dmarcName);
+
+  const managesMx = input.held.includes("aws_route53_record.ses_mail_from_mx");
+  const managesSpf = input.held.includes("aws_route53_record.ses_mail_from_spf");
+  // Because `allow_overwrite = false` is set on both MAIL FROM MX and SPF records, ANY record
+  // already occupying `mailFromDomain` outside Terraform state (even an SES-looking one) would
+  // either conflict with existing mail routing or cause `tofu apply` to fail partway (L2).
+  const conflicts = records.filter((r) => {
+    if (norm(r.name) !== mailFromTarget) return false;
+    if (r.type === "MX" && managesMx) return false;
+    if (r.type === "TXT" && managesSpf) return false;
+    return true;
+  });
+  if (conflicts.length > 0) {
+    const listed = conflicts.map((r) => `${r.type} ${r.name}`).join(", ");
+    throw new OpsCrewError(
+      "PHASE_PRECONDITION",
+      `Cannot configure Amazon SES custom MAIL FROM at ${input.mailFromDomain} in Route 53: existing DNS record(s) not managed by OpsCrew were found (${listed}). Nothing was changed.`,
+      {
+        hint: "Choose a different unused subdomain with `opscrew design --set email.mailFromSubdomain=<subdomain>` (for example, `ses-bounce` or `mail-bounce`), or remove/import the unmanaged Route 53 record(s), then run `opscrew provision` again.",
+      },
+    );
+  }
+
+  const managesDmarc = input.held.includes("aws_route53_record.ses_dmarc");
+  // Omit `ses_dmarc` when either a TXT or delegated CNAME `_dmarc` record already exists (L2).
+  const existingDmarc =
+    !managesDmarc &&
+    records.some((r) => norm(r.name) === dmarcTarget && (r.type === "TXT" || r.type === "CNAME"));
+  return { skipDmarcRecord: existingDmarc };
+}
+
+/** Reads the currently stored `SMTP_USER` from SSM or Secrets Manager, if readable. */
+async function readStoredAwsSmtpUser(
+  deps: PhaseDeps,
+  plan: DeployPlan,
+  target: AwsTarget,
+  connector: ManagedCloudConnector,
+): Promise<string | undefined> {
+  const { region } = target;
+  const { environment } = deps.paths;
+  if (awsSecretsBundled(target)) {
+    const bundle = await awsBundleValues(
+      deps,
+      connector,
+      region,
+      awsSecretBundleName(plan, environment),
+    ).catch(() => undefined);
+    return bundle?.SMTP_USER;
+  }
+  const param = `/opscrew/${plan.app.name}/${environment}/SMTP_USER`;
+  const direct = await connector.readSecret?.({ region, name: param }).catch(() => undefined);
+  if (direct !== undefined && direct !== "") return direct;
+  const all = await connector
+    .storedValues?.({ region, appName: plan.app.name, environment })
+    .catch(() => undefined);
+  return all?.find((v) => v.name === "SMTP_USER")?.value;
+}
+
+/** Merges out-of-band SES env settings into an `ec2-compose` host environment when present. */
+function mergeHostSesEnv(
+  hostEnv: { appEnvironment?: AppEnvironment },
+  overrides: Readonly<Record<string, string>>,
+): { appEnvironment?: AppEnvironment } {
+  if (hostEnv.appEnvironment === undefined || Object.keys(overrides).length === 0) {
+    return hostEnv;
+  }
+  return {
+    appEnvironment: {
+      ...hostEnv.appEnvironment,
+      appEnv: appEnvText({
+        ...Object.fromEntries(readAppEnvText(hostEnv.appEnvironment.appEnv)),
+        ...overrides,
+      }),
+      names: [...new Set([...hostEnv.appEnvironment.names, ...Object.keys(overrides)])],
+    },
+  };
+}
+
+/**
+ * Read-only pre-flight check (Constitution I, B1): returns `true` whenever out-of-band SES
+ * provisioning would need to create an IAM access key or write any secret to AWS's secret store
+ * or `app_values.json`, so `runAwsProvision` never mutates on the `planChangesNothing` path
+ * without explicit plan-hash approval.
+ */
+async function sesNeedsProvisionWrite(
+  deps: PhaseDeps,
+  input: {
+    readonly plan: DeployPlan;
+    readonly target: AwsTarget;
+    readonly connector: ManagedCloudConnector;
+    readonly outputs: Readonly<Record<string, unknown>>;
+    readonly ec2Compose: boolean;
+    readonly storeName: string;
+    readonly again: string;
+  },
+): Promise<{ readonly pending: boolean; readonly summary?: string }> {
+  const emailComp = input.target.components.email;
+  if (emailComp === undefined || !isAwsSesEmailService(emailComp.service)) {
+    return { pending: false };
+  }
+  const { plan, target, connector, outputs } = input;
+  const { region } = target;
+  const { environment } = deps.paths;
+  if (emailComp.service === "ses-api") {
+    if (input.ec2Compose) return { pending: false };
+    const reader = awsStoreReader(deps, plan, target, connector);
+    const stored =
+      (await reader.storedSecrets?.({
+        region,
+        appName: plan.app.name,
+        environment,
+        names: ["SES_REGION", "MAIL_FROM"],
+      })) ?? [];
+    const missing = ["SES_REGION", "MAIL_FROM"].filter((name) => !stored.includes(name));
+    if (missing.length === 0) return { pending: false };
+    return {
+      pending: true,
+      summary: `Will also write Amazon SES settings (${missing.join(", ")}) to ${input.storeName}.`,
+    };
+  }
+
+  const userName =
+    typeof outputs.ses_smtp_user_name === "string" && outputs.ses_smtp_user_name !== ""
+      ? outputs.ses_smtp_user_name
+      : `opscrew-${plan.app.name}-${environment}-ses-smtp`;
+  const keyApi = connector.emailSmtpKeys?.({ region, userName });
+  if (keyApi === undefined) return { pending: false };
+  const existingKeys = await keyApi.list();
+  const existingActive = existingKeys.filter((k) => k.status === "Active");
+  const existingInactive = existingKeys.filter((k) => k.status === "Inactive");
+  const existingActiveWarning =
+    existingActive.length > 0
+      ? ` Existing active key(s) (${existingActive.map((k) => k.accessKeyId).join(", ")}) will remain active until removed in AWS IAM (2-key limit).`
+      : "";
+  const checkTwoKeyLimit = (): string => {
+    if (existingKeys.length < 2) return "";
+    if (existingInactive.length === 0) {
+      const listed = existingKeys.map((k) => k.accessKeyId).join(", ");
+      throw new OpsCrewError(
+        "PHASE_PRECONDITION",
+        input.ec2Compose
+          ? `IAM user ${userName} already has 2 active access keys (${listed}) and neither matches this computer's recorded SMTP_USER. Nothing was changed.`
+          : `IAM user ${userName} already has 2 active access keys (${listed}) and neither matches the SMTP_USER in AWS's secret store. Nothing was changed.`,
+        {
+          hint: input.ec2Compose
+            ? `Delete an unused access key on IAM user ${userName} in the AWS IAM console (or restore this computer's record with \`opscrew secrets restore\`), then run \`${input.again}\` again.`
+            : `Delete an unused access key on IAM user ${userName} in the AWS IAM console, then run \`${input.again}\` again.`,
+        },
+      );
+    }
+    return `delete inactive access key(s) (${existingInactive.map((k) => k.accessKeyId).join(", ")}) on ${userName} to stay within IAM's 2-key limit, `;
+  };
+
+  if (input.ec2Compose) {
+    const record = await readAppValues(deps);
+    const storedUser = record?.app.SMTP_USER ?? "";
+    const storedPass = record?.app.SMTP_PASS ?? "";
+    const matchingActive =
+      storedUser !== "" && storedPass !== ""
+        ? existingKeys.find((k) => k.status === "Active" && k.accessKeyId === storedUser)
+        : undefined;
+    if (matchingActive !== undefined) return { pending: false };
+    const inactiveClause = checkTwoKeyLimit();
+    return {
+      pending: true,
+      summary: `Will also ${inactiveClause}create an IAM access key on ${userName} and write SMTP_HOST, SMTP_PORT, SMTP_USER, SMTP_PASS, MAIL_FROM to app_values.json.${existingActiveWarning}`,
+    };
+  }
+
+  const storedUser = await readStoredAwsSmtpUser(deps, plan, target, connector);
+  const matchingActive =
+    storedUser !== undefined && storedUser !== ""
+      ? existingKeys.find((k) => k.status === "Active" && k.accessKeyId === storedUser)
+      : undefined;
+  if (matchingActive === undefined) {
+    const inactiveClause = checkTwoKeyLimit();
+    return {
+      pending: true,
+      summary: `Will also ${inactiveClause}create an IAM access key on ${userName} and write SMTP_HOST, SMTP_PORT, MAIL_FROM, SMTP_PASS, SMTP_USER to ${input.storeName}.${existingActiveWarning}`,
+    };
+  }
+  const reader = awsStoreReader(deps, plan, target, connector);
+  const alreadyStored =
+    (await reader.storedSecrets?.({
+      region,
+      appName: plan.app.name,
+      environment,
+      names: ["SMTP_HOST", "SMTP_PORT", "MAIL_FROM"],
+    })) ?? [];
+  const missing = ["SMTP_HOST", "SMTP_PORT", "MAIL_FROM"].filter(
+    (name) => !alreadyStored.includes(name),
+  );
+  if (missing.length === 0) return { pending: false };
+  return {
+    pending: true,
+    summary: `Will also write Amazon SES settings (${missing.join(", ")}) to ${input.storeName}.`,
+  };
+}
+
+/**
+ * Strictly read-only SES env loader for the `planChangesNothing` path on `ec2-compose` (B1):
+ * never creates IAM keys or writes secrets; only reads already-recorded `SMTP_USER`/`SMTP_PASS`
+ * (or derived `SES_REGION`/`MAIL_FROM`) so `appEnvironment` keeps them intact.
+ */
+async function readExistingHostSesEnv(
+  deps: PhaseDeps,
+  input: {
+    readonly plan: DeployPlan;
+    readonly target: AwsTarget;
+    readonly outputs: Readonly<Record<string, unknown>>;
+    readonly ec2Compose: boolean;
+  },
+): Promise<Record<string, string>> {
+  if (!input.ec2Compose) return {};
+  const emailComp = input.target.components.email;
+  if (emailComp === undefined || !isAwsSesEmailService(emailComp.service)) return {};
+  const { plan, target, outputs } = input;
+  const { region } = target;
+  const { environment } = deps.paths;
+  const sesDomain =
+    typeof outputs.ses_domain === "string" && outputs.ses_domain.trim() !== ""
+      ? outputs.ses_domain.trim()
+      : sesDomainForPlan(plan, environment);
+  if (sesDomain === undefined) return {};
+  const mailFrom = `noreply@${sesDomain}`;
+  if (emailComp.service === "ses-api") {
+    return { SES_REGION: region, MAIL_FROM: mailFrom };
+  }
+  const record = await readAppValues(deps);
+  const storedUser = record?.app.SMTP_USER ?? "";
+  const storedPass = record?.app.SMTP_PASS ?? "";
+  if (storedUser === "" || storedPass === "") return {};
+  deps.redactor.addLiteral(storedPass, "SMTP_PASS");
+  const smtpHost =
+    typeof outputs.ses_smtp_host === "string" && outputs.ses_smtp_host !== ""
+      ? outputs.ses_smtp_host
+      : `email-smtp.${region}.amazonaws.com`;
+  const smtpPort =
+    typeof outputs.ses_smtp_port === "number" || typeof outputs.ses_smtp_port === "string"
+      ? String(outputs.ses_smtp_port)
+      : "587";
+  return {
+    SMTP_HOST: smtpHost,
+    SMTP_PORT: smtpPort,
+    SMTP_USER: storedUser,
+    SMTP_PASS: storedPass,
+    MAIL_FROM: mailFrom,
+  };
+}
+
+/**
+ * Populates out-of-band Amazon SES runtime values after an approved apply (never in HCL/state):
+ * - `ses-smtp`: verifies an active IAM access key matches the stored `SMTP_USER`; otherwise
+ *   creates an access key (within IAM's 2-key ceiling), derives the region-specific SigV4 SMTP
+ *   password in memory, registers secrets with the redactor, and writes `SMTP_HOST`, `SMTP_PORT`,
+ *   `SMTP_USER`, `SMTP_PASS`, `MAIL_FROM`. Deletes any newly created key if the write fails (B2).
+ * - `ses-api`: writes `SES_REGION` and `MAIL_FROM` with zero static credentials.
+ */
+async function provisionSesCredentials(
+  deps: PhaseDeps,
+  input: {
+    readonly plan: DeployPlan;
+    readonly target: AwsTarget;
+    readonly connector: ManagedCloudConnector;
+    readonly outputs: Readonly<Record<string, unknown>>;
+    readonly planHash: string;
+    readonly again: string;
+    readonly ec2Compose: boolean;
+  },
+): Promise<{
+  readonly writtenNames: readonly string[];
+  readonly hostEnvOverrides: Record<string, string>;
+}> {
+  const emailComp = input.target.components.email;
+  if (emailComp === undefined || !isAwsSesEmailService(emailComp.service)) {
+    return { writtenNames: [], hostEnvOverrides: {} };
+  }
+  const { plan, target, connector, outputs } = input;
+  const { region } = target;
+  const { environment } = deps.paths;
+  const sesDomain =
+    typeof outputs.ses_domain === "string" && outputs.ses_domain.trim() !== ""
+      ? outputs.ses_domain.trim()
+      : sesDomainForPlan(plan, environment);
+  if (sesDomain === undefined) {
+    throw new OpsCrewError(
+      "INVALID_INPUT",
+      "Amazon SES requires `dns.domain` to be set in opscrew/plan.yaml before OpsCrew can write MAIL_FROM and SMTP settings.",
+      {
+        hint: "Set `dns.domain` in opscrew/plan.yaml (or remove `components.email`) and run `opscrew provision` again.",
+      },
+    );
+  }
+  const mailFrom = `noreply@${sesDomain}`;
+
+  const toWrite: AwsAppSecretValue[] = [];
+  let createdKeyId: string | undefined;
+  let keyApiForCleanup: ReturnType<NonNullable<ManagedCloudConnector["emailSmtpKeys"]>> | undefined;
+
+  if (emailComp.service === "ses-api") {
+    toWrite.push({ name: "SES_REGION", value: region }, { name: "MAIL_FROM", value: mailFrom });
+  } else {
+    const userName =
+      typeof outputs.ses_smtp_user_name === "string" && outputs.ses_smtp_user_name !== ""
+        ? outputs.ses_smtp_user_name
+        : `opscrew-${plan.app.name}-${environment}-ses-smtp`;
+    const smtpHost =
+      typeof outputs.ses_smtp_host === "string" && outputs.ses_smtp_host !== ""
+        ? outputs.ses_smtp_host
+        : `email-smtp.${region}.amazonaws.com`;
+    const smtpPort =
+      typeof outputs.ses_smtp_port === "number" || typeof outputs.ses_smtp_port === "string"
+        ? String(outputs.ses_smtp_port)
+        : "587";
+
+    const keyApi = connector.emailSmtpKeys?.({ region, userName });
+    if (keyApi !== undefined) {
+      keyApiForCleanup = keyApi;
+      const existingKeys = await keyApi.list();
+
+      if (input.ec2Compose) {
+        const record = await readAppValues(deps);
+        const storedUser = record?.app.SMTP_USER ?? "";
+        const storedPass = record?.app.SMTP_PASS ?? "";
+        const matchingActive =
+          storedUser !== "" && storedPass !== ""
+            ? existingKeys.find((k) => k.status === "Active" && k.accessKeyId === storedUser)
+            : undefined;
+        if (matchingActive !== undefined) {
+          deps.redactor.addLiteral(storedPass, "SMTP_PASS");
+          return {
+            writtenNames: [],
+            hostEnvOverrides: {
+              SMTP_HOST: smtpHost,
+              SMTP_PORT: smtpPort,
+              SMTP_USER: storedUser,
+              SMTP_PASS: storedPass,
+              MAIL_FROM: mailFrom,
+            },
+          };
+        }
+
+        // No stored matching key yet: stay within IAM's 2-key limit before creating one.
+        if (existingKeys.length >= 2) {
+          const inactive = existingKeys.filter((k) => k.status === "Inactive");
+          if (inactive.length === 0) {
+            const listed = existingKeys.map((k) => k.accessKeyId).join(", ");
+            throw new OpsCrewError(
+              "PHASE_PRECONDITION",
+              `IAM user ${userName} already has 2 active access keys (${listed}) and neither matches this computer's recorded SMTP_USER. Nothing was changed.`,
+              {
+                hint: `Delete an unused access key on IAM user ${userName} in the AWS IAM console (or restore this computer's record with \`opscrew secrets restore\`), then run \`${input.again}\` again.`,
+              },
+            );
+          }
+          for (const stale of inactive) await keyApi.remove(stale.accessKeyId);
+        }
+
+        const existingActive = existingKeys.filter((k) => k.status === "Active");
+        const created = await keyApi.create();
+        createdKeyId = created.accessKeyId;
+        deps.redactor.addLiteral(created.smtpPassword, "SMTP_PASS");
+        if (existingActive.length > 0) {
+          deps.reporter.warn(
+            `Created a new Amazon SES SMTP access key (${created.accessKeyId}) on IAM user ${userName} because this computer had no matching stored SMTP_USER/SMTP_PASS record. The previous active key (${existingActive.map((k) => k.accessKeyId).join(", ")}) remains active until you remove it in the AWS IAM console (AWS IAM allows at most 2 keys per user).`,
+          );
+        }
+        const overrides: Record<string, string> = {
+          SMTP_HOST: smtpHost,
+          SMTP_PORT: smtpPort,
+          SMTP_USER: created.accessKeyId,
+          SMTP_PASS: created.smtpPassword,
+          MAIL_FROM: mailFrom,
+        };
+        try {
+          await writeAppValues(deps, plan, {
+            app: { ...(record?.app ?? {}), ...overrides },
+            build: record?.build ?? {},
+          });
+        } catch (error) {
+          await keyApi.remove(created.accessKeyId).catch(() => undefined);
+          throw error;
+        }
+        return {
+          writtenNames: Object.keys(overrides),
+          hostEnvOverrides: overrides,
+        };
+      }
+
+      // Non-ec2-compose computes store SMTP credentials in SSM Parameter Store / Secrets Manager.
+      const storedUser = await readStoredAwsSmtpUser(deps, plan, target, connector);
+      const matchingActive =
+        storedUser !== undefined && storedUser !== ""
+          ? existingKeys.find((k) => k.status === "Active" && k.accessKeyId === storedUser)
+          : undefined;
+      if (matchingActive === undefined) {
+        if (existingKeys.length >= 2) {
+          const inactive = existingKeys.filter((k) => k.status === "Inactive");
+          if (inactive.length === 0) {
+            const listed = existingKeys.map((k) => k.accessKeyId).join(", ");
+            throw new OpsCrewError(
+              "PHASE_PRECONDITION",
+              `IAM user ${userName} already has 2 active access keys (${listed}) and neither matches the SMTP_USER in AWS's secret store. Nothing was changed.`,
+              {
+                hint: `Delete an unused access key on IAM user ${userName} in the AWS IAM console, then run \`${input.again}\` again.`,
+              },
+            );
+          }
+          for (const stale of inactive) await keyApi.remove(stale.accessKeyId);
+        }
+        const created = await keyApi.create();
+        createdKeyId = created.accessKeyId;
+        deps.redactor.addLiteral(created.smtpPassword, "SMTP_PASS");
+        // Write non-credential settings first, SMTP_PASS second-to-last, and SMTP_USER LAST so
+        // SMTP_USER acts as the commit marker: if SMTP_PASS fails, persistedUser !== createdKeyId
+        // and the catch block cleanly deletes the newly created IAM key (B2).
+        toWrite.push(
+          { name: "SMTP_HOST", value: smtpHost },
+          { name: "SMTP_PORT", value: smtpPort },
+          { name: "MAIL_FROM", value: mailFrom },
+          { name: "SMTP_PASS", value: created.smtpPassword },
+          { name: "SMTP_USER", value: created.accessKeyId },
+        );
+      } else {
+        // Active key matches stored SMTP_USER; ensure non-secret endpoint settings exist without overwriting rotated creds.
+        const reader = awsStoreReader(deps, plan, target, connector);
+        const alreadyStored =
+          (await reader.storedSecrets?.({
+            region,
+            appName: plan.app.name,
+            environment,
+            names: ["SMTP_HOST", "SMTP_PORT", "SMTP_USER", "SMTP_PASS", "MAIL_FROM"],
+          })) ?? [];
+        if (!alreadyStored.includes("SMTP_HOST"))
+          toWrite.push({ name: "SMTP_HOST", value: smtpHost });
+        if (!alreadyStored.includes("SMTP_PORT"))
+          toWrite.push({ name: "SMTP_PORT", value: smtpPort });
+        if (!alreadyStored.includes("MAIL_FROM"))
+          toWrite.push({ name: "MAIL_FROM", value: mailFrom });
+      }
+    }
+  }
+
+  if (toWrite.length === 0) return { writtenNames: [], hostEnvOverrides: {} };
+  if (input.ec2Compose) {
+    return {
+      writtenNames: toWrite.map((v) => v.name),
+      hostEnvOverrides: Object.fromEntries(toWrite.map((v) => [v.name, v.value])),
+    };
+  }
+
+  const names = toWrite.map((v) => v.name);
+  const current = awsSecretsBundled(target)
+    ? ((await awsBundleValues(deps, connector, region, awsSecretBundleName(plan, environment))) ??
+      {})
+    : undefined;
+  const writes = awsSecretWrites(plan, target, environment, toWrite, current, names);
+  try {
+    const writtenNames = await writeManagedSecrets(deps, {
+      provider: "aws",
+      connector,
+      region,
+      store: STORE,
+      writes,
+      names,
+      action: "aws-ses-credentials-write",
+      hash: input.planHash,
+      detail: (done) =>
+        `Wrote Amazon SES settings out-of-band (${names.join(", ")}) in ${done.join(", ")}`,
+      again: input.again,
+    });
+    return { writtenNames, hostEnvOverrides: {} };
+  } catch (error) {
+    // L1: Only delete the newly created IAM key if SMTP_USER was NOT already written to the store,
+    // so a partial failure never revokes a key whose credentials are already persisted.
+    if (createdKeyId !== undefined && keyApiForCleanup !== undefined) {
+      const persistedUser = await readStoredAwsSmtpUser(deps, plan, target, connector).catch(
+        () => undefined,
+      );
+      if (persistedUser !== createdKeyId) {
+        await keyApiForCleanup.remove(createdKeyId).catch(() => undefined);
+      }
+    }
+    throw error;
+  }
+}
+
+/**
+ * The domain's records from the outputs: ACM's validation CNAMEs, Amazon SES DKIM/MAIL FROM/DMARC
+ * records (when managed outside Route 53), and `app_endpoint` (the load balancer's DNS name, or
+ * another compute's address) for the domain to point at. With CloudFront and Route 53, Terraform
+ * writes them all in the domain's zone, so none is asked for here.
  */
 async function syncAwsDns(
   deps: PhaseDeps,
@@ -1276,6 +1951,33 @@ async function syncAwsDns(
     };
   }
   const address = awsAddress(outputs);
+  // Non-destructive DMARC TXT: only propose `_dmarc.<sesDomain>` when none already exists in the zone.
+  let sesRecords: ManagedDnsRecord[] = [];
+  if (
+    target.components.email !== undefined &&
+    isAwsSesEmailService(target.components.email.service) &&
+    !sesInRoute53(target)
+  ) {
+    const dmarcPolicy =
+      typeof target.components.email.config.dmarcPolicy === "string"
+        ? target.components.email.config.dmarcPolicy
+        : "none";
+    const sesDomain =
+      typeof outputs.ses_domain === "string" && outputs.ses_domain.trim() !== ""
+        ? outputs.ses_domain.trim()
+        : undefined;
+    let includeDmarc = dmarcPolicy !== "off";
+    if (includeDmarc && sesDomain !== undefined && input.zone !== undefined) {
+      const existingDmarc = await input.zone.client.listDnsRecords(input.zone.zoneId, {
+        name: `_dmarc.${sesDomain}`,
+        type: "TXT",
+      });
+      if (existingDmarc.some((r) => r.comment !== OPSCREW_MANAGED_COMMENT)) {
+        includeDmarc = false;
+      }
+    }
+    sesRecords = sesDnsRecordsFromOutputs(outputs, { dmarcPolicy, includeDmarc });
+  }
   return syncManagedDns(deps, {
     plan,
     provider: "AWS",
@@ -1288,6 +1990,7 @@ async function syncAwsDns(
         purpose:
           "AWS Certificate Manager checks this record before it issues the domain's certificate.",
       })),
+      ...sesRecords,
       ...wwwRecord(plan, target, address),
     ],
     address,
@@ -1296,7 +1999,19 @@ async function syncAwsDns(
     hold: input.hold,
     ...(input.after === undefined
       ? {}
-      : { after: { ...input.after, outputs, names: ["app_endpoint", "acm_validation_records"] } }),
+      : {
+          after: {
+            ...input.after,
+            outputs,
+            names: [
+              "app_endpoint",
+              "acm_validation_records",
+              ...(target.components.email !== undefined
+                ? ["ses_dkim_records", "ses_mail_from_mx", "ses_mail_from_spf"]
+                : []),
+            ],
+          },
+        }),
   });
 }
 
@@ -1688,6 +2403,74 @@ async function provision(
     held,
     outputs: previous,
   });
+
+  // Wave 2 Amazon SES: detect pre-existing/shared domain identities (D2.7), warn on Sandbox,
+  // and refuse custom MAIL FROM subdomain conflicts (D2.2) before rendering or planning.
+  let existingEmailIdentity = false;
+  let skipDmarcRecord = false;
+  if (
+    rendered.components.email !== undefined &&
+    isAwsSesEmailService(rendered.components.email.service)
+  ) {
+    const sesDomain = sesDomainForPlan(plan, deps.paths.environment);
+    if (sesDomain !== undefined) {
+      const managesInState = held.includes("aws_sesv2_email_identity.app");
+      if (connector.readEmailStatus !== undefined) {
+        let emailStatus: ManagedCloudEmailStatus;
+        try {
+          emailStatus = await connector.readEmailStatus({ region, domain: sesDomain });
+        } catch (error) {
+          const message = deps.redactor.redact(errorText(error));
+          throw new OpsCrewError(
+            "PROVIDER_ERROR",
+            `Could not read Amazon SES status for ${sesDomain} in ${region}: ${message}`,
+            {
+              hint: "Ensure your AWS credentials allow `ses:GetAccount` and `ses:GetEmailIdentity` in this region, then run `opscrew provision` again.",
+              cause: error,
+            },
+          );
+        }
+        for (const w of sesStatusWarnings(emailStatus, region)) {
+          deps.reporter.warn(deps.redactor.redact(w));
+        }
+        const ownedByThisEnv =
+          managesInState ||
+          (emailStatus.tags?.OpsCrewApp === plan.app.name &&
+            emailStatus.tags?.OpsCrewEnv === deps.paths.environment);
+        if (emailStatus.identityExists && !ownedByThisEnv) {
+          existingEmailIdentity = true;
+          deps.reporter.info(
+            `Amazon SES domain identity ${sesDomain} already exists in ${region}; OpsCrew will read it via a data source and will never modify or delete it from this environment.`,
+          );
+        }
+      }
+      if (!existingEmailIdentity) {
+        const mailFromDomain = `${sesMailFromSubdomainFor(rendered)}.${sesDomain}`;
+        if (sesInRoute53(rendered)) {
+          const route53Zone =
+            typeof rendered.components.edge?.config.route53Zone === "string"
+              ? rendered.components.edge.config.route53Zone
+              : (plan.dns.domain ?? sesDomain);
+          const inspected = await inspectRoute53SesDns(connector, {
+            region,
+            zoneName: route53Zone,
+            sesDomain,
+            mailFromDomain,
+            held,
+          });
+          skipDmarcRecord = inspected.skipDmarcRecord;
+          if (skipDmarcRecord) {
+            deps.reporter.info(
+              `Route 53 already has a _dmarc.${sesDomain} record outside OpsCrew's state; OpsCrew will keep your existing DMARC policy untouched.`,
+            );
+          }
+        } else {
+          await checkSesMailFromConflict(options.cloudflare, mailFromDomain);
+        }
+      }
+    }
+  }
+
   const hclInput = {
     appName: plan.app.name,
     environment: deps.paths.environment,
@@ -1718,6 +2501,8 @@ async function provision(
     ...((await siteForProbeRule(deps.paths, plan)) ? { wordpress: true } : {}),
     ...probeRenderInputs(plan),
     ...keptBucket.input,
+    ...(existingEmailIdentity ? { existingEmailIdentity: true } : {}),
+    ...(skipDmarcRecord ? { skipDmarcRecord: true } : {}),
     ...(await fileRulesInput(deps, {
       plan,
       connector,
@@ -2024,9 +2809,23 @@ async function provision(
     };
   }
 
-  // The app's values are written only after an approved apply, so with one to write the plan is
-  // asked and applied even when it changes nothing.
-  if (planChangesNothing(planSummary) && !(await hasManagedValues(values, previous))) {
+  // The app's values (and out-of-band SES credentials, B1) are written only after an approved
+  // apply, so when any IAM key or secret needs to be written, the plan is asked and approved even
+  // when OpenTofu changes no resources.
+  const sesPending = await sesNeedsProvisionWrite(deps, {
+    plan,
+    target,
+    connector,
+    outputs: previous,
+    ec2Compose,
+    storeName: STORE,
+    again,
+  });
+  if (
+    planChangesNothing(planSummary) &&
+    !(await hasManagedValues(values, previous)) &&
+    !sesPending.pending
+  ) {
     deps.reporter.success(`The AWS infrastructure of ${plan.app.name} is up to date.`);
     for (const text of stop.texts) deps.reporter.info(text);
     await keepProcesses(deps, withRunJobs(plan), true);
@@ -2034,8 +2833,15 @@ async function provision(
     await recordValidatedNames(deps, recorded, rendered);
     const outputs = await options.engine.output(infraDir, { env: deps.env });
     await leaveDomain(outputs, false);
+    const existingHostSes = await readExistingHostSesEnv(deps, {
+      plan,
+      target,
+      outputs,
+      ec2Compose,
+    });
     const dns = await syncAwsDns(deps, { ...dnsInput, outputs, planOnly: false });
     const serverHost = ec2Compose ? serverHostOf(outputs) : undefined;
+    const hostEnv = mergeHostSesEnv(await hostSettings(outputs), existingHostSes);
     return {
       ...(identity.accountId === undefined ? {} : { accountId: identity.accountId }),
       renderedFiles,
@@ -2046,7 +2852,7 @@ async function provision(
       dnsRecords: dns.records,
       ...heldRecords(dns),
       ...(serverHost === undefined ? {} : { serverHost }),
-      ...(await hostSettings(outputs)),
+      ...hostEnv,
     };
   }
 
@@ -2060,7 +2866,8 @@ async function provision(
       ? ""
       : await switchApprovalText(plan, { outputs: previous, values, creates });
   const approvalTitle = `Apply AWS ${target.preset} plan for ${plan.app.name} (${target.region})`;
-  const baseDetails = `${planSummary.counts.create} to create, ${planSummary.counts.update} to update, ${planSummary.counts.delete} to delete, ${planSummary.counts.replace} to replace (~$${plan.cost.monthly.amount.toFixed(2)}/mo USD).${dropped?.text ?? ""}${keptBucket.text}${effects.map((text) => ` ${text}`).join("")}${dataTaskText(planSummary.changes)}${releaseTaskText(plan, planSummary)}${fileVersionsText(planSummary)}${databaseTlsText(target)}${await managedValuesText(values, previous, STORE)}${filesText}`;
+  const sesText = sesPending.summary === undefined ? "" : ` ${sesPending.summary}`;
+  const baseDetails = `${planSummary.counts.create} to create, ${planSummary.counts.update} to update, ${planSummary.counts.delete} to delete, ${planSummary.counts.replace} to replace (~$${plan.cost.monthly.amount.toFixed(2)}/mo USD).${dropped?.text ?? ""}${keptBucket.text}${effects.map((text) => ` ${text}`).join("")}${dataTaskText(planSummary.changes)}${releaseTaskText(plan, planSummary)}${fileVersionsText(planSummary)}${databaseTlsText(target)}${await managedValuesText(values, previous, STORE)}${filesText}${sesText}`;
   const approvalDetails =
     autoscale === undefined ? baseDetails : `${baseDetails} ${autoscale.summary}`;
   const decision = await deps.approvals.request({
@@ -2146,7 +2953,7 @@ async function provision(
     }
   }
 
-  const writtenSecretNames = await storeManagedValues(deps, {
+  const baseWrittenSecretNames = await storeManagedValues(deps, {
     ...(gathers || hosts
       ? awsValueStore(deps, { plan, target, connector })
       : {
@@ -2162,6 +2969,17 @@ async function provision(
     hash: planSummary.planHash,
     again,
   });
+
+  const sesCreds = await provisionSesCredentials(deps, {
+    plan,
+    target,
+    connector,
+    outputs: applyResult.outputs,
+    planHash: planSummary.planHash,
+    again,
+    ec2Compose,
+  });
+  const writtenSecretNames = [...new Set([...baseWrittenSecretNames, ...sesCreds.writtenNames])];
 
   await keepProcesses(deps, withRunJobs(plan), true);
   for (const warning of grownEc2DbVolumeTexts(planSummary, applyResult.outputs)) {
@@ -2185,6 +3003,8 @@ async function provision(
         change.address === "aws_instance.app" &&
         (change.action === "create" || change.action === "replace"),
     );
+  const hostEnv = await hostSettings(applyResult.outputs);
+  const mergedHostEnv = mergeHostSesEnv(hostEnv, sesCreds.hostEnvOverrides);
   return {
     ...(identity.accountId === undefined ? {} : { accountId: identity.accountId }),
     renderedFiles,
@@ -2198,6 +3018,6 @@ async function provision(
     ...heldRecords(dns),
     ...(serverHost === undefined ? {} : { serverHost }),
     ...(serverCreated ? { serverCreated: true } : {}),
-    ...(await hostSettings(applyResult.outputs)),
+    ...mergedHostEnv,
   };
 }

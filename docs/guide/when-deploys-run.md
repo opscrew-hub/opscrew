@@ -23,6 +23,12 @@ A push deploys the app when it changes any of these:
 - **The Dockerfile** the app's image is built from, also when it lies outside the app's folder.
 - **The files OpsCrew wrote that the run reads**: the compose file, the proxy's configuration and
   the other files the deploy copies to the server, or the [Portainer](https://www.portainer.io/) stack.
+- **The environment's `plan.yaml` and encrypted [recovery copy](secrets-recovery.md)** on targets
+  that `opscrew values` supports (cloud servers, own servers other than `localhost`, Cloudflare
+  Workers and GitHub Pages), so merging a pull or merge request from `opscrew values set` or
+  `values unset` deploys the changed values once. Workflows for Portainer, own Docker Swarm,
+  hosting accounts, SFTP, previews and `localhost` are unchanged and do not include `plan.yaml`
+  in their push filter.
 - **The workflow file itself.**
 
 An app whose folder is the repository root reads nearly everything, so its deploy runs on any
@@ -125,14 +131,16 @@ What the image reads:
   than letters, digits, `_`, `.` and ranges, or a control character in a pattern, or one with
   more rules than a GitHub step holds (21,000 characters).
 
-What the deploy reads: the paths under [The paths a deploy reads](#the-paths-a-deploy-reads) other
-than the app's folder (the Dockerfile, `app.sharedPaths`, the files OpsCrew wrote that the run
-reads, the workflow file) and the encrypted [recovery copy](secrets-recovery.md) of your secrets.
+What triggers a deploy besides the image: the paths under [The paths a deploy reads](#the-paths-a-deploy-reads)
+other than the app's folder (the Dockerfile, `app.sharedPaths`, the files OpsCrew wrote that the
+run reads, the workflow file), the environment's `plan.yaml` on supported server targets, and the
+encrypted [recovery copy](secrets-recovery.md) of your secrets.
 
 A run deploys in full in each of these cases, and the check job's log says which in a line
 starting with `This run deploys:`:
 
-- A changed file is one the image reads, or one the deploy reads.
+- A changed file is read by the image, or triggers a deploy (runtime, workflow, plan, or recovery
+  copy).
 - The registry has no `opscrew-<env>` label yet, the label's provenance names no single commit, or
   the job can't read the registry.
 - Git can't fetch the running commit: the repository no longer has it (after a force-push), or Git
