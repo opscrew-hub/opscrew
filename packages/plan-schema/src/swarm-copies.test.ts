@@ -116,8 +116,13 @@ describe("what keeps an app to one copy (FR-11302)", () => {
       "gameServer",
     ],
     [
-      "public ports",
+      "public ports (default host mode)",
       { app: { replicas: 2, publicPorts: [{}] }, deploy: recreate },
+      "app.publicPorts",
+    ],
+    [
+      "public ports (explicit host mode)",
+      { app: { replicas: 2, publicPorts: [{ publishMode: "host" }] } },
       "app.publicPorts",
     ],
   ])("%s: one message, naming it and what to do", (_name, part, named) => {
@@ -126,6 +131,35 @@ describe("what keeps an app to one copy (FR-11302)", () => {
     expect(found[0]).toMatch(/^can't be more than 1: .*remove app\.replicas$/);
     expect(found[0]).toContain(named);
     expect(messages({ ...BASE, ...part, app: { ...part.app, replicas: 1 } })).toEqual([]);
+  });
+
+  it("allows app.replicas > 1 on Swarm when every app.publicPorts entry uses publishMode: ingress (FR-11321)", async () => {
+    const plan = await fixture();
+    const target = { ...OWN, swarm: true };
+    expect(
+      issuesOf(
+        on(plan, target, {
+          replicas: 3,
+          publicPorts: [{ port: 9000, protocol: "tcp", publishMode: "ingress" }],
+        }),
+      ),
+    ).toEqual([]);
+    // Mixing an ingress port with a host (or omitted) port still refuses replicas > 1.
+    expect(
+      issuesOf(
+        on(plan, target, {
+          replicas: 2,
+          publicPorts: [
+            { port: 9000, protocol: "tcp", publishMode: "ingress" },
+            { port: 9001, protocol: "tcp" },
+          ],
+        }),
+      ),
+    ).toEqual([
+      expect.stringContaining(
+        'app.replicas can\'t be more than 1: the app opens public ports in "host" mode',
+      ),
+    ]);
   });
 
   it("is not a companion: every copy reaches it over the Swarm's network", async () => {

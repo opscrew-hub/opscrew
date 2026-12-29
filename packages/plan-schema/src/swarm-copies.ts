@@ -12,7 +12,9 @@ export interface SwarmCopiesPlanFields {
     readonly replicas?: number | undefined;
     readonly single?: true | undefined;
     readonly healthCheck?: unknown;
-    readonly publicPorts?: readonly unknown[] | undefined;
+    readonly publicPorts?:
+      | readonly { readonly publishMode?: "host" | "ingress" | undefined }[]
+      | undefined;
   };
   readonly target: {
     readonly provider: string;
@@ -73,8 +75,10 @@ export function checkSwarmCopies(plan: SwarmCopiesPlanFields, ctx: z.RefinementC
       "the app has no web process (app.healthCheck), so there are no requests to spread over copies",
     ],
     [
-      plan.gameServer === undefined && (plan.app.publicPorts ?? []).length > 0,
-      "the app opens public ports of its own (app.publicPorts), and two copies can't open the same port on one node",
+      plan.gameServer === undefined &&
+        (plan.app.publicPorts ?? []).some((entry) => (entry.publishMode ?? "host") === "host"),
+      'the app opens public ports in "host" mode (app.publicPorts), and two copies can\'t bind the same host port on one node',
+      'set publishMode to "ingress" on every app.publicPorts entry (if real client source IPs are not needed)',
     ],
   ];
   const present = blockers.filter(([applies]) => applies);

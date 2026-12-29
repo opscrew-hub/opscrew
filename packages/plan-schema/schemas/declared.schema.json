@@ -130,6 +130,11 @@
                 "minLength": 1,
                 "maxLength": 120,
                 "pattern": "^[^\\r\\n\\0]+$"
+              },
+              "publishMode": {
+                "description": "Docker Swarm publish mode (\"host\" binds directly on dataNodeId and preserves real client source IPs; \"ingress\" uses Swarm's routing mesh). Accepted only on Swarm targets; defaults to \"host\" on Swarm.",
+                "type": "string",
+                "enum": ["host", "ingress"]
               }
             },
             "required": ["port", "protocol"],
@@ -1803,6 +1808,11 @@
                   "minLength": 1,
                   "maxLength": 120,
                   "pattern": "^[^\\r\\n\\0]+$"
+                },
+                "publishMode": {
+                  "description": "Docker Swarm publish mode (\"host\" binds directly on dataNodeId and preserves real client source IPs; \"ingress\" uses Swarm's routing mesh). Accepted only on Swarm targets; defaults to \"host\" on Swarm.",
+                  "type": "string",
+                  "enum": ["host", "ingress"]
                 }
               },
               "required": ["port", "protocol"],
