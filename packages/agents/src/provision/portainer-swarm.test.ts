@@ -516,4 +516,29 @@ describe("the app's stacks in a Swarm Portainer (FR-7513, FR-7514)", () => {
       }),
     ).rejects.toThrow(/already runs in your existing Portainer/i);
   });
+
+  it("prepares Portainer Swarm stacks with target.edge: nginx and openlitespeed (T11314)", async () => {
+    for (const edge of ["nginx", "openlitespeed"] as const) {
+      const base = swarmPlan();
+      if (base.target.provider !== "portainer") throw new Error("expected portainer target");
+      const plan: DeployPlan = {
+        ...base,
+        target: { ...base.target, edge },
+      };
+      const { stacks, fake } = await prepared(plan, { dataNodeId: NODE_ID });
+      const result = await stacks.step({ tunnel_token: TUNNEL_TOKEN }, { planOnly: false });
+      expect(result.applied, edge).toBe(true);
+      const { stack, configs } = portainerSwarmStack(plan, {}, NODE_ID);
+      expect(stack.content, edge).toContain(`  ${edge}:`);
+      expect(stack.content, edge).not.toContain("\n  caddy:\n");
+      const appChange = result.plan.changes.find((change) => change.id === "app-stack");
+      expect(appChange?.params.stackSha256, edge).toBe(sha256Hex(stack.content));
+      if (edge === "nginx") {
+        expect(configs.some((c) => c.name.includes("nginx_conf"))).toBe(true);
+      } else {
+        expect(configs.some((c) => c.name.includes("ols_httpd"))).toBe(true);
+      }
+      expect(fake.swarmIds.get(`opscrew-${plan.app.name}`)).toBe(SWARM_ID);
+    }
+  });
 });

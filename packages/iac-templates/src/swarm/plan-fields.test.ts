@@ -71,7 +71,7 @@ const under = (at: string, names: string) => names.split(" ").map((name) => `${a
 
 /** `renderSwarmStack` reads it, proven below. */
 const RENDERED = [
-  ...under("app", "name port healthPath single replicas releaseCommand dependsOn capAdd"),
+  ...under("app", "name port healthPath single replicas releaseCommand dependsOn capAdd maxBodyMb"),
   "app.memoryMb",
   ...under("app.healthCheck", "kind command startPeriodSeconds"),
   ...under("app.env[]", "name buildArg buildSecret"),
@@ -92,7 +92,7 @@ const RENDERED = [
   "companions[].healthCheck.startPeriodSeconds",
   ...under("dns", "domain www"),
   "security.basicAuth.realm",
-  ...under("target", "provider swarm overlayEncrypted access caddyMemoryMb web.mode web.port"),
+  ...under("target", "provider swarm overlayEncrypted access edge caddyMemoryMb web.mode web.port"),
   "environment.name",
 ];
 
@@ -115,7 +115,6 @@ const REFUSED = [
   "gameServer.runtime",
   "gameServer.linuxgsm.**",
   "gameServer.agent.**",
-  "target.edge",
 ];
 
 /** Refused by the plan's schema on a Swarm, or without a meaning once {@link REFUSED} is out. */
@@ -132,8 +131,6 @@ const REFUSED_BY_SCHEMA = [
   "services[].server",
   "services[].replica.**",
   ...under("services[].variables", "replicaUrl replicaHost replicaPort"),
-  // nginx's alone (`target.edge`): Caddy has no limit.
-  "app.maxBodyMb",
 ];
 
 /** The app's image, its Dockerfile and the workflow that builds and checks it, as on any target. */
@@ -334,6 +331,12 @@ describe("the fields of a plan on a Docker Swarm (#670)", () => {
       }),
     );
     render(portainer());
+    render(
+      own({
+        target: { ...OWN, edge: "nginx" },
+        app: { ...base.app, maxBodyMb: 20 },
+      }),
+    );
     const { port: _port, healthPath: _path, ...app } = base.app;
     render(
       own({
@@ -413,7 +416,7 @@ describe("the fields of a plan on a Docker Swarm (#670)", () => {
     }
   });
 
-  it("allows storage.objectStorage and cicd.deployTags on Own Swarm while keeping non-Caddy edge refused (T11311)", () => {
+  it("allows storage.objectStorage, cicd.deployTags, and non-Caddy edge servers on Swarm (T11311, T11314)", () => {
     const allowed: Record<string, unknown>[] = [
       { storage: { objectStorage: { provider: "r2", bucket: "shop-files" } } },
       { cicd: { ...own().cicd, deployTags: { enabled: true } } },
@@ -422,8 +425,12 @@ describe("the fields of a plan on a Docker Swarm (#670)", () => {
       expect(refusal({ ...own(), ...more } as DeployPlan)).toBe("");
       expect(refusal({ ...portainer(), ...more } as DeployPlan)).toBe("");
     }
-    const nginx = { ...own(), target: { ...OWN, edge: "nginx" } } as DeployPlan;
-    expect(refusal(nginx)).toMatch(/the web server nginx \(target\.edge\) in front of the app/);
+    for (const edge of ["nginx", "openlitespeed"] as const) {
+      expect(refusal({ ...own(), target: { ...OWN, edge } } as DeployPlan)).toBe("");
+      expect(
+        refusal({ ...portainer(), target: { ...portainer().target, edge } } as DeployPlan),
+      ).toBe("");
+    }
   });
 
   it("allows environment.previews on Own Swarm and refuses it on Portainer Swarm explaining why and what to use instead (T11312)", () => {

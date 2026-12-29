@@ -87,11 +87,5 @@ export function ignoredByStack(plan: DeployPlan): SwarmRefusal[] {
   if (previewsRefusal !== undefined) {
     found.push(previewsRefusal);
   }
-  if ("edge" in plan.target && plan.target.edge !== undefined && plan.target.edge !== "caddy") {
-    found.push({
-      problem: `the web server ${plan.target.edge} (target.edge) in front of the app, where a Swarm stack always has Caddy`,
-      fix: `set target.edge to caddy in ${file}`,
-    });
-  }
   return found;
 }

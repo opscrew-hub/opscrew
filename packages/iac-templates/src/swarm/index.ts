@@ -16,6 +16,17 @@ export {
   swarmAddonStackName,
 } from "./addons";
 export {
+  type RenderedSwarmEdge,
+  renderSwarmCertbotService,
+  renderSwarmNginxEdge,
+  renderSwarmOpenLiteSpeedEdge,
+  SWARM_CERTBOT_VOLUMES,
+  SWARM_EDGE_AUTH_DIR,
+  SWARM_EDGE_TLS_DIR,
+  SWARM_EDGE_VERSION_DIR,
+  swarmEdgeProxy,
+} from "./edge";
+export {
   SWARM_NEW_COMPANION,
   SWARM_RELEASE_SERVICE,
   SWARM_RUN_VARIABLE,

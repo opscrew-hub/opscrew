@@ -350,6 +350,11 @@ async function assembleOwnSwarmValues(
   if (basicAuthEntry !== undefined) {
     opscrew[PORTAINER_STACK_VARIABLES.basicAuth] = basicAuthEntry;
   }
+  const originTlsBundle = deps.env[PORTAINER_STACK_VARIABLES.originTls]?.trim();
+  if (originTlsBundle) {
+    deps.redactor.addLiteral(originTlsBundle, PORTAINER_STACK_VARIABLES.originTls);
+    opscrew[PORTAINER_STACK_VARIABLES.originTls] = originTlsBundle;
+  }
   return {
     app: environment.values.app,
     appNames: plan.app.env.map((e) => e.name),
@@ -647,7 +652,14 @@ export async function provisionOwnSwarm(
     deps.reporter.warn(warning);
   }
 
-  const runtimeCtx = requirements?.contactEmail ? { acmeEmail: requirements.contactEmail } : {};
+  const hasOriginTlsEnv = Boolean(deps.env[PORTAINER_STACK_VARIABLES.originTls]?.trim());
+  const edgeKind = "edge" in plan.target ? plan.target.edge : "caddy";
+  const runtimeCtx = {
+    ...(requirements?.contactEmail ? { acmeEmail: requirements.contactEmail } : {}),
+    ...(hasOriginTlsEnv && edgeKind !== "caddy" && plan.dns.domain !== undefined
+      ? { originTls: { hostnames: [plan.dns.domain] } }
+      : {}),
+  };
   // Read from a stack of OpsCrew's own only; the plan below refuses another's of the same name.
   const stackName = swarmStackName(plan.app.name);
   const runs = resolved.pinned && facts.stacks.some(({ name }) => name === stackName);
