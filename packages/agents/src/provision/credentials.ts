@@ -16,7 +16,13 @@ import {
   tunnelMode,
   usesTunnel,
 } from "@opscrew/iac-templates";
-import { type DeployPlan, snapshotOffsiteOf } from "@opscrew/plan-schema";
+import {
+  cloudflareAccessAdminPortsOf,
+  type DeployPlan,
+  hasPublicAdminPorts,
+  publicAdminPortsOf,
+  snapshotOffsiteOf,
+} from "@opscrew/plan-schema";
 import type { PhaseDeps } from "../context";
 import { cloudflareTokenHint } from "../domain/common";
 import { UPDATER_RECORD_COMMENT } from "../home/records";
@@ -377,7 +383,8 @@ export async function setupCloudflare(
   options: { foreignRecords?: "stop" | "report"; accountId?: string } = {},
 ): Promise<CloudflareSetup | undefined> {
   const previews = plan.environment?.previews;
-  const domain = previews?.domain ?? plan.dns.domain;
+  const domain =
+    previews?.domain ?? plan.dns.domain ?? (hasPublicAdminPorts(plan) ? plan.dns.zone : undefined);
   if (plan.dns.provider !== "cloudflare" || domain === undefined) return undefined;
   const portainer = portainerCloudflare(plan);
   // In the user's Portainer only a tunnel, the stack Caddy's origin TLS or an R2 bucket, the app's
@@ -397,7 +404,8 @@ export async function setupCloudflare(
   /** A Cloudflare Tunnel is part of the plan, so the token needs the tunnel permissions. */
   const tunnels =
     usesTunnel(plan) || (portainer !== undefined && (portainer.appTunnel || portainer.webhook));
-  const appAccess = plan.security.cloudflareAccess !== undefined;
+  const appAccess =
+    plan.security.cloudflareAccess !== undefined || cloudflareAccessAdminPortsOf(plan).length > 0;
   const connector = cloudflareConnector(deps);
   const requirement = connector.credentials;
   const api: CloudflareApi | null =
@@ -429,12 +437,15 @@ export async function setupCloudflare(
     const appHosts =
       previews !== undefined
         ? [`*.${domain}`]
-        : plan.dns.www
-          ? [domain, `www.${domain}`]
-          : [domain];
+        : plan.dns.domain === undefined
+          ? []
+          : plan.dns.www
+            ? [plan.dns.domain, `www.${plan.dns.domain}`]
+            : [plan.dns.domain];
+    const adminPageHosts = publicAdminPortsOf(plan).map((page) => page.public.hostname);
     const hosts =
       portainer === undefined
-        ? [...appHosts, ...tunnelHosts(plan, zone.name)]
+        ? [...appHosts, ...adminPageHosts, ...tunnelHosts(plan, zone.name)]
         : [
             ...(portainer.appTunnel ? appHosts : []),
             ...(portainer.webhook

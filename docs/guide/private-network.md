@@ -88,8 +88,11 @@ page only when you [open it to that device](#an-apps-own-admin-page).
 ## An app's own admin page
 
 Some apps and games have a page for their admins on a port of its own, such as 7 Days to Die's
-dashboard. OpsCrew can open such a page to the devices you choose, and to nobody else. Whoever gets
-into the page controls the app or the game, so OpsCrew never opens it to the internet.
+dashboard. By default OpsCrew opens such a page only to the devices you choose over the private
+network, and to nobody else. When you explicitly ask to make a page public, OpsCrew puts it behind
+HTTPS on a hostname of its own with either Cloudflare Access or an IP allowlist — never plain HTTP,
+never a bare IP, never open to everyone, and never HTTP Basic Auth — while keeping the page's own
+port closed to the internet.
 
 **1. List the page** in `opscrew/plan.yaml`, with a name of your choice and the TCP port the page
 listens on:
@@ -100,12 +103,51 @@ adminPorts:
   - { name: mail-admin, port: 8025, companion: mailer } # a companion container's page
 ```
 
-Listing a page opens nothing. `opscrew design` keeps it and says who may open it. OpsCrew refuses a
-port that is public too, a port the server needs itself (22, 80 and 443), a game's console (RCON or
-Telnet), and a name a service has. A page needs a server OpsCrew created or
+Listing a page without `public` opens nothing. `opscrew design` keeps it and says who may open it.
+OpsCrew refuses a port that is public too, a port the server needs itself (22, 80 and 443), a
+game's console (RCON or Telnet), and a name a service has. A page needs a server OpsCrew created or
 [one you already have](own-server.md), without Docker Swarm. For a page in the app's own container,
 also set `deploy.strategy` to `recreate` in the same file: two copies can't hold the page's port at
 once, so each deploy stops the old version before it starts the new one.
+
+### Making an admin page public (HTTPS + gate)
+
+If you want to reach an admin page from a browser without turning on the WireGuard tunnel, add
+`public` to its entry in `adminPorts`:
+
+```yaml
+adminPorts:
+  - name: dashboard
+    port: 8080
+    public:
+      hostname: admin.example.com
+      cloudflareAccess:
+        allowedEmails: [you@example.com]
+  # Or restrict by IPv4/IPv6 CIDR allowlist (wildcard /0 ranges are refused):
+  - name: mail-admin
+    port: 8025
+    companion: mailer
+    public:
+      hostname: mail-admin.example.com
+      allowedCidrs: [203.0.113.10/32, 2001:db8::/32]
+```
+
+- **The floor (nothing weaker):** a public admin page requires a domain in the plan (`dns.domain`
+  or, for a game without a website, `dns.zone`), HTTPS on its own hostname distinct from the app's
+  domain and other add-ons, and **either** `cloudflareAccess` (one-time PIN for listed emails,
+  requiring Cloudflare proxying with `security.httpAllowedFrom: edge` or a Cloudflare Tunnel so
+  nobody can bypass Access by calling the server IP directly) **or** `allowedCidrs` (specific
+  IPv4/IPv6 CIDR ranges; wildcard `0.0.0.0/0` and `::/0` are refused). HTTP Basic Auth is not
+  accepted here because admin pages may use the `Authorization` header for their own login.
+- **Port stays closed around the edge:** the page's own TCP port (such as `8080`) is never opened
+  in the server's cloud firewall or public `ufw` rules. For a Docker app or companion, the container
+  joins OpsCrew's internal `opscrew-edge` network with an app-scoped alias and no published host
+  port. For a native LinuxGSM game, OpsCrew installs its edge proxy on the game host and allows
+  only the private `opscrew-edge` Docker bridge subnet (never the internet) to reach that TCP port
+  in `ufw`.
+- **Design and approvals:** `opscrew design` and every provisioning approval name the page as an
+  admin page, its HTTPS hostname, its gate, and that its login is the app's own, not one from
+  OpsCrew.
 
 **2. Set the page's admin password.** OpsCrew makes no login for a page: you sign in with the app's
 own. For the games OpsCrew knows, the guide says

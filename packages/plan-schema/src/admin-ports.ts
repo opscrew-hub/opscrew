@@ -1,12 +1,16 @@
 /**
  * `adminPorts` (feature 120): pages for the admins of an app, a companion or a game, each on a TCP
- * port of its own. A page is open to nobody until `opscrew vpn grant <device> <name>` lets one
- * device of the app's private network reach it.
+ * port of its own. By default a page is open to nobody until `opscrew vpn grant <device> <name>`
+ * lets one device of the app's private network reach it. With `public` (wave 2, FR-12008), a page
+ * is served publicly over HTTPS on its own hostname behind either Cloudflare Access or an explicit
+ * IP CIDR allowlist — never plain HTTP, never a bare IP, never open to everyone, and never HTTP
+ * Basic Auth — while the page's own port stays closed to the internet (FR-12009).
  */
 import { z } from "zod";
 import { type CompanionService, companionsOf } from "./companions";
 import { ComponentNameSchema } from "./components";
-import { onOneServer, PortSchema } from "./enums";
+import { SHARED_HEADER_EDGE_IDS } from "./edges";
+import { FqdnSchema, onOneServer, PortSchema } from "./enums";
 import { type GameServerSettings, type LinuxGsmPort, linuxGsmOf } from "./game-server";
 import { linuxGsmRconGame } from "./linuxgsm-rcon";
 import { targetName } from "./placement";
@@ -15,7 +19,81 @@ import { allPublicPortsOf, type PublicPort, type SharedPort } from "./public-por
 /** The most pages a plan may list. */
 const MAX_ADMIN_PORTS = 16;
 
-/** One admin page (`adminPorts[]`, FR-12001). */
+/** The most CIDR ranges one public admin page may allowlist. */
+const MAX_ADMIN_PORT_CIDRS = 64;
+
+/**
+ * Cloudflare Access gate for a public admin page (`adminPorts[].public.cloudflareAccess`):
+ * one-time PIN login for the listed email addresses.
+ */
+export const AdminPortCloudflareAccessSchema = z.strictObject({
+  allowedEmails: z
+    .array(z.email())
+    .min(1, { message: "must list at least one email address for Cloudflare Access" }),
+});
+export type AdminPortCloudflareAccess = z.output<typeof AdminPortCloudflareAccessSchema>;
+
+/** True when a CIDR covers every IPv4 or IPv6 address (`0.0.0.0/0`, `::/0`, or any `/0`). */
+function isWildcardCidr(cidr: string): boolean {
+  return cidr.endsWith("/0");
+}
+
+/**
+ * Public HTTPS access to an admin page (`adminPorts[].public`, FR-12008):
+ * requires its own HTTPS hostname and exactly one gate — either Cloudflare Access or a non-wildcard
+ * IP CIDR allowlist (never plain HTTP, never bare IP, never open to everyone, never HTTP Basic Auth).
+ */
+export const AdminPortPublicSchema = z
+  .strictObject({
+    hostname: FqdnSchema.describe(
+      "The page's own HTTPS hostname (such as admin.example.com); never a bare IP or plain HTTP.",
+    ),
+    cloudflareAccess: AdminPortCloudflareAccessSchema.optional().describe(
+      "Cloudflare Access one-time PIN gate in front of the page's hostname.",
+    ),
+    allowedCidrs: z
+      .array(z.union([z.cidrv4(), z.cidrv6()]))
+      .min(1, { message: "must list at least one IPv4 or IPv6 CIDR range" })
+      .max(MAX_ADMIN_PORT_CIDRS, {
+        message: `supports at most ${MAX_ADMIN_PORT_CIDRS} CIDR ranges per page`,
+      })
+      .optional()
+      .describe(
+        "IPv4/IPv6 CIDR ranges allowed to reach the page over HTTPS; wildcard /0 ranges are refused.",
+      ),
+  })
+  .superRefine((pub, ctx) => {
+    const hasAccess = pub.cloudflareAccess !== undefined;
+    const hasCidrs = pub.allowedCidrs !== undefined;
+    if (!hasAccess && !hasCidrs) {
+      ctx.addIssue({
+        code: "custom",
+        path: [],
+        message:
+          "must set either cloudflareAccess or allowedCidrs: a public admin page requires HTTPS on its own hostname and a gate in front, never open to everyone",
+      });
+    } else if (hasAccess && hasCidrs) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["allowedCidrs"],
+        message: "choose either cloudflareAccess or allowedCidrs for a public admin page, not both",
+      });
+    }
+    if (pub.allowedCidrs !== undefined) {
+      for (const [index, cidr] of pub.allowedCidrs.entries()) {
+        if (isWildcardCidr(cidr)) {
+          ctx.addIssue({
+            code: "custom",
+            path: ["allowedCidrs", index],
+            message: `${cidr} opens the admin page to the whole internet; list only the specific IPv4 or IPv6 CIDR ranges that should reach it`,
+          });
+        }
+      }
+    }
+  });
+export type AdminPortPublic = z.output<typeof AdminPortPublicSchema>;
+
+/** One admin page (`adminPorts[]`, FR-12001, FR-12008). */
 export const AdminPortSchema = z.strictObject({
   name: ComponentNameSchema.describe(
     "The page's name, for opscrew vpn grant; no service or other page has it.",
@@ -24,8 +102,14 @@ export const AdminPortSchema = z.strictObject({
   companion: ComponentNameSchema.optional().describe(
     "The companion whose page it is; absent for the app's or the game's own.",
   ),
+  public: AdminPortPublicSchema.optional().describe(
+    "Serve the page publicly over HTTPS on its own hostname behind Cloudflare Access or an IP allowlist (FR-12008); absent means private network only.",
+  ),
 });
 export type AdminPort = z.output<typeof AdminPortSchema>;
+
+/** An admin page configured for public HTTPS access (FR-12008). */
+export type PublicAdminPort = AdminPort & { readonly public: AdminPortPublic };
 
 /** The plan's admin pages (`adminPorts`, FR-12001). */
 export const AdminPortsSchema = z
@@ -39,6 +123,35 @@ export function adminPortsOf(plan: {
   readonly adminPorts?: readonly AdminPort[] | undefined;
 }): readonly AdminPort[] {
   return plan.adminPorts ?? [];
+}
+
+/** The plan's public admin pages (`adminPorts[].public`, FR-12008); empty when none are public. */
+export function publicAdminPortsOf(plan: {
+  readonly adminPorts?: readonly AdminPort[] | undefined;
+}): readonly PublicAdminPort[] {
+  return adminPortsOf(plan).filter((page): page is PublicAdminPort => page.public !== undefined);
+}
+
+/** True when the plan serves at least one admin page publicly over HTTPS (FR-12008). */
+export function hasPublicAdminPorts(plan: {
+  readonly adminPorts?: readonly AdminPort[] | undefined;
+}): boolean {
+  return publicAdminPortsOf(plan).length > 0;
+}
+
+/** Public admin pages gated by Cloudflare Access (`adminPorts[].public.cloudflareAccess`). */
+export function cloudflareAccessAdminPortsOf(plan: {
+  readonly adminPorts?: readonly AdminPort[] | undefined;
+}): readonly (PublicAdminPort & {
+  readonly public: AdminPortPublic & { readonly cloudflareAccess: AdminPortCloudflareAccess };
+})[] {
+  return publicAdminPortsOf(plan).filter(
+    (
+      page,
+    ): page is PublicAdminPort & {
+      readonly public: AdminPortPublic & { readonly cloudflareAccess: AdminPortCloudflareAccess };
+    } => page.public.cloudflareAccess !== undefined,
+  );
 }
 
 /** True when `page` is a native game's own: the game listens on the host itself, not in Docker. */
@@ -61,16 +174,58 @@ interface AdminPortsPlanFields {
   readonly services: readonly { readonly name: string }[];
   readonly target: {
     readonly provider: string;
+    readonly access?: string | undefined;
     readonly swarm?: boolean | undefined;
     readonly sharedPorts?: readonly SharedPort[] | undefined;
   };
+  readonly dns: {
+    readonly provider: string;
+    readonly edge?: string | undefined;
+    readonly domain?: string | undefined;
+    readonly zone?: string | undefined;
+    readonly proxied: boolean;
+  };
+  readonly security: {
+    readonly httpAllowedFrom?: string | undefined;
+  };
+  readonly environment?: { readonly previews?: unknown } | undefined;
   readonly deploy: { readonly strategy: string };
   readonly gameServer?: GameServerSettings | undefined;
   readonly gitea?:
     | {
         readonly enabled: boolean;
+        readonly hostname: string;
         readonly ssh?: { readonly enabled: boolean; readonly port: number } | undefined;
       }
+    | undefined;
+  readonly headscale?:
+    | {
+        readonly enabled: boolean;
+        readonly hostname: string;
+      }
+    | undefined;
+  readonly portainer?:
+    | {
+        readonly enabled: boolean;
+        readonly access?: string | undefined;
+        readonly hostname?: string | undefined;
+      }
+    | undefined;
+  readonly observability?:
+    | {
+        readonly beszel?:
+          | {
+              readonly access?: string | undefined;
+              readonly hostname?: string | undefined;
+            }
+          | undefined;
+      }
+    | undefined;
+  readonly servers?:
+    | readonly {
+        readonly name: string;
+        readonly storage?: { readonly hostname: string } | undefined;
+      }[]
     | undefined;
 }
 
@@ -186,8 +341,39 @@ export function checkAdminPorts(plan: AdminPortsPlanFields, ctx: z.RefinementCtx
   const services = new Set(plan.services.map(({ name }) => name));
   const names = new Set<string>();
   const ports = new Map<number, string>();
+  const publicHosts = new Map<string, string>();
+  let httpAllowedFromReported = false;
+  const usesServerTunnel = plan.target.provider === "own" && plan.target.access === "tunnel";
+  const otherHostnames: { field: string; hostname: string }[] = [
+    ...(plan.gitea?.enabled === true
+      ? [{ field: "gitea.hostname", hostname: plan.gitea.hostname }]
+      : []),
+    ...(plan.headscale?.enabled === true
+      ? [{ field: "headscale.hostname", hostname: plan.headscale.hostname }]
+      : []),
+    ...(plan.portainer?.enabled === true &&
+    plan.portainer.access === "subdomain" &&
+    plan.portainer.hostname !== undefined
+      ? [{ field: "portainer.hostname", hostname: plan.portainer.hostname }]
+      : []),
+    ...(plan.observability?.beszel?.access === "subdomain" &&
+    plan.observability.beszel.hostname !== undefined
+      ? [
+          {
+            field: "observability.beszel.hostname",
+            hostname: plan.observability.beszel.hostname,
+          },
+        ]
+      : []),
+    ...(plan.servers ?? []).flatMap((server) =>
+      server.storage === undefined
+        ? []
+        : [{ field: `servers.${server.name}.storage.hostname`, hostname: server.storage.hostname }],
+    ),
+  ];
+
   for (const [index, page] of pages.entries()) {
-    const at = (field: string) => ["adminPorts", index, field];
+    const at = (field: string, ...rest: string[]) => ["adminPorts", index, field, ...rest];
     if (services.has(page.name)) {
       issue(at("name"), `"${page.name}" is the name of a service; give the page another name`);
     } else if (names.has(page.name)) {
@@ -211,6 +397,106 @@ export function checkAdminPorts(plan: AdminPortsPlanFields, ctx: z.RefinementCtx
         : `${page.port}/tcp is already the port of the page ${other}; two pages can't share a port on the server`;
     if (problem !== undefined) issue(at("port"), problem);
     ports.set(page.port, page.name);
+
+    const pub = page.public;
+    if (pub !== undefined) {
+      if (plan.environment?.previews !== undefined) {
+        issue(
+          at("public"),
+          "is refused in a preview environment: a public admin page runs on a persistent server; remove public",
+        );
+      }
+      const { dns } = plan;
+      if (dns.domain === undefined && dns.zone === undefined) {
+        issue(
+          at("public"),
+          "requires a domain (dns.domain or dns.zone): an admin page cannot be public without a domain for HTTPS; set a domain or remove public",
+        );
+      }
+      if (FqdnSchema.safeParse(pub.hostname).success) {
+        if (
+          dns.domain !== undefined &&
+          (pub.hostname === dns.domain || pub.hostname === `www.${dns.domain}`)
+        ) {
+          issue(
+            at("public", "hostname"),
+            `must differ from the app's domain (${dns.domain}) and its www. alias`,
+          );
+        }
+        const takenBy = publicHosts.get(pub.hostname);
+        if (takenBy !== undefined) {
+          issue(
+            at("public", "hostname"),
+            `is already used by the admin page ${takenBy}; give each public admin page its own hostname`,
+          );
+        }
+        publicHosts.set(pub.hostname, page.name);
+        for (const clash of otherHostnames) {
+          if (pub.hostname === clash.hostname) {
+            issue(at("public", "hostname"), `must differ from ${clash.field} (${clash.hostname})`);
+          }
+        }
+        if (dns.provider === "cloudflare" && dns.zone !== undefined) {
+          if (pub.hostname !== dns.zone && !pub.hostname.endsWith(`.${dns.zone}`)) {
+            issue(
+              at("public", "hostname"),
+              `must be inside ${dns.zone}, the app's Cloudflare zone`,
+            );
+          } else if (pub.cloudflareAccess !== undefined || dns.proxied) {
+            const labels = pub.hostname.endsWith(`.${dns.zone}`)
+              ? pub.hostname.slice(0, -(dns.zone.length + 1)).split(".")
+              : [];
+            if (labels.length >= 2) {
+              issue(
+                at("public", "hostname"),
+                `must be one level below ${dns.zone}: Cloudflare's free certificate covers only ${dns.zone} and *.${dns.zone}, so ${pub.hostname} would fail HTTPS at Cloudflare's edge; use a name such as ${labels.join("-")}.${dns.zone}`,
+              );
+            }
+          }
+        }
+      }
+      if (pub.cloudflareAccess !== undefined) {
+        const proxiedOnCloudflare =
+          dns.provider === "cloudflare" &&
+          dns.edge === undefined &&
+          (dns.proxied || usesServerTunnel);
+        if (!proxiedOnCloudflare) {
+          issue(
+            at("public", "cloudflareAccess"),
+            'requires a domain served through Cloudflare\'s proxy or tunnel (dns.provider "cloudflare" with dns.proxied true and no dns.edge); enable Cloudflare proxying or use allowedCidrs instead',
+          );
+        } else if (
+          !usesServerTunnel &&
+          plan.security.httpAllowedFrom === "any" &&
+          !httpAllowedFromReported
+        ) {
+          httpAllowedFromReported = true;
+          issue(
+            ["security", "httpAllowedFrom"],
+            'must be "edge" (or use a Cloudflare Tunnel) when a public admin page uses cloudflareAccess: "any" allows direct requests to the server IP that bypass Cloudflare Access',
+          );
+        }
+      }
+      if (pub.allowedCidrs !== undefined) {
+        if (usesServerTunnel) {
+          issue(
+            at("public", "allowedCidrs"),
+            'cannot be used in Cloudflare Tunnel mode (target.access "tunnel"): traffic reaches the proxy on loopback from the tunnel connector; use cloudflareAccess instead',
+          );
+        } else {
+          const activeDynamicEdge =
+            dns.edge !== undefined
+              ? (SHARED_HEADER_EDGE_IDS as readonly string[]).includes(dns.edge)
+              : dns.proxied && (SHARED_HEADER_EDGE_IDS as readonly string[]).includes(dns.provider);
+          if (activeDynamicEdge) {
+            issue(
+              at("public", "allowedCidrs"),
+              `cannot be used behind ${dns.edge ?? dns.provider}'s dynamic-IP proxy: use direct DNS (dns.proxied false) or Cloudflare (with cloudflareAccess or allowedCidrs)`,
+            );
+          }
+        }
+      }
+    }
   }
 
   // D4: a page of the app's own container holds its port on the server.

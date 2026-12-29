@@ -88,6 +88,7 @@ import { checkLeftOut, requireCheckSettingsPlace, requireUptimeSettings } from "
 import { planProvisionUptime, provisionUptime } from "../check/uptime";
 import { cloudOfPlan } from "../clouds";
 import type { PhaseDeps } from "../context";
+import { adminPageApprovalNotes } from "../design/admin-pages";
 import { requireCronInImage } from "../design/cloud-processes";
 import { setupFeeOf } from "../design/cost";
 import { serverOf } from "../design/idle-processes";
@@ -2160,6 +2161,7 @@ async function provisionFlow(
       : loadBalancerApprovalNote(lbStage, lbCert, lbProbeCidr, previousLb, plan.target.provider);
   const publicPortWarnings = previews ? [] : publicPortsWarnings(plan);
   for (const warning of publicPortWarnings) deps.reporter.warn(warning);
+  const adminPageNotes = previews ? [] : adminPageApprovalNotes(plan);
   const approvalNotes = [
     ...(extras.approvalNotes ?? []),
     ...(lbStageNote === undefined ? [] : [lbStageNote]),
@@ -2167,6 +2169,7 @@ async function provisionFlow(
     ...restarts,
     ...replicas.lines,
     ...publicPortWarnings,
+    ...adminPageNotes,
   ];
   const warnings = previews ? [] : tlsWarnings(plan, cloudflare, shared?.main?.plan, deps.clock);
   for (const warning of warnings) deps.reporter.warn(warning);

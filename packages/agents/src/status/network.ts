@@ -4,7 +4,7 @@
  * handshake, the grants, whether public SSH is open, and each port that should be published on a
  * private address and is not.
  */
-import { plural } from "@opscrew/core";
+import { listText, plural } from "@opscrew/core";
 import { APP_KAMAL_PROXY_SERVICE, serviceSpec } from "@opscrew/iac-templates";
 import {
   type AdminPort,
@@ -140,6 +140,15 @@ export function networkStatusLines(
     lines.push("  Access to databases and caches: none");
   }
   for (const page of adminPortsOf(plan)) {
+    if (page.public !== undefined) {
+      const gate =
+        page.public.cloudflareAccess !== undefined
+          ? `Cloudflare Access (${listText(page.public.cloudflareAccess.allowedEmails)})`
+          : `allowed addresses (${listText(page.public.allowedCidrs ?? [])})`;
+      lines.push(
+        `  Public access to ${pageWords(page)}: https://${page.public.hostname} (${gate}); port ${page.port} stays closed to the internet`,
+      );
+    }
     if (network.grants.some((grant) => grant.service === page.name)) continue;
     lines.push(`  Access to ${pageWords(page)}: no device`);
   }

@@ -5,7 +5,7 @@ import {
 } from "@opscrew/contracts";
 import { listText, orText } from "@opscrew/core";
 import { z } from "zod";
-import { AdminPortsSchema, checkAdminPorts } from "./admin-ports";
+import { AdminPortsSchema, checkAdminPorts, hasPublicAdminPorts } from "./admin-ports";
 import { AppKeySchema, infraDirFor, workflowPathFor } from "./apps";
 import { AwsTargetSchema, isAwsGravitonInstanceType } from "./aws";
 import { AzureTargetSchema } from "./azure";
@@ -88,7 +88,12 @@ import {
 import { GcpTargetSchema } from "./gcp";
 import { GiteaSchema, giteaOf } from "./gitea";
 import { HeadscaleSchema, headscaleOf } from "./headscale";
-import { checkHealthCheck, HealthCheckSchema, HealthTimeoutSecondsSchema } from "./health-check";
+import {
+  checkHealthCheck,
+  HealthCheckSchema,
+  HealthTimeoutSecondsSchema,
+  webProcessOf,
+} from "./health-check";
 import { checkHome } from "./home";
 import { JS_BUILD_FIELDS, jsBuildIssues } from "./js-runtime";
 import { checkMailServer, MailServerSchema } from "./mail-server";
@@ -3722,6 +3727,8 @@ const DeployPlanObjectSchema = DeployPlanFieldsSchema.superRefine((plan, ctx) =>
     plan.dns.provider !== "none" &&
     plan.dns.domain === undefined &&
     environment?.previews === undefined &&
+    // A non-web app with a public admin page uses dns.zone without dns.domain (feature 120 wave 2).
+    !(webProcessOf(plan) === undefined && hasPublicAdminPorts(plan)) &&
     // A hosting account has its own refusal (checkHostingTarget).
     !isHostingTarget(plan.target)
   ) {

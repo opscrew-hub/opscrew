@@ -31,8 +31,13 @@ import {
   writeFileAtomic,
 } from "@opscrew/core";
 import { beszelHostname, portainerHostname, tunnelMode, usesTunnel } from "@opscrew/iac-templates";
-import type { DeployPlan } from "@opscrew/plan-schema";
+import {
+  cloudflareAccessAdminPortsOf,
+  type DeployPlan,
+  publicAdminPortsOf,
+} from "@opscrew/plan-schema";
 import type { PhaseDeps } from "../context";
+import { adminPageApprovalNotes } from "../design/admin-pages";
 import { listsRedirect, siteRulesDesired } from "../serverless/cloudflare/rules";
 import {
   type AdapterPlanItem,
@@ -169,7 +174,7 @@ export function previewZoneNames(plan: DeployPlan): string[] {
 export function sharedDesired(plan: DeployPlan, zone: string, wordpress = false): SharedDesired {
   if (plan.target.provider === "cloudflare-workers") return siteRulesDesired(plan, zone);
   const domain = plan.dns.domain;
-  const hosts =
+  const appHosts =
     plan.environment?.previews !== undefined
       ? previewZoneNames(plan)
       : domain === undefined
@@ -177,10 +182,15 @@ export function sharedDesired(plan: DeployPlan, zone: string, wordpress = false)
         : plan.dns.www
           ? [domain, `www.${domain}`]
           : [domain];
+  const proxiedAdminHosts = publicAdminPortsOf(plan)
+    .filter((page) => page.public.cloudflareAccess !== undefined || plan.dns.proxied)
+    .map((page) => page.public.hostname);
+  const hosts = [...appHosts, ...proxiedAdminHosts];
   const portainer = portainerCloudflare(plan);
   const block = plan.security.wafCustomRules && (portainer === undefined || portainer.appTunnel);
   const tls = !tunnelMode(plan) && portainer === undefined;
-  const appAccess = plan.security.cloudflareAccess !== undefined;
+  const appAccess =
+    plan.security.cloudflareAccess !== undefined || cloudflareAccessAdminPortsOf(plan).length > 0;
   const access = usesTunnel(plan) || portainer?.webhook === true || appAccess;
   const xmlrpc = wordpress && plan.security.wordpressXmlrpc === true;
   const root = !wordpress && plan.security.probeRule === "root";
@@ -592,6 +602,11 @@ export async function planSharedCloudflare(
       ...input.tls,
     };
     const mine = record?.zoneId === cloudflare.zoneId ? record : undefined;
+    const adminNotes = adminPageApprovalNotes(input.plan);
+    const notes =
+      input.notes === undefined && adminNotes.length === 0
+        ? undefined
+        : (plan: SharedPlan) => [...(input.notes?.(plan) ?? []), ...adminNotes];
     main = await zonePlan(deps, {
       client,
       zoneId: cloudflare.zoneId,
@@ -601,7 +616,7 @@ export async function planSharedCloudflare(
       record: mine,
       command,
       redirect: listsRedirect(desired) || listsRedirect(mine),
-      ...(input.notes !== undefined ? { notes: input.notes } : {}),
+      ...(notes !== undefined ? { notes } : {}),
       ...path,
       ...(input.pendingZone === true ? { pendingZone: true } : {}),
     });

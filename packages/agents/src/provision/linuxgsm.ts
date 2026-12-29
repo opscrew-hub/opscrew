@@ -43,13 +43,16 @@ import {
   gameServerRuntimeOf,
   isCloudTarget,
   isMeshOnlyNetwork,
+  isNativeGamePage,
   type LinuxGsmRconGame,
   linuxGsmOf,
   linuxGsmPortSpecs,
   linuxGsmRconGame,
+  publicAdminPortsOf,
 } from "@opscrew/plan-schema";
 import { parse as parseYaml } from "yaml";
 import type { PhaseDeps } from "../context";
+import { adminPageApprovalNotes } from "../design/admin-pages";
 import { MIGRATE_COMMAND } from "../game-migrate/texts";
 import { keepSteamLogin, requireSteamLogin } from "../game-steam/login";
 import { planFile } from "../runners/words";
@@ -275,6 +278,9 @@ export function cloudLinuxGsmPlan(
     const bounds = renderGameAgentBounds(plan);
     const ports = linuxGsmPortsOf(plan);
     const ufwPublicPorts = gameUfwPorts(plan);
+    const adminEdgePorts = publicAdminPortsOf(plan)
+      .filter((page) => isNativeGamePage(plan, page))
+      .map((page) => page.port);
     const { startScript } = options;
     const steamLogin = gameNeedsSteamLogin(plan);
     if (lgsm.startScript !== undefined && startScript === undefined) {
@@ -303,6 +309,7 @@ export function cloudLinuxGsmPlan(
       ...(startScript === undefined ? {} : { startScript }),
       ...(ports === undefined ? {} : { ports }),
       ...(ufwPublicPorts === undefined ? {} : { ufwPublicPorts }),
+      ...(adminEdgePorts.length > 0 ? { adminEdgePorts } : {}),
       ...(steamLogin ? { steamLogin: true } : {}),
       current,
     });
@@ -403,6 +410,7 @@ async function applyLinuxGsmOnRemote(
           droppedRconNote(plan, current),
           steamLogin === undefined ? undefined : STEAM_LOGIN_NOTE,
           bedrockPreexecutableNote(plan, current),
+          ...adminPageApprovalNotes(plan),
         ]
       : input.skipNativeToDockerNote === true
         ? []
