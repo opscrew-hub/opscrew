@@ -3,7 +3,11 @@
  * the app to, where they can be reached from, and the infrastructure outputs with their addresses.
  */
 import type { ManagedCloudAppServices } from "@opscrew/contracts";
-import { type AwsTarget, isAwsEc2EbsDatabaseService } from "@opscrew/plan-schema";
+import {
+  type AwsTarget,
+  isAwsEc2EbsDatabaseService,
+  isAwsSesEmailService,
+} from "@opscrew/plan-schema";
 import { AwsProviderError } from "./connector";
 import {
   EC2_DB_ALLOWED_INSTANCE_TYPES,
@@ -14,6 +18,7 @@ import {
 } from "./ec2-db";
 import { requireBucketSignIn } from "./file-access";
 import { awsReleaseRefusal } from "./release";
+import { awsSesConfig } from "./ses-smtp";
 
 /** The user OpsCrew connects the app with, and the database it makes for it. */
 export const AWS_DATABASE_USER = "opscrew";
@@ -51,7 +56,7 @@ const CACHE_SIZES: readonly unknown[] = ["cache.t4g.micro"];
  * @throws AwsProviderError `INVALID_INPUT`.
  */
 export function requireAwsAppServices(target: AwsTarget): void {
-  const { database, cache } = target.components;
+  const { database, cache, email } = target.components;
   const unknown = [
     database !== undefined &&
     awsDatabaseEngine(target) === undefined &&
@@ -61,13 +66,23 @@ export function requireAwsAppServices(target: AwsTarget): void {
     cache !== undefined && cache.service !== AWS_CACHE_SERVICE
       ? `${cache.service} as the cache`
       : "",
+    email !== undefined && !isAwsSesEmailService(email.service) ? `${email.service} as email` : "",
   ].filter((text) => text !== "");
   if (unknown.length > 0) {
     throw new AwsProviderError(
       "INVALID_INPUT",
-      `The plan names ${unknown.join(" and ")}, which OpsCrew doesn't set up on AWS: it makes RDS for PostgreSQL or MySQL (rds-postgres, rds-mysql), EC2 + EBS container databases (ec2-ebs-postgres, ec2-ebs-mysql, ec2-ebs-mariadb), and an ElastiCache node (${AWS_CACHE_SERVICE}).`,
+      `The plan names ${unknown.join(" and ")}, which OpsCrew doesn't set up on AWS: it makes RDS for PostgreSQL or MySQL (rds-postgres, rds-mysql), EC2 + EBS container databases (ec2-ebs-postgres, ec2-ebs-mysql, ec2-ebs-mariadb), an ElastiCache node (${AWS_CACHE_SERVICE}), and Amazon SES email (ses-smtp, ses-api).`,
       {
         hint: "Run `opscrew design` again: it picks from what OpsCrew sets up. If the app uses one you already have, remove it from target.components in opscrew/plan.yaml and give the app its address.",
+      },
+    );
+  }
+  if (email?.service === "ses-api" && target.compute === "lightsail-containers") {
+    throw new AwsProviderError(
+      "INVALID_INPUT",
+      'An app on lightsail-containers can\'t use Amazon SES "ses-api" because Lightsail container services have no app IAM role.',
+      {
+        hint: "Use `--set email.service=ses-smtp` (works on all AWS computes) or switch compute to ec2-compose, ecs-fargate, ecs-ec2, or lambda-web.",
       },
     );
   }
@@ -201,6 +216,7 @@ export function awsAppServices(
             target.components.database?.config.placement === "dedicated")
         ? target.components.database.config.placement
         : undefined;
+  const ses = awsSesConfig(target);
   return {
     ...(engine === undefined
       ? {}
@@ -214,6 +230,9 @@ export function awsAppServices(
           }
         : { database: { engine } }),
     ...(target.components.cache?.service === AWS_CACHE_SERVICE ? { cache: { tls: true } } : {}),
+    ...(ses === undefined
+      ? {}
+      : { email: { mode: ses.mode, mailFromSubdomain: ses.mailFromSubdomain } }),
     ...(releaseCommand === undefined ? {} : { releaseCommand }),
   };
 }

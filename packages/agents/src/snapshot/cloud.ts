@@ -58,6 +58,18 @@ function plannedDatabase({ plan, environment }: SnapshotRun): string {
   const cloud = managedCloudName(plan.target.provider);
   const database = managedDatabase(plan);
   if (database !== undefined) return database;
+  const managedEmail = isManagedCloudTarget(plan.target)
+    ? cloudFacts(plan.target.provider).managedEmail(plan.target)
+    : undefined;
+  if (managedEmail !== undefined) {
+    throw new OpsCrewError(
+      "PHASE_PRECONDITION",
+      `${environment} has no managed database on ${cloud}, and ${managedEmail.displayName} (${managedEmail.service}) is stateless outbound email (N/A for snapshots, restore, and restore drills). ${NOTHING_CHANGED}`,
+      {
+        hint: `${managedEmail.displayName} configuration is reproduced from Terraform HCL + DNS records; check live Sandbox and DKIM/MAIL FROM verification with \`opscrew status\` or \`opscrew verify\`.`,
+      },
+    );
+  }
   throw new OpsCrewError(
     "PHASE_PRECONDITION",
     `${environment} has no RDS, Azure Flexible Server or Cloud SQL database of its own on ${cloud}, so OpsCrew has nothing to snapshot there. ${NOTHING_CHANGED}`,

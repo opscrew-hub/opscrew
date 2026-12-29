@@ -5,8 +5,10 @@
  * `@opscrew/provider-aws` plugin while validating every returned target and final plan with core's
  * own zod schemas (`AwsTargetSchema`, `DeployPlanSchema`).
  */
+import { isAbsolute, join } from "node:path";
 import type { ManagedCloudCostLine } from "@opscrew/contracts";
-import { listText, OpsCrewError, toPosixRelative } from "@opscrew/core";
+import { listText, OpsCrewError, readTextIfExists, toPosixRelative } from "@opscrew/core";
+import { isExampleValue } from "@opscrew/detect";
 import {
   AWS_CLOUDFRONT_EDGE_SERVICE,
   type AwsPreset,
@@ -19,6 +21,7 @@ import {
   type DesignOption,
   infraDirFor,
   isAwsEc2EbsDatabaseService,
+  isAwsSesEmailService,
   type ProjectFacts,
   type Requirements,
   readArtifact,
@@ -52,10 +55,12 @@ import { phpSetFlags, wordpressProbeNote, wordpressXmlrpcIgnored } from "../desi
 import { appPortFor, noWebCheckOf, refuseNoWebTarget } from "../design/plan";
 import { readEnvironmentRequirements } from "../environments/requirements";
 import { writePlan } from "../shared";
+import { parseDotenv } from "../shared/app-env";
 import { designLossTexts, oldMysqlText } from "../shared/cloud-data";
 import { type NewEnvironment, planApp, planEnvironment } from "../shared/managed-environment";
 import { managedAppServices } from "../shared/managed-services";
 import { refuseRootProbes } from "../shared/wordpress-site";
+import { readAppValues } from "../values/record";
 import { type AwsPluginOptions, type LoadedAwsPlugin, loadAwsPlugin } from "./loader";
 
 const PRESETS: readonly AwsPreset[] = ["lean", "balanced", "production-ha"];
@@ -300,6 +305,35 @@ export async function runAwsDesign(
     previous,
   });
 
+  // B5 / Round-2 B2: treat generic `SMTP_HOST` as an external mail provider only when the user
+  // actually supplied a non-AWS, non-local, non-example host value across any of the same value
+  // sources `gatherManagedValues` reads (terminal env, app_values.json, OPSCREW_APP_ENV_FILE, and
+  // `.env` / `.env.<env>`).
+  const isExternalSmtpHost = (raw: string | undefined): boolean => {
+    const value = (raw ?? "").trim();
+    if (value === "" || value.startsWith("$") || isExampleValue(value)) return false;
+    const lower = value.toLowerCase();
+    if (lower.startsWith("encrypted:")) return false;
+    if (lower.endsWith(".amazonaws.com")) return false;
+    return !["localhost", "127.0.0.1", "mailhog", "mailpit"].includes(lower);
+  };
+  const readDotenvSmtpHost = async (file: string): Promise<string | undefined> => {
+    const full = isAbsolute(file) ? file : join(deps.paths.root, file);
+    const text = await readTextIfExists(full);
+    return text === undefined ? undefined : parseDotenv(text).get("SMTP_HOST");
+  };
+  const envFile = deps.env.OPSCREW_APP_ENV_FILE?.trim();
+  const envCandidates = [
+    deps.env.SMTP_HOST,
+    (await readAppValues(deps))?.app.SMTP_HOST,
+    ...(envFile ? [await readDotenvSmtpHost(envFile)] : []),
+    await readDotenvSmtpHost(
+      deps.paths.environment === "prod" ? ".env" : `.env.${deps.paths.environment}`,
+    ),
+  ];
+  const effectiveSmtpHost = envCandidates.find((value) => (value ?? "").trim() !== "");
+  const externalEmailConfigured = isExternalSmtpHost(effectiveSmtpHost);
+
   const recommendedPreset = defaultPresetFor(requirements);
   const designedByPreset = new Map<
     AwsPreset,
@@ -329,6 +363,7 @@ export async function runAwsDesign(
       runsWorkers: needsContainer,
       ...probeRuleOff,
       ...(files.make === undefined ? {} : { appBucket: files.make }),
+      ...(externalEmailConfigured ? { externalEmailConfigured: true } : {}),
     });
     const designed = withKeptBucket(AwsTargetSchema.parse(raw.target), files.keep);
     // Each option's price is that of a server which holds them.
@@ -641,7 +676,35 @@ export async function runAwsDesign(
 
   const applied = applyDeclared(basePlan, declared, rawFacts, previous?.app);
   const needs = withCronNeeds(applied.plan, facts, previous);
-  const { plan } = needs;
+  const emailSvc = finalTarget.components.email?.service;
+  const emailVars: DeployPlan["app"]["env"] =
+    emailSvc === "ses-smtp"
+      ? [
+          { name: "SMTP_HOST", secret: false, source: "derived" },
+          { name: "SMTP_PORT", secret: false, source: "derived" },
+          { name: "SMTP_USER", secret: true, source: "derived" },
+          { name: "SMTP_PASS", secret: true, source: "derived" },
+          { name: "MAIL_FROM", secret: false, source: "derived" },
+        ]
+      : emailSvc === "ses-api"
+        ? [
+            { name: "SES_REGION", secret: false, source: "derived" },
+            { name: "MAIL_FROM", secret: false, source: "derived" },
+          ]
+        : [];
+  const plan: DeployPlan =
+    emailVars.length > 0 && isAwsSesEmailService(emailSvc ?? "")
+      ? {
+          ...needs.plan,
+          app: {
+            ...needs.plan.app,
+            env: [
+              ...needs.plan.app.env.filter((v) => !emailVars.some((ev) => ev.name === v.name)),
+              ...emailVars,
+            ],
+          },
+        }
+      : needs.plan;
   refuseRootProbes(
     plan,
     facts.frameworks.some((framework) => framework.name === "wordpress"),

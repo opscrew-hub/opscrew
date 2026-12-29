@@ -98,6 +98,7 @@ describe("the lists of files OpsCrew renders into a managed-cloud root", () => {
           .filter((c) => c !== "lambda-event")
           .map((compute) => [`compute.service=${compute}`, "edge.httpsListener=true"]),
         ["compute.service=ecs-fargate", "edge.httpsListener=true", "pins.cloudFront=true"],
+        ["compute.service=ecs-fargate", "edge.httpsListener=true", "email.service=ses-smtp"],
       ];
       for (const setFlags of variants) {
         // Lambda and Lightsail don't reach a database or cache in the app's own network.

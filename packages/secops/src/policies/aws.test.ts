@@ -1372,3 +1372,231 @@ describe("114 Wave 1 EC2 + EBS container database SecOps policies (T11401)", () 
     expect(blockingPolicyFailures(evaluateAwsPlanPolicies(scopedSsm, awsPlan()))).toEqual([]);
   });
 });
+
+describe("114 Wave 2 Amazon SES SecOps static policies (T11405)", () => {
+  const validSesPolicyDoc = (actions: readonly string[]) =>
+    JSON.stringify({
+      Version: "2012-10-17",
+      Statement: [
+        {
+          Sid: "SesSendScopedToIdentity",
+          Effect: "Allow",
+          Action: actions,
+          Resource: "arn:aws:ses:us-east-1:123456789012:identity/example.com",
+        },
+      ],
+    });
+
+  it("passes least-privilege SES SMTP user policy and SES API role policy scoped to the domain identity ARN", () => {
+    const planJson = makePlanJson([
+      {
+        address: "aws_iam_user_policy.ses_smtp",
+        type: "aws_iam_user_policy",
+        values: {
+          name: "opscrew-shop-prod-ses-smtp",
+          policy: validSesPolicyDoc(["ses:SendRawEmail"]),
+        },
+      },
+      {
+        address: "aws_iam_role_policy.app_ses",
+        type: "aws_iam_role_policy",
+        values: {
+          name: "opscrew-shop-prod-ses-api",
+          policy: validSesPolicyDoc(["ses:SendEmail", "ses:SendRawEmail"]),
+        },
+      },
+    ]);
+    const results = evaluateAwsPlanPolicies(planJson, awsPlan());
+    expect(blockingPolicyFailures(results)).toEqual([]);
+    expect(results.filter((r) => r.policyId === "aws-ses-least-privilege").length).toBe(2);
+  });
+
+  it("does not block unrelated AWS plans whose app name contains 'ses' (e.g. courses, sessions) (B1)", () => {
+    const planJson = makePlanJson([
+      {
+        address: "aws_iam_role_policy.github_deploy_least_privilege",
+        type: "aws_iam_role_policy",
+        values: {
+          name: "opscrew-courses-prod-deploy-policy",
+          policy: JSON.stringify({
+            Version: "2012-10-17",
+            Statement: [
+              {
+                Sid: "EcsDeploy",
+                Effect: "Allow",
+                Action: ["ecs:UpdateService"],
+                Resource: "arn:aws:ecs:us-east-1:123456789012:service/courses/courses",
+              },
+            ],
+          }),
+        },
+      },
+      {
+        address: "aws_iam_role_policy.app_secrets",
+        type: "aws_iam_role_policy",
+        values: {
+          name: "opscrew-sessions-prod-secrets",
+          policy: JSON.stringify({
+            Version: "2012-10-17",
+            Statement: [
+              {
+                Sid: "ReadParams",
+                Effect: "Allow",
+                Action: ["ssm:GetParameters"],
+                Resource: "arn:aws:ssm:us-east-1:123456789012:parameter/opscrew/sessions/prod/*",
+              },
+            ],
+          }),
+        },
+      },
+    ]);
+    const results = evaluateAwsPlanPolicies(planJson, awsPlan());
+    expect(results.filter((r) => r.policyId === "aws-ses-least-privilege")).toEqual([]);
+    expect(blockingPolicyFailures(results)).toEqual([]);
+  });
+
+  it("allows SES IAM policies scoped to both domain identity and configuration-set ARNs (L4)", () => {
+    const planJson = makePlanJson([
+      {
+        address: "aws_iam_user_policy.ses_smtp",
+        type: "aws_iam_user_policy",
+        values: {
+          name: "opscrew-shop-prod-ses-smtp",
+          policy: JSON.stringify({
+            Version: "2012-10-17",
+            Statement: [
+              {
+                Sid: "SesSendRawEmail",
+                Effect: "Allow",
+                Action: ["ses:SendRawEmail"],
+                Resource: [
+                  "arn:aws:ses:us-east-1:123456789012:identity/example.com",
+                  "arn:aws:ses:us-east-1:123456789012:configuration-set/opscrew-shop-prod",
+                ],
+              },
+            ],
+          }),
+        },
+      },
+    ]);
+    const results = evaluateAwsPlanPolicies(planJson, awsPlan());
+    expect(blockingPolicyFailures(results)).toEqual([]);
+    expect(results.filter((r) => r.policyId === "aws-ses-least-privilege")).toHaveLength(1);
+  });
+
+  it("fails closed when aws_iam_access_key appears in plan JSON or rendered HCL", () => {
+    const planJson = makePlanJson([
+      {
+        address: "aws_iam_access_key.ses_smtp",
+        type: "aws_iam_access_key",
+        values: { user: "opscrew-shop-prod-ses-smtp" },
+      },
+    ]);
+    const failures = blockingPolicyFailures(evaluateAwsPlanPolicies(planJson, awsPlan()));
+    expect(failures.some((f) => f.policyId === "aws-no-iam-access-key-in-state")).toBe(true);
+
+    const renderedFailures = blockingPolicyFailures(
+      evaluateAwsRenderedFilesPolicies([
+        {
+          path: "infra/ses.tf",
+          content:
+            'resource "aws_iam_access_key" "ses_smtp" {\n  user = aws_iam_user.ses_smtp.name\n}\n',
+        },
+      ]),
+    );
+    expect(renderedFailures.some((f) => f.policyId === "aws-no-iam-access-key-in-state")).toBe(
+      true,
+    );
+  });
+
+  it("fails closed on wildcard SES actions, wildcard identity ARNs, Resource: *, and unknown SES policies", () => {
+    const wildcardActionPlan = makePlanJson([
+      {
+        address: "aws_iam_user_policy.ses_smtp",
+        type: "aws_iam_user_policy",
+        values: {
+          policy: JSON.stringify({
+            Version: "2012-10-17",
+            Statement: [
+              {
+                Sid: "Bad",
+                Effect: "Allow",
+                Action: ["ses:*"],
+                Resource: "arn:aws:ses:us-east-1:123456789012:identity/example.com",
+              },
+            ],
+          }),
+        },
+      },
+    ]);
+    expect(
+      blockingPolicyFailures(evaluateAwsPlanPolicies(wildcardActionPlan, awsPlan())).some(
+        (f) => f.policyId === "aws-ses-least-privilege",
+      ),
+    ).toBe(true);
+
+    const wildcardResourcePlan = makePlanJson([
+      {
+        address: "aws_iam_role_policy.app_ses",
+        type: "aws_iam_role_policy",
+        values: {
+          policy: JSON.stringify({
+            Version: "2012-10-17",
+            Statement: [
+              {
+                Sid: "BadRes",
+                Effect: "Allow",
+                Action: ["ses:SendRawEmail"],
+                Resource: "arn:aws:ses:us-east-1:123456789012:identity/*",
+              },
+            ],
+          }),
+        },
+      },
+    ]);
+    expect(
+      blockingPolicyFailures(evaluateAwsPlanPolicies(wildcardResourcePlan, awsPlan())).some(
+        (f) => f.policyId === "aws-ses-least-privilege",
+      ),
+    ).toBe(true);
+
+    const starResourcePlan = makePlanJson([
+      {
+        address: "aws_iam_user_policy.ses_smtp",
+        type: "aws_iam_user_policy",
+        values: {
+          policy: JSON.stringify({
+            Version: "2012-10-17",
+            Statement: [
+              {
+                Sid: "StarRes",
+                Effect: "Allow",
+                Action: ["ses:SendRawEmail"],
+                Resource: "*",
+              },
+            ],
+          }),
+        },
+      },
+    ]);
+    expect(
+      blockingPolicyFailures(evaluateAwsPlanPolicies(starResourcePlan, awsPlan())).some(
+        (f) => f.policyId === "aws-ses-least-privilege",
+      ),
+    ).toBe(true);
+
+    const unknownPolicyPlan = makePlanJson([
+      {
+        address: "aws_iam_user_policy.ses_smtp",
+        type: "aws_iam_user_policy",
+        values: { name: "opscrew-shop-prod-ses-smtp" },
+        afterUnknown: { policy: true },
+      },
+    ]);
+    expect(
+      blockingPolicyFailures(evaluateAwsPlanPolicies(unknownPolicyPlan, awsPlan())).some(
+        (f) => f.policyId === "aws-ses-least-privilege",
+      ),
+    ).toBe(true);
+  });
+});

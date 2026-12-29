@@ -110,4 +110,5 @@ export const AZURE_FACTS: CloudFacts = {
     compute === "container-apps"
       ? undefined
       : `This design on Azure has it only when you ask, for about 22 USD a month: run \`opscrew design --set network.dataSubnetCidr=10.42.14.0/27${flags}\`, then \`opscrew provision${flags}\`, then this command again.`,
+  managedEmail: () => undefined,
 };

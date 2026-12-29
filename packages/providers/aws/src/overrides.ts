@@ -9,6 +9,7 @@ import {
   type AwsTarget,
   AwsTargetSchema,
   isAwsEc2EbsDatabaseService,
+  isAwsSesEmailService,
 } from "@opscrew/plan-schema";
 import { requireAwsAppServices } from "./app-services";
 import { awsComputeArchitecture, FIXED_ARCHITECTURE_COMPUTES } from "./architecture";
@@ -39,6 +40,7 @@ import {
   regionalUsd,
   roundUsd,
 } from "./pricing";
+import { awsSesConfig, buildSesDecision, sesMonthlyUsd } from "./ses-smtp";
 
 export interface AwsOverrideEntry {
   readonly path: string;
@@ -128,6 +130,11 @@ function repriceComponent(
     const instanceType =
       typeof config.instanceType === "string" ? config.instanceType : EC2_DB_DEFAULT_INSTANCE_TYPE;
     return ec2DbMonthlyUsd({ placement, instanceType, storageGb, region }).monthlyUsd;
+  }
+  if (name === "email" && isAwsSesEmailService(service)) {
+    const monthlyEmails = typeof config.monthlyEmails === "number" ? config.monthlyEmails : 10_000;
+    const pricingPlan = config.pricingPlan === "a-la-carte" ? "a-la-carte" : "essentials";
+    return sesMonthlyUsd({ monthlyEmails, pricingPlan });
   }
   return currentUsd;
 }
@@ -229,7 +236,24 @@ export function applyAwsOverrides(
     }
 
     if (head !== undefined && field !== undefined) {
-      const comp = draft.components[head];
+      let comp = draft.components[head];
+      // Allow explicit opt-in via `--set email.service=ses-smtp|ses-api` when `email` wasn't detected (FR-11411).
+      if (
+        comp === undefined &&
+        head === "email" &&
+        field === "service" &&
+        parts.length === 2 &&
+        typeof entry.value === "string" &&
+        isAwsSesEmailService(entry.value)
+      ) {
+        const built = buildSesDecision({
+          service: entry.value,
+          compute: draft.compute,
+        });
+        draft.components.email = built;
+        changes.push(`email.service: unset → ${entry.value}`);
+        continue;
+      }
       if (comp === undefined) {
         const known = Object.keys(draft.components).join(", ");
         throw new AwsProviderError(
@@ -245,6 +269,24 @@ export function applyAwsOverrides(
         const prev = comp.service;
         if (head === "compute") {
           switchCompute(draft, entry.value, target);
+        } else if (head === "email" && isAwsSesEmailService(entry.value)) {
+          const existingSes = awsSesConfig(draft);
+          draft.components.email = buildSesDecision({
+            service: entry.value,
+            compute: draft.compute,
+            ...(existingSes === undefined
+              ? {}
+              : {
+                  monthlyEmails: existingSes.monthlyEmails,
+                  pricingPlan: existingSes.pricingPlan,
+                  mailFromSubdomain: existingSes.mailFromSubdomain,
+                  behaviorOnMxFailure: existingSes.behaviorOnMxFailure,
+                  dmarcPolicy: existingSes.dmarcPolicy,
+                }),
+          });
+          comp = draft.components.email;
+          changes.push(`${head}.service: ${prev} → ${entry.value}`);
+          continue;
         } else if (head === "database" && isAwsEc2EbsDatabaseService(entry.value)) {
           const placement = ec2DbPlacementFor(draft);
           if (placement === undefined) {
