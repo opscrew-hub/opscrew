@@ -172,7 +172,13 @@ import {
 import { githubRegistry, type LocalRegistry } from "../localhost/image";
 import type { LocalhostServices } from "../localhost/services";
 import type { NetworkHostFacts } from "../network";
-import { requireOwnSwarmDeploys, swarmCopiesWarnings, swarmEncryptionWarnings } from "../own/swarm";
+import {
+  requireOwnSwarmDeploys,
+  swarmCloudflareAccessWarnings,
+  swarmCompanionTmpfsWarnings,
+  swarmCopiesWarnings,
+  swarmEncryptionWarnings,
+} from "../own/swarm";
 import { requireSwarmStack } from "../portainer/swarm";
 import { refusedBeforeChange, sharedPreviewsLimit } from "../previews/host";
 import {
@@ -287,6 +293,7 @@ import {
   elixirSetFlags,
   elixirSettingsOf,
 } from "./elixir-runtime";
+import { encryptedEnvSummary } from "./encrypted-env";
 import { gameExtraDiskGb, gameServerFit } from "./game-capacity";
 import {
   type GamePortFacts,
@@ -3340,7 +3347,12 @@ async function design(
     await commandFlags(paths.root, name, paths.app),
   ).map(say);
   for (const line of snapshotLines) reporter.info(line);
-  for (const warning of [...swarmEncryptionWarnings(plan), ...swarmCopiesWarnings(plan)]) {
+  for (const warning of [
+    ...swarmEncryptionWarnings(plan),
+    ...swarmCopiesWarnings(plan),
+    ...swarmCompanionTmpfsWarnings(plan),
+    ...swarmCloudflareAccessWarnings(plan),
+  ]) {
     warn(warning);
   }
   // Each server, the total, each hop's delay, what has no login and a move's window.
@@ -3391,7 +3403,9 @@ async function design(
   // The scheduled check: its interval and Actions minutes against the repository's plan.
   const repoCheckSettings = await repositoryCheckSettings(paths, plan);
   const checkRepo =
-    plan.observability?.check?.enabled === true || plan.dataEncryption !== undefined
+    plan.observability?.check?.enabled === true ||
+    plan.dataEncryption !== undefined ||
+    plan.environment?.encryptedEnvFile !== undefined
       ? await readCheckRepository(deps, facts.git, options.github)
       : {};
   // The scheduled check reads an app's health path, which a mail server has none of.
@@ -3413,6 +3427,14 @@ async function design(
     ...(cryptVolumeLine === undefined ? {} : { volumeMonthly: cryptVolumeLine.monthly }),
   }).map(say);
   for (const line of cryptLines) reporter.info(line);
+  // Encrypted repository values file (feature 116, FR-11611): what stays off the Git host and
+  // what OpsCrew still keeps there.
+  const encryptedEnv = encryptedEnvSummary(plan, {
+    ...(checkRepo.public === undefined ? {} : { isPublic: checkRepo.public }),
+  });
+  const encryptedEnvLines = encryptedEnv.lines.map(say);
+  for (const line of encryptedEnvLines) reporter.info(line);
+  for (const warning of encryptedEnv.warnings) warn(warning);
   // Constitution v1.14.0 / ADR 0043 D7: surface who on the server can exceed game-agent bounds
   // in the design summary whenever gameServer.agent is enabled, and state bare-metal LinuxGSM
   // runtime details when runtime is "linuxgsm" (feature 082).
@@ -3526,6 +3548,7 @@ async function design(
       ...additionLines,
       ...checkLines,
       ...cryptLines,
+      ...encryptedEnvLines,
       ...linuxGsmLines,
       ...adminLines,
       ...gameAgentLines,
@@ -5167,7 +5190,8 @@ function withCaddyMemory(plan: DeployPlan, caddyMb: number | undefined): DeployP
 function runsCaddy(
   target: DeployTarget,
 ): target is CloudDeployTarget | OwnDeployTarget | PortainerDeployTarget | LocalhostDeployTarget {
-  return "edge" in target ? target.edge === "caddy" : target.provider === "portainer";
+  if (target.provider === "portainer") return (target.edge ?? "caddy") === "caddy";
+  return "edge" in target && target.edge === "caddy";
 }
 
 /**
@@ -5196,7 +5220,12 @@ function keptTarget(
   if (isCloudServer(fresh) && isCloudServer(previous) && fresh.provider === previous.provider) {
     return { ...fresh, image: previous.image, edge: previous.edge };
   }
-  const target = "edge" in fresh && "edge" in previous ? { ...fresh, edge: previous.edge } : fresh;
+  const canKeepEdge = fresh.provider === "portainer" ? fresh.swarm === true : "edge" in fresh;
+  const previousEdge = "edge" in previous ? previous.edge : undefined;
+  const target =
+    canKeepEdge && previousEdge !== undefined
+      ? ({ ...fresh, edge: previousEdge } as DeployTarget)
+      : fresh;
   return onSwarm({ target }) && swarmOverlayEncrypted({ target: previous })
     ? ({ ...target, overlayEncrypted: true } as DeployTarget)
     : target;

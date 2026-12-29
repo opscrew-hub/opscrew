@@ -57,6 +57,7 @@ export const HOST_STEP_IDS = [
   "storage",
   "github-runner",
   "platform-runner",
+  "runner-sops",
   "edge",
   "tunnel-connector",
   "portainer",
@@ -364,6 +365,23 @@ export const AnyRunnerSchema = z.discriminatedUnion("platform", [
 ]);
 export type AnyRunner = z.infer<typeof AnyRunnerSchema>;
 
+/**
+ * The runner's pinned `sops` binary and local age key (`runner-sops` step, feature 116, FR-11608,
+ * D5, D7). The age key is generated on the runner itself and never carried in the plan.
+ */
+export const DesiredRunnerSopsSchema = z.strictObject({
+  version: RunnerVersionSchema,
+  url: z
+    .string()
+    .regex(
+      /^https:\/\/github\.com\/getsops\/sops\/releases\/download\/v[0-9.]+\/sops-v[0-9.]+\.linux\.(?:amd64|arm64)$/,
+      { message: "must be a Linux release binary of github.com/getsops/sops" },
+    ),
+  sha256: RunnerSha256Schema,
+  arch: z.enum(["amd64", "arm64"]),
+});
+export type DesiredRunnerSops = z.infer<typeof DesiredRunnerSopsSchema>;
+
 /** More SSH sources (`sshFrom`) than anyone names by hand. */
 export const MAX_SSH_SOURCES = 32;
 
@@ -385,7 +403,13 @@ export const DesiredRunnerHostSchema = z
   .strictObject({
     /** A runner folder whose `.opscrew-runner` names another repository is never touched. */
     repositoryUrl: RepositoryUrlSchema,
-    runners: z.array(z.strictObject({ app: AppNameSchema, runner: AnyRunnerSchema.optional() })),
+    runners: z.array(
+      z.strictObject({
+        app: AppNameSchema,
+        runner: AnyRunnerSchema.optional(),
+        sops: DesiredRunnerSopsSchema.optional(),
+      }),
+    ),
     /**
      * The machine's hardening, off by default and each part on its own (FR-1536). A part the
      * machine has from OpsCrew and `harden` leaves out is removed. `ssh`: the own server's SSH
@@ -975,6 +999,12 @@ export const DesiredHostSchema = z
      */
     runner: AnyRunnerSchema.optional(),
     /**
+     * The runner's pinned `sops` binary and local age key (`runner-sops`, feature 116), for
+     * environments with `environment.encryptedEnvFile`. Absent: any `.sops` folder for this app's
+     * runner is removed.
+     */
+    sops: DesiredRunnerSopsSchema.optional(),
+    /**
      * A home app's address updater (DNS on Cloudflare), installed by the `dns-updater` step: its
      * timer keeps the app's A/AAAA records at this server's own address. Absent: an updater the app
      * has there is removed.
@@ -1326,4 +1356,14 @@ export interface ApplyResult {
    * for the caller to age-encrypt locally. Absent when no `data-crypt` step applied.
    */
   cryptHeaderBackup?: string;
+  /**
+   * Public age recipients (`age1…`) created or confirmed by `runner-sops` steps, keyed by app
+   * name (feature 116, FR-11608). Private keys never leave the runner.
+   */
+  runnerAgeRecipients?: Record<string, string>;
+  /**
+   * Public age recipients (`age1…`) removed by `runner-sops` removal steps, keyed by app name
+   * (feature 116, D5), so the caller can instruct the user to update `.sops.yaml` and rotate values.
+   */
+  removedRunnerAgeRecipients?: Record<string, string>;
 }

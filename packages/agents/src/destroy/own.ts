@@ -72,6 +72,7 @@ import {
   type RunnerRepository,
   removeKeptRegistrations,
   removeMachineRunners,
+  reportRunnerSopsOutcome,
   requireIdleRunners,
   runnerCalls,
   serverRunnerName,
@@ -535,6 +536,7 @@ export async function applyHostPlanApproved(
       host: host.session.connection.host,
     });
   }
+  reportRunnerSopsOutcome(deps, outcome, request.deployPlan);
   return outcome;
 }
 

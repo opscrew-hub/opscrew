@@ -6,6 +6,28 @@ export {
 } from "./one-shot";
 export { isOwnSwarmPlan, onSwarm, ownSwarmImageTag, swarmOverlayEncrypted } from "./own";
 export {
+  formatSwarmScaleRecord,
+  parseSwarmScaleRecord,
+  portainerSwarmScheduleRefusal,
+  portainerSwarmScheduleStopReasons,
+  type RenderedOwnSwarmSnapshotUnits,
+  type RenderedSwarmScheduleStack,
+  renderOwnSwarmSnapshotUnits,
+  renderPortainerSwarmScheduleStack,
+  SWARM_DRILL_STACK_SUFFIX,
+  SWARM_SCALE_RECORD_FILE,
+  SWARM_SCHEDULE_MANAGED_MARKER,
+  SWARM_SNAPSHOT_SCHEDULE_SUFFIX,
+  type SwarmScaleRecordData,
+  swarmDrillContainerInitEnv,
+  swarmDrillReadinessCommand,
+  swarmDrillStackName,
+  swarmOnlineExecCountCommand,
+  swarmOnlineExecDumpCommand,
+  swarmOnlineExecRestoreCommand,
+  swarmPartVolumeKey,
+} from "./snapshots";
+export {
   hasSwarmCaddyCapabilities,
   isSwarmStatusService,
   type RenderedSwarmStack,

@@ -8,11 +8,12 @@
 # With applications = false the policies and the service token exist without their applications
 # (Cloudflare refuses Access applications on a zone that is not active yet).
 locals {
-  service    = var.service_hostname != null
-  portainer  = var.portainer_hostname != null
-  beszel     = var.beszel_hostname != null
-  app        = length(var.app_hostnames) > 0
-  app_health = local.app && var.app_health_path != null && var.app_health_path != "" && var.app_health_path != "/"
+  service     = var.service_hostname != null
+  portainer   = var.portainer_hostname != null
+  beszel      = var.beszel_hostname != null
+  app         = length(var.app_hostnames) > 0
+  app_health  = local.app && var.app_health_path != null && var.app_health_path != "" && var.app_health_path != "/"
+  app_version = local.app && var.app_version_path != null && var.app_version_path != "" && var.app_version_path != "/"
 }
 
 resource "cloudflare_zero_trust_access_service_token" "ssh" {
@@ -139,6 +140,28 @@ resource "cloudflare_zero_trust_access_application" "app_health" {
   session_duration     = "24h"
   policies = [
     { id = cloudflare_zero_trust_access_policy.app_health[0].id, precedence = 1 },
+  ]
+}
+
+resource "cloudflare_zero_trust_access_policy" "app_version" {
+  count      = local.app_version ? 1 : 0
+  account_id = var.account_id
+  name       = "OpsCrew app version bypass (${var.app_name})"
+  decision   = "bypass"
+  include    = [{ everyone = {} }]
+}
+
+resource "cloudflare_zero_trust_access_application" "app_version" {
+  count                = local.app_version && var.applications ? 1 : 0
+  account_id           = var.account_id
+  name                 = "OpsCrew app version (${var.app_name})"
+  type                 = "self_hosted"
+  domain               = "${var.app_hostnames[0]}${var.app_version_path}"
+  destinations         = [for hostname in var.app_hostnames : { type = "public", uri = "${hostname}${var.app_version_path}" }]
+  app_launcher_visible = false
+  session_duration     = "24h"
+  policies = [
+    { id = cloudflare_zero_trust_access_policy.app_version[0].id, precedence = 1 },
   ]
 }
 

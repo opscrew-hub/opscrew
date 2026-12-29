@@ -942,7 +942,7 @@ describe("renderSwarmStack", () => {
           security: { basicAuth: { username: "team", realm: "Restricted" } },
         }),
       ),
-    ).toMatch(/HTTP Basic Auth \(security\.basicAuth\)/);
+    ).toBe("rendered");
     expect(
       refusal(caddy, testContext({ originTls: { hostnames: ["shop.example.com"] } } as never)),
     ).toMatch(/Cloudflare origin TLS/);
@@ -953,8 +953,8 @@ describe("renderSwarmStack", () => {
         testContext({ originTls: { hostnames: ["shop.example.com"] } } as never),
       ),
     ).toBe("rendered");
-    // A plan with Postgres snapshots before each release unless it says otherwise.
-    expect(refusal(portainerTestPlan({ postgres: true }))).toMatch(/snapshots of the app's data/);
+    // Snapshots are enabled on Swarm (T11309); stop-required scheduled snapshots stay refused on Portainer Swarm.
+    expect(refusal(portainerTestPlan({ postgres: true }))).toBe("rendered");
     expect(
       refusal(
         DeployPlanSchema.parse({
@@ -962,7 +962,7 @@ describe("renderSwarmStack", () => {
           snapshots: { schedule: { every: "daily" } },
         }),
       ),
-    ).toMatch(/snapshots of the app's data/);
+    ).toBe("rendered");
     expect(
       refusal(
         swarmPlan({
@@ -1232,5 +1232,70 @@ describe("app.single on Docker Swarm (#623)", () => {
       }),
     );
     expect(() => render(singleSwarmPlan(60))).toThrow(/65-second stop time/);
+  });
+});
+
+describe("companion tmpfs and HTTP Basic Auth on Swarm (T11308, FR-11312, FR-11315)", () => {
+  it("renders companion tmpfs as long-syntax volumes with no top-level tmpfs key", () => {
+    const base = swarmPlan();
+    const plan = DeployPlanSchema.parse({
+      ...base,
+      companions: [
+        {
+          name: "worker-cache",
+          image: {
+            repository: "example/cache",
+            tag: "1",
+            digest: `sha256:${"c".repeat(64)}`,
+          },
+          memoryMb: 256,
+          readOnlyRoot: true,
+          shmSizeMb: 64,
+          tmpfs: ["/tmp", "/var/cache"],
+        },
+      ],
+    });
+    const { doc } = render(plan);
+    const svc = doc.services["worker-cache"];
+    expect(svc).toBeDefined();
+    expect(svc).not.toHaveProperty("tmpfs");
+    expect(svc?.volumes).toEqual([
+      { type: "tmpfs", target: "/dev/shm", tmpfs: { size: 64 * 1024 * 1024 } },
+      { type: "tmpfs", target: "/tmp" },
+      { type: "tmpfs", target: "/var/cache" },
+    ]);
+    // tmpfs alone does not pin the companion to dataNodeId
+    expect(
+      (svc?.deploy as { placement?: { constraints?: string[] } } | undefined)?.placement,
+    ).toBeUndefined();
+  });
+
+  it("wires security.basicAuth via OPSCREW_BASIC_AUTH env + /run/opscrew-auth tmpfs, exempting healthPath and version path, with no secret in configs", () => {
+    for (const mode of ["caddy", "tunnel"] as const) {
+      const base = swarmPlan({ web: { mode } });
+      const plan = DeployPlanSchema.parse({
+        ...base,
+        security: { basicAuth: { username: "reviewer", realm: "Preview Area" } },
+      });
+      const { doc, configs, stack } = render(plan);
+      const caddy = doc.services.caddy;
+      expect(caddy).toBeDefined();
+      expect(caddy).not.toHaveProperty("tmpfs");
+      expect(caddy?.environment).toEqual({ OPSCREW_BASIC_AUTH: "${OPSCREW_BASIC_AUTH}" });
+      expect(swarmStackEnvKeys(stack.content)).toContain("OPSCREW_BASIC_AUTH");
+      expect(caddy?.volumes).toContainEqual({ type: "tmpfs", target: "/run/opscrew-auth" });
+      const entrypoint = (caddy?.entrypoint as string[] | undefined)?.[2] ?? "";
+      expect(entrypoint).toContain("OPSCREW_BASIC_AUTH");
+      expect(entrypoint).toContain("/run/opscrew-auth/basic-auth.caddy");
+      expect(entrypoint).toContain("/health");
+      expect(entrypoint).toContain("/.well-known/opscrew-version");
+      expect(entrypoint).toContain("Preview Area");
+      expect(entrypoint).toContain("unset _ba_user _ba_hash OPSCREW_BASIC_AUTH");
+
+      const caddyCfg = configs.find((c) => c.path === "configs/caddyfile")?.content ?? "";
+      expect(caddyCfg).toContain("import /run/opscrew-auth/basic-auth.caddy");
+      expect(caddyCfg).not.toContain("OPSCREW_BASIC_AUTH");
+      expect(caddyCfg).not.toMatch(/\$2[aby]\$/);
+    }
   });
 });

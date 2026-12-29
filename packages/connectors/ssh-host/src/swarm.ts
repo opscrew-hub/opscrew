@@ -106,12 +106,24 @@ _digest() {
 `;
 
 /**
- * Goes on only while no credential rotation holds the app (`HOLD_FILE`), or the one `HOLDER` names
- * does (#631): a deploy between its steps would give the app the values that it replaces.
+ * Goes on only while no credential rotation, snapshot, or restore holds the app (`HOLD_FILE`), or
+ * the one `HOLDER` names does (#631, S4): a deploy between its steps would give the app values
+ * being replaced or race with scaled-down services / a partial restore.
+ * Emits non-secret marker lines on stderr (`__OPSCREW_HELD_BY__=` and `__OPSCREW_PARTIAL_RESTORE__=`)
+ * so `checkTurn` reports the exact reason (never blaming a rotation for a snapshot/restore hold).
  */
 const HOLD_GUARD = `
 if [ -e "$HOLD_FILE" ]; then
-  if [ -z "$HOLDER" ] || [ "$(cat "$HOLD_FILE")" != "$HOLDER" ]; then exit ${HELD}; fi
+  _held_by="$(cat "$HOLD_FILE" 2>/dev/null || true)"
+  if [ -z "$HOLDER" ] || [ "$_held_by" != "$HOLDER" ]; then
+    printf '__OPSCREW_HELD_BY__=%s\\n' "$_held_by" >&2
+    _scale_rec="$(dirname "$HOLD_FILE")/.swarm-scale"
+    if [ -f "$_scale_rec" ] && grep -q '^# status=partial-restore$' "$_scale_rec"; then
+      _partial_vols="$(sed -n 's/^# partial-volumes=//p' "$_scale_rec" | head -n 1)"
+      printf '__OPSCREW_PARTIAL_RESTORE__=%s\\n' "$_partial_vols" >&2
+    fi
+    exit ${HELD}
+  fi
 fi
 `;
 
@@ -1442,6 +1454,33 @@ const turnParams = (stackName: string, turn: SwarmTurn) => ({
 function checkTurn(result: CommandResult, stackName: string, turn: SwarmTurn | undefined): void {
   if (turn === undefined || result.timedOut === true) return;
   if (result.exitCode === HELD) {
+    const partialMatch = /^__OPSCREW_PARTIAL_RESTORE__=(.*)$/m.exec(result.stderr);
+    const heldByMatch = /^__OPSCREW_HELD_BY__=(.*)$/m.exec(result.stderr);
+    const heldBy = heldByMatch?.[1]?.trim() ?? "";
+    if (partialMatch !== null) {
+      const vols = (partialMatch[1] ?? "").trim();
+      const volNote = vols === "" ? "" : ` (${vols})`;
+      throw new OpsCrewError(
+        "PHASE_PRECONDITION",
+        `A previous Swarm snapshot restore of this app stopped after modifying a volume${volNote}, so its services are kept scaled to 0 and OpsCrew stopped before changing the stack.`,
+        {
+          hint: `Run \`opscrew restore <id>\` with a known-good snapshot to finish restoring the volume${vols.includes(",") ? "s" : ""} and bring the services back up, then run \`${turn.again}\` again.`,
+        },
+      );
+    }
+    if (
+      heldBy.startsWith("opscrew-swarm-scale-") ||
+      heldBy === "scheduled-snapshot" ||
+      heldBy.startsWith("swarm-snapshot-")
+    ) {
+      throw new OpsCrewError(
+        "PHASE_PRECONDITION",
+        "A Docker Swarm snapshot or restore is currently holding this app's stack on your Docker Swarm, so OpsCrew stopped before its next change.",
+        {
+          hint: `Wait for the snapshot or restore to finish (or re-run \`opscrew snapshot\` or \`opscrew restore <id>\` if an earlier run stopped unexpectedly), then run \`${turn.again}\` again.`,
+        },
+      );
+    }
     throw new OpsCrewError(
       "PHASE_PRECONDITION",
       "Another credential rotation of this app is unfinished and holds its stack on your Docker Swarm, so OpsCrew stopped before its next change.",

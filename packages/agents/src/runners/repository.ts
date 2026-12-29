@@ -165,7 +165,11 @@ export async function checkRunnerRepository(
   repository: RunnerRepository,
   plan: DeployPlan,
 ): Promise<{ settings?: github.GithubSettingsChange; refusal?: string }> {
-  if (!isPlatform(repository)) return github.checkRunnerRepository(repository);
+  if (!isPlatform(repository)) {
+    return github.checkRunnerRepository(repository, {
+      encryptedEnvFile: plan.environment?.encryptedEnvFile,
+    });
+  }
   await checkPlatformRepository(repository, plan);
   return {};
 }
@@ -188,7 +192,12 @@ export async function allowRunnerOn(
   run: { phase?: PhaseName; command: string; planOnly?: boolean },
 ): Promise<void> {
   if (isPlatform(repository)) await checkPlatformRepository(repository, plan);
-  else await github.allowRunnerOn(deps, repository, run);
+  else {
+    await github.allowRunnerOn(deps, repository, {
+      ...run,
+      encryptedEnvFile: plan.environment?.encryptedEnvFile,
+    });
+  }
 }
 
 /**

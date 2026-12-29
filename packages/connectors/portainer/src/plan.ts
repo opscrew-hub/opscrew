@@ -43,6 +43,7 @@ export const STACK_CHANGE_IDS = [
   "tunnel-next-stack",
   "tunnel-connector-next-stack",
   "drill-stack",
+  "snapshot-schedule-stack",
 ] as const;
 export type StackChangeId = (typeof STACK_CHANGE_IDS)[number];
 
@@ -157,7 +158,7 @@ const FindingSchema = z.strictObject({
  */
 export const StackPlanSchema = z.strictObject({
   schemaVersion: z.literal(STACK_PLAN_SCHEMA_VERSION),
-  purpose: z.enum(["setup", "teardown", "drill"]),
+  purpose: z.enum(["setup", "teardown", "drill", "snapshot-schedule"]),
   app: AppNameSchema,
   environmentId: z.int().positive(),
   /** Present when the target environment is a Docker Swarm manager (bound by `stackPlanHash`). */
@@ -1778,6 +1779,247 @@ export function planNextStacks(facts: PortainerFacts, desired: DesiredNextStacks
     record: { stacks: [], volumes: [] },
     ...(valuesDigest !== undefined && { valuesDigest }),
   };
+}
+
+// --- Portainer Swarm static snapshot schedule & drill stack (T11309, FR-11311) -------------------
+
+/** Canonical marker line identifying an OpsCrew-managed static Portainer Swarm schedule stack (L5). */
+export const SWARM_SCHEDULE_MANAGED_MARKER = "# OpsCrew-Managed: swarm-snapshot-schedule";
+
+/** Stack name of Portainer Swarm's separate static scheduled snapshot stack (`opscrew-<app>-snapshots`). */
+export function swarmScheduleStackName(app: string): string {
+  return `${opscrewNames(app).app}-snapshots`;
+}
+
+/** Static non-Git Swarm schedule stack compose: no Docker socket, no Portainer key, no ports, pinned to a node. */
+const SwarmScheduleComposeSchema = ComposeTextSchema.refine((text) => !/docker\.sock/i.test(text), {
+  message: "must not mount the Docker socket",
+})
+  .refine((text) => !/PORTAINER_API_KEY/.test(text), {
+    message: "must not reference PORTAINER_API_KEY",
+  })
+  .refine((text) => !/^\s*ports\s*:/m.test(text), {
+    message: "must publish no ports",
+  })
+  .refine((text) => /node\.id\s*==\s*[a-z0-9]{25}/.test(text), {
+    message: "must pin services to dataNodeId (node.id == <id>)",
+  });
+
+const DesiredSwarmScheduleStackSchema = z.strictObject({
+  app: AppNameSchema,
+  environmentId: z.int().positive(),
+  swarmId: z.string().min(1).max(128),
+  action: z.enum(["install", "remove"]),
+  compose: SwarmScheduleComposeSchema.optional(),
+});
+export type DesiredSwarmScheduleStack = z.input<typeof DesiredSwarmScheduleStackSchema>;
+
+/**
+ * Plans the separate static (non-Git, non-webhook) Portainer Swarm snapshot schedule & drill stack
+ * (`opscrew-<app>-snapshots`). Refuses if:
+ * - a Git stack holds that name;
+ * - an existing static stack with that name is NOT OpsCrew-owned (`existingOwner === "other"`, L5);
+ * - the compose file mounts the Docker socket, references `PORTAINER_API_KEY`, publishes ports, or
+ *   omits `node.id ==`.
+ */
+export function planSwarmScheduleStack(
+  found: {
+    stacks: readonly { id: number; name: string; gitConfig?: unknown }[];
+    /** Ownership of an existing stack matching `opscrew-<app>-snapshots` (L5). Defaults to `"opscrew"` when unknown. */
+    existingOwner?: "opscrew" | "other";
+    /** Raw compose text of the existing stack, used to verify OpsCrew's managed marker when supplied (L5). */
+    existingCompose?: string;
+  },
+  desired: DesiredSwarmScheduleStack,
+): StackPlan {
+  const parsed = DesiredSwarmScheduleStackSchema.safeParse(desired);
+  if (!parsed.success) {
+    throw new OpsCrewError(
+      "INVALID_INPUT",
+      `The Swarm snapshot schedule stack plan is invalid: ${zodIssues(parsed.error, 5)}`,
+    );
+  }
+  const d = parsed.data;
+  const name = swarmScheduleStackName(d.app);
+  const existing = found.stacks.find((s) => s.name.toLowerCase() === name);
+
+  if (existing?.gitConfig !== undefined) {
+    return {
+      schemaVersion: STACK_PLAN_SCHEMA_VERSION,
+      purpose: "snapshot-schedule",
+      app: d.app,
+      environmentId: d.environmentId,
+      swarmId: d.swarmId,
+      changes: [
+        {
+          id: "snapshot-schedule-stack",
+          title: `Manage static snapshot schedule stack ${name}`,
+          state: "blocked",
+          reason: `Your Portainer has a Git stack named ${name}, which OpsCrew refuses to overwrite (scheduled snapshots must run in a static non-Git stack).`,
+          params: { action: d.action, name, stackId: existing.id },
+        },
+      ],
+      findings: [],
+      record: { stacks: [], volumes: [] },
+    };
+  }
+
+  // L5: verify ownership before modifying or removing an existing static stack of the same name.
+  const isForeignOwner =
+    existing !== undefined &&
+    (found.existingOwner === "other" ||
+      (found.existingCompose !== undefined &&
+        !found.existingCompose.includes(SWARM_SCHEDULE_MANAGED_MARKER)));
+  if (existing !== undefined && isForeignOwner) {
+    return {
+      schemaVersion: STACK_PLAN_SCHEMA_VERSION,
+      purpose: "snapshot-schedule",
+      app: d.app,
+      environmentId: d.environmentId,
+      swarmId: d.swarmId,
+      changes: [
+        {
+          id: "snapshot-schedule-stack",
+          title: `Manage static snapshot schedule stack ${name}`,
+          state: "blocked",
+          reason: `Your Portainer already has a stack named ${name} that was not created by OpsCrew. OpsCrew refuses to overwrite or remove a user-owned stack; rename or remove it first.`,
+          params: { action: d.action, name, stackId: existing.id },
+        },
+      ],
+      findings: [],
+      record: { stacks: [], volumes: [] },
+    };
+  }
+
+  if (d.action === "remove") {
+    return {
+      schemaVersion: STACK_PLAN_SCHEMA_VERSION,
+      purpose: "snapshot-schedule",
+      app: d.app,
+      environmentId: d.environmentId,
+      swarmId: d.swarmId,
+      changes:
+        existing === undefined
+          ? [
+              {
+                id: "snapshot-schedule-stack",
+                title: `Static snapshot schedule stack ${name} is already absent`,
+                state: "in-place",
+                params: { action: "remove", name },
+              },
+            ]
+          : [
+              {
+                id: "snapshot-schedule-stack",
+                title: `Remove static snapshot schedule stack ${name}`,
+                state: "change",
+                params: { action: "remove", name, stackId: existing.id },
+              },
+            ],
+      findings: [],
+      record: { stacks: [], volumes: [] },
+    };
+  }
+
+  if (d.compose === undefined) {
+    throw new OpsCrewError(
+      "INVALID_INPUT",
+      "Installing the Swarm snapshot schedule stack requires compose content.",
+    );
+  }
+  const envKeys = composeVariables(d.compose).sort();
+  return {
+    schemaVersion: STACK_PLAN_SCHEMA_VERSION,
+    purpose: "snapshot-schedule",
+    app: d.app,
+    environmentId: d.environmentId,
+    swarmId: d.swarmId,
+    changes: [
+      {
+        id: "snapshot-schedule-stack",
+        title: `${existing === undefined ? "Create" : "Update"} static non-Git snapshot schedule stack ${name}`,
+        state: "change",
+        params: {
+          action: existing === undefined ? "create" : "update",
+          name,
+          ...(existing === undefined ? {} : { stackId: existing.id }),
+          composeSha256: sha256Hex(d.compose),
+          envKeys,
+        },
+      },
+    ],
+    findings: [],
+    record: { stacks: [], volumes: [] },
+  };
+}
+
+/**
+ * Applies a hash-approved {@link planSwarmScheduleStack} plan against Portainer (B1, L5).
+ */
+export async function applySwarmScheduleStack(
+  client: Pick<
+    import("./client").PortainerClient,
+    "createSwarmStringStack" | "updateStringStack" | "removeStack"
+  >,
+  plan: StackPlan,
+  options: {
+    approvedHash: string;
+    compose?: string;
+    env?: Readonly<Record<string, string>>;
+    allowDestroy?: boolean;
+  },
+): Promise<{ applied: boolean; stackId?: number; removed?: boolean }> {
+  const expected = stackPlanHash(plan);
+  if (options.approvedHash !== expected) {
+    throw new OpsCrewError(
+      "PLAN_HASH_MISMATCH",
+      "The Swarm snapshot schedule stack plan does not match the approved hash. Nothing in Portainer was changed.",
+    );
+  }
+  const change = plan.changes.find((c) => c.id === "snapshot-schedule-stack");
+  if (change === undefined || change.state === "in-place") return { applied: false };
+  if (change.state === "blocked") {
+    throw new OpsCrewError(
+      "PHASE_PRECONDITION",
+      change.reason ?? "The Swarm snapshot schedule stack plan is blocked.",
+    );
+  }
+  const action = String(change.params.action ?? "");
+  const name = String(change.params.name ?? "");
+  if (action === "remove") {
+    if (options.allowDestroy !== true) {
+      throw new OpsCrewError(
+        "DESTROY_NOT_APPROVED",
+        `Removing Swarm snapshot schedule stack ${name} requires allowDestroy.`,
+      );
+    }
+    const stackId = Number(change.params.stackId);
+    await client.removeStack(stackId, plan.environmentId);
+    return { applied: true, stackId, removed: true };
+  }
+  const compose = options.compose;
+  if (compose === undefined || sha256Hex(compose) !== String(change.params.composeSha256 ?? "")) {
+    throw new OpsCrewError(
+      "PLAN_HASH_MISMATCH",
+      "The Swarm snapshot schedule compose text does not match the approved plan digest.",
+    );
+  }
+  const envKeys = Array.isArray(change.params.envKeys) ? (change.params.envKeys as string[]) : [];
+  const env = envKeys.map((key) => ({ name: key, value: options.env?.[key] ?? "" }));
+  if (action === "create") {
+    if (!plan.swarmId) {
+      throw new OpsCrewError("INVALID_INPUT", "Creating a Swarm schedule stack requires swarmId.");
+    }
+    const created = await client.createSwarmStringStack(plan.environmentId, plan.swarmId, {
+      name,
+      compose,
+      env,
+    });
+    return { applied: true, stackId: created.id };
+  }
+  const stackId = Number(change.params.stackId);
+  await client.updateStringStack(stackId, plan.environmentId, { compose, env, prune: true });
+  return { applied: true, stackId };
 }
 
 // --- Helpers -------------------------------------------------------------------------------------

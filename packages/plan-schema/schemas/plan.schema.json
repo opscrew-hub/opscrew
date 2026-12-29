@@ -140,6 +140,10 @@
           },
           "required": ["domain"],
           "additionalProperties": false
+        },
+        "encryptedEnvFile": {
+          "type": "string",
+          "pattern": "^(?!\\/)(?![A-Za-z]:)(?!.*\\\\)[^\\s\\0\\r\\n]+$"
         }
       },
       "additionalProperties": false
@@ -905,6 +909,10 @@
             "overlayEncrypted": {
               "type": "boolean",
               "const": true
+            },
+            "edge": {
+              "type": "string",
+              "enum": ["caddy", "nginx", "openlitespeed"]
             }
           },
           "required": ["provider", "mode", "environmentId", "arch", "redeploy", "web"],
@@ -7733,6 +7741,10 @@
                     "overlayEncrypted": {
                       "type": "boolean",
                       "const": true
+                    },
+                    "edge": {
+                      "type": "string",
+                      "enum": ["caddy", "nginx", "openlitespeed"]
                     }
                   },
                   "required": ["provider", "mode", "environmentId", "arch", "redeploy", "web"],

@@ -1,9 +1,10 @@
 // Feature 025 (T2506): rotating services' credentials on servers (US1, FR-2501–2505, FR-2512).
 import { createHash, randomBytes } from "node:crypto";
-import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import type { CommandResult, RemoteExec } from "@opscrew/contracts";
 import { exists, OpsCrewError } from "@opscrew/core";
+import { fakeSecret, sopsDotenv, sopsValue } from "@opscrew/core/testing";
 import {
   CREATED_ENV_SECRETS,
   DEPLOY_PAUSED_VARIABLE,
@@ -105,6 +106,8 @@ class FakeServer {
   readonly starts = new Map<string, { entrypoint: unknown; cmd: unknown }>();
   /** The app's settings, on the app's server. */
   appEnv: string | undefined;
+  /** Deployed encrypted variable names file (`.encrypted-env-names`) on the app's server (116, M1). */
+  encryptedNames: string | undefined;
   /** On the app's server, the settings of the copies on created servers, by file name (100). */
   readonly createdEnv = new Map<string, string>();
   /** The same settings elsewhere in the app's folder: what a rotation kept, the last upload (path). */
@@ -172,6 +175,11 @@ class FakeServer {
       return this.brings;
     }
     if (command.startsWith("# OpsCrew: what a rotation needs here")) return this.needs;
+    if (command.includes(".encrypted-env-names")) {
+      return this.encryptedNames === undefined
+        ? { exitCode: 44, stdout: "", stderr: "" }
+        : ok(this.encryptedNames);
+    }
     if (command.includes("cat app.env")) {
       return this.appEnv === undefined ? { exitCode: 4, stdout: "", stderr: "" } : ok(this.appEnv);
     }
@@ -1695,5 +1703,73 @@ describe("with copies on servers created on demand (100, T10020)", () => {
     expect(result.connection?.password).toMatch(/^[A-Za-z0-9]{32}$/);
     expect(secret(w, "POOL_APP_ENV")).toBe(settings);
     expect(await pending(w)).toBeUndefined();
+  });
+
+  it("strips environment.encryptedEnvFile keys from GitHub and local app_values.json during rotation while keeping them on the server, and aborts if unreadable (116, B1)", async () => {
+    const base = stagingPlan([{ kind: "postgres", name: "db" }]);
+    const encryptedPlan = DeployPlanSchema.parse({
+      ...base,
+      environment: {
+        ...base.environment,
+        runner: "server",
+        encryptedEnvFile: ".env.production",
+      },
+    });
+    const decryptedSecret = fakeSecret("stripe-live-key", "rotate-b1");
+    const deployedOnlySecret = fakeSecret("stripe-live-key", "rotate-m1-sendgrid");
+    const w = await world(encryptedPlan);
+    await writeAppValues(w.deps, encryptedPlan, { app: { EXTRA_OPT: "kept" }, build: {} });
+    // Live server app.env holds OpsCrew's rotated DB URL, STRIPE_SECRET_KEY (in local checkout),
+    // and SENDGRID_KEY (added by a teammate and deployed, missing from this checkout's .env.production).
+    w.servers.app.appEnv = `${w.servers.app.appEnv}STRIPE_SECRET_KEY=${decryptedSecret}\nSENDGRID_KEY=${deployedOnlySecret}\n`;
+
+    // 1. Missing .encrypted-env-names on the server stops BEFORE pausing deploys, recording pending
+    //    state, changing GitHub secrets, or running on the server (M1).
+    const beforeSecrets = new Map(w.github.secrets);
+    await writeFile(
+      join(w.deps.paths.root, ".env.production"),
+      sopsDotenv({ STRIPE_SECRET_KEY: sopsValue("rot-stripe") }),
+    );
+    await expect(w.run(["db"])).rejects.toThrow(/\.encrypted-env-names.*Deploy the app first/s);
+    expect(w.github.secrets).toEqual(beforeSecrets);
+    expect(w.github.variable).toBeUndefined();
+    expect(await pending(w)).toBeUndefined();
+    expect(w.servers.app.runs).toHaveLength(0);
+
+    // 2. Missing local encryptedEnvFile also aborts BEFORE pausing deploys, recording pending state,
+    //    or storing ANY secret in GitHub (B1, M1).
+    w.servers.app.encryptedNames = "SENDGRID_KEY\nSTRIPE_SECRET_KEY\n";
+    await rm(join(w.deps.paths.root, ".env.production"));
+    await expect(w.run(["db"])).rejects.toThrow(".env.production does not exist");
+    expect(w.github.secrets).toEqual(beforeSecrets);
+    expect(w.github.variable).toBeUndefined();
+    expect(await pending(w)).toBeUndefined();
+    expect(w.servers.app.runs).toHaveLength(0);
+
+    // 3. Stale checkout (.env.production only has STRIPE_SECRET_KEY, lacks SENDGRID_KEY that is on the server):
+    //    rotation drops the UNION of local + server names from GitHub OPSCREW_STAGING_APP_ENV and local
+    //    app_values.json while keeping BOTH secrets intact in the server's app.env (B1, M1).
+    await writeFile(
+      join(w.deps.paths.root, ".env.production"),
+      sopsDotenv({ STRIPE_SECRET_KEY: sopsValue("rot-stripe") }),
+    );
+    await w.run(["db"]);
+    const storedAppEnv = secret(w, "APP_ENV") ?? "";
+    expect(storedAppEnv).toContain("DATABASE_URL=");
+    expect(storedAppEnv).not.toContain("STRIPE_SECRET_KEY");
+    expect(storedAppEnv).not.toContain(decryptedSecret);
+    expect(storedAppEnv).not.toContain("SENDGRID_KEY");
+    expect(storedAppEnv).not.toContain(deployedOnlySecret);
+    const recorded = await readAppValues(w.deps);
+    expect(recorded?.app.DATABASE_URL).toBeDefined();
+    expect(recorded?.app.STRIPE_SECRET_KEY).toBeUndefined();
+    expect(recorded?.app.SENDGRID_KEY).toBeUndefined();
+    expect(JSON.stringify(recorded ?? {})).not.toContain(decryptedSecret);
+    expect(JSON.stringify(recorded ?? {})).not.toContain(deployedOnlySecret);
+    // Server's own app.env kept both decrypted secrets intact across the rotation!
+    const [run] = w.servers.app.runs as [ScriptRun];
+    const serverAppEnv = readInput(run, ["app.env", "db.env"]).files["app.env"];
+    expect(serverAppEnv).toContain(`STRIPE_SECRET_KEY=${decryptedSecret}`);
+    expect(serverAppEnv).toContain(`SENDGRID_KEY=${deployedOnlySecret}`);
   });
 });

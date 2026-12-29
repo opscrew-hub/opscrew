@@ -119,8 +119,11 @@ export const CAA_ISSUERS: Record<EdgeProxy, string[]> = {
 export function caaIssuers(plan: DeployPlan): string[] {
   const { dns, target } = plan;
   if (dns.zone === undefined || dns.domain === dns.zone) return [];
-  if ("edge" in target) return CAA_ISSUERS[target.edge];
-  return target.provider === "portainer" && target.web.mode === "caddy" ? CAA_ISSUERS.caddy : [];
+  if (target.provider === "portainer") {
+    return target.web.mode === "caddy" ? CAA_ISSUERS[target.edge ?? "caddy"] : [];
+  }
+  if ("edge" in target && target.edge !== undefined) return CAA_ISSUERS[target.edge];
+  return [];
 }
 
 /**

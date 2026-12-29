@@ -168,6 +168,7 @@ export { privilegeProbeScript, probePrivilege };
 
 import { PLATFORM_RUNNERS_LOOP, parsePlatformRunners } from "./platform-runner";
 import { RESTORE_GUARD_FUNCTION } from "./restore-guard";
+import { parseRunnerSops, RUNNER_SOPS_SNIPPET } from "./runner-sops";
 import { asDeployUser, asLogin, asRoot, buildScript } from "./shell";
 import {
   SSH_FIREWALL_FUNCTIONS,
@@ -908,6 +909,7 @@ fi`,
   ["monitoring", MONITORING_SNIPPET],
   ["runners", RUNNERS_SNIPPET],
   ["platform-runners", `${RUNNERS_HEAD}\n${PLATFORM_RUNNERS_LOOP}`],
+  ["runner-sops", `${APP_NAME_FN}\n${RUNNER_SOPS_SNIPPET}`],
   ["previews", PREVIEWS_SNIPPET],
   ["snapshot-schedules", SNAPSHOT_SCHEDULES_SNIPPET],
   ["snapshot-dirs", SNAPSHOT_DIRS_SNIPPET],
@@ -1013,7 +1015,7 @@ export function inspectScript(): string {
  */
 const RUNNER_SECTIONS = [
   ...INSPECT_SECTIONS.filter(([name]) =>
-    ["dpkg-arch", "runners", "platform-runners", "drills"].includes(name),
+    ["dpkg-arch", "runners", "platform-runners", "runner-sops", "drills"].includes(name),
   ),
   [
     "runners-prepared",
@@ -1067,12 +1069,15 @@ function ok(sections: Map<string, Section>, name: string): string {
   return found.exit === 0 ? found.text : "";
 }
 
-/** Every app's runner: another platform's where its folder says so, GitHub's otherwise. */
+/** Every app's runner: another platform's where its folder says so, GitHub's otherwise, with its `.sops` facts when present. */
 function allRunners(sections: Map<string, Section>): RunnerFact[] {
   const others = parsePlatformRunners(section(sections, "platform-runners").text);
-  return parseRunners(section(sections, "runners").text).map(
-    (runner) => others.find((other) => other.app === runner.app) ?? runner,
-  );
+  const sopsMap = parseRunnerSops(section(sections, "runner-sops").text);
+  return parseRunners(section(sections, "runners").text).map((runner) => {
+    const base = others.find((other) => other.app === runner.app) ?? runner;
+    const sops = sopsMap.get(base.app);
+    return sops === undefined ? base : { ...base, sops };
+  });
 }
 
 /** Whether `/etc/docker/daemon.json` is absent, OpsCrew's settings (as JSON), or the user's. */

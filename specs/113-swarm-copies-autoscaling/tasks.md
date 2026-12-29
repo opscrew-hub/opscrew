@@ -174,7 +174,7 @@ Two pull requests: `T11307`–`T11311`, then `T11312`–`T11315`. Built one afte
 most tasks change `swarm/ignored.ts`, and several `swarm/stack.ts` and `provision/own-swarm.ts`.
 `T11315` closes Wave 2.
 
-- [ ] T11307 (shared: `plan-schema`) Enable snapshots fields and `PortainerTargetSchema.edge` on Swarm
+- [x] T11307 (shared: `plan-schema`) Enable snapshots fields and `PortainerTargetSchema.edge` on Swarm
   - **Owns:** `packages/plan-schema/src/plan.ts`, `packages/plan-schema/src/plan.test.ts`,
     `packages/plan-schema/schemas/plan.schema.json`
   - **Reads:** `plan.md` D4, D9; `packages/plan-schema/src/plan.ts:489-535,4350-4390`
@@ -191,7 +191,7 @@ most tasks change `swarm/ignored.ts`, and several `swarm/stack.ts` and `provisio
   - **Verify:** `pnpm turbo run typecheck test --filter=@opscrew/plan-schema`
   - **Effort:** high. **Size:** M.
 
-- [ ] T11308 Companion `tmpfs` and HTTP Basic Auth (`security.basicAuth`) on Swarm
+- [x] T11308 Companion `tmpfs` and HTTP Basic Auth (`security.basicAuth`) on Swarm
   - **Owns:** `packages/iac-templates/src/swarm/{stack,ignored,variables,stack.test,variables.test}.ts`,
     `packages/agents/src/own/{swarm,swarm.test}.ts`,
     `packages/agents/src/provision/{own-swarm,portainer-flow}.ts`
@@ -208,7 +208,7 @@ most tasks change `swarm/ignored.ts`, and several `swarm/stack.ts` and `provisio
   - **Verify:** `pnpm turbo run typecheck test --filter=@opscrew/iac-templates && pnpm --filter @opscrew/agents exec vitest run src/own/swarm src/provision/portainer-flow`
   - **Effort:** high. **Size:** M.
 
-- [ ] T11309 Snapshots, schedules, restore, and restore drills on Own Swarm and Portainer Swarm
+- [x] T11309 Snapshots, schedules, restore, and restore drills on Own Swarm and Portainer Swarm
   - **Owns:** `packages/iac-templates/src/swarm/{stack,snapshots,snapshots.test}.ts`,
     `packages/connectors/ssh-host/src/{swarm-snapshots,swarm-snapshots.test}.ts`,
     `packages/connectors/portainer/src/{drill,drill.test,plan,plan.test}.ts`,
@@ -237,7 +237,7 @@ most tasks change `swarm/ignored.ts`, and several `swarm/stack.ts` and `provisio
   - **Verify:** `pnpm turbo run typecheck test --filter=@opscrew/iac-templates --filter=@opscrew/connector-ssh-host --filter=@opscrew/connector-portainer && pnpm --filter @opscrew/agents exec vitest run src/design/snapshots src/snapshot`
   - **Effort:** xhigh. **Size:** L.
 
-- [ ] T11310 Cloudflare Access (`security.cloudflareAccess`) on Own Swarm and Portainer Swarm
+- [x] T11310 Cloudflare Access (`security.cloudflareAccess`) on Own Swarm and Portainer Swarm
   - **Owns:** `packages/iac-templates/src/swarm/ignored.ts`,
     `packages/agents/src/provision/{own-swarm,own-swarm.test,portainer-flow,portainer-flow.test}.ts`,
     `packages/agents/src/destroy/{own-swarm,own-swarm.test}.ts`,
@@ -255,7 +255,7 @@ most tasks change `swarm/ignored.ts`, and several `swarm/stack.ts` and `provisio
   - **Verify:** `pnpm --filter @opscrew/iac-templates exec vitest run src/swarm && pnpm --filter @opscrew/agents exec vitest run src/provision/own-swarm src/provision/portainer-flow src/destroy/own-swarm`
   - **Effort:** high. **Size:** M.
 
-- [ ] T11311 Own Swarm OpsCrew-created buckets (`storage.objectStorage`) and deploy tags (`cicd.deployTags`)
+- [x] T11311 Own Swarm OpsCrew-created buckets (`storage.objectStorage`) and deploy tags (`cicd.deployTags`)
   - **Owns:** `packages/iac-templates/src/swarm/ignored.ts`,
     `packages/agents/src/provision/{own-swarm,own-swarm.test}.ts`,
     `packages/agents/src/destroy/{own-swarm,own-swarm.test}.ts`,

@@ -678,4 +678,45 @@ describe("opscrew env add", () => {
       });
     });
   });
+
+  describe("encryptedEnvFile (116, FR-11607)", () => {
+    it("sets and clears --encrypted-env-file through the CLI and refuses hosted runners", async () => {
+      project = await withEnvironments({ prod: testPlan() });
+      const ctx = projectContext(project);
+      expect(await run(ctx, "env", "set", "prod", "--encrypted-env-file", ".env.production")).toBe(
+        2,
+      );
+      expect(ctx.errors).toContain("environment.encryptedEnvFile");
+      expect(ctx.errors).toContain("Git host");
+
+      const ctxOk = projectContext(project);
+      expect(
+        await run(
+          ctxOk,
+          "env",
+          "set",
+          "prod",
+          "--runner",
+          "server",
+          "--encrypted-env-file",
+          ".env.production",
+        ),
+        ctxOk.errors,
+      ).toBe(0);
+      expect(ctxOk.output).toContain(".env.production");
+      expect(ctxOk.output).toContain("Git host still holds");
+      expect(
+        (await readArtifact("plan", planFile(ctxOk.cwd, "prod"))).environment?.encryptedEnvFile,
+      ).toBe(".env.production");
+
+      const ctxClear = projectContext(project);
+      expect(
+        await run(ctxClear, "env", "set", "prod", "--runner", "github", "--no-encrypted-env-file"),
+        ctxClear.errors,
+      ).toBe(0);
+      expect(
+        (await readArtifact("plan", planFile(ctxClear.cwd, "prod"))).environment?.encryptedEnvFile,
+      ).toBeUndefined();
+    });
+  });
 });

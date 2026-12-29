@@ -133,7 +133,11 @@ export function requireSwarmStack(plan: DeployPlan): void {
   const isPortainerSwarm = plan.target.provider === "portainer" && plan.target.swarm === true;
   const isOwnSwarm = plan.target.provider === "own" && plan.target.swarm === true;
   if (!isPortainerSwarm && !isOwnSwarm) return;
-  const hostnames = originTlsHostnames(plan);
+  // Own Swarm does not mount Cloudflare Origin TLS certificates into Caddy; when Cloudflare Access
+  // is enabled with public access (`dns.proxied: true`), Cloudflare proxies to Caddy's ACME TLS
+  // and `swarmCloudflareAccessWarnings` instructs the user to restrict origin ports 80/443 (FR-11313).
+  const hostnames =
+    isOwnSwarm && plan.security.cloudflareAccess !== undefined ? [] : originTlsHostnames(plan);
   requireSwarmStackSupport(plan, hostnames.length === 0 ? {} : { originTls: { hostnames } });
 }
 

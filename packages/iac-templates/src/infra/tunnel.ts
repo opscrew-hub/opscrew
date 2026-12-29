@@ -103,11 +103,11 @@ const ADMIN_PAGE_ACCESS_VARIABLE: VariableSpec = {
 };
 
 /**
- * Standalone `module "access"` for a Cloudflare-proxied server or preview environment that opts
- * into `security.cloudflareAccess` or public admin pages gated by Cloudflare Access without a
- * Cloudflare Tunnel.
+ * Standalone `module "access"` for a Cloudflare-proxied server, Own Swarm, or preview environment
+ * that opts into `security.cloudflareAccess` or public admin pages gated by Cloudflare Access
+ * without a Cloudflare Tunnel.
  */
-function standaloneAppAccessPieces(plan: DeployPlan, ctx: RenderContext): TunnelPieces {
+export function standaloneAppAccessPieces(plan: DeployPlan, ctx: RenderContext): TunnelPieces {
   const account = accountId(ctx);
   const pin = ctx.cloudflare?.oneTimePinIdentityProviderId;
   const appAccess = plan.security.cloudflareAccess;

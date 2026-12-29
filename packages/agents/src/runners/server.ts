@@ -4,12 +4,13 @@
  * the repository's check; the registration token fetched only while the step runs; and a
  * registration GitHub kept after a removal deleted through its API.
  */
-import type { AnyRunner, ApplyOptions } from "@opscrew/connector-ssh-host";
+import type { AnyRunner, ApplyOptions, DesiredRunnerSops } from "@opscrew/connector-ssh-host";
 import type { PhaseName } from "@opscrew/contracts";
 import { listText, OpsCrewError, sha256Hex } from "@opscrew/core";
-import { runnerLabel, TOOLS } from "@opscrew/iac-templates";
+import { LOCAL_TOOLS, runnerLabel, TOOLS } from "@opscrew/iac-templates";
 import type { DeployPlan } from "@opscrew/plan-schema";
 import type { PhaseDeps } from "../context";
+import type { HostPlanOutcome } from "../shared";
 import type { GithubSettingsChange } from "./github";
 import { platformRunnerCalls, platformServerRunner, withListing } from "./platform";
 import {
@@ -75,6 +76,45 @@ export async function desiredRunner(
 }
 
 /**
+ * The pinned `sops` binary and local age key for the environment's runner (`runner-sops`, feature
+ * 116, FR-11608, D7): uses `LOCAL_TOOLS.sops` so the runner gets the exact pinned version and
+ * SHA-256 OpsCrew already fetches locally. `undefined` when `environment.encryptedEnvFile` is not set.
+ */
+export function desiredRunnerSops(
+  plan: DeployPlan,
+  arch: "amd64" | "arm64",
+): DesiredRunnerSops | undefined {
+  if (plan.environment?.encryptedEnvFile === undefined) return undefined;
+  const pin = LOCAL_TOOLS.sops;
+  const asset = pin.assets[arch === "arm64" ? "linux-arm64" : "linux-amd64"];
+  return { version: pin.version, url: asset.url, sha256: asset.sha256, arch };
+}
+
+/**
+ * Reports the public half of a runner's age key after `runner-sops` installs it (FR-11608), and
+ * reminds the user to remove the public key from `.sops.yaml` and rotate values when a runner's
+ * key is removed (D5). Never handles or prints any private key.
+ */
+export function reportRunnerSopsOutcome(
+  deps: Pick<PhaseDeps, "reporter">,
+  outcome: Pick<HostPlanOutcome, "runnerAgeRecipients" | "removedRunnerAgeRecipients">,
+  plan?: Pick<DeployPlan, "app" | "environment">,
+): void {
+  const file = plan?.environment?.encryptedEnvFile;
+  for (const [app, recipient] of Object.entries(outcome.runnerAgeRecipients ?? {})) {
+    const updateCmd = file === undefined ? "sops updatekeys <file>" : `sops updatekeys ${file}`;
+    deps.reporter.info(
+      `Runner age public key for ${app}: ${recipient}\nAdd this public key to .sops.yaml and run \`${updateCmd}\` so the runner can decrypt ${file ?? "the encrypted file"}. The private key stays on the runner and never leaves it.`,
+    );
+  }
+  for (const [app, recipient] of Object.entries(outcome.removedRunnerAgeRecipients ?? {})) {
+    deps.reporter.warn(
+      `Removed the runner's age key for ${app} (${recipient}). Remove that public key from .sops.yaml, run \`sops updatekeys\` and \`sops rotate\`, and change every value it could open.`,
+    );
+  }
+}
+
+/**
  * The server's runner for `plan` (contracts/runners.md "Agents"): none unless its environment's
  * runner is `server`; otherwise the `github-runner` step for the server (its login's `host` and
  * its CPU), after checking the repository. A public repository whose outside contributors' runs
@@ -85,10 +125,20 @@ export async function planServerRunner(
   repository: RunnerRepository,
   plan: DeployPlan,
   server: { arch: "amd64" | "arm64"; host: string },
-): Promise<{ step?: AnyRunner; settings?: GithubSettingsChange; refusal?: string }> {
+): Promise<{
+  step?: AnyRunner;
+  sops?: DesiredRunnerSops;
+  settings?: GithubSettingsChange;
+  refusal?: string;
+}> {
   if (plan.environment?.runner !== "server") return {};
   const check = await checkRunnerRepository(repository, plan);
-  return { step: await desiredRunner(plan, server, repository), ...check };
+  const sops = desiredRunnerSops(plan, server.arch);
+  return {
+    step: await desiredRunner(plan, server, repository),
+    ...(sops !== undefined ? { sops } : {}),
+    ...check,
+  };
 }
 
 /**

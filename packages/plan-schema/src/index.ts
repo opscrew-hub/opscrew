@@ -118,6 +118,11 @@ export {
   OTP_VERSIONS,
   type OtpVersion,
 } from "./elixir-runtime";
+export {
+  checkEncryptedEnvFile,
+  type EncryptedEnvFileFields,
+  EncryptedEnvFileSchema,
+} from "./encrypted-env";
 export * from "./enums";
 export {
   appsOf,

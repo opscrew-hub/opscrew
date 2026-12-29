@@ -16,7 +16,12 @@ import type {
   ManagedCloudWorker,
 } from "@opscrew/contracts";
 import type { AwsTarget } from "@opscrew/plan-schema";
-import { type AwsAppSecrets, awsAppSecrets } from "./app-secrets";
+import {
+  type AwsAppSecrets,
+  awsAppSecrets,
+  awsReleaseDbSecretName,
+  isAwsDatabaseSecretName,
+} from "./app-secrets";
 import { awsComputeArchitecture } from "./architecture";
 import { AwsProviderError } from "./connector";
 import {
@@ -397,6 +402,17 @@ function ecsDeployStep(input: RenderAwsWorkflowInput): { check: string; deploy: 
           secretNames: secrets.names,
           secretName:
             hasSecrets && secrets.store === "secrets-manager" ? secrets.secretName : undefined,
+          ...(target.components.database?.service === "ec2-ebs-postgres" &&
+          secrets.names.some(isAwsDatabaseSecretName)
+            ? {
+                releaseDbOwner: {
+                  secretNames: secrets.names.filter(isAwsDatabaseSecretName),
+                  ...(secrets.store === "secrets-manager"
+                    ? { secretName: awsReleaseDbSecretName(input.appName, input.environment) }
+                    : { ssmPrefix: `${secrets.ssmPath}/release` }),
+                },
+              }
+            : {}),
         })}`;
   const deploy = `${releaseStep}      - name: Register the release's ECS task definition${workers.length === 0 ? "" : "s"} and roll ${workers.length === 0 ? "it" : "them"} out
         env:

@@ -4,6 +4,7 @@ import { type DockerClient, dockerClient } from "@opscrew/connector-docker";
 import type { GitClient } from "@opscrew/connector-github";
 import {
   type ApplySecrets,
+  applySwarmScheduleStack,
   DEPLOY_COMPOSE_FILE,
   type DesiredStacks,
   type DesiredValueFingerprints,
@@ -11,8 +12,10 @@ import {
   type PortainerClient,
   type PortainerFacts,
   planStacks,
+  planSwarmScheduleStack,
   type StackPlan,
   stackPlanHash,
+  swarmScheduleStackName,
   valueFingerprint,
   valueFingerprints,
 } from "@opscrew/connector-portainer";
@@ -37,6 +40,7 @@ import {
   type RuntimeContext,
   releaseLimitMinutes,
   renderBackups,
+  renderPortainerSwarmScheduleStack,
   renderStorage,
   siteHosts,
   snapshotParts,
@@ -49,6 +53,7 @@ import {
   type DeployPlan,
   type Requirements,
   snapshotOffsiteOf,
+  snapshotScheduleOf,
 } from "@opscrew/plan-schema";
 import { parse } from "yaml";
 import { deploySetupCheck, provisionCheck, resumeCheck } from "../check/provision";
@@ -1308,8 +1313,13 @@ export async function provisionPortainer(
     webhook: false,
     originTls: false,
     records: false,
+    appAccess: false,
   };
-  const hasRoot = cloudflareRoot.appTunnel || cloudflareRoot.webhook || cloudflareRoot.records;
+  const hasRoot =
+    cloudflareRoot.appTunnel ||
+    cloudflareRoot.webhook ||
+    cloudflareRoot.records ||
+    cloudflareRoot.appAccess;
   // The app's bucket at a provider, and the off-server copies' bucket (`snapshots.offsite`): one on
   // R2 needs the plan's Cloudflare account.
   const bucket = providerBucket(plan);
@@ -2006,6 +2016,21 @@ export async function provisionPortainer(
   plan = record(stackApplied);
   await writePlanIfChanged(deps, plan);
 
+  // 7b. B1, L5 & R3: Portainer Swarm separate static non-Git scheduled snapshot & drill stack
+  // (`opscrew-<app>-snapshots`, no PORTAINER_API_KEY, no Docker socket, ownership verified).
+  // Installs/updates when `snapshots.schedule` is enabled, and plans/removes any existing
+  // OpsCrew-owned schedule stack when `snapshots.schedule` has been turned off.
+  if (swarm !== undefined && facts.environment?.swarm?.id !== undefined) {
+    await reconcilePortainerSwarmScheduleStack(deps, {
+      plan,
+      client,
+      environmentId: target.environmentId,
+      swarmId: facts.environment.swarm.id,
+      dataNodeId: swarm.dataNodeId,
+      appEnvironment,
+    });
+  }
+
   // 8. The deploy secrets: the build's values, and the webhook through Cloudflare Access.
   const secretsStored = await deploySecretsStep(deps, {
     store: options.secrets !== false,
@@ -2098,4 +2123,123 @@ export async function provisionPortainer(
     published: published.published.published,
     pushed: published.published.pushed,
   };
+}
+
+/**
+ * Reconciles the separate static non-Git Portainer Swarm scheduled snapshot & drill stack
+ * (`opscrew-<app>-snapshots`, B1, L5, R3): installs/updates when `snapshots.schedule` is enabled,
+ * plans and removes an existing OpsCrew-managed schedule stack when turned off in `plan.yaml`,
+ * and refuses to overwrite or remove any user-owned stack of that name.
+ */
+export async function reconcilePortainerSwarmScheduleStack(
+  deps: PhaseDeps,
+  input: {
+    plan: DeployPlan;
+    client: PortainerClient;
+    environmentId: number;
+    swarmId: string;
+    dataNodeId: string;
+    appEnvironment: () => Promise<{
+      values: {
+        db?: { user: string; name: string };
+        services: Record<string, Record<string, string>>;
+      };
+    }>;
+  },
+): Promise<{ action: "installed" | "removed" | "noop"; planHash?: string }> {
+  const { plan, client, environmentId, swarmId, dataNodeId, appEnvironment } = input;
+  const schedStackName = swarmScheduleStackName(plan.app.name);
+  const existingStacks = await client.listStacks(environmentId);
+  const existingSched = existingStacks.find((s) => s.name.toLowerCase() === schedStackName);
+  const existingCompose =
+    existingSched !== undefined && existingSched.gitConfig === undefined
+      ? await client.getStackFile(existingSched.id).catch(() => "")
+      : undefined;
+  const scheduleEnabled = snapshotScheduleOf(plan) !== undefined;
+  const renderedSchedule = scheduleEnabled
+    ? renderPortainerSwarmScheduleStack(plan, { dataNodeId })
+    : undefined;
+  const schedulePlan =
+    renderedSchedule !== undefined
+      ? planSwarmScheduleStack(
+          {
+            stacks: existingStacks,
+            ...(existingCompose === undefined ? {} : { existingCompose }),
+          },
+          {
+            app: plan.app.name,
+            environmentId,
+            swarmId,
+            action: "install",
+            compose: renderedSchedule.compose,
+          },
+        )
+      : existingSched !== undefined
+        ? planSwarmScheduleStack(
+            {
+              stacks: existingStacks,
+              ...(existingCompose === undefined ? {} : { existingCompose }),
+            },
+            {
+              app: plan.app.name,
+              environmentId,
+              swarmId,
+              action: "remove",
+            },
+          )
+        : undefined;
+  if (schedulePlan === undefined) return { action: "noop" };
+  const blocked = schedulePlan.changes.find((c) => c.state === "blocked");
+  if (blocked !== undefined) {
+    throw new OpsCrewError(
+      "PHASE_PRECONDITION",
+      blocked.reason ?? `Cannot manage ${schedStackName} in Portainer.`,
+    );
+  }
+  const hasChange = schedulePlan.changes.some((c) => c.state === "change");
+  if (!hasChange) return { action: "noop" };
+
+  const scheduleHash = stackPlanHash(schedulePlan);
+  const isRemoval = renderedSchedule === undefined;
+  const schedApproval = await deps.approvals.request({
+    kind: "stack-apply",
+    planHash: scheduleHash,
+    title: isRemoval
+      ? `Remove stale Swarm snapshot schedule stack "${schedStackName}" from Portainer`
+      : `Deploy static Swarm snapshot schedule stack "${schedStackName}" in Portainer`,
+    details: schedulePlan.changes.map((c) => c.title).join("\n"),
+    ...(isRemoval ? { allowDestroy: true, confirmPhrase: plan.app.name } : {}),
+  });
+  if (!schedApproval.approved) return { action: "noop", planHash: scheduleHash };
+
+  if (isRemoval) {
+    await applySwarmScheduleStack(client, schedulePlan, {
+      approvedHash: scheduleHash,
+      allowDestroy: true,
+    });
+  } else {
+    const env = await appEnvironment();
+    const secretsMap: Record<string, string> = {};
+    if (env.values.db !== undefined) {
+      secretsMap[PORTAINER_STACK_VARIABLES.dbUser] = env.values.db.user;
+      secretsMap[PORTAINER_STACK_VARIABLES.dbName] = env.values.db.name;
+    }
+    for (const { service, secret, variable } of portainerSecretVariables(plan)) {
+      const val = env.values.services[service]?.[secret];
+      if (val !== undefined) secretsMap[variable] = val;
+    }
+    await applySwarmScheduleStack(client, schedulePlan, {
+      approvedHash: scheduleHash,
+      compose: renderedSchedule.compose,
+      env: secretsMap,
+    });
+  }
+  await deps.audit.append({
+    kind: "provider-call",
+    actor: "opscrew",
+    action: `${isRemoval ? "remove" : "deploy"} static Swarm snapshot schedule stack ${schedStackName} (${scheduleHash.slice(0, 12)})`,
+    target: "portainer",
+    decision: "allow",
+  });
+  return { action: isRemoval ? "removed" : "installed", planHash: scheduleHash };
 }

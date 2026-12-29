@@ -146,6 +146,7 @@ import {
   restoreCreatedSet,
 } from "./created";
 import { sayHeld, sayNotDeployed, saysDeployed } from "./deployed-line";
+import { ENCRYPTED_ENV_NAMES_FILE } from "./encrypted-env";
 import { maskFileScript } from "./env-files";
 import { gameAgentRemoval, gameAgentRestart } from "./game-agent";
 import { TARGET_TIMEOUT_SECONDS } from "./kamal-proxy";
@@ -387,9 +388,13 @@ export const NO_KEPT_VALUES = 4;
  * with the run's id read from stdin ({@link KEPT_RUN}) written last, once both are kept; an earlier
  * copy goes first.
  */
-export function keepValues(dir: string): string {
+export function keepValues(dir: string, plan?: Pick<DeployPlan, "environment">): string {
   const kept = `${dir}/${VALUES_BEFORE}`;
-  return `rm -rf ${kept} && umask 077 && mkdir ${kept} && for f in ${KEPT_VALUES}; do if [ -f ${dir}/$f ]; then cp -p ${dir}/$f ${kept}/ || exit 1; fi; done && cat > ${kept}/${KEPT_RUN}`;
+  const files =
+    plan?.environment?.encryptedEnvFile === undefined
+      ? KEPT_VALUES
+      : `${KEPT_VALUES} ${ENCRYPTED_ENV_NAMES_FILE}`;
+  return `rm -rf ${kept} && umask 077 && mkdir ${kept} && for f in ${files}; do if [ -f ${dir}/$f ]; then cp -p ${dir}/$f ${kept}/ || exit 1; fi; done && cat > ${kept}/${KEPT_RUN}`;
 }
 
 /**
@@ -426,6 +431,11 @@ export function valuesBackCommands(plan: DeployPlan): string[] {
     `cd ${appFolder(plan)} || exit 1`,
     `if [ -z "\${1:-}" ] || [ "$(cat ${kept}/${KEPT_RUN} 2> /dev/null)" != "$1" ]; then exit ${OTHER_RUN_VALUES}; fi`,
     `if [ -f ${kept}/app.env ]; then cp -p ${kept}/app.env app.env || exit 1; else rm -f app.env || exit 1; fi`,
+    ...(plan.environment?.encryptedEnvFile === undefined
+      ? []
+      : [
+          `if [ -f ${kept}/${ENCRYPTED_ENV_NAMES_FILE} ]; then cp -p ${kept}/${ENCRYPTED_ENV_NAMES_FILE} ${ENCRYPTED_ENV_NAMES_FILE} || exit 1; else rm -f ${ENCRYPTED_ENV_NAMES_FILE} || exit 1; fi`,
+        ]),
     `if [ -f ${kept}/mask.re ] && [ -f mask.re ]; then`,
     `  mask="$(LC_ALL=C awk ${shellQuote(MASK_UNION_AWK)} ${kept}/mask.re mask.re)" || exit 1`,
     `  printf '%s' "$mask" > mask.re || exit 1`,
@@ -445,12 +455,23 @@ export function valuesBackCommands(plan: DeployPlan): string[] {
  */
 function valuesChanged(plan: DeployPlan, server: string): string[] {
   const mask = maskFileScript(plan, server, ".");
+  const encNames = plan.environment?.encryptedEnvFile !== undefined;
   return [
     "values=",
     "if [ -f app.env.previous ] && ! cmp -s app.env app.env.previous; then values=1; fi",
+    ...(encNames
+      ? [
+          `if [ -f ${ENCRYPTED_ENV_NAMES_FILE}.previous ] && ! cmp -s ${ENCRYPTED_ENV_NAMES_FILE} ${ENCRYPTED_ENV_NAMES_FILE}.previous; then values=1; fi`,
+        ]
+      : []),
     "restore_values() {",
     '  if [ -n "$values" ]; then',
-    "    cp -p app.env.previous app.env",
+    ...(encNames
+      ? [
+          "    if [ -f app.env.previous ]; then cp -p app.env.previous app.env; fi",
+          `    if [ -f ${ENCRYPTED_ENV_NAMES_FILE}.previous ]; then cp -p ${ENCRYPTED_ENV_NAMES_FILE}.previous ${ENCRYPTED_ENV_NAMES_FILE}; else rm -f ${ENCRYPTED_ENV_NAMES_FILE}; fi`,
+        ]
+      : ["    cp -p app.env.previous app.env"]),
     ...(mask === "" ? [] : [`    bash -c ${shellQuote(mask)} >&2`]),
     "  fi",
     "}",

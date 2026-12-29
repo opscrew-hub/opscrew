@@ -3,9 +3,10 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { SwarmHostFacts } from "@opscrew/connector-ssh-host";
 import { OpsCrewError, resolveProjectPaths } from "@opscrew/core";
-import { DeployPlanSchema, parseArtifact } from "@opscrew/plan-schema";
+import { type DeployPlan, DeployPlanSchema, parseArtifact } from "@opscrew/plan-schema";
 import { afterEach, describe, expect, it } from "vitest";
 import {
+  formatOwnSwarmDeployTag,
   isOwnSwarmPlan,
   ownSwarmPinFile,
   ownSwarmPublishedPorts,
@@ -16,6 +17,8 @@ import {
   requireOwnSwarmDeploys,
   requireOwnSwarmStack,
   resolveOwnSwarmNode,
+  swarmCloudflareAccessWarnings,
+  swarmCompanionTmpfsWarnings,
   swarmCopiesWarnings,
   swarmEncryptionWarnings,
 } from "./swarm";
@@ -259,7 +262,7 @@ describe("own Swarm helpers (T7507 / ADR 0045)", () => {
     expect(ownSwarmPublishedPorts(tunnelPlan)).toEqual([]);
 
     const withSnapshots = await makeOwnSwarmPlan({ snapshots: true });
-    expect(() => requireOwnSwarmStack(withSnapshots)).toThrow(/snapshots/i);
+    expect(() => requireOwnSwarmStack(withSnapshots)).not.toThrow();
 
     const withPorts = DeployPlanSchema.parse({
       ...publicPlan,
@@ -304,5 +307,60 @@ describe("what a Swarm's copies and encrypted networks need (feature 113)", () =
     ]);
     expect(swarmCopiesWarnings(built("none"))).toEqual([]);
     expect(swarmCopiesWarnings(built("node", 3))).toEqual([]);
+  });
+
+  it("warns when a companion uses tmpfs on a Swarm that tmpfs counts toward memoryMb (FR-11315)", async () => {
+    const plan = await makeOwnSwarmPlan();
+    expect(swarmCompanionTmpfsWarnings(plan)).toEqual([]);
+    const withTmpfs = {
+      ...plan,
+      companions: [
+        {
+          name: "worker-cache",
+          image: { repository: "example/cache", tag: "1", digest: `sha256:${"a".repeat(64)}` },
+          memoryMb: 256,
+          enabled: true,
+          tmpfs: ["/tmp", "/var/cache"],
+        },
+      ],
+    } as typeof plan;
+    expect(swarmCompanionTmpfsWarnings(withTmpfs)).toEqual([
+      expect.stringMatching(/worker-cache.*tmpfs.*memoryMb.*deploy\.resources\.limits\.memory/),
+    ]);
+  });
+
+  it("warns when security.cloudflareAccess is enabled on a public Swarm and not in tunnel mode (FR-11313)", async () => {
+    const publicPlan = await makeOwnSwarmPlan({ access: "public", proxied: true });
+    const withAccess = DeployPlanSchema.parse({
+      ...publicPlan,
+      security: {
+        ...publicPlan.security,
+        httpAllowedFrom: "edge",
+        cloudflareAccess: { allowedEmails: ["ops@example.com"] },
+      },
+    });
+    expect(swarmCloudflareAccessWarnings(withAccess)).toEqual([
+      expect.stringMatching(/ports 80 and 443.*Cloudflare IP/i),
+    ]);
+
+    const tunnelPlan = await makeOwnSwarmPlan({ access: "tunnel", proxied: true });
+    const tunnelWithAccess = DeployPlanSchema.parse({
+      ...tunnelPlan,
+      security: {
+        ...tunnelPlan.security,
+        cloudflareAccess: { allowedEmails: ["ops@example.com"] },
+      },
+    });
+    expect(swarmCloudflareAccessWarnings(tunnelWithAccess)).toEqual([]);
+  });
+
+  it("formats Own Swarm deploy tags in UTC matching GitHub Actions (T11311, FR-11317)", () => {
+    const at = new Date("2026-12-28T09:05:07.000Z");
+    expect(formatOwnSwarmDeployTag({ app: { name: "shop" } as DeployPlan["app"] }, at)).toBe(
+      "deploy-20261228-090507",
+    );
+    expect(
+      formatOwnSwarmDeployTag({ app: { name: "shop", key: "admin" } as DeployPlan["app"] }, at),
+    ).toBe("deploy-admin-20261228-090507");
   });
 });

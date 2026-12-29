@@ -3,6 +3,7 @@ import type { CloudProviderDefinition } from "@opscrew/contracts";
 import { APP_SERVER, type DeployPlan, serverPublicPortsOf } from "@opscrew/plan-schema";
 import { ordersInLocation } from "@opscrew/providers";
 import { usesCloudflare } from "../predicates";
+import { isOwnSwarmPlan } from "../swarm/own";
 import { ownAccessMode, tunnelMode, webFilterMode } from "../tunnel";
 import type { RenderContext } from "../types";
 import {
@@ -48,7 +49,7 @@ import {
   wireguardArgument,
 } from "./servers";
 import { type StorageServerRoot, storageServerRoot } from "./storage-server";
-import { type TunnelPieces, tunnelPieces } from "./tunnel";
+import { standaloneAppAccessPieces, type TunnelPieces, tunnelPieces } from "./tunnel";
 
 const OWN_NOTE = [
   "# A server you already own: OpsCrew neither creates nor deletes it, so this configuration has no",
@@ -343,6 +344,40 @@ function outputsTf(
  * records still point at `server_ipv4`.
  */
 export function ownRoot(plan: DeployPlan, ctx: RenderContext): RootFiles {
+  // Own Docker Swarm with Cloudflare Access: manage only the optional Cloudflare Access module
+  // (external DNS records and tunnels stay user-managed per ADR 0045, FR-11313).
+  if (
+    isOwnSwarmPlan(plan) &&
+    usesCloudflare(plan) &&
+    plan.security.cloudflareAccess !== undefined
+  ) {
+    const access = standaloneAppAccessPieces(plan, ctx);
+    const lines = [
+      rootHeader(plan),
+      "",
+      ...CLOUDFLARE_PROVIDER_BLOCK,
+      "# Optional Cloudflare Access root for your own Docker Swarm (FR-11313).",
+      "# External DNS records and Swarm node firewalls stay user-managed (ADR 0045).",
+      "",
+      ...access.main,
+    ];
+    return {
+      versions: versionsTf(plan, [CLOUDFLARE_PROVIDER]),
+      main: lines.join("\n"),
+      variables: variablesTf(plan, [
+        APP_NAME_VARIABLE,
+        ...zoneVariables("domain"),
+        ...access.variables,
+      ]),
+      outputs: [rootHeader(plan), "", ...output("url", '"https://${var.domain}"')].join("\n"),
+      tfvars: {
+        app_name: plan.app.name,
+        ...zoneTfvars(plan, ctx, "domain"),
+        ...access.tfvars,
+      },
+      modules: [...access.modules],
+    };
+  }
   const pieces = tunnelPieces(plan, ctx);
   const zone = zoneUse(plan);
   const created = createdServerCall(plan);
