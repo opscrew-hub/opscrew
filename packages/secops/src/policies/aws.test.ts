@@ -1,6 +1,6 @@
 import type { DeployPlan } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
-import { evaluateAwsPlanPolicies } from "./aws";
+import { evaluateAwsPlanPolicies, evaluateAwsRenderedFilesPolicies } from "./aws";
 import { blockingPolicyFailures } from "./plan";
 
 function awsPlan(overrides: { privateDatabase?: boolean } = {}): DeployPlan {
@@ -1020,5 +1020,355 @@ describe("CloudFront in front of an AWS app fails closed (T3413)", () => {
     expect(failedEc2(ec2PlanJson({ unattachedFunction: true }))).toEqual([
       "aws-cloudfront-origin-header",
     ]);
+  });
+});
+
+describe("114 Wave 1 EC2 + EBS container database SecOps policies (T11401)", () => {
+  function cleanEc2DbPlanJson() {
+    return {
+      planned_values: {
+        root_module: {
+          resources: [
+            {
+              address: "aws_instance.db",
+              type: "aws_instance",
+              name: "db",
+              mode: "managed",
+              values: {
+                associate_public_ip_address: false,
+                user_data:
+                  '#!/usr/bin/env bash\nset -euo pipefail\nPOSTGRES_PASSWORD="$(cat /var/lib/opscrew-db/.bootstrap)"\n',
+                tags: { OpsCrewRole: "database", OpsCrewDbHost: "true" },
+              },
+            },
+            {
+              address: "aws_ebs_volume.db",
+              type: "aws_ebs_volume",
+              name: "db",
+              mode: "managed",
+              values: {
+                encrypted: true,
+                type: "gp3",
+                size: 20,
+                tags: { OpsCrewDbVolume: "true" },
+              },
+            },
+            {
+              address: "aws_security_group.db",
+              type: "aws_security_group",
+              name: "db",
+              mode: "managed",
+              values: {
+                ingress: [
+                  {
+                    from_port: 5432,
+                    to_port: 5432,
+                    protocol: "tcp",
+                    security_groups: ["sg-app"],
+                  },
+                ],
+              },
+            },
+          ],
+        },
+      },
+      resource_changes: [
+        {
+          address: "aws_instance.db",
+          type: "aws_instance",
+          change: {
+            actions: ["create"],
+            before: null as Record<string, unknown> | null,
+            after: { tags: { OpsCrewRole: "database" } } as Record<string, unknown> | null,
+          },
+        },
+        {
+          address: "aws_ebs_volume.db",
+          type: "aws_ebs_volume",
+          change: {
+            actions: ["create"],
+            before: null as Record<string, unknown> | null,
+            after: { tags: { OpsCrewDbVolume: "true" } } as Record<string, unknown> | null,
+          },
+        },
+      ],
+      configuration: {
+        root_module: {
+          resources: [
+            {
+              address: "aws_instance.db",
+              expressions: {
+                subnet_id: { references: ["local.private_subnet_ids"] },
+              },
+            },
+          ],
+        },
+      },
+    };
+  }
+
+  it("passes a clean private encrypted EC2+EBS database plan with zero secrets in user_data", () => {
+    const results = evaluateAwsPlanPolicies(cleanEc2DbPlanJson(), awsPlan());
+    expect(blockingPolicyFailures(results)).toEqual([]);
+  });
+
+  it("fails closed when an aws_ebs_volume has encrypted != true (false, omitted, or unknown)", () => {
+    for (const [values, afterUnknown] of [
+      [{ encrypted: false, type: "gp3", size: 20 }, undefined],
+      [{ type: "gp3", size: 20 }, undefined],
+      [{ type: "gp3", size: 20 }, { encrypted: true }],
+    ] as const) {
+      const planJson = makePlanJson([
+        {
+          address: "aws_ebs_volume.db",
+          type: "aws_ebs_volume",
+          values: { ...values },
+          ...(afterUnknown === undefined ? {} : { afterUnknown: { ...afterUnknown } }),
+        },
+      ]);
+      const failed = blockingPolicyFailures(evaluateAwsPlanPolicies(planJson, awsPlan()));
+      expect(failed.some((f) => f.policyId === "aws-ebs-encrypted")).toBe(true);
+    }
+  });
+
+  it("fails closed when aws_security_group.db opens any DB or SSH port to 0.0.0.0/0 or ::/0 (even on ec2-compose)", () => {
+    const ec2ComposePlan = {
+      ...awsPlan(),
+      security: { sshAllowedCidrs: ["0.0.0.0/0", "::/0"] },
+      target: { ...(awsPlan().target as Record<string, unknown>), compute: "ec2-compose" },
+    } as unknown as DeployPlan;
+
+    for (const [port, cidr] of [
+      [5432, "0.0.0.0/0"],
+      [3306, "::/0"],
+      [22, "0.0.0.0/0"],
+    ] as const) {
+      const planJson = makePlanJson([
+        {
+          address: "aws_security_group.db",
+          type: "aws_security_group",
+          values: {
+            ingress: [
+              {
+                from_port: port,
+                to_port: port,
+                protocol: "tcp",
+                ...(cidr === "::/0" ? { ipv6_cidr_blocks: [cidr] } : { cidr_blocks: [cidr] }),
+              },
+            ],
+          },
+        },
+      ]);
+      const failed = blockingPolicyFailures(evaluateAwsPlanPolicies(planJson, ec2ComposePlan));
+      expect(failed.some((f) => f.policyId === "aws-sg-no-open-sensitive-ports")).toBe(true);
+    }
+  });
+
+  it("fails closed when a database EC2 machine has a public address, public subnet, or Elastic IP", () => {
+    // associate_public_ip_address = true
+    const pubIp = cleanEc2DbPlanJson();
+    pubIp.planned_values.root_module.resources[0]!.values.associate_public_ip_address = true;
+    expect(
+      blockingPolicyFailures(evaluateAwsPlanPolicies(pubIp, awsPlan())).some(
+        (f) => f.policyId === "aws-ec2-db-private",
+      ),
+    ).toBe(true);
+
+    // Public subnet reference
+    const pubSubnet = cleanEc2DbPlanJson();
+    pubSubnet.configuration.root_module.resources[0]!.expressions.subnet_id.references = [
+      "local.public_subnet_ids",
+    ];
+    expect(
+      blockingPolicyFailures(evaluateAwsPlanPolicies(pubSubnet, awsPlan())).some(
+        (f) => f.policyId === "aws-ec2-db-private",
+      ),
+    ).toBe(true);
+
+    // Elastic IP attached to aws_instance.db
+    const withEip = cleanEc2DbPlanJson();
+    withEip.planned_values.root_module.resources.push({
+      address: "aws_eip.db",
+      type: "aws_eip",
+      name: "db",
+      mode: "managed",
+      values: { domain: "vpc" },
+    } as never);
+    withEip.configuration.root_module.resources.push({
+      address: "aws_eip.db",
+      expressions: { instance: { references: ["aws_instance.db.id"] } },
+    } as never);
+    expect(
+      blockingPolicyFailures(evaluateAwsPlanPolicies(withEip, awsPlan())).some(
+        (f) => f.policyId === "aws-ec2-db-private",
+      ),
+    ).toBe(true);
+  });
+
+  it("fails closed when a plan outside destroy would replace or delete the DB machine or EBS volume, and allows destroy", () => {
+    const replacing = cleanEc2DbPlanJson();
+    replacing.resource_changes = [
+      {
+        address: "aws_instance.db",
+        type: "aws_instance",
+        change: {
+          actions: ["delete", "create"],
+          before: { tags: { OpsCrewRole: "database" } },
+          after: { tags: { OpsCrewRole: "database" } },
+        },
+      },
+      {
+        address: "aws_ebs_volume.db",
+        type: "aws_ebs_volume",
+        change: {
+          actions: ["delete"],
+          before: { tags: { OpsCrewDbVolume: "true" } },
+          after: null,
+        },
+      },
+    ];
+    const outsideDestroy = blockingPolicyFailures(evaluateAwsPlanPolicies(replacing, awsPlan()));
+    expect(
+      outsideDestroy.filter((f) => f.policyId === "aws-ec2-db-no-unintended-replace").length,
+    ).toBe(2);
+
+    // During destroy (`planKind: "removal"`), deletion is allowed
+    const duringDestroy = blockingPolicyFailures(
+      evaluateAwsPlanPolicies(replacing, awsPlan(), { planKind: "removal" }),
+    );
+    expect(duringDestroy.some((f) => f.policyId === "aws-ec2-db-no-unintended-replace")).toBe(
+      false,
+    );
+  });
+
+  it("fails closed when EC2 user_data or user_data_base64 contains password or secret literals", () => {
+    const literalPw = ["not", "a", "real", "pw", "123"].join("_");
+    const withLiteral = cleanEc2DbPlanJson();
+    withLiteral.planned_values.root_module.resources[0]!.values.user_data =
+      `#!/bin/sh\nPOSTGRES_PASSWORD=${literalPw}\n`;
+    expect(
+      blockingPolicyFailures(evaluateAwsPlanPolicies(withLiteral, awsPlan())).some(
+        (f) => f.policyId === "aws-ec2-user-data-no-secrets",
+      ),
+    ).toBe(true);
+
+    const withBase64 = cleanEc2DbPlanJson();
+    withBase64.planned_values.root_module.resources[0]!.values.user_data = "";
+    (
+      withBase64.planned_values.root_module.resources[0]!.values as Record<string, unknown>
+    ).user_data_base64 = Buffer.from(
+      `DATABASE_URL=postgres://app:${literalPw}@10.0.1.5:5432/app`,
+    ).toString("base64");
+    expect(
+      blockingPolicyFailures(evaluateAwsPlanPolicies(withBase64, awsPlan())).some(
+        (f) => f.policyId === "aws-ec2-user-data-no-secrets",
+      ),
+    ).toBe(true);
+
+    // L3: even when planned_values only carries a SHA-1 hash of user_data, configuration expression
+    // and rendered HCL file checks still catch plaintext password literals.
+    const hashedValueWithExpr = cleanEc2DbPlanJson();
+    hashedValueWithExpr.planned_values.root_module.resources[0]!.values.user_data =
+      "da39a3ee5e6b4b0d3255bfef95601890afd80709";
+    (
+      hashedValueWithExpr.configuration.root_module.resources[0]!.expressions as Record<
+        string,
+        unknown
+      >
+    ).user_data = {
+      constant_value: `#!/usr/bin/env bash\nMYSQL_ROOT_PASSWORD=${literalPw}\n`,
+    };
+    expect(
+      blockingPolicyFailures(evaluateAwsPlanPolicies(hashedValueWithExpr, awsPlan())).some(
+        (f) => f.policyId === "aws-ec2-user-data-no-secrets",
+      ),
+    ).toBe(true);
+
+    const renderedBad = evaluateAwsRenderedFilesPolicies([
+      {
+        path: "infra/database.tf",
+        content: `resource "aws_instance" "db" {\n  user_data = <<-EOF\nPOSTGRES_PASSWORD=${literalPw}\nEOF\n}\n`,
+      },
+      {
+        path: "infra/compute.tf",
+        content: `locals {\n  app_secret_arns = {\n    APP_SECRET = "arn:\${local.partition}:ssm:us-east-1:123456789012:parameter/opscrew/app/prod/APP_SECRET"\n  }\n}\n`,
+      },
+    ]);
+    expect(blockingPolicyFailures(renderedBad).map((f) => [f.policyId, f.resource])).toEqual([
+      ["aws-ec2-user-data-no-secrets", "infra/database.tf"],
+    ]);
+
+    const renderedB64Bad = evaluateAwsRenderedFilesPolicies([
+      {
+        path: "infra/database.tf",
+        content: `resource "aws_instance" "db" {\n  user_data_base64 = "${Buffer.from(`MYSQL_ROOT_PASSWORD=${literalPw}\n`).toString("base64")}"\n}\n`,
+      },
+    ]);
+    expect(
+      blockingPolicyFailures(renderedB64Bad).some(
+        (f) => f.policyId === "aws-ec2-user-data-no-secrets",
+      ),
+    ).toBe(true);
+  });
+
+  it("B9: forbids AmazonSSMManagedInstanceCore on DB role while allowing minimal SSM agent channel inline policy + single-ARN GetParameter", () => {
+    const broadSsm = cleanEc2DbPlanJson();
+    broadSsm.planned_values.root_module.resources.push({
+      address: "aws_iam_role_policy_attachment.db_ssm",
+      type: "aws_iam_role_policy_attachment",
+      name: "db_ssm",
+      mode: "managed",
+      values: {
+        role: "opscrew-shop-prod-db-host",
+        policy_arn: "arn:aws:iam::aws:policy/AmazonSSMManagedInstanceCore",
+      },
+    } as never);
+    expect(
+      blockingPolicyFailures(evaluateAwsPlanPolicies(broadSsm, awsPlan())).some(
+        (f) => f.policyId === "aws-iam-least-privilege",
+      ),
+    ).toBe(true);
+
+    const scopedSsm = cleanEc2DbPlanJson();
+    scopedSsm.planned_values.root_module.resources.push({
+      address: "aws_iam_role_policy.db_admin",
+      type: "aws_iam_role_policy",
+      name: "db_admin",
+      mode: "managed",
+      values: {
+        role: "opscrew-shop-prod-db-host",
+        policy: JSON.stringify({
+          Version: "2012-10-17",
+          Statement: [
+            {
+              Sid: "SsmAgentChannel",
+              Effect: "Allow",
+              Action: [
+                "ssm:UpdateInstanceInformation",
+                "ssmmessages:CreateControlChannel",
+                "ssmmessages:CreateDataChannel",
+                "ssmmessages:OpenControlChannel",
+                "ssmmessages:OpenDataChannel",
+                "ec2messages:AcknowledgeMessage",
+                "ec2messages:DeleteMessage",
+                "ec2messages:FailMessage",
+                "ec2messages:GetEndpoint",
+                "ec2messages:GetMessages",
+                "ec2messages:SendReply",
+              ],
+              Resource: "*",
+            },
+            {
+              Sid: "ReadEphemeralDbPassword",
+              Effect: "Allow",
+              Action: ["ssm:GetParameter"],
+              Resource:
+                "arn:aws:ssm:us-east-1:123456789012:parameter/opscrew-db/shop/prod/password",
+            },
+          ],
+        }),
+      },
+    } as never);
+    expect(blockingPolicyFailures(evaluateAwsPlanPolicies(scopedSsm, awsPlan()))).toEqual([]);
   });
 });
