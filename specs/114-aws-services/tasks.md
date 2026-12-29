@@ -179,7 +179,7 @@ version/silent-blocker rules, writer-endpoint connection + ADR 0037 non-superuse
 `ModifyDBCluster` `rotate`, two-step cluster+instance restore & ADR 0034 drill, `destroy`, and
 Standard vs I/O-Optimized pricing).
 
-- [ ] T11409 (shared: contracts, plan-schema) Wave 3 contracts, schema validation, and SecOps policies
+- [x] T11409 (shared: contracts, plan-schema) Wave 3 contracts, schema validation, and SecOps policies
   - **Owns:** `packages/contracts/src/managed-provider.ts`, `packages/plan-schema/src/aws.ts`,
     `packages/plan-schema/schemas/plan.schema.json`, `packages/secops/src/policies/aws.ts`,
     and their unit tests
@@ -195,7 +195,7 @@ Standard vs I/O-Optimized pricing).
   - **Verify:** `pnpm turbo run typecheck test --filter=@opscrew/contracts --filter=@opscrew/plan-schema --filter=@opscrew/secops`
   - **Effort:** high. **Size:** M.
 
-- [ ] T11410 Wave 3 Aurora Serverless v2 design, Standard vs I/O-Optimized pricing, HCL, and connection + ADR 0037 role
+- [x] T11410 Wave 3 Aurora Serverless v2 design, Standard vs I/O-Optimized pricing, HCL, and connection + ADR 0037 role
   - **Owns:** `packages/providers/aws/src/{pricing,design,overrides,app-services}.ts`,
     `packages/providers/aws/src/hcl/{index,aurora}.ts`,
     `packages/agents/src/aws/{design,provision}.ts`,
@@ -216,7 +216,7 @@ Standard vs I/O-Optimized pricing).
   - **Verify:** `pnpm turbo run typecheck test --filter=@opscrew/provider-aws && pnpm --filter @opscrew/agents exec vitest run src/aws src/provision`
   - **Effort:** xhigh. **Size:** L.
 
-- [ ] T11411 Wave 3 Aurora Serverless v2 `rotate`, two-step cluster snapshot/PITR restore, and ADR 0034 drill
+- [x] T11411 Wave 3 Aurora Serverless v2 `rotate`, two-step cluster snapshot/PITR restore, and ADR 0034 drill
   - **Owns:** `packages/providers/aws/src/{connector,aurora-copy}.ts`,
     `packages/agents/src/rotate/cloud-database.ts`,
     `packages/agents/src/snapshot/{cloud,cloud-restore,cloud-drill,cloud-copy}.ts`,
@@ -237,7 +237,7 @@ Standard vs I/O-Optimized pricing).
   - **Verify:** `pnpm turbo run typecheck test --filter=@opscrew/provider-aws && pnpm --filter @opscrew/agents exec vitest run src/rotate/cloud src/snapshot/cloud`
   - **Effort:** xhigh. **Size:** L.
 
-- [ ] T11412 Wave 3 Aurora Serverless v2 `destroy`, `status`, docs, and 6-dimension gate
+- [x] T11412 Wave 3 Aurora Serverless v2 `destroy`, `status`, docs, and 6-dimension gate
   - **Owns:** `packages/agents/src/aws/operations.ts`, `packages/providers/aws/src/app-services.ts`
     (enable Wave 3 service IDs once gate passes), `packages/providers/aws/src/hcl.validate.test.ts`,
     `docs/guide/aws.md`, `docs/guide/snapshots.md`, and Wave 3 gate tests
