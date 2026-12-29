@@ -1994,5 +1994,25 @@ describe("114 Wave 4 MongoDB Atlas SecOps policies (T11413)", () => {
     expect(
       blockingPolicyFailures(hclOpenIp).some((f) => f.policyId === "aws-atlas-private-network"),
     ).toBe(true);
+
+    // L5: bounded resource block check does NOT false-positive when a separate resource later has 0.0.0.0/0
+    const hclPrivateThenOther = evaluateAwsRenderedFilesPolicies([
+      {
+        path: "database.tf",
+        content: [
+          'resource "mongodbatlas_project_ip_access_list" "vpc" {',
+          "  cidr_block = local.vpc_cidr_blocks[0]",
+          "}",
+          'resource "aws_security_group_rule" "alb_https" {',
+          '  cidr_blocks = ["0.0.0.0/0"]',
+          "}",
+        ].join("\n"),
+      },
+    ]);
+    expect(
+      blockingPolicyFailures(hclPrivateThenOther).some(
+        (f) => f.policyId === "aws-atlas-private-network",
+      ),
+    ).toBe(false);
   });
 });

@@ -30,6 +30,7 @@ import {
 import { managedAddresses, managedAppServices } from "../shared/managed-services";
 import { databaseAt } from "../snapshot/cloud";
 import { requireNoUnfinishedRestore } from "../snapshot/cloud-restore-record";
+import { activeDualDatabaseUser } from "../values/record";
 import type { CloudRotation } from "./cloud";
 import { forgetCloudCandidates, newCloudValue } from "./cloud-candidates";
 
@@ -80,7 +81,11 @@ export async function rotateCloudDatabase(
     };
   }
 
-  // Wave 4 (T11415): MongoDB Atlas SCRAM-SHA-256 zero-downtime dual-user swap (`opscrew_a` <-> `opscrew_b`).
+  // Wave 4 (T11415 & B4): MongoDB Atlas SCRAM-SHA-256 zero-downtime dual-user swap (`opscrew_a` <-> `opscrew_b`).
+  // We read the currently active slot from recorded app values (falling back to Atlas users / output),
+  // create or update the alternate slot, write MONGODB_URI with the alternate slot, and keep the
+  // previous slot alive so running containers experience zero dropped connections until the next
+  // deploy rolls out (the next `opscrew provision` or subsequent `opscrew rotate database` retires it).
   const dualUsers =
     managed.database.kind === "mongodb-atlas"
       ? store.connector.databaseDualUsers?.({
@@ -91,11 +96,16 @@ export async function rotateCloudDatabase(
       : undefined;
   let targetUser = database.user;
   let retiredUser: string | undefined;
+  let targetUserExisted = false;
   if (dualUsers !== undefined) {
     const existing = await dualUsers.list();
     const hasA = existing.some((u) => u.username === "opscrew_a");
     const hasB = existing.some((u) => u.username === "opscrew_b");
-    if (hasA && !hasB) {
+    const recordedActive = await activeDualDatabaseUser(deps);
+    if (recordedActive !== undefined) {
+      targetUser = recordedActive === "opscrew_a" ? "opscrew_b" : "opscrew_a";
+      retiredUser = recordedActive;
+    } else if (hasA && !hasB) {
       targetUser = "opscrew_b";
       retiredUser = "opscrew_a";
     } else if (hasB && !hasA) {
@@ -105,6 +115,7 @@ export async function rotateCloudDatabase(
       targetUser = database.user === "opscrew_a" ? "opscrew_b" : "opscrew_a";
       retiredUser = targetUser === "opscrew_b" ? "opscrew_a" : "opscrew_b";
     }
+    targetUserExisted = existing.some((u) => u.username === targetUser);
   }
 
   const password = await newCloudValue(deps, CLOUD_DATABASE);
@@ -139,7 +150,7 @@ export async function rotateCloudDatabase(
     : "";
   const dualUserNotes =
     dualUsers !== undefined && retiredUser !== undefined
-      ? ` Zero-downtime dual-user swap on MongoDB Atlas: creates/updates ${targetUser}, updates ${listText(names)} in ${store.store}, and removes ${retiredUser} after the secret store write succeeds.`
+      ? ` Zero-downtime dual-user swap on MongoDB Atlas: creates/updates ${targetUser} and updates ${listText(names)} in ${store.store} while keeping ${retiredUser} active so running containers stay connected until your next deploy; the next \`opscrew provision\` retires ${retiredUser}.`
       : "";
   await requestApproval(deps, {
     title: `Give the database of ${plan.app.name} on ${cloud} a new password (${store.region})`,
@@ -175,20 +186,17 @@ export async function rotateCloudDatabase(
         again: await provisionCommand(deps),
       });
     } catch (error) {
-      // Secret store write failed: roll back the newly created alternate user so the live user stays intact.
-      if (retiredUser !== undefined) {
+      // Secret store write failed: remove the newly created alternate user so the live user stays intact.
+      if (!targetUserExisted) {
         await dualUsers.remove(targetUser).catch(() => undefined);
       }
       throw error;
-    }
-    if (retiredUser !== undefined) {
-      await dualUsers.remove(retiredUser);
     }
     await forgetCloudCandidates(deps, [CLOUD_DATABASE]);
     return {
       hash,
       names,
-      next: `run the ${posix.basename(plan.cicd.workflowPath)} workflow in GitHub (or push to ${plan.cicd.branch}) now so the app picks up the rotated ${targetUser} credentials.`,
+      next: `run the ${posix.basename(plan.cicd.workflowPath)} workflow in GitHub (or push to ${plan.cicd.branch}) now so containers switch from ${retiredUser ?? "the previous login"} to ${targetUser} with zero downtime; then run \`${await provisionCommand(deps)}\` to retire ${retiredUser ?? "the previous login"}.`,
     };
   }
   await storeManagedValues(deps, {

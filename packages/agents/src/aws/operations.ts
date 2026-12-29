@@ -1224,6 +1224,19 @@ async function destroy(
       }
     }
 
+    // B1: MongoDB Atlas permanently deletes all Cloud Backup snapshots when a cluster and project
+    // are destroyed. Refuse before asking for approval or touching termination protection unless
+    // the user explicitly passes `--delete-data` after exporting a snapshot.
+    if (isAtlasDb && options.deleteData !== true) {
+      throw new OpsCrewError(
+        "PHASE_PRECONDITION",
+        `Refusing to destroy MongoDB Atlas deployment ${plan.app.name} without --delete-data: MongoDB Atlas permanently deletes all Cloud Backup snapshots when the cluster and project are destroyed. Nothing was deleted and termination protection was not changed.`,
+        {
+          hint: "Take a snapshot first (`npx opscrew snapshot`), export it to S3 in MongoDB Atlas ($0.125/GB) if you need to keep a copy, and then re-run `npx opscrew destroy --delete-data`.",
+        },
+      );
+    }
+
     const ec2DbDestroyHint = isEc2Db
       ? options.deleteData === true
         ? " Skips the final EBS snapshot and deletes tagged DLM EBS snapshots."

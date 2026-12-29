@@ -382,10 +382,31 @@ describe("114 Wave 4 — 6-dimension gate for MongoDB on AWS (T11413–T11416)",
     const atlasPlan = atlasDesign.plan;
 
     // Provision passes TF_VAR_atlas_org_id from deps.env.MONGODB_ATLAS_ORG_ID
+    // L7: Provision pre-checks MONGODB_ATLAS_CLIENT_ID, MONGODB_ATLAS_CLIENT_SECRET, and MONGODB_ATLAS_ORG_ID before tofu plan
+    const missingOrgDeps = {
+      ...deps,
+      env: {
+        ...deps.env,
+        MONGODB_ATLAS_CLIENT_ID: "mdb_sa_id_testclient001",
+        MONGODB_ATLAS_CLIENT_SECRET: fakeSecret("mongodb-atlas-sa-secret", "prov"),
+      },
+    };
+    await expect(
+      runAwsProvision(missingOrgDeps, {
+        plan: atlasPlan,
+        engine: makeFakeEngine(ATLAS_OUTPUTS, { destroy: false }),
+        connector: makeFakeAtlasConnector(),
+        githubRepo: "acme/shop",
+        planOnly: true,
+        allowWorkspaceFallback: true,
+      }),
+    ).rejects.toThrow(/MONGODB_ATLAS_ORG_ID/);
+
     const provDeps = {
       ...deps,
       env: {
         ...deps.env,
+        MONGODB_ATLAS_CLIENT_ID: "mdb_sa_id_testclient001",
         MONGODB_ATLAS_ORG_ID: "65a1b2c3d4e5f60718293a00",
         MONGODB_ATLAS_CLIENT_SECRET: fakeSecret("mongodb-atlas-sa-secret", "prov"),
       },
@@ -509,7 +530,7 @@ describe("114 Wave 4 — 6-dimension gate for MongoDB on AWS (T11413–T11416)",
       expect(events).toEqual(["upsert:opscrew_b", "remove:opscrew_b"]);
       expect([...activeUsers]).toEqual(["opscrew_a"]);
 
-      // 2. Successful swap: upsert opscrew_b -> write MONGODB_URI with opscrew_b -> remove opscrew_a
+      // 2. B4 Zero-downtime swap: upsert opscrew_b -> write MONGODB_URI with opscrew_b, KEEPING opscrew_a alive!
       events.length = 0;
       failWrite = false;
       const rotated = await rotateCloudDatabase(deps, atlasPlan, {
@@ -519,9 +540,25 @@ describe("114 Wave 4 — 6-dimension gate for MongoDB on AWS (T11413–T11416)",
       expect(rotated.names).toContain("MONGODB_URI");
       expect(events[0]).toBe("upsert:opscrew_b");
       expect(events[1]).toMatch(/^write:.*MONGODB_URI/);
-      expect(events[2]).toBe("remove:opscrew_a");
-      expect([...activeUsers]).toEqual(["opscrew_b"]);
+      // B4: opscrew_a MUST remain active right after rotate so running containers never drop connections!
+      expect(events).not.toContain("remove:opscrew_a");
+      expect(activeUsers.has("opscrew_a")).toBe(true);
+      expect(activeUsers.has("opscrew_b")).toBe(true);
       expect(writtenSecrets.some((s) => s.value.includes("mongodb+srv://opscrew_b:"))).toBe(true);
+
+      // 3. B4 Subsequent `opscrew provision` preserves opscrew_b (never resets to opscrew_a) AND retires opscrew_a!
+      writtenSecrets.length = 0;
+      await runAwsProvision(provDeps, {
+        plan: atlasPlan,
+        engine: makeFakeEngine(ATLAS_OUTPUTS, { destroy: false }),
+        connector: atlasConnector,
+        githubRepo: "acme/shop",
+        allowWorkspaceFallback: true,
+      });
+      // Must never rewrite MONGODB_URI back to opscrew_a
+      expect(writtenSecrets.some((s) => s.value.includes("mongodb+srv://opscrew_a:"))).toBe(false);
+      // Old retired slot opscrew_a is now retired after provision confirms opscrew_b is active
+      expect([...activeUsers]).toEqual(["opscrew_b"]);
     } finally {
       valueStoreSpy.mockRestore();
       dbSpy.mockRestore();
@@ -911,7 +948,11 @@ describe("114 Wave 4 — 6-dimension gate for MongoDB on AWS (T11413–T11416)",
       }),
     ).rejects.toThrow(/throwaway database server/i);
 
-    // Destroy passes TF_VAR_atlas_org_id, disables termination protection after approval, and warns on S3 export ($0.125/GB)
+    // B1: Destroy WITHOUT --delete-data refuses BEFORE approval and NEVER disables termination protection
+    const destroyDeps = {
+      ...deps,
+      env: { ...deps.env, MONGODB_ATLAS_ORG_ID: "65a1b2c3d4e5f60718293a00" },
+    };
     const approvalDetails: string[] = [];
     const origRequest = deps.approvals.request.bind(deps.approvals);
     deps.approvals.request = async (req) => {
@@ -930,13 +971,22 @@ describe("114 Wave 4 — 6-dimension gate for MongoDB on AWS (T11413–T11416)",
         };
       },
     });
+    await expect(
+      runAwsDestroy(destroyDeps, {
+        plan,
+        engine: makeFakeEngine(ATLAS_OUTPUTS),
+        connector: destroyConnector,
+        allowWorkspaceFallback: true,
+      }),
+    ).rejects.toThrow(/--delete-data/i);
+    expect(prepCalled).toBe(false);
+    expect(approvalDetails).toHaveLength(0);
+
+    // Destroy WITH --delete-data passes TF_VAR_atlas_org_id, disables termination protection after approval, and warns on S3 export ($0.125/GB)
     const planEnvs: Array<Record<string, string | undefined> | undefined> = [];
-    const destroyDeps = {
-      ...deps,
-      env: { ...deps.env, MONGODB_ATLAS_ORG_ID: "65a1b2c3d4e5f60718293a00" },
-    };
     const destroyed = await runAwsDestroy(destroyDeps, {
       plan,
+      deleteData: true,
       engine: makeFakeEngine(ATLAS_OUTPUTS, { onPlanEnv: (e) => planEnvs.push(e) }),
       connector: destroyConnector,
       allowWorkspaceFallback: true,

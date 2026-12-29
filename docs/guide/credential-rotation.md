@@ -190,9 +190,12 @@ For an app on [AWS](aws.md#mongodb-on-aws-ec2-ebs-mongodb-and-mongodb-atlas-aws)
 - **`mongodb-atlas-aws` (SCRAM-SHA-256, default):** `npx opscrew rotate database` performs a
   hash-approved, zero-downtime **dual-user swap** (`opscrew_a` <-> `opscrew_b`) strictly out-of-band
   through the MongoDB Atlas Admin API v2 (OAuth 2.0 Service Account; `mongodbatlas_database_user` is
-  never in HCL or `.tfstate`): it creates the alternate user with a new password, writes the new
-  `MONGODB_URI` to your AWS secret store (rolling back the new user if the store write fails), and
-  only then removes the previous user once the new credentials are stored.
+  never in HCL or `.tfstate`): it creates or updates the alternate user with a new password, writes
+  the new `MONGODB_URI` to your AWS secret store (rolling back a newly created user if the store
+  write fails), and **keeps the previous user active** so running containers experience zero dropped
+  connections while your next deploy rolls out. Subsequent `npx opscrew provision` runs preserve the
+  active slot (`opscrew_a` or `opscrew_b`) and retire the previous user once the rollout is in
+  place.
 - **`mongodb-atlas-aws` with `MONGODB-AWS` IAM auth (`database.iamAuth: true`):** uses the app's
   IAM role with zero static database passwords; `npx opscrew rotate database` reports that AWS IAM
   rotates short-lived role credentials automatically.

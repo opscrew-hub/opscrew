@@ -513,7 +513,11 @@ export function estimateAwsMonthlyCost(target: AwsTarget): {
     if (key === "database" && isAwsMongoDbAtlasService(comp.service)) {
       const cfg = atlasConfig(target);
       if (cfg !== undefined) {
-        warnings.push(...atlasWarnings(cfg, target.region));
+        warnings.push(
+          ...atlasWarnings(cfg, target.region, {
+            existingVpc: target.pins.existingVpcId !== undefined,
+          }),
+        );
       }
     }
     if (key === "email" && isAwsSesEmailService(comp.service)) {

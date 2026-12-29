@@ -248,8 +248,8 @@ Cassandra):
 
 | Service | How it runs | Private networking | Starting price (`us-east-1`, verified `2026-12-27`) |
 | --- | --- | --- | --- |
-| **`ec2-ebs-mongodb`** (auto-picked on `production-ha` behind existing NAT) | Dedicated private EC2 Graviton (`t4g.small`, 2 GiB RAM) + `50 GiB gp3` EBS running digest-pinned `mongo:8.0` | Private VPC subnet (`associate_public_ip_address = false`, zero public ingress, `$0` extra VPC endpoints) | `~$17.90–$19.40/mo` (plus `$0.045/GB` outbound NAT traffic) |
-| **`mongodb-atlas-aws`** (explicit opt-in via `--set database.service=mongodb-atlas-aws`) | MongoDB Atlas Dedicated `M10+` cluster in AWS (`backup_enabled = true`, Continuous PITR enabled) | AWS VPC Peering (`$0` Atlas fee, default) or AWS PrivateLink (`--set database.privateLink=true`, `+$14.60/mo` 2-AZ AWS Interface Endpoints); `0.0.0.0/0` IP access list is never opened | `$56.94/mo` (`M10` + VPC Peering) or `$71.54/mo` (`M10` + PrivateLink) |
+| **`ec2-ebs-mongodb`** (auto-picked on `production-ha` behind existing NAT) | Dedicated private EC2 Graviton (`t4g.small`, 2 GiB RAM) + `50 GiB gp3` EBS running digest-pinned `mongo:8.0` | Private VPC subnet (`associate_public_ip_address = false`, zero public ingress, `$0` extra VPC endpoints) | `~$17.53–$19.40/mo` (plus `$0.045/GB` outbound NAT traffic) |
+| **`mongodb-atlas-aws`** (explicit opt-in via `--set database.service=mongodb-atlas-aws`) | MongoDB Atlas Dedicated `M10+` cluster in AWS (`backup_enabled = true`, Continuous PITR enabled) | AWS VPC Peering (`$0` Atlas fee, default) or AWS PrivateLink (`--set database.privateLink=true`, `+$14.60/mo` 2-AZ AWS Interface Endpoints); `0.0.0.0/0` IP access list is never opened | `$56.94/mo` (`$0.078/hr`, `~$0.08/hr`, `M10` + VPC Peering) or `$71.54/mo` (`M10` + PrivateLink) |
 
 ```bash
 # Dedicated private EC2 + EBS MongoDB 8.0 (auto-picked on production-ha)
@@ -263,27 +263,34 @@ npx opscrew design --option aws-balanced --set database.service=mongodb-atlas-aw
 - **No silent Atlas selection:** OpsCrew never picks MongoDB Atlas automatically on any preset. On
   `aws-lean` or `aws-balanced` (where no NAT Gateway placement is present for `ec2-ebs-mongodb`),
   `design` stops and shows the whole price of each option (including why SSM Interface Endpoints
-  would push `ec2-ebs-mongodb` to `~$32.50–$41.30/mo`) until you choose `--option aws-production-ha`
+  would push `ec2-ebs-mongodb` to `~$32.13–$41.30/mo`) until you choose `--option aws-production-ha`
   or `--set database.service=mongodb-atlas-aws`. Both services are refused on `lightsail-containers`
   and `lambda-web`.
 - **Atlas authentication & zero secrets in Terraform state:** export MongoDB Atlas **OAuth 2.0
   Service Account** environment variables (`MONGODB_ATLAS_CLIENT_ID`,
   `MONGODB_ATLAS_CLIENT_SECRET`, and `MONGODB_ATLAS_ORG_ID`) before running `provision`, `rotate`,
-  `snapshot`, `restore`, `status`, or `destroy`. OpsCrew pins `mongodb/mongodbatlas ~> 2.0` **only**
-  when `mongodb-atlas-aws` is selected and **never** writes `mongodbatlas_database_user` into HCL or
-  `.tfstate`. SCRAM-SHA-256 users (`opscrew_a` / `opscrew_b`) or `MONGODB-AWS` IAM role users
-  (`--set database.iamAuth=true`) are managed strictly out-of-band through the Atlas Admin API v2,
-  and `MONGODB_URI` is written directly to your AWS secret store.
-- **`ec2-ebs-mongodb` local auth & zero restarts:** on first boot, the database host generates a
-  local X.509 admin certificate (`chmod 600` on the EBS volume) so out-of-band password setup,
-  rotation (`db.updateUser`), and restores never put passwords in `user_data`, `.tfstate`, or
-  process arguments and never restart `mongod`.
+  `snapshot`, `restore`, `status`, or `destroy` (`provision` fails fast before `tofu plan` if any is
+  missing). OpsCrew pins `mongodb/mongodbatlas ~> 2.0` **only** when `mongodb-atlas-aws` is selected
+  and **never** writes `mongodbatlas_database_user` into HCL or `.tfstate`. SCRAM-SHA-256 users
+  (`opscrew_a` / `opscrew_b`) or `MONGODB-AWS` IAM role users (`--set database.iamAuth=true`) are
+  managed strictly out-of-band through the Atlas Admin API v2, and `MONGODB_URI` is written directly
+  to your AWS secret store.
+- **`ec2-ebs-mongodb` local auth, kernel check, TLS & least privilege:** on first boot, the database
+  host checks the running Linux kernel (refusing Linux `6.19.0`–`7.0.13` per MongoDB
+  `SERVER-121912`, reading `/proc/version_signature` on Ubuntu 7.0 kernels), generates a local X.509
+  admin certificate (`chmod 600` on the EBS volume), and creates the `opscrew` app login out-of-band
+  with least-privilege `readWrite` + `dbAdmin` roles on `app` alone (never cluster `root`, never
+  putting passwords in `user_data` or `.tfstate`, and never restarting `mongod` on rotation).
+  Because ECS Fargate tasks do not mount the DB host's self-signed `ca.crt`, `ec2-ebs-mongodb`
+  connects with `tls=true&tlsAllowInvalidCertificates=true` inside the private VPC security group
+  (matching RDS's `sslmode=no-verify`); MongoDB Atlas uses public-CA TLS (`tls=true`).
 - **`destroy` & `status`:** `opscrew status` reports live Atlas cluster state, tier, networking
-  mode, and authentication mode (or EC2+EBS MongoDB disk and instance state). `opscrew destroy`
-  tears down Atlas PrivateLink / VPC Peering before the cluster and project (disabling termination
-  protection on `production-ha` only after typed approval), blocks while any throwaway drill/restore
-  `M10` cluster remains, and warns about Cloud Backup retention / final S3 export (`$0.125/GB`)
-  before deleting the cluster.
+  mode, and authentication mode (or EC2+EBS MongoDB disk and instance state). Because MongoDB Atlas
+  permanently deletes all Cloud Backups when a cluster and project are destroyed, `opscrew destroy`
+  **refuses without `--delete-data`** (never disabling termination protection) until you take/export
+  a snapshot (`npx opscrew snapshot`; S3 export is `$0.125/GB` in Atlas) and re-run
+  `npx opscrew destroy --delete-data`. It also blocks while any throwaway drill/restore `M10`
+  cluster remains and tears down PrivateLink / VPC Peering -> cluster -> project.
 
 Design doesn't offer what OpsCrew can't set up and connect yet: DocumentDB (partial MongoDB API
 compatibility), Amazon Keyspaces (Cassandra — incompatible with standard Cassandra workloads), and a database or cache

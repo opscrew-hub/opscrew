@@ -374,7 +374,7 @@ function selectDatabase(
       "INVALID_INPUT",
       `MongoDB on AWS (${preset} preset) needs an explicit choice because no private EC2 + EBS placement is available without a NAT Gateway and OpsCrew never auto-selects MongoDB Atlas (a second vendor account).\n${cmp.summary}`,
       {
-        hint: "Choose one: (1) use `--option aws-production-ha` for self-hosted `ec2-ebs-mongodb` (~$17.90-$19.40/mo on t4g.small + 50 GiB gp3 behind the NAT Gateway), (2) opt into managed MongoDB Atlas M10 (`--set database.service=mongodb-atlas-aws`, $56.94/mo + VPC Peering $0 or PrivateLink +$14.60/mo; requires a MongoDB Atlas account and OAuth Service Account), or (3) bring your own MongoDB with `--set pins.existingDb=<name>`.",
+        hint: `Choose one: (1) use \`--option aws-production-ha\` for self-hosted \`ec2-ebs-mongodb\` (~$${cmp.ec2LowUsd.toFixed(2)}-$${cmp.ec2HighUsd.toFixed(2)}/mo on t4g.small + 50 GiB gp3 behind the NAT Gateway), (2) opt into managed MongoDB Atlas M10 (\`--set database.service=mongodb-atlas-aws\`, $${cmp.atlasPeeringUsd.toFixed(2)}/mo + VPC Peering $0 or PrivateLink +$${cmp.privateLinkDeltaUsd.toFixed(2)}/mo; requires a MongoDB Atlas account and OAuth Service Account), or (3) bring your own MongoDB with \`--set pins.existingDb=<name>\`.`,
       },
     );
   }

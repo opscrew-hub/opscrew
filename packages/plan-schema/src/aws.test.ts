@@ -892,6 +892,8 @@ describe("114 Wave 4 MongoDB on AWS schema validation (T11413)", () => {
         iamAuth: true,
         storageGb: 50,
         backupRetentionDays: 35,
+        atlasCidrBlock: "192.168.250.0/24",
+        mongoDbMajorVersion: "7.0",
       }),
     );
     expect(privateLinkIam.success).toBe(true);
@@ -914,6 +916,10 @@ describe("114 Wave 4 MongoDB on AWS schema validation (T11413)", () => {
       ["storageGb too small", { tier: "M10", storageGb: 5 }],
       ["backupRetentionDays = 0", { tier: "M10", backupRetentionDays: 0 }],
       ["public CIDR", { tier: "M10", atlasCidrBlock: "8.8.8.0/24" }],
+      ["CIDR prefix too wide (/16)", { tier: "M10", atlasCidrBlock: "192.168.0.0/16" }],
+      ["CIDR prefix too wide (/20)", { tier: "M10", atlasCidrBlock: "192.168.240.0/20" }],
+      ["CIDR octet > 255", { tier: "M10", atlasCidrBlock: "192.168.999.0/21" }],
+      ["unsupported mongoDbMajorVersion", { tier: "M10", mongoDbMajorVersion: "6.0" }],
       ["open IP access list", { tier: "M10", ipAccessList: "0.0.0.0/0" }],
       ["publicAccess=true", { tier: "M10", publicAccess: true }],
     ] as const) {

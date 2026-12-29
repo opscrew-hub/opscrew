@@ -338,8 +338,10 @@ export function awsAppServiceOutputs(
   const ec2HostRef = "aws_instance.db";
   const atlasSrvExpr =
     atlas?.privateLink === true
-      ? "try(mongodbatlas_advanced_cluster.app.connection_strings.private_endpoint[0].srv_connection_string, mongodbatlas_advanced_cluster.app.connection_strings.standard_srv)"
-      : "try(mongodbatlas_advanced_cluster.app.connection_strings.private_srv, mongodbatlas_advanced_cluster.app.connection_strings.standard_srv)";
+      ? 'coalesce(try(mongodbatlas_advanced_cluster.app.connection_strings.private_endpoint[0].srv_connection_string, ""), mongodbatlas_advanced_cluster.app.connection_strings.standard_srv)'
+      : "coalesce(mongodbatlas_advanced_cluster.app.connection_strings.private_srv, mongodbatlas_advanced_cluster.app.connection_strings.standard_srv)";
+  // Initial bootstrap slot (`opscrew_a`); `opscrew rotate` and subsequent `opscrew provision` runs
+  // preserve whichever dual-user slot (`opscrew_a` or `opscrew_b`) is active in recorded values.
   const atlasUserExpr =
     atlas?.iamAuth === true && target.compute !== undefined
       ? `aws_iam_role.${appRole({ compute: target.compute, components: target.components })}.arn`

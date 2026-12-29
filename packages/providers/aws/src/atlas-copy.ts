@@ -344,6 +344,7 @@ export function awsAtlasCopies(tools: AtlasCopiesTools) {
               targetClusterName: copyClusterName,
             });
 
+      let restoreFinished = false;
       for (let poll = 0; poll < maxPolls; poll++) {
         checkStop();
         const status = await client.getRestoreJob(projectId, clusterName, restoreJob.id);
@@ -353,8 +354,17 @@ export function awsAtlasCopies(tools: AtlasCopiesTools) {
             `MongoDB Atlas restore job ${restoreJob.id} failed: ${status.errorMessage ?? "unknown error"}.`,
           );
         }
-        if (status.finished === true) break;
+        if (status.finished === true) {
+          restoreFinished = true;
+          break;
+        }
         await tools.sleep(ATLAS_POLL_MS);
+      }
+      if (!restoreFinished) {
+        throw new AwsProviderError(
+          "PROVIDER_ERROR",
+          `MongoDB Atlas restore job ${restoreJob.id} did not finish within ${maxPolls} polls; refusing to read partial or empty data from throwaway cluster ${copyClusterName}.`,
+        );
       }
 
       const ready = await waitClusterState(projectId, copyClusterName, ["IDLE"], input.stop);
@@ -420,6 +430,17 @@ export function awsAtlasCopies(tools: AtlasCopiesTools) {
       },
     ): Promise<ManagedCloudDatabaseDestroyResult> {
       const { projectId, clusterName } = parseOrThrow(input.instance);
+      // B1: MongoDB Atlas permanently deletes all Cloud Backup snapshots when a cluster/project is
+      // destroyed. Never disable termination protection or proceed without explicit `--delete-data`.
+      if (input.deleteData !== true) {
+        throw new AwsProviderError(
+          "PHASE_PRECONDITION",
+          `Refusing to destroy MongoDB Atlas cluster "${clusterName}" without --delete-data: MongoDB Atlas permanently deletes all Cloud Backup snapshots when a cluster and project are destroyed. Nothing was deleted and termination protection was not changed.`,
+          {
+            hint: `Take and export a snapshot first (\`npx opscrew snapshot\`, then export it to S3 in Atlas at $${ATLAS_S3_EXPORT_GB_USD.toFixed(3)}/GB if you need to keep a copy), then re-run \`npx opscrew destroy --delete-data\`.`,
+          },
+        );
+      }
       const warnings: string[] = [];
       let disabledDeletionProtection = false;
 

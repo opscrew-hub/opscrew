@@ -38,6 +38,7 @@ import {
   EC2_DB_SPECS,
   ec2DbPlacementFor,
   ec2DbSpec,
+  MONGO_KERNEL_CHECK_SH,
 } from "../ec2-db";
 import { hclString, type RenderAwsHclContext } from "./index";
 
@@ -143,18 +144,21 @@ export function renderEc2DbContainerStartScript(input: {
     "fi",
   ].join("\n");
 
-  const bootstrapSecret = [
-    `BOOTSTRAP_FILE="${mountPath}/.bootstrap"`,
-    `if [ ! -f "$BOOTSTRAP_FILE" ] && [ ! -f "${mountPath}/.initialized" ]; then`,
-    "  umask 077",
-    '  openssl rand -hex 24 > "$BOOTSTRAP_FILE"',
-    '  chmod 600 "$BOOTSTRAP_FILE"',
-    'elif [ ! -f "$BOOTSTRAP_FILE" ]; then',
-    "  umask 077",
-    '  : > "$BOOTSTRAP_FILE"',
-    '  chmod 600 "$BOOTSTRAP_FILE"',
-    "fi",
-  ].join("\n");
+  const bootstrapSecret =
+    spec.engine === "mongodb"
+      ? ""
+      : [
+          `BOOTSTRAP_FILE="${mountPath}/.bootstrap"`,
+          `if [ ! -f "$BOOTSTRAP_FILE" ] && [ ! -f "${mountPath}/.initialized" ]; then`,
+          "  umask 077",
+          '  openssl rand -hex 24 > "$BOOTSTRAP_FILE"',
+          '  chmod 600 "$BOOTSTRAP_FILE"',
+          'elif [ ! -f "$BOOTSTRAP_FILE" ]; then',
+          "  umask 077",
+          '  : > "$BOOTSTRAP_FILE"',
+          '  chmod 600 "$BOOTSTRAP_FILE"',
+          "fi",
+        ].join("\n");
 
   const initSqlSetup =
     spec.engine === "postgres" || spec.engine === "mongodb"
@@ -181,6 +185,7 @@ export function renderEc2DbContainerStartScript(input: {
   const runContainer =
     spec.engine === "mongodb"
       ? [
+          MONGO_KERNEL_CHECK_SH,
           `mkdir -p "${mountPath}/data/db"`,
           `if [ ! -f "${mountPath}/tls/ca.crt" ] || [ ! -f "${mountPath}/tls/admin.pem" ]; then`,
           `  openssl req -x509 -newkey rsa:2048 -nodes -days 3650 -subj "/CN=opscrew-db-ca" -keyout "${mountPath}/tls/ca.key" -out "${mountPath}/tls/ca.crt"`,
@@ -205,13 +210,10 @@ export function renderEc2DbContainerStartScript(input: {
           `if ! docker inspect "${containerName}" >/dev/null 2>&1; then`,
           `  docker run -d --name "${containerName}" --restart unless-stopped \\`,
           `    -p "${portBind}" \\`,
-          '    -e "MONGO_INITDB_ROOT_USERNAME=opscrew" \\',
-          '    -e "MONGO_INITDB_ROOT_PASSWORD_FILE=/run/opscrew-bootstrap" \\',
           `    -e "MONGO_INITDB_DATABASE=${AWS_DATABASE_NAME}" \\`,
           `    -v "${mountPath}/data/db:/data/db" \\`,
           `    -v "${mountPath}/tls:/etc/opscrew-tls:ro" \\`,
           `    -v "${mountPath}/init/01-local-admin.js:/docker-entrypoint-initdb.d/01-local-admin.js:ro" \\`,
-          `    -v "${mountPath}/.bootstrap:/run/opscrew-bootstrap:ro" \\`,
           `    "${spec.image}" \\`,
           `    --auth --bind_ip_all --tlsMode ${input.requireTls ? "requireTLS" : "preferTLS"} \\`,
           "    --tlsCertificateKeyFile /etc/opscrew-tls/server.pem \\",
@@ -304,9 +306,11 @@ export function renderEc2DbContainerStartScript(input: {
   return [
     tlsSetup,
     ...(initSqlSetup === "" ? [] : [initSqlSetup]),
-    bootstrapSecret,
+    ...(bootstrapSecret === "" ? [] : [bootstrapSecret]),
     runContainer,
-    `umask 077 && : > "${mountPath}/.bootstrap" && chmod 600 "${mountPath}/.bootstrap"`,
+    ...(spec.engine === "mongodb"
+      ? []
+      : [`umask 077 && : > "${mountPath}/.bootstrap" && chmod 600 "${mountPath}/.bootstrap"`]),
     `touch "${mountPath}/.initialized"`,
   ].join("\n");
 }

@@ -290,7 +290,11 @@ export function mongoDbPriceComparison(input: {
 }
 
 /** Plain-English warnings shown alongside a `mongodb-atlas-aws` plan. */
-export function atlasWarnings(cfg: AwsAtlasConfig, region: string): string[] {
+export function atlasWarnings(
+  cfg: AwsAtlasConfig,
+  region: string,
+  options: { readonly existingVpc?: boolean } = {},
+): string[] {
   const out: string[] = [
     `MongoDB Atlas on AWS (${cfg.tier}) is billed by MongoDB Atlas as a separate vendor account outside AWS. Set ${ATLAS_ENV_VARS.clientId}, ${ATLAS_ENV_VARS.clientSecret} (OAuth 2.0 Service Account), and ${ATLAS_ENV_VARS.orgId} before running \`opscrew provision\`.`,
   ];
@@ -303,6 +307,11 @@ export function atlasWarnings(cfg: AwsAtlasConfig, region: string): string[] {
     out.push(
       "MongoDB Atlas connects over private AWS VPC Peering ($0 Atlas fee; AWS cross-VPC data transfer ~$0.01/GB). Use `--set database.privateLink=true` (+$14.60/mo) if your security policy requires AWS PrivateLink.",
     );
+    if (options.existingVpc === true) {
+      out.push(
+        `Existing VPC detected with AWS VPC Peering: OpsCrew does not edit your existing VPC route tables, so after \`opscrew provision\` add a route for ${cfg.atlasCidrBlock} targeting the accepted VPC peering connection (or switch to \`--set database.privateLink=true\` for automatic PrivateLink interface endpoints).`,
+      );
+    }
   }
   return out;
 }
@@ -863,10 +872,12 @@ export function createAtlasClient(deps: ManagedCloudConnectorDeps): AtlasAdminCl
         body,
       );
       const r = asRecord(data) ?? {};
+      const finished =
+        r.finished === true || (typeof r.finishedAt === "string" && r.finishedAt.trim() !== "");
       return {
         id: typeof r.id === "string" ? r.id : "",
         deliveryType: typeof r.deliveryType === "string" ? r.deliveryType : input.deliveryType,
-        ...(typeof r.finished === "boolean" ? { finished: r.finished } : {}),
+        ...(finished || typeof r.finished === "boolean" ? { finished } : {}),
         ...(typeof r.cancelled === "boolean" ? { cancelled: r.cancelled } : {}),
         ...(typeof r.failed === "boolean" ? { failed: r.failed } : {}),
         ...(typeof r.errorMessage === "string" ? { errorMessage: r.errorMessage } : {}),
@@ -882,10 +893,12 @@ export function createAtlasClient(deps: ManagedCloudConnectorDeps): AtlasAdminCl
         `/groups/${encodeURIComponent(projectId)}/clusters/${encodeURIComponent(clusterName)}/backup/restoreJobs/${encodeURIComponent(restoreJobId)}`,
       );
       const r = asRecord(data) ?? {};
+      const finished =
+        r.finished === true || (typeof r.finishedAt === "string" && r.finishedAt.trim() !== "");
       return {
         id: typeof r.id === "string" ? r.id : restoreJobId,
         deliveryType: typeof r.deliveryType === "string" ? r.deliveryType : "automated",
-        ...(typeof r.finished === "boolean" ? { finished: r.finished } : {}),
+        ...(finished || typeof r.finished === "boolean" ? { finished } : {}),
         ...(typeof r.cancelled === "boolean" ? { cancelled: r.cancelled } : {}),
         ...(typeof r.failed === "boolean" ? { failed: r.failed } : {}),
         ...(typeof r.errorMessage === "string" ? { errorMessage: r.errorMessage } : {}),

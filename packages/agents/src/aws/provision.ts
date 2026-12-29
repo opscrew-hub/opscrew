@@ -127,7 +127,7 @@ import { randomPassword } from "../shared/ssh-keys";
 import { siteForProbeRule } from "../shared/wordpress-site";
 import { fileRulesInput } from "../snapshot/cloud-files-rules";
 import { deletesOldVersions, fileVersionsText } from "../snapshot/cloud-files-text";
-import { readAppValues, writeAppValues } from "../values/record";
+import { activeDualDatabaseUser, readAppValues, writeAppValues } from "../values/record";
 import { awsHostFiles } from "./host";
 import {
   type AwsPluginOptions,
@@ -2375,6 +2375,21 @@ async function provision(
       again,
     }),
   );
+  // B4: Preserve the active MongoDB Atlas dual-user rotation slot (`opscrew_a` or `opscrew_b`)
+  // across `provision` runs so re-provisioning never resets `MONGODB_URI` back to `opscrew_a`.
+  const isAtlasScram =
+    target.components.database?.service === "mongodb-atlas-aws" &&
+    target.components.database.config.iamAuth !== true;
+  const activeAtlasSlot = isAtlasScram ? await activeDualDatabaseUser(deps) : undefined;
+  const withActiveAtlasSlot = (
+    raw: Readonly<Record<string, unknown>>,
+  ): Readonly<Record<string, unknown>> =>
+    activeAtlasSlot !== undefined &&
+    typeof raw.database_user === "string" &&
+    (raw.database_user === "opscrew_a" || raw.database_user === "opscrew_b")
+      ? { ...raw, database_user: activeAtlasSlot }
+      : raw;
+  const effectivePrevious = withActiveAtlasSlot(previous);
   const gathered = await beforeChanges(deps, () =>
     gatherManagedValues(deps, {
       plan,
@@ -2387,7 +2402,7 @@ async function provision(
           }
         : reader,
       region,
-      outputs: previous,
+      outputs: effectivePrevious,
       ...(left === undefined
         ? {}
         : {
@@ -2716,15 +2731,31 @@ async function provision(
   if (workflowFile !== undefined) renderedFiles.push(plan.cicd.workflowPath);
 
   deps.reporter.step("Running OpenTofu init and plan for AWS");
-  const atlasOrgId = deps.env.MONGODB_ATLAS_ORG_ID?.trim();
+  const isAtlasTarget = target.components.database?.service === "mongodb-atlas-aws";
+  const atlasOrgId = deps.env.MONGODB_ATLAS_ORG_ID?.trim() || deps.env.TF_VAR_atlas_org_id?.trim();
+  const atlasClientId = deps.env.MONGODB_ATLAS_CLIENT_ID?.trim();
   const atlasClientSecret = deps.env.MONGODB_ATLAS_CLIENT_SECRET?.trim();
   if (atlasClientSecret) {
     deps.redactor.addLiteral(atlasClientSecret, "MONGODB_ATLAS_CLIENT_SECRET");
   }
+  // L7: Pre-check all required MongoDB Atlas OAuth 2.0 Service Account env vars before `tofu plan`.
+  if (isAtlasTarget) {
+    const missing: string[] = [];
+    if (!atlasClientId) missing.push("MONGODB_ATLAS_CLIENT_ID");
+    if (!atlasClientSecret) missing.push("MONGODB_ATLAS_CLIENT_SECRET");
+    if (!atlasOrgId) missing.push("MONGODB_ATLAS_ORG_ID");
+    if (missing.length > 0) {
+      throw new OpsCrewError(
+        "CREDENTIALS_INVALID",
+        `Missing MongoDB Atlas environment variable${missing.length === 1 ? "" : "s"} required before planning: ${missing.join(", ")}. Nothing was changed.`,
+        {
+          hint: "Create an OAuth 2.0 Service Account in MongoDB Atlas (Organization Access Manager -> Applications -> Service Accounts) and export MONGODB_ATLAS_CLIENT_ID, MONGODB_ATLAS_CLIENT_SECRET, and MONGODB_ATLAS_ORG_ID, then re-run `npx opscrew provision`.",
+        },
+      );
+    }
+  }
   const atlasEnv =
-    target.components.database?.service === "mongodb-atlas-aws" &&
-    atlasOrgId &&
-    !deps.env.TF_VAR_atlas_org_id
+    isAtlasTarget && atlasOrgId && !deps.env.TF_VAR_atlas_org_id
       ? { TF_VAR_atlas_org_id: atlasOrgId }
       : {};
   const iacEnv = { ...deps.env, ...atlasEnv };
@@ -3056,6 +3087,7 @@ async function provision(
     }
   }
 
+  const effectiveOutputs = withActiveAtlasSlot(applyResult.outputs);
   const baseWrittenSecretNames = await storeManagedValues(deps, {
     ...(gathers || hosts
       ? awsValueStore(deps, { plan, target, connector })
@@ -3067,11 +3099,37 @@ async function provision(
           writes: (list) => awsSecretWrites(plan, target, deps.paths.environment, list),
         }),
     values,
-    outputs: applyResult.outputs,
+    outputs: effectiveOutputs,
     action: "aws-secrets-write",
     hash: planSummary.planHash,
     again,
   });
+
+  // B4: After provisioning confirms the active MongoDB Atlas dual-user slot (`opscrew_a` or
+  // `opscrew_b`), retire the inactive alternate slot from a prior zero-downtime rotation if present.
+  if (isAtlasScram && activeAtlasSlot !== undefined && connector.databaseDualUsers !== undefined) {
+    const atlasInstance =
+      typeof effectiveOutputs.database_instance === "string"
+        ? effectiveOutputs.database_instance
+        : "";
+    const atlasDbName =
+      typeof effectiveOutputs.database_name === "string" ? effectiveOutputs.database_name : "app";
+    if (atlasInstance.startsWith("atlas:")) {
+      const dual = connector.databaseDualUsers({
+        region: target.region,
+        instance: atlasInstance,
+        databaseName: atlasDbName,
+      });
+      const retiredSlot = activeAtlasSlot === "opscrew_a" ? "opscrew_b" : "opscrew_a";
+      const currentUsers = await dual.list().catch(() => []);
+      if (currentUsers.some((u) => u.username === retiredSlot)) {
+        await dual.remove(retiredSlot);
+        deps.reporter.info(
+          `Retired previous MongoDB Atlas login ${retiredSlot} (${activeAtlasSlot} is active).`,
+        );
+      }
+    }
+  }
 
   const sesCreds = await provisionSesCredentials(deps, {
     plan,
@@ -3106,7 +3164,7 @@ async function provision(
         change.address === "aws_instance.app" &&
         (change.action === "create" || change.action === "replace"),
     );
-  const hostEnv = await hostSettings(applyResult.outputs);
+  const hostEnv = await hostSettings(effectiveOutputs);
   const mergedHostEnv = mergeHostSesEnv(hostEnv, sesCreds.hostEnvOverrides);
   return {
     ...(identity.accountId === undefined ? {} : { accountId: identity.accountId }),

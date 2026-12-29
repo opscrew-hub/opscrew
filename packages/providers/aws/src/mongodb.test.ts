@@ -19,6 +19,8 @@
  * - Stateful EC2+EBS MongoDB connector fake: X.509 in-container `db.updateUser` password rotation,
  *   EBS snapshots, on-host copy & data task (`look`/`check`/`copy`).
  */
+import { spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import type { FetchLike, ProviderRedactor } from "@opscrew/contracts";
 import { describe, expect, it } from "vitest";
 
@@ -49,6 +51,8 @@ import {
 } from "./atlas";
 import { createAwsConnector } from "./connector";
 import { designAwsTarget } from "./design";
+import { MONGO_KERNEL_CHECK_SH } from "./ec2-db";
+import { buildEc2DbDataTaskScript, buildEc2DbPasswordScript } from "./ec2-db-copy";
 import { renderAwsHcl } from "./hcl";
 import { applyAwsOverrides } from "./overrides";
 import { estimateAwsMonthlyCost } from "./pricing";
@@ -257,39 +261,254 @@ describe("114 Wave 4 — MongoDB on AWS design, pricing & refusals (T11414)", ()
   });
 });
 
-describe("114 Wave 4 — MongoDB HCL rendering, byte-identity & zero secrets (T11414)", () => {
-  it("keeps non-Atlas plans byte-identical with zero mongodbatlas references", () => {
-    const rds = designAwsTarget({ facts: pgFacts, requirements: baseReq, preset: "balanced" });
-    const rdsFiles = renderAwsHcl({
-      appName: "shop",
-      environment: "prod",
-      infraDir: ".",
-      target: rds.target,
-      github: { owner: "acme", repo: "shop", environmentName: "prod" },
-      containerPort: 3000,
-      secretNames: ["DATABASE_URL"],
-      dataTask: DATA_TASK,
-    });
-    for (const file of rdsFiles) {
-      expect(file.content).not.toContain("mongodbatlas");
-      expect(file.content).not.toContain("atlas_org_id");
-    }
+/**
+ * L2: Exact SHA-256 golden digests captured from `origin/main` (`b5280ff7e`) before Wave 4
+ * for RDS PostgreSQL, RDS MySQL, EC2+EBS PostgreSQL/MySQL/MariaDB, Aurora Serverless v2,
+ * and SES SMTP. Any unintentional drift in non-MongoDB HCL breaks this test immediately.
+ */
+const MAIN_NON_MONGODB_DIGESTS: Record<string, Record<string, string>> = {
+  "rds-postgres": {
+    "providers.tf": "537952f586955c788b04dfbfb23eed01b252f88e2eb4496bcfd02df7b11bd86d",
+    "variables.tf": "d0f5a7b1207971a9d71082e923cc74ff67577045a564247a1c898dc812ce5ded",
+    "vpc.tf": "5c4393b4a467e7aad950478f740f6481773470a7aac43b4b18a12dd51a60dd03",
+    "iam-oidc.tf": "a278486beb5bd2ad1284bd7f3ed2211d76bebf3cf323dbea117515d0d3dbd506",
+    "compute.tf": "94f5dfcb1f562a556ec11092eeda0fd80221272a159d0fd5911a36bb5cc05a11",
+    "secrets.tf": "c9bc9dc767f040dc35c77806f85b087909adecfcca1d4a097f709ca971e678c9",
+    "observability.tf": "7094e68562457c05644eea99a6ef8d602b4abf79177d2583e25d59d35a9be298",
+    "outputs.tf": "6b50f05373c45c1c3dc5af3d9dc423c2cbba10e984b011f63139cc822944719f",
+    "database.tf": "bf916b167328e7086622f0392d5b296f76e3857498668b595e500e0669087c7f",
+    "data-task.tf": "9e32a603bf34a67225d098a679af3e9d13e4da94293961e937cf71673692dea0",
+    "data-task.sh": "409b39f7449bed2840cdb1c625f4c3d439f62232a293c244c17b4d9fc1c68d97",
+  },
+  "rds-mysql": {
+    "providers.tf": "537952f586955c788b04dfbfb23eed01b252f88e2eb4496bcfd02df7b11bd86d",
+    "variables.tf": "d0f5a7b1207971a9d71082e923cc74ff67577045a564247a1c898dc812ce5ded",
+    "vpc.tf": "5c4393b4a467e7aad950478f740f6481773470a7aac43b4b18a12dd51a60dd03",
+    "iam-oidc.tf": "a278486beb5bd2ad1284bd7f3ed2211d76bebf3cf323dbea117515d0d3dbd506",
+    "compute.tf": "94f5dfcb1f562a556ec11092eeda0fd80221272a159d0fd5911a36bb5cc05a11",
+    "secrets.tf": "c9bc9dc767f040dc35c77806f85b087909adecfcca1d4a097f709ca971e678c9",
+    "observability.tf": "7094e68562457c05644eea99a6ef8d602b4abf79177d2583e25d59d35a9be298",
+    "outputs.tf": "6b50f05373c45c1c3dc5af3d9dc423c2cbba10e984b011f63139cc822944719f",
+    "database.tf": "0b408b0b1c73413b2ff58620d637a8da5da80114193ff10547cf2d8ae18de17c",
+    "data-task.tf": "c2e87303b4d3593ffd38bea55ad3ddd3ce8d1c27ebe08a9883a2af8d9c8819cd",
+    "data-task.sh": "409b39f7449bed2840cdb1c625f4c3d439f62232a293c244c17b4d9fc1c68d97",
+  },
+  "ec2-ebs-postgres": {
+    "providers.tf": "537952f586955c788b04dfbfb23eed01b252f88e2eb4496bcfd02df7b11bd86d",
+    "variables.tf": "d0f5a7b1207971a9d71082e923cc74ff67577045a564247a1c898dc812ce5ded",
+    "vpc.tf": "94e41b847e3d30750651811f8960a36aa0ce1a5a4a64e4570d230f7b309c6e71",
+    "iam-oidc.tf": "2020c61a224a2c55f2cc34739870433b09644aeaee670b35bea35bbb38adc976",
+    "compute.tf": "45810180d63f6416b91727d5dc59d076a182cea070eec44aa9cb05873d8e9f38",
+    "secrets.tf": "d12b86493c24372db233fcab490090800ac85f1f1d26cbc46f3fd35be959fac8",
+    "observability.tf": "7094e68562457c05644eea99a6ef8d602b4abf79177d2583e25d59d35a9be298",
+    "outputs.tf": "b02d9e4a3f10add23b3c9aa449150b1f369c91106924ecacccc7bb1fbdcc6fba",
+    "database.tf": "ae6fa43a827c842054b1bbc858bd7e32e2f9c9469e78dc499d25dbfe200e6cca",
+  },
+  "ec2-ebs-mysql": {
+    "providers.tf": "537952f586955c788b04dfbfb23eed01b252f88e2eb4496bcfd02df7b11bd86d",
+    "variables.tf": "d0f5a7b1207971a9d71082e923cc74ff67577045a564247a1c898dc812ce5ded",
+    "vpc.tf": "94e41b847e3d30750651811f8960a36aa0ce1a5a4a64e4570d230f7b309c6e71",
+    "iam-oidc.tf": "2020c61a224a2c55f2cc34739870433b09644aeaee670b35bea35bbb38adc976",
+    "compute.tf": "45810180d63f6416b91727d5dc59d076a182cea070eec44aa9cb05873d8e9f38",
+    "secrets.tf": "d12b86493c24372db233fcab490090800ac85f1f1d26cbc46f3fd35be959fac8",
+    "observability.tf": "7094e68562457c05644eea99a6ef8d602b4abf79177d2583e25d59d35a9be298",
+    "outputs.tf": "10ce82c9963a3a44c7e7c294e27109f64224dae1e7a462db7fc243086d62958d",
+    "database.tf": "111cf47f562a25ea0912626412fa56b40f9a7a02db96a4ea771a0191247ad107",
+  },
+  "ec2-ebs-mariadb": {
+    "providers.tf": "537952f586955c788b04dfbfb23eed01b252f88e2eb4496bcfd02df7b11bd86d",
+    "variables.tf": "d0f5a7b1207971a9d71082e923cc74ff67577045a564247a1c898dc812ce5ded",
+    "vpc.tf": "94e41b847e3d30750651811f8960a36aa0ce1a5a4a64e4570d230f7b309c6e71",
+    "iam-oidc.tf": "2020c61a224a2c55f2cc34739870433b09644aeaee670b35bea35bbb38adc976",
+    "compute.tf": "45810180d63f6416b91727d5dc59d076a182cea070eec44aa9cb05873d8e9f38",
+    "secrets.tf": "d12b86493c24372db233fcab490090800ac85f1f1d26cbc46f3fd35be959fac8",
+    "observability.tf": "7094e68562457c05644eea99a6ef8d602b4abf79177d2583e25d59d35a9be298",
+    "outputs.tf": "fb7fe785397e2a34a8731e33a6ee3a9efa8d79b26c8ab3a4c47b401d53e5e320",
+    "database.tf": "56d20d2517de47b69e7d4a23c1a7153bd4f18d57460e3ce98f27d68ce77988ec",
+  },
+  "aurora-postgres-serverless-v2": {
+    "providers.tf": "537952f586955c788b04dfbfb23eed01b252f88e2eb4496bcfd02df7b11bd86d",
+    "variables.tf": "d0f5a7b1207971a9d71082e923cc74ff67577045a564247a1c898dc812ce5ded",
+    "vpc.tf": "5c4393b4a467e7aad950478f740f6481773470a7aac43b4b18a12dd51a60dd03",
+    "iam-oidc.tf": "a278486beb5bd2ad1284bd7f3ed2211d76bebf3cf323dbea117515d0d3dbd506",
+    "compute.tf": "94f5dfcb1f562a556ec11092eeda0fd80221272a159d0fd5911a36bb5cc05a11",
+    "secrets.tf": "c9bc9dc767f040dc35c77806f85b087909adecfcca1d4a097f709ca971e678c9",
+    "observability.tf": "7094e68562457c05644eea99a6ef8d602b4abf79177d2583e25d59d35a9be298",
+    "outputs.tf": "9859c832ec54ef5ce2db4336091b8c224e66f80e7b4bed833628362b3ab709bf",
+    "database.tf": "c8f36fd1c6be9b230047334551e1d929f039964f1815d37c364e20f7bd5991f6",
+    "data-task.tf": "ef54634b75761354082da726b2d446874a4900c066cd774ea571025d1ce07cae",
+    "data-task.sh": "409b39f7449bed2840cdb1c625f4c3d439f62232a293c244c17b4d9fc1c68d97",
+  },
+  "ses-smtp": {
+    "providers.tf": "537952f586955c788b04dfbfb23eed01b252f88e2eb4496bcfd02df7b11bd86d",
+    "variables.tf": "d0f5a7b1207971a9d71082e923cc74ff67577045a564247a1c898dc812ce5ded",
+    "vpc.tf": "5c4393b4a467e7aad950478f740f6481773470a7aac43b4b18a12dd51a60dd03",
+    "iam-oidc.tf": "a278486beb5bd2ad1284bd7f3ed2211d76bebf3cf323dbea117515d0d3dbd506",
+    "compute.tf": "7290155bea59726cc39aff48ab94f6527d40094bfe2d1df4e0afe3a5d19b53b5",
+    "secrets.tf": "c9bc9dc767f040dc35c77806f85b087909adecfcca1d4a097f709ca971e678c9",
+    "observability.tf": "7094e68562457c05644eea99a6ef8d602b4abf79177d2583e25d59d35a9be298",
+    "outputs.tf": "846aebdb240b5ba72c06886bbd16ac6a650a662e59941304c706e3cbc5e8464e",
+    "acm.tf": "f05d2d025d34ddeadf889ed142bb14f0a5cd5d1ecbc168a88b2fecd81a321908",
+    "ses.tf": "72ee573ae3345a902443cb7a22a1eaa51d2b2ae7c4e8135222cbc1e39d6c42fc",
+  },
+};
 
-    const aurora = applyAwsOverrides(rds.target, [
+function digestMap(files: readonly { path: string; content: string }[]): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const file of files) {
+    out[file.path.replace(/^\.\//, "")] = createHash("sha256")
+      .update(file.content, "utf8")
+      .digest("hex");
+  }
+  return out;
+}
+
+describe("114 Wave 4 — MongoDB HCL rendering, byte-identity & zero secrets (T11414)", () => {
+  it("keeps non-Atlas plans byte-identical (SHA-256 golden digests) with zero mongodbatlas references", () => {
+    const mysqlFacts = {
+      ...pgFacts,
+      services: [{ kind: "mysql" as const, evidence: ["dependency:mysql2"] }],
+    };
+    const mariadbFacts = {
+      ...pgFacts,
+      services: [{ kind: "mariadb" as const, evidence: ["dependency:mariadb"] }],
+    };
+    const emailFacts = {
+      appKind: "fullstack" as const,
+      languages: ["typescript" as const],
+      services: [{ kind: "email" as const, evidence: ["dependency:nodemailer"] }],
+      cronJobs: [],
+    };
+    const haReq = { ...baseReq, uptime: "high" as const };
+    const rdsPg = designAwsTarget({ facts: pgFacts, requirements: baseReq, preset: "balanced" });
+    const rdsMysql = designAwsTarget({
+      facts: mysqlFacts,
+      requirements: baseReq,
+      preset: "balanced",
+    });
+    const ec2Pg = designAwsTarget({ facts: pgFacts, requirements: haReq, preset: "production-ha" });
+    const ec2Mysql = designAwsTarget({
+      facts: mysqlFacts,
+      requirements: haReq,
+      preset: "production-ha",
+    });
+    const ec2Mariadb = designAwsTarget({
+      facts: mariadbFacts,
+      requirements: haReq,
+      preset: "production-ha",
+    });
+    const aurora = applyAwsOverrides(rdsPg.target, [
       "database.service=aurora-postgres-serverless-v2",
     ]).target;
-    const auroraFiles = renderAwsHcl({
-      appName: "shop",
-      environment: "prod",
-      infraDir: ".",
-      target: aurora,
-      github: { owner: "acme", repo: "shop", environmentName: "prod" },
-      containerPort: 3000,
-      secretNames: ["DATABASE_URL"],
-      dataTask: DATA_TASK,
+    const ses = designAwsTarget({
+      facts: emailFacts,
+      requirements: { ...baseReq, domain: "shop.example.com" },
+      preset: "balanced",
     });
-    for (const file of auroraFiles) {
-      expect(file.content).not.toContain("mongodbatlas");
+
+    const cases: Array<[string, Parameters<typeof renderAwsHcl>[0]]> = [
+      [
+        "rds-postgres",
+        {
+          appName: "shop",
+          environment: "prod",
+          infraDir: ".",
+          target: rdsPg.target,
+          github: { owner: "acme", repo: "shop", environmentName: "prod" },
+          containerPort: 3000,
+          secretNames: ["DATABASE_URL"],
+          dataTask: DATA_TASK,
+        },
+      ],
+      [
+        "rds-mysql",
+        {
+          appName: "shop",
+          environment: "prod",
+          infraDir: ".",
+          target: rdsMysql.target,
+          github: { owner: "acme", repo: "shop", environmentName: "prod" },
+          containerPort: 3000,
+          secretNames: ["DATABASE_URL"],
+          dataTask: DATA_TASK,
+        },
+      ],
+      [
+        "ec2-ebs-postgres",
+        {
+          appName: "shop",
+          environment: "prod",
+          infraDir: ".",
+          target: applyAwsOverrides(ec2Pg.target, ["database.service=ec2-ebs-postgres"]).target,
+          github: { owner: "acme", repo: "shop", environmentName: "prod" },
+          containerPort: 3000,
+          secretNames: ["DATABASE_URL"],
+          dataTask: DATA_TASK,
+        },
+      ],
+      [
+        "ec2-ebs-mysql",
+        {
+          appName: "shop",
+          environment: "prod",
+          infraDir: ".",
+          target: applyAwsOverrides(ec2Mysql.target, ["database.service=ec2-ebs-mysql"]).target,
+          github: { owner: "acme", repo: "shop", environmentName: "prod" },
+          containerPort: 3000,
+          secretNames: ["DATABASE_URL"],
+          dataTask: DATA_TASK,
+        },
+      ],
+      [
+        "ec2-ebs-mariadb",
+        {
+          appName: "shop",
+          environment: "prod",
+          infraDir: ".",
+          target: applyAwsOverrides(ec2Mariadb.target, ["database.service=ec2-ebs-mariadb"]).target,
+          github: { owner: "acme", repo: "shop", environmentName: "prod" },
+          containerPort: 3000,
+          secretNames: ["DATABASE_URL"],
+          dataTask: DATA_TASK,
+        },
+      ],
+      [
+        "aurora-postgres-serverless-v2",
+        {
+          appName: "shop",
+          environment: "prod",
+          infraDir: ".",
+          target: aurora,
+          github: { owner: "acme", repo: "shop", environmentName: "prod" },
+          containerPort: 3000,
+          secretNames: ["DATABASE_URL"],
+          dataTask: DATA_TASK,
+        },
+      ],
+      [
+        "ses-smtp",
+        {
+          appName: "shop",
+          environment: "prod",
+          infraDir: ".",
+          target: ses.target,
+          github: { owner: "acme", repo: "shop", environmentName: "prod" },
+          containerPort: 3000,
+          domain: "shop.example.com",
+          secretNames: ["SMTP_PASS"],
+        },
+      ],
+    ];
+
+    for (const [name, input] of cases) {
+      const files = renderAwsHcl(input);
+      expect(digestMap(files), `Golden HCL digest mismatch for ${name}`).toEqual(
+        MAIN_NON_MONGODB_DIGESTS[name],
+      );
+      for (const file of files) {
+        expect(file.content).not.toContain("mongodbatlas");
+        expect(file.content).not.toContain("atlas_org_id");
+      }
     }
   });
 
@@ -335,6 +554,32 @@ describe("114 Wave 4 — MongoDB HCL rendering, byte-identity & zero secrets (T1
     expect(outTf).toContain("atlas:${mongodbatlas_project.app.id}:");
     expect(outTf).toContain('output "database_user"');
     expect(outTf).toContain('value = "opscrew_a"');
+    // L3: coalesce skips null/empty private_srv and falls back cleanly to standard_srv
+    expect(outTf).toContain("coalesce(");
+    expect(outTf).toContain("mongodbatlas_advanced_cluster.app.connection_strings.private_srv");
+
+    // L4: existing VPC with Atlas VPC Peering warns that route-table entries must be added
+    const existingVpcTarget = {
+      ...base,
+      pins: { ...base.pins, existingVpcId: "vpc-0123456789abcdef0" },
+    };
+    const existingVpcEst = estimateAwsMonthlyCost(existingVpcTarget);
+    expect(
+      existingVpcEst.warnings.some((w) => w.includes("Existing VPC") && w.includes("route")),
+    ).toBe(true);
+    const existingVpcDbTf =
+      renderAwsHcl({
+        appName: "shop",
+        environment: "prod",
+        infraDir: ".",
+        target: existingVpcTarget,
+        github: { owner: "acme", repo: "shop", environmentName: "prod" },
+        containerPort: 3000,
+        secretNames: ["MONGODB_URI"],
+        dataTask: DATA_TASK,
+      }).find((f) => f.path.endsWith("database.tf"))?.content ?? "";
+    expect(existingVpcDbTf).toContain("existing VPC");
+    expect(existingVpcDbTf).not.toContain('resource "aws_route" "atlas"');
 
     // 2. PrivateLink + MONGODB-AWS IAM Auth + production-ha termination protection
     const haBase = designAwsTarget({
@@ -393,8 +638,87 @@ describe("114 Wave 4 — MongoDB HCL rendering, byte-identity & zero secrets (T1
     expect(dbTf).toContain("mongo:8.0@sha256:");
     expect(dbTf).toContain("CN=opscrew-local-admin");
     expect(dbTf).toContain("chmod 600");
-    expect(dbTf).not.toContain("MONGO_INITDB_ROOT_PASSWORD=");
+    // B2 + L8: no root-user bootstrap env vars or .bootstrap mount; app user gets least privilege via SSM
+    expect(dbTf).not.toContain("MONGO_INITDB_ROOT_USERNAME");
+    expect(dbTf).not.toContain("MONGO_INITDB_ROOT_PASSWORD");
+    expect(dbTf).not.toContain("/run/opscrew-bootstrap");
+    // B3: MongoDB 8 Linux kernel check (6.19.0–7.0.13, SERVER-121912) embedded in user_data
+    expect(dbTf).toContain("SERVER-121912");
+    expect(dbTf).toContain("/proc/version_signature");
     expect(dbTf).not.toContain("mongodbatlas");
+
+    // B2: buildEc2DbPasswordScript enforces least-privilege readWrite + dbAdmin on app (never root)
+    const pwScript = buildEc2DbPasswordScript({
+      region: "us-east-1",
+      paramName: "/opscrew/shop/prod/database-password",
+      user: "opscrew",
+      isPostgres: false,
+      isMariaDb: false,
+      isMongoDb: true,
+    });
+    expect(pwScript).toContain(
+      'const roles = [{ role: "readWrite", db: "app" }, { role: "dbAdmin", db: "app" }];',
+    );
+    expect(pwScript).toContain("admin.updateUser(u, { pwd: p, roles })");
+    expect(pwScript).toContain("admin.createUser({ user: u, pwd: p, roles })");
+    expect(pwScript).not.toContain('"root"');
+    expect(pwScript).toContain("SERVER-121912");
+
+    // L1: ec2-ebs-mongodb look reports back=no + live app lockout state, copy locks out app user with restore trap
+    const lookScript = buildEc2DbDataTaskScript({
+      engine: "mongodb",
+      isMariaDb: false,
+      job: "look",
+      dbName: "app",
+    });
+    expect(lookScript).toContain("back=no");
+    expect(lookScript).toContain('APP_STATE="$(');
+    const copyScript = buildEc2DbDataTaskScript({
+      engine: "mongodb",
+      isMariaDb: false,
+      job: "copy",
+      dbName: "app",
+      copyId: "copy-1",
+    });
+    expect(copyScript).toContain("roles: []");
+    expect(copyScript).toContain("trap 'docker exec");
+    expect(copyScript).toContain("EXIT");
+    expect(copyScript).toContain("trap - EXIT");
+  });
+
+  it("B3: refuses Linux kernels 6.19.0–7.0.13 (SERVER-121912) and allows safe kernels", () => {
+    const runCheck = (release: string, signature = "") =>
+      spawnSync("sh", ["-c", MONGO_KERNEL_CHECK_SH], {
+        encoding: "utf8",
+        env: {
+          ...process.env,
+          OPSCREW_KERNEL_RELEASE: release,
+          OPSCREW_VERSION_SIGNATURE: signature,
+        },
+      });
+
+    // Safe LTS / AL2023 / Ubuntu 6.8 / fixed 7.0.14+ kernels pass
+    expect(runCheck("6.1.119-129.201.amzn2023.aarch64").status).toBe(0);
+    expect(runCheck("6.8.0-49-generic").status).toBe(0);
+    expect(runCheck("6.18.9-generic").status).toBe(0);
+    expect(runCheck("7.0.14-generic").status).toBe(0);
+    expect(runCheck("7.0.0-14-generic", "Ubuntu 7.0.0-14.15-generic 7.0.14").status).toBe(0);
+    expect(runCheck("7.1.0-generic").status).toBe(0);
+
+    // Broken 6.19.0–7.0.13 kernels fail closed with SERVER-121912 plain-English message
+    for (const [rel, sig] of [
+      ["6.19.0-generic", ""],
+      ["6.19.8-generic", ""],
+      ["7.0.0-generic", ""],
+      ["7.0.13-generic", ""],
+      ["7.0.0-12-generic", "Ubuntu 7.0.0-12.13-generic 7.0.13"],
+    ] as const) {
+      const res = runCheck(rel, sig);
+      expect(res.status, `Expected refusal for kernel ${rel} (${sig})`).not.toBe(0);
+      expect(res.stderr).toContain("SERVER-121912");
+      expect(res.stderr).toContain("6.19.0");
+      expect(res.stderr).toContain("7.0.13");
+    }
   });
 });
 
@@ -426,6 +750,8 @@ interface FakeAtlasSnapshot {
 
 function makeStatefulAtlasHarness(opts?: {
   terminationProtection?: boolean;
+  restoreNeverFinishes?: boolean;
+  maxPollAttempts?: number;
   failOn?: (
     method: string,
     path: string,
@@ -663,7 +989,12 @@ function makeStatefulAtlasHarness(opts?: {
       apiPath === `/groups/${projectId}/clusters/${clusterName}/backup/restoreJobs`
     ) {
       const id = `job-${++seq}`;
-      const job = { id, finishedAt: "2026-12-27T12:05:00Z", cancelled: false, failed: false };
+      const job = {
+        id,
+        finishedAt: opts?.restoreNeverFinishes ? "" : "2026-12-27T12:05:00Z",
+        cancelled: false,
+        failed: false,
+      };
       restoreJobs.set(id, job);
       return new Response(JSON.stringify(job), { status: 201 });
     }
@@ -691,6 +1022,7 @@ function makeStatefulAtlasHarness(opts?: {
       [ATLAS_ENV_VARS.orgId]: "65a1b2c3d4e5f60718293a00",
     },
     sleep: async () => undefined,
+    ...(opts?.maxPollAttempts === undefined ? {} : { maxPollAttempts: opts.maxPollAttempts }),
   });
 
   return {
@@ -870,12 +1202,23 @@ describe("114 Wave 4 — Stateful MongoDB Atlas connector fake (T11414–T11416)
     expect(h.clusters.size).toBe(1);
     expect(h.clusters.has(h.clusterName)).toBe(true);
 
-    // prepareDatabaseDestroy disables termination protection and emits backup retention / $0.125/GB warning
+    // B1: prepareDatabaseDestroy REFUSES without deleteData: true and leaves termination protection intact
+    await expect(
+      h.connector.prepareDatabaseDestroy?.({
+        region: "us-east-1",
+        service: "mongodb-atlas-aws",
+        instance: h.instance,
+        deleteData: false,
+      }),
+    ).rejects.toThrow(/--delete-data/);
+    expect(h.clusters.get(h.clusterName)?.terminationProtectionEnabled).toBe(true);
+
+    // With deleteData: true, prepareDatabaseDestroy disables termination protection and emits $0.125/GB warning
     const prep = await h.connector.prepareDatabaseDestroy?.({
       region: "us-east-1",
       service: "mongodb-atlas-aws",
       instance: h.instance,
-      deleteData: false,
+      deleteData: true,
     });
     expect(prep?.disabledDeletionProtection).toBe(true);
     expect(h.clusters.get(h.clusterName)?.terminationProtectionEnabled).toBe(false);
@@ -954,5 +1297,39 @@ describe("114 Wave 4 — Stateful MongoDB Atlas connector fake (T11414–T11416)
       marks: drillMarks,
     });
     expect(h2.clusters.size).toBe(1);
+
+    // 3. B6: Restore job poll-budget exhaustion throws PROVIDER_ERROR instead of returning incomplete data
+    const h3 = makeStatefulAtlasHarness({
+      restoreNeverFinishes: true,
+      maxPollAttempts: 2,
+    });
+    await expect(
+      h3.connector.makeDatabaseCopy?.({
+        region: "us-east-1",
+        service: "mongodb-atlas-aws",
+        instance: h3.instance,
+        snapshotId: "snap-auto-001",
+        takenAt: "2026-12-27T03:00:00Z",
+        copyId: "opscrew-shop-prod-timeout-1",
+        marks: drillMarks,
+        task: {},
+      }),
+    ).rejects.toThrow(/did not finish within/i);
+    // Throwaway cluster is discoverable for cleanup so nothing leaks
+    const timedOutCopies = await h3.connector.listDatabaseCopies?.({
+      region: "us-east-1",
+      service: "mongodb-atlas-aws",
+      instance: h3.instance,
+      marks: drillMarks,
+    });
+    expect(timedOutCopies).toHaveLength(1);
+    await h3.connector.deleteDatabaseCopy?.({
+      region: "us-east-1",
+      service: "mongodb-atlas-aws",
+      instance: h3.instance,
+      copyId: timedOutCopies![0]!.id,
+      marks: drillMarks,
+    });
+    expect(h3.clusters.size).toBe(1);
   });
 });

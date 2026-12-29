@@ -105,8 +105,11 @@ export function isAwsAtlasDedicatedTier(tier: string): tier is AwsAtlasDedicated
 export const AWS_ATLAS_DEFAULT_CIDR = "192.168.248.0/21" as const;
 
 const AWS_ATLAS_PUBLIC_TIERS = new Set(["M0", "M2", "M5", "FLEX", "TENANT"]);
-const AWS_ATLAS_PRIVATE_CIDR =
-  /^(?:10\.\d{1,3}\.\d{1,3}\.\d{1,3}|172\.(?:1[6-9]|2\d|3[01])\.\d{1,3}\.\d{1,3}|192\.168\.\d{1,3}\.\d{1,3})\/(?:1[6-9]|2[0-4])$/;
+const AWS_ATLAS_SUPPORTED_MONGO_MAJORS = new Set(["7.0", "8.0"]);
+const IPV4_OCTET = "(?:25[0-5]|2[0-4]\\d|1\\d\\d|[1-9]?\\d)";
+const AWS_ATLAS_PRIVATE_CIDR = new RegExp(
+  `^(?:10\\.${IPV4_OCTET}\\.${IPV4_OCTET}\\.${IPV4_OCTET}|172\\.(?:1[6-9]|2\\d|3[01])\\.${IPV4_OCTET}\\.${IPV4_OCTET}|192\\.168\\.${IPV4_OCTET}\\.${IPV4_OCTET})/2[1-4]$`,
+);
 
 /** Valid storage modes for Aurora Serverless v2 (`standard` vs I/O-Optimized `aurora-iopt1`). */
 export const AwsAuroraStorageTypeSchema = z.enum(["standard", "aurora-iopt1"]);
@@ -667,7 +670,18 @@ export const AwsTargetSchema = z
         ) {
           issue(
             ["components", "database", "config", "atlasCidrBlock"],
-            `must be a private RFC 1918 CIDR block with prefix /16 to /24 (e.g. "${AWS_ATLAS_DEFAULT_CIDR}"; got ${JSON.stringify(cfg.atlasCidrBlock)})`,
+            `must be a private RFC 1918 CIDR block with prefix /21 to /24 (MongoDB Atlas network container requirement; e.g. "${AWS_ATLAS_DEFAULT_CIDR}"; got ${JSON.stringify(cfg.atlasCidrBlock)})`,
+          );
+        }
+      }
+      if (cfg.mongoDbMajorVersion !== undefined) {
+        if (
+          typeof cfg.mongoDbMajorVersion !== "string" ||
+          !AWS_ATLAS_SUPPORTED_MONGO_MAJORS.has(cfg.mongoDbMajorVersion.trim())
+        ) {
+          issue(
+            ["components", "database", "config", "mongoDbMajorVersion"],
+            `unsupported MongoDB major version ${JSON.stringify(cfg.mongoDbMajorVersion)}: use "8.0" (default) or "7.0"`,
           );
         }
       }

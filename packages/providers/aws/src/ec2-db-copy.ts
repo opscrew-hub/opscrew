@@ -44,6 +44,7 @@ import {
   ebsVolumeByIdPath,
   ec2DbMonthlyUsd,
   ec2DbSpec,
+  MONGO_KERNEL_CHECK_SH,
   parseEc2DbInstanceId,
 } from "./ec2-db";
 import { ec2DbPasswordParamName } from "./hcl/ec2-db";
@@ -446,6 +447,7 @@ export function buildEc2DbPasswordScript(input: {
 
   if (input.isMongoDb) {
     return [
+      MONGO_KERNEL_CHECK_SH,
       waitInit,
       fetchPw,
       `DB_USER=${shellSingleQuote(user)}`,
@@ -453,8 +455,9 @@ export function buildEc2DbPasswordScript(input: {
       `docker exec -i -e NEW_PW -e DB_USER ${shellSingleQuote(containerName)} mongosh --quiet --tls --tlsCAFile /etc/opscrew-tls/ca.crt --tlsCertificateKeyFile /etc/opscrew-tls/admin.pem --tlsAllowInvalidHostnames --authenticationDatabase '$external' --authenticationMechanism MONGODB-X509 --eval '`,
       "const u = process.env.DB_USER;",
       "const p = process.env.NEW_PW;",
+      'const roles = [{ role: "readWrite", db: "app" }, { role: "dbAdmin", db: "app" }];',
       'const admin = db.getSiblingDB("admin");',
-      'if (admin.getUser(u)) { admin.updateUser(u, { pwd: p }); } else { admin.createUser({ user: u, pwd: p, roles: [{ role: "readWrite", db: "app" }, { role: "dbAdmin", db: "app" }] }); }',
+      "if (admin.getUser(u)) { admin.updateUser(u, { pwd: p, roles }); } else { admin.createUser({ user: u, pwd: p, roles }); }",
       "'",
       truncateBootstrap,
     ].join("\n");
@@ -891,6 +894,7 @@ export function buildEc2DbCopyStartScript(input: {
 
   if (spec.engine === "mongodb") {
     return [
+      MONGO_KERNEL_CHECK_SH,
       `docker run -d --name ${shellSingleQuote(input.containerName)} --network none --memory ${EC2_DB_COPY_CONTAINER_MEMORY_MB}m ${labelFlags} \\`,
       `  -v ${shellSingleQuote(`${input.mountDir}/data/db:/data/db`)} \\`,
       `  ${shellSingleQuote(spec.image)} --noauth`,
@@ -1274,7 +1278,8 @@ export function buildEc2DbDataTaskScript(input: {
       return [
         "set -euo pipefail",
         `BYTES="$(docker exec ${liveQ} mongosh --quiet --tls --tlsCAFile /etc/opscrew-tls/ca.crt --tlsCertificateKeyFile /etc/opscrew-tls/admin.pem --tlsAllowInvalidHostnames --authenticationDatabase '$external' --authenticationMechanism MONGODB-X509 --eval 'const s = db.getSiblingDB("${safeDb}").stats(1); print(Math.round((s.dataSize || 0) + (s.indexSize || 0)));' | tail -n 1 | tr -d '[:space:]')"`,
-        `echo "${DATA_TASK_MARK} done at=none app=in back=yes free=yes bytes=\${BYTES:-0}"`,
+        `APP_STATE="$(docker exec ${liveQ} mongosh --quiet --tls --tlsCAFile /etc/opscrew-tls/ca.crt --tlsCertificateKeyFile /etc/opscrew-tls/admin.pem --tlsAllowInvalidHostnames --authenticationDatabase '$external' --authenticationMechanism MONGODB-X509 --eval 'const u = db.getSiblingDB("admin").getUser("opscrew"); print(u && Array.isArray(u.roles) && u.roles.length === 0 ? "out" : "in");' | tail -n 1 | tr -d '[:space:]')"`,
+        `echo "${DATA_TASK_MARK} done at=none app=\${APP_STATE:-in} back=no free=yes bytes=\${BYTES:-0}"`,
       ].join("\n");
     }
     return engine === "postgres"
@@ -1316,12 +1321,18 @@ export function buildEc2DbDataTaskScript(input: {
   if (job === "copy") {
     const copySetup = resolveExactCopy();
     if (engine === "mongodb") {
+      const unlockApp = `docker exec ${liveQ} mongosh --quiet --tls --tlsCAFile /etc/opscrew-tls/ca.crt --tlsCertificateKeyFile /etc/opscrew-tls/admin.pem --tlsAllowInvalidHostnames --authenticationDatabase '$external' --authenticationMechanism MONGODB-X509 --eval 'const a = db.getSiblingDB("admin"); if (a.getUser("opscrew")) { a.updateUser("opscrew", { roles: [{ role: "readWrite", db: "${safeDb}" }, { role: "dbAdmin", db: "${safeDb}" }] }); }' >/dev/null 2>&1 || true`;
+      const lockApp = `docker exec ${liveQ} mongosh --quiet --tls --tlsCAFile /etc/opscrew-tls/ca.crt --tlsCertificateKeyFile /etc/opscrew-tls/admin.pem --tlsAllowInvalidHostnames --authenticationDatabase '$external' --authenticationMechanism MONGODB-X509 --eval 'const a = db.getSiblingDB("admin"); if (a.getUser("opscrew")) { a.updateUser("opscrew", { roles: [] }); }' >/dev/null 2>&1 || true`;
       return [
         "set -euo pipefail",
         copySetup,
         mongoExactCountSnippet('"$COPY_CTR"', dbName, "SRC", false),
         `echo "${DATA_TASK_MARK} count of=source tables=\${SRC_TABLES:-0} rows=\${SRC_ROWS:-0}"`,
+        `trap '${unlockApp.replaceAll("'", `'\\''`)}' EXIT`,
+        lockApp,
         `docker exec "$COPY_CTR" mongodump --db=${shellSingleQuote(safeDb)} --archive --quiet | docker exec -i ${liveQ} mongorestore --ssl --sslCAFile /etc/opscrew-tls/ca.crt --sslPEMKeyFile /etc/opscrew-tls/admin.pem --sslAllowInvalidHostnames --authenticationDatabase '$external' --authenticationMechanism MONGODB-X509 --drop --archive --quiet --nsInclude=${shellSingleQuote(`${safeDb}.*`)}`,
+        unlockApp,
+        "trap - EXIT",
         mongoExactCountSnippet(liveQ, dbName, "DST", true),
         `echo "${DATA_TASK_MARK} done tables=\${DST_TABLES:-0} rows=\${DST_ROWS:-0}"`,
       ].join("\n");

@@ -149,7 +149,11 @@ resource "aws_route" "atlas_public" {
 `
     : ""
 }`
-    : ""
+    : `
+# NOTE: Using an existing VPC (pins.existingVpcId): OpsCrew does not manage your existing VPC route
+# tables. Add a route for "${atlasCidr}" -> aws_vpc_peering_connection_accepter.atlas.id in your
+# VPC route tables after apply, or enable --set database.privateLink=true instead.
+`
 }
 resource "aws_security_group_rule" "app_to_atlas" {
   type              = "egress"

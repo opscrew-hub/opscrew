@@ -1392,9 +1392,9 @@ function extractHclUserDataTexts(hcl: string): string[] {
 const HCL_IAM_ACCESS_KEY_RESOURCE = /\bresource\s+"aws_iam_access_key"\s+"[^"]+"/;
 const HCL_MASTER_PASSWORD_ATTR = /^\s*master_password\s*=/m;
 const HCL_ATLAS_DB_USER_BLOCK =
-  /\bresource\s+"mongodbatlas_database_user"\s+"[^"]+"\s*\{[\s\S]*?\bpassword\s*=/;
+  /\bresource\s+"mongodbatlas_database_user"\s+"[^"]+"\s*\{[^}]*\bpassword\s*=/;
 const HCL_ATLAS_OPEN_IP_ACCESS =
-  /\bresource\s+"mongodbatlas_project_ip_access_list"\s+"[^"]+"\s*\{[\s\S]*?(?:0\.0\.0\.0\/0|::\/0)/;
+  /\bresource\s+"mongodbatlas_project_ip_access_list"\s+"[^"]+"\s*\{[^}]*(?:0\.0\.0\.0\/0|::\/0)/;
 
 /**
  * Evaluates rendered AWS HCL files directly for secret/password literals in EC2 `user_data` (L3),

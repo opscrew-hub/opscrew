@@ -220,6 +220,11 @@ export function databaseTlsQuery(
   kind?: "managed" | "ec2-ebs" | "aurora-serverless-v2" | "mongodb-atlas",
 ): string {
   if (engine === "mongodb") {
+    // MongoDB Atlas uses public-CA TLS (`tls=true`, full cert verification).
+    // Self-hosted `ec2-ebs-mongodb` uses a per-host self-signed CA stored on the DB host's EBS
+    // disk, which ECS Fargate / remote app containers cannot mount directly; matching RDS's
+    // `sslmode=no-verify` / `rejectUnauthorized: false` convention, traffic is encrypted in transit
+    // inside the private VPC security group with `tls=true&tlsAllowInvalidCertificates=true`.
     return kind === "mongodb-atlas"
       ? "?authSource=admin&tls=true"
       : "?authSource=admin&tls=true&tlsAllowInvalidCertificates=true";

@@ -58,6 +58,29 @@ export const EC2_DB_POSTGRES_ADMIN = "opscrew" as const;
 
 /** Instance identifier prefix for EC2+EBS databases in `database_instance` output. */
 export const EC2_DB_INSTANCE_PREFIX = "ec2-ebs:" as const;
+
+/**
+ * POSIX shell check matching `requireMongoKernel` (SERVER-121912, #546/#548):
+ * MongoDB 8.0.37+ refuses to start on Linux 6.19.0 to 7.0.13. On Ubuntu 7.0 kernels, reads the
+ * upstream version from `/proc/version_signature` (`Ubuntu <pkg> <upstream>`), identical to
+ * MongoDB's own `startup_check_rseq.cpp`. Supports `OPSCREW_KERNEL_RELEASE` /
+ * `OPSCREW_VERSION_SIGNATURE` env overrides for offline unit tests.
+ */
+export const MONGO_KERNEL_CHECK_SH = [
+  'KREL="${OPSCREW_KERNEL_RELEASE:-$(uname -r 2>/dev/null || true)}"',
+  'KSIG="${OPSCREW_VERSION_SIGNATURE:-$(cat /proc/version_signature 2>/dev/null || true)}"',
+  'KVER="$KREL"',
+  'case "$KREL" in 7.0.*) case "$KSIG" in Ubuntu\\ *) KUP="$(printf "%s" "$KSIG" | awk \'{print $3}\')"; [ -n "$KUP" ] && KVER="$KUP" ;; esac ;; esac',
+  'KMAJ="$(printf "%s" "$KVER" | sed -n "s/^[[:space:]]*\\([0-9][0-9]*\\)\\.\\([0-9][0-9]*\\)\\.\\([0-9][0-9]*\\).*/\\1/p")"',
+  'KMIN="$(printf "%s" "$KVER" | sed -n "s/^[[:space:]]*\\([0-9][0-9]*\\)\\.\\([0-9][0-9]*\\)\\.\\([0-9][0-9]*\\).*/\\2/p")"',
+  'KPAT="$(printf "%s" "$KVER" | sed -n "s/^[[:space:]]*\\([0-9][0-9]*\\)\\.\\([0-9][0-9]*\\)\\.\\([0-9][0-9]*\\).*/\\3/p")"',
+  'if [ -n "$KMAJ" ] && [ -n "$KMIN" ] && [ -n "$KPAT" ]; then',
+  '  if { [ "$KMAJ" -eq 6 ] && [ "$KMIN" -ge 19 ]; } || { [ "$KMAJ" -eq 7 ] && [ "$KMIN" -eq 0 ] && [ "$KPAT" -le 13 ]; }; then',
+  '    echo "This EC2 database machine runs Linux kernel ${KREL}${KVER:+ (Linux ${KVER})}. MongoDB 8.0 does not start on Linux 6.19.0 to 7.0.13 (SERVER-121912). Update the kernel to Linux 7.0.14 or newer and reboot, or use an unaffected Amazon Linux 2023 AMI." >&2',
+  "    exit 1",
+  "  fi",
+  "fi",
+].join("\n");
 /** Instance identifier prefix for an on-machine EC2+EBS copy container. */
 export const EC2_DB_COPY_INSTANCE_PREFIX = "ec2-ebs-copy:" as const;
 

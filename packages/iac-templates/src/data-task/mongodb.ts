@@ -94,7 +94,7 @@ counts() {
     const crypto = require("node:crypto");
     const infos = db.getCollectionInfos({ type: "collection" })
       .map((c) => c.name)
-      .filter((n) => !n.startsWith("system."))
+      .filter((n) => !n.startsWith("system.") && n !== "_opscrew_restore_state")
       .sort();
     for (const name of infos) {
       const h = crypto.createHash("sha256").update(name).digest("hex").slice(0, 32);
@@ -136,13 +136,57 @@ ping_host() {
   run_js "$1" "$2" 'db.runCommand({ ping: 1 });' "admin" > /dev/null
 }
 
+# Records or reads lightweight restore state in _opscrew_restore_state (excluded from counts).
+set_state() {
+  M_RUN="$1" M_AT="$2" M_APP="$3" run_js "$DATA_HOST" "$DATA_PORT" '
+    const col = db.getCollection("_opscrew_restore_state");
+    if (process.env.M_AT === "clear") {
+      col.drop();
+    } else {
+      col.replaceOne(
+        { _id: "opscrew" },
+        { _id: "opscrew", run: process.env.M_RUN || "-", at: process.env.M_AT || "none", app: process.env.M_APP || "in" },
+        { upsert: true }
+      );
+    }
+  ' "$DATA_NAME" > /dev/null 2>&1 || true
+}
+
+read_state() {
+  run_js "$DATA_HOST" "$DATA_PORT" '
+    const doc = db.getCollection("_opscrew_restore_state").findOne({ _id: "opscrew" });
+    if (!doc) {
+      print("- none in");
+    } else {
+      print((doc.run || "-") + " " + (doc.at || "none") + " " + (doc.app || "in"));
+    }
+  ' "$DATA_NAME"
+}
+
+# Locks or restores a distinct DATA_APP_USER during in-place load when running with an admin login.
+set_app_access() {
+  if [ -z "\${DATA_APP_USER:-}" ] || [ "$DATA_APP_USER" = "$DATA_USER" ]; then return 0; fi
+  M_MODE="$1" M_APP_USER="$DATA_APP_USER" run_js "$DATA_HOST" "$DATA_PORT" '
+    const u = process.env.M_APP_USER;
+    const dbn = process.env.DATA_NAME || "app";
+    const roles = process.env.M_MODE === "out" ? [] : [{ role: "readWrite", db: dbn }, { role: "dbAdmin", db: dbn }];
+    db.getSiblingDB("admin").updateUser(u, { roles });
+  ' "admin" > /dev/null 2>&1 || true
+}
+
 job_look() {
   step=look
   ping_host "$DATA_HOST" "$DATA_PORT" || broke "$err"
-  app=in
+  st=$(read_state) || st="- none in"
+  set -- $st
+  lrun=\${1:--}
+  lat=\${2:-none}
+  app=\${3:-in}
+  free=yes
+  [ "$lat" = "loading" ] && free=no
   step=space
   has=$(db_bytes "$DATA_HOST" "$DATA_PORT" "$DATA_NAME") || broke "$err"
-  say "done job=look run=- at=- app=$app back=no free=yes bytes=$has others=0"
+  say "done job=look run=$lrun at=$lat app=$app back=no free=$free bytes=$has others=0"
 }
 
 job_check() {
@@ -189,11 +233,16 @@ job_copy() {
   write_cfg "$DATA_HOST" "$DATA_PORT" "$work/live.yaml"
   step=load
   say "step load"
+  app=out
+  set_app_access out
+  set_state "\${DATA_RUN:--}" "loading" "out"
   rm -f "$work/made"
   { mongodump --config "$work/src.yaml" --db="$DATA_NAME" --archive --quiet 2> "$work/made.err" && : > "$work/made"; } | \
-    mongorestore --config "$work/live.yaml" --drop --archive --quiet --nsInclude="$DATA_NAME.*" 2> "$work/load.err"
+    mongorestore --config "$work/live.yaml" --drop --archive --quiet --nsInclude="$DATA_NAME.*" --nsExclude="$DATA_NAME._opscrew_restore_state" 2> "$work/load.err"
   loads=$?
   if [ ! -e "$work/made" ]; then
+    set_app_access in
+    set_state "-" "clear" "in"
     source_broke "$work/made.err"
     broke "$work/made.err"
   fi
@@ -201,6 +250,9 @@ job_copy() {
   step=compare
   counts "$DATA_HOST" "$DATA_PORT" "$DATA_NAME" "$work/after"
   same "$work/before" "$work/after" || fail other-counts "" "$(totals "$work/after")"
+  set_app_access in
+  app=in
+  set_state "\${DATA_RUN:--}" "loaded" "in"
   say "count of=live $(totals "$work/after")"
   say "done job=copy $(totals "$work/after")"
 }
@@ -239,16 +291,22 @@ job_load() {
   write_cfg "$DATA_HOST" "$DATA_PORT" "$work/live.yaml"
   step=load
   say "step load"
+  app=out
+  set_app_access out
+  set_state "\${DATA_RUN:--}" "loading" "out"
   case "$DATA_FILE" in
     *.gz)
-      mongorestore --config "$work/live.yaml" --drop --archive --gzip --quiet --nsInclude="$DATA_NAME.*" < "$file" 2> "$err" || broke "$err"
+      mongorestore --config "$work/live.yaml" --drop --archive --gzip --quiet --nsInclude="$DATA_NAME.*" --nsExclude="$DATA_NAME._opscrew_restore_state" < "$file" 2> "$err" || broke "$err"
       ;;
     *)
-      mongorestore --config "$work/live.yaml" --drop --archive --quiet --nsInclude="$DATA_NAME.*" < "$file" 2> "$err" || broke "$err"
+      mongorestore --config "$work/live.yaml" --drop --archive --quiet --nsInclude="$DATA_NAME.*" --nsExclude="$DATA_NAME._opscrew_restore_state" < "$file" 2> "$err" || broke "$err"
       ;;
   esac
   step=compare
   counts "$DATA_HOST" "$DATA_PORT" "$DATA_NAME" "$work/now"
+  set_app_access in
+  app=in
+  set_state "\${DATA_RUN:--}" "loaded" "in"
   say "count of=live $(totals "$work/now")"
   say "done job=load $(totals "$work/now")"
 }
@@ -256,18 +314,24 @@ job_load() {
 job_finish() {
   step=finish
   ping_host "$DATA_HOST" "$DATA_PORT" || broke "$err"
+  set_app_access in
+  set_state "-" "clear" "in"
   say "done job=finish"
 }
 
 job_undo() {
   step=undo
   ping_host "$DATA_HOST" "$DATA_PORT" || broke "$err"
+  set_app_access in
+  set_state "-" "clear" "in"
   say "done job=undo back=no"
 }
 
 job_open() {
   step=open
   ping_host "$DATA_HOST" "$DATA_PORT" || broke "$err"
+  set_app_access in
+  set_state "-" "clear" "in"
   say "done job=open"
 }
 
