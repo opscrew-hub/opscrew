@@ -536,24 +536,70 @@ export const HealthTimeoutSecondsSchema = z.number().int().min(60).max(900);
 
 /**
  * Desired one-time crash-loop rollback controller on this server (`DesiredHost.crashLoop`,
- * ADR 0042 Follow-up PR 3). Every bound is hashed into `hostPlanHash`.
+ * ADR 0042 Follow-up PR 3 and Feature 115 multi-server extension). Every bound is hashed into
+ * `hostPlanHash`. Single-server inputs omit `copies` and keep identical schemas and hashes
+ * (SC-11504).
  */
-export const DesiredCrashLoopSchema = z.strictObject({
-  environment: z.string().regex(/^[a-z][a-z0-9-]{0,15}$/, {
-    message: "must be an environment name such as prod or staging",
-  }),
-  server: ServerNameSchema.default("app"),
-  restartThreshold: z.number().int().min(2).max(20).default(3),
-  observationWindowSeconds: z.number().int().min(60).max(3600).default(300),
-  previousReleaseSource: z.literal("recorded-digest").default("recorded-digest"),
-  timerIntervalSec: z.number().int().min(10).max(300).default(30),
-  /** The plan's `deploy.healthTimeoutSeconds`: how much longer a rollback's start may take (#617). */
-  healthTimeoutSeconds: HealthTimeoutSecondsSchema.optional(),
-  /** Pinned Node image (`node:24-alpine@sha256:...`) used to run the isolated decision container. */
-  nodeImage: z.string().regex(/^[a-z0-9][a-z0-9._:/-]+@sha256:[0-9a-f]{64}$/, {
-    message: "must be a pinned image digest (<repo>@sha256:<64 hex>)",
-  }),
+export const DesiredCrashLoopCopySchema = z.strictObject({
+  name: ServerNameSchema,
+  address: z.string().regex(/^\d{1,3}(?:\.\d{1,3}){3}$/),
+  sshPort: z.number().int().min(1).max(65535).default(22),
+  role: z.enum(["web", "worker"]),
+  hostKey: z.string().min(1).optional(),
 });
+export type DesiredCrashLoopCopy = z.infer<typeof DesiredCrashLoopCopySchema>;
+
+export const DesiredCrashLoopSchema = z
+  .strictObject({
+    environment: z.string().regex(/^[a-z][a-z0-9-]{0,15}$/, {
+      message: "must be an environment name such as prod or staging",
+    }),
+    server: ServerNameSchema.default("app"),
+    restartThreshold: z.number().int().min(2).max(20).default(3),
+    observationWindowSeconds: z.number().int().min(60).max(3600).default(300),
+    previousReleaseSource: z.literal("recorded-digest").default("recorded-digest"),
+    timerIntervalSec: z.number().int().min(10).max(300).default(30),
+    /** The plan's `deploy.healthTimeoutSeconds`: how much longer a rollback's start may take (#617). */
+    healthTimeoutSeconds: HealthTimeoutSecondsSchema.optional(),
+    /** Pinned Node image (`node:24-alpine@sha256:...`) used to run the isolated decision container. */
+    nodeImage: z.string().regex(/^[a-z0-9][a-z0-9._:/-]+@sha256:[0-9a-f]{64}$/, {
+      message: "must be a pinned image digest (<repo>@sha256:<64 hex>)",
+    }),
+    /** Kept web and worker copy servers in switch order (Feature 115; omitted on single server). */
+    copies: z.array(DesiredCrashLoopCopySchema).min(1).optional(),
+    /** Load balancer kind for taking a crashing copy out of load (Feature 115 D5/FR-11508). */
+    loadBalancerKind: z.enum(["edge", "provider"]).optional(),
+    /** SHA-256 of the copy-control public key on `app` (required when `copies` is present). */
+    copyKeySha256: Sha256Schema.optional(),
+    /** Drain wait seconds after removing a copy from load. */
+    drainSeconds: z.number().int().min(0).max(3600).optional(),
+    /** Health check interval seconds (for provider LB drain wait). */
+    healthCheckIntervalSeconds: z.number().int().min(5).max(300).optional(),
+    /** Health check unhealthy retry count (for provider LB drain wait). */
+    healthCheckRetries: z.number().int().min(1).max(10).optional(),
+    /** App health path for copy health checks. */
+    healthCheckPath: z.string().startsWith("/").optional(),
+    /** Primary hostname for copy health checks. */
+    primaryHost: z.string().min(1).optional(),
+    /** Copy app-proxy port (default 18090). */
+    copyProxyPort: z.number().int().min(1).max(65535).optional(),
+  })
+  .superRefine((d, ctx) => {
+    if (d.copies !== undefined && d.copyKeySha256 === undefined) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["copyKeySha256"],
+        message: "copyKeySha256 is required when copies are present",
+      });
+    }
+    if (d.copies === undefined && d.copyKeySha256 !== undefined) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["copyKeySha256"],
+        message: "copyKeySha256 is only allowed when copies are present",
+      });
+    }
+  });
 export type DesiredCrashLoop = z.infer<typeof DesiredCrashLoopSchema>;
 export type DesiredCrashLoopInput = z.input<typeof DesiredCrashLoopSchema>;
 
