@@ -3,6 +3,7 @@ import {
   AUTOSCALE_V1_NO_SAVINGS_NOTICE,
   autoscaleCredentialDisclosure,
   crashLoopCredentialDisclosure,
+  swarmAutoscaleDisclosure,
 } from "@opscrew/connector-ssh-host";
 import { CLOUD_PROVIDER_DECLARATIONS } from "@opscrew/contracts";
 import { listText, OpsCrewError } from "@opscrew/core";
@@ -74,7 +75,10 @@ export function statelessReadinessWarnings(
   plan: Pick<DeployPlan, "app"> & Partial<Pick<DeployPlan, "scaling">>,
   facts: Pick<ProjectFacts, "statelessIssues"> | undefined,
 ): string[] {
-  const replicas = plan.app.replicas ?? 1;
+  const replicas = Math.max(
+    plan.app.replicas ?? 1,
+    plan.scaling?.swarmAutoscale?.web?.maxCopies ?? 1,
+  );
   const count = serversRunning(plan, APP_SERVER).length;
   if (count === 1 && replicas === 1) return [];
   const [scaling, across] =
@@ -106,15 +110,26 @@ export interface PgBouncerScalingResult {
  */
 export function pgBouncerScaling(plan: DeployPlan, deployed = false): PgBouncerScalingResult {
   const copyCount = appCopies(plan).length;
-  const replicas = plan.app.replicas ?? 1;
-  if (copyCount === 0 && replicas === 1) return { plan, lines: [], warnings: [] };
+  const swarmWebMax = plan.scaling?.swarmAutoscale?.web?.maxCopies ?? 1;
+  const replicas = Math.max(plan.app.replicas ?? 1, swarmWebMax);
+  const swarmWorkersMax = (plan.scaling?.swarmAutoscale?.workers ?? []).reduce(
+    (sum, w) => sum + w.maxCopies,
+    0,
+  );
+  if (copyCount === 0 && replicas === 1 && swarmWorkersMax === 0) {
+    return { plan, lines: [], warnings: [] };
+  }
   const webCount = serversRunning(plan, APP_SERVER).length;
   const serverLabel =
-    replicas > 1
-      ? `${replicas} web copies`
-      : webCount > 1
-        ? `${webCount} web servers`
-        : `${1 + copyCount} app/worker servers`;
+    swarmWebMax > 1
+      ? `up to ${swarmWebMax} web copies`
+      : replicas > 1
+        ? `${replicas} web copies`
+        : swarmWorkersMax > 0
+          ? `up to ${swarmWorkersMax} Swarm worker copies`
+          : webCount > 1
+            ? `${webCount} web servers`
+            : `${1 + copyCount} app/worker servers`;
   const lines: string[] = [];
   const warnings: string[] = [];
   let changed = false;
@@ -186,11 +201,14 @@ export function checkPoolSize(
       ? "(count or servers under processes.workers)"
       : `(count under processes.workers there, or servers in ${planFile})`;
   const release = plan.app.releaseCommand === undefined ? 0 : 1;
+  const swarmWorkers = new Map(
+    (plan.scaling?.swarmAutoscale?.workers ?? []).map((entry) => [entry.worker, entry.maxCopies]),
+  );
   const workers = plan.processes.workers
     .filter((worker) => worker.enabled)
     .map((worker) => ({
       name: worker.name,
-      count: worker.count,
+      count: Math.max(worker.count, swarmWorkers.get(worker.name) ?? 0),
       servers: serversRunning(plan, worker.name).length,
     }));
   const workerCount = workers.reduce((sum, { count, servers }) => sum + count * servers, 0);
@@ -200,7 +218,9 @@ export function checkPoolSize(
   for (const service of plan.services) {
     if (!service.enabled || service.kind !== "postgres" || !postgresPooler(service)) continue;
     const isDefault = service.options.poolSize === undefined;
-    if (isDefault && plan.scaling?.workerAutoscale === undefined) continue;
+    if (isDefault && plan.scaling?.workerAutoscale === undefined && swarmWorkers.size === 0) {
+      continue;
+    }
     const { poolSize } = poolerLimits(service);
     if (poolSize <= largest) continue;
     const counted = [
@@ -409,8 +429,26 @@ export function loadBalancerDesignLines(
  *   long a first job waits.
  */
 export function autoscaleDesignLines(
-  plan: Pick<DeployPlan, "scaling"> & Partial<Pick<DeployPlan, "services">>,
+  plan: Pick<DeployPlan, "scaling"> & Partial<Pick<DeployPlan, "app" | "target" | "services">>,
 ): string[] {
+  const swarm = plan.scaling?.swarmAutoscale;
+  if (swarm !== undefined) {
+    const targetKind = plan.target?.provider === "portainer" ? "portainer" : "own";
+    const swarmWorkers = swarm.workers ?? [];
+    return [
+      swarmAutoscaleDisclosure(plan.app?.name ?? swarm.app, targetKind),
+      ...(targetKind === "portainer"
+        ? [
+            "Portainer Git redeploys briefly return autoscaled services to minCopies during rollouts until the rolling update finishes and the scale-gate reconciles.",
+          ]
+        : []),
+      ...swarmWorkers.map(
+        ({ worker, minCopies, maxCopies, backlog }) =>
+          `Swarm worker ${worker} scales ${minCopies} to ${maxCopies} copies by its backlog in ${backlog.unit}: one more above ${backlog.scaleOutAbove}, one fewer below ${backlog.scaleInBelow}.${minCopies === 0 ? ` With none running, its jobs wait until the next reading, about every ${AUTOSCALE_DEFAULT_TIMER_INTERVAL_SEC} seconds, starts one.` : ""}`,
+      ),
+      ...(swarmWorkers.length === 0 ? [] : [workerConnectionsLine(plan.services ?? [])]),
+    ];
+  }
   const policy = plan.scaling?.autoscale;
   const workers = plan.scaling?.workerAutoscale?.workers ?? [];
   if (policy === undefined && workers.length === 0) return [];
@@ -480,6 +518,14 @@ export function autoscaleThresholdWarnings(plan: Pick<DeployPlan, "scaling">): s
     })),
     ...(plan.scaling?.workerAutoscale?.workers ?? []).map(({ worker, backlog }) => ({
       where: `the backlog of worker ${worker} in scaling.workerAutoscale`,
+      ...backlog,
+    })),
+    ...(plan.scaling?.swarmAutoscale?.web?.triggers ?? []).map((trigger) => ({
+      where: `${trigger.metric} in scaling.swarmAutoscale.web`,
+      ...trigger,
+    })),
+    ...(plan.scaling?.swarmAutoscale?.workers ?? []).map(({ worker, backlog }) => ({
+      where: `the backlog of worker ${worker} in scaling.swarmAutoscale.workers`,
       ...backlog,
     })),
   ];

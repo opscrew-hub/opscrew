@@ -31,6 +31,7 @@ import { withCreatedCopies } from "../testing/on-demand";
 import { placementEstimate } from "./placement";
 import { runDesign } from "./run";
 import {
+  autoscaleDesignLines,
   autoscaleThresholdWarnings,
   checkPoolSize,
   copyLatencyWarnings,
@@ -916,5 +917,108 @@ describe("crashLoopDesignLines (Feature 115, T11503)", () => {
     expect(text).toContain("never runs a migration or release command");
     expect(text).toContain("copy command for this app");
     expect(loadBalancerDesignLines(plan).join("\n")).toContain("automatic crash-loop rollback");
+  });
+});
+
+describe("Swarm autoscaling design wiring (113, T11324)", () => {
+  function swarmAutoscalePlan(provider: "own" | "portainer") {
+    const base = testPlan();
+    return DeployPlanSchema.parse({
+      ...base,
+      target:
+        provider === "own"
+          ? {
+              provider: "own",
+              mode: "vps-compose",
+              arch: "amd64",
+              access: "public",
+              swarm: true,
+            }
+          : {
+              provider: "portainer",
+              mode: "portainer-stack",
+              environmentId: 2,
+              arch: "amd64",
+              redeploy: "updater",
+              web: { mode: "proxy", port: 8080 },
+              swarm: true,
+            },
+      deploy: { ...base.deploy, strategy: "rolling" },
+      storage: undefined,
+      processes: {
+        workers: [
+          {
+            name: "jobs",
+            command: "node worker.js",
+            count: 1,
+            enabled: true,
+            source: "user",
+            stopGraceSeconds: 30,
+          },
+        ],
+        cron: [],
+      },
+      scaling: {
+        swarmAutoscale: {
+          app: base.app.name,
+          environment: "prod",
+          billing: "kept",
+          monthlyBudgetCap: { amount: 50, currency: "EUR" },
+          web: {
+            minCopies: 2,
+            maxCopies: 6,
+            triggers: [{ metric: "cpu_percent", scaleOutAbove: 75, scaleInBelow: 30 }],
+            allowScaleInRemoval: true,
+          },
+          workers: [
+            {
+              worker: "jobs",
+              minCopies: 0,
+              maxCopies: 5,
+              backlog: {
+                command: "node queue.js",
+                unit: "jobs",
+                scaleOutAbove: 20,
+                scaleInBelow: 2,
+              },
+              allowScaleInRemoval: true,
+            },
+          ],
+        },
+      },
+    });
+  }
+
+  it("counts Swarm autoscaler maxCopies in pgBouncerScaling and worker maxCopies in checkPoolSize", () => {
+    const plan = swarmAutoscalePlan("own");
+    const pooled = pgBouncerScaling(plan);
+    expect(pooled.lines.join(" ")).toContain("up to 6 web copies");
+    expect(pooled.plan.services[0]?.options).toMatchObject({ pooler: "pgbouncer" });
+
+    // 97 free connections - 5 worker maxCopies = 92 max poolSize; poolSize: 93 must refuse
+    const tooLarge = DeployPlanSchema.parse({
+      ...pooled.plan,
+      services: pooled.plan.services.map((s) =>
+        s.kind === "postgres" ? { ...s, options: { ...s.options, poolSize: 93 } } : s,
+      ),
+    });
+    expect(() => checkPoolSize(tooLarge, { planFile: "opscrew/plan.yaml", flags: "" })).toThrow(
+      /5 for worker jobs/,
+    );
+  });
+
+  it("emits mandatory ADR 0042 Swarm disclosure text and Portainer Git redeploy baseline note", () => {
+    const ownLines = autoscaleDesignLines(swarmAutoscalePlan("own")).join("\n");
+    expect(ownLines).toContain("/var/run/docker.sock");
+    expect(ownLines).toContain("opscrew-swarm-autoscale@");
+    expect(ownLines).not.toContain("Portainer Git redeploys");
+
+    const portainerPlan = swarmAutoscalePlan("portainer");
+    const portainerLines = autoscaleDesignLines(portainerPlan).join("\n");
+    expect(portainerLines).toContain("/var/run/docker.sock");
+    expect(portainerLines).toContain(`opscrew-${portainerPlan.app.name}-scaler`);
+    expect(portainerLines).toContain(
+      "Portainer Git redeploys briefly return autoscaled services to minCopies",
+    );
   });
 });
