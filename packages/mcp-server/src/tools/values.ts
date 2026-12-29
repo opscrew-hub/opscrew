@@ -7,15 +7,20 @@ import {
   checkValueChange,
   chooseDeployBranch,
   cloudValuesNote,
+  copyPath,
+  decideRedeploy,
   encryptedValuesNote,
   formatPlainAppValue,
+  inspectOpenPullRequests,
   isBuildValue,
   type ProvisionServices,
+  type PublishResult,
   platformRepository,
   publishDeploySetup,
   publishPlatformDeployment,
   readAppValues,
   readEncryptedEnvNames,
+  readWorkflowPushPaths,
   recordedSecretValues,
   refreshFolderRecoveryCopy,
   requireGitRepo,
@@ -23,7 +28,9 @@ import {
   setupGitPlatform,
   steamLoginRows,
   usesDirectPlatformSecrets,
+  valuesNextStepNote,
   willWriteRecoveryCopy,
+  workflowBranch,
 } from "@opscrew/agents";
 import { listText, OpsCrewError, Redactor, toPosixRelative, upperFirst } from "@opscrew/core";
 import { EnvVarNameSchema, isGameSteamLoginName, readArtifact } from "@opscrew/plan-schema";
@@ -169,7 +176,18 @@ export function registerValuesTools(
         values: z
           .record(z.string().min(1), z.string().min(1))
           .describe("Declared secret: false variable names to plain values."),
-        redeploy: z.boolean().optional().describe("Redeploy afterwards (user choice only)."),
+        redeploy: z
+          .boolean()
+          .optional()
+          .describe(
+            "Redeploy afterwards, or wait for an open pull/merge request (user choice only).",
+          ),
+        redeployNow: z
+          .boolean()
+          .optional()
+          .describe(
+            "Deploy the current branch immediately even when a pull or merge request is open (user choice only).",
+          ),
       }),
       annotations: {
         readOnlyHint: false,
@@ -179,10 +197,11 @@ export function registerValuesTools(
       },
       _meta: REQUIRES_USER,
     },
-    ({ projectDir, app, environment, values, redeploy }, ctx: CallExtra) =>
+    ({ projectDir, app, environment, values, redeploy, redeployNow }, ctx: CallExtra) =>
       runTool(deps, ctx, "opscrew_values_set", projectDir, async (call) => {
         const { appKey, name, flag } = await toolEnvironment(call.projectDir, app, environment);
-        const redeployFlag = redeploy === true ? " --redeploy" : "";
+        const redeployFlag =
+          redeployNow === true ? " --redeploy-now" : redeploy === true ? " --redeploy" : "";
         requireDialogs(ctx, `npx opscrew values set${flag} --from-file <file>${redeployFlag}`);
         const phase = await call.phaseDeps({
           approvalHandler: dialogHandler(deps, ctx),
@@ -278,99 +297,175 @@ export function registerValuesTools(
             set: names,
             unset: [],
             ...(redeploy === true ? { redeploy: true } : {}),
+            ...(redeployNow === true ? { redeployNow: true } : {}),
           },
           services,
         );
         const git = await requireGitRepo(callPhase);
         const copyWillChange =
           checked.kind !== "site" && (await willWriteRecoveryCopy(callPhase.paths));
+        const planPath = toPosixRelative(callPhase.paths.root, callPhase.paths.files.plan);
+        const copy = copyPath(callPhase.paths);
         if (usesDirectPlatformSecrets(plan.cicd.provider)) {
           const setup = await setupGitPlatform(callPhase, plan, {
             ...(services.gitPlatform !== undefined ? { client: services.gitPlatform } : {}),
           });
+          const repo = platformRepository(setup);
+          const openPrs = await inspectOpenPullRequests(callPhase, git, repo, plan);
           const branch = copyWillChange
-            ? await chooseDeployBranch(
-                callPhase,
-                git,
-                platformRepository(setup),
-                plan,
-                "provision",
-                {
-                  again: "opscrew_values_set",
-                },
-              )
+            ? await chooseDeployBranch(callPhase, git, repo, plan, "provision", {
+                again: "opscrew_values_set",
+              })
             : undefined;
-          const changed = await changePlatformAppValues(callPhase, plan, checked, values, setup);
-          let prUrl: string | undefined;
-          if (changed.planChanged || copyWillChange) {
-            const published = await publishPlatformDeployment(callPhase, {
-              git,
-              setup,
-              plan: changed.plan,
-              files: changed.planChanged
-                ? [toPosixRelative(callPhase.paths.root, callPhase.paths.files.plan)]
-                : [],
-              push: true,
-              secretsStored: true,
-              phase: "provision",
-              ...(branch !== undefined ? { branch } : {}),
-            });
-            prUrl = published.published.prUrl;
-          } else if (checked.kind !== "site") {
-            await refreshFolderRecoveryCopy(callPhase, changed.plan);
+          const workflowPaths = await readWorkflowPushPaths(callPhase.paths.root, plan);
+          const decision = decideRedeploy({
+            plan,
+            redeploy: redeploy === true,
+            redeployNow: redeployNow === true,
+            planWillChange: false,
+            copyWillChange,
+            planPath,
+            copyPath: copy,
+            openPrs,
+            workflowPaths,
+          });
+          const changed = await changePlatformAppValues(callPhase, plan, checked, values, setup, {
+            decision,
+            deferNextStepNote: true,
+          });
+          let published: PublishResult | undefined;
+          if (changed.unchanged !== true) {
+            if (changed.planChanged || copyWillChange) {
+              published = (
+                await publishPlatformDeployment(callPhase, {
+                  git,
+                  setup,
+                  plan: changed.plan,
+                  files: changed.planChanged ? [planPath] : [],
+                  push: true,
+                  secretsStored: true,
+                  phase: "provision",
+                  ...(branch !== undefined ? { branch } : {}),
+                })
+              ).published;
+            } else if (checked.kind !== "site") {
+              await refreshFolderRecoveryCopy(callPhase, changed.plan);
+            }
           }
+          const noun = setup.platform.texts.changeRequestNoun;
+          const note =
+            changed.unchanged === true
+              ? { lines: [], waitingForPr: false }
+              : valuesNextStepNote({
+                  plan: changed.plan,
+                  branch: workflowBranch(changed.plan, setup.defaultBranch),
+                  flags: checked.flags,
+                  environment: name,
+                  noun,
+                  decision,
+                  ...(published !== undefined ? { published } : {}),
+                  ...(changed.runUrl !== undefined ? { runUrl: changed.runUrl } : {}),
+                  workflowPaths,
+                  planChanged: changed.planChanged,
+                  copyChanged: copyWillChange,
+                  planPath,
+                  copyPath: copy,
+                });
+          const prUrl = published?.prUrl ?? note.prUrl;
           const lines = [
             `Updated ${listText(names)} in ${name}.`,
             ...(changed.runUrl !== undefined ? [`Deploy run: ${changed.runUrl}`] : []),
-            ...(prUrl !== undefined
-              ? [`${upperFirst(setup.platform.texts.changeRequestNoun)}: ${prUrl}`]
-              : []),
+            ...(prUrl !== undefined ? [`${upperFirst(noun)}: ${prUrl}`] : []),
+            ...note.lines,
           ];
           return {
             text: lines.join("\n"),
             data: {
               environment: name,
               updated: names,
+              waitingForPr: note.waitingForPr,
               ...(changed.runUrl !== undefined ? { runUrl: changed.runUrl } : {}),
               ...(prUrl !== undefined ? { prUrl } : {}),
+              ...(note.deployAfterMergeCommand !== undefined
+                ? { deployAfterMergeCommand: note.deployAfterMergeCommand }
+                : {}),
             },
           };
         }
         const github = await setupGitHub(callPhase, git, services);
+        const openPrs = await inspectOpenPullRequests(callPhase, git, github, plan);
         const branch = copyWillChange
           ? await chooseDeployBranch(callPhase, git, github, plan, "provision", {
               again: "opscrew_values_set",
             })
           : undefined;
-        const changed = await changeAppValues(callPhase, plan, checked, values, github);
-        let prUrl: string | undefined;
-        if (changed.planChanged || copyWillChange) {
-          const published = await publishDeploySetup(callPhase, {
-            git,
-            github,
-            plan: changed.plan,
-            paths: changed.planChanged
-              ? [toPosixRelative(callPhase.paths.root, callPhase.paths.files.plan)]
-              : [],
-            push: true,
-            branch,
-          });
-          prUrl = published.prUrl;
-        } else if (checked.kind !== "site") {
-          await refreshFolderRecoveryCopy(callPhase, changed.plan);
+        const workflowPaths = await readWorkflowPushPaths(callPhase.paths.root, plan);
+        const decision = decideRedeploy({
+          plan,
+          redeploy: redeploy === true,
+          redeployNow: redeployNow === true,
+          planWillChange: false,
+          copyWillChange,
+          planPath,
+          copyPath: copy,
+          openPrs,
+          workflowPaths,
+        });
+        const changed = await changeAppValues(callPhase, plan, checked, values, github, {
+          decision,
+          deferNextStepNote: true,
+        });
+        let published: PublishResult | undefined;
+        if (changed.unchanged !== true) {
+          if (changed.planChanged || copyWillChange) {
+            published = await publishDeploySetup(callPhase, {
+              git,
+              github,
+              plan: changed.plan,
+              paths: changed.planChanged ? [planPath] : [],
+              push: true,
+              branch,
+            });
+          } else if (checked.kind !== "site") {
+            await refreshFolderRecoveryCopy(callPhase, changed.plan);
+          }
         }
+        const note =
+          changed.unchanged === true
+            ? { lines: [], waitingForPr: false }
+            : valuesNextStepNote({
+                plan: changed.plan,
+                branch: workflowBranch(changed.plan, github.defaultBranch),
+                flags: checked.flags,
+                environment: name,
+                noun: "pull request",
+                decision,
+                ...(published !== undefined ? { published } : {}),
+                ...(changed.runUrl !== undefined ? { runUrl: changed.runUrl } : {}),
+                workflowPaths,
+                planChanged: changed.planChanged,
+                copyChanged: copyWillChange,
+                planPath,
+                copyPath: copy,
+              });
+        const prUrl = published?.prUrl ?? note.prUrl;
         const lines = [
           `Updated ${listText(names)} in ${name}.`,
           ...(changed.runUrl !== undefined ? [`Deploy run: ${changed.runUrl}`] : []),
           ...(prUrl !== undefined ? [`Pull request: ${prUrl}`] : []),
+          ...note.lines,
         ];
         return {
           text: lines.join("\n"),
           data: {
             environment: name,
             updated: names,
+            waitingForPr: note.waitingForPr,
             ...(changed.runUrl !== undefined ? { runUrl: changed.runUrl } : {}),
             ...(prUrl !== undefined ? { prUrl } : {}),
+            ...(note.deployAfterMergeCommand !== undefined
+              ? { deployAfterMergeCommand: note.deployAfterMergeCommand }
+              : {}),
           },
         };
       }),

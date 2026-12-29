@@ -1302,9 +1302,11 @@ describe("typed writableConfigs entries (feature 089, ADR 0043 2026-12-16 amendm
         "proxmox",
         "ovhcloudvps",
       ];
-      const providersSince = new Set<unknown>(
-        CLOUD_PROVIDER_IDS.filter((id) => !providersThen.includes(id)),
-      );
+      const providersSince = new Set<unknown>([
+        ...CLOUD_PROVIDER_IDS.filter((id) => !providersThen.includes(id)),
+        // Feature 111: existing Kubernetes cluster target.
+        "kubernetes",
+      ]);
       const legacyOnly = (node: unknown): unknown => {
         if (Array.isArray(node)) {
           const then = node.filter((one) => !providersSince.has(one));
@@ -1454,10 +1456,25 @@ describe("typed writableConfigs entries (feature 089, ADR 0043 2026-12-16 amendm
           if ("oldAppStoppedAt" in node && key === "lost") continue;
           // Feature 104: `retarget.from.plan`, the old side's plan during a move to a cloud.
           if ("running" in node && "tuning" in node && key === "plan") continue;
+          // Feature 111: existing Kubernetes cluster target in `plan.target` and `retarget.from.target`.
+          if (key === "target" && "schemaVersion" in node) {
+            const targets = value as {
+              oneOf?: { properties?: { provider?: { const?: string } } }[];
+            };
+            if (Array.isArray(targets.oneOf)) {
+              out[key] = legacyOnly({
+                ...targets,
+                oneOf: targets.oneOf.filter(
+                  (branch) => branch.properties?.provider?.const !== "kubernetes",
+                ),
+              });
+              continue;
+            }
+          }
           // And its `target`, which can be such a cloud's in a move from there.
           if ("running" in node && "tuning" in node && key === "target") {
             const targets = value as { oneOf: { properties: { mode: { const: string } } }[] };
-            const managed = ["aws-managed", "azure-managed", "gcp-managed"];
+            const managed = ["aws-managed", "azure-managed", "gcp-managed", "kubernetes"];
             out[key] = legacyOnly({
               ...targets,
               oneOf: targets.oneOf.filter(

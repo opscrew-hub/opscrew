@@ -140,6 +140,7 @@ describe("renderCloudflareWorkersWorkflow", () => {
           "!.github/workflows/opscrew-deploy*.yml",
           "!.github/workflows/opscrew-preview*.yml",
           "opscrew/cloudflare/wrangler.jsonc",
+          "opscrew/plan.yaml",
           ".github/workflows/opscrew-deploy.yml",
           "opscrew/secrets.sops.json",
         ],

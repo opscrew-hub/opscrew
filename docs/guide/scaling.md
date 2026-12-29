@@ -755,9 +755,9 @@ out of the plan altogether, where the command says when a copy may still run.
 With `poolMode: on-demand`, OpsCrew creates a server when the load rises and deletes it when the load
 falls, for web copies, for workers or for both. You pay for a created server only while it exists.
 Servers can be created at [Hetzner Cloud](hetzner.md#servers-on-demand),
-[DigitalOcean](digitalocean.md#servers-on-demand), [Scaleway](scaleway.md#servers-on-demand) and
-[OVHcloud](ovhcloud.md#servers-on-demand). Your app itself may run at another provider, or on a server of
-your own with a public address.
+[DigitalOcean](digitalocean.md#servers-on-demand), [Scaleway](scaleway.md#servers-on-demand),
+[OVHcloud](ovhcloud.md#servers-on-demand) and [Akamai Cloud (Linode)](linode.md#servers-on-demand).
+Your app itself may run at another provider, or on a server of your own with a public address.
 
 **Why not at every provider:** the credential that creates these servers stays on your app's server, so
 OpsCrew needs proof that it reaches nothing else of yours.
@@ -767,8 +767,8 @@ OpsCrew needs proof that it reaches nothing else of yours.
 - **IONOS Cloud:** a token there can be held to one data centre, but any token can make more tokens for
   the same user. Whoever took it from your app's server could make one that still works after you
   deleted yours.
-- **Linode and Vultr:** their documentation names no way to hold a token that creates servers to a part
-  of your account.
+- **Vultr:** deferred pending a live test confirming that a service user in a second organization
+  cannot create new API keys for itself (`POST /v2/apikeys`).
 - **Kamatera:** its documentation names no way to limit an API key.
 
 `poolMode: kept`, the default, never creates or deletes a server. The bounds, thresholds and alerts
@@ -817,12 +817,14 @@ work as in the two sections above, and both modes check the same things before t
    | [DigitalOcean](digitalocean.md#servers-on-demand) | A team, and a token in it with **custom scopes** | `OPSCREW_CONTROLLER_DIGITALOCEAN_TOKEN` |
    | [Scaleway](scaleway.md#servers-on-demand) | A project, and an API key that has **InstancesFullAccess** on it and nothing else | `OPSCREW_CONTROLLER_SCW_SECRET_KEY`, `OPSCREW_CONTROLLER_SCW_PROJECT_ID` |
    | [OVHcloud](ovhcloud.md#servers-on-demand) | A Public Cloud project, and a service account whose policy has that project and **the listed actions** alone | `OPSCREW_CONTROLLER_OVH_CLIENT_ID`, `OPSCREW_CONTROLLER_OVH_CLIENT_SECRET`, `OPSCREW_CONTROLLER_OVH_PROJECT_ID` |
+   | [Akamai Cloud (Linode)](linode.md#servers-on-demand) | A dedicated second Akamai account, and a Personal Access Token with **Linodes** and **Firewalls** Read/Write | `OPSCREW_CONTROLLER_LINODE_TOKEN` |
 
    ```bash
    npx opscrew credentials set OPSCREW_CONTROLLER_HCLOUD_TOKEN   # and each other variable
    ```
 
-   At DigitalOcean a **team** takes the place of the project, also in the rest of this page.
+   At DigitalOcean a **team** takes the place of the project, and at Linode a **second account** does,
+   also in the rest of this page.
 
    Do you want this for a second app or environment too? Then don't store the token: see
    [Two environments, two tokens](#two-environments-two-tokens).
@@ -843,7 +845,8 @@ If your app already had a deploy with this plan, steps 4 and 6 are one run.
 OpsCrew can't see beforehand whether a token may create servers, whether your account has reached a
 limit, or whether a new server can reach `app`. So the last approval includes one real server, and
 says what it costs. When every wait takes as long as OpsCrew allows, the server exists for about two and a
-quarter hours. Where a provider bills each started hour (Hetzner, Scaleway), that is at least one hour of
+quarter hours. Where a provider bills each started hour (Hetzner, Scaleway,
+or Linode), that is at least one hour of
 that server, and at most three. It costs more only if your provider doesn't delete it or `app` goes off
 meanwhile. A web copy gets no request of a visitor there. A worker may do a few of its jobs, and ends them
 first. With both web copies and workers on demand, the try is a web copy.
@@ -910,7 +913,8 @@ In another shell, store the token before the run with `npx opscrew credentials s
   (744 hours), must fit `monthlyBudgetCap`, and each worker's servers its `monthlyShare`. Otherwise
   design refuses the plan. Write the cap in the currency of the created servers' prices. When your own
   servers are priced in another one, the approval names the exchange rate it used.
-- **A provider may bill whole hours.** At Hetzner and Scaleway a server that runs for ten minutes costs
+- **A provider may bill whole hours.** At Hetzner, Scaleway,
+  and Linode a server that runs for ten minutes costs
   one hour. So a server that isn't needed any more stays until that hour is nearly over, ready for the
   next rise, and is deleted then. DigitalOcean and OVHcloud bill by the second, so there it doesn't stay.
 - **The cap binds OpsCrew, not the token.** Anyone with root on `app` or in its `docker` group (the

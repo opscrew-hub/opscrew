@@ -7,6 +7,7 @@ import type { ManagedCloudCostLine, ManagedCloudRegion } from "@opscrew/contract
 import {
   AWS_CLOUDFRONT_EDGE_SERVICE,
   type AwsTarget,
+  isAwsSesEmailService,
   type Region,
   type UserScale,
 } from "@opscrew/plan-schema";
@@ -126,6 +127,10 @@ export const AWS_UNIT_RATES_USD = {
   containerInsightsMonthly: 5.0,
   managedGrafanaMonthly: 9.0,
   openSearchServerlessMinMonthly: 175.0,
+  /** Amazon SES 2026 Essentials default ($0.16/1,000, $0 base, VDM included) vs à-la-carte ($0.10/1,000) & attachments ($0.12/GB), verified 2026-12-27. */
+  sesEssentialsPerThousand: 0.16,
+  sesALaCartePerThousand: 0.1,
+  sesAttachmentGb: 0.12,
 } as const;
 
 /**
@@ -486,6 +491,11 @@ export function estimateAwsMonthlyCost(target: AwsTarget): {
     if (key === "database" && /documentdb/i.test(comp.service)) {
       warnings.push(
         "Amazon DocumentDB is wire-protocol-compatible with a subset of MongoDB APIs; verify your app's aggregation/index features or use MongoDB Atlas on AWS.",
+      );
+    }
+    if (key === "email" && isAwsSesEmailService(comp.service)) {
+      warnings.push(
+        "Amazon SES starts every new AWS account and region in the SES Sandbox (verified recipients only, 200 messages/24 h, 1 message/sec). Request production access in the AWS SES console (Account dashboard -> Request production access) for this region before launching to real users.",
       );
     }
   }

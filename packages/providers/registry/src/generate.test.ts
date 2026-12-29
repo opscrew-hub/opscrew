@@ -359,7 +359,11 @@ describe("collectDeclarations", () => {
         ["with a sentence as the place", { ...TOKEN, place: "a team. Make one" }, PLACE],
         ["with a place of two lines", { ...TOKEN, place: "data\ncentre" }, PLACE],
         ["with a place of many words", { ...TOKEN, place: "team of its very own" }, PLACE],
-        ["with a place that needs an", { ...TOKEN, place: "account" }, PLACE],
+        [
+          "with a place over 24 characters",
+          { ...TOKEN, place: "organization account name" },
+          PLACE,
+        ],
         ["with a control character in setup", { ...TOKEN, setup: "Make\u001b[2J one." }, SETUP],
         ["with a setup of two lines", { ...TOKEN, setup: "Make one.\nUse it." }, SETUP],
         ["with a link in setup", { ...TOKEN, setup: "Make one at https://example.com." }, SETUP],
@@ -373,10 +377,13 @@ describe("collectDeclarations", () => {
         expect(message).toContain("Fix:");
       });
 
-      it.each(["team", "sub-account", "data centre"])("is read with the place %s", (place) => {
-        const [declaration] = collectDeclarations([withToken({ ...TOKEN, place })]);
-        expect(declaration?.controllerToken).toEqual({ ...TOKEN, place });
-      });
+      it.each(["team", "sub-account", "data centre", "account", "organization"])(
+        "is read with the place %s",
+        (place) => {
+          const [declaration] = collectDeclarations([withToken({ ...TOKEN, place })]);
+          expect(declaration?.controllerToken).toEqual({ ...TOKEN, place });
+        },
+      );
 
       it("has its texts in a list of their own, which the declarations' readers don't bundle", async () => {
         const { envVars, ...texts } = TOKEN;

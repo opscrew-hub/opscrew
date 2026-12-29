@@ -37,7 +37,7 @@ import type { PhaseDeps } from "../context";
 import { commandFlags } from "../environments/choice";
 import { approveAndApplyHostPlan, type HostAdapterApi, type HostPlanOutcome } from "../shared";
 import { poolIdOf, requireSamePoolId } from "../shared/pool-id";
-import { poolPlace } from "../shared/pool-place";
+import { aPoolPlace, poolPlace } from "../shared/pool-place";
 import { type PoolPlace, readPoolRecord, requireSamePoolApp } from "../shared/pool-record";
 import { sections } from "../shared/server-output";
 import { deployShell } from "../status/certificates";
@@ -270,7 +270,7 @@ export function outsidePoolHint(
   command: string,
 ): string {
   const app = plan.app.name;
-  return `Set ${listText(envVars)} to a token that reaches the servers on demand of ${app} alone, then run \`${command}\` again. Servers of an earlier setup of ${app} whose id is lost cost money: delete them yourself, with their addresses, at ${provider.displayName} (${provider.consoleUrl}). Another app with the same name and environment needs a ${poolPlace(provider.id)} of its own there.`;
+  return `Set ${listText(envVars)} to a token that reaches the servers on demand of ${app} alone, then run \`${command}\` again. Servers of an earlier setup of ${app} whose id is lost cost money: delete them yourself, with their addresses, at ${provider.displayName} (${provider.consoleUrl}). Another app with the same name and environment needs ${aPoolPlace(provider.id)} of its own there.`;
 }
 
 /**

@@ -266,6 +266,9 @@ function targetFor(
       `${provider.toUpperCase()} managed-services designs are built by @opscrew/provider-${provider}, not VPS planTarget.`,
     );
   }
+  if (provider === "kubernetes") {
+    throw new Error("Kubernetes designs are built by the Kubernetes designer, not VPS planTarget.");
+  }
   return {
     provider,
     mode: "vps-compose",

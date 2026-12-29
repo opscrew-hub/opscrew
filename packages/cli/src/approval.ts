@@ -201,6 +201,7 @@ export const APPROVE_BY_HASH_KINDS: readonly ApprovalRequest["kind"][] = [
   "cloudflare-apply",
   "pages-apply",
   "hosting-apply",
+  "k8s-apply",
   "promote",
   "github-secrets",
 ];
@@ -287,9 +288,11 @@ export class NonInteractiveApprovalHandler implements ApprovalHandler {
                 ? "The Pages plan's hash"
                 : request.kind === "hosting-apply"
                   ? "The hosting plan's hash"
-                  : request.kind === "promote"
-                    ? "The promotion's hash"
-                    : "The plan hash";
+                  : request.kind === "k8s-apply"
+                    ? "The Kubernetes plan's hash"
+                    : request.kind === "promote"
+                      ? "The promotion's hash"
+                      : "The plan hash";
       return `${what} does not match --approve ${hashes.join(" / ")}; the plan changed since you reviewed it, or it was not approved. ${RUN_INTERACTIVELY}`;
     }
     return undefined;

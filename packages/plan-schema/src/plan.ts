@@ -68,6 +68,7 @@ import {
   IsoDateTimeSchema,
   isCloudProvider,
   isHostingProvider,
+  isKubernetesProvider,
   isManagedCloudProvider,
   isServerlessProvider,
   type ManagedCloudProvider,
@@ -104,6 +105,7 @@ import {
 } from "./health-check";
 import { checkHome } from "./home";
 import { JS_BUILD_FIELDS, jsBuildIssues } from "./js-runtime";
+import { checkKubernetesTarget, KubernetesTargetSchema } from "./kubernetes";
 import { checkMailServer, MailServerSchema } from "./mail-server";
 import { MigrationsSchema } from "./migrations";
 import { isOutsideMember, monitoringOf } from "./monitoring";
@@ -901,7 +903,15 @@ export const DeployTargetSchema = z.discriminatedUnion("provider", [
   AwsTargetSchema,
   AzureTargetSchema,
   GcpTargetSchema,
+  KubernetesTargetSchema,
 ]);
+
+/** True for a Kubernetes cluster target, narrowing it to one. */
+export function isKubernetesTarget<T extends { provider: string }>(
+  target: T,
+): target is Extract<T, { provider: "kubernetes" }> {
+  return isKubernetesProvider(target.provider);
+}
 
 /** True for a managed-cloud target (AWS, Azure, GCP), narrowing it to one. */
 export function isManagedCloudTarget<T extends { provider: string }>(
@@ -3919,11 +3929,12 @@ const DeployPlanObjectSchema = DeployPlanFieldsSchema.superRefine((plan, ctx) =>
   if (plan.target.provider === "localhost") checkLocalhostTarget(plan, ctx);
   if (isServerlessTarget(plan.target)) checkServerlessTarget(plan.target, plan, ctx);
   if (isHostingTarget(plan.target)) checkHostingTarget(plan, ctx);
+  if (plan.target.provider === "kubernetes") checkKubernetesTarget(plan.target, plan, ctx);
   checkHome(plan, ctx);
   checkHealthCheck(plan, ctx);
   checkPublicPorts(plan, ctx);
   checkSingleWeb(plan, ctx);
-  checkSwarmCopies(plan, ctx);
+  if (plan.target.provider !== "kubernetes") checkSwarmCopies(plan, ctx);
   checkSharedPorts(plan, ctx);
   checkSharedWeb(plan, ctx);
   checkCompanions(plan, ctx);
@@ -4184,14 +4195,29 @@ function checkCicd(plan: DeployPlanFields, ctx: z.RefinementCtx): void {
       message: `must be "${host.registry}" when cicd.provider is "${provider}"`,
     });
   }
-  if (!onGitHub(plan.cicd) && !isCloudTarget(plan.target) && plan.target.provider !== "own") {
+  if (plan.target.provider === "kubernetes") {
+    if (!host.kubernetes) {
+      const supported = CICD_PROVIDERS.filter((id) => CICD_HOSTS[id].kubernetes)
+        .map((id) => `"${id}"`)
+        .join(" or ");
+      ctx.addIssue({
+        code: "custom",
+        path: ["cicd", "provider"],
+        message: `is supported on Kubernetes targets only with ${supported}`,
+      });
+    }
+  } else if (
+    !onGitHub(plan.cicd) &&
+    !isCloudTarget(plan.target) &&
+    plan.target.provider !== "own"
+  ) {
     ctx.addIssue({
       code: "custom",
       path: ["cicd", "provider"],
       message: `is supported only for cloud server and own-server targets (not "${plan.target.provider}")`,
     });
   }
-  if (host.sshOnly) {
+  if (host.sshOnly && plan.target.provider !== "kubernetes") {
     checkSshPipeline(plan, ctx);
   }
   if (skips && !host.filtersPaths) {
@@ -5068,6 +5094,8 @@ export type CloudflareWorkersDeployTarget = Extract<
 export type GithubPagesDeployTarget = Extract<DeployTarget, { provider: "github-pages" }>;
 /** A shared hosting account, with its defaults filled in. */
 export type HostingDeployTarget = Extract<DeployTarget, { provider: "hosting" }>;
+/** An existing Kubernetes cluster target, with its defaults filled in. */
+export type KubernetesDeployTarget = Extract<DeployTarget, { provider: "kubernetes" }>;
 /** How the deploy job builds a server-less site. */
 export type Site = z.output<typeof SiteSchema>;
 /**

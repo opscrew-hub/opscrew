@@ -10,6 +10,7 @@ import { LINODE_TOKEN_ENV, LINODE_TOKEN_HINT, LINODE_TOKEN_URL } from "./client"
 import { LINODE_CREDENTIALS, linodeConnector } from "./connector";
 import { MODULE_FILES } from "./generated/module";
 import { VOLUME_MODULE_FILES } from "./generated/volume-module";
+import { linodeServerPool } from "./pool";
 import {
   SNAPSHOT_PER_GB_HOUR,
   SNAPSHOT_PER_GB_MONTH,
@@ -114,6 +115,7 @@ export const definition: BuiltInCloudProviderDefinition = {
     apiPattern: /api\.linode\.com|linode_/i,
   },
   connector: (deps) => linodeConnector(deps),
+  serverPool: linodeServerPool,
   regions: {
     locations: {
       "eu-central": ["eu-central", "nl-ams", "fr-par", "eu-west"],

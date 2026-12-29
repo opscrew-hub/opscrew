@@ -334,6 +334,33 @@ export class GitClient {
     return undefined;
   }
 
+  /**
+   * Every branch on `remote` whose name starts with `prefix`, with its commit sha, in one
+   * `ls-remote` call. Reaches the remote; throws `COMMAND_FAILED` when it cannot.
+   */
+  async remoteBranchesWithPrefix(
+    prefix: string,
+    remote = "origin",
+  ): Promise<Array<{ branch: string; sha: string }>> {
+    const url = (await this.#run(["remote", "get-url", "--push", remote])).stdout.trim();
+    const target = url === "" || url.startsWith("-") ? remote : url;
+    const refPrefix = `refs/heads/${prefix}`;
+    const out = (await this.#run(["ls-remote", "--heads", target, `${refPrefix}*`])).stdout;
+    const found: Array<{ branch: string; sha: string }> = [];
+    for (const line of out.split(/\r?\n/)) {
+      const [sha, name] = line.trim().split(/\s+/);
+      if (
+        name !== undefined &&
+        name.startsWith(refPrefix) &&
+        sha !== undefined &&
+        /^[0-9a-f]{40,64}$/.test(sha)
+      ) {
+        found.push({ branch: name.slice("refs/heads/".length), sha });
+      }
+    }
+    return found;
+  }
+
   /** True when commit `ancestor` is in the history of `ref` (false when either is unknown here). */
   async isAncestor(ancestor: string, ref: string): Promise<boolean> {
     return (await this.#run(["merge-base", "--is-ancestor", ancestor, ref], true)).exitCode === 0;

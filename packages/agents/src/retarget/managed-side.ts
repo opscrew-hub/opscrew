@@ -135,9 +135,10 @@ const RecordSchema = z.strictObject({
   held: z
     .array(
       z.strictObject({
-        type: z.enum(["A", "AAAA", "CNAME", "TXT", "CAA"]),
+        type: z.enum(["A", "AAAA", "CNAME", "TXT", "CAA", "MX"]),
         name: z.string().min(1),
         content: z.string().min(1),
+        priority: z.number().int().nonnegative().optional(),
         purpose: z.string(),
         hideContent: z.boolean().optional(),
       }),

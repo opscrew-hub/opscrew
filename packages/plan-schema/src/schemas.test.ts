@@ -1270,6 +1270,7 @@ describe("DeployPlan target on an existing Portainer", () => {
       "aws",
       "azure",
       "gcp",
+      "kubernetes",
     ]);
     expect(DesignOptionSchema.shape.target.shape.provider.options).toEqual(
       DeployProviderSchema.options,

@@ -401,7 +401,8 @@ Data is restored under the version it was taken with:
   (`opscrew start` doesn't: the stack itself still counts as running.)
   - **While a service is on the list, no version starts.** A file in the snapshots volume tells the
     stack's `snapshot` step, which runs before every release, to stop: a deploy, `opscrew provision`
-    or `opscrew values set --redeploy` then fails before the app, its workers and cron start, and
+    or a deploy started by `opscrew values set --redeploy` then fails before the app, its workers
+    and cron start, and
     that step's log in Portainer says why and names `opscrew status`, which changes nothing and
     names the restore. The file goes in the same step that clears the list.
   - **`opscrew restart`, `opscrew rollback`, `opscrew rotate`** and deleting the copy a service goes

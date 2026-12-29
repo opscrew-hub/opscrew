@@ -47,6 +47,25 @@ export function isAwsEc2EbsDatabaseService(service: string): service is AwsEc2Eb
 export const AwsEc2EbsDatabasePlacementSchema = z.enum(["colocated", "dedicated"]);
 export type AwsEc2EbsDatabasePlacement = z.infer<typeof AwsEc2EbsDatabasePlacementSchema>;
 
+/** Wave 2 Amazon SES transactional email service identifiers (Feature 114, D2). */
+export const AWS_SES_EMAIL_SERVICES = ["ses-smtp", "ses-api"] as const;
+export type AwsSesEmailService = (typeof AWS_SES_EMAIL_SERVICES)[number];
+
+/** Default custom MAIL FROM subdomain label (avoids `mail.<domain>` MX conflicts, D2.2). */
+export const AWS_SES_DEFAULT_MAIL_FROM_SUBDOMAIN = "ses-bounce" as const;
+
+/** Whether `service` is one of OpsCrew's Amazon SES email services. */
+export function isAwsSesEmailService(service: string): service is AwsSesEmailService {
+  return (AWS_SES_EMAIL_SERVICES as readonly string[]).includes(service);
+}
+
+const AWS_SES_SUBDOMAIN =
+  /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*$/;
+
+const AWS_SES_BEHAVIOR_ON_MX_FAILURE = new Set(["USE_DEFAULT_VALUE", "REJECT_MESSAGE"]);
+const AWS_SES_DMARC_POLICIES = new Set(["none", "quarantine", "reject", "off"]);
+const AWS_SES_PRICING_PLANS = new Set(["essentials", "a-la-carte"]);
+
 const AWS_EC2_INSTANCE_TYPE = /^[a-z][a-z0-9-]*\.[a-z0-9]+$/;
 
 /** Valid CloudWatch Logs retention values in days (explicit retention required — never Never Expire). */
@@ -373,6 +392,84 @@ export const AwsTargetSchema = z
           ["components", "database", "config", "ssmInterfaceEndpoints"],
           "SSM Interface Endpoints ($14.60-$21.90/mo) are never enabled for EC2 + EBS databases: use a co-located disk on ec2-compose, a dedicated host behind an existing NAT Gateway, or RDS ($14.00/mo)",
         );
+      }
+    }
+
+    // Wave 2 Amazon SES transactional email validation (Feature 114, D2).
+    const emailComponent = target.components.email;
+    if (emailComponent !== undefined) {
+      if (!isAwsSesEmailService(emailComponent.service)) {
+        issue(
+          ["components", "email", "service"],
+          `unsupported AWS email service "${emailComponent.service}": use "ses-smtp" (default, works on all AWS computes) or "ses-api" (IAM role, zero static keys)`,
+        );
+      } else {
+        const cfg = emailComponent.config;
+        if (emailComponent.service === "ses-api" && target.compute === "lightsail-containers") {
+          issue(
+            ["components", "email", "service"],
+            'refuses "ses-api" on lightsail-containers: Lightsail container services have no app IAM role. Use "ses-smtp" (--set email.service=ses-smtp) or switch compute to ec2-compose, ecs-fargate, ecs-ec2, or lambda-web',
+          );
+        }
+        if (cfg.mailFromSubdomain !== undefined) {
+          if (
+            typeof cfg.mailFromSubdomain !== "string" ||
+            cfg.mailFromSubdomain.length === 0 ||
+            cfg.mailFromSubdomain.length > 63 ||
+            !AWS_SES_SUBDOMAIN.test(cfg.mailFromSubdomain)
+          ) {
+            issue(
+              ["components", "email", "config", "mailFromSubdomain"],
+              `must be a valid lowercase DNS subdomain label such as "${AWS_SES_DEFAULT_MAIL_FROM_SUBDOMAIN}" (got ${JSON.stringify(cfg.mailFromSubdomain)})`,
+            );
+          }
+        }
+        if (
+          cfg.behaviorOnMxFailure !== undefined &&
+          (typeof cfg.behaviorOnMxFailure !== "string" ||
+            !AWS_SES_BEHAVIOR_ON_MX_FAILURE.has(cfg.behaviorOnMxFailure))
+        ) {
+          issue(
+            ["components", "email", "config", "behaviorOnMxFailure"],
+            `must be "USE_DEFAULT_VALUE" or "REJECT_MESSAGE" (got ${JSON.stringify(cfg.behaviorOnMxFailure)})`,
+          );
+        }
+        if (
+          cfg.dmarcPolicy !== undefined &&
+          (typeof cfg.dmarcPolicy !== "string" || !AWS_SES_DMARC_POLICIES.has(cfg.dmarcPolicy))
+        ) {
+          issue(
+            ["components", "email", "config", "dmarcPolicy"],
+            `must be "none", "quarantine", "reject", or "off" (got ${JSON.stringify(cfg.dmarcPolicy)})`,
+          );
+        }
+        if (
+          cfg.pricingPlan !== undefined &&
+          (typeof cfg.pricingPlan !== "string" || !AWS_SES_PRICING_PLANS.has(cfg.pricingPlan))
+        ) {
+          issue(
+            ["components", "email", "config", "pricingPlan"],
+            `must be "essentials" or "a-la-carte" (got ${JSON.stringify(cfg.pricingPlan)})`,
+          );
+        }
+        if (cfg.monthlyEmails !== undefined) {
+          if (
+            typeof cfg.monthlyEmails !== "number" ||
+            !Number.isInteger(cfg.monthlyEmails) ||
+            cfg.monthlyEmails < 0
+          ) {
+            issue(
+              ["components", "email", "config", "monthlyEmails"],
+              `must be a non-negative whole number (got ${JSON.stringify(cfg.monthlyEmails)})`,
+            );
+          }
+        }
+        if (cfg.dedicatedIp === true) {
+          issue(
+            ["components", "email", "config", "dedicatedIp"],
+            "SES dedicated IPs ($24.95/IP/mo) are not provisioned by OpsCrew: the free shared IP pool is used for transactional email",
+          );
+        }
       }
     }
 

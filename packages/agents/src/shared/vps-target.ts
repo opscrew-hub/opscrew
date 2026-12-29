@@ -137,6 +137,15 @@ export function moveProvider(target: Pick<DeployTarget, "provider">): VpsProvide
   if (provider === "localhost") throw localhostTargetNoMove();
   if (isServerlessProvider(provider)) throw serverlessTargetNoMove(provider);
   if (provider === "hosting") throw hostingNotAvailable("`opscrew retarget`");
+  if (provider === "kubernetes") {
+    throw new OpsCrewError(
+      "PHASE_PRECONDITION",
+      "Moving an app to or from a Kubernetes target is not supported; destroy it and provision again.",
+      {
+        hint: "Run `opscrew destroy`, then `opscrew interview`, `opscrew design` and `opscrew provision` for the new target.",
+      },
+    );
+  }
   if (isManagedCloudProvider(provider)) {
     throw new OpsCrewError(
       "PHASE_PRECONDITION",

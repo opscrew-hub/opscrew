@@ -217,7 +217,12 @@ export async function otherAddresses(
 
 /** A record in words: type, name and content (unless hidden). */
 export function recordText(record: ManagedDnsRecord): string {
-  const shown = record.type === "CNAME" ? normalizeHostName(record.content) : record.content;
+  const shown =
+    record.type === "CNAME"
+      ? normalizeHostName(record.content)
+      : record.type === "MX"
+        ? `${record.priority ?? 10} ${normalizeHostName(record.content)}`
+        : record.content;
   const content = record.hideContent === true ? "" : ` → ${shown}`;
   return `${record.type} ${normalizeHostName(record.name)}${content}`;
 }

@@ -25,6 +25,7 @@ import {
   type ProjectFacts,
   readOptionalArtifact,
 } from "@opscrew/plan-schema";
+import { cloudFacts } from "../clouds/facts";
 import type { PhaseDeps } from "../context";
 import { managedAppEnv } from "../design/managed-php";
 import { isServersAddress } from "../network/allocate";
@@ -489,6 +490,14 @@ export async function gatherManagedValues(
   // The bucket's key: `gcp/file-key.ts` makes and writes it, and this computer never keeps it.
   const key = storageKeyVariables(plan);
   const keyNames = new Set([...(key?.ids ?? []), ...(key?.secrets ?? [])]);
+  // Out-of-band managed email variables (declared per cloud in `CloudFacts.managedEmail`) are
+  // derived and written directly to the secret store after apply, never prompted from the user.
+  const emailManagedNames = isManagedCloudTarget(plan.target)
+    ? (cloudFacts(plan.target.provider).managedEmail(plan.target)?.envNames ?? [])
+    : [];
+  const emailNames = new Set(
+    emailManagedNames.filter((name) => plan.app.env.some((v) => v.name === name)),
+  );
   // The key of a bucket that the app no longer signs in to isn't one of the app's own values.
   const former = (name: string) =>
     key === undefined && input.outputs?.files_key_account !== undefined && isStorageKeyName(name);
@@ -588,7 +597,10 @@ export async function gatherManagedValues(
       record?.app[name] !== undefined ||
       Boolean(deps.env[name]),
   });
-  const asked = { ...plan.app, env: plan.app.env.filter(({ name }) => !needless.has(name)) };
+  const asked = {
+    ...plan.app,
+    env: plan.app.env.filter(({ name }) => !needless.has(name) && !emailNames.has(name)),
+  };
   const full = withManagedServices({ ...plan, app: asked }, managedPlanServices(connected, facts));
   // A plain variable of the terminal (HOME, NODE_ENV) is the terminal's, not the app's. The
   // settings that choose a service (Laravel's) choose the one that stays, too.
@@ -780,7 +792,11 @@ export async function gatherManagedValues(
   const planned = new Set(plan.app.env.map(({ name }) => name));
   const values = Object.entries(assembled.values.app).filter(
     ([name]) =>
-      name !== "PORT" && !keyNames.has(name) && planned.has(name) && !Object.hasOwn(settings, name),
+      name !== "PORT" &&
+      !keyNames.has(name) &&
+      !emailNames.has(name) &&
+      planned.has(name) &&
+      !Object.hasOwn(settings, name),
   );
   const rules = { managed: connected, ...(facts === undefined ? {} : { facts }) };
   const placed = async (
@@ -825,6 +841,7 @@ export async function gatherManagedValues(
     ...held,
     ...missing,
     ...keyNames,
+    ...emailNames,
   ].sort((a, b) => (order.get(a) ?? order.size) - (order.get(b) ?? order.size));
 
   const build = Object.entries(assembled.values.build);
@@ -1687,6 +1704,8 @@ export interface ManagedStore {
   writes: (
     values: readonly ManagedValue[],
   ) => readonly ManagedCloudSecretWrite[] | Promise<readonly ManagedCloudSecretWrite[]>;
+  /** Reads a single stored value by environment variable name, if readable from this cloud's store. */
+  readValue?: (name: string) => Promise<string | undefined>;
   /**
    * Optional hook for databases with a separate migration/owner login (e.g. `ec2-ebs-postgres`
    * ADR 0037 `app_owner` for `app.releaseCommand`, B8): sets the owner role's password and writes

@@ -16,8 +16,9 @@ import {
   ecsTaskSettings,
   ecsWeb,
 } from "../ecs-task";
-import { awsAppBucket, ECS_APP_ROLE_SUFFIX } from "../file-access";
+import { ECS_APP_ROLE_SUFFIX } from "../file-access";
 import { cloudFrontLive } from "./cloudfront";
+import { needsAppRole } from "./files";
 import {
   contextSecrets,
   ecsHttps,
@@ -196,11 +197,10 @@ function ecsJobs(ctx: RenderAwsHclContext): string {
     : "";
   const role = (suffix: string) =>
     `"arn:\${local.partition}:iam::\${local.account_id}:role/\${local.resource_name}${suffix}"`;
-  // With a bucket the tasks also run as the app's own role.
-  const passed =
-    awsAppBucket(ctx.target) === undefined
-      ? role("-ecs-exec")
-      : `[
+  // With a bucket or SES API the tasks also run as the app's own role.
+  const passed = !needsAppRole(ctx.target)
+    ? role("-ecs-exec")
+    : `[
           ${role("-ecs-exec")},
           ${role(ECS_APP_ROLE_SUFFIX)}
         ]`;
@@ -215,7 +215,7 @@ locals {
 resource "aws_ecs_task_definition" "job" {
   for_each = local.jobs
 
-${ecsTaskDefinitionBody(`"\${local.resource_name}${AWS_JOB_FAMILY}\${each.key}"`, task, placeholder, { cpu: "each.value.cpu", memory: "each.value.memory" }, awsAppBucket(ctx.target) !== undefined)}
+${ecsTaskDefinitionBody(`"\${local.resource_name}${AWS_JOB_FAMILY}\${each.key}"`, task, placeholder, { cpu: "each.value.cpu", memory: "each.value.memory" }, needsAppRole(ctx.target))}
   skip_destroy = true
 }
 ${scheduleRole(

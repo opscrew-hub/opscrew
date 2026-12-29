@@ -12,6 +12,12 @@ describe("Linode's declaration", () => {
       defaultImage: "linode/ubuntu24.04",
       credentials: { envPrefixes: ["LINODE"], redaction: [] },
       agentPolicy: { commands: ["linode-cli"], configDirs: [] },
+      controllerToken: {
+        envVars: ["OPSCREW_CONTROLLER_LINODE_TOKEN"],
+        place: "account",
+        setup:
+          "Open a second Akamai account for them alone, and create a Personal Access Token with only Linodes and Firewalls set to Read and Write and an expiry you will renew.",
+      },
       volume: {
         minGb: 10,
         maxGb: 10240,

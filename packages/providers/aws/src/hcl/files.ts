@@ -14,8 +14,13 @@ type Computes = Pick<AwsTarget, "components" | "compute">;
 export const hostHasDnsRole = ({ components: { edge } }: Pick<AwsTarget, "components">) =>
   edge?.service === "cloudfront-acm" && edge.config.keepCloudflareDns === false;
 
-/** The role the app signs in to its bucket with, by its name in HCL. */
-function appRole(target: Computes): string {
+/** Whether the compute needs the app's own IAM role (for S3 bucket access or Amazon SES `ses-api`). */
+export function needsAppRole(target: Pick<AwsTarget, "components">): boolean {
+  return awsAppBucket(target) !== undefined || target.components.email?.service === "ses-api";
+}
+
+/** The role the app signs in with (bucket access and/or SES API), by its name in HCL. */
+export function appRole(target: Computes): string {
   if (target.compute === "lambda-web") return "lambda_exec";
   if (target.compute !== "ec2-compose") return "ecs_app";
   return hostHasDnsRole(target) ? "ec2_caddy_dns" : "ec2_app";
@@ -32,11 +37,11 @@ const assumedBy = (service: string) => `assume_role_policy = jsonencode({
     ]
   })`;
 
-/** The web, worker and job tasks' own role on ECS; none without the app's bucket. */
+/** The web, worker and job tasks' own role on ECS; none without the app's bucket or SES API. */
 export function ecsAppRole(target: Computes): string {
-  if (awsAppBucket(target) === undefined) return "";
+  if (!needsAppRole(target)) return "";
   return `
-# What the app itself signs in with, in its web, worker and job tasks: its rights are in storage.tf. The
+# What the app itself signs in with, in its web, worker and job tasks: its rights are in storage.tf/ses.tf. The
 # role above only starts the tasks.
 resource "aws_iam_role" "ecs_app" {
   name = "opscrew-\${var.app_name}-\${var.environment}${ECS_APP_ROLE_SUFFIX}"
@@ -48,10 +53,10 @@ resource "aws_iam_role" "ecs_app" {
 
 /** An ec2-compose host's role and profile, unless it has the one for its DNS records. */
 export function ec2AppRole(target: Computes): string {
-  if (awsAppBucket(target) === undefined || hostHasDnsRole(target)) return "";
+  if (!needsAppRole(target) || hostHasDnsRole(target)) return "";
   return `
 # What the app signs in with, through the host: every container on it can. Its rights are in
-# storage.tf.
+# storage.tf/ses.tf.
 resource "aws_iam_role" "ec2_app" {
   name = "opscrew-\${var.app_name}-\${var.environment}-ec2-app"
 
@@ -67,7 +72,7 @@ resource "aws_iam_instance_profile" "ec2_app" {
 
 /** The host's instance profile, by its name in HCL, if it has one. */
 export function ec2Profile(target: Computes): string | undefined {
-  return hostHasDnsRole(target) || awsAppBucket(target) !== undefined ? appRole(target) : undefined;
+  return hostHasDnsRole(target) || needsAppRole(target) ? appRole(target) : undefined;
 }
 
 /** The addresses the app's pages come from: its domain, or the one the cloud gives it. */

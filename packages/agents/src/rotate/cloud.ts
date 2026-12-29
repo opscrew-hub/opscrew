@@ -29,6 +29,7 @@ import { requireOwnPlace } from "../shared/managed-place";
 import { isAppName } from "./app-values";
 import { forgetCloudCandidates, newCloudValue } from "./cloud-candidates";
 import { CLOUD_DATABASE, rotateCloudDatabase, rotateHostDatabase } from "./cloud-database";
+import { CLOUD_EMAIL, managedEmailOf, noManagedEmail, rotateCloudEmail } from "./cloud-email";
 import { CLOUD_STORAGE, noStorageKey, rotateCloudStorageKey } from "./cloud-storage";
 
 export interface CloudRotationOptions {
@@ -49,6 +50,8 @@ export interface CloudRotationOptions {
 export interface CloudRotation {
   hash?: string;
   names: string[];
+  /** Optional plain-English summary printed when `names` is empty (e.g. `ses-api` auto-rotation). */
+  summary?: string;
   next: string;
 }
 
@@ -111,13 +114,25 @@ export async function rotateCloudAppSecrets(
   const flags = await commandFlags(root, environment, app);
   const database = names.length === 1 && names[0] === CLOUD_DATABASE;
   const storage = names.length === 1 && names[0] === CLOUD_STORAGE;
+  const email = names.length === 1 && names[0] === CLOUD_EMAIL;
   const keepsOld = options.undo !== true && options.dropPrevious !== true;
   if (storage && storageKeyVariables(plan) === undefined) throw noStorageKey(plan, cloud, flags);
+  if (email && managedEmailOf(plan) === undefined) throw noManagedEmail(plan, cloud, flags);
+  if (email && managedEmailOf(plan)?.autoRotates === true && keepsOld) {
+    return rotateCloudEmail(deps, plan, { ...options, flags });
+  }
   if (isCloudHost(plan) && database && keepsOld) {
     const { engine } = options;
     await requireOwnPlace(deps, plan, { command: `rotate ${CLOUD_DATABASE}` });
     await cloudOfPlan(plan).requireStoreInUse(deps, plan);
     return rotateHostDatabase(deps, plan, engine === undefined ? {} : { engine });
+  }
+  if (isCloudHost(plan) && email) {
+    throw notOnManagedCloud(
+      plan,
+      "rotate Amazon SES SMTP credentials on an EC2 + Compose server",
+      `EC2 + Compose reads SMTP_USER and SMTP_PASS from the GitHub deploy secret OPSCREW_APP_ENV rather than SSM or Secrets Manager, so OpsCrew won't delete the live key out from under the server. To rotate: switch to IAM-role sending (\`opscrew design --set email.service=ses-api${flags}\`, zero static keys), or delete the old key on the SES SMTP IAM user in AWS IAM and run \`opscrew provision${flags}\` followed by a deploy to issue and store a fresh key.`,
+    );
   }
   if (isCloudHost(plan)) {
     throw notOnManagedCloud(
@@ -133,7 +148,7 @@ export async function rotateCloudAppSecrets(
       `To go back, set the variable to its old value in this terminal and run \`opscrew rotate app:<NAME>${flags}\`.`,
     );
   }
-  const variables = database || storage ? [] : chosen(plan, names, cloud, flags);
+  const variables = database || storage || email ? [] : chosen(plan, names, cloud, flags);
   if (!(await managedDeployed(deps.paths, plan))) {
     throw await noManagedState(deps, plan, "OpsCrew can't tell whether the secrets exist there");
   }
@@ -144,6 +159,7 @@ export async function rotateCloudAppSecrets(
     return rotateCloudDatabase(deps, plan, { flags, ...(engine === undefined ? {} : { engine }) });
   }
   if (storage) return rotateCloudStorageKey(deps, plan, { ...options, flags });
+  if (email) return rotateCloudEmail(deps, plan, { ...options, flags });
   const given = (name: string) => deps.env[name] ?? "";
   const missing = variables.filter((name) => given(name) === "" && !generates(plan, name));
   if (missing.length > 0) {
@@ -223,13 +239,28 @@ export function cloudRotationLine(plan: DeployPlan, flags: string): string | und
       : [
           `\`opscrew rotate ${CLOUD_STORAGE}${flags}\` replaces the key that the app's S3 client signs in to its bucket with, deploys the app and deletes the old key.`,
         ];
-  if (cloud === undefined || isCloudHost(plan)) return undefined;
+  const emailInfo = managedEmailOf(plan);
+  const emailLine =
+    emailInfo?.mode === "smtp"
+      ? isCloudHost(plan)
+        ? [
+            `On EC2 + Compose, ${emailInfo.displayName} (${emailInfo.service}) reads SMTP_USER/SMTP_PASS from OPSCREW_APP_ENV; switch to \`ses-api\` for automatic IAM-role rotation, or remove the old key in IAM and re-run \`opscrew provision${flags}\`.`,
+          ]
+        : [
+            `\`opscrew rotate ${CLOUD_EMAIL}${flags}\` performs a zero-downtime dual-key swap of ${emailInfo.displayName} SMTP credentials (SMTP_USER, SMTP_PASS), deploys the app and deletes the old key.`,
+          ]
+      : emailInfo?.autoRotates === true
+        ? [
+            `${emailInfo.displayName} (${emailInfo.service}) uses the app's IAM role with zero static keys (credentials rotate automatically).`,
+          ]
+        : [];
+  if (cloud === undefined || (isCloudHost(plan) && emailLine.length === 0)) return undefined;
   const secrets =
-    known.length === 0
+    known.length === 0 || isCloudHost(plan)
       ? []
       : [
           `The app's secrets on ${cloud} (${listText(known)}) are in its own store: set one to its new value in this terminal, then \`opscrew rotate app:<NAME>${flags}\` writes it there. For one OpsCrew generates it makes the new value itself, and \`opscrew rotate ${CLOUD_DATABASE}${flags}\` gives the app's database a new password.`,
         ];
-  const lines = [...secrets, ...key];
+  const lines = [...secrets, ...key, ...emailLine];
   return lines.length === 0 ? undefined : lines.join(" ");
 }

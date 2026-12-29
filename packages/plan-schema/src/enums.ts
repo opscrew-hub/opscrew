@@ -207,6 +207,7 @@ export const DeployProviderSchema = z.enum([
   ...ServerlessProviderSchema.options,
   "hosting",
   ...ManagedCloudProviderSchema.options,
+  "kubernetes",
 ]);
 export type DeployProvider = z.infer<typeof DeployProviderSchema>;
 
@@ -228,6 +229,11 @@ export function isServerlessProvider(provider: string | undefined): provider is 
 /** True for a shared hosting account's provider (`hosting`, ADR 0030). */
 export function isHostingProvider(provider: string | undefined): provider is "hosting" {
   return provider === "hosting";
+}
+
+/** True for an existing Kubernetes cluster target (`kubernetes`, ADR 0046). */
+export function isKubernetesProvider(provider: string | undefined): provider is "kubernetes" {
+  return provider === "kubernetes";
 }
 
 /** True for a managed-cloud target's provider (`aws`, ADR 0040). */

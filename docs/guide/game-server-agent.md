@@ -2336,7 +2336,9 @@ only the game can make:
    `rcon: { port: 7777, passwordVar: RCON_PASSWORD, protocol: satisfactory }`, then run `opscrew design`,
    `opscrew provision` and the deploy. The agent works without the token meanwhile, and the deploy warns.
 2. In the game's own server console, run `server.GenerateAPIToken` and copy the token.
-3. Run `opscrew values set RCON_PASSWORD --redeploy` and paste it. On Azure Pipelines and Bitbucket run
+3. Run `opscrew values set RCON_PASSWORD --redeploy` and paste it (if an OpsCrew pull or merge
+   request with other changes is still open on that branch, merge it to deploy the token, or pass
+   `--redeploy-now`). On Azure Pipelines and Bitbucket run
    `opscrew provision` instead, which asks for it, then run the pipeline again.
 
 Whoever has this token can use the whole API from anywhere: console commands, settings and passwords, saved

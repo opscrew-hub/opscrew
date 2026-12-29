@@ -47,6 +47,7 @@ const NOT_CLOUD = {
   aws: "an AWS managed-services target",
   azure: "a Microsoft Azure managed-services target",
   gcp: "a Google Cloud managed-services target",
+  kubernetes: "an app in an existing Kubernetes cluster",
 } as const satisfies Record<Exclude<DeployTarget["provider"], CloudProvider>, string>;
 
 /**

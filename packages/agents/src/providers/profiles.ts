@@ -357,6 +357,7 @@ const NOT_ON_SERVER = {
   aws: "an AWS managed-services target",
   azure: "a Microsoft Azure managed-services target",
   gcp: "a Google Cloud managed-services target",
+  kubernetes: "an app in an existing Kubernetes cluster",
 } as const satisfies Record<Exclude<DeployProvider, VpsProviderId>, string>;
 
 /** The provider of a plan whose app runs on one server. */
