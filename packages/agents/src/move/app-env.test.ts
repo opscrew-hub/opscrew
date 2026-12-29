@@ -159,4 +159,64 @@ describe("switchedEnv", () => {
     expect(recorded?.app.DATABASE_URL).toBeDefined();
     expect(recorded?.app.STRIPE_SECRET_KEY).toBeUndefined();
   });
+
+  it("switchedEnv reads .encrypted-env-names from server, refuses when absent, and drops union with stale local checkout (116, M1)", async () => {
+    const w = await moveWorld({ step: "deployed" });
+    const stripeVal = fakeSecret("stripe-live-key", "move-m1-stripe");
+    const sendgridVal = fakeSecret("stripe-live-key", "move-m1-sendgrid");
+    const plan = DeployPlanSchema.parse({
+      ...w.plan,
+      environment: {
+        ...w.plan.environment,
+        runner: "server",
+        encryptedEnvFile: ".env.production",
+      },
+    });
+    const dbLine = dotenvLine(
+      "DATABASE_URL",
+      `postgresql://app:${w.passwords.db}@${w.dataAddress}:5432/app`,
+    );
+    const serverEnvText = `${dbLine}\n${dotenvLine("STRIPE_SECRET_KEY", stripeVal)}\n${dotenvLine("SENDGRID_KEY", sendgridVal)}\n`;
+    let namesOnServer: string | undefined;
+    const remote = {
+      ...w.servers.app,
+      run: async (command: string) => {
+        if (command === "cat /srv/apps/shop/app.env") {
+          return { exitCode: 0, stdout: serverEnvText, stderr: "" };
+        }
+        if (command.includes(".encrypted-env-names")) {
+          return namesOnServer === undefined
+            ? { exitCode: 44, stdout: "", stderr: "" }
+            : { exitCode: 0, stdout: namesOnServer, stderr: "" };
+        }
+        return { exitCode: 0, stdout: "", stderr: "" };
+      },
+    };
+    const appShell = { name: "app", remote, port: 22 };
+    const move = plan.move as NonNullable<DeployPlan["move"]>;
+
+    // 1. Missing .encrypted-env-names on server refuses before any secret changes.
+    await expect(switchedEnv(w.deps, appShell, plan, move)).rejects.toThrow(
+      /\.encrypted-env-names.*Deploy the app first/s,
+    );
+
+    // 2. Stale local checkout (.env.production only has STRIPE_SECRET_KEY) + server names file has
+    //    SENDGRID_KEY too -> storeAppEnv drops BOTH from OPSCREW_APP_ENV and app_values.json.
+    namesOnServer = "SENDGRID_KEY\nSTRIPE_SECRET_KEY\n";
+    await writeFile(
+      join(w.deps.paths.root, ".env.production"),
+      sopsDotenv({ STRIPE_SECRET_KEY: sopsValue("move-m1") }),
+    );
+    const env = await switchedEnv(w.deps, appShell, plan, move);
+    const githubSetup = { api: w.github, owner: "acme", repo: "shop" };
+    await storeAppEnv(w.deps, githubSetup, plan, env, "after");
+    const storedSecret = w.github.secrets.get("OPSCREW_APP_ENV") ?? "";
+    expect(storedSecret).toContain("DATABASE_URL=");
+    expect(storedSecret).not.toContain("STRIPE_SECRET_KEY");
+    expect(storedSecret).not.toContain("SENDGRID_KEY");
+    expect(storedSecret).not.toContain(sendgridVal);
+    const recorded = await readAppValues(w.deps);
+    expect(recorded?.app.STRIPE_SECRET_KEY).toBeUndefined();
+    expect(recorded?.app.SENDGRID_KEY).toBeUndefined();
+  });
 });

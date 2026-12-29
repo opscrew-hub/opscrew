@@ -79,6 +79,7 @@ import { codeOf, continued, hintOf } from "../shared/errors";
 import { holdUnit } from "../shared/hold-unit";
 import { requireNoLeftPool } from "../shared/pool-record";
 import { serverWords } from "../shared/server-address";
+import { readEncryptedEnvNames } from "../shared/values-file";
 import { READ_TIMEOUT_MS, scriptSaid } from "../snapshot/hosts";
 import { requireNoDeployOrMove } from "../snapshot/run";
 import { serverShell } from "../status/servers";
@@ -633,6 +634,8 @@ interface Rotation {
   envFiles: Readonly<Record<string, string>>;
   /** Per-copy-server env files (`app.env`, optional `worker.db.env`) with WireGuard addresses (033). */
   copyEnvFiles?: ReadonlyMap<string, Readonly<Record<string, string>>>;
+  /** Deployed encrypted variable names read from app and copy servers before pausing deploys (116, M1). */
+  encryptedServerNames?: ReadonlySet<string>;
   /** `opscrew rotate <names> [flags]`. */
   again: string;
 }
@@ -751,13 +754,8 @@ async function rotateOnServers(
   const multiCopy = hasRemoteAppCopies(plan);
   let stage: "secrets" | "servers" | "finish" = "secrets";
   try {
-    const serverNames = await readServerEncryptedEnvNames(
-      hostOf(rotation, APP_SERVER),
-      plan,
-      "OpsCrew stopped before updating the Git host's deploy secrets so decrypted values are not stored there.",
-    );
     deps.reporter.step("Replacing the deploy secrets in GitHub with the new values");
-    await replaceSecrets(deps, github, plan, secrets, serverNames);
+    await replaceSecrets(deps, github, plan, secrets, rotation.encryptedServerNames);
     stage = "servers";
     if (!multiCopy) {
       for (const run of extras) {
@@ -837,13 +835,8 @@ async function undoOnServers(
       await runScript(rotation, run, "undo");
     }
     await bringCreatedCopies(deps, plan, hostOf(rotation, APP_SERVER).run);
-    const serverNames = await readServerEncryptedEnvNames(
-      hostOf(rotation, APP_SERVER),
-      plan,
-      "OpsCrew stopped before updating the Git host's deploy secrets so decrypted values are not stored there.",
-    );
     deps.reporter.step("Putting the old values back in GitHub's deploy secrets");
-    await replaceSecrets(deps, github, plan, secrets, serverNames);
+    await replaceSecrets(deps, github, plan, secrets, rotation.encryptedServerNames);
   } catch (error) {
     throw continued(error, {
       said: `The old and the new values stay on this computer until the rotation is done or undone, and the app's deploys stay paused (${DEPLOY_PAUSED_VARIABLE}) until \`${again} --undo\` or \`${again}\` finishes.`,
@@ -1300,11 +1293,30 @@ async function runRotation(
       ? undefined
       : await readAppEnv(deps, hosts.get(APP_SERVER) as RotateHost, plan, again, flags);
   const copyAppEnvs = new Map<string, string>();
+  let encryptedServerNames: Set<string> | undefined;
   if (runs.length > 0) {
+    const encStopped =
+      "OpsCrew stopped before pausing deploys or updating the Git host's deploy secrets so decrypted values are not stored there.";
+    if (plan.environment?.encryptedEnvFile !== undefined) {
+      await readEncryptedEnvNames(deps, plan, encStopped);
+      const appNames = await readServerEncryptedEnvNames(
+        hosts.get(APP_SERVER) as RotateHost,
+        plan,
+        encStopped,
+      );
+      encryptedServerNames = new Set(appNames ?? []);
+    }
     for (const server of appCopyServers(plan)) {
       const host = hosts.get(server);
       if (host !== undefined) {
         copyAppEnvs.set(server, await readAppEnv(deps, host, plan, again, flags));
+        if (plan.environment?.encryptedEnvFile !== undefined) {
+          const copyNames = await readServerEncryptedEnvNames(host, plan, encStopped);
+          if (copyNames !== undefined) {
+            encryptedServerNames ??= new Set();
+            for (const name of copyNames) encryptedServerNames.add(name);
+          }
+        }
       }
     }
   }
@@ -1380,6 +1392,7 @@ async function runRotation(
     hosts,
     envFiles,
     ...(copyEnvFiles.size > 0 ? { copyEnvFiles } : {}),
+    ...(encryptedServerNames !== undefined ? { encryptedServerNames } : {}),
     again,
   };
 

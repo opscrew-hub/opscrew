@@ -13,13 +13,16 @@ import { appDir } from "../edge";
 import { runSh, shWorks, write } from "./__fixtures__/sh";
 import {
   decryptEncryptedEnvLines,
+  ENCRYPTED_ENV_NAMES_FILE,
   encryptedEnvCheckoutWith,
+  encryptedEnvNamesWrite,
   encryptedEnvStepEnv,
 } from "./encrypted-env";
 import { APP_ENV_FILE, HERE, maskFileWrite } from "./env-files";
 import { renderGitLabPipeline } from "./gitlab";
 import { renderWorkflowFiles } from "./index";
 import { DEPLOY_SECRETS } from "./shared";
+import { keepValues, rollbackCommands, valuesBackCommands } from "./switch";
 
 const tmpDirs: string[] = [];
 function makeTmp(prefix: string): string {
@@ -552,6 +555,61 @@ describe.skipIf(!shWorks())(
         .join("\n");
       expect(ghPlain).not.toContain(".encrypted-env-names");
       expect(ghPlain).not.toContain("_OPSCREW_ENCRYPTED_ENV_NAMES");
+    });
+
+    it("restores .encrypted-env-names on failed-deploy rollback via valuesBackCommands and restore_values (116, M1)", () => {
+      const work = makeTmp("opscrew-enc-rb-");
+      mkdirSync(join(work, "bin"), { recursive: true });
+      writeFileSync(join(work, "bin", "flock"), "#!/bin/sh\nexit 0\n");
+      chmodSync(join(work, "bin", "flock"), 0o755);
+      const plan = runnerPlan({ runner: "server", encryptedEnvFile: ".env.production" });
+      const appsDir = join(work, "apps");
+      const appDirPath = join(appsDir, plan.app.name);
+      mkdirSync(appDirPath, { recursive: true });
+      const posixApps = toPosix(appsDir);
+      const posixApp = toPosix(appDirPath);
+
+      // 1. Pre-start failure rollback (keepValues + valuesBackCommands): restores .encrypted-env-names.
+      writeFileSync(join(appDirPath, "app.env"), "DATABASE_URL=postgres://old\n");
+      writeFileSync(join(appDirPath, ENCRYPTED_ENV_NAMES_FILE), "OLD_SECRET\n");
+      const preStart = runSh(
+        [
+          "set -eu",
+          `printf '42.1\\n' | ${HERE(keepValues(posixApp, plan))}`,
+          `printf 'NEW_SECRET\\n' | ${HERE(encryptedEnvNamesWrite(posixApp))}`,
+          `printf 'DATABASE_URL=postgres://new\\n' > ${JSON.stringify(`${posixApp}/app.env`)}`,
+          `OPSCREW_APPS_DIR=${JSON.stringify(posixApps)} sh -s -- 42.1 <<'RB'\n${valuesBackCommands(plan).join("\n")}\nRB`,
+        ],
+        [],
+        { WORK: work },
+        "sh",
+      );
+      expect(preStart.status, preStart.output).toBe(0);
+      expect(readFileSync(join(appDirPath, ENCRYPTED_ENV_NAMES_FILE), "utf8")).toBe("OLD_SECRET\n");
+      expect(readFileSync(join(appDirPath, "app.env"), "utf8")).toBe(
+        "DATABASE_URL=postgres://old\n",
+      );
+
+      // 2. Post-upload rollback (restore_values) when ONLY .encrypted-env-names changed and app.env.previous is absent.
+      const rbDir = join(work, "apps2", plan.app.name);
+      mkdirSync(rbDir, { recursive: true });
+      const posixApps2 = toPosix(join(work, "apps2"));
+      const posixRb = toPosix(rbDir);
+      const img = `ghcr.io/acme/shop@sha256:${"a".repeat(64)}`;
+      writeFileSync(join(rbDir, ".env"), `APP_IMAGE=${img}\n`);
+      writeFileSync(join(rbDir, ENCRYPTED_ENV_NAMES_FILE), "PREV_ONLY\n");
+      const postUpload = runSh(
+        [
+          "set -eu",
+          `printf 'NEXT_ONLY\\n' | ${HERE(encryptedEnvNamesWrite(posixRb))}`,
+          `OPSCREW_APPS_DIR=${JSON.stringify(posixApps2)} sh -s -- ${img} <<'RB'\n${rollbackCommands(plan).join("\n")}\nRB`,
+        ],
+        [],
+        { WORK: work },
+        "sh",
+      );
+      expect(postUpload.status, postUpload.output).toBe(0);
+      expect(readFileSync(join(rbDir, ENCRYPTED_ENV_NAMES_FILE), "utf8")).toBe("PREV_ONLY\n");
     });
   },
 );

@@ -1723,7 +1723,8 @@ describe("with copies on servers created on demand (100, T10020)", () => {
     // and SENDGRID_KEY (added by a teammate and deployed, missing from this checkout's .env.production).
     w.servers.app.appEnv = `${w.servers.app.appEnv}STRIPE_SECRET_KEY=${decryptedSecret}\nSENDGRID_KEY=${deployedOnlySecret}\n`;
 
-    // 1. Missing .encrypted-env-names on the server stops BEFORE changing anything and asks for a deploy first (M1).
+    // 1. Missing .encrypted-env-names on the server stops BEFORE pausing deploys, recording pending
+    //    state, changing GitHub secrets, or running on the server (M1).
     const beforeSecrets = new Map(w.github.secrets);
     await writeFile(
       join(w.deps.paths.root, ".env.production"),
@@ -1731,13 +1732,18 @@ describe("with copies on servers created on demand (100, T10020)", () => {
     );
     await expect(w.run(["db"])).rejects.toThrow(/\.encrypted-env-names.*Deploy the app first/s);
     expect(w.github.secrets).toEqual(beforeSecrets);
+    expect(w.github.variable).toBeUndefined();
+    expect(await pending(w)).toBeUndefined();
     expect(w.servers.app.runs).toHaveLength(0);
 
-    // 2. Missing local encryptedEnvFile also aborts BEFORE storing ANY secret in GitHub or running on the server (B1).
+    // 2. Missing local encryptedEnvFile also aborts BEFORE pausing deploys, recording pending state,
+    //    or storing ANY secret in GitHub (B1, M1).
     w.servers.app.encryptedNames = "SENDGRID_KEY\nSTRIPE_SECRET_KEY\n";
     await rm(join(w.deps.paths.root, ".env.production"));
     await expect(w.run(["db"])).rejects.toThrow(".env.production does not exist");
     expect(w.github.secrets).toEqual(beforeSecrets);
+    expect(w.github.variable).toBeUndefined();
+    expect(await pending(w)).toBeUndefined();
     expect(w.servers.app.runs).toHaveLength(0);
 
     // 3. Stale checkout (.env.production only has STRIPE_SECRET_KEY, lacks SENDGRID_KEY that is on the server):

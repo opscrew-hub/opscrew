@@ -459,12 +459,12 @@ function valuesChanged(plan: DeployPlan, server: string): string[] {
       : []),
     "restore_values() {",
     '  if [ -n "$values" ]; then',
-    "    cp -p app.env.previous app.env",
     ...(encNames
       ? [
+          "    if [ -f app.env.previous ]; then cp -p app.env.previous app.env; fi",
           `    if [ -f ${ENCRYPTED_ENV_NAMES_FILE}.previous ]; then cp -p ${ENCRYPTED_ENV_NAMES_FILE}.previous ${ENCRYPTED_ENV_NAMES_FILE}; else rm -f ${ENCRYPTED_ENV_NAMES_FILE}; fi`,
         ]
-      : []),
+      : ["    cp -p app.env.previous app.env"]),
     ...(mask === "" ? [] : [`    bash -c ${shellQuote(mask)} >&2`]),
     "  fi",
     "}",
