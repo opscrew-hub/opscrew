@@ -86,7 +86,10 @@ export async function ingestSwarmActionsAudit(
   entries: readonly SwarmActionLogEntry[],
 ): Promise<number> {
   if (entries.length === 0) return 0;
-  const seenFile = join(deps.paths.stateDir, "swarm-autoscale-audit-seen.json");
+  const seenFile = join(
+    deps.paths.stateDir,
+    `swarm-autoscale-audit-seen-${policy.app}-${policy.environment}.json`,
+  );
   const prior = await readValidJson(seenFile, SeenSwarmAuditSchema);
   const seen = new Set(prior?.keys ?? []);
   let added = 0;

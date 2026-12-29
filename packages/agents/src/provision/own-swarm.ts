@@ -8,11 +8,13 @@ import {
   applySwarmSnapshotSchedule,
   inspectOwnSwarmSnapshotSchedule,
   inspectSwarmAddonState,
+  inspectSwarmAutoscaleHost,
   inspectSwarmHost,
   lastSwarmRotation,
   planSwarmAddonDeploy,
   planSwarmAddonRemove,
   planSwarmAutoscaleInstall,
+  planSwarmAutoscaleRemove,
   planSwarmDeploy,
   planSwarmSnapshotSchedule,
   requireSwarmTurn,
@@ -23,7 +25,6 @@ import {
   type SwarmStageName,
   swarmAddonPlanHash,
   swarmAddonStackName,
-  swarmAutoscaleDisclosure,
   swarmImageAccess,
   swarmNetworks,
   swarmPlanHash,
@@ -59,11 +60,13 @@ import {
   type SwarmAddonKind,
   secretVariables,
   swarmAppVariable,
+  swarmAutoscaleDisclosure,
   swarmAutoscaleReplicaVars,
   swarmOneShots,
 } from "@opscrew/iac-templates";
 import {
   companionsOf,
+  controllerInstallIssues,
   type DeployPlan,
   type Requirements,
   snapshotScheduleOf,
@@ -824,23 +827,67 @@ export async function provisionOwnSwarm(
     });
   }
   const values = await assembleOwnSwarmValues(deps, plan, running, storage);
-  // T11322 (FR-11328): preserve live autoscaled replica counts across `docker stack deploy` by
-  // clamping live counts to `[minCopies, maxCopies]` and streaming `${OPSCREW_*_REPLICAS}` on stdin.
+  // T11322 (FR-11328, B2, L3): preserve live autoscaled replica counts across `docker stack deploy`
+  // by reading live counts under `.swarm.lock` (clamped to `[minCopies, maxCopies]`) and passing
+  // `${OPSCREW_*_REPLICAS}` into `ownSwarmStackEnv` via `values.opscrew`.
   const preservedReplicas =
     plan.scaling?.swarmAutoscale === undefined
       ? { env: {}, summary: [] }
       : resolveOwnSwarmAutoscaleReplicas(
           plan,
-          swarmPlan.replacingExisting ? await swarmServiceReplicas(session.remote, stackName) : {},
+          swarmPlan.replacingExisting
+            ? await swarmServiceReplicas(session.remote, stackName, { lockApp: plan.app.name })
+            : {},
         );
   if (preservedReplicas.summary.length > 0) {
     deps.reporter.info(`Preserving Swarm replica counts: ${preservedReplicas.summary.join(", ")}.`);
   }
+  const valuesWithReplicas =
+    Object.keys(preservedReplicas.env).length === 0
+      ? values
+      : { ...values, opscrew: { ...values.opscrew, ...preservedReplicas.env } };
   // With the previous values a rotation kept (`APP_PREVIOUS_KEYS`), which the stack only names.
-  const env = {
-    ...ownSwarmStackEnv(rendered, values, heldPreviousValues(plan, values.app)),
-    ...preservedReplicas.env,
-  };
+  const env = ownSwarmStackEnv(rendered, valuesWithReplicas, heldPreviousValues(plan, values.app));
+  // B5: validate ADR 0042 / Constitution I install rules before mutating anything on the Swarm.
+  if (plan.scaling?.swarmAutoscale !== undefined) {
+    const sharedWithPreviews =
+      plan.environment?.previews !== undefined ||
+      facts.stacks.some(
+        (s) => s.name === "opscrew-preview-edge" || s.name.startsWith("opscrew-preview-"),
+      );
+    const otherAppRunner =
+      facts.stacks.some(
+        (s) => s.name.startsWith("opscrew-runner-") && s.name !== `opscrew-runner-${plan.app.name}`,
+      ) || facts.services.some((s) => s.name.includes("runner") && s.stack !== stackName);
+    const hasAlertPath =
+      plan.observability?.check?.enabled === true ||
+      plan.observability?.monitoring?.enabled === true ||
+      plan.observability?.grafanaCloud?.enabled === true ||
+      plan.observability?.beszel?.enabled === true;
+    const issues = controllerInstallIssues(plan, {
+      swarmAutoscale: plan.scaling.swarmAutoscale,
+      otherApps: facts.stacks
+        .filter((s) => s.name.startsWith("opscrew-") && s.name !== stackName)
+        .map((s) => s.name.slice("opscrew-".length)),
+      sharedWithPreviews,
+      otherAppRunner,
+      copyKeyMisplaced: false,
+      hasAlertPath,
+      fullPoolMonthlyCost: {
+        amount: plan.cost.monthly.amount,
+        currency: plan.scaling.swarmAutoscale.monthlyBudgetCap.currency,
+      },
+    });
+    if (issues.length > 0) {
+      throw new OpsCrewError(
+        "PHASE_PRECONDITION",
+        `Cannot install the Swarm autoscaler: ${issues.join(" ")} Nothing was changed.`,
+        {
+          hint: "Fix the isolation or alert-path precondition(s) above, then run `opscrew provision` again.",
+        },
+      );
+    }
+  }
   // Kept before anything leaves this computer: the next deploy sends the same values, also after an
   // apply that is cut (#580).
   const keepGenerated = () =>
@@ -1418,8 +1465,10 @@ export async function provisionOwnSwarm(
       );
     }
   }
-  // T11322 (FR-11324, FR-11325): install hash-approved Own Swarm autoscaler systemd unit,
-  // root-owned recipe, and SHA-256 drop-in once the stack is deployed and healthy.
+  // T11322 / B4 / B5 (FR-11324, FR-11325): inspect manager autoscaler state, install/update when
+  // `scaling.swarmAutoscale` is configured, or remove any existing units/recipe when removed from
+  // `plan.yaml`.
+  const hostAutoscale = await inspectSwarmAutoscaleHost(session.remote, plan.app.name);
   if (plan.scaling?.swarmAutoscale !== undefined) {
     const autoscalePolicy = plan.scaling.swarmAutoscale;
     const allowScaleInRemoval =
@@ -1430,23 +1479,12 @@ export async function provisionOwnSwarm(
       monthlyTotal: plan.cost.monthly.amount,
       currency: autoscalePolicy.monthlyBudgetCap.currency,
     });
-    const autoscaleInstall = planSwarmAutoscaleInstall(
-      {
-        active: true,
-        controlAvailable: true,
-        clusterId: resolved.clusterId,
-        nodeId: resolved.dataNodeId,
-        hasDropIn: false,
-        hasTimer: false,
-        hasHelper: false,
-      },
-      {
-        app: plan.app.name,
-        environment: plan.environment?.name ?? "prod",
-        recipeJson: renderedRecipe.recipeJson,
-        allowScaleInRemoval,
-      },
-    );
+    const autoscaleInstall = planSwarmAutoscaleInstall(hostAutoscale, {
+      app: plan.app.name,
+      environment: plan.environment?.name ?? "prod",
+      recipeJson: renderedRecipe.recipeJson,
+      allowScaleInRemoval,
+    });
     const autoscaleDecision = await deps.approvals.request({
       kind: "host-apply",
       planHash: autoscaleInstall.planHash,
@@ -1477,6 +1515,39 @@ export async function provisionOwnSwarm(
     } else {
       deps.reporter.warn(
         `Own Swarm autoscaler installation (opscrew-swarm-autoscale@${plan.app.name}) was not approved; run \`${rerun} --approve ${autoscaleInstall.planHash}\` to apply it.`,
+      );
+    }
+  } else if (
+    hostAutoscale.hasTimer ||
+    hostAutoscale.hasDropIn ||
+    hostAutoscale.installedRecipeSha256 !== undefined
+  ) {
+    const autoscaleRemove = planSwarmAutoscaleRemove(hostAutoscale, {
+      app: plan.app.name,
+      environment: plan.environment?.name ?? "prod",
+    });
+    const removeDecision = await deps.approvals.request({
+      kind: "host-apply",
+      planHash: autoscaleRemove.planHash,
+      title: `Remove Own Swarm autoscaler (opscrew-swarm-autoscale@${plan.app.name}) from node ${resolved.dataNodeId}`,
+      details: `scaling.swarmAutoscale was removed from plan.yaml; stop and remove systemd timer, drop-in, recipe, and forced-command key for ${plan.app.name}.`,
+      confirmPhrase: autoscaleRemove.plan.confirmPhrase,
+    });
+    if (removeDecision.approved) {
+      await applySwarmAutoscalePlan(session.remote, autoscaleRemove.plan, {
+        approvedHash: autoscaleRemove.planHash,
+        confirmPhrase: autoscaleRemove.plan.confirmPhrase,
+      });
+      await deps.audit.append({
+        kind: "remote-exec",
+        actor: "opscrew",
+        action: `remove Own Swarm autoscaler opscrew-swarm-autoscale@${plan.app.name} (${autoscaleRemove.planHash.slice(0, 12)})`,
+        target: "own server",
+        decision: "allow",
+      });
+    } else {
+      deps.reporter.warn(
+        `Own Swarm autoscaler removal (opscrew-swarm-autoscale@${plan.app.name}) was not approved; run \`${rerun} --approve ${autoscaleRemove.planHash}\` to apply it.`,
       );
     }
   }
