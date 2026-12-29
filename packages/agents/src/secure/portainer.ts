@@ -14,8 +14,10 @@ import {
   portainerDeployBranch,
   portainerSecretVariables,
   portainerTarget,
+  SWARM_SCALER_MANAGED_MARKER,
   SWARM_STATUS_SERVICE,
   serviceSpec,
+  swarmScalerStackName,
 } from "@opscrew/iac-templates";
 import {
   allPublicPortsOf,
@@ -525,5 +527,63 @@ export async function portainerSecurityChecks(
   const registry = registryCheck(facts, connection, target.environmentId, flag);
   if (registry !== undefined) checks.push(registry);
   if (appStack !== undefined) checks.push(...serviceLoginChecks(plan, appStack, valueKey, flag));
+  // L4: verify static non-Git Swarm autoscaler stack (`opscrew-<app>-scaler`) hardening.
+  if (target.swarm === true && plan.scaling?.swarmAutoscale !== undefined) {
+    const scalerName = swarmScalerStackName(plan.app.name);
+    const scalerStack = facts.stacks.find((s) => s.name === scalerName);
+    if (scalerStack === undefined) {
+      checks.push(
+        checkResult(
+          "stack-scaler",
+          `Swarm autoscaler stack ${scalerName} is installed and hardened`,
+          "high",
+          "fail",
+          `Portainer has no static Swarm autoscaler stack ${scalerName}.`,
+          { remediation: `Run \`opscrew provision${flag}\` to install ${scalerName}.` },
+        ),
+      );
+    } else if (scalerStack.status !== 1) {
+      checks.push(
+        checkResult(
+          "stack-scaler",
+          `Swarm autoscaler stack ${scalerName} is installed and hardened`,
+          "high",
+          "fail",
+          `Swarm autoscaler stack ${scalerName} is not active in Portainer (status ${scalerStack.status}).`,
+          { remediation: `Run \`opscrew provision${flag}\` to restore ${scalerName}.` },
+        ),
+      );
+    } else {
+      const compose = scalerStack.file ?? "";
+      const problems: string[] = [];
+      if (scalerStack.gitConfig !== undefined) problems.push("is Git-backed instead of static");
+      if (!compose.includes(SWARM_SCALER_MANAGED_MARKER))
+        problems.push("lacks OpsCrew managed marker");
+      if (compose.includes("PORTAINER_API_KEY")) problems.push("contains PORTAINER_API_KEY");
+      if (!compose.includes("read_only: true")) problems.push("is missing read_only: true");
+      if (!compose.includes("cap_drop:")) problems.push("is missing cap_drop: ALL");
+      if (!compose.includes("node.role == manager")) problems.push("is not manager-pinned");
+      if (!compose.includes("internal: true")) problems.push("is missing internal: true network");
+      if (/^\s+ports:/m.test(compose)) problems.push("publishes ports");
+      checks.push(
+        problems.length === 0
+          ? checkResult(
+              "stack-scaler",
+              `Swarm autoscaler stack ${scalerName} is installed and hardened`,
+              "high",
+              "pass",
+              `${scalerName} is active, static (non-Git), manager-pinned, read-only, internal-only, and holds no PORTAINER_API_KEY.`,
+            )
+          : checkResult(
+              "stack-scaler",
+              `Swarm autoscaler stack ${scalerName} is installed and hardened`,
+              "high",
+              "fail",
+              `${scalerName} failed hardening checks: ${problems.join(", ")}.`,
+              { remediation: `Run \`opscrew provision${flag}\` to redeploy ${scalerName}.` },
+            ),
+      );
+    }
+  }
   return { checks: checks.map(redacted) };
 }

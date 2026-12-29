@@ -21,7 +21,7 @@ const PACKAGES = fileURLToPath(new URL("../../../", import.meta.url));
  */
 const ELSEWHERE = new Set(
   `
-   ACL_USERS ACME_DNS01_TOKEN ADMIN_SSH_PUBLIC_KEY APP_ENV_FILE APP_IMAGE APP_URL BESZEL_TOKEN
+   ACL_USERS ACME_DNS01_TOKEN ADMIN_SSH_PUBLIC_KEY APP_ENV_FILE APP_IMAGE APP_REPLICAS APP_URL BESZEL_TOKEN
    BUNNY_ACME_KEY CLOUDFLARE_DEPLOY_TOKEN CLOUD_ARGS CLOUD_JOB CLOUD_RUNNER COMPATIBLE_BASE_URL
    DB_NAME DB_PASSWORD DB_USER DEPLOY DEPLOY_GID DEPLOY_UID DNSSRV_ACME_TOKEN DNSSRV_TOKEN
    DNS_UPDATER_TOKEN EOF FPM_MAX_CHILDREN GAME_STEAM_PASSWORD GAME_STEAM_USER GCORE_ACME_TOKEN
@@ -49,8 +49,8 @@ const ELSEWHERE = new Set(
 const FAMILIES = {
   /** A service's env file, an extra server's secrets, a site's variables. */
   stored: ["OPSCREW_SERVICE_", "OPSCREW_SERVER_", "OPSCREW_ENV_", "OPSCREW_PG_MAINTENANCE_"],
-  /** A Portainer stack's variables, a cloud's start script's. */
-  elsewhere: ["OPSCREW_SVC_", "OPSCREW_SECRET_"],
+  /** A Portainer stack's variables, a cloud's start script's, a Swarm autoscaler's worker replicas. */
+  elsewhere: ["OPSCREW_SVC_", "OPSCREW_SECRET_", "OPSCREW_WORKER_"],
 };
 
 /**

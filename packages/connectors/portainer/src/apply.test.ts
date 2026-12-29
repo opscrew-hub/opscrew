@@ -1,5 +1,5 @@
 import { randomBytes, randomUUID } from "node:crypto";
-import type { OpsCrewError } from "@opscrew/core";
+import { type OpsCrewError, sha256Hex } from "@opscrew/core";
 import { fakeSecret } from "@opscrew/core/testing";
 import { describe, expect, it } from "vitest";
 import { type FakePortainerOptions, fakeClock } from "./__fixtures__/fake-portainer";
@@ -14,15 +14,22 @@ import {
   secrets,
   UPDATER_COMPOSE,
 } from "./__fixtures__/scenario";
-import { type ApplyStackOptions, applyStackPlan, StackApplyError, snapshotStepHint } from "./apply";
+import {
+  type ApplyStackOptions,
+  applyStackPlan,
+  applySwarmScalerStack,
+  StackApplyError,
+  snapshotStepHint,
+} from "./apply";
 import type { PortainerClient } from "./client";
 import { portainerClient } from "./client";
 import { inspectPortainer } from "./inspect";
-import { opscrewStackNames } from "./names";
+import { opscrewStackNames, SWARM_SCALER_MANAGED_MARKER } from "./names";
 import {
   type DesiredStacks,
   planStacks,
   planStackTeardown,
+  planSwarmScalerStack,
   type StackPlan,
   stackPlanHash,
 } from "./plan";
@@ -1486,5 +1493,125 @@ describe("applyStackPlan: replacing the repository and registry tokens", () => {
       expect(error.message).toMatch(pattern);
     }
     expect(w.fake.calls.length).toBe(start);
+  });
+});
+
+describe("applySwarmScalerStack (Feature 113, T11323)", () => {
+  const VALID_COMPOSE = [
+    SWARM_SCALER_MANAGED_MARKER,
+    'version: "3.8"',
+    "services:",
+    "  scale-gate:",
+    "    image: node:24-alpine",
+    "    read_only: true",
+    "    cap_drop:",
+    "      - ALL",
+    "    deploy:",
+    "      placement:",
+    "        constraints:",
+    "          - node.id == a1b2c3d4e5f6g7h8i9j0k1l2m",
+    "          - node.role == manager",
+    "networks:",
+    "  scaler_internal:",
+    "    driver: overlay",
+    "    internal: true",
+  ].join("\n");
+
+  it("enforces hash, typed <app>-<env>, and allowDestroy, creates immutable Swarm configs and static string stack with zero env, and removes cleanly", async () => {
+    const recipeContent = '{"app":"shop"}\n';
+    const recipeSha = sha256Hex(recipeContent);
+    const cfgName = `opscrew-shop-scaler-recipe-${recipeSha.slice(0, 12)}`;
+    const createdConfigs: Array<{ name: string; data: string }> = [];
+    const createdStacks: Array<{ name: string; env: unknown[] }> = [];
+    const removedStacks: number[] = [];
+
+    const client: Pick<
+      PortainerClient,
+      "createSwarmStringStack" | "removeStack" | "createSwarmConfig" | "listSwarmConfigs"
+    > = {
+      async listSwarmConfigs() {
+        return [];
+      },
+      async createSwarmConfig(_envId, spec) {
+        createdConfigs.push({ name: spec.name, data: spec.content });
+      },
+      async createSwarmStringStack(_envId, _swarmId, spec) {
+        createdStacks.push({ name: spec.name, env: [...spec.env] });
+        return { id: 501, name: spec.name, status: 1, envKeys: [], deploymentStatus: [] };
+      },
+      async removeStack(id) {
+        removedStacks.push(id);
+        return "removed";
+      },
+    };
+
+    const plan = planSwarmScalerStack(
+      { stacks: [] },
+      {
+        app: "shop",
+        environment: "prod",
+        environmentId: 3,
+        swarmId: "swarm-1",
+        action: "install",
+        allowScaleInRemoval: true,
+        compose: VALID_COMPOSE,
+        recipeSha256: recipeSha,
+        configs: [{ name: cfgName, sha256: recipeSha }],
+      },
+    );
+    const hash = stackPlanHash(plan);
+
+    // Refuses wrong confirmPhrase
+    await expect(
+      applySwarmScalerStack(client, plan, {
+        approvedHash: hash,
+        confirmPhrase: "wrong",
+        allowDestroy: true,
+        compose: VALID_COMPOSE,
+        configs: { [cfgName]: recipeContent },
+      }),
+    ).rejects.toThrow(/shop-prod/);
+
+    // Refuses missing allowDestroy when allowScaleInRemoval is true
+    await expect(
+      applySwarmScalerStack(client, plan, {
+        approvedHash: hash,
+        confirmPhrase: "shop-prod",
+        allowDestroy: false,
+        compose: VALID_COMPOSE,
+        configs: { [cfgName]: recipeContent },
+      }),
+    ).rejects.toThrow(/allowDestroy/);
+
+    // Succeeds with hash + typed <app>-<env> + allowDestroy: true
+    const installed = await applySwarmScalerStack(client, plan, {
+      approvedHash: hash,
+      confirmPhrase: "shop-prod",
+      allowDestroy: true,
+      compose: VALID_COMPOSE,
+      configs: { [cfgName]: recipeContent },
+    });
+    expect(installed).toEqual({ applied: true, stackId: 501 });
+    expect(createdConfigs).toEqual([{ name: cfgName, data: recipeContent }]);
+    expect(createdStacks).toEqual([{ name: "opscrew-shop-scaler", env: [] }]);
+
+    // Clean removal deletes the static stack
+    const removePlan = planSwarmScalerStack(
+      { stacks: [{ id: 501, name: "opscrew-shop-scaler" }], existingCompose: VALID_COMPOSE },
+      {
+        app: "shop",
+        environment: "prod",
+        environmentId: 3,
+        swarmId: "swarm-1",
+        action: "remove",
+      },
+    );
+    const removed = await applySwarmScalerStack(client, removePlan, {
+      approvedHash: stackPlanHash(removePlan),
+      confirmPhrase: "shop-prod",
+      allowDestroy: true,
+    });
+    expect(removed).toEqual({ applied: true, stackId: 501, removed: true });
+    expect(removedStacks).toEqual([501]);
   });
 });

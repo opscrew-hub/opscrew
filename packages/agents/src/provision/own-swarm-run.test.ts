@@ -803,4 +803,102 @@ describe("provision onto the user's own Swarm, from the repository to the stack 
     );
     expect(warnings).toHaveLength(1);
   });
+
+  it("provisions, preserves replicas, detects drift, and removes Own Swarm autoscaler on plan removal and destroy (B2, B4, B5, L3)", async () => {
+    const base = ownSwarmPlan();
+    const withAutoscale = DeployPlanSchema.parse({
+      ...base,
+      observability: { check: { enabled: true, intervalMinutes: 5 } },
+      scaling: {
+        swarmAutoscale: {
+          app: base.app.name,
+          environment: "prod",
+          billing: "kept",
+          monthlyBudgetCap: { amount: 50, currency: "EUR" },
+          web: {
+            minCopies: 2,
+            maxCopies: 5,
+            triggers: [{ metric: "cpu_percent", scaleOutAbove: 75, scaleInBelow: 30 }],
+            allowScaleInRemoval: true,
+          },
+        },
+      },
+    });
+
+    // B5: refuses when alert path is absent
+    const noAlertPlan = DeployPlanSchema.parse({
+      ...withAutoscale,
+      observability: { check: { enabled: false } },
+    });
+    const sNoAlert = await project(noAlertPlan);
+    built(sNoAlert.github);
+    await expect(
+      runProvision(sNoAlert.deps, { planOnly: true, services: sNoAlert.services }),
+    ).rejects.toThrow(/alert path/i);
+
+    // B5: refuses when manager is shared with PR previews
+    const sPreview = await project(withAutoscale);
+    sPreview.manager.extraStacks.push({ name: "opscrew-preview-edge", services: 1 });
+    built(sPreview.github);
+    await expect(
+      runProvision(sPreview.deps, { planOnly: true, services: sPreview.services }),
+    ).rejects.toThrow(/pull-request previews/i);
+
+    // B2: --plan-only succeeds without crashing on ${OPSCREW_APP_REPLICAS}
+    const s = await project(withAutoscale);
+    built(s.github);
+    const planOnly = await runProvision(s.deps, { planOnly: true, services: s.services });
+    expect(planOnly.applied).toBe(false);
+
+    // B2 + B1: live provision deploys stack with OPSCREW_APP_REPLICAS and installs autoscaler
+    const live = await runProvision(s.deps, { services: s.services });
+    expect(live.applied).toBe(true);
+    expect(s.manager.autoscale.hasTimer).toBe(true);
+    expect(s.manager.autoscale.hasDropIn).toBe(true);
+    expect(s.manager.autoscale.hasHelper).toBe(true);
+    expect(s.manager.autoscale.installedRecipeSha256).toMatch(/^[0-9a-f]{64}$/);
+    const deployEnv = s.manager.services.get("app")?.env;
+    expect(deployEnv).toBeDefined();
+
+    // B4: drift is clean when installed recipe matches
+    const cleanDrift = await runDrift(s.deps, { services: { own: s.services.own } });
+    expect(cleanDrift.host?.differences.filter((d) => d.title.includes("autoscaler"))).toEqual([]);
+
+    // B4: drift detects recipe mismatch
+    s.manager.autoscale.installedRecipeSha256 = "0".repeat(64);
+    const mismatchDrift = await runDrift(s.deps, { services: { own: s.services.own } });
+    expect(
+      mismatchDrift.host?.differences.some((d) => d.title.includes("Swarm autoscaler recipe")),
+    ).toBe(true);
+
+    // B4: removing scaling.swarmAutoscale from plan.yaml triggers drift and removal on provision
+    await s.git(s.root, "checkout", "main");
+    const { writeArtifact } = await import("@opscrew/plan-schema");
+    await writeArtifact("plan", s.deps.paths.files.plan, base);
+    await s.git(s.root, "add", "opscrew/plan.yaml");
+    await s.git(s.root, "commit", "-m", "remove swarmAutoscale");
+    const staleDrift = await runDrift(s.deps, { services: { own: s.services.own } });
+    expect(
+      staleDrift.host?.differences.some((d) => d.detail.includes("removed from plan.yaml")),
+    ).toBe(true);
+
+    await runProvision(s.deps, { services: s.services });
+    expect(s.manager.autoscale.hasTimer).toBe(false);
+    expect(s.manager.autoscale.hasDropIn).toBe(false);
+
+    // B4: destroyOwnSwarm also removes installed autoscaler cleanly
+    s.manager.autoscale = {
+      hasTimer: true,
+      hasDropIn: true,
+      hasHelper: true,
+      installedRecipeSha256: "b".repeat(64),
+    };
+    const destroyed = await runDestroy(s.deps, { services: s.services });
+    expect(s.manager.autoscale.hasTimer).toBe(false);
+    expect(
+      destroyed.destroyed.some(
+        (r) => r.address === `systemd_timer.opscrew-swarm-autoscale@${base.app.name}`,
+      ),
+    ).toBe(true);
+  });
 });

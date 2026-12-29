@@ -946,6 +946,57 @@ echo end
   return services;
 }
 
+/**
+ * Reads the live configured replica counts of every replicated service in `stack` on the Swarm
+ * manager (read-only), keyed by the service name without `<stack>_` prefix (e.g. `{ app: 3, jobs: 2 }`).
+ * Fails closed on timeout or non-zero exit so deploys never silently reset autoscaled replicas to
+ * `minCopies`. When `options.lockApp` is provided, acquires `/srv/apps/<app>/.swarm.lock` first (L3).
+ */
+export async function swarmServiceReplicas(
+  remote: RemoteExec,
+  stack: string,
+  options?: { readonly lockApp?: string },
+): Promise<Record<string, number>> {
+  const body = `for _id in $(docker service ls --quiet --filter "label=com.docker.stack.namespace=$STACK"); do
+  docker service inspect --format '{{.Spec.Name}} {{if .Spec.Mode.Replicated}}{{.Spec.Mode.Replicated.Replicas}}{{else}}global{{end}}' "$_id"
+done`;
+  const script = buildScript(
+    "swarm-replicas",
+    {
+      STACK: stack,
+      ...(options?.lockApp ? { LOCK_FILE: `${APPS_DIR}/${options.lockApp}/.swarm.lock` } : {}),
+    },
+    options?.lockApp
+      ? `mkdir -p "$(dirname "$LOCK_FILE")"
+exec 9>"$LOCK_FILE"
+flock -w ${LOCK_SECONDS} 9
+${body}`
+      : body,
+  );
+  const result = await remote.run(`sh -c ${shellQuote(script)}`, { timeoutMs: INSPECT_TIMEOUT_MS });
+  if (result.timedOut || result.exitCode !== 0) {
+    throw new OpsCrewError(
+      "COMMAND_FAILED",
+      `Could not read live Swarm replica counts for stack "${stack}" (exit code ${result.exitCode}).`,
+      {
+        hint: "Check SSH connectivity and Docker Swarm health on the manager before retrying.",
+      },
+    );
+  }
+  const out: Record<string, number> = {};
+  const prefix = `${stack}_`;
+  for (const line of result.stdout.split(/\r?\n/)) {
+    const parts = line.trim().split(/\s+/);
+    if (parts.length !== 2) continue;
+    const [fullName, countStr] = parts;
+    if (!fullName?.startsWith(prefix) || !countStr || !/^\d+$/.test(countStr)) {
+      continue;
+    }
+    out[fullName.slice(prefix.length)] = Number(countStr);
+  }
+  return out;
+}
+
 /** The last `tail` lines one task wrote, strictly read-only: not those of the service's other tasks. */
 export async function swarmTaskLogs(
   remote: RemoteExec,

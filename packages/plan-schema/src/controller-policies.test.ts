@@ -14,6 +14,7 @@ import {
   imageRepositoryOf,
   PinnedReleaseDigestSchema,
   parseArtifact,
+  SwarmAutoscalePolicySchema,
 } from "./index";
 
 const FIXTURES = new URL("./__fixtures__/", import.meta.url);
@@ -716,5 +717,379 @@ describe("058 controller policy schemas (plan-schema)", () => {
         fullPoolMonthlyCost: { amount: 12, currency: "EUR" },
       }).join(" "),
     ).toContain('billing: "per-copy"');
+  });
+});
+
+describe("113 Swarm autoscaling policy schema & controllerInstallIssues (ADR 0042 Swarm amendment)", () => {
+  async function swarmPlan(provider: "own" | "portainer" = "own") {
+    const plan = await basePlan();
+    return {
+      ...plan,
+      target:
+        provider === "own"
+          ? {
+              provider: "own" as const,
+              mode: "vps-compose" as const,
+              arch: "amd64" as const,
+              access: "public" as const,
+              swarm: true as const,
+            }
+          : {
+              provider: "portainer" as const,
+              mode: "portainer-stack" as const,
+              environmentId: 2,
+              arch: "amd64" as const,
+              redeploy: "updater" as const,
+              web: { mode: "caddy" as const },
+              swarm: true as const,
+            },
+      deploy: { ...plan.deploy, strategy: "rolling" as const },
+      storage: undefined,
+      processes: {
+        workers: [
+          {
+            name: "jobs",
+            command: "node worker.js",
+            count: 1,
+            enabled: true,
+            source: "user" as const,
+            stopGraceSeconds: 30,
+          },
+          {
+            name: "scheduler",
+            command: "node scheduler.js",
+            count: 1,
+            single: true as const,
+            enabled: true,
+            source: "user" as const,
+            stopGraceSeconds: 30,
+          },
+          {
+            name: "paused",
+            command: "node paused.js",
+            count: 1,
+            enabled: false,
+            source: "user" as const,
+            stopGraceSeconds: 30,
+          },
+        ],
+        cron: [
+          {
+            name: "nightly",
+            schedule: "0 2 * * *",
+            command: "node nightly.js",
+            enabled: true,
+          },
+        ],
+      },
+    };
+  }
+
+  const validWebPolicy = {
+    app: "acme-web",
+    environment: "prod",
+    billing: "kept" as const,
+    monthlyBudgetCap: { amount: 50, currency: "EUR" as const },
+    web: {
+      minCopies: 2,
+      maxCopies: 6,
+      triggers: [{ metric: "cpu_percent" as const, scaleOutAbove: 75, scaleInBelow: 30 }],
+      allowScaleInRemoval: true,
+    },
+  };
+
+  const validWorkerEntry = {
+    worker: "jobs",
+    minCopies: 0,
+    maxCopies: 5,
+    backlog: {
+      command: "node queue-depth.js",
+      unit: "jobs" as const,
+      scaleOutAbove: 20,
+      scaleInBelow: 2,
+    },
+    allowScaleInRemoval: true,
+  };
+
+  it("parses SwarmAutoscalePolicySchema with defaults, enforces billing: 'kept', and requires web or workers", () => {
+    const parsed = SwarmAutoscalePolicySchema.parse({
+      app: "demo",
+      environment: "prod",
+      monthlyBudgetCap: { amount: 50, currency: "EUR" },
+      web: {
+        minCopies: 1,
+        maxCopies: 4,
+        triggers: [{ metric: "cpu_percent", scaleOutAbove: 80, scaleInBelow: 30 }],
+      },
+    });
+    expect(parsed.billing).toBe("kept");
+    expect(parsed.web?.cooldownSeconds).toBe(DEFAULT_AUTOSCALE_COOLDOWN_SECONDS);
+    expect(parsed.web?.allowScaleInRemoval).toBe(false);
+    expect(parsed.web?.triggers[0]?.sustainedSeconds).toBe(DEFAULT_TRIGGER_SUSTAINED_SECONDS);
+
+    // Refuses billing: "per-copy"
+    expect(
+      SwarmAutoscalePolicySchema.safeParse({
+        ...validWebPolicy,
+        billing: "per-copy",
+      }).success,
+    ).toBe(false);
+
+    // Refuses neither web nor workers
+    expect(
+      SwarmAutoscalePolicySchema.safeParse({
+        app: "demo",
+        environment: "prod",
+        monthlyBudgetCap: { amount: 50, currency: "EUR" },
+      }).success,
+    ).toBe(false);
+
+    // Refuses maxCopies <= minCopies
+    expect(
+      SwarmAutoscalePolicySchema.safeParse({
+        ...validWebPolicy,
+        web: { ...validWebPolicy.web, minCopies: 3, maxCopies: 3 },
+      }).success,
+    ).toBe(false);
+
+    // Refuses duplicate worker names
+    expect(
+      SwarmAutoscalePolicySchema.safeParse({
+        app: "demo",
+        environment: "prod",
+        monthlyBudgetCap: { amount: 50, currency: "EUR" },
+        workers: [validWorkerEntry, validWorkerEntry],
+      }).success,
+    ).toBe(false);
+  });
+
+  it("accepts scaling.swarmAutoscale on Own Swarm and Portainer Swarm in DeployPlanSchema", async () => {
+    for (const provider of ["own", "portainer"] as const) {
+      const plan = await swarmPlan(provider);
+      const parsed = DeployPlanSchema.safeParse({
+        ...plan,
+        scaling: {
+          swarmAutoscale: {
+            ...validWebPolicy,
+            workers: [validWorkerEntry],
+          },
+        },
+      });
+      expect(parsed.success ? [] : parsed.error.issues, provider).toEqual([]);
+    }
+  });
+
+  it("refuses scaling.swarmAutoscale on non-Swarm targets and refuses Compose autoscale on Swarm", async () => {
+    const serverPlan = await basePlan();
+    const swarmOnServer = DeployPlanSchema.safeParse({
+      ...serverPlan,
+      scaling: { swarmAutoscale: validWebPolicy },
+    });
+    expect(swarmOnServer.success).toBe(false);
+    if (!swarmOnServer.success) {
+      expect(swarmOnServer.error.issues.map((i) => i.message).join(" ")).toContain(
+        "Docker Swarm target",
+      );
+    }
+
+    const swarm = await swarmPlan("own");
+    const composeOnSwarm = DeployPlanSchema.safeParse({
+      ...swarm,
+      scaling: {
+        autoscale: {
+          app: "acme-web",
+          environment: "prod",
+          statelessCopies: ["web-2"],
+          minCopies: 1,
+          maxCopies: 2,
+          triggers: [{ metric: "cpu_percent", scaleOutAbove: 80, scaleInBelow: 30 }],
+          monthlyBudgetCap: { amount: 50, currency: "EUR" },
+        },
+      },
+    });
+    expect(composeOnSwarm.success).toBe(false);
+    if (!composeOnSwarm.success) {
+      expect(composeOnSwarm.error.issues.map((i) => i.message).join(" ")).toContain(
+        "scaling.swarmAutoscale",
+      );
+    }
+  });
+
+  it("refuses single-instance, recreate, local volume, and mode: host services under scaling.swarmAutoscale", async () => {
+    const swarm = await swarmPlan("own");
+
+    const cases: Array<[string, Record<string, unknown>, RegExp]> = [
+      [
+        "app.single",
+        {
+          ...swarm,
+          app: { ...swarm.app, single: true },
+          scaling: { swarmAutoscale: validWebPolicy },
+        },
+        /app\.single/,
+      ],
+      [
+        "deploy.strategy recreate",
+        {
+          ...swarm,
+          deploy: { ...swarm.deploy, strategy: "recreate" },
+          scaling: { swarmAutoscale: validWebPolicy },
+        },
+        /recreate/,
+      ],
+      [
+        "storage.sqlite",
+        {
+          ...swarm,
+          storage: { sqlite: { dir: "data" } },
+          scaling: { swarmAutoscale: validWebPolicy },
+        },
+        /storage\.sqlite/,
+      ],
+      [
+        "storage.volumes",
+        {
+          ...swarm,
+          storage: { volumes: [{ name: "uploads", dir: "uploads" }] },
+          scaling: { swarmAutoscale: validWebPolicy },
+        },
+        /storage\.volumes/,
+      ],
+      [
+        "mode: host publicPorts",
+        {
+          ...swarm,
+          app: {
+            ...swarm.app,
+            publicPorts: [{ port: 25565, protocol: "tcp", publishMode: "host" }],
+          },
+          scaling: { swarmAutoscale: validWebPolicy },
+        },
+        /publishMode "host"/,
+      ],
+      [
+        "single worker",
+        {
+          ...swarm,
+          scaling: {
+            swarmAutoscale: {
+              app: "acme-web",
+              environment: "prod",
+              monthlyBudgetCap: { amount: 50, currency: "EUR" },
+              workers: [{ ...validWorkerEntry, worker: "scheduler" }],
+            },
+          },
+        },
+        /single/,
+      ],
+      [
+        "cron job as worker",
+        {
+          ...swarm,
+          scaling: {
+            swarmAutoscale: {
+              app: "acme-web",
+              environment: "prod",
+              monthlyBudgetCap: { amount: 50, currency: "EUR" },
+              workers: [{ ...validWorkerEntry, worker: "nightly" }],
+            },
+          },
+        },
+        /cron/,
+      ],
+      [
+        "disabled worker",
+        {
+          ...swarm,
+          scaling: {
+            swarmAutoscale: {
+              app: "acme-web",
+              environment: "prod",
+              monthlyBudgetCap: { amount: 50, currency: "EUR" },
+              workers: [{ ...validWorkerEntry, worker: "paused" }],
+            },
+          },
+        },
+        /enabled: false/,
+      ],
+    ];
+
+    for (const [label, candidate, pattern] of cases) {
+      const res = DeployPlanSchema.safeParse(candidate);
+      expect(res.success, label).toBe(false);
+      if (!res.success) {
+        expect(res.error.issues.map((i) => i.message).join(" "), label).toMatch(pattern);
+      }
+    }
+
+    // mode: ingress publicPorts is allowed for web autoscaling
+    const ingressOk = DeployPlanSchema.safeParse({
+      ...swarm,
+      app: {
+        ...swarm.app,
+        publicPorts: [{ port: 8080, protocol: "tcp", publishMode: "ingress" }],
+      },
+      scaling: { swarmAutoscale: validWebPolicy },
+    });
+    expect(ingressOk.success ? [] : ingressOk.error.issues).toEqual([]);
+  });
+
+  it("enforces ADR 0042 Swarm amendment isolation and alert-path rules in controllerInstallIssues", async () => {
+    const ownSwarm = DeployPlanSchema.parse(await swarmPlan("own"));
+    const portainerSwarm = DeployPlanSchema.parse(await swarmPlan("portainer"));
+    const baseFacts: ControllerInstallFacts = {
+      ...CLEAN_ISOLATION,
+      // Per ADR 0042 Swarm amendment point 7 (Option B), other stacks on the Swarm are allowed.
+      otherApps: ["other-stack"],
+      swarmAutoscale: validWebPolicy,
+      fullPoolMonthlyCost: { amount: 0, currency: "EUR" },
+    };
+
+    expect(controllerInstallIssues(ownSwarm, baseFacts)).toEqual([]);
+    expect(controllerInstallIssues(portainerSwarm, baseFacts)).toEqual([]);
+
+    // Refuses missing alert path
+    expect(
+      controllerInstallIssues(ownSwarm, { ...baseFacts, hasAlertPath: false }).join(" "),
+    ).toContain("alert path");
+
+    // Refuses manager shared with PR previews or another app's runner
+    expect(
+      controllerInstallIssues(ownSwarm, { ...baseFacts, sharedWithPreviews: true }).join(" "),
+    ).toContain("pull-request previews");
+    expect(
+      controllerInstallIssues(ownSwarm, { ...baseFacts, otherAppRunner: true }).join(" "),
+    ).toContain("deploy runner");
+
+    // Refuses budget exceeded
+    expect(
+      controllerInstallIssues(ownSwarm, {
+        ...baseFacts,
+        fullPoolMonthlyCost: { amount: 60, currency: "EUR" },
+      }).join(" "),
+    ).toContain("exceeds monthlyBudgetCap");
+
+    // Refuses swarmAutoscale on a non-Swarm server target
+    const serverPlan = await basePlan();
+    expect(controllerInstallIssues(serverPlan, baseFacts).join(" ")).toContain(
+      "Docker Swarm target",
+    );
+
+    // Refuses Compose autoscale on a Swarm target
+    expect(
+      controllerInstallIssues(ownSwarm, {
+        ...CLEAN_ISOLATION,
+        autoscale: {
+          app: "acme-web",
+          environment: "prod",
+          statelessCopies: ["web-2"],
+          minCopies: 1,
+          maxCopies: 2,
+          triggers: [{ metric: "cpu_percent", scaleOutAbove: 80, scaleInBelow: 30 }],
+          monthlyBudgetCap: { amount: 50, currency: "EUR" },
+        },
+        fullPoolMonthlyCost: { amount: 0, currency: "EUR" },
+      }).join(" "),
+    ).toContain("scaling.swarmAutoscale");
   });
 });

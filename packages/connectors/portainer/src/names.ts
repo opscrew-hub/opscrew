@@ -172,6 +172,17 @@ export function opscrewStackNames(app: string): string[] {
   return ROLE_NAMES.map((role) => stackName(names, role));
 }
 
+/** Suffix for a Swarm app's static non-Git autoscaler stack: `opscrew-<app>-scaler`. */
+export const SWARM_SCALER_STACK_SUFFIX = "-scaler";
+
+/** Header marker proving a Portainer Swarm scaler stack was created and is managed by OpsCrew. */
+export const SWARM_SCALER_MANAGED_MARKER = "# OpsCrew-Managed: swarm-scaler";
+
+/** Static non-Git Swarm autoscaler stack name for `app`: `opscrew-<app>-scaler`. */
+export function swarmScalerStackName(app: string): string {
+  return `${opscrewNames(app).app}${SWARM_SCALER_STACK_SUFFIX}`;
+}
+
 /**
  * `names` and, for every app whose stacks (`opscrewStackNames`) are all in it, the names of its
  * beside stacks ({@link NEXT_STACKS}), which `inspectPortainer` then reads too.
@@ -183,6 +194,7 @@ export function withNextStackNames(names: ReadonlySet<string>): Set<string> {
     if (!AppNameSchema.safeParse(app).success) continue;
     if (!opscrewStackNames(app).every((stack) => names.has(stack))) continue;
     for (const change of NEXT_STACK_CHANGE_IDS) all.add(nextStackName(app, change));
+    all.add(swarmScalerStackName(app));
   }
   return all;
 }

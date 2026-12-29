@@ -423,7 +423,31 @@ export function keptEdits(
     }
     target = { ...target, site };
   }
-  return { plan: { ...withStorage(fresh), target }, lines, warnings };
+  let scaling = fresh.scaling;
+  const freshOnSwarm = "swarm" in fresh.target && fresh.target.swarm === true;
+  if (
+    previous?.scaling?.swarmAutoscale !== undefined &&
+    fresh.scaling?.swarmAutoscale === undefined
+  ) {
+    const file = planFile(previous);
+    if (freshOnSwarm) {
+      scaling = { ...scaling, swarmAutoscale: previous.scaling.swarmAutoscale };
+      lines.push(`Kept scaling.swarmAutoscale from ${file}.`);
+    } else {
+      lines.push(
+        `Left out scaling.swarmAutoscale from ${file}: Swarm autoscaling runs only on a Docker Swarm target (target.swarm: true).`,
+      );
+    }
+  }
+  return {
+    plan: {
+      ...withStorage(fresh),
+      target,
+      ...(scaling === undefined ? {} : { scaling }),
+    },
+    lines,
+    warnings,
+  };
 }
 
 /** True when both are absent or describe the same non-web health check. */

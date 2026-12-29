@@ -484,9 +484,49 @@ function normalizeSwarmMemory(raw: unknown, fallbackMb: number): string {
   return `${fallbackMb}M`;
 }
 
+/** Env variable name substituted into `services.app.deploy.replicas` on Own Swarm autoscaled stacks. */
+export const SWARM_APP_REPLICAS_VAR = "OPSCREW_APP_REPLICAS";
+
+/** Env variable name substituted into an autoscaled worker's `deploy.replicas` on Own Swarm. */
+export function swarmWorkerReplicasVar(workerName: string): string {
+  return `OPSCREW_WORKER_${workerName.toUpperCase().replace(/[^A-Z0-9]/g, "_")}_REPLICAS`;
+}
+
+/** Replica preservation variable descriptors for an Own Swarm plan with `scaling.swarmAutoscale`. */
+export interface SwarmAutoscaleReplicaVar {
+  readonly envVar: string;
+  readonly service: string;
+  readonly minCopies: number;
+  readonly maxCopies: number;
+}
+
+/** Returns the replica env vars expected by `renderSwarmStack` for an autoscaled Own Swarm plan. */
+export function swarmAutoscaleReplicaVars(plan: DeployPlan): SwarmAutoscaleReplicaVar[] {
+  const policy = plan.scaling?.swarmAutoscale;
+  if (policy === undefined || !isOwnSwarmPlan(plan)) return [];
+  const vars: SwarmAutoscaleReplicaVar[] = [];
+  if (policy.web !== undefined) {
+    vars.push({
+      envVar: SWARM_APP_REPLICAS_VAR,
+      service: "app",
+      minCopies: policy.web.minCopies,
+      maxCopies: policy.web.maxCopies,
+    });
+  }
+  for (const w of policy.workers ?? []) {
+    vars.push({
+      envVar: swarmWorkerReplicasVar(w.worker),
+      service: w.worker,
+      minCopies: w.minCopies,
+      maxCopies: w.maxCopies,
+    });
+  }
+  return vars;
+}
+
 /** How one service is scheduled. */
 interface Placement {
-  replicas: number;
+  replicas: number | string;
   /** `stop-first` (one task at a time: data, cron) or `start-first` (zero-downtime). */
   stopFirst: boolean;
   /** Pinned to the data node: it keeps data in a volume on that node. */
@@ -1052,12 +1092,21 @@ export function renderSwarmStack(
     stop_grace_period: `${appStopGraceSeconds(plan)}s`,
   };
   const addonLabels = swarmAddonAppLabels(plan);
+  const swarmAutoscale = plan.scaling?.swarmAutoscale;
+  const ownSwarmAutoscale = isOwnSwarmPlan(plan) && swarmAutoscale !== undefined;
+  const appReplicas: number | string = appHasHostPort
+    ? 1
+    : ownSwarmAutoscale && swarmAutoscale.web !== undefined
+      ? `\${${SWARM_APP_REPLICAS_VAR}}`
+      : swarmAutoscale?.web !== undefined
+        ? swarmAutoscale.web.minCopies
+        : (plan.app.replicas ?? 1);
   services.app = toSwarmService(appBase, {
     fallbackMemoryMb: plan.app.memoryMb,
     placement: {
       // The plan's schema refuses more than one for an app that keeps data, uses mode: host ports,
       // or stops first.
-      replicas: appHasHostPort ? 1 : (plan.app.replicas ?? 1),
+      replicas: appReplicas,
       stopFirst: recreate || appHasHostPort,
       pinned: appHasLocalVolumes || singleWeb || appHasHostPort,
       // Stop-first services release their host port / lock before the replacement starts.
@@ -1093,12 +1142,23 @@ export function renderSwarmStack(
   const singles = plan.processes.workers
     .filter(({ single }) => single)
     .map((worker) => worker.name);
+  const scaledWorkers = new Map(
+    (swarmAutoscale?.workers ?? []).map((entry) => [entry.worker, entry]),
+  );
   for (const [name, raw] of Object.entries(processes)) {
     const isCron = name === "cron";
+    const scaledWorker = scaledWorkers.get(name);
+    const workerReplicas: number | string = isCron
+      ? 1
+      : scaledWorker !== undefined
+        ? ownSwarmAutoscale
+          ? `\${${swarmWorkerReplicasVar(name)}}`
+          : scaledWorker.minCopies
+        : (counts.get(name) ?? 1);
     services[name] = toSwarmService(raw as Record<string, unknown>, {
       fallbackMemoryMb: plan.app.memoryMb,
       placement: {
-        replicas: isCron ? 1 : (counts.get(name) ?? 1),
+        replicas: workerReplicas,
         stopFirst: isCron || appHasLocalVolumes || singles.includes(name),
         pinned: appHasLocalVolumes,
         // Never two at once either way, and none stays on a version the app went back from.
@@ -1350,7 +1410,11 @@ export function renderSwarmStack(
   });
   const networks: Record<string, Record<string, unknown>> = {
     edge: overlay(),
-    internal: { ...overlay(), internal: true },
+    internal: {
+      ...overlay(),
+      internal: true,
+      ...((plan.scaling?.swarmAutoscale?.workers?.length ?? 0) > 0 ? { attachable: true } : {}),
+    },
     ...(services.stamp === undefined ? {} : { [STATUS_NETWORK]: { ...overlay(), internal: true } }),
   };
 

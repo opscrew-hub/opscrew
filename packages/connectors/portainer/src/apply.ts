@@ -1083,9 +1083,131 @@ function bool(params: Readonly<Record<string, StackParamValue>>, key: string): b
   return value;
 }
 
-function list(params: Readonly<Record<string, StackParamValue>>, key: string): string[] {
+export function list(params: Readonly<Record<string, StackParamValue>>, key: string): string[] {
   const value = param(params, key);
   if (!Array.isArray(value))
     throw invalid(`The stack plan's ${key} is not a list; make a fresh plan.`);
   return [...value];
+}
+
+/**
+ * Applies a hash-approved Portainer Swarm static non-Git autoscaler stack plan
+ * (`planSwarmScalerStack`, Feature 113, T11323, FR-11324, FR-11325).
+ *
+ * Enforces:
+ * - `approvedHash === stackPlanHash(plan)`
+ * - typed `confirmPhrase === "<app>-<env>"`
+ * - `allowDestroy: true` whenever `allowScaleInRemoval` is true or removing the stack
+ * - zero `PORTAINER_API_KEY` in compose or env
+ * - immutable content-hashed Swarm `config`s created with SHA-256 verification before stack deploy
+ */
+export async function applySwarmScalerStack(
+  client: Pick<
+    PortainerClient,
+    "createSwarmStringStack" | "removeStack" | "createSwarmConfig" | "listSwarmConfigs"
+  >,
+  plan: StackPlan,
+  options: {
+    readonly approvedHash: string;
+    readonly confirmPhrase: string;
+    readonly allowDestroy?: boolean;
+    readonly compose?: string;
+    readonly configs?: Readonly<Record<string, string>>;
+  },
+): Promise<{ readonly applied: boolean; readonly stackId?: number; readonly removed?: boolean }> {
+  const expected = stackPlanHash(plan);
+  if (options.approvedHash !== expected) {
+    throw new OpsCrewError(
+      "PLAN_HASH_MISMATCH",
+      "The Swarm autoscaler stack plan does not match the approved hash. Nothing in Portainer was changed.",
+    );
+  }
+  const change = plan.changes.find((c) => c.id === "scaler-stack");
+  if (change === undefined || change.state === "in-place") return { applied: false };
+  if (change.state === "blocked") {
+    throw new OpsCrewError(
+      "PHASE_PRECONDITION",
+      change.reason ?? "The Swarm autoscaler stack plan is blocked.",
+    );
+  }
+
+  const expectedPhrase = str(change.params, "confirmPhrase");
+  if (options.confirmPhrase !== expectedPhrase) {
+    throw new OpsCrewError(
+      "APPROVAL_REFUSED",
+      `Applying the Swarm autoscaler stack plan requires typing "${expectedPhrase}".`,
+    );
+  }
+  const requiresAllowDestroy = bool(change.params, "requiresAllowDestroy");
+  if (requiresAllowDestroy && options.allowDestroy !== true) {
+    throw new OpsCrewError(
+      "DESTROY_NOT_APPROVED",
+      "Applying this Swarm autoscaler stack plan requires allowDestroy: true.",
+    );
+  }
+
+  const action = str(change.params, "action");
+  const name = str(change.params, "name");
+  if (action === "remove") {
+    const stackId = num(change.params, "stackId");
+    await client.removeStack(stackId, plan.environmentId);
+    return { applied: true, stackId, removed: true };
+  }
+
+  const compose = options.compose;
+  if (compose === undefined || sha256Hex(compose) !== str(change.params, "composeSha256")) {
+    throw new OpsCrewError(
+      "PLAN_HASH_MISMATCH",
+      "The Swarm autoscaler stack compose text does not match the approved plan digest.",
+    );
+  }
+  if (compose.includes("PORTAINER_API_KEY")) {
+    throw new OpsCrewError(
+      "INVALID_INPUT",
+      "Refusing to deploy a Swarm autoscaler stack containing PORTAINER_API_KEY.",
+    );
+  }
+  if (!plan.swarmId) {
+    throw new OpsCrewError("INVALID_INPUT", "Creating a Swarm autoscaler stack requires swarmId.");
+  }
+
+  // Create immutable content-hashed Swarm configs bound into the plan hash before deploying.
+  const configHashes = list(change.params, "configHashes");
+  if (configHashes.length > 0) {
+    const existingConfigs = new Set(
+      (await client.listSwarmConfigs(plan.environmentId)).map((c) => c.name),
+    );
+    for (const pair of configHashes) {
+      const eq = pair.indexOf("=");
+      if (eq <= 0) continue;
+      const cfgName = pair.slice(0, eq);
+      const cfgSha = pair.slice(eq + 1);
+      const content = options.configs?.[cfgName];
+      if (content === undefined || sha256Hex(content) !== cfgSha) {
+        throw new OpsCrewError(
+          "PLAN_HASH_MISMATCH",
+          `Swarm config "${cfgName}" content does not match the approved plan SHA-256.`,
+        );
+      }
+      if (!existingConfigs.has(cfgName)) {
+        await client.createSwarmConfig(plan.environmentId, {
+          name: cfgName,
+          content,
+          app: plan.app,
+        });
+      }
+    }
+  }
+
+  // If updating an existing static stack, remove the previous static stack first and recreate cleanly.
+  if (action === "update" && typeof change.params.stackId === "number") {
+    await client.removeStack(change.params.stackId, plan.environmentId);
+  }
+
+  const created = await client.createSwarmStringStack(plan.environmentId, plan.swarmId, {
+    name,
+    compose,
+    env: [],
+  });
+  return { applied: true, stackId: created.id };
 }
