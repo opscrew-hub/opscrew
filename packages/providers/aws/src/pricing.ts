@@ -95,6 +95,10 @@ export const AWS_UNIT_RATES_USD = {
   lightsailSmallMonthly: 25.0,
   /** EBS gp3 storage ($0.08/GB-month). */
   gp3GbMonthly: 0.08,
+  /** EBS snapshot incremental storage ($0.05/GB-month, verified 2026-12-27). */
+  ebsSnapshotGbMonthly: 0.05,
+  /** AWS PrivateLink Interface VPC Endpoint ($0.01/hr * 730h = $7.30/mo per endpoint/AZ, verified 2026-12-27). */
+  interfaceEndpointMonthly: 7.3,
   /** Lambda Web Functions low/spiky baseline on Arm (free-tier / minimal warm memory). */
   lambdaWebBaselineMonthly: 2.0,
   /** Lambda event functions' scheduled/queue baseline (256 MB on Arm). */

@@ -6,14 +6,16 @@
  * version with the pinned one.
  */
 import type { ForkPrApprovalPolicy } from "@opscrew/connector-github";
-import type { CheckResult } from "@opscrew/contracts";
-import { errorText, isUserFacingError, plural, upperFirst } from "@opscrew/core";
+import { runnerSopsPaths } from "@opscrew/connector-ssh-host";
+import type { CheckResult, RemoteExec } from "@opscrew/contracts";
+import { errorText, isAgeRecipient, isUserFacingError, plural, upperFirst } from "@opscrew/core";
 import { runnerLabel } from "@opscrew/iac-templates";
 import { type DeployPlan, onGitHub } from "@opscrew/plan-schema";
 import { z } from "zod";
 import type { PhaseDeps } from "../context";
 import { checkResult } from "../shared";
 import { type RunnerRepository as GitHubRepository, SAFE_FORK_PR_POLICY } from "./github";
+import { type RunnerHostServices, readMachineAgeRecipient } from "./machine";
 import { type PlatformRepository, platformRegistration } from "./platform";
 import {
   isPlatform,
@@ -304,7 +306,8 @@ export async function runnerChecks(
       ),
     );
   }
-  if (!onGitHub(plan.cicd)) {
+  const encryptedFile = plan.environment?.encryptedEnvFile;
+  if (encryptedFile !== undefined || !onGitHub(plan.cicd)) {
     const safe = status.visibility === "private";
     results.push(
       checkResult(
@@ -314,10 +317,17 @@ export async function runnerChecks(
         safe ? "pass" : "fail",
         safe
           ? "The repository is private."
-          : `The repository is ${status.visibility} on ${platform}: ${status.visibility === "internal" ? "anyone with an account there" : "anyone"} could propose a change whose jobs run on ${runnerMachine(plan)}.`,
+          : encryptedFile !== undefined
+            ? `The repository is ${status.visibility} on ${platform}, and this environment decrypts ${encryptedFile} on ${runnerMachine(plan)}: anyone who can run a job on that runner could read its age key.`
+            : `The repository is ${status.visibility} on ${platform}: ${status.visibility === "internal" ? "anyone with an account there" : "anyone"} could propose a change whose jobs run on ${runnerMachine(plan)}.`,
         safe
           ? {}
-          : { remediation: "Make the repository private, or set environment.runner to github." },
+          : {
+              remediation:
+                encryptedFile !== undefined
+                  ? `Make the repository private, or clear environment.encryptedEnvFile and rotate the runner's age key and every value in ${encryptedFile}.`
+                  : "Make the repository private, or set environment.runner to github.",
+            },
       ),
     );
   } else if (status.visibility === "public") {
@@ -342,11 +352,52 @@ export async function runnerChecks(
   return results;
 }
 
+/** Extra collaborators for {@link runnerStatusLines} (L2: reading the runner's `age.pub`). */
+export interface RunnerStatusServices extends RunnerRepositoryServices {
+  /** Pre-read `age1…` public key of the runner (tests / callers that already inspected it). */
+  runnerAgeRecipient?: string;
+  /** Already-open read-only SSH shell to the app server (`runner: server`). */
+  runnerShell?: RemoteExec;
+  /** Runner machine SSH collaborators (`runner: host`). */
+  runnerMachine?: RunnerHostServices;
+}
+
+/**
+ * Reads the runner's `age1…` public key (`age.pub`, never `age.key`) when
+ * `plan.environment.encryptedEnvFile` is set (L2). Never throws on unreachable hosts.
+ */
+async function readRunnerAgeRecipient(
+  deps: PhaseDeps,
+  plan: DeployPlan,
+  services: RunnerStatusServices,
+): Promise<string | undefined> {
+  if (plan.environment?.encryptedEnvFile === undefined) return undefined;
+  if (services.runnerAgeRecipient !== undefined) {
+    return isAgeRecipient(services.runnerAgeRecipient) ? services.runnerAgeRecipient : undefined;
+  }
+  if (plan.environment.runner === "server" && services.runnerShell !== undefined) {
+    try {
+      const pubFile = runnerSopsPaths(plan.app.name).pubFile;
+      const res = await services.runnerShell.run(`cat '${pubFile}' 2>/dev/null || true`, {
+        timeoutMs: 15_000,
+      });
+      const candidate = res.stdout.trim();
+      return res.exitCode === 0 && isAgeRecipient(candidate) ? candidate : undefined;
+    } catch {
+      return undefined;
+    }
+  }
+  if (plan.environment.runner === "host") {
+    return readMachineAgeRecipient(deps, plan, services.runnerMachine);
+  }
+  return undefined;
+}
+
 /** The runner's lines in `status`: none on GitHub's machines; redacted. */
 export async function runnerStatusLines(
   deps: PhaseDeps,
   plan: DeployPlan,
-  services: RunnerRepositoryServices = {},
+  services: RunnerStatusServices = {},
 ): Promise<string[]> {
   const status = await readRunner(deps, plan, services);
   if (status === undefined) return [];
@@ -370,14 +421,26 @@ export async function runnerStatusLines(
       `  version ${status.version}${status.latest !== undefined ? ` (GitHub's newest: ${status.latest})` : ""}${status.behind === true ? `, over ${BEHIND_DAYS} days behind: run ${fix}` : ""}`,
     );
   }
+  const encryptedFile = plan.environment?.encryptedEnvFile;
+  if (encryptedFile !== undefined) {
+    lines.push(
+      `  encrypted values: ${encryptedFile} (decrypted on the runner; change with \`sops edit ${encryptedFile}\`)`,
+    );
+    const recipient = await readRunnerAgeRecipient(deps, plan, services);
+    if (recipient !== undefined) {
+      lines.push(`  runner age public key: ${recipient}`);
+    }
+  }
   lines.push(
-    !onGitHub(plan.cicd) && status.visibility !== "private"
-      ? `  repository: ${status.visibility}, which a self-hosted runner must not serve: make it private, or set environment.runner to github`
-      : status.visibility === "public"
-        ? status.forkPrApproval === SAFE_FORK_PR_POLICY
-          ? "  repository: public; outside contributors' workflow runs need your approval"
-          : `  repository: public, and outside contributors' workflow runs need no approval: run ${fix} to require it`
-        : `  repository: ${status.visibility}`,
+    encryptedFile !== undefined && status.visibility !== "private"
+      ? `  repository: ${status.visibility}, which must be private when decrypting ${encryptedFile} on the runner: make it private and rotate the runner's key`
+      : !onGitHub(plan.cicd) && status.visibility !== "private"
+        ? `  repository: ${status.visibility}, which a self-hosted runner must not serve: make it private, or set environment.runner to github`
+        : status.visibility === "public"
+          ? status.forkPrApproval === SAFE_FORK_PR_POLICY
+            ? "  repository: public; outside contributors' workflow runs need your approval"
+            : `  repository: public, and outside contributors' workflow runs need no approval: run ${fix} to require it`
+          : `  repository: ${status.visibility}`,
   );
   return lines.map((line) => deps.redactor.redact(line));
 }

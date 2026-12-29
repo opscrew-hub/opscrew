@@ -294,6 +294,7 @@ import {
   elixirSetFlags,
   elixirSettingsOf,
 } from "./elixir-runtime";
+import { encryptedEnvSummary } from "./encrypted-env";
 import { gameExtraDiskGb, gameServerFit } from "./game-capacity";
 import {
   type GamePortFacts,
@@ -3405,7 +3406,9 @@ async function design(
   // The scheduled check: its interval and Actions minutes against the repository's plan.
   const repoCheckSettings = await repositoryCheckSettings(paths, plan);
   const checkRepo =
-    plan.observability?.check?.enabled === true || plan.dataEncryption !== undefined
+    plan.observability?.check?.enabled === true ||
+    plan.dataEncryption !== undefined ||
+    plan.environment?.encryptedEnvFile !== undefined
       ? await readCheckRepository(deps, facts.git, options.github)
       : {};
   // The scheduled check reads an app's health path, which a mail server has none of.
@@ -3427,6 +3430,14 @@ async function design(
     ...(cryptVolumeLine === undefined ? {} : { volumeMonthly: cryptVolumeLine.monthly }),
   }).map(say);
   for (const line of cryptLines) reporter.info(line);
+  // Encrypted repository values file (feature 116, FR-11611): what stays off the Git host and
+  // what OpsCrew still keeps there.
+  const encryptedEnv = encryptedEnvSummary(plan, {
+    ...(checkRepo.public === undefined ? {} : { isPublic: checkRepo.public }),
+  });
+  const encryptedEnvLines = encryptedEnv.lines.map(say);
+  for (const line of encryptedEnvLines) reporter.info(line);
+  for (const warning of encryptedEnv.warnings) warn(warning);
   // Constitution v1.14.0 / ADR 0043 D7: surface who on the server can exceed game-agent bounds
   // in the design summary whenever gameServer.agent is enabled, and state bare-metal LinuxGSM
   // runtime details when runtime is "linuxgsm" (feature 082).
@@ -3540,6 +3551,7 @@ async function design(
       ...additionLines,
       ...checkLines,
       ...cryptLines,
+      ...encryptedEnvLines,
       ...linuxGsmLines,
       ...adminLines,
       ...gameAgentLines,

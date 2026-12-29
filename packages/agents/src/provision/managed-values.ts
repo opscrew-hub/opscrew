@@ -1687,6 +1687,18 @@ export interface ManagedStore {
   writes: (
     values: readonly ManagedValue[],
   ) => readonly ManagedCloudSecretWrite[] | Promise<readonly ManagedCloudSecretWrite[]>;
+  /**
+   * Optional hook for databases with a separate migration/owner login (e.g. `ec2-ebs-postgres`
+   * ADR 0037 `app_owner` for `app.releaseCommand`, B8): sets the owner role's password and writes
+   * its separate release secret right after the app runtime password is set.
+   */
+  syncOwnerLogin?: (input: {
+    readonly instance: string;
+    readonly runtimePassword: string;
+    readonly outputs: Readonly<Record<string, unknown>>;
+    readonly hash: string;
+    readonly rotate: boolean;
+  }) => Promise<void>;
 }
 
 export interface StoreManagedValues extends ManagedStore {
@@ -1747,6 +1759,15 @@ export async function storeManagedValues(
         throw new Error("this version of the provider's package can't set it");
       }
       await connector.setDatabasePassword({ region, ...password });
+      if (input.syncOwnerLogin !== undefined) {
+        await input.syncOwnerLogin({
+          instance: password.instance,
+          runtimePassword: password.password,
+          outputs,
+          hash,
+          rotate: input.action.endsWith("-rotate-database"),
+        });
+      }
     } catch (error) {
       const text = deps.redactor.redact(errorText(error).replace(/\.$/, ""));
       await audit("refused", `Stopped at ${password.user} of ${password.instance}: ${text}`);

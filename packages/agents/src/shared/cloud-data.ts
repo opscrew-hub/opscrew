@@ -58,8 +58,11 @@ function deletesText(kind: Exclude<CloudData, "bucket">, again: boolean): string
 }
 
 /** Whether a resource holds the app's own data of `kind`: the data task's bucket has only dumps. */
-const holds = (kind: CloudData, one: { readonly type: string; readonly name?: string }) =>
-  HOLDS[one.type] === kind && one.name !== DATA_TASK_NAME;
+const holds = (kind: CloudData, one: { readonly type: string; readonly name?: string }) => {
+  if (one.type === "aws_ebs_volume" && one.name === "db") return kind === "database";
+  if (one.type === "aws_instance" && one.name === "db") return kind === "database";
+  return HOLDS[one.type] === kind && one.name !== DATA_TASK_NAME;
+};
 
 const deletes = (action: ResourceChange["action"]) => action === "delete" || action === "replace";
 const makes = ({ action }: Pick<ResourceChange, "action">) =>
@@ -155,16 +158,16 @@ export function resizedServerTexts(
   });
 }
 
-type Changes = readonly Pick<ResourceChange, "type" | "action">[];
-
 /** Whether the engine's plan makes the app's database, for the first time or anew. */
-export const makesDatabase = (changes: Changes): boolean =>
-  changes.some((one) => HOLDS[one.type] === "database" && makes(one));
+export const makesDatabase = (
+  changes: readonly (Pick<ResourceChange, "type" | "action"> & { readonly name?: string })[],
+): boolean => changes.some((one) => holds("database", one) && makes(one));
 
 /** Whether it deletes the one the app has and makes another in its place. */
-export const replacesDatabase = (changes: Changes): boolean =>
-  makesDatabase(changes) &&
-  changes.some(({ type, action }) => HOLDS[type] === "database" && deletes(action));
+export const replacesDatabase = (
+  changes: readonly (Pick<ResourceChange, "type" | "action"> & { readonly name?: string })[],
+): boolean =>
+  makesDatabase(changes) && changes.some((one) => holds("database", one) && deletes(one.action));
 
 /** The database's own name for its kind, in a service of the design or an attribute of the state. */
 function engineOf(text: unknown): "MySQL" | "PostgreSQL" | undefined {
@@ -191,6 +194,14 @@ const NOT_IN_PLACE: Readonly<
     const { encryptionAtRest } = target.guardrails as { encryptionAtRest?: boolean };
     return typeof encrypted === "boolean" && encrypted !== encryptionAtRest
       ? { why: "AWS turns a database's encryption on or off only for a new one." }
+      : {};
+  },
+  aws_ebs_volume: ({ size }, target) => {
+    const wanted = target.components.database?.config.storageGb;
+    return typeof size === "number" && typeof wanted === "number" && wanted < size
+      ? {
+          refuses: `AWS cannot shrink an EBS database volume in place (currently ${size} GB, requested ${wanted} GB), so shrinking would replace the disk and delete its data. Keep \`database.storageGb\` at ${size} GB or larger.`,
+        }
       : {};
   },
   google_sql_database_instance: ({ database_version: version }, target) => {
@@ -390,7 +401,11 @@ export async function deployedComputes(
   paths: Pick<PhaseDeps["paths"], "root">,
   previous: Pick<DeployPlan, "infra">,
 ): Promise<readonly string[]> {
-  const types = new Set((await deployedResources(paths, previous)).map(({ type }) => type));
+  const types = new Set(
+    (await deployedResources(paths, previous))
+      .filter(({ type, name }) => !(type === "aws_instance" && name === "db"))
+      .map(({ type }) => type),
+  );
   const on = Object.entries(RUNS_ON).flatMap(([type, compute]) =>
     types.has(type) ? [compute] : [],
   );

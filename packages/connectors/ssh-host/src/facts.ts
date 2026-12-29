@@ -209,6 +209,18 @@ const NO_ADDON: AddonFact = {
 /** An app's Cloudflare Tunnel connector (`/srv/opscrew/cloudflared/<app>`, project `<app>-tunnel`). */
 const TunnelSchema = AddonSchema.extend({ app: z.string() });
 
+/** Inspected state of `/srv/runners/<app>/.sops` (feature 116, FR-11608; never reads `age.key`). */
+export const RunnerSopsFactSchema = z.object({
+  keyPresent: z.boolean(),
+  keyMode: z.string().nullable(),
+  recipient: z.string().nullable(),
+  sopsSha256: z
+    .string()
+    .regex(/^[0-9a-f]{64}$/)
+    .nullable(),
+});
+export type RunnerSopsFact = z.infer<typeof RunnerSopsFactSchema>;
+
 /** An app's runner in `/srv/runners/<app>`: GitHub's, or another Git platform's (`platform`). */
 const RunnerSchema = z.object({
   app: z.string(),
@@ -227,6 +239,8 @@ const RunnerSchema = z.object({
   platform: z.enum(PLATFORM_RUNNER_IDS).optional(),
   /** The runner's id on that platform, once it registered. */
   id: z.number().int().positive().optional(),
+  /** Runner's local age key and pinned `sops` binary in `.sops/`, when present. */
+  sops: RunnerSopsFactSchema.optional(),
 });
 export type RunnerFact = z.infer<typeof RunnerSchema>;
 

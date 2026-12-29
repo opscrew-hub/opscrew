@@ -71,6 +71,7 @@ import { requireNewestValues } from "../provision/known-values";
 import { dbEnvFiles, deploySecretPlace, setSecretAt } from "../provision/secrets";
 import type { ProvisionServices } from "../provision/types";
 import { type RefreshRecoveryResult, refreshRecoveryCopy } from "../secrets/copy";
+import { readServerEncryptedEnvNames, stripEncryptedEnvText } from "../shared/app-env";
 import { registerAppSecrets } from "../shared/app-secrets";
 import { APPROVAL_SECONDS } from "../shared/approvals";
 import { bringCreatedCopies } from "../shared/created-copies";
@@ -78,6 +79,7 @@ import { codeOf, continued, hintOf } from "../shared/errors";
 import { holdUnit } from "../shared/hold-unit";
 import { requireNoLeftPool } from "../shared/pool-record";
 import { serverWords } from "../shared/server-address";
+import { readEncryptedEnvNames } from "../shared/values-file";
 import { READ_TIMEOUT_MS, scriptSaid } from "../snapshot/hosts";
 import { requireNoDeployOrMove } from "../snapshot/run";
 import { serverShell } from "../status/servers";
@@ -575,20 +577,43 @@ function rotatedSecrets(plan: DeployPlan, services: readonly PlanService[]): str
 
 /**
  * Sets each of `secrets` (unprefixed name → value) where GitHub holds it; audited by name. The
- * app's settings also go into OpsCrew's record of the app's values (048).
+ * app's settings also go into OpsCrew's record of the app's values (048). When
+ * `plan.environment.encryptedEnvFile` is set, strips every variable belonging to the encrypted
+ * file from `OPSCREW_APP_ENV` and every copy server's `app.env` secret BEFORE storing anything so
+ * decrypted values on the server never reach the Git host or local disk (feature 116, SC-11602).
  */
 async function replaceSecrets(
   deps: PhaseDeps,
   github: RotateServicesOptions["github"],
   plan: DeployPlan,
   secrets: Readonly<Record<string, string>>,
+  serverNames?: ReadonlySet<string>,
 ): Promise<void> {
+  const appEnvSecretNames = new Set<string>([
+    DEPLOY_SECRETS.appEnv,
+    ...appCopyServers(plan).map((server) => copyServerEnvSecrets(server).appEnv),
+    ...createdSetEnvFiles(plan)
+      .filter(({ file }) => file.endsWith("/app.env"))
+      .map(({ secret }) => secret),
+  ]);
+  const sanitized: Record<string, string> = {};
   for (const [name, value] of Object.entries(secrets)) {
+    sanitized[name] = appEnvSecretNames.has(name)
+      ? await stripEncryptedEnvText(
+          deps,
+          plan,
+          value,
+          "OpsCrew stopped before updating the Git host's deploy secrets so decrypted values are not stored there.",
+          serverNames,
+        )
+      : value;
+  }
+  for (const [name, value] of Object.entries(sanitized)) {
     await setSecretAt(deps, github, deploySecretPlace(plan, name), value, undefined, {
       fromServer: true,
     });
   }
-  const appEnv = secrets[DEPLOY_SECRETS.appEnv];
+  const appEnv = sanitized[DEPLOY_SECRETS.appEnv];
   if (appEnv !== undefined) await recordAppEnvText(deps, plan, appEnv);
 }
 
@@ -609,6 +634,8 @@ interface Rotation {
   envFiles: Readonly<Record<string, string>>;
   /** Per-copy-server env files (`app.env`, optional `worker.db.env`) with WireGuard addresses (033). */
   copyEnvFiles?: ReadonlyMap<string, Readonly<Record<string, string>>>;
+  /** Deployed encrypted variable names read from app and copy servers before pausing deploys (116, M1). */
+  encryptedServerNames?: ReadonlySet<string>;
   /** `opscrew rotate <names> [flags]`. */
   again: string;
 }
@@ -728,7 +755,7 @@ async function rotateOnServers(
   let stage: "secrets" | "servers" | "finish" = "secrets";
   try {
     deps.reporter.step("Replacing the deploy secrets in GitHub with the new values");
-    await replaceSecrets(deps, github, plan, secrets);
+    await replaceSecrets(deps, github, plan, secrets, rotation.encryptedServerNames);
     stage = "servers";
     if (!multiCopy) {
       for (const run of extras) {
@@ -809,7 +836,7 @@ async function undoOnServers(
     }
     await bringCreatedCopies(deps, plan, hostOf(rotation, APP_SERVER).run);
     deps.reporter.step("Putting the old values back in GitHub's deploy secrets");
-    await replaceSecrets(deps, github, plan, secrets);
+    await replaceSecrets(deps, github, plan, secrets, rotation.encryptedServerNames);
   } catch (error) {
     throw continued(error, {
       said: `The old and the new values stay on this computer until the rotation is done or undone, and the app's deploys stay paused (${DEPLOY_PAUSED_VARIABLE}) until \`${again} --undo\` or \`${again}\` finishes.`,
@@ -1266,11 +1293,30 @@ async function runRotation(
       ? undefined
       : await readAppEnv(deps, hosts.get(APP_SERVER) as RotateHost, plan, again, flags);
   const copyAppEnvs = new Map<string, string>();
+  let encryptedServerNames: Set<string> | undefined;
   if (runs.length > 0) {
+    const encStopped =
+      "OpsCrew stopped before pausing deploys or updating the Git host's deploy secrets so decrypted values are not stored there.";
+    if (plan.environment?.encryptedEnvFile !== undefined) {
+      await readEncryptedEnvNames(deps, plan, encStopped);
+      const appNames = await readServerEncryptedEnvNames(
+        hosts.get(APP_SERVER) as RotateHost,
+        plan,
+        encStopped,
+      );
+      encryptedServerNames = new Set(appNames ?? []);
+    }
     for (const server of appCopyServers(plan)) {
       const host = hosts.get(server);
       if (host !== undefined) {
         copyAppEnvs.set(server, await readAppEnv(deps, host, plan, again, flags));
+        if (plan.environment?.encryptedEnvFile !== undefined) {
+          const copyNames = await readServerEncryptedEnvNames(host, plan, encStopped);
+          if (copyNames !== undefined) {
+            encryptedServerNames ??= new Set();
+            for (const name of copyNames) encryptedServerNames.add(name);
+          }
+        }
       }
     }
   }
@@ -1346,6 +1392,7 @@ async function runRotation(
     hosts,
     envFiles,
     ...(copyEnvFiles.size > 0 ? { copyEnvFiles } : {}),
+    ...(encryptedServerNames !== undefined ? { encryptedServerNames } : {}),
     again,
   };
 

@@ -248,6 +248,10 @@ export interface HostPlanOutcome extends HostChangeResult {
   droppedWorkers?: readonly string[];
   /** Base64 LUKS2 header backup emitted by a `data-crypt` step (`ApplyResult`). */
   cryptHeaderBackup?: string;
+  /** Public age recipients created or confirmed by `runner-sops` steps, keyed by app name. */
+  runnerAgeRecipients?: Readonly<Record<string, string>>;
+  /** Public age recipients removed by `runner-sops` removal steps, keyed by app name. */
+  removedRunnerAgeRecipients?: Readonly<Record<string, string>>;
 }
 
 /** The hashes of the host plans shown (`outcomes`, in order), and whether any was applied. */
@@ -433,6 +437,12 @@ export async function applyApprovedHostPlan(
     ...(result.droppedWorkers !== undefined ? { droppedWorkers: result.droppedWorkers } : {}),
     ...(result.cryptHeaderBackup !== undefined
       ? { cryptHeaderBackup: result.cryptHeaderBackup }
+      : {}),
+    ...(result.runnerAgeRecipients !== undefined
+      ? { runnerAgeRecipients: result.runnerAgeRecipients }
+      : {}),
+    ...(result.removedRunnerAgeRecipients !== undefined
+      ? { removedRunnerAgeRecipients: result.removedRunnerAgeRecipients }
       : {}),
   };
 }

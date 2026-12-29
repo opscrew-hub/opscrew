@@ -25,6 +25,7 @@ import {
 import type { PhaseName } from "@opscrew/contracts";
 import {
   currentProjectFile,
+  isAgeRecipient,
   listText,
   normalizeHostName,
   OpsCrewError,
@@ -83,7 +84,14 @@ import {
   runnerRepository,
   runnerWording,
 } from "./repository";
-import { desiredRunner, removeKeptRegistrations, runnerCalls, serverRunnerName } from "./server";
+import {
+  desiredRunner,
+  desiredRunnerSops,
+  removeKeptRegistrations,
+  reportRunnerSopsOutcome,
+  runnerCalls,
+  serverRunnerName,
+} from "./server";
 import { planWhere } from "./words";
 
 /**
@@ -363,6 +371,29 @@ async function connectRecorded(
     pin: (hostKey) =>
       writeRunnerHost(deps.paths, { ...record, login: { ...record.login, hostKey } }),
   });
+}
+
+/**
+ * Reads the runner's `age1…` public key (`age.pub`, never `age.key`) from a recorded runner
+ * machine (`runner: host`) for `opscrew status` (feature 116, L2). Returns `undefined` when the
+ * machine is not recorded, unreachable, or has no valid age public key yet.
+ */
+export async function readMachineAgeRecipient(
+  deps: PhaseDeps,
+  plan: DeployPlan,
+  services?: RunnerHostServices,
+): Promise<string | undefined> {
+  const name = plan.environment?.runner === "host" ? plan.environment.runnerHost?.name : undefined;
+  if (name === undefined) return undefined;
+  try {
+    const record = await readRunnerHost(deps.paths, name);
+    if (record === undefined) return undefined;
+    const { facts } = await connectRecorded(deps, record, { services });
+    const pub = facts.runners.find((r) => r.app === plan.app.name)?.sops?.recipient;
+    return pub !== null && pub !== undefined && isAgeRecipient(pub) ? pub : undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 /** A change of a runner machine's hardening (`--harden`, `--no-harden` and `--ssh-from`). */
@@ -830,6 +861,7 @@ export async function removeRunnerHost(
       `GitHub may still list the runners of ${listText(outcome.stillRegistered)} that OpsCrew removed from ${machine}. Remove them under the repository's Settings → Actions → Runners.`,
     );
   }
+  reportRunnerSopsOutcome(deps, outcome);
   await forgetRecord(deps.paths, name);
   deps.reporter.success(
     `Removed the runner machine ${name}; this computer no longer keeps its login.`,
@@ -1098,12 +1130,13 @@ export async function applyMachineRunner(
   if (arch !== record.arch) await updateRunnerHost(deps.paths, name, (r) => ({ ...r, arch }));
   await requirePlannedArch(deps.paths.root, plan, arch);
   const runner = await desiredRunner(plan, { arch, host: record.login.host }, repository);
+  const sops = desiredRunnerSops(plan, arch);
   const app = plan.app.name;
   const hostPlan = planRunnerHost(
     facts,
     {
       repositoryUrl: repositoryUrl(repository),
-      runners: [{ app, runner }],
+      runners: [{ app, runner, ...(sops !== undefined ? { sops } : {}) }],
       ...hardeningOf(record.harden, session),
     },
     command,
@@ -1129,6 +1162,7 @@ export async function applyMachineRunner(
     deps.reporter.success(
       `The runner of ${app} is installed on ${machine}; the deploy job runs there now and reaches the server over SSH.`,
     );
+    reportRunnerSopsOutcome(deps, outcome, plan);
   }
   return outcome;
 }
@@ -1199,6 +1233,7 @@ async function removeRunnerFrom(
     });
   }
   deps.reporter.success(`Removed the runner of ${app} from ${machine}.`);
+  reportRunnerSopsOutcome(deps, outcome, plan);
   return outcome;
 }
 

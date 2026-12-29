@@ -452,7 +452,11 @@ async function serverStatusReport(
     // Its website, while the first app's firewall doesn't fit how it is served (108).
     const web = (await siteWebPorts(deps, plan))?.notice;
     if (web !== undefined) sharedPorts.push(`${web.message} ${web.step}`);
-    const runner = await runnerStatusLines(deps, plan, options.services);
+    const appShell = openedShells.get(APP_SERVER);
+    const runner = await runnerStatusLines(deps, plan, {
+      ...options.services,
+      ...(appShell === undefined ? {} : { runnerShell: appShell }),
+    });
     const remote = options.services?.remote;
     // Self-hosted monitoring's line (feature 020): this environment's servers still sending.
     const monitoring = await monitoringStatusReport(deps, plan, remote ? { remote } : {});

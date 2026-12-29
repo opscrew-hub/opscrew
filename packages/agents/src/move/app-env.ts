@@ -31,7 +31,11 @@ import type { PhaseDeps } from "../context";
 import type { GitHubSetup } from "../provision/credentials";
 import { deploySecretPlace, setSecretAt } from "../provision/secrets";
 import { dotenvLine, readValidJson, serverWords } from "../shared";
-import { serviceAppVariables } from "../shared/app-env";
+import {
+  readServerEncryptedEnvNames,
+  serviceAppVariables,
+  stripEncryptedEnvText,
+} from "../shared/app-env";
 import { GeneratedValuesSchema, generatedValuesFile } from "../shared/app-secrets";
 import { recordAppEnvText } from "../values/record";
 import type { MoveShell } from "./shells";
@@ -82,6 +86,8 @@ export interface SwitchedEnv {
    * service is a PostgreSQL with two logins (047) or a pooler (050); none otherwise.
    */
   dbFiles: SwitchedDbEnv[];
+  /** Deployed encrypted variable names read from the server when `encryptedEnvFile` is set (M1). */
+  encryptedNames?: ReadonlySet<string>;
 }
 
 /** One side of a switch: the settings before it, or after it. */
@@ -173,6 +179,11 @@ export async function switchedEnv(
     };
 
   const text = await readSettings(app, appEnvFile(plan), "the app's settings (app.env)");
+  const encryptedNames = await readServerEncryptedEnvNames(
+    app.remote,
+    plan,
+    "OpsCrew stopped before updating the Git host's deploy secrets so decrypted values are not stored there.",
+  );
   const [old, moved] = [named("deployed"), named("switched")];
   const now = swapped(text, () => undefined);
   const before = swapped(
@@ -198,7 +209,13 @@ export async function switchedEnv(
       after: swapped(text, pair(old, moved)),
     });
   }
-  return { before, after, switched: now === after && now !== before, dbFiles };
+  return {
+    before,
+    after,
+    switched: now === after && now !== before,
+    dbFiles,
+    ...(encryptedNames === undefined ? {} : { encryptedNames }),
+  };
 }
 
 /**
@@ -301,6 +318,13 @@ export async function storeAppEnv(
   env: SwitchedEnv,
   side: EnvSide,
 ): Promise<void> {
+  const storedAppEnv = await stripEncryptedEnvText(
+    deps,
+    plan,
+    env[side],
+    "OpsCrew stopped before updating the Git host's deploy secrets so decrypted values are not stored there.",
+    env.encryptedNames,
+  );
   const fromServer = { fromServer: true } as const;
   for (const db of env.dbFiles) {
     await setSecretAt(
@@ -316,9 +340,9 @@ export async function storeAppEnv(
     deps,
     github,
     deploySecretPlace(plan, DEPLOY_SECRETS.appEnv),
-    env[side],
+    storedAppEnv,
     "provision",
     fromServer,
   );
-  await recordAppEnvText(deps, plan, env[side]);
+  await recordAppEnvText(deps, plan, storedAppEnv);
 }

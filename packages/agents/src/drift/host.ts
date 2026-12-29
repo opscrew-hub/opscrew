@@ -160,6 +160,7 @@ export const AREA_TITLES: Readonly<Record<HostStepId, string>> = {
   storage: "The storage server's SFTP login and storage edge",
   "github-runner": "The GitHub Actions runner",
   "platform-runner": "The self-hosted runner",
+  "runner-sops": "The runner's age key and sops",
   edge: "The shared edge (/srv/edge)",
   "tunnel-connector": "Cloudflare Tunnel connector",
   portainer: "Portainer",
@@ -982,6 +983,8 @@ function stepDetails(
     case "github-runner":
     case "platform-runner":
       return [];
+    case "runner-sops":
+      return step.reason === undefined ? [] : [step.reason];
     // Only in a teardown: never in the setup plan drift compares with.
     case "edge":
       return [];
