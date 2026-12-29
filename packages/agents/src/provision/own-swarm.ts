@@ -3,6 +3,7 @@ import { dirname, join, posix } from "node:path";
 import { setTimeout } from "node:timers/promises";
 import {
   applySwarmAddonPlan,
+  applySwarmAutoscalePlan,
   applySwarmPlan,
   applySwarmSnapshotSchedule,
   inspectOwnSwarmSnapshotSchedule,
@@ -11,6 +12,7 @@ import {
   lastSwarmRotation,
   planSwarmAddonDeploy,
   planSwarmAddonRemove,
+  planSwarmAutoscaleInstall,
   planSwarmDeploy,
   planSwarmSnapshotSchedule,
   requireSwarmTurn,
@@ -21,10 +23,13 @@ import {
   type SwarmStageName,
   swarmAddonPlanHash,
   swarmAddonStackName,
+  swarmAddonUsers,
+  swarmAutoscaleDisclosure,
   swarmImageAccess,
   swarmNetworks,
   swarmPlanHash,
   swarmServiceEnv,
+  swarmServiceReplicas,
   swarmServiceUses,
   swarmSnapshotScheduleHash,
   swarmStackName,
@@ -51,9 +56,11 @@ import {
   renderOwnSwarmSnapshotUnits,
   renderStorage,
   renderSwarmAddonStack,
+  renderSwarmScalerRecipe,
   type SwarmAddonKind,
   secretVariables,
   swarmAppVariable,
+  swarmAutoscaleReplicaVars,
   swarmOneShots,
 } from "@opscrew/iac-templates";
 import {
@@ -131,6 +138,36 @@ import {
   storageLogin,
 } from "./storage";
 import type { PlanToCome, ProvisionOptions, ProvisionResult } from "./types";
+
+/**
+ * Clamps live Swarm service replica counts to each autoscaled service's `[minCopies, maxCopies]`
+ * bounds (defaulting to `minCopies` on first deploy) and returns the env map streamed on stdin so
+ * `docker stack deploy` preserves autoscaled counts on Own Swarm (Feature 113, T11322, FR-11328).
+ */
+export function resolveOwnSwarmAutoscaleReplicas(
+  plan: DeployPlan,
+  liveReplicas: Readonly<Record<string, number>>,
+): { readonly env: Record<string, string>; readonly summary: string[] } {
+  const vars = swarmAutoscaleReplicaVars(plan);
+  const env: Record<string, string> = {};
+  const summary: string[] = [];
+  for (const entry of vars) {
+    const live = liveReplicas[entry.service];
+    const chosen =
+      live === undefined
+        ? entry.minCopies
+        : Math.max(entry.minCopies, Math.min(entry.maxCopies, live));
+    env[entry.envVar] = String(chosen);
+    summary.push(
+      live === undefined
+        ? `${entry.service}=${chosen} (minCopies)`
+        : chosen === live
+          ? `${entry.service}=${chosen} (preserved live)`
+          : `${entry.service}=${chosen} (clamped from live ${live} to [${entry.minCopies}, ${entry.maxCopies}])`,
+    );
+  }
+  return { env, summary };
+}
 
 /** The services of a stack file OpsCrew rendered. */
 const StackServicesSchema = z.object({ services: z.record(z.string(), z.unknown()) });
@@ -788,8 +825,23 @@ export async function provisionOwnSwarm(
     });
   }
   const values = await assembleOwnSwarmValues(deps, plan, running, storage);
+  // T11322 (FR-11328): preserve live autoscaled replica counts across `docker stack deploy` by
+  // clamping live counts to `[minCopies, maxCopies]` and streaming `${OPSCREW_*_REPLICAS}` on stdin.
+  const preservedReplicas =
+    plan.scaling?.swarmAutoscale === undefined
+      ? { env: {}, summary: [] }
+      : resolveOwnSwarmAutoscaleReplicas(
+          plan,
+          swarmPlan.replacingExisting ? await swarmServiceReplicas(session.remote, stackName) : {},
+        );
+  if (preservedReplicas.summary.length > 0) {
+    deps.reporter.info(`Preserving Swarm replica counts: ${preservedReplicas.summary.join(", ")}.`);
+  }
   // With the previous values a rotation kept (`APP_PREVIOUS_KEYS`), which the stack only names.
-  const env = ownSwarmStackEnv(rendered, values, heldPreviousValues(plan, values.app));
+  const env = {
+    ...ownSwarmStackEnv(rendered, values, heldPreviousValues(plan, values.app)),
+    ...preservedReplicas.env,
+  };
   // Kept before anything leaves this computer: the next deploy sends the same values, also after an
   // apply that is cut (#580).
   const keepGenerated = () =>
@@ -1364,6 +1416,68 @@ export async function provisionOwnSwarm(
     } else {
       deps.reporter.warn(
         `Swarm add-on stack ${isRemoval ? "removal" : "deployment"} ("${addonPlan.stackName}") was not approved; run \`${rerun} --approve ${addonHash}\` to apply it.`,
+      );
+    }
+  }
+  // T11322 (FR-11324, FR-11325): install hash-approved Own Swarm autoscaler systemd unit,
+  // root-owned recipe, and SHA-256 drop-in once the stack is deployed and healthy.
+  if (plan.scaling?.swarmAutoscale !== undefined) {
+    const autoscalePolicy = plan.scaling.swarmAutoscale;
+    const allowScaleInRemoval =
+      autoscalePolicy.web?.allowScaleInRemoval === true ||
+      (autoscalePolicy.workers ?? []).some((w) => w.allowScaleInRemoval);
+    const renderedRecipe = renderSwarmScalerRecipe(plan, {
+      billing: "kept",
+      monthlyTotal: plan.cost.monthly.amount,
+      currency: autoscalePolicy.monthlyBudgetCap.currency,
+    });
+    const autoscaleInstall = planSwarmAutoscaleInstall(
+      {
+        active: true,
+        controlAvailable: true,
+        clusterId: resolved.clusterId,
+        nodeId: resolved.dataNodeId,
+        hasDropIn: false,
+        hasTimer: false,
+        hasHelper: false,
+      },
+      {
+        app: plan.app.name,
+        environment: plan.environment?.name ?? "prod",
+        recipeJson: renderedRecipe.recipeJson,
+        allowScaleInRemoval,
+      },
+    );
+    const autoscaleDecision = await deps.approvals.request({
+      kind: "host-apply",
+      planHash: autoscaleInstall.planHash,
+      title: `Install Own Swarm autoscaler (opscrew-swarm-autoscale@${plan.app.name}) on node ${resolved.dataNodeId}`,
+      details: [
+        `Services: ${renderedRecipe.allowlistedServices.join(", ")}`,
+        `Recipe SHA-256: ${renderedRecipe.recipeSha256}`,
+        `Scale-in removal: ${allowScaleInRemoval ? "enabled (requires allowDestroy)" : "disabled"}`,
+        swarmAutoscaleDisclosure(plan.app.name, "own"),
+      ].join("\n"),
+      confirmPhrase: autoscaleInstall.plan.confirmPhrase,
+      ...(allowScaleInRemoval ? { allowDestroy: true } : {}),
+    });
+    if (autoscaleDecision.approved) {
+      await applySwarmAutoscalePlan(session.remote, autoscaleInstall.plan, {
+        approvedHash: autoscaleInstall.planHash,
+        confirmPhrase: autoscaleInstall.plan.confirmPhrase,
+        ...(allowScaleInRemoval ? { allowDestroy: true } : {}),
+        files: autoscaleInstall.files,
+      });
+      await deps.audit.append({
+        kind: "remote-exec",
+        actor: "opscrew",
+        action: `install Own Swarm autoscaler opscrew-swarm-autoscale@${plan.app.name} (${autoscaleInstall.planHash.slice(0, 12)})`,
+        target: "own server",
+        decision: "allow",
+      });
+    } else {
+      deps.reporter.warn(
+        `Own Swarm autoscaler installation (opscrew-swarm-autoscale@${plan.app.name}) was not approved; run \`${rerun} --approve ${autoscaleInstall.planHash}\` to apply it.`,
       );
     }
   }

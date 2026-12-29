@@ -18,9 +18,9 @@ export interface SwarmRefusal {
 /** The addresses `security.sshAllowedCidrs` has when nobody limits it. */
 const ANYWHERE = ["0.0.0.0/0", "::/0"];
 
-/** The parts of `scaling` that `plan` turns on. */
+/** The parts of `scaling` that `plan` turns on (excluding `swarmAutoscale`, which Swarm renders). */
 function scalingOn(plan: DeployPlan): string[] {
-  const { canary, ...rest } = plan.scaling ?? {};
+  const { canary, swarmAutoscale: _swarmAutoscale, ...rest } = plan.scaling ?? {};
   return [
     ...Object.entries(rest)
       .filter(([, value]) => value !== undefined)

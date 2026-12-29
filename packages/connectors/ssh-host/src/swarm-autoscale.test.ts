@@ -1,0 +1,197 @@
+import type { RemoteExec } from "@opscrew/contracts";
+import { describe, expect, it } from "vitest";
+import { swarmServiceReplicas } from "./swarm";
+import {
+  applySwarmAutoscalePlan,
+  inspectSwarmAutoscaleHost,
+  planSwarmAutoscaleInstall,
+  planSwarmAutoscaleRemove,
+  SWARM_AUTOSCALE_HELPER_PATH,
+  swarmAutoscaleDisclosure,
+  swarmAutoscaleDropInPath,
+  swarmAutoscaleKeyLine,
+  swarmAutoscalePlanHash,
+  swarmAutoscaleRecipePath,
+  swarmAutoscaleTimerName,
+} from "./swarm-autoscale";
+
+const CLUSTER_ID = "cluster1234567890abcdef";
+const DATA_NODE_ID = "a1b2c3d4e5f6g7h8i9j0k1l2m";
+const TEST_SSH_PUBKEY =
+  "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl test@opscrew";
+const RECIPE_JSON = JSON.stringify({
+  app: "shop",
+  environment: "prod",
+  stackName: "opscrew-shop",
+  policy: {
+    app: "shop",
+    environment: "prod",
+    billing: "kept",
+    monthlyBudgetCap: { amount: 50, currency: "EUR" },
+    web: {
+      minCopies: 2,
+      maxCopies: 6,
+      triggers: [{ metric: "cpu_percent", scaleOutAbove: 75, scaleInBelow: 30 }],
+      allowScaleInRemoval: true,
+    },
+  },
+  pricing: { billing: "kept", monthlyTotal: 0, currency: "EUR" },
+});
+
+function fakeRemote(
+  handler: (cmd: string) => { exitCode: number; stdout: string; stderr?: string },
+): { remote: RemoteExec; commands: string[] } {
+  const commands: string[] = [];
+  const remote: RemoteExec = {
+    host: "203.0.113.10",
+    async run(cmd) {
+      commands.push(cmd);
+      const res = handler(cmd);
+      return {
+        exitCode: res.exitCode,
+        stdout: res.stdout,
+        stderr: res.stderr ?? "",
+        timedOut: false,
+      };
+    },
+  };
+  return { remote, commands };
+}
+
+describe("Own Swarm autoscaler host-plan adapter (T11322)", () => {
+  const managerFacts = {
+    active: true,
+    controlAvailable: true,
+    clusterId: CLUSTER_ID,
+    nodeId: DATA_NODE_ID,
+    hasDropIn: false,
+    hasTimer: false,
+    hasHelper: false,
+  };
+
+  it("installs root-owned recipe, SHA-256 drop-in, systemd units, and optional forced-command helper with typed <app>-<env> and allowDestroy", async () => {
+    const { plan, planHash, files } = planSwarmAutoscaleInstall(managerFacts, {
+      app: "shop",
+      environment: "prod",
+      recipeJson: RECIPE_JSON,
+      allowScaleInRemoval: true,
+      forcedCommandPublicKey: TEST_SSH_PUBKEY,
+    });
+
+    expect(planHash).toBe(swarmAutoscalePlanHash(plan));
+    expect(plan.confirmPhrase).toBe("shop-prod");
+    expect(plan.requiresAllowDestroy).toBe(true);
+    expect(files.forcedCommandKeyLine).toContain(
+      `restrict,command="${SWARM_AUTOSCALE_HELPER_PATH} shop"`,
+    );
+    expect(swarmAutoscaleKeyLine(TEST_SSH_PUBKEY, "shop")).toBe(files.forcedCommandKeyLine);
+    expect(swarmAutoscaleDisclosure("shop", "own")).toContain("/var/run/docker.sock");
+
+    const { remote, commands } = fakeRemote(() => ({ exitCode: 0, stdout: "" }));
+
+    // Refuses wrong hash
+    await expect(
+      applySwarmAutoscalePlan(remote, plan, {
+        approvedHash: "0".repeat(64),
+        confirmPhrase: "shop-prod",
+        allowDestroy: true,
+        files,
+      }),
+    ).rejects.toThrow(/plan hash/i);
+
+    // Refuses wrong confirmPhrase
+    await expect(
+      applySwarmAutoscalePlan(remote, plan, {
+        approvedHash: planHash,
+        confirmPhrase: "wrong-env",
+        allowDestroy: true,
+        files,
+      }),
+    ).rejects.toThrow(/shop-prod/);
+
+    // Refuses missing allowDestroy when allowScaleInRemoval is true
+    await expect(
+      applySwarmAutoscalePlan(remote, plan, {
+        approvedHash: planHash,
+        confirmPhrase: "shop-prod",
+        allowDestroy: false,
+        files,
+      }),
+    ).rejects.toThrow(/allowDestroy/i);
+
+    // Succeeds with valid hash + typed <app>-<env> + allowDestroy: true
+    await applySwarmAutoscalePlan(remote, plan, {
+      approvedHash: planHash,
+      confirmPhrase: "shop-prod",
+      allowDestroy: true,
+      files,
+    });
+    expect(commands).toHaveLength(1);
+    const script = commands[0] ?? "";
+    expect(script).toContain(CLUSTER_ID);
+    expect(script).toContain(DATA_NODE_ID);
+    expect(script).toContain(swarmAutoscaleRecipePath("shop"));
+    expect(script).toContain(swarmAutoscaleDropInPath("shop"));
+    expect(script).toContain(`systemctl enable --now '${swarmAutoscaleTimerName("shop")}'`);
+    expect(script).toContain("opscrew-swarm-scale:shop");
+  });
+
+  it("removes units, drop-in, recipe, and forced-command key cleanly on teardown", async () => {
+    const { plan, planHash } = planSwarmAutoscaleRemove(managerFacts, {
+      app: "shop",
+      environment: "prod",
+    });
+    expect(plan.action).toBe("remove");
+    expect(plan.requiresAllowDestroy).toBe(false);
+
+    const { remote, commands } = fakeRemote(() => ({ exitCode: 0, stdout: "" }));
+    await applySwarmAutoscalePlan(remote, plan, {
+      approvedHash: planHash,
+      confirmPhrase: "shop-prod",
+    });
+    expect(commands).toHaveLength(1);
+    const script = commands[0] ?? "";
+    expect(script).toContain(`systemctl disable --now '${swarmAutoscaleTimerName("shop")}'`);
+    expect(script).toContain(swarmAutoscaleDropInPath("shop"));
+    expect(script).toContain(swarmAutoscaleRecipePath("shop"));
+    expect(script).toContain("systemctl daemon-reload");
+  });
+
+  it("inspects Swarm manager autoscaler facts and reads live service replica counts", async () => {
+    const { remote } = fakeRemote((cmd) => {
+      if (cmd.includes("---SWARM---")) {
+        return {
+          exitCode: 0,
+          stdout: [
+            "---SWARM---",
+            `active true ${CLUSTER_ID} ${DATA_NODE_ID}`,
+            "---FILES---",
+            `RECIPE_SHA=${"a".repeat(64)}`,
+            "DROPIN=1",
+            "TIMER=1",
+            "HELPER=1",
+          ].join("\n"),
+        };
+      }
+      return {
+        exitCode: 0,
+        stdout: "opscrew-shop_app 4\nopscrew-shop_jobs 2\nopscrew-shop_status global\n",
+      };
+    });
+
+    const facts = await inspectSwarmAutoscaleHost(remote, "shop");
+    expect(facts).toEqual({
+      active: true,
+      controlAvailable: true,
+      clusterId: CLUSTER_ID,
+      nodeId: DATA_NODE_ID,
+      installedRecipeSha256: "a".repeat(64),
+      hasDropIn: true,
+      hasTimer: true,
+      hasHelper: true,
+    });
+
+    const replicas = await swarmServiceReplicas(remote, "opscrew-shop");
+    expect(replicas).toEqual({ app: 4, jobs: 2 });
+  });
+});

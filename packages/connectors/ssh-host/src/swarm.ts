@@ -946,6 +946,38 @@ echo end
   return services;
 }
 
+/**
+ * Reads the live configured replica counts of every replicated service in `stack` on the Swarm
+ * manager (read-only), keyed by the service name without `<stack>_` prefix (e.g. `{ app: 3, jobs: 2 }`).
+ * Used during `opscrew provision` to preserve autoscaled counts across `docker stack deploy` (T11322).
+ */
+export async function swarmServiceReplicas(
+  remote: RemoteExec,
+  stack: string,
+): Promise<Record<string, number>> {
+  const script = buildScript(
+    "swarm-replicas",
+    { STACK: stack },
+    `for _id in $(docker service ls --quiet --filter "label=com.docker.stack.namespace=$STACK"); do
+  docker service inspect --format '{{.Spec.Name}} {{if .Spec.Mode.Replicated}}{{.Spec.Mode.Replicated.Replicas}}{{else}}global{{end}}' "$_id"
+done`,
+  );
+  const result = await remote.run(`sh -c ${shellQuote(script)}`, { timeoutMs: INSPECT_TIMEOUT_MS });
+  if (result.timedOut || result.exitCode !== 0) return {};
+  const out: Record<string, number> = {};
+  const prefix = `${stack}_`;
+  for (const line of result.stdout.split(/\r?\n/)) {
+    const parts = line.trim().split(/\s+/);
+    if (parts.length !== 2) continue;
+    const [fullName, countStr] = parts;
+    if (!fullName?.startsWith(prefix) || !countStr || !/^\d+$/.test(countStr)) {
+      continue;
+    }
+    out[fullName.slice(prefix.length)] = Number(countStr);
+  }
+  return out;
+}
+
 /** The last `tail` lines one task wrote, strictly read-only: not those of the service's other tasks. */
 export async function swarmTaskLogs(
   remote: RemoteExec,
