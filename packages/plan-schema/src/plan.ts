@@ -38,6 +38,8 @@ import {
 import {
   AutoscalePolicySchema,
   CrashLoopRollbackPolicySchema,
+  SwarmAutoscalePolicySchema,
+  swarmAutoscaleIssues,
   WorkerAutoscalePolicySchema,
   workerAutoscaleIssues,
 } from "./controller-policies";
@@ -199,6 +201,12 @@ export const ScalingSchema = z.strictObject({
    * within its own counts, cooldown and `monthlyShare`, and all within the environment's cap.
    */
   workerAutoscale: WorkerAutoscalePolicySchema.optional(),
+  /**
+   * Bounded autoscaling controller policy on Docker Swarm targets (Feature 113, ADR 0042 Swarm
+   * amendment). Scales `deploy.replicas` on `app` and/or named `processes.workers` services within
+   * `minCopies..maxCopies` on an existing Swarm (`billing: "kept"`).
+   */
+  swarmAutoscale: SwarmAutoscalePolicySchema.optional(),
   /**
    * Where the copies of a policy with `poolMode: "on-demand"` get their servers (feature 100):
    * provider, location, server types with their approved prices, and places on the network.
@@ -3936,11 +3944,38 @@ const DeployPlanObjectSchema = DeployPlanFieldsSchema.superRefine((plan, ctx) =>
   checkCloudflareEdgeNames(plan, ctx);
   checkComponents(plan, ctx);
   checkPlacement(plan, ctx);
-  if (plan.scaling?.workerAutoscale !== undefined) {
+  const onSwarmTarget = "swarm" in plan.target && plan.target.swarm === true;
+  if (onSwarmTarget) {
+    if (plan.scaling?.autoscale !== undefined) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["scaling", "autoscale"],
+        message:
+          "is for Compose server targets, not a Docker Swarm; use scaling.swarmAutoscale instead",
+      });
+    }
+    if (plan.scaling?.workerAutoscale !== undefined) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["scaling", "workerAutoscale"],
+        message:
+          "is for Compose server targets, not a Docker Swarm; use scaling.swarmAutoscale.workers instead",
+      });
+    }
+  } else if (plan.scaling?.workerAutoscale !== undefined) {
     for (const { path, message } of workerAutoscaleIssues(plan.scaling.workerAutoscale, plan)) {
       ctx.addIssue({
         code: "custom",
         path: ["scaling", "workerAutoscale", ...path],
+        message,
+      });
+    }
+  }
+  if (plan.scaling?.swarmAutoscale !== undefined) {
+    for (const { path, message } of swarmAutoscaleIssues(plan.scaling.swarmAutoscale, plan)) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["scaling", "swarmAutoscale", ...path],
         message,
       });
     }

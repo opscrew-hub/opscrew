@@ -8,6 +8,7 @@
 import {
   AutoscalePolicySchema,
   CrashLoopRollbackPolicySchema,
+  SwarmAutoscalePolicySchema,
   WorkerAutoscalePolicySchema,
 } from "@opscrew/plan-schema";
 import { z } from "zod";
@@ -26,6 +27,7 @@ import {
   type CrashLoopReleaseSources,
   evaluateCrashLoopRollback,
 } from "./crash-loop";
+import { evaluateSwarmAutoscaleDecision, type SwarmServiceDecision } from "./swarm-autoscale";
 import { evaluateWorkersRun, type WorkerDecision } from "./workers";
 
 const CrashLoopRequestSchema = z.strictObject({
@@ -66,13 +68,28 @@ const AutoscaleRequestSchema = z
     message: "a web policy or a workers section is required",
   });
 
+const SwarmAutoscaleRequestSchema = z.strictObject({
+  controller: z.literal("swarm-autoscale"),
+  policy: SwarmAutoscalePolicySchema,
+  state: z.unknown(),
+  observations: z.unknown(),
+  pricing: z.unknown(),
+  nowMs: z.number(),
+  lease: z.unknown().optional(),
+});
+
 export const ControllerDecisionRequestSchema = z.discriminatedUnion("controller", [
   CrashLoopRequestSchema,
   AutoscaleRequestSchema,
+  SwarmAutoscaleRequestSchema,
 ]);
 
 export type ControllerDecisionRequest = z.input<typeof ControllerDecisionRequestSchema>;
-export type ControllerDecision = CrashLoopDecision | AutoscaleDecision | WorkerDecision;
+export type ControllerDecision =
+  | CrashLoopDecision
+  | AutoscaleDecision
+  | WorkerDecision
+  | SwarmServiceDecision;
 
 export type ControllerDecisionResult =
   | {
@@ -105,6 +122,20 @@ export function evaluateControllerDecision(input: unknown): ControllerDecisionRe
       req.nowMs,
     );
     return { ok: true, decision };
+  }
+  if (req.controller === "swarm-autoscale") {
+    const lease = req.lease as AutoscaleLease | undefined;
+    return {
+      ok: true,
+      ...evaluateSwarmAutoscaleDecision(
+        req.policy,
+        req.state,
+        req.observations,
+        req.pricing,
+        req.nowMs,
+        lease,
+      ),
+    };
   }
   const lease = req.lease as AutoscaleLease | undefined;
   const web =

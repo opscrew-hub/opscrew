@@ -741,7 +741,13 @@ export function checkPlacement(plan: PlacementFields, ctx: z.RefinementCtx): voi
   }
 
   if (plan.scaling !== undefined) {
-    if (nonVps) {
+    const onSwarm = "swarm" in plan.target && plan.target.swarm === true;
+    const scalingObj = plan.scaling as Record<string, unknown>;
+    const swarmAutoscaleOnly =
+      onSwarm &&
+      scalingObj.swarmAutoscale !== undefined &&
+      Object.entries(scalingObj).every(([k, v]) => k === "swarmAutoscale" || v === undefined);
+    if (nonVps && !swarmAutoscaleOnly) {
       issue(
         ["scaling"],
         `is refused with ${nonVpsTarget}: scaling across servers runs on ${vpsChoice}; remove scaling, or choose such a target`,

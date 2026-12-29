@@ -430,10 +430,19 @@ export function checkPublicPorts(plan: PublicPortsPlanFields, ctx: z.RefinementC
     );
   }
   if (plan.scaling !== undefined) {
-    issue(
-      ["scaling"],
-      "is refused when app.publicPorts is set: scaling and canary rollouts run multiple copies on the same host ports; remove scaling, or remove app.publicPorts",
-    );
+    // On Swarm, scaling.swarmAutoscale checks mode: host ports itself (mode: ingress is allowed).
+    const swarmAutoscaleOnly =
+      onSwarm &&
+      typeof plan.scaling === "object" &&
+      plan.scaling !== null &&
+      "swarmAutoscale" in plan.scaling &&
+      Object.keys(plan.scaling).every((k) => k === "swarmAutoscale");
+    if (!swarmAutoscaleOnly) {
+      issue(
+        ["scaling"],
+        "is refused when app.publicPorts is set: scaling and canary rollouts run multiple copies on the same host ports; remove scaling, or remove app.publicPorts",
+      );
+    }
   }
   if (plan.environment?.previews !== undefined) {
     issue(
