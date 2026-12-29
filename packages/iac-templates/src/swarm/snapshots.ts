@@ -74,6 +74,11 @@ export interface SwarmScaleRecordData {
    * may clear it).
    */
   status?: "scaled" | "partial-restore";
+  /**
+   * Volume/part names left partially modified after a failed restore (S1). Services stay at `0`
+   * until EVERY listed volume has been restored cleanly.
+   */
+  partialVolumes?: string[];
   services: Record<string, number>;
 }
 
@@ -89,6 +94,12 @@ export function formatSwarmScaleRecord(record: SwarmScaleRecordData): string {
   if (entries.length === 0) {
     throw new OpsCrewError("INVALID_INPUT", "Swarm scale record must list at least one service.");
   }
+  const partials = [...new Set(record.partialVolumes ?? [])].sort();
+  for (const vol of partials) {
+    if (!SCALE_SERVICE_RE.test(vol)) {
+      throw new OpsCrewError("INVALID_INPUT", `Invalid Swarm partial volume name "${vol}".`);
+    }
+  }
   const lines = [
     "# version=1",
     `# stack=${record.stack}`,
@@ -96,6 +107,7 @@ export function formatSwarmScaleRecord(record: SwarmScaleRecordData): string {
     `# node=${record.dataNodeId}`,
     `# reason=${record.reason}`,
     ...(record.status === "partial-restore" ? ["# status=partial-restore"] : []),
+    ...(partials.length > 0 ? [`# partial-volumes=${partials.join(",")}`] : []),
     `# recorded=${record.recordedAt}`,
   ];
   for (const [service, replicas] of entries) {
@@ -194,6 +206,22 @@ export function parseSwarmScaleRecord(
       `Swarm scale record has invalid status "${rawStatus}".`,
     );
   }
+  const rawPartials = meta["partial-volumes"];
+  let partialVolumes: string[] | undefined;
+  if (rawPartials !== undefined && rawPartials !== "") {
+    partialVolumes = rawPartials
+      .split(",")
+      .map((s) => s.trim())
+      .filter((s) => s !== "");
+    for (const vol of partialVolumes) {
+      if (!SCALE_SERVICE_RE.test(vol)) {
+        throw new OpsCrewError(
+          "PHASE_PRECONDITION",
+          `Swarm scale record has invalid partial volume "${vol}".`,
+        );
+      }
+    }
+  }
   return {
     version: 1,
     stack,
@@ -202,6 +230,7 @@ export function parseSwarmScaleRecord(
     recordedAt: meta.recorded ?? fallback?.recordedAt ?? new Date(0).toISOString(),
     reason: rawReason,
     ...(rawStatus === undefined ? {} : { status: rawStatus }),
+    ...(partialVolumes !== undefined && partialVolumes.length > 0 ? { partialVolumes } : {}),
     services,
   };
 }
@@ -359,13 +388,14 @@ function ephemeralLocalDrillCommand(part: SnapshotPart): string | undefined {
   switch (part.kind) {
     case "postgres":
       return [
+        'count=""',
         "rm -rf /scratch/pgdata && mkdir -p /scratch/pgdata && chown -R postgres:postgres /scratch/pgdata",
         "su -s /bin/sh postgres -c \"initdb -D /scratch/pgdata --auth=trust >/dev/null && pg_ctl -D /scratch/pgdata -o '-c listen_addresses=127.0.0.1 -k /tmp' -w start >/dev/null\"",
         'su -s /bin/sh postgres -c "createuser -h 127.0.0.1 -s app >/dev/null 2>&1 || true; createdb -h 127.0.0.1 -O app app >/dev/null"',
         'pg_restore -h 127.0.0.1 -U app -d app --no-owner --single-transaction "$dump" >/dev/null',
         "count=\"$(psql -X -q -At -h 127.0.0.1 -U app -d app -c \"SELECT COUNT(*) FROM information_schema.tables WHERE table_schema NOT IN ('pg_catalog', 'information_schema')\")\"",
-        'su -s /bin/sh postgres -c "pg_ctl -D /scratch/pgdata -m fast stop >/dev/null" || true',
-        '[ -n "$count" ]',
+        '{ su -s /bin/sh postgres -c "pg_ctl -D /scratch/pgdata -m fast stop >/dev/null" || true; }',
+        'case "$count" in ""|*[!0-9]*) false ;; *) [ "$count" -gt 0 ] ;; esac',
       ].join(" && ");
     case "mysql":
     case "mariadb": {
@@ -373,25 +403,27 @@ function ephemeralLocalDrillCommand(part: SnapshotPart): string | undefined {
       const client = part.kind === "mysql" ? "mysql" : "mariadb";
       const admin = part.kind === "mysql" ? "mysqladmin" : "mariadb-admin";
       return [
+        'count=""',
         "rm -rf /scratch/db && mkdir -p /scratch/db && chown -R mysql:mysql /scratch/db",
-        `${daemon} --initialize-insecure --datadir=/scratch/db --user=mysql >/dev/null 2>&1 || mariadb-install-db --datadir=/scratch/db --user=mysql >/dev/null 2>&1`,
+        `{ ${daemon} --initialize-insecure --datadir=/scratch/db --user=mysql >/dev/null 2>&1 || mariadb-install-db --datadir=/scratch/db --user=mysql >/dev/null 2>&1; }`,
         `${daemon} --datadir=/scratch/db --user=mysql --bind-address=127.0.0.1 --socket=/tmp/drill.sock --skip-networking=0 >/dev/null 2>&1 & _pid=$!`,
         `tries=0; until ${admin} --socket=/tmp/drill.sock -u root ping >/dev/null 2>&1; do tries=$((tries+1)); [ "$tries" -lt 40 ] || { kill "$_pid" 2>/dev/null || true; exit 1; }; sleep 1; done`,
         `${client} --socket=/tmp/drill.sock -u root -e "CREATE DATABASE app" && ${client} --socket=/tmp/drill.sock -u root app < "$dump"`,
         `count="$(${client} --socket=/tmp/drill.sock -u root -N -B -e "SELECT COUNT(*) FROM information_schema.tables WHERE table_schema = 'app'")"`,
-        'kill "$_pid" 2>/dev/null || true; wait "$_pid" 2>/dev/null || true',
-        '[ -n "$count" ]',
+        '{ kill "$_pid" 2>/dev/null || true; wait "$_pid" 2>/dev/null || true; }',
+        'case "$count" in ""|*[!0-9]*) false ;; *) [ "$count" -gt 0 ] ;; esac',
       ].join(" && ");
     }
     case "mongodb":
       return [
+        'count=""',
         "rm -rf /scratch/mongo && mkdir -p /scratch/mongo",
         "mongod --dbpath /scratch/mongo --bind_ip 127.0.0.1 --port 27017 --logpath /tmp/mongod.log >/dev/null 2>&1 & _pid=$!",
         'tries=0; until mongosh --quiet --eval "db.runCommand({ ping: 1 }).ok" >/dev/null 2>&1; do tries=$((tries+1)); [ "$tries" -lt 40 ] || { kill "$_pid" 2>/dev/null || true; exit 1; }; sleep 1; done',
         'mongorestore --host 127.0.0.1 --nsInclude="app.*" --archive="$dump" --gzip >/dev/null',
         'count="$(mongosh --quiet --eval \'print(db.getSiblingDB("app").getCollectionNames().length)\')"',
-        'kill "$_pid" 2>/dev/null || true; wait "$_pid" 2>/dev/null || true',
-        '[ -n "$count" ]',
+        '{ kill "$_pid" 2>/dev/null || true; wait "$_pid" 2>/dev/null || true; }',
+        'case "$count" in ""|*[!0-9]*) false ;; *) [ "$count" -gt 0 ] ;; esac',
       ].join(" && ");
     default:
       return undefined;
@@ -898,7 +930,7 @@ export function renderOwnSwarmSnapshotUnits(
           `  fi`,
           `  if [ "$_drill_ok" = "1" ]; then`,
           `    _cnt="$(docker exec "$_c" sh -c ${shellQuote(countCmd)} 2>/dev/null || true)"`,
-          `    [ -n "$_cnt" ] || _drill_ok=0`,
+          `    case "$_cnt" in ""|*[!0-9]*) _drill_ok=0 ;; *) [ "$_cnt" -gt 0 ] || _drill_ok=0 ;; esac`,
           `  fi`,
           `  docker rm -f "$_c" >/dev/null 2>&1 || true`,
           "else",

@@ -147,16 +147,18 @@ export async function destroyOwnSwarm(
   /**
    * Removes Own Swarm snapshot & drill systemd timers/units/scripts whenever they exist on the
    * manager (or are enabled in the plan), even if `snapshots.schedule` was already removed from
-   * `plan.yaml` (B1, R3).
+   * `plan.yaml` or the stack is already absent (B1, R3, S3).
    */
-  const removeSnapshotSchedule = async (): Promise<ResourceChange[]> => {
+  const removeSnapshotSchedule = async (
+    askApproval: boolean,
+  ): Promise<{ removed: ResourceChange[]; approval?: ApprovalRecord }> => {
     const existingSchedule = await inspectOwnSwarmSnapshotSchedule(session.remote, plan.app.name);
     const shouldRemove =
       existingSchedule.hasSnapshot ||
       existingSchedule.hasDrill ||
       snapshotScheduleOf(plan) !== undefined ||
       plan.snapshots?.drills?.schedule !== undefined;
-    if (!shouldRemove) return [];
+    if (!shouldRemove) return { removed: [] };
     const schedulePlan = planSwarmSnapshotSchedule({
       action: "remove",
       app: plan.app.name,
@@ -172,6 +174,27 @@ export async function destroyOwnSwarm(
       },
     });
     const scheduleHash = swarmSnapshotScheduleHash(schedulePlan);
+    let approval: ApprovalRecord | undefined;
+    if (askApproval) {
+      const schedDecision = await deps.approvals.request({
+        kind: "host-apply",
+        planHash: scheduleHash,
+        title: `Remove Swarm snapshot & drill systemd timers for "${stackName}"`,
+        details: [
+          `Snapshot timer: ${schedulePlan.timerName}`,
+          `Restore drill timer: opscrew-swarm-drill-${plan.app.name}.timer`,
+        ].join("\n"),
+        allowDestroy: true,
+        confirmPhrase: stackName,
+      });
+      if (!schedDecision.approved) {
+        throw new OpsCrewError(
+          "DESTROY_NOT_APPROVED",
+          `Removing Swarm snapshot & drill systemd timers for "${stackName}" was not approved with typed confirmation "${stackName}". Nothing was changed.`,
+        );
+      }
+      approval = schedDecision;
+    }
     await applySwarmSnapshotSchedule(session.remote, schedulePlan, {
       approvedHash: scheduleHash,
       allowDestroy: true,
@@ -184,22 +207,25 @@ export async function destroyOwnSwarm(
       target: "own server",
       decision: "allow",
     });
-    return [
-      {
-        address: `systemd_timer.opscrew-swarm-snapshot-${plan.app.name}`,
-        action: "delete",
-        type: "systemd_timer",
-        name: `opscrew-swarm-snapshot-${plan.app.name}`,
-        provider: "own",
-      },
-      {
-        address: `systemd_timer.opscrew-swarm-drill-${plan.app.name}`,
-        action: "delete",
-        type: "systemd_timer",
-        name: `opscrew-swarm-drill-${plan.app.name}`,
-        provider: "own",
-      },
-    ];
+    return {
+      removed: [
+        {
+          address: `systemd_timer.opscrew-swarm-snapshot-${plan.app.name}`,
+          action: "delete",
+          type: "systemd_timer",
+          name: `opscrew-swarm-snapshot-${plan.app.name}`,
+          provider: "own",
+        },
+        {
+          address: `systemd_timer.opscrew-swarm-drill-${plan.app.name}`,
+          action: "delete",
+          type: "systemd_timer",
+          name: `opscrew-swarm-drill-${plan.app.name}`,
+          provider: "own",
+        },
+      ],
+      ...(approval === undefined ? {} : { approval }),
+    };
   };
 
   const pin = await readOwnSwarmPin(deps.paths);
@@ -245,6 +271,8 @@ export async function destroyOwnSwarm(
       forgetAddress: false,
     });
   if (existing === undefined) {
+    // S3: even when the Swarm stack is already gone, clean up any remaining snapshot/drill timers.
+    const scheduleResult = await removeSnapshotSchedule(true);
     try {
       if (bucket !== undefined) {
         bucketDeleted = await deleteBucket(bucket, {
@@ -256,6 +284,7 @@ export async function destroyOwnSwarm(
     }
     const cf = await destroyOwnSwarmCloudflareAccess(deps, plan, options);
     const approvals = [
+      ...(scheduleResult.approval === undefined ? [] : [scheduleResult.approval]),
       ...cf.approvals,
       ...(bucketDeleted === undefined ? [] : [bucketDeleted.approval]),
     ];
@@ -277,6 +306,7 @@ export async function destroyOwnSwarm(
               },
             ]
           : []),
+        ...scheduleResult.removed,
         ...(bucketDeleted !== undefined && bucket !== undefined ? bucket.summary.changes : []),
         ...cf.destroyed,
       ],
@@ -341,7 +371,7 @@ export async function destroyOwnSwarm(
       target: "own server",
       decision: "allow",
     });
-    scheduleRemoved.push(...(await removeSnapshotSchedule()));
+    scheduleRemoved.push(...(await removeSnapshotSchedule(false)).removed);
 
     if (bucket !== undefined && bucket.bucket.provider !== "r2") {
       bucketDeleted = await deleteBucket(bucket, {

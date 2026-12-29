@@ -1,5 +1,6 @@
 import type { CommandResult, RemoteExec } from "@opscrew/contracts";
 import { describe, expect, it } from "vitest";
+import { requireSwarmTurn } from "./swarm";
 import {
   acquireSwarmSnapshotHold,
   applySwarmSnapshotSchedule,
@@ -282,10 +283,14 @@ describe("Own Swarm snapshots SSH connector (T11309, FR-11309..11311)", () => {
       dataNodeId: NODE,
       recordedAt: "2026-12-28T12:00:00.000Z",
       reason: "restore",
+      partialVolumes: ["sqlite", "files"],
       services: { app: 2 },
     });
     expect(onDisk).toContain("# status=partial-restore\n");
-    expect((await readSwarmScaleRecord(remote, "shop"))?.status).toBe("partial-restore");
+    expect(onDisk).toContain("# partial-volumes=files,sqlite\n");
+    const parsed = await readSwarmScaleRecord(remote, "shop");
+    expect(parsed?.status).toBe("partial-restore");
+    expect(parsed?.partialVolumes).toEqual(["files", "sqlite"]);
 
     expect(await inspectOwnSwarmSnapshotSchedule(remote, "shop")).toEqual({
       hasSnapshot: true,
@@ -374,5 +379,54 @@ describe("Own Swarm snapshots SSH connector (T11309, FR-11309..11311)", () => {
       "systemctl disable --now 'opscrew-swarm-snapshot-shop.timer'",
     );
     expect(calls.at(-1)?.cmd).toContain("systemctl disable --now 'opscrew-swarm-drill-shop.timer'");
+  });
+
+  it("reports snapshot and partial-restore holds accurately in requireSwarmTurn instead of blaming credential rotation (S4)", async () => {
+    const turn = { run: 1, started: false, again: "opscrew provision" };
+
+    // 1. Partial restore hold -> names the partial volumes and points to `opscrew restore <id>` (never rotation / deleting .held).
+    const { remote: partialRemote } = fakeRemote(() => ({
+      exitCode: 7,
+      stderr:
+        "__OPSCREW_HELD_BY__=opscrew-swarm-scale-shop\n__OPSCREW_PARTIAL_RESTORE__=files,sqlite\n",
+    }));
+    await expect(requireSwarmTurn(partialRemote, "opscrew-shop", turn)).rejects.toSatisfy(
+      (err: unknown) => {
+        const msg = err instanceof Error ? err.message : "";
+        const hint = (err as { hint?: string }).hint ?? "";
+        return (
+          msg.includes("files,sqlite") &&
+          hint.includes("opscrew restore <id>") &&
+          !msg.toLowerCase().includes("rotation") &&
+          !hint.includes("delete")
+        );
+      },
+    );
+
+    // 2. Active snapshot/restore hold -> reports snapshot/restore (never rotation / deleting .held).
+    const { remote: snapRemote } = fakeRemote(() => ({
+      exitCode: 7,
+      stderr: "__OPSCREW_HELD_BY__=scheduled-snapshot\n",
+    }));
+    await expect(requireSwarmTurn(snapRemote, "opscrew-shop", turn)).rejects.toSatisfy(
+      (err: unknown) => {
+        const msg = err instanceof Error ? err.message : "";
+        const hint = (err as { hint?: string }).hint ?? "";
+        return (
+          msg.includes("snapshot or restore") &&
+          !msg.toLowerCase().includes("rotation") &&
+          !hint.includes("delete")
+        );
+      },
+    );
+
+    // 3. Real credential rotation hold -> keeps the credential rotation message.
+    const { remote: rotRemote } = fakeRemote(() => ({
+      exitCode: 7,
+      stderr: "__OPSCREW_HELD_BY__=rotation-abc\n",
+    }));
+    await expect(requireSwarmTurn(rotRemote, "opscrew-shop", turn)).rejects.toThrow(
+      /credential rotation/i,
+    );
   });
 });

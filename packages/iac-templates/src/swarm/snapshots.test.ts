@@ -161,20 +161,21 @@ describe("Swarm snapshots, schedules, and drills templates (T11309, FR-11309..11
     });
     expect(portainerSwarmScheduleRefusal(withFiles)?.problem).toContain("storage.files");
 
-    const withStoppedVol = portainerSwarmPostgres({
-      storage: { volumes: [{ name: "media", dir: "media", snapshot: "stopped" }] },
-      snapshots: { schedule: { every: "daily" } },
-    });
+    const withStoppedVol = {
+      ...portainerSwarmPostgres(),
+      storage: { volumes: [{ name: "media", dir: "media", snapshot: "stopped" as const }] },
+      snapshots: { schedule: { every: "daily" as const } },
+    };
     expect(portainerSwarmScheduleRefusal(withStoppedVol)?.problem).toContain("media");
 
     const basePortainer = portainerSwarmPostgres();
-    const withSnapshotStop = DeployPlanSchema.parse({
+    const withSnapshotStop = {
       ...basePortainer,
       services: [
         ...basePortainer.services,
         {
           name: "mq",
-          kind: "rabbitmq",
+          kind: "rabbitmq" as const,
           version: "4",
           memoryMb: 256,
           enabled: true,
@@ -184,8 +185,8 @@ describe("Swarm snapshots, schedules, and drills templates (T11309, FR-11309..11
         },
       ],
       deploy: { ...basePortainer.deploy, snapshotStop: ["mq"] },
-      snapshots: { schedule: { every: "daily" } },
-    });
+      snapshots: { schedule: { every: "daily" as const } },
+    };
     expect(portainerSwarmScheduleRefusal(withSnapshotStop)?.problem).toContain(
       "deploy.snapshotStop",
     );
@@ -445,7 +446,99 @@ describe("Swarm snapshots, schedules, and drills templates (T11309, FR-11309..11
     expect(swarmOnlineExecCountCommand(pgSeparatePart)).toContain("search_path=pg_catalog");
   });
 
-  it("round-trips the single canonical .swarm-scale format including # status=partial-restore (B3, R1)", () => {
+  it("fails scheduled drills on 0, empty, or non-numeric table/collection count on both Own Swarm and Portainer Swarm (S2)", () => {
+    const sh = posixSh();
+    const pathSep = process.platform === "win32" ? ";" : ":";
+    const baseEnv = {
+      ...process.env,
+      PATH: `${process.platform === "win32" ? "C:\\Program Files\\Git\\usr\\bin;" : ""}${process.env.PATH ?? ""}`,
+    };
+
+    // 1. Own Swarm swarm-drill.sh: count outputs "0", "", and "ERR" MUST ALL exit non-zero and log `scheduled failed`.
+    const ownPlan = ownSwarmPostgres({
+      snapshots: { schedule: { every: "daily", keep: 3 }, drills: { schedule: "weekly" } },
+    });
+    const units = renderOwnSwarmSnapshotUnits(ownPlan, { clusterId: CLUSTER, dataNodeId: NODE });
+    for (const badCount of ["0", "", "ERR"]) {
+      const dir = mkdtempSync(join(tmpdir(), "opscrew-s2-own-"));
+      tempDirs.push(dir);
+      const appDir = join(dir, "app");
+      const snapDir = join(appDir, ".snapshots", "20261228T120000Z");
+      const binDir = join(dir, "bin");
+      mkdirSync(snapDir, { recursive: true });
+      mkdirSync(binDir, { recursive: true });
+      writeFileSync(join(snapDir, "about.json"), '{"id":"20261228T120000Z"}\n');
+      writeFileSync(join(snapDir, "db.dump"), "dummy\n");
+      const stubDocker = [
+        "#!/bin/sh",
+        'case "$1" in',
+        `  info) echo "active true ${CLUSTER} ${NODE}" ;;`,
+        "  exec)",
+        '    case "$*" in',
+        `      *information_schema.tables*) printf '%s\\n' ${JSON.stringify(badCount)} ;;`,
+        "      *) exit 0 ;;",
+        "    esac",
+        "    ;;",
+        "  *) exit 0 ;;",
+        "esac",
+        "",
+      ].join("\n");
+      const dockerPath = join(binDir, "docker");
+      writeFileSync(dockerPath, stubDocker);
+      chmodSync(dockerPath, 0o755);
+      const drillPath = join(dir, "swarm-drill.sh");
+      writeFileSync(
+        drillPath,
+        (units.drill?.script ?? "").replaceAll("/srv/apps/shop", toPosixPath(appDir)),
+      );
+      let failed = false;
+      try {
+        execFileSync(sh, [toPosixPath(drillPath)], {
+          env: { ...baseEnv, PATH: `${binDir}${pathSep}${baseEnv.PATH}` },
+          stdio: "pipe",
+          timeout: 15_000,
+        });
+      } catch {
+        failed = true;
+      }
+      expect(failed, `Own Swarm drill with count=${JSON.stringify(badCount)}`).toBe(true);
+      const log = readFileSync(join(appDir, ".snapshots", "drills.log"), "utf8");
+      expect(log, `Own Swarm drills.log with count=${JSON.stringify(badCount)}`).toContain(
+        "scheduled failed",
+      );
+      expect(log).not.toContain("scheduled healthy");
+    }
+
+    // 2. Portainer Swarm drill-<part> count check: verify the exact rendered guard rejects "0", "", "ERR" and accepts "5".
+    const portainerRendered = renderPortainerSwarmScheduleStack(
+      portainerSwarmPostgres({
+        snapshots: { schedule: { every: "daily", keep: 3 }, drills: { schedule: "weekly" } },
+      }),
+      { dataNodeId: NODE },
+    );
+    const guardSnippet = 'case "$count" in ""|*[!0-9]*) false ;; *) [ "$count" -gt 0 ] ;; esac';
+    expect(portainerRendered.compose).toContain(guardSnippet.replaceAll("$", () => "$$"));
+    for (const badCount of ["0", "", "ERR"]) {
+      let failed = false;
+      try {
+        execFileSync(sh, ["-c", `count=${JSON.stringify(badCount)}; ${guardSnippet}`], {
+          env: baseEnv,
+          stdio: "pipe",
+          timeout: 10_000,
+        });
+      } catch {
+        failed = true;
+      }
+      expect(failed, `Portainer drill guard with count=${JSON.stringify(badCount)}`).toBe(true);
+    }
+    execFileSync(sh, ["-c", `count="5"; ${guardSnippet}`], {
+      env: baseEnv,
+      stdio: "pipe",
+      timeout: 10_000,
+    });
+  });
+
+  it("round-trips the single canonical .swarm-scale format including # status=partial-restore and # partial-volumes (B3, R1, S1)", () => {
     const formatted = formatSwarmScaleRecord({
       version: 1,
       stack: "opscrew-shop",
@@ -454,10 +547,12 @@ describe("Swarm snapshots, schedules, and drills templates (T11309, FR-11309..11
       recordedAt: "2026-12-28T12:00:00.000Z",
       reason: "restore",
       status: "partial-restore",
+      partialVolumes: ["sqlite", "files"],
       services: { worker: 2, app: 3 },
     });
     expect(formatted).toContain("# version=1\n# stack=opscrew-shop\n");
     expect(formatted).toContain("# status=partial-restore\n");
+    expect(formatted).toContain("# partial-volumes=files,sqlite\n");
     expect(formatted).toContain("app=3\nworker=2\n");
     expect(parseSwarmScaleRecord(formatted)).toEqual({
       version: 1,
@@ -467,6 +562,7 @@ describe("Swarm snapshots, schedules, and drills templates (T11309, FR-11309..11
       recordedAt: "2026-12-28T12:00:00.000Z",
       reason: "restore",
       status: "partial-restore",
+      partialVolumes: ["files", "sqlite"],
       services: { app: 3, worker: 2 },
     });
     expect(() => parseSwarmScaleRecord("# only comments\n")).toThrow(/lists no services/i);

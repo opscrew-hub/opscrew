@@ -94,7 +94,7 @@ export function refusePortainerSwarmManualSnapshot(
     "PHASE_PRECONDITION",
     `Manual \`opscrew ${what === "take a snapshot" ? "snapshot" : what === "restore a snapshot" ? "restore" : "restore --drill"}${flags}\` is not supported on a Portainer Swarm: Portainer's Docker proxy cannot pin one-off containers to the data node, attach them to the non-attachable internal overlay network, or lock out webhook deploys while services are scaled to 0. ${NOTHING_CHANGED}`,
     {
-      hint: "For online database and cache backups (and scheduled restore drills) on Portainer Swarm, enable scheduled snapshots with `opscrew snapshot schedule on` and `opscrew provision`. For manual snapshots, restores, and drills on a Docker Swarm, deploy to your own Docker Swarm over SSH (`target.provider: own, swarm: true`).",
+      hint: "For online database and cache backups (and scheduled restore drills) on Portainer Swarm, enable scheduled snapshots with `opscrew snapshot schedule on` and `opscrew provision`. To restore a scheduled dump on Portainer Swarm by hand, follow https://docs.opscrew.dev/docker-swarm/#restoring-a-scheduled-dump-on-a-portainer-swarm. For manual snapshots, restores, and drills on a Docker Swarm, deploy to your own Docker Swarm over SSH (`target.provider: own, swarm: true`).",
     },
   );
 }
@@ -206,6 +206,14 @@ export interface RunSwarmScaledInput {
   dataNodeId: string;
   reason: "snapshot" | "restore";
   services: readonly string[];
+  /** Volume/part name being restored or snapshotted (recorded in `# partial-volumes` on failure, S1). */
+  volumeName?: string;
+  /**
+   * Set when this volume is one step of a multi-part restore whose overall selection includes at
+   * least one of the currently partial volumes (so earlier non-partial parts do not abort the
+   * multi-part restore before it reaches the partial volume, while still keeping services at 0).
+   */
+  allowUnrelatedPartial?: boolean;
   now?: () => string;
   /** Optional hook invoked after each step (used by crash-recovery tests). */
   onStep?: (step: SwarmScaleStep) => void | Promise<void>;
@@ -233,9 +241,13 @@ export async function resumeSwarmScale(
     return undefined;
   }
   if (existing.status === "partial-restore") {
+    const partialList =
+      existing.partialVolumes !== undefined && existing.partialVolumes.length > 0
+        ? ` (${listText(existing.partialVolumes)})`
+        : "";
     throw new OpsCrewError(
       "PHASE_PRECONDITION",
-      `A previous Swarm restore of ${existing.stack} stopped after modifying a volume, so OpsCrew keeps its services scaled to 0 instead of starting half-restored data.`,
+      `A previous Swarm restore of ${existing.stack} stopped after modifying a volume${partialList}, so OpsCrew keeps its services scaled to 0 instead of starting half-restored data.`,
       {
         hint: "Run `opscrew restore <id>` with a known-good snapshot to finish restoring and bring the services back up.",
       },
@@ -285,13 +297,31 @@ export async function runSwarmScaledOperation<T>(
     const existing = await transport.readRecord();
     if (existing !== undefined) {
       if (existing.status === "partial-restore") {
+        const existingPartials = existing.partialVolumes ?? [];
+        const partialLabel = existingPartials.length > 0 ? ` (${listText(existingPartials)})` : "";
         if (input.reason !== "restore") {
           keepHoldOnSetupError = true;
           throw new OpsCrewError(
             "PHASE_PRECONDITION",
-            `A previous Swarm restore of ${existing.stack} stopped after modifying a volume, so OpsCrew keeps its services scaled to 0 and refuses to run a snapshot on half-restored data.`,
+            `A previous Swarm restore of ${existing.stack} stopped after modifying a volume${partialLabel}, so OpsCrew keeps its services scaled to 0 and refuses to run a snapshot on half-restored data.`,
             {
               hint: "Run `opscrew restore <id>` with a known-good snapshot to finish restoring and bring the services back up.",
+            },
+          );
+        }
+        // S1: refuse restoring an unrelated volume while partial volume(s) remain un-restored.
+        if (
+          existingPartials.length > 0 &&
+          input.volumeName !== undefined &&
+          !existingPartials.includes(input.volumeName) &&
+          input.allowUnrelatedPartial !== true
+        ) {
+          keepHoldOnSetupError = true;
+          throw new OpsCrewError(
+            "PHASE_PRECONDITION",
+            `Volume${existingPartials.length === 1 ? "" : "s"} ${listText(existingPartials)} of ${existing.stack} ${existingPartials.length === 1 ? "is" : "are"} left partially restored, so OpsCrew refuses to restore "${input.volumeName}" alone while ${existingPartials.length === 1 ? "it stays" : "they stay"} incomplete. Nothing was changed.`,
+            {
+              hint: `Restore ${listText(existingPartials)} first with \`opscrew restore <id> --only ${existingPartials[0]}\` (or run a full \`opscrew restore <id>\`).`,
             },
           );
         }
@@ -360,10 +390,34 @@ export async function runSwarmScaledOperation<T>(
     }
     result = await operation();
     await input.onStep?.("after-operation");
+    // S1: when completing a partial restore, remove ONLY this volume from `partialVolumes`.
+    // Keep services scaled to 0 until EVERY partial volume has been restored cleanly!
+    if (continuingPartialRestore) {
+      const remainingPartials =
+        input.volumeName === undefined
+          ? []
+          : (record.partialVolumes ?? []).filter((v) => v !== input.volumeName);
+      if (remainingPartials.length > 0) {
+        keepScaledDown = true;
+        await transport.markPartialRestore?.({
+          ...record,
+          status: "partial-restore",
+          partialVolumes: remainingPartials,
+        });
+      }
+    }
   } catch (error) {
     if (error instanceof SwarmVolumePartialRestoreError || continuingPartialRestore) {
       keepScaledDown = true;
-      await transport.markPartialRestore?.({ ...record, status: "partial-restore" });
+      const nextPartials =
+        error instanceof SwarmVolumePartialRestoreError && input.volumeName !== undefined
+          ? [...new Set([...(record.partialVolumes ?? []), input.volumeName])].sort()
+          : [...(record.partialVolumes ?? [])].sort();
+      await transport.markPartialRestore?.({
+        ...record,
+        status: "partial-restore",
+        ...(nextPartials.length > 0 ? { partialVolumes: nextPartials } : {}),
+      });
     }
     throw error;
   } finally {
@@ -423,6 +477,9 @@ export async function runOwnSwarmVolumeOperation(
     dataNodeId: string;
     services: readonly string[];
     volumeKey: string;
+    /** Logical part name tracked in `# partial-volumes` (defaults to `volumeKey`, S1). */
+    volumeName?: string;
+    allowUnrelatedPartial?: boolean;
     mode: "backup" | "restore";
     archivePath: string;
     onStep?: (step: SwarmScaleStep) => void | Promise<void>;
@@ -444,6 +501,8 @@ export async function runOwnSwarmVolumeOperation(
       dataNodeId: input.dataNodeId,
       reason: input.mode === "backup" ? "snapshot" : "restore",
       services: input.services,
+      volumeName: input.volumeName ?? input.volumeKey,
+      ...(input.allowUnrelatedPartial === true ? { allowUnrelatedPartial: true } : {}),
       ...(input.onStep === undefined ? {} : { onStep: input.onStep }),
     },
     () =>
@@ -630,6 +689,26 @@ export async function restoreOnOwnSwarm(
         : `Snapshot ${id} has no part named "${options.only}". Nothing was changed.`,
     );
   }
+  // S1: if an earlier restore left specific volume(s) partial, refuse any restore whose selected
+  // parts do NOT include at least one of those partial volumes — before asking or touching data!
+  const existingScale = await readSwarmScaleRecord(session.remote, plan.app.name, {
+    stack: stackName,
+    clusterId: resolved.clusterId,
+    dataNodeId: resolved.dataNodeId,
+  });
+  const partialVolumes =
+    existingScale?.status === "partial-restore" ? (existingScale.partialVolumes ?? []) : [];
+  const chosenNames = new Set(chosen.map((p) => p.name));
+  if (partialVolumes.length > 0 && !partialVolumes.some((v) => chosenNames.has(v))) {
+    throw new OpsCrewError(
+      "PHASE_PRECONDITION",
+      `Volume${partialVolumes.length === 1 ? "" : "s"} ${listText(partialVolumes)} of ${stackName} ${partialVolumes.length === 1 ? "was" : "were"} left partially restored by an earlier run, so OpsCrew refuses to restore ${listText(chosen.map((p) => p.name))} while ${partialVolumes.length === 1 ? "it stays" : "they stay"} incomplete. Nothing was changed.`,
+      {
+        hint: `Restore ${listText(partialVolumes)} first with \`opscrew restore ${id}${flags} --only ${partialVolumes[0]}\` (or run a full \`opscrew restore ${id}${flags}\`).`,
+      },
+    );
+  }
+  const coversPartial = partialVolumes.some((v) => chosenNames.has(v));
   const where = `on your Docker Swarm (node ${resolved.dataNodeId})`;
   await approveRestore(run, {
     id,
@@ -699,6 +778,8 @@ export async function restoreOnOwnSwarm(
       dataNodeId: resolved.dataNodeId,
       services: stopServices,
       volumeKey,
+      volumeName: part.name,
+      ...(coversPartial ? { allowUnrelatedPartial: true } : {}),
       mode: "restore",
       archivePath,
     });
@@ -845,8 +926,12 @@ export async function drillOnOwnSwarm(
         `docker exec "$_c" sh -c ${shellQuote(countCmd)}`,
       ].join("\n");
       const res = await session.remote.run(script, { timeoutMs: 300_000 });
-      const parsedCount = Number.parseInt(res.stdout.trim().split(/\r?\n/).at(-1) ?? "", 10);
-      if (res.exitCode !== 0 || !Number.isInteger(parsedCount)) {
+      // S2: a drill passes ONLY on a strictly positive integer count (> 0), never 0, empty, or non-numeric.
+      const lastLine = res.stdout.trim().split(/\r?\n/).at(-1)?.trim() ?? "";
+      const parsedCount = /^[1-9][0-9]*$/.test(lastLine)
+        ? Number.parseInt(lastLine, 10)
+        : Number.NaN;
+      if (res.exitCode !== 0 || !Number.isInteger(parsedCount) || parsedCount <= 0) {
         ok = false;
       } else {
         tables.push({ service: part.name, count: parsedCount });

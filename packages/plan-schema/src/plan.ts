@@ -4396,31 +4396,29 @@ function checkSnapshots(plan: DeployPlanFields, ctx: z.RefinementCtx): void {
       }
     }
   };
-  const swarm =
-    (plan.target.provider === "own" || plan.target.provider === "portainer") &&
-    plan.target.swarm === true;
   const stops: [readonly string[] | undefined, string[]][] = [
     [plan.deploy.snapshotStop, ["deploy", "snapshotStop"]],
     [plan.snapshots?.schedule?.stop, ["snapshots", "schedule", "stop"]],
   ];
   for (const [names, path] of stops) {
     checkStop(names, path);
-    // Standalone Portainer stops no service; on a Portainer Swarm, deploy.snapshotStop is accepted
-    // (OpsCrew scales to 0 via Portainer's API), while scheduled snapshots stay without a Docker
-    // socket and refuse schedule.stop.
-    const portainerRefused =
-      plan.target.provider === "portainer" && (!swarm || path[0] === "snapshots");
-    if (portainerRefused && (names ?? []).length > 0) {
+    // Neither standalone Portainer nor Portainer Swarm supports stopping services from the stack
+    // or schedule (no Docker socket on the host/schedule stack, and manual stop-only snapshots
+    // are refused on Portainer Swarm).
+    if (plan.target.provider === "portainer" && (names ?? []).length > 0) {
+      const isSwarm = plan.target.swarm === true;
       ctx.addIssue({
         code: "custom",
         path,
-        message: `must be empty on a Portainer target: stopping a service needs Docker on the host, which the stack has no access to; snapshot those services by hand with opscrew snapshot, and remove ${path.join(".")}`,
+        message: isSwarm
+          ? `must be empty on a Portainer Swarm target: neither the scheduled snapshot stack nor manual commands stop services on Portainer Swarm; use your own Docker Swarm over SSH or a standalone Portainer for stop-only snapshots, and remove ${path.join(".")}`
+          : `must be empty on a Portainer target: stopping a service needs Docker on the host, which the stack has no access to; snapshot those services by hand with opscrew snapshot, and remove ${path.join(".")}`,
       });
     }
   }
   for (const [index, volume] of storageVolumesOf(plan).entries()) {
     if (volume.snapshot !== "stopped") continue;
-    if (plan.target.provider === "portainer" && !swarm) {
+    if (plan.target.provider === "portainer") {
       ctx.addIssue({
         code: "custom",
         path: ["storage", "volumes", index, "snapshot"],

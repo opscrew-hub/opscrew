@@ -557,7 +557,7 @@ describe("Swarm snapshots, crash-safe scale-to-0, restore, and drills (T11309)",
     );
   });
 
-  it("refuses manual takeSnapshot, restoreSnapshot, and drillSnapshot cleanly on Portainer Swarm (R4)", async () => {
+  it("refuses manual takeSnapshot, restoreSnapshot, and drillSnapshot cleanly on Portainer Swarm with manual restore guide link (R4, S6)", async () => {
     const deps = await createTestPhaseDeps({
       approvalHandler: new ScriptedApprovalHandler(() => true),
     });
@@ -576,11 +576,197 @@ describe("Swarm snapshots, crash-safe scale-to-0, restore, and drills (T11309)",
     await writeArtifact("plan", deps.paths.files.plan, plan);
 
     await expect(takeSnapshot(deps)).rejects.toThrow(/not supported on a Portainer Swarm/i);
-    await expect(restoreSnapshot(deps, "20261228T120000Z")).rejects.toThrow(
-      /not supported on a Portainer Swarm/i,
+    await expect(restoreSnapshot(deps, "20261228T120000Z")).rejects.toSatisfy(
+      (err: unknown) =>
+        err instanceof OpsCrewError &&
+        /not supported on a Portainer Swarm/i.test(err.message) &&
+        (err.hint ?? "").includes(
+          "https://docs.opscrew.dev/docker-swarm/#restoring-a-scheduled-dump-on-a-portainer-swarm",
+        ),
     );
     await expect(drillSnapshot(deps, "20261228T120000Z")).rejects.toThrow(
       /not supported on a Portainer Swarm/i,
     );
+  });
+
+  it("tracks exact # partial-volumes in .swarm-scale: refuses unrelated --only restore, keeps services at 0 until ALL partial volumes are restored, and rejects 0/empty/non-numeric manual drill counts (S1, S2)", async () => {
+    const deps = await makeOwnSwarmDeps();
+    const base = ownPlan();
+    const plan = DeployPlanSchema.parse({
+      ...base,
+      deploy: { ...base.deploy, strategy: "recreate" },
+      target: {
+        provider: "own",
+        mode: "vps-compose",
+        arch: "amd64",
+        access: "public",
+        swarm: true,
+      },
+      storage: {
+        sqlite: { dir: "data" },
+        files: { dir: "uploads" },
+      },
+    });
+    await writeArtifact("plan", deps.paths.files.plan, plan);
+    await recordOwnServer(deps.paths, {
+      host: "203.0.113.10",
+      port: 22,
+      user: "root",
+      agent: true,
+      reachable: true,
+      serve: "dns-only",
+      hostKey: HOST_KEY_FP,
+      swarm: true,
+    });
+    await recordOwnSwarmPin(deps.paths, { clusterId: CLUSTER, dataNodeId: NODE });
+
+    const inspectOut = [
+      "---OPSCREW_SWARM_INFO---",
+      JSON.stringify({
+        LocalNodeState: "active",
+        ControlAvailable: true,
+        NodeID: NODE,
+        Nodes: 1,
+        Managers: 1,
+        Cluster: { ID: CLUSTER },
+      }),
+      "---OPSCREW_SWARM_STACKS---",
+      JSON.stringify({ Name: "opscrew-shop", Services: 2 }),
+      "---OPSCREW_SWARM_SERVICES---",
+      "---OPSCREW_SWARM_COMPOSE---",
+    ].join("\n");
+
+    let scaleFile: string | undefined;
+    let holdFile: string | undefined;
+    let savedAbout: string | undefined;
+    let failFilesRestore = false;
+    let drillCountStdout = "5\n";
+    const live: Record<string, number> = { app: 2 };
+
+    const remote: RemoteExec = {
+      host: "203.0.113.10",
+      async run(cmd, opts): Promise<CommandResult> {
+        if (cmd.includes("swarm-inspect")) return { exitCode: 0, stdout: inspectOut, stderr: "" };
+        if (cmd.includes(".snapshots/.held") && cmd.includes("mv -f")) {
+          const nextHolder = /printf '%s\\n' '([^']+)'/.exec(cmd)?.[1] ?? "held";
+          if (holdFile !== undefined && holdFile !== nextHolder) {
+            return { exitCode: 7, stdout: "", stderr: "held" };
+          }
+          holdFile = nextHolder;
+          return { exitCode: 0, stdout: "", stderr: "" };
+        }
+        if (cmd.includes(".snapshots/.held") && cmd.includes("rm -f")) {
+          holdFile = undefined;
+          return { exitCode: 0, stdout: "", stderr: "" };
+        }
+        if (cmd.includes(".swarm-scale") && cmd.includes("cat >")) {
+          if (cmd.includes("exit 8") && scaleFile !== undefined) {
+            return { exitCode: 8, stdout: "", stderr: "exists" };
+          }
+          scaleFile = opts?.input;
+          return { exitCode: 0, stdout: "", stderr: "" };
+        }
+        if (cmd.includes(".swarm-scale") && cmd.includes("rm -f")) {
+          scaleFile = undefined;
+          return { exitCode: 0, stdout: "", stderr: "" };
+        }
+        if (cmd.includes(".swarm-scale") && cmd.includes("if [ -f")) {
+          return { exitCode: 0, stdout: scaleFile ?? "", stderr: "" };
+        }
+        if (
+          cmd.includes("opscrew-shop_files:/data") &&
+          cmd.includes("find /data") &&
+          failFilesRestore
+        ) {
+          failFilesRestore = false;
+          return { exitCode: 11, stdout: "", stderr: "extraction failed" };
+        }
+        if (cmd.includes("about.json.tmp")) {
+          savedAbout = opts?.input?.trim();
+          return { exitCode: 0, stdout: "", stderr: "" };
+        }
+        if (cmd.includes("for d in ") && cmd.includes("about.json")) {
+          return { exitCode: 0, stdout: `${savedAbout ?? ""}\n`, stderr: "" };
+        }
+        if (cmd.includes("docker service inspect"))
+          return { exitCode: 0, stdout: `${live.app}\n`, stderr: "" };
+        const scaleMatch = /opscrew-shop_app=(\d+)/.exec(cmd);
+        if (scaleMatch?.[1] !== undefined) {
+          live.app = Number.parseInt(scaleMatch[1], 10);
+          return { exitCode: 0, stdout: "", stderr: "" };
+        }
+        if (cmd.includes("docker service ps"))
+          return { exitCode: 0, stdout: "Shutdown 1s ago\n", stderr: "" };
+        if (cmd.includes("information_schema.tables"))
+          return { exitCode: 0, stdout: drillCountStdout, stderr: "" };
+        if (cmd.includes("stat -c %s")) return { exitCode: 0, stdout: "1024\n", stderr: "" };
+        return { exitCode: 0, stdout: "", stderr: "" };
+      },
+    };
+    const services = { remote: () => remote, github: null };
+
+    const taken = await takeSnapshot(deps, { services });
+    expect(taken.services.map((s) => s.name)).toEqual(
+      expect.arrayContaining(["db", "sqlite", "files"]),
+    );
+
+    // 1. S1: `files` fails mid-restore -> records `# partial-volumes=files` and keeps app=0.
+    failFilesRestore = true;
+    await expect(
+      restoreSnapshot(deps, taken.id, { only: "files", services }),
+    ).rejects.toBeInstanceOf(SwarmVolumePartialRestoreError);
+    expect(live.app).toBe(0);
+    expect(scaleFile).toContain("# status=partial-restore");
+    expect(scaleFile).toContain("# partial-volumes=files");
+
+    // 2. S1: restoring unrelated `--only sqlite` MUST refuse immediately, naming `files`, keeping app=0!
+    await expect(restoreSnapshot(deps, taken.id, { only: "sqlite", services })).rejects.toThrow(
+      /files.*partially restored/i,
+    );
+    expect(live.app).toBe(0);
+    expect(scaleFile).toContain("# partial-volumes=files");
+
+    // 3. S1: restoring `--only files` succeeds, clears record, releases hold, and brings app back to 2!
+    await restoreSnapshot(deps, taken.id, { only: "files", services });
+    expect(live.app).toBe(2);
+    expect(scaleFile).toBeUndefined();
+    expect(holdFile).toBeUndefined();
+
+    // 4. S1: 2 partial volumes (`files` and `sqlite`) -> restoring 1 leaves the other in `# partial-volumes` and keeps app=0 until BOTH finish!
+    scaleFile = serializeSwarmScaleRecord({
+      version: 1,
+      stack: "opscrew-shop",
+      clusterId: CLUSTER,
+      dataNodeId: NODE,
+      recordedAt: "2026-12-28T12:00:00.000Z",
+      reason: "restore",
+      status: "partial-restore",
+      partialVolumes: ["files", "sqlite"],
+      services: { app: 2 },
+    });
+    holdFile = "opscrew-swarm-scale-shop";
+    live.app = 0;
+
+    await restoreSnapshot(deps, taken.id, { only: "sqlite", services });
+    expect(live.app).toBe(0);
+    expect(scaleFile).toContain("# status=partial-restore");
+    expect(scaleFile).toContain("# partial-volumes=files");
+    expect(scaleFile).not.toContain("sqlite");
+    expect(holdFile).toBeDefined();
+
+    await restoreSnapshot(deps, taken.id, { only: "files", services });
+    expect(live.app).toBe(2);
+    expect(scaleFile).toBeUndefined();
+    expect(holdFile).toBeUndefined();
+
+    // 5. S2: manual Own Swarm drill MUST fail on "0", "", and "ERR" (only strictly > 0 passes).
+    for (const bad of ["0\n", "\n", "ERR\n"]) {
+      drillCountStdout = bad;
+      const badDrill = await drillSnapshot(deps, taken.id, { only: "db", services });
+      expect(badDrill.outcome, `manual drill with stdout=${JSON.stringify(bad)}`).toBe("failed");
+    }
+    drillCountStdout = "5\n";
+    const okDrill = await drillSnapshot(deps, taken.id, { only: "db", services });
+    expect(okDrill.outcome).toBe("healthy");
   });
 });

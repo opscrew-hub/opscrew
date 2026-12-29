@@ -51,6 +51,7 @@ export const SwarmScaleRecordSchema = z.strictObject({
   recordedAt: z.iso.datetime(),
   reason: z.enum(["snapshot", "restore"]),
   status: z.enum(["scaled", "partial-restore"]).optional(),
+  partialVolumes: z.array(z.string().regex(SWARM_SERVICE_RE)).optional(),
   services: z.record(z.string().regex(SWARM_SERVICE_RE), z.int().min(0).max(50)),
 });
 export type SwarmScaleRecord = z.output<typeof SwarmScaleRecordSchema>;
@@ -86,6 +87,7 @@ export function serializeSwarmScaleRecord(record: SwarmScaleRecord): string {
   if (entries.length === 0) {
     throw new OpsCrewError("INVALID_INPUT", "Swarm scale record must list at least one service.");
   }
+  const partials = [...new Set(valid.partialVolumes ?? [])].sort();
   return `${[
     "# version=1",
     `# stack=${valid.stack}`,
@@ -93,6 +95,7 @@ export function serializeSwarmScaleRecord(record: SwarmScaleRecord): string {
     `# node=${valid.dataNodeId}`,
     `# reason=${valid.reason}`,
     ...(valid.status === "partial-restore" ? ["# status=partial-restore"] : []),
+    ...(partials.length > 0 ? [`# partial-volumes=${partials.join(",")}`] : []),
     `# recorded=${valid.recordedAt}`,
     ...entries.map(([service, replicas]) => `${service}=${replicas}`),
   ].join("\n")}\n`;
@@ -147,6 +150,14 @@ export function parseSwarmScaleRecordText(
       `Swarm scale record at ${path} lists no services; refuse to proceed automatically.`,
     );
   }
+  const rawPartials = meta["partial-volumes"];
+  const partialVolumes =
+    rawPartials !== undefined && rawPartials !== ""
+      ? rawPartials
+          .split(",")
+          .map((s) => s.trim())
+          .filter((s) => s !== "")
+      : undefined;
   const checked = SwarmScaleRecordSchema.safeParse({
     version: 1,
     stack: meta.stack ?? fallback?.stack ?? "",
@@ -155,6 +166,7 @@ export function parseSwarmScaleRecordText(
     recordedAt: meta.recorded ?? "1970-01-01T00:00:00.000Z",
     reason: meta.reason ?? fallback?.reason ?? "snapshot",
     ...(meta.status === undefined ? {} : { status: meta.status }),
+    ...(partialVolumes !== undefined && partialVolumes.length > 0 ? { partialVolumes } : {}),
     services,
   });
   if (!checked.success) {

@@ -653,6 +653,66 @@ No new credential reaches GitHub Actions for this.
   scaling services to `0`. For those workflows, use your own Swarm over SSH or a standalone
   Portainer host.
 
+### Restoring a scheduled dump on a Portainer Swarm
+
+Scheduled snapshots on a Portainer Swarm write dumps into the `opscrew-<app>_snapshots` volume on
+the Swarm's **data node** (`<id>/<service>.dump`). To restore one by hand on the data node:
+
+1. **Scale the app service to `0`** so nothing writes while you restore, and wait until its tasks
+   stop:
+
+   ```sh
+   docker service scale opscrew-<app>_app=0
+   docker service ps opscrew-<app>_app
+   ```
+
+2. **Locate the snapshot dump** on the data node (each folder is a UTC timestamp `<id>` with
+   `about.json` and `<service>.dump`):
+
+   ```sh
+   SNAP_DIR="$(docker volume inspect --format '{{.Mountpoint}}' opscrew-<app>_snapshots)"
+   ls -1 "$SNAP_DIR"
+   ```
+
+3. **Find the running database container** on the data node by its Swarm labels:
+
+   ```sh
+   DB_CID="$(docker ps -q --filter label=com.docker.stack.namespace=opscrew-<app> --filter label=com.docker.swarm.service.name=opscrew-<app>_db --filter status=running | head -n 1)"
+   ```
+
+4. **Load the dump into that container** using the container's own environment variables (never
+   passing a password on a command line):
+
+   - **PostgreSQL:**
+
+     ```sh
+     docker exec -i "$DB_CID" sh -c 'export PGPASSWORD="$POSTGRES_PASSWORD" && psql -X -q -h 127.0.0.1 -U app -d postgres -v ON_ERROR_STOP=1 -c "DROP DATABASE IF EXISTS app WITH (FORCE)" -c "CREATE DATABASE app OWNER app" && pg_restore -h 127.0.0.1 -U app -d app --no-owner --single-transaction' < "$SNAP_DIR/<id>/db.dump"
+     ```
+
+   - **MySQL:**
+
+     ```sh
+     docker exec -i "$DB_CID" sh -c 'export MYSQL_PWD="$MYSQL_ROOT_PASSWORD" && mysql -h 127.0.0.1 -u root -e "DROP DATABASE IF EXISTS app; CREATE DATABASE app" && mysql -h 127.0.0.1 -u root --max-allowed-packet=1G app' < "$SNAP_DIR/<id>/db.dump"
+     ```
+
+   - **MariaDB:**
+
+     ```sh
+     docker exec -i "$DB_CID" sh -c 'export MYSQL_PWD="$MARIADB_ROOT_PASSWORD" && mariadb -h 127.0.0.1 -u root -e "DROP DATABASE IF EXISTS app; CREATE DATABASE app" && mariadb -h 127.0.0.1 -u root --max-allowed-packet=1G app' < "$SNAP_DIR/<id>/db.dump"
+     ```
+
+   - **MongoDB:**
+
+     ```sh
+     docker exec -i "$DB_CID" sh -c 'umask 077 && trap "rm -f /tmp/opscrew-mongo.yaml" EXIT && printf "password: '\''%s'\''\n" "$MONGO_INITDB_ROOT_PASSWORD" > /tmp/opscrew-mongo.yaml && HOME=/tmp mongosh --quiet --nodb --eval '\''const c = connect("mongodb://127.0.0.1:27017/admin"); c.auth("app", process.env.MONGO_INITDB_ROOT_PASSWORD); c.getSiblingDB("app").dropDatabase()'\'' && mongorestore --host 127.0.0.1 --username app --authenticationDatabase admin --config /tmp/opscrew-mongo.yaml --nsInclude="app.*" --archive --gzip' < "$SNAP_DIR/<id>/db.dump"
+     ```
+
+5. **Scale the app back up** to its original replica count (e.g. `1` or your `app.replicas` value):
+
+   ```sh
+   docker service scale opscrew-<app>_app=<replicas>
+   ```
+
 ## Moving to another Cloudflare account
 
 [Moving the app's Cloudflare setup to another account](cloudflare-move.md) isn't supported for an

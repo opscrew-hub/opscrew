@@ -51,7 +51,7 @@ const APPROVALS: Record<string, Partial<Record<Shown, number>>> = {
   // A server that leaves the plan: its delete protection is lifted before the plan can be made.
   "destroy/deletion.ts": { stops: 1 },
   "destroy/mail-dns.ts": { elsewhere: 1 },
-  "destroy/own-swarm.ts": { elsewhere: 2 },
+  "destroy/own-swarm.ts": { elsewhere: 3 },
   "destroy/own.ts": { elsewhere: 1 },
   "destroy/portainer.ts": { elsewhere: 2 },
   "destroy/previews.ts": { elsewhere: 2 },

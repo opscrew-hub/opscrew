@@ -2151,4 +2151,55 @@ describe("own Swarm lifecycle: interview, design, provision, verify, drift, dest
     expect(moduleMainContent).toContain("cloudflare_zero_trust_access_application");
     expect(rootMainContent).not.toBe(moduleMainContent);
   });
+
+  it("removes stale snapshot & drill systemd timers in destroyOwnSwarm even when the Swarm stack is already absent (S3)", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "opscrew-own-swarm-s3-"));
+    dirs.push(dir);
+    const deps = await makeDeps(dir);
+    await recordOwnSwarmPin(deps.paths, { clusterId: CLUSTER_1, dataNodeId: NODE_A });
+    const base = await makeOwnSwarmPlan();
+    const planNoSched = DeployPlanSchema.parse({ ...base, snapshots: undefined });
+
+    const calls: string[] = [];
+    // Notice `stacks: []` — the Swarm stack is ALREADY gone on the manager!
+    const baseFake = makeFakeRemote(swarmInspectStdout({ stacks: [] }));
+    const remote: RemoteExec = {
+      host: "203.0.113.10",
+      async run(command, options) {
+        calls.push(command);
+        if (command.includes("HAS_SNAPSHOT=1")) {
+          return {
+            exitCode: 0,
+            stdout: "HAS_SNAPSHOT=1\nHAS_DRILL=1\n",
+            stderr: "",
+            timedOut: false,
+          };
+        }
+        return baseFake.remote.run(command, options);
+      },
+    };
+
+    const destroyed = await destroyOwnSwarm(deps, planNoSched, {
+      services: { own: { remote: () => remote } },
+    });
+    expect(
+      calls.some(
+        (c) =>
+          c.includes(
+            `systemctl disable --now 'opscrew-swarm-snapshot-${planNoSched.app.name}.timer'`,
+          ) &&
+          c.includes(`systemctl disable --now 'opscrew-swarm-drill-${planNoSched.app.name}.timer'`),
+      ),
+    ).toBe(true);
+    expect(
+      destroyed.destroyed.some(
+        (r) => r.address === `systemd_timer.opscrew-swarm-snapshot-${planNoSched.app.name}`,
+      ),
+    ).toBe(true);
+    expect(
+      destroyed.destroyed.some(
+        (r) => r.address === `systemd_timer.opscrew-swarm-drill-${planNoSched.app.name}`,
+      ),
+    ).toBe(true);
+  });
 });
