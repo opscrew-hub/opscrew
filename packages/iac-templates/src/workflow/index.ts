@@ -2451,8 +2451,18 @@ function copySwitchSteps(
         ? ['    if [[ ! "$COPY_WORKERS" =~ ^[a-z0-9:,/-]+$ ]]; then COPY_WORKERS=none; fi']
         : []),
       ...(closes && balancedCopies(plan).includes(name) ? copyClosedPage(plan) : []),
-      `    ssh "\${ssh_opts[@]}" "deploy@\${HOST}" sh -s -- ${words} <<'REMOTE'`,
-      ...remote(copyServerSwitchCommands(plan, name)),
+      "    cat > \"$RUNNER_TEMP/opscrew-copy-start.sh\" <<'REMOTE'",
+      ...remote(["#!/bin/sh", ...copyServerSwitchCommands(plan, name)]),
+      `    ssh "\${ssh_opts[@]}" "deploy@\${HOST}" sh -s -- ${words} < "$RUNNER_TEMP/opscrew-copy-start.sh"`,
+      ...(canaryWeb
+        ? [
+            '    if [[ "$MODE" != canary ]]; then',
+            `      ssh "\${ssh_opts[@]}" "deploy@\${HOST}" ${shellQuote(`umask 077 && mkdir -p ${appDir(plan)}/${CONTROLLERS_DIR} && cat > ${appDir(plan)}/${KEPT_START_SCRIPT}.new && chmod 700 ${appDir(plan)}/${KEPT_START_SCRIPT}.new && mv -f ${appDir(plan)}/${KEPT_START_SCRIPT}.new ${appDir(plan)}/${KEPT_START_SCRIPT}`)} < "$RUNNER_TEMP/opscrew-copy-start.sh" || echo "::warning::The deploy succeeded, but OpsCrew could not save the kept start script (${KEPT_START_SCRIPT}) on server ${name}. The next deploy will try again."`,
+            "    fi",
+          ]
+        : [
+            `    ssh "\${ssh_opts[@]}" "deploy@\${HOST}" ${shellQuote(`umask 077 && mkdir -p ${appDir(plan)}/${CONTROLLERS_DIR} && cat > ${appDir(plan)}/${KEPT_START_SCRIPT}.new && chmod 700 ${appDir(plan)}/${KEPT_START_SCRIPT}.new && mv -f ${appDir(plan)}/${KEPT_START_SCRIPT}.new ${appDir(plan)}/${KEPT_START_SCRIPT}`)} < "$RUNNER_TEMP/opscrew-copy-start.sh" || echo "::warning::The deploy succeeded, but OpsCrew could not save the kept start script (${KEPT_START_SCRIPT}) on server ${name}. The next deploy will try again."`,
+          ]),
     ];
   });
 }

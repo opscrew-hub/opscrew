@@ -35,6 +35,7 @@ import {
   checkPoolSize,
   copyLatencyWarnings,
   copyServerLimits,
+  crashLoopDesignLines,
   loadBalancerDesignLines,
   pgBouncerScaling,
   statelessReadinessWarnings,
@@ -872,5 +873,48 @@ describe("copies on servers created on demand (100, T10017)", () => {
       copyLatencyWarnings({ ...plan, scaling: { ...plan.scaling, pool: { ...pool, location } } });
     expect(at("ash").join()).toContain("web-9");
     expect(at(plan.target.location)).toEqual([]);
+  });
+});
+
+describe("crashLoopDesignLines (Feature 115, T11503)", () => {
+  it("returns empty lines for single-server plans (SC-11504)", () => {
+    const base = testPlan();
+    const single = DeployPlanSchema.parse({
+      ...base,
+      scaling: {
+        crashLoopRollback: {
+          app: base.app.name,
+          environment: "prod",
+          restartThreshold: 3,
+          observationWindowSeconds: 300,
+          previousReleaseSource: "recorded-digest",
+        },
+      },
+    });
+    expect(crashLoopDesignLines(single)).toEqual([]);
+  });
+
+  it("discloses servers switched, D1 app-down note, FR-11507 bounds, and D4 credential scope for multi-server plans", () => {
+    const plan = multiCopyPlan({
+      dns: { provider: "cloudflare", domain: "shop.example.com", proxied: true, www: false },
+      security: { ...testPlan().security, httpAllowedFrom: "any" },
+      scaling: {
+        loadBalancer: { kind: "provider", policy: "least_conn", size: "lb11" },
+        crashLoopRollback: {
+          app: "shop",
+          environment: "prod",
+          restartThreshold: 3,
+          observationWindowSeconds: 300,
+          previousReleaseSource: "recorded-digest",
+        },
+      },
+    });
+    const text = crashLoopDesignLines(plan).join("\n");
+    expect(text).toContain("app and web2");
+    expect(text).toContain("provider load balancer health gate (:18091)");
+    expect(text).toContain('if "app" itself is down nothing rolls back');
+    expect(text).toContain("never runs a migration or release command");
+    expect(text).toContain("copy command for this app");
+    expect(loadBalancerDesignLines(plan).join("\n")).toContain("automatic crash-loop rollback");
   });
 });

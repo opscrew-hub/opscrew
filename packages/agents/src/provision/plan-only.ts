@@ -6,7 +6,7 @@
  */
 import { readTextIfExists, upperFirst } from "@opscrew/core";
 import { allocateLoadBalancerPrivateIps } from "@opscrew/iac-templates";
-import { APP_SERVER, type DeployPlan, webServers } from "@opscrew/plan-schema";
+import { APP_SERVER, appCopyServers, type DeployPlan, webServers } from "@opscrew/plan-schema";
 import type { PhaseDeps } from "../context";
 import { applyPreviewsHostPlan, type PreviewsHostInput } from "../previews/setup";
 import { readServerAddresses } from "../shared";
@@ -18,6 +18,7 @@ import { deployShell } from "../status/certificates";
 import { readApprovedControllerHashes } from "../status/controllers";
 import { tuneCreatedServers } from "../tuning";
 import { applyAutoscaleController, controlledCopies } from "./autoscale";
+import { applyMultiServerCrashLoop, crashLoopKeptCopies } from "./crash-loop";
 import { keepsUnlockKey } from "./data-encryption";
 import { type EdgeOriginStepInput, edgeOriginStep } from "./edge-origin-step";
 import { type DataEncryptionStepInput, dataEncryptionStep } from "./encryption-step";
@@ -53,6 +54,7 @@ export interface AfterInfrastructureInput {
     healthGate?: LoadBalancerHealthGateStage | undefined;
   };
   hadAutoscale: boolean;
+  hadCrashLoop: boolean;
   /** A preview environment's recipe, for its server. */
   previews?: {
     input: Omit<PreviewsHostInput, "server" | "planOnly">;
@@ -221,18 +223,78 @@ export async function planAfterInfrastructure(
           });
           return [];
         }
+        const willRunMultiCrashLoop =
+          (plan.scaling?.crashLoopRollback !== undefined || input.hadCrashLoop) &&
+          (appCopyServers(plan).length > 0 || (plan.servers?.length ?? 0) > 0) &&
+          !(
+            input.loadBalancer.healthGate === "prepare" &&
+            plan.scaling?.crashLoopRollback !== undefined
+          );
         return applyAutoscaleController(deps, {
           plan,
           services,
           phase,
           command,
           hadAutoscale: input.hadAutoscale,
+          deferLeftCopyKeys: willRunMultiCrashLoop,
           serverReach,
           planOnly: true,
           later,
         });
       }),
     );
+  }
+
+  const hasCrashLoop = plan.scaling?.crashLoopRollback !== undefined;
+  const runMultiCrashLoop =
+    appCopyServers(plan).length > 0 ||
+    ((hasCrashLoop || input.hadCrashLoop) && (plan.servers?.length ?? 0) > 0);
+  if (runMultiCrashLoop) {
+    if (serverPending) {
+      if (hasCrashLoop) {
+        const hashes = await readApprovedControllerHashes(deps.paths);
+        afterServer(
+          "the crash-loop controller's host plans",
+          "follow",
+          hashes["crash-loop"] !== undefined,
+        );
+      } else if (input.hadCrashLoop && !fresh) {
+        afterServer("the host plan that removes the crash-loop controller", "follows", false);
+      }
+    } else if (input.loadBalancer.healthGate === "prepare" && hasCrashLoop) {
+      follows(deps, later, {
+        plan: "the crash-loop controller's host plans",
+        why: `The crash-loop rollback controller follows on the next \`${command}\` once the deploy publishes the health gate on port 18091 and the active load balancer switches to it.`,
+      });
+    } else {
+      add(
+        await step("The crash-loop controller's host plans", async () => {
+          const serverReach = await pinnedReach(deps, plan, input.servers.extraOwn);
+          if (hasCrashLoop) {
+            const unknown = crashLoopKeptCopies(plan)
+              .map(({ name }) => name)
+              .filter((name) => !serverReach.some((reach) => reach.name === name));
+            if (unknown.length > 0) {
+              follows(deps, later, {
+                plan: "the crash-loop controller's host plans",
+                why: `The crash-loop rollback controller's host plans follow once each kept copy server is set up (${unknown.join(", ")}): \`${command}\` shows them then and asks for each approval separately.`,
+              });
+              return [];
+            }
+          }
+          return applyMultiServerCrashLoop(deps, {
+            plan,
+            services,
+            phase,
+            command,
+            hadCrashLoop: input.hadCrashLoop,
+            serverReach,
+            planOnly: true,
+            later,
+          });
+        }),
+      );
+    }
   }
 
   const { previews } = input;

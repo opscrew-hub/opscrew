@@ -467,19 +467,42 @@ refuses while it is there. Your GitHub token needs the Variables permission for 
 ## Automatic rollback on a crash loop
 
 A release can pass its initial health check and then crash repeatedly once real requests arrive.
-When the web process and every worker run only on server `app`, OpsCrew can install a crash-loop
-rollback controller there through a host plan approved by its SHA-256 hash. It rolls back only that
-server, so `npx opscrew provision` refuses it while [web or worker copies](scaling.md) run on other
-servers: those would stay on the failing release. A database on its own server is no obstacle.
+OpsCrew can install a crash-loop rollback controller on server `app` through a host plan approved
+by its SHA-256 hash — both for a single-server app and for a [multi-server app](scaling.md) with
+kept web copies (`app.servers`), kept worker copies (`processes.workers[].servers`), and created
+servers on demand, behind either the front server's reverse proxy (`scaling.loadBalancer.kind: edge`)
+or a [managed cloud load balancer](scaling.md#managed-cloud-load-balancers-optional-ha) (`scaling.loadBalancer.kind: provider`).
+A database on its own server is no obstacle.
 
 - **What it watches:** after a release passes its initial health check, the controller counts web
   container restarts during the approved post-deploy observation window (300 seconds by default).
-  Outside that window, its timer exits immediately.
-- **What it does:** when restarts cross the approved threshold (3 restarts by default), it rolls
-  the web service back **once** for that release to the previous image digest recorded on the
-  server (`.env.previous`), without running the release command and without touching servers, data
-  volumes, or databases. If schema compatibility with the previous release cannot be established
-  from the server's migration records, it stops without rolling back and alerts you.
+  On a multi-server app, each web copy's restarts are counted independently (worker restarts do not
+  trigger a rollback). Outside that window, its timer exits immediately.
+- **What it does:** when restarts on any web copy cross the approved threshold (3 restarts by
+  default):
+  - **On one server:** it rolls the web service back **once** for that release to the previous
+    image digest recorded on the server (`.env.previous`), without running the release command and
+    without touching servers, data volumes, or databases. If schema compatibility with the previous
+    release cannot be established from the server's migration records, it stops without rolling
+    back and alerts you.
+  - **On several servers:** it first removes the crashing web copy from load (via the front proxy's
+    `.controllers/active-copies` for `kind: edge`, or the copy's `:18091` health gate for
+    `kind: provider`), unless it is the last healthy copy. Before switching any server, it verifies
+    that every kept web and worker server answers, runs the same release, holds the same previous
+    release with its image locally, has matching migration records, has unchanged settings since
+    the previous release (compared locally by SHA-256 hash; no secret or hash is ever printed), and
+    has no deploy, restore, rotation, move, promotion, or hold running. If any check fails, it
+    stops without switching any server and alerts you. Otherwise it switches servers one by one
+    (`app`, then web copies, then worker servers) to the previous digest. Created servers on demand
+    follow `app`'s release as today.
+  - **Halfway stops:** if a switch fails or the controller is interrupted mid-run, it never retries
+    automatically. It stops, leaves the failed server out of load, keeps deploys paused, alerts
+    you, and records which server failed and which release each server runs so `npx opscrew status`
+    shows them clearly.
+  - **What it never does:** it never runs a migration or release command, never changes or restores
+    a database or volume, never creates, resizes, or deletes a server, and never chooses any
+    release other than the recorded previous one. Because the controller runs on server `app`,
+    nothing rolls back if `app` itself is down.
 - **Pause and disarm:** after rolling back once, the controller writes `.controllers/paused` in the
   app's folder on the server and disarms itself so it never oscillates between releases. While
   `.controllers/paused` is present, the deploy workflow refuses before making any change to the
@@ -554,8 +577,9 @@ Alerts are delivered on the schedule of the alert channel you use rather than in
 
 The crash-loop rollback (and the autoscaler) run on your server `app` as its deploy user. They hold
 no cloud, GitHub or registry credential. On `app` they can use Docker, which reaches every
-container and file on that server; the autoscaler also has a key on `app` that runs only OpsCrew's
-copy command for this app on each copy. They can reach this app's containers in this environment on
+container and file on that server; on a multi-server app they also share a key on `app` whose
+forced command runs only OpsCrew's copy command (`opscrew-copy-control`) for this app on each kept
+copy server. They can reach this app's containers in this environment on
 these servers, and nothing of another app or environment. Anyone with root on these servers, or in
 their docker group, can use that access beyond the recipe's limits. That includes the deploy
 runner, so anyone who can push to the branch that deploys, edit the deploy workflow or read the
