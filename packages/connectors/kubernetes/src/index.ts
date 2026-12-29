@@ -5,6 +5,19 @@
  */
 
 export {
+  ARGOCD_FIELD_MANAGERS,
+  assertNoGitOps,
+  detectGitOps,
+  FLUX_EVENT_COMPONENTS,
+  FLUX_FIELD_MANAGERS,
+  GITOPS_INSPECTED_RESOURCES,
+  type GitOpsConflict,
+  type GitOpsController,
+  type GitOpsDetectionResult,
+  inspectEventForGitOps,
+  inspectResourceForGitOps,
+} from "./gitops";
+export {
   computeCaSha256,
   inspectTokenExpiry,
   K8S_ENV_CA_DATA,
