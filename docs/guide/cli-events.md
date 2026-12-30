@@ -136,6 +136,7 @@ A command that reports its own outcome and then stops with exit code 1 ends with
 - findings at `opscrew scan --fail-on`, and drift found by `opscrew drift`;
 - workflow files `opscrew workflows check` finds affected by a known problem;
 - a restore drill (`opscrew restore --drill`) that didn't pass;
+- a [test email](app-mail.md) (`opscrew mail test`) the mail server didn't take;
 - a move that isn't finished yet, such as one waiting for you to merge a pull request: `opscrew
   retarget`, `opscrew cloudflare move` or `opscrew game migrate`;
 - a report `opscrew bug-report publish` didn't post, for example because you declined;
