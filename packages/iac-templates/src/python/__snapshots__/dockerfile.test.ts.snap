@@ -258,7 +258,7 @@ FROM <pin:IMAGES.python>
 ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 PIP_NO_CACHE_DIR=1 PORT=8000
 WORKDIR /app
 # supercronic runs the cron jobs in opscrew/plan.yaml (the cron service).
-ADD --checksum=sha256:<pin:TOOLS.supercronic.sha256.amd64> --chmod=755 https://github.com/aptible/supercronic/releases/download/v0.2.50/supercronic-linux-amd64 /usr/local/bin/supercronic
+ADD --checksum=sha256:<pin:TOOLS.supercronic.sha256.amd64> --chmod=755 https://github.com/aptible/supercronic/releases/download/v0.2.52/supercronic-linux-amd64 /usr/local/bin/supercronic
 RUN useradd --create-home --uid 10001 app
 COPY requirements*.txt ./
 RUN pip install -r requirements.txt

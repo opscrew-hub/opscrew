@@ -356,8 +356,8 @@ describe("Tailscale and Headscale mesh renderers (Feature 056)", () => {
     ]);
   });
 
-  it("renders pinned Headscale v0.29.8 config and hardened compose with zero secrets", () => {
-    expect(HEADSCALE_PINNED_VERSION).toBe("v0.29.8");
+  it("renders pinned Headscale v0.29.9 config and hardened compose with zero secrets", () => {
+    expect(HEADSCALE_PINNED_VERSION).toBe("v0.29.9");
     const config = renderHeadscaleConfig({
       serverUrl: "https://hs.example.com/",
       baseDomain: "tail.example.internal",
@@ -369,7 +369,7 @@ describe("Tailscale and Headscale mesh renderers (Feature 056)", () => {
 
     const compose = renderHeadscaleCompose();
     expect(compose).toContain(`image: ${HEADSCALE_IMAGE}`);
-    expect(compose).toContain("v0.29.8");
+    expect(compose).toContain("v0.29.9");
     expect(compose).toContain("read_only: true");
     expect(compose).toContain("- ALL");
     expect(compose).toContain("127.0.0.1:8080:8080");
@@ -396,7 +396,7 @@ describe("Tailscale and Headscale mesh renderers (Feature 056)", () => {
       nodes: [],
     });
     expect(hsGuidance).toContain("BSD-3-Clause");
-    expect(hsGuidance).toContain("v0.29.8");
+    expect(hsGuidance).toContain("v0.29.9");
     expect(hsGuidance).toContain("https://hs.example.com");
     expect(hsGuidance).toContain("--reusable");
     expect(hsGuidance).toContain("Android & iOS");

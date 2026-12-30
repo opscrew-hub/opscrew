@@ -277,7 +277,7 @@ const NO_PROXY = new Set([6, 7, 28]);
 /**
  * True when the proxy refused a request because it came without the client certificate. As the web
  * servers we ship do it (`client-certificate.docker.test.ts` in iac-templates, 2026-12-25): nginx
- * 1.30.6 answers HTTP 400; Caddy 2.11.7 and OpenLiteSpeed 1.9.4 end the connection after the TLS 1.3
+ * 1.30.6 answers HTTP 400; Caddy 2.11.9 and OpenLiteSpeed 1.9.6 end the connection after the TLS 1.3
  * handshake, curl's exit 56. A name without a certificate, or a port without TLS, is curl's exit 35.
  */
 const refusedCertificate = ({ status, exit }: OwnAnswer): boolean =>

@@ -207,6 +207,26 @@ function withSteamGame(plan: DeployPlan): DeployPlan {
   } as DeployPlan;
 }
 
+/** `plan` built with Buildpacks and a Go the pinned builder no longer has. */
+function withDroppedGo(plan: DeployPlan): DeployPlan {
+  const build = {
+    builder: "buildpacks",
+    chosen: "auto",
+    reason: "test",
+    runtime: { language: "go", version: "1.25" },
+    probe: "bash",
+  };
+  return { ...plan, app: { ...plan.app, build } } as DeployPlan;
+}
+
+/** The stop names the version, the command to run again, and what was left alone. */
+function expectDroppedGo(error: OpsCrewError, command: string) {
+  expect(error.code).toBe("PHASE_PRECONDITION");
+  expect(error.message).toContain("Go 1.25");
+  expect(error.message).toContain("Nothing was changed.");
+  expect(error.hint).toContain(`Then run \`${command}\` again.`);
+}
+
 /** Nothing reached a server, asked for an approval or changed the plan. */
 async function expectUntouched(w: Awaited<ReturnType<typeof world>>, before: DeployPlan) {
   expect(w.events).toEqual([]);
@@ -443,6 +463,14 @@ describe("opscrew secure --close-public-ssh", () => {
     await expectUntouched(w, before);
   });
 
+  it("refuses before any change when the Buildpacks builder dropped the app's version", async () => {
+    const w = await world({ plan: withDroppedGo(networked().plan) });
+    const before = await w.plan();
+    const error = await failure(closePublicSsh(w.deps, { services: w.services }));
+    expectDroppedGo(error, "opscrew secure --close-public-ssh");
+    await expectUntouched(w, before);
+  });
+
   it("names every missing condition at once, each with its fix", async () => {
     const { plan } = networked({ runner: "github" });
     const w = await world({ plan, record: { thisDevice: undefined } });
@@ -510,6 +538,22 @@ describe("opscrew secure --open-public-ssh", () => {
     const error = await failure(openPublicSsh(w.deps, { services: w.services }));
     expect(error.code).toBe("CREDENTIALS_MISSING");
     await expectUntouched(w, before);
+  });
+
+  it("refuses before any change when the Buildpacks builder dropped the app's version", async () => {
+    const open = withDroppedGo(networked().plan);
+    const closed = withNetwork(
+      { ...open, security: { ...open.security, sshAllowedCidrs: [] } },
+      { ...(open.network as Network), publicSsh: false, publicSshAllowedCidrs: ALLOWED },
+    );
+    // Open already: only provision is left, for the cloud firewalls.
+    for (const plan of [closed, open]) {
+      const w = await world({ plan, open: false });
+      const before = await w.plan();
+      const error = await failure(openPublicSsh(w.deps, { services: w.services }));
+      expectDroppedGo(error, "opscrew secure --open-public-ssh");
+      await expectUntouched(w, before);
+    }
   });
 
   it("says to run provision when it stops before the cloud firewalls opened", async () => {

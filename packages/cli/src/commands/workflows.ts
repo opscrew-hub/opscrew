@@ -3,11 +3,12 @@ import { checkWorkflows, FIRST_APP, updateWorkflows } from "@opscrew/agents";
 import { exists } from "@opscrew/core";
 import { environmentsOf } from "@opscrew/plan-schema";
 import type { Command } from "commander";
+import { withReplacedFiles } from "../approval";
 import type { CliContext } from "../context";
 import { createPhaseDeps, servicesOf } from "../deps";
 import { CliExit, REFUSED_EXIT_CODE } from "../exit";
 import { resolveCliApp } from "../ui/app";
-import { assumeYesHint, runPhaseCommand } from "../ui/deploy";
+import { assumeYesHint, collect, runPhaseCommand } from "../ui/deploy";
 import { type AppEnvFlags, addEnvOption, chooseEnvironment } from "../ui/environment";
 import { printNextSteps, textTable } from "../ui/output";
 
@@ -35,7 +36,8 @@ async function resolveProjectRoot(cwd: string): Promise<string> {
 /**
  * `opscrew workflows check [--json]`: inspects generated workflow and pipeline files in this
  * checkout offline against their own markers and the CLI's table of known-affected revisions
- * (feature 061, FR-6106). Exits 1 when any file is affected or edited past an affected revision.
+ * (feature 061, FR-6106). Exits 1 when any file is affected or edited past an affected revision, or
+ * when a workflow can't run with the scripts beside it.
  */
 async function runCheck(ctx: CliContext, flags: WorkflowsCheckFlags): Promise<void> {
   const affected = servicesOf(ctx).workflowsAffected;
@@ -79,6 +81,14 @@ async function runCheck(ctx: CliContext, flags: WorkflowsCheckFlags): Promise<vo
     }
   }
 
+  const problems = result.problems ?? [];
+  if (problems.length > 0) {
+    ctx.stdout("\n");
+    for (const { problem, fix } of problems) {
+      ctx.stdout(`! ${problem}, so its runs can fail. ${fix}\n`);
+    }
+  }
+
   const affectedFiles = result.files.filter((file) => file.affected);
   if (affectedFiles.length > 0) {
     ctx.stdout("\n");
@@ -89,16 +99,18 @@ async function runCheck(ctx: CliContext, flags: WorkflowsCheckFlags): Promise<vo
         );
       }
     }
-    throw new CliExit(REFUSED_EXIT_CODE);
   }
+  if (!result.ok) throw new CliExit(REFUSED_EXIT_CODE);
 }
 
 interface WorkflowsUpdateFlags extends AppEnvFlags {
   yes?: boolean;
+  /** Every `--confirm <path>`: an edited file to replace. */
+  confirm?: string[];
 }
 
 /**
- * `opscrew workflows update [--env <name>] [--yes]`: writes the environment's pipeline files again
+ * `opscrew workflows update [--env <name>] [--yes] [--confirm <path>]`: writes the environment's pipeline files again
  * from its plan after a change to `cicd.skipPaths` or `app.sharedPaths`, through provision's
  * `repo-write` approval and pull request, and changes nothing else (077 design 7). Prod unless
  * `--env` names another environment.
@@ -122,6 +134,13 @@ async function runUpdate(ctx: CliContext, flags: WorkflowsUpdateFlags): Promise<
         app: chosen.app,
         environment: chosen.name,
         ...(flags.yes === true ? { assumeYes: true } : {}),
+        wrapApprovals: (base, clock) =>
+          withReplacedFiles(
+            ctx,
+            (flags.confirm ?? []).map((value) => value.trim()),
+            base,
+            clock,
+          ),
       });
       const { provision } = servicesOf(ctx);
       const result = await updateWorkflows(
@@ -158,6 +177,11 @@ export function register(program: Command, ctx: CliContext): void {
     .option(
       "--yes",
       "In a non-interactive run, approve writing the pipeline files, pushing and the pull request",
+    )
+    .option(
+      "--confirm <path>",
+      "The path of a pipeline file or script you edited, to replace it with OpsCrew's version (for scripts; again for each such file)",
+      collect,
     );
   addEnvOption(update).action((flags: WorkflowsUpdateFlags) => runUpdate(ctx, flags));
 }

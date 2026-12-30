@@ -361,7 +361,7 @@ describe("addon status and status", () => {
     expect(status.monitoring?.reading?.servers).toHaveLength(5);
     const text = r.prod.reporter.text();
     expect(text).toContain(
-      "Self-hosted monitoring: Prometheus 3.15.1, Loki 3.7.9 and Grafana 13.3.0 run on server monitoring",
+      "Self-hosted monitoring: Prometheus 3.15.1, Loki 3.7.11 and Grafana 13.3.4 run on server monitoring",
     );
     expect(text).toContain(
       "opscrew-monitoring-grafana-1: running, healthy, memory 210MiB / 384MiB",

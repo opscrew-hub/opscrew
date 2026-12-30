@@ -33,6 +33,7 @@ import { commandFlags } from "../environments/choice";
 import { requireSteamLogin } from "../game-steam/login";
 import { publicSshHostPlan, readNetwork } from "../network";
 import { refusedBeforeChange, requireNoSharedPreviews } from "../previews/host";
+import { requireOfferedRuntime } from "../provision/offered-runtime";
 import { runProvision } from "../provision/run";
 import type { ProvisionOptions, ProvisionResult } from "../provision/types";
 import { pipelinePlace } from "../runners/words";
@@ -383,6 +384,19 @@ async function publicSshPlans(
   return outcomes;
 }
 
+/**
+ * Provision runs after a first change here, and stops for an app its Buildpacks builder can't build:
+ * so before that change.
+ */
+async function requireBuilds(
+  deps: PhaseDeps,
+  plan: DeployPlan,
+  flag: "--close-public-ssh" | "--open-public-ssh",
+): Promise<void> {
+  const flags = await commandFlags(deps.paths.root, deps.paths.environment, deps.paths.app);
+  requireOfferedRuntime(plan, { command: `opscrew secure ${flag}`, flags });
+}
+
 /** The command as the user runs it again: `opscrew secure --close-public-ssh --env staging`. */
 async function commandOf(deps: PhaseDeps, flag: "--close-public-ssh" | "--open-public-ssh") {
   const flags = await commandFlags(deps.paths.root, deps.paths.environment, deps.paths.app);
@@ -512,6 +526,7 @@ async function closeSsh(deps: PhaseDeps, options: PublicSshOptions): Promise<Pub
   const command = await commandOf(deps, "--close-public-ssh");
   // Provision runs after the first change here, and stops without a native game's Steam login (#636).
   await requireSteamLogin(deps, plan);
+  await requireBuilds(deps, plan, "--close-public-ssh");
   // A second app's server is its first app's, and its deploys reach it over public SSH (FR-3011).
   const first = plan.target.provider === "own" ? plan.target.shares?.app : undefined;
   if (first !== undefined) {
@@ -607,6 +622,7 @@ async function openSsh(deps: PhaseDeps, options: PublicSshOptions): Promise<Publ
       deps.reporter.info("Public SSH is open already; nothing was changed.");
       return { open: true, hostPlanHashes: [], hostApplied: false };
     }
+    await requireBuilds(deps, plan, "--open-public-ssh");
     deps.reporter.info(
       "Public SSH is open on the servers as opscrew/plan.yaml says; provision checks the cloud firewalls follow it.",
     );
@@ -626,6 +642,7 @@ async function openSsh(deps: PhaseDeps, options: PublicSshOptions): Promise<Publ
   }
   // Provision runs after the servers' own plans, and stops without a native game's Steam login (#636).
   await requireSteamLogin(deps, plan);
+  await requireBuilds(deps, plan, "--open-public-ssh");
   const command = await commandOf(deps, "--open-public-ssh");
   const open = reopenedPlan(plan);
   const reach = await openingReach(deps, plan, open, command);

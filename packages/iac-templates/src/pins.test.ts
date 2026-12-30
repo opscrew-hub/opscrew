@@ -91,42 +91,42 @@ describe("pins.ts", () => {
     expect(tags).toMatchObject({
       nodeAlpine: "24-alpine",
       nodeDebian: "24-trixie-slim",
-      kamalProxy: "v0.10.4",
+      kamalProxy: "v0.10.5",
       railpackFrontend: "v0.42.0",
-      paketoBuilder: "0.0.203",
-      paketoRun: "0.0.145",
+      paketoBuilder: "0.0.238",
+      paketoRun: "0.0.183",
       mysql: "8.4",
       mariadb: "12.3",
       mongodb: "8.0",
       rabbitmq: "4.3",
       nats: "2.15-alpine",
-      kafka: "4.3.1",
-      redpanda: "v26.2.5",
+      kafka: "4.3.2",
+      redpanda: "v26.2.8",
       garage: "v2.4.1",
-      redis: "8.10.2-alpine",
-      dragonfly: "v2.0.2",
+      redis: "8.10.5-alpine",
+      dragonfly: "v2.0.9",
       opensearch: "3.9.0",
-      elasticsearch: "9.5.5",
-      meilisearch: "v1.55.0",
+      elasticsearch: "9.5.9",
+      meilisearch: "v1.55.1",
       typesense: "30.2",
       clickhouse: "26.3",
       neo4j: "2026.09-community",
-      pgbouncer: "1.26.1",
+      pgbouncer: "1.26.2",
       sshAudit: "v3.9.0",
       testssl: "3.2",
       nginx: "1.30.6-alpine",
-      openlitespeed: "1.9.4-lsphp84",
+      openlitespeed: "1.9.6-lsphp84",
       certbot: "v5.8.0",
-      pebble: "2.10.1",
+      pebble: "2.10.3",
       linuxTools: "latest",
-      beszel: "0.21.1",
-      beszelAgent: "0.21.1",
+      beszel: "0.21.2",
+      beszelAgent: "0.21.2",
       gitea: "28.4.0-rootless",
-      headscale: "v0.29.8",
+      headscale: "v0.29.9",
       alloy: "v1.21.3",
       prometheus: "v3.15.1",
-      loki: "3.7.9",
-      grafana: "13.3.0",
+      loki: "3.7.11",
+      grafana: "13.3.4",
       php74Cli: "7.4-cli",
       php80Cli: "8.0-cli",
       php81Cli: "8.1-cli",
@@ -136,9 +136,9 @@ describe("pins.ts", () => {
       php85Cli: "8.5-cli",
       pgvector: "1.0.0-pg17-trixie",
       postgis: "17-3.7-alpine",
-      composer: "2.11.2",
-      bunSlim: "1.4.4-slim",
-      denoBin: "bin-2.9.9",
+      composer: "2.11.4",
+      bunSlim: "1.4.5-slim",
+      denoBin: "bin-2.9.10",
       debianBookwormSlim: "bookworm-slim",
       roadrunner: "2025.1.15",
       phpExtensionInstaller: "2.13.4",
@@ -330,11 +330,11 @@ describe("pins.ts", () => {
   });
 
   it("pins pack, Railpack, supercronic and age by version and a SHA-256 per architecture, cosign by version", async () => {
-    expect(TOOLS.pack.version).toBe("0.40.9");
+    expect(TOOLS.pack.version).toBe("0.40.11");
     expect(Object.keys(TOOLS.age).sort()).toEqual(["sha256", "version"]);
     expect(Object.keys(TOOLS.age.sha256).sort()).toEqual(["amd64", "arm64"]);
     expect(TOOLS.railpack.version).toBe("0.42.0");
-    expect(TOOLS.supercronic.version).toBe("0.2.50");
+    expect(TOOLS.supercronic.version).toBe("0.2.52");
     expect(TOOLS.tini.version).toBe("0.19.0");
     expect(Object.keys(TOOLS.tini.sha256).sort()).toEqual(["amd64", "arm64"]);
     expect(TOOLS.cosign).not.toHaveProperty("sha256");
@@ -351,9 +351,9 @@ describe("pins.ts", () => {
     ).toEqual([]);
   });
 
-  it("pins the GitHub Actions runner 2.338.0: each platform's release archive and its SHA-256", () => {
+  it("pins the GitHub Actions runner 2.338.2: each platform's release archive and its SHA-256", () => {
     const runner = TOOLS.githubRunner;
-    expect(runner.version).toBe("2.338.0");
+    expect(runner.version).toBe("2.338.2");
     expect(Object.keys(runner.assets).sort()).toEqual([
       "linux-arm64",
       "linux-x64",
@@ -361,20 +361,20 @@ describe("pins.ts", () => {
       "osx-x64",
       "win-x64",
     ]);
-    const base = "https://github.com/actions/runner/releases/download/v2.338.0/";
-    expect(runner.assets["linux-x64"].url).toBe(`${base}actions-runner-linux-x64-2.338.0.tar.gz`);
+    const base = "https://github.com/actions/runner/releases/download/v2.338.2/";
+    expect(runner.assets["linux-x64"].url).toBe(`${base}actions-runner-linux-x64-2.338.2.tar.gz`);
     expect(runner.assets["linux-arm64"].url).toBe(
-      `${base}actions-runner-linux-arm64-2.338.0.tar.gz`,
+      `${base}actions-runner-linux-arm64-2.338.2.tar.gz`,
     );
-    expect(runner.assets["win-x64"].url).toBe(`${base}actions-runner-win-x64-2.338.0.zip`);
-    expect(runner.assets["osx-x64"].url).toBe(`${base}actions-runner-osx-x64-2.338.0.tar.gz`);
-    expect(runner.assets["osx-arm64"].url).toBe(`${base}actions-runner-osx-arm64-2.338.0.tar.gz`);
+    expect(runner.assets["win-x64"].url).toBe(`${base}actions-runner-win-x64-2.338.2.zip`);
+    expect(runner.assets["osx-x64"].url).toBe(`${base}actions-runner-osx-x64-2.338.2.tar.gz`);
+    expect(runner.assets["osx-arm64"].url).toBe(`${base}actions-runner-osx-arm64-2.338.2.tar.gz`);
     for (const [platform, asset] of Object.entries(runner.assets)) {
       expect(asset.sha256, platform).toMatch(HEX64);
     }
     expect(new Set(Object.values(runner.assets).map((asset) => asset.sha256)).size).toBe(5);
     expect(GITHUB_RUNNER_RELEASE.repo).toBe("actions/runner");
-    expect(GITHUB_RUNNER_RELEASE.tag("2.338.0")).toBe("v2.338.0");
+    expect(GITHUB_RUNNER_RELEASE.tag("2.338.2")).toBe("v2.338.2");
   });
 
   it("pins GitLab's, Forgejo's and Gitea's runners: a binary and its SHA-256 per CPU, and the oldest host", () => {
@@ -552,7 +552,7 @@ describe("pins.ts", () => {
         tag: `${minor}-fpm-alpine`,
       });
     }
-    expect([...frankenphpReleases]).toEqual(["1.14.1"]);
+    expect([...frankenphpReleases]).toEqual(["1.14.3"]);
   });
 
   it("pins Ruby's slim image on Debian trixie for every rubyVersion the schema takes, and no other", () => {
@@ -799,7 +799,7 @@ describe("pins.ts", () => {
         `${language} ${wanted}`,
       ).toBe(true);
     }
-    expect(BUILDPACKS_OFFERS.ruby).not.toContain("4.0.7");
+    expect(BUILDPACKS_OFFERS.ruby).not.toContain("4.0.11");
   });
 });
 

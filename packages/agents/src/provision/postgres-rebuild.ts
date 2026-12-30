@@ -7,7 +7,7 @@
  *   the user's own Linux server with Docker Compose), with a recorded deployment, no move, no
  *   preview environment and no extra servers;
  * - separate logins (047) already in use, no pooler (050);
- * - the source runs OpsCrew's pinned stock `postgres:17-alpine` (by digest) on the bind-mounted
+ * - the source runs the stock `postgres:17-alpine` this or an earlier OpsCrew pinned (by digest) on the bind-mounted
  *   folder `/srv/data/<app>/<service>`, its database `app` in UTF8 with the image's default locale;
  * - the target is OpsCrew's pinned `pgvector/pgvector` (Debian) image with the plan's extensions,
  *   `vector` among them and none removed.
@@ -40,6 +40,8 @@ import {
   PG17_DATA_DIR,
   type RebuildFacts,
   type RebuildLook,
+  sourceImage,
+  stockImage,
 } from "./postgres-rebuild-host";
 import { preparedArchive } from "./postgres-rebuild-remote";
 
@@ -198,10 +200,9 @@ export function factRefusals(look: RebuildLook, expect: RebuildExpectations): st
     reasons.push(
       "the deploy login cannot safely create a private rehearsal directory on the source filesystem; verify the provisioned data root is owned and writable by that login and has no group or other write access",
     );
-  const pinned = pinDigest(IMAGES.postgres.ref);
-  if (!facts.digests.some((digest) => digest.endsWith(`@${pinned}`))) {
+  if (stockImage(facts) === undefined) {
     reasons.push(
-      `its container doesn't run OpsCrew's pinned ${pinTag(IMAGES.postgres.ref)} (${pinned})`,
+      `its container doesn't run the ${pinTag(IMAGES.postgres.ref)} image this or an earlier release of OpsCrew pinned (now ${pinDigest(IMAGES.postgres.ref)})`,
     );
   }
   if (facts.arch !== "amd64" && facts.arch !== "arm64") {
@@ -360,9 +361,10 @@ function planLines(input: RebuildInput, paths: RebuildPaths): string[] {
   const db = change.service.name;
   const folder = appDir(plan);
   const target = IMAGES.pgvector.ref;
+  const stock = sourceImage(facts);
   return [
     `Rebuild ${db} (PostgreSQL 17) of ${plan.app.name} on the pinned pgvector image, with the extensions ${extensionsText(change.planned)} (now ${extensionsText(change.recorded)}).`,
-    `Source, never written: container ${facts.container.slice(0, 12)} of ${pinTag(IMAGES.postgres.ref)} (${pinDigest(IMAGES.postgres.ref)}, ${facts.arch}), its cluster in ${paths.source} bind-mounted at ${PG17_DATA_DIR}, database app in ${facts.encoding} with ${facts.collate} from musl (collation version ${facts.collationVersion === "" ? "none" : facts.collationVersion}), logins ${listText([...KNOWN_LOGINS])}, extensions ${extensionsText(facts.extensions)}.`,
+    `Source, never written: container ${facts.container.slice(0, 12)} of ${pinTag(stock)} (${pinDigest(stock)}, ${facts.arch}), its cluster in ${paths.source} bind-mounted at ${PG17_DATA_DIR}, database app in ${facts.encoding} with ${facts.collate} from musl (collation version ${facts.collationVersion === "" ? "none" : facts.collationVersion}), logins ${listText([...KNOWN_LOGINS])}, extensions ${extensionsText(facts.extensions)}.`,
     `Candidate: a new folder ${paths.candidate}, initialized by ${pinTag(target)} (${pinDigest(target)}, Debian with glibc), reading the passwords from the same ${folder}/${db}.env the deploy writes; no password is in a command line, prompt or log.`,
     "Stage 1, prepare: take a consistent logical snapshot on the running source. The app stays online throughout the rehearsal.",
     `  Acquire the deployment lock, check the source container and image, write the custom-format pg_dump to ${paths.dump} (mode 0600), check the archive with pg_restore --list and SHA-256.`,
@@ -396,7 +398,7 @@ export function rebuildHashInput(input: RebuildInput, lines: readonly string[]):
     source: {
       container: facts.container,
       image: facts.image,
-      digest: pinDigest(IMAGES.postgres.ref),
+      digest: pinDigest(sourceImage(facts)),
       arch: facts.arch,
       mount: { type: "bind", source: paths.source, destination: PG17_DATA_DIR },
       dataVersion: facts.dataVersion,

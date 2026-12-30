@@ -10,11 +10,15 @@ import {
   type CopyState,
   classifyCopy,
   contentDigest,
+  isPipelineFile,
   markerLine,
   parseMarker,
 } from "@opscrew/iac-templates";
 import { appsOf, environmentsOf, readOptionalArtifact } from "@opscrew/plan-schema";
+import { commandFlags } from "../environments/choice";
 import { generatedWorkflowPaths } from "../shared";
+import { keptPipelineHint } from "../shared/files";
+import { editedPipelineFiles, pipelineProblem } from "../shared/pipeline-set";
 
 /** One advisory hit on a generated file's template revision. */
 export interface WorkflowAdvisoryHit {
@@ -43,9 +47,14 @@ export interface WorkflowFileCheck {
 export interface WorkflowCheckResult {
   files: WorkflowFileCheck[];
   affectedCount: number;
+  /**
+   * Each pipeline that can't run with the scripts beside it, in plain English: one it runs isn't
+   * there, or is of another OpsCrew version (issue #749), and what to do. Left out without any.
+   */
+  problems?: { problem: string; fix: string }[];
   /** Plain-English notes for skipped or unreadable plan files encountered during discovery. */
   notes?: string[];
-  /** True when no file is affected (or edited past an affected revision). */
+  /** True when no file is affected (or edited past an affected revision) and none is in `problems`. */
   ok: boolean;
 }
 
@@ -88,15 +97,19 @@ function errorReason(root: string, error: unknown): string {
  * Known generated pipeline paths declared by every app and environment plan in `root`, with the step
  * scripts each plan's workflow runs (`workflowStepPaths`).
  */
-async function planWorkflowPaths(root: string): Promise<{ paths: string[]; notes: string[] }> {
+async function planWorkflowPaths(
+  root: string,
+): Promise<{ paths: string[]; notes: string[]; flags: Map<string, string> }> {
   const paths = new Set<string>();
+  /** By workflow, what `opscrew provision` adds for its app and environment. */
+  const flags = new Map<string, string>();
   const notes: string[] = [];
   let apps: Awaited<ReturnType<typeof appsOf>>;
   try {
     apps = await appsOf(root);
   } catch (error) {
     notes.push(`Could not read apps under opscrew/: ${errorReason(root, error)}.`);
-    return { paths: [], notes };
+    return { paths: [], notes, flags };
   }
 
   for (const app of apps) {
@@ -123,13 +136,14 @@ async function planWorkflowPaths(root: string): Promise<{ paths: string[]; notes
         continue;
       }
       if (plan === undefined) continue;
+      flags.set(plan.cicd.workflowPath, await commandFlags(root, environment, app.key));
       const workflowText = await readTextIfExists(join(root, plan.cicd.workflowPath));
       for (const rel of generatedWorkflowPaths(plan, workflowText)) {
         paths.add(rel);
       }
     }
   }
-  return { paths: [...paths], notes };
+  return { paths: [...paths], notes, flags };
 }
 
 /** Recursively collects regular file paths under `dir` up to {@link MAX_SCAN_BYTES}. */
@@ -242,11 +256,26 @@ export async function checkWorkflows(options: CheckWorkflowsOptions): Promise<Wo
     });
   }
 
+  const problems: { problem: string; fix: string }[] = [];
+  const onDisk = (rel: string) => readTextIfExists(join(root, rel));
+  for (const { path, template } of files) {
+    if (template === undefined || !isPipelineFile(path)) continue;
+    const problem = await pipelineProblem(path, onDisk, version);
+    if (problem === undefined) continue;
+    const fix = keptPipelineHint({
+      command: `npx opscrew provision${fromPlans.flags.get(path) ?? ""}`,
+      paths: await editedPipelineFiles(path, onDisk, version),
+      mixed: true,
+    });
+    problems.push({ problem, fix });
+  }
+
   const affectedCount = files.filter((file) => file.affected).length;
   return {
     files,
     affectedCount,
+    ...(problems.length > 0 ? { problems } : {}),
     ...(fromPlans.notes.length > 0 ? { notes: fromPlans.notes } : {}),
-    ok: affectedCount === 0,
+    ok: affectedCount === 0 && problems.length === 0,
   };
 }

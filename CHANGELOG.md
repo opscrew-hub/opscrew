@@ -6,6 +6,12 @@ Until 1.0, a release can change the files OpsCrew writes and the commands' flags
 
 ## [Unreleased]
 
+### Changed
+
+- **Newer images for your apps.** Databases, caches, queues and web servers move to their newest patch releases, with their security fixes. Each one restarts once when you merge the new image: see [When an image changes](docs/guide/supply-chain.md#when-an-image-changes).
+- **Your own Caddy rules may need a change.** Caddy 2.11.9 refuses some lines in `opscrew/proxy/additions.caddy` that it accepted before: two `expression` lines in one matcher, TLS versions and curves it doesn't know (`TLS1.3` instead of `tls1.3`), and `basic_auth` users with the same name. `request_body` with `max_size` answers 413 at once when the announced size is over the limit. Check your rules against [Caddy's list](https://github.com/caddyserver/caddy/releases/tag/v2.11.8) before you merge.
+- **Buildpacks builds newer language versions only.** Its new builder has Go 1.26 and 1.27, Java 8, 11, 17, 21, 25 and 27, and only the last two patches of Ruby 3.3, 3.4 and 4.0. An app on another version, such as Go 1.25, Java 26 or Ruby 4.0.6, keeps deploying with the workflow it has. `opscrew provision` stops before it changes anything and says how to move to the next version or build with Railpack.
+
 ## [0.2.17] - 2026-12-14
 
 This release adds encryption at rest on server targets, dedicated storage servers for private files with signed links and restore drills, `opscrew start`, `stop` and `restart`, OVHcloud VPS and cheapest-size selection, Proxmox VE support, Docker Swarm on your own server over SSH and in Portainer, Amazon CloudFront in front of `ec2-compose`, bare-metal LinuxGSM game-server hosting, named persistent volumes, path-filtered deploys, and PostgreSQL major-version upgrades.

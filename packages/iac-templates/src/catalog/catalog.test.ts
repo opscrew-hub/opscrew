@@ -390,14 +390,14 @@ describe("the services' settings", () => {
     expect(files(2048)[0]?.content).toContain("innodb_buffer_pool_size = 1536M");
   });
 
-  it("RabbitMQ: an absolute memory alarm at 0.4 of its limit, no guest, and its hostname", () => {
+  it("RabbitMQ: an absolute memory alarm at 0.6 of its limit, no guest, and its hostname", () => {
     const rabbitmq = serviceSpec("rabbitmq");
     const c = only("rabbitmq");
     const [conf] = rabbitmq.configFiles?.(c) ?? [];
     expect(conf?.name).toBe("rabbitmq.conf");
     // Loaded after the image's 10-defaults.conf, which lets guest log in from anywhere.
     expect(conf?.target).toBe("/etc/rabbitmq/conf.d/90-opscrew.conf");
-    expect(conf?.content).toContain("vm_memory_high_watermark.absolute = 153MB\n");
+    expect(conf?.content).toContain("vm_memory_high_watermark.absolute = 230MB\n");
     expect(conf?.content).toContain("loopback_users.guest = true\n");
     expect(rabbitmq.environment(c)).toEqual({
       RABBITMQ_DEFAULT_USER: "app",
