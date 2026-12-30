@@ -81,6 +81,7 @@ import {
   RegistrarSchema,
   RepoPathSchema,
   RuntimeLanguageSchema,
+  runsAddons,
   type ServerlessProvider,
   ServiceKindSchema,
   UrlPathSchema,
@@ -1379,8 +1380,8 @@ export const ObservabilitySchema = z.strictObject({
 
 /**
  * Shared cross-field validation for server-wide add-ons (self-hosted Gitea and self-hosted
- * Headscale): only on a server OpsCrew deploys to, never in a preview environment, with a
- * hostname distinct from the app's domain and other add-on subdomains, and inside the Cloudflare
+ * Headscale): only on a server OpsCrew deploys to or a Swarm in the user's Portainer, never in a
+ * preview environment, with a hostname distinct from the app's domain and other add-on subdomains, and inside the Cloudflare
  * zone when Cloudflare DNS is used.
  */
 function checkServerAddon(
@@ -1396,10 +1397,10 @@ function checkServerAddon(
   const { field, label, hostname, allowProxied } = addon;
   const issue = (path: string[], message: string) =>
     ctx.addIssue({ code: "custom", path: [field, ...path], message });
-  if (!onOneServer(plan.target.provider)) {
+  if (!runsAddons(plan.target)) {
     issue(
       ["enabled"],
-      `can be true only on a server: ${label} runs on a cloud server or your own server; set ${field}.enabled to false or choose a server target`,
+      `can be true only on a server or a Docker Swarm: ${label} runs on a cloud server, your own server or Swarm, or a Swarm in your Portainer; set ${field}.enabled to false or choose a server target`,
     );
     return false;
   }
@@ -1436,8 +1437,8 @@ function checkServerAddon(
 }
 
 /**
- * Self-hosted Gitea's cross-field rules: only on a server OpsCrew deploys to (not serverless,
- * hosting, Portainer, or localhost), never in a preview environment, with a hostname distinct from
+ * Self-hosted Gitea's cross-field rules: only on a server OpsCrew deploys to or a Swarm in the
+ * user's Portainer (not serverless, hosting, a Portainer without a Swarm, or localhost), never in a preview environment, with a hostname distinct from
  * the app's domain and other add-on subdomains, and covered by Cloudflare's edge certificate when
  * served behind Cloudflare's proxy.
  */
@@ -1454,7 +1455,7 @@ function checkGitea(plan: DeployPlanFields, ctx: z.RefinementCtx): void {
 
 /**
  * Self-hosted Headscale coordinator's cross-field rules (feature 056 PR 2 / T5609): only on a
- * server OpsCrew deploys to, never in a preview environment, never behind Cloudflare's proxy or
+ * server OpsCrew deploys to or a Swarm in the user's Portainer, never in a preview environment, never behind Cloudflare's proxy or
  * Cloudflare Tunnel (both break Tailscale's `/ts2021` Noise upgrade, and a proxied cloud firewall
  * blocks direct 80/443 access), with `baseDomain` distinct from `hostname` and its parent domains,
  * and with a hostname distinct from the app's domain, Gitea, and other add-on subdomains.
@@ -1484,6 +1485,12 @@ function checkHeadscale(plan: DeployPlanFields, ctx: z.RefinementCtx): void {
     issue(
       ["enabled"],
       'cannot run in Cloudflare Tunnel mode (target.access: "tunnel"): Headscale requires direct TLS termination for Tailscale\'s /ts2021 Noise upgrade; use direct public access (target.access: "public") or disable Headscale',
+    );
+  }
+  if (plan.target.provider === "portainer" && plan.target.web.mode === "tunnel") {
+    issue(
+      ["enabled"],
+      'cannot run in Cloudflare Tunnel mode (target.web.mode: "tunnel"): Headscale requires direct TLS termination for Tailscale\'s /ts2021 Noise upgrade; choose another web mode or disable Headscale',
     );
   }
   const gitea = giteaOf(plan);
@@ -1725,7 +1732,7 @@ function checkGameServer(plan: DeployPlanFields, ctx: z.RefinementCtx): void {
 
 /**
  * The add-ons and the check where the target allows them: Beszel and Grafana Cloud run on a cloud
- * server or the user's own, and the check can't reach the localhost target.
+ * server, the user's own server or Swarm, or a Swarm in the user's Portainer, and the check can't reach the localhost target.
  */
 function checkObservability(plan: DeployPlanFields, ctx: z.RefinementCtx): void {
   const { observability, target } = plan;
@@ -1734,11 +1741,11 @@ function checkObservability(plan: DeployPlanFields, ctx: z.RefinementCtx): void 
     ["grafanaCloud", "Grafana Cloud"],
   ] as const;
   for (const [field, name] of addons) {
-    if (observability?.[field]?.enabled !== true || onOneServer(target.provider)) continue;
+    if (observability?.[field]?.enabled !== true || runsAddons(target)) continue;
     ctx.addIssue({
       code: "custom",
       path: ["observability", field, "enabled"],
-      message: `can be true only on a server: Beszel and Grafana Cloud run on a server OpsCrew deploys to (a cloud server or your own); set observability.${field}.enabled to false, or choose a server target for ${name}`,
+      message: `can be true only on a server or a Docker Swarm: Beszel and Grafana Cloud run on a cloud server, your own server or Swarm, or a Swarm in your Portainer; set observability.${field}.enabled to false, or choose a server target for ${name}`,
     });
   }
   if (observability?.check?.enabled === true && target.provider === "localhost") {
@@ -1761,7 +1768,7 @@ function checkObservability(plan: DeployPlanFields, ctx: z.RefinementCtx): void 
 }
 
 /**
- * Monitoring's rules, when it is on: only on a server, its extra server one that runs no service
+ * Monitoring's rules, when it is on: only on a server or a Swarm, its extra server one that runs no service
  * (018's rules put it on the network), a shared one's outside member on the network, and one
  * Alloy version.
  */
@@ -1770,10 +1777,10 @@ function checkMonitoring(plan: DeployPlanFields, ctx: z.RefinementCtx): void {
   if (monitoring === undefined) return;
   const issue = (path: string[], message: string) =>
     ctx.addIssue({ code: "custom", path: ["observability", "monitoring", ...path], message });
-  if (!onOneServer(plan.target.provider)) {
+  if (!runsAddons(plan.target)) {
     issue(
       ["enabled"],
-      "can be true only on a server: Prometheus, Loki and Grafana run on a server OpsCrew deploys to (a cloud server or your own), which a Portainer, localhost, Cloudflare or GitHub Pages target is not; set observability.monitoring.enabled to false, or choose a server target",
+      "can be true only on a server or a Docker Swarm: Prometheus, Loki and Grafana run on a cloud server, your own server or Swarm, or a Swarm in your Portainer, which a Portainer without a Swarm, localhost, Cloudflare or GitHub Pages target is not; set observability.monitoring.enabled to false, or choose a server target",
     );
     return;
   }
