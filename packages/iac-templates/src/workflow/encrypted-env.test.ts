@@ -1,7 +1,14 @@
 // biome-ignore-all lint/suspicious/noTemplateCurlyInString: shell syntax in workflow tests.
 // Feature 116: runner-side SOPS dotenv decryption in deploy workflows (T11609, FR-11609, D6, D8, SC-11602, SC-11603, B2, B3, L1).
 import { execFileSync } from "node:child_process";
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fakeSecret, sopsDotenv, sopsValue } from "@opscrew/core/testing";
@@ -10,6 +17,8 @@ import { afterEach, describe, expect, it } from "vitest";
 import { testContext, testPlan } from "../__fixtures__/plans";
 import { GRAFANA_CLOUD } from "../addons/__fixtures__/plans";
 import { appDir } from "../edge";
+import { poolPlan, scalingPlan } from "./__fixtures__/scaling";
+import { Host, NEW, OLD, running } from "./__fixtures__/server";
 import { runSh, shWorks, write } from "./__fixtures__/sh";
 import {
   decryptEncryptedEnvLines,
@@ -22,7 +31,11 @@ import { APP_ENV_FILE, HERE, maskFileWrite } from "./env-files";
 import { renderGitLabPipeline } from "./gitlab";
 import { renderWorkflowFiles } from "./index";
 import { DEPLOY_SECRETS } from "./shared";
-import { keepValues, rollbackCommands, valuesBackCommands } from "./switch";
+import {
+  keepValues,
+  rollbackCommands,
+  valuesBackCommands,
+} from "./switch";
 
 const tmpDirs: string[] = [];
 function makeTmp(prefix: string): string {
@@ -613,3 +626,85 @@ describe.skipIf(!shWorks())(
     });
   },
 );
+
+describe("encrypted values with the app's other settings (116, review of #712)", () => {
+  const FILE = ".env.production";
+  const ACTIONS = ["github-actions", "forgejo-actions", "gitea-actions"] as const;
+
+  /** {@link poolPlan}, whose app and worker also run on servers created on demand, on `provider`. */
+  function pooled(provider: (typeof ACTIONS)[number], runner: "server" | "host"): DeployPlan {
+    const own = runnerPlan({ cicdProvider: provider, runner, encryptedEnvFile: FILE });
+    return { ...poolPlan(), cicd: own.cicd, environment: own.environment };
+  }
+
+  /** The lines of the rendered decryption that joins the created copies' values, unindented. */
+  function poolDecryption(plan: DeployPlan): string[] {
+    for (const { content } of renderWorkflowFiles(plan, testContext())) {
+      const lines = content.split("\n");
+      const starts = lines.flatMap((line, i) => (line.includes("# Decrypt the repos") ? [i] : []));
+      for (const start of starts) {
+        const end = lines.findIndex((line, i) => i > start && line.includes("unset _opscrew_sops"));
+        const block = lines.slice(start, end + 1);
+        if (!block.some((line) => line.includes("OPSCREW_POOL_APP_ENV"))) continue;
+        const indent = (lines[start] as string).indexOf("#");
+        return block.map((line) => line.slice(indent));
+      }
+    }
+    return [];
+  }
+
+  for (const provider of ACTIONS) {
+    for (const runner of ["server", "host"] as const) {
+      it(`joins them into the settings of the copies on created servers too (${provider}, ${runner})`, () => {
+        const plan = pooled(provider, runner);
+        const text = renderWorkflowFiles(plan, testContext())
+          .map((file) => file.content)
+          .join("\n");
+        const join = text.indexOf('  OPSCREW_POOL_APP_ENV="$(printf');
+        const write = text.search(/"\$\{OPSCREW_POOL_APP_ENV:-\}" \| .*created\/app\.env/);
+        expect(join).toBeGreaterThan(0);
+        expect(write).toBeGreaterThan(join);
+      });
+    }
+  }
+
+  it.skipIf(!shWorks())("gives the created copies' settings the decrypted values", () => {
+    const work = makeTmp("opscrew-enc-pool-");
+    mkdirSync(join(work, "bin"), { recursive: true });
+    const sopsDir = join(work, "sops");
+    write(join(work, FILE), sopsDotenv({ STRIPE_SECRET_KEY: sopsValue("pool") }));
+    const stripe = fakeSecret("stripe-live-key", "pool");
+    installStubSops(sopsDir, {
+      plaintextByMarker: { sops_mac: `STRIPE_SECRET_KEY=${stripe}` },
+    });
+    const script = [
+      "set -eu",
+      `cd ${JSON.stringify(toPosix(work))}`,
+      ...poolDecryption(pooled("github-actions", "server")).map((line) =>
+        line.replaceAll("/srv/runners/shop/.sops", toPosix(sopsDir)),
+      ),
+      "printf '%s\\n' \"$OPSCREW_APP_ENV\" > own.env",
+      "printf '%s\\n' \"$OPSCREW_POOL_APP_ENV\" > created.env",
+    ];
+    const env = {
+      WORK: work,
+      MODE: "deploy",
+      OPSCREW_APP_ENV: "DATABASE_URL=postgres://db",
+      OPSCREW_POOL_APP_ENV: "DATABASE_URL=postgres://10.200.4.1",
+    };
+    const res = runSh(script, [], env, "bash");
+    expect(res.status, res.output).toBe(0);
+    expect(readFileSync(join(work, "own.env"), "utf8")).toBe(
+      `DATABASE_URL=postgres://db\nSTRIPE_SECRET_KEY=${stripe}\n`,
+    );
+    expect(readFileSync(join(work, "created.env"), "utf8")).toBe(
+      `DATABASE_URL=postgres://10.200.4.1\nSTRIPE_SECRET_KEY=${stripe}\n`,
+    );
+
+    // A name only the created copies' settings have stops the deploy as well.
+    const both = { ...env, OPSCREW_POOL_APP_ENV: "STRIPE_SECRET_KEY=another" };
+    const refused = runSh(script, [], both, "bash");
+    expect(refused.status).not.toBe(0);
+    expect(refused.output).toContain(`Both ${FILE} and OpsCrew define STRIPE_SECRET_KEY`);
+  });
+});

@@ -114,6 +114,12 @@ export interface DecryptEncryptedEnvOptions {
    */
   outVar?: string;
   /**
+   * Further variables with the `app.env` of other copies of the app, such as
+   * `OPSCREW_POOL_APP_ENV` for the copies on servers created on demand: each is joined with the
+   * decrypted values in place, under the same checks.
+   */
+  alsoJoin?: readonly string[];
+  /**
    * Optional POSIX shell command that reads `baseVar` (e.g. `readVar(baseVar)` on GitLab CI where
    * CI/CD variables may be File type). When omitted, reads `"${<baseVar>:-}"` directly.
    */
@@ -378,11 +384,6 @@ export function decryptEncryptedEnvLines(
           ]
         : readCheckoutLines("");
 
-  const readBaseLine =
-    options.readBase !== undefined
-      ? `_opscrew_base="$(${options.readBase})"`
-      : `_opscrew_base="\${${options.baseVar}:-}"`;
-
   const addMaskLines = supportsAddMask
     ? ["printf '%s\\n' \"$_opscrew_dec_raw\" | awk '", ...EMIT_ADD_MASK_AWK.split("\n"), "'"]
     : [];
@@ -391,6 +392,29 @@ export function decryptEncryptedEnvLines(
     composeNames.length > 0
       ? [`    printf '%s\\n' ${composeNames.map((n) => shellQuote(`A ${n}`)).join(" ")}`]
       : [];
+
+  /** Checks `$_opscrew_dec`'s names against those of the values `read` gives, then joins them in `out`. */
+  const joinLines = (read: string, out: string): string[] => [
+    `_opscrew_base=${read}`,
+    '_opscrew_dups="$(',
+    "  {",
+    ...composeReservedLines,
+    `    printf '%s\\n' "$_opscrew_base" | awk -v pfx=A '${DOTENV_NAMES_AWK}'`,
+    `    printf '%s\\n' "$_opscrew_dec" | awk -v pfx=B '${DOTENV_NAMES_AWK}'`,
+    '  } | awk \'$1 == "A" { a[$2] = 1 } $1 == "B" && ($2 in a) && !seen[$2]++ { out = (out ? out ", " : "") $2 } END { print out }\'',
+    ')"',
+    'if [ -n "$_opscrew_dups" ]; then',
+    '  echo "Both $_opscrew_enc_file and OpsCrew define $_opscrew_dups, so nothing changed. Remove OpsCrew\'s managed variables from $_opscrew_enc_file (or unset them in OpsCrew) and deploy again." >&2',
+    "  exit 1",
+    "fi",
+    'if [ -n "$_opscrew_base" ] && [ -n "$_opscrew_dec" ]; then',
+    `  ${out}="$(printf '%s\\n%s' "$_opscrew_base" "$_opscrew_dec")"`,
+    'elif [ -n "$_opscrew_dec" ]; then',
+    `  ${out}="$_opscrew_dec"`,
+    "else",
+    `  ${out}="$_opscrew_base"`,
+    "fi",
+  ];
 
   return [
     "# Decrypt the repository's SOPS dotenv file through a pipe and join it with OpsCrew's values (FR-11609, D6, D8).",
@@ -439,25 +463,11 @@ export function decryptEncryptedEnvLines(
     "')\"",
     "unset _opscrew_dec_raw",
     `${ENCRYPTED_ENV_NAMES_VAR}="$(printf '%s\\n' "$_opscrew_dec" | awk '{ sub(/\\r$/, ""); eq = index($0, "="); if (eq > 1) { k = substr($0, 1, eq - 1); if (k ~ /^[A-Za-z_][A-Za-z0-9_]*$/ && !seen[k]++) print k } }' | LC_ALL=C sort)"`,
-    readBaseLine,
-    '_opscrew_dups="$(',
-    "  {",
-    ...composeReservedLines,
-    `    printf '%s\\n' "$_opscrew_base" | awk -v pfx=A '${DOTENV_NAMES_AWK}'`,
-    `    printf '%s\\n' "$_opscrew_dec" | awk -v pfx=B '${DOTENV_NAMES_AWK}'`,
-    '  } | awk \'$1 == "A" { a[$2] = 1 } $1 == "B" && ($2 in a) && !seen[$2]++ { out = (out ? out ", " : "") $2 } END { print out }\'',
-    ')"',
-    'if [ -n "$_opscrew_dups" ]; then',
-    '  echo "Both $_opscrew_enc_file and OpsCrew define $_opscrew_dups, so nothing changed. Remove OpsCrew\'s managed variables from $_opscrew_enc_file (or unset them in OpsCrew) and deploy again." >&2',
-    "  exit 1",
-    "fi",
-    'if [ -n "$_opscrew_base" ] && [ -n "$_opscrew_dec" ]; then',
-    `  ${outVar}="$(printf '%s\\n%s' "$_opscrew_base" "$_opscrew_dec")"`,
-    'elif [ -n "$_opscrew_dec" ]; then',
-    `  ${outVar}="$_opscrew_dec"`,
-    "else",
-    `  ${outVar}="$_opscrew_base"`,
-    "fi",
+    ...joinLines(
+      options.readBase === undefined ? `"\${${options.baseVar}:-}"` : `"$(${options.readBase})"`,
+      outVar,
+    ),
+    ...(options.alsoJoin ?? []).flatMap((name) => joinLines(`"\${${name}:-}"`, name)),
     "unset _opscrew_sops _opscrew_key _opscrew_enc_file _opscrew_commit _opscrew_tree _opscrew_enc _opscrew_check _opscrew_check_rc _opscrew_plain _opscrew_dec _opscrew_base _opscrew_dups",
   ];
 }

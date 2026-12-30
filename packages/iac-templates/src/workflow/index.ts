@@ -73,7 +73,12 @@ import {
   CLOUDFLARE_DEPLOY_SECRETS_NEW,
   renderCloudflareWorkersWorkflow,
 } from "./cloudflare-workers";
-import { bringCreatedCommands, createdEnvFiles, createdServices } from "./created";
+import {
+  bringCreatedCommands,
+  createdAppEnvSecrets,
+  createdEnvFiles,
+  createdServices,
+} from "./created";
 import { composeTakeOver, cryptDataMovedStep, cryptUnlockStep } from "./crypt-unlock";
 import { deployJobName } from "./deploy-job";
 import {
@@ -1572,6 +1577,7 @@ function sshDeploy(plan: DeployPlan, ctx: RuntimeContext, upload: Upload): Deplo
     ...releaseDbEnvCheck(plan),
     ...decryptEncryptedEnvLines(plan, {
       baseVar: DEPLOY_SECRETS.appEnv,
+      alsoJoin: createdAppEnvSecrets(plan),
       rollback: { kind: "tag" },
     }).map((line) => `    ${line}`),
     sshOpts,
@@ -2570,6 +2576,7 @@ function localDeploy(plan: DeployPlan, upload: Upload): Deploy {
     ...releaseDbEnvCheck(plan),
     ...decryptEncryptedEnvLines(plan, {
       baseVar: DEPLOY_SECRETS.appEnv,
+      alsoJoin: createdAppEnvSecrets(plan),
       rollback: { kind: "tag" },
     }).map((line) => `    ${line}`),
     dir,
