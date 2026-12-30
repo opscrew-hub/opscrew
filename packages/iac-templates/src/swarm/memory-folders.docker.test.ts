@@ -6,6 +6,7 @@
  * Runs only with `OPSCREW_DOCKER_TESTS=1`.
  */
 import { randomBytes } from "node:crypto";
+import { hashBasicAuthPassword } from "@opscrew/core";
 import { type DeployPlan, DeployPlanSchema } from "@opscrew/plan-schema";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { IMAGES } from "../pins";
@@ -31,13 +32,8 @@ describe.skipIf(Boolean(reason))("folders in memory on a real Swarm", () => {
   beforeAll(async () => {
     swarm = await dindSwarm();
     swarm.buildApp();
-    const hash = swarm.manager
-      .run(
-        `docker run --rm --interactive ${IMAGES.caddy.ref} caddy hash-password`,
-        `${password}\n${password}\n`,
-      )
-      .split("\n")
-      .pop();
+    // Hashed as OpsCrew does it: OpenLiteSpeed refuses a login whose bcrypt cost is above 12.
+    const hash = hashBasicAuthPassword(password);
     values = { [PORTAINER_STACK_VARIABLES.basicAuth]: `ops:${hash}` };
   }, 10 * MINUTES);
   afterAll(() => swarm?.remove());
