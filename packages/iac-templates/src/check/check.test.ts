@@ -925,13 +925,14 @@ describe("the check of an app in the user's cluster", () => {
     const plan = withCheck(withWorker(kubernetesTestPlan({ clusterKind })));
     const jobs = parse(workflowOf(renderCheck({ plans: [plan], repo: PUBLIC }))).jobs;
     const job = jobs[`pods-${plan.app.name}`];
-    expect(job["runs-on"]).toBe("ubuntu-latest");
+    // OpsCrew's own CLI logs in: no cloud's program, so the slim machine will do.
+    expect(job["runs-on"]).toBe("ubuntu-slim");
     expect(job.permissions).toEqual({ contents: "read", issues: "write", "id-token": "write" });
+    const [read, report] = job.steps.slice(-2);
+    expect(read.run).toContain(` --login ${clusterKind}`);
+    expect(read.env.OPSCREW_OIDC_AUDIENCE).toBeDefined();
     // A login that fails still reaches the report.
-    const report = job.steps.at(-1);
-    const login = job.steps.slice(2, -1);
-    expect(login.length).toBeGreaterThan(1);
-    expect(login.every((step: Record<string, unknown>) => step["continue-on-error"])).toBe(true);
+    expect(read["continue-on-error"]).toBe(true);
     expect(report["continue-on-error"]).toBeUndefined();
   });
 
@@ -943,5 +944,24 @@ describe("the check of an app in the user's cluster", () => {
     expect(podsUnreadable(plan)).toBe(true);
     const prefixed = inEnvironment(plan, { name: "staging", secrets: "prefixed" });
     expect(checksPods(prefixed)).toBe(true);
+  });
+
+  it("can't read prod's either when it deploys from a branch the schedule doesn't use", () => {
+    const plan = withCheck(withWorker(kubernetesTestPlan()));
+    const { branch } = plan.cicd;
+    for (const [defaultBranch, reads] of [
+      [branch, true],
+      [undefined, true],
+      ["develop", false],
+    ] as const) {
+      expect(checksPods(plan, defaultBranch)).toBe(reads);
+      expect(podsUnreadable(plan, defaultBranch)).toBe(!reads);
+      const files = renderCheck({
+        plans: [plan],
+        repo: { ...PUBLIC, ...(defaultBranch === undefined ? {} : { defaultBranch }) },
+      });
+      expect(configOf(files).environments[0].pods).toBe(reads ? true : undefined);
+      expect(Object.keys(parse(workflowOf(files)).jobs)).toHaveLength(reads ? 2 : 1);
+    }
   });
 });

@@ -19,6 +19,8 @@ export interface CheckRepo {
   owner: string;
   name: string;
   isPublic: () => Promise<boolean>;
+  /** The branch GitHub runs the check's schedule on. */
+  defaultBranch: string;
 }
 
 /**
@@ -113,7 +115,12 @@ export async function checkFiles(
   }
   return renderCheck({
     plans: entries.map((entry) => entry.plan),
-    repo: { owner: repo.owner, name: repo.name, public: await repo.isPublic() },
+    repo: {
+      owner: repo.owner,
+      name: repo.name,
+      public: await repo.isPublic(),
+      defaultBranch: repo.defaultBranch,
+    },
     serverIds,
     credentials,
     opscrewVersion: deps.version,

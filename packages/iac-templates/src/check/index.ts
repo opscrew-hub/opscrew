@@ -30,9 +30,9 @@ import { artefactsFolder } from "../runtime-dir";
 import { homeMode, tunnelMode } from "../tunnel";
 import type { RenderedFile } from "../types";
 import {
-  githubAuthSteps,
   githubClusterEnv,
   isOidcClusterKind,
+  loginFlag,
   opscrewCliPackageSpec,
 } from "../workflow/kubernetes-login";
 import {
@@ -116,6 +116,8 @@ export interface CheckRepository {
   owner: string;
   name: string;
   public: boolean;
+  /** The branch GitHub runs a schedule on; absent when it isn't known. */
+  defaultBranch?: string;
 }
 
 /**
@@ -244,7 +246,7 @@ export function renderCheck(input: {
         key,
         ...(app === undefined ? {} : { app: plan.app.name }),
         hosts: checkHosts(plan),
-        ...(checksPods(plan) ? { pods: true as const } : {}),
+        ...(checksPods(plan, repo.defaultBranch) ? { pods: true as const } : {}),
         ...(server === undefined ? {} : { server }),
         ...(app !== undefined && server === undefined ? { appServerId: app.id } : {}),
         ...(extraServers.length === 0 ? {} : { extraServers }),
@@ -469,12 +471,11 @@ export function checkDiskVia(plan: DeployPlan): CheckServer["via"] | undefined {
 
 /**
  * True when the check also reads the pods of `plan`'s app in the user's cluster: one with workers
- * or cron jobs, or without an address a visitor's request would tell about. Never for a named
- * environment whose cluster login is a secret of its GitHub environment: only that environment's
- * branch may read it, and scheduled runs use the repository's default branch.
+ * or cron jobs, or without an address a visitor's request would tell about. Never where a
+ * scheduled run may not read the cluster's login ({@link podsUnreadable}).
  */
-export function checksPods(plan: DeployPlan): boolean {
-  if (!isKubernetesTarget(plan.target) || podsUnreadable(plan)) return false;
+export function checksPods(plan: DeployPlan, defaultBranch?: string): boolean {
+  if (!isKubernetesTarget(plan.target) || podsUnreadable(plan, defaultBranch)) return false;
   return (
     checkHosts(plan).length === 0 ||
     plan.processes.workers.some(({ enabled }) => enabled) ||
@@ -482,14 +483,18 @@ export function checksPods(plan: DeployPlan): boolean {
   );
 }
 
-/** True when a scheduled run may not read the cluster's login of `plan`'s environment. */
-export function podsUnreadable(plan: DeployPlan): boolean {
-  return plan.environment?.name !== undefined && githubEnvironment(plan) !== undefined;
-}
-
-/** True when the job that reads the pods runs on {@link CHECK_RUNNER}: without a cloud's login. */
-export function slimPodsJob(plan: DeployPlan): boolean {
-  return !isOidcClusterKind(kubernetesTarget(plan).clusterKind);
+/**
+ * True when a scheduled run may not read the cluster's login of `plan`'s environment: it is a
+ * secret of the GitHub environment, which only the deploy branch may read, and scheduled runs use
+ * the repository's default branch. That is every named environment, and prod where it deploys from
+ * another branch.
+ */
+export function podsUnreadable(plan: DeployPlan, defaultBranch?: string): boolean {
+  if (githubEnvironment(plan) === undefined) return false;
+  return (
+    plan.environment?.name !== undefined ||
+    (defaultBranch !== undefined && plan.cicd.branch !== defaultBranch)
+  );
 }
 
 /** The file in `RUNNER_TEMP` that `opscrew k8s check` writes and check.mjs reads. */
@@ -524,8 +529,7 @@ function podsJob(
     guard,
     ...(oidc ? { permissions: ["contents: read", "issues: write", "id-token: write"] } : {}),
     ...(environment === undefined ? {} : { environment: { name: environment, deployment: false } }),
-    // The clouds' own command-line programs, which mint the token, are on the full image.
-    runsOn: slimPodsJob(plan) ? CHECK_RUNNER : "ubuntu-latest",
+    runsOn: CHECK_RUNNER,
     concurrency: `opscrew-check-pods-${plan.app.name}`,
     steps: [
       ...checkout([]),
@@ -533,11 +537,10 @@ function podsJob(
       "  with:",
       `    node-version: ${JSON.stringify(RUNTIME_DEFAULTS.node)}`,
       ...goesOn([
-        ...githubAuthSteps(plan, clusterKind),
         "- name: Read the app's pods and scheduled jobs",
         "  env:",
         ...githubClusterEnv(plan, clusterKind),
-        `  run: npx --yes ${opscrewCliPackageSpec(opscrewVersion)} k8s check ${read}`,
+        `  run: npx --yes ${opscrewCliPackageSpec(opscrewVersion)} k8s check ${read}${loginFlag(clusterKind)}`,
       ]),
       ...runStep(webhook, ` --only pods:${key}`),
     ],

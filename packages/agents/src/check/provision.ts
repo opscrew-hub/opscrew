@@ -39,7 +39,7 @@ const CHECK_FILE_PATHS = [
 export async function deploySetupCheck(
   deps: Pick<PhaseDeps, "paths" | "env" | "clock" | "runner" | "reporter" | "version">,
   plan: DeployPlan,
-  github: Pick<GitHubSetup, "api" | "owner" | "repo"> | undefined,
+  github: Pick<GitHubSetup, "api" | "owner" | "repo" | "defaultBranch"> | undefined,
 ): Promise<{ files: RenderedFile[]; removed: string[] }> {
   if (github === undefined && (await othersCheckInActions(deps.paths, plan))) {
     return { files: [], removed: [] };
@@ -50,6 +50,7 @@ export async function deploySetupCheck(
       : await checkFiles(deps, plan, {
           owner: github.owner,
           name: github.repo,
+          defaultBranch: github.defaultBranch,
           isPublic: async () => !(await github.api.getRepo(github.owner, github.repo)).private,
         });
   if (files.length > 0) return { files, removed: [] };

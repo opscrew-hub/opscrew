@@ -150,12 +150,13 @@ describe("readCheckRepository", () => {
     const pro = answers({ private: true, hasIssues: false }, 3_000);
     await expect(readCheckRepository(deps, { owner: "acme", repo: "shop" }, pro)).resolves.toEqual({
       public: false,
+      defaultBranch: "main",
       hasIssues: false,
       includedMinutes: 3_000,
     });
     const open = answers({ private: false });
     await expect(readCheckRepository(deps, { owner: "acme", repo: "shop" }, open)).resolves.toEqual(
-      { public: true },
+      { public: true, defaultBranch: "main" },
     );
     expect(open.calls).toEqual(["repo acme/shop"]);
   });
@@ -249,15 +250,24 @@ describe("the check of an app in the user's cluster", () => {
     expect(lines.join("\n")).not.toContain("pods");
   });
 
-  it.each([
-    ["k3s", "at least 744 minutes a month more, at the same rate"],
-    ["eks", "at least 744 minutes a month more, each a whole included one"],
-  ] as const)("reads the pods of an app with workers on %s, at its price", (clusterKind, price) => {
-    const plan = withCheck(testKubernetesPlan({ clusterKind, workers: [worker] }));
-    const said = checkDesignText(plan, undefined, { public: false }).lines.join("\n");
-    expect(said).toContain(
-      "It checks whether the app's pods are ready and the last run of each scheduled job succeeded, and opens",
-    );
-    expect(said).toContain(price);
+  it.each(["k3s", "eks"] as const)(
+    "reads the pods of an app with workers on %s, at its price",
+    (clusterKind) => {
+      const plan = withCheck(testKubernetesPlan({ clusterKind, workers: [worker] }));
+      const said = checkDesignText(plan, undefined, { public: false }).lines.join("\n");
+      expect(said).toContain(
+        "It checks whether the app's pods are ready and the last run of each scheduled job succeeded, and opens",
+      );
+      expect(said).toContain("at least 744 minutes a month more, at the same rate");
+    },
+  );
+
+  it("says that it can't read prod's pods when prod deploys from another branch than the default", () => {
+    const plan = withCheck(testKubernetesPlan({ workers: [worker] }));
+    const said = (defaultBranch: string) =>
+      checkDesignText(plan, undefined, { public: true, defaultBranch }).lines.join("\n");
+    expect(said("main")).toContain("whether the app's pods are ready");
+    expect(said("develop")).not.toContain("whether the app's pods are ready");
+    expect(said("develop")).toContain("It doesn't read this environment's pods");
   });
 });

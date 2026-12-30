@@ -1,12 +1,6 @@
 import { UPTIME_RESOURCES } from "@opscrew/connector-cloudflare";
 import type { GitHubClient } from "@opscrew/connector-github";
-import {
-  checkDiskVia,
-  checkHosts,
-  checksPods,
-  podsUnreadable,
-  slimPodsJob,
-} from "@opscrew/iac-templates";
+import { checkDiskVia, checkHosts, checksPods, podsUnreadable } from "@opscrew/iac-templates";
 import type { DeployPlan } from "@opscrew/plan-schema";
 import type { PhaseDeps } from "../context";
 import { githubClientFromToken } from "../shared/github";
@@ -24,6 +18,8 @@ export interface CheckRepositoryFacts {
   includedMinutes?: number;
   /** Only `false` means the repository's issues are off. */
   hasIssues?: boolean;
+  /** The branch GitHub runs a schedule on. */
+  defaultBranch?: string | undefined;
 }
 
 /** GitHub Free's included Actions minutes a month, counted when the owner's plan is unknown. */
@@ -69,6 +65,7 @@ export async function readCheckRepository(
     const info = await github.getRepo(owner, repo);
     const facts: CheckRepositoryFacts = {
       public: !info.private,
+      defaultBranch: info.defaultBranch,
       ...(info.hasIssues === undefined ? {} : { hasIssues: info.hasIssues }),
     };
     if (!info.private) return facts;
@@ -149,14 +146,14 @@ export function checkDesignText(
     ...(plan.target.provider === "kubernetes" && checkHosts(plan).length === 0
       ? []
       : ["each hostname's health path and certificate"]),
-    ...(checksPods(plan)
+    ...(checksPods(plan, repository.defaultBranch)
       ? ["whether the app's pods are ready and the last run of each scheduled job succeeded"]
       : []),
     ...(noDisk === undefined ? ["the server's free disk"] : []),
   ];
   const lines = [
     `Scheduled check: every ${interval} minutes in GitHub Actions, one run for every app and environment of the repository. ${checked.length === 0 ? "It checks nothing of this environment" : `It checks ${checked.join(", and ")}, and opens a GitHub issue when one fails`}.`,
-    ...(plan.target.provider === "kubernetes" && podsUnreadable(plan)
+    ...(plan.target.provider === "kubernetes" && podsUnreadable(plan, repository.defaultBranch)
       ? [
           "It doesn't read this environment's pods: its cluster login is a secret of its GitHub environment, which only its own branch may use, and scheduled runs use the default branch. `opscrew status` reads them.",
         ]
@@ -180,9 +177,9 @@ export function checkDesignText(
       `It uses about ${count(minutes)} ubuntu-slim minutes a month (each run counts as a whole minute), about ${share} of ${included}: a slim minute uses a third of an included one.${unknown}`,
     );
   }
-  if (checksPods(plan) && !isPublic) {
+  if (checksPods(plan, repository.defaultBranch) && !isPublic) {
     lines.push(
-      `A job of its own reads the pods, so that's at least ${count(minutes)} minutes a month more, ${slimPodsJob(plan) ? "at the same rate" : "each a whole included one, as the cloud's login needs GitHub's full machine"}.`,
+      `A job of its own reads the pods, so that's at least ${count(minutes)} minutes a month more, at the same rate.`,
     );
   }
   if (noDisk !== undefined) lines.push(`The check reads no disk here: ${noDisk}.`);

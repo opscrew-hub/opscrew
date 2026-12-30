@@ -134,7 +134,12 @@ import { appCandidatesText } from "../analyze/summary";
 import { appFlag } from "../apps/choice";
 import { requireOnePagesSite, requireUniqueNames, uniqueNamesHint } from "../apps/names";
 import { readBenchmarkStore } from "../benchmark/store";
-import { type CheckRepositoryApi, checkDesignText, readCheckRepository } from "../check/design";
+import {
+  type CheckRepositoryApi,
+  type CheckRepositoryFacts,
+  checkDesignText,
+  readCheckRepository,
+} from "../check/design";
 import {
   repositoryCheckSettings,
   requireCheckSettingsPlace,
@@ -3514,11 +3519,15 @@ async function design(
   for (const warning of additions.warnings) warn(warning);
   // The scheduled check: its interval and Actions minutes against the repository's plan.
   const repoCheckSettings = await repositoryCheckSettings(paths, plan);
-  const checkRepo =
+  const checkRepo: CheckRepositoryFacts =
     plan.observability?.check?.enabled === true ||
     plan.dataEncryption !== undefined ||
     plan.environment?.encryptedEnvFile !== undefined
-      ? await readCheckRepository(deps, facts.git, options.github)
+      ? {
+          // As the clone knows it, when GitHub isn't asked or doesn't answer.
+          defaultBranch: facts.git.defaultBranch,
+          ...(await readCheckRepository(deps, facts.git, options.github)),
+        }
       : {};
   // The scheduled check reads an app's health path, which a mail server has none of.
   const check =
