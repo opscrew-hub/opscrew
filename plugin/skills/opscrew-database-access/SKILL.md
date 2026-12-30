@@ -45,13 +45,16 @@ from `services` in `opscrew/plan.yaml`, and give the user commands with the real
 3. **Provision, only when step 1 or 2 ended by telling the user to run `npx opscrew provision`.** Ask what
    the two commands said last. When neither said it, skip this step. When one did, the user runs it once,
    after both, merges its pull request if it opens one and lets the deploy finish. Until then the login
-   doesn't work, so don't query. They say it for these reasons:
+   doesn't work, so don't query. `vpn grant` ends with a list of what is left and the keys provision
+   needs. Tell the user before they merge: that deploy restarts the database or cache, and the app
+   can't reach it for a moment. They say it for these reasons:
    - `vpn add`, for the first device on a server OpsCrew created: the provider's firewall has to let the
      tunnel in. On a server the user already had, OpsCrew doesn't change the provider's firewall: when
      there is one in front, the user opens the network's UDP port there themselves (`port` under
      `network.members` in `opscrew/plan.yaml`);
-   - `vpn grant`, for a service that didn't answer on the private network before (usual when it runs on
-     the app's own server), and for every Valkey, Redis and Dragonfly login.
+   - `vpn grant`, while that port is still closed, for a service that didn't answer on the private
+     network before (usual when it runs on the app's own server), and for every Valkey, Redis and
+     Dragonfly login.
 4. **Turn the tunnel on.** The user installs the official WireGuard app from
    https://www.wireguard.com/install/ (on Linux, `wireguard-tools`), imports the file from step 1 and turns
    the tunnel on.

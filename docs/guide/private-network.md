@@ -41,8 +41,8 @@ such as `10.200.4.100`, in `opscrew/plan.yaml`.
   `phone`.
 - **The first device of an app on a server OpsCrew created:** the provider's firewall doesn't let
   the network's UDP port in yet. Run `npx opscrew provision`, which shows the plan that opens it,
-  before you turn the tunnel on. Until then, `vpn add`, `vpn list` and `status` name each server
-  whose port is still closed, with that command.
+  before you turn the tunnel on. Until then, `vpn add`, `vpn grant`, `vpn list` and `status` name
+  each server whose port is still closed, with that command.
 
 Each app and each [environment](environments.md) has its own network, so a device on staging can't
 reach prod. A device that should reach several apps is added to each, with one tunnel per app.

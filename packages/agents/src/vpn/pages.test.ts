@@ -207,6 +207,7 @@ describe("opscrew vpn grant for an admin page in Docker", () => {
     expect(text).toContain("the VPN encrypts it");
     expect(text).toContain("OpsCrew made no login for this page. Sign in with the app's own");
     expect(text).toContain("Run `opscrew provision`");
+    expect(text).toContain("It restarts the app's container that serves the page");
     // OpsCrew can't check this page's password, so it asked no server.
     expect(w.checked).toEqual([]);
   });

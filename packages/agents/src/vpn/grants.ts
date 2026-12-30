@@ -6,8 +6,10 @@
 import { posix } from "node:path";
 import { type GrantParams, GrantParamsSchema, planGrant } from "@opscrew/connector-ssh-host";
 import { listText, OpsCrewError } from "@opscrew/core";
+import { gitPlatformByCicdProvider } from "@opscrew/git-platforms";
 import { hasLogin, publishedOnNetwork, serviceSpec } from "@opscrew/iac-templates";
 import {
+  CICD_HOSTS,
   type DeployPlan,
   GRANTABLE_KINDS,
   type Network,
@@ -37,6 +39,7 @@ import {
   recordGeneratedEntries,
 } from "../shared/app-secrets";
 import { removeLoginFile, type VpnLoginFile, writeLoginFile } from "./login-file";
+import { remainingSteps } from "./remaining-steps";
 import { networkServer, requireServers, VPN_PHASE, type VpnServices } from "./servers";
 
 /** A login's access; an admin page's grant has none (`./pages`). */
@@ -299,34 +302,31 @@ function published(plan: DeployPlan, server: string, service: string): boolean {
 
 /**
  * What the next `opscrew provision` and its deploy must still do after a device's login to
- * `service` was given (`granting`) or removed, said as a step to run (nothing when the host plans
- * did it all): store a Valkey, Redis or Dragonfly service's environment, and, with `publishing`,
- * publish the service on its server's private address or take it off.
+ * `service` was removed, said as a step to run (nothing when the host plans did it all): store a
+ * Valkey, Redis or Dragonfly service's environment, and, with `unpublishing`, take the service off
+ * its server's private address.
  */
-function deployStep(
+function revokeStep(
   plan: DeployPlan,
   service: PlanService,
-  granting: boolean,
-  publishing: boolean,
+  unpublishing: boolean,
   flag: string,
 ): string | undefined {
-  const parts: string[] = [];
-  if (declared(service)) {
-    parts.push(
-      granting
-        ? `stores ${service.name}'s settings in GitHub with the device's login (only its password's SHA-256)`
-        : `stores ${service.name}'s settings in GitHub without the device's login`,
-    );
-  }
-  if (publishing) {
-    parts.push(
-      `opens the pull request whose deploy ${granting ? "publishes" : "stops publishing"} ${service.name} on its server's private address`,
-    );
-  }
+  const git = gitPlatformByCicdProvider(plan.cicd.provider);
+  const parts = [
+    ...(declared(service)
+      ? [`stores ${service.name}'s settings in ${git.displayName} without the device's login`]
+      : []),
+    ...(unpublishing
+      ? [
+          `opens the ${git.texts.changeRequestNoun} whose deploy stops publishing ${service.name} on its server's private address`,
+        ]
+      : []),
+  ];
   if (parts.length === 0) return undefined;
-  const when = publishing
+  const when = unpublishing
     ? "once that deploy has run"
-    : `from the next deploy (run ${posix.basename(plan.cicd.workflowPath)} in GitHub Actions to deploy now)`;
+    : `from the next deploy (run ${posix.basename(plan.cicd.workflowPath)} in ${CICD_HOSTS[plan.cicd.provider].pipeline} to deploy now)`;
   return `Run \`opscrew provision${flag}\`: it ${listText(parts)}. The change takes effect ${when}.`;
 }
 
@@ -343,7 +343,9 @@ function deployStep(
  *   (`applyNetworkPlans`), each shown and approved by its own hash.
  * - Valkey, Redis and Dragonfly declare the login in the service's environment
  *   (`OPSCREW_ACL_USERS`, which provision stores), and a service not yet published on its server's
- *   private address is published by the deploy of provision's pull request: the reporter says so.
+ *   private address is published by the deploy of provision's pull request. The reporter lists the
+ *   steps left, their keys and the service's restart, and the firewall's port while it is closed
+ *   ({@link remainingSteps}).
  * - Returns the connection details for the private address and the device's own login, which the
  *   caller prints once; with `loginFile` the read-only login is also in a file ({@link writeLoginFile}).
  * @throws OpsCrewError before any change: a service of another kind (FR-1818), an unknown service
@@ -434,7 +436,21 @@ export async function vpnGrant(
   // Published before this device's grant, so a re-run after a refused plan still says so.
   const others = network.grants.filter((g) => g !== existing);
   const without: DeployPlan = { ...before, network: { ...network, grants: others } };
-  const next = deployStep(plan, service, true, !published(without, server, service.name), flag);
+  const next = await remainingSteps(
+    deps,
+    plan,
+    target,
+    {
+      device,
+      name: service.name,
+      use:
+        existing === undefined ? `sign in to ${service.name}` : `use this login to ${service.name}`,
+      restart: `${service.name} (${title}) with its new settings, so the app can't reach it for a moment`,
+      settings: declared(service),
+      publishing: !published(without, server, service.name),
+    },
+    flag,
+  );
   if (next !== undefined) deps.reporter.info(next);
   if (narrowed) {
     deps.reporter.warn(
@@ -534,7 +550,7 @@ export async function vpnRevoke(
   );
   const unpublished =
     published(before, server, service.name) && !published(plan, server, service.name);
-  const next = deployStep(plan, service, false, unpublished, flag);
+  const next = revokeStep(plan, service, unpublished, flag);
   if (next !== undefined) deps.reporter.info(next);
   return {
     device,

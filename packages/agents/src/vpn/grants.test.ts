@@ -337,6 +337,10 @@ describe("opscrew vpn grant", () => {
       expect(result.address).toBe(`${prefix}.1`);
       expect(w.deps.reporter.text()).toContain("`opscrew provision`");
       expect(w.deps.reporter.text()).toContain("publishes store");
+      // The whole path: the keys, the merge, the restart and the tunnel (#750).
+      expect(w.deps.reporter.text()).toContain("Keys it needs: Hetzner Cloud: HCLOUD_TOKEN");
+      expect(w.deps.reporter.text()).toMatch(/2\. Merge that pull request.* It restarts store /);
+      expect(w.deps.reporter.text()).toContain("3. Turn device laptop's tunnel on.");
       expect(await everything(w)).not.toContain(password);
     },
   );
@@ -362,6 +366,7 @@ describe("opscrew vpn grant", () => {
       const text = w.deps.reporter.text();
       expect(text).toContain("`opscrew provision`");
       expect(text).toContain("SHA-256");
+      expect(text).toContain("It restarts cache ");
       expect(await everything(w)).not.toContain(password);
     },
   );

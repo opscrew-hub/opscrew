@@ -37,6 +37,7 @@ import {
   type VpnRevokeOptions,
   type VpnRevokeResult,
 } from "./grants";
+import { remainingSteps } from "./remaining-steps";
 import { networkServer, requireServers, VPN_PHASE, type VpnServices } from "./servers";
 
 /** `opscrew vpn grant <device> <page>`'s flags. */
@@ -281,11 +282,20 @@ export async function vpnGrantPage(
   // Published before this device's grant, so a re-run after a stop still says so.
   const others = network.grants.filter((g) => g.device !== device || g.service !== page.name);
   const without: DeployPlan = { ...before, network: { ...network, grants: others } };
-  if (published(plan, page) && !published(without, page)) {
-    deps.reporter.info(
-      `Run \`opscrew provision${flag}\`: it opens the pull request whose deploy publishes ${page.name} on the server's private address. The page answers once that deploy has run.`,
-    );
-  }
+  const next = await remainingSteps(
+    deps,
+    plan,
+    server,
+    {
+      device,
+      name: page.name,
+      use: `open ${page.name}`,
+      restart: "the app's container that serves the page, so the app may not answer for a moment",
+      publishing: published(plan, page) && !published(without, page),
+    },
+    flag,
+  );
+  if (next !== undefined) deps.reporter.info(next);
   deps.reporter.info(
     `The browser says "not secure" because the address is plain HTTP; the VPN encrypts it all the way to the server.`,
   );
