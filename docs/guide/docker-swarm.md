@@ -390,10 +390,12 @@ It is off unless you set it, because it asks something of the nodes, which OpsCr
 - **Every firewall between the nodes must let IP protocol 50 (ESP) through,** the nodes' own and your
   provider's in front of them, besides the ports a Swarm needs anyway (TCP 2377, TCP and UDP 7946 and
   UDP 4789). ESP is a protocol of its own, not a port: a firewall that knows only TCP and UDP drops it.
-  Then services on different nodes can't reach each other.
+  Then services on different nodes can't reach each other, while Swarm still shows every copy as
+  healthy, since each health check runs inside its own container.
 - **Linux nodes only.** On a Windows node, containers on an encrypted network lose their connection
   without an error.
-- **It costs CPU time and about 100 bytes of every packet,** so large transfers between nodes get slower.
+- **It costs CPU time and 26 more bytes of every packet,** so large transfers between nodes get slower.
+  (Containers get packets of 1424 bytes on an ordinary 1500-byte network, instead of 1450.)
 
 Design and provision say this before you approve anything. To stop using it, remove the line; `false`
 isn't accepted.

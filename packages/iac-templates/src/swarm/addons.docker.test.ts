@@ -19,6 +19,13 @@ if (reason) console.warn(`[iac-templates] skipping Beszel on a Swarm: ${reason}`
 const HUB = "http://127.0.0.1:8090";
 const EMAIL = "ops@example.com";
 
+interface BeszelSystem {
+  id: string;
+  name: string;
+  status: string;
+  info: Record<string, unknown>;
+}
+
 describe.skipIf(Boolean(reason))("the add-ons on a real Swarm", () => {
   let swarm: DindSwarm;
   beforeAll(async () => {
@@ -26,7 +33,7 @@ describe.skipIf(Boolean(reason))("the add-ons on a real Swarm", () => {
   }, 10 * MINUTES);
   afterAll(() => swarm?.remove());
 
-  const base = portainerTestPlan({ web: { mode: "proxy", port: 8080 } });
+  const base = portainerTestPlan({ web: { mode: "caddy" }, proxied: false });
   const plan: DeployPlan = DeployPlanSchema.parse({
     ...base,
     target: { provider: "own", mode: "vps-compose", arch: "amd64", access: "public", swarm: true },
@@ -144,28 +151,84 @@ describe.skipIf(Boolean(reason))("the add-ons on a real Swarm", () => {
       const { manager } = swarm;
       const password = secret();
       manager.run("ssh-keygen -q -t ed25519 -N '' -f /srv/hub-key");
-      const stack = deploy("beszel", "file", {
+      const values = {
         BESZEL_USER_EMAIL: EMAIL,
         BESZEL_PASSWORD: password,
         BESZEL_KEY: manager.run("cut -d' ' -f1,2 /srv/hub-key.pub"),
         BESZEL_TOKEN: secret(),
-      });
+      };
+      const stack = deploy("beszel", "file", values);
       await allUp(stack);
       const get = (path: string, login = "") =>
         JSON.parse(manager.run(`wget -qO- -T 10 ${login} '${HUB}${path}'`));
       await until("the hub's API", () => get("/api/health") !== undefined);
-      const { token: session } = JSON.parse(
-        manager.run(
-          `wget -qO- -T 10 --header 'Content-Type: application/json' --post-data '${JSON.stringify({ identity: EMAIL, password })}' ${HUB}/api/collections/users/auth-with-password`,
-        ),
-      ) as { token: string };
+      const post = (path: string, body: object, headers = "") =>
+        JSON.parse(
+          manager.run(
+            `wget -qO- -T 10 ${headers} --header 'Content-Type: application/json' --post-data '${JSON.stringify(body)}' ${HUB}${path}`,
+          ),
+        );
+      const { token: session } = post("/api/collections/users/auth-with-password", {
+        identity: EMAIL,
+        password,
+      });
       const login = `--header 'Authorization: ${session}'`;
-      const systems = () => get("/api/collections/systems/records", login).items;
-      await sleep(60_000);
-      console.log("[beszel] systems:", JSON.stringify(systems()));
-      console.log("[beszel] info:", JSON.stringify(get("/api/beszel/info", login)));
-      console.log(`[beszel] ${state(stack)}`);
-      expect(systems()).toHaveLength(2);
+      const systems = () => get("/api/collections/systems/records", login).items as BeszelSystem[];
+      await sleep(30_000);
+      console.log("[beszel] as deployed:", JSON.stringify(systems()), state(stack));
+
+      // What OpsCrew does not do on a Swarm yet: the hub takes the token for any node, and the
+      // agents know the hub's own key. The nodes here are one computer, with one hardware id, so
+      // each agent also gets an id of its own.
+      const universal = post(
+        "/api/beszel/universal-token",
+        { token: values.BESZEL_TOKEN, enable: 1, permanent: 1 },
+        login,
+      );
+      expect(universal).toMatchObject({ active: true, permanent: true });
+      for (const node of swarm.nodes) {
+        node.run(`mkdir -p /srv/agent && printf %s ${secret()} > /srv/agent/fingerprint`);
+      }
+      const { key } = get("/api/beszel/info", login) as { key: string };
+      manager.run(
+        `docker service update --detach=true --env-add "KEY=${key}" --mount-add type=bind,source=/srv/agent,target=/var/lib/beszel-agent ${stack}_beszel-agent`,
+      );
+      await until(
+        "both nodes' agents",
+        () => systems().filter(({ status }) => status === "up").length === 2,
+        180,
+        () => `${JSON.stringify(systems())}\n${state(stack)}`,
+      );
+      // Traffic of the node itself: about 20 MB a second from the manager to the other node.
+      const [, worker] = swarm.nodes;
+      if (worker === undefined) throw new Error("The Swarm has no second node.");
+      const address = manager.run("hostname -i").split(/\s+/)[0];
+      manager.run(
+        "(while true; do dd if=/dev/zero bs=1M count=20 2>/dev/null | nc -l -p 9999; done) >/dev/null 2>&1 &",
+      );
+      worker.run(
+        `(while true; do nc ${address} 9999 </dev/null >/dev/null; sleep 1; done) >/dev/null 2>&1 &`,
+      );
+      const received = () =>
+        Number(worker.run("awk '/eth0:/ { print $2 }' /proc/net/dev | sed 's/^eth0://'"));
+      const before = received();
+      const since = Date.now();
+      await sleep(150_000);
+      const nodeRate = (received() - before) / ((Date.now() - since) / 1_000);
+      const last = (collection: string, id: string) =>
+        get(
+          `/api/collections/${collection}/records?sort=-created&perPage=1&filter=${encodeURIComponent(`system='${id}'`)}`,
+          login,
+        ).items[0];
+      console.log("[beszel] the worker receives, bytes a second:", nodeRate);
+      for (const node of swarm.nodes) {
+        console.log(`[beszel] ${node.name}`, node.run("head -n 3 /proc/meminfo; df / | tail -n 1"));
+      }
+      for (const system of systems()) {
+        console.log("[beszel] system:", JSON.stringify(system));
+        console.log("[beszel] stats:", JSON.stringify(last("system_stats", system.id)));
+        console.log("[beszel] containers:", JSON.stringify(last("container_stats", system.id)));
+      }
     },
     20 * MINUTES,
   );
