@@ -328,10 +328,10 @@ describe("publishedOnNetwork", () => {
         observability: {
           beszel:
             beszelMode === "hub"
-              ? { enabled: true, version: "0.21.1" }
+              ? { enabled: true, version: "0.21.2" }
               : {
                   enabled: true,
-                  version: "0.21.1",
+                  version: "0.21.2",
                   mode: "agent",
                   hubUrl: "https://beszel.example.org",
                   hubKey: `ssh-ed25519 AAAAC3NzaC1lZDI1NTE5${"A".repeat(48)}`,

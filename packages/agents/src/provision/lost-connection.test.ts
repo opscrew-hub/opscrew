@@ -26,6 +26,7 @@ const WITHOUT: Record<string, string> = {
   "iac-templates/src/workflow/game-agent.ts": "in the start script, after its guard",
   "iac-templates/src/workflow/linuxgsm.ts": "only starts containers, and the next run repeats it",
   "iac-templates/src/workflow/maintenance.ts": "its lines run in the guarded maintenance step",
+  "iac-templates/src/workflow/set.ts": "reads a pipeline's lines and runs none of them",
 };
 
 function sources(folder: string): string[] {

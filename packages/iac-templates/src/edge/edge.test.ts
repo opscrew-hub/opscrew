@@ -246,9 +246,9 @@ describe("the edge's Compose project", () => {
       sha256: hash([...modes, ...modes.map(on("nginx"))]),
       openlitespeed: hash(modes.map(on("openlitespeed"))),
     }).toEqual({
-      version: 2026121401,
-      sha256: "67c77b5df537d9f98e8ad4737723bb1496058e9206566ef885ec95e8801cd800",
-      openlitespeed: "c3616fb1dc9d27db98e937f654ddddeb71c75ccbb93901fd212ae7e780162ae6",
+      version: 2026123001,
+      sha256: "0f3b046d4f006d4a370c9f12dc8e507dd3b3d39436fa08fd0e4495ac6e55d14b",
+      openlitespeed: "3d0569f7c80d8a54ed95e5d3d593e5b698c0401b65ca21ceb983a22d369bee6e",
     });
   });
 });

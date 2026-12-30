@@ -41,7 +41,7 @@ import { azureSecretReferences, hasOwnRegistry } from "./services";
 export const AZURE_WORKFLOW_ACTIONS = {
   checkout: "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1",
   login: "docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0",
-  azureLogin: "azure/login@a641126d1b8aa4d1fa005f4f92df94a3a4c4c906 # v3.1.0",
+  azureLogin: "azure/login@dd104cccd42cbd608de2c6d3d0c5822097a29b4e # v3.1.1",
 } as const;
 
 export interface RenderAzureWorkflowInput {

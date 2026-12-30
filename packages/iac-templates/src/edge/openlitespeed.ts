@@ -51,6 +51,12 @@ const ERROR_PAGE = "/opscrew-error.html";
 /** OpenLiteSpeed's work folder: without it, `openlitespeed -t` passes without checking anything. */
 const WORK = "/tmp/lshttpd";
 
+/**
+ * HTTP/3's shared memory. OpenLiteSpeed 1.9.6 and later refuse a configuration that names a folder
+ * which isn't there, so it is made before every check.
+ */
+export const QUIC_SHM_DIR = "/dev/shm/ols";
+
 const PID_FILE = `${WORK}/lshttpd.pid`;
 
 /** The lock the check and the restart hold, so the loop's and a deploy's never overlap. */
@@ -219,9 +225,7 @@ export function openlitespeedConf(
     ...block("tuning", [
       set("connTimeout", 300),
       set("maxReqBodySize", "2047M"),
-      ...(local
-        ? [set("quicEnable", 0)]
-        : [set("quicEnable", 1), set("quicShmDir", "/dev/shm/ols")]),
+      ...(local ? [set("quicEnable", 0)] : [set("quicEnable", 1), set("quicShmDir", QUIC_SHM_DIR)]),
     ]),
     ...block("accessControl", [
       set("allow", ["ALL", ...ranges.map((range) => `${range}T`)].join(", ")),
@@ -723,6 +727,7 @@ const FUNCTIONS = [
   `running() { ${RUNNING}; }`,
   "check() {",
   `  mkdir -p ${WORK} ${SERVED}`,
+  `  install -d -m 0755 -o nobody -g nogroup ${QUIC_SHM_DIR}`,
   `  cp ${OPENLITESPEED_INPUT.conf} ${CONF}/httpd_config.conf`,
   `  cp ${OPENLITESPEED_INPUT.catchAll} ${CONF}/catchall.conf`,
   `  cat ${OPENLITESPEED_INPUT.errorPage} > ${SERVED}${ERROR_PAGE}`,

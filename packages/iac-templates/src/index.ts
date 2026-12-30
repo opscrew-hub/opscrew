@@ -36,6 +36,7 @@ export {
   sqlDatabases,
   workerVariables,
 } from "./catalog";
+export { EARLIER_POSTGRES_PINS } from "./catalog/earlier-pins";
 export { POOLER_MEMORY_MB, POOLER_PORT } from "./catalog/pooler";
 export * from "./catalog/postgres-extensions";
 export * from "./catalog/postgres-logins";
@@ -374,6 +375,14 @@ export {
   rotateApprovalLine,
   rotateInput,
 } from "./workflow/rotate";
+export {
+  type DeployState,
+  deployShortfalls,
+  isPipelineFile,
+  type PipelineSet,
+  pipelineScripts,
+  pipelineSets,
+} from "./workflow/set";
 export {
   OFFSITE_ENV_FILE,
   OFFSITE_ENV_SECRET,
