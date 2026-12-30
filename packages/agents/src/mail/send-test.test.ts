@@ -191,7 +191,8 @@ describe("mailTestCommand", () => {
   });
 
   it("gives it only the named variables, by name, without a value on a command line", () => {
-    expect([...command.matchAll(/ -e (\S+)/g)].map((match) => match[1])).toEqual([
+    const container = command.split("\n").find((line) => line.startsWith("docker run")) ?? "";
+    expect([...container.matchAll(/ -e (\S+)/g)].map((match) => match[1])).toEqual([
       "MAIL_HOST",
       "MAIL_PORT",
       "MAIL_FROM",

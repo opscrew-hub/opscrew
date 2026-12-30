@@ -73,6 +73,9 @@ async function set(
   return { zone, run, world, requests: world.handler.requests };
 }
 
+/** What a TXT record says: Cloudflare keeps a long one in quoted parts. */
+const said = (content = "") => content.replaceAll('" "', "").replaceAll('"', "");
+
 const code = (value: string) => expect.objectContaining({ code: value });
 
 describe("opscrew mail dns's run", () => {
@@ -92,7 +95,7 @@ describe("opscrew mail dns's run", () => {
       proxied: false,
       comment: MAIL_SETTING_COMMENT,
     });
-    expect(zone.all[0]?.content.replaceAll('"', "")).toBe(DKIM.value);
+    expect(said(zone.all[0]?.content)).toBe(DKIM.value);
     const again = await set({ dkim: DKIM }, { zone });
     expect(await again.run()).toMatchObject({ applied: false });
     expect(again.requests).toEqual([]);
@@ -125,7 +128,7 @@ describe("opscrew mail dns's run", () => {
     await run();
     expect(requests[0]).toMatchObject({ allowDestroy: true, confirmPhrase: `DKIM ${DKIM_NAME}` });
     expect(zone.all).toHaveLength(1);
-    expect(zone.all[0]?.content.replaceAll('"', "")).toBe(DKIM.value);
+    expect(said(zone.all[0]?.content)).toBe(DKIM.value);
     expect((await readReplacedRecords(world.deps.paths))[0]).toMatchObject({
       name: DKIM_NAME,
       was: [{ content: old }],
