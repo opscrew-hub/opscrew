@@ -15,6 +15,13 @@ export {
   waitForDeploymentRollout,
 } from "./apply";
 export {
+  CLOUD_LOGIN_VARIABLES,
+  type CloudLoginInput,
+  cloudClusterToken,
+  K8S_CLOUD_LOGINS,
+  type K8sCloudLogin,
+} from "./cloud-login";
+export {
   ARGOCD_FIELD_MANAGERS,
   assertNoGitOps,
   detectGitOps,

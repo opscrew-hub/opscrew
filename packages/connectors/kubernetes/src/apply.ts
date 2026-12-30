@@ -52,6 +52,11 @@ export interface ApplyK8sOptions {
   readonly requiredRbacRules?: readonly RbacRuleRequirement[];
   /** Wait/poll controls for release Jobs and Deployment rollouts. */
   readonly wait?: K8sWaitOptions;
+  /**
+   * Deployments whose rollout isn't waited for: their pods can't start yet, since the app's first
+   * image doesn't exist until its first deploy.
+   */
+  readonly awaitingImage?: ReadonlySet<string>;
 }
 
 /** Redacted summary returned by {@link applyK8s} (zero secret values). */
@@ -87,9 +92,10 @@ export interface CiImageUpdateResult {
 }
 
 /**
- * Waits until an `apps/v1` `Deployment` rollout completes (`observedGeneration >= generation`,
- * `Available=True`, and `updatedReplicas` + `availableReplicas` match desired `replicas`), or
- * fails fast on `ProgressDeadlineExceeded` or timeout.
+ * Waits until an `apps/v1` `Deployment` rollout completes: the controller saw this generation,
+ * every wanted replica is updated and available, and no pod of the release before it is left.
+ * Fails fast on `ProgressDeadlineExceeded`, once the controller saw this generation: before that
+ * the condition belongs to an earlier rollout.
  */
 export async function waitForDeploymentRollout(
   client: K8sClient,
@@ -121,6 +127,8 @@ export async function waitForDeploymentRollout(
           : typeof status.replicas === "number"
             ? status.replicas
             : 1;
+      const observed = observedGeneration >= generation;
+      const total = typeof status.replicas === "number" ? status.replicas : 0;
       const updated = typeof status.updatedReplicas === "number" ? status.updatedReplicas : 0;
       const available = typeof status.availableReplicas === "number" ? status.availableReplicas : 0;
       const conditions = Array.isArray(status.conditions)
@@ -128,7 +136,11 @@ export async function waitForDeploymentRollout(
         : [];
 
       const progressing = conditions.find((c) => c.type === "Progressing");
-      if (progressing?.status === "False" && progressing?.reason === "ProgressDeadlineExceeded") {
+      if (
+        observed &&
+        progressing?.status === "False" &&
+        progressing?.reason === "ProgressDeadlineExceeded"
+      ) {
         throw new OpsCrewError(
           "COMMAND_FAILED",
           `Deployment "${name}" in namespace "${namespace}" exceeded its progress deadline.`,
@@ -140,8 +152,9 @@ export async function waitForDeploymentRollout(
 
       const availableCond = conditions.find((c) => c.type === "Available");
       const ready =
-        observedGeneration >= generation &&
+        observed &&
         updated >= desired &&
+        total <= updated &&
         available >= desired &&
         (availableCond === undefined || availableCond.status === "True");
       if (ready) return;
@@ -391,6 +404,7 @@ export async function applyK8s(
 
   // 10. Wait for Deployment rollouts.
   for (const depName of deploymentsToWait) {
+    if (options.awaitingImage?.has(depName) === true) continue;
     await waitForDeploymentRollout(client, valid.namespace, depName, options.wait);
   }
 
