@@ -20,12 +20,12 @@ token in the chat.
 Cut the device off first, then replace what it held. Rotating alone leaves its way in open. The user
 runs these from another computer they trust, with `--env <name>` for each environment.
 
-1. **If the lost one is the computer OpsCrew ran on,** set OpsCrew up on another one: clone the
-   repository and run `npx opscrew secrets restore --key-file <age key file>`. Before anything else, the
-   user deletes at each provider's own site every token that computer had: the cloud provider's,
-   Cloudflare's, GitHub's (and GitHub's sessions and SSH keys), a registrar's, Portainer's. They make
-   new ones and set them on the new computer (`npx opscrew credentials set <NAME>`). When public SSH is closed and
-   no other device is on the network, https://docs.opscrew.dev/public-ssh/ says how to get back in.
+1. **If the lost one is the computer OpsCrew ran on,** the user first deletes, at each provider's own site,
+   every token that computer had: the cloud provider's, Cloudflare's, GitHub's (and GitHub's sessions and
+   SSH keys), a registrar's, Portainer's. Then they set OpsCrew up on another computer: make new tokens
+   and set them there (`npx opscrew credentials set <NAME>`), clone the repository and run
+   `npx opscrew secrets restore --key-file <age key file>`. When public SSH is closed and no other device is
+   on the network, https://docs.opscrew.dev/public-ssh/ says how to get back in.
 2. **Cut the device off the private network,** when `opscrew_status` lists it there:
    `npx opscrew vpn revoke <device> <service>` for each access it has, then
    `npx opscrew vpn remove <device>`. Removal is refused until every access is revoked. For Valkey, Redis and
@@ -39,6 +39,8 @@ runs these from another computer they trust, with `--env <name>` for each enviro
      every copy OpsCrew made takes the new token from step 1;
    - `npx opscrew rotate recovery-key --key-out <file>` when the age key was on that computer. Commits
      from before stay readable with the old key, which is why the passwords are rotated too.
+   For a repository on another Git host than GitHub, most of these rotations aren't there yet and stop before
+   any change: https://docs.opscrew.dev/credential-rotation/ says what to do instead.
 4. **Check:** `opscrew_status` no longer lists the device, and `opscrew_credentials` shows the new dates.
 
 ## Looking: what can be rotated

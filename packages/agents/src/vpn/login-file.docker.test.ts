@@ -17,13 +17,7 @@ import { spawnSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
-import {
-  applyHostPlan,
-  type HostFacts,
-  HostFactsSchema,
-  localExec,
-} from "@opscrew/connector-ssh-host";
-import { NodeCommandRunner } from "@opscrew/core";
+import { applyHostPlan, type HostFacts, HostFactsSchema } from "@opscrew/connector-ssh-host";
 import {
   IMAGES,
   renderCompose,
@@ -220,16 +214,29 @@ async function world(kind: Kind) {
   }));
   await recordGeneratedEntries(deps, "network", privateKeys);
 
-  // The `grant` step runs for real on this computer's Docker; the network's plan would change this
-  // computer's own network, so it is only taken as applied.
+  // The `grant` step runs for real, as root in a container with this computer's Docker, so the
+  // server's own files (`/etc/opscrew`) stay in it. Its image has no `runuser`, which only changes
+  // the user here. The network's plan would change the network, so it is only taken as applied.
+  const machine = `${app}-machine`;
+  const started = docker([
+    ...["run", "-d", "--rm", "--init", "--name", machine],
+    ...["-v", "/var/run/docker.sock:/var/run/docker.sock", "--entrypoint", "sh"],
+    ...[IMAGES.dockerCli.ref, "-c"],
+    `printf '#!/bin/sh\\nshift 3\\nexec "$@"\\n' > /usr/local/bin/runuser && chmod 755 /usr/local/bin/runuser && sleep 1800`,
+  ]);
+  if (started.status !== 0) throw new Error(`the server's container: ${started.output}`);
   const services: VpnServices = {
-    remote: async () =>
-      localExec({
-        runner: new NodeCommandRunner(),
-        shell: "sh",
-        env: process.env,
-        homeDir: deps.paths.homeDir,
-      }),
+    remote: async () => ({
+      host: "server",
+      run: async (command, { input = "", timeoutMs = 60_000 } = {}) => {
+        const ran = spawnSync("docker", ["exec", "-i", machine, "sh", "-c", command], {
+          input,
+          encoding: "utf8",
+          timeout: timeoutMs,
+        });
+        return { exitCode: ran.status ?? 1, stdout: ran.stdout ?? "", stderr: ran.stderr ?? "" };
+      },
+    }),
     host: {
       inspect: async () =>
         HostFactsSchema.parse(freshFacts({ user: "deploy", privilege: "docker" })) as HostFacts,
@@ -336,7 +343,10 @@ async function world(kind: Kind) {
     expect(shown.includes(password), "the password in what OpsCrew showed").toBe(false);
   }
 
-  const remove = () => docker(compose("down", "-v", "--remove-orphans"), dir);
+  const remove = () => {
+    docker(compose("down", "-v", "--remove-orphans"), dir);
+    docker(["rm", "-f", machine]);
+  };
   return { deps, services, prefix, deploy, onDevice, expectNotShown, remove };
 }
 
@@ -345,7 +355,7 @@ describe.skipIf(reason !== undefined)("the login file against real engines", () 
   const worlds: Awaited<ReturnType<typeof world>>[] = [];
 
   async function started(kind: Kind) {
-    for (const image of [serviceSpec(kind).image, ENGINES[kind].client]) {
+    for (const image of [serviceSpec(kind).image, ENGINES[kind].client, "dockerCli"] as const) {
       const { ref } = IMAGES[image];
       if (hadImages.has(ref)) continue;
       hadImages.set(ref, docker(["image", "inspect", byDigest(ref)]).status === 0);
