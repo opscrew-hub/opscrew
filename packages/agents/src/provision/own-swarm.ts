@@ -84,6 +84,7 @@ import {
   swarmAddonStep,
   swarmSecretsLeftText,
 } from "../addons/swarm-share";
+import { type DeployedSwarmAddon, warnOfDownSwarmAddons } from "../addons/swarm-wait";
 import type { PhaseDeps } from "../context";
 import { commandFlags } from "../environments/choice";
 import {
@@ -1472,6 +1473,7 @@ export async function provisionOwnSwarm(
     }
   }
   // T11313 (FR-11318): deploy, reuse, keep, or remove dedicated Swarm add-on stacks (`opscrew-<addon>`).
+  const deployedAddons: DeployedSwarmAddon[] = [];
   for (const { plan: addonPlan, hash: addonHash, deploy, values } of addonPlans) {
     if (addonPlan.action === "reuse") {
       deps.reporter.info(
@@ -1533,6 +1535,7 @@ export async function provisionOwnSwarm(
           env: { ...values.env, ...deploy.keptSecrets },
           secrets: values.secrets,
         }));
+        deployedAddons.push({ stack: addonPlan.stackName, compose: deploy.compose });
       }
       if (left.length > 0) {
         deps.reporter.warn(swarmSecretsLeftText(addonPlan.stackName, left));
@@ -1550,6 +1553,12 @@ export async function provisionOwnSwarm(
       );
     }
   }
+  await warnOfDownSwarmAddons(deps, deployedAddons, {
+    state: (stack) => swarmStackState(session.remote, stack),
+    sleep: watch.sleep,
+    where: (stack) =>
+      `\`docker stack ps --no-trunc ${stack}\` on the Swarm's manager says more, and \`docker service logs ${stack}_<service>\` shows what a service printed.`,
+  });
   // T11322 / B4 / B5 (FR-11324, FR-11325): inspect manager autoscaler state, install/update when
   // `scaling.swarmAutoscale` is configured, or remove any existing units/recipe when removed from
   // `plan.yaml`.

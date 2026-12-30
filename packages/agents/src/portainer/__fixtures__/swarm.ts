@@ -1,5 +1,6 @@
 import type { PinnedRequest } from "@opscrew/connector-portainer";
 import { sha256Hex } from "@opscrew/core";
+import { swarmAddonRecordIn, swarmAddonServices } from "@opscrew/iac-templates";
 import { type DeployPlan, DeployPlanSchema } from "@opscrew/plan-schema";
 import {
   type FakePortainer,
@@ -35,6 +36,14 @@ export function swarmPlan(options: PortainerPlanOptions = {}): DeployPlan {
     deploy: { ...plan.deploy, snapshots: false },
   });
 }
+
+/** The services of the fake's stack `Name`: an add-on's by its file, and one for any other. */
+const servicesOf = ({ Name, file }: { Name: string; file: string }): string[] => {
+  const services = swarmAddonRecordIn(file).specSha256 === undefined ? [] : swarmAddonServices(file);
+  return services.length === 0 ? ["app"] : services;
+};
+
+const serviceId = (stack: string, service: string) => sha256Hex(`${stack}_${service}`).slice(0, 25);
 
 /** The stack whose services or tasks the request `path` asks for, by its label. */
 function stackAsked(path: string): string | undefined {
@@ -210,10 +219,16 @@ export function swarmPortainer(options: SwarmPortainerOptions): SwarmPortainer {
           200,
           running
             .filter(({ Name }) => Name === asked)
-            .map(({ Name }) => ({
-              ID: sha256Hex(Name).slice(0, 25),
-              Spec: { Name: `${Name}_app`, TaskTemplate: {}, Mode: { Replicated: { Replicas: 1 } } },
-            })),
+            .flatMap((stack) =>
+              servicesOf(stack).map((service) => ({
+                ID: serviceId(stack.Name, service),
+                Spec: {
+                  Name: `${stack.Name}_${service}`,
+                  TaskTemplate: {},
+                  Mode: { Replicated: { Replicas: 1 } },
+                },
+              })),
+            ),
         );
       }
       const knownNames = new Set(running.map((s) => s.Name));
@@ -260,14 +275,16 @@ export function swarmPortainer(options: SwarmPortainerOptions): SwarmPortainer {
     }
     if (authorized && init.method === "GET" && path === `${docker}/tasks`) {
       const asked = stackAsked(init.path) ?? "";
-      return json(200, [
-        {
-          ID: sha256Hex(`${asked} task`).slice(0, 25),
-          ServiceID: sha256Hex(asked).slice(0, 25),
+      const stack = fake.stacks.find(({ Name }) => Name === asked);
+      return json(
+        200,
+        (stack === undefined ? ["app"] : servicesOf(stack)).map((service) => ({
+          ID: sha256Hex(`${asked} ${service} task`).slice(0, 25),
+          ServiceID: serviceId(asked, service),
           Spec: {},
           Status: { State: waiting.has(asked) ? "pending" : "running" },
-        },
-      ]);
+        })),
+      );
     }
     const network = path.startsWith(`${docker}/networks/`) ? path.split("/").at(-1) : undefined;
     const encrypted = options.networks?.[network ?? ""];

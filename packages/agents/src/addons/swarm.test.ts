@@ -324,8 +324,10 @@ describe.skipIf(!findExecutable("git"))("an add-on's life on a Swarm in Portaine
     fake.waiting.add("opscrew-gitea");
     expect(await differences()).toEqual(["Add-on stack opscrew-gitea does not run whole"]);
     const status = await addonStatus(s.deps, await saved(), { services: s.services });
-    expect(status.swarm?.find(({ addon }) => addon === "gitea")?.services).toEqual([
-      { name: "app", running: 0, wanted: 1 },
+    const services = status.swarm?.find(({ addon }) => addon === "gitea")?.services ?? [];
+    expect([...services].sort((a, b) => a.name.localeCompare(b.name))).toEqual([
+      { name: "gitea", running: 0, wanted: 1 },
+      { name: "gitea-setup", running: 0, wanted: 1 },
     ]);
     fake.waiting.clear();
     expect(status.swarm?.some(({ owner }) => owner !== undefined)).toBe(false);

@@ -84,6 +84,7 @@ import {
   swarmAddonStep,
   swarmSecretsLeftText,
 } from "../addons/swarm-share";
+import { type DeployedSwarmAddon, warnOfDownSwarmAddons } from "../addons/swarm-wait";
 import { deploySetupCheck, provisionCheck, resumeCheck } from "../check/provision";
 import { provisionUptime, type UptimeStep } from "../check/uptime";
 import type { PhaseDeps } from "../context";
@@ -2100,6 +2101,7 @@ export async function provisionPortainer(
       ...(preResolvedSwarmAddonEnvs === undefined
         ? {}
         : { preResolvedEnv: preResolvedSwarmAddonEnvs }),
+      sleep: services.sleep,
     });
     if (
       plan.scaling?.swarmAutoscale !== undefined ||
@@ -2633,6 +2635,8 @@ export async function reconcilePortainerSwarmAddons(
     preResolvedEnv?: ReadonlyMap<PortainerSwarmAddonName, SwarmAddonValues>;
     /** The command that a plan shown or refused is approved with. */
     command?: string;
+    /** Between two looks at whether a deployed stack runs (default a real wait). */
+    sleep?: ((ms: number) => Promise<void>) | undefined;
   },
 ): Promise<{ actions: PortainerSwarmAddonOutcome[] }> {
   const {
@@ -2664,6 +2668,7 @@ export async function reconcilePortainerSwarmAddons(
   if (enabled.length === 0 && turnedOff.length === 0) return { actions: [] };
 
   const actions: PortainerSwarmAddonOutcome[] = [];
+  const deployed: DeployedSwarmAddon[] = [];
   const toProcess: Array<{ addon: PortainerSwarmAddonName; mode: "install" | "remove" }> = [
     ...enabled.map((addon) => ({ addon, mode: "install" as const })),
     ...turnedOff.map((addon) => ({ addon, mode: "remove" as const })),
@@ -2760,6 +2765,7 @@ export async function reconcilePortainerSwarmAddons(
         compose,
         ...values,
       }));
+      deployed.push({ stack: addonStack, compose });
     }
     if (left.length > 0) deps.reporter.warn(swarmSecretsLeftText(addonStack, left));
     await deps.audit.append({
@@ -2771,6 +2777,17 @@ export async function reconcilePortainerSwarmAddons(
     });
     actions.push({ addon, action: isRemoval ? "removed" : "installed", planHash: addonHash });
   }
+  await warnOfDownSwarmAddons(deps, deployed, {
+    state: async (stack) => {
+      // Portainer deploys after it answered: until then the services have their earlier settings.
+      const stacks = await client.listStacks(environmentId);
+      const deploying = stacks.some(({ name, status }) => name === stack && status === 3);
+      return deploying ? undefined : client.swarmStackState(environmentId, stack, {});
+    },
+    sleep: input.sleep ?? ((ms) => new Promise((resolve) => setTimeout(resolve, ms))),
+    where: (stack) =>
+      `In Portainer, open Stacks, then ${stack}: it shows each service, its tasks and its logs.`,
+  });
   return { actions };
 }
 

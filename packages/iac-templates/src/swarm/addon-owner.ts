@@ -339,6 +339,10 @@ export function swarmAddonVariableSources(
   return found;
 }
 
+/** The names of the services in the stack file `compose`, which all keep running. */
+export const swarmAddonServices = (compose: string): string[] =>
+  Object.keys(parseStack(compose)?.services ?? {});
+
 /** Said of a stack whose `owner` doesn't use it: it may only not be deployed yet. */
 export const swarmAddonUnusedText = (owner: string): string =>
   `Set up by ${owner}, which has no service here that uses it: it was turned off or removed there, or isn't deployed yet`;

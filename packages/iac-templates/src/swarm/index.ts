@@ -11,6 +11,7 @@ export {
   swarmAddonChangeNotes,
   swarmAddonLeftText,
   swarmAddonRecordIn,
+  swarmAddonServices,
   swarmAddonUnusedText,
   swarmAddonVariableSources,
 } from "./addon-owner";
