@@ -31,7 +31,8 @@ export class K8sReleaseJobError extends OpsCrewError {
       "COMMAND_FAILED",
       `Release Job "${jobName}" failed (${reason}). Existing Deployments and CronJobs were NOT changed.`,
       {
-        hint: "Inspect the redacted release Job logs below, fix the migration or release command, and run a fresh deploy.",
+        // The hint is what every command prints, the pipeline's `k8s ci-deploy` among them.
+        hint: `Fix the migration or release command, then deploy again. ${redactedLogs === "" ? "The Job left no log." : `The Job's log:\n${redactedLogs}`}`,
       },
     );
     this.name = "K8sReleaseJobError";

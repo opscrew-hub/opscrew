@@ -195,6 +195,8 @@ describe("runReleaseJob & applyK8s release Job gating (SC-11104)", () => {
       expect(err.jobName).toBe("shop-release-fail");
       expect(err.reason).toContain("BackoffLimitExceeded");
       expect(err.redactedLogs).toContain("Running migration");
+      // Every command prints the hint, so the user reads why it failed.
+      expect(err.hint).toContain(err.redactedLogs);
       expect(err.redactedLogs).not.toContain(dbSecret);
       return true;
     });
