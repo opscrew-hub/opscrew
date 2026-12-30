@@ -48,11 +48,11 @@ const BASE: InterviewAnswers = {
   dnsProvider: "other",
 };
 
-async function project(kubeconfig: string | undefined = KUBECONFIG, env = {}) {
+async function project(kubeconfig: string | null = KUBECONFIG, env = {}) {
   const root = await mkdtemp(join(tmpdir(), "opscrew-kubernetes-interview-"));
   await materializeFixture(join(examples, "php-plain-mysql"), root);
   const file = join(root, ".home", "kubeconfig");
-  if (kubeconfig !== undefined) await writeFileAtomic(file, kubeconfig);
+  if (kubeconfig !== null) await writeFileAtomic(file, kubeconfig);
   return createTestPhaseDeps({
     root,
     env: { OPSCREW_HOME: join(root, ".home-opscrew"), KUBECONFIG: file, ...env },
@@ -222,7 +222,7 @@ describe("a Kubernetes cluster you already run", () => {
   });
 
   it("stops plainly without a kubeconfig", async () => {
-    const deps = await project(undefined);
+    const deps = await project(null);
     const error = await refusal(runInterview(deps, { answers: BASE }));
     expect(error.code).toBe("CREDENTIALS_MISSING");
     expect(error.hint).toContain("KUBECONFIG");

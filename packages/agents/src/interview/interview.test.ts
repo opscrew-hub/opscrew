@@ -392,6 +392,11 @@ describe("provider question", () => {
           hint: "a Portainer you already run, for example on a NAS or a home server; OpsCrew deploys the app as a stack through Portainer's API and changes nothing else on the host",
         },
         {
+          value: "kubernetes",
+          label: "A Kubernetes cluster you already run",
+          hint: "OpsCrew deploys the app into one namespace you name (EKS, GKE, AKS, DigitalOcean, k3s or another cluster) and never creates or changes the cluster; its database stays outside the cluster",
+        },
+        {
           value: "localhost",
           label: "This computer",
           hint: "the app's production stack in this computer's Docker, at a .localhost address only this computer reaches; no server, domain or price",
