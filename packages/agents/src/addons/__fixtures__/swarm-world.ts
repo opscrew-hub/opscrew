@@ -380,21 +380,17 @@ export async function swarmWorld(input: SwarmWorldInput) {
       headscale("users", "create", "admin");
       const [user] = JSON.parse(headscale("users", "list", "--output", "json")) as { id: string }[];
       const key = (...args: string[]) =>
-        (
-          JSON.parse(
-            headscale("preauthkeys", "create", "--user", String(user?.id), "--output", "json", ...args),
-          ) as { key: string }
-        ).key;
-      const join = (hostname: string, authKey: string) =>
+        headscale("preauthkeys", "create", "--user", String(user?.id), ...args);
+      const settings = (hostname: string, authKey: string, state: string) =>
         Object.entries({
           TS_AUTHKEY: authKey,
-          TS_HOSTNAME: hostname,
+          TS_STATE_DIR: state,
           TS_USERSPACE: "true",
-          TS_STATE_DIR: "/tmp/tailscale",
-          TS_SOCKET: "/var/run/tailscale/tailscaled.sock",
+          TS_HOSTNAME: hostname,
           TS_EXTRA_ARGS: `--login-server=https://hs.${TEST_DOMAIN}`,
         }).flatMap(([name, value]) => ["--env", `${name}=${value}`]);
-      // The guide's gateway: a service on the app's network that hands each port on.
+      // As the guide's gateway (docs/guide/docker-swarm.md), but it also hands on two ports that the
+      // plan doesn't list, and trusts the test's certificate.
       const serve = {
         TCP: {
           5432: { TCPForward: "db:5432" },
@@ -402,17 +398,25 @@ export async function swarmWorld(input: SwarmWorldInput) {
           3000: { TCPForward: "app:3000" },
         },
       };
-      nodes.shell(manager, "docker config create vpn-serve -", JSON.stringify(serve));
+      nodes.shell(manager, "docker config create vpn-gateway-serve -", JSON.stringify(serve));
+      nodes.shell(
+        manager,
+        "docker secret create vpn-gateway-key -",
+        `${key("--tags", "tag:opscrew-shop")}\n`,
+      );
+      const id = nodes.onManager("info", "--format", "{{.Swarm.NodeID}}");
       nodes.onManager(
         ...["service", "create", "--detach", "--name", "vpn-gateway"],
-        ...["--constraint", "node.role==manager", "--mount", TRUST_MOUNT],
+        ...["--constraint", `node.id==${id}`, "--mount", TRUST_MOUNT],
         ...["--network", `${input.stack}_internal`, "--network", `${input.stack}_edge`],
-        ...["--config", "source=vpn-serve,target=/serve.json"],
+        ...["--secret", "vpn-gateway-key"],
+        ...["--config", "source=vpn-gateway-serve,target=/serve.json"],
+        ...["--mount", "type=volume,source=vpn-gateway,target=/var/lib/tailscale"],
         ...["--env", "TS_SERVE_CONFIG=/serve.json"],
-        ...join("gateway", key("--tags", "tag:opscrew-shop")),
+        ...settings("gateway", "file:/run/secrets/vpn-gateway-key", "/var/lib/tailscale"),
         TAILSCALE,
       );
-      const laptop = nodes.beside("laptop", join("laptop", key()), TAILSCALE, [], {
+      const laptop = nodes.beside("laptop", settings("laptop", key(), "/tmp/state"), TAILSCALE, [], {
         [TRUST]: trust,
       });
       const gateway = () =>
@@ -443,7 +447,7 @@ export async function swarmWorld(input: SwarmWorldInput) {
       const fromLaptop = (port: keyof typeof questions) =>
         nodes.shell(
           laptop,
-          `(printf '${questions[port]}'; sleep 8) | timeout 20 tailscale nc ${address} ${port} 2>/dev/null | head -c 40 | tr -d '\\000' || true`,
+          `(printf '${questions[port]}'; sleep 8) | timeout 20 tailscale --socket=/tmp/tailscaled.sock nc ${address} ${port} 2>/dev/null | head -c 40 | tr -d '\\000' || true`,
         );
       return {
         said,
@@ -456,7 +460,7 @@ export async function swarmWorld(input: SwarmWorldInput) {
           ),
         /** How many packets the gateway dropped because the policy says no. */
         refused: () => {
-          const metrics = nodes.onManager("exec", gateway(), "tailscale", "metrics", "print");
+          const metrics = nodes.onManager("exec", gateway(), "tailscale", "--socket=/tmp/tailscaled.sock", "metrics", "print");
           const [, count = "0"] =
             /tailscaled_inbound_dropped_packets_total\{[^}]*reason="acl"[^}]*\} (\d+)/.exec(
               metrics,
