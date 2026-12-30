@@ -418,7 +418,7 @@ stages:
                           exec > .start.said.1 2> .start.said.2
                         fi
                         rm -f .start.said.1 .start.said.2
-                        printf 'APP_IMAGE=%s\\n' "$APP_IMAGE" > .env && : > .start.switched && rm -rf .values.before && rm -f .encrypted-env-names.previous && { [ ! -f .encrypted-env-names ] || mv .encrypted-env-names .encrypted-env-names.previous; }
+                        printf 'APP_IMAGE=%s\\n' "$APP_IMAGE" > .env && : > .start.switched && rm -rf .values.before && rm -f .names.before && { [ ! -f .encrypted-env-names ] || mv .encrypted-env-names .names.before; }
                         docker compose up -d --no-deps --remove-orphans app
                         id="$(docker compose ps -aq app | head -n 1)"
                         if [ -z "$id" ]; then
@@ -620,7 +620,7 @@ stages:
                         restore_values() {
                           if [ -n "$values" ]; then
                             cp -p app.env.previous app.env
-                            mv -n .encrypted-env-names.previous .encrypted-env-names 2> /dev/null || true
+                            [ ! -f .start.switched ] || mv -n .names.before .encrypted-env-names 2> /dev/null || true
                           fi
                         }
                         if [ ! -f .start.switched ]; then restore_values; if [ ! -f .env.previous ] && ! grep -qs "^APP_IMAGE=" .env; then echo no-previous; else echo unchanged; fi; exit 0; fi
@@ -982,7 +982,7 @@ stages:
                           exec > .start.said.1 2> .start.said.2
                         fi
                         rm -f .start.said.1 .start.said.2
-                        printf 'APP_IMAGE=%s\\n' "$APP_IMAGE" > .env && : > .start.switched && rm -rf .values.before && rm -f .encrypted-env-names.previous && { [ ! -f .encrypted-env-names ] || mv .encrypted-env-names .encrypted-env-names.previous; }
+                        printf 'APP_IMAGE=%s\\n' "$APP_IMAGE" > .env && : > .start.switched && rm -rf .values.before && rm -f .names.before && { [ ! -f .encrypted-env-names ] || mv .encrypted-env-names .names.before; }
                         docker compose up -d --no-deps --remove-orphans app
                         id="$(docker compose ps -aq app | head -n 1)"
                         if [ -z "$id" ]; then
@@ -1184,7 +1184,7 @@ stages:
                         restore_values() {
                           if [ -n "$values" ]; then
                             cp -p app.env.previous app.env
-                            mv -n .encrypted-env-names.previous .encrypted-env-names 2> /dev/null || true
+                            [ ! -f .start.switched ] || mv -n .names.before .encrypted-env-names 2> /dev/null || true
                           fi
                         }
                         if [ ! -f .start.switched ]; then restore_values; if [ ! -f .env.previous ] && ! grep -qs "^APP_IMAGE=" .env; then echo no-previous; else echo unchanged; fi; exit 0; fi
@@ -1742,7 +1742,7 @@ stages:
                           exec > .start.said.1 2> .start.said.2
                         fi
                         rm -f .start.said.1 .start.said.2
-                        printf 'APP_IMAGE=%s\\n' "$APP_IMAGE" > .env && : > .start.switched && rm -rf .values.before && rm -f .encrypted-env-names.previous && { [ ! -f .encrypted-env-names ] || mv .encrypted-env-names .encrypted-env-names.previous; }
+                        printf 'APP_IMAGE=%s\\n' "$APP_IMAGE" > .env && : > .start.switched && rm -rf .values.before && rm -f .names.before && { [ ! -f .encrypted-env-names ] || mv .encrypted-env-names .names.before; }
                         docker compose up -d --no-deps --remove-orphans app
                         id="$(docker compose ps -aq app | head -n 1)"
                         if [ -z "$id" ]; then
@@ -1921,7 +1921,7 @@ stages:
                         restore_values() {
                           if [ -n "$values" ]; then
                             cp -p app.env.previous app.env
-                            mv -n .encrypted-env-names.previous .encrypted-env-names 2> /dev/null || true
+                            [ ! -f .start.switched ] || mv -n .names.before .encrypted-env-names 2> /dev/null || true
                           fi
                         }
                         if [ ! -f .start.switched ]; then restore_values; if [ ! -f .env.previous ] && ! grep -qs "^APP_IMAGE=" .env; then echo no-previous; else echo unchanged; fi; exit 0; fi
@@ -2262,7 +2262,7 @@ stages:
                           exec > .start.said.1 2> .start.said.2
                         fi
                         rm -f .start.said.1 .start.said.2
-                        printf 'APP_IMAGE=%s\\n' "$APP_IMAGE" > .env && : > .start.switched && rm -rf .values.before && rm -f .encrypted-env-names.previous && { [ ! -f .encrypted-env-names ] || mv .encrypted-env-names .encrypted-env-names.previous; }
+                        printf 'APP_IMAGE=%s\\n' "$APP_IMAGE" > .env && : > .start.switched && rm -rf .values.before && rm -f .names.before && { [ ! -f .encrypted-env-names ] || mv .encrypted-env-names .names.before; }
                         docker compose up -d --no-deps --remove-orphans app
                         id="$(docker compose ps -aq app | head -n 1)"
                         if [ -z "$id" ]; then
@@ -2441,7 +2441,7 @@ stages:
                         restore_values() {
                           if [ -n "$values" ]; then
                             cp -p app.env.previous app.env
-                            mv -n .encrypted-env-names.previous .encrypted-env-names 2> /dev/null || true
+                            [ ! -f .start.switched ] || mv -n .names.before .encrypted-env-names 2> /dev/null || true
                           fi
                         }
                         if [ ! -f .start.switched ]; then restore_values; if [ ! -f .env.previous ] && ! grep -qs "^APP_IMAGE=" .env; then echo no-previous; else echo unchanged; fi; exit 0; fi
@@ -2836,7 +2836,7 @@ pipelines:
                       exec > .start.said.1 2> .start.said.2
                     fi
                     rm -f .start.said.1 .start.said.2
-                    printf 'APP_IMAGE=%s\\n' "$APP_IMAGE" > .env && : > .start.switched && rm -rf .values.before && rm -f .encrypted-env-names.previous && { [ ! -f .encrypted-env-names ] || mv .encrypted-env-names .encrypted-env-names.previous; }
+                    printf 'APP_IMAGE=%s\\n' "$APP_IMAGE" > .env && : > .start.switched && rm -rf .values.before && rm -f .names.before && { [ ! -f .encrypted-env-names ] || mv .encrypted-env-names .names.before; }
                     docker compose up -d --no-deps --remove-orphans app
                     id="$(docker compose ps -aq app | head -n 1)"
                     if [ -z "$id" ]; then
@@ -3042,7 +3042,7 @@ pipelines:
                     restore_values() {
                       if [ -n "$values" ]; then
                         cp -p app.env.previous app.env
-                        mv -n .encrypted-env-names.previous .encrypted-env-names 2> /dev/null || true
+                        [ ! -f .start.switched ] || mv -n .names.before .encrypted-env-names 2> /dev/null || true
                       fi
                     }
                     if [ ! -f .start.switched ]; then restore_values; if [ ! -f .env.previous ] && ! grep -qs "^APP_IMAGE=" .env; then echo no-previous; else echo unchanged; fi; exit 0; fi
@@ -3288,7 +3288,7 @@ pipelines:
                 exec > .start.said.1 2> .start.said.2
               fi
               rm -f .start.said.1 .start.said.2
-              printf 'APP_IMAGE=%s\\n' "$APP_IMAGE" > .env && : > .start.switched && rm -rf .values.before && rm -f .encrypted-env-names.previous && { [ ! -f .encrypted-env-names ] || mv .encrypted-env-names .encrypted-env-names.previous; }
+              printf 'APP_IMAGE=%s\\n' "$APP_IMAGE" > .env && : > .start.switched && rm -rf .values.before && rm -f .names.before && { [ ! -f .encrypted-env-names ] || mv .encrypted-env-names .names.before; }
               docker compose up -d --no-deps --remove-orphans app
               id="$(docker compose ps -aq app | head -n 1)"
               if [ -z "$id" ]; then
@@ -3494,7 +3494,7 @@ pipelines:
               restore_values() {
                 if [ -n "$values" ]; then
                   cp -p app.env.previous app.env
-                  mv -n .encrypted-env-names.previous .encrypted-env-names 2> /dev/null || true
+                  [ ! -f .start.switched ] || mv -n .names.before .encrypted-env-names 2> /dev/null || true
                 fi
               }
               if [ ! -f .start.switched ]; then restore_values; if [ ! -f .env.previous ] && ! grep -qs "^APP_IMAGE=" .env; then echo no-previous; else echo unchanged; fi; exit 0; fi
@@ -3859,7 +3859,7 @@ pipelines:
                       exec > .start.said.1 2> .start.said.2
                     fi
                     rm -f .start.said.1 .start.said.2
-                    printf 'APP_IMAGE=%s\\n' "$APP_IMAGE" > .env && : > .start.switched && rm -rf .values.before && rm -f .encrypted-env-names.previous && { [ ! -f .encrypted-env-names ] || mv .encrypted-env-names .encrypted-env-names.previous; }
+                    printf 'APP_IMAGE=%s\\n' "$APP_IMAGE" > .env && : > .start.switched && rm -rf .values.before && rm -f .names.before && { [ ! -f .encrypted-env-names ] || mv .encrypted-env-names .names.before; }
                     docker compose up -d --no-deps --remove-orphans app
                     id="$(docker compose ps -aq app | head -n 1)"
                     if [ -z "$id" ]; then
@@ -4042,7 +4042,7 @@ pipelines:
                     restore_values() {
                       if [ -n "$values" ]; then
                         cp -p app.env.previous app.env
-                        mv -n .encrypted-env-names.previous .encrypted-env-names 2> /dev/null || true
+                        [ ! -f .start.switched ] || mv -n .names.before .encrypted-env-names 2> /dev/null || true
                       fi
                     }
                     if [ ! -f .start.switched ]; then restore_values; if [ ! -f .env.previous ] && ! grep -qs "^APP_IMAGE=" .env; then echo no-previous; else echo unchanged; fi; exit 0; fi
@@ -4267,7 +4267,7 @@ pipelines:
                 exec > .start.said.1 2> .start.said.2
               fi
               rm -f .start.said.1 .start.said.2
-              printf 'APP_IMAGE=%s\\n' "$APP_IMAGE" > .env && : > .start.switched && rm -rf .values.before && rm -f .encrypted-env-names.previous && { [ ! -f .encrypted-env-names ] || mv .encrypted-env-names .encrypted-env-names.previous; }
+              printf 'APP_IMAGE=%s\\n' "$APP_IMAGE" > .env && : > .start.switched && rm -rf .values.before && rm -f .names.before && { [ ! -f .encrypted-env-names ] || mv .encrypted-env-names .names.before; }
               docker compose up -d --no-deps --remove-orphans app
               id="$(docker compose ps -aq app | head -n 1)"
               if [ -z "$id" ]; then
@@ -4450,7 +4450,7 @@ pipelines:
               restore_values() {
                 if [ -n "$values" ]; then
                   cp -p app.env.previous app.env
-                  mv -n .encrypted-env-names.previous .encrypted-env-names 2> /dev/null || true
+                  [ ! -f .start.switched ] || mv -n .names.before .encrypted-env-names 2> /dev/null || true
                 fi
               }
               if [ ! -f .start.switched ]; then restore_values; if [ ! -f .env.previous ] && ! grep -qs "^APP_IMAGE=" .env; then echo no-previous; else echo unchanged; fi; exit 0; fi
@@ -5115,7 +5115,7 @@ jobs:
             exec > .start.said.1 2> .start.said.2
           fi
           rm -f .start.said.1 .start.said.2
-          printf 'APP_IMAGE=%s\\n' "$APP_IMAGE" > .env && : > .start.switched && rm -rf .values.before && rm -f .encrypted-env-names.previous && { [ ! -f .encrypted-env-names ] || mv .encrypted-env-names .encrypted-env-names.previous; }
+          printf 'APP_IMAGE=%s\\n' "$APP_IMAGE" > .env && : > .start.switched && rm -rf .values.before && rm -f .names.before && { [ ! -f .encrypted-env-names ] || mv .encrypted-env-names .names.before; }
           docker compose up -d --no-deps --remove-orphans app
           id="$(docker compose ps -aq app | head -n 1)"
           if [ -z "$id" ]; then
@@ -5330,7 +5330,7 @@ jobs:
           restore_values() {
             if [ -n "$values" ]; then
               cp -p app.env.previous app.env
-              mv -n .encrypted-env-names.previous .encrypted-env-names 2> /dev/null || true
+              [ ! -f .start.switched ] || mv -n .names.before .encrypted-env-names 2> /dev/null || true
             fi
           }
           if [ ! -f .start.switched ]; then restore_values; if [ ! -f .env.previous ] && ! grep -qs "^APP_IMAGE=" .env; then echo no-previous; else echo unchanged; fi; exit 0; fi
@@ -6052,7 +6052,7 @@ jobs:
             exec > .start.said.1 2> .start.said.2
           fi
           rm -f .start.said.1 .start.said.2
-          printf 'APP_IMAGE=%s\\n' "$APP_IMAGE" > .env && : > .start.switched && rm -rf .values.before && rm -f .encrypted-env-names.previous && { [ ! -f .encrypted-env-names ] || mv .encrypted-env-names .encrypted-env-names.previous; }
+          printf 'APP_IMAGE=%s\\n' "$APP_IMAGE" > .env && : > .start.switched && rm -rf .values.before && rm -f .names.before && { [ ! -f .encrypted-env-names ] || mv .encrypted-env-names .names.before; }
           docker compose up -d --no-deps --remove-orphans app
           id="$(docker compose ps -aq app | head -n 1)"
           if [ -z "$id" ]; then
@@ -6244,7 +6244,7 @@ jobs:
           restore_values() {
             if [ -n "$values" ]; then
               cp -p app.env.previous app.env
-              mv -n .encrypted-env-names.previous .encrypted-env-names 2> /dev/null || true
+              [ ! -f .start.switched ] || mv -n .names.before .encrypted-env-names 2> /dev/null || true
             fi
           }
           if [ ! -f .start.switched ]; then restore_values; if [ ! -f .env.previous ] && ! grep -qs "^APP_IMAGE=" .env; then echo no-previous; else echo unchanged; fi; exit 0; fi
@@ -6968,7 +6968,7 @@ jobs:
             exec > .start.said.1 2> .start.said.2
           fi
           rm -f .start.said.1 .start.said.2
-          printf 'APP_IMAGE=%s\\n' "$APP_IMAGE" > .env && : > .start.switched && rm -rf .values.before && rm -f .encrypted-env-names.previous && { [ ! -f .encrypted-env-names ] || mv .encrypted-env-names .encrypted-env-names.previous; }
+          printf 'APP_IMAGE=%s\\n' "$APP_IMAGE" > .env && : > .start.switched && rm -rf .values.before && rm -f .names.before && { [ ! -f .encrypted-env-names ] || mv .encrypted-env-names .names.before; }
           docker compose up -d --no-deps --remove-orphans app
           id="$(docker compose ps -aq app | head -n 1)"
           if [ -z "$id" ]; then
@@ -7183,7 +7183,7 @@ jobs:
           restore_values() {
             if [ -n "$values" ]; then
               cp -p app.env.previous app.env
-              mv -n .encrypted-env-names.previous .encrypted-env-names 2> /dev/null || true
+              [ ! -f .start.switched ] || mv -n .names.before .encrypted-env-names 2> /dev/null || true
             fi
           }
           if [ ! -f .start.switched ]; then restore_values; if [ ! -f .env.previous ] && ! grep -qs "^APP_IMAGE=" .env; then echo no-previous; else echo unchanged; fi; exit 0; fi
@@ -8183,7 +8183,7 @@ jobs:
             exec > .start.said.1 2> .start.said.2
           fi
           rm -f .start.said.1 .start.said.2
-          printf 'APP_IMAGE=%s\\n' "$APP_IMAGE" > .env && : > .start.switched && rm -rf .values.before && rm -f .encrypted-env-names.previous && { [ ! -f .encrypted-env-names ] || mv .encrypted-env-names .encrypted-env-names.previous; }
+          printf 'APP_IMAGE=%s\\n' "$APP_IMAGE" > .env && : > .start.switched && rm -rf .values.before && rm -f .names.before && { [ ! -f .encrypted-env-names ] || mv .encrypted-env-names .names.before; }
           docker compose up -d --no-deps --remove-orphans app
           id="$(docker compose ps -aq app | head -n 1)"
           if [ -z "$id" ]; then
@@ -8375,7 +8375,7 @@ jobs:
           restore_values() {
             if [ -n "$values" ]; then
               cp -p app.env.previous app.env
-              mv -n .encrypted-env-names.previous .encrypted-env-names 2> /dev/null || true
+              [ ! -f .start.switched ] || mv -n .names.before .encrypted-env-names 2> /dev/null || true
             fi
           }
           if [ ! -f .start.switched ]; then restore_values; if [ ! -f .env.previous ] && ! grep -qs "^APP_IMAGE=" .env; then echo no-previous; else echo unchanged; fi; exit 0; fi
@@ -9087,7 +9087,7 @@ deploy:
         exec > .start.said.1 2> .start.said.2
       fi
       rm -f .start.said.1 .start.said.2
-      printf 'APP_IMAGE=%s\\n' "$APP_IMAGE" > .env && : > .start.switched && rm -rf .values.before && rm -f .encrypted-env-names.previous && { [ ! -f .encrypted-env-names ] || mv .encrypted-env-names .encrypted-env-names.previous; }
+      printf 'APP_IMAGE=%s\\n' "$APP_IMAGE" > .env && : > .start.switched && rm -rf .values.before && rm -f .names.before && { [ ! -f .encrypted-env-names ] || mv .encrypted-env-names .names.before; }
       docker compose up -d --no-deps --remove-orphans app
       id="$(docker compose ps -aq app | head -n 1)"
       if [ -z "$id" ]; then
@@ -9276,7 +9276,7 @@ deploy:
       restore_values() {
         if [ -n "$values" ]; then
           cp -p app.env.previous app.env
-          mv -n .encrypted-env-names.previous .encrypted-env-names 2> /dev/null || true
+          [ ! -f .start.switched ] || mv -n .names.before .encrypted-env-names 2> /dev/null || true
         fi
       }
       if [ ! -f .start.switched ]; then restore_values; if [ ! -f .env.previous ] && ! grep -qs "^APP_IMAGE=" .env; then echo no-previous; else echo unchanged; fi; exit 0; fi
@@ -9552,7 +9552,7 @@ rollback:
         exec > .start.said.1 2> .start.said.2
       fi
       rm -f .start.said.1 .start.said.2
-      printf 'APP_IMAGE=%s\\n' "$APP_IMAGE" > .env && : > .start.switched && rm -rf .values.before && rm -f .encrypted-env-names.previous && { [ ! -f .encrypted-env-names ] || mv .encrypted-env-names .encrypted-env-names.previous; }
+      printf 'APP_IMAGE=%s\\n' "$APP_IMAGE" > .env && : > .start.switched && rm -rf .values.before && rm -f .names.before && { [ ! -f .encrypted-env-names ] || mv .encrypted-env-names .names.before; }
       docker compose up -d --no-deps --remove-orphans app
       id="$(docker compose ps -aq app | head -n 1)"
       if [ -z "$id" ]; then
@@ -9741,7 +9741,7 @@ rollback:
       restore_values() {
         if [ -n "$values" ]; then
           cp -p app.env.previous app.env
-          mv -n .encrypted-env-names.previous .encrypted-env-names 2> /dev/null || true
+          [ ! -f .start.switched ] || mv -n .names.before .encrypted-env-names 2> /dev/null || true
         fi
       }
       if [ ! -f .start.switched ]; then restore_values; if [ ! -f .env.previous ] && ! grep -qs "^APP_IMAGE=" .env; then echo no-previous; else echo unchanged; fi; exit 0; fi
@@ -10233,7 +10233,7 @@ deploy:
         exec > .start.said.1 2> .start.said.2
       fi
       rm -f .start.said.1 .start.said.2
-      printf 'APP_IMAGE=%s\\n' "$APP_IMAGE" > .env && : > .start.switched && rm -rf .values.before && rm -f .encrypted-env-names.previous && { [ ! -f .encrypted-env-names ] || mv .encrypted-env-names .encrypted-env-names.previous; }
+      printf 'APP_IMAGE=%s\\n' "$APP_IMAGE" > .env && : > .start.switched && rm -rf .values.before && rm -f .names.before && { [ ! -f .encrypted-env-names ] || mv .encrypted-env-names .names.before; }
       docker compose up -d --no-deps --remove-orphans app
       id="$(docker compose ps -aq app | head -n 1)"
       if [ -z "$id" ]; then
@@ -10399,7 +10399,7 @@ deploy:
       restore_values() {
         if [ -n "$values" ]; then
           cp -p app.env.previous app.env
-          mv -n .encrypted-env-names.previous .encrypted-env-names 2> /dev/null || true
+          [ ! -f .start.switched ] || mv -n .names.before .encrypted-env-names 2> /dev/null || true
         fi
       }
       if [ ! -f .start.switched ]; then restore_values; if [ ! -f .env.previous ] && ! grep -qs "^APP_IMAGE=" .env; then echo no-previous; else echo unchanged; fi; exit 0; fi
@@ -10654,7 +10654,7 @@ rollback:
         exec > .start.said.1 2> .start.said.2
       fi
       rm -f .start.said.1 .start.said.2
-      printf 'APP_IMAGE=%s\\n' "$APP_IMAGE" > .env && : > .start.switched && rm -rf .values.before && rm -f .encrypted-env-names.previous && { [ ! -f .encrypted-env-names ] || mv .encrypted-env-names .encrypted-env-names.previous; }
+      printf 'APP_IMAGE=%s\\n' "$APP_IMAGE" > .env && : > .start.switched && rm -rf .values.before && rm -f .names.before && { [ ! -f .encrypted-env-names ] || mv .encrypted-env-names .names.before; }
       docker compose up -d --no-deps --remove-orphans app
       id="$(docker compose ps -aq app | head -n 1)"
       if [ -z "$id" ]; then
@@ -10820,7 +10820,7 @@ rollback:
       restore_values() {
         if [ -n "$values" ]; then
           cp -p app.env.previous app.env
-          mv -n .encrypted-env-names.previous .encrypted-env-names 2> /dev/null || true
+          [ ! -f .start.switched ] || mv -n .names.before .encrypted-env-names 2> /dev/null || true
         fi
       }
       if [ ! -f .start.switched ]; then restore_values; if [ ! -f .env.previous ] && ! grep -qs "^APP_IMAGE=" .env; then echo no-previous; else echo unchanged; fi; exit 0; fi
@@ -11313,7 +11313,7 @@ if [ -f app.env.previous ] && ! cmp -s app.env app.env.previous; then values=1; 
 restore_values() {
   if [ -n "$values" ]; then
     cp -p app.env.previous app.env
-    mv -n .encrypted-env-names.previous .encrypted-env-names 2> /dev/null || true
+    [ ! -f .start.switched ] || mv -n .names.before .encrypted-env-names 2> /dev/null || true
   fi
 }
 if [ ! -f .start.switched ]; then restore_values; if [ ! -f .env.previous ] && ! grep -qs "^APP_IMAGE=" .env; then echo no-previous; else echo unchanged; fi; exit 0; fi
@@ -11480,7 +11480,7 @@ elif mkfifo -m 600 .start.said.1 .start.said.2 2> /dev/null; then
   exec > .start.said.1 2> .start.said.2
 fi
 rm -f .start.said.1 .start.said.2
-printf 'APP_IMAGE=%s\\n' "$APP_IMAGE" > .env && : > .start.switched && rm -rf .values.before && rm -f .encrypted-env-names.previous && { [ ! -f .encrypted-env-names ] || mv .encrypted-env-names .encrypted-env-names.previous; }
+printf 'APP_IMAGE=%s\\n' "$APP_IMAGE" > .env && : > .start.switched && rm -rf .values.before && rm -f .names.before && { [ ! -f .encrypted-env-names ] || mv .encrypted-env-names .names.before; }
 docker compose up -d --no-deps --remove-orphans app
 id="$(docker compose ps -aq app | head -n 1)"
 if [ -z "$id" ]; then
@@ -11624,7 +11624,7 @@ if [ -f app.env.previous ] && ! cmp -s app.env app.env.previous; then values=1; 
 restore_values() {
   if [ -n "$values" ]; then
     cp -p app.env.previous app.env
-    mv -n .encrypted-env-names.previous .encrypted-env-names 2> /dev/null || true
+    [ ! -f .start.switched ] || mv -n .names.before .encrypted-env-names 2> /dev/null || true
   fi
 }
 if [ ! -f .start.switched ]; then restore_values; if [ ! -f .env.previous ] && ! grep -qs "^APP_IMAGE=" .env; then echo no-previous; else echo unchanged; fi; exit 0; fi
@@ -11770,7 +11770,7 @@ elif mkfifo -m 600 .start.said.1 .start.said.2 2> /dev/null; then
   exec > .start.said.1 2> .start.said.2
 fi
 rm -f .start.said.1 .start.said.2
-printf 'APP_IMAGE=%s\\n' "$APP_IMAGE" > .env && : > .start.switched && rm -rf .values.before && rm -f .encrypted-env-names.previous && { [ ! -f .encrypted-env-names ] || mv .encrypted-env-names .encrypted-env-names.previous; }
+printf 'APP_IMAGE=%s\\n' "$APP_IMAGE" > .env && : > .start.switched && rm -rf .values.before && rm -f .names.before && { [ ! -f .encrypted-env-names ] || mv .encrypted-env-names .names.before; }
 docker compose up -d --no-deps --remove-orphans app
 id="$(docker compose ps -aq app | head -n 1)"
 if [ -z "$id" ]; then
