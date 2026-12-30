@@ -142,6 +142,7 @@ async function harness(options: { progress?: string; scaled?: string[] } = {}): 
       },
       agentVersion: "1.0.0",
       docker,
+      hostMemory: () => ({ total: 3915.84 * MB, available: 1204.5 * MB }),
       redaction,
       files,
       clock,
@@ -287,7 +288,15 @@ describe("status", () => {
         Config: { Env: [`SESSION_SIGNING=${appSecret}`, `TOKEN=${token}`] },
       },
     });
-    h.engine.route("/containers/shop-app-2/stats", { json: { memory_stats: { usage: 100 * MB } } });
+    h.engine.route("/containers/shop-app-2/stats", {
+      json: {
+        memory_stats: { usage: 100 * MB },
+        networks: {
+          eth0: { rx_bytes: 5000, rx_packets: 40, tx_bytes: 70_000, tx_packets: 60 },
+          eth1: { rx_bytes: 1, rx_packets: 1, tx_bytes: 0, tx_packets: 0 },
+        },
+      },
+    });
     h.engine.route("/containers/shop-worker-1/json", {
       json: {
         RestartCount: 0,
@@ -316,7 +325,9 @@ describe("status", () => {
             memoryMb: 100,
             memoryLimitMb: 256,
             image: "ghcr.io/example/shop:1.4.0",
+            network: { rxBytes: 5001, txBytes: 70_000 },
           },
+          // Docker has no network figure for it: unknown, never zero.
           {
             name: "worker",
             state: "exited",
@@ -326,6 +337,7 @@ describe("status", () => {
           },
           { name: "cron", state: "missing", restarts: 0, memoryMb: 0, image: "" },
         ],
+        host: { memoryMb: 3915.8, memoryAvailableMb: 1204.5 },
       },
     ]);
     expect(h.engine.calls.some((call) => call.path.startsWith("/containers/shop-app-1/"))).toBe(
