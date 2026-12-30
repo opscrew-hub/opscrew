@@ -1,3 +1,7 @@
+import { spawnSync } from "node:child_process";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import type { CommandResult, RemoteExec } from "@opscrew/contracts";
 import { canonicalJson } from "@opscrew/core";
 import { fakeSecret } from "@opscrew/core/testing";
@@ -278,6 +282,100 @@ describe("Own Swarm previews host plan (Feature 113, T11312, ADR 0026 & ADR 0045
     expect(cmd).toContain("docker network rm");
     expect(cmd).toContain(`opscrew-swarm-preview-gc-${APP}.timer`);
   });
+
+  it.skipIf(process.platform === "win32")(
+    "keeps the recipe and says what is left while Docker still uses a preview's volume (real sh)",
+    async () => {
+      const root = mkdtempSync(join(tmpdir(), "opscrew-swarm-previews-"));
+      const recipe = join(root, "srv/apps", APP, "previews");
+      mkdirSync(join(recipe, "template"), { recursive: true });
+      writeFileSync(
+        join(recipe, "template", "swarm-stack.yaml"),
+        "services:\n  app:\n    stop_grace_period: 35s\n",
+      );
+      const bin = join(root, "bin");
+      mkdirSync(bin);
+      // A preview that runs, one whose stack is gone, and stacks and volumes of someone else.
+      const volumes = [
+        `opscrew-${APP}-pr-42 data-42`,
+        `opscrew-${APP}-pr-7 data-7`,
+        `opscrew-${APP}-pr-0 other-0`,
+        "opscrew-shop other-shop",
+      ];
+      writeFileSync(join(root, "volumes"), `${volumes.join("\n")}\n`);
+      writeFileSync(join(root, "slept"), "0");
+      const stubs = {
+        docker: `case "$1 $2" in
+  "info --format") echo "active true ${CLUSTER} ${NODE}" ;;
+  "stack ls") printf '%s\\n' opscrew-shop opscrew-${APP}-pr-42 opscrew-${APP}-preview-edge ;;
+  "stack rm") echo "$3" >> "${root}/removed" ;;
+  "ps -aq") case "$*" in *-pr-42) if [ "$(cat "${root}/slept")" -lt 40 ]; then echo app; fi ;; esac ;;
+  "volume ls")
+    case "$*" in
+      *--format*) cut -d ' ' -f 1 "${root}/volumes" ;;
+      *) awk -v ns="\${5#label=com.docker.stack.namespace=}" '$1 == ns { print $2 }' "${root}/volumes" ;;
+    esac ;;
+  "volume rm")
+    if [ -e "${root}/used" ]; then exit 1; fi
+    shift 2
+    for v in "$@"; do grep -v " $v$" "${root}/volumes" > "${root}/new"; mv "${root}/new" "${root}/volumes"; done ;;
+esac`,
+        sleep: `echo $(($(cat "${root}/slept") + $1)) > "${root}/slept.new"; mv "${root}/slept.new" "${root}/slept"`,
+        date: `cat "${root}/slept"`,
+        getent: "exit 2",
+        systemctl: "exit 0",
+      };
+      for (const [name, body] of Object.entries(stubs)) {
+        writeFileSync(join(bin, name), `#!/bin/sh\n${body}\n`, { mode: 0o755 });
+      }
+      const plan = planSwarmPreviewsRemove({
+        app: APP,
+        clusterId: CLUSTER,
+        dataNodeId: NODE,
+        activePreviewStacks: [`opscrew-${APP}-pr-42`],
+      });
+      const remove = () => {
+        const { remote } = fakeRemote((cmd) => {
+          const ran = spawnSync(
+            "sh",
+            ["-c", cmd.replaceAll("/srv/apps", `${root}/srv/apps`).replaceAll("/etc/", `${root}/`)],
+            { encoding: "utf8", env: { PATH: `${bin}:${process.env.PATH}` } },
+          );
+          return { exitCode: ran.status ?? 1, stdout: ran.stdout, stderr: ran.stderr };
+        });
+        return applySwarmPreviewsPlan(remote, plan, {
+          approvedHash: swarmPreviewsPlanHash(plan),
+          allowDestroy: true,
+          confirmApp: APP,
+        });
+      };
+      try {
+        writeFileSync(join(root, "used"), "");
+        await expect(remove()).rejects.toMatchObject({
+          code: "COMMAND_FAILED",
+          message: expect.stringContaining(
+            `volumes of opscrew-${APP}-pr-42, opscrew-${APP}-pr-7, so not all`,
+          ),
+        });
+        expect(existsSync(recipe)).toBe(true);
+        // The containers had their whole stop grace.
+        expect(Number(readFileSync(join(root, "slept"), "utf8"))).toBeGreaterThan(35);
+
+        rmSync(join(root, "used"));
+        await remove();
+        expect(readFileSync(join(root, "volumes"), "utf8")).toBe(
+          `opscrew-${APP}-pr-0 other-0\nopscrew-shop other-shop\n`,
+        );
+        expect(existsSync(recipe)).toBe(false);
+        const removed = readFileSync(join(root, "removed"), "utf8").trim().split("\n");
+        expect(new Set(removed)).toEqual(
+          new Set([`opscrew-${APP}-pr-42`, `opscrew-${APP}-pr-7`, `opscrew-${APP}-preview-edge`]),
+        );
+      } finally {
+        rmSync(root, { recursive: true, force: true });
+      }
+    },
+  );
 
   it("inspectSwarmPreviewsHost separates preview stacks and edge stack from non-preview stacks and returns digests (L1)", async () => {
     const hSha = "1".repeat(64);

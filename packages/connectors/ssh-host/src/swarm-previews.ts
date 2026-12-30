@@ -46,6 +46,10 @@ const ENV_KEY_RE = /^[A-Za-z_][A-Za-z0-9_]*$/;
 const REPOSITORY_RE = /^[A-Za-z0-9-]+\/[A-Za-z0-9._-]+$/;
 const DOMAIN_RE = /^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)+$/;
 const RECIPE_REL_PATH_RE = /^(?:settings\.env|template\/[A-Za-z0-9._/-]+)$/;
+/** The removal's exit code while Docker still uses something of a preview. */
+const REMOVAL_LEFT = 75;
+/** Twice the longest stop grace a plan can give (`deploy.drainSeconds`, 300) and Docker's own time. */
+const REMOVAL_TIMEOUT_MS = 15 * 60_000;
 const MAX_RECIPE_FILE_BYTES = 64 * 1024;
 const MAX_VALUES_BYTES = 64 * 1024;
 
@@ -747,26 +751,44 @@ export async function applySwarmPreviewsPlan(
 
   // action === "remove": revoke key FIRST, stop GC timer, remove ONLY opscrew-<app>-pr-<N> stacks + volumes,
   // remove preview edge stack + volumes + overlay network (B6), and delete recipe/manifest.
+  const namespace = "com.docker.stack.namespace";
   const removeStackLines = [
-    `for _s in $(docker stack ls --format '{{.Name}}' 2>/dev/null || true); do`,
+    // The longest stop grace of the recipe's services (Docker's own is 10 seconds), and half a minute.
+    `_stop="$(cat ${shellQuote(recipeDir)}/template/*.yaml 2>/dev/null | awk -v most=10 '/^[[:space:]]*stop_grace_period:/ { gsub(/[^0-9]/, "", $2); if ($2 + 0 > most) most = $2 + 0 } END { print most + 30 }')"`,
+    '_kept=""',
+    // Removes the stacks named and, once their containers are gone, their volumes. What Docker still
+    // uses when the time is up is left, and named in _kept.
+    "remove_stacks() {",
+    '  for _s in "$@"; do docker stack rm "$_s" >/dev/null || true; done',
+    "  _until=$(($(date +%s) + _stop))",
+    '  for _s in "$@"; do',
+    `    _ns="label=${namespace}=$_s"`,
+    "    while :; do",
+    '      _left="$(docker ps -aq --filter "$_ns")"',
+    '      if [ -z "$_left" ]; then',
+    '        _left="$(docker volume ls -q --filter "$_ns")"',
+    '        if [ -n "$_left" ]; then docker volume rm $_left >/dev/null 2>&1 || true; fi',
+    '        _left="$(docker volume ls -q --filter "$_ns")"',
+    "      fi",
+    '      if [ -z "$_left" ]; then break; fi',
+    '      if [ "$(date +%s)" -ge "$_until" ]; then _kept="$_kept $_s"; break; fi',
+    "      sleep 1",
+    "    done",
+    "  done",
+    "}",
+    // Each preview there is, and each whose stack is gone and whose volumes are not.
+    '_previews=""',
+    `for _s in $({ docker stack ls --format '{{.Name}}'; docker volume ls --format '{{.Label "${namespace}"}}'; } | sort -u); do`,
     `  case "$_s" in`,
     `    ${shellQuote(expectedPrefix)}*)`,
     `      _n="\${_s#${shellQuote(expectedPrefix)}}"`,
     '      case "$_n" in "" | 0* | *[!0-9]*) continue ;; esac',
     '      [ "${#_n}" -le 6 ] || continue',
-    '      docker stack rm "$_s" >/dev/null || true',
-    "      _w=0",
-    '      while [ "$_w" -lt 30 ]; do',
-    '        _left="$(docker ps -aq --filter "label=com.docker.stack.namespace=$_s" 2>/dev/null || true)"',
-    '        if [ -z "$_left" ]; then break; fi',
-    "        sleep 1",
-    "        _w=$((_w + 1))",
-    "      done",
-    '      _vols="$(docker volume ls -q --filter "label=com.docker.stack.namespace=$_s" 2>/dev/null || true)"',
-    '      if [ -n "$_vols" ]; then docker volume rm $_vols >/dev/null 2>&1 || true; fi',
+    '      _previews="$_previews $_s"',
     "      ;;",
     "  esac",
     "done",
+    "remove_stacks $_previews",
   ];
   const script = [
     "set -eu",
@@ -790,32 +812,35 @@ export async function applySwarmPreviewsPlan(
     // 3. Remove ONLY preview stacks matching opscrew-<app>-pr-<N> and their named volumes (B6).
     ...removeStackLines,
     // 4. Remove the per-app preview edge stack, its volumes, and the preview edge overlay network (B6).
-    `if docker stack ls --format '{{.Name}}' 2>/dev/null | grep -Fxq ${shellQuote(plan.edgeStackName)}; then`,
-    `  docker stack rm ${shellQuote(plan.edgeStackName)} >/dev/null || true`,
-    "  _ew=0",
-    '  while [ "$_ew" -lt 30 ]; do',
-    `    _eleft="$(docker ps -aq --filter ${shellQuote(`label=com.docker.stack.namespace=${plan.edgeStackName}`)} 2>/dev/null || true)"`,
-    '    if [ -z "$_eleft" ]; then break; fi',
-    "    sleep 1",
-    "    _ew=$((_ew + 1))",
-    "  done",
-    `  _evols="$(docker volume ls -q --filter ${shellQuote(`label=com.docker.stack.namespace=${plan.edgeStackName}`)} 2>/dev/null || true)"`,
-    '  if [ -n "$_evols" ]; then docker volume rm $_evols >/dev/null 2>&1 || true; fi',
-    "fi",
+    `remove_stacks ${shellQuote(plan.edgeStackName)}`,
     `if docker network ls --format '{{.Name}}' 2>/dev/null | grep -Fxq ${shellQuote(plan.edgeNetwork)}; then`,
     `  docker network rm ${shellQuote(plan.edgeNetwork)} >/dev/null 2>&1 || true`,
     "fi",
-    // 5. Remove approved manifest and recipe folder.
+    // 5. While something is left the recipe stays, so that the next run finds what to remove.
+    `if [ -n "$_kept" ]; then printf 'left:%s\\n' "$_kept"; exit ${REMOVAL_LEFT}; fi`,
+    // 6. Remove approved manifest and recipe folder.
     `rm -f ${shellQuote(manifestPath)}`,
     `rm -rf ${shellQuote(recipeDir)}`,
   ].join("\n");
 
   const res = await runAsRoot(remote, script, {
-    timeoutMs: 120_000,
+    timeoutMs: REMOVAL_TIMEOUT_MS,
     ...(options.rootImage === undefined ? {} : { rootImage: options.rootImage }),
     privilegeError:
       "OpsCrew cannot become root on this Swarm manager, so it cannot remove the root-owned preview helper and manifest there.",
   });
+  if (res.exitCode === REMOVAL_LEFT) {
+    const last = res.stdout.trim().split("\n").at(-1) ?? "";
+    const left = last
+      .replace(/^left:/, "")
+      .split(" ")
+      .filter((name) => name === plan.edgeStackName || SWARM_PREVIEW_STACK_RE.test(name));
+    throw new OpsCrewError(
+      "COMMAND_FAILED",
+      `Docker still uses the containers or volumes of ${left.join(", ")}, so not all of the previews' data for "${plan.app}" is removed.`,
+      { hint: "Run the same command again in a few minutes: it removes what is left." },
+    );
+  }
   if (res.exitCode !== 0) {
     throw new OpsCrewError(
       "COMMAND_FAILED",
