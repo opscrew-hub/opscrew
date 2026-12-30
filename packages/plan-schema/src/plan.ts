@@ -135,7 +135,12 @@ import { RunnerLabelsSchema } from "./runner-labels";
 import { checkServiceVariablesUnique, serviceVariableEntries } from "./service-variables";
 import { checkSingleWeb, SingleWebSchema } from "./single-web";
 import { StorageServerSchema } from "./storage-server";
-import { storageDirsOverlap, storageVolumeSnapshotOf, storageVolumesOf } from "./storage-volumes";
+import {
+  storageDirsOverlap,
+  storageFilesSnapshotOf,
+  storageVolumeSnapshotOf,
+  storageVolumesOf,
+} from "./storage-volumes";
 import { checkSwarmCopies } from "./swarm-copies";
 import { TuningSchema, tuningIssues } from "./tuning";
 
@@ -2079,6 +2084,14 @@ function checkHostingTarget(plan: DeployPlanFields, ctx: z.RefinementCtx): void 
       });
     }
   }
+  if ((plan.storage?.files?.snapshot ?? "live") !== "live") {
+    ctx.addIssue({
+      code: "custom",
+      path: ["storage", "files", "snapshot"],
+      message:
+        "is refused with a hosting account: a snapshot there always copies the kept folder while the app runs; remove storage.files.snapshot, or choose a server target",
+    });
+  }
   if (storageVolumesOf(plan).length > 0) {
     ctx.addIssue({
       code: "custom",
@@ -3017,8 +3030,8 @@ export function snapshotsByDefault(plan: Pick<DeployPlan, "environment">): boole
  * True when each release snapshots the app's data: on a cloud server, the user's own server, this
  * computer or the user's Portainer, outside a preview environment, with `deploy.snapshots` true or
  * absent ({@link snapshotsByDefault}), and something a release snapshot copies, on the
- * app's server or an extra one: the `sqlite` or kept-files volume, a `storage.volumes` folder not set to
- * `none`, an enabled service of the
+ * app's server or an extra one: the `sqlite` volume, the kept folder or a `storage.volumes` folder not
+ * set to `none`, an enabled service of the
  * {@link ONLINE_SNAPSHOT_KINDS}, or one of a stop-only kind {@link snapshotStopOf} names.
  */
 export function snapshotsOn(
@@ -3035,7 +3048,7 @@ export function snapshotsOn(
   );
   const folders =
     plan.storage?.sqlite !== undefined ||
-    plan.storage?.files !== undefined ||
+    (plan.storage?.files !== undefined && storageFilesSnapshotOf(plan) !== "none") ||
     storageVolumesOf(plan).some((volume) => storageVolumeSnapshotOf(volume) !== "none");
   if (!copied && !folders) {
     return false;
@@ -4522,12 +4535,19 @@ function checkSnapshots(plan: DeployPlanFields, ctx: z.RefinementCtx): void {
       });
     }
   }
-  for (const [index, volume] of storageVolumesOf(plan).entries()) {
-    if (volume.snapshot !== "stopped") continue;
+  const folders: [path: (string | number)[], snapshot: string | undefined][] = [
+    [["storage", "files", "snapshot"], plan.storage?.files?.snapshot],
+    ...storageVolumesOf(plan).map((volume, index): [(string | number)[], string | undefined] => [
+      ["storage", "volumes", index, "snapshot"],
+      volume.snapshot,
+    ]),
+  ];
+  for (const [path, snapshot] of folders) {
+    if (snapshot !== "stopped") continue;
     if (plan.target.provider === "portainer") {
       ctx.addIssue({
         code: "custom",
-        path: ["storage", "volumes", index, "snapshot"],
+        path,
         message:
           'can\'t be "stopped" on a Portainer target: stopping the app for a copy needs Docker on the host, which the stack has no access to; use "none" and back the folder up yourself, or choose a server target',
       });

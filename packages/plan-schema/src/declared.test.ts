@@ -84,6 +84,7 @@ storage:
     dir: data
   files:
     dir: uploads
+    snapshot: stopped
 game:
   console: linuxgsm
 `;
@@ -163,7 +164,7 @@ describe("DeclaredAppSchema", () => {
         { kind: "valkey", options: { mode: "queue" } },
         { kind: "meilisearch", enabled: false },
       ],
-      storage: { sqlite: { dir: "data" }, files: { dir: "uploads" } },
+      storage: { sqlite: { dir: "data" }, files: { dir: "uploads", snapshot: "stopped" } },
       game: { console: "linuxgsm" },
     });
   });
