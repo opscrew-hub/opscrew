@@ -16,8 +16,8 @@ Cloud and UpCloud, [052 Gemini and open models](052-gemini/), [066 a declared ap
 input](066-declared-app/) and [068 apps without a web process](068-apps-without-web/) as 0.2.14
 (2026-12-05). What these features still list in their `tasks.md` is only live passes waiting on
 the founder (they cost money or need his accounts), 032's website mention and 040's ADR status.
-[074 Proxmox VE](074-proxmox/), 075 Docker Swarm in Portainer, 076, 077 and 078 are built; their
-live passes are left.
+[074 Proxmox VE](074-proxmox/), 075 Docker Swarm in Portainer, 076, 077 and 078 are built; only the
+live passes of 074 to 077 are left.
 **Next:**
 
 - **`102` Publish to a Git host, with your own runner**
