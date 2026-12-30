@@ -6,7 +6,7 @@
  * service of the owner uses it.
  */
 import { canonicalJson, sha256Hex } from "@opscrew/core";
-import type { DeployPlan } from "@opscrew/plan-schema";
+import { checkHeadscaleUpgrade, type DeployPlan } from "@opscrew/plan-schema";
 import { parse, stringify } from "yaml";
 import { swarmHeadscalePolicy } from "./addon-parts";
 import type { RenderedSwarmAddonStack, SwarmAddonKind } from "./addons";
@@ -149,6 +149,29 @@ export function swarmAddonRecordIn(compose: string | undefined): SwarmAddonRecor
 const dataNodeIn = (compose: string | undefined) =>
   /node\.id == ([a-z0-9]{25})/.exec(compose ?? "")?.[1];
 
+/** A program of an add-on's stack: the version that runs, and the one this project has. */
+export interface SwarmAddonVersion {
+  name: string;
+  runs: string;
+  wanted: string;
+}
+
+/** Why a stack stays as it is, whatever this project has. */
+export type SwarmAddonLeave = { kind: "leave"; owner: string } & (
+  | {
+      /**
+       * It has `owner`'s settings; its data is on another node than this project's; the values its
+       * data was made with aren't found; or its file isn't what runs.
+       */
+      why: "settings" | "node" | "values" | "unread";
+    }
+  | {
+      /** Its versions are newer than this project's, or a step to this project's isn't allowed. */
+      why: "newer" | "step";
+      versions: SwarmAddonVersion[];
+    }
+);
+
 /** What a run of one project does to the add-on's stack that is there. */
 export type SwarmAddonChange =
   /** It is as this project renders it. */
@@ -165,16 +188,12 @@ export type SwarmAddonChange =
     }
   /** No service of `owner` uses it any more: this project's settings go on. */
   | { kind: "take-over"; owner: string }
-  /**
-   * It stays as it is: it has `owner`'s settings, versions newer than this project's, or its data on
-   * another node than this project's.
-   */
-  | { kind: "leave"; owner: string; why: "settings" | "newer" | "node" };
+  | SwarmAddonLeave;
 
 /**
  * What the run of the project `own` (its app's stack) does to the stack `live`, which `users` (every
  * app's stack with a running service that uses the add-on) share. Without a record the stack is
- * taken for this project's.
+ * taken for this project's. Its data may be of the versions that run, so nobody puts older ones on.
  */
 export function swarmAddonChange(
   desired: Pick<RenderedSwarmAddonStack, "kind" | "compose" | "specSha256" | "settingsSha256">,
@@ -185,56 +204,78 @@ export function swarmAddonChange(
   const mine = owner === own;
   const sameSettings = live.settingsSha256 === desired.settingsSha256;
   if (live.specSha256 === desired.specSha256) return { kind: "same" };
-  const shared = users.some((user) => user !== own);
   const versions = compareVersions(live, desired.compose);
-  if (mine) {
-    return shared && versions.older ? { kind: "leave", owner, why: "newer" } : { kind: "update" };
+  if (versions.older.length > 0) {
+    return { kind: "leave", owner, why: "newer", versions: versions.older };
   }
+  if (desired.kind === "headscale") {
+    const skips = versions.newer.filter(
+      ({ name, runs, wanted }) =>
+        name === "headscale" && !checkHeadscaleUpgrade(runs, wanted).allowed,
+    );
+    if (skips.length > 0) return { kind: "leave", owner, why: "step", versions: skips };
+  }
+  if (mine) return { kind: "update" };
   if (!sameSettings && !users.includes(owner)) {
     // Its data and passwords can be kept only from a stack file that is what runs.
-    if (versions.doc === undefined) return { kind: "leave", owner, why: "settings" };
+    if (versions.doc === undefined) return { kind: "leave", owner, why: "unread" };
     const node = dataNodeIn(live.compose);
     return node !== undefined && node !== (dataNodeIn(desired.compose) ?? node)
       ? { kind: "leave", owner, why: "node" }
       : { kind: "take-over", owner };
   }
-  if (versions.newer.length > 0 && !versions.older && versions.doc !== undefined) {
+  if (versions.newer.length > 0 && versions.doc !== undefined) {
     const { compose, specSha256 } = stampSwarmAddon(versions.doc, {
       kind: desired.kind,
       owner,
       settingsSha256: live.settingsSha256 ?? "",
     });
-    return { kind: "versions", owner, compose, specSha256, versions: versions.newer };
+    return {
+      kind: "versions",
+      owner,
+      compose,
+      specSha256,
+      versions: versions.newer.map(({ name, runs, wanted }) => `${name} ${runs} → ${wanted}`),
+    };
   }
-  if (!sameSettings) return { kind: "leave", owner, why: "settings" };
-  return versions.older ? { kind: "leave", owner, why: "newer" } : { kind: "same" };
+  return sameSettings ? { kind: "same" } : { kind: "leave", owner, why: "settings" };
 }
 
-/** How the images of the stack `live` compare to those of `desired`, and the stack with the newer. */
+/**
+ * How the images of the stack file `live` compare to those of `desired`. `doc` is the stack with the
+ * newer ones, only when the file is what runs.
+ */
 function compareVersions(
   live: SwarmAddonRecord & { compose?: string | undefined },
   desired: string,
-): { newer: string[]; older: boolean; doc?: Record<string, unknown> } {
+): { newer: SwarmAddonVersion[]; older: SwarmAddonVersion[]; doc?: Record<string, unknown> } {
   const doc = parseStack(live.compose);
-  // A stack file that isn't what runs says nothing.
-  if (doc === undefined || swarmAddonRecordIn(live.compose).specSha256 !== live.specSha256) {
-    return { newer: [], older: false };
-  }
+  if (doc === undefined) return { newer: [], older: [] };
   const wanted = parseStack(desired)?.services ?? {};
-  const newer = new Set<string>();
-  let older = false;
+  const newer = new Map<string, SwarmAddonVersion>();
+  const older = new Map<string, SwarmAddonVersion>();
   for (const [name, service] of Object.entries(doc.services)) {
     const from = imageParts(service.image);
     const to = imageParts(wanted[name]?.image);
     if (from === undefined || to === undefined || from.repository !== to.repository) continue;
     const order = compareTags(to.tag, from.tag);
-    if (order < 0) older = true;
-    if (order > 0) {
-      newer.add(`${to.repository} ${from.tag} → ${to.tag}`);
-      service.image = wanted[name]?.image as string;
-    }
+    if (order === 0) continue;
+    const program = to.repository.replace(/^.*\//, "");
+    (order < 0 ? older : newer).set(program, {
+      name: program,
+      runs: numberOf(from.tag),
+      wanted: numberOf(to.tag),
+    });
+    if (order > 0) service.image = wanted[name]?.image as string;
   }
-  return { newer: [...newer].sort(), older, doc: doc as unknown as Record<string, unknown> };
+  const sorted = (found: ReadonlyMap<string, SwarmAddonVersion>) =>
+    [...found.values()].sort((a, b) => a.name.localeCompare(b.name));
+  const runs = swarmAddonRecordIn(live.compose).specSha256 === live.specSha256;
+  return {
+    newer: sorted(newer),
+    older: sorted(older),
+    ...(runs ? { doc: doc as unknown as Record<string, unknown> } : {}),
+  };
 }
 
 function imageParts(ref: string | undefined): { repository: string; tag: string } | undefined {
@@ -242,9 +283,12 @@ function imageParts(ref: string | undefined): { repository: string; tag: string 
   return repository === undefined || tag === undefined ? undefined : { repository, tag };
 }
 
+/** The version a tag names: `1.21.3` of `v1.21.3`, `28.4.0` of `28.4.0-rootless`. */
+const numberOf = (tag: string): string => /\d+(?:\.\d+)*/.exec(tag)?.[0] ?? tag;
+
 /** Compares the numbers of two tags (`v1.21.3`, `13.0.2-alpine`), the first that differs. */
 function compareTags(a: string, b: string): number {
-  const numbers = (tag: string) => (/\d+(?:\.\d+)*/.exec(tag)?.[0] ?? "").split(".").map(Number);
+  const numbers = (tag: string) => numberOf(tag).split(".").map(Number);
   const [left, right] = [numbers(a), numbers(b)];
   for (let at = 0; at < Math.max(left.length, right.length); at += 1) {
     const order = (left[at] ?? 0) - (right[at] ?? 0);
@@ -254,13 +298,14 @@ function compareTags(a: string, b: string): number {
 }
 
 /** Variables of an add-on's stack that hold a setting of the plan, not a value made or given. */
-const SETTING_VARIABLES: ReadonlySet<string> = new Set(["GITEA_ROOT_URL"]);
+const SETTING_VARIABLES: ReadonlySet<string> = new Set(["GITEA_ADMIN_EMAIL", "GITEA_ROOT_URL"]);
 
 /**
- * The variables of the stack whose value stays the one it has now, when `change` is made to the
+ * The variables of the stack whose value must stay the one it has now, when `change` is made to the
  * stack file `live`: all when only the versions change, and otherwise the passwords and keys OpsCrew
  * made, which its data was made with (Grafana's, Gitea's, Beszel's hub). What the user gives for an
- * account or a hub elsewhere is the project's own.
+ * account or a hub elsewhere is the project's own. One that `live` doesn't have is named too: without
+ * it the change can't be made.
  */
 export function keptSwarmAddonVariables(
   change: SwarmAddonChange,
@@ -271,11 +316,12 @@ export function keptSwarmAddonVariables(
   if (change.kind === "versions") return desired.envKeys.filter(has);
   if (change.kind !== "take-over" && change.kind !== "update") return [];
   const made = desired.envKeys.filter((key) => !SETTING_VARIABLES.has(key));
-  const withData =
-    desired.kind === "monitoring" ||
-    desired.kind === "gitea" ||
-    (desired.kind === "beszel" && made.includes("BESZEL_HUB_KEY_SECRET"));
-  return withData && made.every(has) ? made : [];
+  if (desired.kind === "monitoring" || desired.kind === "gitea") return made;
+  // From an agent of a hub elsewhere to a hub here, there is no data yet.
+  const hub = "BESZEL_HUB_KEY_SECRET";
+  return desired.kind === "beszel" && made.includes(hub) && (!parseStack(live) || has(hub))
+    ? made
+    : [];
 }
 
 /** Where a running service of the stack `compose` holds each variable: its service and setting. */
@@ -312,17 +358,49 @@ export function swarmAddonChangeNotes(change: SwarmAddonChange, keepsData: boole
 }
 
 /** Why the stack stays as it is, and what to do about it. */
-export function swarmAddonLeftText(
-  addon: SwarmAddonKind,
-  change: Extract<SwarmAddonChange, { kind: "leave" }>,
-): string {
+export function swarmAddonLeftText(addon: SwarmAddonKind, change: SwarmAddonLeave): string {
   const stack = `opscrew-${addon}`;
+  const command = addon === "portainer" ? "opscrew portainer" : "opscrew addon";
+  const [on, off] = ["enable", "disable"].map(
+    (verb) => `\`${command} ${verb}${addon === "portainer" ? "" : ` ${addon}`}\``,
+  );
+  // The volumes of these were made with passwords of the project that set the stack up.
+  const passwords = addon === "monitoring" || addon === "gitea" || addon === "beszel";
+  const anew = (volumes: boolean) =>
+    `turn it off here with ${off}, run \`opscrew provision\`, ${volumes ? `delete its volumes (\`${stack}_…\`) on their node, ` : ""}and turn it on again`;
   switch (change.why) {
-    case "newer":
-      return `${stack} runs newer versions than this project has, and other apps use it, so it stays as it is. Update OpsCrew and run \`opscrew addon enable ${addon}\` here to take the current versions.`;
+    case "newer": {
+      const { versions } = change;
+      const runs = versions.map(
+        ({ name, runs, wanted }) => `${name} ${runs}, newer than the ${wanted} this project has`,
+      );
+      const own = versions.find(({ name }) => name === addon);
+      // These keep the version of the plan when they are turned on again.
+      const inPlan = addon === "gitea" || addon === "headscale";
+      const steps = [
+        ...(!inPlan || versions.some((one) => one !== own) ? ["Update OpsCrew"] : []),
+        ...(inPlan ? [] : [`run ${on}`]),
+        ...(inPlan && own !== undefined
+          ? [
+              `set \`${addon}.version\` to ${own.runs} in this project's plan${addon === "headscale" ? ` (or run ${on.slice(0, -1)} --headscale-version ${own.runs}\`)` : ""}`,
+            ]
+          : []),
+      ];
+      return `${stack} runs ${runs.join(", and ")}, so it stays as it is. ${steps.join(", ").replace(/^s/, "S")}, then run \`opscrew provision\`.`;
+    }
+    case "step": {
+      const [{ runs, wanted } = { runs: "", wanted: "" }] = change.versions;
+      const check = checkHeadscaleUpgrade(runs, wanted);
+      const next = check.allowed ? undefined : check.nextMinor;
+      return `${stack} runs Headscale ${runs}, which can't go to ${wanted} in one step, so it stays as it is. ${next === undefined ? "Set `headscale.version` to a release it can go to" : `Set \`headscale.version\` to a ${next} release`} in this project's plan, run \`opscrew provision\`, then go on to the next.`;
+    }
     case "node":
-      return `${stack} was set up by ${change.owner} and keeps its data on another node than this project's, so it stays as it is. Change its settings from the project of ${change.owner}.`;
+      return `${stack} was set up by ${change.owner} and keeps its data on another node than this project's, so it stays as it is. To start it on this project's node without that data, ${anew(false)}.`;
+    case "unread":
+      return `${stack} was set up by ${change.owner}, and OpsCrew can't tell what it would change: its stack file is gone, or isn't what runs. So it stays as it is. To set it up from this project${passwords ? ", without its data" : ""}, ${anew(passwords)}.`;
+    case "values":
+      return `${stack} stays as it is: OpsCrew doesn't find the passwords and keys it was set up with, because the add-on is stopped, or its stack file is gone or was changed. Start it again (in Portainer: Stacks, ${stack}, Start this stack), then run \`opscrew provision\`. If that isn't it, ${anew(passwords)}${passwords ? ": that starts it without its data" : ""}.`;
     case "settings":
-      return `${stack} has the settings of ${change.owner}, whose project turned it on, and stays as it is. Change them in that project, or set the same ones here.`;
+      return `${stack} has the settings of ${change.owner}, whose project turned it on, and stays as it is. Change them in that project${addon === "headscale" ? "" : ", set the same ones here"}, or turn it off there: this project's next \`opscrew provision\` then takes it over.`;
   }
 }

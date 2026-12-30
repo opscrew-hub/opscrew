@@ -36,7 +36,10 @@ const grafana = (user: string, version = "1.21.3") => ({
     },
   },
 });
-const headscale = { headscale: { enabled: true, version: "0.29.8", hostname: "mesh.example.com" } };
+const headscaleAt = (version: string) => ({
+  headscale: { enabled: true, version, hostname: "mesh.example.com" },
+});
+const headscale = headscaleAt("0.29.8");
 const gitea = (over: Record<string, unknown> = {}) => ({
   gitea: {
     enabled: true,
@@ -114,9 +117,11 @@ describe("whose settings an add-on's stack on a Swarm has (113, FR-11318)", () =
         { own: BLOG, users: [SHOP, BLOG] },
       );
       expect(change).toEqual({ kind: "leave", owner: SHOP, why: "settings" });
-      expect(swarmAddonLeftText(kind, change as never)).toContain(
-        `has the settings of ${SHOP}, whose project turned it on`,
-      );
+      const text = swarmAddonLeftText(kind, change as never);
+      expect(text).toContain(`has the settings of ${SHOP}, whose project turned it on`);
+      expect(text).toContain("turn it off there");
+      // Its policy has the app's own tag: no other project can set the same.
+      expect(text.includes("the same ones here")).toBe(kind !== "headscale");
     }
   });
 
@@ -128,7 +133,7 @@ describe("whose settings an add-on's stack on a Swarm has (113, FR-11318)", () =
       { own: BLOG, users: [SHOP] },
     );
     if (change.kind !== "versions") throw new Error(`It is ${change.kind}.`);
-    expect(change.versions).toEqual([expect.stringMatching(/alloy v1\.21\.2 → v1\.21\.3$/)]);
+    expect(change.versions).toEqual([expect.stringMatching(/^alloy 1\.21\.2 → 1\.21\.3$/)]);
     expect(change.compose).toContain("1234567");
     expect(change.compose).not.toContain("7654321");
     expect(swarmAddonRecordIn(change.compose)).toEqual({
@@ -138,26 +143,98 @@ describe("whose settings an add-on's stack on a Swarm has (113, FR-11318)", () =
     });
     expect(keptSwarmAddonVariables(change, live, live.compose)).toEqual(["GRAFANA_API_KEY"]);
     expect(swarmAddonChangeNotes(change, true).join("\n")).toContain(`Set up by ${SHOP}`);
+  });
 
-    // Never back to older ones: not by another project, nor by the owner under other apps.
-    const newer = running(render("shop", "grafana-cloud", grafana("1234567", "1.22.0")));
-    for (const [app, users] of [
-      ["blog", [SHOP]],
-      ["shop", [SHOP, BLOG]],
+  it("never puts older versions on: not the owner alone, nor a takeover, nor another project", () => {
+    const newer = running(render("shop", "gitea", gitea({ version: "28.6.0" })));
+    const bigger = { memoryMb: { gitea: 768 } };
+    for (const [app, settings, users] of [
+      // The owner's app is the only one left, and its plan still has the version it began with.
+      ["shop", {}, [SHOP]],
+      ["shop", {}, [SHOP, BLOG]],
+      ["shop", bigger, [SHOP]],
+      // The owner is gone.
+      ["blog", bigger, [BLOG]],
+      ["blog", bigger, []],
+      ["blog", bigger, [SHOP]],
+      ["blog", {}, [SHOP]],
     ] as const) {
-      expect(
-        swarmAddonChange(render(app, "grafana-cloud", grafana("1234567")), newer, {
+      const change = swarmAddonChange(render(app, "gitea", gitea(settings)), newer, {
+        own: `opscrew-${app}`,
+        users,
+      });
+      const at = `${app} ${JSON.stringify(settings)} ${users.join(" ")}`;
+      expect(change, at).toEqual({
+        kind: "leave",
+        owner: SHOP,
+        why: "newer",
+        versions: [{ name: "gitea", runs: "28.6.0", wanted: "28.4.0" }],
+      });
+    }
+    // Nor when someone changed the file by hand.
+    const edited = {
+      ...newer,
+      compose: newer.compose.replaceAll("on-failure", "any"),
+      specSha256: "0",
+    };
+    expect(
+      swarmAddonChange(render("shop", "gitea", gitea()), edited, { own: SHOP, users: [SHOP] }),
+    ).toMatchObject({ kind: "leave", why: "newer" });
+  });
+
+  it("says which version runs, and where to set it", () => {
+    const left = (kind: SwarmAddonKind, live: object, desired: object) => {
+      const change = swarmAddonChange(
+        render("blog", kind, desired as never),
+        running(render("shop", kind, live as never)),
+        { own: BLOG, users: [SHOP] },
+      );
+      if (change.kind !== "leave") throw new Error(`It is ${change.kind}.`);
+      return swarmAddonLeftText(kind, change);
+    };
+    expect(left("gitea", gitea({ version: "28.6.0" }), gitea())).toBe(
+      "opscrew-gitea runs gitea 28.6.0, newer than the 28.4.0 this project has, so it stays as it is. Set `gitea.version` to 28.6.0 in this project's plan, then run `opscrew provision`.",
+    );
+    expect(left("headscale", headscaleAt("0.29.9"), headscale)).toContain(
+      "Set `headscale.version` to 0.29.9 in this project's plan",
+    );
+    expect(
+      left("grafana-cloud", grafana("1234567", "1.22.0"), grafana("1234567", "1.21.3")),
+    ).toContain("run `opscrew addon enable grafana-cloud`");
+    // Another of its images is OpsCrew's to pin.
+    const text = swarmAddonLeftText("gitea", {
+      kind: "leave",
+      owner: SHOP,
+      why: "newer",
+      versions: [{ name: "caddy", runs: "2.12.0", wanted: "2.11.4" }],
+    });
+    expect(text).toContain("Update OpsCrew, then run `opscrew provision`");
+    expect(text).not.toContain("gitea.version");
+  });
+
+  it("never lets a shared Headscale skip a minor version", () => {
+    const live = (version: string) => running(render("shop", "headscale", headscaleAt(version)));
+    for (const [app, users] of [
+      ["shop", [SHOP]],
+      ["blog", [SHOP]],
+      ["blog", [BLOG]],
+    ] as const) {
+      const run = (from: string, to: string) =>
+        swarmAddonChange(render(app, "headscale", headscaleAt(to)), live(from), {
           own: `opscrew-${app}`,
           users,
-        }),
-      ).toEqual({ kind: "leave", owner: SHOP, why: "newer" });
+        });
+      const skipped = run("0.28.4", "0.30.1");
+      expect(skipped, app).toMatchObject({
+        kind: "leave",
+        why: "step",
+        versions: [{ name: "headscale", runs: "0.28.4", wanted: "0.30.1" }],
+      });
+      expect(swarmAddonLeftText("headscale", skipped as never)).toContain(
+        "Set `headscale.version` to a 0.29.x release",
+      );
+      expect(run("0.28.4", "0.29.9").kind, app).not.toBe("leave");
     }
-    expect(
-      swarmAddonChange(render("shop", "grafana-cloud", grafana("1234567")), newer, {
-        own: SHOP,
-        users: [SHOP],
-      }),
-    ).toEqual({ kind: "update" });
   });
 
   it("lets the next user take the stack over once the owner no longer uses it", () => {
@@ -183,9 +260,30 @@ describe("whose settings an add-on's stack on a Swarm has (113, FR-11318)", () =
         },
       ),
     ).toEqual({ kind: "leave", owner: SHOP, why: "node" });
-    expect(
-      swarmAddonChange(desired, { ...running(live), compose: "" }, { own: BLOG, users: [] }),
-    ).toEqual({ kind: "leave", owner: SHOP, why: "settings" });
+    const unread = swarmAddonChange(
+      desired,
+      { ...running(live), compose: "" },
+      { own: BLOG, users: [] },
+    );
+    expect(unread).toEqual({ kind: "leave", owner: SHOP, why: "unread" });
+    // What it says to do can be done without that project, which may be gone. Its volumes have
+    // passwords that this project doesn't have.
+    for (const why of ["unread", "node"] as const) {
+      const text = swarmAddonLeftText("gitea", { kind: "leave", owner: SHOP, why });
+      expect(text).toContain("`opscrew addon disable gitea`");
+      expect(text).not.toMatch(/in that project|project of/);
+      expect(text.includes("delete its volumes")).toBe(why === "unread");
+      expect(
+        swarmAddonLeftText("grafana-cloud", { kind: "leave", owner: SHOP, why }),
+      ).not.toContain("volumes");
+    }
+  });
+
+  it("knows a setting of Gitea's from the passwords its data was made with", () => {
+    const envKeys = ["GITEA_ADMIN_EMAIL", "GITEA_ROOT_URL", "GITEA_SECRET_KEY"];
+    expect(keptSwarmAddonVariables({ kind: "update" }, { kind: "gitea", envKeys }, "")).toEqual([
+      "GITEA_SECRET_KEY",
+    ]);
   });
 
   it("keeps Beszel's keys only while the hub is OpsCrew's own", () => {
@@ -203,6 +301,8 @@ describe("whose settings an add-on's stack on a Swarm has (113, FR-11318)", () =
     );
     expect(keptSwarmAddonVariables({ kind: "update" }, agent, hub.compose)).toEqual([]);
     expect(keptSwarmAddonVariables({ kind: "update" }, hub, agent.compose)).toEqual([]);
+    // A file that can't be read says nothing of them: they are looked for, and not found.
+    expect(keptSwarmAddonVariables({ kind: "update" }, hub, undefined)).toEqual(hub.envKeys);
   });
 
   it("knows which service holds each variable", () => {

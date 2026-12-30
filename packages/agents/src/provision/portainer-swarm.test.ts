@@ -765,7 +765,7 @@ describe("the app's stacks in a Swarm Portainer (FR-7513, FR-7514)", () => {
       await blog.run(grafana("7654321"), { planOnly: true });
       const text = blog.deps.reporter.text();
       expect(text).toMatch(
-        /Set up by opscrew-shop, whose settings and passwords stay\. Only its versions change: .*1\.21\.2 → v1\.21\.3/,
+        /Set up by opscrew-shop, whose settings and passwords stay\. Only its versions change: .*1\.21\.2 → 1\.21\.3/,
       );
       expect(text).toContain("Also used by: opscrew-shop");
       expect((await blog.run(grafana("7654321"))).actions[0]?.action).toBe("installed");

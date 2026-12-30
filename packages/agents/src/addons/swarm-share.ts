@@ -64,18 +64,14 @@ export function swarmAddonStep(
     live,
     change === undefined ? [] : keptSwarmAddonVariables(change, rendered, live?.compose),
   );
-  if (change?.kind === "versions" && kept === undefined) {
+  // Never with this project's own instead: the data was made with the others.
+  if (kept === undefined) {
+    const owner = live?.owner ?? own;
     return {
-      keep: {
-        reason: swarmAddonLeftText(rendered.kind, {
-          kind: "leave",
-          owner: change.owner,
-          why: "settings",
-        }),
-      },
+      keep: { reason: swarmAddonLeftText(rendered.kind, { kind: "leave", owner, why: "values" }) },
     };
   }
-  const { values, secrets } = kept ?? { values: [], secrets: {} };
+  const { values, secrets } = kept;
   return {
     deploy: {
       ...(change?.kind === "versions"

@@ -2602,7 +2602,7 @@ describe("own Swarm lifecycle: interview, design, provision, verify, drift, dest
       const { asked } = await blog.provision(grafana("7654321"), stack);
       expect(asked).toHaveLength(1);
       expect(asked[0]?.details).toMatch(
-        /Set up by opscrew-shop, whose settings and passwords stay\. Only its versions change: .*1\.21\.2 → v1\.21\.3/,
+        /Set up by opscrew-shop, whose settings and passwords stay\. Only its versions change: .*1\.21\.2 → 1\.21\.3/,
       );
       expect(asked[0]?.details).toContain("Also used by: opscrew-shop");
       const now = swarm.addons.get(stack);
