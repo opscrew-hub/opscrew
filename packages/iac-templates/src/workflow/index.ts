@@ -835,7 +835,8 @@ function releaseDbEnvPreflightStep(plan: DeployPlan): string[] {
 /**
  * Each env file onto the machine on the stdin of a command `on` it, from its secret (the step's
  * variable of the same name), never in a command line or the log; `dir` is the app's folder.
- * `app.env` keeps the one it replaces for the rollback ({@link appEnvWrite}).
+ * `app.env` keeps the one it replaces for the rollback ({@link appEnvWrite}); the names of its
+ * decrypted values go right before it.
  */
 function envFileWrites(
   envFiles: readonly EnvFile[],
@@ -850,7 +851,10 @@ function envFileWrites(
     const line = `    printf '%s\\n' ${value} | ${on(write)}`;
     if (env.file !== APP_ENV_FILE.file || plan === undefined) return [line];
     const names = encryptedEnvNamesWriteCommand(plan, dir, on);
-    return names === undefined ? [line] : [line, `    ${names}`];
+    return [
+      ...(names === undefined ? [] : [`    ${names}`]),
+      line,
+    ];
   });
 }
 

@@ -808,4 +808,64 @@ describe("encrypted values with the app's other settings (116, review of #712)",
       expect(res.output).toContain(`Roll back to a version built after ${FILE} was added`);
     },
   );
+
+  it("writes the names before app.env on every Git host", () => {
+    const texts = {
+      ...Object.fromEntries(
+        ACTIONS.flatMap((cicdProvider) =>
+          (["server", "host"] as const).map((runner) => [
+            `${cicdProvider} ${runner}`,
+            renderWorkflowFiles(
+              runnerPlan({ cicdProvider, runner, encryptedEnvFile: FILE }),
+              testContext(),
+            )
+              .map((file) => file.content)
+              .join("\n"),
+          ]),
+        ),
+      ),
+      gitlab: renderGitLabPipeline(
+        runnerPlan({ cicdProvider: "gitlab-ci", encryptedEnvFile: FILE }),
+        testContext(),
+      ).content,
+    };
+    for (const [host, text] of Object.entries(texts)) {
+      const names = text.search(/cat > \S*\/\.encrypted-env-names/);
+      const values = text.search(/cat > \S*\/app\.env\b/);
+      expect(names, host).toBeGreaterThan(0);
+      expect(values, host).toBeGreaterThan(names);
+    }
+  });
+
+  /** Runs `line` in the app's folder on `host`, as an upload does. */
+  const upload = (host: Host, line: string) => {
+    const res = host.run([`cd '${toPosix(host.app)}'`, line], []);
+    expect(res.status, res.stderr).toBe(0);
+  };
+  /** The server of an app that deploys without the setting unless `encryptedEnvFile` is given. */
+  const server = (encryptedEnvFile?: string) => {
+    const base = scalingPlan({ scaled: false });
+    const plan: DeployPlan = {
+      ...base,
+      environment: runnerPlan({ encryptedEnvFile }).environment,
+    };
+    return { plan, host: new Host({ app: running(), mailer: running(), reports: running() }) };
+  };
+  const names = (host: Host) =>
+    existsSync(join(host.app, ENCRYPTED_ENV_NAMES_FILE))
+      ? host.read(ENCRYPTED_ENV_NAMES_FILE)
+      : undefined;
+
+  it.skipIf(!shWorks())("a run cut off between the two keeps the values the app runs with", () => {
+    const { plan, host } = server(FILE);
+    host.write("app.env", "KEY=running\n");
+    host.write("app.env.previous", "KEY=two deploys ago\n");
+    host.write(ENCRYPTED_ENV_NAMES_FILE, "KEY\n");
+    host.write(".env.previous", `APP_IMAGE=${OLD}\n`);
+    upload(host, `printf 'KEY\\nNEW\\n' | ${HERE(encryptedEnvNamesWrite("."))}`);
+    const back = host.run(rollbackCommands(plan), [NEW]);
+    expect(back.status, back.stdout + back.stderr).toBe(0);
+    expect(host.read("app.env")).toBe("KEY=running\n");
+    expect(names(host)).toBe("KEY\n");
+  });
 });

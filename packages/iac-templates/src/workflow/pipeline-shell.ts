@@ -557,8 +557,8 @@ export function serverSteps(
     }
     const namesLine = encryptedEnvNamesWriteCommand(plan, targetDir, onTarget);
     return [
-      `printf '%s\\n' "$${joinedAppEnvVar}" | ${onTarget(appEnvWrite(targetDir))}`,
       ...(namesLine === undefined ? [] : [namesLine]),
+      `printf '%s\\n' "$${joinedAppEnvVar}" | ${onTarget(appEnvWrite(targetDir))}`,
     ];
   });
   const agent = gameAgentLines(plan, targetDir, onTarget);

@@ -41,11 +41,14 @@ export const ENCRYPTED_ENV_NAMES_VAR = "_OPSCREW_ENCRYPTED_ENV_NAMES";
 
 /**
  * Remote command writing {@link ENCRYPTED_ENV_NAMES_FILE} beside `app.env` in `dir`, owner-only
- * (`0600`), keeping the previous copy as `${ENCRYPTED_ENV_NAMES_FILE}.previous` for rollbacks.
+ * (`0600`), keeping the previous copy as `${ENCRYPTED_ENV_NAMES_FILE}.previous` for rollbacks. It
+ * runs right before `app.env` is written, so no decrypted value is ever there without its name.
+ * The `app.env.previous` of an earlier deploy goes first: should this run stop before it writes
+ * `app.env`, a rollback then leaves the running `app.env` alone.
  */
 export function encryptedEnvNamesWrite(dir: string): string {
   const path = `${dir}/${ENCRYPTED_ENV_NAMES_FILE}`;
-  return `umask 077 && { if [ -f ${path} ]; then cp -p ${path} ${path}.previous; else rm -f ${path}.previous; fi; } && cat > ${path}`;
+  return `rm -f ${dir}/app.env.previous && umask 077 && { if [ -f ${path} ]; then cp -p ${path} ${path}.previous; else rm -f ${path}.previous; fi; } && cat > ${path}`;
 }
 
 /**
