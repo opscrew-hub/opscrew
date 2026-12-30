@@ -186,6 +186,22 @@ class FakeSsaCluster {
       };
     }
 
+    // A manager's apply drops what it owned before and doesn't send now: without its required
+    // fields, the object is invalid.
+    const required =
+      { Deployment: "spec.selector", CronJob: "spec.schedule" }[manifest.kind] ?? undefined;
+    const isRequired = (field: string) =>
+      required !== undefined && (field === required || field.startsWith(`${required}.`));
+    if (
+      [...currentOwners].some(([field, owner]) => owner === manager && isRequired(field)) &&
+      ![...incomingFields.keys()].some(isRequired)
+    ) {
+      return {
+        status: 422,
+        body: { reason: "Invalid", message: `${manifest.kind} is invalid: ${required}: Required` },
+      };
+    }
+
     // Merge resource.
     const merged: K8sResource = existing
       ? structuredClone(existing)
@@ -373,8 +389,10 @@ function makeRichDeployment(image: string, secretHash: string, graceSeconds = 30
     },
     spec: {
       replicas: 2,
+      selector: { matchLabels: { [OPSCREW_COMPONENT_LABEL]: "web" } },
       template: {
         metadata: {
+          labels: { [OPSCREW_COMPONENT_LABEL]: "web" },
           annotations: {
             [OPSCREW_SECRET_HASH_ANNOTATION]: secretHash,
           },
@@ -500,7 +518,7 @@ describe("applyK8s & applyCiImageUpdate — full SSA handoff lifecycle (Reviewer
       hashV2,
     );
 
-    // Step 4 (Reviewer Note 1 & 3c): `rollback` reclaims `containers[].image` cleanly with image-only `force=true`.
+    // Step 4 (Reviewer Note 1 & 3c): `rollback` reclaims `containers[].image` with the whole manifest.
     const rollbackPlan = await planK8s(client, {
       action: "rollback",
       app: "shop",
@@ -511,7 +529,6 @@ describe("applyK8s & applyCiImageUpdate — full SSA handoff lifecycle (Reviewer
       valueKey: VALUE_KEY,
     });
     expect(rollbackPlan.conflicts).toEqual([]);
-    expect(rollbackPlan.plan.imageReclaimPatches).toHaveLength(1);
 
     const rollbackResult = await applyK8s(client, rollbackPlan.plan, {
       approvedHash: rollbackPlan.hash,

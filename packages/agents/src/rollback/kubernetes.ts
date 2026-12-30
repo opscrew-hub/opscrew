@@ -101,9 +101,8 @@ function resolveTargetDigest(
  * `opscrew rollback` for Kubernetes targets (`FR-11109`, ADR 0046, T11111):
  * - Builds a `K8sPlan` (`action: "rollback"`) pinned to the chosen previous image digest (never
  *   `kubectl rollout undo` and never running the release `Job`).
- * - Uses minimal image-only `force=true` reclaim patches (`imageReclaimPatches[]`) under
- *   hash-bound `k8s-apply` approval so `fieldManager=opscrew` cleanly reclaims `containers[].image`
- *   from `opscrew-ci` without overriding non-image fields owned by other managers.
+ * - Takes `containers[].image` back from `opscrew-ci` under a hash-bound `k8s-apply` approval, once
+ *   a check found no other field that another manager owns.
  * - Pauses the environment's deploys on GitHub until `--resume`, as on every other target: the next
  *   push would undo the rollback. OpsCrew can't pause GitLab's, and says so.
  * - Warns plainly that external database migrations are not undone.

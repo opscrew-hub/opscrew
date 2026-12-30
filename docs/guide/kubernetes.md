@@ -227,8 +227,8 @@ npx opscrew provision
 Your nodes pull the app's image from the registry of your Git host. For a private image, first give
 OpsCrew a login that can only read it:
 
-- **GitHub:** a classic token with only the `read:packages` scope, in `OPSCREW_REGISTRY_TOKEN`. GitHub
-  can't limit such a token to one image. To narrow it, use an account that can read this package alone.
+- **GitHub:** a classic token with only the `read:packages` scope, in `OPSCREW_GHCR_READ_TOKEN`.
+  GitHub can't limit such a token to one image. To narrow it, use an account that can read this package alone.
 - **GitLab:** a deploy token with only `read_registry`, in `OPSCREW_REGISTRY_PULL_USER` and
   `OPSCREW_REGISTRY_PULL_TOKEN`.
 - **A public image:** run `opscrew provision --public-image` instead.
@@ -330,9 +330,9 @@ npx opscrew rollback --to <repo>@sha256:<digest>
 ```
 
 Builds a hash-approved `K8sPlan` (`action: "rollback"`) pinned to the chosen image digest (never
-`kubectl rollout undo` and never re-running the release `Job`). Uses a minimal image-only
-`force=true` patch so `fieldManager=opscrew` cleanly reclaims `containers[].image` from
-`opscrew-ci` without overwriting non-image fields owned by other managers.
+`kubectl rollout undo` and never re-running the release `Job`). It takes the image
+back from the deploy workflow (`opscrew-ci`) and stops first when another tool owns any other field it
+would write.
 
 **On GitHub, a rollback pauses deploys**, so the next push doesn't undo it. Pushes then deploy nothing
 until you run `opscrew rollback --resume`. `status` and `rollback --list` say since when deploys are

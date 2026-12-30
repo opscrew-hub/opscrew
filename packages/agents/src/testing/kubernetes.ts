@@ -429,6 +429,24 @@ export class FakeK8sCluster {
             }
           }
 
+          // A manager's apply drops what it owned before and doesn't send now: `opscrew` owns the
+          // selector, so its patch without one leaves an invalid Deployment.
+          if (
+            manager === OPSCREW_FIELD_MANAGER &&
+            existing !== undefined &&
+            body.kind === "Deployment" &&
+            (body.spec as Record<string, unknown> | undefined)?.selector === undefined
+          ) {
+            return {
+              status: 422,
+              headers: {},
+              body: JSON.stringify({
+                reason: "Invalid",
+                message: "Deployment is invalid: spec.selector: Required value",
+              }),
+            };
+          }
+
           const merged = this.mergePatch(existing, body, manager, force);
           if (!dryRun) {
             this.put(merged);

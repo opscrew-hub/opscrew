@@ -38,8 +38,6 @@ export {
 export {
   checkValueKey,
   K8S_PLAN_SCHEMA_VERSION,
-  type K8sImageReclaimPatch,
-  K8sImageReclaimPatchSchema,
   K8sManifestSchema,
   type K8sPlan,
   type K8sPlanAction,

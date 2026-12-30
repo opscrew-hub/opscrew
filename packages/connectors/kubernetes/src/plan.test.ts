@@ -10,7 +10,6 @@ import {
   k8sSecretFingerprints,
 } from "./hash";
 import {
-  buildImageOnlyPatch,
   managedContainerImageNames,
   planK8s,
   probeMetricsServer,
@@ -189,7 +188,7 @@ describe("K8sPlanSchema, k8sPlanHash, and keyed HMAC-SHA-256 secret fingerprints
     expect(agg1).not.toBe(agg2);
   });
 
-  it("refuses plaintext Secret manifests, Namespace pruning, and non-rollback imageReclaimPatches", () => {
+  it("refuses plaintext Secret manifests and Namespace pruning", () => {
     const base: K8sPlan = {
       schemaVersion: K8S_PLAN_SCHEMA_VERSION,
       action: "apply",
@@ -226,28 +225,10 @@ describe("K8sPlanSchema, k8sPlanHash, and keyed HMAC-SHA-256 secret fingerprints
         prune: [{ apiVersion: "v1", kind: "Namespace", name: "shop-prod" }],
       }).success,
     ).toBe(false);
-
-    // imageReclaimPatches rejected outside rollback
-    expect(
-      K8sPlanSchema.safeParse({
-        ...base,
-        action: "apply",
-        imageReclaimPatches: [
-          buildImageOnlyPatch(
-            {
-              apiVersion: "apps/v1",
-              kind: "Deployment",
-              metadata: { name: "web", namespace: "shop-prod" },
-            },
-            [{ name: "web", image: "ghcr.io/org/app@sha256:1111" }],
-          ),
-        ],
-      }).success,
-    ).toBe(false);
   });
 });
 
-describe("planK8s — post-strip hashing, rollback split reclaim, pruning, and metrics probe", () => {
+describe("planK8s — post-strip hashing, rollback reclaim, pruning, and metrics probe", () => {
   it("strips opscrew-ci-owned containers[].image on routine planK8s and binds post-strip manifest into K8sPlan hash", async () => {
     const liveDep = makeDeployment("ghcr.io/org/app@sha256:ci-deployed", {
       metadata: {
@@ -311,7 +292,12 @@ describe("planK8s — post-strip hashing, rollback split reclaim, pruning, and m
     expect(result.hash).toBe(k8sPlanHash(result.plan));
   });
 
-  it("splits rollback into minimal image-only force=true reclaim patch and force=false non-image conflict check", async () => {
+  // Server-Side Apply removes what a manager owned before and doesn't send now: an image-only
+  // patch as `opscrew` drops the Deployment's selector, and a real API server answers 422.
+  it.each([
+    { conflict: false, title: "with the whole manifest" },
+    { conflict: true, title: "never when another manager owns another field" },
+  ])("a rollback takes the image back from the pipeline $title", async ({ conflict }) => {
     const liveDep = makeDeployment("ghcr.io/org/app@sha256:bad-ci-release", {
       metadata: {
         name: "web",
@@ -339,7 +325,7 @@ describe("planK8s — post-strip hashing, rollback split reclaim, pruning, and m
       liveObjects: [liveDep],
       patchResponder: (_path, query, body) => {
         // Simulate an unexpected conflict on a non-image field when force=false!
-        if (query?.force !== true) {
+        if (conflict && query?.force !== true) {
           return {
             status: 409,
             body: {
@@ -369,31 +355,21 @@ describe("planK8s — post-strip hashing, rollback split reclaim, pruning, and m
       manifests: [makeDeployment("ghcr.io/org/app@sha256:known-good")],
     });
 
-    expect(result.plan.imageReclaimPatches).toHaveLength(1);
-    expect(result.plan.imageReclaimPatches?.[0]).toEqual({
-      apiVersion: "apps/v1",
-      kind: "Deployment",
-      metadata: { name: "web", namespace: "shop-prod" },
-      spec: {
-        template: {
-          spec: {
-            containers: [{ name: "web", image: "ghcr.io/org/app@sha256:known-good" }],
-          },
-        },
-      },
-    });
-    // First patch is image-only force=true; second is non-image force=false.
-    expect(patchCalls).toHaveLength(2);
-    expect(patchCalls[0]?.query).toEqual({
-      dryRun: "All",
-      fieldManager: "opscrew",
-      force: true,
-    });
-    expect(patchCalls[1]?.query).toEqual({
-      dryRun: "All",
-      fieldManager: "opscrew",
-    });
-    // Non-image conflict from another manager is surfaced rather than silently overridden!
+    const full = makeDeployment("ghcr.io/org/app@sha256:known-good");
+    expect(result.plan.manifests).toEqual([full]);
+    expect(patchCalls[0]?.query).toEqual({ dryRun: "All", fieldManager: "opscrew" });
+    expect(JSON.stringify(patchCalls[0]?.body)).not.toContain('"image"');
+    if (!conflict) {
+      expect(result.conflicts).toEqual([]);
+      expect(patchCalls).toHaveLength(2);
+      expect(patchCalls[1]).toMatchObject({
+        query: { dryRun: "All", fieldManager: "opscrew", force: true },
+        body: full,
+      });
+      expect(result.diffs[0]?.change).toBe("reclaim-image");
+      return;
+    }
+    expect(patchCalls).toHaveLength(1);
     expect(result.conflicts).toHaveLength(1);
     expect(result.conflicts[0]?.fields).toEqual([
       ".spec.template.spec.terminationGracePeriodSeconds",

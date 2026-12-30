@@ -163,54 +163,6 @@ export const K8sPlanSecretSchema = z
   });
 export type K8sPlanSecret = z.infer<typeof K8sPlanSecretSchema>;
 
-const ContainerImageEntrySchema = z.strictObject({
-  name: z.string().min(1),
-  image: z.string().min(1),
-});
-
-/**
- * Minimal image-only SSA patch used ONLY during `action === "rollback"` to reclaim
- * `containers[].image` from `opscrew-ci` with `force=true` without ever applying `force=true` to
- * any other manifest field.
- */
-export const K8sImageReclaimPatchSchema = z.union([
-  z.strictObject({
-    apiVersion: z.literal("apps/v1"),
-    kind: z.literal("Deployment"),
-    metadata: z.strictObject({
-      name: z.string().min(1),
-      namespace: K8sNamespaceSchema,
-    }),
-    spec: z.strictObject({
-      template: z.strictObject({
-        spec: z.strictObject({
-          containers: z.array(ContainerImageEntrySchema).min(1),
-        }),
-      }),
-    }),
-  }),
-  z.strictObject({
-    apiVersion: z.literal("batch/v1"),
-    kind: z.literal("CronJob"),
-    metadata: z.strictObject({
-      name: z.string().min(1),
-      namespace: K8sNamespaceSchema,
-    }),
-    spec: z.strictObject({
-      jobTemplate: z.strictObject({
-        spec: z.strictObject({
-          template: z.strictObject({
-            spec: z.strictObject({
-              containers: z.array(ContainerImageEntrySchema).min(1),
-            }),
-          }),
-        }),
-      }),
-    }),
-  }),
-]);
-export type K8sImageReclaimPatch = z.infer<typeof K8sImageReclaimPatchSchema>;
-
 export const K8sPlanActionSchema = z.enum(["apply", "destroy", "rotate", "rollback"]);
 export type K8sPlanAction = z.infer<typeof K8sPlanActionSchema>;
 
@@ -233,7 +185,6 @@ export const K8sPlanSchema = z
     manifests: z.array(K8sManifestSchema),
     secrets: z.array(K8sPlanSecretSchema),
     prune: z.array(K8sResourceRefSchema),
-    imageReclaimPatches: z.array(K8sImageReclaimPatchSchema).optional(),
   })
   .superRefine((plan, ctx) => {
     if (plan.releaseJob !== undefined) {
@@ -259,24 +210,6 @@ export const K8sPlanSchema = z
           path: ["manifests", index, "metadata", "namespace"],
           message: `manifest must target namespace "${plan.namespace}"`,
         });
-      }
-    }
-    if (plan.imageReclaimPatches !== undefined && plan.imageReclaimPatches.length > 0) {
-      if (plan.action !== "rollback") {
-        ctx.addIssue({
-          code: "custom",
-          path: ["imageReclaimPatches"],
-          message: 'imageReclaimPatches are permitted only when action is "rollback"',
-        });
-      }
-      for (const [index, patch] of plan.imageReclaimPatches.entries()) {
-        if (patch.metadata.namespace !== plan.namespace) {
-          ctx.addIssue({
-            code: "custom",
-            path: ["imageReclaimPatches", index, "metadata", "namespace"],
-            message: `imageReclaimPatch must target namespace "${plan.namespace}"`,
-          });
-        }
       }
     }
   });
