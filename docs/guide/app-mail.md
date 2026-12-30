@@ -59,11 +59,14 @@ npx opscrew mail test … --approve <hash>     # sends the email
 The hash covers the address, the encryption, the variables' names, the app and the environment. With
 another of these, OpsCrew refuses it. The same test has the same hash each time.
 
-With `--report <file>`, the report's `summary` is the answer as JSON:
+With `--report <file>`, the report has the answer in `mailTest`, and the same in words in `summary`:
 
 ```json
-{"stage":"auth","ok":false,"code":535}
+"mailTest": { "stage": "auth", "ok": false, "code": 535 }
 ```
+
+`mailTest` is there only when the test ran: not with `--plan-only`, and not when OpsCrew refused the
+test or got no answer from it. `code` is there only when the mail server gave one.
 
 ### Where it works
 

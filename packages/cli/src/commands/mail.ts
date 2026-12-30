@@ -42,8 +42,8 @@ function addPlanOptions(command: Command, what: string): Command {
 
 /**
  * `opscrew mail test`: one test email through the app's own mail settings. Exit codes: 0 the mail
- * server took it (or `--plan-only`), 1 it didn't, or the test was refused, 2 error. The report's
- * `summary` is the answer as JSON: `{"stage":"auth","ok":false,"code":535}`.
+ * server took it (or `--plan-only`), 1 it didn't, or the test was refused, 2 error. When the
+ * test ran, the report has its answer in `mailTest` and the same in words in `summary`.
  */
 function registerTest(mail: Command, ctx: CliContext): void {
   const command = mail
@@ -95,12 +95,14 @@ function registerTest(mail: Command, ctx: CliContext): void {
         }),
       );
       if (result === undefined) return;
-      ctx.report?.setSummary(JSON.stringify(result));
+      const text = mailTestText(result);
+      ctx.report?.setMailTest(result);
+      ctx.report?.setSummary(text);
       if (result.ok) {
-        ctx.reporter.success(mailTestText(result));
+        ctx.reporter.success(text);
         return;
       }
-      ctx.reporter.error(mailTestText(result));
+      ctx.reporter.error(text);
       throw new CliExit(REFUSED_EXIT_CODE);
     });
   });

@@ -90,12 +90,14 @@ describe("opscrew mail test", () => {
     const hash = plan.report.plans[0]?.planHash ?? "";
     expect(plan.printed).toContain(hash);
     expect(inputs).toEqual([]);
+    expect(plan.report).not.toHaveProperty("mailTest");
 
     const sent = await run(services, ...args, "--approve", hash);
     expect(sent.code).toBe(0);
     expect(inputs).toHaveLength(1);
     expect(sent.report.status).toBe("ok");
-    expect(JSON.parse(sent.report.summary ?? "")).toEqual({ stage: "send", ok: true, code: 250 });
+    expect(sent.report.mailTest).toEqual({ stage: "send", ok: true, code: 250 });
+    expect(sent.report.summary).toContain("The mail server took the test email (code 250).");
     for (const { printed, text } of [plan, sent]) {
       expect(printed).not.toContain(TO);
       expect(text).not.toContain(TO);
@@ -109,7 +111,8 @@ describe("opscrew mail test", () => {
     const { code, printed, report } = await run(services, ...args, "--approve", hash);
     expect(code).toBe(1);
     expect(printed).toContain("stopped at auth (code 535)");
-    expect(JSON.parse(report.summary ?? "")).toEqual({ stage: "auth", ok: false, code: 535 });
+    expect(report.mailTest).toEqual({ stage: "auth", ok: false, code: 535 });
+    expect(report.summary).toContain("The test stopped at auth (code 535)");
   });
 
   it("sends nothing without the hash, with another test's, or without --tls", async () => {
@@ -120,6 +123,7 @@ describe("opscrew mail test", () => {
     const other = await run(services, ...args, "--approve", "a".repeat(64));
     expect(other.code).not.toBe(0);
     expect(other.report.failure?.code).toBe("PLAN_HASH_MISMATCH");
+    expect(other.report).not.toHaveProperty("mailTest");
     expect((await run(services, ...args, "--plan-only", "--approve", "a".repeat(64))).code).toBe(2);
     const open = args.map((arg) => (arg === "starttls" ? "none" : arg));
     expect((await run(services, ...open)).code).toBe(2);
