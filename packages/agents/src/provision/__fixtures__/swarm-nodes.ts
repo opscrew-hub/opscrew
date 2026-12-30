@@ -44,13 +44,13 @@ psql "$DATABASE_URL" -qc "insert into starts(kind, version, login) values ('web'
 exec nc -lk -p "$PORT" -e /app/answer.sh
 `;
 /**
- * The release command: needs {@link COMPANION} up at its first try, makes the table the app writes to, as the app's own login can't, and writes
- * itself there. The version `bad-release` fails after that; a `slow-…` one works on for a minute and
+ * The release command: needs {@link COMPANION} up at its first try when {@link RELEASE} names it,
+ * makes the table the app writes to, as the app's own login can't, and writes itself there. The version `bad-release` fails after that; a `slow-…` one works on for a minute and
  * then writes that it is done.
  */
 const MIGRATE = `set -eu
 echo "migrating to $VERSION"
-nc -z -w 5 "$COMPANION" 6379 || { echo "no $COMPANION" >&2; exit 9; }
+[ -z "\${COMPANION:-}" ] || nc -z -w 5 "$COMPANION" 6379 || { echo "no $COMPANION" >&2; exit 9; }
 psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -qc "$STARTS"
 psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -qc "insert into starts(kind, version, login) values ('release', '$VERSION', current_user)"
 if [ "$VERSION" = bad-release ]; then echo "column exists" >&2; exit 3; fi

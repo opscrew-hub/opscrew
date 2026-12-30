@@ -9,15 +9,7 @@
 import { SWARM_PREVIEW_HELPER_PATH } from "@opscrew/connector-ssh-host";
 import { type DeployPlan, DeployPlanSchema, writeArtifact } from "@opscrew/plan-schema";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import {
-  COMPANION,
-  COMPANIONS,
-  MINUTES,
-  RELEASE,
-  type SwarmNodes,
-  swarmNodes,
-  until,
-} from "../provision/__fixtures__/swarm-nodes";
+import { MINUTES, type SwarmNodes, swarmNodes, until } from "../provision/__fixtures__/swarm-nodes";
 import { recordOwnServer } from "../shared";
 import {
   createTestPhaseDeps,
@@ -48,8 +40,7 @@ function previewPlan(): DeployPlan {
     ...preview,
     target: own.target,
     deploy: own.deploy,
-    app: { ...own.app, name: APP, releaseCommand: RELEASE, dependsOn: [COMPANION] },
-    companions: COMPANIONS,
+    app: { ...own.app, name: APP, releaseCommand: "sh /app/migrate.sh" },
     services: own.services.map((service) =>
       service.kind === "postgres"
         ? { ...service, options: { logins: "separate", extensions: ["pgcrypto"] } }
