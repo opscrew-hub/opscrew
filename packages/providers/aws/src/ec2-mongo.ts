@@ -29,8 +29,21 @@ const rolesJs = (database: string) =>
 const CERTIFICATES = "/etc/opscrew-tls";
 const MEMBER = "opscrew-db";
 /** What `docker run` gets for it, and what its `mongod` gets. */
-export const MONGO_RUN_OPTIONS = `--hostname ${MEMBER}`;
+export const MONGO_RUN_OPTIONS = `--add-host ${MEMBER}:127.0.0.1`;
 export const MONGO_SERVER_OPTIONS = `--replSet ${MONGODB_REPLICA_SET} --keyFile ${CERTIFICATES}/keyfile`;
+/**
+ * What the container's first start does, before anyone else can connect. The image starts its setup
+ * server as a member too, so there is no administrator before there is a set.
+ */
+export const MONGO_SETUP_JS = [
+  `${mongodbInitiate(`${MEMBER}:27017`)};`,
+  "for (let i = 0; i < 120 && !db.hello().isWritablePrimary; i++) sleep(500);",
+  'const made = db.getSiblingDB("$external").runCommand({',
+  '  createUser: "CN=opscrew-local-admin",',
+  '  roles: [{ role: "root", db: "admin" }]',
+  "});",
+  "if (made.ok !== 1) throw new Error(made.errmsg);",
+].join("\n");
 /**
  * A restored disk's server, alone: it reads the disk as the set's member left it. A member's last
  * writes are only in its oplog until the next checkpoint, up to a minute later, and a server that
@@ -68,16 +81,10 @@ export const MONGO_KERNEL_CHECK_SH = [
 /**
  * Whether the container's MongoDB is up for good and takes writes: the administrator signs in, and
  * signing in is asked for. The entrypoint's own first server answers too, but asks nobody to sign
- * in. Starts the replica set if there is none yet, so asking again ends a start that was cut.
+ * in.
  */
 export const mongoReadyCheck = (container: string) =>
-  [
-    `docker exec ${container} mongosh --quiet ${SHELL_LOGIN} --eval '`,
-    'const up = db.adminCommand({ getCmdLineOpts: 1 }).parsed.security?.authorization === "enabled";',
-    `if (up && db.hello().isreplicaset) ${mongodbInitiate(`${MEMBER}:27017`)};`,
-    "quit(up && db.hello().isWritablePrimary ? 0 : 1);",
-    "' >/dev/null 2>&1",
-  ].join("\n");
+  `docker exec ${container} mongosh --quiet ${SHELL_LOGIN} --eval 'quit(db.adminCommand({ getCmdLineOpts: 1 }).parsed.security?.authorization === "enabled" && db.hello().isWritablePrimary ? 0 : 1)' >/dev/null 2>&1`;
 
 /**
  * Makes the app's login with the password in `NEW_PW`, or gives it that password. Its rights are

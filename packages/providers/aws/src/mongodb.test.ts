@@ -777,7 +777,7 @@ describe("114 Wave 4 — MongoDB HCL rendering, byte-identity & zero secrets (T1
       expect(dbTf).toMatch(new RegExp(`chown -R 999:999 "[^"]+/${folder}"\\n`));
     }
     // B-4: transactions need a replica set, whose one member proves itself with a file of its own.
-    expect(dbTf).toContain("--hostname opscrew-db");
+    expect(dbTf).toContain("--add-host opscrew-db:127.0.0.1");
     expect(dbTf).toContain("--replSet rs0 --keyFile /etc/opscrew-tls/keyfile");
     expect(dbTf).toMatch(/chmod 400 "[^"]+\/tls\/keyfile"\n.*chown -R 999:999 "[^"]+\/tls"\n/s);
     // EC2 takes 16 KiB of user data, before base64.
@@ -801,12 +801,16 @@ describe("114 Wave 4 — MongoDB HCL rendering, byte-identity & zero secrets (T1
       'admin.createUser({ user, pwd, roles: [{ role: "readWrite", db: "app" }, { role: "dbAdmin", db: "app" }] })',
     );
     expect(password).toContain("else admin.updateUser(user, { pwd });");
-    // B-4: a start that was cut before the set was there is ended here, by the same question.
+    // B-4: the set comes before the administrator, who can't be made without it.
+    const setup = [
+      'rs.initiate({ _id: "rs0", members: [{ _id: 0, host: "opscrew-db:27017" }] });',
+      'createUser: "CN=opscrew-local-admin"',
+      "if (made.ok !== 1) throw new Error(made.errmsg);",
+    ].map((text) => userData.indexOf(text));
+    expect(setup).not.toContain(-1);
+    expect(setup).toEqual([...setup].sort((a, b) => a - b));
     for (const program of [userData, password]) {
-      expect(program).toContain(
-        'if (up && db.hello().isreplicaset) rs.initiate({ _id: "rs0", members: [{ _id: 0, host: "opscrew-db:27017" }] });',
-      );
-      expect(program).toContain("quit(up && db.hello().isWritablePrimary ? 0 : 1);");
+      expect(program).toContain('=== "enabled" && db.hello().isWritablePrimary ? 0 : 1)');
     }
     // B-4: a member's disk, opened alone, lacks its last writes unless they are read from its log.
     expect(

@@ -43,6 +43,7 @@ import {
   MONGO_KERNEL_CHECK_SH,
   MONGO_RUN_OPTIONS,
   MONGO_SERVER_OPTIONS,
+  MONGO_SETUP_JS,
   mongoReadyCheck,
 } from "../ec2-mongo";
 import { hclString, type RenderAwsHclContext } from "./index";
@@ -209,10 +210,7 @@ export function renderEc2DbContainerStartScript(input: {
           `if [ ! -s "${mountPath}/tls/keyfile" ]; then (umask 077 && openssl rand -base64 756 > "${mountPath}/tls/keyfile"); fi`,
           `chmod 400 "${mountPath}/tls/keyfile"`,
           `cat > "${mountPath}/init/01-local-admin.js" <<'EOJS'`,
-          'db.getSiblingDB("$external").runCommand({',
-          '  createUser: "CN=opscrew-local-admin",',
-          '  roles: [{ role: "root", db: "admin" }]',
-          "});",
+          MONGO_SETUP_JS,
           "EOJS",
           `chmod 644 "${mountPath}/init/01-local-admin.js"`,
           ownCertificates,
