@@ -110,7 +110,8 @@ import {
 import { restoreInPortainer } from "./restore-portainer";
 import { requireNoDeployOrMove, type SnapshotRun, snapshotRun, snapshotTarget } from "./run";
 import { type About, aboutOf, requireSnapshotId, versionLine } from "./store";
-import { refusePortainerSwarmManualSnapshot, restoreOnOwnSwarm } from "./swarm";
+import { refusePortainerSwarmManualSnapshot } from "./swarm";
+import { restoreOnOwnSwarm } from "./swarm-restore";
 import {
   compactTime,
   earlierUnfinished,

@@ -264,6 +264,11 @@ export interface RestoreApproval {
    * what the app wrote to them since is replaced too.
    */
   earlier?: string;
+  /**
+   * On the user's own Docker Swarm: every service that stops, and the copy taken first; elsewhere the
+   * approval says it of the app.
+   */
+  stops?: string;
   /** What an earlier restore left unfinished that this one doesn't put back, and its words. */
   left?: { services: readonly UnfinishedService[]; text: string };
 }
@@ -373,7 +378,8 @@ export async function approveRestore(run: SnapshotRun, input: RestoreApproval): 
       : input.game !== undefined
         ? nativeGameLines(input.game, input.left !== undefined)
         : [
-            "While it runs, the app's requests wait and the app stops until its data is back. OpsCrew first copies the data as it is now, and puts that copy back if the restore fails.",
+            input.stops ??
+              "While it runs, the app's requests wait and the app stops until its data is back. OpsCrew first copies the data as it is now, and puts that copy back if the restore fails.",
             // In a Portainer, an app that was stopped before stays so.
             ...(input.approvalFile && input.left === undefined
               ? [

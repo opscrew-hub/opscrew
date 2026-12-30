@@ -2,7 +2,8 @@
  * A companion's database in the app's snapshots on a real, throwaway Swarm of two nodes
  * (`swarmNodes`): nothing that mounts its folder runs while the files are copied or put back, by
  * `opscrew snapshot`, by the scheduled snapshot and by `opscrew restore`; the copy is of a database
- * that had stopped cleanly; and the restored one opens with the rows of the snapshot.
+ * that had stopped cleanly; and the restored one opens with the rows of the snapshot. A run that was
+ * cut off gives way to the next one, one that goes on doesn't, and half-restored files stay stopped.
  *
  * Gated: OPSCREW_DOCKER_TESTS=1 with a running Docker daemon that runs privileged containers.
  */
@@ -60,7 +61,8 @@ describe.skipIf(SKIP !== undefined)("a companion's database in a Swarm's snapsho
         chosen: "auto",
         reason: "test",
         runtime: { language: "node", version: "24" },
-        probe: "node",
+        // The test's image is PostgreSQL's on Alpine.
+        probe: "wget",
         workdir: "/app",
       },
     },
@@ -193,10 +195,13 @@ describe.skipIf(SKIP !== undefined)("a companion's database in a Swarm's snapsho
     sql("insert into kept values ('later')");
     expect(rows()).toBe("first,later");
     seen.length = 0;
-    await restoreSnapshot(deps, taken, { services });
+    const { saved } = await restoreSnapshot(deps, taken, { services });
+    // The copy of the data as it was, then the restore.
     expect(seen.filter(({ volume }) => volume === "pgdata")).toEqual([
       { volume: "pgdata", mounting: [] },
+      { volume: "pgdata", mounting: [] },
     ]);
+    expect(copiedState(saved.app ?? "")).toMatch(/: +shut down$/);
     await back();
     expect(rows()).toBe("first");
     sql("insert into kept values ('after')");
@@ -207,36 +212,207 @@ describe.skipIf(SKIP !== undefined)("a companion's database in a Swarm's snapsho
     );
   });
 
-  it("stops it for the scheduled snapshot too", { timeout: 15 * MINUTES }, async () => {
+  /** The timer's script on the manager, with `docker` before the real one: a shell script's lines. */
+  const installSchedule = async (docker: readonly string[]) => {
     const facts = await inspectSwarmHost(nodes.manager);
     const units = renderOwnSwarmSnapshotUnits(
       DeployPlanSchema.parse({ ...plan, snapshots: { schedule: { every: "daily", keep: 4 } } }),
       { clusterId: facts.clusterId ?? "", dataNodeId: facts.nodeId ?? "" },
     );
-    // The timer's script with a `docker` before the real one that notes what mounts the folder.
-    const wrapper = [
-      "#!/bin/sh",
-      `case "$*" in "run "*${VOLUME}:/data*)`,
-      `  { echo copy; /usr/local/bin/docker ps --filter volume=${VOLUME} --format '{{.Label "com.docker.swarm.service.name"}}'; } >> /tmp/watch/seen ;;`,
-      "esac",
-      'exec /usr/local/bin/docker "$@"',
-      "",
-    ].join("\n");
+    const wrapper = ["#!/bin/sh", ...docker, 'exec /usr/local/bin/docker "$@"', ""].join("\n");
     const files = { "/tmp/watch/docker": wrapper, "/tmp/watch/snapshot.sh": units.script };
     for (const [path, input] of Object.entries(files)) {
       const put = `mkdir -p /tmp/watch && cat > ${path} && chmod 755 ${path}`;
       expect((await nodes.manager.run(put, { input })).exitCode).toBe(0);
     }
-    const run = await nodes.manager.run("PATH=/tmp/watch:$PATH sh /tmp/watch/snapshot.sh", {
+  };
+  const scheduled = () =>
+    nodes.manager.run("PATH=/tmp/watch:$PATH sh /tmp/watch/snapshot.sh", {
       timeoutMs: 10 * MINUTES,
     });
+  /** The snapshots of `kind`, the oldest first. */
+  const snapshots = async (kind: "manual" | "scheduled") =>
+    (
+      await nodes.manager.run(
+        `cd /srv/apps/shop/.snapshots && grep -l '"kind":"${kind}"' [0-9]*/about.json | cut -d/ -f1 | sort`,
+      )
+    ).stdout
+      .split("\n")
+      .filter(Boolean);
+  /** What still says that a run holds the app or left something, by its file. */
+  const left = async () =>
+    (
+      await nodes.manager.run(
+        "cd /srv/apps/shop/.snapshots && ls -d .held .held-alive .swarm-scale *.partial 2>/dev/null",
+      )
+    ).stdout
+      .split("\n")
+      .filter(Boolean);
+  /** As if the run by hand that holds the app had not been heard of for hours. */
+  const longAgo = async () => {
+    const touched = await nodes.manager.run(
+      "touch -t 202601010000 /srv/apps/shop/.snapshots/.held-alive",
+    );
+    expect(touched.exitCode, touched.stderr).toBe(0);
+  };
+  /** The manager as a command sees it whose connection is lost at the first one `at` matches. */
+  const cutAt = (at: RegExp, first?: () => Promise<unknown>) => {
+    let lost = false;
+    const remote: RemoteExec = {
+      host: OWN_IPV4,
+      run: async (command, options) => {
+        if (!lost && at.test(command)) {
+          lost = true;
+          await first?.();
+        }
+        if (lost) throw new Error("read ECONNRESET");
+        return nodes.manager.run(command, options);
+      },
+    };
+    return { remote: () => remote, github: null };
+  };
+  const copying = new RegExp(`${VOLUME}:/data:ro`);
+  const restoring = new RegExp(`${VOLUME}:/data(?!:ro)`);
+
+  it("stops it for the scheduled snapshot too", { timeout: 15 * MINUTES }, async () => {
+    // It notes what mounts the folder at its copy.
+    await installSchedule([
+      `case "$*" in "run "*${VOLUME}:/data*)`,
+      `  { echo copy; /usr/local/bin/docker ps --filter volume=${VOLUME} --format '{{.Label "com.docker.swarm.service.name"}}'; } >> /tmp/watch/seen ;;`,
+      "esac",
+    ]);
+    const byHand = await snapshots("manual");
+    const run = await scheduled();
     expect(run.exitCode, run.stderr).toBe(0);
     expect((await nodes.manager.run("cat /tmp/watch/seen")).stdout).toBe("copy\n");
-    const list = await nodes.manager.run("ls /srv/apps/shop/.snapshots | grep -E '^[0-9]{8}T'");
-    const scheduled = list.stdout.split("\n").filter((id) => id !== "" && id !== taken);
-    expect(scheduled).toHaveLength(1);
-    expect(copiedState(scheduled[0] ?? "")).toMatch(/: +shut down$/);
+    const made = await snapshots("scheduled");
+    expect(made).toHaveLength(1);
+    expect(copiedState(made[0] ?? "")).toMatch(/: +shut down$/);
+    expect(await snapshots("manual")).toEqual(byHand);
     await back();
     expect(rows()).toBe("after,first");
+  });
+
+  it("lets only one of two snapshots by hand run at a time", { timeout: 15 * MINUTES }, async () => {
+    let refused: unknown;
+    const first: RemoteExec = {
+      host: OWN_IPV4,
+      run: async (command, options) => {
+        // While the first one has everything stopped, a second one starts.
+        if (copying.test(command)) {
+          refused = await takeSnapshot(deps, { services }).then(
+            () => "taken",
+            (error: unknown) => error,
+          );
+          expect([replicas("app"), replicas("pg")]).toEqual(["0", "0"]);
+        }
+        return nodes.manager.run(command, options);
+      },
+    };
+    const { id } = await takeSnapshot(deps, { services: { remote: () => first, github: null } });
+    expect(String(refused)).toMatch(/currently holding "shop"/);
+    expect(copiedState(id)).toMatch(/: +shut down$/);
+    expect(await left()).toEqual([]);
+    await back();
+  });
+
+  it("starts them again after a snapshot by hand whose connection was lost, once the schedule runs", {
+    timeout: 15 * MINUTES,
+  }, async () => {
+    await installSchedule([]);
+    await expect(takeSnapshot(deps, { services: cutAt(copying) })).rejects.toThrow(/ECONNRESET/);
+    expect([replicas("app"), replicas("pg")]).toEqual(["0", "0"]);
+    // It may still go on, so the schedule leaves it alone, then takes over.
+    expect((await scheduled()).exitCode).toBe(7);
+    expect([replicas("app"), replicas("pg")]).toEqual(["0", "0"]);
+    await longAgo();
+    const run = await scheduled();
+    expect(run.exitCode, run.stderr).toBe(0);
+    expect(await left()).toEqual([]);
+    await back();
+    expect(rows()).toBe("after,first");
+  });
+
+  it("starts them again after a scheduled snapshot that was killed, with the next one by hand", {
+    timeout: 15 * MINUTES,
+  }, async () => {
+    await installSchedule([
+      `case "$*" in "run "*${VOLUME}:/data*) kill -9 "$PPID"; exit 1 ;; esac`,
+    ]);
+    expect((await scheduled()).exitCode).not.toBe(0);
+    expect([replicas("app"), replicas("pg")]).toEqual(["0", "0"]);
+    expect(await left()).toEqual(expect.arrayContaining([".held", ".swarm-scale"]));
+    const { id } = await takeSnapshot(deps, { services });
+    expect(copiedState(id)).toMatch(/: +shut down$/);
+    expect(await left()).toEqual([]);
+    await back();
+    expect(rows()).toBe("after,first");
+  });
+
+  it("starts nothing on files a restore that was cut off left behind, until one has finished", {
+    timeout: 20 * MINUTES,
+  }, async () => {
+    const { id } = await takeSnapshot(deps, { services });
+    await back();
+    await installSchedule([]);
+    // The connection goes once the folder is empty and nothing is back yet.
+    const emptied = () =>
+      nodes.manager.run(
+        `docker run --rm --network none --entrypoint sh -v ${VOLUME}:/data ${POSTGRES_REF} -c 'rm -rf /data/pg'`,
+      );
+    const cut = restoreSnapshot(deps, id, { services: cutAt(restoring, emptied) });
+    await expect(cut).rejects.toThrow(/connection to the server was lost/);
+    await longAgo();
+    expect((await scheduled()).exitCode).toBe(12);
+    await expect(takeSnapshot(deps, { services })).rejects.toThrow(/half-restored data/);
+    expect([replicas("app"), replicas("pg")]).toEqual(["0", "0"]);
+    expect(mounting()).toEqual([]);
+
+    await restoreSnapshot(deps, id, { services });
+    expect(await left()).toEqual([]);
+    await back();
+    expect(rows()).toBe("after,first");
+  });
+
+  it("copies nothing beside a container outside the plan, nor while a release command runs", {
+    timeout: 15 * MINUTES,
+  }, async () => {
+    const before = await snapshots("manual");
+    nodes.onManager(
+      ...["run", "--detach", "--name", "leftover", "--network", "none", "--entrypoint", "sleep"],
+      ...["--volume", `${VOLUME}:/data`, POSTGRES_REF, "3600"],
+    );
+    try {
+      await expect(takeSnapshot(deps, { services })).rejects.toThrow(
+        /^leftover still uses the volume/,
+      );
+      const run = await scheduled();
+      expect(run.exitCode, run.stderr).toBe(14);
+    } finally {
+      nodes.onManager("rm", "--force", "leftover");
+    }
+    expect(await left()).toEqual([]);
+    await back();
+
+    nodes.onManager(
+      ...["service", "create", "--detach", "--name", `${STACK}_release`, "--entrypoint", "sleep"],
+      ...["--restart-condition", "none", "--constraint", "node.role==manager", POSTGRES_REF, "3600"],
+    );
+    try {
+      await until("the release command", () =>
+        nodes
+          .onManager("service", "ps", "--format", "{{.CurrentState}}", `${STACK}_release`)
+          .startsWith("Running")
+          ? true
+          : undefined,
+      );
+      await expect(takeSnapshot(deps, { services })).rejects.toThrow(/release command/);
+      expect((await scheduled()).exitCode).toBe(7);
+      expect([replicas("app"), replicas("pg")]).toEqual(["1", "1"]);
+    } finally {
+      nodes.onManager("service", "rm", `${STACK}_release`);
+    }
+    expect(await snapshots("manual")).toEqual(before);
+    expect(await left()).toEqual([]);
   });
 });

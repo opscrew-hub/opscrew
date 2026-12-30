@@ -40,11 +40,23 @@ const COUNTS = { app: 2, mail: 3, search: 1, pg: 1 };
 function manager() {
   const live: Record<string, number> = { ...COUNTS };
   const scaled: string[] = [];
-  /** `<volume> <backup|restore>` with what ran then. */
-  const volumes: { volume: string; how: string; ran: Record<string, number> }[] = [];
-  const files: { scale?: string | undefined; hold?: string | undefined; about?: string } = {};
-  /** The next command that touches this volume ends with that status. */
-  const fail: { volume?: string; status?: number } = {};
+  /** Each copy or restore of a volume, with the snapshot and what ran then. */
+  const volumes: { volume: string; how: string; id: string; ran: Record<string, number> }[] = [];
+  const files: { scale?: string | undefined; hold?: string | undefined } = {};
+  const abouts: string[] = [];
+  const state: {
+    /** True while the run that holds the app goes on, as its sign of life says. */
+    alive: boolean;
+    /** The next `times` commands that copy or restore this volume end with `status`, or never. */
+    fail?: { volume: string; how: string; status: number | "cut off"; times: number };
+    /** Swarm refuses to start this service. */
+    stuck?: string;
+    /** The status `acquireSwarmSnapshotHold` ends with. */
+    refuses?: number;
+    /** The connection is gone: no command reaches the manager. */
+    cut: boolean;
+    freeKb: number;
+  } = { alive: false, cut: false, freeKb: 52_428_800 };
   const info = {
     LocalNodeState: "active",
     ControlAvailable: true,
@@ -67,29 +79,42 @@ function manager() {
       else if (cmd.includes("if [ -f")) return files.scale ?? "";
       return "";
     }
+    if (cmd.includes("df -Pk")) return `disk 104857600 ${state.freeKb}\ndata 1024`;
     if (cmd.includes(".snapshots/.held")) {
-      files.hold = cmd.includes("mv -f") ? "held" : undefined;
+      if (state.refuses !== undefined) return state.refuses;
+      if (files.hold !== undefined && state.alive) return 7;
+      files.hold = /printf '%s\\n' '([^']+)'/.exec(cmd)?.[1];
+      state.alive = true;
+      return "";
+    }
+    if (cmd.includes('rm -f "$_hold_dir/.held')) {
+      if (cmd.includes('rm -f "$_hold_dir/.held" ')) files.hold = undefined;
+      state.alive = false;
       return "";
     }
     const volume = /opscrew-shop_([a-z_]+):\/data(:ro)?/.exec(cmd);
     if (volume?.[1] !== undefined) {
       const how = volume[2] === undefined ? "restore" : "backup";
-      volumes.push({ volume: volume[1], how, ran: { ...live } });
-      if (fail.volume === volume[1]) {
-        fail.volume = undefined as never;
-        return fail.status ?? 1;
+      const id = /\.snapshots\/(\d+T\d+Z)/.exec(cmd)?.[1] ?? "";
+      volumes.push({ volume: volume[1], how, id, ran: { ...live } });
+      const { fail } = state;
+      if (fail !== undefined && fail.volume === volume[1] && fail.how === how && fail.times > 0) {
+        fail.times -= 1;
+        if (fail.status !== "cut off") return fail.status;
+        state.cut = true;
       }
       return "1024";
     }
     if (cmd.includes("about.json.tmp")) {
-      files.about = input.trim();
+      abouts.push(input.trim());
       return "";
     }
-    if (cmd.includes("about.json")) return files.about ?? "";
+    if (cmd.includes("about.json")) return abouts.join("\n");
     const service = new RegExp(`${STACK}_([a-z]+)`).exec(cmd)?.[1] ?? "";
     if (cmd.includes("docker service inspect")) return `${live[service] ?? ""}`;
     const count = new RegExp(`${STACK}_[a-z]+=(\\d+)`).exec(cmd)?.[1];
     if (count !== undefined) {
+      if (service === state.stuck && count !== "0") return 1;
       live[service] = Number(count);
       scaled.push(`${service}=${count}`);
       return "";
@@ -102,13 +127,19 @@ function manager() {
   const remote: RemoteExec = {
     host: OWN_IPV4,
     async run(cmd, options): Promise<CommandResult> {
+      if (state.cut) throw new Error("read ECONNRESET");
       const said = answer(cmd, String(options?.input ?? ""));
+      if (state.cut) throw new Error("read ECONNRESET");
       return typeof said === "number"
-        ? { exitCode: said, stdout: "", stderr: "failed" }
+        ? {
+            exitCode: said,
+            stdout: "",
+            stderr: said === 12 ? "__OPSCREW_IN_USE__=opscrew-shop_old.1.abc " : "failed",
+          }
         : { exitCode: 0, stdout: `${said}\n`, stderr: "" };
     },
   };
-  return { live, scaled, volumes, files, fail, remote };
+  return { live, scaled, volumes, files, abouts, state, remote };
 }
 
 async function world(plan: DeployPlan) {
@@ -149,7 +180,6 @@ describe("a storage.volumes folder on the user's own Swarm", () => {
     expect(ranAt(host, "vol_pgdata", "backup")).toEqual([STOPPED]);
     expect(host.scaled).toEqual(STOP_AND_START);
     expect(host.live).toEqual(COUNTS);
-    expect(handler.requests[0]?.details).toContain("the worker mail");
     expect(handler.requests[0]?.details).toContain("companion pg");
     // `none`: in no snapshot, and so in no restore.
     expect(taken.services.map(({ name }) => name)).toEqual(["vol_pgdata"]);
@@ -179,7 +209,7 @@ describe("a storage.volumes folder on the user's own Swarm", () => {
 
   it("starts them all again after a copy that failed", async () => {
     const { deps, host, services } = await world(withOwnDatabase(BASE));
-    host.fail.volume = "vol_pgdata";
+    host.state.fail = { volume: "vol_pgdata", how: "backup", status: 1, times: 1 };
     await expect(takeSnapshot(deps, { services })).rejects.toThrow(/backup .* failed/);
     expect(host.live).toEqual(COUNTS);
     expect(host.files).toMatchObject({ scale: undefined, hold: undefined });
@@ -189,14 +219,16 @@ describe("a storage.volumes folder on the user's own Swarm", () => {
     const plan = withOwnDatabase(BASE, { pgdata: "live" });
     const { deps, host, services } = await world(plan);
     const taken = await takeSnapshot(deps, { services });
-    Object.assign(host.fail, { volume: "vol_pgdata", status: 11 });
+    host.state.fail = { volume: "vol_pgdata", how: "restore", status: 11, times: 2 };
     await expect(restoreSnapshot(deps, taken.id, { services })).rejects.toThrow(/after touching/);
     expect(host.live).toEqual(STOPPED);
 
     await expect(takeSnapshot(deps, { services })).rejects.toThrow(/half-restored data/);
-    expect(ranAt(host, "vol_pgdata", "backup")).toHaveLength(1);
+    // The snapshot, and the copy the restore took before it: none of the half-restored files.
+    expect(ranAt(host, "vol_pgdata", "backup")).toHaveLength(2);
 
     await restoreSnapshot(deps, taken.id, { services });
+    expect(ranAt(host, "vol_pgdata", "backup")).toHaveLength(2);
     expect(host.live).toEqual(COUNTS);
     expect(host.files.scale).toBeUndefined();
   });
@@ -214,7 +246,7 @@ describe("a storage.volumes folder on the user's own Swarm", () => {
     const taken = await takeSnapshot(deps, { services });
     // The kept folder is mounted by the app and its worker, never by a companion.
     expect(ranAt(host, "files", "backup")).toEqual([{ ...STOPPED, pg: 1 }]);
-    Object.assign(host.fail, { volume: "files", status: 11 });
+    host.state.fail = { volume: "files", how: "restore", status: 11, times: 2 };
     await expect(restoreSnapshot(deps, taken.id, { services, only: "files" })).rejects.toThrow(
       /after touching/,
     );
@@ -237,7 +269,164 @@ describe("a storage.volumes folder on the user's own Swarm", () => {
       }),
     );
     await takeSnapshot(deps, { services, skip: ["vol_pgdata"] });
-    expect(host.volumes).toEqual([{ volume: "files", how: "backup", ran: COUNTS }]);
+    expect(host.volumes).toMatchObject([{ volume: "files", how: "backup", ran: COUNTS }]);
+    expect(host.scaled).toEqual([]);
+  });
+});
+
+describe("a restore on the user's own Swarm", () => {
+  const failing = (times: number) => ({
+    volume: "vol_pgdata",
+    how: "restore",
+    status: 11,
+    times,
+  });
+
+  it("says what stops, copies the data as it is now with all of it stopped, and names that copy", async () => {
+    const { deps, handler, host, services } = await world(withOwnDatabase(BASE));
+    const taken = await takeSnapshot(deps, { services });
+    host.volumes.length = 0;
+    const restored = await restoreSnapshot(deps, taken.id, { services });
+
+    const details = handler.requests.at(-1)?.details ?? "";
+    expect(details).toContain("While it runs, app, mail and pg stop");
+    expect(details).toContain("first copies the data as it is now into a snapshot of its own");
+    const saved = restored.saved.app ?? "";
+    expect(saved).toMatch(/^\d{8}T\d{6}Z$/);
+    expect(saved).not.toBe(taken.id);
+    expect(host.volumes).toEqual([
+      { volume: "vol_pgdata", how: "backup", id: saved, ran: STOPPED },
+      { volume: "vol_pgdata", how: "restore", id: taken.id, ran: STOPPED },
+    ]);
+    // A snapshot by hand, which the schedule never deletes.
+    expect(JSON.parse(host.abouts.at(-1) ?? "")).toMatchObject({ id: saved, kind: "manual" });
+    expect(deps.reporter.text()).toContain(`just before the restore is the snapshot ${saved}`);
+  });
+
+  it("puts that copy back when it fails, and everything starts again", async () => {
+    const { deps, host, services } = await world(withOwnDatabase(BASE));
+    const taken = await takeSnapshot(deps, { services });
+    host.volumes.length = 0;
+    host.state.fail = failing(1);
+    await expect(restoreSnapshot(deps, taken.id, { services })).rejects.toThrow(
+      /put the data back as it was before the restore/,
+    );
+    const saved = host.volumes[0]?.id;
+    expect(host.volumes.map(({ how, id }) => [how, id])).toEqual([
+      ["backup", saved],
+      ["restore", taken.id],
+      ["restore", saved],
+    ]);
+    expect(host.live).toEqual(COUNTS);
+    expect(host.files).toMatchObject({ scale: undefined, hold: undefined });
+  });
+
+  it("says which snapshot holds the data when it can't be put back", async () => {
+    const { deps, host, services } = await world(withOwnDatabase(BASE));
+    const taken = await takeSnapshot(deps, { services });
+    host.volumes.length = 0;
+    host.state.fail = failing(2);
+    const failed = restoreSnapshot(deps, taken.id, { services });
+    await expect(failed).rejects.toMatchObject({
+      message: expect.stringContaining("vol_pgdata may be half changed"),
+    });
+    await expect(failed).rejects.toMatchObject({
+      hint: expect.stringContaining(`opscrew restore ${host.volumes[0]?.id}`),
+    });
+    expect(host.live).toEqual(STOPPED);
+  });
+
+  it("changes nothing when that copy fails", async () => {
+    const { deps, host, services } = await world(withOwnDatabase(BASE));
+    const taken = await takeSnapshot(deps, { services });
+    host.state.fail = { ...failing(1), how: "backup", status: 1 };
+    await expect(restoreSnapshot(deps, taken.id, { services })).rejects.toThrow(/backup .* failed/);
+    expect(ranAt(host, "vol_pgdata", "restore")).toEqual([]);
+    expect(host.abouts).toHaveLength(1);
+    expect(host.live).toEqual(COUNTS);
+    expect(host.files.scale).toBeUndefined();
+  });
+
+  it("leaves everything stopped when its connection is lost, until a restore has finished", async () => {
+    const { deps, host, services } = await world(withOwnDatabase(BASE));
+    const taken = await takeSnapshot(deps, { services });
+    host.state.fail = { ...failing(1), status: "cut off" };
+    await expect(restoreSnapshot(deps, taken.id, { services })).rejects.toThrow(
+      /the connection to the server was lost/,
+    );
+    expect(host.live).toEqual(STOPPED);
+    expect(host.files.scale).toContain("# partial-volumes=vol_pgdata");
+
+    // The command on the server may still run: nobody takes over from it yet.
+    host.state.cut = false;
+    await expect(restoreSnapshot(deps, taken.id, { services })).rejects.toThrow(/holding "shop"/);
+    host.state.alive = false;
+    await expect(takeSnapshot(deps, { services })).rejects.toThrow(/half-restored data/);
+    expect(host.live).toEqual(STOPPED);
+    await restoreSnapshot(deps, taken.id, { services });
+    expect(host.live).toEqual(COUNTS);
+    expect(host.files).toMatchObject({ scale: undefined, hold: undefined });
+  });
+});
+
+describe("one snapshot or restore at a time on the user's own Swarm", () => {
+  const live = () => withOwnDatabase(BASE, { pgdata: "live" });
+
+  it("starts what a run that was cut off left stopped, also for a snapshot that stops nothing", async () => {
+    const { deps, host, services } = await world(withOwnDatabase(BASE));
+    host.state.fail = { volume: "vol_pgdata", how: "backup", status: "cut off", times: 1 };
+    await expect(takeSnapshot(deps, { services })).rejects.toThrow(/ECONNRESET/);
+    expect(host.live).toEqual(STOPPED);
+    Object.assign(host.state, { cut: false, alive: false });
+
+    await writeArtifact("plan", deps.paths.files.plan, live());
+    host.volumes.length = 0;
+    await takeSnapshot(deps, { services });
+    expect(ranAt(host, "vol_pgdata", "backup")).toEqual([COUNTS]);
+    expect(host.files).toMatchObject({ scale: undefined, hold: undefined });
+  });
+
+  it("takes none while another one goes on, whatever it stops, nor while a release command runs", async () => {
+    for (const plan of [withOwnDatabase(BASE), live()]) {
+      const { deps, host, services } = await world(plan);
+      host.files.hold = "opscrew-swarm-scale-shop-0123456789ab";
+      host.state.alive = true;
+      await expect(takeSnapshot(deps, { services })).rejects.toThrow(/holding "shop"/);
+      host.state.refuses = 5;
+      await expect(takeSnapshot(deps, { services })).rejects.toThrow(/release command/);
+      expect(host.files.hold).toBe("opscrew-swarm-scale-shop-0123456789ab");
+      expect([...host.scaled, ...host.volumes]).toEqual([]);
+    }
+  });
+
+  it("copies nothing, and starts everything again, while another container mounts the folder", async () => {
+    const { deps, host, services } = await world(withOwnDatabase(BASE));
+    host.state.fail = { volume: "vol_pgdata", how: "backup", status: 12, times: 1 };
+    await expect(takeSnapshot(deps, { services })).rejects.toThrow(
+      /^opscrew-shop_old still uses the volume opscrew-shop_vol_pgdata/,
+    );
+    expect(host.live).toEqual(COUNTS);
+    expect(host.abouts).toEqual([]);
+  });
+
+  it("starts the others when one doesn't, says which, and starts that one on the next run", async () => {
+    const { deps, host, services } = await world(withOwnDatabase(BASE));
+    host.state.stuck = "pg";
+    await expect(takeSnapshot(deps, { services })).rejects.toMatchObject({
+      message: expect.stringContaining("OpsCrew could not start pg again"),
+      hint: expect.stringContaining("docker service scale opscrew-shop_pg=1"),
+    });
+    expect(host.live).toEqual({ ...COUNTS, pg: 0 });
+    delete host.state.stuck;
+    await takeSnapshot(deps, { services });
+    expect(host.live).toEqual(COUNTS);
+  });
+
+  it("stops nothing when the copy wouldn't leave 1 GiB and 10% of the disk", async () => {
+    const { deps, handler, host, services } = await world(withOwnDatabase(BASE));
+    host.state.freeKb = 10_486_000;
+    await expect(takeSnapshot(deps, { services })).rejects.toThrow(/must stay free/);
+    expect(handler.requests).toEqual([]);
     expect(host.scaled).toEqual([]);
   });
 });

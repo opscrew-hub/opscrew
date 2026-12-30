@@ -38,16 +38,7 @@ afterEach(async () => {
 
 function memoryTransport(live: Record<string, number>, events?: string[]): SwarmScaleTransport {
   let raw: string | undefined;
-  let held = false;
   return {
-    async acquireHold() {
-      events?.push("acquire-hold");
-      held = true;
-    },
-    async releaseHold() {
-      events?.push("release-hold");
-      held = false;
-    },
     async readRecord() {
       events?.push("read-record");
       if (raw === undefined) return undefined;
@@ -63,9 +54,9 @@ function memoryTransport(live: Record<string, number>, events?: string[]): Swarm
       }
       raw = serializeSwarmScaleRecord(rec);
     },
-    async markPartialRestore(rec: SwarmScaleRecord) {
-      events?.push("mark-partial-restore");
-      raw = serializeSwarmScaleRecord({ ...rec, status: "partial-restore" });
+    async rewriteRecord(rec: SwarmScaleRecord) {
+      events?.push("rewrite-record");
+      raw = serializeSwarmScaleRecord(rec);
     },
     async clearRecord() {
       events?.push("clear-record");
@@ -81,8 +72,6 @@ function memoryTransport(live: Record<string, number>, events?: string[]): Swarm
     async waitStopped(s) {
       events?.push(`wait:${s}`);
     },
-    // Helper state accessible in tests via closure
-    ...(held ? {} : {}),
   };
 }
 
@@ -134,7 +123,7 @@ describe("Swarm snapshots, crash-safe scale-to-0, restore, and drills (T11309)",
     expect(cmds[0]).not.toContain("attachable");
   });
 
-  it("acquires lock BEFORE reading record, writes replica counts BEFORE scaling to 0, and scales back on every error (FR-11310, R1)", async () => {
+  it("writes replica counts BEFORE scaling to 0, and scales back on every error (FR-11310, R1)", async () => {
     const steps: SwarmScaleStep[] = [
       "after-record",
       "after-scale-down:app",
@@ -168,9 +157,6 @@ describe("Swarm snapshots, crash-safe scale-to-0, restore, and drills (T11309)",
         ),
       ).rejects.toThrow(`stop at ${failAt}`);
 
-      // R1: acquire-hold MUST happen BEFORE read-record!
-      expect(order.indexOf("acquire-hold")).toBeGreaterThan(-1);
-      expect(order.indexOf("acquire-hold")).toBeLessThan(order.indexOf("read-record"));
       // Record written BEFORE the first scale-down, and no service left at 0.
       const writeIdx = order.indexOf("write-record");
       const firstScaleIdx = order.findIndex((e) => e.startsWith("scale:"));
@@ -271,7 +257,7 @@ describe("Swarm snapshots, crash-safe scale-to-0, restore, and drills (T11309)",
     expect(await transport.readRecord()).toBeUndefined();
   });
 
-  it("runs Own Swarm stop-only backup & restore over fake SSH using scale=0 -> wait -> tar -> scale-back", async () => {
+  it("runs an Own Swarm stop-only backup over fake SSH using scale=0 -> wait -> tar -> scale-back", async () => {
     const live: Record<string, number> = { app: 2 };
     let recordOnHost: string | undefined;
     const cmds: string[] = [];
@@ -313,7 +299,6 @@ describe("Swarm snapshots, crash-safe scale-to-0, restore, and drills (T11309)",
       dataNodeId: NODE,
       services: ["app"],
       volumeKey: "files",
-      mode: "backup",
       archivePath: "/srv/apps/shop/.snapshots/20261228T120000Z/files.tar",
       sleep: async () => undefined,
     });
@@ -389,8 +374,11 @@ describe("Swarm snapshots, crash-safe scale-to-0, restore, and drills (T11309)",
     const cmds: string[] = [];
     let scaleFile: string | undefined;
     let holdFile: string | undefined;
-    let savedAbout: string | undefined;
-    let failVolumeDeleteOnce = false;
+    /** True while the run that holds the app has not ended. */
+    let alive = false;
+    const abouts: string[] = [];
+    /** How many of the next restores of a volume fail after emptying it. */
+    let failDeletes = 0;
     let serviceResult = "success";
     let drillServiceResult = "success";
     const live: Record<string, number> = { app: 2 };
@@ -402,18 +390,22 @@ describe("Swarm snapshots, crash-safe scale-to-0, restore, and drills (T11309)",
         if (cmd.includes("swarm-inspect")) return { exitCode: 0, stdout: inspectOut, stderr: "" };
         if (cmd.includes(".snapshots/.held") && cmd.includes("mv -f")) {
           const nextHolder = /printf '%s\\n' '([^']+)'/.exec(cmd)?.[1] ?? "held";
-          if (holdFile !== undefined && holdFile !== nextHolder) {
-            return { exitCode: 7, stdout: "", stderr: "held" };
-          }
+          if (holdFile !== undefined && alive) return { exitCode: 7, stdout: "", stderr: "held" };
           holdFile = nextHolder;
+          alive = true;
           return { exitCode: 0, stdout: "", stderr: "" };
         }
-        if (cmd.includes(".snapshots/.held") && cmd.includes("rm -f")) {
-          holdFile = undefined;
+        if (cmd.includes('rm -f "$_hold_dir/.held')) {
+          // Let go, or left held with services stopped.
+          if (cmd.includes('rm -f "$_hold_dir/.held" ')) holdFile = undefined;
+          alive = false;
           return { exitCode: 0, stdout: "", stderr: "" };
+        }
+        if (cmd.includes("df -Pk")) {
+          return { exitCode: 0, stdout: "disk 104857600 52428800\ndata 1024\n", stderr: "" };
         }
         if (cmd.includes(".swarm-scale") && cmd.includes("cat >")) {
-          // Only writeSwarmScaleRecord checks `if [ -e ... ]; then ... exit 8`; markSwarmScalePartialRestore overwrites.
+          // Only writeSwarmScaleRecord checks `if [ -e ... ]; then ... exit 8`; rewriteSwarmScaleRecord overwrites.
           if (cmd.includes("exit 8") && scaleFile !== undefined) {
             return { exitCode: 8, stdout: "", stderr: "exists" };
           }
@@ -427,12 +419,12 @@ describe("Swarm snapshots, crash-safe scale-to-0, restore, and drills (T11309)",
         if (cmd.includes(".swarm-scale") && cmd.includes("if [ -f")) {
           return { exitCode: 0, stdout: scaleFile ?? "", stderr: "" };
         }
-        if (cmd.includes("find /data -mindepth 1 -delete") && failVolumeDeleteOnce) {
-          failVolumeDeleteOnce = false;
+        if (cmd.includes("find /data -mindepth 1 -delete") && failDeletes > 0) {
+          failDeletes -= 1;
           return { exitCode: 11, stdout: "", stderr: "delete failed" };
         }
         if (cmd.includes("about.json.tmp")) {
-          savedAbout = opts?.input?.trim();
+          abouts.push(opts?.input?.trim() ?? "");
           return { exitCode: 0, stdout: "", stderr: "" };
         }
         if (cmd.includes("---SERVICE_RESULT---")) {
@@ -450,13 +442,13 @@ describe("Swarm snapshots, crash-safe scale-to-0, restore, and drills (T11309)",
               "---DRILL_LOG---",
               "2026-12-28T12:00:00Z manual healthy id=20261228T120000Z",
               "---SNAPSHOTS---",
-              savedAbout ?? "",
+              ...abouts,
             ].join("\n"),
             stderr: "",
           };
         }
         if (cmd.includes("for d in ") && cmd.includes("about.json")) {
-          return { exitCode: 0, stdout: `${savedAbout ?? ""}\n`, stderr: "" };
+          return { exitCode: 0, stdout: `${abouts.join("\n")}\n`, stderr: "" };
         }
         if (cmd.includes("docker service inspect"))
           return { exitCode: 0, stdout: `${live.app}\n`, stderr: "" };
@@ -492,8 +484,8 @@ describe("Swarm snapshots, crash-safe scale-to-0, restore, and drills (T11309)",
     expect(holdIdx).toBeGreaterThan(-1);
     expect(holdIdx).toBeLessThan(readScaleIdx);
 
-    // 2. R1: simulate restoreSnapshot where `find /data -mindepth 1 -delete` fails (exit 11).
-    failVolumeDeleteOnce = true;
+    // 2. R1: `find /data -mindepth 1 -delete` fails (exit 11), and again when the copy goes back.
+    failDeletes = 2;
     await expect(restoreSnapshot(deps, taken.id, { services })).rejects.toSatisfy(
       (err: unknown) =>
         err instanceof SwarmVolumePartialRestoreError && !(err.hint ?? "").includes("--resume"),
@@ -536,7 +528,9 @@ describe("Swarm snapshots, crash-safe scale-to-0, restore, and drills (T11309)",
 
     // 6. R7: snapshotStatusReport reports failed systemd service Results even when timers are active!
     const healthyStatus = await snapshotStatusReport(deps, plan, services);
-    expect(healthyStatus.snapshot?.last?.id).toBe(taken.id);
+    // The last one is the copy the restore took of the data before it.
+    expect(healthyStatus.snapshot?.last?.id).toBe(restored.saved.app);
+    expect(restored.saved.app).not.toBe(taken.id);
     expect(healthyStatus.snapshot?.scheduledFailures).toEqual([]);
     expect(healthyStatus.drillLog).toContain("manual healthy");
 
@@ -651,8 +645,10 @@ describe("Swarm snapshots, crash-safe scale-to-0, restore, and drills (T11309)",
 
     let scaleFile: string | undefined;
     let holdFile: string | undefined;
-    let savedAbout: string | undefined;
-    let failFilesRestore = false;
+    /** True while the run that holds the app has not ended. */
+    let alive = false;
+    const abouts: string[] = [];
+    let failFilesRestores = 0;
     let drillCountStdout = "5\n";
     const live: Record<string, number> = { app: 2 };
 
@@ -662,15 +658,19 @@ describe("Swarm snapshots, crash-safe scale-to-0, restore, and drills (T11309)",
         if (cmd.includes("swarm-inspect")) return { exitCode: 0, stdout: inspectOut, stderr: "" };
         if (cmd.includes(".snapshots/.held") && cmd.includes("mv -f")) {
           const nextHolder = /printf '%s\\n' '([^']+)'/.exec(cmd)?.[1] ?? "held";
-          if (holdFile !== undefined && holdFile !== nextHolder) {
-            return { exitCode: 7, stdout: "", stderr: "held" };
-          }
+          if (holdFile !== undefined && alive) return { exitCode: 7, stdout: "", stderr: "held" };
           holdFile = nextHolder;
+          alive = true;
           return { exitCode: 0, stdout: "", stderr: "" };
         }
-        if (cmd.includes(".snapshots/.held") && cmd.includes("rm -f")) {
-          holdFile = undefined;
+        if (cmd.includes('rm -f "$_hold_dir/.held')) {
+          // Let go, or left held with services stopped.
+          if (cmd.includes('rm -f "$_hold_dir/.held" ')) holdFile = undefined;
+          alive = false;
           return { exitCode: 0, stdout: "", stderr: "" };
+        }
+        if (cmd.includes("df -Pk")) {
+          return { exitCode: 0, stdout: "disk 104857600 52428800\ndata 1024\n", stderr: "" };
         }
         if (cmd.includes(".swarm-scale") && cmd.includes("cat >")) {
           if (cmd.includes("exit 8") && scaleFile !== undefined) {
@@ -689,17 +689,17 @@ describe("Swarm snapshots, crash-safe scale-to-0, restore, and drills (T11309)",
         if (
           cmd.includes("opscrew-shop_files:/data") &&
           cmd.includes("find /data") &&
-          failFilesRestore
+          failFilesRestores > 0
         ) {
-          failFilesRestore = false;
+          failFilesRestores -= 1;
           return { exitCode: 11, stdout: "", stderr: "extraction failed" };
         }
         if (cmd.includes("about.json.tmp")) {
-          savedAbout = opts?.input?.trim();
+          abouts.push(opts?.input?.trim() ?? "");
           return { exitCode: 0, stdout: "", stderr: "" };
         }
         if (cmd.includes("for d in ") && cmd.includes("about.json")) {
-          return { exitCode: 0, stdout: `${savedAbout ?? ""}\n`, stderr: "" };
+          return { exitCode: 0, stdout: `${abouts.join("\n")}\n`, stderr: "" };
         }
         if (cmd.includes("docker service inspect"))
           return { exitCode: 0, stdout: `${live.app}\n`, stderr: "" };
@@ -723,8 +723,8 @@ describe("Swarm snapshots, crash-safe scale-to-0, restore, and drills (T11309)",
       expect.arrayContaining(["db", "sqlite", "files"]),
     );
 
-    // 1. S1: `files` fails mid-restore -> records `# partial-volumes=files` and keeps app=0.
-    failFilesRestore = true;
+    // 1. S1: `files` fails mid-restore, and so does putting its copy back -> records `# partial-volumes=files` and keeps app=0.
+    failFilesRestores = 2;
     await expect(
       restoreSnapshot(deps, taken.id, { only: "files", services }),
     ).rejects.toBeInstanceOf(SwarmVolumePartialRestoreError);
