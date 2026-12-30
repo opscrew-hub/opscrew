@@ -22,7 +22,7 @@ import { type AppEnvironmentPlan, environmentText, repositoryEnvironments } from
 import type { PhaseDeps } from "../context";
 import { commandFlags } from "../environments/choice";
 import { planFile } from "../runners/words";
-import { type PortainerConnection, readPortainerConnection } from "../shared";
+import { hasState, type PortainerConnection, readPortainerConnection } from "../shared";
 import { previewGateTokenFile } from "./gate-tokens";
 import { refusedBeforeChange, sharedPreviewsOn } from "./host";
 
@@ -106,9 +106,9 @@ export async function requireNoPreviewsBesideProd(
   let previews: AppEnvironmentPlan | undefined;
   for (const entry of await environmentsThere(paths, place)) {
     if (entry.plan === undefined) continue;
-    const { file } = previewGateTokenFile(appPaths(paths, entry.app, entry.environment));
     // Also a gate that is still there while its plan has no previews any more.
-    if (hasPreviewGate(entry.plan) || (await exists(file))) previews = entry;
+    const own = appPaths(paths, entry.app, entry.environment);
+    if (hasPreviewGate(entry.plan) || (await gateSetUpHere(own))) previews = entry;
   }
   if (previews === undefined) return;
   const flags = await commandFlags(paths.root, previews.environment, previews.app);
@@ -185,9 +185,18 @@ export async function requirePreviewSwarm(
 }
 
 /**
+ * Whether this computer set up the preview gate of `paths`' environment, or began to, and didn't
+ * remove it: it keeps the gate's token, and the state of the tunnel that comes before the gate. A run
+ * that only planned leaves the token alone, and nothing to remove.
+ */
+async function gateSetUpHere(paths: ProjectPaths): Promise<boolean> {
+  return (await exists(previewGateTokenFile(paths).file)) && (await hasState(paths));
+}
+
+/**
  * Refuses to go on with an environment whose preview gate is still set up while its plan has no
  * previews any more: nothing but `opscrew destroy` with the previews in the plan removes the gate,
- * which has full access to the Swarm. What tells is the token this computer keeps for it, or its
+ * which has full access to the Swarm. What tells is what this computer keeps for it, or its
  * stack among `stacks`, the names of what runs there. `again` is the command that waits for that.
  * @throws OpsCrewError `PHASE_PRECONDITION`, before any change.
  */
@@ -198,7 +207,7 @@ export async function requireNoStrandedGate(
 ): Promise<void> {
   if (hasPreviewGate(plan)) return;
   const gate = previewGateStackName(plan.app.name);
-  if (!stacks.includes(gate) && !(await exists(previewGateTokenFile(paths).file))) return;
+  if (!stacks.includes(gate) && !(await gateSetUpHere(paths))) return;
   const file = planFile(plan);
   const flags = await commandFlags(paths.root, paths.environment, paths.app);
   throw refusedBeforeChange(

@@ -311,6 +311,20 @@ describe.skipIf(!findExecutable("git"))("opscrew destroy for previews behind the
     120_000,
   );
 
+  it("holds up nothing when the gate was only planned", async () => {
+    const w = await gateWorld();
+    const { deps } = await w.run({ planOnly: true });
+    expect(existsSync(previewGateTokenFile(deps.paths).file)).toBe(true);
+    const { plan: file } = deps.paths.files;
+    const plan = await readArtifact("plan", file);
+    const { previews: _previews, ...environment } = plan.environment ?? {};
+    const dns = { ...plan.dns, domain: `preview.${PREVIEW_ZONE}` };
+    await writeArtifact("plan", file, { ...plan, environment, dns } as DeployPlan);
+    // It goes on as an app's own stack, whose image and repository are private here.
+    const further = await failure(w.run());
+    expect(further.message).toContain("OPSCREW_REPO_READ_TOKEN is not set");
+  }, 120_000);
+
   it("removes nothing without the approval", async () => {
     const w = await deployed();
     const { promise } = await w.destroy({}, () => false);

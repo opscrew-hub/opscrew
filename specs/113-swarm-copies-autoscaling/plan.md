@@ -332,8 +332,9 @@ the front.
   shows, and by what this computer recorded of the repository's previews. Portainer may hide a stack from
   a token that isn't an administrator's, so such a run warns that another repository's gate could be there.
 - The gate goes only with the previews in the plan. When someone takes `environment.previews` out of
-  it by hand, `opscrew provision` and `opscrew destroy` stop while the gate's token is on this computer or
-  its stack is on the Swarm, and say to put the block back and run `opscrew destroy` first.
+  it by hand, `opscrew provision` and `opscrew destroy` stop while this computer still has the gate's token
+  and its tunnel's state, or the gate's stack is on the Swarm. They say to put the block back and run
+  `opscrew destroy` first. A gate that was only planned holds up nothing.
 - Plain containers on the manager, outside any stack, don't stop it: OpsCrew can't tell whose they are
   (Portainer's own is one). The approval names them.
 - The Swarm can change after the check. The apply repeats it right before the change, and `opscrew
