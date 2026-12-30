@@ -1,0 +1,415 @@
+import {
+  OPSCREW_APP_LABEL,
+  OPSCREW_COMPONENT_LABEL,
+  OPSCREW_ENV_LABEL,
+  OPSCREW_MANAGED_BY_LABEL,
+  OPSCREW_MANAGED_BY_VALUE,
+} from "@opscrew/connector-kubernetes";
+import { fakeSecret } from "@opscrew/core/testing";
+import { writeArtifact } from "@opscrew/plan-schema";
+import { describe, expect, it } from "vitest";
+import { renderDriftReport, runDrift } from "../drift";
+import { readLogs } from "../logs";
+import { provisionKubernetes } from "../provision/kubernetes";
+import { componentStatusReport } from "../status";
+import {
+  createTestPhaseDeps,
+  FakeK8sCluster,
+  ScriptedApprovalHandler,
+  TEST_K8S_IMAGE,
+  TEST_K8S_IMAGE_CI,
+  testKubernetesPlan,
+} from "../testing";
+
+const TEST_VALUE_KEY = new Uint8Array(32).fill(0x55);
+
+describe("Kubernetes day-to-day operations: status, logs, drift (T11110)", () => {
+  describe("status", () => {
+    it("reports Deployments, Pod waiting/terminated reasons, HPA, CronJobs, and Warning events", async () => {
+      const secretVal = fakeSecret("stripe-live-key");
+      const plan = testKubernetesPlan({
+        namespace: "shop-prod",
+        clusterKind: "eks",
+        hpa: { minReplicas: 2, maxReplicas: 8, targetCpuPercent: 70 },
+        deployed: true,
+      });
+      const deps = await createTestPhaseDeps();
+      deps.redactor.addLiteral(secretVal, "STRIPE_SECRET_KEY");
+      await writeArtifact("plan", deps.paths.files.plan, plan);
+
+      const labels = {
+        [OPSCREW_MANAGED_BY_LABEL]: OPSCREW_MANAGED_BY_VALUE,
+        [OPSCREW_APP_LABEL]: "shop",
+        [OPSCREW_ENV_LABEL]: "prod",
+      };
+
+      const cluster = new FakeK8sCluster({
+        namespace: "shop-prod",
+        liveObjects: [
+          {
+            apiVersion: "apps/v1",
+            kind: "Deployment",
+            metadata: {
+              name: "shop-web",
+              namespace: "shop-prod",
+              generation: 3,
+              labels: { ...labels, [OPSCREW_COMPONENT_LABEL]: "web" },
+            },
+            spec: {
+              replicas: 3,
+              template: {
+                spec: {
+                  containers: [{ name: "web", image: TEST_K8S_IMAGE }],
+                },
+              },
+            },
+            status: {
+              observedGeneration: 3,
+              replicas: 3,
+              readyReplicas: 2,
+              updatedReplicas: 3,
+              availableReplicas: 2,
+              conditions: [
+                { type: "Available", status: "True", reason: "MinimumReplicasAvailable" },
+              ],
+            },
+          },
+          {
+            apiVersion: "v1",
+            kind: "Pod",
+            metadata: {
+              name: "shop-web-abc12",
+              namespace: "shop-prod",
+              labels: { ...labels, [OPSCREW_COMPONENT_LABEL]: "web" },
+            },
+            status: {
+              phase: "Running",
+              containerStatuses: [
+                {
+                  name: "web",
+                  ready: false,
+                  restartCount: 4,
+                  state: { waiting: { reason: "CrashLoopBackOff" } },
+                  lastState: { terminated: { reason: "OOMKilled", exitCode: 137 } },
+                },
+              ],
+            },
+          },
+          {
+            apiVersion: "autoscaling/v2",
+            kind: "HorizontalPodAutoscaler",
+            metadata: {
+              name: "shop-web",
+              namespace: "shop-prod",
+              labels: { ...labels, [OPSCREW_COMPONENT_LABEL]: "web" },
+            },
+            spec: { minReplicas: 2, maxReplicas: 8 },
+            status: {
+              currentReplicas: 3,
+              desiredReplicas: 4,
+              conditions: [{ type: "ScalingActive", status: "True" }],
+            },
+          },
+          {
+            apiVersion: "batch/v1",
+            kind: "CronJob",
+            metadata: {
+              name: "shop-cron-cleanup",
+              namespace: "shop-prod",
+              labels: { ...labels, [OPSCREW_COMPONENT_LABEL]: "cron" },
+            },
+            spec: { schedule: "0 3 * * *", timeZone: "Etc/UTC", suspend: false },
+            status: {
+              lastScheduleTime: "2026-10-11T03:00:00Z",
+              lastSuccessfulTime: "2026-10-11T03:01:12Z",
+              active: [],
+            },
+          },
+          {
+            apiVersion: "v1",
+            kind: "Event",
+            type: "Warning",
+            reason: "BackOff",
+            message: `Back-off restarting failed container with token=${secretVal}`,
+            count: 5,
+            lastTimestamp: "2026-10-11T11:59:00Z",
+            involvedObject: { kind: "Pod", name: "shop-web-abc12" },
+            metadata: { name: "shop-web-abc12.1", namespace: "shop-prod" },
+          },
+        ],
+      });
+
+      const report = await componentStatusReport(deps, plan, {
+        services: { kubernetes: { client: cluster.createClient(deps.redactor) } },
+      });
+
+      const text = report.lines.join("\n");
+      expect(text).toContain('Kubernetes namespace "shop-prod" (eks)');
+      expect(text).toContain("shop-web: 2/3 ready");
+      expect(text).toContain("CrashLoopBackOff");
+      expect(text).toContain("OOMKilled (exit 137)");
+      expect(text).toContain("3 current / 4 desired (bounds 2..8)");
+      expect(text).toContain("shop-cron-cleanup [0 3 * * * (Etc/UTC)]");
+      expect(text).toContain("BackOff x5");
+      // Secret value MUST be redacted from event messages.
+      expect(text).not.toContain(secretVal);
+      expect(report.kubernetes?.deployments).toHaveLength(1);
+      expect(report.kubernetes?.pods[0]?.waitingReasons).toContain("CrashLoopBackOff");
+    });
+  });
+
+  describe("logs", () => {
+    it("reads component pod logs with --previous, --tail, --since, and redacts secrets", async () => {
+      const secretVal = fakeSecret("stripe-live-key");
+      const plan = testKubernetesPlan({ namespace: "shop-prod", deployed: true });
+      const deps = await createTestPhaseDeps();
+      deps.redactor.addLiteral(secretVal, "STRIPE_SECRET_KEY");
+
+      const cluster = new FakeK8sCluster({
+        namespace: "shop-prod",
+        liveObjects: [
+          {
+            apiVersion: "v1",
+            kind: "Pod",
+            metadata: {
+              name: "shop-web-1",
+              namespace: "shop-prod",
+              labels: {
+                [OPSCREW_APP_LABEL]: "shop",
+                [OPSCREW_ENV_LABEL]: "prod",
+                [OPSCREW_COMPONENT_LABEL]: "web",
+              },
+            },
+          },
+        ],
+        podLogs: {
+          "shop-web-1": {
+            current: `2026-10-11T12:00:01Z listening on 3000\n2026-10-11T12:00:02Z leaked=${secretVal}\n`,
+            previous: `2026-10-11T11:55:00Z fatal crash before restart secret=${secretVal}\n`,
+          },
+        },
+      });
+
+      const currentRead = await readLogs(deps, plan, {
+        service: "web",
+        tail: 50,
+        since: "15m",
+        services: { kubernetes: { client: cluster.createClient(deps.redactor) } },
+      });
+      const currentLines: string[] = [];
+      for await (const line of currentRead) currentLines.push(line.text);
+      expect(currentLines.join("\n")).toContain("listening on 3000");
+      expect(currentLines.join("\n")).not.toContain(secretVal);
+      expect(cluster.logRequests.at(-1)?.query).toMatchObject({
+        tailLines: 50,
+        sinceSeconds: 900,
+      });
+
+      const prevRead = await readLogs(deps, plan, {
+        service: "web",
+        previous: true,
+        tail: 20,
+        services: { kubernetes: { client: cluster.createClient(deps.redactor) } },
+      });
+      const prevLines: string[] = [];
+      for await (const line of prevRead) prevLines.push(line.text);
+      expect(prevLines.join("\n")).toContain("fatal crash before restart");
+      expect(prevLines.join("\n")).not.toContain(secretVal);
+      expect(cluster.logRequests.at(-1)?.query?.previous).toBe(true);
+    });
+
+    it("supports --follow streaming with secret redaction until abort", async () => {
+      const secretVal = fakeSecret("cloudflare-token");
+      const plan = testKubernetesPlan({ namespace: "shop-prod", deployed: true });
+      const deps = await createTestPhaseDeps();
+      deps.redactor.addLiteral(secretVal, "TOKEN");
+
+      const cluster = new FakeK8sCluster({
+        namespace: "shop-prod",
+        liveObjects: [
+          {
+            apiVersion: "v1",
+            kind: "Pod",
+            metadata: {
+              name: "shop-worker-1",
+              namespace: "shop-prod",
+              labels: {
+                [OPSCREW_APP_LABEL]: "shop",
+                [OPSCREW_ENV_LABEL]: "prod",
+                [OPSCREW_COMPONENT_LABEL]: "worker",
+              },
+            },
+          },
+        ],
+        podLogs: {
+          "shop-worker-1": {
+            current: "2026-10-11T12:00:00Z worker started\n",
+            streamChunks: [
+              "2026-10-11T12:00:01Z processed job 1\n",
+              `2026-10-11T12:00:02Z token=${secretVal}\n`,
+            ],
+          },
+        },
+      });
+
+      const ac = new AbortController();
+      const read = await readLogs(deps, plan, {
+        service: "worker",
+        follow: true,
+        tail: 10,
+        signal: ac.signal,
+        services: { kubernetes: { client: cluster.createClient(deps.redactor) } },
+      });
+      const seen: string[] = [];
+      for await (const line of read) {
+        seen.push(line.text);
+        if (seen.length >= 3) ac.abort();
+      }
+      expect(seen.join("\n")).toContain("worker started");
+      expect(seen.join("\n")).toContain("processed job 1");
+      expect(seen.join("\n")).not.toContain(secretVal);
+    });
+  });
+
+  describe("drift", () => {
+    it("ignores HPA spec.replicas, opscrew-ci image updates, and Secret.data — zero false drift after CI deploy", async () => {
+      const plan = testKubernetesPlan({
+        namespace: "shop-prod",
+        hpa: { minReplicas: 2, maxReplicas: 6, targetCpuPercent: 70 },
+      });
+      const deps = await createTestPhaseDeps({
+        approvalHandler: new ScriptedApprovalHandler(() => true),
+      });
+      await writeArtifact("plan", deps.paths.files.plan, plan);
+
+      const cluster = new FakeK8sCluster({ namespace: "shop-prod" });
+      await provisionKubernetes(deps, plan, {
+        services: {
+          kubernetes: {
+            client: cluster.createClient(deps.redactor),
+            image: TEST_K8S_IMAGE,
+            randomBytes: () => TEST_VALUE_KEY,
+            wait: { intervalMs: 1, timeoutMs: 5_000 },
+          },
+        },
+      });
+
+      // 1. Simulate HPA scaling Deployment.spec.replicas to 5 live in the cluster.
+      const liveDep = cluster.get("apps/v1", "Deployment", "shop-web");
+      if (!liveDep) throw new Error("missing shop-web");
+      (liveDep.spec as Record<string, unknown>).replicas = 5;
+      cluster.put(liveDep);
+
+      // 2. Simulate CI deploy updating containers[].image with fieldManager=opscrew-ci.
+      cluster.simulateCiImageDeploy("shop-web", "web", TEST_K8S_IMAGE_CI);
+
+      // 3. Simulate Secret.data containing opaque data in cluster.
+      const liveSecret = cluster.get("v1", "Secret", "shop-env");
+      if (!liveSecret) throw new Error("missing shop-env");
+      liveSecret.data = { EXTRA_KEY: Buffer.from("live-secret-value").toString("base64") };
+      cluster.put(liveSecret);
+
+      const report = await runDrift(deps, {
+        services: {
+          kubernetes: {
+            client: cluster.createClient(deps.redactor),
+            image: TEST_K8S_IMAGE,
+          },
+        },
+      });
+
+      expect(report.provider).toBe("kubernetes");
+      expect(report.clean).toBe(true);
+      expect(report.kubernetes?.diffs).toEqual([]);
+      expect(report.kubernetes?.conflicts).toEqual([]);
+      expect(report.kubernetes?.orphans).toEqual([]);
+      expect(report.kubernetes?.preservedCiImages).toEqual([
+        {
+          kind: "Deployment",
+          name: "shop-web",
+          containerName: "web",
+          liveImage: TEST_K8S_IMAGE_CI,
+        },
+      ]);
+      const rendered = renderDriftReport(report, plan);
+      expect(rendered).toContain('Kubernetes namespace "shop-prod"');
+      expect(rendered).not.toContain("live-secret-value");
+    });
+
+    it("reports manifest diffs, orphaned OpsCrew resources, and newly added GitOps markers", async () => {
+      const plan = testKubernetesPlan({ namespace: "shop-prod" });
+      const deps = await createTestPhaseDeps({
+        approvalHandler: new ScriptedApprovalHandler(() => true),
+      });
+      await writeArtifact("plan", deps.paths.files.plan, plan);
+
+      const cluster = new FakeK8sCluster({ namespace: "shop-prod" });
+      await provisionKubernetes(deps, plan, {
+        services: {
+          kubernetes: {
+            client: cluster.createClient(deps.redactor),
+            image: TEST_K8S_IMAGE,
+            randomBytes: () => TEST_VALUE_KEY,
+            wait: { intervalMs: 1, timeoutMs: 5_000 },
+          },
+        },
+      });
+
+      // Add an orphaned OpsCrew-labeled ConfigMap and modify Service port.
+      cluster.put({
+        apiVersion: "v1",
+        kind: "ConfigMap",
+        metadata: {
+          name: "shop-stale-cm",
+          namespace: "shop-prod",
+          labels: {
+            [OPSCREW_MANAGED_BY_LABEL]: OPSCREW_MANAGED_BY_VALUE,
+            [OPSCREW_APP_LABEL]: "shop",
+            [OPSCREW_ENV_LABEL]: "prod",
+          },
+        },
+      });
+      const svc = cluster.get("v1", "Service", "shop-web");
+      if (!svc) throw new Error("missing shop-web service");
+      (svc.spec as Record<string, unknown>).type = "NodePort";
+      cluster.put(svc);
+
+      const driftWithOrphan = await runDrift(deps, {
+        services: {
+          kubernetes: {
+            client: cluster.createClient(deps.redactor),
+            image: TEST_K8S_IMAGE,
+          },
+        },
+      });
+      expect(driftWithOrphan.clean).toBe(false);
+      expect(driftWithOrphan.kubernetes?.orphans).toEqual([
+        { kind: "ConfigMap", name: "shop-stale-cm" },
+      ]);
+      expect(driftWithOrphan.kubernetes?.diffs.some((d) => d.kind === "Service")).toBe(true);
+
+      // Now add a Flux marker and verify drift reports the GitOps conflict cleanly.
+      cluster.put({
+        apiVersion: "v1",
+        kind: "ConfigMap",
+        metadata: {
+          name: "flux-owned",
+          namespace: "shop-prod",
+          labels: { "kustomize.toolkit.fluxcd.io/name": "prod-apps" },
+        },
+      });
+      const driftWithGitOps = await runDrift(deps, {
+        services: {
+          kubernetes: {
+            client: cluster.createClient(deps.redactor),
+            image: TEST_K8S_IMAGE,
+          },
+        },
+      });
+      expect(driftWithGitOps.clean).toBe(false);
+      expect(driftWithGitOps.kubernetes?.gitOpsConflicts).toHaveLength(1);
+      expect(driftWithGitOps.kubernetes?.gitOpsConflicts[0]?.controller).toBe("flux");
+      expect(renderDriftReport(driftWithGitOps, plan)).toContain("GitOps conflict (flux)");
+    });
+  });
+});

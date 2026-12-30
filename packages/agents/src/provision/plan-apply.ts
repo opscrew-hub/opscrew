@@ -1029,14 +1029,15 @@ export async function planAndApply(
     serverFirewallsRead = planned.serverFirewalls;
   }
 
-  // A server the user owns, or the user's Portainer, costs nothing more: only Cloudflare records,
-  // tunnels and Access.
+  // A server the user owns, the user's Portainer, or an existing Kubernetes cluster costs nothing
+  // more: only Cloudflare records, tunnels and Access.
   const ownServer = deployPlan.target.provider === "own";
   const portainer = deployPlan.target.provider === "portainer";
+  const kubernetes = deployPlan.target.provider === "kubernetes";
   const costDeltaOption =
     options.price !== undefined
       ? options.price.monthly
-      : options.costDelta === undefined && (ownServer || portainer)
+      : options.costDelta === undefined && (ownServer || portainer || kubernetes)
         ? null
         : options.costDelta;
   const details = describePlan(saved, deployPlan, {
@@ -1126,6 +1127,7 @@ export async function planAndApply(
   const cloud = () => providerProfile(planProvider(deployPlan)).displayName;
   const providers =
     portainer ||
+    kubernetes ||
     isServerlessProvider(deployPlan.target.provider) ||
     isHostingTarget(deployPlan.target)
       ? "Cloudflare"

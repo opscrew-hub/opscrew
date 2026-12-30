@@ -14,12 +14,12 @@ import {
   checkResult,
   ipv6HttpsAnswers,
   providerConsole,
-  provisionedElsewhereHint,
   type ServerAddress,
   sameIp,
 } from "../shared";
 import { closedAnswer } from "../shared/closed";
 import type { PublicAddressLookup } from "../shared/public-dns";
+import { provisionedElsewhereHint } from "../shared/server-record";
 import { proxyCertificateHosts, proxyRenewalAdvice } from "../status/certificates";
 import {
   type DnsResolver,

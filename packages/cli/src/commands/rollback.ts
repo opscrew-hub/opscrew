@@ -46,9 +46,10 @@ function isDatabaseChoice(value: string): value is DatabaseChoice {
   return (DATABASE_CHOICES as readonly string[]).includes(value);
 }
 
-/** `sha256:` and the digest's first 12 digits. */
+/** `sha256:` (or `<repo>@sha256:`) and the digest's first 12 digits. */
 function shortDigest(digest: string): string {
-  return digest.slice(0, 19);
+  const at = digest.indexOf("@sha256:");
+  return at >= 0 ? digest.slice(0, at + 20) : digest.slice(0, 19);
 }
 
 /**
@@ -365,7 +366,7 @@ export function register(program: Command, ctx: CliContext): void {
         // A database choice that changes data: the name typed, or `--confirm` with `--approve`.
         wrapApprovals: (base, clock) =>
           new FlagConfirmation(base, {
-            kinds: ["promote"],
+            kinds: ["promote", "k8s-apply"],
             what: "a rollback that changes the database",
             names: confirm === undefined ? [] : [confirm],
             hashes,

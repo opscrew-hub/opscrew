@@ -553,6 +553,15 @@ export async function credentialInventory(
   }
   // Where a cloud runs the app, `rotate` takes one of the names above (`refuseCloudRotation`).
   if (isManagedCloudTarget(plan.target)) made = made.filter((c) => c.kind === "edge-origin-token");
+  if (plan.target.provider === "kubernetes" && !made.some((c) => c.name === "app")) {
+    made.push({
+      name: "app",
+      kind: "app-secret",
+      rotation: { mode: "seamless" },
+      changes:
+        "Updates managed Kubernetes Secrets in memory and bumps the keyed opscrew.dev/secret-hash annotation under k8s-apply to trigger a zero-downtime RollingUpdate.",
+    });
+  }
   if (await exists(join(paths.root, copyPath(paths)))) {
     made.push({
       name: "recovery-key",

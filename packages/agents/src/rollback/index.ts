@@ -16,6 +16,7 @@ import type { PortainerServices, ProvisionServices } from "../provision/types";
 import type { HostAdapterApi } from "../shared";
 import type { DeployPause } from "../shared/deploy-pause";
 import type { DatabaseQuestion } from "./database";
+import { rollbackKubernetes } from "./kubernetes";
 import { rollbackLocal } from "./local";
 import type { QueueQuestion } from "./queues";
 import type { DatabaseChoice, DatabaseRecord } from "./record";
@@ -27,6 +28,7 @@ import type { LeftOutVersion, VersionsGitHubApi, VersionView } from "./types";
 
 export { pinnedText, promoteWindowText, rotationWindowText } from "../shared/deploy-pause";
 export type { DatabaseOffer } from "./database";
+export { KUBERNETES_DB_MIGRATION_WARNING, rollbackKubernetes } from "./kubernetes";
 export type { QueueQuestion } from "./queues";
 export { DATABASE_CHOICES } from "./record";
 export { isResumeRequest } from "./resume";
@@ -59,6 +61,7 @@ export async function rollback(deps: PhaseDeps, options: RollbackOptions): Promi
   if (isServerlessProvider(provider)) return rollbackSite(run);
   if (provider === "localhost") return rollbackLocal(run);
   if (provider === "hosting") return rollbackHosting(run);
+  if (provider === "kubernetes") return rollbackKubernetes(run);
   return rollbackServer(run);
 }
 
@@ -84,6 +87,8 @@ export interface RollbackServices extends Omit<PromoteServices, "github"> {
   remote?: ProvisionServices["remote"];
   /** The user's Portainer: its client (default: pinned to the confirmed certificate). */
   portainer?: PortainerServices;
+  /** Existing Kubernetes cluster target (`target.provider: kubernetes`): client/transport/wait fakes. */
+  kubernetes?: ProvisionServices["kubernetes"];
   /** Optional crash-loop controller host inspection/apply overrides for `--resume` (ADR 0042 D7). */
   crashLoopHost?: {
     inspect?: (remote: RemoteExec, app: string) => Promise<CrashLoopFacts>;

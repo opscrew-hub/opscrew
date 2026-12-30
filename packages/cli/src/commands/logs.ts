@@ -12,6 +12,7 @@ import { addHostKeyOption, checkApproveFlags } from "./provision";
 interface LogsFlags extends AppEnvFlags {
   follow?: boolean;
   failed?: boolean;
+  previous?: boolean;
   service?: string;
   since?: string;
   tail?: string;
@@ -81,6 +82,10 @@ export function register(program: Command, ctx: CliContext): void {
       "Show the lines OpsCrew kept of the last new version that failed its checks, before it removed it",
     )
     .option(
+      "--previous",
+      "Show logs from the previously terminated container instance (Kubernetes)",
+    )
+    .option(
       "--service <name>",
       "The part whose lines to show: app (the default), a worker, a cron job or a service by its name, cron, edge (the proxy in front of the app), or on a Docker Swarm also release and <service>-init",
     )
@@ -94,6 +99,11 @@ export function register(program: Command, ctx: CliContext): void {
     const plan = await readArtifact("plan", deps.paths.files.plan);
     refuseOnSite(plan, flags, flag);
     refuseOnHosting(plan, flags);
+    if (flags.previous === true && plan.target.provider !== "kubernetes") {
+      throw new OpsCrewError("INVALID_INPUT", "--previous applies only to Kubernetes pods.", {
+        hint: `Run \`opscrew logs${flag}\` without --previous.`,
+      });
+    }
     const follow = flags.follow === true;
     const stop = follow ? stopSignal(ctx) : undefined;
     const services = servicesOf(ctx).logs;
@@ -106,6 +116,7 @@ export function register(program: Command, ctx: CliContext): void {
         ...(flags.tail === undefined ? {} : { tail: Number(flags.tail) }),
         ...(follow ? { follow: true } : {}),
         ...(flags.failed === true ? { failed: true } : {}),
+        ...(flags.previous === true ? { previous: true } : {}),
         ...(stop === undefined ? {} : { signal: stop.signal }),
         ...(hostKey === undefined ? {} : { hostKey }),
         ...(services === undefined ? {} : { services }),

@@ -187,6 +187,15 @@ async function verify(deps: PhaseDeps, options: RunVerifyOptions): Promise<Verif
   reporter.step("Verifying the deployment");
 
   const plan = await readArtifact("plan", paths.files.plan);
+  if (plan.target.provider === "kubernetes") {
+    throw new OpsCrewError(
+      "PHASE_PRECONDITION",
+      "`opscrew verify` does not run server/SSH checks against a Kubernetes cluster target. Nothing was changed.",
+      {
+        hint: "Use `opscrew status`, `opscrew logs`, and `opscrew drift` to inspect Deployments, Pods, HPA, CronJobs, events, and live cluster state.",
+      },
+    );
+  }
   if (plan.target.provider === "localhost") return verifyLocalhost(deps, plan, options.localhost);
   if (plan.target.provider === "hosting") {
     const result = await verifyHosting(

@@ -70,6 +70,7 @@ export interface DestroyServices
     | "dnssrv"
     // Servers autoscaling made (feature 100), at the pool's provider.
     | "serverPool"
+    | "kubernetes"
   > {
   /** Cloudflare API (default: client from `CLOUDFLARE_API_TOKEN`); `null` means no token. */
   cloudflare?: DestroyCloudflareApi | null;
@@ -166,7 +167,12 @@ export interface DestroyOptions {
  * Where a deletion happens: a provider's server, a server the user owns, the user's Portainer, a
  * server-less target (Cloudflare's hosting, GitHub Pages), or a hosting account.
  */
-export type DeletionProvider = VpsProviderId | "portainer" | ServerlessProvider | "hosting";
+export type DeletionProvider =
+  | VpsProviderId
+  | "portainer"
+  | ServerlessProvider
+  | "hosting"
+  | "kubernetes";
 
 /** What the teardown would delete, shown before the user confirms. */
 export interface DestroyPreview {
@@ -242,4 +248,9 @@ export interface DestroyResult {
    * `.opscrew/plans/stack-<hash>.json`, is deleted once the stacks are gone).
    */
   stackPlan?: string;
+  /**
+   * An existing Kubernetes cluster: the SHA-256 hash of the `K8sPlan` (`action: "destroy"`) this
+   * run applied to delete OpsCrew-labeled resources in the namespace.
+   */
+  k8sPlan?: string;
 }

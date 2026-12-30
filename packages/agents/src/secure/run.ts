@@ -541,6 +541,15 @@ async function secure(deps: PhaseDeps, options: RunSecureOptions): Promise<Secur
   const { paths, reporter } = deps;
   const say = (text: string) => deps.redactor.redact(text);
   const plan = await readArtifact("plan", paths.files.plan);
+  if (plan.target.provider === "kubernetes") {
+    throw new OpsCrewError(
+      "PHASE_PRECONDITION",
+      "`opscrew secure` does not audit or modify Kubernetes cluster nodes (OpsCrew operates strictly inside a single namespace and never manages node firewalls or SSH). Nothing was changed.",
+      {
+        hint: "Run `opscrew scan` to scan the repository and `opscrew drift` to verify live Kubernetes manifests and NetworkPolicy/PodSecurity state.",
+      },
+    );
+  }
   // Previews on another environment's server: that server's checks are its environment's.
   const sharedHost = plan.environment?.previews?.server?.environment;
   if (sharedHost !== undefined) {

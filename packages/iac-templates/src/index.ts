@@ -95,6 +95,7 @@ export * from "./infra";
 export { CAA_ISSUERS, caaIssuers, DNS_STATE_RENAMES } from "./infra/cloudflare";
 export type { JsBuiltApp } from "./js/app";
 export { bunCommand, missingJsProgram } from "./js/commands";
+export * from "./kubernetes";
 export * from "./load-balancer";
 export * from "./markers";
 export * from "./mesh";
@@ -323,6 +324,16 @@ export {
   PIPELINES,
 } from "./workflow/git-hosts";
 export { dockerIgnoreRules } from "./workflow/ignore";
+export {
+  K8S_CI_FIELD_MANAGER,
+  K8S_CLI_PACKAGE_SPEC,
+  K8S_CLI_VERSION,
+  K8S_DEPLOY_SECRETS,
+  K8S_OIDC_VARS,
+  opscrewCliPackageSpec,
+  renderKubernetesGitLabPipeline,
+  renderKubernetesWorkflow,
+} from "./workflow/kubernetes";
 export { workflowStepPaths } from "./workflow/long-runs";
 export { MAILCOW_SETS, MAILCOW_SETTINGS_PART } from "./workflow/mailcow-snapshots";
 export {

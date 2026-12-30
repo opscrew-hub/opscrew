@@ -26,6 +26,7 @@ import { cloudLogs } from "./cloud";
 import { cloudflareLogs } from "./cloudflare";
 import { parseSince } from "./commands";
 import { readFailedLogs } from "./failed";
+import { kubernetesLogs } from "./kubernetes";
 import { type LogLine, type LogRead, lineMasker, logRead, maskedLines } from "./lines";
 import { logPart } from "./parts";
 import { siteDeployRuns } from "./sites";
@@ -44,6 +45,8 @@ export interface LogOptions {
   tail?: number;
   /** `--follow`: then the new lines as they come, until `signal` aborts. */
   follow?: boolean;
+  /** `--previous`: on Kubernetes targets, read logs of the previously terminated container instance. */
+  previous?: boolean;
   /**
    * `--failed`: the lines the deploy kept of the last copy that failed its checks (FR-1910), of
    * the part that failed unless `service` names another. Not with `since` or `follow`.
@@ -125,6 +128,19 @@ export async function readLogs(
   }
   if (plan.target.provider === "hosting") {
     return hostingLogs(deps, plan, { ...options, tail });
+  }
+  if (plan.target.provider === "kubernetes") {
+    return kubernetesLogs(deps, plan, {
+      tail,
+      ...(options.service !== undefined ? { service: options.service } : {}),
+      ...(options.previous === true || options.failed === true ? { previous: true } : {}),
+      ...(options.follow === true ? { follow: true } : {}),
+      ...(options.since !== undefined ? { since: options.since } : {}),
+      ...(options.signal !== undefined ? { signal: options.signal } : {}),
+      ...(options.services?.kubernetes !== undefined
+        ? { kubernetes: options.services.kubernetes }
+        : {}),
+    });
   }
   // An EC2 host of ours keeps its logs in Docker, like any server.
   if (isManagedCloudTarget(plan.target) && !isCloudHost(plan)) {

@@ -125,6 +125,8 @@ export interface InfraFlags {
   skipOtherAppsCheck?: boolean;
   /** `--rotate-storage-key`: replace the saved object-storage key instead of reusing it. */
   rotateStorageKey?: boolean;
+  /** `--image <repo@sha256:64hex>` (Kubernetes targets): pinned image digest to deploy. */
+  image?: string;
   /** `--app <key>`: the repository's app. */
   app?: string;
   /** `--env <name>`: the app's environment. */
@@ -570,6 +572,7 @@ export async function runInfraCommand(
           : { pagesVerification: flags.pagesVerification }),
         ...(flags.skipOtherAppsCheck === true ? { skipOtherAppsCheck: true } : {}),
         ...(flags.rotateStorageKey === true ? { rotateStorageKey: true } : {}),
+        ...(flags.image === undefined ? {} : { image: flags.image.trim() }),
         services: {
           ...(ctx.isInteractive
             ? {
@@ -587,6 +590,7 @@ export async function runInfraCommand(
       const own = plan?.target.provider === "own";
       const portainer = plan?.target.provider === "portainer";
       const hosting = plan?.target.provider === "hosting";
+      const kubernetes = plan?.target.provider === "kubernetes";
       // Cloudflare's hosting or GitHub Pages: no server.
       const site = plan !== undefined && isServerlessProvider(plan.target.provider);
       // Every plan that waits, from the list the MCP server reads too.
@@ -620,6 +624,7 @@ export async function runInfraCommand(
         own,
         portainer,
         hosting,
+        kubernetes,
         site,
         plan,
         runbook: toPosixRelative(deps.paths.root, deps.paths.files.runbook),
@@ -634,6 +639,7 @@ export async function runInfraCommand(
         // said what it needs, and one that seals its secrets needs nothing.
         keyWanted:
           planOnly &&
+          !kubernetes &&
           !(
             isActionsRun(ctx.env) &&
             (ctx.report?.sealedSecrets !== undefined ||
@@ -726,7 +732,7 @@ export async function runInfraCommand(
               ...(flags.yes === true ? { yes: true } : {}),
               ...(flags.keyOut === undefined ? {} : { keyOut: userPath(ctx, flags.keyOut) }),
             },
-          )}${result.recipients.map((key) => ` --recipient ${key}`).join("")}${skipOtherAppsFlag(flags)}${confirmFlags}${repository === undefined ? "" : ` --confirm ${repository}`}`,
+          )}${result.recipients.map((key) => ` --recipient ${key}`).join("")}${flags.image === undefined ? "" : ` --image ${flags.image.trim()}`}${skipOtherAppsFlag(flags)}${confirmFlags}${repository === undefined ? "" : ` --confirm ${repository}`}`,
         );
         if (result.keyWanted) {
           ctx.stdout(
@@ -777,6 +783,10 @@ export async function runInfraCommand(
     }
     if (result.plan?.target.provider === "localhost") {
       ctx.stdout("\nNothing to apply: the app on this computer already matches the local plan.\n");
+      return;
+    }
+    if (result.kubernetes) {
+      ctx.stdout("\nNothing to apply: your Kubernetes cluster already matches the plan.\n");
       return;
     }
     const matched = result.own
@@ -846,6 +856,22 @@ export async function runInfraCommand(
       ...push,
       verifyStep(flag, result.runbook, deploys),
       `run \`opscrew status${flag}\` to see the release your hosting account runs and the agent's last attempt.`,
+    ]);
+    return;
+  }
+
+  if (result.kubernetes) {
+    if (result.result.k8sPlanHash !== undefined) {
+      ctx.stdout(
+        result.result.k8sApplied === true
+          ? `\nApplied the Kubernetes plan ${result.result.k8sPlanHash} to your cluster.\n`
+          : `\nYour Kubernetes cluster already matches the plan ${result.result.k8sPlanHash}; nothing changed.\n`,
+      );
+    }
+    printNextSteps(ctx, [
+      ...push,
+      `run \`opscrew status${flag}\` to inspect Deployments, Pods, HPA, CronJobs and events.`,
+      `run \`opscrew drift${flag}\` to verify cluster state with Server-Side Apply dry-run.`,
     ]);
     return;
   }
@@ -1144,6 +1170,10 @@ export function register(program: Command, ctx: CliContext): void {
     .option(
       "--rotate-storage-key",
       "Replace the saved object-storage key (re-prompt in a terminal or read from OPSCREW_STORAGE_* / OPSCREW_OFFSITE_* environment variables)",
+    )
+    .option(
+      "--image <repo@sha256:digest>",
+      "Kubernetes targets: pinned container image digest (<registry>/<owner>/<repo>@sha256:<64-hex>) to deploy",
     )
     .addOption(skipOtherAppsOption())
     .action((flags: InfraFlags) =>

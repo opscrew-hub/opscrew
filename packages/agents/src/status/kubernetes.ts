@@ -1,0 +1,151 @@
+import {
+  type NamespaceStatusSnapshot,
+  observeNamespaceStatus,
+} from "@opscrew/connector-kubernetes";
+import { errorText, isUserFacingError } from "@opscrew/core";
+import { kubernetesTarget } from "@opscrew/iac-templates";
+import type { DeployPlan } from "@opscrew/plan-schema";
+import type { PhaseDeps } from "../context";
+import { resolveK8sClient } from "../provision/kubernetes-client";
+import type { ProvisionServices } from "../provision/types";
+
+/** Formats a {@link NamespaceStatusSnapshot} into plain-English lines (all redacted). */
+export function formatKubernetesStatusLines(
+  plan: DeployPlan,
+  snapshot: NamespaceStatusSnapshot,
+): string[] {
+  const target = kubernetesTarget(plan);
+  const lines: string[] = [`Kubernetes namespace "${snapshot.namespace}" (${target.clusterKind}):`];
+
+  // Deployments
+  if (snapshot.deployments.length === 0) {
+    lines.push("  Deployments: none found yet (`opscrew provision` creates them).");
+  } else {
+    lines.push("  Deployments:");
+    for (const dep of snapshot.deployments) {
+      const genSync =
+        dep.observedGeneration >= dep.generation
+          ? `gen ${dep.generation}`
+          : `gen ${dep.observedGeneration}/${dep.generation} (rolling)`;
+      const conds = dep.conditions
+        .map((c) => `${c.type}=${c.status}${c.reason ? ` (${c.reason})` : ""}`)
+        .join(", ");
+      const images = Object.entries(dep.containerImages)
+        .map(([name, img]) => `${name}=${img}`)
+        .join(", ");
+      lines.push(
+        `    ${dep.name}: ${dep.readyReplicas}/${dep.desiredReplicas} ready, ${dep.availableReplicas} available (${genSync})${conds ? ` [${conds}]` : ""}`,
+      );
+      if (images !== "") lines.push(`      images: ${images}`);
+    }
+  }
+
+  // Pods (including waiting/terminated reasons such as CrashLoopBackOff, ImagePullBackOff, OOMKilled)
+  if (snapshot.pods.length > 0) {
+    lines.push("  Pods:");
+    for (const pod of snapshot.pods) {
+      const reasons: string[] = [];
+      if (pod.waitingReasons.length > 0) {
+        reasons.push(`waiting: ${pod.waitingReasons.join(", ")}`);
+      }
+      if (pod.terminatedReasons.length > 0) {
+        reasons.push(
+          `terminated: ${pod.terminatedReasons
+            .map(
+              (t) =>
+                `${t.container}=${t.reason}${t.exitCode !== undefined ? ` (exit ${t.exitCode})` : ""}`,
+            )
+            .join(", ")}`,
+        );
+      }
+      const suffix = reasons.length > 0 ? ` — ${reasons.join("; ")}` : "";
+      lines.push(
+        `    ${pod.name} (${pod.component ?? "workload"}): ${pod.phase}, ${pod.ready ? "ready" : "not ready"}, ${pod.restarts} restart${pod.restarts === 1 ? "" : "s"}${suffix}`,
+      );
+    }
+  }
+
+  // HorizontalPodAutoscalers
+  if (snapshot.hpas.length > 0) {
+    lines.push("  HorizontalPodAutoscalers:");
+    for (const hpa of snapshot.hpas) {
+      const bounds =
+        hpa.minReplicas !== undefined && hpa.maxReplicas !== undefined
+          ? ` (bounds ${hpa.minReplicas}..${hpa.maxReplicas})`
+          : "";
+      const conds = hpa.conditions
+        .filter((c) => c.status !== "True")
+        .map((c) => `${c.type}=${c.status}${c.reason ? ` (${c.reason})` : ""}`)
+        .join(", ");
+      lines.push(
+        `    ${hpa.name}: ${hpa.currentReplicas} current / ${hpa.desiredReplicas} desired${bounds}${conds ? ` [${conds}]` : ""}`,
+      );
+    }
+  }
+
+  // CronJobs
+  if (snapshot.cronJobs.length > 0) {
+    lines.push("  CronJobs:");
+    for (const cj of snapshot.cronJobs) {
+      const tz = cj.timeZone !== undefined ? ` (${cj.timeZone})` : "";
+      const lastSched = cj.lastScheduleTime ?? "never";
+      const lastOk = cj.lastSuccessfulTime ?? "never";
+      lines.push(
+        `    ${cj.name} [${cj.schedule}${tz}]: ${cj.suspend ? "suspended" : "active"}, running=${cj.activeCount}, lastSchedule=${lastSched}, lastSuccess=${lastOk}`,
+      );
+    }
+  }
+
+  // Warning Events
+  if (snapshot.warningEvents.length > 0) {
+    lines.push("  Warning events:");
+    for (const ev of snapshot.warningEvents) {
+      const when = ev.lastTimestamp !== undefined ? ` (${ev.lastTimestamp})` : "";
+      lines.push(`    ! ${ev.involvedObject} [${ev.reason} x${ev.count}]${when}: ${ev.message}`);
+    }
+  }
+
+  return lines;
+}
+
+/**
+ * Read-only Kubernetes namespace status report for `opscrew status` and MCP `opscrew_status`
+ * (`FR-11109`). Reports Deployments, Pods (with waiting/terminated reasons), HPAs, CronJobs, and
+ * Warning events.
+ */
+export async function kubernetesStatusReport(
+  deps: PhaseDeps,
+  plan: DeployPlan,
+  options: { services?: Pick<ProvisionServices, "kubernetes"> } = {},
+): Promise<{ lines: string[]; kubernetes?: NamespaceStatusSnapshot }> {
+  const target = kubernetesTarget(plan);
+  deps.reporter.step(`Reading Kubernetes workloads in namespace "${target.namespace}" (read-only)`);
+  try {
+    const { client } = await resolveK8sClient(deps, plan, options.services?.kubernetes);
+    const snapshot = await observeNamespaceStatus(client, target.namespace, {
+      app: plan.app.name,
+      environment: deps.paths.environment,
+    });
+    await deps.audit.append({
+      kind: "provider-call",
+      actor: "opscrew",
+      action: "observe Kubernetes namespace status (read-only)",
+      target: "kubernetes",
+      decision: "allow",
+      detail: `namespace=${target.namespace} deployments=${snapshot.deployments.length} pods=${snapshot.pods.length}`,
+    });
+    return {
+      lines: formatKubernetesStatusLines(plan, snapshot).map((line) => deps.redactor.redact(line)),
+      kubernetes: snapshot,
+    };
+  } catch (error) {
+    if (!isUserFacingError(error)) throw error;
+    return {
+      lines: [
+        deps.redactor.redact(
+          `OpsCrew could not read Kubernetes namespace "${target.namespace}". ${errorText(error)}`,
+        ),
+      ],
+    };
+  }
+}

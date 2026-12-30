@@ -8,6 +8,7 @@ import {
 } from "@opscrew/agents";
 import type { ApprovalHandler, ApprovalRequest, Clock } from "@opscrew/contracts";
 import { approvalDecision, isPlanHash, OpsCrewError } from "@opscrew/core";
+import { readArtifact } from "@opscrew/plan-schema";
 import type { Command } from "commander";
 import { FlagConfirmation, hashListed } from "../approval";
 import type { CliContext } from "../context";
@@ -165,6 +166,16 @@ async function runReplicaCommand(
       approve,
     }),
   });
+  const plan = await readArtifact("plan", deps.paths.files.plan).catch(() => undefined);
+  if (plan?.target.provider === "kubernetes") {
+    throw new OpsCrewError(
+      "PHASE_PRECONDITION",
+      `\`${spec.command}\` applies only to OpsCrew-managed PostgreSQL servers, and this environment deploys to a Kubernetes cluster with an external database. Nothing was changed.`,
+      {
+        hint: "Manage failover, replicas, and backups through your external database provider.",
+      },
+    );
+  }
   const services = servicesOf(ctx).provision;
   const options: ReplicaCommandOptions = {
     ...(db === undefined ? {} : { db }),

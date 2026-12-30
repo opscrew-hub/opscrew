@@ -21,6 +21,7 @@ import * as env from "./env";
 import * as game from "./game";
 import * as init from "./init";
 import * as interview from "./interview";
+import * as k8s from "./k8s";
 import * as localhost from "./localhost";
 import * as logs from "./logs";
 import * as maintenance from "./maintenance";
@@ -98,6 +99,7 @@ export const ALL_COMMANDS: readonly CommandModule[] = [
   status,
   advise,
   logs,
+  k8s,
   preview,
   localhost,
   runner,

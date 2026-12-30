@@ -23,22 +23,22 @@
 
 ## Wave 2 — `@opscrew/connector-kubernetes` (Typed SSA Adapter, RBAC, GitOps, Plan/Apply)
 
-- [ ] **T11103** *(shared workspace registration)* Scaffold `packages/connectors/kubernetes` (`@opscrew/connector-kubernetes`) with zero new third-party dependencies, kubeconfig/env loader, CA-fingerprint pinning (`clusterCaSha256`), `ExecCredential` support, and injectable `K8sTransport`.
+- [x] **T11103** *(shared workspace registration)* Scaffold `packages/connectors/kubernetes` (`@opscrew/connector-kubernetes`) with zero new third-party dependencies, kubeconfig/env loader, CA-fingerprint pinning (`clusterCaSha256`), `ExecCredential` support, and injectable `K8sTransport`.
   - **Owns:** `packages/connectors/kubernetes/package.json`, `packages/connectors/kubernetes/tsconfig.json`, `packages/connectors/kubernetes/vitest.config.ts`, `packages/connectors/kubernetes/src/{index,types,transport,kubeconfig}.ts`, `packages/connectors/kubernetes/src/{transport,kubeconfig}.test.ts`, `pnpm-lock.yaml`, `tsconfig.json` (workspace references only)
   - **Accept:** Loads bearer, mTLS, and `ExecCredential` (`v1`/`v1beta1`, executed via `execFile` with no shell, minimal allowlisted env, timeout, and redacted output) configs; computes `clusterCaSha256`; refuses `insecure-skip-tls-verify: true`; never logs tokens/certs; all tests run offline via injected fakes.
   - **Verify:** `pnpm turbo run typecheck test --filter=@opscrew/connector-kubernetes`
 
-- [ ] **T11104** Implement namespace RBAC bootstrap renderer (`bootstrap-rbac.yaml`) and `SelfSubjectAccessReview` pre-flight + over-privilege refusal (`FR-11102`, `SC-11103`).
+- [x] **T11104** Implement namespace RBAC bootstrap renderer (`bootstrap-rbac.yaml`) and `SelfSubjectAccessReview` pre-flight + over-privilege refusal (`FR-11102`, `SC-11103`).
   - **Owns:** `packages/connectors/kubernetes/src/rbac.ts`, `packages/connectors/kubernetes/src/rbac.test.ts`
   - **Accept:** Rendered `Role` grants only R1.2 minimal verbs and NEVER `roles`/`rolebindings`/`serviceaccounts`/`serviceaccounts/token`; `checkNamespaceRbac` fails fast naming exact missing verbs and **refuses** cluster-wide over-privileged credentials (`namespace: ""`, `cluster-admin`, `system:masters`) in every mode (local and CI).
   - **Verify:** `pnpm --filter @opscrew/connector-kubernetes exec vitest run src/rbac.test.ts`
 
-- [ ] **T11105** Implement Argo CD and Flux CD namespace detector (`FR-11103`, `SC-11102`).
+- [x] **T11105** Implement Argo CD and Flux CD namespace detector (`FR-11103`, `SC-11102`).
   - **Owns:** `packages/connectors/kubernetes/src/gitops.ts`, `packages/connectors/kubernetes/src/gitops.test.ts`
   - **Accept:** Detects Argo CD (`argocd.argoproj.io/tracking-id`, `managed-by: argocd.argoproj.io`, `argocd.argoproj.io/*`, `argocd-controller`/`argocd-application-controller` managedFields) and Flux CD (`kustomize.toolkit.fluxcd.io/*`, `helm.toolkit.fluxcd.io/*`, `kustomize-controller`/`helm-controller`/`flux-client-side-apply` managedFields & events); does NOT false-positive on `app.kubernetes.io/instance` alone.
   - **Verify:** `pnpm --filter @opscrew/connector-kubernetes exec vitest run src/gitops.test.ts`
 
-- [ ] **T11106** Implement `K8sPlan`, `k8sPlanHash`, keyed HMAC-SHA-256 secret fingerprints, SSA `dryRun=All` planner (`planK8s`), `metrics.k8s.io/v1beta1` probe, and hash-bound executor (`applyK8s`) with release `Job` gating and namespace-only pruning (`FR-11104`, `FR-11105`, `SC-11101`, `SC-11104`, `SC-11105`).
+- [x] **T11106** Implement `K8sPlan`, `k8sPlanHash`, keyed HMAC-SHA-256 secret fingerprints, SSA `dryRun=All` planner (`planK8s`), `metrics.k8s.io/v1beta1` probe, and hash-bound executor (`applyK8s`) with release `Job` gating and namespace-only pruning (`FR-11104`, `FR-11105`, `SC-11101`, `SC-11104`, `SC-11105`).
   - **Owns:** `packages/connectors/kubernetes/src/{plan,hash,apply,release-job,observe}.ts`, `packages/connectors/kubernetes/src/{plan,apply,release-job}.test.ts`
   - **Accept:** Refuses mismatched `approvedHash`, mismatched `clusterServer`/`clusterCaSha256`/`namespace`, GitOps presence, or unapproved `prune[]`/`destroy`; release `Job` failure halts before patching any `Deployment`/`CronJob` and returns redacted logs; zero plaintext secrets in `K8sPlan` or audit data; tests verify `opscrew` ↔ `opscrew-ci` SSA handoff (routine `planK8s` preserves live `opscrew-ci`-owned `containers[].image` without `409 Conflict`, and `rollback` reclaims `containers[].image` with `force=true`).
   - **Verify:** `pnpm turbo run typecheck test --filter=@opscrew/connector-kubernetes`
@@ -47,12 +47,12 @@
 
 ## Wave 3 — Manifest & CI/CD Workflow Rendering (`packages/iac-templates`)
 
-- [ ] **T11107** Implement deterministic Kubernetes manifest renderer (`Deployment` for web & workers, `Service`, `Ingress` / `cloudflared` tunnel, `CronJob`, release `Job`, `HPA`, `PDB`, `NetworkPolicy`) and exhaustive `plan-fields.test.ts` in `packages/iac-templates/src/kubernetes/` (`FR-11105`, `FR-11106`, `FR-11107`, `FR-11108`).
+- [x] **T11107** Implement deterministic Kubernetes manifest renderer (`Deployment` for web & workers, `Service`, `Ingress` / `cloudflared` tunnel, `CronJob`, release `Job`, `HPA`, `PDB`, `NetworkPolicy`) and exhaustive `plan-fields.test.ts` in `packages/iac-templates/src/kubernetes/` (`FR-11105`, `FR-11106`, `FR-11107`, `FR-11108`).
   - **Owns:** `packages/iac-templates/src/kubernetes/{index,workloads,ingress,hpa,network,release}.ts`, `packages/iac-templates/src/kubernetes/{render,plan-fields}.test.ts`, `packages/iac-templates/src/index.ts`
   - **Accept:** Omits `Deployment.spec.replicas` when HPA is active; enforces `resources.requests` on every HPA-targeted container; never hardcodes `ingressClassName: nginx`; `single: true` workers use `Recreate` + `replicas: 1`; `CronJob` uses `Etc/UTC` + `Forbid`; zero plaintext secrets or secret-derived hashes in committed YAML; `kubernetes/plan-fields.test.ts` classifies every plan field; zero snapshot diff on non-Kubernetes plans.
   - **Verify:** `pnpm --filter @opscrew/iac-templates exec vitest run src/kubernetes/render.test.ts src/kubernetes/plan-fields.test.ts`
 
-- [ ] **T11108** Render GitHub Actions and GitLab CI deploy & rollback workflows for Kubernetes targets (`FR-11110`).
+- [x] **T11108** Render GitHub Actions and GitLab CI deploy & rollback workflows for Kubernetes targets (`FR-11110`).
   - **Owns:** `packages/iac-templates/src/workflow/kubernetes.ts`, `packages/iac-templates/src/workflow/kubernetes.test.ts`, `packages/iac-templates/src/workflow/index.ts`, `packages/iac-templates/src/workflow/gitlab.ts`
   - **Accept:** OIDC auth for EKS/GKE/AKS and namespace-scoped SA token auth for DOKS/k3s; invokes OpsCrew's adapter (no `kubectl`) to re-check RBAC/GitOps, run the release `Job` to completion, and update only `containers[].image` under dedicated `fieldManager=opscrew-ci&force=true` (never pruning, never wiping `fieldManager=opscrew`-owned fields); includes a unit test verifying probes, `resources`, `securityContext`, `envFrom`, and `opscrew.dev/secret-hash` are preserved across a CI image update; never references admin kubeconfigs; existing workflow snapshots unchanged (`FR-11112`).
   - **Verify:** `pnpm --filter @opscrew/iac-templates exec vitest run src/workflow/kubernetes.test.ts`
@@ -61,22 +61,22 @@
 
 ## Wave 4 — Agent Orchestration, CLI & MCP Wiring (`packages/agents`, `packages/cli`, `packages/mcp-server`)
 
-- [ ] **T11109** Wire `design` and `provision` for Kubernetes targets (`k8s-apply` approval, external infra + `k8s-apply` two-approval flow, `opscrew/k8s/bootstrap-rbac.yaml`, etcd encryption & credential-scope disclosure) and update `approvals-shown.test.ts`.
+- [x] **T11109** Wire `design` and `provision` for Kubernetes targets (`k8s-apply` approval, external infra + `k8s-apply` two-approval flow, `opscrew/k8s/bootstrap-rbac.yaml`, etcd encryption & credential-scope disclosure) and update `approvals-shown.test.ts`.
   - **Owns:** `packages/agents/src/design/kubernetes.ts`, `packages/agents/src/provision/kubernetes.ts`, `packages/agents/src/provision/{run,plan-only}.ts`, `packages/agents/src/provision/kubernetes.test.ts`, `packages/agents/src/provision/approvals-shown.test.ts`
   - **Accept:** `provision` refuses GitOps-managed namespaces, over-privileged credentials, and unapproved hashes, supports `--plan-only` and `--approve <hash>`, handles external DB/DNS alongside `k8s-apply`; `approvals-shown.test.ts` passes.
   - **Verify:** `pnpm --filter @opscrew/agents exec vitest run src/provision/kubernetes.test.ts src/provision/approvals-shown.test.ts`
 
-- [ ] **T11110** Implement `status`, `logs`, and `drift` for Kubernetes targets (`FR-11109`).
+- [x] **T11110** Implement `status`, `logs`, and `drift` for Kubernetes targets (`FR-11109`).
   - **Owns:** `packages/agents/src/status/kubernetes.ts`, `packages/agents/src/logs/kubernetes.ts`, `packages/agents/src/drift/kubernetes.ts`, `packages/agents/src/status/run.ts`, `packages/agents/src/logs/{index,targets,read}.ts`, `packages/agents/src/drift/run.ts`, `packages/agents/src/kubernetes/ops.test.ts`
   - **Accept:** `status` reports Deployments, Pod waiting/terminated reasons, HPA, CronJobs, and Warning events; `logs` supports `--previous`, `--follow`, `--tail`, `--since`, and redacts secrets; `drift` uses SSA `dryRun=All` ignoring `spec.replicas` on HPA Deployments, `opscrew-ci`-owned `containers[].image` digest updates (tested so CI deploys never trigger false drift conflicts), and plaintext `Secret.data`.
   - **Verify:** `pnpm --filter @opscrew/agents exec vitest run src/kubernetes/ops.test.ts`
 
-- [ ] **T11111** Implement `rollback`, `rotate`, and `destroy` for Kubernetes targets (`FR-11109`).
+- [x] **T11111** Implement `rollback`, `rotate`, and `destroy` for Kubernetes targets (`FR-11109`).
   - **Owns:** `packages/agents/src/rollback/kubernetes.ts`, `packages/agents/src/rotate/kubernetes.ts`, `packages/agents/src/destroy/kubernetes.ts`, `packages/agents/src/rollback/run.ts`, `packages/agents/src/rotate/plan.ts`, `packages/agents/src/destroy/run.ts`, `packages/agents/src/kubernetes/mutations.test.ts`
   - **Accept:** `rollback` re-applies pinned digest via `k8s-apply` and warns about external DB migrations; `rotate` updates Secrets in memory and bumps the keyed `opscrew.dev/secret-hash` annotation to trigger `RollingUpdate`; `destroy` deletes only OpsCrew-labeled resources under `allowDestroy` + typed confirmation and NEVER deletes the `Namespace`.
   - **Verify:** `pnpm --filter @opscrew/agents exec vitest run src/kubernetes/mutations.test.ts`
 
-- [ ] **T11112** Wire CLI (`packages/cli`) and MCP (`packages/mcp-server`) entry points and add real CLI/MCP tests covering `design`, `provision --plan-only`, `status`, `logs`, `drift`, `rollback`, `rotate`, and `destroy` (`SC-11106`).
+- [x] **T11112** Wire CLI (`packages/cli`) and MCP (`packages/mcp-server`) entry points and add real CLI/MCP tests covering `design`, `provision --plan-only`, `status`, `logs`, `drift`, `rollback`, `rotate`, and `destroy` (`SC-11106`).
   - **Owns:** `packages/cli/src/commands/{provision,status,logs,drift,rollback,rotate,destroy}.ts`, `packages/cli/src/commands/kubernetes.test.ts`, `packages/mcp-server/src/tools/{deploy,status,logs}.ts`, `packages/mcp-server/src/tools/kubernetes.test.ts`
   - **Accept:** Every CLI command routes Kubernetes plans cleanly without falling through to VPS/SSH paths; MCP read-only tools (`opscrew_status`, `opscrew_logs`) support Kubernetes and `opscrew_plan`/`opscrew_apply` either wire `k8s-apply` or refuse cleanly with a pointer to `opscrew provision`; `named-hosts.test.ts` and `shared-prose.test.ts` pass.
   - **Verify:** `pnpm --filter opscrew exec vitest run src/commands/kubernetes.test.ts src/named-hosts.test.ts src/shared-prose.test.ts && pnpm --filter @opscrew/mcp-server exec vitest run src/tools/kubernetes.test.ts`
@@ -85,7 +85,7 @@
 
 ## Wave 5 — Documentation & Verification
 
-- [ ] **T11113** Write `docs/guide/kubernetes.md` and update `docs/e2e-coverage.md` and `AGENTS.md` (with lead sign-off if needed) (`FR-11111`).
+- [x] **T11113** Write `docs/guide/kubernetes.md` and update `docs/e2e-coverage.md` and `AGENTS.md` (with lead sign-off if needed) (`FR-11111`).
   - **Owns:** `docs/guide/kubernetes.md`, `docs/e2e-coverage.md`, `AGENTS.md`
   - **Accept:** Covers EKS, GKE, AKS, DOKS, and k3s setup, one-time `bootstrap-rbac.yaml`, Argo CD/Flux refusal, HPA + `metrics-server`, Ingress/TLS (noting Ingress NGINX retirement), etcd encryption disclosure, and day-to-day commands.
   - **Verify:** `pnpm lint && pnpm turbo run typecheck`

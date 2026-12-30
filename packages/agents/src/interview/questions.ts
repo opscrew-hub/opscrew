@@ -15,7 +15,7 @@ import {
 } from "@opscrew/plan-schema";
 import { CLOUD_PROVIDERS, setsUpByHostPlan } from "@opscrew/providers";
 import { frameworkName } from "../analyze/summary";
-import { INTERNET_TERMS } from "../benchmark/tests";
+import { INTERNET_TERMS } from "../benchmark/terms";
 import { hostedKinds } from "../design/components";
 import { NO_WEB_TARGET_REASON } from "../design/plan";
 import { DEFAULT_CLOUD_PROVIDER, providerProfile } from "../providers";
