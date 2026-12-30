@@ -258,7 +258,8 @@ mount -o nodev,nosuid /dev/mapper/${MAPPER} ${MOUNT}
 mkdir -p ${MOUNT}/volumes/uploads
 printf '%s\\n' '${cryptMarkerText("shop")}' > ${MOUNT}/.opscrew-crypt
 
-# Commands that kill the move that runs them, once, where a file in /stop asks for it.
+# Commands that kill the move that runs them, once, where a file in /stop asks for it: with all it
+# runs (its process group), as a restarted server does. A move that loses only its first shell goes on.
 mkdir -p /stop/bin
 cat > /stop/bin/cp <<'STOP'
 #!/bin/sh
@@ -267,7 +268,7 @@ case "$*" in
     if [ -f /stop/copy ]; then
       rm /stop/copy
       /usr/bin/cp -a "$2/base" "$3/"
-      kill -9 "$(cat /stop/pid)"
+      kill -9 "-$(cat /stop/pid)"
       exit 137
     fi ;;
 esac
@@ -279,7 +280,7 @@ case "$*" in
   *" up "*)
     if [ -f /stop/start ]; then
       rm /stop/start
-      kill -9 "$(cat /stop/pid)"
+      kill -9 "-$(cat /stop/pid)"
       exit 137
     fi ;;
 esac
@@ -290,7 +291,7 @@ chmod 0755 /stop/bin/cp /stop/bin/docker
 cut_move() {
   { echo 'echo $$ > /stop/pid'; sed 's|^PATH=|PATH=/stop/bin:|' "/t/$1"; } > /stop/move.sh
   : > "/stop/$3"
-  if sh /stop/move.sh < "/t/$2"; then echo "$1 was not cut" >&2; exit 1; fi
+  if setsid -w sh /stop/move.sh < "/t/$2"; then echo "$1 was not cut" >&2; exit 1; fi
   [ ! -e "/stop/$3" ] || { echo "$1 never came to its $3" >&2; exit 1; }
   # A move holds both locks to its end, and taking one back takes longer than this.
   flock -w 2 /srv/apps/shop/.start.lock flock -w 2 ${cryptLockPath("shop")} true || { echo "$1 went on after it was cut" >&2; exit 1; }
