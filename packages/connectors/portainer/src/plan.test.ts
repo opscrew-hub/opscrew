@@ -1635,10 +1635,14 @@ describe("planSwarmAddonStack & applySwarmAddonStack (Feature 113, T11313, FR-11
     const plan = planSwarmAddonStack(found, desired);
     expect(plan.changes[0]?.params).toMatchObject({ secretNames: [name], oldSecretNames: [old] });
     expect(JSON.stringify(plan)).not.toContain(value);
-    // Another app uses it, set up with secrets this project doesn't have.
+    // It has another project's settings: it stays, with the reason.
     expect(
-      planSwarmAddonStack({ ...found, usedByOtherStacks: ["opscrew-blog"] }, desired).changes[0],
-    ).toMatchObject({ state: "in-place", params: { action: "reuse" } });
+      planSwarmAddonStack(found, { ...desired, keep: { reason: "Another's." } }).changes[0],
+    ).toMatchObject({
+      state: "in-place",
+      reason: "Another's.",
+      params: { action: "reuse", differs: true },
+    });
 
     const approved = { approvedHash: stackPlanHash(plan), compose: ADDON_COMPOSE, env: {} };
     for (const secrets of [{}, { [name]: "another" }]) {
@@ -1658,6 +1662,88 @@ describe("planSwarmAddonStack & applySwarmAddonStack (Feature 113, T11313, FR-11
       allowDestroy: true,
     });
     expect(said).toEqual(["remove stack", `remove ${old}`]);
+
+    // A service uses it for a while after Portainer has answered; one that stays in use is said.
+    for (const [free, left] of [
+      [3, undefined],
+      [99, [old]],
+    ] as const) {
+      let tries = 0;
+      const pauses: number[] = [];
+      const busy = {
+        ...client,
+        removeSwarmSecret: async () => {
+          tries += 1;
+          return tries < free ? ("in-use" as const) : ("removed" as const);
+        },
+      };
+      const result = await applySwarmAddonStack(busy, plan, {
+        ...approved,
+        secrets: { [name]: value },
+        sleep: async (ms) => {
+          pauses.push(ms);
+        },
+      });
+      expect(result.leftSecrets).toEqual(left);
+      expect(tries).toBe(Math.min(free, 10));
+      expect(pauses).toHaveLength(tries - 1);
+    }
+  });
+
+  it("binds the apps that share the stack and what stays to the plan's hash", async () => {
+    const kept = "opscrew-gitea-admin-password-0123456789ab";
+    const compose = `${ADDON_COMPOSE}    environment:\n      A: "\${GITEA_SECRET_KEY}"\n      B: "\${GITEA_ROOT_URL}"\n`;
+    const found = {
+      stacks: [{ id: 77, name: "opscrew-gitea", status: 1, envKeys: [], deploymentStatus: [] }],
+      existingCompose: ADDON_COMPOSE,
+      secretNames: [kept],
+    };
+    const desired = {
+      app: "shop",
+      addon: "gitea" as const,
+      environmentId: 3,
+      swarmId: "swarm-1",
+      action: "install" as const,
+      compose,
+      keptSecretNames: [kept],
+      keptEnvKeys: ["GITEA_SECRET_KEY"],
+      notes: ["Set up by opscrew-blog"],
+    };
+    const plan = planSwarmAddonStack({ ...found, usedByOtherStacks: ["opscrew-docs"] }, desired);
+    expect(plan.changes[0]?.params).toMatchObject({
+      action: "update",
+      keptSecretNames: [kept],
+      keptEnvKeys: ["GITEA_SECRET_KEY"],
+      usedBy: ["opscrew-docs"],
+      notes: ["Set up by opscrew-blog"],
+    });
+    expect(plan.changes[0]?.params).not.toHaveProperty("oldSecretNames");
+    expect(stackPlanHash(plan)).not.toBe(stackPlanHash(planSwarmAddonStack(found, desired)));
+    const sent: unknown[] = [];
+    await applySwarmAddonStack(
+      {
+        createSwarmStringStack: async () => ({ id: 77 }) as never,
+        removeStack: async () => "removed" as const,
+        updateStringStack: async (_id: number, _env: number, input: unknown) => {
+          sent.push(input);
+          return { id: 77 } as never;
+        },
+      },
+      plan,
+      {
+        approvedHash: stackPlanHash(plan),
+        compose,
+        env: { GITEA_ROOT_URL: "https://git.example.com/" },
+      },
+    );
+    expect(sent).toEqual([
+      {
+        compose,
+        env: [{ name: "GITEA_ROOT_URL", value: "https://git.example.com/" }],
+        prune: true,
+        keepEnv: ["GITEA_SECRET_KEY"],
+      },
+    ]);
   });
 });
 

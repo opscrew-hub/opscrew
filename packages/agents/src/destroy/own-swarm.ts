@@ -13,7 +13,7 @@ import {
   planSwarmRemove,
   planSwarmSnapshotSchedule,
   SWARM_ADDON_NAMES,
-  type SwarmAddonName,
+  type SwarmAddonLiveMeta,
   swarmAddonPlanHash,
   swarmAddonStackName,
   swarmPlanHash,
@@ -22,8 +22,14 @@ import {
 } from "@opscrew/connector-ssh-host";
 import type { ApprovalRecord, ResourceChange } from "@opscrew/contracts";
 import { exists, OpsCrewError } from "@opscrew/core";
-import { DEPLOY_SECRETS, deploySecretName, enabledSwarmAddons } from "@opscrew/iac-templates";
+import { DEPLOY_SECRETS, deploySecretName } from "@opscrew/iac-templates";
 import { type DeployPlan, snapshotScheduleOf } from "@opscrew/plan-schema";
+import {
+  isItsSwarmAddon,
+  swarmAddonRemovalNotes,
+  swarmAddonSharing,
+  swarmSecretsLeftText,
+} from "../addons/swarm-share";
 import type { PhaseDeps } from "../context";
 import { readOwnSwarmPin, removeOwnSwarmPin, resolveOwnSwarmNode } from "../own/swarm";
 import { providerBucket } from "../provision";
@@ -311,11 +317,10 @@ export async function destroyOwnSwarm(
       ? await inspectSwarmAddonState(session.remote)
       : {
           users: {} as Record<string, string[]>,
-          managedStacks: {},
+          managedStacks: {} as Record<string, SwarmAddonLiveMeta>,
           secrets: {} as Record<string, string[]>,
         };
   const initialAddonUsers = initialAddonState.users;
-  const enabledAddons = new Set<SwarmAddonName>(enabledSwarmAddons(plan));
 
   const removeUnusedAddons = async (): Promise<{
     removed: ResourceChange[];
@@ -325,15 +330,18 @@ export async function destroyOwnSwarm(
     const approvals: ApprovalRecord[] = [];
     for (const addon of existingAddonStacks) {
       const users = initialAddonUsers[addon] ?? [];
-      if (!enabledAddons.has(addon) && !users.includes(stackName)) continue;
-      // L2: never remove a stack named `opscrew-<addon>` that lacks OpsCrew's managed add-on marker.
-      if (initialAddonState.managedStacks[swarmAddonStackName(addon)]?.addon !== addon) continue;
+      // L2: never remove a stack named `opscrew-<addon>` that lacks OpsCrew's managed add-on marker,
+      // nor one that this app didn't use and its project doesn't own: its app may not be deployed yet.
+      const live = initialAddonState.managedStacks[swarmAddonStackName(addon)];
+      if (live?.addon !== addon) continue;
+      if (!isItsSwarmAddon(live, { own: stackName, users })) continue;
       const addonPlan = planSwarmAddonRemove(facts, {
         addon,
         ownerStack: stackName,
         users,
         managedStacks: initialAddonState.managedStacks,
         liveSecretNames: initialAddonState.secrets[addon] ?? [],
+        notes: swarmAddonRemovalNotes(live, stackName),
       });
       if (addonPlan.action === "keep") {
         deps.reporter.info(
@@ -351,6 +359,7 @@ export async function destroyOwnSwarm(
           ...(addonPlan.action === "remove" && addonPlan.secretNames !== undefined
             ? [`Its Swarm secrets, removed: ${addonPlan.secretNames.join(", ")}`]
             : []),
+          ...swarmAddonSharing(addonPlan.action === "remove" ? addonPlan : {}),
         ].join("\n"),
         allowDestroy: true,
         confirmPhrase: addonPlan.stackName,
@@ -361,11 +370,14 @@ export async function destroyOwnSwarm(
           `Removing Swarm add-on stack "${addonPlan.stackName}" was not approved with typed confirmation "${addonPlan.stackName}". Nothing was changed.`,
         );
       }
-      await applySwarmAddonPlan(session.remote, addonPlan, {
+      const { leftSecrets } = await applySwarmAddonPlan(session.remote, addonPlan, {
         approvedHash: addonHash,
         allowDestroy: true,
         confirmStackName: addonPlan.stackName,
       });
+      if (leftSecrets.length > 0) {
+        deps.reporter.warn(swarmSecretsLeftText(addonPlan.stackName, leftSecrets));
+      }
       await deps.audit.append({
         kind: "remote-exec",
         actor: "opscrew",

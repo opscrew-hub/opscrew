@@ -73,14 +73,17 @@ async function valuesOf(
   deps: ValueDeps,
   plan: DeployPlan,
   kind: RenderedSwarmAddonStack["kind"],
+  needed: ReadonlySet<string>,
 ): Promise<Record<string, string | undefined>> {
   switch (kind) {
     case "monitoring":
       return { OPSCREW_GRAFANA_PASSWORD: await monitoringPassword(deps, "grafanaAdminPassword") };
     case "gitea": {
+      const address = { GITEA_ROOT_URL: `https://${plan.gitea?.hostname}/` };
+      if ([...needed].every((key) => key in address)) return address;
       const secrets = await ensureGiteaSecrets(deps, false);
       return {
-        GITEA_ROOT_URL: `https://${plan.gitea?.hostname}/`,
+        ...address,
         GITEA_SECRET_KEY: secrets.secretKey,
         GITEA_ADMIN_PASSWORD: secrets.adminPassword,
       };
@@ -102,20 +105,24 @@ const GIVEN_IN: Readonly<Record<string, string>> = {
 
 /**
  * Every value the rendered add-on stack needs: its variables, and its Swarm secrets, whose names go
- * into the variables the stack file has for them.
+ * into the variables the stack file has for them. Those in `kept` stay as the stack has them, so
+ * none is made or asked for here.
  * @throws OpsCrewError `PHASE_PRECONDITION` when one is missing (B3).
  */
 export async function resolveSwarmAddonValues(
   deps: ValueDeps,
   plan: DeployPlan,
   rendered: Pick<RenderedSwarmAddonStack, "kind" | "envKeys" | "secrets">,
+  kept: readonly string[] = [],
 ): Promise<SwarmAddonValues> {
   const { kind } = rendered;
-  const values = rendered.envKeys.length === 0 ? {} : await valuesOf(deps, plan, kind);
+  const variables = rendered.envKeys.filter((key) => !kept.includes(key));
+  const values = variables.length === 0 ? {} : await valuesOf(deps, plan, kind, new Set(variables));
   const env: Record<string, string> = {};
   const secrets: Record<string, string> = {};
   const missing: string[] = [];
   for (const { key, variable } of rendered.secrets) {
+    if (kept.includes(variable)) continue;
     const value = values[key];
     if (!value) {
       missing.push(key);
@@ -126,7 +133,7 @@ export async function resolveSwarmAddonValues(
     secrets[name] = value;
   }
   const names = new Set(rendered.secrets.map(({ variable }) => variable));
-  for (const key of rendered.envKeys) {
+  for (const key of variables) {
     if (names.has(key)) continue;
     const value = values[key];
     if (value) env[key] = value;

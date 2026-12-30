@@ -219,10 +219,17 @@ export function swarmPortainer(options: SwarmPortainerOptions): SwarmPortainer {
       const knownNames = new Set(running.map((s) => s.Name));
       const extraStacks = [...serviceAddonLabels.keys()].filter((name) => !knownNames.has(name));
       return json(200, [
-        ...running.map(({ Name }) => ({
+        ...running.map(({ Name, Env }) => ({
           ID: sha256Hex(Name).slice(0, 25),
           Spec: {
             Name: `${Name}_app`,
+            TaskTemplate: {
+              ContainerSpec: {
+                Secrets: (Env ?? []).flatMap(({ value }) =>
+                  secrets.has(value) ? [{ SecretName: value }] : [],
+                ),
+              },
+            },
             Labels: {
               [STACK_NAMESPACE_LABEL]: Name,
               ...Object.fromEntries(

@@ -26,7 +26,6 @@ import {
   type HeadscaleSettings,
   MONITORING_GRAFANA_PORT,
 } from "@opscrew/plan-schema";
-import { stringify } from "yaml";
 import { goMemLimit } from "../addons/compose";
 import {
   allowedPathPattern,
@@ -37,9 +36,11 @@ import {
 } from "../addons/proxy";
 import { HEADSCALE_HTTP_PORT, renderHeadscaleAddonConfig } from "../headscale/compose";
 import { IMAGES } from "../pins";
+import { portainerStackName } from "../portainer-target/stack";
 import { composeLiteral, serviceLogging } from "../runtime/services";
 import { BESZEL_PORT, PORTAINER_PORT } from "../tunnel";
 import { planFilePath } from "../workflow/shared";
+import { stampSwarmAddon, swarmAddonSettingsSha256 } from "./addon-owner";
 import {
   BESZEL_AGENT_DIR,
   BESZEL_AGENT_FILES_COMMAND,
@@ -108,15 +109,6 @@ export type SwarmAddonKind = (typeof SWARM_ADDON_KINDS)[number];
 
 /** Prefix for Swarm service labels recording which apps use each shared add-on stack. */
 export const SWARM_ADDON_LABEL_PREFIX = "dev.opscrew.addon.";
-
-/** Header marker proving a Swarm add-on stack was created and is managed by OpsCrew. */
-export const SWARM_ADDON_MANAGED_MARKER = "# OpsCrew-Managed: swarm-addon";
-
-/** Service label proving a Swarm stack belongs to an OpsCrew-managed add-on (L2). */
-export const SWARM_ADDON_STACK_LABEL = "dev.opscrew.addon-stack";
-
-/** Service label recording the content hash of a managed add-on stack so updates apply in place (L3). */
-export const SWARM_ADDON_SPEC_HASH_LABEL = "dev.opscrew.addon-spec-sha256";
 
 /** Add-ons whose global agent or proxy mounts host paths (`/proc`, `/sys`, `/var/run/docker.sock`). */
 export const SWARM_BIND_MOUNT_ADDONS: ReadonlySet<SwarmAddonKind> = new Set([
@@ -234,6 +226,8 @@ export interface RenderedSwarmAddonStack {
   composeSha256: string;
   /** Content hash stamped as `dev.opscrew.addon-spec-sha256` on every add-on service (L3). */
   specSha256: string;
+  /** Hash of the plan's settings of the add-on, stamped with the app's stack as their owner. */
+  settingsSha256: string;
   /** Non-secret config files written beside the stack file when `configs === "file"`. */
   configFiles: { path: string; content: string; sha256: string }[];
   /**
@@ -1008,8 +1002,8 @@ export function renderSwarmAddonStack(
     volumes[PROXY_VOLUME] = {};
   }
 
-  // Compute specSha256 before stamping service labels so updates to pins/memory/configs are detected (L3).
-  const specBasis = stringify(
+  const settingsSha256 = swarmAddonSettingsSha256(plan, kind);
+  const { compose, specSha256 } = stampSwarmAddon(
     {
       version: "3.8",
       services,
@@ -1017,42 +1011,16 @@ export function renderSwarmAddonStack(
       ...(Object.keys(volumes).length > 0 ? { volumes } : {}),
       ...(Object.keys(configsDoc).length > 0 ? { configs: configsDoc } : {}),
       ...(secrets.length > 0 ? { secrets: secretsDoc } : {}),
-      configFiles: configFiles.map(({ path, sha256 }) => ({ path, sha256 })),
     },
-    { lineWidth: 0 },
+    { kind, owner: portainerStackName(plan), settingsSha256 },
   );
-  const specSha256 = sha256Hex(specBasis);
-
-  // Stamp managed marker & spec hash labels on every add-on service (L2, L3).
-  for (const svc of Object.values(services)) {
-    const deploy = (svc.deploy as Record<string, unknown> | undefined) ?? {};
-    deploy.labels = {
-      ...((deploy.labels as Record<string, string> | undefined) ?? {}),
-      [SWARM_ADDON_STACK_LABEL]: kind,
-      [SWARM_ADDON_SPEC_HASH_LABEL]: specSha256,
-    };
-    svc.deploy = deploy;
-  }
-
-  const doc: Record<string, unknown> = {
-    version: "3.8",
-    services,
-    networks,
-    ...(Object.keys(volumes).length > 0 ? { volumes } : {}),
-    ...(Object.keys(configsDoc).length > 0 ? { configs: configsDoc } : {}),
-    ...(secrets.length > 0 ? { secrets: secretsDoc } : {}),
-  };
-  const header = [
-    SWARM_ADDON_MANAGED_MARKER,
-    `# Dedicated Docker Swarm add-on stack: ${stackName} (shared across apps carrying ${swarmAddonLabel(kind)}=true).`,
-  ].join("\n");
-  const compose = `${header}\n${stringify(doc, { lineWidth: 0 })}`;
   return {
     kind,
     stackName,
     compose,
     composeSha256: sha256Hex(compose),
     specSha256,
+    settingsSha256,
     configFiles,
     envKeys: swarmStackEnvKeys(compose),
     secrets,

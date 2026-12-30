@@ -6,10 +6,11 @@
 import {
   PORTAINER_SWARM_ADDON_NAMES,
   type PortainerClient,
-  planSwarmAddonStack,
+  SWARM_ADDON_MANAGED_MARKER,
 } from "@opscrew/connector-portainer";
 import {
   inspectSwarmAddonState,
+  readSwarmAddonStackFile,
   SWARM_ADDON_NAMES,
   type SwarmHostFacts,
   swarmAddonStackName,
@@ -31,8 +32,19 @@ import {
   swarmAddonsOf,
   withSwarmServices,
 } from "../addons/swarm";
+import {
+  isItsSwarmAddon,
+  type SwarmAddonStep,
+  swarmAddonSharing,
+  swarmAddonStep,
+} from "../addons/swarm-share";
 import type { PhaseDeps } from "../context";
-import { foundSwarmAddon, swarmAddonFacts } from "../provision/portainer-flow";
+import {
+  foundSwarmAddon,
+  isItsPortainerSwarmAddon,
+  portainerSwarmAddonStep,
+  swarmAddonFacts,
+} from "../provision/portainer-flow";
 
 /** What differs in one add-on's stack. */
 export interface SwarmAddonDifference {
@@ -48,14 +60,28 @@ const missing = (stack: string): SwarmAddonDifference => ({
   restoredByProvision: true,
 });
 
-const changed = (stack: string, others: readonly string[]): SwarmAddonDifference => ({
-  title: `Add-on stack ${stack} differs from the plan`,
-  detail:
-    others.length === 0
-      ? "Run `opscrew provision` to update it."
-      : `${listText(others)} ${others.length === 1 ? "uses" : "use"} it too, maybe with other settings. \`opscrew provision\` updates it only from the project that made its passwords.`,
-  restoredByProvision: others.length === 0,
-});
+/** One that isn't as this project has it: what provision does to it, or why it leaves it. */
+const changed = (stack: string, { keep, deploy }: SwarmAddonStep): SwarmAddonDifference[] =>
+  deploy === undefined
+    ? keep.reason === undefined
+      ? []
+      : [
+          {
+            title: `Add-on stack ${stack} is not as this project's plan has it`,
+            detail: keep.reason,
+            restoredByProvision: false,
+          },
+        ]
+    : [
+        {
+          title: `Add-on stack ${stack} differs from the plan`,
+          detail: [
+            "Run `opscrew provision` to update it.",
+            ...swarmAddonSharing(deploy).map((line) => `${line}.`),
+          ].join(" "),
+          restoredByProvision: true,
+        },
+      ];
 
 const leftOver = (stack: string): SwarmAddonDifference => ({
   title: `Add-on stack ${stack} is still on the Swarm after it was turned off`,
@@ -94,14 +120,16 @@ export async function ownSwarmAddonDifferences(
   const there = (addon: SwarmAddonKind) =>
     facts.stacks.some(({ name }) => name === swarmAddonStackName(addon));
   if (enabled.length === 0 && !SWARM_ADDON_NAMES.some(there)) return [];
-  const { users, managedStacks } = await inspectSwarmAddonState(remote);
+  const { users, managedStacks, usedSecrets } = await inspectSwarmAddonState(remote);
   const own = swarmStackName(plan.app.name);
   const found: SwarmAddonDifference[] = [];
   for (const addon of SWARM_ADDON_NAMES) {
     const stack = swarmAddonStackName(addon);
     const live = managedStacks[stack];
+    const apps = { own, users: users[addon] ?? [] };
     if (!enabled.includes(addon)) {
-      if (there(addon) && live?.addon === addon && users[addon]?.join() === own) {
+      const shared = apps.users.some((user) => user !== own);
+      if (there(addon) && live?.addon === addon && !shared && isItsSwarmAddon(live, apps)) {
         found.push(leftOver(stack));
       }
     } else if (!there(addon)) {
@@ -109,15 +137,10 @@ export async function ownSwarmAddonDifferences(
     } else if (live?.addon !== addon) {
       found.push(foreign(stack));
     } else {
-      const { specSha256 } = renderSwarmAddonStack(plan, addon, { dataNodeId, configs: "file" });
-      if (live.specSha256 !== specSha256) {
-        found.push(
-          changed(
-            stack,
-            (users[addon] ?? []).filter((user) => user !== own),
-          ),
-        );
-      }
+      const rendered = renderSwarmAddonStack(plan, addon, { dataNodeId, configs: "file" });
+      const compose = await readSwarmAddonStackFile(remote, addon);
+      const secrets = usedSecrets[stack] ?? [];
+      found.push(...changed(stack, swarmAddonStep(rendered, { ...live, compose, secrets }, apps)));
     }
   }
   return [...found, ...down(withSwarmServices(swarmAddonsOf(deps, plan), facts.services))];
@@ -128,11 +151,11 @@ export async function portainerSwarmAddonDifferences(
   deps: PhaseDeps,
   plan: DeployPlan,
   client: PortainerClient,
-  at: { environmentId: number; swarmId: string; dataNodeId: string },
+  at: { environmentId: number; dataNodeId: string },
   services: SwarmReadServices,
 ): Promise<SwarmAddonDifference[]> {
   const enabled = enabledSwarmAddons(plan);
-  const { environmentId, swarmId, dataNodeId } = at;
+  const { environmentId, dataNodeId } = at;
   const facts = await swarmAddonFacts(client, plan, environmentId);
   const found: SwarmAddonDifference[] = [];
   for (const addon of PORTAINER_SWARM_ADDON_NAMES) {
@@ -143,24 +166,22 @@ export async function portainerSwarmAddonDifferences(
       if (on) found.push(missing(stack));
       continue;
     }
-    const others = facts.otherUsers.get(addon) ?? [];
-    const { changes } = planSwarmAddonStack(await foundSwarmAddon(client, facts, addon), {
-      app: plan.app.name,
-      addon,
-      environmentId,
-      swarmId,
-      ...(on
-        ? {
-            action: "install",
-            compose: renderSwarmAddonStack(plan, addon, { dataNodeId, configs: "inline" }).compose,
-          }
-        : { action: "remove" }),
-    });
-    if (changes.some(({ state }) => state === "blocked")) {
-      if (on) found.push(foreign(stack));
-    } else if (changes.some(({ state }) => state === "change")) {
-      found.push(on ? changed(stack, others) : leftOver(stack));
+    if (!on) {
+      const shared = (facts.otherUsers.get(addon) ?? []).length > 0;
+      if (!shared && (await isItsPortainerSwarmAddon(client, plan, facts, addon))) {
+        found.push(leftOver(stack));
+      }
+      continue;
     }
+    const { existingCompose } = await foundSwarmAddon(client, facts, addon);
+    found.push(
+      ...(existingCompose?.includes(SWARM_ADDON_MANAGED_MARKER) === true
+        ? changed(
+            stack,
+            portainerSwarmAddonStep(existingCompose, { plan, addon, dataNodeId, facts }),
+          )
+        : [foreign(stack)]),
+    );
   }
   if (enabled.length === 0) return found;
   return [...found, ...down(await readSwarmAddons(deps, plan, { services }))];

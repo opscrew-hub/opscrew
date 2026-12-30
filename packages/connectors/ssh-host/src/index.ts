@@ -1024,6 +1024,7 @@ export {
   planSwarmAddonRemove,
   planSwarmDeploy,
   planSwarmRemove,
+  readSwarmAddonStackFile,
   readSwarmServiceLogs,
   releaseSwarmApp,
   requireSwarmTurn,

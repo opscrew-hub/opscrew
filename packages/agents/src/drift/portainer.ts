@@ -816,7 +816,7 @@ export async function portainerDrift(
         deps,
         current,
         portainerClientFor(deps, { connection, token, client: services.portainer?.client }),
-        { environmentId: target.environmentId, swarmId, dataNodeId: swarmPinNodeId },
+        { environmentId: target.environmentId, dataNodeId: swarmPinNodeId },
         services,
       );
       differences.push(

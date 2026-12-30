@@ -1,3 +1,19 @@
+export {
+  keptSwarmAddonVariables,
+  SWARM_ADDON_MANAGED_MARKER,
+  SWARM_ADDON_OWNER_LABEL,
+  SWARM_ADDON_SETTINGS_LABEL,
+  SWARM_ADDON_SPEC_HASH_LABEL,
+  SWARM_ADDON_STACK_LABEL,
+  type SwarmAddonChange,
+  type SwarmAddonRecord,
+  swarmAddonChange,
+  swarmAddonChangeNotes,
+  swarmAddonLeftText,
+  swarmAddonRecordIn,
+  swarmAddonUnusedText,
+  swarmAddonVariableSources,
+} from "./addon-owner";
 export { swarmPrivateServices } from "./addon-parts";
 export {
   enabledSwarmAddons,
@@ -10,9 +26,6 @@ export {
   renderSwarmAddonStack,
   SWARM_ADDON_KINDS,
   SWARM_ADDON_LABEL_PREFIX,
-  SWARM_ADDON_MANAGED_MARKER,
-  SWARM_ADDON_SPEC_HASH_LABEL,
-  SWARM_ADDON_STACK_LABEL,
   SWARM_BIND_MOUNT_ADDONS,
   SWARM_GITEA_HTTP_PORT,
   type SwarmAddonKind,

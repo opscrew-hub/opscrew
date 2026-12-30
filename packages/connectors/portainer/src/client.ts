@@ -118,6 +118,8 @@ export interface SwarmServiceSummary {
   publishedPortSpecs?: { port: number; protocol: "tcp" | "udp" }[];
   /** The names of the Swarm configs its current spec uses (a failed update rolls back to them). */
   configs: string[];
+  /** The names of the Swarm secrets its current spec uses, when it uses any. */
+  secrets?: string[];
   /** Add-on names declared via `dev.opscrew.addon.<addon>` labels on this service (FR-11318). */
   addonLabels?: string[];
 }
@@ -428,11 +430,14 @@ export interface PortainerClient {
     swarmId: string,
     input: StringStackInput,
   ): Promise<StackDetails>;
-  /** `PUT /api/stacks/{id}?endpointId=N` with the full `Env` (asynchronous). */
+  /**
+   * `PUT /api/stacks/{id}?endpointId=N` with the full `Env` (asynchronous). `keepEnv` names the
+   * variables that keep the value the stack has: read again here, they never leave the client.
+   */
   updateStringStack(
     stackId: number,
     environmentId: number,
-    input: Omit<StringStackInput, "name"> & { prune?: boolean },
+    input: Omit<StringStackInput, "name"> & { prune?: boolean; keepEnv?: readonly string[] },
   ): Promise<StackDetails>;
   /** `POST /api/stacks/{id}/start?endpointId=N`: starts a stopped stack again. */
   startStack(stackId: number, environmentId: number): Promise<StackDetails>;
@@ -778,6 +783,9 @@ export function portainerClient(
         const configs = (svc.Spec?.TaskTemplate?.ContainerSpec?.Configs ?? []).flatMap((config) =>
           config.ConfigName === undefined ? [] : [config.ConfigName],
         );
+        const secrets = (svc.Spec?.TaskTemplate?.ContainerSpec?.Secrets ?? []).flatMap((secret) =>
+          secret.SecretName === undefined ? [] : [secret.SecretName],
+        );
         const addonLabels = Object.keys(svc.Spec?.Labels ?? {})
           .filter((key) => key.startsWith("dev.opscrew.addon."))
           .map((key) => key.slice("dev.opscrew.addon.".length))
@@ -793,6 +801,7 @@ export function portainerClient(
           publishedPorts: [...ports].sort((a, b) => a - b),
           ...(sortedSpecs.length > 0 ? { publishedPortSpecs: sortedSpecs } : {}),
           configs: [...new Set(configs)].sort(),
+          ...(secrets.length > 0 ? { secrets: [...new Set(secrets)].sort() } : {}),
           ...(addonLabels.length > 0 ? { addonLabels } : {}),
         };
       });
@@ -1322,13 +1331,36 @@ export function portainerClient(
         `create the Swarm stack ${input.name}`,
       );
     },
-    updateStringStack(stackId, environmentId, input) {
+    async updateStringStack(stackId, environmentId, input) {
+      const keep = input.keepEnv ?? [];
+      const kept =
+        keep.length === 0
+          ? []
+          : ((
+              await get(
+                `/api/stacks/${id(stackId)}`,
+                rawStackSchema,
+                "read the stack",
+                STACK_ACCESS,
+              )
+            ).Env ?? []);
+      const keptEnv = keep.map((name) => {
+        const value = kept.find((entry) => entry.name === name)?.value;
+        if (typeof value !== "string" || value === "") {
+          throw new OpsCrewError(
+            "PHASE_PRECONDITION",
+            `The stack in Portainer has no value for ${name} any more, so nothing was deployed.`,
+          );
+        }
+        redactor.addLiteral(value, name);
+        return { name, value };
+      });
       return stackBody(
         "PUT",
         `/api/stacks/${id(stackId)}?endpointId=${id(environmentId)}`,
         {
           StackFileContent: input.compose,
-          Env: input.env.map(pair),
+          Env: [...input.env, ...keptEnv].map(pair),
           Prune: input.prune === true,
           PullImage: false,
         },
@@ -1595,6 +1627,10 @@ const swarmServiceSchema = z.object({
             .object({
               Configs: z
                 .array(z.object({ ConfigName: z.string().optional() }))
+                .nullable()
+                .optional(),
+              Secrets: z
+                .array(z.object({ SecretName: z.string().optional() }))
                 .nullable()
                 .optional(),
             })

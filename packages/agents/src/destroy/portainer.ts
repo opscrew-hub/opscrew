@@ -8,7 +8,6 @@ import {
   PORTAINER_SWARM_ADDON_NAMES,
   type PortainerClient,
   planStackTeardown,
-  planSwarmAddonStack,
   planSwarmScalerStack,
   planSwarmScheduleStack,
   type StackPlan,
@@ -19,6 +18,7 @@ import {
 } from "@opscrew/connector-portainer";
 import type { ApprovalRecord, PhaseName, ResourceChange } from "@opscrew/contracts";
 import {
+  errorText,
   isUserFacingError,
   listText,
   OpsCrewError,
@@ -33,6 +33,7 @@ import {
   portainerVersionVolume,
 } from "@opscrew/iac-templates";
 import type { DeployPlan } from "@opscrew/plan-schema";
+import { swarmSecretsLeftText } from "../addons/swarm-share";
 import { planUptimeTeardown } from "../check/uptime";
 import type { PhaseDeps } from "../context";
 import { portainerNotes } from "../design/portainer";
@@ -48,7 +49,13 @@ import {
   setPortainerOrigin,
   stackPlanFile,
 } from "../provision/portainer";
-import { swarmAddonDetails } from "../provision/portainer-flow";
+import {
+  isItsPortainerSwarmAddon,
+  type SwarmAddonFacts,
+  swarmAddonDetails,
+  swarmAddonFacts,
+  swarmAddonRemoval,
+} from "../provision/portainer-flow";
 import { recordConnection } from "../provision/stack-plan";
 import {
   adapterBlocked,
@@ -421,6 +428,85 @@ function remainingInPortainer(input: {
 }
 
 /**
+ * Removes the add-ons' stacks that were this app's alone (T11313, FR-11318), each after its own
+ * approval: those a service of the app used, as `services` said before its stack went, or its
+ * project owns, once no other app's service uses them. When Portainer doesn't answer, nobody knows
+ * who uses them, and they stay.
+ */
+export async function removeSwarmAddons(
+  deps: PhaseDeps,
+  client: PortainerClient,
+  plan: DeployPlan,
+  at: {
+    environmentId: number;
+    swarmId: string;
+    services: Awaited<ReturnType<PortainerClient["listSwarmServices"]>>;
+  },
+): Promise<void> {
+  const { environmentId, swarmId } = at;
+  const own = portainerStackName(plan);
+  let facts: SwarmAddonFacts;
+  const its: (typeof PORTAINER_SWARM_ADDON_NAMES)[number][] = [];
+  try {
+    facts = {
+      ...(await swarmAddonFacts(client, plan, environmentId)),
+      ownUse: new Set(
+        PORTAINER_SWARM_ADDON_NAMES.filter((addon) =>
+          at.services.some(
+            ({ stack, addonLabels }) => stack === own && addonLabels?.includes(addon),
+          ),
+        ),
+      ),
+    };
+    for (const addon of PORTAINER_SWARM_ADDON_NAMES) {
+      if (await isItsPortainerSwarmAddon(client, plan, facts, addon)) its.push(addon);
+    }
+  } catch (error) {
+    deps.reporter.warn(
+      `OpsCrew could not read which apps use the add-ons on your Swarm, so it leaves their stacks: ${errorText(error)}. Run \`opscrew destroy\` again to remove those that only this app used.`,
+    );
+    return;
+  }
+  for (const addon of its) {
+    const stack = swarmAddonStackName(addon);
+    const others = facts.otherUsers.get(addon) ?? [];
+    if (others.length > 0) {
+      deps.reporter.info(
+        `Keeping Swarm add-on stack "${stack}" in Portainer because ${others.join(", ")} still uses it.`,
+      );
+      continue;
+    }
+    const removal = await swarmAddonRemoval(client, { plan, addon, environmentId, swarmId, facts });
+    if (!removal.changes.some((change) => change.state === "change")) continue;
+    const planHash = stackPlanHash(removal);
+    const { approved } = await deps.approvals.request({
+      kind: "stack-apply",
+      planHash,
+      title: `Remove unused Swarm add-on stack "${stack}" from Portainer`,
+      details: swarmAddonDetails(removal),
+      allowDestroy: true,
+      confirmPhrase: stack,
+    });
+    if (!approved) {
+      deps.reporter.warn(`The removal of "${stack}" was not approved, so it stays in Portainer.`);
+      continue;
+    }
+    const { leftSecrets = [] } = await applySwarmAddonStack(client, removal, {
+      approvedHash: planHash,
+      allowDestroy: true,
+    });
+    await deps.audit.append({
+      kind: "provider-call",
+      actor: "opscrew",
+      action: `remove static Swarm add-on stack ${stack} (${planHash.slice(0, 12)})`,
+      target: "portainer",
+      decision: "allow",
+    });
+    if (leftSecrets.length > 0) deps.reporter.warn(swarmSecretsLeftText(stack, leftSecrets));
+  }
+}
+
+/**
  * `opscrew destroy` for the user's Portainer (FR-1014). It never touches Portainer itself, its
  * settings or anything OpsCrew's record does not list. In order, each step only after the one
  * before succeeded: preconditions (the record of what OpsCrew created; the state when the plan has
@@ -767,74 +853,12 @@ export async function destroyPortainer(
           });
         }
       }
-      // T11313 (FR-11318): remove OpsCrew-managed Swarm add-on stacks (`opscrew-<addon>`) ONLY
-      // when no other app stack on this Swarm still labels `dev.opscrew.addon.<addon>`.
-      const presentAddons = PORTAINER_SWARM_ADDON_NAMES.filter((addon) =>
-        allStacks.some((s) => s.name.toLowerCase() === swarmAddonStackName(addon)),
-      );
-      if (presentAddons.length > 0) {
-        const ownStackName = portainerStackName(plan);
-        const services = await client.listSwarmServices(pt.environmentId).catch(() => []);
-        const addonSecrets = await client
-          .listSwarmAddonSecrets(pt.environmentId)
-          .catch((error: unknown) => {
-            deps.reporter.warn(
-              `OpsCrew could not read the add-ons' Swarm secrets, so it leaves them: ${error instanceof Error ? error.message : String(error)}`,
-            );
-            return [];
-          });
-        for (const addon of presentAddons) {
-          const addonStack = swarmAddonStackName(addon);
-          const existingAddon = allStacks.find((s) => s.name.toLowerCase() === addonStack);
-          if (existingAddon === undefined || existingAddon.gitConfig !== undefined) continue;
-          const otherUsers: string[] = [
-            ...new Set(
-              services.flatMap((svc) =>
-                svc.stack !== undefined &&
-                svc.stack !== ownStackName &&
-                svc.addonLabels?.includes(addon) === true
-                  ? [svc.stack]
-                  : [],
-              ),
-            ),
-          ].sort();
-          const existingCompose = await client.getStackFile(existingAddon.id).catch(() => "");
-          const secretNames = addonSecrets.flatMap((s) => (s.addon === addon ? [s.name] : []));
-          const removeAddon = planSwarmAddonStack(
-            { stacks: allStacks, existingCompose, usedByOtherStacks: otherUsers, secretNames },
-            {
-              app: plan.app.name,
-              addon,
-              environmentId: pt.environmentId,
-              swarmId: facts.environment?.swarm?.id ?? "swarm",
-              action: "remove",
-            },
-          );
-          if (otherUsers.length > 0) {
-            deps.reporter.info(
-              `Keeping Swarm add-on stack "${addonStack}" in Portainer because ${otherUsers.join(", ")} still uses it.`,
-            );
-            continue;
-          }
-          if (removeAddon.changes.some((c) => c.state === "change")) {
-            const addonHash = stackPlanHash(removeAddon);
-            const addonApproval = await deps.approvals.request({
-              kind: "stack-apply",
-              planHash: addonHash,
-              title: `Remove unused Swarm add-on stack "${addonStack}" from Portainer`,
-              details: swarmAddonDetails(removeAddon),
-              allowDestroy: true,
-              confirmPhrase: addonStack,
-            });
-            if (addonApproval.approved) {
-              await applySwarmAddonStack(client, removeAddon, {
-                approvedHash: addonHash,
-                allowDestroy: true,
-              });
-            }
-          }
-        }
-      }
+      await removeSwarmAddons(deps, client, plan, {
+        environmentId: pt.environmentId,
+        swarmId: facts.environment?.swarm?.id ?? "swarm",
+        // Read before the app's stack went, with the labels on its services.
+        services: facts.swarmServices ?? [],
+      });
     }
     if (connection.created.stacks.length === 0) await forgetLocalStackFiles(deps);
     // The Swarm node the data was pinned to means nothing once the data is gone: a later

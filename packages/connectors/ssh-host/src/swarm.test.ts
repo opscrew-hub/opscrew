@@ -2036,6 +2036,7 @@ describe("Own Swarm shared add-on stacks (Feature 113, T11313, FR-11318)", () =>
     expect(await applySwarmAddonPlan(reuseRemote.remote, reusePlan)).toEqual({
       action: "reuse",
       stackName: "opscrew-beszel",
+      leftSecrets: [],
     });
     expect(reuseRemote.calls).toEqual([]);
 
@@ -2054,6 +2055,7 @@ describe("Own Swarm shared add-on stacks (Feature 113, T11313, FR-11318)", () =>
     expect(await applySwarmAddonPlan(keepRemote.remote, keepPlan)).toEqual({
       action: "keep",
       stackName: "opscrew-beszel",
+      leftSecrets: [],
     });
     expect(keepRemote.calls).toEqual([]);
 
@@ -2078,7 +2080,7 @@ describe("Own Swarm shared add-on stacks (Feature 113, T11313, FR-11318)", () =>
         allowDestroy: true,
         confirmStackName: "opscrew-beszel",
       }),
-    ).toEqual({ action: "remove", stackName: "opscrew-beszel" });
+    ).toEqual({ action: "remove", stackName: "opscrew-beszel", leftSecrets: [] });
     expect(rmRemote.calls.some((c) => c.command.includes("docker stack rm"))).toBe(true);
   });
 
@@ -2179,11 +2181,20 @@ describe("Own Swarm shared add-on stacks (Feature 113, T11313, FR-11318)", () =>
         exitCode: 0,
         stdout: [
           `opscrew-beszel dev.opscrew.addon-stack=beszel dev.opscrew.addon-spec-sha256=${"a".repeat(64)}`,
+          `opscrew-beszel dev.opscrew.addon-owner=opscrew-shop dev.opscrew.addon-settings-sha256=${"c".repeat(64)} @uses=${old}`,
           `@secret beszel ${old}`,
         ].join("\n"),
       })).remote,
     );
     expect(state.secrets).toEqual({ beszel: [old] });
+    expect(state.usedSecrets).toEqual({ "opscrew-beszel": [old] });
+    expect(state.managedStacks["opscrew-beszel"]).toEqual({
+      addon: "beszel",
+      specSha256: "a".repeat(64),
+      owner: "opscrew-shop",
+      settingsSha256: "c".repeat(64),
+    });
+    expect(state.users).toEqual({});
     const input = {
       addon: "beszel" as const,
       dataNodeId: NODE_ID,
@@ -2201,19 +2212,10 @@ describe("Own Swarm shared add-on stacks (Feature 113, T11313, FR-11318)", () =>
       secretNames: [name],
       oldSecretNames: [old],
     });
-    // Another app uses it with secrets this project doesn't have: they stay.
-    expect(planSwarmAddonDeploy(running, { ...input, otherUsers: ["opscrew-blog"] }).action).toBe(
-      "reuse",
-    );
-    expect(
-      planSwarmAddonDeploy(running, {
-        ...input,
-        otherUsers: ["opscrew-blog"],
-        liveSecretNames: [name],
-      }).action,
-    ).toBe("deploy");
-
-    const { remote, calls } = fakeRemote(() => ({ exitCode: 0, stdout: "" }));
+    const { remote, calls } = fakeRemote((command) => ({
+      exitCode: 0,
+      stdout: command.includes("docker stack deploy") ? `@left ${old}\n` : "",
+    }));
     const given = {
       approvedHash: swarmAddonPlanHash(plan),
       stackContent: ADDON_YAML,
@@ -2225,7 +2227,12 @@ describe("Own Swarm shared add-on stacks (Feature 113, T11313, FR-11318)", () =>
       });
     }
     expect(calls).toEqual([]);
-    await applySwarmAddonPlan(remote, plan, { ...given, secrets: { [name]: value } });
+    const applied = await applySwarmAddonPlan(remote, plan, {
+      ...given,
+      secrets: { [name]: value },
+    });
+    // One that a service still uses is said, not dropped.
+    expect(applied.leftSecrets).toEqual([old]);
     const at = (what: string) => calls.findIndex(({ command }) => command.includes(what));
     expect(at("docker secret create")).toBeGreaterThanOrEqual(0);
     expect(at("docker secret create")).toBeLessThan(at("docker stack deploy"));
@@ -2245,5 +2252,58 @@ describe("Own Swarm shared add-on stacks (Feature 113, T11313, FR-11318)", () =>
       liveSecretNames: [name],
     });
     expect(remove).toMatchObject({ action: "remove", secretNames: [name] });
+  });
+
+  it("binds the apps that share the stack and what stays to the plan's hash, and leaves one it must", async () => {
+    const kept = "opscrew-gitea-admin-password-0123456789ab";
+    const running = parseSwarmInspectOutput(
+      inspectOutput({ swarm: MANAGER, stacks: [{ Name: "opscrew-gitea", Services: "3" }] }),
+    );
+    const input = {
+      addon: "gitea" as const,
+      dataNodeId: NODE_ID,
+      stackContent: ADDON_YAML,
+      envKeys: ["GITEA_ADMIN_PASSWORD_SECRET", "GITEA_ROOT_URL", "GITEA_SECRET_KEY"],
+      specSha256: "b".repeat(64),
+      managedStacks: { "opscrew-gitea": { addon: "gitea", specSha256: "a".repeat(64) } },
+      liveSecretNames: [kept],
+      keptSecretNames: [kept],
+      keptValues: [
+        { key: "GITEA_SECRET_KEY", service: "gitea", name: "GITEA__security__SECRET_KEY" },
+      ],
+      notes: ["Set up by opscrew-blog"],
+    };
+    const plan = planSwarmAddonDeploy(running, { ...input, usedBy: ["opscrew-docs"] });
+    expect(plan).toMatchObject({
+      keptSecretNames: [kept],
+      keptValues: input.keptValues,
+      usedBy: ["opscrew-docs"],
+      notes: input.notes,
+    });
+    expect(plan).not.toHaveProperty("oldSecretNames");
+    expect(swarmAddonPlanHash(plan)).not.toBe(
+      swarmAddonPlanHash(planSwarmAddonDeploy(running, { ...input, usedBy: [] })),
+    );
+    expect(planSwarmAddonDeploy(running, { ...input, keep: { reason: "Another's." } })).toEqual(
+      expect.objectContaining({ action: "reuse", reason: "Another's." }),
+    );
+
+    // What stays is read on the manager: this computer neither needs nor sends it.
+    const { remote, calls } = fakeRemote(() => ({ exitCode: 0, stdout: "" }));
+    await applySwarmAddonPlan(remote, plan, {
+      approvedHash: swarmAddonPlanHash(plan),
+      stackContent: ADDON_YAML,
+      env: { GITEA_ADMIN_PASSWORD_SECRET: kept, GITEA_ROOT_URL: "https://git.example.com/" },
+    });
+    const deploy = calls.find(({ command }) => command.includes("docker stack deploy"));
+    expect(deploy?.command).toContain("GITEA_SECRET_KEY/gitea/GITEA__security__SECRET_KEY");
+    expect(deploy?.input).not.toContain("GITEA_SECRET_KEY");
+    expect(deploy?.input).toContain("GITEA_ROOT_URL\t");
+  });
+
+  it("stops when a service can't be read, instead of taking it for unused", async () => {
+    const { remote, calls } = fakeRemote(() => ({ exitCode: 1, stdout: "" }));
+    await expect(inspectSwarmAddonState(remote)).rejects.toMatchObject({ code: "COMMAND_FAILED" });
+    expect(calls[0]?.command).not.toContain("|| true");
   });
 });

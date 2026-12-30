@@ -6,6 +6,11 @@ import { testContext } from "../__fixtures__/plans";
 import { withServices } from "../catalog/__fixtures__/plans";
 import { IMAGES } from "../pins";
 import { portainerTestPlan } from "../portainer-target/__fixtures__/plans";
+import {
+  SWARM_ADDON_MANAGED_MARKER,
+  SWARM_ADDON_SPEC_HASH_LABEL,
+  SWARM_ADDON_STACK_LABEL,
+} from "./addon-owner";
 import { swarmPrivateServices } from "./addon-parts";
 import {
   enabledSwarmAddons,
@@ -14,9 +19,6 @@ import {
   portainerSwarmPortainerAddonRefusal,
   renderSwarmAddonStack,
   SWARM_ADDON_KINDS,
-  SWARM_ADDON_MANAGED_MARKER,
-  SWARM_ADDON_SPEC_HASH_LABEL,
-  SWARM_ADDON_STACK_LABEL,
   SWARM_GITEA_HTTP_PORT,
   type SwarmAddonKind,
   swarmAddonLabel,
