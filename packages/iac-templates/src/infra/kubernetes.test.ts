@@ -65,7 +65,8 @@ describe("the Cloudflare root of an app in a Kubernetes cluster", () => {
   });
 
   it("creates the tunnel to the app's Service, its token only a sensitive output", () => {
-    const plan = clusterPlan({ tunnel: "cloudflare" }, { proxied: true });
+    // Cloudflare's certificate has www only for the zone's own name.
+    const plan = clusterPlan({ tunnel: "cloudflare" }, { proxied: true, domain: "example.com" });
     expect(kubernetesCloudflare(plan)).toBe("tunnel");
     const files = renderInfra(plan, ctx);
     const text = (name: string) =>
