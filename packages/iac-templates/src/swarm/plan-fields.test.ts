@@ -210,6 +210,21 @@ const EXPLAINED = [
   "companions[].dependsOn",
 ];
 
+/** Add-ons a Swarm runs, as its plan holds them. */
+const GITEA = {
+  enabled: true,
+  version: "28.4.0",
+  hostname: "git.example.com",
+  adminEmail: "admin@example.com",
+  appIntegration: { enabled: false },
+};
+const MONITORING = {
+  enabled: true,
+  where: { kind: "app" },
+  versions: { prometheus: "3.15.1", loki: "3.7.9", grafana: "13.3.0", alloy: "1.21.3" },
+  retention: { metricsMaxGb: 5 },
+};
+
 /** What a design or a command wrote down, which changes nothing that runs. */
 const RECORDS = [
   "schemaVersion",
@@ -487,21 +502,71 @@ describe("the fields of a plan on a Docker Swarm (#670)", () => {
 
   it("allows Swarm add-ons on both targets except portainer add-on on Portainer Swarm (T11313)", () => {
     const sharedAddons: Record<string, unknown>[] = [
-      { gitea: { enabled: true } },
-      { headscale: { enabled: true } },
-      { observability: { beszel: { enabled: true } } },
-      { observability: { grafanaCloud: { enabled: true } } },
-      { observability: { monitoring: { enabled: true } } },
+      { gitea: GITEA },
+      { headscale: { enabled: true, version: "0.29.8", hostname: "mesh.example.com" } },
+      { observability: { beszel: { enabled: true, version: "0.21.1" } } },
+      {
+        observability: {
+          grafanaCloud: {
+            enabled: true,
+            version: "1.21.3",
+            metrics: { url: "https://prom.example.com/api/prom/push", user: "123" },
+            logs: { url: "https://logs.example.com/loki/api/v1/push", user: "456" },
+          },
+        },
+      },
+      { observability: { monitoring: MONITORING } },
     ];
+    // Each as the plan's own schema takes it (FR-11318): on both targets, never a hand-made object.
     for (const more of sharedAddons) {
-      expect(refusal({ ...own(), ...more } as DeployPlan)).toBe("");
-      expect(refusal({ ...portainer(), ...more } as DeployPlan)).toBe("");
+      for (const plan of [own(), portainer()]) {
+        expect(refusal(DeployPlanSchema.parse({ ...plan, ...more })), JSON.stringify(more)).toBe(
+          "",
+        );
+      }
     }
     // Portainer add-on is allowed on Own Swarm, refused on Portainer Swarm.
     expect(refusal({ ...own(), portainer: { enabled: true } } as DeployPlan)).toBe("");
     expect(refusal({ ...portainer(), portainer: { enabled: true } } as DeployPlan)).toMatch(
       /Portainer add-on \(portainer\) on a Portainer target/,
     );
+  });
+
+  it("refuses each setting of an add-on that its stack on a Swarm has nothing for (FR-11318)", () => {
+    const subdomain = {
+      access: "subdomain",
+      hostname: "status.example.com",
+      allowedEmails: ["ops@example.com"],
+    };
+    const cases: [Record<string, unknown>, RegExp][] = [
+      [
+        { observability: { beszel: { enabled: true, version: "0.21.1", ...subdomain } } },
+        /observability\.beszel\.access: "subdomain"[\s\S]*SSH tunnel/,
+      ],
+      [
+        { portainer: { enabled: true, version: "2.45.2", ...subdomain } },
+        /portainer\.access: "subdomain"[\s\S]*SSH tunnel/,
+      ],
+      [
+        {
+          observability: {
+            monitoring: {
+              ...MONITORING,
+              where: { kind: "shared", owner: { plan: "opscrew/plan.yaml", server: "monitoring" } },
+            },
+          },
+        },
+        /observability\.monitoring\.where\.kind: "shared"/,
+      ],
+      [{ gitea: { ...GITEA, database: "postgres" } }, /gitea\.database: "postgres"/],
+      [
+        { gitea: { ...GITEA, appIntegration: { enabled: true } } },
+        /gitea\.appIntegration\.enabled: true/,
+      ],
+    ];
+    for (const [more, said] of cases) {
+      expect(refusal({ ...own(), ...more } as DeployPlan), JSON.stringify(more)).toMatch(said);
+    }
   });
 
   it("allows scaling.swarmAutoscale on Own Swarm and Portainer Swarm while refusing non-Swarm scaling fields (T11324)", () => {

@@ -1,3 +1,4 @@
+export { swarmPrivateServices } from "./addon-parts";
 export {
   enabledSwarmAddons,
   PORTAINER_SWARM_PROXY_PATTERN,
@@ -15,9 +16,11 @@ export {
   SWARM_BIND_MOUNT_ADDONS,
   SWARM_GITEA_HTTP_PORT,
   type SwarmAddonKind,
+  type SwarmAddonSecret,
   swarmAddonAppLabels,
   swarmAddonLabel,
   swarmAddonProxyPattern,
+  swarmAddonSecretName,
   swarmAddonStackName,
 } from "./addons";
 export {
