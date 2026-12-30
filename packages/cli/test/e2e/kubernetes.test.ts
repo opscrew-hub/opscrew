@@ -240,7 +240,7 @@ describe.skipIf(SKIP !== undefined)("an app in a real Kubernetes cluster", () =>
   /** Plans, reads the hash the plan asks to approve, and applies exactly that. */
   async function approved(args: string[], at?: TempProject): Promise<string> {
     const planned = await opscrew([...args, "--plan-only"], { at });
-    const hash = /--approve ([0-9a-f]{64})/.exec(planned)?.[1];
+    const hash = /(?:--approve|Plan hash:) ([0-9a-f]{64})/.exec(planned)?.[1];
     if (hash === undefined) throw new Error(`No hash in:\n${tail(planned)}`);
     return opscrew([...args, "--approve", hash], { at });
   }
