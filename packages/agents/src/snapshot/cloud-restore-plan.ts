@@ -88,13 +88,16 @@ function wayBackLine(
   facts: ManagedCloudDatabaseFacts,
   flags: string,
 ): string {
-  const kept = plural(facts.keepsDays, "day");
+  const kept = plural(facts.restoreWindowDays ?? facts.keepsDays, "day");
   const cloud = managedCloudName(provider);
   const { takesNone, wayBackKept } = cloudFacts(provider);
   if (takesNone(facts.size)) {
     return `${cloud} takes no snapshot by hand of a server of this size (${facts.size}). The way back is its point in time right before the change, which OpsCrew names then: \`opscrew restore <that time>${flags}\` brings it back. ${cloud} keeps it for ${kept}, at no extra price.`;
   }
   const first = `Before anything is changed, ${cloud} takes a snapshot of the database as it is then, and OpsCrew waits until it is done and names it: \`opscrew restore <its id>${flags}\` brings that back.`;
+  if (facts.snapshotKeepsDays !== undefined) {
+    return `${first} It is deleted by itself after ${plural(facts.snapshotKeepsDays, "day")}, or when you delete it with \`opscrew snapshot delete <its id>${flags}\`, and is charged by the GB as backup storage, for which OpsCrew has no price.`;
+  }
   const until = `It is kept until you delete it with \`opscrew snapshot delete <its id>${flags}\``;
   return `${first} ${wayBackKept(kept, until)}`;
 }
@@ -159,6 +162,8 @@ export interface RestorePlanFacts {
   /** The throwaway server's name, and whether the one an earlier run made is used. */
   readonly copyId: string;
   readonly reused: boolean;
+  /** The temporary login that loads the data, in words, where the copy has no users of its own. */
+  readonly login: string | undefined;
   /** The servers that go first. */
   readonly leftovers: readonly ManagedCloudDatabaseCopy[];
   /** Whether one of them is this snapshot's, from a run this computer has no record of. */
@@ -251,7 +256,7 @@ export function olderText(
   const what = `Earlier restores took ${older.length === 1 ? "a snapshot" : "snapshots"} first that ${older.length === 1 ? "is" : "are"} still there: ${listText([...shown, ...more])}.`;
   return cloudFacts(provider).expiresSnapshots
     ? `${what} ${managedCloudName(provider)} deletes ${older.length === 1 ? "it" : "each"} by itself, as its daily ones.`
-    : `${what} ${older.length === 1 ? "It costs" : "They cost"} money until you delete ${older.length === 1 ? "it" : "them"}: \`opscrew snapshot delete <its id>${flags}\`.`;
+    : `${what} ${older.length === 1 ? "It costs" : "They cost"} money until you delete ${older.length === 1 ? "it" : "them"}${older.every(({ expiresAt }) => expiresAt !== undefined) ? `, or ${older.length === 1 ? "it ends" : "each ends"} by itself` : ""}: \`opscrew snapshot delete <its id>${flags}\`.`;
 }
 
 /** That the snapshot `id`, which a restore that didn't happen took first, is still there. */
@@ -312,7 +317,12 @@ export function restoreLines(o: RestorePlanFacts): string[] {
       ? [
           o.reused
             ? `It copies the data from the throwaway database server ${o.copyId}, which an earlier run made, and deletes that server at the end.${o.kind === "postgres" ? ` What runs by itself in the database (jobs of pg_cron, a subscription) has gone on in it since. To have it made anew instead, delete it in ${managedCloudName(provider)}'s console and run this command again.` : ""} Price: ${priceText(provider, facts)}`
-            : `It makes the throwaway database server ${o.copyId} from ${o.point ? "that time" : "the snapshot"}, as large as the app's own, copies the data from it and deletes it. It has no public address. Price: ${priceText(provider, facts)} Making it often takes 15 to 60 minutes, longer with much data.`,
+            : `It makes the throwaway database server ${o.copyId} from ${o.point ? "that time" : "the snapshot"}, ${facts.copy === undefined ? "as large as the app's own" : `a ${facts.copy.size} with a disk as large as the app's own`}, copies the data from it and deletes it. It has no public address. Price: ${priceText(provider, facts)} Making it often takes 15 to 60 minutes, longer with much data.`,
+          ...(o.login === undefined
+            ? []
+            : [
+                `It reads the copy and loads the data with ${o.login}. The app's own login isn't changed.`,
+              ]),
           runsItself(o.kind),
         ]
       : []),

@@ -157,6 +157,12 @@ function makeFakeEngine(
   },
 ): IacEngine {
   const isDestroy = opts?.destroy ?? true;
+  // As the real engine: `var.atlas_org_id` has no default, and nobody can be asked for it.
+  const requireOrg = (env: Readonly<Record<string, string | undefined>> | undefined) => {
+    if (String(outputs.database_instance).startsWith("atlas:") && !env?.TF_VAR_atlas_org_id) {
+      throw new Error('No value for required variable "atlas_org_id"');
+    }
+  };
   return {
     name: "tofu",
     init: async () => undefined,
@@ -167,6 +173,7 @@ function makeFakeEngine(
       planOpts?: { env?: Record<string, string | undefined> },
     ) => {
       opts?.onPlanEnv?.(planOpts?.env);
+      requireOrg(planOpts?.env);
       return {
         planFile,
         planHash: "d".repeat(64),
@@ -213,6 +220,7 @@ function makeFakeEngine(
       applyOpts?: { env?: Record<string, string | undefined> },
     ) => {
       opts?.onApplyEnv?.(applyOpts?.env);
+      requireOrg(applyOpts?.env);
       return {
         ok: true,
         outputs,
@@ -272,7 +280,7 @@ function makeFakeAtlasConnector(
       atlasTier: "M10",
       atlasPrivateLink: false,
       atlasIamAuth: false,
-      copyHourlyUsd: 0.08,
+      copy: { size: "M10", storageGb: 10, hourlyUsd: 0.08, includedGb: 10 },
     }),
     setDatabasePassword: async () => undefined,
     databaseDualUsers: () => ({
@@ -505,7 +513,7 @@ describe("114 Wave 4 — 6-dimension gate for MongoDB on AWS (T11413–T11416)",
         atlasTier: "M10",
         atlasPrivateLink: false,
         atlasIamAuth: true,
-        copyHourlyUsd: 0.08,
+        copy: { size: "M10", storageGb: 10, hourlyUsd: 0.08, includedGb: 10 },
       }),
     });
     const iamValueSpy = vi.spyOn(AWS_CLOUD, "valueStore").mockResolvedValue({
@@ -664,7 +672,7 @@ describe("114 Wave 4 — 6-dimension gate for MongoDB on AWS (T11413–T11416)",
           atlasTier: "M10",
           atlasPrivateLink: false,
           atlasIamAuth: false,
-          copyHourlyUsd: 0.08,
+          copy: { size: "M10", storageGb: 10, hourlyUsd: 0.08, includedGb: 10 },
         }),
         makeDatabaseCopy: async (input) => {
           input.onRequest?.("sent");
@@ -798,7 +806,16 @@ describe("114 Wave 4 — 6-dimension gate for MongoDB on AWS (T11413–T11416)",
   });
 
   it("Dimension 6 (Status & Destroy): reports live Atlas state, blocks on orphan throwaway M10, disables termination protection, and warns about S3 export ($0.125/GB)", async () => {
-    const { root, deps } = await makeWorkspace();
+    const { root, deps: base } = await makeWorkspace();
+    const deps = {
+      ...base,
+      env: {
+        ...base.env,
+        MONGODB_ATLAS_CLIENT_ID: "mdb_sa_id_testclient001",
+        MONGODB_ATLAS_ORG_ID: "65a1b2c3d4e5f60718293a00",
+        MONGODB_ATLAS_CLIENT_SECRET: fakeSecret("mongodb-atlas-sa-secret", "destroy"),
+      },
+    };
     const haAtlas = await runAwsDesign(deps, {
       facts: mongoFacts,
       requirements: { ...balancedReq, uptime: "high" },
@@ -829,7 +846,7 @@ describe("114 Wave 4 — 6-dimension gate for MongoDB on AWS (T11413–T11416)",
         atlasTier: "M10",
         atlasPrivateLink: true,
         atlasIamAuth: false,
-        copyHourlyUsd: 0.08,
+        copy: { size: "M10", storageGb: 10, hourlyUsd: 0.08, includedGb: 10 },
       }),
     });
     const status = await runAwsStatus(deps, {
@@ -869,10 +886,6 @@ describe("114 Wave 4 — 6-dimension gate for MongoDB on AWS (T11413–T11416)",
     ).rejects.toThrow(/throwaway database server/i);
 
     // B1: Destroy WITHOUT --delete-data refuses BEFORE approval and NEVER disables termination protection
-    const destroyDeps = {
-      ...deps,
-      env: { ...deps.env, MONGODB_ATLAS_ORG_ID: "65a1b2c3d4e5f60718293a00" },
-    };
     const approvalDetails: string[] = [];
     const origRequest = deps.approvals.request.bind(deps.approvals);
     deps.approvals.request = async (req) => {
@@ -892,7 +905,7 @@ describe("114 Wave 4 — 6-dimension gate for MongoDB on AWS (T11413–T11416)",
       },
     });
     await expect(
-      runAwsDestroy(destroyDeps, {
+      runAwsDestroy(deps, {
         plan,
         engine: makeFakeEngine(ATLAS_OUTPUTS),
         connector: destroyConnector,
@@ -904,7 +917,7 @@ describe("114 Wave 4 — 6-dimension gate for MongoDB on AWS (T11413–T11416)",
 
     // Destroy WITH --delete-data passes TF_VAR_atlas_org_id, disables termination protection after approval, and warns on S3 export ($0.125/GB)
     const planEnvs: Array<Record<string, string | undefined> | undefined> = [];
-    const destroyed = await runAwsDestroy(destroyDeps, {
+    const destroyed = await runAwsDestroy(deps, {
       plan,
       deleteData: true,
       engine: makeFakeEngine(ATLAS_OUTPUTS, { onPlanEnv: (e) => planEnvs.push(e) }),

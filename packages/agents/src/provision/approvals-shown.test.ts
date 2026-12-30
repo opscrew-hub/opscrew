@@ -202,7 +202,9 @@ const APPROVALS: Record<string, Partial<Record<Shown, number>>> = {
   "shares/join.ts": { elsewhere: 1 },
   "snapshot/cloud-files.ts": { elsewhere: 1 },
   "snapshot/cloud-drill.ts": { elsewhere: 2 },
-  "snapshot/cloud-restore.ts": { elsewhere: 2 },
+  // The restore, its --undo, and first the login of a look where OpsCrew has no password of the
+  // app's: `opscrew restore --plan-only` stops at the first one asked for and shows it whole.
+  "snapshot/cloud-restore.ts": { elsewhere: 3 },
   "snapshot/cloud.ts": { elsewhere: 1 },
   "snapshot/cold-fence.ts": { elsewhere: 1 },
   "snapshot/delete.ts": { elsewhere: 1 },

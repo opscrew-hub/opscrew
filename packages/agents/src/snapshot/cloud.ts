@@ -171,14 +171,14 @@ export async function listCloudSnapshots(
   const found = await cloudOfPlan(plan).snapshotList(deps, await ownInput(run, services));
   return found
     .map(
-      ({ id, createdAt, status, sizeGb, automatic }): SnapshotEntry => ({
+      ({ id, createdAt, status, sizeGb, automatic, expiresAt }): SnapshotEntry => ({
         id,
         kind: automatic === true ? "scheduled" : "manual",
         taken: createdAt,
         version: "",
         ...(sizeGb === undefined ? {} : { size: sizeGb * 1024 ** 3 }),
         services: [{ name: kind, kind, state: /fail/i.test(status) ? "failed" : "copied" }],
-        where: `${place(plan)}${UNFINISHED.test(status) ? ` (${deps.redactor.redact(status).toLowerCase()})` : ""}`,
+        where: `${place(plan)}${UNFINISHED.test(status) ? ` (${deps.redactor.redact(status).toLowerCase()})` : ""}${expiresAt === undefined ? "" : ` (deleted by itself ${formatUtc(expiresAt)})`}`,
         offsite: false,
       }),
     )
@@ -208,7 +208,7 @@ export async function takeCloudSnapshot(
   );
   const taken = await cloudOfPlan(plan).snapshotTake(deps, await ownInput(run, options.services));
   deps.reporter.success(
-    `Asked ${managedCloudName(plan.target.provider)} for the backup ${taken.id} of ${run.environment}'s database. It goes on there until it is done.`,
+    `Asked ${managedCloudName(plan.target.provider)} for the backup ${taken.id} of ${run.environment}'s database. It goes on there until it is done.${taken.expiresAt === undefined ? "" : ` It is deleted by itself ${formatUtc(taken.expiresAt)}: copy what you need for longer out of it before then.`}`,
   );
   return {
     id: taken.id,
@@ -265,8 +265,8 @@ export async function deleteCloudSnapshot(run: SnapshotRun, id: string): Promise
   if (backup === undefined) throw noSuchBackup(run, id);
   const kept = async () => {
     const { keepsDays } = await readDatabase({ region, service, instance });
-    const until = new Date(Date.parse(backup.createdAt) + keepsDays * 86_400_000);
-    return { keepsDays, until: formatUtc(until.toISOString()) };
+    const until = new Date(Date.parse(backup.createdAt) + keepsDays * 86_400_000).toISOString();
+    return { keepsDays, until: formatUtc(backup.expiresAt ?? until) };
   };
   if (backup.automatic === true) {
     const { keepsDays, until } = await kept();

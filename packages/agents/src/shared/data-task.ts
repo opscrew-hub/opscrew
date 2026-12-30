@@ -87,8 +87,8 @@ export type DataTaskJob =
   /** Reads every row of every database of the server, and counts them. */
   | { readonly job: "check"; readonly at?: DataTaskServer }
   /**
-   * Puts the database of `source` in the place of the app's. It has the app's own password: set it
-   * with the connector's `setDatabasePassword` first.
+   * Puts the database of `source` in the place of the app's. One login opens both: give the copy the
+   * app's own password with the connector's `setDatabasePassword` first, or use its `copyLogin`.
    */
   | {
       readonly job: "copy";
@@ -583,8 +583,10 @@ export async function runDataTask(input: {
   readonly region: string;
   /** The infrastructure's outputs. */
   readonly outputs: Readonly<Record<string, unknown>>;
-  /** The app's own password for its database, which a restored copy has too. */
+  /** The app's own password for its database, which a restored copy has too; or that of `user`. */
   readonly password: string;
+  /** Another login than the app's. */
+  readonly user?: string;
   /** Names the run: at most 60 letters, digits and hyphens. */
   readonly run: string;
   readonly job: DataTaskJob;
@@ -600,7 +602,10 @@ export async function runDataTask(input: {
     environment: input.environment,
     task,
     run: input.run,
-    variables: variables(job, database),
+    variables: {
+      ...variables(job, database),
+      ...(input.user === undefined ? {} : { DATA_USER: input.user }),
+    },
     password: input.password,
     ...(program === undefined ? {} : { program }),
     ...(input.stop === undefined ? {} : { stop: input.stop }),

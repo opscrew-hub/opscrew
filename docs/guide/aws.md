@@ -269,8 +269,8 @@ npx opscrew design --option aws-balanced --set database.service=mongodb-atlas-aw
 - **Atlas authentication & zero secrets in Terraform state:** export MongoDB Atlas **OAuth 2.0
   Service Account** environment variables (`MONGODB_ATLAS_CLIENT_ID`,
   `MONGODB_ATLAS_CLIENT_SECRET`, and `MONGODB_ATLAS_ORG_ID`) before running `provision`, `rotate`,
-  `snapshot`, `restore`, `status`, or `destroy` (`provision` fails fast before `tofu plan` if any is
-  missing). OpsCrew pins `mongodb/mongodbatlas ~> 2.0` **only** when `mongodb-atlas-aws` is selected
+  `snapshot`, `restore`, `status`, `drift`, or `destroy` (`provision`, `drift` and `destroy` stop
+  before `tofu plan` if any is missing). OpsCrew pins `mongodb/mongodbatlas ~> 2.0` **only** when `mongodb-atlas-aws` is selected
   and **never** writes `mongodbatlas_database_user` into HCL or `.tfstate`. SCRAM-SHA-256 users
   (`opscrew_a` / `opscrew_b`) or `MONGODB-AWS` IAM role users (`--set database.iamAuth=true`) are
   managed strictly out-of-band through the Atlas Admin API v2, and `MONGODB_URI` is written directly
@@ -285,13 +285,24 @@ npx opscrew design --option aws-balanced --set database.service=mongodb-atlas-aw
   Because ECS Fargate tasks do not mount the DB host's self-signed `ca.crt`, `ec2-ebs-mongodb`
   connects with `tls=true&tlsAllowInvalidCertificates=true` inside the private VPC security group
   (matching RDS's `sslmode=no-verify`); MongoDB Atlas uses public-CA TLS (`tls=true`).
+- **Atlas's disk and tiers:** each tier takes a largest disk: `M10` 128 GB, `M20` 255 GB, `M30` 512 GB,
+  `M40` 1 TB, and `M50` and larger 4 TB
+  ([Atlas on AWS](https://www.mongodb.com/docs/atlas/reference/amazon-aws/), read 2026-12-30). `design`
+  refuses a larger `database.storageGb`.
+- **Atlas in a VPC you already have:** with VPC Peering, Atlas answers to one address block of your VPC
+  only. OpsCrew takes the block that your app's subnets are in, and stops the plan with a message when
+  they are in more than one: use `--set database.privateLink=true` then, which has no such limit.
+  OpsCrew doesn't change the route tables of your VPC, so with peering you add the route to Atlas
+  yourself; `design` names it.
 - **`destroy` & `status`:** `opscrew status` reports live Atlas cluster state, tier, networking
-  mode, and authentication mode (or EC2+EBS MongoDB disk and instance state). Because MongoDB Atlas
+  mode, authentication mode and backup days (or EC2+EBS MongoDB disk and instance state), and says so
+  when it can't read Atlas. A destroy turns `production-ha`'s termination protection off once you
+  approved it, and on again if it fails. Because MongoDB Atlas
   permanently deletes all Cloud Backups when a cluster and project are destroyed, `opscrew destroy`
   **refuses without `--delete-data`**, before it asks for any approval or changes anything. To keep
   the data, take a snapshot (`npx opscrew snapshot`) and export it in Atlas to a bucket of your own
   (`$0.125/GB`): a snapshot that stays in Atlas goes with the cluster. Then run
-  `npx opscrew destroy --delete-data`. It also blocks while any throwaway drill/restore `M10`
+  `npx opscrew destroy --delete-data`. It also blocks while any throwaway drill/restore
   cluster remains and tears down PrivateLink / VPC Peering -> cluster -> project.
 
 Design doesn't offer what OpsCrew can't set up and connect yet: DocumentDB (partial MongoDB API

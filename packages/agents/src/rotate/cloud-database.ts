@@ -71,16 +71,7 @@ export async function rotateCloudDatabase(
   const facts = await appFacts(deps);
   await requireManagedDatabase(deps, plan, managed, facts);
 
-  // Wave 4 (T11415): MongoDB Atlas with MONGODB-AWS IAM role auth rotates automatically via AWS STS.
-  if (managed.database.kind === "mongodb-atlas" && managed.database.iamAuth === true) {
-    deps.reporter.info(
-      "MongoDB Atlas is configured with MONGODB-AWS IAM role authentication: AWS STS short-lived credentials rotate automatically and there is no static database password to rotate.",
-    );
-    return {
-      names: [],
-      next: "no action needed: MONGODB-AWS IAM role credentials rotate automatically on every AWS STS token refresh.",
-    };
-  }
+  if (managed.database.iamAuth === true) return byRole(deps);
 
   // A database with two logins (MongoDB Atlas) gets the new password on the one the app doesn't use,
   // so the running app keeps its own until the next deploy. The old one goes in a run of its own.
@@ -100,7 +91,7 @@ export async function rotateCloudDatabase(
     logins === undefined ? database.user : logins.made ? logins.other : logins.active;
 
   const password = await newCloudValue(deps, CLOUD_DATABASE);
-  const rotatedOutputs = signedInAs(outputs, targetUser);
+  const rotatedOutputs = signedInAs(outputs, logins, targetUser);
   const values = await managedDatabaseValues(plan, {
     managed,
     facts,
@@ -203,6 +194,17 @@ export async function rotateCloudDatabase(
   };
 }
 
+/** Wave 4 (T11415): MongoDB Atlas with MONGODB-AWS IAM role auth rotates automatically via AWS STS. */
+function byRole({ reporter }: Pick<PhaseDeps, "reporter">): CloudRotation {
+  reporter.info(
+    "MongoDB Atlas is configured with MONGODB-AWS IAM role authentication: AWS STS short-lived credentials rotate automatically and there is no static database password to rotate.",
+  );
+  return {
+    names: [],
+    next: "no action needed: MONGODB-AWS IAM role credentials rotate automatically on every AWS STS token refresh.",
+  };
+}
+
 /**
  * Removes the login that the app had before its last rotation, or that a rotation which stopped had
  * made, once its plan's hash is approved: nothing else tells the user that it goes.
@@ -275,24 +277,48 @@ async function removeOldLogin(
 /**
  * Makes a new password for the cloud's database of an app on a host there, whose settings go with
  * its deploy (`isCloudHost`). Nothing changes at the cloud: the next provision sets the password in
- * its approved apply and gives it to the deploy workflow, so the app waits for one deploy alone.
+ * its approved apply and gives it to the deploy workflow, so the app waits for one deploy alone. A
+ * database with two logins gets it on the one the app doesn't use, and the old one goes in a run of
+ * its own, as elsewhere.
  * @throws OpsCrewError `PHASE_PRECONDITION` where OpsCrew connects the app to no database.
  */
 export async function rotateHostDatabase(
   deps: PhaseDeps,
   plan: DeployPlan,
-  options: { engine?: IacEngine } = {},
+  options: { engine?: IacEngine; flags?: string } = {},
 ): Promise<CloudRotation> {
   const plugin = await cloudOfPlan(plan).plugin(deps);
   const { database } = managedAppServices(plugin, plan.target);
   if (database === undefined) throw noDatabase(plan);
   await requireManagedDatabase(deps, plan, { database }, await appFacts(deps));
+  if (database.iamAuth === true) return byRole(deps);
   const engine = options.engine ?? (await chooseEngine(deps, plan.infra.engine));
   const outputs = await previousOutputs(engine, resolve(deps.paths.root, plan.infra.dir), deps.env);
   if (managedAddresses(outputs).database === undefined) throw await noAddress(deps, plan);
   await requireNoRestore(deps, plan, engine, outputs);
+  const { store } = await cloudStore(deps, plan, engine);
+  const logins = await dualLogins(plan, store, outputs);
+  const command = `opscrew rotate ${CLOUD_DATABASE}${options.flags ?? ""}`;
+  const addresses = managedAddresses(outputs).database;
+  const dualUsers =
+    logins === undefined || addresses === undefined
+      ? undefined
+      : store.connector.databaseDualUsers?.({
+          region: store.region,
+          instance: addresses.instance,
+          databaseName: addresses.name,
+        });
+  if (logins?.spare === true && dualUsers !== undefined) {
+    return removeOldLogin(deps, plan, { plugin, store, outputs, logins, dualUsers, command });
+  }
   await keepDatabasePassword(deps, database.engine, await newCloudValue(deps, CLOUD_DATABASE));
   await forgetCloudCandidates(deps, [CLOUD_DATABASE]);
+  if (logins?.made === true) {
+    return {
+      names: [],
+      next: `run \`${await provisionCommand(deps)}\` and approve it: it gives the new password to the database's other login, ${logins.other}, and stores that for the deploy. The running app goes on with ${logins.active} until then. Then run the ${posix.basename(plan.cicd.workflowPath)} workflow in GitHub (or push to ${plan.cicd.branch}), and once that deploy has finished, run \`${command}\` once more to remove ${logins.active}.`,
+    };
+  }
   return {
     names: [],
     next: `run \`${await provisionCommand(deps)}\` and approve it: it gives the database its new password and stores it for the deploy. Then run the ${posix.basename(plan.cicd.workflowPath)} workflow in GitHub (or push to ${plan.cicd.branch}) at once: until that deploy the running app can't open a new connection to its database.`,

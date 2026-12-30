@@ -63,7 +63,7 @@ import { requireCronInImage } from "../design/cloud-processes";
 import { databaseTlsText } from "../design/database-tls";
 import { managedRenderInputs } from "../design/managed-php";
 import { commandFlags } from "../environments/choice";
-import { dualLogins, requireKnownLogin, signedInAs } from "../provision/dual-login";
+import { dualLogins, hostLogin, requireKnownLogin, signedInAs } from "../provision/dual-login";
 import { managedPlan, markManagedPlanApplied, saveManagedPlan } from "../provision/managed-plan";
 import {
   gatherManagedValues,
@@ -130,6 +130,7 @@ import { siteForProbeRule } from "../shared/wordpress-site";
 import { fileRulesInput } from "../snapshot/cloud-files-rules";
 import { deletesOldVersions, fileVersionsText } from "../snapshot/cloud-files-text";
 import { readAppValues, writeAppValues } from "../values/record";
+import { requireAtlasAccess, withAtlasOrg } from "./atlas-env";
 import { awsHostFiles } from "./host";
 import {
   type AwsPluginOptions,
@@ -1082,7 +1083,7 @@ export function awsValueStore(
     provider: "aws",
     connector,
     region,
-    store: STORE,
+    store: target.compute === "ec2-compose" ? "this computer's record" : STORE,
     writes: async (list) => {
       const names = list.map(({ name }) => name);
       const current = awsSecretsBundled(target)
@@ -1096,6 +1097,8 @@ export function awsValueStore(
       return awsSecretWrites(plan, target, environment, list, current, names);
     },
     readValue: async (name) => {
+      // A server's settings went with its deploy: only the record of what that got can be read.
+      if (target.compute === "ec2-compose") return (await readAppValues(deps))?.app[name];
       if (awsSecretsBundled(target)) {
         const bundle = await awsBundleValues(
           deps,
@@ -2273,7 +2276,8 @@ export function runAwsProvision(
   deps: PhaseDeps,
   options: RunAwsProvisionOptions,
 ): Promise<AwsProvisionResult> {
-  return sayingAtTheEnd(deps, (end) => provision(deps, options, end));
+  const own = withAtlasOrg(deps);
+  return sayingAtTheEnd(own, (end) => provision(own, options, end));
 }
 
 async function provision(
@@ -2335,28 +2339,8 @@ async function provision(
 
   deps.reporter.step("Verifying AWS credentials");
   const isAtlasTarget = target.components.database?.service === "mongodb-atlas-aws";
-  const atlasOrgId = deps.env.MONGODB_ATLAS_ORG_ID?.trim() || deps.env.TF_VAR_atlas_org_id?.trim();
-  const atlasClientId = deps.env.MONGODB_ATLAS_CLIENT_ID?.trim();
-  const atlasClientSecret = deps.env.MONGODB_ATLAS_CLIENT_SECRET?.trim();
-  if (atlasClientSecret) {
-    deps.redactor.addLiteral(atlasClientSecret, "MONGODB_ATLAS_CLIENT_SECRET");
-  }
   // Before anything is read there or written here.
-  if (isAtlasTarget) {
-    const missing: string[] = [];
-    if (!atlasClientId) missing.push("MONGODB_ATLAS_CLIENT_ID");
-    if (!atlasClientSecret) missing.push("MONGODB_ATLAS_CLIENT_SECRET");
-    if (!atlasOrgId) missing.push("MONGODB_ATLAS_ORG_ID");
-    if (missing.length > 0) {
-      throw new OpsCrewError(
-        "CREDENTIALS_INVALID",
-        `Missing MongoDB Atlas environment variable${missing.length === 1 ? "" : "s"} required before planning: ${missing.join(", ")}. Nothing was changed.`,
-        {
-          hint: "Create an OAuth 2.0 Service Account in MongoDB Atlas (Organization Access Manager -> Applications -> Service Accounts) and export MONGODB_ATLAS_CLIENT_ID, MONGODB_ATLAS_CLIENT_SECRET, and MONGODB_ATLAS_ORG_ID, then re-run `npx opscrew provision`.",
-        },
-      );
-    }
-  }
+  if (isAtlasTarget) requireAtlasAccess(deps, await provisionCommand(deps));
   const identity = await connector.verifyCredentials();
   if (!identity.ok) {
     throw new OpsCrewError(
@@ -2410,7 +2394,9 @@ async function provision(
     if (found !== undefined) await requireKnownLogin(deps, found, again);
     return found;
   });
-  const effectivePrevious = signedInAs(previous, logins?.active);
+  // A host's next deploy moves the app to the other login; elsewhere a rotation does that itself.
+  const login = logins === undefined || !hosts ? logins?.active : await hostLogin(deps, logins);
+  const effectivePrevious = signedInAs(previous, logins, login);
   const gathered = await beforeChanges(deps, () =>
     gatherManagedValues(deps, {
       plan,
@@ -2752,13 +2738,8 @@ async function provision(
   if (workflowFile !== undefined) renderedFiles.push(plan.cicd.workflowPath);
 
   deps.reporter.step("Running OpenTofu init and plan for AWS");
-  const atlasEnv =
-    isAtlasTarget && atlasOrgId && !deps.env.TF_VAR_atlas_org_id
-      ? { TF_VAR_atlas_org_id: atlasOrgId }
-      : {};
-  const iacEnv = { ...deps.env, ...atlasEnv };
-  await options.engine.init(infraDir, { env: iacEnv });
-  const planEnv = { ...iacEnv, ...stop.env };
+  await options.engine.init(infraDir, { env: deps.env });
+  const planEnv = { ...deps.env, ...stop.env };
   const planned = await managedPlan(
     { ...deps, env: planEnv },
     {
@@ -2999,7 +2980,7 @@ async function provision(
       : await switchApprovalText(plan, { outputs: previous, values, creates });
   const approvalTitle = `Apply AWS ${target.preset} plan for ${plan.app.name} (${target.region})`;
   const sesText = sesPending.summary === undefined ? "" : ` ${sesPending.summary}`;
-  const baseDetails = `${planSummary.counts.create} to create, ${planSummary.counts.update} to update, ${planSummary.counts.delete} to delete, ${planSummary.counts.replace} to replace (~$${plan.cost.monthly.amount.toFixed(2)}/mo USD).${dropped?.text ?? ""}${keptBucket.text}${effects.map((text) => ` ${text}`).join("")}${dataTaskText(planSummary.changes)}${releaseTaskText(plan, planSummary)}${fileVersionsText(planSummary)}${databaseTlsText(target)}${await managedValuesText(values, previous, STORE)}${filesText}${sesText}`;
+  const baseDetails = `${planSummary.counts.create} to create, ${planSummary.counts.update} to update, ${planSummary.counts.delete} to delete, ${planSummary.counts.replace} to replace (~$${plan.cost.monthly.amount.toFixed(2)}/mo USD).${dropped?.text ?? ""}${keptBucket.text}${effects.map((text) => ` ${text}`).join("")}${dataTaskText(planSummary.changes)}${releaseTaskText(plan, planSummary)}${fileVersionsText(planSummary)}${databaseTlsText(target)}${await managedValuesText(values, effectivePrevious, STORE, target.components.database?.config.iamAuth === true)}${filesText}${sesText}`;
   const approvalDetails =
     autoscale === undefined ? baseDetails : `${baseDetails} ${autoscale.summary}`;
   const decision = await deps.approvals.request({
@@ -3062,7 +3043,7 @@ async function provision(
       approvedPlanHash: planSummary.planHash,
       ...(planSummary.hasDestroy ? { allowDestroy: true } : {}),
     },
-    { env: iacEnv },
+    { env: deps.env },
   );
   await requireManagedApplySucceeded(deps, {
     provider: "AWS",
@@ -3088,7 +3069,7 @@ async function provision(
   // A database that this apply made anew starts with its first login.
   const effectiveOutputs =
     applyResult.outputs.database_instance === previous.database_instance
-      ? signedInAs(applyResult.outputs, logins?.active)
+      ? signedInAs(applyResult.outputs, logins, login)
       : applyResult.outputs;
   const baseWrittenSecretNames = await storeManagedValues(deps, {
     ...(gathers || hosts
@@ -3107,10 +3088,24 @@ async function provision(
     again,
   });
 
-  if (logins?.spare === true) {
-    deps.reporter.info(
-      `The database still has the login ${logins.other}, from before the last rotation. Once a deploy after that rotation has finished, \`opscrew rotate database${await commandFlags(deps.paths.root, deps.paths.environment, deps.paths.app)}\` removes it.`,
-    );
+  if (logins !== undefined) {
+    const { active, other, made, spare } = logins;
+    const { root, environment, app } = deps.paths;
+    const command = `\`opscrew rotate database${await commandFlags(root, environment, app)}\``;
+    const signsIn = effectiveOutputs.database_user;
+    if (made && signsIn !== active && signsIn !== other) {
+      deps.reporter.warn(
+        `The app signs in to its database in another way from its next deploy on. Once that deploy has finished, delete the login${spare ? `s ${active} and ${other}` : ` ${active}`} under Database Access in MongoDB Atlas: ${spare ? "they still open" : "it still opens"} the database, and OpsCrew no longer uses ${spare ? "them" : "it"}.`,
+      );
+    } else if (login === other) {
+      deps.reporter.info(
+        `The next deploy moves the app from the database login ${active} to ${other}, and the running app works until then. Once that deploy has finished, ${command} removes ${active}.`,
+      );
+    } else if (spare) {
+      deps.reporter.info(
+        `The database still has the login ${other}, from before the last rotation. Once a deploy after that rotation has finished, ${command} removes it.`,
+      );
+    }
   }
 
   const sesCreds = await provisionSesCredentials(deps, {

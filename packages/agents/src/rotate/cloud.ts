@@ -125,7 +125,7 @@ export async function rotateCloudAppSecrets(
     const { engine } = options;
     await requireOwnPlace(deps, plan, { command: `rotate ${CLOUD_DATABASE}` });
     await cloudOfPlan(plan).requireStoreInUse(deps, plan);
-    return rotateHostDatabase(deps, plan, engine === undefined ? {} : { engine });
+    return rotateHostDatabase(deps, plan, { flags, ...(engine === undefined ? {} : { engine }) });
   }
   if (isCloudHost(plan) && email) {
     throw notOnManagedCloud(

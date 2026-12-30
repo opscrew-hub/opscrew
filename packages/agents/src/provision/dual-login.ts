@@ -12,7 +12,7 @@ import type { PhaseDeps } from "../context";
 import type { ManagedDatabaseAt } from "../shared/managed-cloud";
 import { managedAddresses } from "../shared/managed-services";
 import { readAppValues } from "../values/record";
-import type { ManagedStore } from "./managed-values";
+import { databaseAdminPassword, databasePassword, type ManagedStore } from "./managed-values";
 
 type Store = Pick<ManagedStore, "region" | "readValue" | "store"> & {
   connector: Pick<ManagedStore["connector"], "databaseDualUsers">;
@@ -49,6 +49,26 @@ function dualUsers(store: Pick<Store, "connector" | "region">, outputs: Outputs)
   });
   // A database that the app signs in to as a role of the cloud's has no password to take turns with.
   return dual?.names.includes(user) === true ? dual : undefined;
+}
+
+/**
+ * The password with which the user that `outputs` name signs in to the database, where this computer
+ * has it: `undefined` too for a role of the cloud's, whatever password an earlier login left here.
+ */
+export async function signInPassword(
+  deps: Pick<PhaseDeps, "paths">,
+  { connector, region }: Pick<Store, "connector" | "region">,
+  outputs: Outputs,
+): Promise<string | undefined> {
+  const { database } = managedAddresses(outputs);
+  const { database_admin_user: admin } = outputs;
+  if (typeof admin === "string" && admin !== "") return databaseAdminPassword(deps);
+  if (database !== undefined) {
+    const { instance, user } = database;
+    const dual = connector.databaseDualUsers?.({ region, instance });
+    if (dual?.names.includes(user) === false) return undefined;
+  }
+  return databasePassword(deps);
 }
 
 /**
@@ -90,11 +110,37 @@ export async function dualLogins(
   );
 }
 
-/** `outputs` with `user` as the login the app signs in to its database with. */
-export const signedInAs = (outputs: Outputs, user: string | undefined): Outputs =>
-  user === undefined || outputs.database_user === user
+/**
+ * `outputs` with `user` as the login the app signs in to its database with: the one it uses now, unless
+ * another is given. Outputs that name neither of `logins` stay as they are: the plan has changed how
+ * the app signs in, such as to a role of the cloud's.
+ */
+export const signedInAs = (
+  outputs: Outputs,
+  logins: Pick<DualLogins, "active" | "other"> | undefined,
+  user = logins?.active,
+): Outputs =>
+  logins === undefined ||
+  user === undefined ||
+  ![logins.active, logins.other].includes(String(outputs.database_user))
     ? outputs
     : { ...outputs, database_user: user };
+
+/**
+ * The login that the next deploy of an app on a host gets: the other one once a rotation has made a
+ * password that the app's record doesn't have, so that the running app keeps its own until then.
+ */
+export async function hostLogin(
+  deps: Pick<PhaseDeps, "paths">,
+  { active, made, other }: DualLogins,
+): Promise<string> {
+  const password = await databasePassword(deps);
+  const values = Object.values((await readAppValues(deps))?.app ?? {});
+  const signsIn = values.some((value) => loginIn([active], value) !== undefined);
+  if (!made || password === undefined || !signsIn) return active;
+  const has = [password, encodeURIComponent(password)];
+  return values.some((value) => has.some((one) => value.includes(one))) ? active : other;
+}
 
 /**
  * `outputs` of the infrastructure, which name the login that the database started with, with the one
@@ -112,7 +158,7 @@ export async function withLiveLogin(
   const { at, engine, outputs } = input;
   if (dualUsers(at, outputs) === undefined) return outputs;
   const { store } = await cloudOfPlan(plan).valueStore(deps, { plan, engine });
-  return signedInAs(outputs, (await dualLogins(plan, store, outputs))?.active);
+  return signedInAs(outputs, await dualLogins(plan, store, outputs));
 }
 
 /**

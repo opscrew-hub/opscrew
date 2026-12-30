@@ -230,14 +230,29 @@ For an AWS app using `mongodb-atlas-aws` (Dedicated `M10+`):
   `snapshot delete` manage Atlas Cloud Backup snapshots out-of-band through the Atlas Admin API v2
   (`backup_enabled = true`, `pit_enabled = true`). Both snapshot restore (`opscrew restore <id>`)
   and point-in-time restore (`opscrew restore 2026-12-25T10:00:00Z`) are supported.
-- **Restore & ADR 0034 drill via isolated throwaway `M10`:** OpsCrew launches a throwaway `M10`
-  cluster (`~$0.08/hr`, disclosed in the hash-bound approval before anything is created) inside the
+- **How long they stay:** Atlas deletes every snapshot by itself at some time. The daily ones stay for
+  the days `--keep` sets, and one you take with `opscrew snapshot` for a year: the command, its
+  approval and `snapshot list` say the day. You can go back to any time of the last 7 days, or of the
+  last `--keep` days when that is fewer. Setting `--keep` replaces the schedule that Atlas starts a
+  cluster with, and with it Atlas's own weekly, monthly and yearly backups.
+- **Restore & ADR 0034 drill via an isolated throwaway cluster:** OpsCrew launches a cluster of the
+  smallest tier that holds your cluster's disk (`M10`, `~$0.08/hr`, up to 128 GB; a larger disk needs a
+  larger tier, and the approval names the tier and its price before anything is created) inside the
   same Atlas project with **zero public IP access list entries** (reachable only over the project's
   private VPC Peering or PrivateLink), restores the selected snapshot or PITR timestamp into it,
   runs the in-VPC MongoDB 8.0 data task (`check` for drills, or `copy` into the live cluster via
   `mongodump`/`mongorestore` without replacing the live cluster or Terraform state), and deletes the
-  throwaway `M10` cluster on every outcome (success or failure). `opscrew destroy` refuses while any
-  throwaway `M10` cluster remains.
+  throwaway cluster on every outcome (success or failure). What a killed run leaves is found and
+  deleted by the next one, by `opscrew restore --drill --remove` or by `opscrew restore --undo`, and
+  `opscrew destroy` refuses while any of it remains.
+- **A temporary login does the work:** users of Atlas belong to the project and not to one cluster, so
+  OpsCrew never sets a password on your app's login for a copy. It makes a login of its own, which the
+  approval names. For a drill it opens the throwaway cluster alone; for a restore that one and your
+  app's cluster. OpsCrew deletes it when the run ends, and Atlas does so by itself after 24 hours if
+  OpsCrew couldn't. Your app's own login, or its IAM role, stays as it is.
+- **With `database.iamAuth` a restore asks twice:** your app has no password that OpsCrew could look at
+  the database with, so the temporary login is approved first, and then the restore. In a script, give
+  both hashes with `--approve`.
 - **Stop the app before a restore:** OpsCrew can't close an Atlas database to the app while it is
   emptied and filled again, and the approval says so. Run `npx opscrew stop` before you approve, and
   `npx opscrew start` once the restore has ended.
@@ -246,8 +261,9 @@ For an AWS app using `mongodb-atlas-aws` (Dedicated `M10+`):
   console instead.
 
 **On Azure, `--keep` counts for the snapshots you took by hand too:** Azure keeps both kinds equally
-long. A lower number deletes the older ones of both once `npx opscrew provision` has set it. On AWS and
-Google Cloud yours stay until you delete them.
+long. A lower number deletes the older ones of both once `npx opscrew provision` has set it. MongoDB
+Atlas deletes yours after [a year](#mongodb-atlas-clusters-on-aws-mongodb-atlas-aws). Elsewhere on AWS
+and on Google Cloud yours stay until you delete them.
 
 Not there: an [encrypted copy elsewhere](#an-encrypted-copy-off-the-server), a drill on a schedule,
 and a snapshot of a whole server's disk (`--server`). OpsCrew refuses each and says so.
@@ -271,8 +287,8 @@ stays, with its address, its login and its settings,** so your infrastructure fi
   `npx opscrew restore 2026-12-25T10:00:00Z`. What the app writes between that snapshot and the moment it
   gets the old data isn't in it.
 - **Those snapshots stay.** On AWS and Google Cloud each costs money until you delete it with
-  `npx opscrew snapshot delete <id>`; Azure deletes them as its daily ones. The next restore names the ones
-  that are still there.
+  `npx opscrew snapshot delete <id>`; Azure deletes them as its daily ones, and MongoDB Atlas after a
+  year. The next restore names the ones that are still there.
 - **How long the app is away:** with PostgreSQL seconds, as long as the disk has room for both
   databases: the data is loaded beside the app's own, then both change their names. **With MySQL, or
   without that room, the app is away for as long as the load takes,** since its own database is
