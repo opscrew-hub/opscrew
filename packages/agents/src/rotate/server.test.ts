@@ -1746,12 +1746,32 @@ describe("with copies on servers created on demand (100, T10020)", () => {
     expect(await pending(w)).toBeUndefined();
     expect(w.servers.app.runs).toHaveLength(0);
 
-    // 3. Stale checkout (.env.production only has STRIPE_SECRET_KEY, lacks SENDGRID_KEY that is on the server):
-    //    rotation drops the UNION of local + server names from GitHub OPSCREW_STAGING_APP_ENV and local
-    //    app_values.json while keeping BOTH secrets intact in the server's app.env (B1, M1).
+    // 3. A checkout whose .env.production lacks SENDGRID_KEY that the last deploy decrypted: it is
+    //    stale, or the value moved into OpsCrew's own since. The rotation can't tell, so it stops.
     await writeFile(
       join(w.deps.paths.root, ".env.production"),
       sopsDotenv({ STRIPE_SECRET_KEY: sopsValue("rot-stripe") }),
+    );
+    await expect(w.run(["db"])).rejects.toMatchObject({
+      code: "PHASE_PRECONDITION",
+      message: expect.stringMatching(/SENDGRID_KEY is gone.*Git host's deploy secrets/s),
+      hint: expect.stringContaining("Push .env.production and let its deploy finish"),
+    });
+    expect(w.github.secrets).toEqual(beforeSecrets);
+    expect(w.github.variable).toBeUndefined();
+    expect(await pending(w)).toBeUndefined();
+    expect(w.servers.app.runs).toHaveLength(0);
+
+    // 4. With the deployed file, the rotation drops both names from GitHub OPSCREW_STAGING_APP_ENV and
+    //    the local app_values.json, and keeps both secrets in the server's app.env (B1, M1). A name
+    //    no deploy brought to the server yet doesn't stop it: there is no value to lose.
+    await writeFile(
+      join(w.deps.paths.root, ".env.production"),
+      sopsDotenv({
+        STRIPE_SECRET_KEY: sopsValue("rot-stripe"),
+        SENDGRID_KEY: sopsValue("rot-sendgrid"),
+        NOT_DEPLOYED_KEY: sopsValue("rot-new"),
+      }),
     );
     await w.run(["db"]);
     const storedAppEnv = secret(w, "APP_ENV") ?? "";
@@ -1771,5 +1791,30 @@ describe("with copies on servers created on demand (100, T10020)", () => {
     const serverAppEnv = readInput(run, ["app.env", "db.env"]).files["app.env"];
     expect(serverAppEnv).toContain(`STRIPE_SECRET_KEY=${decryptedSecret}`);
     expect(serverAppEnv).toContain(`SENDGRID_KEY=${deployedOnlySecret}`);
+  });
+
+  it("stops from a checkout whose plan has no environment.encryptedEnvFile while the server has names (116, review of #712)", async () => {
+    const w = await world(stagingPlan([{ kind: "postgres", name: "db" }]));
+    const decrypted = fakeSecret("stripe-live-key", "rotate-no-setting");
+    const own = w.servers.app.appEnv;
+    w.servers.app.appEnv = `${own}SENDGRID_KEY=${decrypted}\n`;
+    w.servers.app.encryptedNames = "SENDGRID_KEY\n";
+    const before = new Map(w.github.secrets);
+    await expect(w.run(["db"])).rejects.toMatchObject({
+      code: "PHASE_PRECONDITION",
+      message: expect.stringContaining("has no environment.encryptedEnvFile"),
+      hint: expect.stringMatching(/Pull the latest version.*deploy the app first/s),
+    });
+    expect(w.github.secrets).toEqual(before);
+    expect(w.github.variable).toBeUndefined();
+    expect(await pending(w)).toBeUndefined();
+    expect(w.servers.app.runs).toHaveLength(0);
+
+    // Once a deploy without the setting took the names away, it rotates.
+    w.servers.app.encryptedNames = undefined;
+    w.servers.app.appEnv = own;
+    await w.run(["db"]);
+    expect(secret(w, "APP_ENV")).not.toContain(decrypted);
+    expect(w.servers.app.runs).toHaveLength(1);
   });
 });

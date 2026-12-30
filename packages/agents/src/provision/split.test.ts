@@ -715,7 +715,9 @@ describe.skipIf(!findExecutable("git"))("runProvision with extra servers", () =>
             run: async (command, options) =>
               command === "cat /srv/apps/shop/app.env"
                 ? { exitCode: 0, stdout: `DATABASE_URL=${used}\n\n`, stderr: "" }
-                : readyRemote(host).run(command, options),
+                : command.includes(".encrypted-env-names")
+                  ? { exitCode: 44, stdout: "", stderr: "" }
+                  : readyRemote(host).run(command, options),
           }
         : readyRemote(host);
     return { ...s, url };

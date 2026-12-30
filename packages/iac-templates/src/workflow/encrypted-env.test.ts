@@ -1,7 +1,15 @@
 // biome-ignore-all lint/suspicious/noTemplateCurlyInString: shell syntax in workflow tests.
 // Feature 116: runner-side SOPS dotenv decryption in deploy workflows (T11609, FR-11609, D6, D8, SC-11602, SC-11603, B2, B3, L1).
 import { execFileSync } from "node:child_process";
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fakeSecret, sopsDotenv, sopsValue } from "@opscrew/core/testing";
@@ -10,7 +18,11 @@ import { afterEach, describe, expect, it } from "vitest";
 import { testContext, testPlan } from "../__fixtures__/plans";
 import { GRAFANA_CLOUD } from "../addons/__fixtures__/plans";
 import { appDir } from "../edge";
+import { poolPlan, scalingPlan } from "./__fixtures__/scaling";
+import { Host, NEW, OLD, running } from "./__fixtures__/server";
 import { runSh, shWorks, write } from "./__fixtures__/sh";
+import { renderAzurePipeline } from "./azure-pipelines";
+import { renderBitbucketPipeline } from "./bitbucket-pipelines";
 import {
   decryptEncryptedEnvLines,
   ENCRYPTED_ENV_NAMES_FILE,
@@ -22,7 +34,14 @@ import { APP_ENV_FILE, HERE, maskFileWrite } from "./env-files";
 import { renderGitLabPipeline } from "./gitlab";
 import { renderWorkflowFiles } from "./index";
 import { DEPLOY_SECRETS } from "./shared";
-import { keepValues, rollbackCommands, valuesBackCommands } from "./switch";
+import {
+  appEnvWrite,
+  keepValues,
+  lastDeployRemoval,
+  rollbackCommands,
+  switchCommands,
+  valuesBackCommands,
+} from "./switch";
 
 const tmpDirs: string[] = [];
 function makeTmp(prefix: string): string {
@@ -40,27 +59,25 @@ afterEach(() => {
 
 function runnerPlan(
   overrides: {
-    runner?: "server" | "host";
+    runner?: "server" | "host" | "github";
     encryptedEnvFile?: string;
-    cicdProvider?: "github-actions" | "gitlab-ci" | "forgejo-actions" | "gitea-actions";
+    cicdProvider?: DeployPlan["cicd"]["provider"];
     monitoring?: boolean;
   } = {},
 ): DeployPlan {
   const base = testPlan();
   const runner = overrides.runner ?? "server";
   const provider = overrides.cicdProvider ?? "github-actions";
-  const workflowPath =
-    provider === "gitlab-ci"
-      ? ".gitlab-ci.yml"
-      : provider === "forgejo-actions"
-        ? ".forgejo/workflows/opscrew-deploy.yml"
-        : provider === "gitea-actions"
-          ? ".gitea/workflows/opscrew-deploy.yml"
-          : base.cicd.workflowPath;
-  const registry = CICD_HOSTS[provider].registry;
+  const { registry, workflowPath } = CICD_HOSTS[provider];
   return DeployPlanSchema.parse({
     ...base,
-    cicd: { ...base.cicd, provider, registry, workflowPath },
+    cicd: {
+      ...base.cicd,
+      provider,
+      registry,
+      workflowPath: workflowPath([]),
+      ...(registry === "acr" ? { registryHost: "acmeshop.azurecr.io" } : {}),
+    },
     environment: {
       ...base.environment,
       runner,
@@ -553,7 +570,8 @@ describe.skipIf(!shWorks())(
       const ghPlain = renderWorkflowFiles(plainPlan, testContext())
         .map((f) => f.content)
         .join("\n");
-      expect(ghPlain).not.toContain(".encrypted-env-names");
+      // Without the setting, only the lines that take an earlier deploy's names away and back.
+      expect(ghPlain).not.toContain("cat > /srv/apps/shop/.encrypted-env-names");
       expect(ghPlain).not.toContain("_OPSCREW_ENCRYPTED_ENV_NAMES");
     });
 
@@ -613,3 +631,339 @@ describe.skipIf(!shWorks())(
     });
   },
 );
+
+describe("encrypted values with the app's other settings (116, review of #712)", () => {
+  const FILE = ".env.production";
+  const ACTIONS = ["github-actions", "forgejo-actions", "gitea-actions"] as const;
+  /** The Git hosts whose deploy is one script ({@link serverSteps}). */
+  const PIPELINES = {
+    "gitlab-ci": renderGitLabPipeline,
+    "azure-pipelines": renderAzurePipeline,
+    "bitbucket-pipelines": renderBitbucketPipeline,
+  };
+
+  /** {@link poolPlan}, whose app and worker also run on servers created on demand, on `provider`. */
+  function pooled(provider: (typeof ACTIONS)[number], runner: "server" | "host"): DeployPlan {
+    const own = runnerPlan({ cicdProvider: provider, runner, encryptedEnvFile: FILE });
+    return { ...poolPlan(), cicd: own.cicd, environment: own.environment };
+  }
+
+  /** The lines of the rendered decryption that joins the created copies' values, unindented. */
+  function poolDecryption(plan: DeployPlan): string[] {
+    for (const { content } of renderWorkflowFiles(plan, testContext())) {
+      const lines = content.split("\n");
+      const starts = lines.flatMap((line, i) => (line.includes("# Decrypt the repos") ? [i] : []));
+      for (const start of starts) {
+        const end = lines.findIndex((line, i) => i > start && line.includes("unset _opscrew_sops"));
+        const block = lines.slice(start, end + 1);
+        if (!block.some((line) => line.includes("OPSCREW_POOL_APP_ENV"))) continue;
+        const indent = (lines[start] as string).indexOf("#");
+        return block.map((line) => line.slice(indent));
+      }
+    }
+    return [];
+  }
+
+  for (const provider of ACTIONS) {
+    for (const runner of ["server", "host"] as const) {
+      it(`joins them into the settings of the copies on created servers too (${provider}, ${runner})`, () => {
+        const plan = pooled(provider, runner);
+        const text = renderWorkflowFiles(plan, testContext())
+          .map((file) => file.content)
+          .join("\n");
+        const join = text.indexOf('  OPSCREW_POOL_APP_ENV="$(printf');
+        const write = text.search(/"\$\{OPSCREW_POOL_APP_ENV:-\}" \| .*created\/app\.env/);
+        expect(join).toBeGreaterThan(0);
+        expect(write).toBeGreaterThan(join);
+      });
+    }
+  }
+
+  it.skipIf(!shWorks())("gives the created copies' settings the decrypted values", () => {
+    const work = makeTmp("opscrew-enc-pool-");
+    mkdirSync(join(work, "bin"), { recursive: true });
+    const sopsDir = join(work, "sops");
+    write(join(work, FILE), sopsDotenv({ STRIPE_SECRET_KEY: sopsValue("pool") }));
+    const stripe = fakeSecret("stripe-live-key", "pool");
+    installStubSops(sopsDir, {
+      plaintextByMarker: { sops_mac: `STRIPE_SECRET_KEY=${stripe}` },
+    });
+    const script = [
+      "set -eu",
+      `cd ${JSON.stringify(toPosix(work))}`,
+      ...poolDecryption(pooled("github-actions", "server")).map((line) =>
+        line.replaceAll("/srv/runners/shop/.sops", toPosix(sopsDir)),
+      ),
+      "printf '%s\\n' \"$OPSCREW_APP_ENV\" > own.env",
+      "printf '%s\\n' \"$OPSCREW_POOL_APP_ENV\" > created.env",
+    ];
+    const env = {
+      WORK: work,
+      MODE: "deploy",
+      OPSCREW_APP_ENV: "DATABASE_URL=postgres://db",
+      OPSCREW_POOL_APP_ENV: "DATABASE_URL=postgres://10.200.4.1",
+    };
+    const res = runSh(script, [], env, "bash");
+    expect(res.status, res.output).toBe(0);
+    expect(readFileSync(join(work, "own.env"), "utf8")).toBe(
+      `DATABASE_URL=postgres://db\nSTRIPE_SECRET_KEY=${stripe}\n`,
+    );
+    expect(readFileSync(join(work, "created.env"), "utf8")).toBe(
+      `DATABASE_URL=postgres://10.200.4.1\nSTRIPE_SECRET_KEY=${stripe}\n`,
+    );
+
+    // A name only the created copies' settings have stops the deploy as well.
+    const both = { ...env, OPSCREW_POOL_APP_ENV: "STRIPE_SECRET_KEY=another" };
+    const refused = runSh(script, [], both, "bash");
+    expect(refused.status).not.toBe(0);
+    expect(refused.output).toContain(`Both ${FILE} and OpsCrew define STRIPE_SECRET_KEY`);
+  });
+
+  it.skipIf(!shWorks())(
+    "masks no text that is as common as true, a short number or the image's name, and warns of a short secret",
+    () => {
+      const work = makeTmp("opscrew-enc-short-");
+      mkdirSync(join(work, "bin"), { recursive: true });
+      const sopsDir = join(work, "sops");
+      write(join(work, FILE), sopsDotenv({ DEBUG: sopsValue("short") }));
+      const long = fakeSecret("generic-password", "long");
+      installStubSops(sopsDir, {
+        plaintextByMarker: {
+          sops_mac: [
+            "DEBUG=true",
+            "CACHE=False",
+            "RETRIES=1",
+            "REGION=eu",
+            "SLUG=shop",
+            "HASH_ALGO=sha256",
+            "SMTP_PASSWORD=abc",
+            "DASHBOARD_PIN=123",
+            `API_TOKEN=${long}`,
+            "WORDS=four",
+          ].join("\n"),
+        },
+      });
+      const plan = runnerPlan({ encryptedEnvFile: FILE });
+      const res = runSh(
+        [
+          "set -eu",
+          `cd ${JSON.stringify(toPosix(work))}`,
+          ...decryptEncryptedEnvLines(plan, {
+            baseVar: DEPLOY_SECRETS.appEnv,
+            rollback: { kind: "tag" },
+            sopsDir: toPosix(sopsDir),
+          }),
+          "printf '%s\\n' \"$OPSCREW_APP_ENV\" > app.env",
+        ],
+        [],
+        {
+          WORK: work,
+          MODE: "deploy",
+          OPSCREW_APP_ENV: "",
+          TAG: `ghcr.io/acme/shop:${"a".repeat(40)}`,
+        },
+        "sh",
+      );
+      expect(res.status, res.output).toBe(0);
+      const lines = res.output.trim().split(/\r?\n/);
+      expect(lines.filter((line) => line.startsWith("::add-mask::"))).toEqual([
+        `::add-mask::${long}`,
+        "::add-mask::four",
+      ]);
+      const warnings = lines.filter((line) => line.startsWith("::warning::"));
+      expect(warnings).toEqual([
+        expect.stringMatching(
+          /^::warning::SMTP_PASSWORD .* fewer than 4 characters.*can't mask it/,
+        ),
+        expect.stringMatching(/^::warning::DASHBOARD_PIN /),
+      ]);
+      expect(warnings.join("\n")).not.toMatch(/abc|123/);
+      expect(lines).toHaveLength(4);
+      // The app gets every value.
+      expect(readFileSync(join(work, "app.env"), "utf8")).toContain("SMTP_PASSWORD=abc\n");
+    },
+  );
+
+  it.skipIf(!shWorks())(
+    "says what to do when a rollback goes to a version from before the file",
+    () => {
+      const work = makeTmp("opscrew-enc-before-");
+      mkdirSync(join(work, "bin"), { recursive: true });
+      const git = (...args: string[]) =>
+        execFileSync("git", ["-c", "user.name=T", "-c", "user.email=t@example.com", ...args], {
+          cwd: work,
+          encoding: "utf8",
+        }).trim();
+      git("init", "-q");
+      write(join(work, "README.md"), "first\n");
+      git("add", "README.md");
+      git("commit", "-q", "-m", "before the file");
+      const before = git("rev-parse", "HEAD");
+      const sopsDir = join(work, "sops");
+      installStubSops(sopsDir);
+      const res = runSh(
+        [
+          "set -eu",
+          `cd ${JSON.stringify(toPosix(work))}`,
+          ...decryptEncryptedEnvLines(runnerPlan({ encryptedEnvFile: FILE }), {
+            baseVar: DEPLOY_SECRETS.appEnv,
+            rollback: { kind: "tag" },
+            sopsDir: toPosix(sopsDir),
+          }),
+        ],
+        [],
+        { WORK: work, MODE: "rollback", TAG: `ghcr.io/acme/shop:${before}`, OPSCREW_APP_ENV: "" },
+        "sh",
+      );
+      expect(res.status).toBe(1);
+      expect(res.output).toContain("nothing changed");
+      expect(res.output).toContain(`Roll back to a version built after ${FILE} was added`);
+    },
+  );
+
+  it.each(["azure-pipelines", "bitbucket-pipelines"] as const)(
+    "has no deploy to decrypt in on %s: its jobs run on no runner of OpsCrew's",
+    (cicdProvider) => {
+      for (const runner of ["server", "host"] as const) {
+        expect(() => runnerPlan({ cicdProvider, runner, encryptedEnvFile: FILE })).toThrow(
+          /must be \\"github\\"/,
+        );
+      }
+    },
+  );
+
+  it("writes the names before app.env on every Git host that takes the setting", () => {
+    const texts = {
+      ...Object.fromEntries(
+        ACTIONS.flatMap((cicdProvider) =>
+          (["server", "host"] as const).map((runner) => [
+            `${cicdProvider} ${runner}`,
+            renderWorkflowFiles(
+              runnerPlan({ cicdProvider, runner, encryptedEnvFile: FILE }),
+              testContext(),
+            )
+              .map((file) => file.content)
+              .join("\n"),
+          ]),
+        ),
+      ),
+      gitlab: renderGitLabPipeline(
+        runnerPlan({ cicdProvider: "gitlab-ci", encryptedEnvFile: FILE }),
+        testContext(),
+      ).content,
+    };
+    for (const [host, text] of Object.entries(texts)) {
+      const names = text.search(/cat > \S*\/\.encrypted-env-names/);
+      const values = text.search(/cat > \S*\/app\.env\b/);
+      expect(names, host).toBeGreaterThan(0);
+      expect(values, host).toBeGreaterThan(names);
+    }
+  });
+
+  it("takes away what the last deploy kept before a pipeline changes the server", () => {
+    for (const [host, render] of Object.entries(PIPELINES)) {
+      const cicdProvider = host as keyof typeof PIPELINES;
+      const files = cicdProvider === "gitlab-ci" ? [undefined, FILE] : [undefined];
+      for (const encryptedEnvFile of files) {
+        const runner = cicdProvider === "gitlab-ci" ? "server" : "github";
+        const plan = runnerPlan({ cicdProvider, runner, encryptedEnvFile });
+        const text = render(plan, testContext()).content;
+        const removal = text.indexOf(lastDeployRemoval(plan, appDir(plan)));
+        expect(removal, host).toBeGreaterThan(0);
+        // Then the file that lets the rollback run, then the upload.
+        const target = text.indexOf("> .opscrew-rollback.target", removal);
+        expect(target, host).toBeGreaterThan(removal);
+        expect(text.indexOf("mkdir -p /srv/apps/shop", removal), host).toBeGreaterThan(target);
+      }
+    }
+  });
+
+  /** Runs `line` in the app's folder on `host`, as an upload does. */
+  const upload = (host: Host, line: string) => {
+    const res = host.run([`cd '${toPosix(host.app)}'`, line], []);
+    expect(res.status, res.stderr).toBe(0);
+  };
+  /** The server of an app that deploys without the setting unless `encryptedEnvFile` is given. */
+  const server = (encryptedEnvFile?: string, strategy: "rolling" | "recreate" = "rolling") => {
+    const base = scalingPlan({ scaled: false });
+    const plan: DeployPlan = {
+      ...base,
+      environment: runnerPlan({ encryptedEnvFile }).environment,
+      processes: { ...base.processes, workers: [], cron: [] },
+      deploy: { ...base.deploy, strategy },
+    };
+    return { plan, host: new Host({ app: running() }) };
+  };
+  const names = (host: Host) =>
+    existsSync(join(host.app, ENCRYPTED_ENV_NAMES_FILE))
+      ? host.read(ENCRYPTED_ENV_NAMES_FILE)
+      : undefined;
+
+  it.skipIf(!shWorks())("a run cut off between the two keeps the values the app runs with", () => {
+    const { plan, host } = server(FILE);
+    host.write("app.env", "KEY=running\n");
+    host.write("app.env.previous", "KEY=two deploys ago\n");
+    host.write(ENCRYPTED_ENV_NAMES_FILE, "KEY\n");
+    host.write(".env.previous", `APP_IMAGE=${OLD}\n`);
+    upload(host, `printf 'KEY\\nNEW\\n' | ${HERE(encryptedEnvNamesWrite("."))}`);
+    const back = host.run(rollbackCommands(plan), [NEW]);
+    expect(back.status, back.stdout + back.stderr).toBe(0);
+    expect(host.read("app.env")).toBe("KEY=running\n");
+    expect(names(host)).toBe("KEY\n");
+  });
+
+  it.skipIf(!shWorks())("a pipeline cut off before the names keeps them and the values", () => {
+    const { plan, host } = server(FILE);
+    host.write("app.env", "KEY=running\n");
+    host.write("app.env.previous", "OLD=two deploys ago\n");
+    host.write(ENCRYPTED_ENV_NAMES_FILE, "KEY\n");
+    host.write(`${ENCRYPTED_ENV_NAMES_FILE}.previous`, "OLD\n");
+    host.write(".env", `APP_IMAGE=${NEW}\n`);
+    host.write(".env.previous", `APP_IMAGE=${OLD}\n`);
+    host.write(".start.switched", "");
+    upload(host, HERE(lastDeployRemoval(plan, ".")));
+    const back = host.run(rollbackCommands(plan), [NEW]);
+    expect(back.status, back.stdout + back.stderr).toBe(0);
+    expect(back.stdout.trim()).toBe("unchanged");
+    expect(host.read("app.env")).toBe("KEY=running\n");
+    expect(names(host)).toBe("KEY\n");
+    expect(host.read(".env")).toBe(`APP_IMAGE=${NEW}\n`);
+  });
+
+  // A failed rolling deploy stops before the switch, a failed recreate deploy after it.
+  it.skipIf(!shWorks()).each(["rolling", "recreate"] as const)(
+    "takes the names away with the first deploy without the setting, and brings them back when it fails (%s)",
+    (strategy) => {
+      const { plan, host } = server(undefined, strategy);
+      const values = (text: string) => {
+        host.write(".env", `APP_IMAGE=${OLD}\n`);
+        host.write(".env.previous", `APP_IMAGE=${OLD}\n`);
+        upload(host, `printf '%s\\n' '${text}' | ${HERE(appEnvWrite("."))}`);
+      };
+      const deploy = (env: Record<string, string> = {}) =>
+        host.run(switchCommands(plan, []), [NEW, "deploy"], env);
+      host.write("app.env", "KEY=decrypted\n");
+      host.write(ENCRYPTED_ENV_NAMES_FILE, "KEY\n");
+
+      // It fails: app.env and the names of its decrypted values come back.
+      values("KEY=set in OpsCrew");
+      expect(deploy({ FAKE_UNHEALTHY: "1" }).status).not.toBe(0);
+      host.run(rollbackCommands(plan), [NEW]);
+      expect(host.read("app.env")).toBe("KEY=decrypted\n");
+      expect(names(host)).toBe("KEY\n");
+
+      // It passes: nothing in app.env is decrypted any more.
+      values("KEY=set in OpsCrew");
+      const passed = deploy();
+      expect(passed.status, passed.stdout + passed.stderr).toBe(0);
+      expect(names(host)).toBeUndefined();
+
+      // The next one that fails brings back no names: the values before it held none.
+      values("KEY=changed");
+      expect(deploy({ FAKE_UNHEALTHY: "1" }).status).not.toBe(0);
+      host.run(rollbackCommands(plan), [NEW]);
+      expect(host.read("app.env")).toBe("KEY=set in OpsCrew\n");
+      expect(names(host)).toBeUndefined();
+    },
+  );
+});
