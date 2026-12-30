@@ -374,6 +374,14 @@ export {
   rotateInput,
 } from "./workflow/rotate";
 export {
+  type DeployState,
+  deployShortfalls,
+  isPipelineFile,
+  type PipelineSet,
+  pipelineScripts,
+  pipelineSets,
+} from "./workflow/set";
+export {
   OFFSITE_ENV_FILE,
   OFFSITE_ENV_SECRET,
   OFFSITE_LOG,

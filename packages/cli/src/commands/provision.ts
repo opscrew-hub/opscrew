@@ -57,7 +57,9 @@ import {
   checkConfirmName,
   FlagConfirmation,
   formatRequest,
+  namesFile,
   withAllowDowntime,
+  withReplacedFiles,
   withServerLost,
   withServerRepair,
   withSharedSecretsConsent,
@@ -405,7 +407,7 @@ function localhostHasNoDns(environment: ChosenEnvironment): OpsCrewError {
 
 /**
  * True for a `--confirm` value that is a repository's full name (`<workspace>/<repository>`), which
- * no app, server, bucket or DNS record name can be: it only answers the consent to store secrets
+ * no app, server, bucket or DNS record name can be ({@link namesFile} comes first): it only answers the consent to store secrets
  * everyone who can push can read (`withSharedSecretsConsent`).
  */
 const namesRepository = (value: string): boolean => value.includes("/");
@@ -455,7 +457,7 @@ export async function runInfraCommand(
     command === "provision" &&
     !ctx.isInteractive &&
     flags.planOnly !== true &&
-    (flags.confirm ?? []).some((value) => !namesRepository(value)) &&
+    (flags.confirm ?? []).some((value) => !namesRepository(value) && !namesFile(value.trim())) &&
     (flags.approve ?? []).length === 0;
   const planOnly = flags.planOnly === true || liftRun;
   // A wrong `--confirm` name is its own error, not a missing `--yes`.
@@ -470,7 +472,9 @@ export async function runInfraCommand(
       const recipients = checkRecipients(flags);
       const publicImage = imageChoice(flags);
       const hostKey = flags.hostKey?.trim();
-      const given = (flags.confirm ?? []).map((value) => value.trim());
+      const all = (flags.confirm ?? []).map((value) => value.trim());
+      const replaced = all.filter(namesFile);
+      const given = all.filter((value) => !namesFile(value));
       const repositories = given.filter(namesRepository);
       const confirms = given.filter((value) => !namesRepository(value));
       const environment = await chooseEnvironment(ctx, flags, command);
@@ -553,7 +557,8 @@ export async function runInfraCommand(
             : typedNames;
           const repair = withServerRepair(ctx, { names: confirms, hashes }, lift, clock);
           const consent = withSharedSecretsConsent(ctx, repositories, repair, clock);
-          return withAllowDowntime(ctx, flags.allowDowntime, consent, clock);
+          const files = withReplacedFiles(ctx, replaced, consent, clock);
+          return withAllowDowntime(ctx, flags.allowDowntime, files, clock);
         },
       });
       const result = await run(deps, {
@@ -1118,7 +1123,7 @@ export function register(program: Command, ctx: CliContext): void {
     .option("--yes", YES_DESCRIPTION)
     .option(
       "--confirm <name>",
-      "The app's name, to apply a plan that deletes or replaces resources without a prompt (for scripts; with --approve and that plan's hash); again for each extra server the plan deletes (<app>-<server>); for a plan that deletes the app's bucket on AWS or Google Cloud, the bucket's name instead; in a script without --approve, lifts the delete protection of the extra servers it names and only plans their deletion; with --approve, also approves restarting the app's new server when its first boot failed, or installing it again with --approve and the install's hash; with --finish-move, the moved service's name; on Bitbucket, <workspace>/<repository> alone agrees to store secrets everyone who can push can read",
+      "The app's name, to apply a plan that deletes or replaces resources without a prompt (for scripts; with --approve and that plan's hash); again for each extra server the plan deletes (<app>-<server>); for a plan that deletes the app's bucket on AWS or Google Cloud, the bucket's name instead; in a script without --approve, lifts the delete protection of the extra servers it names and only plans their deletion; with --approve, also approves restarting the app's new server when its first boot failed, or installing it again with --approve and the install's hash; with --finish-move, the moved service's name; on Bitbucket, <workspace>/<repository> alone agrees to store secrets everyone who can push can read; the path of a generated file you edited replaces it with OpsCrew's version, alone and again for each such file",
       collect,
     )
     .option(

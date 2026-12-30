@@ -478,6 +478,11 @@ import { provisionOwnSwarm } from "./own-swarm";
 import { ownSwarmRepository } from "./own-swarm-repository";
 import { keepShownHashes, shownHashFile } from "./pending-plans";
 import {
+  pipelineShortfall,
+  requireRunnableBranch,
+  requireRunnablePipeline,
+} from "./pipeline-needs";
+import {
   findSavedPlan,
   planAndApply,
   REMOVAL_PLAN_SUFFIX,
@@ -1490,6 +1495,13 @@ async function provisionFlow(
     await keepCertificateRequest(deps, tls, shared.main.plan);
   }
   if (previews) requirePreviewCertificate(plan, shared?.main?.plan, again);
+  // Before anything is applied: an edited pipeline this run can't leave as it is (issue #749).
+  const replaces = await requireRunnablePipeline(deps, plan, {
+    command: `opscrew provision${flags}`,
+    originTls:
+      (await recordedEdge(deps, persisted(plan))).edge.originTls !== undefined ||
+      (shared?.main !== undefined && bringsOriginTls(shared.main.plan, [])),
+  });
   // A server OpsCrew creates holds only this app, so a proxy switch there is planned and said.
   const edgeNotes: string[] = [];
   // An app without a website brings no proxy: another app's may run there (108).
@@ -1612,6 +1624,13 @@ async function provisionFlow(
           push: options.push !== false,
         })
       : undefined;
+  if (deployBranch !== undefined && !replaces) {
+    await requireRunnableBranch(deps, plan, {
+      command: `opscrew provision${flags}`,
+      git,
+      branch: deployBranch.branch,
+    });
+  }
   await extras.ready?.();
   const hadDeployment = hasDeployment(plan);
   // The note's advice (a new server for a fresh address) is for servers OpsCrew creates.
@@ -2108,6 +2127,7 @@ async function provisionFlow(
     approveHash === undefined ? files : files.filter((f) => f.kind !== "infra"),
     {
       note: pinnedAddressNote(plan),
+      needed: await pipelineShortfall(deps, plan, { originTls: ctx.originTls !== undefined }),
       ...(cloudflareApplied.length === 0
         ? {}
         : {

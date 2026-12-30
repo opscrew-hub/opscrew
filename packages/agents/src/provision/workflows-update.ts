@@ -221,6 +221,7 @@ export async function updateWorkflows(
   const chosen = await chooseDeployBranch(deps, git, github, plan, "workflows");
   const written = await approveAndWriteRenderedFiles(deps, root, files, {
     what: "the pipeline files",
+    command: "opscrew workflows update",
   });
   if (written.length === 0) return { written: [] };
   const paths = written.map((f) => f.path);

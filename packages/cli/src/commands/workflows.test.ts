@@ -313,7 +313,7 @@ const approveAll: ApprovalHandler = {
 };
 
 describe.skipIf(GIT === undefined)("opscrew workflows update after a provision", () => {
-  it("--yes keeps a hand-edited workflow and says so", async () => {
+  it("--yes keeps a hand-edited workflow and says so, and --confirm <path> replaces it", async () => {
     const project = await deployProject();
     projects.push(project);
     const github = new FakeGitHub();
@@ -341,8 +341,18 @@ describe.skipIf(GIT === undefined)("opscrew workflows update after a provision",
     const ctx = context();
     expect(await run(ctx, "workflows", "update", "--yes"), ctx.errors).toBe(0);
     expect(ctx.output).toContain(`Kept your copy of ${plan.cicd.workflowPath}`);
+    expect(ctx.output).toContain(`--confirm ${plan.cicd.workflowPath}`);
+    expect(ctx.output).toContain("-# my own line");
     expect(await readFile(file, "utf8")).toBe(edited);
     // Provision's own pull request alone.
     expect(github.pulls).toHaveLength(1);
+
+    // A script names the file to have OpsCrew's version back (#749).
+    const named = context();
+    expect(
+      await run(named, "workflows", "update", "--yes", "--confirm", plan.cicd.workflowPath),
+      named.errors,
+    ).toBe(0);
+    expect(await readFile(file, "utf8")).toBe(edited.replace("# my own line\n", ""));
   }, 120_000);
 });

@@ -25,6 +25,7 @@ import {
   DEPLOY_PAUSED_VARIABLE,
   DEPLOY_SECRETS,
   isBuildValue,
+  pipelineSets,
   previousValueVariables,
   providerBucket,
   RELEASE_DB_ENV,
@@ -186,7 +187,8 @@ function beforePromotion(plan: DeployPlan, since: string): { before: DeployPlan;
 
 /**
  * The files the promotion changes, as they are with it: those of the deploy that say where a
- * service runs, rendered from this computer's records alone, that differ from the ones before it.
+ * service runs, rendered from this computer's records alone, that differ from the ones before it,
+ * with every file of a pipeline's set when one of them does ({@link pipelineSets}).
  * The infrastructure's files stay: they go with the plan that applies them, at the provision after
  * the move. The proxy's stay too: a promotion changes nothing in them, and only Cloudflare says
  * which addresses they trust.
@@ -211,7 +213,14 @@ async function promotedFiles(run: Run): Promise<RenderedFile[]> {
     ...renderWorkflowFiles(one, context),
   ];
   const old = new Map(render(before).map((file) => [file.path, file.content]));
-  return render(plan).filter((file) => old.get(file.path) !== file.content);
+  const files = render(plan);
+  const differs = ({ path, content }: RenderedFile) => old.get(path) !== content;
+  const together = new Set(
+    pipelineSets(files)
+      .filter((set) => set.files.some(differs))
+      .flatMap((set) => set.files.map(({ path }) => path)),
+  );
+  return files.filter((file) => differs(file) || together.has(file.path));
 }
 
 /** The pull request of the promotion's files. */
