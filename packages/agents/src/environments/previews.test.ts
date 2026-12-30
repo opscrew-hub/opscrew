@@ -1383,10 +1383,10 @@ describe("previews on a Docker Swarm in the user's Portainer (feature 113, D7, T
   it("refuses the Swarm prod is set up on, also when dev shares it", async () => {
     const { preview, add } = await world({ prod: 5, dev: 5 });
     for (const attempt of [
-      add({ provider: "portainer", ...SWARM }),
-      add({}, { shareServer: "dev" }),
+      () => add({ provider: "portainer", ...SWARM }),
+      () => add({}, { shareServer: "dev" }),
     ]) {
-      const error = await failure(attempt);
+      const error = await failure(attempt());
       expect(error.code).toBe("PHASE_PRECONDITION");
       expect(error.message).toContain("previews never run beside production");
     }
