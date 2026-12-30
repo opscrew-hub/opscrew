@@ -96,9 +96,10 @@ governs every specification, plan, task and line of code in this repository.
   manager's Docker socket; accepts only `up`, `down` and `list`, with a pull request number and an
   image digest, behind a token that works only at the gate; builds each preview itself from the
   recipe approved by its hash, with `allowDestroy` and the typed `<app>-<env>`, and enforces its
-  bounds; records every request; holds no Portainer, cloud or registry credential except, when the
-  user turns it on, a read-only GitHub package token; and is described in the plan, its approval
-  and the guide as giving whoever breaks into it the whole Swarm, every other stack included.
+  bounds; records every request; holds no Portainer or registry credential and no cloud credential
+  but its own tunnel's token, except, when the user turns it on, a read-only GitHub package token;
+  and is described in the plan, its approval and the guide as giving whoever breaks into it the
+  whole Swarm, every other stack included.
 - A project owner MAY approve a standing game-server action agent for one app and environment by the
   hash of the plan that installs it (ADR 0043). The agent runs on the server with no inbound
   listening port and MAY execute only the day-to-day actions declared in the installing plan
