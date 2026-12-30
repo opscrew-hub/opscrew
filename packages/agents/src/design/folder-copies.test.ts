@@ -10,6 +10,7 @@ import { environmentPaths } from "../environments/paths";
 import { writeEnvironmentRequirements } from "../environments/requirements";
 import { recordPortainerConnection } from "../shared";
 import { createTestPhaseDeps, euCatalog, makeRequirements, nextPostgresFacts } from "../testing";
+import { keepFolderCopies } from "./folder-copies";
 import { runDesign } from "./run";
 
 type Copy = StorageVolume["snapshot"];
@@ -170,6 +171,68 @@ describe("how a snapshot copies the app's folders, design after design", () => {
     );
     expect(warnings).not.toContain("snapshot to live");
   });
+
+  it("takes prod's none at once when staging's own stopped can't come into a Portainer", async () => {
+    const { design, write, stagingInPortainer } = await project();
+    await write("prod", choosing((await design()).plan, "none"));
+    await write("staging", choosing((await design("staging")).plan, "stopped"));
+    await stagingInPortainer(false);
+    const first = await design("staging");
+    expect(copiesOf(first.plan)).toEqual(["none", "none"]);
+    expect(first.warnings).toContain(
+      "Left out storage.files.snapshot stopped from opscrew/environments/staging/plan.yaml: OpsCrew can't stop the app for a copy in a Portainer. This environment takes none from opscrew/plan.yaml instead. To choose another, set storage.files.snapshot in opscrew/environments/staging/plan.yaml.",
+    );
+    await write("staging", first.plan);
+    expect(copiesOf((await design("staging")).plan)).toEqual(["none", "none"]);
+  });
+
+  it("keeps the choice of a renamed volume, found by its folder", async () => {
+    const { design } = await project();
+    const { plan } = await design();
+    const previous = choosing(plan, "stopped");
+    const renamed = DeployPlanSchema.parse({
+      ...plan,
+      storage: { volumes: [{ name: "vmail", dir: "mail" }] },
+    });
+    const kept = keepFolderCopies(renamed, previous, undefined);
+    expect(kept.plan.storage?.volumes?.[0]?.snapshot).toBe("stopped");
+    expect(kept.lines.join("\n")).toContain("Kept storage.volumes.vmail.snapshot stopped");
+    // A volume of the same name counts first, also without a choice.
+    const both = DeployPlanSchema.parse({
+      ...plan,
+      storage: {
+        volumes: [
+          { name: "vmail", dir: "old" },
+          { name: "mail", dir: "mail", snapshot: "none" },
+        ],
+      },
+    });
+    expect(keepFolderCopies(renamed, both, undefined).plan.storage?.volumes?.[0]).toEqual({
+      name: "vmail",
+      dir: "mail",
+    });
+  });
+
+  it.each(["stopped", "none", "live"] as const)(
+    "names a %s that a hosting account can't take, unless it does that anyway",
+    async (copy) => {
+      const { design } = await project();
+      const { plan } = await design();
+      const hosting = {
+        ...choosing(plan),
+        target: { provider: "hosting", panel: "cpanel" },
+      } as unknown as DeployPlan;
+      const { plan: after, warnings } = keepFolderCopies(hosting, choosing(plan, copy), undefined);
+      expect(copiesOf(after)).toEqual([undefined, undefined]);
+      expect(warnings).toEqual(
+        copy === "live"
+          ? []
+          : [
+              `Left out storage.files.snapshot ${copy} from opscrew/plan.yaml: a hosting account has no such choice, and a snapshot there copies data while the app runs.`,
+            ],
+      );
+    },
+  );
 
   it("refuses a declared stopped in a Portainer, naming declared.yaml", async () => {
     const { design, declare, stagingInPortainer } = await project();

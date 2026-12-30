@@ -9,10 +9,15 @@ import { planFile } from "../runners/words";
 type Storage = DeployPlan["storage"];
 type Copy = StorageVolume["snapshot"];
 
-/** The choice in `storage` for the volume of this name, or without a name for the kept folder. */
-export function folderCopy(storage: Storage, volume?: string): Copy {
+/**
+ * The choice in `storage` for the volume of this name, or without a name for the kept folder. With
+ * `dir`, a volume that was renamed is found by its folder.
+ */
+export function folderCopy(storage: Storage, volume?: string, dir?: string): Copy {
   if (volume === undefined) return storage?.files?.snapshot;
-  return storage?.volumes?.find(({ name }) => name === volume)?.snapshot;
+  const volumes = storage?.volumes ?? [];
+  const named = volumes.find(({ name }) => name === volume);
+  return (named ?? volumes.find((other) => other.dir === dir))?.snapshot;
 }
 
 /** `storage` with each folder's choice replaced by what `choose` says; undefined leaves it out. */
@@ -44,7 +49,8 @@ export const withoutFolderCopies = <S extends Storage>(storage: S): S =>
  * `plan` with a choice for each folder that has none of its own from `opscrew/declared.yaml`: the
  * environment's `previous` plan's, else that of the plan it `followed` (prod's on the same branch,
  * or the source's of a promoted environment). `stopped` never goes into a Portainer, which can't
- * stop the app: a warning says what a snapshot does there instead. A hosting account has no choice.
+ * stop the app: a warning says what a snapshot does there instead. A hosting account has no choice,
+ * so a warning names the one that is left out.
  */
 export function keepFolderCopies(
   plan: DeployPlan,
@@ -53,23 +59,38 @@ export function keepFolderCopies(
 ): { plan: DeployPlan; lines: string[]; warnings: string[] } {
   const lines: string[] = [];
   const warnings: string[] = [];
-  if (plan.storage === undefined || isHostingTarget(plan.target)) return { plan, lines, warnings };
+  if (plan.storage === undefined) return { plan, lines, warnings };
+  if (isHostingTarget(plan.target)) {
+    const from = previous?.storage?.files?.snapshot === undefined ? followed : previous;
+    const copy = from?.storage?.files?.snapshot;
+    if (plan.storage.files && from && copy !== undefined && copy !== "live") {
+      warnings.push(
+        `Left out storage.files.snapshot ${copy} from ${planFile(from)}: a hosting account has no such choice, and a snapshot there copies ${plan.storage.files.dir} while the app runs.`,
+      );
+    }
+    return { plan, lines, warnings };
+  }
   const portainer = plan.target.provider === "portainer";
   const storage = withFolderCopies(plan.storage, (dir, volume) => {
     const declared = folderCopy(plan.storage, volume);
     if (declared !== undefined) return declared;
-    const own = folderCopy(previous?.storage, volume);
-    const theirs = previous === followed ? undefined : folderCopy(followed?.storage, volume);
+    const own = folderCopy(previous?.storage, volume, dir);
+    const theirs = previous === followed ? undefined : folderCopy(followed?.storage, volume, dir);
     const [from, copy] = own === undefined ? [followed, theirs] : [previous, own];
     if (from === undefined || copy === undefined) return undefined;
     const field =
       volume === undefined ? "storage.files.snapshot" : `storage.volumes.${volume}.snapshot`;
     const file = planFile(from);
     if (portainer && copy === "stopped") {
+      const instead = theirs === "stopped" ? undefined : theirs;
       warnings.push(
-        `Left out ${field} stopped from ${file}: OpsCrew can't stop the app for a copy in a Portainer. ${portainerCopyText(plan, field, dir)}`,
+        `Left out ${field} stopped from ${file}: OpsCrew can't stop the app for a copy in a Portainer. ${
+          instead === undefined
+            ? portainerCopyText(plan, field, dir)
+            : `This environment takes ${instead} from ${planFile(followed as DeployPlan)} instead. To choose another, set ${field} in ${planFile(plan)}.`
+        }`,
       );
-      return undefined;
+      return instead;
     }
     const kept = `${field} ${copy} from ${file}: it says how a snapshot copies ${dir}.`;
     lines.push(

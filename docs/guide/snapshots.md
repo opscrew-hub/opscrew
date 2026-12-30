@@ -158,6 +158,9 @@ by hand, before a release and on the schedule.
   3. the plan it follows: prod's when both build from the same branch, or the plan of the environment
      it is promoted from. `stopped` is left out in a Portainer, and design warns.
 
+  A choice taken from the plan it follows is written into the environment's own `plan.yaml` and
+  stays there: a later change in the other plan doesn't follow. Remove it there to take the new one.
+
   So for different choices, leave `snapshot` out of `declared.yaml` and set it in each environment's
   `plan.yaml`.
 - **On a [hosting account](hosting-accounts.md#snapshots)** the kept folder is always copied while
