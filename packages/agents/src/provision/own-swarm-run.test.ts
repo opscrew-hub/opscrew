@@ -1009,9 +1009,9 @@ describe("provision onto the user's own Swarm, from the repository to the stack 
     await runProvision(gone.deps, { services: gone.services });
     refuses = false;
     const refused = gone.deps.reporter.text();
-    expect(refused.match(/was not approved\. Run `[^`]* --plan-only` for the command/g)).toHaveLength(
-      3,
-    );
+    expect(
+      refused.match(/was not approved\. Run `[^`]* --plan-only` for the command/g),
+    ).toHaveLength(3);
     expect(refused).not.toMatch(/was not approved.*--approve/);
     expect(await named(gone, base)).toEqual([
       ["plan for your Docker Swarm", false],

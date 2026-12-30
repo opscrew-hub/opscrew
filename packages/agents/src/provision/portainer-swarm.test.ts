@@ -557,7 +557,9 @@ describe("the app's stacks in a Swarm Portainer (FR-7513, FR-7514)", () => {
     }
     const stacks = fake.stacks.map(({ Name }) => Name);
 
-    expect((await reconcilePortainerSwarmAddons(deps, { plan: base, ...step })).actions).toEqual([]);
+    expect((await reconcilePortainerSwarmAddons(deps, { plan: base, ...step })).actions).toEqual(
+      [],
+    );
     expect(await reconcilePortainerSwarmScheduleStack(deps, { plan: base, ...step })).toEqual({
       action: "noop",
     });
