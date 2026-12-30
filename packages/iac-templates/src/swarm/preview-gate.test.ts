@@ -725,7 +725,7 @@ while [ ! -e "${root}/go" ]; do sleep 0.1; done
 state="${root}/srv/apps/${APP}/previews/state"
 mkdir -p "$state"
 echo "2026-12-30T10:00:00Z \${SSH_ORIGINAL_COMMAND:-gc} - github running" >> "$state/previews.log"
-echo "opscrew-swarm-preview: running pr-12-secret.example.net"
+[ -z "\${SSH_ORIGINAL_COMMAND:-}" ] || echo "opscrew-swarm-preview: running pr-12-secret.example.net"
 `,
     });
     runner.start();
