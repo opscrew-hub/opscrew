@@ -39,6 +39,8 @@ export interface K8sObjectMeta {
   deletionTimestamp?: string;
   labels?: Record<string, string>;
   annotations?: Record<string, string>;
+  /** What made the object, such as the Job of a pod. */
+  ownerReferences?: { uid?: string }[];
   managedFields?: K8sManagedFieldEntry[];
 }
 
@@ -227,6 +229,8 @@ export interface K8sClient {
     namespace: string,
     ref: K8sResourceRef,
     query?: Readonly<Record<string, string | number | boolean | undefined>>,
+    /** Refuses with a 409 when the object isn't this one, or changed since that version. */
+    preconditions?: { readonly uid?: string; readonly resourceVersion?: string },
   ): Promise<"deleted" | "not-found">;
   registerSecret(value: string, label?: string): void;
   redact(text: string): string;

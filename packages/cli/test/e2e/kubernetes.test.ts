@@ -10,8 +10,9 @@
  *    generated workflow's own deploy step, whose `npx opscrew@…` runs this checkout's CLI;
  * 4. what each manifest promises: PORT, the numbered user, the app's Host in the probes and in a
  *    route's cron job with its token, the image's own entrypoint for a worker and a cron command;
- * 5. a release command that fails stops the rollout; then a rollback, status, drift, the scheduled
- *    check's own step, an app without a web process, and destroy, which leaves the namespace.
+ * 5. a release command that fails, or whose pod can't start, stops the rollout; then a rollback,
+ *    status, drift, the scheduled check's own step, an app without a web process, and destroy, which
+ *    leaves the namespace.
  *
  * Fakes: GitHub's API, and its answer on the registry token. k3s asks the test's registry for
  * `ghcr.io`, so the manifests keep the names a user's have, and the registry refuses a pull without
@@ -644,6 +645,20 @@ describe.skipIf(SKIP !== undefined)("an app in a real Kubernetes cluster", () =>
         "jsonpath={.spec.template.spec.containers[0].image}",
       );
       expect(image).toBe(images.v2);
+      expect((await answers("the running release")).version).toBe("v2");
+    },
+    TEN_MINUTES,
+  );
+
+  it(
+    "gives up on a release command whose image can't be pulled, and leaves no Job behind",
+    async () => {
+      const missing = `${IMAGE}@sha256:${"0".repeat(63)}1`;
+      const { code, said } = await deploy(missing);
+      expect(code).not.toBe(0);
+      expect(said).toMatch(/its command never started: (ErrImagePull|ImagePullBackOff)/);
+      const jobs = await kubectl("-n", NAMESPACE, "get", "jobs", "-o", "name");
+      expect(jobs).not.toContain("0".repeat(12));
       expect((await answers("the running release")).version).toBe("v2");
     },
     TEN_MINUTES,

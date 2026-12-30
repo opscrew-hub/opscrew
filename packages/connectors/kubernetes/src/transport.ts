@@ -717,9 +717,23 @@ export function createK8sClient(
     namespace: string,
     ref: K8sResourceRef,
     query?: Readonly<Record<string, string | number | boolean | undefined>>,
+    preconditions?: { readonly uid?: string; readonly resourceVersion?: string },
   ): Promise<"deleted" | "not-found"> {
     const path = resourceItemPath(namespace, ref);
-    const res = await transport.request({ method: "DELETE", path, ...(query && { query }) });
+    // The API takes the options from the query or from a body, and preconditions only from a body.
+    const options =
+      preconditions === undefined
+        ? query && { query }
+        : {
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              apiVersion: "v1",
+              kind: "DeleteOptions",
+              ...query,
+              preconditions,
+            }),
+          };
+    const res = await transport.request({ method: "DELETE", path, ...options });
     if (res.status === 404) return "not-found";
     if (res.status < 200 || res.status >= 300) {
       throw parseApiError(res.status, res.body, "DELETE", path, redact);

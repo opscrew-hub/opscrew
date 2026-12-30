@@ -545,4 +545,145 @@ describe("runReleaseJob & applyK8s release Job gating (SC-11104)", () => {
     ).rejects.toThrow(/lacks OpsCrew's labels/);
     expect(writes).toEqual([]);
   });
+
+  /**
+   * A cluster whose release Job has the pods that `pods` gives for the time on the clock. A delete is
+   * refused while `changes` says that the Job changed since it was read.
+   */
+  function clusterWithPods(
+    pods: (now: number) => Record<string, unknown>[],
+    { completes = 60, changes = () => false, goneAt = Number.POSITIVE_INFINITY } = {} as {
+      completes?: number;
+      changes?: (now: number) => boolean;
+      goneAt?: number;
+    },
+  ) {
+    const clock = timing();
+    const deletes: { path: string; body: unknown }[] = [];
+    let job: K8sResource | undefined;
+    const json = (status: number, body: unknown) => ({
+      status,
+      headers: {},
+      body: JSON.stringify(body),
+    });
+    const transport: K8sTransport = {
+      clusterServer: "https://k8s.example.com:6443",
+      clusterCaSha256: "a".repeat(64),
+      async request(req) {
+        const now = clock.now();
+        if (req.method === "POST") {
+          const made = JSON.parse(req.body ?? "{}") as K8sResource;
+          job = { ...made, metadata: { ...made.metadata, uid: "job-1", resourceVersion: "7" } };
+          return json(201, job);
+        }
+        if (req.method === "DELETE") {
+          if (changes(now)) return json(409, { reason: "Conflict", message: "it changed" });
+          deletes.push({ path: req.path, body: JSON.parse(req.body ?? "null") });
+          return json(200, {});
+        }
+        if (req.path.endsWith("/log")) return { status: 200, headers: {}, body: "half of it\n" };
+        if (req.path.endsWith("/pods")) {
+          return json(200, {
+            items: pods(now).map(({ owner = "job-1", ...status }) => ({
+              apiVersion: "v1",
+              kind: "Pod",
+              metadata: { name: "shop-release-2-x", ownerReferences: [{ uid: owner }] },
+              status,
+            })),
+          });
+        }
+        if (now >= goneAt) return json(404, {});
+        const status = now >= completes * 60_000 ? finished : { active: 1 };
+        return json(200, { ...job, status });
+      },
+    };
+    const run = () =>
+      runReleaseJob(
+        createK8sClient(listing(transport)),
+        "shop-prod",
+        hourLong("shop-release-2"),
+        clock,
+      );
+    return { run, clock, deletes };
+  }
+
+  const waiting = (reason: string, message = "") => ({
+    phase: "Pending",
+    containerStatuses: [{ restartCount: 0, state: { waiting: { reason, message } } }],
+  });
+  const minute = 60_000;
+
+  it.each([
+    ["ErrImagePull", "opscrew provision"],
+    ["ImagePullBackOff", "opscrew provision"],
+    ["InvalidImageName", "Check the image's name"],
+    ["CreateContainerConfigError", "opscrew provision"],
+  ])("removes a Job whose pod can't start for five minutes: %s", async (reason, next) => {
+    // Kubernetes tries again in between.
+    const { run, clock, deletes } = clusterWithPods((now) => [
+      now === 3 * minute ? waiting("ContainerCreating") : waiting(reason, "what the node said"),
+    ]);
+    await expect(run()).rejects.toMatchObject({
+      name: "K8sReleaseJobError",
+      reason: `its command never started: ${reason}: what the node said`,
+      message: expect.stringContaining("were NOT changed"),
+      hint: expect.stringContaining(next),
+    });
+    expect(clock.now()).toBe(5 * minute);
+    // Only this Job, and only while it is as it was read.
+    expect(deletes).toEqual([
+      {
+        path: "/apis/batch/v1/namespaces/shop-prod/jobs/shop-release-2",
+        body: {
+          apiVersion: "v1",
+          kind: "DeleteOptions",
+          propagationPolicy: "Background",
+          preconditions: { uid: "job-1", resourceVersion: "7" },
+        },
+      },
+    ]);
+  });
+
+  it("never removes a Job whose command started, or may have just now", async () => {
+    const running = { phase: "Running", containerStatuses: [{ state: { running: {} } }] };
+    const restarted = {
+      phase: "Pending",
+      containerStatuses: [{ restartCount: 1, state: { waiting: { reason: "ImagePullBackOff" } } }],
+    };
+    for (const pods of [
+      // It ran once, and a pod after it can't start.
+      (now: number) => [now < minute ? running : waiting("ImagePullBackOff")],
+      () => [restarted],
+      () => [running, waiting("ImagePullBackOff")],
+      // The pull took four minutes.
+      (now: number) => [now < 4 * minute ? waiting("ErrImagePull") : running],
+      // A pod of an earlier Job of the same name.
+      () => [{ ...waiting("ImagePullBackOff"), owner: "job-0" }],
+      () => [],
+    ]) {
+      const { run, deletes } = clusterWithPods(pods, { completes: 20 });
+      expect((await run()).status).toBe("complete");
+      expect(deletes).toEqual([]);
+    }
+
+    // The container starts between the last look and the delete.
+    const late = clusterWithPods(
+      (now) => [now <= 5 * minute ? waiting("ImagePullBackOff") : running],
+      { completes: 20, changes: () => true },
+    );
+    expect((await late.run()).status).toBe("complete");
+    expect(late.deletes).toEqual([]);
+  });
+
+  it("fails at once when someone deletes the Job while its command runs", async () => {
+    const { run, clock } = clusterWithPods(
+      () => [{ phase: "Running", containerStatuses: [{ state: { running: {} } }] }],
+      { goneAt: 2 * minute },
+    );
+    await expect(run()).rejects.toMatchObject({
+      reason: "someone deleted it before it ended",
+      hint: expect.stringMatching(/check the database[\s\S]*half of it/),
+    });
+    expect(clock.now()).toBe(2 * minute);
+  });
 });
