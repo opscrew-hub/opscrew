@@ -1078,7 +1078,9 @@ describe("runMove", () => {
     const before = new Map(w.github.secrets);
     await expect(runMove(w.deps, { plan: w.plan, services: w.services })).rejects.toMatchObject({
       code: "PHASE_PRECONDITION",
-      hint: expect.stringContaining("put it back until the move of db is finished"),
+      hint: expect.stringContaining(
+        "put it and its file back until the move of db is finished, and don't deploy before that",
+      ),
     });
     expect(w.handler.requests).toEqual([]);
     expect(w.github.secrets).toEqual(before);

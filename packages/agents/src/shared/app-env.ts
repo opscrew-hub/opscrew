@@ -123,8 +123,8 @@ const NO_ENCRYPTED_NAMES_EXIT = 44;
  * @throws OpsCrewError `PHASE_PRECONDITION` when `encryptedEnvFile` is set but the server has no
  * names file yet, and when the server has names but the plan no `encryptedEnvFile` (an older copy of
  * the repository, or the setting went and no deploy ran since): it stops before changing anything.
- * Both ask for a deploy first, except where `held` says until when the caller lets none run ("the
- * promotion is published"): there the setting goes back to what it was until then.
+ * Both ask for a deploy first, except where `held` says until when one can't help or would do harm
+ * ("the promotion is published"): there the setting goes back to what it was until then.
  * @throws OpsCrewError `INVALID_INPUT` or `COMMAND_FAILED` if the file cannot be read or is invalid.
  */
 export async function readServerEncryptedEnvNames(
@@ -149,7 +149,7 @@ export async function readServerEncryptedEnvNames(
     const next =
       held === undefined
         ? "Deploy the app first so OpsCrew writes the encrypted variable names beside app.env on the server, then try again."
-        : `No deploy can write them until ${held}: take environment.encryptedEnvFile out of opscrew/plan.yaml until then, and try again. Afterwards set it again and deploy the app.`;
+        : `Take environment.encryptedEnvFile out of opscrew/plan.yaml until ${held}, and try again. Don't deploy before that. Afterwards set it again and deploy the app.`;
     throw new OpsCrewError(
       "PHASE_PRECONDITION",
       `The app's server does not have ${path} yet, so OpsCrew cannot tell which variables in app.env came from ${file}. ${next} ${stopped}`,
@@ -171,7 +171,7 @@ export async function readServerEncryptedEnvNames(
       "PHASE_PRECONDITION",
       `The last deploy decrypted values from an encrypted file of the repository (${path} on the app's server lists their names), but this copy of opscrew/plan.yaml has no environment.encryptedEnvFile, so OpsCrew could take a decrypted value for one of its own. ${stopped}`,
       {
-        hint: `Pull the latest version of the repository, then try again. If you removed environment.encryptedEnvFile on purpose, ${held === undefined ? "deploy the app first" : `put it back until ${held}: no deploy can run before that. Then remove it again and deploy the app`}.`,
+        hint: `Pull the latest version of the repository, then try again. If you removed environment.encryptedEnvFile on purpose, ${held === undefined ? "deploy the app first" : `put it and its file back until ${held}, and don't deploy before that. Then remove them again and deploy the app`}.`,
       },
     );
   }

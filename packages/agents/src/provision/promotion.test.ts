@@ -494,7 +494,7 @@ describe.skipIf(!findExecutable("git"))("publishing a promotion during a Cloudfl
     await expect(w.provision()).rejects.toMatchObject({
       code: "PHASE_PRECONDITION",
       hint: expect.stringMatching(
-        /put it back until the promotion is published: no deploy can run before that/,
+        /put it and its file back until the promotion is published, and don't deploy before that/,
       ),
     });
   });
