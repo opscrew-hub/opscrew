@@ -6,7 +6,7 @@ import { describe, expect, it } from "vitest";
 import { dotenvLine } from "../shared";
 import { readAppValues, writeAppValues } from "../values/record";
 import { moveWorld } from "./__fixtures__/world";
-import { storeAppEnv, switchedEnv } from "./app-env";
+import { storableEnv, storeAppEnv, switchedEnv } from "./app-env";
 
 type World = Awaited<ReturnType<typeof moveWorld>>;
 
@@ -133,6 +133,7 @@ describe("switchedEnv", () => {
       after: `${dbLine}\n${encLine}\n`,
       switched: false,
       dbFiles: [],
+      encryptedNames: undefined,
     };
 
     const githubSetup = { api: w.github, owner: "acme", repo: "shop" };
@@ -160,7 +161,7 @@ describe("switchedEnv", () => {
     expect(recorded?.app.STRIPE_SECRET_KEY).toBeUndefined();
   });
 
-  it("switchedEnv reads .encrypted-env-names from server, refuses when absent, and drops union with stale local checkout (116, M1)", async () => {
+  it("storableEnv reads .encrypted-env-names from server, refuses when absent, and drops union with stale local checkout (116, M1)", async () => {
     const w = await moveWorld({ step: "deployed" });
     const stripeVal = fakeSecret("stripe-live-key", "move-m1-stripe");
     const sendgridVal = fakeSecret("stripe-live-key", "move-m1-sendgrid");
@@ -196,7 +197,8 @@ describe("switchedEnv", () => {
     const move = plan.move as NonNullable<DeployPlan["move"]>;
 
     // 1. Missing .encrypted-env-names on server refuses before any secret changes.
-    await expect(switchedEnv(w.deps, appShell, plan, move)).rejects.toThrow(
+    const read = await switchedEnv(w.deps, appShell, plan, move);
+    await expect(storableEnv(appShell, plan, read)).rejects.toThrow(
       /\.encrypted-env-names.*Deploy the app first/s,
     );
 
@@ -207,7 +209,7 @@ describe("switchedEnv", () => {
       join(w.deps.paths.root, ".env.production"),
       sopsDotenv({ STRIPE_SECRET_KEY: sopsValue("move-m1") }),
     );
-    const env = await switchedEnv(w.deps, appShell, plan, move);
+    const env = await storableEnv(appShell, plan, read);
     const githubSetup = { api: w.github, owner: "acme", repo: "shop" };
     await storeAppEnv(w.deps, githubSetup, plan, env, "after");
     const storedSecret = w.github.secrets.get("OPSCREW_APP_ENV") ?? "";

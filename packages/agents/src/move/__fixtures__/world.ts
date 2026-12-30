@@ -25,6 +25,9 @@ import {
 /** The app's server and the extra server `data`. */
 export const APP_HOST = SERVER_IPV4;
 export const DATA_HOST = "203.0.113.30";
+/** Reads the names of the values the last deploy decrypted (116), right after `app.env`. */
+export const READ_ENCRYPTED_NAMES =
+  "if [ -f /srv/apps/shop/.encrypted-env-names ] && [ ! -L /srv/apps/shop/.encrypted-env-names ]; then cat /srv/apps/shop/.encrypted-env-names; else exit 44; fi";
 
 /** How `agentReload` creates OpsCrew's agent and its proxy again. */
 const AGENT_UP = "docker compose up -d --no-deps --force-recreate opscrew-agent-proxy opscrew-agent";
@@ -59,6 +62,8 @@ export class FakeServer implements RemoteExec {
   readonly masks: (string | undefined)[] = [];
   /** The app's folder's compose.yaml runs OpsCrew's agent for the dashboard. */
   agent = false;
+  /** The names of the last deploy's decrypted values (116), where there are any. */
+  encryptedNames: string | undefined;
   /** The `app.env` each time OpsCrew's agent was created again, where it runs. */
   readonly agentEnvs: (string | undefined)[] = [];
   /** `opscrew maintenance on` closed the app here (107). */
@@ -85,6 +90,11 @@ export class FakeServer implements RemoteExec {
     }
     if (command === "cat /srv/apps/shop/app.env") {
       return this.env === undefined ? broken("No such file or directory") : ok(this.env);
+    }
+    if (command === READ_ENCRYPTED_NAMES) {
+      return this.encryptedNames === undefined
+        ? { exitCode: 44, stdout: "", stderr: "" }
+        : ok(this.encryptedNames);
     }
     if (command.includes("cat > /srv/apps/shop/app.env.opscrew")) {
       this.env = options.input;

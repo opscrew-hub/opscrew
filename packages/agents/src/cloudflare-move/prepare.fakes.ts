@@ -465,6 +465,8 @@ export async function prepareWorld(target: PrepareTarget, o: PrepareWorldOptions
       if (command.includes(IMAGES.rclone.ref) && args !== undefined) {
         return r2.run("ssh", args.split(" "), options?.input ?? "");
       }
+      // No value of the app's was decrypted by its last deploy (116).
+      if (command.includes(".encrypted-env-names")) return { exitCode: 44, stdout: "", stderr: "" };
       throw new Error(`unexpected command on the server: ${command}`);
     },
   });

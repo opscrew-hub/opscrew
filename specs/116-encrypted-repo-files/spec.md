@@ -57,4 +57,7 @@ grants for further devices are needed: SOPS with age already takes one public ke
 
 - **SC-11601:** a repository with a SOPS `.env` passes `scan` and `publish`; with one value in plain text, both name it.
 - **SC-11602:** after a deploy, no secret of the Git host and no line of the job's log holds a value from the encrypted file.
-- **SC-11603:** a project without encrypted files renders byte-identical files.
+- **SC-11603:** a project without encrypted files renders the same files, except for one command in its start script and
+  one in its rollback script: they take away the names file a deploy with the setting left, and bring it back.
+  On GitLab, Azure Pipelines and Bitbucket the deploy and the manual rollback also get one command that removes what
+  the last deploy kept, a fix that has nothing to do with the setting.
