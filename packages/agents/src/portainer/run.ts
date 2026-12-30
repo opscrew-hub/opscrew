@@ -7,7 +7,13 @@ import {
 } from "@opscrew/connector-ssh-host";
 import type { RemoteExec } from "@opscrew/contracts";
 import { exists, OpsCrewError } from "@opscrew/core";
-import { portainerHostname, renderPortainerCompose, usesTunnel } from "@opscrew/iac-templates";
+import {
+  isOwnSwarmPlan,
+  portainerHostname,
+  renderPortainerCompose,
+  swarmAddonStackName,
+  usesTunnel,
+} from "@opscrew/iac-templates";
 import {
   type DeployPlan,
   isServerlessProvider,
@@ -36,6 +42,7 @@ import {
 import { refuseMailServer } from "../shared/mail-server";
 import { refuseOnCloud, seeOnCloud } from "../shared/managed-cloud";
 import { runPhase } from "../shared/phase-status";
+import { writePlanIfChanged } from "../shared/plan-file";
 import { requireNoOtherApps } from "../shares/guard";
 import {
   cloudTunnelConnector,
@@ -566,6 +573,49 @@ async function refusePortainerOnCloud(
   refuseOnCloud(plan, what, seeOnCloud(plan, await commandFlags(root, environment, app)));
 }
 
+/** The option of `options` that approves or only shows a change, of which a plan's has none. */
+function approvalFlag(options: PortainerRunOptions): string | undefined {
+  if (options.planOnly === true) return "--plan-only";
+  return (options.approvePlanHashes ?? []).length > 0 ? "--approve" : undefined;
+}
+
+/**
+ * Portainer on the user's own Docker Swarm: a stack of its own, like every add-on there. Turning it
+ * on or off only writes the plan; `opscrew provision` deploys or removes the stack once its plan is
+ * approved by its hash.
+ */
+async function changeOnSwarm(
+  deps: PhaseDeps,
+  before: DeployPlan,
+  change: { on: boolean; refused: string | undefined },
+): Promise<PortainerResult> {
+  const { on, refused } = change;
+  const { root, environment, app } = deps.paths;
+  if (refused !== undefined) {
+    throw refusedBeforeChange(
+      "INVALID_INPUT",
+      `On a Docker Swarm \`opscrew portainer ${on ? "enable" : "disable"}\` only writes the plan: Portainer runs as a stack of its own there and listens only on the data node itself, and OpsCrew never deletes its data. So \`${refused}\` does not apply.`,
+      "Run the command again without it.",
+    );
+  }
+  const stack = swarmAddonStackName("portainer");
+  const provision = `\`opscrew provision${await commandFlags(root, environment, app)}\``;
+  const after = withPortainer(before, on ? portainerSettings(before, {}, undefined) : undefined);
+  await writePlanIfChanged(deps, after);
+  deps.reporter.success(`Portainer is ${on ? "on" : "off"} in the plan.`);
+  deps.reporter.info(
+    on
+      ? `Nothing on the Swarm changed yet: ${provision} shows the plan of the stack ${stack} and deploys it once you approve it.`
+      : `Nothing on the Swarm changed yet: ${provision} shows the removal of the stack ${stack}, if it is there, and does it once you approve it. Its data stays in the volume ${stack}_portainer_data.`,
+  );
+  return {
+    applied: false,
+    hostApplied: false,
+    files: (before.portainer?.enabled === true) === on ? [] : ["opscrew/plan.yaml"],
+    status: await portainerStatusOf(deps, after),
+  };
+}
+
 async function enable(deps: PhaseDeps, options: PortainerEnableOptions): Promise<PortainerResult> {
   const before = await readArtifact("plan", deps.paths.files.plan);
   if (before.target.provider === "localhost") {
@@ -582,6 +632,11 @@ async function enable(deps: PhaseDeps, options: PortainerEnableOptions): Promise
   }
   await refusePortainerOnCloud(deps, before, "turn Portainer on for an app");
   requireNoMoveInProgress(before);
+  if (isOwnSwarmPlan(before)) {
+    const asked = options.subdomain !== undefined || (options.allowEmails ?? []).length > 0;
+    const refused = asked ? "--subdomain" : approvalFlag(options);
+    return changeOnSwarm(deps, before, { on: true, refused });
+  }
   if (!hasDeployment(before)) throw noDeployment("enable");
   const command = `opscrew portainer enable${await commandFlags(deps.paths.root, deps.paths.environment, deps.paths.app)}`;
   // Portainer manages every container on the server: a second app's server is its first app's
@@ -645,6 +700,10 @@ async function disable(
     "turn Portainer off for an app, as it never puts it there,",
   );
   requireNoMoveInProgress(before);
+  if (isOwnSwarmPlan(before)) {
+    const refused = options.deleteData === true ? "--delete-data" : approvalFlag(options);
+    return changeOnSwarm(deps, before, { on: false, refused });
+  }
   if (!hasDeployment(before)) throw noDeployment("disable");
   const approving = (options.approvePlanHashes ?? []).length > 0;
   const pending = approving ? await readPendingPortainer(deps.paths) : undefined;

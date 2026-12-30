@@ -17,6 +17,8 @@ import {
   type DeployPlan,
   DeployPlanSchema,
   GAME_RCON_PASSWORD_MIN_LENGTH,
+  GiteaSchema,
+  HeadscaleSchema,
   type Requirements,
   readArtifact,
   serviceOf,
@@ -1236,6 +1238,35 @@ describe("runDesign", () => {
           optionId: "hetzner-single-cx13-fsn1",
         });
         expect(result.plan.portainer).toEqual(local);
+      });
+
+      it("keeps a self-hosted Gitea and Headscale, which only their own commands change", async () => {
+        const gitea = GiteaSchema.parse({
+          enabled: true,
+          version: "1.27.3",
+          hostname: "git.example.com",
+          database: "sqlite",
+          adminEmail: "admin@example.com",
+          appIntegration: { enabled: false },
+        });
+        const headscale = HeadscaleSchema.parse({
+          enabled: true,
+          version: "0.29.8",
+          hostname: "hs.example.com",
+          baseDomain: "mesh.internal",
+          adminUsers: ["admin@"],
+        });
+        const deps = await existingPlan("hetzner-single-cx13-fsn1", (plan) => ({
+          ...deployed(plan),
+          gitea,
+          headscale,
+        }));
+        const result = await runDesign(deps, {
+          catalog: euCatalog(),
+          optionId: "hetzner-single-cx13-fsn1",
+        });
+        expect(result.plan.gitea).toEqual(gitea);
+        expect(result.plan.headscale).toEqual(headscale);
       });
 
       it("stops without touching plan.yaml when its subdomain no longer fits the new DNS", async () => {

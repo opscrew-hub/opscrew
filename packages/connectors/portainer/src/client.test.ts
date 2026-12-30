@@ -386,6 +386,28 @@ describe("portainerClient", () => {
     expect(error.message).toContain("opscrew-shop");
   });
 
+  it("keeps the variables an update names as the stack has them, inside the client", async () => {
+    const { fake, client, redactor } = setup();
+    const kept = fakeSecret("generic-password", "kept");
+    const { id } = await client.createStringStack(3, {
+      name: "opscrew-gitea",
+      compose: "services: {}",
+      env: [
+        { name: "KEY", value: kept },
+        { name: "ADDRESS", value: "https://old.example.com/" },
+      ],
+    });
+    const env = [{ name: "ADDRESS", value: "https://new.example.com/" }];
+    await client.updateStringStack(id, 3, { compose: "services: {}", env, keepEnv: ["KEY"] });
+    const now = fake.state.stacks.find((stack) => stack.Id === id)?.Env;
+    expect(now).toEqual([...env, { name: "KEY", value: kept }]);
+    expect(redactor.redact(`it is ${kept}`)).not.toContain(kept);
+    await expect(
+      client.updateStringStack(id, 3, { compose: "services: {}", env, keepEnv: ["GONE"] }),
+    ).rejects.toThrow(/no value for GONE any more/);
+    expect(fake.state.stacks.find((stack) => stack.Id === id)?.Env).toEqual(now);
+  });
+
   it("redacts the token and registered secrets if Portainer echoes them", async () => {
     const repoToken = fakeSecret("github-pat", "echo");
     const fake = fakePortainer({

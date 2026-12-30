@@ -185,7 +185,8 @@ non-webhook) stacks (`opscrew-<addon>`), bound into `StackPlan` by hash and mark
   `dev.opscrew.addon.<addon>: "true"`. A second app reuses an existing OpsCrew-managed
   `opscrew-<addon>` stack, OpsCrew refuses to overwrite or delete any user-owned or Git-backed
   stack of that name, and disabling an add-on or destroying an app keeps `opscrew-<addon>`
-  whenever another app stack still carries `dev.opscrew.addon.<addon>`.
+  whenever another app stack still carries `dev.opscrew.addon.<addon>`. Since 2026-12-30 the project
+  that turned the add-on on owns its settings, as ADR 0045 says for the user's own Swarm.
 - **Host bind-mount warning and `portainer` refusal.** Design and provision warn that host bind
   mounts (`/proc`, `/sys`, and the proxy's Docker socket mount) on Portainer Swarm require either
   an Admin API token or `AllowBindMountsForRegularUsers` enabled on the Portainer environment.

@@ -23,6 +23,13 @@ export function approveStepFlags(...steps: readonly StepApproval[]): string {
   ].join(" ");
 }
 
+/**
+ * Said of a plan beside the app's stack, `what`, that wasn't approved in a run that applies: `command`
+ * shows how to approve it, since the stack's own plan is asked for first again.
+ */
+export const stepNotApprovedText = (what: string, command: string): string =>
+  `${what} was not approved. Run \`${command} --plan-only\` for the command that approves it with the stack's plan.`;
+
 /** True when `name` is an add-on's stack on the Docker Swarm of `plan`: typed to remove it. */
 export function isSwarmAddonStack(plan: Pick<DeployPlan, "target">, name: string): boolean {
   return (

@@ -669,15 +669,15 @@ One pull request. "Term n" is a numbered term of ADR 0026's amendment of 2026-12
 
 ---
 
-## Later: Live Swarm & Portainer verification (does NOT block release `0.2.18`)
+## Live Swarm & Portainer verification (in `0.2.18`, the founder, 2026-12-30)
 
-- [ ] T11326 (**later — does NOT block `0.2.18`**) Live `OPSCREW_DOCKER_TESTS=1` verification of `research.md` R7 `UNVERIFIED` items
+- [x] T11326 Live `OPSCREW_DOCKER_TESTS=1` verification of `research.md` R7 `UNVERIFIED` items
   - **Owns:** `packages/iac-templates/src/swarm/*.docker.test.ts`,
     `packages/connectors/ssh-host/src/swarm.docker.test.ts`,
     `packages/connectors/portainer/src/proxy.docker.test.ts`,
     `specs/113-swarm-copies-autoscaling/research.md`, `docs/e2e-coverage.md`
   - **Reads:** `research.md` R7 (items 1–7)
-  - **Depends:** Waves 1–4 as each lands (run when Docker-in-Docker + Portainer CE 2.45.2 test runner is available; does not gate `0.2.18`)
+  - **Depends:** Waves 1–4 as each lands (run on GitHub with `docker-tests.yml`)
   - **Accept:** Each live test runs only under `OPSCREW_DOCKER_TESTS=1`, tears down cleanly, and
     verifies against real `docker:28-dind` Swarm + Portainer CE 2.45.2:
     1. Portainer 2.45.2 Git stack `Env` update during `#631` password rotation (confirming Git
@@ -693,5 +693,13 @@ One pull request. "Term n" is a numbered term of ADR 0026's amendment of 2026-12
        it.
     Verified findings replace `UNVERIFIED` markers in `research.md`, and `docs/e2e-coverage.md` has a
     row for these tests in "At a glance".
-  - **Verify:** `OPSCREW_DOCKER_TESTS=1 pnpm turbo run test --filter=@opscrew/iac-templates --filter=@opscrew/connector-ssh-host --filter=@opscrew/connector-portainer`
+    Added by the lead on 2026-12-30, for the same pull request (`plan.md` D9, "After the live checks"):
+    8. Nginx starts with a login and with an Origin Certificate, whose file and key only its own user
+       reads; OpenLiteSpeed starts on a first deploy and serves the version once it is written.
+    9. Every add-on works through `addon enable` and `provision` on both kinds of Swarm: Beszel shows
+       each node with figures in both modes, and Headscale's policy opens the plan's services only.
+    10. The plan schema takes the add-ons on a Portainer Swarm; `status`, `drift` and `destroy` know them.
+    11. The project that turned an add-on on owns its settings (`plan.md` D9, "Whose settings"), on both
+        kinds of Swarm: another project's settings, a version update, a takeover and a removal.
+  - **Verify:** `OPSCREW_DOCKER_TESTS=1 pnpm turbo run test --filter=@opscrew/iac-templates --filter=@opscrew/connector-ssh-host --filter=@opscrew/connector-portainer --filter=@opscrew/agents`
   - **Effort:** high. **Size:** M.

@@ -13,8 +13,8 @@ import {
   PUBLIC_CHANGES,
 } from "@opscrew/agents/testing";
 import type { ApprovalHandler } from "@opscrew/contracts";
-import { resolveProjectPaths } from "@opscrew/core";
-import { readArtifact } from "@opscrew/plan-schema";
+import { RunReportSchema, resolveProjectPaths } from "@opscrew/core";
+import { DeployPlanSchema, readArtifact } from "@opscrew/plan-schema";
 import { afterEach, describe, expect, it } from "vitest";
 import { withServices } from "../deps";
 import { type DeployProject, deployProject } from "../ui/__fixtures__/deploy";
@@ -255,6 +255,79 @@ describe.skipIf(GIT === undefined)(
       expect(live).toContain("`opscrew verify`");
       expect(live).toContain("A push deploys nothing by itself");
       expect(live).not.toContain("merging it deploys the app");
+    });
+
+    it("lists in the report each plan beside the stack that wasn't approved, with its hash (113)", async () => {
+      const base = ownSwarmPlan();
+      project = await deployProject(
+        DeployPlanSchema.parse({
+          ...base,
+          observability: {
+            check: { enabled: true, intervalMinutes: 5 },
+            beszel: {
+              enabled: true,
+              version: "0.21.1",
+              mode: "hub",
+              access: "local",
+              memoryMb: { hub: 192, agent: 64 },
+            },
+          },
+          snapshots: { schedule: { every: "daily", keep: 4 }, drills: { schedule: "weekly" } },
+          scaling: {
+            swarmAutoscale: {
+              app: base.app.name,
+              environment: "prod",
+              billing: "kept",
+              monthlyBudgetCap: { amount: 50, currency: "EUR" },
+              web: {
+                minCopies: 2,
+                maxCopies: 5,
+                triggers: [{ metric: "cpu_percent", scaleOutAbove: 75, scaleInBelow: 30 }],
+              },
+            },
+          },
+        }),
+      );
+      await recordOwnLogin(project, { serve: "dns-only", swarm: true });
+      const manager = new FakeSwarmManager();
+      const github = new FakeGitHub();
+      const digest = `sha256:${"a".repeat(64)}`;
+      github.registry.build(digest, {
+        runId: 42,
+        commit: "c".repeat(40),
+        environment: "prod",
+        branch: "main",
+      });
+      github.registry.tags.set("opscrew-prod.next", digest);
+      const file = path.join(project.dir, "report.json");
+      const report = async (...args: string[]) => {
+        const ctx = projectContext(project as DeployProject, {
+          services: { runner: new OwnRunner() },
+        });
+        withServices(ctx, {
+          provision: {
+            github,
+            own: { remote: () => manager.remote },
+            sleep: async () => undefined,
+          },
+        });
+        const flags = ["--host-key", ED25519_FINGERPRINT, "--yes", ...args];
+        expect(await run(ctx, "--report", file, "provision", ...flags), ctx.errors).toBe(0);
+        return RunReportSchema.parse(JSON.parse(await readFile(file, "utf8")));
+      };
+      const planned = (await report("--plan-only")).plans.map(({ planHash }) => planHash);
+      expect(planned).toHaveLength(4);
+      const [stack = "", ...beside] = planned;
+
+      // Only the stack's own plan is approved: the run ends well, and says what it left out.
+      const { status, plans } = await report("--approve", stack);
+      expect(status).toBe("ok");
+      expect(manager.inputs("swarm-deploy")).toHaveLength(1);
+      const hashed = plans.filter(({ planHash }) => planHash !== undefined);
+      expect(hashed.map(({ planHash, approved }) => [planHash, approved])).toEqual([
+        [stack, true],
+        ...beside.map((hash) => [hash, false]),
+      ]);
     });
   },
 );

@@ -24,8 +24,8 @@ describe("bcrypt (055 HTTP Basic Auth)", () => {
     expect(() => hashBasicAuthPassword("short-pass!")).toThrow(/at least 12 characters/);
     expect(() => hashBasicAuthPassword("has-a-nul\0byte-here")).toThrow(/NUL byte/);
     expect(() => hashBasicAuthPassword("a".repeat(73))).toThrow(/72-byte/);
-    expect(() => hashBasicAuthPassword("valid-passphrase-123", { cost: 9 })).toThrow(/10 to 14/);
-    expect(() => hashBasicAuthPassword("valid-passphrase-123", { cost: 15 })).toThrow(/10 to 14/);
+    expect(() => hashBasicAuthPassword("valid-passphrase-123", { cost: 9 })).toThrow(/10 to 12/);
+    expect(() => hashBasicAuthPassword("valid-passphrase-123", { cost: 13 })).toThrow(/10 to 12/);
   });
 
   it("isBcryptHash rejects plaintext, APR1-MD5, and weak bcrypt costs (<10)", () => {

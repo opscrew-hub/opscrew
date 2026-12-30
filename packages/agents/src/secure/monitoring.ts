@@ -10,7 +10,7 @@ import { BlockList, isIP } from "node:net";
 import { probePrivilege } from "@opscrew/connector-ssh-host";
 import type { CheckResult } from "@opscrew/contracts";
 import { errorText, isUserFacingError, listText } from "@opscrew/core";
-import { IMAGES, MONITORING_PROJECT } from "@opscrew/iac-templates";
+import { IMAGES, MONITORING_PROJECT, onSwarm } from "@opscrew/iac-templates";
 import {
   type DeployPlan,
   MONITORING_GRAFANA_PORT,
@@ -95,7 +95,8 @@ export async function monitoringSecurityChecks(
   plan: DeployPlan,
   options: Pick<ServerSecurityOptions, "remote" | "readNetworkFilter">,
 ): Promise<CheckResult[]> {
-  if (monitoringOf(plan) === undefined) return [];
+  // On a Docker Swarm it is a stack of its own, which status and drift read.
+  if (monitoringOf(plan) === undefined || onSwarm(plan)) return [];
   try {
     const stack = await monitoringStack(deps, plan);
     const target = `server ${stack.server}`;

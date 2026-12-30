@@ -2097,6 +2097,16 @@ export const DesiredSwarmAddonStackSchema = z.strictObject({
   swarmId: z.string().min(1).max(128),
   action: z.enum(["install", "remove"]),
   compose: ComposeTextSchema.optional(),
+  /** The stack's Swarm secrets, made before it; each name ends in its value's hash. */
+  secretNames: z.array(SwarmConfigNameSchema).optional(),
+  /** Its Swarm secrets that are there and that it goes on using. */
+  keptSecretNames: z.array(SwarmConfigNameSchema).optional(),
+  /** The variables that keep the value the stack has in Portainer. */
+  keptEnvKeys: z.array(z.string().min(1).max(128)).optional(),
+  /** The stack stays as it is; `reason` says why when it differs from this one. */
+  keep: z.strictObject({ reason: z.string().optional() }).optional(),
+  /** What the change means for the project that set the stack up. */
+  notes: z.array(z.string().min(1).max(1000)).optional(),
 });
 export type DesiredSwarmAddonStack = z.infer<typeof DesiredSwarmAddonStackSchema>;
 
@@ -2107,6 +2117,9 @@ export type DesiredSwarmAddonStack = z.infer<typeof DesiredSwarmAddonStackSchema
  * - Never overwrites or removes a Git stack or user-owned stack missing `SWARM_ADDON_MANAGED_MARKER`.
  * - Never removes a stack while `found.usedByOtherStacks` is non-empty (`state: "in-place"`,
  *   `action: "keep"`, naming the stacks still using it).
+ * - Leaves the stack as it is with `keep`, for the reason it gives: whose settings the stack has
+ *   decides that (`swarmAddonChange` of the templates). One that changes names the other apps that
+ *   use it (`usedBy`), so the plan's hash binds them.
  */
 export function planSwarmAddonStack(
   found: {
@@ -2114,12 +2127,30 @@ export function planSwarmAddonStack(
     existingCompose?: string;
     /** Other stacks whose services still carry `dev.opscrew.addon.<addon>`. */
     usedByOtherStacks?: readonly string[];
+    /** The names of the add-on's Swarm secrets there are now. */
+    secretNames?: readonly string[];
   },
   desired: DesiredSwarmAddonStack,
 ): StackPlan {
   const d = DesiredSwarmAddonStackSchema.parse(desired);
   const name = swarmAddonStackName(d.addon);
   const existing = found.stacks.find((s) => s.name.toLowerCase() === name);
+  const secretNames = [...(d.secretNames ?? [])].sort();
+  const liveSecretNames = [...(found.secretNames ?? [])].sort();
+  const namesIn = (key: string, names: string[]) => (names.length === 0 ? {} : { [key]: names });
+  const keptSecretNames = [...(d.keptSecretNames ?? [])].sort();
+  const usedBy = [...new Set(found.usedByOtherStacks ?? [])].sort();
+  const installParams = {
+    ...namesIn("secretNames", secretNames),
+    ...namesIn(
+      "oldSecretNames",
+      liveSecretNames.filter((secret) => ![...secretNames, ...keptSecretNames].includes(secret)),
+    ),
+    ...namesIn("keptSecretNames", keptSecretNames),
+    ...namesIn("keptEnvKeys", [...(d.keptEnvKeys ?? [])].sort()),
+    ...namesIn("usedBy", usedBy),
+    ...namesIn("notes", d.notes ?? []),
+  };
 
   if (existing !== undefined && existing.gitConfig !== undefined) {
     return {
@@ -2168,7 +2199,6 @@ export function planSwarmAddonStack(
   }
 
   if (d.action === "remove") {
-    const usedBy = [...new Set(found.usedByOtherStacks ?? [])].sort();
     if (existing === undefined) {
       return {
         schemaVersion: STACK_PLAN_SCHEMA_VERSION,
@@ -2219,7 +2249,13 @@ export function planSwarmAddonStack(
           id: "addon-stack",
           title: `Remove shared Swarm add-on stack ${name}`,
           state: "change",
-          params: { action: "remove", name, stackId: existing.id },
+          params: {
+            action: "remove",
+            name,
+            stackId: existing.id,
+            ...namesIn("secretNames", liveSecretNames),
+            ...namesIn("notes", d.notes ?? []),
+          },
         },
       ],
       findings: [],
@@ -2238,7 +2274,7 @@ export function planSwarmAddonStack(
   if (existing !== undefined) {
     const unchanged =
       found.existingCompose !== undefined && found.existingCompose.trim() === d.compose.trim();
-    if (unchanged) {
+    if (unchanged || d.keep !== undefined) {
       return {
         schemaVersion: STACK_PLAN_SCHEMA_VERSION,
         purpose: "addon",
@@ -2250,8 +2286,15 @@ export function planSwarmAddonStack(
             id: "addon-stack",
             title: `Reuse existing shared Swarm add-on stack ${name}`,
             state: "in-place",
-            reason: `Shared Swarm add-on stack ${name} already runs on this Swarm with the latest configuration; reusing it as-is.`,
-            params: { action: "reuse", name, stackId: existing.id },
+            reason:
+              d.keep?.reason ??
+              `Shared Swarm add-on stack ${name} already runs on this Swarm with the latest configuration; reusing it as-is.`,
+            params: {
+              action: "reuse",
+              name,
+              stackId: existing.id,
+              ...(d.keep?.reason === undefined ? {} : { differs: true }),
+            },
           },
         ],
         findings: [],
@@ -2275,6 +2318,7 @@ export function planSwarmAddonStack(
             stackId: existing.id,
             composeSha256: sha256Hex(d.compose),
             envKeys,
+            ...installParams,
           },
         },
       ],
@@ -2298,6 +2342,7 @@ export function planSwarmAddonStack(
           name,
           composeSha256: sha256Hex(d.compose),
           envKeys,
+          ...installParams,
         },
       },
     ],
@@ -2306,18 +2351,49 @@ export function planSwarmAddonStack(
   };
 }
 
+/** How often, and how far apart, a Swarm secret that a service still uses is tried again. */
+const SECRET_REMOVAL_TRIES = 10;
+const SECRET_REMOVAL_PAUSE_MS = 2000;
+
+/** The names in a change's `key`. */
+function namesOf(
+  change: StackChange,
+  key: "secretNames" | "oldSecretNames" | "keptEnvKeys",
+): string[] {
+  const names = change.params[key];
+  return Array.isArray(names) ? names : [];
+}
+
 /** Applies a hash-approved {@link planSwarmAddonStack} plan against Portainer (FR-11318). */
 export async function applySwarmAddonStack(
   client: Pick<import("./client").PortainerClient, "createSwarmStringStack" | "removeStack"> &
-    Partial<Pick<import("./client").PortainerClient, "updateStringStack">>,
+    Partial<
+      Pick<
+        import("./client").PortainerClient,
+        | "updateStringStack"
+        | "listSwarmAddonSecrets"
+        | "createSwarmAddonSecret"
+        | "removeSwarmSecret"
+      >
+    >,
   plan: StackPlan,
   options: {
     approvedHash: string;
     compose?: string;
     env?: Readonly<Record<string, string>>;
+    /** The values of the plan's `secretNames`, by name. */
+    secrets?: Readonly<Record<string, string>>;
     allowDestroy?: boolean;
+    /** The pause between two tries to remove a secret a service still uses. */
+    sleep?: (ms: number) => Promise<void>;
   },
-): Promise<{ applied: boolean; stackId?: number; removed?: boolean }> {
+): Promise<{
+  applied: boolean;
+  stackId?: number;
+  removed?: boolean;
+  /** Secrets to remove that a service still used after every try. */
+  leftSecrets?: string[];
+}> {
   const expected = stackPlanHash(plan);
   if (options.approvedHash !== expected) {
     throw new OpsCrewError(
@@ -2335,6 +2411,26 @@ export async function applySwarmAddonStack(
   }
   const action = String(change.params.action ?? "");
   const name = String(change.params.name ?? "");
+  const sleep =
+    options.sleep ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
+  /**
+   * Removes the secrets, again for up to 20 seconds while a service uses one: Swarm replaces its
+   * tasks after Portainer has answered. Those still in use then are returned, for the user to remove.
+   */
+  const removeSecrets = async (key: "secretNames" | "oldSecretNames") => {
+    let left = namesOf(change, key);
+    for (let attempt = 1; left.length > 0; attempt += 1) {
+      const inUse: string[] = [];
+      for (const secret of left) {
+        const result = await client.removeSwarmSecret?.(plan.environmentId, secret);
+        if (result === "in-use") inUse.push(secret);
+      }
+      left = inUse;
+      if (attempt === SECRET_REMOVAL_TRIES) break;
+      if (left.length > 0) await sleep(SECRET_REMOVAL_PAUSE_MS);
+    }
+    return left.length === 0 ? {} : { leftSecrets: left };
+  };
   if (action === "remove") {
     if (options.allowDestroy !== true) {
       throw new OpsCrewError(
@@ -2344,7 +2440,7 @@ export async function applySwarmAddonStack(
     }
     const stackId = Number(change.params.stackId);
     await client.removeStack(stackId, plan.environmentId);
-    return { applied: true, stackId, removed: true };
+    return { applied: true, stackId, removed: true, ...(await removeSecrets("secretNames")) };
   }
   const compose = options.compose;
   if (compose === undefined || sha256Hex(compose) !== String(change.params.composeSha256 ?? "")) {
@@ -2355,7 +2451,9 @@ export async function applySwarmAddonStack(
   }
   const envKeys = Array.isArray(change.params.envKeys) ? (change.params.envKeys as string[]) : [];
   // B3: fail closed if any required env key is missing or empty.
-  const missingEnv = envKeys.filter((key) => {
+  const keptEnvKeys = namesOf(change, "keptEnvKeys");
+  const givenKeys = envKeys.filter((key) => !keptEnvKeys.includes(key));
+  const missingEnv = givenKeys.filter((key) => {
     const val = options.env?.[key];
     return val === undefined || val === "";
   });
@@ -2368,7 +2466,39 @@ export async function applySwarmAddonStack(
       },
     );
   }
-  const env = envKeys.map((key) => ({ name: key, value: options.env?.[key] as string }));
+  const secretNames = namesOf(change, "secretNames");
+  const secrets = options.secrets ?? {};
+  if (
+    Object.keys(secrets).sort().join(" ") !== secretNames.join(" ") ||
+    secretNames.some((secret) => {
+      const value = secrets[secret] ?? "";
+      return value === "" || !secret.endsWith(`-${sha256Hex(value).slice(0, 12)}`);
+    })
+  ) {
+    throw new OpsCrewError(
+      "PLAN_HASH_MISMATCH",
+      `The secrets for Swarm add-on stack "${name}" are not the ones the approved plan names. Nothing in Portainer was changed.`,
+      { hint: "Run the command again and approve the new plan." },
+    );
+  }
+  if (action === "create" && !plan.swarmId) {
+    throw new OpsCrewError("INVALID_INPUT", "Creating a Swarm add-on stack requires swarmId.");
+  }
+  if (secretNames.length > 0) {
+    if (client.listSwarmAddonSecrets === undefined || client.createSwarmAddonSecret === undefined) {
+      throw new OpsCrewError("INTERNAL", "This Portainer client cannot make Swarm secrets.");
+    }
+    const live = await client.listSwarmAddonSecrets(plan.environmentId);
+    for (const secret of secretNames) {
+      if (live.some((found) => found.name === secret)) continue;
+      await client.createSwarmAddonSecret(plan.environmentId, {
+        name: secret,
+        value: secrets[secret] as string,
+        addon: name.replace(/^opscrew-/, ""),
+      });
+    }
+  }
+  const env = givenKeys.map((key) => ({ name: key, value: options.env?.[key] as string }));
   if (action === "update") {
     const stackId = Number(change.params.stackId);
     if (client.updateStringStack === undefined) {
@@ -2381,18 +2511,16 @@ export async function applySwarmAddonStack(
       compose,
       env,
       prune: true,
+      ...(keptEnvKeys.length === 0 ? {} : { keepEnv: keptEnvKeys }),
     });
-    return { applied: true, stackId };
+    return { applied: true, stackId, ...(await removeSecrets("oldSecretNames")) };
   }
-  if (!plan.swarmId) {
-    throw new OpsCrewError("INVALID_INPUT", "Creating a Swarm add-on stack requires swarmId.");
-  }
-  const created = await client.createSwarmStringStack(plan.environmentId, plan.swarmId, {
+  const created = await client.createSwarmStringStack(plan.environmentId, plan.swarmId as string, {
     name,
     compose,
     env,
   });
-  return { applied: true, stackId: created.id };
+  return { applied: true, stackId: created.id, ...(await removeSecrets("oldSecretNames")) };
 }
 
 /** Input for planning the static non-Git Portainer Swarm autoscaler stack (`opscrew-<app>-scaler`, T11323). */

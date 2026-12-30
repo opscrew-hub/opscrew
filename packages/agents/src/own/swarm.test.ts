@@ -328,7 +328,7 @@ describe("what a Swarm's copies and encrypted networks need (feature 113)", () =
       "IP protocol 50 (ESP)",
       "TCP 2377, TCP and UDP 7946 and UDP 4789",
       "Linux nodes only",
-      "CPU time and about 100 bytes of every packet",
+      "CPU time and 26 more bytes of every packet",
       "the app is down until the next deploy has finished",
     ]) {
       expect(warning).toContain(said);

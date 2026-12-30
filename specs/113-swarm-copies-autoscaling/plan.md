@@ -28,9 +28,8 @@
 - **VI (contracts first):** no cross-package deep imports; shared schema additions are isolated
   in dedicated tasks and listed explicitly in [Shared files](#shared-files).
 - **VII (test-first):** every wave is verified offline against fake `RemoteExec`, fake Docker
-  CLI/API, and fake Portainer HTTP clients. Live Docker Swarm / Portainer 2.45.2 checks for the
-  `research.md` R7 `UNVERIFIED` items are tracked explicitly as **Later** tasks and do not block
-  release `0.2.18`.
+  CLI/API, and fake Portainer HTTP clients. The live Docker Swarm and Portainer 2.45.2 checks of
+  `research.md` R7 (`T11326`) and the fixes of what they found are part of release `0.2.18`.
 - **IX (plain language & honest UX):** every new field lands with the code that acts on it;
   remaining refusals (`servers`, `sshAllowedCidrs`, `home`, `network`, `linuxgsm`,
   `gameServer.agent`) explain clearly why and what to do next.
@@ -400,7 +399,7 @@ With `privateImage: true` the runner keeps a package token of the user's:
     `observability.grafanaCloud`) and Beszel agent (`observability.beszel`) run with
     `deploy.mode: global` (omitting `replicas`), placement constraint `node.platform.os == linux`,
     read-only `/proc` and `/sys` bind mounts, and **no** `network_mode: host` (unsupported by
-    `docker stack deploy`). Alloy uses `discovery.dockerswarm` on the manager + per-node scraping;
+    `docker stack deploy`). Alloy reads its own node's containers and figures, no manager's API;
     Beszel agent connects via WebSocket to the hub over the add-on's overlay network.
   - **Never the raw Docker socket, not even `:ro`:** a read-only mount doesn't limit what can be asked
     through a socket. Each agent reads Docker through an allowlist proxy, as `addons/proxy.ts` and
@@ -408,15 +407,63 @@ With `privateImage: true` the runner keeps a package token of the user's:
     mounts the socket, runs on each node beside the agent and publishes no port.
   - **A second app on the same Swarm:** an add-on's stack belongs to the Swarm, not to one app. An app
     that turns the add-on on puts the label `dev.opscrew.addon.<addon>` on its own `app` service. When
-    the stack is there already, provision reuses it as it is. Turning the add-on off, or destroying
-    an app, removes the stack only when no other stack's service has that label; otherwise it stays,
-    and the plan says which apps use it.
+    the same stack is there already, provision reuses it as it is; "Whose settings" below says what
+    happens to one that differs. Turning the add-on off, or destroying an app, removes the stack only
+    when no other stack's service has that label; otherwise it stays, and the plan says which apps use it.
   - **Stateful hubs/UIs:** Grafana/Prometheus/Loki, Beszel hub, Gitea, Headscale, and Portainer
     (Own Swarm only) run `replicas: 1`, `order: stop-first`, pinned to `dataNodeId`.
   - **Portainer Swarm caveats:** `portainer` add-on stays refused on `target.provider === "portainer"`
     (user already runs Portainer); design notes that stacks with host bind mounts (`/proc`,
     `/sys`, the proxy's `/var/run/docker.sock`) require a Portainer Admin token or
     `AllowBindMountsForRegularUsers`.
+- **After the live checks (T11326, the lead's decisions of 2026-12-30):**
+  - **Whose settings.** The project that turned an add-on on owns its settings. Its stack records it in
+    two labels: `dev.opscrew.addon-owner` (the app's stack name) and `dev.opscrew.addon-settings-sha256`
+    (a hash of the plan's settings for the add-on without its versions), so no address or account.
+    `swarmAddonChange` decides, in this order:
+    - the same stack: reused;
+    - any image older than the one that runs, in anybody's run, the owner's and a takeover included: the
+      stack stays, with the version that runs and what to set. The data may be of that version;
+    - a Headscale version that `checkHeadscaleUpgrade` doesn't allow from the one that runs: it stays;
+    - the owner's run: changes the settings;
+    - another project's run: swaps newer images into the stack file that is there and keeps the owner,
+      its settings and its values. A stack with other settings stays as it is, with whose it is and what
+      to do;
+    - the owner's app no longer has the label on a running service: the next user's run takes it over.
+
+    The plan names every other app that uses the add-on, and says when it is a version update or a
+    takeover, so its hash binds that. A password the add-on's data was made with keeps the value the
+    running stack has: on the own Swarm the manager reads it from the service and it never leaves it, in
+    a Portainer the client reads the stack's variables again as it saves them. When one isn't found (the
+    add-on is stopped), the stack stays as it is: never this project's own value instead. A removal needs this
+    app's own label on a running service, or this project as the owner, and never follows a failed read.
+  - **A deployed add-on is watched for up to 3 minutes** (`warnOfDownSwarmAddons`), until each service runs
+    its new settings with the same tasks for 30 seconds. One that doesn't is a warning, not an error: the
+    app doesn't need it, and Headscale restarts in its first seconds.
+  - **The plan takes them on a Portainer Swarm.** The schema refused every add-on on
+    `target.provider: portainer`. `runsAddons(target)` now allows them on a server, the user's own
+    Swarm and a Swarm in Portainer. A Portainer without a Swarm stays refused, and `portainer` on
+    every Portainer target. Headscale is also taken beside an app behind Cloudflare's proxy or tunnel
+    there: on a Portainer Swarm the app's way in never carries it.
+  - **`addon enable` and `disable` only write the plan on a Swarm.** `provision` deploys, changes and
+    removes the stacks, each by the hash of its own plan. No second way to approve a change.
+    `status` and `drift` read the stacks. What a stack can't do (a server of its own, a subdomain,
+    PostgreSQL, `appIntegration`, deleting data, `rotate`) is refused with what to do instead.
+  - **Beszel gets what its hub expects at provision.** The password, the token and the hub's key are
+    made on this computer, kept with the add-on's other secrets and passed as Swarm secrets. The plan
+    names each secret it makes or removes, by a name with 12 digits of the value's SHA-256, never a
+    value. The hub starts with that key, a small container beside it makes the user and registers the
+    token through the hub's API, and each agent takes its node's id as its fingerprint. Gitea's
+    administrator is made the same way.
+  - **Headscale's policy comes from the plan and is narrower than a single server's.** People in
+    `headscale.adminUsers` reach the app's tag on the ports of the enabled `services`, and nothing else.
+    No service: no rule. Not taken from the single server's policy: SSH, the ports of the dashboards,
+    the rule from one tagged server to another, and the operator's tag. In a Portainer, which gives a
+    stack no files, the already pinned Caddy image writes the settings to a volume Headscale reads.
+  - **The gateway to those services is the user's to add** (`docs/guide/docker-swarm.md`): no device is on
+    the app's network otherwise. OpsCrew deploys no VPN client on a Swarm.
+  - **Nginx's login and key** are in a folder in memory that only its own user reads. Nginx and
+    OpenLiteSpeed start before there is a version or a certificate.
 - **Non-Caddy web servers (`target.edge`: `nginx` | `openlitespeed`):**
   - Add optional `edge: EdgeSchema.optional()` to `PortainerTargetSchema` (valid only when
     `target.swarm === true`; defaults to `"caddy"` when absent so existing plans stay unchanged).
@@ -586,4 +633,4 @@ of the constitution (`1.18.0`).
 | **Wave 3** | Public ports (`mode: host` / `mode: ingress`) + containerized game servers | One PR (`T11316`–`T11318`) | After Wave 2 |
 | **Wave 4** | Swarm autoscaler (web + worker queue, global metrics collector, deploy replica preservation) | One PR (`T11320`–`T11325`), after waves 2 and 3 | Ready (`T11319` done) |
 | **Wave 5** | Pull-request previews on a Portainer Swarm through a preview gate | One PR (`T11327`–`T11333`), in 0.2.18 | In progress |
-| **Later** | Live `OPSCREW_DOCKER_TESTS=1` verification of `research.md` R7 `UNVERIFIED` items | Follow-up verification PR (`T11326`) — **does NOT hold up `0.2.18`** | Later |
+| **Live checks** | Live `OPSCREW_DOCKER_TESTS=1` verification of `research.md` R7, and the fixes of what it found (D9's "After the live checks") | One PR (`T11326`, #739), in `0.2.18` | Done |

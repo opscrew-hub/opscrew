@@ -635,8 +635,9 @@ function swarmDeployBlock(
 
 /**
  * Strips standalone-only keys (`mem_limit`, `restart`, `depends_on`, `env_file`, `container_name`,
- * `build`, `security_opt`) from a rendered Compose service object and attaches a valid Swarm
- * `deploy` block, log rotation and its networks.
+ * `build`, `security_opt`, and a health check's `start_interval`, which `docker stack deploy`
+ * refuses in a file of version 3.8) from a rendered Compose service object and attaches a valid
+ * Swarm `deploy` block, log rotation and its networks.
  */
 function toSwarmService(
   raw: Record<string, unknown>,
@@ -652,6 +653,10 @@ function toSwarmService(
     if ((UNSUPPORTED_SWARM_KEYS as readonly string[]).includes(key)) continue;
     if (key === "deploy") continue;
     out[key] = value;
+  }
+  if (out.healthcheck !== undefined) {
+    const { start_interval: _, ...check } = out.healthcheck as Record<string, unknown>;
+    out.healthcheck = check;
   }
   const memory = normalizeSwarmMemory(raw.mem_limit, options.fallbackMemoryMb);
   out.deploy = swarmDeployBlock(memory, options.placement, options.dataNodeId);
@@ -689,13 +694,12 @@ function swarmAppHealthcheck(
 
 /**
  * The check of an app without a web process (`app.healthCheck`), as Compose has it: its command,
- * start period included, or for `process` none, not even the image's own. Without `start_interval`,
- * which `docker stack deploy` refuses in a file of version 3.8, so a command's first look comes after
- * one interval.
+ * start period included, or for `process` none, not even the image's own. A stack's file has no
+ * `start_interval` ({@link toSwarmService}), so a command's first look comes after one interval.
  */
 function swarmNoWebHealthcheck(plan: DeployPlan): Record<string, unknown> | undefined {
   if (plan.app.healthCheck === undefined) return undefined;
-  const { start_interval: _, ...check } = appHealthcheck(plan) as Record<string, unknown>;
+  const check = appHealthcheck(plan) as Record<string, unknown>;
   return check;
 }
 

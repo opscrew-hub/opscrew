@@ -7,8 +7,9 @@ import { IMAGES } from "@opscrew/iac-templates";
 import {
   type DeployPlan,
   DeployPlanSchema,
+  MonitoringSchema,
   type MonitoringSettings,
-  onOneServer,
+  runsAddons,
 } from "@opscrew/plan-schema";
 import { ALLOY_VERSION, pinnedVersion } from "../addons/settings";
 
@@ -23,14 +24,45 @@ export const MONITORING_VERSIONS: MonitoringSettings["versions"] = {
 /** How long figures and logs are kept unless the plan says. */
 export const DEFAULT_RETENTION = { metricsDays: 15, logsDays: 7 } as const;
 
+/** The retention's options with their flags (`--metrics-days`, `--logs-days`). */
+export const RETENTION_FLAGS = { metricsDays: "--metrics-days", logsDays: "--logs-days" } as const;
+
+/** Days figures and logs are kept, as asked with {@link RETENTION_FLAGS}. */
+export interface RetentionDays {
+  metricsDays?: number;
+  logsDays?: number;
+}
+
+/**
+ * The days figures and logs are kept: as asked, else as they are now, else the defaults.
+ * @throws OpsCrewError `INVALID_INPUT` when one asked is out of its bounds.
+ */
+export function monitoringDays(
+  asked: RetentionDays,
+  current?: RetentionDays,
+): { metricsDays: number; logsDays: number } {
+  for (const field of ["metricsDays", "logsDays"] as const) {
+    if (asked[field] === undefined) continue;
+    if (MonitoringSchema.shape.retention.shape[field].safeParse(asked[field]).success) continue;
+    throw new OpsCrewError(
+      "INVALID_INPUT",
+      `${RETENTION_FLAGS[field]} must be a whole number of days from 1 to ${field === "metricsDays" ? 90 : 30}. Nothing was changed.`,
+      { hint: `Run the command again with ${RETENTION_FLAGS[field]} in those bounds.` },
+    );
+  }
+  return {
+    metricsDays: asked.metricsDays ?? current?.metricsDays ?? DEFAULT_RETENTION.metricsDays,
+    logsDays: asked.logsDays ?? current?.logsDays ?? DEFAULT_RETENTION.logsDays,
+  };
+}
+
 /**
  * Stops unless the app runs on a server OpsCrew deploys to (a cloud server, your own server/Swarm,
  * or Portainer Swarm), saying why the target has no place for the stack (FR-2007, FR-11318).
  */
 export function requireMonitoringTarget(plan: DeployPlan, command: string): void {
+  if (runsAddons(plan.target)) return;
   const provider = plan.target.provider;
-  if (onOneServer(provider)) return;
-  if (provider === "portainer" && plan.target.swarm === true) return;
   const where =
     provider === "portainer"
       ? "in your Portainer, where OpsCrew does not add containers of its own"
