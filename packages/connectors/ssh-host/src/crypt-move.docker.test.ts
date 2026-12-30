@@ -21,7 +21,13 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { CRYPT_PBKDF_MEMORY_KB } from "./crypt";
-import { cryptFilePath, cryptMapperName, cryptMarkerText, cryptMountPoint } from "./crypt-files";
+import {
+  cryptFilePath,
+  cryptLockPath,
+  cryptMapperName,
+  cryptMarkerText,
+  cryptMountPoint,
+} from "./crypt-files";
 import {
   type CryptMoveItem,
   cryptMoveInput,
@@ -286,6 +292,8 @@ cut_move() {
   : > "/stop/$3"
   if sh /stop/move.sh < "/t/$2"; then echo "$1 was not cut" >&2; exit 1; fi
   [ ! -e "/stop/$3" ] || { echo "$1 never came to its $3" >&2; exit 1; }
+  # A move holds both locks to its end, and taking one back takes longer than this.
+  flock -w 2 /srv/apps/shop/.start.lock flock -w 2 ${cryptLockPath("shop")} true || { echo "$1 went on after it was cut" >&2; exit 1; }
 }
 # see <name> <in|out>: what the inventory says of the interrupted move.
 see() {
