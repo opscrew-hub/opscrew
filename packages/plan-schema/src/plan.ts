@@ -2120,6 +2120,12 @@ function checkServerlessTarget(
     ctx.addIssue({ code: "custom", path, message });
   const { dns } = plan;
   const workersDevOnly = !pages && dns.provider === "none";
+  if (plan.app.streaming !== undefined) {
+    issue(
+      ["app", "streaming"],
+      `is refused with ${name}: an app whose answers never end needs a server that visitors reach directly; choose a server, or remove app.streaming`,
+    );
+  }
   if (pages) {
     if (dns.provider !== "cloudflare") {
       issue(
@@ -3264,6 +3270,13 @@ export const AppVariableSchema = z
  */
 export const ProbeRuleSchema = z.enum(["root"]);
 
+/** `app.streaming`: only ever `true`; an app whose answers end leaves it out. */
+export const StreamingSchema = z
+  .literal(true)
+  .describe(
+    "The app's answers never end, such as a radio stream: the policy checks refuse a proxy, CDN or tunnel in front of it.",
+  );
+
 const DeployPlanFieldsSchema = z.strictObject({
   schemaVersion: z.literal(1),
   createdAt: IsoDateTimeSchema,
@@ -3305,6 +3318,8 @@ const DeployPlanFieldsSchema = z.strictObject({
      * `app.servers`, autoscaling or canary. Absent: it may.
      */
     single: SingleWebSchema.optional(),
+    /** The app's answers never end, such as a radio stream: no edge may be in front of it. */
+    streaming: StreamingSchema.optional(),
     /**
      * Extra public TCP/UDP ports exposed on the server outside the web edge (067), such as mail
      * ports (25/465/587/993) or game server ports. Requires `deploy.strategy: "recreate"`.

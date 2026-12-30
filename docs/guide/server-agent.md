@@ -39,7 +39,10 @@ The agent only reads:
 - **the logs** of your app's web process (`app`), its workers, its cron jobs (`cron`) and its
   services on the app's server, such as `db`;
 - **each of those parts' state:** whether it runs, whether its health check passes, how often it
-  restarted, its memory against its limit, and its image;
+  restarted, its memory against its limit, how many bytes it received and sent over the network
+  since it started, and its image;
+- **the server's memory:** how much it has and how much is still available, for the whole server and
+  not by app;
 - **the deploy's progress:** each step on the server (the upload, the release command, the start
   and the switch), and whether it succeeded or failed;
 - **the app's env files,** only to mask their values;
@@ -58,6 +61,13 @@ stop isn't: the agent leaves alone a death within two minutes of the request, or
 container's own stop grace period and 30 seconds more when that is longer: a worker's
 `stopGraceSeconds`, up to 600, or for a PHP app its longest request and 10 seconds. It counts no
 grace period longer than 3610 seconds, the longest a plan can give.
+
+A container that keeps failing is reported at most once a minute, and the agent sends at most 30
+such reports an hour. When it held some back, it sends the newest of them once the minute is over,
+with the number of the others. So the dashboard also learns of the last failure of a container that
+then stays down. A failure isn't reported when it happens while the agent isn't connected. A report
+is lost, with the number it carries, when the connection breaks as it is sent or when the agent
+restarts before sending it. Otherwise the numbers add up to every failure.
 
 ### With autoscaling
 

@@ -440,6 +440,18 @@ describe("keptEdits: app.port", () => {
   });
 });
 
+describe("keptEdits: app.streaming", () => {
+  it("keeps it from the previous plan and says so", () => {
+    const base = testPlan();
+    const prev = DeployPlanSchema.parse({ ...base, app: { ...base.app, streaming: true } });
+    const { plan, lines } = keptEdits(testPlan(), prev, prev);
+    expect(plan.app.streaming).toBe(true);
+    expect(lines).toContain(
+      "Kept app.streaming from opscrew/plan.yaml: the app's answers never end, so nothing may be in front of it. If they do end, remove app.streaming in opscrew/plan.yaml.",
+    );
+  });
+});
+
 describe("keptEdits: app.single (#623)", () => {
   it("keeps app.single from the previous plan and forces recreate", () => {
     const base = testPlan();

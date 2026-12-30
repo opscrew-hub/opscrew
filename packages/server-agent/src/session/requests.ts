@@ -9,6 +9,7 @@ import {
   type DockerApi,
   DockerUnavailableError,
   type LogLine,
+  toMb,
 } from "../docker/api";
 import { tsNanos } from "../docker/logs";
 import {
@@ -18,7 +19,7 @@ import {
   LIMITS,
   PROTOCOL_VERSION,
 } from "../protocol";
-import type { Clock } from "./io";
+import type { Clock, HostMemory } from "./io";
 import { LineMasks } from "./line-masks";
 import type { Outbox } from "./send";
 
@@ -64,6 +65,7 @@ interface Running {
 
 export interface RequestDeps {
   docker: DockerApi;
+  hostMemory(): HostMemory;
   project: string;
   services: readonly string[];
   /** Whether the app scales: only then does `status` count containers and name planned stops. */
@@ -271,7 +273,9 @@ export class Requests {
         await this.refresh();
         const services = await this.services();
         const at = new Date(this.deps.clock.now()).toISOString();
-        return { v, type: "status", id, at, services };
+        const memory = this.deps.hostMemory();
+        const host = { memoryMb: toMb(memory.total), memoryAvailableMb: toMb(memory.available) };
+        return { v, type: "status", id, at, services, host };
       } catch (error) {
         return { v, type: "error", id, code: "unavailable", message: failure(error) };
       }
@@ -334,6 +338,7 @@ export class Requests {
         memoryMb: stats.memoryMb,
         ...(inspected.memoryLimitMb !== undefined && { memoryLimitMb: inspected.memoryLimitMb }),
         image: newest.image,
+        ...(stats.network !== undefined && { network: stats.network }),
         ...(await this.scaling(name, own)),
       };
     } catch (error) {

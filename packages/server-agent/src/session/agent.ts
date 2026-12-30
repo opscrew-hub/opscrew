@@ -6,7 +6,7 @@ import { dockerApi, type EngineTransport } from "../docker/api";
 import { type OpenUpgrade, runConnection } from "../ws/client";
 import { readAgentEnv } from "./env";
 import { EventLimiter } from "./events";
-import type { AgentFiles, Clock } from "./io";
+import type { AgentFiles, Clock, HostMemory } from "./io";
 import { EnvRedaction } from "./redaction";
 import { startSession } from "./session";
 
@@ -20,6 +20,7 @@ export interface AgentDeps {
   files: AgentFiles;
   /** The Engine API over the proxy's socket at `socketPath`. */
   engine(socketPath: string): EngineTransport;
+  hostMemory(): HostMemory;
   open: OpenUpgrade;
   clock: Clock;
   sleep(ms: number): Promise<void>;
@@ -88,6 +89,7 @@ export async function runAgent(deps: AgentDeps): Promise<number> {
           config,
           agentVersion: deps.agentVersion,
           docker,
+          hostMemory: deps.hostMemory,
           redaction,
           files: deps.files,
           clock: deps.clock,

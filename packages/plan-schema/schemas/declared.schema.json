@@ -99,6 +99,11 @@
           "type": "boolean",
           "const": true
         },
+        "streaming": {
+          "description": "true when the app's answers never end, such as a radio stream: the policy checks refuse a proxy, CDN or tunnel in front of it.",
+          "type": "boolean",
+          "const": true
+        },
         "publicPorts": {
           "description": "Extra public TCP/UDP ports exposed on the server outside the web edge (such as mail or game ports).",
           "minItems": 1,

@@ -1135,18 +1135,15 @@ export function portainerClient(
       return result === "absent" ? "absent" : "removed";
     },
     async listStacks(environmentId) {
-      const filters = encodeURIComponent(JSON.stringify({ EndpointID: id(environmentId) }));
-      const list = await get(
-        `/api/stacks?filters=${filters}`,
-        z.array(z.unknown()),
-        "list its stacks",
-        STACK_ACCESS,
-      );
+      const wanted = id(environmentId);
+      // Without Portainer's own filter: asked for an environment, it leaves out each Swarm stack
+      // (`filterStacks` in its `stack_list.go`, 2.45.2), which it lists by its Swarm's ID only.
+      const list = await get("/api/stacks", z.array(z.unknown()), "list its stacks", STACK_ACCESS);
       const out: StackDetails[] = [];
       for (const item of list) {
         // Only the shape of stacks OpsCrew may touch matters; others are skipped, never failed on.
         const parsed = stackSchema.safeParse(item);
-        if (parsed.success && (parsed.data.environmentId ?? environmentId) === environmentId) {
+        if (parsed.success && (parsed.data.environmentId ?? wanted) === wanted) {
           out.push(parsed.data);
         }
       }
