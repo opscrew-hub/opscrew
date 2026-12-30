@@ -126,7 +126,7 @@ monitoring server:
 
 - **A server OpsCrew created:** its provider's firewall lets in only the devices of the network of the
   environment that owns the server. Devices of the other environments open Grafana with
-  `opscrew addon open monitoring`, through an SSH tunnel.
+  `npx opscrew addon open monitoring`, through an SSH tunnel.
 - **A server you already had:** devices of every one of those networks reach it.
 
 `--new-server` gives the environment a monitoring server of its own instead.

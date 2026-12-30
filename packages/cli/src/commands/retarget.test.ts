@@ -22,7 +22,7 @@ import {
   OWN_NEW_IPV4,
 } from "../ui/__fixtures__/retarget";
 import { retargetStatusLine } from "../ui/retarget";
-import { flagProblems, planOnlyNote, RetargetApprovalHandler } from "./retarget";
+import { flagProblems, RetargetApprovalHandler } from "./retarget";
 
 const HASH = "a".repeat(64);
 const OTHER = "b".repeat(64);
@@ -775,10 +775,14 @@ describe.skipIf(!GIT)("opscrew retarget", () => {
 });
 
 describe("retarget --plan-only", () => {
-  it("says that a move it started is in opscrew/plan.yaml, and what takes it back (#750)", () => {
-    const note = planOnlyNote(" --env staging");
-    expect(note).toContain("A move that this run started is recorded in opscrew/plan.yaml");
-    expect(note).toContain("`opscrew retarget --env staging --abort` takes it back");
-    expect(note).not.toContain("  ");
+  it("says that a move it started is in opscrew/plan.yaml, and what takes it back (#750)", async () => {
+    move = await moveProject();
+    const ctx = move.context();
+    const args = ["--to", "digitalocean", "--empty", "db", "--plan-only"];
+    expect(await run(ctx, "retarget", ...args), ctx.errors).toBe(0);
+    expect((await readArtifact("plan", move.paths.files.plan)).retarget).toBeDefined();
+    expect(ctx.output).toContain("A move that this run started is recorded in opscrew/plan.yaml");
+    expect(ctx.output).toContain("`opscrew retarget --abort` takes it back");
+    expect(move.engine.applied).toEqual([]);
   });
 });

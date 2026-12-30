@@ -627,7 +627,7 @@ async function runCommand(
  * What a `--plan-only` run of a move did change: `PLAN_ONLY_FILES_NOTE`'s files and, when it
  * started the move, the plan, which names the move before its first plan can be made.
  */
-export function planOnlyNote(flag: string): string {
+function planOnlyNote(flag: string): string {
   return `Any generated files these plans are made from are now in this checkout (\`git status\` shows what changed there). A move that this run started is recorded in opscrew/plan.yaml, and \`opscrew retarget${flag} --abort\` takes it back. Nothing else was changed.`;
 }
 
