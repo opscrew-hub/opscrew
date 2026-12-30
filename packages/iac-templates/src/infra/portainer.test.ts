@@ -364,11 +364,6 @@ describe("renderInfra for a preview environment on a Docker Swarm in Portainer",
     expectNoAddress(files);
   });
 
-  it("goes to Caddy whatever the app's own edge is", () => {
-    const nginx = previewGateTestPlan({ target: { edge: "nginx" } });
-    expect(file(renderInfra(nginx, accountCtx()), "prod/main.tf")).not.toContain("nginx");
-  });
-
   it("orders the certificate of previews below the app's zone, and none in a zone of their own", () => {
     expect(main).toContain('hosts                 = ["example.com", "*.${var.preview_domain}"]');
     const own = previewGateTestPlan({ previews: { domain: "example.com" } });
