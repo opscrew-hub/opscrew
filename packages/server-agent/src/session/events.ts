@@ -50,6 +50,16 @@ export class EventLimiter {
   private sent: number[] = [];
   /** Per service, in the order each began to wait. */
   private readonly held = new Map<string, { count: number; newest: EventMessage }>();
+  /** Tells the open connection's watch that an event is held. */
+  private wake: (() => void) | undefined;
+
+  /** Calls `wake` at each event held from now on, in place of an earlier one, until stopped. */
+  onHeld(wake: () => void): () => void {
+    this.wake = wake;
+    return () => {
+      if (this.wake === wake) this.wake = undefined;
+    };
+  }
 
   /**
    * For an event of `service` at `now` (ms): the `suppressed` count to send with it, or `undefined`
@@ -64,10 +74,15 @@ export class EventLimiter {
     return suppressed;
   }
 
-  /** Counts `message` as held back, and keeps it in place of its service's older one. */
+  /**
+   * Counts `message` as held back, and keeps it unless its service's held one is newer: a
+   * connection that closed may hand its last event in after the next one's.
+   */
   hold(message: EventMessage): void {
-    const count = (this.held.get(message.service)?.count ?? 0) + 1;
-    this.held.set(message.service, { count, newest: message });
+    const held = this.held.get(message.service);
+    const newest = held !== undefined && held.newest.at > message.at ? held.newest : message;
+    this.held.set(message.service, { count: (held?.count ?? 0) + 1, newest });
+    this.wake?.();
   }
 
   /** The services with an event held, and how long until the limit lets each go. */
@@ -85,11 +100,14 @@ export class EventLimiter {
     return { ...held.newest, suppressed: held.count - 1 };
   }
 
-  /** How long until one more event of `service` may go; 0 when it may now. */
+  /**
+   * How long until one more event of `service` may go; 0 when it may now. What was sent later than
+   * `now` counts for nothing: the server's clock was set back since.
+   */
   private waitMs(service: string, now: number): number {
-    this.sent = this.sent.filter((at) => now - at < HOUR_MS);
+    this.sent = this.sent.filter((at) => at <= now && now - at < HOUR_MS);
     const last = this.last.get(service);
-    const minute = last === undefined ? 0 : last + LIMITS.eventSeconds * 1000 - now;
+    const minute = last === undefined || last > now ? 0 : last + LIMITS.eventSeconds * 1000 - now;
     const oldest = this.sent[this.sent.length - LIMITS.eventsPerHour];
     const hour = oldest === undefined ? 0 : oldest + HOUR_MS - now;
     return Math.max(0, minute, hour);
@@ -133,10 +151,14 @@ export class ContainerWatch {
   private readonly stopped = new AbortController();
   private stopRetry: StopTimer | undefined;
   private stopHeld: StopTimer | undefined;
+  private stopWaking: (() => void) | undefined;
 
   constructor(private readonly deps: WatchDeps) {}
 
   start(): void {
+    // The connection may close before the progress's first read, which starts this.
+    if (this.stopped.signal.aborted) return;
+    this.stopWaking = this.deps.limiter.onHeld(this.sendHeld);
     this.sendHeld();
     void this.run();
   }
@@ -145,13 +167,13 @@ export class ContainerWatch {
     this.stopped.abort();
     this.stopRetry?.();
     this.stopHeld?.();
+    this.stopWaking?.();
   }
 
   /** Sends each held event the limit lets go, then waits for the next one. */
-  private sendHeld(): void {
+  private readonly sendHeld = (): void => {
     this.stopHeld?.();
     this.stopHeld = undefined;
-    if (this.stopped.signal.aborted) return;
     const { limiter, clock, outbox } = this.deps;
     const now = clock.now();
     for (const { service } of limiter.due(now)) {
@@ -160,9 +182,9 @@ export class ContainerWatch {
     }
     const waits = limiter.due(now).map(({ inMs }) => inMs);
     if (waits.length > 0) {
-      this.stopHeld = clock.after(Math.min(...waits), () => this.sendHeld());
+      this.stopHeld = clock.after(Math.min(...waits), this.sendHeld);
     }
-  }
+  };
 
   private async run(): Promise<void> {
     try {
@@ -229,13 +251,12 @@ export class ContainerWatch {
     const newline = tail.indexOf("\n");
     const stderrTail = cut && newline !== -1 ? tail.slice(newline + 1) : tail;
     const { limiter, clock, outbox } = this.deps;
-    // Held as well when the connection closed meanwhile: the next one sends it.
+    // Held as well when the connection closed meanwhile: the next one, maybe open by now, sends it.
     const suppressed = this.stopped.signal.aborted
       ? undefined
       : limiter.take(event.service, clock.now());
     if (suppressed === undefined) {
       limiter.hold({ ...message, stderrTail });
-      this.sendHeld();
     } else {
       outbox.push({ ...message, stderrTail, suppressed });
     }

@@ -179,6 +179,7 @@ const ContainerEventSchema = z.object({
   image: z.string(),
   startedAt: z.optional(rfc3339),
   stderrTail: z.string().check(z.maxLength(LIMITS.stderrTailBytes)),
+  /** The service's events held back beside this one: `1 + suppressed`, added up, counts the deaths. */
   suppressed: count,
 });
 

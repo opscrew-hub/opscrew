@@ -722,6 +722,37 @@ describe("container_event", () => {
     second.close();
   });
 
+  it("sends a death held only after the next connection opened, Docker being slow to answer", async () => {
+    const limiter = new EventLimiter();
+    const first = await harness({ limiter });
+    const { request } = first.engine;
+    let asked = false;
+    let answer = (): void => {};
+    const answered = new Promise<void>((resolve) => {
+      answer = resolve;
+    });
+    first.engine.request = async (method, path, signal) => {
+      if (path === "/containers/shop-worker-1/json") {
+        asked = true;
+        await answered;
+      }
+      return request(method, path, signal);
+    };
+    first.event("die", "shop-worker-1", { exitCode: "7" });
+    await until(() => asked);
+    first.close();
+
+    const second = await harness({ limiter });
+    await settle();
+    expect(second.of("container_event")).toEqual([]);
+    answer();
+    await until(() => second.of("container_event").length === 1);
+    expect(sentEvents(second)).toEqual([["worker", 7, 0]]);
+    expect(first.of("container_event")).toEqual([]);
+    second.close();
+    expect(second.clock.pending).toBe(0);
+  });
+
   it("holds an event past the hour's 30 until one of them is an hour old", async () => {
     const HOUR = 60 * 60 * 1000;
     const limiter = new EventLimiter();
@@ -752,20 +783,48 @@ describe("container_event", () => {
     h.close();
   });
 
+  /** An event of `service` at `at`, as a watch hands it to the limiter. */
+  const event = (service: string, at = START): Of<"container_event"> => ({
+    v: 1,
+    type: "container_event",
+    service,
+    kind: "restart",
+    at: new Date(at).toISOString(),
+    restarts: 0,
+    image: "",
+    stderrTail: "",
+    suppressed: 0,
+  });
+
+  it("keeps the later death when an older one is held after it, and counts both", () => {
+    const limiter = new EventLimiter();
+    limiter.hold(event("worker", START + 2000));
+    limiter.hold(event("worker", START + 1000));
+    expect(limiter.takeHeld("worker", START + 3000)).toEqual({
+      ...event("worker", START + 2000),
+      suppressed: 1,
+    });
+  });
+
+  it("waits no longer than its limits when the server's clock is set back", () => {
+    const later = START + 30 * 24 * 60 * 60 * 1000;
+    const limiter = new EventLimiter();
+    for (let i = 0; i < 30; i += 1) limiter.take(`s${i}`, later + i);
+    limiter.hold(event("s0", later));
+    limiter.hold(event("other", later));
+    // What was sent at a time that hasn't come yet limits nothing.
+    expect(limiter.due(START)).toEqual([
+      { service: "s0", inMs: 0 },
+      { service: "other", inMs: 0 },
+    ]);
+    expect(limiter.takeHeld("s0", START)?.suppressed).toBe(0);
+    limiter.hold(event("s0", START));
+    expect(limiter.due(START + 1)).toContainEqual({ service: "s0", inMs: 59_999 });
+  });
+
   it("is shared by the agent's connections: 30 an hour in all", () => {
     const limiter = new EventLimiter();
     const HOUR = 60 * 60 * 1000;
-    const event = (service: string): Of<"container_event"> => ({
-      v: 1,
-      type: "container_event",
-      service,
-      kind: "restart",
-      at: iso(START),
-      restarts: 0,
-      image: "",
-      stderrTail: "",
-      suppressed: 0,
-    });
     /** What a watch does with an event: the count it goes with, or it is held. */
     const offer = (service: string, now: number): number | undefined => {
       const suppressed = limiter.take(service, now);
