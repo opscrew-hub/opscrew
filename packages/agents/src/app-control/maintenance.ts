@@ -170,6 +170,12 @@ export function maintenanceRefusal(plan: DeployPlan, flags: string): OpsCrewErro
       "Have its load balancer answer with a fixed page in the provider's console.",
     );
   }
+  if (target.provider === "kubernetes") {
+    return refuse(
+      "an app in your Kubernetes cluster",
+      "Have your Ingress controller answer with a fixed page, or deploy a version of the app that shows your maintenance page.",
+    );
+  }
   if (target.provider === "portainer") {
     return refuse(
       "an app in your Portainer",
@@ -231,12 +237,17 @@ export async function maintainApp(
   const { verb } = options;
   const services = options.services ?? {};
   const reason = verb === "on" ? reasonOf(options.reason) : undefined;
+  const planned = await readArtifact("plan", deps.paths.files.plan);
   refuseMailServer(
-    await readArtifact("plan", deps.paths.files.plan),
+    planned,
     `opscrew maintenance ${verb}`,
     "a mail server has no maintenance page",
     "Its senders try again for days while it is off: `docker compose stop` in mailcow's folder stops it.",
   );
+  // `snapshotRun` refuses a cluster too, in the words of a snapshot.
+  const inCluster =
+    planned.target.provider === "kubernetes" ? maintenanceRefusal(planned, "") : undefined;
+  if (inCluster !== undefined) throw inCluster;
   const recorded = await snapshotRun(
     deps,
     services.github === undefined ? {} : { github: services.github },

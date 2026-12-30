@@ -129,6 +129,8 @@ reference file before giving target-specific or day-2 guidance:
    the user through anything that failed. Point them to `opscrew/RUNBOOK.md` for day-to-day
    operations. For an app in the user's Portainer behind their own reverse proxy, ask where the
    proxy serves it and pass that address as `url` to `opscrew_verify` (`--url` in a terminal).
+   Neither tool checks a Kubernetes cluster: call `opscrew_status`, `opscrew_logs` and
+   `opscrew_drift` there instead.
 
    **The deeper check**, only when the user asks for it: `opscrew_secure` with `deep: true`
    (`npx opscrew secure --deep`) also runs Lynis on the server and ssh-audit and testssl.sh in

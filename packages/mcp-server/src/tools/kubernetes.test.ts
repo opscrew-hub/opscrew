@@ -130,6 +130,19 @@ describe("planning for the user's Kubernetes cluster over MCP (T11115)", () => {
     const plan = await readArtifact("plan", path.join(dir, "opscrew", "plan.yaml"));
     expect(plan.target).toMatchObject({ provider: "kubernetes", namespace: "shop" });
     expect(cluster.objects.size).toBe(0);
+
+    const { files } = resolveProjectPaths(dir, { env: deps.env });
+    await mkdir(path.dirname(files.scanReportMd), { recursive: true });
+    await writeFile(files.scanReportMd, "# Scan");
+    const after = new McpServer({ name: "opscrew-test", version: "0.0.0" });
+    registerStatusTool(after, deps, {
+      services: { kubernetes: { client: cluster.createClient() } },
+    });
+    const status = await (await connect(after))("opscrew_status", { projectDir: dir });
+    expect(status.isError, textOf(status)).not.toBe(true);
+    expect(textOf(status)).toContain(
+      "npx opscrew provision --image <repository>@sha256:<digest>",
+    );
   });
 });
 

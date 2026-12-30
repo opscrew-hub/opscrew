@@ -298,6 +298,15 @@ Lists and deletes **only** resources in `target.namespace` carrying OpsCrew's ow
 typed app-name confirmation (`allowDestroy: true`). Never deletes the `Namespace`, bootstrap
 RBAC, user-owned resources in the namespace, or external databases.
 
+### What works differently here
+
+- **Restart or stop the app**: with `kubectl`; `opscrew restart` and `opscrew stop` name the exact
+  command for your app. OpsCrew never reboots your nodes.
+- **Change a setting**: edit it in your env file, then run `opscrew provision` again.
+- **Not available for a cluster**: `opscrew maintenance`, `advise`, `verify`, `secure`, `snapshot`,
+  `retarget` and the monitoring add-ons. Each says so and changes nothing. Back up your database
+  where it runs.
+
 ## Hosted dashboard
 
 Hosted dashboard UI views for Kubernetes clusters are planned for a follow-up release. Until

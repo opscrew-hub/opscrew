@@ -56,6 +56,8 @@ export function requireServerTarget(plan: DeployPlan, kind: AddonKind, command: 
   const where =
     provider === "portainer"
       ? "in your Portainer (standalone Docker without Swarm), where OpsCrew does not add containers of its own in this version"
+      : provider === "kubernetes"
+        ? "in your Kubernetes cluster, whose own monitoring reads it"
       : provider === "localhost"
         ? "on this computer, which needs no monitoring add-on"
         : "on a host without a server of its own";

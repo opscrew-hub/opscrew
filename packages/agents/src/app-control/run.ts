@@ -123,12 +123,17 @@ export async function controlApp(
   options: ControlAppOptions,
 ): Promise<ControlAppResult> {
   const { verb, service } = options;
+  const planned = await readArtifact("plan", deps.paths.files.plan);
   refuseMailServer(
-    await readArtifact("plan", deps.paths.files.plan),
+    planned,
     `opscrew ${verb}`,
     "OpsCrew doesn't start or stop mailcow's containers",
     `On the server, run \`cd ${MAILCOW_DIR} && docker compose ${verb}\`.`,
   );
+  // `snapshotRun` refuses a cluster too, in the words of a snapshot.
+  const inCluster =
+    planned.target.provider === "kubernetes" ? targetRefusal(planned, verb) : undefined;
+  if (inCluster !== undefined) throw inCluster;
   const services = options.services ?? {};
   const run = await snapshotRun(deps, {
     ...(services.github !== undefined ? { github: services.github } : {}),

@@ -101,6 +101,7 @@ import {
   readGitignore,
 } from "./gitignore";
 import { checkHostingAccount, checkHostingTools, hostingReachOf } from "./hosting";
+import { checkKubernetesLogin, NOT_NEEDED_FOR_KUBERNETES } from "./kubernetes";
 import {
   checkPortainer,
   checkPortainerTokens,
@@ -365,7 +366,9 @@ export async function runInitChecks(
       true,
       async () => checkRepository(resolvedRepo),
     ),
-    guard("engine", "OpenTofu or Terraform", true, () => checkEngine(deps, which)),
+    guard("engine", "OpenTofu or Terraform", true, async () =>
+      provider === "kubernetes" ? NOT_NEEDED_FOR_KUBERNETES : checkEngine(deps, which),
+    ),
     provider === "hosting"
       ? guard("ssh", "sftp and ssh-keyscan", true, async () =>
           checkHostingTools(which, reach, artifacts.plan),
@@ -377,7 +380,9 @@ export async function runInitChecks(
                 message:
                   "Not needed: OpsCrew deploys to your Portainer through its API and never connects over SSH.",
               }
-            : checkSsh(which),
+            : provider === "kubernetes"
+              ? NOT_NEEDED_FOR_KUBERNETES
+              : checkSsh(which),
         ),
     guard("provider", providerTitle(choice), true, () =>
       withBudget(
@@ -385,14 +390,16 @@ export async function runInitChecks(
           ? checkServerlessTarget(deps, offline, provider, artifacts, cloudflare, github)
           : provider === "hosting"
             ? checkHostingAccount(env, reach, deploysTo(source), artifacts.plan)
-            : checkProviderToken(
-                deps,
-                offline,
-                provider === undefined ? { source } : { provider, source },
-                which,
-                portainer,
-                services.portainerClient,
-              ),
+            : provider === "kubernetes"
+              ? checkKubernetesLogin(deps, deploysTo(source))
+              : checkProviderToken(
+                  deps,
+                  offline,
+                  provider === undefined ? { source } : { provider, source },
+                  which,
+                  portainer,
+                  services.portainerClient,
+                ),
         budget,
         providerService(choice),
         true,
@@ -708,14 +715,23 @@ function checkSsh(which: (name: string) => string | undefined): CheckResult {
 /** Which provider's token the provider check looks at, and why. */
 interface ProviderChoice {
   /** Undefined before a provider is chosen when zero or both tokens are set. */
-  provider?: VpsProviderId | "portainer" | "localhost" | "hosting" | ServerlessProvider;
+  provider?:
+    | VpsProviderId
+    | "portainer"
+    | "localhost"
+    | "hosting"
+    | "kubernetes"
+    | ServerlessProvider;
   /** The plan, the interview answers, or the only token (or hosting account's variables) set. */
   source: "plan" | "requirements" | "token" | "none";
 }
 
 /** A provider choice whose target has a server, a Portainer or this computer: not server-less. */
 type ServerChoice = Omit<ProviderChoice, "provider"> & {
-  provider?: Exclude<ProviderChoice["provider"], ServerlessProvider | "hosting" | undefined>;
+  provider?: Exclude<
+    ProviderChoice["provider"],
+    ServerlessProvider | "hosting" | "kubernetes" | undefined
+  >;
 };
 
 /**
@@ -749,12 +765,13 @@ function providerChoice(
   return provider ? { provider, source: "token" } : { source: "none" };
 }
 
-/** A target that is no one server: a Portainer, this computer, a site, a hosting account. */
+/** A target that is no one server: a Portainer, a cluster, this computer, a site, an account. */
 function notOnOneServer(
   provider: DeployPlan["target"]["provider"],
-): provider is "portainer" | "localhost" | "hosting" | ServerlessProvider {
+): provider is "portainer" | "localhost" | "hosting" | "kubernetes" | ServerlessProvider {
   return (
     provider === "portainer" ||
+    provider === "kubernetes" ||
     provider === "localhost" ||
     provider === "hosting" ||
     isServerlessProvider(provider)
@@ -780,6 +797,7 @@ function providerTitle(choice: ProviderChoice): string {
   if (choice.provider === "portainer") return "Your Portainer";
   if (choice.provider === "localhost") return "This computer";
   if (choice.provider === "hosting") return "Your hosting account";
+  if (choice.provider === "kubernetes") return "Your Kubernetes cluster";
   if (isServerlessProvider(choice.provider)) return serverlessName(choice.provider);
   if (choice.provider === undefined) return "Cloud provider token";
   const profile = providerProfile(choice.provider);
@@ -791,6 +809,7 @@ function providerService(choice: ProviderChoice): string {
   if (choice.provider === "portainer") return "Your Portainer";
   if (choice.provider === "localhost") return "This computer";
   if (choice.provider === "hosting") return "Your hosting account";
+  if (choice.provider === "kubernetes") return "Your Kubernetes cluster";
   if (isServerlessProvider(choice.provider)) return serverlessName(choice.provider);
   return choice.provider ? providerProfile(choice.provider).displayName : "The cloud provider";
 }

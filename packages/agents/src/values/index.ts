@@ -117,6 +117,7 @@ function elsewhere(plan: DeployPlan): string | undefined {
   if (plan.environment?.previews !== undefined) return "in each preview's own values file";
   if (isHostingTarget(plan.target)) return "on the hosting account";
   if (plan.target.provider === "portainer") return "in the app's stack in your Portainer";
+  if (plan.target.provider === "kubernetes") return "in a Secret in your Kubernetes cluster";
   if (isOwnSwarmPlan(plan)) return "in the app's stack on your Docker Swarm";
   if (plan.target.provider === "localhost") return "on this computer";
   return undefined;
