@@ -37,7 +37,7 @@ export const TEMPLATE_REVISIONS = {
   "gha-cloudflare-workers": 2,
   "gha-pages": 2,
   "gha-hosting": 2,
-  "gha-sftp": 3,
+  "gha-sftp": 4,
   "gitlab-deploy": 22,
   "forgejo-gitea-deploy": 29,
   "azure-pipelines-deploy": 23,
