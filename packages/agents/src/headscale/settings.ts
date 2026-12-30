@@ -8,7 +8,7 @@ import {
   HEADSCALE_DEFAULT_BASE_DOMAIN,
   HEADSCALE_MEMORY_DEFAULT_MB,
   type HeadscaleSettings,
-  onOneServer,
+  runsAddons,
 } from "@opscrew/plan-schema";
 import { pinnedVersion } from "../addons/settings";
 
@@ -38,11 +38,13 @@ export function requireHeadscaleTarget(plan: DeployPlan, command: string): void 
       { hint: "Run `opscrew addon enable headscale` for a persistent environment such as prod." },
     );
   }
-  if (onOneServer(plan.target.provider)) return;
+  if (runsAddons(plan.target)) return;
   throw new OpsCrewError(
     "PHASE_PRECONDITION",
-    `Self-hosted Headscale runs only on a cloud server or your own server, and this environment uses ${plan.target.provider}, so \`${command}\` changes nothing.`,
-    { hint: "Choose a cloud VPS or own-server target to provision self-hosted Headscale." },
+    `Self-hosted Headscale runs only on a cloud server, your own server or a Docker Swarm, and this environment uses ${plan.target.provider}, so \`${command}\` changes nothing.`,
+    {
+      hint: "Choose a cloud VPS, own-server or Docker Swarm target to provision self-hosted Headscale.",
+    },
   );
 }
 

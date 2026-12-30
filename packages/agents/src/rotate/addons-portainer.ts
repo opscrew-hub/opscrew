@@ -15,7 +15,7 @@ import {
   upperFirst,
   writeFileAtomic,
 } from "@opscrew/core";
-import { PORTAINER_PORT } from "@opscrew/iac-templates";
+import { isOwnSwarmPlan, PORTAINER_PORT } from "@opscrew/iac-templates";
 import { APP_SERVER, type DeployPlan } from "@opscrew/plan-schema";
 import type { PhaseDeps } from "../context";
 import { commandFlags } from "../environments/choice";
@@ -123,6 +123,13 @@ export async function rotatePortainerPassword(
       "INVALID_INPUT",
       `OpsCrew did not install Portainer for ${environment}, so it has no admin password of it to rotate. Nothing was changed.`,
       { hint: `\`opscrew rotate${flags}\` lists what can be rotated.` },
+    );
+  }
+  if (isOwnSwarmPlan(plan)) {
+    throw new OpsCrewError(
+      "PHASE_PRECONDITION",
+      "On a Docker Swarm you make Portainer's administrator yourself, so OpsCrew has no password of it to rotate. Nothing was changed.",
+      { hint: "Change it in Portainer (`opscrew portainer status` says how to open it)." },
     );
   }
   await assertValuesCurrent(deps);

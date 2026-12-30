@@ -7,11 +7,9 @@ import {
   addonDisable,
   addonEnable,
   addonStatus,
+  addonStatusTexts,
   addonsAtCloud,
-  describeAddonStatus,
-  describeGiteaStatus,
-  describeHeadscaleStatus,
-  describeMonitoringStatus,
+  addonWaitsForProvision,
   type PhaseDeps,
 } from "@opscrew/agents";
 import { exists, OpsCrewError } from "@opscrew/core";
@@ -80,10 +78,7 @@ async function planOf(
 /** Each add-on's state in words, then the notes on their secrets; never a secret. */
 function statusText(status: AddonStatus, app: string, now: Date): string {
   return [
-    ...status.addons.map((state) => describeAddonStatus(state, app)),
-    ...(status.monitoring === undefined ? [] : [describeMonitoringStatus(status.monitoring, now)]),
-    ...(status.gitea === undefined ? [] : [describeGiteaStatus(status.gitea)]),
-    ...(status.headscale === undefined ? [] : [describeHeadscaleStatus(status.headscale, app)]),
+    ...addonStatusTexts(status, app, now),
     [SECRETS_NOTE, ...(status.monitoring === undefined ? [] : [MONITORING_NOTE])].join(" "),
   ].join("\n\n");
 }
@@ -134,13 +129,14 @@ function changeText(result: AddonResult, plan: DeployPlan, now: Date): string {
 }
 
 /**
- * What turning monitoring on or off did, in plain text: its summary (what it adds, costs and keeps,
+ * What turning monitoring, or any add-on on a Docker Swarm, on or off did, in plain text: its summary (what it adds, costs and keeps,
  * or what provision removes), that only the plan changed, and the `provision` the user runs.
  */
-function monitoringChangeText(
+function planChangeText(
   call: ToolCall,
   result: AddonResult,
   plan: DeployPlan,
+  addon: AddonKind,
   sub: "enable" | "disable",
   terminal: string,
   now: Date,
@@ -151,7 +147,7 @@ function monitoringChangeText(
   return [
     ...summary,
     "",
-    `Nothing changed on any server, account or repository yet. Ask the user to run \`npx opscrew provision${terminal}\` in a terminal to ${sub === "enable" ? "set it up" : "remove what monitoring installed"}: it shows each change for their approval by its hash. Then they commit opscrew/plan.yaml.`,
+    `Nothing changed on any server, account or repository yet. Ask the user to run \`npx opscrew provision${terminal}\` in a terminal to ${sub === "enable" ? "set it up" : `remove what ${addon} installed`}: it shows each change for their approval by its hash. Then they commit opscrew/plan.yaml.`,
     "",
     statusText(result.status, plan.app.name, now),
   ].join("\n");
@@ -222,7 +218,7 @@ export function registerAddonTools(
     {
       title: "Turn an add-on on",
       description:
-        "Enable Beszel, Grafana Cloud, monitoring, Gitea, or Headscale. Tokens come from the server's env or `npx opscrew credentials set`. USER approves plans in a dialog; monitoring writes plan for `npx opscrew provision`.",
+        "Enable Beszel, Grafana Cloud, monitoring, Gitea, or Headscale. Tokens come from the server's env or `npx opscrew credentials set`. USER approves plans in a dialog; monitoring, and on a Docker Swarm every add-on, only writes the plan for `npx opscrew provision`.",
       inputSchema: z.object({
         ...projectDirInput,
         ...appInput,
@@ -259,21 +255,25 @@ export function registerAddonTools(
         const given = Object.fromEntries(
           Object.entries(request).filter(([, value]) => value !== undefined),
         );
-        if (addon === "monitoring") {
-          // Only the plan is written, as the CLI's: there is nothing to approve here.
-          const { phase, plan, terminal } = await planOf(call, app, environment);
-          const result = await addonEnable(phase, plan, addon, { ...given, ...services });
-          return {
-            text: monitoringChangeText(call, result, plan, "enable", terminal, phase.clock.now()),
-            data: changeData(result, []),
-          };
-        }
-        requireDialogs(ctx, `npx opscrew addon enable ${addon}`);
+        // A call's phase is built once: with the user's dialog from the start.
         const handler = dialogHandler(deps, ctx);
         const { phase, plan, terminal } = await planOf(call, app, environment, {
           approvalHandler: handler,
         });
-        if (addon !== "gitea" && addon !== "headscale") {
+        if (addonWaitsForProvision(plan, addon)) {
+          // Only the plan is written, as the CLI's: there is nothing to approve here.
+          if (addon === "beszel" || addon === "grafana-cloud") {
+            await requireToken(phase, addon, request.mode, terminal);
+          }
+          const result = await addonEnable(phase, plan, addon, { ...given, ...services });
+          const now = phase.clock.now();
+          return {
+            text: planChangeText(call, result, plan, addon, "enable", terminal, now),
+            data: changeData(result, []),
+          };
+        }
+        requireDialogs(ctx, `npx opscrew addon enable ${addon}`);
+        if (addon === "beszel" || addon === "grafana-cloud") {
           await requireToken(phase, addon, request.mode, terminal);
         }
         const result = await addonEnable(phase, plan, addon, { ...given, ...services });
@@ -290,7 +290,7 @@ export function registerAddonTools(
     {
       title: "Turn an add-on off",
       description:
-        "Remove an add-on from the app's server after the USER approves each plan in a dialog. Deleting Beszel's history is terminal-only (`npx opscrew addon disable beszel`); monitoring leaves the plan, for `npx opscrew provision`.",
+        "Remove an add-on from the app's server after the USER approves each plan in a dialog. Deleting Beszel's history is terminal-only (`npx opscrew addon disable beszel`). Monitoring, and on a Docker Swarm every add-on, only leaves the plan; `npx opscrew provision` then removes it.",
       inputSchema: z.object({ ...projectDirInput, ...appInput, ...environmentInput, ...kindInput }),
       annotations: {
         readOnlyHint: false,
@@ -302,19 +302,20 @@ export function registerAddonTools(
     },
     ({ projectDir, app, environment, addon }, ctx: CallExtra) =>
       runTool(deps, ctx, "opscrew_addon_disable", projectDir, async (call) => {
-        if (addon === "monitoring") {
-          const { phase, plan, terminal } = await planOf(call, app, environment);
-          const result = await addonDisable(phase, plan, addon, services);
-          return {
-            text: monitoringChangeText(call, result, plan, "disable", terminal, phase.clock.now()),
-            data: changeData(result, []),
-          };
-        }
-        requireDialogs(ctx, `npx opscrew addon disable ${addon}`);
+        // A call's phase is built once: with the user's dialog from the start.
         const handler = dialogHandler(deps, ctx);
         const { phase, plan, terminal } = await planOf(call, app, environment, {
           approvalHandler: handler,
         });
+        if (addonWaitsForProvision(plan, addon)) {
+          const result = await addonDisable(phase, plan, addon, services);
+          const now = phase.clock.now();
+          return {
+            text: planChangeText(call, result, plan, addon, "disable", terminal, now),
+            data: changeData(result, []),
+          };
+        }
+        requireDialogs(ctx, `npx opscrew addon disable ${addon}`);
         // Beszel's hub, self-hosted Gitea, and Headscale keep their data here; deleting data is terminal-only.
         const keepData =
           addon === "gitea" ||

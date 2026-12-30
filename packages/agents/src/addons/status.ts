@@ -6,7 +6,7 @@ import {
   OpsCrewError,
   withOpenSshKeyFile,
 } from "@opscrew/core";
-import { type AddonKind, BESZEL_PORT, beszelHostname } from "@opscrew/iac-templates";
+import { type AddonKind, BESZEL_PORT, beszelHostname, onSwarm } from "@opscrew/iac-templates";
 import {
   APP_SERVER,
   type DeployPlan,
@@ -26,17 +26,25 @@ import {
   monitoringStack,
   monitoringStatus,
 } from "../monitoring/status";
+import { readOwnSwarmPin } from "../own/swarm";
 import type { TunnelledChangeServices } from "../portainer/change";
 import { serverEndpoint } from "../portainer/status";
 import { generatedValuesFile } from "../shared/app-secrets";
 import { managedCloudName, refuseOnCloud, seeOnCloud } from "../shared/managed-cloud";
 import { appMemoryLimits } from "../shared/memory";
 import { confirmHostKey, type OwnServerDeps } from "../shared/own-server";
-import { appServerShell, serverLogin } from "../shared/server-address";
+import { appServerShell, hasDeployment, serverLogin } from "../shared/server-address";
 import { readServerAddresses } from "../shared/server-record";
 import { dashboardOnNetwork } from "../vpn/dashboards";
 import { BESZEL_EMAIL } from "./secrets";
 import { ADDON_NAMES, ADDON_PHASE } from "./settings";
+import {
+  describeSwarmAddon,
+  openSwarmAddon,
+  readSwarmAddons,
+  type SwarmAddonState,
+  swarmAddonsOf,
+} from "./swarm";
 
 /** Where Beszel's dashboard answers on this computer while `opscrew addon open beszel` runs. */
 export const BESZEL_LOCAL_URL = `http://localhost:${BESZEL_PORT}`;
@@ -97,10 +105,21 @@ export interface AddonStatus {
   monitoring?: MonitoringState;
   gitea?: GiteaStatus;
   headscale?: HeadscaleStatus;
+  /** On a Docker Swarm: every add-on that is on, each a stack of its own. */
+  swarm?: SwarmAddonState[];
 }
 
 /** The add-ons' states from the plan and this computer only (nothing is contacted). */
 export async function addonStatusOf(
+  deps: Pick<PhaseDeps, "paths">,
+  plan: DeployPlan,
+): Promise<AddonStatus> {
+  const status = await plannedStatus(deps, plan);
+  return onSwarm(plan) ? { ...status, swarm: swarmAddonsOf(deps, plan) } : status;
+}
+
+/** {@link addonStatusOf}'s fields that every target has. */
+async function plannedStatus(
   deps: Pick<PhaseDeps, "paths">,
   plan: DeployPlan,
 ): Promise<AddonStatus> {
@@ -253,6 +272,24 @@ export async function deployUserShell(
   );
 }
 
+/** Every add-on's text for `opscrew addon status`, in its order; never a secret. */
+export function addonStatusTexts(status: AddonStatus, app: string, now: Date): string[] {
+  const { swarm } = status;
+  if (swarm !== undefined) {
+    return swarm.length === 0
+      ? [
+          "No add-on is on for this app. `opscrew addon enable <addon>` turns one on in the plan, and `opscrew provision` deploys it.",
+        ]
+      : swarm.map(describeSwarmAddon);
+  }
+  return [
+    ...status.addons.map((state) => describeAddonStatus(state, app)),
+    ...(status.monitoring === undefined ? [] : [describeMonitoringStatus(status.monitoring, now)]),
+    ...(status.gitea === undefined ? [] : [describeGiteaStatus(status.gitea)]),
+    ...(status.headscale === undefined ? [] : [describeHeadscaleStatus(status.headscale, app)]),
+  ];
+}
+
 /** The add-ons' Compose projects, by kind. */
 const PROJECTS: Readonly<Record<AddonKind, string>> = {
   beszel: "opscrew-beszel",
@@ -310,12 +347,21 @@ export async function addonsAtCloud(
 export async function addonStatus(
   deps: PhaseDeps,
   plan: DeployPlan,
-  options: { services?: Pick<TunnelledChangeServices, "deployRemote"> } = {},
+  options: { services?: Pick<TunnelledChangeServices, "deployRemote" | "own" | "portainer"> } = {},
 ): Promise<AddonStatus> {
   const status = await addonStatusOf(deps, plan);
   const cloud = await addonsAtCloud(deps, plan);
   if (cloud !== undefined) {
     deps.reporter.info(cloud);
+    return status;
+  }
+  if (status.swarm !== undefined) {
+    if (hasDeployment(plan) || (await readOwnSwarmPin(deps.paths)) !== undefined) {
+      status.swarm = await readSwarmAddons(deps, plan, { services: options.services });
+    }
+    for (const text of addonStatusTexts(status, plan.app.name, deps.clock.now())) {
+      deps.reporter.info(text);
+    }
     return status;
   }
   if (!onOneServer(plan.target.provider)) {
@@ -474,6 +520,7 @@ export async function addonOpen(
     `open ${kind} for an app, as it never puts it there,`,
     seeOnCloud(plan, await commandFlags(root, environment, app)),
   );
+  if (onSwarm(plan)) return openSwarmAddon(deps, plan, kind);
   if (kind === "monitoring") return monitoringOpen(deps, plan, options);
   if (kind === "headscale") {
     const status = headscaleStatusOf(plan);

@@ -2,7 +2,7 @@
  * Local bcrypt password hashing for opt-in HTTP Basic Auth (feature 055), backed by `bcryptjs`.
  *
  * Security invariants:
- * - Passwords are hashed locally with `bcryptjs` (`genSaltSync` / `hashSync`, cost 10..14) so
+ * - Passwords are hashed locally with `bcryptjs` (`genSaltSync` / `hashSync`, cost 10..12) so
  *   Caddy, nginx, and OpenLiteSpeed all accept the resulting `$2b$` hash.
  * - Rejects passwords containing a NUL byte (nginx/OpenLiteSpeed `crypt` truncate at NUL while
  *   Caddy does not), passwords shorter than 12 characters, and passwords over bcrypt's 72-byte
@@ -14,7 +14,8 @@ import { OpsCrewError } from "../errors";
 
 export const BCRYPT_DEFAULT_COST = 10;
 export const BCRYPT_MIN_COST = 10;
-export const BCRYPT_MAX_COST = 14;
+/** OpenLiteSpeed refuses logins whose bcrypt cost is above 12, and its config can't raise that. */
+export const BCRYPT_MAX_COST = 12;
 export const BCRYPT_MIN_PASSWORD_LENGTH = 12;
 export const BCRYPT_MAX_PASSWORD_BYTES = 72;
 
