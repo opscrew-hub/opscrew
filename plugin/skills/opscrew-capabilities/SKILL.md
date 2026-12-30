@@ -86,6 +86,8 @@ in OpsCrew's guides, not that it is impossible.
 | "Why did a push not deploy?", "deploy only when this folder changes" | `npx opscrew workflows update` after a change to `cicd.skipPaths` | `when-deploys-run` |
 | "Is my deploy workflow up to date?" | `npx opscrew workflows check` | `workflow-updates` |
 | "Can it deploy without downtime?" | yes on a server, unless the plan has `deploy.strategy: recreate`, which stops the old version first (under 1 GB of memory, an app on SQLite, a public port); `opscrew_status` shows which one it is | `zero-downtime` |
+| "Run my migrations on each deploy", "run a one-time command" | `app.releaseCommand`, such as `prisma migrate deploy`: each deploy runs it in the new image before that version gets visitors, and stops when it fails. OpsCrew has no command for a one-time run: make it a migration | `zero-downtime`, `declared-app` |
+| "Can my app send email?" | on AWS, the design offers Amazon SES once the app has a domain (`email`). Elsewhere the app uses the user's own mail provider: `npx opscrew values set <NAME>` for its key. Some clouds close the SMTP ports; the provider's HTTPS API works on all | `aws`, `environments`, `mail-server` |
 | "Workers, cron jobs, a bot without a web page" | the design's components | `workers-and-cron`, `apps-without-web`, `companions` |
 | "Does it support my language or framework?" | `opscrew_detect` | `builders`, `js-runtimes`, `python-runtimes`, `php-runtimes`, `ruby-runtimes`, `elixir`, `compiled-runtimes` |
 | "Finish my WordPress install" | `npx opscrew wordpress install` | `php-runtimes` |

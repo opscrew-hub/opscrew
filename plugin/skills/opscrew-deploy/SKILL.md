@@ -18,7 +18,8 @@ infrastructure. Follow these steps in order and keep the user informed in plain 
   this chat, and never print them. Secrets are entered in the user's own terminal by
   `opscrew provision`.
 - Do not edit files under `opscrew/`, `.opscrew/` or `.github/workflows/opscrew-deploy*.yml`;
-  OpsCrew writes and validates those.
+  OpsCrew writes and validates those. The one exception is a setting in `opscrew/plan.yaml` or
+  `opscrew/declared.yaml` that a guide or the `opscrew-capabilities` skill names, once the user agrees to it.
 - Tell the user what each step will do and what it costs before doing it.
 
 ## Reference files

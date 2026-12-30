@@ -32,9 +32,10 @@ runs these from another computer they trust, with `--env <name>` for each enviro
    Dragonfly also run `npx opscrew provision` and let its deploy finish: the login ends then.
 3. **Replace what the lost computer held,** when OpsCrew ran on it (a phone or a computer that was
    only a device holds nothing more, and step 2 is all):
+   - `npx opscrew rotate deploy-key` first, when `opscrew_credentials` lists it: the key
+     on that computer opens the server, where it could read every new password;
    - `npx opscrew rotate --all`: every service's password and the app's own secrets, in one plan; users
-     are logged out. It then lists the rest, to rotate one by one: `deploy-key` first, since it opens the
-     server, then the others the list names;
+     are logged out. It then lists the rest, to rotate one by one;
    - `npx opscrew rotate <provider>`, `cloudflare`, `github` and the other tokens the list names, so that
      every copy OpsCrew made takes the new token from step 1;
    - `npx opscrew rotate recovery-key --key-out <file>` when the age key was on that computer. Commits
