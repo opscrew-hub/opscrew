@@ -284,6 +284,7 @@ const FAKE_SSH = [
 
 const FAKE_SCP = [
   "#!/usr/bin/env bash",
+  'if [[ -n "${SCP_FAIL:-}" ]]; then echo "scp: connection closed" >&2; exit 1; fi',
   'dest="${*: -1}"; dest="$WORK${dest#*:}"',
   'mkdir -p "$dest"',
   'for arg in "$@"; do if [[ "$arg" == opscrew/* && -e "$arg" ]]; then cp -r "$arg" "$dest"; fi; done',
@@ -788,6 +789,50 @@ describe.skipIf(!hasBash)(
           expect(containersOf()).toEqual([NEXT]);
           expect(routedOf()).toBe(NEXT);
           expect(readAppFile(".env")).toBe(`APP_IMAGE=${NEXT}`);
+        });
+      });
+
+      describe("a run that fails before it writes app.env (review of #712)", () => {
+        beforeEach(() => resetWork(recreatePlain));
+
+        /** The server after two deploys that passed: `image` runs, NEXT ran before it. */
+        const deployedTwice = (image: string) => {
+          seedRunning("shop", image, { appEnv: "APP_MODE=running" });
+          writeFileSync(appFile("app.env.previous"), "APP_MODE=two-deploys-ago\n");
+          writeFileSync(appFile(".env.previous"), `APP_IMAGE=${NEXT}\n`);
+          writeFileSync(appFile(".start.switched"), "");
+        };
+
+        it.each([
+          ["another version", OLD],
+          ["the version that already runs", NEW],
+        ])("keeps the running version and its values on a deploy of %s", (_what, running) => {
+          deployedTwice(running);
+          const { deploy, rollback } = runHostDeploy(host, recreatePlain, NEW, {
+            extra: { SCP_FAIL: "1", OPSCREW_APP_ENV: "APP_MODE=new" },
+          });
+          expect(deploy.status).not.toBe(0);
+          expect(rollback.output).toContain("the server still runs the version it had");
+          expect(readAppFile("app.env")).toBe("APP_MODE=running");
+          expect(readAppFile(".env")).toBe(`APP_IMAGE=${running}`);
+          expect(containersOf()).toEqual([running]);
+          expect(routedOf()).toBe(running);
+        });
+
+        it("keeps them on a manual rollback too", () => {
+          deployedTwice(NEW);
+          const rendered = host.render(recreatePlain);
+          const env = (extra: Record<string, string>) =>
+            rendered.env(work, NEW, { OPSCREW_ROLLBACK_TO: OLD_DIGEST, SCP_FAIL: "1", ...extra });
+          expect(runScript(rendered.manualRollback, "shop", env({})).status).not.toBe(0);
+          const undo = runScript(
+            rendered.manualRollbackUndo,
+            "shop",
+            env({ CI_JOB_STATUS: "failed", BITBUCKET_EXIT_CODE: "1" }),
+          );
+          expect(undo.output).toContain("the server still runs the version it had");
+          expect(readAppFile("app.env")).toBe("APP_MODE=running");
+          expect(containersOf()).toEqual([NEW]);
         });
       });
 

@@ -13,17 +13,18 @@
  *   naming offending variables without ever echoing a value.
  * - Decrypts through a pipe (`sops decrypt --input-type dotenv --output-type dotenv
  *   --filename-override <path>`), never using `exec-file` and never writing plaintext to disk.
- * - Immediately emits `::add-mask::<line>` for each non-empty line of every decrypted value on
- *   runners that support dynamic masking (`PIPELINE_FACTS[provider].supportsAddMask`, B2).
+ * - Immediately emits `::add-mask::<line>` for the lines of every decrypted value on runners that
+ *   support dynamic masking (`PIPELINE_FACTS[provider].supportsAddMask`, {@link EMIT_ADD_MASK_AWK}).
  * - Re-formats every decrypted `KEY=value` with Compose-safe quoting (`dotenvLine` rules, B3) so
  *   `$`, ` #`, quotes, backslashes and multi-line values (PEM keys) survive `env_file:` verbatim.
  * - Fails closed before touching the server if any variable name collides with OpsCrew's own
  *   deploy secret (D6) or with `compose.yaml`'s `environment:` map (such as `PORT`, L1), then
  *   joins them in memory so `app.env` and Grafana Alloy's `mask.re` receive the combined values.
  *
- * Returns empty arrays when `plan.environment?.encryptedEnvFile` is absent (SC-11603: zero diff).
+ * Returns empty arrays when `plan.environment?.encryptedEnvFile` is absent (SC-11603). A plan without
+ * it renders only what takes away the names an earlier deploy left ({@link RETIRE_ENCRYPTED_ENV_NAMES}).
  */
-import type { DeployPlan } from "@opscrew/plan-schema";
+import { type DeployPlan, linuxGsmOf } from "@opscrew/plan-schema";
 import { composeEnvironmentNames } from "../runtime";
 import { shellQuote } from "../runtime/services";
 import { PIPELINE_FACTS } from "./git-host-facts";
@@ -41,11 +42,14 @@ export const ENCRYPTED_ENV_NAMES_VAR = "_OPSCREW_ENCRYPTED_ENV_NAMES";
 
 /**
  * Remote command writing {@link ENCRYPTED_ENV_NAMES_FILE} beside `app.env` in `dir`, owner-only
- * (`0600`), keeping the previous copy as `${ENCRYPTED_ENV_NAMES_FILE}.previous` for rollbacks.
+ * (`0600`), keeping the previous copy as `${ENCRYPTED_ENV_NAMES_FILE}.previous` for rollbacks. It
+ * runs right before `app.env` is written, so no decrypted value is ever there without its name.
+ * The `app.env.previous` of an earlier deploy goes first: should this run stop before it writes
+ * `app.env`, a rollback then leaves the running `app.env` alone.
  */
 export function encryptedEnvNamesWrite(dir: string): string {
   const path = `${dir}/${ENCRYPTED_ENV_NAMES_FILE}`;
-  return `umask 077 && { if [ -f ${path} ]; then cp -p ${path} ${path}.previous; else rm -f ${path}.previous; fi; } && cat > ${path}`;
+  return `rm -f ${dir}/app.env.previous && umask 077 && { if [ -f ${path} ]; then cp -p ${path} ${path}.previous; else rm -f ${path}.previous; fi; } && cat > ${path}`;
 }
 
 /**
@@ -60,6 +64,35 @@ export function encryptedEnvNamesWriteCommand(
   if (plan.environment?.encryptedEnvFile === undefined) return undefined;
   return `{ if [ -n "\${${ENCRYPTED_ENV_NAMES_VAR}:-}" ]; then printf '%s\\n' "\${${ENCRYPTED_ENV_NAMES_VAR}}"; fi; } | ${on(encryptedEnvNamesWrite(dir))}`;
 }
+
+/**
+ * Where {@link RETIRE_ENCRYPTED_ENV_NAMES} moves the names. The name is short because a canary's
+ * rollback script is close to GitHub's limit on one step.
+ */
+const RETIRED_NAMES = ".names.before";
+
+/**
+ * The start script's line, in the app's folder, for a plan without `encryptedEnvFile`: once the
+ * switch runs this deploy's values, the names an earlier deploy decrypted no longer describe
+ * `app.env`, so {@link ENCRYPTED_ENV_NAMES_FILE} moves to {@link RETIRED_NAMES} for the rollback.
+ */
+export const RETIRE_ENCRYPTED_ENV_NAMES = `rm -f ${RETIRED_NAMES} && { [ ! -f ${ENCRYPTED_ENV_NAMES_FILE} ] || mv ${ENCRYPTED_ENV_NAMES_FILE} ${RETIRED_NAMES}; }`;
+
+/**
+ * The same for a native game, whose deploy has no start script and no rollback: right after its
+ * upload wrote `app.env` in `dir`. Nothing for any other plan.
+ */
+export function encryptedEnvNamesRemoval(plan: DeployPlan, dir: string): string[] {
+  if (linuxGsmOf(plan) === undefined || plan.environment?.encryptedEnvFile !== undefined) return [];
+  const path = `${dir}/${ENCRYPTED_ENV_NAMES_FILE}`;
+  return [`rm -f ${path} ${path}.previous`];
+}
+
+/**
+ * The rollback's command that takes {@link RETIRE_ENCRYPTED_ENV_NAMES} back with the earlier
+ * `app.env`, only after a switch of this run: before it, the file is an earlier deploy's.
+ */
+export const RESTORE_ENCRYPTED_ENV_NAMES = `mv -n ${RETIRED_NAMES} ${ENCRYPTED_ENV_NAMES_FILE} 2> /dev/null || true`;
 
 /** Where `runner-sops` installs the pinned `sops` binary and the runner's age key. */
 export function runnerSopsDir(app: string): string {
@@ -113,6 +146,12 @@ export interface DecryptEncryptedEnvOptions {
    * Shell variable assigned the joined `app.env` content in memory (defaults to `baseVar`).
    */
   outVar?: string;
+  /**
+   * Further variables with the `app.env` of other copies of the app, such as
+   * `OPSCREW_POOL_APP_ENV` for the copies on servers created on demand: each is joined with the
+   * decrypted values in place, under the same checks.
+   */
+  alsoJoin?: readonly string[];
   /**
    * Optional POSIX shell command that reads `baseVar` (e.g. `readVar(baseVar)` on GitLab CI where
    * CI/CD variables may be File type). When omitted, reads `"${<baseVar>:-}"` directly.
@@ -201,10 +240,20 @@ const PARSE_DECRYPTED_AWK_FUNCTIONS = [
   "}",
 ].join("\n");
 
+/** The shortest line of a decrypted value that the job's log masks. */
+const MIN_MASKED_LENGTH = 4;
+
 /**
- * POSIX `awk` program emitting `::add-mask::<escaped-line>` for every non-empty line of every
- * decrypted value (B2). Escapes `%` -> `%25`, `\r` -> `%0D`, `\n` -> `%0A` as GitHub/Forgejo/Gitea
- * Actions runners expect.
+ * POSIX `awk` program emitting `::add-mask::<escaped-line>` for the lines of every decrypted value
+ * (B2). Escapes `%` -> `%25`, `\r` -> `%0D`, `\n` -> `%0A` as GitHub/Forgejo/Gitea Actions runners
+ * expect.
+ *
+ * GitHub drops every job output that contains a masked text, so a mask on `1`, `true` or the app's
+ * own name would drop the deploy job's image references. Lines under {@link MIN_MASKED_LENGTH}
+ * characters, `true`, `false` and texts within `public` (the image's own public name, `$TAG` and the
+ * `@sha256:` of its digest) get no mask. The digest itself isn't known here: a value of a few hex
+ * digits that happens to be in it still drops the output, a very small chance. A value that short
+ * under a secret's name gets a warning with the name alone.
  */
 const EMIT_ADD_MASK_AWK = [
   PARSE_DECRYPTED_AWK_FUNCTIONS,
@@ -221,11 +270,12 @@ const EMIT_ADD_MASK_AWK = [
   "}",
   "function emit_mask(v,   m, j, parts, line) {",
   "  v = unquote_val(v)",
+  `  if (length(v) > 0 && length(v) < ${MIN_MASKED_LENGTH} && toupper(cur_key) ~ /(^|_)(SECRET|TOKEN|PASSWORD|PASSWD|PASSPHRASE|PASS|PWD|PIN|KEY|APIKEY|CREDENTIALS?)(_|$)/) print "::warning::" cur_key " in the encrypted file has fewer than ${MIN_MASKED_LENGTH} characters, so this log can\\047t mask it. If it is a secret, give it a longer value."`,
   '  m = split(v, parts, "\\n")',
   "  for (j = 1; j <= m; j++) {",
   "    line = parts[j]",
   '    sub(/\\r$/, "", line)',
-  '    if (length(line) > 0) print "::add-mask::" mask_escape(line)',
+  `    if (length(line) >= ${MIN_MASKED_LENGTH} && tolower(line) !~ /^(true|false)$/ && index(tolower(public), tolower(line)) == 0) print "::add-mask::" mask_escape(line)`,
   "  }",
   "}",
   "function flush_entry() {",
@@ -345,7 +395,7 @@ export function decryptEncryptedEnvLines(
     `${indent}case "$_opscrew_tree" in`,
     `${indent}  100644\\ blob\\ * | 100755\\ blob\\ *) ;;`,
     `${indent}  *)`,
-    `${indent}    echo "Commit $_opscrew_commit has no regular encrypted file $_opscrew_enc_file, so nothing changed." >&2`,
+    `${indent}    echo "Commit $_opscrew_commit has no regular encrypted file $_opscrew_enc_file, so OpsCrew has no values for that version and nothing changed. Roll back to a version built after $_opscrew_enc_file was added, or put the older code back in a new commit that keeps $_opscrew_enc_file, and deploy that." >&2`,
     `${indent}    exit 1`,
     `${indent}    ;;`,
     `${indent}esac`,
@@ -378,19 +428,41 @@ export function decryptEncryptedEnvLines(
           ]
         : readCheckoutLines("");
 
-  const readBaseLine =
-    options.readBase !== undefined
-      ? `_opscrew_base="$(${options.readBase})"`
-      : `_opscrew_base="\${${options.baseVar}:-}"`;
-
   const addMaskLines = supportsAddMask
-    ? ["printf '%s\\n' \"$_opscrew_dec_raw\" | awk '", ...EMIT_ADD_MASK_AWK.split("\n"), "'"]
+    ? [
+        'printf \'%s\\n\' "$_opscrew_dec_raw" | awk -v public="${TAG:-}@sha256:" \'',
+        ...EMIT_ADD_MASK_AWK.split("\n"),
+        "'",
+      ]
     : [];
 
   const composeReservedLines =
     composeNames.length > 0
       ? [`    printf '%s\\n' ${composeNames.map((n) => shellQuote(`A ${n}`)).join(" ")}`]
       : [];
+
+  /** Checks `$_opscrew_dec`'s names against those of the values `read` gives, then joins them in `out`. */
+  const joinLines = (read: string, out: string): string[] => [
+    `_opscrew_base=${read}`,
+    '_opscrew_dups="$(',
+    "  {",
+    ...composeReservedLines,
+    `    printf '%s\\n' "$_opscrew_base" | awk -v pfx=A '${DOTENV_NAMES_AWK}'`,
+    `    printf '%s\\n' "$_opscrew_dec" | awk -v pfx=B '${DOTENV_NAMES_AWK}'`,
+    '  } | awk \'$1 == "A" { a[$2] = 1 } $1 == "B" && ($2 in a) && !seen[$2]++ { out = (out ? out ", " : "") $2 } END { print out }\'',
+    ')"',
+    'if [ -n "$_opscrew_dups" ]; then',
+    '  echo "Both $_opscrew_enc_file and OpsCrew define $_opscrew_dups, so nothing changed. Remove OpsCrew\'s managed variables from $_opscrew_enc_file (or unset them in OpsCrew) and deploy again." >&2',
+    "  exit 1",
+    "fi",
+    'if [ -n "$_opscrew_base" ] && [ -n "$_opscrew_dec" ]; then',
+    `  ${out}="$(printf '%s\\n%s' "$_opscrew_base" "$_opscrew_dec")"`,
+    'elif [ -n "$_opscrew_dec" ]; then',
+    `  ${out}="$_opscrew_dec"`,
+    "else",
+    `  ${out}="$_opscrew_base"`,
+    "fi",
+  ];
 
   return [
     "# Decrypt the repository's SOPS dotenv file through a pipe and join it with OpsCrew's values (FR-11609, D6, D8).",
@@ -439,25 +511,11 @@ export function decryptEncryptedEnvLines(
     "')\"",
     "unset _opscrew_dec_raw",
     `${ENCRYPTED_ENV_NAMES_VAR}="$(printf '%s\\n' "$_opscrew_dec" | awk '{ sub(/\\r$/, ""); eq = index($0, "="); if (eq > 1) { k = substr($0, 1, eq - 1); if (k ~ /^[A-Za-z_][A-Za-z0-9_]*$/ && !seen[k]++) print k } }' | LC_ALL=C sort)"`,
-    readBaseLine,
-    '_opscrew_dups="$(',
-    "  {",
-    ...composeReservedLines,
-    `    printf '%s\\n' "$_opscrew_base" | awk -v pfx=A '${DOTENV_NAMES_AWK}'`,
-    `    printf '%s\\n' "$_opscrew_dec" | awk -v pfx=B '${DOTENV_NAMES_AWK}'`,
-    '  } | awk \'$1 == "A" { a[$2] = 1 } $1 == "B" && ($2 in a) && !seen[$2]++ { out = (out ? out ", " : "") $2 } END { print out }\'',
-    ')"',
-    'if [ -n "$_opscrew_dups" ]; then',
-    '  echo "Both $_opscrew_enc_file and OpsCrew define $_opscrew_dups, so nothing changed. Remove OpsCrew\'s managed variables from $_opscrew_enc_file (or unset them in OpsCrew) and deploy again." >&2',
-    "  exit 1",
-    "fi",
-    'if [ -n "$_opscrew_base" ] && [ -n "$_opscrew_dec" ]; then',
-    `  ${outVar}="$(printf '%s\\n%s' "$_opscrew_base" "$_opscrew_dec")"`,
-    'elif [ -n "$_opscrew_dec" ]; then',
-    `  ${outVar}="$_opscrew_dec"`,
-    "else",
-    `  ${outVar}="$_opscrew_base"`,
-    "fi",
+    ...joinLines(
+      options.readBase === undefined ? `"\${${options.baseVar}:-}"` : `"$(${options.readBase})"`,
+      outVar,
+    ),
+    ...(options.alsoJoin ?? []).flatMap((name) => joinLines(`"\${${name}:-}"`, name)),
     "unset _opscrew_sops _opscrew_key _opscrew_enc_file _opscrew_commit _opscrew_tree _opscrew_enc _opscrew_check _opscrew_check_rc _opscrew_plain _opscrew_dec _opscrew_base _opscrew_dups",
   ];
 }
