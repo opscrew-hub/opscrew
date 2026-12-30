@@ -1,6 +1,10 @@
 import { randomBytes } from "node:crypto";
 import { mkdir, readdir, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
+import {
+  SWARM_SCALER_MANAGED_MARKER,
+  SWARM_SCHEDULE_MANAGED_MARKER,
+} from "@opscrew/connector-portainer";
 import type { ApprovalRequest, IacEngine } from "@opscrew/contracts";
 import { findExecutable, OpsCrewError } from "@opscrew/core";
 import { fakeSecret } from "@opscrew/core/testing";
@@ -311,6 +315,122 @@ describe.skipIf(!findExecutable("git"))("opscrew destroy for the user's Portaine
     expect(await readSwarmDataNode(s.deps.paths)).toBe(NODE_ID);
     await destroy(s, { deleteData: true });
     expect(await readSwarmDataNode(s.deps.paths)).toBeUndefined();
+  });
+
+  describe("the stacks beside the app's on a Docker Swarm", () => {
+    const SCHEDULE = "opscrew-shop-snapshots";
+    const SCALER = "opscrew-shop-scaler";
+
+    /** {@link swarmDeployed} with the stacks of the scheduled snapshots and the autoscaler. */
+    async function withBeside(
+      marks = [SWARM_SCHEDULE_MANAGED_MARKER, SWARM_SCALER_MANAGED_MARKER],
+    ) {
+      const s = await swarmDeployed();
+      for (const [i, Name] of [SCHEDULE, SCALER].entries()) {
+        s.fake.stacks.push({
+          ...structuredClone(DECOY),
+          Id: 71 + i,
+          Name,
+          Type: 1,
+          Env: [],
+          file: `${marks[i]}\nservices:\n  one:\n    image: busybox\n`,
+        });
+      }
+      s.handler.requests.length = 0;
+      const removals = () =>
+        s.handler.requests.filter((one) => one.kind === "stack-apply" && one.allowDestroy === true);
+      const names = () => s.fake.stacks.map((stack) => stack.Name).sort();
+      return Object.assign(s, { removals, names });
+    }
+
+    it("removes each by its own approval, asked before anything changes and recorded", async () => {
+      const s = await withBeside();
+      const previews: DestroyPreview[] = [];
+      const result = await destroy(s, {
+        confirm: async (preview) => {
+          previews.push(preview);
+          return true;
+        },
+      });
+      const asked = s.removals();
+      expect(asked.map(({ confirmPhrase }) => confirmPhrase)).toEqual([
+        "shop",
+        "shop",
+        "shop-prod",
+      ]);
+      expect(asked[1]?.title).toContain(SCHEDULE);
+      expect(asked[2]?.title).toContain(SCALER);
+      expect(new Set(asked.map(({ planHash }) => planHash)).size).toBe(3);
+      // The user reads both before typing the app's name.
+      expect(previews[0]?.stackChanges?.slice(-2)).toEqual([
+        expect.stringContaining(SCHEDULE),
+        expect.stringContaining(SCALER),
+      ]);
+      const firstChange = s.events.findIndex((event) => event.startsWith("portainer:"));
+      expect(s.events.lastIndexOf("approve:stack-apply")).toBeLessThan(firstChange);
+      expect(s.names()).toEqual(["media"]);
+      const plan = await readArtifact("plan", s.deps.paths.files.plan);
+      expect(plan.approvals.map(({ planHash }) => planHash)).toEqual(
+        expect.arrayContaining(asked.map(({ planHash }) => planHash)),
+      );
+      expect(result.remaining.join("\n")).not.toContain(SCALER);
+    });
+
+    it("leaves the one whose removal isn't approved, and says so", async () => {
+      const s = await withBeside();
+      s.answer((request) => !request.title.includes(SCALER));
+      const result = await destroy(s, { confirm: async () => true });
+      expect(s.names()).toEqual(["media", SCALER]);
+      expect(s.deps.reporter.text()).toContain(
+        `The removal of the stack "${SCALER}" (the autoscaler) was not approved`,
+      );
+      expect(result.remaining.join("\n")).toContain(`The stack ${SCALER} in your Portainer`);
+      const refused = s.removals().find(({ title }) => title.includes(SCALER));
+      const plan = await readArtifact("plan", s.deps.paths.files.plan);
+      expect(plan.deployment.destroyedAt).toBeDefined();
+      expect(plan.approvals.map(({ planHash }) => planHash)).not.toContain(refused?.planHash);
+    });
+
+    it("never asks for a stack whose file it can't read: it warns and names it", async () => {
+      const s = await withBeside();
+      const original = s.fake.request;
+      s.fake.request = async (init) =>
+        init.path.startsWith("/api/stacks/71/file") ? { status: 500, body: "{}" } : original(init);
+      const result = await destroy(s, { confirm: async () => true });
+      expect(s.names()).toEqual(["media", SCHEDULE]);
+      expect(s.removals().some(({ title }) => title.includes(SCHEDULE))).toBe(false);
+      expect(s.deps.reporter.text()).toContain(
+        `Portainer did not give the file of the stack "${SCHEDULE}"`,
+      );
+      expect(result.remaining.join("\n")).toContain(`The stack ${SCHEDULE} in your Portainer`);
+    });
+
+    it("leaves a stack of the user's own with such a name", async () => {
+      const s = await withBeside(["# mine", SWARM_SCALER_MANAGED_MARKER]);
+      await destroy(s, { confirm: async () => true });
+      expect(s.names()).toEqual(["media", SCHEDULE]);
+      expect(s.removals().some(({ title }) => title.includes(SCHEDULE))).toBe(false);
+    });
+
+    it("--plan-only names each with the hash that approves it and changes nothing", async () => {
+      const s = await withBeside();
+      const before = s.names();
+      await expectError(
+        destroy(s, { planOnly: true, confirm: async () => false }),
+        "APPROVAL_REFUSED",
+      );
+      const [schedule, scaler] = s.removals();
+      expect([schedule?.title, scaler?.title]).toEqual([
+        expect.stringContaining(SCHEDULE),
+        expect.stringContaining(SCALER),
+      ]);
+      expect(schedule?.planHash).toMatch(/^[0-9a-f]{64}$/);
+      expect(s.deps.reporter.text()).toContain(
+        `\`--approve ${scaler?.planHash} --confirm shop-prod\` beside \`--confirm shop\``,
+      );
+      expect(s.names()).toEqual(before);
+      expect(s.events.filter((event) => event.startsWith("portainer:"))).toEqual([]);
+    });
   });
 
   it("two tunnels (Cloudflare redeploys and the app's tunnel): the connector stack goes first, both close, then the plan", async () => {

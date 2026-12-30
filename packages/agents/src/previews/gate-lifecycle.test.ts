@@ -27,6 +27,7 @@ import {
   gateStack,
   gateToken,
   gateWorld,
+  mergeSetup,
   PACKAGE_TOKEN,
   PORTAINER_TOKEN,
   readyToDestroy,
@@ -339,6 +340,7 @@ describe.skipIf(!findExecutable("git"))("opscrew destroy for previews behind the
 
   it("lets go of a gate that was destroyed, planned again and then given up", async () => {
     const w = await deployed();
+    await mergeSetup(w);
     await (await w.destroy()).promise;
     const { files } = w.deps.paths;
     const token = previewGateTokenFile(w.deps.paths).file;

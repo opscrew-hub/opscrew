@@ -346,11 +346,11 @@ describe("Own Swarm pull-request previews (Feature 113, T11312, FR-11314)", () =
       "OPSCREW_PREVIEW_BUILD_ENV",
       "OPSCREW_PREVIEW_BUILD_SECRETS",
       "OPSCREW_PREVIEW_HOST",
-      "OPSCREW_PREVIEW_KNOWN_HOSTS",
-      "OPSCREW_PREVIEW_SSH_KEY",
+      "OPSCREW_PREVIEW_SSH_KNOWN_HOSTS",
+      "OPSCREW_PREVIEW_SSH_PRIVATE_KEY",
     ]);
     expect(github.secrets.get("OPSCREW_PREVIEW_HOST")).toBe(HOST);
-    expect(github.secrets.get("OPSCREW_PREVIEW_KNOWN_HOSTS")).toBe(`${HOST_KEY_LINE}\n`);
+    expect(github.secrets.get("OPSCREW_PREVIEW_SSH_KNOWN_HOSTS")).toBe(`${HOST_KEY_LINE}\n`);
 
     // What the pull request brings: the workflow, the recipe and the plan, with no value or address.
     const branch = "opscrew/deploy-setup";
@@ -369,7 +369,11 @@ describe("Own Swarm pull-request previews (Feature 113, T11312, FR-11314)", () =
     expect(pull?.body).not.toContain("bin/opscrew-preview");
     expect(pull?.body).toContain("Once this pull request is merged");
     const committed = await git(root, "log", "-p", "--all", "--format=%B");
-    for (const hidden of [STRIPE, HOST, github.secrets.get("OPSCREW_PREVIEW_SSH_KEY") ?? "none"]) {
+    for (const hidden of [
+      STRIPE,
+      HOST,
+      github.secrets.get("OPSCREW_PREVIEW_SSH_PRIVATE_KEY") ?? "none",
+    ]) {
       expect(committed).not.toContain(hidden);
       expect(pull?.body).not.toContain(hidden);
     }
@@ -399,7 +403,7 @@ describe("Own Swarm pull-request previews (Feature 113, T11312, FR-11314)", () =
       "pull-request",
     ]);
     expect(again.calls.some(({ input }) => input !== undefined)).toBe(false);
-    expect(github.secrets.has("OPSCREW_PREVIEW_SSH_KEY")).toBe(true);
+    expect(github.secrets.has("OPSCREW_PREVIEW_SSH_PRIVATE_KEY")).toBe(true);
     expect(github.pulls).toHaveLength(1);
   }, 120_000);
 

@@ -20,7 +20,7 @@ import {
   swarmSnapshotScheduleHash,
   swarmStackName,
 } from "@opscrew/connector-ssh-host";
-import type { ApprovalRecord, ResourceChange } from "@opscrew/contracts";
+import type { ApprovalRecord, ApprovalRequest, ResourceChange } from "@opscrew/contracts";
 import { exists, OpsCrewError } from "@opscrew/core";
 import { DEPLOY_SECRETS, deploySecretName } from "@opscrew/iac-templates";
 import { type DeployPlan, snapshotScheduleOf } from "@opscrew/plan-schema";
@@ -33,7 +33,7 @@ import {
 import type { PhaseDeps } from "../context";
 import { readOwnSwarmPin, removeOwnSwarmPin, resolveOwnSwarmNode } from "../own/swarm";
 import { providerBucket } from "../provision";
-import { existingStateEngine, hasDeployment, hasState } from "../shared";
+import { existingStateEngine, hasDeployment, hasState, refusalReason } from "../shared";
 import { connectOwnServer } from "../shared/own-server";
 import { recordTeardown } from "./common";
 import {
@@ -66,6 +66,29 @@ async function staysOnGitHub(deps: Pick<PhaseDeps, "paths">, plan: DeployPlan): 
       : []),
   ];
 }
+
+/**
+ * Something OpsCrew set up on the manager beside the app's stack: the timers of its scheduled
+ * snapshots, its autoscaler, or an add-on nobody else uses. Each goes only with an approval of its
+ * own, by the hash of its removal; without one it stays, and the user is told.
+ */
+interface BesideRemoval {
+  /** What stays when the removal isn't approved, in words. */
+  what: string;
+  request: ApprovalRequest & { planHash: string };
+  /** The audit log's action, without the plan's hash. */
+  action: string;
+  removes: ResourceChange[];
+  apply: () => Promise<unknown>;
+}
+
+const onOwnServer = (type: string, name: string): ResourceChange => ({
+  address: `${type}.${name}`,
+  action: "delete",
+  type,
+  name,
+  provider: "own",
+});
 
 /**
  * Destroys any existing Cloudflare Access IaC root of an Own Swarm app (FR-11313, L3) — even if
@@ -102,6 +125,7 @@ async function destroyOwnSwarmCloudflareAccess(
     allowDestroy: true,
     confirmPhrase: plan.app.name,
   });
+  if (options.planOnly === true) return { destroyed: [], approvals: [] };
   if (!decision.approved) {
     throw new OpsCrewError(
       "DESTROY_NOT_APPROVED",
@@ -131,6 +155,8 @@ async function destroyOwnSwarmCloudflareAccess(
  *   `resolveOwnSwarmNode` BEFORE any branch, so an inactive Swarm, worker node, or mismatched
  *   cluster/node can NEVER silently delete `.opscrew/own-swarm.json` (L1).
  * - Requires destroy-grade SHA-256 hash approval (`allowDestroy: true` + typed stack name `opscrew-<app>`).
+ * - The scheduled snapshots' timers, the autoscaler and unused add-ons each have an approval of their
+ *   own, all asked before anything changes; one refused stays. `--plan-only` shows them all and stops.
  * - Records the teardown in `opscrew/plan.yaml`, and names what stays on GitHub.
  * - Reports removed stack/files/pin in `destroyed` and cleans up `.opscrew/own-swarm.json`.
  */
@@ -161,96 +187,66 @@ export async function destroyOwnSwarm(
   const resolved = await resolveOwnSwarmNode(deps.paths, plan, facts, "opscrew destroy");
 
   /**
-   * Removes Own Swarm snapshot & drill systemd timers/units/scripts whenever they exist on the
-   * manager (or are enabled in the plan), even if `snapshots.schedule` was already removed from
-   * `plan.yaml` or the stack is already absent (B1, R3, S3).
+   * The removal of the own Swarm's snapshot & drill systemd timers/units/scripts whenever they exist
+   * on the manager (or are enabled in the plan), even if `snapshots.schedule` was already removed
+   * from `plan.yaml` or the stack is already absent (B1, R3, S3).
    */
-  const removeSnapshotSchedule = async (
-    askApproval: boolean,
-  ): Promise<{ removed: ResourceChange[]; approval?: ApprovalRecord }> => {
+  const scheduleRemoval = async (): Promise<BesideRemoval[]> => {
     const existingSchedule = await inspectOwnSwarmSnapshotSchedule(session.remote, plan.app.name);
     const shouldRemove =
       existingSchedule.hasSnapshot ||
       existingSchedule.hasDrill ||
       snapshotScheduleOf(plan) !== undefined ||
       plan.snapshots?.drills?.schedule !== undefined;
-    if (!shouldRemove) return { removed: [] };
+    if (!shouldRemove) return [];
+    const snapshots = `opscrew-swarm-snapshot-${plan.app.name}`;
+    const drill = `opscrew-swarm-drill-${plan.app.name}`;
     const schedulePlan = planSwarmSnapshotSchedule({
       action: "remove",
       app: plan.app.name,
       clusterId: resolved.clusterId,
       dataNodeId: resolved.dataNodeId,
-      serviceName: `opscrew-swarm-snapshot-${plan.app.name}.service`,
-      timerName: `opscrew-swarm-snapshot-${plan.app.name}.timer`,
+      serviceName: `${snapshots}.service`,
+      timerName: `${snapshots}.timer`,
       scriptPath: `/srv/apps/${plan.app.name}/swarm-snapshot.sh`,
       drillMeta: {
-        serviceName: `opscrew-swarm-drill-${plan.app.name}.service`,
-        timerName: `opscrew-swarm-drill-${plan.app.name}.timer`,
+        serviceName: `${drill}.service`,
+        timerName: `${drill}.timer`,
         scriptPath: `/srv/apps/${plan.app.name}/swarm-drill.sh`,
       },
     });
-    const scheduleHash = swarmSnapshotScheduleHash(schedulePlan);
-    let approval: ApprovalRecord | undefined;
-    if (askApproval) {
-      const schedDecision = await deps.approvals.request({
-        kind: "host-apply",
-        planHash: scheduleHash,
-        title: `Remove Swarm snapshot & drill systemd timers for "${stackName}"`,
-        details: [
-          `Snapshot timer: ${schedulePlan.timerName}`,
-          `Restore drill timer: opscrew-swarm-drill-${plan.app.name}.timer`,
-        ].join("\n"),
-        allowDestroy: true,
-        confirmPhrase: stackName,
-      });
-      if (!schedDecision.approved) {
-        throw new OpsCrewError(
-          "DESTROY_NOT_APPROVED",
-          `Removing Swarm snapshot & drill systemd timers for "${stackName}" was not approved with typed confirmation "${stackName}". Nothing was changed.`,
-        );
-      }
-      approval = schedDecision;
-    }
-    await applySwarmSnapshotSchedule(session.remote, schedulePlan, {
-      approvedHash: scheduleHash,
-      allowDestroy: true,
-      confirmStackName: stackName,
-    });
-    await deps.audit.append({
-      kind: "remote-exec",
-      actor: "opscrew",
-      action: `remove Swarm snapshot & drill schedule timers for "${stackName}" (${scheduleHash.slice(0, 12)})`,
-      target: "own server",
-      decision: "allow",
-    });
-    return {
-      removed: [
-        {
-          address: `systemd_timer.opscrew-swarm-snapshot-${plan.app.name}`,
-          action: "delete",
-          type: "systemd_timer",
-          name: `opscrew-swarm-snapshot-${plan.app.name}`,
-          provider: "own",
+    const planHash = swarmSnapshotScheduleHash(schedulePlan);
+    return [
+      {
+        what: `the timers of the scheduled snapshots and restore drills (${snapshots}.timer, ${drill}.timer)`,
+        request: {
+          kind: "host-apply",
+          planHash,
+          title: `Remove Swarm snapshot & drill systemd timers for "${stackName}"`,
+          details: [
+            `Snapshot timer: ${snapshots}.timer`,
+            `Restore drill timer: ${drill}.timer`,
+          ].join("\n"),
+          allowDestroy: true,
+          confirmPhrase: stackName,
         },
-        {
-          address: `systemd_timer.opscrew-swarm-drill-${plan.app.name}`,
-          action: "delete",
-          type: "systemd_timer",
-          name: `opscrew-swarm-drill-${plan.app.name}`,
-          provider: "own",
-        },
-      ],
-      ...(approval === undefined ? {} : { approval }),
-    };
+        action: `remove Swarm snapshot & drill schedule timers for "${stackName}"`,
+        removes: [onOwnServer("systemd_timer", snapshots), onOwnServer("systemd_timer", drill)],
+        apply: () =>
+          applySwarmSnapshotSchedule(session.remote, schedulePlan, {
+            approvedHash: planHash,
+            allowDestroy: true,
+            confirmStackName: stackName,
+          }),
+      },
+    ];
   };
 
   /**
-   * Removes the Own Swarm autoscaler systemd timer, drop-in, root-owned recipe, and optional
+   * The removal of the own Swarm autoscaler's systemd timer, drop-in, root-owned recipe, and optional
    * forced-command key whenever present on the manager (B4).
    */
-  const removeSwarmAutoscale = async (
-    askApproval: boolean,
-  ): Promise<{ removed: ResourceChange[]; approval?: ApprovalRecord }> => {
+  const autoscaleRemoval = async (): Promise<BesideRemoval[]> => {
     const existingAutoscale = await inspectSwarmAutoscaleHost(session.remote, plan.app.name);
     const shouldRemove =
       existingAutoscale.hasTimer ||
@@ -258,53 +254,34 @@ export async function destroyOwnSwarm(
       existingAutoscale.installedRecipeSha256 !== undefined ||
       plan.scaling?.swarmAutoscale !== undefined;
     if (!shouldRemove || !existingAutoscale.active || !existingAutoscale.controlAvailable) {
-      return { removed: [] };
+      return [];
     }
     const { plan: removePlan, planHash } = planSwarmAutoscaleRemove(existingAutoscale, {
       app: plan.app.name,
       environment: plan.environment?.name ?? "prod",
     });
-    let approval: ApprovalRecord | undefined;
-    if (askApproval) {
-      const dec = await deps.approvals.request({
-        kind: "host-apply",
-        planHash,
-        title: `Remove Own Swarm autoscaler (opscrew-swarm-autoscale@${plan.app.name})`,
-        details: `Stop and remove systemd timer, drop-in, recipe, and forced-command key for ${plan.app.name}.`,
-        allowDestroy: true,
-        confirmPhrase: removePlan.confirmPhrase,
-      });
-      if (!dec.approved) {
-        throw new OpsCrewError(
-          "DESTROY_NOT_APPROVED",
-          `Removing Own Swarm autoscaler for "${plan.app.name}" was not approved with typed confirmation "${removePlan.confirmPhrase}". Nothing was changed.`,
-        );
-      }
-      approval = dec;
-    }
-    await applySwarmAutoscalePlan(session.remote, removePlan, {
-      approvedHash: planHash,
-      confirmPhrase: removePlan.confirmPhrase,
-    });
-    await deps.audit.append({
-      kind: "remote-exec",
-      actor: "opscrew",
-      action: `remove Own Swarm autoscaler opscrew-swarm-autoscale@${plan.app.name} (${planHash.slice(0, 12)})`,
-      target: "own server",
-      decision: "allow",
-    });
-    return {
-      removed: [
-        {
-          address: `systemd_timer.opscrew-swarm-autoscale@${plan.app.name}`,
-          action: "delete",
-          type: "systemd_timer",
-          name: `opscrew-swarm-autoscale@${plan.app.name}`,
-          provider: "own",
+    const timer = `opscrew-swarm-autoscale@${plan.app.name}`;
+    return [
+      {
+        what: `the autoscaler (${timer}.timer)`,
+        request: {
+          kind: "host-apply",
+          planHash,
+          title: `Remove Own Swarm autoscaler (${timer})`,
+          details: `Stop and remove systemd timer, drop-in, recipe, and forced-command key for ${plan.app.name}.`,
+          allowDestroy: true,
+          confirmPhrase: removePlan.confirmPhrase,
         },
-      ],
-      ...(approval === undefined ? {} : { approval }),
-    };
+        action: `remove Own Swarm autoscaler ${timer}`,
+        removes: [onOwnServer("systemd_timer", timer)],
+        apply: () =>
+          applySwarmAutoscalePlan(session.remote, removePlan, {
+            approvedHash: planHash,
+            confirmPhrase: removePlan.confirmPhrase,
+            allowDestroy: true,
+          }),
+      },
+    ];
   };
 
   // T11313 (FR-11318): inspect shared Swarm add-on users before removing the app stack so we
@@ -322,19 +299,14 @@ export async function destroyOwnSwarm(
         };
   const initialAddonUsers = initialAddonState.users;
 
-  const removeUnusedAddons = async (): Promise<{
-    removed: ResourceChange[];
-    approvals: ApprovalRecord[];
-  }> => {
-    const removed: ResourceChange[] = [];
-    const approvals: ApprovalRecord[] = [];
-    for (const addon of existingAddonStacks) {
+  const unusedAddonRemovals = (): BesideRemoval[] =>
+    existingAddonStacks.flatMap((addon) => {
       const users = initialAddonUsers[addon] ?? [];
       // L2: never remove a stack named `opscrew-<addon>` that lacks OpsCrew's managed add-on marker,
       // nor one that this app didn't use and its project doesn't own: its app may not be deployed yet.
       const live = initialAddonState.managedStacks[swarmAddonStackName(addon)];
-      if (live?.addon !== addon) continue;
-      if (!isItsSwarmAddon(live, { own: stackName, users })) continue;
+      if (live?.addon !== addon) return [];
+      if (!isItsSwarmAddon(live, { own: stackName, users })) return [];
       const addonPlan = planSwarmAddonRemove(facts, {
         addon,
         ownerStack: stackName,
@@ -343,58 +315,80 @@ export async function destroyOwnSwarm(
         liveSecretNames: initialAddonState.secrets[addon] ?? [],
         notes: swarmAddonRemovalNotes(live, stackName),
       });
+      const name = addonPlan.stackName;
       if (addonPlan.action === "keep") {
         deps.reporter.info(
-          `Keeping Swarm add-on stack "${addonPlan.stackName}" because ${addonPlan.usedBy.join(", ")} still uses it.`,
+          `Keeping Swarm add-on stack "${name}" because ${addonPlan.usedBy.join(", ")} still uses it.`,
         );
+        return [];
+      }
+      const planHash = swarmAddonPlanHash(addonPlan);
+      return [
+        {
+          what: `the add-on stack ${name}`,
+          request: {
+            kind: "host-apply",
+            planHash,
+            title: `Remove unused Swarm add-on stack "${name}"`,
+            details: [
+              `Remove add-on stack ${name} (no other app on this Swarm uses it).`,
+              ...(addonPlan.action === "remove" && addonPlan.secretNames !== undefined
+                ? [`Its Swarm secrets, removed: ${addonPlan.secretNames.join(", ")}`]
+                : []),
+              ...swarmAddonSharing(addonPlan.action === "remove" ? addonPlan : {}),
+            ].join("\n"),
+            allowDestroy: true,
+            confirmPhrase: name,
+          },
+          action: `remove Swarm add-on stack "${name}"`,
+          removes: [onOwnServer("docker_swarm_stack", name)],
+          apply: async () => {
+            const { leftSecrets } = await applySwarmAddonPlan(session.remote, addonPlan, {
+              approvedHash: planHash,
+              allowDestroy: true,
+              confirmStackName: name,
+            });
+            if (leftSecrets.length > 0) deps.reporter.warn(swarmSecretsLeftText(name, leftSecrets));
+          },
+        },
+      ];
+    });
+
+  // Read and planned before anything changes: a read that fails stops here.
+  const beside = [
+    ...(await scheduleRemoval()),
+    ...(await autoscaleRemoval()),
+    ...unusedAddonRemovals(),
+  ];
+  /** What stays on the manager because its removal wasn't approved. */
+  const left: string[] = [];
+  /** Asks for each removal beside the app's stack; the approved ones, with their approvals. */
+  const approveBeside = async () => {
+    const approved: { removal: BesideRemoval; approval: ApprovalRecord }[] = [];
+    for (const removal of beside) {
+      const approval = await deps.approvals.request(removal.request);
+      if (approval.approved) {
+        approved.push({ removal, approval });
         continue;
       }
-      const addonHash = swarmAddonPlanHash(addonPlan);
-      const addonDecision = await deps.approvals.request({
-        kind: "host-apply",
-        planHash: addonHash,
-        title: `Remove unused Swarm add-on stack "${addonPlan.stackName}"`,
-        details: [
-          `Remove add-on stack ${addonPlan.stackName} (no other app on this Swarm uses it).`,
-          ...(addonPlan.action === "remove" && addonPlan.secretNames !== undefined
-            ? [`Its Swarm secrets, removed: ${addonPlan.secretNames.join(", ")}`]
-            : []),
-          ...swarmAddonSharing(addonPlan.action === "remove" ? addonPlan : {}),
-        ].join("\n"),
-        allowDestroy: true,
-        confirmPhrase: addonPlan.stackName,
-      });
-      if (!addonDecision.approved) {
-        throw new OpsCrewError(
-          "DESTROY_NOT_APPROVED",
-          `Removing Swarm add-on stack "${addonPlan.stackName}" was not approved with typed confirmation "${addonPlan.stackName}". Nothing was changed.`,
-        );
-      }
-      const { leftSecrets } = await applySwarmAddonPlan(session.remote, addonPlan, {
-        approvedHash: addonHash,
-        allowDestroy: true,
-        confirmStackName: addonPlan.stackName,
-      });
-      if (leftSecrets.length > 0) {
-        deps.reporter.warn(swarmSecretsLeftText(addonPlan.stackName, leftSecrets));
-      }
-      await deps.audit.append({
-        kind: "remote-exec",
-        actor: "opscrew",
-        action: `remove Swarm add-on stack "${addonPlan.stackName}" (${addonHash.slice(0, 12)})`,
-        target: "own server",
-        decision: "allow",
-      });
-      approvals.push(addonDecision);
-      removed.push({
-        address: `docker_swarm_stack.${addonPlan.stackName}`,
-        action: "delete",
-        type: "docker_swarm_stack",
-        name: addonPlan.stackName,
-        provider: "own",
-      });
+      deps.reporter.warn(
+        `The removal of ${removal.what} was not approved${refusalReason(approval)}, so it stays on your server. Run \`opscrew destroy\` again to be asked again.`,
+      );
+      left.push(
+        `On your server, ${removal.what}: the removal was not approved. \`opscrew destroy\` asks again.`,
+      );
     }
-    return { removed, approvals };
+    return approved;
+  };
+  const removeBeside = async ({ request, action, apply }: BesideRemoval) => {
+    await apply();
+    await deps.audit.append({
+      kind: "remote-exec",
+      actor: "opscrew",
+      action: `${action} (${request.planHash.slice(0, 12)})`,
+      target: "own server",
+      decision: "allow",
+    });
   };
 
   const pin = await readOwnSwarmPin(deps.paths);
@@ -429,6 +423,7 @@ export async function destroyOwnSwarm(
     const kept = deleted ? undefined : bucketKept(plan);
     return [
       SWARM_SERVER_STAYS,
+      ...left,
       ...(kept === undefined ? [] : [kept]),
       ...(bucketDeleted?.stillListed === undefined ? [] : [bucketDeleted.stillListed.remaining]),
     ];
@@ -439,12 +434,44 @@ export async function destroyOwnSwarm(
       summary: "app removed from your Docker Swarm",
       forgetAddress: false,
     });
+  /** `--plan-only`: shows every plan with the hash and the name that approve it, then stops. */
+  const showPlans = async (app: ApprovalRequest | undefined): Promise<never> => {
+    try {
+      const requests = [...(app === undefined ? [] : [app]), ...beside.map((one) => one.request)];
+      for (const request of requests) await deps.approvals.request(request);
+      await destroyOwnSwarmCloudflareAccess(deps, plan, options);
+      await options.confirm?.({
+        name: stackName,
+        confirmPrompt:
+          "`opscrew destroy` in a terminal asks for each plan above with the name that it shows.",
+        provider: "own",
+        deleteProtection: false,
+        resources: bucket?.summary.changes ?? [],
+        snapshot: false,
+        hostSteps: requests.map(({ title }) => title),
+      });
+    } finally {
+      if (bucket !== undefined) await discardBucketDeletion(bucket);
+    }
+    throw new OpsCrewError(
+      "DESTROY_NOT_APPROVED",
+      "Stopped after showing the plans (--plan-only). Nothing was changed.",
+    );
+  };
   if (existing === undefined) {
+    if (options.planOnly === true) return showPlans(undefined);
     // S3: even when the Swarm stack is already gone, clean up any remaining snapshot/drill timers
     // and any unused Swarm add-on stacks that belonged only to this app.
-    const scheduleResult = await removeSnapshotSchedule(true);
-    const autoscaleResult = await removeSwarmAutoscale(true);
-    const addonResult = await removeUnusedAddons();
+    const approvedBeside = await approveBeside();
+    if (beside.length > 0 && approvedBeside.length === 0) {
+      if (bucket !== undefined) await discardBucketDeletion(bucket);
+      throw new OpsCrewError(
+        "DESTROY_NOT_APPROVED",
+        `Swarm stack "${stackName}" is already absent, and removing what is left of it was not approved. Nothing was changed.`,
+        { hint: "Run `opscrew destroy` again and type the name that each plan shows." },
+      );
+    }
+    for (const { removal } of approvedBeside) await removeBeside(removal);
     try {
       if (bucket !== undefined) {
         bucketDeleted = await deleteBucket(bucket, {
@@ -456,9 +483,7 @@ export async function destroyOwnSwarm(
     }
     const cf = await destroyOwnSwarmCloudflareAccess(deps, plan, options);
     const approvals = [
-      ...(scheduleResult.approval === undefined ? [] : [scheduleResult.approval]),
-      ...(autoscaleResult.approval === undefined ? [] : [autoscaleResult.approval]),
-      ...addonResult.approvals,
+      ...approvedBeside.map(({ approval }) => approval),
       ...cf.approvals,
       ...(bucketDeleted === undefined ? [] : [bucketDeleted.approval]),
     ];
@@ -480,9 +505,7 @@ export async function destroyOwnSwarm(
               },
             ]
           : []),
-        ...scheduleResult.removed,
-        ...autoscaleResult.removed,
-        ...addonResult.removed,
+        ...approvedBeside.flatMap(({ removal }) => removal.removes),
         ...(bucketDeleted !== undefined && bucket !== undefined ? bucket.summary.changes : []),
         ...cf.destroyed,
       ],
@@ -505,7 +528,7 @@ export async function destroyOwnSwarm(
   }
 
   const hash = swarmPlanHash(removePlan);
-  const decision = await deps.approvals.request({
+  const request: ApprovalRequest = {
     kind: "host-apply",
     planHash: hash,
     title: `Remove Docker Swarm stack "${stackName}" from your own Swarm manager`,
@@ -518,7 +541,9 @@ export async function destroyOwnSwarm(
     ].join("\n"),
     allowDestroy: true,
     confirmPhrase: stackName,
-  });
+  };
+  if (options.planOnly === true) return showPlans(request);
+  const decision = await deps.approvals.request(request);
   if (!decision.approved) {
     if (bucket !== undefined) await discardBucketDeletion(bucket);
     throw new OpsCrewError(
@@ -528,10 +553,7 @@ export async function destroyOwnSwarm(
     );
   }
 
-  const scheduleRemoved: ResourceChange[] = [];
-  const autoscaleRemoved: ResourceChange[] = [];
-  const addonRemoved: ResourceChange[] = [];
-  const addonApprovals: ApprovalRecord[] = [];
+  const approvedBeside = await approveBeside();
   try {
     if (bucket?.bucket.provider === "r2") {
       bucketDeleted = await deleteBucket(bucket);
@@ -550,11 +572,7 @@ export async function destroyOwnSwarm(
       target: "own server",
       decision: "allow",
     });
-    scheduleRemoved.push(...(await removeSnapshotSchedule(false)).removed);
-    autoscaleRemoved.push(...(await removeSwarmAutoscale(false)).removed);
-    const addons = await removeUnusedAddons();
-    addonRemoved.push(...addons.removed);
-    addonApprovals.push(...addons.approvals);
+    for (const { removal } of approvedBeside) await removeBeside(removal);
 
     if (bucket !== undefined && bucket.bucket.provider !== "r2") {
       bucketDeleted = await deleteBucket(bucket, {
@@ -568,7 +586,7 @@ export async function destroyOwnSwarm(
   const cf = await destroyOwnSwarmCloudflareAccess(deps, plan, options);
   await record([
     decision,
-    ...addonApprovals,
+    ...approvedBeside.map(({ approval }) => approval),
     ...cf.approvals,
     ...(bucketDeleted === undefined ? [] : [bucketDeleted.approval]),
   ]);
@@ -605,9 +623,7 @@ export async function destroyOwnSwarm(
         ]
       : []),
     ...(bucketDeleted !== undefined && bucket !== undefined ? bucket.summary.changes : []),
-    ...scheduleRemoved,
-    ...autoscaleRemoved,
-    ...addonRemoved,
+    ...approvedBeside.flatMap(({ removal }) => removal.removes),
     ...cf.destroyed,
   ];
 

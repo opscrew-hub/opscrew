@@ -52,8 +52,8 @@ export interface DestroyFlags {
   deleteData?: boolean;
   hostKey?: string;
   /**
-   * Repeated `--approve <hash>`: the undo host plan (`--undo-host`) and the plan of the servers on
-   * demand in a script.
+   * Repeated `--approve <hash>`: the undo host plan (`--undo-host`), the plan of the servers on
+   * demand and the removal of the autoscaler's stack in Portainer, in a script.
    */
   approve?: string[];
   /** `--app <key>`: the repository's app. */
@@ -76,9 +76,12 @@ export interface UndoApproval {
   hashes: readonly string[];
 }
 
-/** What a script gave for the servers on demand, which go first (feature 100). */
+/**
+ * What a script gave for the servers on demand, which go first (feature 100), or for the
+ * autoscaler's stack on a Docker Swarm in Portainer (113).
+ */
 export interface PoolFlags {
-  /** `<app>-<env>`, which their approval asks for. */
+  /** `<app>-<env>`, which their approvals ask for. */
   phrase: string;
   /** The `--confirm` values. */
   confirms: readonly string[];
@@ -105,8 +108,9 @@ export interface PoolFlags {
  * known to be either (any other purpose, or the lookup failed) is never covered by the typed name
  * and goes to `base`, like everything else.
  *
- * The servers on demand have an approval of their own, by `<app>-<env>`, which the name typed for the
- * teardown never covers either: in a script `--confirm <app>-<env>` together with `--approve <hash>`.
+ * The servers on demand, and the autoscaler's stack on a Docker Swarm in Portainer, have an approval
+ * of their own, by `<app>-<env>`, which the name typed for the teardown never covers either: in a
+ * script `--confirm <app>-<env>` together with `--approve <hash>`.
  * Exported for tests.
  */
 export class TypedConfirmationHandler implements ApprovalHandler {
@@ -167,7 +171,7 @@ export class TypedConfirmationHandler implements ApprovalHandler {
     });
   }
 
-  /** The servers on demand: both flags in a script, or the base handler. */
+  /** The servers on demand and the autoscaler's stack: both flags in a script, or the base handler. */
   private async poolDecision(request: ApprovalRequest, pool: PoolFlags): Promise<ApprovalDecision> {
     if (!this.undo.scripted) return this.base.request(request);
     const flags = `--confirm ${pool.phrase}`;
@@ -191,7 +195,9 @@ export class TypedConfirmationHandler implements ApprovalHandler {
       this.pool !== undefined &&
       request.allowDestroy === true &&
       request.confirmPhrase === this.pool.phrase &&
-      (request.kind === "iac-apply" || request.kind === "host-apply")
+      (request.kind === "iac-apply" ||
+        request.kind === "host-apply" ||
+        request.kind === "stack-apply")
     ) {
       return this.poolDecision(request, this.pool);
     }
@@ -248,7 +254,7 @@ export function register(program: Command, ctx: CliContext): void {
     .option("--no-snapshot", "Do not take a snapshot of the server first")
     .option(
       "--confirm <name>",
-      "The server name (on your own server, in your Portainer, on this computer, Cloudflare's hosting or GitHub Pages, the app's name; on a hosting account, the app's hostname), to run without prompts (for scripts and CI); with extra servers OpsCrew created, give it again for each one's name (<app>-<server>), and with servers on demand for <app>-<env>",
+      "The server name (on your own server, in your Portainer, on this computer, Cloudflare's hosting or GitHub Pages, the app's name; on a hosting account, the app's hostname), to run without prompts (for scripts and CI); with extra servers OpsCrew created, give it again for each one's name (<app>-<server>), and with servers on demand, or the autoscaler's stack on a Docker Swarm in your Portainer, for <app>-<env>",
       collect,
     )
     .option(
@@ -266,7 +272,7 @@ export function register(program: Command, ctx: CliContext): void {
     )
     .option(
       "--approve <hash>",
-      "In a script, a plan's hash that an earlier run or --plan-only printed: with --undo-host and --confirm <app>, the undo host plan's; with --confirm <app>-<env>, that of the servers on demand (give it once per plan)",
+      "In a script, a plan's hash that an earlier run or --plan-only printed: with --undo-host and --confirm <app>, the undo host plan's; with --confirm <app>-<env>, that of the servers on demand or of the autoscaler's stack in your Portainer (give it once per plan)",
       collect,
     );
   addEnvOption(command);
@@ -342,7 +348,11 @@ export async function runDestroyCommand(
     const poolPhrase = `${plan.app.name}-${plan.environment?.name ?? "prod"}`;
     const poolName = pool !== undefined || hashes.length > 0 ? poolPhrase : undefined;
     const confirmFlags = [name, ...extras].map((value) => ` --confirm ${value}`).join("");
-    const howTo = `To ${own ? "remove the app from your server" : portainer ? "remove the app from your Portainer" : local ? "remove the app from this computer" : site ? "remove the site" : hosting ? "remove the app from your hosting account" : kubernetes ? "remove the app from your Kubernetes cluster" : "delete the deployment"}, run \`${again}${confirmFlags}\`.${pool === undefined ? "" : ` Its servers on demand go first, with an approval of their own: \`${again} --plan-only\` prints its hash, and a script adds \`--approve <hash> --confirm ${pool}\`.`}`;
+    // On the user's own Docker Swarm each plan asks for its own name, and only in a terminal.
+    const ownSwarm = own && plan.target.swarm === true;
+    const howTo = ownSwarm
+      ? `To remove the app from your Docker Swarm, run \`${again}\` in a terminal: it asks for each plan with the name to type.`
+      : `To ${own ? "remove the app from your server" : portainer ? "remove the app from your Portainer" : local ? "remove the app from this computer" : site ? "remove the site" : hosting ? "remove the app from your hosting account" : kubernetes ? "remove the app from your Kubernetes cluster" : "delete the deployment"}, run \`${again}${confirmFlags}\`.${pool === undefined ? "" : ` Its servers on demand go first, with an approval of their own: \`${again} --plan-only\` prints its hash, and a script adds \`--approve <hash> --confirm ${pool}\`.`}`;
     // A value that names no server stops; so does a script without the deployment's own name.
     checkConfirmName(
       confirms.find((value) => value !== name && value !== poolName && !extras.includes(value)),

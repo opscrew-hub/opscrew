@@ -970,11 +970,12 @@ describe("the app's stacks in a Swarm Portainer (FR-7513, FR-7514)", () => {
       await shop.run(grafana("1234567"));
       fake.serviceAddonLabels.set("opscrew-shop", ["grafana-cloud"]);
       const services = await shop.client.listSwarmServices(3);
-      const destroy = (one: typeof shop, settings: object, client = one.client) =>
+      const destroy = (one: typeof shop, settings: object, client = one.client, planOnly = false) =>
         removeSwarmAddons(one.deps, client, one.planOf(settings), {
           environmentId: 3,
           swarmId: SWARM_ID,
           services,
+          planOnly,
         });
       // Another app's, whose services went meanwhile: neither its nor used by it.
       fake.serviceAddonLabels.delete("opscrew-shop");
@@ -991,12 +992,22 @@ describe("the app's stacks in a Swarm Portainer (FR-7513, FR-7514)", () => {
         expect(stackOf(fake, name), failing).toBeDefined();
       }
       expect(shop.deps.reporter.text()).toContain("so it leaves their stacks");
+      expect(shop.deps.reporter.text()).toContain(`This app used ${name}. Remove a stack`);
       // Still used by another app.
       fake.serviceAddonLabels.set("opscrew-blog", ["grafana-cloud"]);
       await destroy(shop, grafana("1234567"));
       expect(stackOf(fake, name)).toBeDefined();
       fake.serviceAddonLabels.delete("opscrew-blog");
-      await destroy(shop, grafana("1234567"));
+      // `--plan-only` only shows it.
+      expect(await destroy(shop, grafana("1234567"), shop.client, true)).toEqual([]);
+      expect(stackOf(fake, name)).toBeDefined();
+      // The approval goes into the record of the teardown.
+      expect(await destroy(shop, grafana("1234567"))).toEqual([
+        expect.objectContaining({
+          approved: true,
+          planHash: expect.stringMatching(/^[0-9a-f]{64}$/),
+        }),
+      ]);
       expect(stackOf(fake, name)).toBeUndefined();
     });
   });

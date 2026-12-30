@@ -10,6 +10,7 @@ import { runAdvise } from "../advise/run";
 import { targetRefusal } from "../app-control/plan";
 import { controlApp } from "../app-control/run";
 import { runDestroy } from "../destroy/run";
+import type { DestroyOptions, DestroyPreview } from "../destroy/types";
 import { runDrift } from "../drift/run";
 import { environmentDeployed, listEnvironments } from "../environments/list";
 import { requireMonitoringTarget } from "../monitoring/settings";
@@ -125,8 +126,8 @@ describe("provision onto the user's own Swarm, from the repository to the stack 
   });
 
   /** The app live on the Swarm, with its workflow on main. */
-  async function live() {
-    const s = await project();
+  async function live(answer?: (request: ApprovalRequest) => boolean) {
+    const s = await project(undefined, answer);
     const { branch = "" } = await runProvision(s.deps, { services: s.services });
     await s.git(s.root, "checkout", "main");
     await s.git(s.root, "merge", branch);
@@ -331,6 +332,89 @@ describe("provision onto the user's own Swarm, from the repository to the stack 
     expect(await environmentDeployed(s.deps.paths, plan)).toBe(false);
     // And the next provision deploys it again.
     await runProvision(s.deps, { services: s.services });
+    expect((await s.plan()).deployment.destroyedAt).toBeUndefined();
+  });
+
+  it("destroy removes the timers and the autoscaler each by its own approval, and asks again for one that stays", async () => {
+    let refuses = (_request: ApprovalRequest) => false;
+    const s = await live((request) => !refuses(request));
+    const autoscale = { hasTimer: true, hasDropIn: true, hasHelper: true };
+    s.manager.autoscale = { ...autoscale, installedRecipeSha256: "b".repeat(64) };
+    s.manager.schedule = true;
+    const destroy = async (options: DestroyOptions = {}) => {
+      s.handler.requests.length = 0;
+      return runDestroy(s.deps, { services: s.services, ...options });
+    };
+    const asked = () => s.handler.requests.map((one) => [one.planHash, one.confirmPhrase]);
+    const changes = () =>
+      s.manager.calls.filter(({ command }) => /swarm-remove|systemctl disable/.test(command));
+
+    // `--plan-only` shows each with its hash and name, and changes nothing here or there.
+    const previews: DestroyPreview[] = [];
+    const confirm = async (preview: DestroyPreview) => {
+      previews.push(preview);
+      return false;
+    };
+    await expect(destroy({ planOnly: true, confirm })).rejects.toThrow("Nothing was changed");
+    const shown = asked();
+    expect(shown.map(([, phrase]) => phrase)).toEqual([
+      "opscrew-shop",
+      "opscrew-shop",
+      "shop-prod",
+    ]);
+    expect(new Set(shown.map(([hash]) => hash)).size).toBe(3);
+    expect(previews[0]?.hostSteps).toHaveLength(3);
+    expect(changes()).toEqual([]);
+    expect((await s.plan()).deployment.destroyedAt).toBeUndefined();
+    expect(await readOwnSwarmPin(s.deps.paths)).toBeDefined();
+
+    // Refusing the app's leaves everything.
+    refuses = ({ title }) => title.includes("Docker Swarm stack");
+    await expect(destroy()).rejects.toThrow("Nothing was changed");
+    expect(changes()).toEqual([]);
+
+    // Refusing the autoscaler's leaves only that, and says so.
+    refuses = ({ title }) => title.includes("autoscaler");
+    const first = await destroy();
+    expect(asked()).toEqual(shown);
+    expect(s.manager.services.size).toBe(0);
+    expect(s.manager.schedule).toBe(false);
+    expect(s.manager.autoscale.hasTimer).toBe(true);
+    expect(s.deps.reporter.text()).toMatch(
+      /The removal of the autoscaler \(opscrew-swarm-autoscale@shop\.timer\) was not approved.*, so it stays on your server/,
+    );
+    expect(first.remaining.join("\n")).toContain("opscrew-swarm-autoscale@shop.timer");
+    expect(first.destroyed.map(({ name }) => name)).not.toContain("opscrew-swarm-autoscale@shop");
+    const recorded = (await s.plan()).approvals.map(({ planHash }) => planHash);
+    expect(recorded).toEqual(expect.arrayContaining([shown[0]?.[0], shown[1]?.[0]]));
+    expect(recorded).not.toContain(shown[2]?.[0]);
+
+    // The app is gone: only the autoscaler is asked for, again, until it is approved.
+    await expect(destroy()).rejects.toThrow("Nothing was changed");
+    expect(s.manager.autoscale.hasTimer).toBe(true);
+    refuses = () => false;
+    const last = await destroy();
+    expect(asked()).toEqual([shown[2]]);
+    expect(s.manager.autoscale.hasTimer).toBe(false);
+    expect(last.destroyed.map(({ name }) => name)).toContain("opscrew-swarm-autoscale@shop");
+  });
+
+  it("destroy stops before anything changes when it can't read what else it set up", async () => {
+    const s = await live();
+    const { run } = s.manager.remote;
+    const remote = {
+      ...s.manager.remote,
+      run: async (...[command, options]: Parameters<typeof run>) =>
+        command.includes("---SWARM---")
+          ? { exitCode: 1, stdout: "", stderr: "", timedOut: false }
+          : run(command, options),
+    };
+    s.handler.requests.length = 0;
+    await expect(
+      runDestroy(s.deps, { services: { ...s.services, own: { remote: () => remote } } }),
+    ).rejects.toThrow("Could not inspect Own Swarm autoscaler");
+    expect(s.handler.requests).toEqual([]);
+    expect(s.manager.services.size).toBeGreaterThan(0);
     expect((await s.plan()).deployment.destroyedAt).toBeUndefined();
   });
 

@@ -4,6 +4,7 @@ import {
   ED25519_FINGERPRINT,
   FakeHostServer,
   ownPlan,
+  ownSwarmPlan,
   preparedServerFacts,
 } from "@opscrew/agents/testing";
 import type { ApprovalDecision, ApprovalHandler, ApprovalRequest } from "@opscrew/contracts";
@@ -105,6 +106,16 @@ describe.skipIf(!GIT)("opscrew destroy on a server the user owns", () => {
     expect(s.deletedSecrets).toContain("OPSCREW_SSH_PRIVATE_KEY");
     const plan = await readArtifact("plan", path.join(s.paths.root, "opscrew", "plan.yaml"));
     expect(plan.approvals.at(-1)).toMatchObject({ kind: "host-apply", approver: "typed app name" });
+  });
+
+  it("sends the user to a terminal for an own Docker Swarm, where each plan has its own name", async () => {
+    project = await deployProject(ownSwarmPlan());
+    const ctx = projectContext(project);
+    expect(await run(ctx, "destroy", "--confirm", "other")).toBe(1);
+    expect(ctx.errors).toContain(
+      "run `opscrew destroy` in a terminal: it asks for each plan with the name to type",
+    );
+    expect(ctx.errors).not.toContain("--confirm shop");
   });
 
   it("changes nothing when the typed name is wrong or cancelled", async () => {

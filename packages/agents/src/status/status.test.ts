@@ -362,6 +362,7 @@ describe("readComponentStatus in the user's Portainer", () => {
 
     let scalerStatus = 1;
     let hasScaler = true;
+    let fileFails = false;
     const client = () =>
       ({
         dockerInfo: async () => ({ cpus: 2, memoryBytes: 4 * 1024 ** 3 }),
@@ -378,14 +379,25 @@ describe("readComponentStatus in the user's Portainer", () => {
         ],
         listStacks: async () =>
           hasScaler ? [{ id: 88, name: "opscrew-shop-scaler", status: scalerStatus }] : [],
-        getStackFile: async () =>
-          `# OpsCrew-Managed: swarm-scaler\nservices:\n  scale-gate:\n    environment:\n      OPSCREW_RECIPE_SHA256: ${recipe.recipeSha256}\n`,
+        getStackFile: async () => {
+          if (fileFails) throw new Error("Portainer did not answer");
+          return `# OpsCrew-Managed: swarm-scaler\nservices:\n  scale-gate:\n    environment:\n      OPSCREW_RECIPE_SHA256: ${recipe.recipeSha256}\n`;
+        },
       }) as unknown as PortainerClient;
 
     const armed = await componentStatusReport(deps, plan, { services: { portainer: { client } } });
     const armedText = armed.lines.join("\n");
     expect(armedText).toContain("Swarm autoscaler: armed");
     expect(armedText).toContain(recipe.recipeSha256.slice(0, 12));
+
+    // Its file can't be read: whether the recipe is the approved one isn't known, and is said so.
+    fileFails = true;
+    const unread = await componentStatusReport(deps, plan, { services: { portainer: { client } } });
+    const unreadText = unread.lines.join("\n");
+    expect(unreadText).toContain("Swarm autoscaler: armed");
+    expect(unreadText).toContain("Recipe hash: unknown, it could not be read");
+    expect(unreadText).not.toContain("not installed");
+    fileFails = false;
 
     hasScaler = false;
     const paused = await componentStatusReport(deps, plan, { services: { portainer: { client } } });

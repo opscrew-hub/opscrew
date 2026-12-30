@@ -303,6 +303,7 @@ async function portainerSwarmAutoscaleLines(
   let state: "armed" | "paused" = "paused";
   let pauseReason: string | undefined = `static stack ${scalerName} is not installed in Portainer`;
   let installedRecipeHash: string | undefined;
+  let recipeUnread: string | undefined;
   try {
     const client = portainerClientFor(deps, {
       connection: await requirePortainerConnection(deps, plan),
@@ -318,15 +319,16 @@ async function portainerSwarmAutoscaleLines(
       } else {
         pauseReason = `static stack ${scalerName} is stopped in Portainer (status ${scaler.status})`;
       }
-      const compose = await client.getStackFile(scaler.id).catch(() => undefined);
-      const match =
-        compose === undefined
-          ? null
-          : /OPSCREW_RECIPE_SHA256:\s*["']?([0-9a-f]{64})["']?/.exec(compose);
+      const compose = await client.getStackFile(scaler.id).catch((error: unknown) => {
+        recipeUnread = errorText(error);
+        return "";
+      });
+      const match = /OPSCREW_RECIPE_SHA256:\s*["']?([0-9a-f]{64})["']?/.exec(compose);
       if (match?.[1]) installedRecipeHash = match[1];
     }
   } catch (error) {
-    pauseReason = `could not inspect ${scalerName} in Portainer (${errorText(error)})`;
+    recipeUnread = errorText(error);
+    pauseReason = `could not inspect ${scalerName} in Portainer (${recipeUnread})`;
   }
   const byService = new Map((components ?? []).map((c) => [c.service, c.running]));
   const svcStatuses: SwarmAutoscaleStatusSnapshot["services"][number][] = [
@@ -352,6 +354,7 @@ async function portainerSwarmAutoscaleLines(
     ...(pauseReason === undefined ? {} : { pauseReason }),
     approvedRecipeHash: approvedRecipe.recipeSha256,
     ...(installedRecipeHash === undefined ? {} : { installedRecipeHash }),
+    ...(recipeUnread === undefined ? {} : { recipeUnread }),
     services: svcStatuses,
     actions: [],
   });

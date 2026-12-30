@@ -130,6 +130,8 @@ export interface SwarmAutoscaleStatusSnapshot {
   readonly pauseReason?: string;
   readonly approvedRecipeHash: string;
   readonly installedRecipeHash?: string;
+  /** Why the installed recipe could not be read: whether it is the approved one isn't known then. */
+  readonly recipeUnread?: string;
   readonly services: readonly {
     readonly service: string;
     readonly currentCopies: number;
@@ -159,11 +161,13 @@ export function formatSwarmAutoscaleStatusLines(snapshot: SwarmAutoscaleStatusSn
     snapshot.installedRecipeHash !== undefined &&
     snapshot.installedRecipeHash !== snapshot.approvedRecipeHash;
   lines.push(
-    snapshot.installedRecipeHash === undefined
-      ? `  Recipe hash: not installed (approved ${approvedShort})`
-      : hashMismatch
-        ? `  Recipe hash: MISMATCH — installed ${installedShort}, approved ${approvedShort}`
-        : `  Recipe hash: ${installedShort} (matches approved)`,
+    snapshot.recipeUnread !== undefined
+      ? `  Recipe hash: unknown, it could not be read (${snapshot.recipeUnread}); approved ${approvedShort}`
+      : snapshot.installedRecipeHash === undefined
+        ? `  Recipe hash: not installed (approved ${approvedShort})`
+        : hashMismatch
+          ? `  Recipe hash: MISMATCH — installed ${installedShort}, approved ${approvedShort}`
+          : `  Recipe hash: ${installedShort} (matches approved)`,
   );
 
   for (const svc of snapshot.services) {

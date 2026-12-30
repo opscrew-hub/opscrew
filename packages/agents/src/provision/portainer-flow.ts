@@ -2721,7 +2721,7 @@ export async function swarmAddonRemoval(
  * The Compose file of a stack in Portainer, when there is one and it isn't from Git.
  * @throws OpsCrewError when Portainer doesn't give it: whose stack it is isn't known then.
  */
-async function staticStackCompose(
+export async function staticStackCompose(
   client: Pick<PortainerClient, "getStackFile">,
   stacks: Awaited<ReturnType<PortainerClient["listStacks"]>>,
   name: string,
@@ -2746,7 +2746,7 @@ function refuseBlockedStack(stackPlan: StackPlan, name: string): void {
  * that name isn't OpsCrew's (the user's own, or the stack of an app with an add-on's name), so it
  * stays as it is.
  */
-function leavesForeignStack(
+export function leavesForeignStack(
   deps: Pick<PhaseDeps, "reporter">,
   removal: StackPlan,
   name: string,
