@@ -14,6 +14,7 @@ export {
   PORTAINER_ORIGIN_VALUE,
   SENSITIVE_VALUE,
 } from "./plan-json";
+export { evaluateStreamingPolicies } from "./streaming";
 export {
   expectedTunnelIngress,
   OTHER_ROOT_CLOUDFLARE_TYPES,

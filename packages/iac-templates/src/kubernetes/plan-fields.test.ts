@@ -160,6 +160,8 @@ const COMMANDS = [
 /** Owned by the cluster's ingress controller / DNS provider or configured via `target.ingressAnnotations`. */
 const EXPLAINED = [
   "app.maxBodyMb",
+  // Read by the policy checks (`@opscrew/secops`), not the manifests.
+  "app.streaming",
   ...under("dns", "provider edge zone proxied"),
   ...under("dns.registration", "registrar registeredAt expiresAt autoRenew privacy dnssec"),
   ...under("security", "httpAllowedFrom wafCustomRules wordpressXmlrpc probeRule"),
