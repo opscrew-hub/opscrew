@@ -66,6 +66,7 @@ import {
 } from "../secrets";
 import { appBranchNames, numberedBranches } from "../shared/app-branches";
 import { consumeApprovedArtifacts } from "../shared/files";
+import { commitPaths, requireRunnablePipelines } from "../shared/pipeline-commit";
 import { onlyRecordsDiffer } from "../shared/provisioned-plan";
 import { planStopsText } from "../snapshot/folders";
 import {
@@ -1564,11 +1565,11 @@ export async function publishDeploySetup(
     input.recoveryCopy === undefined
       ? await recoveryCopyFiles(deps, input)
       : await copyAgain(deps, input.github, input.plan, input.recoveryCopy);
-  const paths = [
+  const paths = await commitPaths(deps, git, [
     ...input.paths,
     ...(await providerLockFiles(deps.paths.root, input.paths)),
     ...recovery.map((file) => file.path),
-  ];
+  ]);
   const file = planFile(plan);
   const base = workflowBranch(plan, github.defaultBranch);
   const current = await git.currentBranch();
@@ -1706,7 +1707,8 @@ export async function hasUnpublishedFiles(
  * has them, it stops there (no branch, push or pull request; the current branch's open pull
  * request is named, or else, on a deploy branch whose files are already on the base branch, how
  * to switch back). Otherwise it switches to `chosen.branch` and commits `paths` alone (changes the
- * user staged themselves stay staged, uncommitted), then (when
+ * user staged themselves stay staged, uncommitted; {@link commitPaths} leaves out the files whose
+ * copy the user kept), unless a pipeline couldn't run there ({@link requireRunnablePipelines}), then (when
  * `push`) pushes and opens the pull request `title` with `body`, or adds to the open one, each
  * after its own approval. A refused push or pull request is not an error: the commit stays local
  * and the user is told how to continue. The checkout stays on the deploy branch; after opening the
@@ -1732,7 +1734,8 @@ export async function commitAndPropose(
     phase?: PublishPhase;
   } & (Proposal | { describe: (changes: readonly PathChange[]) => Proposal }),
 ): Promise<PublishResult> {
-  const { git, github, plan, chosen, paths } = input;
+  const { git, github, plan, chosen } = input;
+  const paths = await commitPaths(deps, git, input.paths);
   const { name: host, noun } = github.words ?? GITHUB_WORDS;
   const branch = chosen.branch;
   const base = workflowBranch(plan, github.defaultBranch);
@@ -1770,6 +1773,7 @@ export async function commitAndPropose(
       mode: file.mode ?? 0o644,
     });
   }
+  await requireRunnablePipelines(deps, git, { plan, branch, paths });
   await git.add(paths);
   const staged = await git.hasStagedChanges(paths);
   const unpushed =

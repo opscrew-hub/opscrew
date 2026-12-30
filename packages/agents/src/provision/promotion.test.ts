@@ -123,6 +123,16 @@ describe.skipIf(!findExecutable("git"))("publishing a promotion during a Cloudfl
     },
   );
 
+  it("puts the whole pipeline in the pull request when one file of it changes (#749)", async () => {
+    const w = await movingWorld();
+    await w.promote();
+    await w.provision({ planOnly: true });
+    const said = w.deps.reporter.text();
+    expect(said).toContain(`${w.plan.cicd.workflowPath} (written again)`);
+    // The promotion changes nothing in this one, which stands with the workflow's scripts.
+    expect(said).toMatch(/^ {2}opscrew\/deploy-steps\/\.gitattributes$/m);
+  });
+
   it("shows all of it with --plan-only and changes nothing", async () => {
     const w = await movingWorld();
     await w.promote();

@@ -468,7 +468,7 @@ RUN if [ "$(yarn --version | cut -d. -f1)" = 1 ]; then if [ -f yarn.lock ]; then
 FROM <pin:IMAGES.nodeAlpine> AS runtime
 WORKDIR /app
 # supercronic runs the cron jobs in opscrew/plan.yaml (the cron service).
-ADD --checksum=sha256:<pin:TOOLS.supercronic.sha256.amd64> --chmod=755 https://github.com/aptible/supercronic/releases/download/v0.2.50/supercronic-linux-amd64 /usr/local/bin/supercronic
+ADD --checksum=sha256:<pin:TOOLS.supercronic.sha256.amd64> --chmod=755 https://github.com/aptible/supercronic/releases/download/v0.2.52/supercronic-linux-amd64 /usr/local/bin/supercronic
 ENV NODE_ENV=production PORT=4000 HOST=0.0.0.0
 COPY --from=build --chown=node:node /app ./
 USER node

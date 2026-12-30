@@ -589,3 +589,63 @@ export function withServerRepair(
     request: (request) => (isNewServerRepairRequest(request) ? typed : base).request(request),
   };
 }
+
+/**
+ * True for a `--confirm` value that is a generated file's path (`.github/workflows/…`,
+ * `opscrew/deploy-steps/…`, any `.yml` or `.yaml` file, as `cicd.workflowPath` can name), which no app, server, bucket, DNS
+ * record or `<workspace>/<repository>` can be: it only answers {@link withReplacedFiles}.
+ */
+export function namesFile(value: string): boolean {
+  return value.startsWith(".") || value.split("/").length > 2 || /\.ya?ml$/.test(value);
+}
+
+/**
+ * Answers the replacement of a generated file the user edited (`repo-write` with the file's path to
+ * type): in a script `--confirm <path>` (one of `paths`), after the request is printed with its
+ * diff; a terminal asks for the path. A request without its change yet (no `artifacts`: the question
+ * before anything is applied) is asked once in a terminal: the paths typed there hold for each
+ * change, which is then only shown. Every other request goes to `base`, and `--yes` never grants
+ * this one.
+ */
+export function withReplacedFiles(
+  ctx: CliContext,
+  paths: readonly string[],
+  base: ApprovalHandler,
+  clock: Clock,
+): ApprovalHandler {
+  const typed = new FlagConfirmation(base, {
+    kinds: ["repo-write"],
+    what: "replacing your copy (--yes keeps it)",
+    names: paths,
+    hashes: [],
+    interactive: ctx.isInteractive,
+    print: ctx.stdout,
+    clock,
+    showInScript: true,
+  });
+  const agreed = new Set<string>();
+  return {
+    request: async (request) => {
+      const phrase = request.confirmPhrase;
+      if (request.kind !== "repo-write" || phrase === undefined) return base.request(request);
+      const files = phrase.split(" ");
+      if (!ctx.isInteractive) return typed.request(request);
+      if (files.every((path) => paths.includes(path))) {
+        ctx.stdout(formatRequest(request));
+        return typed.request(request);
+      }
+      if (request.artifacts !== undefined && files.every((path) => agreed.has(path))) {
+        ctx.stdout(formatRequest(request));
+        return approvalDecision(clock, "path typed earlier in this run", true, {
+          confirmation: phrase,
+        });
+      }
+      // A terminal still asks for the files no `--confirm` names.
+      const decision = await base.request(request);
+      if (decision.approved && request.artifacts === undefined) {
+        for (const path of files) agreed.add(path);
+      }
+      return decision;
+    },
+  };
+}

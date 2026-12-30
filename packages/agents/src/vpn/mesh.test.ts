@@ -560,7 +560,7 @@ describe("056 vpnMesh (Tailscale & Headscale)", () => {
     ]);
   });
 
-  it("configures Headscale v0.29.8, warns on empty Headscale allow-all policy, applies via CLI, and cleans up on --remove", async () => {
+  it("configures Headscale v0.29.9, warns on empty Headscale allow-all policy, applies via CLI, and cleans up on --remove", async () => {
     const authKey = fakeSecret("headscale-key");
     const { deps, approvals, applies, services } = await setup({
       env: { TS_AUTHKEY: authKey },

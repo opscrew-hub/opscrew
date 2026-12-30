@@ -87,11 +87,11 @@ describe("Beszel's hub at a subdomain", () => {
 
   it("leaves the HCL byte-identical for a local hub, Beszel turned off and the agent alone", () => {
     const shapes = [
-      { enabled: true, version: "0.21.1" },
+      { enabled: true, version: "0.21.2" },
       { ...BESZEL_SUBDOMAIN, enabled: false },
       {
         enabled: true,
-        version: "0.21.1",
+        version: "0.21.2",
         mode: "agent",
         hubUrl: "https://beszel.example.org",
         hubKey: `ssh-ed25519 AAAAC3NzaC1lZDI1NTE5${"B".repeat(48)}`,

@@ -648,7 +648,10 @@ function envFileEnv(plan: DeployPlan, envFiles: readonly EnvFile[]): string[] {
  * folder (the edge's Compose file, the app's site and, with origin TLS, `tls/pull.pem`), which the
  * start step puts in place; with OpsCrew's agent (`serverAgent` `on`), its `agent` folder.
  */
-function runtimeUploads(plan: DeployPlan, serverAgent: RuntimeContext["serverAgent"]): string[] {
+export function runtimeUploads(
+  plan: DeployPlan,
+  serverAgent: RuntimeContext["serverAgent"],
+): string[] {
   const dir = runtimeDir(plan);
   const top = renderRuntimeFiles(plan, { serverAgent }).map(
     (file) => `${dir}/${file.path.slice(dir.length + 1).split("/")[0]}`,
