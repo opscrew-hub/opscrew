@@ -429,7 +429,7 @@ describe("Swarm snapshots, schedules, and drills templates (T11309, FR-11309..11
       ownSwarmPostgres({
         processes: {
           workers: [{ name: "mail", command: "node w.js", source: "user" }],
-          cron: [{ name: "tidy", schedule: "0 3 * * *", command: "node t.js", source: "user" }],
+          cron: [{ name: "tidy", schedule: "0 3 * * *", command: "node t.js" }],
         },
       }),
       withOwnDatabase(withBuild(ownSwarmPostgres(), "railpack")),
