@@ -93,7 +93,7 @@ function masked(hcl: string): HclBlockBody {
     if (end !== undefined) {
       const said = hcl.slice(i, end);
       // The quotes stay, so that a block's labels can be found.
-      code += /^"[^]*"$/.test(said) ? `"${blank(said.slice(1, -1))}"` : blank(said);
+      code += /^"[\s\S]*"$/.test(said) ? `"${blank(said.slice(1, -1))}"` : blank(said);
       text += said;
       i = end;
       continue;
