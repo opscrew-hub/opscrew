@@ -224,6 +224,28 @@ describe("environment.previews", () => {
       );
     });
 
+    it("refuses a password no preview on a Docker Swarm asks for, the user's own Swarm included", async () => {
+      const basicAuth = { username: "team" };
+      const inPortainer = await refused((p) => {
+        p.target = portainer();
+        p.security.basicAuth = basicAuth;
+      });
+      expect(inPortainer.path).toBe("security.basicAuth");
+      expect(inPortainer.message).toContain("use security.cloudflareAccess instead");
+      const own = { provider: "own", mode: "vps-compose", arch: "amd64", access: "public" };
+      const onOwnSwarm = await refused((p) => {
+        p.target = { ...own, swarm: true };
+        p.security.basicAuth = basicAuth;
+      });
+      expect(onOwnSwarm.path).toBe("security.basicAuth");
+      // Previews on one server do ask for it.
+      const onServer = await previewPlan((p) => {
+        p.target = own;
+        p.security.basicAuth = basicAuth;
+      });
+      expect(DeployPlanSchema.safeParse(onServer).success).toBe(true);
+    });
+
     it("refuses every way in but the tunnel, and calling Portainer's webhook", async () => {
       for (const web of [{ mode: "proxy", port: 8080 }, { mode: "caddy" }]) {
         const issue = await refused((p) => {

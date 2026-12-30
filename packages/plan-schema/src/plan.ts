@@ -2506,6 +2506,16 @@ function checkPreviews(
       "must be false with previews: a preview is no deploy of main to tag; set cicd.deployTags.enabled to false",
     );
   }
+  if (
+    "swarm" in plan.target &&
+    plan.target.swarm === true &&
+    plan.security.basicAuth !== undefined
+  ) {
+    issue(
+      ["security", "basicAuth"],
+      `must be absent with previews on a Docker Swarm: no preview there asks for that password, so each would be open to whoever has its address; ${plan.target.provider === "portainer" ? "use security.cloudflareAccess instead, or remove it" : "remove it"}`,
+    );
+  }
   checkPreviewDns(previews, plan, issue);
   if (plan.app.name.length > PREVIEW_APP_NAME_MAX) {
     issue(
