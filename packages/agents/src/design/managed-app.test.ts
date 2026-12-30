@@ -114,7 +114,11 @@ describe("withManagedApp: app.streaming", () => {
         services: {},
       });
     const streams = DeployPlanSchema.parse({ ...base, app: { ...base.app, streaming: true } });
-    expect((await design(streams)).plan.app.streaming).toBe(true);
-    expect((await design(base)).plan.app.streaming).toBeUndefined();
+    const kept = await design(streams);
+    expect(kept.plan.app.streaming).toBe(true);
+    expect(kept.lines.join("\n")).toContain("Kept app.streaming from opscrew/plan.yaml");
+    const none = await design(base);
+    expect(none.plan.app.streaming).toBeUndefined();
+    expect(none.lines.join("\n")).not.toContain("app.streaming");
   });
 });

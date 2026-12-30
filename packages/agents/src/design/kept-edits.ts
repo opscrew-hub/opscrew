@@ -24,6 +24,10 @@ import {
   singleWebDeploy,
 } from "./strategy";
 
+/** The line that says design kept `app.streaming` from the plan `file`. */
+export const keptStreamingLine = (file: string): string =>
+  `Kept app.streaming from ${file}: the app's answers never end, so nothing may be in front of it. If they do end, remove app.streaming in ${file}.`;
+
 /**
  * `fresh` with the values the user set where design sets them from what analyze detects. The
  * parts environments share (`app.port`, `app.healthPath`, `app.releaseCommand`,
@@ -68,6 +72,7 @@ export function keptEdits(
   }
   if (shared?.app.streaming !== undefined && !isServerlessTarget(fresh.target)) {
     app = { ...app, streaming: true };
+    lines.push(keptStreamingLine(planFile(shared)));
   }
   // Both plans have a server, so the parts it runs with apply to both.
   const servers =
