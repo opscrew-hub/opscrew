@@ -877,12 +877,24 @@ No new credential reaches GitHub Actions for this.
     write to a database that goes back. It is refused while the stack still runs a service the plan no
     longer has: run `npx opscrew provision` first, which removes it. Caches and queues stay as they
     are, and the approval names them. A snapshot of another version is refused
-    ([the version rule](snapshots.md#the-version-rule)).
+    ([the version rule](snapshots.md#the-version-rule)). So is one with a service's own files, such as
+    RabbitMQ's, from before that service's password was [rotated](credential-rotation.md): they hold the old
+    password, which OpsCrew can't set again on a Swarm. Take a snapshot after each rotation, or
+    restore the other parts with `--only`.
   - A companion that writes to a `stopped` folder gets 120 seconds to stop (Swarm's own limit is 10).
-    The next `npx opscrew provision` sets that, which restarts it once.
+    The next `npx opscrew provision` sets that, which restarts it once. **OpsCrew can't tell when
+    that wasn't enough:** Swarm then kills the container and keeps no reliable record of it, so the
+    copy counts as good. It is like one taken after a power cut.
+  - **Everything stops once,** together, for all the copies of a snapshot that need it. What can be
+    copied while it runs is copied first.
   - **A copy that is cut off,** because the connection is lost or the server restarts, leaves the
     services at `0`: Swarm keeps them there. The next snapshot, by hand or on the schedule, starts
-    them first, whatever it copies itself.
+    them first, whatever it copies itself. Until then `npx opscrew status` says what is stopped, and
+    that `npx opscrew snapshot` starts it.
+  - **A command that outlives its connection** goes on, on the data node, and OpsCrew never starts
+    another beside it: the next snapshot or restore waits up to 30 seconds for it, then stops and
+    says so. When a restore's load may still be running, OpsCrew doesn't load the earlier copy over
+    it either: the app stays stopped, and you finish the restore once that load has ended.
   - **One at a time.** Each snapshot or restore holds the app (`.snapshots/.held`) from its start to
     its end, so a deploy, a rotation, the autoscaler and another snapshot wait or stop. A run by hand
     that hasn't been heard of for 2 minutes gives way to the next one; a scheduled one that was
@@ -902,7 +914,7 @@ No new credential reaches GitHub Actions for this.
   - **The schedule deletes only its own snapshots** (`snapshots.schedule.keep`). Those taken by hand,
     a restore's copies included, stay until you delete their folders on the data node,
     `/srv/apps/<app>/.snapshots/<id>`: `npx opscrew snapshot list` and `delete` don't reach a Swarm
-    yet, and `npx opscrew status` shows only the last one.
+    yet, so they refuse and name that folder. `npx opscrew status` shows only the last one.
 - **In your Portainer:** scheduled online database/cache snapshots and scheduled ADR 0034 restore
   drills (`snapshots.schedule` / `snapshots.drills.schedule`) are supported via a separate static
   stack (`opscrew-<app>-snapshots`) pinned to the data node with no Docker socket and no Portainer

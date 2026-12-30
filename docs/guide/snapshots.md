@@ -130,13 +130,18 @@ by hand, before a release and on the schedule.
   1 GiB or 10% of the disk would stay free beside a copy of that size, it stops nothing and takes no
   snapshot.
 - **A database that doesn't stop cleanly** within 120 seconds is not copied: the snapshot fails and
-  everything starts again. A companion that only reads the folder doesn't matter here.
+  everything starts again. A companion that only reads the folder doesn't matter here. **On your own
+  Docker Swarm OpsCrew can't tell:** Swarm kills such a container after its 120 seconds and keeps no
+  reliable record of it, so the copy counts as good. It is then like one taken after a power cut,
+  which most databases recover from at their next start. A [drill](#restore-drills) shows whether
+  one of OpsCrew's own databases restores; try a copy of the app's own database yourself.
 - `--skip vol_<name>` (hyphens as underscores), or `--skip files` for the kept folder, leaves the
   folder out of one snapshot, and stops nothing for it.
 - **On [your own Docker Swarm](docker-swarm.md#backups)** the same services stop, scaled to 0 and
   back. A deploy takes no snapshot there. SQLite's folder, and the kept folder without a `snapshot`,
-  stop the app too; `snapshot: live` copies the kept folder while the app runs. When the server
-  restarts or the connection is lost during the copy, the next snapshot starts them, not Docker.
+  stop the app too; `snapshot: live` copies the kept folder while the app runs. Everything stops
+  once, together, for all the copies that need it. When the server restarts or the connection is
+  lost during the copy, the next snapshot starts them, not Docker.
 - **Not in your [Portainer](portainer-target.md):** OpsCrew can't stop containers for a scheduled
   copy there, with or without a Swarm, so the plan refuses `stopped`. Use one of OpsCrew's own
   databases, or `none` and a backup of your own.
@@ -169,6 +174,9 @@ npx opscrew snapshot delete 20261106T190000Z
 `delete` removes the snapshot for good: where it is, its copy off the server, and a
 whole-server snapshot at its provider. You type its id to approve it (in a script, see
 [In a script](#in-a-script)).
+
+On [your own Docker Swarm](docker-swarm.md#backups) neither works yet: OpsCrew refuses both and names
+the folder on the data node that holds the snapshots.
 
 ## On AWS, Azure and Google Cloud
 
