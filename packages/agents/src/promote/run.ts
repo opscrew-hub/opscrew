@@ -16,10 +16,11 @@ import {
   resolveEnvironmentPaths,
   targetArch,
 } from "@opscrew/plan-schema";
+import { appFlag } from "../apps/choice";
 import type { PhaseDeps } from "../context";
 import { environmentPaths, sharedPartsDiffer } from "../environments";
 import { builderBranch, followsBranch } from "../environments/branches";
-import { appFlag, commandFlags } from "../environments/choice";
+import { commandFlags } from "../environments/choice";
 import { requireNoClusterSource } from "../environments/cluster-promotion";
 import { requireNoUnmigratedRuntimeSwitch } from "../game-migrate/guard";
 import { isOwnSwarmPlan, requireOwnSwarmDeploys } from "../own/swarm";

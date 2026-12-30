@@ -19,12 +19,14 @@ import {
   k8sPendingRotateFile,
   k8sPlanFile,
   provisionKubernetes,
+  type RollbackGitHubApi,
   rollback,
   rotateKubernetesSecrets,
   runDestroy,
 } from "..";
 import {
   createTestPhaseDeps,
+  type FakeGitHub,
   FakeK8sCluster,
   kubernetesProject,
   ScriptedApprovalHandler,
@@ -35,6 +37,9 @@ import {
 } from "../testing";
 
 const TEST_VALUE_KEY = new Uint8Array(32).fill(0x77);
+
+/** The fake, which has every call a rollback in a cluster makes; the type also has those of others. */
+const rollbackGitHub = (fake: FakeGitHub) => fake as FakeGitHub & RollbackGitHubApi;
 
 function podAnnotationOf(
   cluster: FakeK8sCluster,
@@ -62,7 +67,8 @@ describe("Kubernetes mutations: rollback, rotate, destroy (T11111)", () => {
   describe("rollback", () => {
     it("reclaims containers[].image from opscrew-ci under k8s-apply, preserves secret-hash, and warns about external DB migrations", async () => {
       const plan = testKubernetesPlan({ namespace: "shop-prod", deployed: true });
-      const { deps, cluster, github, handler: approvals } = await kubernetesProject({ plan });
+      const { deps, cluster, github: fake, handler: approvals } = await kubernetesProject({ plan });
+      const github = rollbackGitHub(fake);
       const sleep = async () => undefined;
       // 1. Initial provision on TEST_K8S_IMAGE_PREV, then provision on TEST_K8S_IMAGE, then CI deploy to TEST_K8S_IMAGE_CI.
       await provisionKubernetes(deps, plan, {
@@ -178,7 +184,8 @@ describe("Kubernetes mutations: rollback, rotate, destroy (T11111)", () => {
 
     it("does not override another manager's non-image fields during rollback", async () => {
       const plan = testKubernetesPlan({ namespace: "shop-prod", deployed: true });
-      const { deps, cluster, github } = await kubernetesProject({ plan });
+      const { deps, cluster, github: fake } = await kubernetesProject({ plan });
+      const github = rollbackGitHub(fake);
       await provisionKubernetes(deps, plan, {
         services: {
           kubernetes: {
@@ -238,7 +245,8 @@ describe("Kubernetes mutations: rollback, rotate, destroy (T11111)", () => {
 
     it("puts the pause back when the cluster refuses the rollback", async () => {
       const plan = testKubernetesPlan({ namespace: "shop-prod", deployed: true });
-      const { deps, cluster, github, services } = await kubernetesProject({ plan });
+      const { deps, cluster, github: fake, services } = await kubernetesProject({ plan });
+      const github = rollbackGitHub(fake);
       await provisionKubernetes(deps, plan, {
         services: { kubernetes: { ...services.kubernetes, image: TEST_K8S_IMAGE } },
       });
@@ -474,7 +482,7 @@ describe("Kubernetes mutations: rollback, rotate, destroy (T11111)", () => {
               .plan,
             {
               ...plan,
-              environment: { name: "staging" },
+              environment: { name: "staging", deploySource: { from: "main" }, runner: "github" },
               app: { ...plan.app, name: "shop-staging" },
               cicd: { ...plan.cicd, workflowPath: ".github/workflows/opscrew-deploy-staging.yml" },
               infra: { ...plan.infra, dir: "opscrew/infra/staging" },

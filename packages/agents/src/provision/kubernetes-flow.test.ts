@@ -138,12 +138,7 @@ describe.skipIf(!findExecutable("git"))("provision for a Kubernetes cluster", ()
 
   it.each([
     ["Node.js", () => nextPostgresFacts(), undefined, 1000],
-    [
-      "Python",
-      () => makeFacts({ languages: ["python"], packageManager: "pip", hasDockerfile: false }),
-      "python",
-      10001,
-    ],
+    ["Python", () => makeFacts({ languages: ["python"], packageManager: "pip" }), "python", 10001],
   ] as const)(
     "gives the pods the number of the user in the Dockerfile OpsCrew writes for %s",
     async (_name, facts, language, uid) => {

@@ -74,7 +74,8 @@ async function deployed(tunnel: boolean) {
     events.push(cluster.get("apps/v1", "Deployment", "shop-web") ? "app runs" : "app gone");
     return apply(...args);
   };
-  return { ...project, events };
+  // The fake has the calls a removal makes too.
+  return { ...project, services: { ...services, github: project.github }, events };
 }
 
 describe.skipIf(!findExecutable("git"))("destroy for a Kubernetes cluster", () => {

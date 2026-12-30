@@ -233,6 +233,10 @@ describe("the check of an app in the user's cluster", () => {
     command: "node mailer.js",
     enabled: true,
     source: "user" as const,
+    count: 1,
+    single: false,
+    stopGraceSeconds: 30,
+    memoryMb: 256,
   };
 
   it("asks a web app's hostnames, and no disk", () => {
