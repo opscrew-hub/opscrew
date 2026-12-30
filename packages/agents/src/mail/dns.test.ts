@@ -1,14 +1,30 @@
+import { generateKeyPairSync } from "node:crypto";
 import { OPSCREW_MANAGED_COMMENT } from "@opscrew/connector-cloudflare";
 import { type DeployPlan, DeployPlanSchema } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
-import { type MailDnsSetting, readReplacedRecords } from "../domain/mail-dns";
+import { MAIL_SETTING_COMMENT, type MailDnsSetting, readReplacedRecords } from "../domain/mail-dns";
 import { snapshotWorld } from "../snapshot/__fixtures__/world";
 import { type ScriptedApprovalHandler, testPlan } from "../testing";
 import { mailPlan } from "../testing/mail-server";
 import { mailZone, type StartRecord } from "./__fixtures__/zone";
 import { mailDomainOf, parseDkim, setMailRecord } from "./dns";
 
-const KEY = "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA";
+/** A key pair made for this run, each half as a DKIM record's base64. */
+function keys() {
+  const { publicKey, privateKey } = generateKeyPairSync("rsa", { modulusLength: 2048 });
+  return {
+    public: publicKey.export({ type: "spki", format: "der" }).toString("base64"),
+    private: privateKey.export({ type: "pkcs8", format: "der" }).toString("base64"),
+    pkcs1: privateKey.export({ type: "pkcs1", format: "der" }).toString("base64"),
+  };
+}
+const RSA = keys();
+const OTHER = keys();
+const KEY = RSA.public;
+const ED25519 = generateKeyPairSync("ed25519")
+  .publicKey.export({ type: "spki", format: "der" })
+  .subarray(-32)
+  .toString("base64");
 const DKIM = { selector: "mail", value: `v=DKIM1; k=rsa; p=${KEY}` };
 const DKIM_NAME = "mail._domainkey.example.com";
 const DMARC_NAME = "_dmarc.example.com";
@@ -22,6 +38,7 @@ function serverPlan(o: { ports?: number[]; dns?: Record<string, unknown> } = {})
       ...base.app,
       publicPorts: (o.ports ?? [25]).map((port) => ({ port, protocol: "tcp", purpose: "SMTP" })),
     },
+    deploy: { ...base.deploy, strategy: "recreate" },
     dns: {
       provider: "cloudflare",
       domain: "mail.example.com",
@@ -73,7 +90,7 @@ describe("opscrew mail dns's run", () => {
       type: "TXT",
       name: DKIM_NAME,
       proxied: false,
-      comment: OPSCREW_MANAGED_COMMENT,
+      comment: MAIL_SETTING_COMMENT,
     });
     expect(zone.all[0]?.content.replaceAll('"', "")).toBe(DKIM.value);
     const again = await set({ dkim: DKIM }, { zone });
@@ -94,7 +111,7 @@ describe("opscrew mail dns's run", () => {
   });
 
   it("replaces a DKIM key OpsCrew didn't write only with the record's name typed", async () => {
-    const old = `v=DKIM1; k=rsa; p=${"Q".repeat(60)}`;
+    const old = `v=DKIM1; k=rsa; p=${OTHER.public}`;
     const records = [{ type: "TXT", name: DKIM_NAME, content: `"${old}"` }];
     for (const confirmation of ["", "yes", DMARC_NAME]) {
       const { zone, run } = await set(
@@ -124,6 +141,7 @@ describe("opscrew mail dns's run", () => {
     await theirs.run();
     expect(theirs.requests[0]).toMatchObject({ confirmPhrase: `DMARC ${DMARC_NAME}` });
     expect(theirs.zone.writes).toEqual(["update r1"]);
+    expect(theirs.zone.all[0]?.comment).toBeUndefined();
     expect(theirs.zone.all[0]?.content).toBe(
       '"v=DMARC1; p=reject; rua=mailto:reports@example.com; sp=reject"',
     );
@@ -143,7 +161,10 @@ describe("opscrew mail dns's run", () => {
     );
     await own.run();
     expect(own.requests[0]?.confirmPhrase).toBeUndefined();
-    expect(own.zone.all[0]?.content).toBe('"v=DMARC1; p=none"');
+    expect(own.zone.all[0]).toMatchObject({
+      content: '"v=DMARC1; p=none"',
+      comment: MAIL_SETTING_COMMENT,
+    });
     const same = await set({ dmarc: "none" }, { zone: own.zone });
     expect(await same.run()).toMatchObject({ applied: false });
   });
@@ -164,7 +185,7 @@ describe("opscrew mail dns's run", () => {
     const records = [{ type: "TXT", name: DKIM_NAME, content: '"v=DKIM1; p=other"' }];
     for (const other of [
       await set({ dkim: DKIM }, { records, approved: [hash] }),
-      await set({ dkim: { ...DKIM, value: `${DKIM.value}AA` } }, { approved: [hash] }),
+      await set({ dkim: { ...DKIM, value: `v=DKIM1; p=${OTHER.public}` } }, { approved: [hash] }),
       await set({ dmarc: "none" }, { approved: [hash] }),
     ]) {
       await expect(other.run()).rejects.toEqual(code("PLAN_HASH_MISMATCH"));
@@ -200,6 +221,61 @@ describe("opscrew mail dns's run", () => {
     }
   });
 
+  it("refuses during a move of the zone or of the app", async () => {
+    const plan = {
+      ...serverPlan(),
+      cloudflareMove: {
+        zone: "example.com",
+        from: { accountId: "a".repeat(32), zoneId: "b".repeat(32) },
+        to: { accountId: "c".repeat(32) },
+        startedAt: "2026-11-20T10:00:00.000Z",
+        dsAtStart: false,
+        step: "started",
+      },
+    } as DeployPlan;
+    const { zone, run, requests } = await set({ dkim: DKIM }, { plan });
+    await expect(run()).rejects.toMatchObject({
+      code: "PHASE_PRECONDITION",
+      message: expect.stringContaining("to another Cloudflare account is in progress"),
+    });
+    expect(requests).toEqual([]);
+    expect(zone.writes).toEqual([]);
+  });
+
+  it("refuses a zone that moved away, and says when a record in one counts only later", async () => {
+    const moved = await set({ dkim: DKIM }, { zone: mailZone("example.com", [], "moved") });
+    await expect(moved.run()).rejects.toMatchObject({
+      code: "PHASE_PRECONDITION",
+      message: expect.stringContaining("moved to another Cloudflare account"),
+    });
+    expect(moved.zone.writes).toEqual([]);
+    const pending = await set({ dkim: DKIM }, { zone: mailZone("example.com", [], "pending") });
+    expect(await pending.run()).toMatchObject({ applied: true });
+    expect(pending.world.deps.reporter.text()).toContain(
+      "counts only once the domain's nameservers point to Cloudflare",
+    );
+    const active = await set({ dkim: DKIM });
+    await active.run();
+    expect(active.world.deps.reporter.text()).not.toContain("nameservers");
+  });
+
+  it("says how to go on where the name is an alias", async () => {
+    for (const [setting, name] of [
+      [{ dkim: DKIM }, DKIM_NAME],
+      [{ dmarc: "none" }, DMARC_NAME],
+    ] as [MailDnsSetting, string][]) {
+      const { run } = await set(setting, {
+        records: [{ type: "CNAME", name, content: "mail.example.net" }],
+      });
+      const error = await run().then(
+        () => undefined,
+        (e: Error) => e,
+      );
+      expect(error?.message).toContain("where the alias leads, or delete the alias");
+      expect(error?.message).not.toContain("AAAA");
+    }
+  });
+
   it("gives the record to add by hand where the DNS isn't in reach", async () => {
     const plan = serverPlan({ dns: { provider: "none" } });
     const other = mailZone("example.org");
@@ -229,9 +305,46 @@ describe("mailDomainOf", () => {
 describe("parseDkim", () => {
   it("reads the selector and the whole record", () => {
     expect(parseDkim(`Mail=${DKIM.value}`)).toEqual(DKIM);
-    expect(parseDkim(`2026a=v=DKIM1;k=ed25519;p=${"A".repeat(43)}=`)).toMatchObject({
+    expect(parseDkim(`2026a=v=DKIM1;k=ed25519;p=${ED25519}`)).toEqual({
       selector: "2026a",
+      value: `v=DKIM1; k=ed25519; p=${ED25519}`,
     });
+  });
+
+  it("takes tags in any order after v, and the quoted parts mail servers print", () => {
+    expect(parseDkim(`mail=v=DKIM1; p=${KEY}; t=s; n=main key;`).value).toBe(
+      `v=DKIM1; p=${KEY}; t=s; n=main key`,
+    );
+    const parts = `"v=DKIM1; k=rsa; " "p=${KEY.slice(0, 200)}"\n\t"${KEY.slice(200)}"`;
+    expect(parseDkim(`mail=${parts}`)).toEqual(DKIM);
+  });
+
+  it.each([
+    ["a PKCS#8 private key", `v=DKIM1; k=rsa; p=${RSA.private}`],
+    ["a PKCS#1 private key", `v=DKIM1; k=rsa; p=${RSA.pkcs1}`],
+    ["a cut-off public key", `v=DKIM1; k=rsa; p=${KEY.slice(0, 200)}`],
+    [
+      "something after the key",
+      `v=DKIM1; p=${Buffer.concat([Buffer.from(KEY, "base64"), Buffer.from("x")]).toString("base64")}`,
+    ],
+    ["an RSA key as Ed25519", `v=DKIM1; k=ed25519; p=${KEY}`],
+    ["an Ed25519 key as RSA", `v=DKIM1; p=${ED25519}`],
+    ["another kind of key", `v=DKIM1; k=dsa; p=${KEY}`],
+    ["two keys", `v=DKIM1; p=${KEY}; p=${OTHER.public}`],
+    ["v that isn't first", `k=rsa; v=DKIM1; p=${KEY}`],
+    ["an open quote", `"v=DKIM1; p=${KEY}`],
+    ["no text between two tags", `v=DKIM1;; p=${KEY}`],
+  ])("refuses %s without repeating it", (_what, value) => {
+    let error: unknown;
+    try {
+      parseDkim(`mail=${value}`);
+    } catch (caught) {
+      error = caught;
+    }
+    expect(error).toMatchObject({ code: "INVALID_INPUT" });
+    const { message, hint } = error as Error & { hint: string };
+    const key = /p=([^;"]*)/.exec(value)?.[1] ?? "";
+    expect(`${message}${hint}`).not.toContain(key.slice(0, 20));
   });
 
   it.each([
@@ -243,7 +356,7 @@ describe("parseDkim", () => {
     `mail=${KEY}`,
     `mail=v=DKIM1; p=${KEY}\n-----BEGIN`,
     `mail=v=DKIM1; p=${KEY}" "x`,
-  ])("refuses %j without repeating the value", (text) => {
+  ])("refuses a selector or a value of another form (%#)", (text) => {
     try {
       parseDkim(text);
       expect.unreachable();

@@ -7,13 +7,13 @@ import type {
 
 export type StartRecord = Omit<CloudflareDnsRecord, "id" | "ttl">;
 
-export function mailZone(name: string, records: StartRecord[] = []) {
+export function mailZone(name: string, records: StartRecord[] = [], status = "active") {
   let next = 1;
   const all: CloudflareDnsRecord[] = records.map((r) => ({ id: `r${next++}`, ttl: 1, ...r }));
   const writes: string[] = [];
   const client = {
     findZone: async (host: string) =>
-      host === name || host.endsWith(`.${name}`) ? { id: "z1", name } : undefined,
+      host === name || host.endsWith(`.${name}`) ? { id: "z1", name, status } : undefined,
     listDnsRecords: async (_zone: string, filter: { name?: string } = {}) =>
       all.filter((r) => filter.name === undefined || r.name === filter.name).map((r) => ({ ...r })),
     createZoneRecords: async (_zone: string, posts: readonly CloudflareZoneRecordInput[]) =>

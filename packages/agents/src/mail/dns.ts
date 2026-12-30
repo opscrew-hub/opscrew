@@ -4,6 +4,7 @@
  * time, on Cloudflare, through the mail DNS plan of `../domain/mail-dns`: approved by its hash, and
  * a record OpsCrew didn't make only with its name typed.
  */
+import { createPublicKey } from "node:crypto";
 import { listText, OpsCrewError } from "@opscrew/core";
 import { type DeployPlan, hasMailPublicPorts, readArtifact } from "@opscrew/plan-schema";
 import type { PhaseDeps } from "../context";
@@ -16,10 +17,10 @@ import {
   syncMailDns,
 } from "../domain/mail-dns";
 import { commandFlags } from "../environments/choice";
+import { requireNoMoveInProgress } from "../provision/guard";
 import { sharedCloudflareClient } from "../provision/shared-cloudflare";
 import type { ProvisionServices } from "../provision/types";
 import { refuseMailServer } from "../shared/mail-server";
-import { requireNoRetarget } from "../snapshot/run";
 
 export type MailRecordServices = Pick<ProvisionServices, "sharedCloudflare">;
 
@@ -42,19 +43,58 @@ export interface MailRecordResult {
 const NOTHING_CHANGED = "Nothing was changed.";
 
 const LABEL = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/i;
-/** A DKIM record's text: its version, any other tags, and a public key. */
-const DKIM_TEXT =
-  /^v=DKIM1\s*;(?:\s*[a-z]+=[A-Za-z0-9:*._-]*\s*;)*\s*p=[A-Za-z0-9+/]{40,}={0,2}\s*;?$/;
+
+/** `text` without the quotes and gaps of the parts mail servers print a long record in. */
+function joinParts(text: string): string | undefined {
+  if (!text.includes('"')) return text;
+  if (!/^(?:"[^"]*"\s*)+$/.test(text)) return undefined;
+  return [...text.matchAll(/"([^"]*)"/g)].map((part) => part[1]).join("");
+}
+
+/** True when `p` is a whole public key of the kind `k`; never for a private key. */
+function isPublicKey(k: string, p: string): boolean {
+  const bytes = Buffer.from(p, "base64");
+  if (p === "" || bytes.toString("base64") !== p) return false;
+  if (k === "ed25519") return bytes.length === 32;
+  if (k !== "rsa") return false;
+  try {
+    const key = createPublicKey({ key: bytes, format: "der", type: "spki" });
+    // Written out again it is the same: nothing came after the key.
+    return (
+      key.asymmetricKeyType === "rsa" && key.export({ format: "der", type: "spki" }).equals(bytes)
+    );
+  } catch {
+    return false;
+  }
+}
+
+/** The DKIM record `text` says (RFC 6376, 3.6.1), or none when it isn't one with a public key. */
+function dkimValue(text: string): string | undefined {
+  const joined = joinParts(text)?.trim();
+  if (joined === undefined || joined.length > 2048 || /[^\x20-\x7e]|\\/.test(joined))
+    return undefined;
+  const tags: [string, string][] = [];
+  for (const part of joined.replace(/;\s*$/, "").split(";")) {
+    const tag = /^\s*([a-z][a-z0-9_]*)\s*=\s*(.*?)\s*$/i.exec(part);
+    if (tag === null) return undefined;
+    const [, name = "", value = ""] = tag;
+    tags.push([name, name === "p" ? value.replaceAll(" ", "") : value]);
+  }
+  const values = new Map(tags);
+  if (values.size !== tags.length) return undefined;
+  if (tags[0]?.[0] !== "v" || tags[0][1] !== "DKIM1") return undefined;
+  if (!isPublicKey(values.get("k") ?? "rsa", values.get("p") ?? "")) return undefined;
+  return tags.map(([name, value]) => `${name}=${value}`).join("; ");
+}
 
 /**
- * `--dkim <selector>=<public value>`.
- * @throws OpsCrewError `INVALID_INPUT` for a selector that isn't a name or a value that isn't a
- * DKIM record; the value isn't repeated, since it may be the private key.
+ * `--dkim <selector>=<public record>`: the record on one line, also when it comes in quoted parts.
+ * @throws OpsCrewError `INVALID_INPUT` for a selector that isn't a name, or a value that isn't a
+ * DKIM record with a whole public key; the value isn't repeated, since it may be the private key.
  */
 export function parseDkim(text: string): MailDkim {
   const at = text.indexOf("=");
   const selector = text.slice(0, Math.max(at, 0)).trim().toLowerCase();
-  const value = text.slice(at + 1).trim();
   const hint =
     'Copy both from the mail server, for example `--dkim "mail=v=DKIM1; k=rsa; p=MIIB…"`: the selector, then the whole public record.';
   if (selector.length > 63 || !selector.split(".").every((label) => LABEL.test(label))) {
@@ -64,10 +104,11 @@ export function parseDkim(text: string): MailDkim {
       { hint },
     );
   }
-  if (value.length > 2048 || !DKIM_TEXT.test(value)) {
+  const value = dkimValue(text.slice(at + 1));
+  if (value === undefined) {
     throw new OpsCrewError(
       "INVALID_INPUT",
-      `--dkim ${selector} has no DKIM record's text (v=DKIM1; … p=<public key>). ${NOTHING_CHANGED}`,
+      `--dkim ${selector} has no DKIM record with a whole public key (v=DKIM1; … p=<public key>). ${NOTHING_CHANGED}`,
       { hint: `${hint} Never give the private key.` },
     );
   }
@@ -90,7 +131,7 @@ function mailHost(plan: DeployPlan): string {
     "`opscrew provision` writes its DNS records with the server",
     "Run `opscrew provision`. OpsCrew leaves the DMARC record as you set it on Cloudflare.",
   );
-  requireNoRetarget({ plan }, "change its mail DNS records");
+  requireNoMoveInProgress(plan);
   const { name } = plan.app;
   if (!hasMailPublicPorts(plan)) {
     throw new OpsCrewError(
@@ -126,8 +167,8 @@ function byHand(
 
 /**
  * Sets the one record `setting` asks for after its approval; nothing when it says that already.
- * @throws OpsCrewError `PHASE_PRECONDITION` for mailcow, an app without mail ports or a domain that
- * isn't on Cloudflare; `PLAN_HASH_MISMATCH` when `approved` names another plan; `APPROVAL_REFUSED`.
+ * @throws OpsCrewError `PHASE_PRECONDITION` for mailcow, an app without mail ports, a move in
+ * progress or a domain that isn't on Cloudflare; `PLAN_HASH_MISMATCH` when `approved` names another plan; `APPROVAL_REFUSED`.
  */
 export async function setMailRecord(
   deps: PhaseDeps,
@@ -150,6 +191,20 @@ export async function setMailRecord(
       plan.dns.zone,
       setting,
       `The Cloudflare token reaches no zone that holds ${host}.`,
+    );
+  }
+  if (zone.status === "moved") {
+    throw new OpsCrewError(
+      "PHASE_PRECONDITION",
+      `${zone.name} moved to another Cloudflare account, so a record here would count for nothing. ${NOTHING_CHANGED}`,
+      {
+        hint: "Set CLOUDFLARE_API_TOKEN to that account's token, then run the command again.",
+      },
+    );
+  }
+  if (zone.status !== "active") {
+    deps.reporter.warn(
+      `${zone.name} is not active on Cloudflare yet (${zone.status}): the record counts only once the domain's nameservers point to Cloudflare. Until then, other servers read the domain's DNS where it is now.`,
     );
   }
   const domain = mailDomainOf(host, zone.name);
