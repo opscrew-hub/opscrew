@@ -9,7 +9,7 @@ import { describe, expect, it } from "vitest";
 import { noWebProcessPlan, testContext, testPlan, testServices } from "../__fixtures__/plans";
 import { renderCheck } from "../check";
 import { additionsPath } from "../edge";
-import type { RenderContext } from "../types";
+import type { RuntimeContext } from "../runtime";
 import { POSTGRES_COMPANION, withOwnDatabase } from "./__fixtures__/own-database";
 import { localhostPlan, NIGHTLY, serverPlan, splitPlan, withProcesses } from "./__fixtures__/plans";
 import { scalingPlan } from "./__fixtures__/scaling";
@@ -95,8 +95,8 @@ const WORKERS = [
   { name: "reports", command: "node reports.js", memoryMb: 128 },
 ];
 const NOW = { originTls: false, additions: false };
-const textOf = (plan: DeployPlan, more: Partial<RenderContext> = {}) =>
-  renderWorkflowFiles(plan, testContext(more))
+const textOf = (plan: DeployPlan, more: Partial<RuntimeContext> = {}) =>
+  renderWorkflowFiles(plan, { ...testContext(), ...more })
     .map((file) => file.content)
     .join("\n");
 
