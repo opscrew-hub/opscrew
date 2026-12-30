@@ -1,6 +1,6 @@
 import { existsSync } from "node:fs";
-import { readdir, readFile, writeFile } from "node:fs/promises";
-import { join } from "node:path";
+import { mkdir, readdir, readFile, writeFile } from "node:fs/promises";
+import { dirname, join } from "node:path";
 import {
   type ApplyOptions,
   type ApplyResult,
@@ -41,6 +41,7 @@ import {
   testPlan,
 } from "../testing";
 import { vpnGrant, vpnRevoke } from "./grants";
+import { loginFilePath } from "./login-file";
 import type { VpnServices } from "./servers";
 
 const APP_IPV4 = "203.0.113.10";
@@ -559,6 +560,119 @@ describe("opscrew vpn grant", () => {
 
     expect(error.code).toBe("PHASE_PRECONDITION");
     expect(error.message).toContain("no public address");
+    await expectUnchanged(w, before);
+  });
+});
+
+describe("opscrew vpn grant --login-file", () => {
+  const options = (w: World) => ({ loginFile: true, services: w.services });
+
+  it.each([
+    ["mysql", "[client]\nhost=HOST\nport=3306\nuser=laptop\npassword=PASSWORD\n", "mysql "],
+    ["mariadb", "[client]\nhost=HOST\nport=3306\nuser=laptop\npassword=PASSWORD\n", "mariadb "],
+    [
+      "mongodb",
+      'db = connect("mongodb://laptop:PASSWORD@HOST:27017/app?authSource=admin&directConnection=true");\n',
+      "mongosh --nodb ",
+    ],
+    ["valkey", "PASSWORD\n", "REDISCLI_AUTH="],
+  ] as const)("writes %s's login as its client reads it", async (kind, expected, start) => {
+    const { plan, privateKeys, prefix } = single(kind, "store");
+    const w = await world({ plan, privateKeys });
+    const result = await vpnGrant(w.deps, "laptop", "store", options(w));
+    const password = (await w.passwords())["laptop/store"] as string;
+    const file = loginFilePath(w.deps.paths, "laptop", "store");
+    expect(result.loginFile?.file).toBe(file);
+    expect(await readFile(file, "utf8")).toBe(
+      expected.replace("HOST", `${prefix}.1`).replace("PASSWORD", password),
+    );
+    expect(result.loginFile?.command.startsWith(start)).toBe(true);
+    expect(result.loginFile?.command).not.toContain(password);
+    expect(await everything(w)).not.toContain(password);
+  });
+
+  it("refuses --full before any change, and full access later removes the file", async () => {
+    const w = await world(split());
+    const before = await readFile(w.deps.paths.files.plan, "utf8");
+    const error = await failure(
+      vpnGrant(w.deps, "laptop", "db", { ...options(w), full: true, yesFullAccess: true }),
+    );
+    expect(error.message).toContain("--login-file writes only a read-only login");
+    await expectUnchanged(w, before);
+
+    const file = (await vpnGrant(w.deps, "laptop", "db", options(w))).loginFile?.file as string;
+    expect(existsSync(file)).toBe(true);
+    await vpnGrant(w.deps, "laptop", "db", {
+      full: true,
+      yesFullAccess: true,
+      services: w.services,
+    });
+    expect(existsSync(file)).toBe(false);
+  });
+
+  it("gives a cache's login a new password when it goes from full to read-only: the old one keeps full access until the deploy", async () => {
+    const w = await world(single("valkey", "cache"));
+    const full = { full: true, yesFullAccess: true, services: w.services };
+    await vpnGrant(w.deps, "laptop", "cache", full);
+    const old = (await w.passwords())["laptop/cache"] as string;
+
+    const result = await vpnGrant(w.deps, "laptop", "cache", options(w));
+    const fresh = (await w.passwords())["laptop/cache"] as string;
+    expect(fresh).not.toBe(old);
+    expect(await readFile(result.loginFile?.file as string, "utf8")).toBe(`${fresh}\n`);
+    expect(w.deps.reporter.text()).toContain(
+      "Until then the old password still gives full access to cache.",
+    );
+    expect(await everything(w)).not.toContain(fresh);
+
+    // Read-only already: the password stays.
+    await vpnGrant(w.deps, "laptop", "cache", options(w));
+    expect((await w.passwords())["laptop/cache"]).toBe(fresh);
+  });
+
+  it("names the server on MySQL's and MariaDB's command and reads no other option file", async () => {
+    for (const [kind, client] of [
+      ["mysql", "mysql"],
+      ["mariadb", "mariadb"],
+    ] as const) {
+      const { plan, privateKeys, prefix } = single(kind, "store");
+      const w = await world({ plan, privateKeys });
+      const { loginFile } = await vpnGrant(w.deps, "laptop", "store", options(w));
+      const file = loginFilePath(w.deps.paths, "laptop", "store").replaceAll("\\", "/");
+      expect(loginFile?.command).toBe(
+        `${client} --defaults-file="${file}" -h ${prefix}.1 -P 3306 -u laptop app`,
+      );
+    }
+  });
+
+  it("a revoke removes the file", async () => {
+    const w = await world(split());
+    const file = (await vpnGrant(w.deps, "laptop", "db", options(w))).loginFile?.file as string;
+    await vpnRevoke(w.deps, "laptop", "db", { services: w.services });
+    expect(existsSync(file)).toBe(false);
+  });
+
+  it("a revoke the user doesn't approve says that the file is gone, and how to write it again", async () => {
+    const grants: Grant[] = [{ device: "laptop", service: "db", access: "read-only" }];
+    const w = await world({ ...split(grants), answer: () => false });
+    const file = loginFilePath(w.deps.paths, "laptop", "db");
+    await mkdir(dirname(file), { recursive: true });
+    await writeFile(file, "login");
+    const error = await failure(vpnRevoke(w.deps, "laptop", "db", { services: w.services }));
+    expect(error.code).toBe("APPROVAL_REFUSED");
+    expect(existsSync(file)).toBe(false);
+    expect(w.deps.reporter.text()).toContain(`Removed ${file}`);
+    expect(w.deps.reporter.text()).toContain("opscrew vpn grant laptop db --login-file");
+  });
+
+  it("a revoke stops before any change when the file can't be deleted", async () => {
+    const grants: Grant[] = [{ device: "laptop", service: "db", access: "read-only" }];
+    const w = await world(split(grants));
+    const before = await readFile(w.deps.paths.files.plan, "utf8");
+    // A folder in its place, which deleting a file refuses as Windows does an open one.
+    await mkdir(loginFilePath(w.deps.paths, "laptop", "db"), { recursive: true });
+    const error = await failure(vpnRevoke(w.deps, "laptop", "db", { services: w.services }));
+    expect(error.message).toContain("could not delete");
     await expectUnchanged(w, before);
   });
 });

@@ -80,7 +80,8 @@ at Porkbun, Namecheap or GoDaddy): it shows the price and asks them to type the 
 (scripts need `--confirm` and `--max-price`). Afterwards OpsCrew creates the Cloudflare zone and
 sets the domain in `opscrew/plan.yaml`; at Cloudflare it also turns on DNSSEC and leaves auto-renew
 on, and a domain bought elsewhere still gets its DNS moved to Cloudflare (its nameservers are
-switched). When the user already owns a domain, tell them to run
+switched). Both commands always end on Cloudflare: a user who wants to keep another DNS host uses
+neither, and answers `dnsProvider: other` in the interview (or sets `dns.provider` for Bunny.net or Gcore). When the user already owns a domain, tell them to run
 `npx opscrew domain connect <domain>`: it copies the current DNS records into a new Cloudflare zone
 first, shows them for approval, then switches the nameservers. If old DNSSEC (DS) records are still
 published, OpsCrew removes them through the registrar's API after approval (or the user removes them
@@ -216,6 +217,10 @@ advanced certificate; ACM stays on (and billed) until turned off in the dashboar
 
 - **Monorepos.** When the repository has several deployable folders, `opscrew_interview_questions`
   asks which one the first app is (`appDir`); ask the user, never guess.
+- **An app of another repository on the same server.** The second app's interview takes the first app's
+  folder; without it, `npx opscrew shares export`, `shares request` and `shares join` in the two owners'
+  terminals (https://docs.opscrew.dev/shared-server/). Say that whoever can deploy one app can reach the
+  other's data.
 - **Several apps.** Each further app gets a key and its own folder: `opscrew_app_add` with `key` and
   `dir` (for example `docs` and `sites/docs`) checks that the folder holds an app and that none of
   the names clash, then the app has its own plans, environments, workflows, deploy secrets, state
@@ -240,15 +245,18 @@ advanced certificate; ACM stays on (and billed) until turned off in the dashboar
   in the terminal (`npx opscrew portainer disable --delete-data` with typed app name).
 - **A service on a server of its own (split placement).** On a cloud server or the user's own
   server, any service (database, cache, broker) can run on its own server at the same or another
-  provider, or another owned server with a public address; web, workers, cron jobs and add-ons stay
-  on the app's server. Call `opscrew_placement_estimate` first with service, provider, location and
+  provider, or another owned server with a public address. That moves the service alone: the web process,
+  workers, cron jobs and add-ons stay on the app's server. Copies of the web process and the workers on
+  further servers are another feature, scaling (`app.servers` and a worker's `servers`; the guide is
+  https://docs.opscrew.dev/scaling/). Call `opscrew_placement_estimate` first with service, provider, location and
   optional server type: pass on the new server's price, new monthly total and query delay (plus what
   it adds to 20 queries; say so when it warns). The user adds the server under `servers` in
   `opscrew/plan.yaml` and sets `server` on the service; `opscrew_select_design` (or
   `npx opscrew design`) checks and prices it. Servers are joined by WireGuard; services answer only
   there. Moving a live Postgres copies data in a short maintenance window (`npx opscrew provision`,
   scripts add `--allow-downtime`), and `npx opscrew provision --finish-move` deletes the old copy
-  after typing the service name. A Kafka or Redpanda without `login: true` has no login: say only
+  after typing the service name (`npx opscrew db retire-source` is another thing: it removes what adding
+  pgvector to a database left). A Kafka or Redpanda without `login: true` has no login: say only
   the app's servers reach it.
 - **A PostgreSQL standby.** A PostgreSQL can have `replica: { server }`, a standby on another
   server of the private network that the app may read from (`DATABASE_REPLICA_URL`). Only when the
@@ -261,8 +269,11 @@ advanced certificate; ACM stays on (and billed) until turned off in the dashboar
   standby again.
 - **Devices on the private network.** Terminal-only on purpose (private keys never pass through
   chat, a model or a log): `npx opscrew vpn add <name>` (`--this-computer`, `--qr`),
-  `npx opscrew vpn grant <device> <service>` (`--full`; prints password once in terminal),
+  `npx opscrew vpn grant <device> <service>` (the device's own read-only login to a production
+  database or cache; follow the `opscrew-database-access` skill, which adds `--login-file` when you are to
+  query; the user's own client goes without it),
   `vpn revoke`, `vpn remove`, and `npx opscrew secure --close-public-ssh` / `--open-public-ssh`.
+  An app in a Tailscale or Headscale network uses `npx opscrew vpn mesh tailscale` (or `headscale`).
   `opscrew_status` lists devices and grants; never ask for or read a device's configuration file.
 
 ## Tearing down, retargeting, and moving Cloudflare accounts

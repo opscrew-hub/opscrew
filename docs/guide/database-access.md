@@ -58,6 +58,43 @@ OpsCrew folder on this computer, readable only by you.
 - **A service that didn't answer on the private network yet** (it only served the app on its own
   server): OpsCrew says to run `npx opscrew provision`; the grant works once its deploy has run.
 
+## Let your AI agent read the data
+
+An AI agent on your computer can answer a question from production data with the same read-only login,
+without ever seeing its password:
+
+```bash
+npx opscrew vpn grant laptop db --login-file
+```
+
+OpsCrew writes the login to a file only you can read, beside the device's configuration
+(`~/.opscrew/projects/<project>/vpn/prod.laptop.db.login`), and shows no password. It prints the
+command that signs in with that file, which you give to the agent:
+
+| Service | The command it prints |
+|---|---|
+| Postgres | `psql -w -d "postgresql://laptop@…/app?passfile=…"` |
+| MySQL | `mysql --defaults-file="…" -h … -P … -u laptop app` |
+| MariaDB | `mariadb --defaults-file="…" -h … -P … -u laptop app` |
+| MongoDB | `mongosh --nodb --file "…" --file <query.js>` |
+| Valkey, Redis, Dragonfly | `REDISCLI_AUTH="$(cat "…")" redis-cli -h … -p … --user laptop` |
+
+The Valkey, Redis and Dragonfly line is for a POSIX shell. In PowerShell, use the same file and address
+like this:
+
+```powershell
+$env:REDISCLI_AUTH = Get-Content "<file>"; redis-cli -h … -p … --user laptop
+```
+
+- **What the agent reads leaves your computer:** the rows a query returns go to the agent and the
+  company behind its model. Ask for what you need, not for whole tables of personal data.
+- **The file is a password.** The agent needs only the command: OpsCrew's skills tell it never to open the
+  file, but any program that runs as you could.
+- **Only read-only:** `--login-file` refuses `--full`, and giving the device full access later removes the
+  file.
+- The file goes when you revoke the login. A new password (`npx opscrew rotate grant:laptop/db`)
+  removes it too: run the command again for a new one. So does removing the app or the environment.
+
 ## What read-only allows
 
 | Service | Read-only | Refused |
@@ -87,7 +124,9 @@ Full access is all of the app's data, never control of the server:
 - **Valkey, Redis and Dragonfly:** every command except the admin ones (no `CONFIG`, `MODULE`,
   `SHUTDOWN`, `REPLICAOF` or `ACL`).
 
-Running `vpn grant` again with or without `--full` changes the grant's kind and keeps its password.
+Running `vpn grant` again with or without `--full` changes the grant's kind and keeps its password, with
+one exception: a Valkey, Redis or Dragonfly login that goes from full back to read-only gets a new
+password, because the old one gives full access until the next deploy has run.
 
 ## Who has access
 
@@ -117,6 +156,9 @@ still has a login.
   and says to run `npx opscrew provision`.
 - **"permission denied" or `NOPERM`:** the login is read-only and the command writes. Use
   `--full` only if you really need to change data.
+- **MySQL says "Access denied" with the login file:** `mysql` also reads the passwords saved with
+  `mysql_config_editor` (`~/.mylogin.cnf`), and one saved as `client` or `mysql` wins over the file. See
+  them with `mysql_config_editor print --all`, and save that one under another name (`--login-path=<name>`).
 - **The password is lost:** it is in `generated_values.json` on the computer that granted access, and
   in the recovery copy. `vpn grant` run again there prints the connection details again, with the
   same password.

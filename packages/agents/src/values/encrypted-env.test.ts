@@ -7,7 +7,7 @@ import { describe, expect, it } from "vitest";
 import { buildAppEnvironment, requireReadableValues } from "../provision/secrets";
 import { SAFE_FORK_PR_POLICY } from "../runners/github";
 import { runnerChecks, runnerStatusLines } from "../runners/status";
-import { stripEncryptedEnvText } from "../shared/app-env";
+import { requireDeployedEncryptedNames, stripEncryptedEnvText } from "../shared/app-env";
 import { readEncryptedEnvNames } from "../shared/values-file";
 import {
   createProject,
@@ -266,5 +266,54 @@ describe("provision, values, and status with environment.encryptedEnvFile (T1161
     const privateLines = await runnerStatusLines(deps, plan, { runnerGitHub: privateGh });
     expect(privateLines.some((l) => l.includes("encrypted values: .env.production"))).toBe(true);
     expect(privateLines.some((l) => l.includes("repository: private"))).toBe(true);
+  });
+});
+
+describe("the encrypted file against the names of the last deploy (116, review of #712)", () => {
+  const local = (...names: string[]) => ({ file: ".env.production", names: new Set(names) });
+  type Args = Parameters<typeof requireDeployedEncryptedNames>;
+  const planWith = (environment?: object) => ({ app: {}, environment }) as unknown as Args[0];
+  const PUSHED = planWith();
+  /** `deployed`: the names the last deploy decrypted; `appEnv`: the server's settings. */
+  const stop = (
+    local: Args[1],
+    deployed: string[] | undefined,
+    { appEnv = "", stopped = undefined as string | undefined, plan = PUSHED } = {},
+  ) => {
+    const names = deployed === undefined ? undefined : new Set(deployed);
+    try {
+      requireDeployedEncryptedNames(plan, local, { names, appEnv }, stopped);
+    } catch (error) {
+      return error as { code: string; message: string; hint?: string };
+    }
+    return undefined;
+  };
+
+  it("goes on with the same names, and when either side has no list", () => {
+    expect(stop(local("A", "B"), ["B", "A"])).toBeUndefined();
+    expect(stop(undefined, ["A"])).toBeUndefined();
+    expect(stop(local("A"), undefined)).toBeUndefined();
+  });
+
+  it("goes on with a name that is only new in the file: the server has no value to lose", () => {
+    expect(stop(local("A", "NEW_KEY"), ["A"], { appEnv: "A=1\nDB=2\n" })).toBeUndefined();
+  });
+
+  it("asks for a promotion where pushes don't deploy the environment", () => {
+    const plan = planWith({ name: "staging", deploySource: { from: "promote", source: "dev" } });
+    const error = stop(local("A"), ["A", "OLD_KEY"], { plan });
+    expect(error?.hint).toContain("bring it here with `opscrew promote --to staging`");
+    expect(error?.hint).not.toContain("let its deploy finish");
+  });
+
+  it("names what is new and what is gone, and asks for a deploy", () => {
+    const error = stop(local("A", "NEW_KEY"), ["A", "C", "OLD_KEY"], {
+      appEnv: "A=1\nNEW_KEY=set in OpsCrew\n",
+      stopped: "OpsCrew stopped.",
+    });
+    expect(error).toMatchObject({ code: "PHASE_PRECONDITION" });
+    expect(error?.message).toContain("(NEW_KEY is new, and C and OLD_KEY are gone)");
+    expect(error?.message).toMatch(/OpsCrew stopped\.$/);
+    expect(error?.hint).toContain("Push .env.production and let its deploy finish");
   });
 });

@@ -77,7 +77,7 @@ export function registerDriftTool(
     {
       title: "Infrastructure drift",
       description:
-        "Check whether the deployment still matches opscrew/plan.yaml (cloud and Cloudflare resources, unapplied changes, generated files, the server or Portainer setup). Read-only; the user undoes drift with `npx opscrew provision`.",
+        "Check whether the deployment still matches opscrew/plan.yaml (cloud and Cloudflare resources, unapplied changes, generated files, the server or Portainer setup). Read-only; the user undoes drift with `npx opscrew provision`, and checks the generated workflows against security advisories with `npx opscrew workflows check`.",
       inputSchema: z.object({ ...projectDirInput, ...appInput, ...environmentInput }),
       annotations: { readOnlyHint: true, openWorldHint: true },
     },

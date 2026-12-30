@@ -310,6 +310,7 @@ stages:
                         cleanup_logout() { rm -f "\${START_SCRIPT_TMP:-}"; ssh $SSH_OPTS "deploy@$DEPLOY_HOST" "DOCKER_CONFIG=/srv/apps/bot/.docker docker logout '$REGISTRY_HOST' > /dev/null 2>&1 || true" || true; remove_ssh_dir; }
                         printf '%s\\n' "$OPSCREW_REGISTRY_TOKEN" | ssh $SSH_OPTS "deploy@$DEPLOY_HOST" "umask 077 && mkdir -p /srv/apps/bot/.docker && chmod 700 /srv/apps/bot/.docker && DOCKER_CONFIG=/srv/apps/bot/.docker docker login '$REGISTRY_HOST' -u '$OPSCREW_REGISTRY_USER' --password-stdin"
                         trap cleanup_logout EXIT
+                        ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'rm -f /srv/apps/bot/.start.switched /srv/apps/bot/app.env.previous'
                         printf 'IMAGE=%s\\nMODE=%s\\n' "$APP_IMAGE" deploy > .opscrew-rollback.target
                         ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'mkdir -p /srv/apps/bot'
                         scp -P 22 -i $OPSCREW_SSH_DIR/id_deploy -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=$OPSCREW_SSH_DIR/known_hosts -o ServerAliveInterval=30 -o ServerAliveCountMax=10 -r 'opscrew/runtime/compose.yaml' "deploy@$DEPLOY_HOST:/srv/apps/bot/"
@@ -418,7 +419,7 @@ stages:
                           exec > .start.said.1 2> .start.said.2
                         fi
                         rm -f .start.said.1 .start.said.2
-                        printf 'APP_IMAGE=%s\\n' "$APP_IMAGE" > .env && : > .start.switched && rm -rf .values.before
+                        printf 'APP_IMAGE=%s\\n' "$APP_IMAGE" > .env && : > .start.switched && rm -rf .values.before && rm -f .names.before && { [ ! -f .encrypted-env-names ] || mv .encrypted-env-names .names.before; }
                         docker compose up -d --no-deps --remove-orphans app
                         id="$(docker compose ps -aq app | head -n 1)"
                         if [ -z "$id" ]; then
@@ -620,6 +621,7 @@ stages:
                         restore_values() {
                           if [ -n "$values" ]; then
                             cp -p app.env.previous app.env
+                            [ ! -f .start.switched ] || mv -n .names.before .encrypted-env-names 2> /dev/null || true
                           fi
                         }
                         if [ ! -f .start.switched ]; then restore_values; if [ ! -f .env.previous ] && ! grep -qs "^APP_IMAGE=" .env; then echo no-previous; else echo unchanged; fi; exit 0; fi
@@ -873,6 +875,7 @@ stages:
                           exit 1
                         fi
                         printf 'APP_IMAGE=%s\\nPREVIOUS_IMAGE=%s\\n' "$TARGET_IMAGE" "$RUNNING_IMAGE" > rollback.env
+                        ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'rm -f /srv/apps/bot/.start.switched /srv/apps/bot/app.env.previous'
                         printf 'IMAGE=%s\\nMODE=%s\\n' "$TARGET_IMAGE" rollback > .opscrew-rollback.target
                         ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'mkdir -p /srv/apps/bot'
                         scp -P 22 -i $OPSCREW_SSH_DIR/id_deploy -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=$OPSCREW_SSH_DIR/known_hosts -o ServerAliveInterval=30 -o ServerAliveCountMax=10 -r 'opscrew/runtime/compose.yaml' "deploy@$DEPLOY_HOST:/srv/apps/bot/"
@@ -981,7 +984,7 @@ stages:
                           exec > .start.said.1 2> .start.said.2
                         fi
                         rm -f .start.said.1 .start.said.2
-                        printf 'APP_IMAGE=%s\\n' "$APP_IMAGE" > .env && : > .start.switched && rm -rf .values.before
+                        printf 'APP_IMAGE=%s\\n' "$APP_IMAGE" > .env && : > .start.switched && rm -rf .values.before && rm -f .names.before && { [ ! -f .encrypted-env-names ] || mv .encrypted-env-names .names.before; }
                         docker compose up -d --no-deps --remove-orphans app
                         id="$(docker compose ps -aq app | head -n 1)"
                         if [ -z "$id" ]; then
@@ -1183,6 +1186,7 @@ stages:
                         restore_values() {
                           if [ -n "$values" ]; then
                             cp -p app.env.previous app.env
+                            [ ! -f .start.switched ] || mv -n .names.before .encrypted-env-names 2> /dev/null || true
                           fi
                         }
                         if [ ! -f .start.switched ]; then restore_values; if [ ! -f .env.previous ] && ! grep -qs "^APP_IMAGE=" .env; then echo no-previous; else echo unchanged; fi; exit 0; fi
@@ -1632,6 +1636,7 @@ stages:
                         cleanup_logout() { rm -f "\${START_SCRIPT_TMP:-}"; ssh $SSH_OPTS "deploy@$DEPLOY_HOST" "DOCKER_CONFIG=/srv/apps/bot/.docker docker logout '$REGISTRY_HOST' > /dev/null 2>&1 || true" || true; remove_ssh_dir; }
                         printf '%s\\n' "$OPSCREW_REGISTRY_TOKEN" | ssh $SSH_OPTS "deploy@$DEPLOY_HOST" "umask 077 && mkdir -p /srv/apps/bot/.docker && chmod 700 /srv/apps/bot/.docker && DOCKER_CONFIG=/srv/apps/bot/.docker docker login '$REGISTRY_HOST' -u '$OPSCREW_REGISTRY_USER' --password-stdin"
                         trap cleanup_logout EXIT
+                        ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'rm -f /srv/apps/bot/.start.switched /srv/apps/bot/app.env.previous'
                         printf 'IMAGE=%s\\nMODE=%s\\n' "$APP_IMAGE" deploy > .opscrew-rollback.target
                         ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'mkdir -p /srv/apps/bot'
                         scp -P 22 -i $OPSCREW_SSH_DIR/id_deploy -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=$OPSCREW_SSH_DIR/known_hosts -o ServerAliveInterval=30 -o ServerAliveCountMax=10 -r 'opscrew/runtime/compose.yaml' "deploy@$DEPLOY_HOST:/srv/apps/bot/"
@@ -1740,7 +1745,7 @@ stages:
                           exec > .start.said.1 2> .start.said.2
                         fi
                         rm -f .start.said.1 .start.said.2
-                        printf 'APP_IMAGE=%s\\n' "$APP_IMAGE" > .env && : > .start.switched && rm -rf .values.before
+                        printf 'APP_IMAGE=%s\\n' "$APP_IMAGE" > .env && : > .start.switched && rm -rf .values.before && rm -f .names.before && { [ ! -f .encrypted-env-names ] || mv .encrypted-env-names .names.before; }
                         docker compose up -d --no-deps --remove-orphans app
                         id="$(docker compose ps -aq app | head -n 1)"
                         if [ -z "$id" ]; then
@@ -1919,6 +1924,7 @@ stages:
                         restore_values() {
                           if [ -n "$values" ]; then
                             cp -p app.env.previous app.env
+                            [ ! -f .start.switched ] || mv -n .names.before .encrypted-env-names 2> /dev/null || true
                           fi
                         }
                         if [ ! -f .start.switched ]; then restore_values; if [ ! -f .env.previous ] && ! grep -qs "^APP_IMAGE=" .env; then echo no-previous; else echo unchanged; fi; exit 0; fi
@@ -2151,6 +2157,7 @@ stages:
                           exit 1
                         fi
                         printf 'APP_IMAGE=%s\\nPREVIOUS_IMAGE=%s\\n' "$TARGET_IMAGE" "$RUNNING_IMAGE" > rollback.env
+                        ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'rm -f /srv/apps/bot/.start.switched /srv/apps/bot/app.env.previous'
                         printf 'IMAGE=%s\\nMODE=%s\\n' "$TARGET_IMAGE" rollback > .opscrew-rollback.target
                         ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'mkdir -p /srv/apps/bot'
                         scp -P 22 -i $OPSCREW_SSH_DIR/id_deploy -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=$OPSCREW_SSH_DIR/known_hosts -o ServerAliveInterval=30 -o ServerAliveCountMax=10 -r 'opscrew/runtime/compose.yaml' "deploy@$DEPLOY_HOST:/srv/apps/bot/"
@@ -2259,7 +2266,7 @@ stages:
                           exec > .start.said.1 2> .start.said.2
                         fi
                         rm -f .start.said.1 .start.said.2
-                        printf 'APP_IMAGE=%s\\n' "$APP_IMAGE" > .env && : > .start.switched && rm -rf .values.before
+                        printf 'APP_IMAGE=%s\\n' "$APP_IMAGE" > .env && : > .start.switched && rm -rf .values.before && rm -f .names.before && { [ ! -f .encrypted-env-names ] || mv .encrypted-env-names .names.before; }
                         docker compose up -d --no-deps --remove-orphans app
                         id="$(docker compose ps -aq app | head -n 1)"
                         if [ -z "$id" ]; then
@@ -2438,6 +2445,7 @@ stages:
                         restore_values() {
                           if [ -n "$values" ]; then
                             cp -p app.env.previous app.env
+                            [ ! -f .start.switched ] || mv -n .names.before .encrypted-env-names 2> /dev/null || true
                           fi
                         }
                         if [ ! -f .start.switched ]; then restore_values; if [ ! -f .env.previous ] && ! grep -qs "^APP_IMAGE=" .env; then echo no-previous; else echo unchanged; fi; exit 0; fi
@@ -2723,6 +2731,7 @@ pipelines:
                   - cleanup_logout() { rm -f "\${START_SCRIPT_TMP:-}"; ssh $SSH_OPTS "deploy@$DEPLOY_HOST" "DOCKER_CONFIG=/srv/apps/bot/.docker docker logout '$REGISTRY_HOST' > /dev/null 2>&1 || true" || true; remove_ssh_dir; }
                   - printf '%s\\n' "$OPSCREW_REGISTRY_TOKEN" | ssh $SSH_OPTS "deploy@$DEPLOY_HOST" "umask 077 && mkdir -p /srv/apps/bot/.docker && chmod 700 /srv/apps/bot/.docker && DOCKER_CONFIG=/srv/apps/bot/.docker docker login '$REGISTRY_HOST' -u '$OPSCREW_REGISTRY_USER' --password-stdin"
                   - trap cleanup_logout EXIT
+                  - ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'rm -f /srv/apps/bot/.start.switched /srv/apps/bot/app.env.previous'
                   - printf 'IMAGE=%s\\nMODE=%s\\n' "$APP_IMAGE" deploy > .opscrew-rollback.target
                   - ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'mkdir -p /srv/apps/bot'
                   - scp -P 22 -i $OPSCREW_SSH_DIR/id_deploy -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=$OPSCREW_SSH_DIR/known_hosts -o ServerAliveInterval=30 -o ServerAliveCountMax=10 -r 'opscrew/runtime/compose.yaml' "deploy@$DEPLOY_HOST:/srv/apps/bot/"
@@ -2832,7 +2841,7 @@ pipelines:
                       exec > .start.said.1 2> .start.said.2
                     fi
                     rm -f .start.said.1 .start.said.2
-                    printf 'APP_IMAGE=%s\\n' "$APP_IMAGE" > .env && : > .start.switched && rm -rf .values.before
+                    printf 'APP_IMAGE=%s\\n' "$APP_IMAGE" > .env && : > .start.switched && rm -rf .values.before && rm -f .names.before && { [ ! -f .encrypted-env-names ] || mv .encrypted-env-names .names.before; }
                     docker compose up -d --no-deps --remove-orphans app
                     id="$(docker compose ps -aq app | head -n 1)"
                     if [ -z "$id" ]; then
@@ -3038,6 +3047,7 @@ pipelines:
                     restore_values() {
                       if [ -n "$values" ]; then
                         cp -p app.env.previous app.env
+                        [ ! -f .start.switched ] || mv -n .names.before .encrypted-env-names 2> /dev/null || true
                       fi
                     }
                     if [ ! -f .start.switched ]; then restore_values; if [ ! -f .env.previous ] && ! grep -qs "^APP_IMAGE=" .env; then echo no-previous; else echo unchanged; fi; exit 0; fi
@@ -3174,6 +3184,7 @@ pipelines:
                 exit 1
               fi
             - printf 'APP_IMAGE=%s\\nPREVIOUS_IMAGE=%s\\n' "$TARGET_IMAGE" "$RUNNING_IMAGE" > rollback.env
+            - ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'rm -f /srv/apps/bot/.start.switched /srv/apps/bot/app.env.previous'
             - printf 'IMAGE=%s\\nMODE=%s\\n' "$TARGET_IMAGE" rollback > .opscrew-rollback.target
             - ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'mkdir -p /srv/apps/bot'
             - scp -P 22 -i $OPSCREW_SSH_DIR/id_deploy -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=$OPSCREW_SSH_DIR/known_hosts -o ServerAliveInterval=30 -o ServerAliveCountMax=10 -r 'opscrew/runtime/compose.yaml' "deploy@$DEPLOY_HOST:/srv/apps/bot/"
@@ -3283,7 +3294,7 @@ pipelines:
                 exec > .start.said.1 2> .start.said.2
               fi
               rm -f .start.said.1 .start.said.2
-              printf 'APP_IMAGE=%s\\n' "$APP_IMAGE" > .env && : > .start.switched && rm -rf .values.before
+              printf 'APP_IMAGE=%s\\n' "$APP_IMAGE" > .env && : > .start.switched && rm -rf .values.before && rm -f .names.before && { [ ! -f .encrypted-env-names ] || mv .encrypted-env-names .names.before; }
               docker compose up -d --no-deps --remove-orphans app
               id="$(docker compose ps -aq app | head -n 1)"
               if [ -z "$id" ]; then
@@ -3489,6 +3500,7 @@ pipelines:
               restore_values() {
                 if [ -n "$values" ]; then
                   cp -p app.env.previous app.env
+                  [ ! -f .start.switched ] || mv -n .names.before .encrypted-env-names 2> /dev/null || true
                 fi
               }
               if [ ! -f .start.switched ]; then restore_values; if [ ! -f .env.previous ] && ! grep -qs "^APP_IMAGE=" .env; then echo no-previous; else echo unchanged; fi; exit 0; fi
@@ -3744,6 +3756,7 @@ pipelines:
                   - cleanup_logout() { rm -f "\${START_SCRIPT_TMP:-}"; ssh $SSH_OPTS "deploy@$DEPLOY_HOST" "DOCKER_CONFIG=/srv/apps/bot/.docker docker logout '$REGISTRY_HOST' > /dev/null 2>&1 || true" || true; remove_ssh_dir; }
                   - printf '%s\\n' "$OPSCREW_REGISTRY_TOKEN" | ssh $SSH_OPTS "deploy@$DEPLOY_HOST" "umask 077 && mkdir -p /srv/apps/bot/.docker && chmod 700 /srv/apps/bot/.docker && DOCKER_CONFIG=/srv/apps/bot/.docker docker login '$REGISTRY_HOST' -u '$OPSCREW_REGISTRY_USER' --password-stdin"
                   - trap cleanup_logout EXIT
+                  - ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'rm -f /srv/apps/bot/.start.switched /srv/apps/bot/app.env.previous'
                   - printf 'IMAGE=%s\\nMODE=%s\\n' "$APP_IMAGE" deploy > .opscrew-rollback.target
                   - ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'mkdir -p /srv/apps/bot'
                   - scp -P 22 -i $OPSCREW_SSH_DIR/id_deploy -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=$OPSCREW_SSH_DIR/known_hosts -o ServerAliveInterval=30 -o ServerAliveCountMax=10 -r 'opscrew/runtime/compose.yaml' "deploy@$DEPLOY_HOST:/srv/apps/bot/"
@@ -3853,7 +3866,7 @@ pipelines:
                       exec > .start.said.1 2> .start.said.2
                     fi
                     rm -f .start.said.1 .start.said.2
-                    printf 'APP_IMAGE=%s\\n' "$APP_IMAGE" > .env && : > .start.switched && rm -rf .values.before
+                    printf 'APP_IMAGE=%s\\n' "$APP_IMAGE" > .env && : > .start.switched && rm -rf .values.before && rm -f .names.before && { [ ! -f .encrypted-env-names ] || mv .encrypted-env-names .names.before; }
                     docker compose up -d --no-deps --remove-orphans app
                     id="$(docker compose ps -aq app | head -n 1)"
                     if [ -z "$id" ]; then
@@ -4036,6 +4049,7 @@ pipelines:
                     restore_values() {
                       if [ -n "$values" ]; then
                         cp -p app.env.previous app.env
+                        [ ! -f .start.switched ] || mv -n .names.before .encrypted-env-names 2> /dev/null || true
                       fi
                     }
                     if [ ! -f .start.switched ]; then restore_values; if [ ! -f .env.previous ] && ! grep -qs "^APP_IMAGE=" .env; then echo no-previous; else echo unchanged; fi; exit 0; fi
@@ -4151,6 +4165,7 @@ pipelines:
                 exit 1
               fi
             - printf 'APP_IMAGE=%s\\nPREVIOUS_IMAGE=%s\\n' "$TARGET_IMAGE" "$RUNNING_IMAGE" > rollback.env
+            - ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'rm -f /srv/apps/bot/.start.switched /srv/apps/bot/app.env.previous'
             - printf 'IMAGE=%s\\nMODE=%s\\n' "$TARGET_IMAGE" rollback > .opscrew-rollback.target
             - ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'mkdir -p /srv/apps/bot'
             - scp -P 22 -i $OPSCREW_SSH_DIR/id_deploy -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=$OPSCREW_SSH_DIR/known_hosts -o ServerAliveInterval=30 -o ServerAliveCountMax=10 -r 'opscrew/runtime/compose.yaml' "deploy@$DEPLOY_HOST:/srv/apps/bot/"
@@ -4260,7 +4275,7 @@ pipelines:
                 exec > .start.said.1 2> .start.said.2
               fi
               rm -f .start.said.1 .start.said.2
-              printf 'APP_IMAGE=%s\\n' "$APP_IMAGE" > .env && : > .start.switched && rm -rf .values.before
+              printf 'APP_IMAGE=%s\\n' "$APP_IMAGE" > .env && : > .start.switched && rm -rf .values.before && rm -f .names.before && { [ ! -f .encrypted-env-names ] || mv .encrypted-env-names .names.before; }
               docker compose up -d --no-deps --remove-orphans app
               id="$(docker compose ps -aq app | head -n 1)"
               if [ -z "$id" ]; then
@@ -4443,6 +4458,7 @@ pipelines:
               restore_values() {
                 if [ -n "$values" ]; then
                   cp -p app.env.previous app.env
+                  [ ! -f .start.switched ] || mv -n .names.before .encrypted-env-names 2> /dev/null || true
                 fi
               }
               if [ ! -f .start.switched ]; then restore_values; if [ ! -f .env.previous ] && ! grep -qs "^APP_IMAGE=" .env; then echo no-previous; else echo unchanged; fi; exit 0; fi
@@ -5107,7 +5123,7 @@ jobs:
             exec > .start.said.1 2> .start.said.2
           fi
           rm -f .start.said.1 .start.said.2
-          printf 'APP_IMAGE=%s\\n' "$APP_IMAGE" > .env && : > .start.switched && rm -rf .values.before
+          printf 'APP_IMAGE=%s\\n' "$APP_IMAGE" > .env && : > .start.switched && rm -rf .values.before && rm -f .names.before && { [ ! -f .encrypted-env-names ] || mv .encrypted-env-names .names.before; }
           docker compose up -d --no-deps --remove-orphans app
           id="$(docker compose ps -aq app | head -n 1)"
           if [ -z "$id" ]; then
@@ -5322,6 +5338,7 @@ jobs:
           restore_values() {
             if [ -n "$values" ]; then
               cp -p app.env.previous app.env
+              [ ! -f .start.switched ] || mv -n .names.before .encrypted-env-names 2> /dev/null || true
             fi
           }
           if [ ! -f .start.switched ]; then restore_values; if [ ! -f .env.previous ] && ! grep -qs "^APP_IMAGE=" .env; then echo no-previous; else echo unchanged; fi; exit 0; fi
@@ -6043,7 +6060,7 @@ jobs:
             exec > .start.said.1 2> .start.said.2
           fi
           rm -f .start.said.1 .start.said.2
-          printf 'APP_IMAGE=%s\\n' "$APP_IMAGE" > .env && : > .start.switched && rm -rf .values.before
+          printf 'APP_IMAGE=%s\\n' "$APP_IMAGE" > .env && : > .start.switched && rm -rf .values.before && rm -f .names.before && { [ ! -f .encrypted-env-names ] || mv .encrypted-env-names .names.before; }
           docker compose up -d --no-deps --remove-orphans app
           id="$(docker compose ps -aq app | head -n 1)"
           if [ -z "$id" ]; then
@@ -6235,6 +6252,7 @@ jobs:
           restore_values() {
             if [ -n "$values" ]; then
               cp -p app.env.previous app.env
+              [ ! -f .start.switched ] || mv -n .names.before .encrypted-env-names 2> /dev/null || true
             fi
           }
           if [ ! -f .start.switched ]; then restore_values; if [ ! -f .env.previous ] && ! grep -qs "^APP_IMAGE=" .env; then echo no-previous; else echo unchanged; fi; exit 0; fi
@@ -6958,7 +6976,7 @@ jobs:
             exec > .start.said.1 2> .start.said.2
           fi
           rm -f .start.said.1 .start.said.2
-          printf 'APP_IMAGE=%s\\n' "$APP_IMAGE" > .env && : > .start.switched && rm -rf .values.before
+          printf 'APP_IMAGE=%s\\n' "$APP_IMAGE" > .env && : > .start.switched && rm -rf .values.before && rm -f .names.before && { [ ! -f .encrypted-env-names ] || mv .encrypted-env-names .names.before; }
           docker compose up -d --no-deps --remove-orphans app
           id="$(docker compose ps -aq app | head -n 1)"
           if [ -z "$id" ]; then
@@ -7173,6 +7191,7 @@ jobs:
           restore_values() {
             if [ -n "$values" ]; then
               cp -p app.env.previous app.env
+              [ ! -f .start.switched ] || mv -n .names.before .encrypted-env-names 2> /dev/null || true
             fi
           }
           if [ ! -f .start.switched ]; then restore_values; if [ ! -f .env.previous ] && ! grep -qs "^APP_IMAGE=" .env; then echo no-previous; else echo unchanged; fi; exit 0; fi
@@ -8172,7 +8191,7 @@ jobs:
             exec > .start.said.1 2> .start.said.2
           fi
           rm -f .start.said.1 .start.said.2
-          printf 'APP_IMAGE=%s\\n' "$APP_IMAGE" > .env && : > .start.switched && rm -rf .values.before
+          printf 'APP_IMAGE=%s\\n' "$APP_IMAGE" > .env && : > .start.switched && rm -rf .values.before && rm -f .names.before && { [ ! -f .encrypted-env-names ] || mv .encrypted-env-names .names.before; }
           docker compose up -d --no-deps --remove-orphans app
           id="$(docker compose ps -aq app | head -n 1)"
           if [ -z "$id" ]; then
@@ -8364,6 +8383,7 @@ jobs:
           restore_values() {
             if [ -n "$values" ]; then
               cp -p app.env.previous app.env
+              [ ! -f .start.switched ] || mv -n .names.before .encrypted-env-names 2> /dev/null || true
             fi
           }
           if [ ! -f .start.switched ]; then restore_values; if [ ! -f .env.previous ] && ! grep -qs "^APP_IMAGE=" .env; then echo no-previous; else echo unchanged; fi; exit 0; fi
@@ -8966,6 +8986,7 @@ deploy:
     - cleanup_logout() { rm -f "\${START_SCRIPT_TMP:-}"; ssh $SSH_OPTS "deploy@$DEPLOY_HOST" "DOCKER_CONFIG=/srv/apps/bot/.docker docker logout '$REGISTRY_HOST' > /dev/null 2>&1 || true" || true; }
     - printf '%s\\n' "$CI_JOB_TOKEN" | ssh $SSH_OPTS "deploy@$DEPLOY_HOST" "umask 077 && mkdir -p /srv/apps/bot/.docker && chmod 700 /srv/apps/bot/.docker && DOCKER_CONFIG=/srv/apps/bot/.docker docker login '$REGISTRY_HOST' -u '$CI_REGISTRY_USER' --password-stdin"
     - trap cleanup_logout EXIT
+    - ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'rm -f /srv/apps/bot/.start.switched /srv/apps/bot/app.env.previous'
     - printf 'IMAGE=%s\\nMODE=%s\\n' "$APP_IMAGE" deploy > .opscrew-rollback.target
     - ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'mkdir -p /srv/apps/bot'
     - scp -P 22 -i ~/.ssh/id_deploy -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=~/.ssh/known_hosts -o ServerAliveInterval=30 -o ServerAliveCountMax=10 -r 'opscrew/runtime/compose.yaml' "deploy@$DEPLOY_HOST:/srv/apps/bot/"
@@ -9075,7 +9096,7 @@ deploy:
         exec > .start.said.1 2> .start.said.2
       fi
       rm -f .start.said.1 .start.said.2
-      printf 'APP_IMAGE=%s\\n' "$APP_IMAGE" > .env && : > .start.switched && rm -rf .values.before
+      printf 'APP_IMAGE=%s\\n' "$APP_IMAGE" > .env && : > .start.switched && rm -rf .values.before && rm -f .names.before && { [ ! -f .encrypted-env-names ] || mv .encrypted-env-names .names.before; }
       docker compose up -d --no-deps --remove-orphans app
       id="$(docker compose ps -aq app | head -n 1)"
       if [ -z "$id" ]; then
@@ -9264,6 +9285,7 @@ deploy:
       restore_values() {
         if [ -n "$values" ]; then
           cp -p app.env.previous app.env
+          [ ! -f .start.switched ] || mv -n .names.before .encrypted-env-names 2> /dev/null || true
         fi
       }
       if [ ! -f .start.switched ]; then restore_values; if [ ! -f .env.previous ] && ! grep -qs "^APP_IMAGE=" .env; then echo no-previous; else echo unchanged; fi; exit 0; fi
@@ -9430,6 +9452,7 @@ rollback:
         exit 1
       fi
     - printf 'APP_IMAGE=%s\\nPREVIOUS_IMAGE=%s\\n' "$TARGET_IMAGE" "$RUNNING_IMAGE" > rollback.env
+    - ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'rm -f /srv/apps/bot/.start.switched /srv/apps/bot/app.env.previous'
     - printf 'IMAGE=%s\\nMODE=%s\\n' "$TARGET_IMAGE" rollback > .opscrew-rollback.target
     - ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'mkdir -p /srv/apps/bot'
     - scp -P 22 -i ~/.ssh/id_deploy -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=~/.ssh/known_hosts -o ServerAliveInterval=30 -o ServerAliveCountMax=10 -r 'opscrew/runtime/compose.yaml' "deploy@$DEPLOY_HOST:/srv/apps/bot/"
@@ -9539,7 +9562,7 @@ rollback:
         exec > .start.said.1 2> .start.said.2
       fi
       rm -f .start.said.1 .start.said.2
-      printf 'APP_IMAGE=%s\\n' "$APP_IMAGE" > .env && : > .start.switched && rm -rf .values.before
+      printf 'APP_IMAGE=%s\\n' "$APP_IMAGE" > .env && : > .start.switched && rm -rf .values.before && rm -f .names.before && { [ ! -f .encrypted-env-names ] || mv .encrypted-env-names .names.before; }
       docker compose up -d --no-deps --remove-orphans app
       id="$(docker compose ps -aq app | head -n 1)"
       if [ -z "$id" ]; then
@@ -9728,6 +9751,7 @@ rollback:
       restore_values() {
         if [ -n "$values" ]; then
           cp -p app.env.previous app.env
+          [ ! -f .start.switched ] || mv -n .names.before .encrypted-env-names 2> /dev/null || true
         fi
       }
       if [ ! -f .start.switched ]; then restore_values; if [ ! -f .env.previous ] && ! grep -qs "^APP_IMAGE=" .env; then echo no-previous; else echo unchanged; fi; exit 0; fi
@@ -10110,6 +10134,7 @@ deploy:
     - cleanup_logout() { rm -f "\${START_SCRIPT_TMP:-}"; ssh $SSH_OPTS "deploy@$DEPLOY_HOST" "DOCKER_CONFIG=/srv/apps/bot/.docker docker logout '$REGISTRY_HOST' > /dev/null 2>&1 || true" || true; }
     - printf '%s\\n' "$CI_JOB_TOKEN" | ssh $SSH_OPTS "deploy@$DEPLOY_HOST" "umask 077 && mkdir -p /srv/apps/bot/.docker && chmod 700 /srv/apps/bot/.docker && DOCKER_CONFIG=/srv/apps/bot/.docker docker login '$REGISTRY_HOST' -u '$CI_REGISTRY_USER' --password-stdin"
     - trap cleanup_logout EXIT
+    - ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'rm -f /srv/apps/bot/.start.switched /srv/apps/bot/app.env.previous'
     - printf 'IMAGE=%s\\nMODE=%s\\n' "$APP_IMAGE" deploy > .opscrew-rollback.target
     - ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'mkdir -p /srv/apps/bot'
     - scp -P 22 -i ~/.ssh/id_deploy -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=~/.ssh/known_hosts -o ServerAliveInterval=30 -o ServerAliveCountMax=10 -r 'opscrew/runtime/compose.yaml' "deploy@$DEPLOY_HOST:/srv/apps/bot/"
@@ -10219,7 +10244,7 @@ deploy:
         exec > .start.said.1 2> .start.said.2
       fi
       rm -f .start.said.1 .start.said.2
-      printf 'APP_IMAGE=%s\\n' "$APP_IMAGE" > .env && : > .start.switched && rm -rf .values.before
+      printf 'APP_IMAGE=%s\\n' "$APP_IMAGE" > .env && : > .start.switched && rm -rf .values.before && rm -f .names.before && { [ ! -f .encrypted-env-names ] || mv .encrypted-env-names .names.before; }
       docker compose up -d --no-deps --remove-orphans app
       id="$(docker compose ps -aq app | head -n 1)"
       if [ -z "$id" ]; then
@@ -10385,6 +10410,7 @@ deploy:
       restore_values() {
         if [ -n "$values" ]; then
           cp -p app.env.previous app.env
+          [ ! -f .start.switched ] || mv -n .names.before .encrypted-env-names 2> /dev/null || true
         fi
       }
       if [ ! -f .start.switched ]; then restore_values; if [ ! -f .env.previous ] && ! grep -qs "^APP_IMAGE=" .env; then echo no-previous; else echo unchanged; fi; exit 0; fi
@@ -10530,6 +10556,7 @@ rollback:
         exit 1
       fi
     - printf 'APP_IMAGE=%s\\nPREVIOUS_IMAGE=%s\\n' "$TARGET_IMAGE" "$RUNNING_IMAGE" > rollback.env
+    - ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'rm -f /srv/apps/bot/.start.switched /srv/apps/bot/app.env.previous'
     - printf 'IMAGE=%s\\nMODE=%s\\n' "$TARGET_IMAGE" rollback > .opscrew-rollback.target
     - ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'mkdir -p /srv/apps/bot'
     - scp -P 22 -i ~/.ssh/id_deploy -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=~/.ssh/known_hosts -o ServerAliveInterval=30 -o ServerAliveCountMax=10 -r 'opscrew/runtime/compose.yaml' "deploy@$DEPLOY_HOST:/srv/apps/bot/"
@@ -10639,7 +10666,7 @@ rollback:
         exec > .start.said.1 2> .start.said.2
       fi
       rm -f .start.said.1 .start.said.2
-      printf 'APP_IMAGE=%s\\n' "$APP_IMAGE" > .env && : > .start.switched && rm -rf .values.before
+      printf 'APP_IMAGE=%s\\n' "$APP_IMAGE" > .env && : > .start.switched && rm -rf .values.before && rm -f .names.before && { [ ! -f .encrypted-env-names ] || mv .encrypted-env-names .names.before; }
       docker compose up -d --no-deps --remove-orphans app
       id="$(docker compose ps -aq app | head -n 1)"
       if [ -z "$id" ]; then
@@ -10805,6 +10832,7 @@ rollback:
       restore_values() {
         if [ -n "$values" ]; then
           cp -p app.env.previous app.env
+          [ ! -f .start.switched ] || mv -n .names.before .encrypted-env-names 2> /dev/null || true
         fi
       }
       if [ ! -f .start.switched ]; then restore_values; if [ ! -f .env.previous ] && ! grep -qs "^APP_IMAGE=" .env; then echo no-previous; else echo unchanged; fi; exit 0; fi
@@ -11297,6 +11325,7 @@ if [ -f app.env.previous ] && ! cmp -s app.env app.env.previous; then values=1; 
 restore_values() {
   if [ -n "$values" ]; then
     cp -p app.env.previous app.env
+    [ ! -f .start.switched ] || mv -n .names.before .encrypted-env-names 2> /dev/null || true
   fi
 }
 if [ ! -f .start.switched ]; then restore_values; if [ ! -f .env.previous ] && ! grep -qs "^APP_IMAGE=" .env; then echo no-previous; else echo unchanged; fi; exit 0; fi
@@ -11463,7 +11492,7 @@ elif mkfifo -m 600 .start.said.1 .start.said.2 2> /dev/null; then
   exec > .start.said.1 2> .start.said.2
 fi
 rm -f .start.said.1 .start.said.2
-printf 'APP_IMAGE=%s\\n' "$APP_IMAGE" > .env && : > .start.switched && rm -rf .values.before
+printf 'APP_IMAGE=%s\\n' "$APP_IMAGE" > .env && : > .start.switched && rm -rf .values.before && rm -f .names.before && { [ ! -f .encrypted-env-names ] || mv .encrypted-env-names .names.before; }
 docker compose up -d --no-deps --remove-orphans app
 id="$(docker compose ps -aq app | head -n 1)"
 if [ -z "$id" ]; then
@@ -11607,6 +11636,7 @@ if [ -f app.env.previous ] && ! cmp -s app.env app.env.previous; then values=1; 
 restore_values() {
   if [ -n "$values" ]; then
     cp -p app.env.previous app.env
+    [ ! -f .start.switched ] || mv -n .names.before .encrypted-env-names 2> /dev/null || true
   fi
 }
 if [ ! -f .start.switched ]; then restore_values; if [ ! -f .env.previous ] && ! grep -qs "^APP_IMAGE=" .env; then echo no-previous; else echo unchanged; fi; exit 0; fi
@@ -11752,7 +11782,7 @@ elif mkfifo -m 600 .start.said.1 .start.said.2 2> /dev/null; then
   exec > .start.said.1 2> .start.said.2
 fi
 rm -f .start.said.1 .start.said.2
-printf 'APP_IMAGE=%s\\n' "$APP_IMAGE" > .env && : > .start.switched && rm -rf .values.before
+printf 'APP_IMAGE=%s\\n' "$APP_IMAGE" > .env && : > .start.switched && rm -rf .values.before && rm -f .names.before && { [ ! -f .encrypted-env-names ] || mv .encrypted-env-names .names.before; }
 docker compose up -d --no-deps --remove-orphans app
 id="$(docker compose ps -aq app | head -n 1)"
 if [ -z "$id" ]; then

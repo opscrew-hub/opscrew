@@ -32,6 +32,7 @@ import {
   type VpnConnection,
   type VpnGrantResult,
 } from "../vpn/grants";
+import { removeLoginFile } from "../vpn/login-file";
 import { networkServer, requireServers, type VpnServices } from "../vpn/servers";
 import { assertValuesCurrent, recordRotation } from "./record";
 import { type RotateServicesOptions, rotateDeviceLogin } from "./server";
@@ -163,7 +164,9 @@ export async function rotateGrant(
   let password: string | undefined;
   let hash: string;
   let copy: RefreshRecoveryResult;
+  // A login file (`vpn grant --login-file`) holds the old password: it goes before the change.
   if (declared(service)) {
+    await removeLoginFile(deps, device, service.name, flags);
     ({ password, hash, copy } = await rotateDeviceLogin(
       deps,
       plan,
@@ -179,6 +182,7 @@ export async function rotateGrant(
       );
     }
     await assertValuesCurrent(deps);
+    await removeLoginFile(deps, device, service.name, flags);
     ({ password, hash } = await newPasswordByHostPlan(
       deps,
       plan,
