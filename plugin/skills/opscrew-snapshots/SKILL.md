@@ -44,6 +44,9 @@ The user runs `npx opscrew snapshot` (add `--env <name>`, and `--app <key>` for 
 - It needs 1 GiB and 10% of the disk free, and it is refused while a deploy or a move runs: pass on
   what the refusal says to do.
 - Uploads in object storage (the app's buckets) are never in a snapshot.
+- On the user's own Docker Swarm, SQLite's folder and the kept folder (`storage.files`) without a
+  `snapshot` stop the app for their copy too. In a Swarm in Portainer, `npx opscrew snapshot` is
+  refused, and the schedule copies databases and caches but no folder of the app.
 
 ## Putting one back
 
@@ -58,6 +61,9 @@ terminal. The options below are terminal-only.
   never `--yes`). Never type it for them.
 - Requests are held and the app stops while the data goes back; then the app starts again. The
   version that runs never changes. A copy is taken just before, and put back if the restore fails.
+- On the user's own Docker Swarm, that copy is a snapshot of its own, whose id the result names; when
+  it can't be put back either, the app stays stopped until a restore finishes. A Swarm in Portainer
+  has no restore: its guide page says how to load a dump by hand.
 - `--only <service>` restores one service.
 - A snapshot taken while another version ran is refused: the way back to that version with its
   data is `npx opscrew rollback --to <that version> --database snapshot`.
@@ -96,7 +102,9 @@ stays and costs money until `npx opscrew restore --drill --remove`.
 ## Deleting one
 
 `npx opscrew snapshot delete <id>` removes it for good after the user types its id, with its
-encrypted copy off the server. A whole-server snapshot is deleted at its provider. On AWS, Azure and
+encrypted copy off the server. On a Docker Swarm it doesn't work yet, nor do `snapshot list` and `opscrew_snapshots`: the
+user deletes the folder `/srv/apps/<app>/.snapshots/<id>` on the data node; the schedule deletes only
+its own. A whole-server snapshot is deleted at its provider. On AWS, Azure and
 Google Cloud only the ones taken by hand can be deleted, and none of a MySQL database on Azure.
 
 ## A snapshot of the whole server
@@ -154,6 +162,9 @@ the services copied while they run are scheduled. There is no schedule on this c
 deleted.
 
 ## An encrypted copy off the server
+
+On a Docker Swarm there is none yet, and these commands are refused: the user copies the snapshots off
+the data node with a tool of their own.
 
 A snapshot stays on the machine that holds the data, so it is lost with that machine. The real
 backup is the copy off it, with `--days <n>` to keep each copy other than 90 days:

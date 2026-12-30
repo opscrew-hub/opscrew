@@ -865,9 +865,9 @@ No new credential reaches GitHub Actions for this.
   `npx opscrew restore --drill`, and scheduled snapshots & ADR 0034 restore drills
   (`snapshots.schedule` / `snapshots.drills.schedule` installed as systemd timers on the data node)
   are supported. Online databases and caches dump inside their running container on the data node;
-  stop-only volumes acquire `.swarm.lock` and `.snapshots/.held`, record replica counts in
-  `.snapshots/.swarm-scale`, scale affected services to `0` (never `docker stop`), archive/restore
-  with `--network none`, and scale back.
+  for a volume that needs its services stopped, OpsCrew records their replica counts in
+  `.snapshots/.swarm-scale`, scales them to `0` (never `docker stop`), archives or restores with
+  `--network none`, and scales them back.
   - **What stops for a folder of the app** is what mounts it, as on a single server: the app, its
     workers and its cron, then each [companion](companions.md) that uses it. A restore always stops
     them. A snapshot does for SQLite, for a folder with
@@ -875,13 +875,34 @@ No new credential reaches GitHub Actions for this.
     a `snapshot`; one with `live` is copied while everything runs, and `none` is left out.
   - A companion that writes to a `stopped` folder gets 120 seconds to stop (Swarm's own limit is 10).
     The next `npx opscrew provision` sets that, which restarts it once.
-  - If the server restarts during such a copy, the services stay at `0` until the next snapshot, by
-    hand or on the schedule, starts them.
+  - **A copy that is cut off,** because the connection is lost or the server restarts, leaves the
+    services at `0`: Swarm keeps them there. The next snapshot, by hand or on the schedule, starts
+    them first, whatever it copies itself.
+  - **One at a time.** Each snapshot or restore holds the app (`.snapshots/.held`) from its start to
+    its end, so a deploy, a rotation, the autoscaler and another snapshot wait or stop. A run by hand
+    that hasn't been heard of for 2 minutes gives way to the next one; a scheduled one that was
+    killed does at once. While a deploy's release command runs, no snapshot or restore starts.
+  - **Nothing else may use the folder.** When a container still mounts it after those services
+    stopped, such as a service the plan no longer has or a container you started yourself, OpsCrew
+    names it, copies nothing and starts everything again.
+  - **Only when it fits:** when less than 1 GiB or 10% of the disk would stay free beside a copy of
+    the folders, OpsCrew stops nothing and takes no snapshot.
+  - **A restore copies the data as it is now first,** into a snapshot of its own that it names, with
+    everything that uses the data stopped, and puts that copy back when the restore fails. When that
+    fails too, or the restore is cut off, the app stays stopped, so it never starts on half-restored
+    data: `npx opscrew restore <id>` with the named snapshot, or any other, finishes it. OpsCrew makes
+    no copy of data an earlier restore left half changed.
+  - **The schedule deletes only its own snapshots** (`snapshots.schedule.keep`). Those taken by hand,
+    a restore's copies included, stay until you delete their folders on the data node,
+    `/srv/apps/<app>/.snapshots/<id>`: `npx opscrew snapshot list` and `delete` don't reach a Swarm
+    yet, and `npx opscrew status` shows only the last one.
 - **In your Portainer:** scheduled online database/cache snapshots and scheduled ADR 0034 restore
   drills (`snapshots.schedule` / `snapshots.drills.schedule`) are supported via a separate static
   stack (`opscrew-<app>-snapshots`) pinned to the data node with no Docker socket and no Portainer
-  API token. Schedules that require stopping a service (SQLite, `storage.files`,
-  `snapshots.schedule.stop`, `deploy.snapshotStop`, or `storage.volumes[].snapshot: "stopped"`) and
+  API token. They copy databases and caches, and **no folder of the app**: one with
+  `snapshot: live` (`storage.files` or `storage.volumes`) is not in them, so back it up yourself;
+  `npx opscrew design` names it. Schedules that require stopping a service (SQLite, `storage.files`
+  without a `snapshot`, `snapshots.schedule.stop`, or `deploy.snapshotStop`) and
   manual `opscrew snapshot`, `opscrew restore`, and `opscrew restore --drill` commands are refused
   on a Portainer Swarm because Portainer's Docker proxy cannot pin one-off containers to the data
   node, join the non-`attachable` `internal` overlay network, or lock out webhook deploys while

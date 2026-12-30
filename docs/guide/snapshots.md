@@ -135,7 +135,8 @@ by hand, before a release and on the schedule.
   folder out of one snapshot, and stops nothing for it.
 - **On [your own Docker Swarm](docker-swarm.md#backups)** the same services stop, scaled to 0 and
   back. A deploy takes no snapshot there. SQLite's folder, and the kept folder without a `snapshot`,
-  stop the app too; `snapshot: live` copies the kept folder while the app runs.
+  stop the app too; `snapshot: live` copies the kept folder while the app runs. When the server
+  restarts or the connection is lost during the copy, the next snapshot starts them, not Docker.
 - **Not in your [Portainer](portainer-target.md):** OpsCrew can't stop containers for a scheduled
   copy there, with or without a Swarm, so the plan refuses `stopped`. Use one of OpsCrew's own
   databases, or `none` and a backup of your own.
