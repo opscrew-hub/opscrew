@@ -511,9 +511,7 @@ function podsJob(
   const oidc = isOidcClusterKind(clusterKind);
   const environment = githubEnvironment(plan);
   const goesOn = (steps: readonly string[]) =>
-    steps.flatMap((line) =>
-      line.startsWith("- ") ? [line, "  continue-on-error: true"] : [line],
-    );
+    steps.flatMap((line) => (line.startsWith("- ") ? [line, "  continue-on-error: true"] : [line]));
   const read = [
     `--namespace ${shellQuote(namespace)}`,
     `--app ${shellQuote(plan.app.name)}`,
@@ -524,9 +522,7 @@ function podsJob(
     id: `pods-${plan.app.name}`,
     name: `Check the pods of ${key}`,
     guard,
-    ...(oidc
-      ? { permissions: ["contents: read", "issues: write", "id-token: write"] }
-      : {}),
+    ...(oidc ? { permissions: ["contents: read", "issues: write", "id-token: write"] } : {}),
     ...(environment === undefined ? {} : { environment: { name: environment, deployment: false } }),
     // The clouds' own command-line programs, which mint the token, are on the full image.
     runsOn: slimPodsJob(plan) ? CHECK_RUNNER : "ubuntu-latest",

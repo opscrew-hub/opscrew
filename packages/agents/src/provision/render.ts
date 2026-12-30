@@ -35,12 +35,12 @@ import {
   gameServerAgentOf,
   ghcrImageFor,
   isCloudTarget,
+  isKubernetesTarget,
   isServerlessProvider,
   onGitHub,
   otherAppDirs,
   type Requirements,
   readArtifact,
-  isKubernetesTarget,
 } from "@opscrew/plan-schema";
 import { z } from "zod";
 import { renderedCheckKeyLine } from "../check/provision";

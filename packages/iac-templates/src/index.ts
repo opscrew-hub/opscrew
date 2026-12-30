@@ -325,12 +325,12 @@ export {
 } from "./workflow/git-hosts";
 export { dockerIgnoreRules } from "./workflow/ignore";
 export {
+  isOidcClusterKind,
   K8S_CI_FIELD_MANAGER,
   K8S_CLI_PACKAGE_SPEC,
   K8S_CLI_VERSION,
   K8S_DEPLOY_SECRETS,
   K8S_OIDC_TOKEN,
-  isOidcClusterKind,
   K8S_OIDC_VARS,
   kubernetesDeploySecretsFor,
   opscrewCliPackageSpec,

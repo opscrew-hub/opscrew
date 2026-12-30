@@ -9,10 +9,10 @@ import {
   type DeployPlan,
   isCloudTarget,
   isHostingTarget,
+  isKubernetesTarget,
   isManagedCloudTarget,
   onGitHub,
   readArtifact,
-  isKubernetesTarget,
 } from "@opscrew/plan-schema";
 import type { PhaseDeps } from "../context";
 import { commandFlags } from "../environments/choice";

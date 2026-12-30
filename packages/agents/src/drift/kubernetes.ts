@@ -5,7 +5,11 @@ import { injectSecretHashAnnotation, kubernetesTarget } from "@opscrew/iac-templ
 import type { DeployPlan } from "@opscrew/plan-schema";
 import type { PhaseDeps } from "../context";
 import { resolveK8sClient } from "../provision/kubernetes-client";
-import { dockerfileUid, liveSecretHash, renderAppManifests } from "../provision/kubernetes-manifests";
+import {
+  dockerfileUid,
+  liveSecretHash,
+  renderAppManifests,
+} from "../provision/kubernetes-manifests";
 import type { DriftOptions, DriftReport, KubernetesDrift } from "./types";
 
 /**

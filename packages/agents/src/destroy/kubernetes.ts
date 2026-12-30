@@ -258,7 +258,7 @@ export async function destroyKubernetes(
         expectedConfirmPhrase: appName,
         ...(services.kubernetes?.wait !== undefined && { wait: services.kubernetes.wait }),
       });
-      deleted = applied.pruned;
+      deleted = [...applied.pruned];
       await deps.audit.append({
         kind: "provider-call",
         actor: "opscrew",

@@ -17,6 +17,9 @@ import {
   deploySecretName,
   homeMode,
   isOwnSwarmPlan,
+  k8sManifestDir,
+  kubernetesCloudflare,
+  kubernetesTarget,
   OUTSIDE_CHECK_WORKFLOW_FILE,
   PIPELINES,
   pagesVerificationRootDir,
@@ -29,19 +32,16 @@ import {
   renderWranglerConfig,
   runnerLabel,
   runtimeDir,
-  k8sManifestDir,
-  kubernetesCloudflare,
-  kubernetesTarget,
 } from "@opscrew/iac-templates";
 import {
   type DeployPlan,
   isCloudHostTarget,
   isHostingTarget,
+  isKubernetesTarget,
   isManagedCloudTarget,
   isServerlessProvider,
   type ManagedCloudProvider,
   onGitHub,
-  isKubernetesTarget,
 } from "@opscrew/plan-schema";
 import { cloudProvider } from "@opscrew/providers";
 import {

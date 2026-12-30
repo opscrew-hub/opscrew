@@ -83,8 +83,10 @@ describe("the provider question", () => {
   });
 
   it("never offers it to a mail server", () => {
-    const provider = buildQuestions(makeFacts(), undefined, [], { noWeb: true, mailServer: true })
-      .find((question) => question.id === "provider");
+    const provider = buildQuestions(makeFacts(), undefined, [], {
+      noWeb: true,
+      mailServer: true,
+    }).find((question) => question.id === "provider");
     expect(provider?.options?.map((option) => option.value)).not.toContain("kubernetes");
   });
 });

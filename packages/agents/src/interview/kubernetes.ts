@@ -429,8 +429,7 @@ export async function kubernetesQuestionContext(
   options: Omit<KubernetesInterviewOptions, "askKubernetes"> = {},
 ): Promise<KubernetesQuestionContext> {
   const recorded = await readKubernetesConnection(deps.paths);
-  const previous =
-    recorded === undefined ? options.previous : await withPlanEdits(deps, recorded);
+  const previous = recorded === undefined ? options.previous : await withPlanEdits(deps, recorded);
   const set = (name: string) => !isBlank(deps.env[name]);
   const missingVariables = LOGIN_VARIABLES.filter((name) => !set(name));
   const fromEnvironment = missingVariables.length < LOGIN_VARIABLES.length;

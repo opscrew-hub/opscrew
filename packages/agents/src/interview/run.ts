@@ -917,9 +917,13 @@ export async function runInterview(
     let kubernetes: KubernetesAnswers | undefined;
     if (requirements.provider === "kubernetes") {
       if (mail !== undefined) {
-        throw new OpsCrewError("INVALID_INPUT", `A mail server can't run there: ${MAIL_SERVER_ALONE}.`, {
-          hint: "Choose a cloud server or a server you already have in `opscrew interview`.",
-        });
+        throw new OpsCrewError(
+          "INVALID_INPUT",
+          `A mail server can't run there: ${MAIL_SERVER_ALONE}.`,
+          {
+            hint: "Choose a cloud server or a server you already have in `opscrew interview`.",
+          },
+        );
       }
       kubernetes = await kubernetesAnswers(deps, kubernetesSplit, {
         ...(noWeb ? { noWeb: true } : {}),

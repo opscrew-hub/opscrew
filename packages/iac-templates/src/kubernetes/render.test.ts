@@ -691,7 +691,10 @@ describe("Kubernetes manifest renderer (T11107)", () => {
   });
 
   it("knows how many pods each Deployment runs, the tunnel's and the autoscaler's too", () => {
-    const processes = { workers: [{ name: "mail", command: "node mail.js", source: "user", count: 3 }], cron: [] };
+    const processes = {
+      workers: [{ name: "mail", command: "node mail.js", source: "user", count: 3 }],
+      cron: [],
+    };
     const target = { ...k8sPlan().target, tunnel: "cloudflare" };
     const plan = k8sPlan({ target, processes, app: { ...k8sPlan().app, replicas: 2 } });
     const deployed = renderKubernetesManifests(plan, testContext(), { image: IMAGE })
@@ -701,9 +704,9 @@ describe("Kubernetes manifest renderer (T11107)", () => {
         replicas: (spec as { replicas: number }).replicas,
       }));
     expect(deployed.map(({ replicas }) => replicas)).toEqual([2, 2, 3]);
-    expect(
-      [...k8sDeploymentReplicas(plan)].sort((a, b) => a.name.localeCompare(b.name)),
-    ).toEqual([...deployed].sort((a, b) => a.name.localeCompare(b.name)));
+    expect([...k8sDeploymentReplicas(plan)].sort((a, b) => a.name.localeCompare(b.name))).toEqual(
+      [...deployed].sort((a, b) => a.name.localeCompare(b.name)),
+    );
     const scaled = k8sPlan({
       target: { ...target, hpa: { minReplicas: 2, maxReplicas: 5, targetCpuPercent: 70 } },
       app: { ...k8sPlan().app, memoryMb: 512 },

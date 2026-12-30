@@ -294,9 +294,9 @@ describe("KubernetesTargetSchema and DeployPlanSchema Kubernetes rules (FR-11101
     );
     const hpa = { minReplicas: 1, maxReplicas: 3, targetCpuPercent: 70 };
     expect(await refusedAt({ target: { ...target, hpa } })).toContain("target.hpa");
-    expect(
-      await refusedAt({ app: { ...noPortApp, healthCheck: { kind: "linuxgsm" } } }),
-    ).toContain("app.healthCheck.kind");
+    expect(await refusedAt({ app: { ...noPortApp, healthCheck: { kind: "linuxgsm" } } })).toContain(
+      "app.healthCheck.kind",
+    );
     expect(await refusedAt({ deploy: { ...base.deploy, strategy: "rolling" } })).toContain(
       "deploy.strategy",
     );

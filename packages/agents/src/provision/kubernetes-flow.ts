@@ -5,6 +5,7 @@
  * the first one too.
  */
 import type { GitClient } from "@opscrew/connector-github";
+import { OpsCrewError } from "@opscrew/core";
 import { gitPlatformByCicdProvider } from "@opscrew/git-platforms";
 import {
   k8sAppSecretName,
@@ -13,7 +14,6 @@ import {
   requireKubernetesSupport,
 } from "@opscrew/iac-templates";
 import { type DeployPlan, onGitHub, type Requirements } from "@opscrew/plan-schema";
-import { OpsCrewError } from "@opscrew/core";
 import { deploySetupCheck, provisionCheck, resumeCheck } from "../check/provision";
 import type { UptimeStep } from "../check/uptime";
 import type { PhaseDeps } from "../context";
@@ -33,7 +33,7 @@ import {
   setPlatformDeploySecrets,
   setupGitPlatform,
 } from "./git-platform";
-import { appSetUp, requireKnownValues, requireNewestValues } from "./known-values";
+import { appSetUp, onlyPlans, requireKnownValues, requireNewestValues } from "./known-values";
 import { type KubernetesOutcome, provisionKubernetes } from "./kubernetes";
 import {
   type ResolvedK8sClient,
@@ -53,12 +53,16 @@ import {
 import { type WorkflowLogin, workflowLogin } from "./kubernetes-login";
 import { dockerfileUid } from "./kubernetes-manifests";
 import { pullSecret } from "./kubernetes-registry";
-import { onlyPlans } from "./plan-only";
 import { follows } from "./plan-steps";
 import { platformEnvironmentName } from "./platform-environment";
 import { workflowPushPaths } from "./push-paths";
 import { deploymentFiles, deploymentRenderContext } from "./render";
-import { buildAppEnvironment, placeDeploySecrets, portainerDeploySecrets, setDeploySecrets } from "./secrets";
+import {
+  buildAppEnvironment,
+  placeDeploySecrets,
+  portainerDeploySecrets,
+  setDeploySecrets,
+} from "./secrets";
 import {
   deployBranchFor,
   deploymentRecord,

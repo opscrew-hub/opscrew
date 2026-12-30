@@ -10,20 +10,20 @@ import type { CredentialRequirement, VpsProviderId } from "@opscrew/contracts";
 import { OpsCrewError } from "@opscrew/core";
 import {
   addressUpdaterName,
+  kubernetesCloudflare,
   managesPortainerRecords,
   portainerHostname,
   portainerWebhookHostname,
   tunnelMode,
   usesTunnel,
-  kubernetesCloudflare,
 } from "@opscrew/iac-templates";
 import {
   cloudflareAccessAdminPortsOf,
   type DeployPlan,
   hasPublicAdminPorts,
+  isKubernetesTarget,
   publicAdminPortsOf,
   snapshotOffsiteOf,
-  isKubernetesTarget,
 } from "@opscrew/plan-schema";
 import type { PhaseDeps } from "../context";
 import { cloudflareTokenHint } from "../domain/common";

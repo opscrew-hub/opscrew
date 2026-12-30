@@ -49,6 +49,7 @@ import {
   EnvironmentSchema,
   environmentsOf,
   isHostingTarget,
+  isKubernetesTarget,
   isServerlessProvider,
   linuxGsmRconToken,
   poolServers,
@@ -56,7 +57,6 @@ import {
   postgresLogins,
   postgresPooler,
   snapshotOffsiteOf,
-  isKubernetesTarget,
 } from "@opscrew/plan-schema";
 import { z } from "zod";
 import { environmentText } from "../apps/names";

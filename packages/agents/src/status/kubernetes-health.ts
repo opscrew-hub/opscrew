@@ -17,9 +17,7 @@ export interface KubernetesHealth {
 }
 
 /** True when a workload still names the image an app has before its first deploy. */
-export function awaitsFirstImage(
-  snapshot: Pick<NamespaceStatusSnapshot, "deployments">,
-): boolean {
+export function awaitsFirstImage(snapshot: Pick<NamespaceStatusSnapshot, "deployments">): boolean {
   return snapshot.deployments.some(({ containerImages }) =>
     Object.values(containerImages).some(isPlaceholderImageDigest),
   );

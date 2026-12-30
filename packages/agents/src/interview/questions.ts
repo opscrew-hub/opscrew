@@ -5,12 +5,12 @@ import {
   isServerlessProvider,
   MAIL_SERVER_ALONE,
   onOneServer,
-  runsWithoutWeb,
   type ProjectFacts,
   type Question,
   type QuestionId,
   QuestionSchema,
   type Requirements,
+  runsWithoutWeb,
   type ServerlessProvider,
   type ServiceKind,
 } from "@opscrew/plan-schema";
@@ -144,8 +144,7 @@ export function defaultProvider(
   const before = previous?.provider;
   const offered =
     context.noWeb === true
-      ? before !== undefined &&
-        (context.mailServer === true ? onOneServer : runsWithoutWeb)(before)
+      ? before !== undefined && (context.mailServer === true ? onOneServer : runsWithoutWeb)(before)
       : isServerlessProvider(before)
         ? (context.serverless ?? []).includes(before)
         : before !== "hosting" || context.hosting === true;

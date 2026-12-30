@@ -34,7 +34,6 @@ import { buildReads } from "./build";
 import { deployJobName } from "./deploy-job";
 import { imageScanLines, SCAN_FROM_DOCKER } from "./image-scan";
 import { afterDeployJobs, deployJob, jobsBeforeDeploy } from "./jobs";
-import { inFolder, pushPaths } from "./paths";
 import {
   githubAuthSteps,
   githubClusterEnv,
@@ -43,6 +42,7 @@ import {
   K8S_OIDC_VARS,
   opscrewCliPackageSpec,
 } from "./kubernetes-login";
+import { inFolder, pushPaths } from "./paths";
 import { dockerBuildLines, GUARD_FUNCTIONS, labelLines } from "./pipeline-shell";
 import {
   CHECK_IMAGE,

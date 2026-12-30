@@ -97,13 +97,13 @@ import {
   type OwnDeployTarget,
   onGitHub,
   onOneServer,
-  runsWithoutWeb,
   type PlanService,
   type PortainerDeployTarget,
   type ProjectFacts,
   type Requirements,
   readArtifact,
   readOptionalArtifact,
+  runsWithoutWeb,
   type ServerlessProvider,
   webProcessOf,
   workflowPathFor,
@@ -1698,14 +1698,7 @@ async function priceOptions(
     return priceHosting(deps, inputs, warnings, designed, previous);
   }
   if (requirements.provider === "kubernetes") {
-    return priceKubernetes(
-      deps,
-      inputs,
-      warnings,
-      designed,
-      basis.kubernetes,
-      noWeb !== undefined,
-    );
+    return priceKubernetes(deps, inputs, warnings, designed, basis.kubernetes, noWeb !== undefined);
   }
   // The server's proxy carries over from the earlier plan (`keepPlanSettings`); a server-less
   // plan or a hosting account had none.
@@ -3622,9 +3615,7 @@ async function design(
     const { file, disclosures } = await writeKubernetesBootstrapRbac(deps, plan);
     const steps = [
       KUBERNETES_IMAGE_NOTE,
-      ...(noWeb === undefined
-        ? [kubernetesDnsNote(kubernetes.target, requirements)]
-        : []),
+      ...(noWeb === undefined ? [kubernetesDnsNote(kubernetes.target, requirements)] : []),
       `Wrote ${file.path}, which creates the login OpsCrew deploys with. Apply it once with your administrator login, \`kubectl apply -f ${file.path}\`, unless you already did.`,
     ].map(say);
     for (const line of steps) reporter.info(line);

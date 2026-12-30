@@ -21,7 +21,13 @@ import { readArtifact, writeArtifact } from "@opscrew/plan-schema";
 import { afterEach, describe, expect, it } from "vitest";
 import { parseAllDocuments, parse as parseYaml } from "yaml";
 import { withServices } from "../deps";
-import { git, projectContext, run, type TempProject, tempProject } from "../ui/__fixtures__/harness";
+import {
+  git,
+  projectContext,
+  run,
+  type TempProject,
+  tempProject,
+} from "../ui/__fixtures__/harness";
 
 const TEST_VALUE_KEY = new Uint8Array(32).fill(0x55);
 
@@ -111,7 +117,10 @@ describe("Kubernetes CLI commands (T11112)", () => {
 
     // 1. provision --plan-only --yes writes opscrew/k8s/*.yaml and prints the k8s plan hash without applying
     const planCtx = makeCtx(temp, env, cluster, { image: TEST_K8S_IMAGE_PREV });
-    expect(await run(planCtx, "provision", "--plan-only", "--public-image", "--yes"), planCtx.errors).toBe(0);
+    expect(
+      await run(planCtx, "provision", "--plan-only", "--public-image", "--yes"),
+      planCtx.errors,
+    ).toBe(0);
     const hashMatch = planCtx.output.match(/--approve ([0-9a-f]{64})/);
     expect(hashMatch?.[1], planCtx.output).toMatch(/^[0-9a-f]{64}$/);
     expect(cluster.get("apps/v1", "Deployment", "shop-web")).toBeUndefined();
@@ -388,10 +397,16 @@ describe("Kubernetes CLI commands (T11112)", () => {
 
     // Seed cluster via provision so Deployment + opscrew/k8s/release-job.yaml exist.
     const planCtx = makeCtx(project, env, cluster, { image: TEST_K8S_IMAGE_PREV });
-    expect(await run(planCtx, "provision", "--plan-only", "--public-image", "--yes"), planCtx.errors).toBe(0);
+    expect(
+      await run(planCtx, "provision", "--plan-only", "--public-image", "--yes"),
+      planCtx.errors,
+    ).toBe(0);
     const hash = planCtx.output.match(/--approve ([0-9a-f]{64})/)?.[1] ?? "";
     const applyCtx = makeCtx(project, env, cluster, { image: TEST_K8S_IMAGE_PREV });
-    expect(await run(applyCtx, "provision", "--approve", hash, "--public-image", "--yes"), applyCtx.errors).toBe(0);
+    expect(
+      await run(applyCtx, "provision", "--approve", hash, "--public-image", "--yes"),
+      applyCtx.errors,
+    ).toBe(0);
 
     // 1. Render real GitHub Actions workflow & verify pinned CLI spec.
     const gha = renderKubernetesWorkflow(plan, {});

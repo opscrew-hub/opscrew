@@ -38,6 +38,7 @@ import {
   renderInfra,
   renderStorage,
   renderWorkflowFiles,
+  requireKubernetesSupport,
   rootMainFile,
   thirdPartyEdgeId,
   tunnelMode,
@@ -46,7 +47,6 @@ import {
   usesTunnel,
   webPortsOpenTo,
   withServerImports,
-  requireKubernetesSupport,
 } from "@opscrew/iac-templates";
 import {
   APP_SERVER,

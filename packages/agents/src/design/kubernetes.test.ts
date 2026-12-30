@@ -241,7 +241,10 @@ describe("a design for the user's Kubernetes cluster", () => {
       target: { ...plan.target, ingressClassName: "nginx", tlsSecretName: "shop-tls" },
     }));
     const context = await kubernetesQuestionContext(deps);
-    expect(context.previous).toMatchObject({ ingressClassName: "nginx", tlsSecretName: "shop-tls" });
+    expect(context.previous).toMatchObject({
+      ingressClassName: "nginx",
+      tlsSecretName: "shop-tls",
+    });
     // An answer newer than the plan is the one that counts.
     await writeArtifact("requirements", deps.paths.files.requirements, {
       ...answers(),
