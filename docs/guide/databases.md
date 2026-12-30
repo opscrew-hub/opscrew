@@ -438,9 +438,9 @@ was, so restore it again once the service runs an image that has that extension.
 
 ### Add vector to an existing database
 
-OpsCrew can move a populated PostgreSQL 17 database from its pinned Alpine image to the pinned
-Debian pgvector image on a single cloud server or your own Linux server. The database must use
-[separate logins](#two-logins), the standard data directory and locale, and the generated GitHub
+OpsCrew can move a populated PostgreSQL 17 database from its pinned Alpine image, this
+release's or an earlier one's, to the pinned Debian pgvector image on a single cloud server or your own
+Linux server. The database must use [separate logins](#two-logins), the standard data directory and locale, and the generated GitHub
 Actions deployment. The upgrade adds `vector` and can keep or add supported `contrib` extensions.
 Provision explains any unsupported catalog objects, replication, additional databases, poolers or
 other conditions it finds. Keeping the existing database is always an option.
