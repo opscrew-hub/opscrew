@@ -4,9 +4,10 @@
  * Portainer's API. Everything asks the gate as GitHub does, through the gate's Caddy, which is where
  * the Cloudflare Tunnel's connector sends it; only Cloudflare and GitHub are played.
  *
- * The gate gets nothing it doesn't need and refuses what isn't its; a preview starts from a private
- * image and is served; the bounds hold, a second stack and one with a preview's name stay as they
- * are; idle previews go on their own; and `opscrew destroy` leaves nothing of it.
+ * It is refused beside another stack. It gets nothing it doesn't need and refuses what isn't its; a
+ * preview starts from a private image and is served; the bounds hold; a stack the user adds later and
+ * one with a preview's name stay as they are; idle previews go on their own; and `opscrew destroy`
+ * leaves nothing of it.
  *
  * Gated: OPSCREW_DOCKER_TESTS=1 with a running Docker daemon that runs privileged containers.
  */
@@ -28,6 +29,7 @@ import { REGISTRY_TOKEN_VAR } from "../provision/portainer";
 import { rotatePreviewToken } from "../rotate/previews";
 import { gatePreviewTestPlan, PREVIEW_ZONE } from "../testing";
 import {
+  failure,
   GATE,
   type GateWorld,
   gateToken,
@@ -177,7 +179,7 @@ describe.skipIf(SKIP !== undefined)("the preview gate in a real Portainer", () =
   let w: GateWorld;
   let plan: DeployPlan;
   let token = "";
-  /** What the user's other stack ran before the gate came. */
+  /** What a stack of the user's own runs, which came after the gate. */
   let otherTasks = "";
   let v1 = "";
 
@@ -231,6 +233,18 @@ describe.skipIf(SKIP !== undefined)("the preview gate in a real Portainer", () =
     lines(nodes.query(stackOf(pr), "select kind, version, login from starts order by at"));
   const tasksOf = (stack: string) =>
     nodes.onManager("stack", "ps", "--no-trunc", "--format", "{{.ID}} {{.CurrentState}}", stack);
+  /** How the preview `pr` stands, for a failure's message. */
+  const about = (pr: number, answer: string) => {
+    const said = [answer];
+    for (const look of [() => tasksOf(stackOf(pr)), runnerLog]) {
+      try {
+        said.push(look());
+      } catch (error) {
+        said.push(String(error));
+      }
+    }
+    return said.join("\n");
+  };
   /** The stack's tasks by id alone: they stay the same while nothing touches it. */
   const taskIds = (stack: string) =>
     lines(tasksOf(stack))
@@ -251,8 +265,6 @@ describe.skipIf(SKIP !== undefined)("the preview gate in a real Portainer", () =
       // The gate signs in as the image's owner, with the token of `previews.privateImage`.
       reader: { user: "acme", password: PACKAGE_TOKEN },
     });
-    await deployByHand(OTHER);
-    otherTasks = taskIds(OTHER);
     const real = await startPortainer(nodes);
     w = await gateWorld({
       plan: gatePlan(real.environmentId),
@@ -261,11 +273,24 @@ describe.skipIf(SKIP !== undefined)("the preview gate in a real Portainer", () =
       env: { [REGISTRY_TOKEN_VAR]: PACKAGE_TOKEN },
       scopes: "read:packages",
     });
+    // Not beside anything else: whoever breaks into the gate would control that too.
+    await deployByHand(OTHER);
+    const refused = await failure(w.run());
+    expect(refused.message).toContain(`This Docker Swarm also has "${OTHER}"`);
+    expect(nodes.onManager("stack", "ls", "--format", "{{.Name}}")).toBe(OTHER);
+    expect(nodes.onManager("config", "ls", "--quiet")).toBe("");
+    nodes.onManager("stack", "rm", OTHER);
+    await until(`the end of ${OTHER}`, () =>
+      nodes.onManager("network", "ls", "--quiet", "--filter", `name=${OTHER}`) === ""
+        ? true
+        : undefined,
+    );
+
     const { result, requests } = await w.run();
     expect(result).toMatchObject({ stackApplied: true });
     const approval = requests.find(({ kind }) => kind === "stack-apply");
+    expect(approval).toMatchObject({ allowDestroy: true, confirmPhrase: APP });
     expect(approval?.details).toContain("controls the whole Swarm, every other stack included");
-    expect(approval?.details).toContain(OTHER);
     token = await gateToken(w);
     plan = await readArtifact("plan", w.first.deps.paths.files.plan);
     await until(
@@ -293,125 +318,142 @@ describe.skipIf(SKIP !== undefined)("the preview gate in a real Portainer", () =
   }, 25 * MINUTES);
   afterAll(async () => nodes?.remove(), 5 * MINUTES);
 
-  it(
-    "gives the half GitHub reaches no Docker, and the half with Docker no network",
-    async () => {
-      const about = async (service: string) =>
-        JSON.parse(nodes.onManager("inspect", await container(service)))[0] as {
-          HostConfig: { ReadonlyRootfs: boolean; CapDrop: string[]; Privileged: boolean };
-          Mounts: { Source: string }[];
-          NetworkSettings: { Networks: Record<string, unknown>; Ports: Record<string, unknown> };
-        };
-      for (const service of ["caddy", "gate", "runner"]) {
-        const { HostConfig, Mounts, NetworkSettings } = await about(service);
-        expect(HostConfig).toMatchObject({ ReadonlyRootfs: true, Privileged: false });
-        expect(HostConfig.CapDrop).toEqual(["ALL"]);
-        expect(Object.values(NetworkSettings.Ports).filter((port) => port !== null)).toEqual([]);
-        const socket = Mounts.some(({ Source }) => Source.endsWith("docker.sock"));
-        expect(socket, service).toBe(service === "runner");
-        if (service === "runner") expect(Object.keys(NetworkSettings.Networks)).toEqual(["none"]);
-      }
-      const runner = await container("runner");
-      const inside = "grep CapEff /proc/1/status; ls /sys/class/net; touch /x 2>&1 || true";
-      expect(nodes.onManager("exec", runner, "sh", "-c", inside)).toMatch(
-        /^CapEff:\s+0{16}\nlo\ntouch: .*Read-only file system$/,
-      );
-      const front = await inFront(
-        'const { existsSync, writeFileSync } = require("fs"); let wrote = "wrote"; try { writeFileSync("/run/opscrew/answers/x", "") } catch (error) { wrote = error.code } console.log(existsSync("/var/run/docker.sock"), wrote, process.getuid())',
-      );
-      expect(front).toMatch(/^false (?:EROFS|EACCES) 1000$/);
+  it("gives the half GitHub reaches no Docker, and the half with Docker no network", {
+    timeout: 5 * MINUTES,
+  }, async () => {
+    const inspected = async (service: string) =>
+      JSON.parse(nodes.onManager("inspect", await container(service)))[0] as {
+        HostConfig: { ReadonlyRootfs: boolean; CapDrop: string[]; Privileged: boolean };
+        Mounts: { Source: string }[];
+        NetworkSettings: { Networks: Record<string, unknown>; Ports: Record<string, unknown> };
+      };
+    for (const service of ["caddy", "gate", "runner"]) {
+      const { HostConfig, Mounts, NetworkSettings } = await inspected(service);
+      expect(HostConfig).toMatchObject({ ReadonlyRootfs: true, Privileged: false });
+      expect(HostConfig.CapDrop).toEqual(["ALL"]);
+      expect(Object.values(NetworkSettings.Ports).filter((port) => port !== null)).toEqual([]);
+      const socket = Mounts.some(({ Source }) => Source.endsWith("docker.sock"));
+      expect(socket, service).toBe(service === "runner");
+      if (service === "runner") expect(Object.keys(NetworkSettings.Networks)).toEqual(["none"]);
+    }
+    const runner = await container("runner");
+    const inside = "grep CapEff /proc/1/status; ls /sys/class/net; touch /x 2>&1 || true";
+    expect(nodes.onManager("exec", runner, "sh", "-c", inside)).toMatch(
+      /^CapEff:\s+0{16}\nlo\ntouch: .*Read-only file system$/,
+    );
+    const front = await inFront(
+      'const { existsSync, writeFileSync } = require("fs"); let wrote = "wrote"; try { writeFileSync("/run/opscrew/answers/x", "") } catch (error) { wrote = error.code } console.log(existsSync("/var/run/docker.sock"), wrote, process.getuid())',
+    );
+    expect(front).toMatch(/^false (?:EROFS|EACCES) 1000$/);
 
-      // The gate knows the token's hash only, and nothing of it knows Portainer's.
-      const all = nodes.onManager(
-        "service",
-        "inspect",
-        ...["cloudflared", "caddy", "gate", "runner"].map((name) => `${GATE}_${name}`),
-      );
-      expect(all).toContain(sha256Hex(token));
-      expect(all).not.toContain(token);
-      expect(all).not.toContain("PORTAINER");
-    },
-    5 * MINUTES,
-  );
+    // The gate knows the token's hash only, and nothing of it knows Portainer's.
+    const all = nodes.onManager(
+      "service",
+      "inspect",
+      ...["cloudflared", "caddy", "gate", "runner"].map((name) => `${GATE}_${name}`),
+    );
+    expect(all).toContain(sha256Hex(token));
+    expect(all).not.toContain(token);
+    expect(all).not.toContain("PORTAINER");
+  });
 
-  it(
-    "refuses every request that isn't GitHub's, over HTTP",
-    async () => {
-      const digest = `sha256:${"ab".repeat(32)}`;
-      expect((await http("list")).status).toBe(401);
-      expect((await http("list", { token: `${token}x` })).status).toBe(401);
-      expect((await http("list", { token: sha256Hex(token) })).status).toBe(401);
-      expect((await http("list", { token, path: "/v1/previews/../../etc/passwd" })).status).toBe(
-        404,
-      );
-      expect((await http("", { token, method: "GET" })).status).toBe(405);
-      expect((await http("x".repeat(129), { token })).status).toBe(413);
-      expect([0, 413]).toContain((await http("x".repeat(4096), { token })).status);
-      for (const request of [
-        "",
-        "up 7",
-        `up 0 ${digest}`,
-        `up 7 ${digest};id`,
-        `up 7 ${digest} --privileged`,
-        `up 7\n${digest}`,
-        "up 7 ghcr.io/evil/image:latest",
-        "down ../7",
-        "down blog",
-        "logs 7",
-        "gc",
-        "close",
-        "version: '3.8'",
-      ]) {
-        expect((await http(request, { token })).status, request).toBe(400);
-      }
-      // Any other name under the domain leads nowhere.
-      const { status, text } = await http("list", {
-        token,
-        host: `pr-7-abcdefghij.${PREVIEW_ZONE}`,
-      });
-      expect([status, text]).toEqual([200, ""]);
-      expect(await ask("list")).toMatchObject({
-        exitCode: 0,
-        answer: "opscrew-swarm-preview: listed 0/2",
-      });
-      expect(taskIds(OTHER)).toBe(otherTasks);
-    },
-    10 * MINUTES,
-  );
+  it("stays as approved, and refuses the old token once it is rotated", {
+    timeout: 10 * MINUTES,
+  }, async () => {
+    await mergeSetup(w);
+    w.engine.scenario.changes = [];
+    const { result } = await w.run({ planOnly: true });
+    expect(result.stackPlanHash).toBeUndefined();
 
-  it(
-    "does no more for the half GitHub reaches when someone broke into it",
-    async () => {
-      const digest = `sha256:${"ab".repeat(32)}`;
-      /** Hands the runner `text` as the front does, whatever it is, and reads the answer. */
-      const hand = (text: string, name = `1791590400000-${randomBytes(16).toString("hex")}`) =>
-        inFront(
-          `const fs = require("fs"); const { name, text } = JSON.parse(fs.readFileSync(0, "utf8")); const dir = "/run/opscrew/"; fs.writeFileSync(dir + "requests/" + name, text); const end = Date.now() + 60000; const look = setInterval(() => { const there = fs.existsSync(dir + "requests/" + name); let said; try { said = fs.readFileSync(dir + "answers/" + name, "utf8") } catch {} if (said === undefined && there && Date.now() < end) return; clearInterval(look); console.log(said ?? "no answer") }, 200)`,
-          JSON.stringify({ name, text }),
-        );
-      for (const [text, answer] of [
-        ["logs 7", "refused command"],
-        ["gc", "refused command"],
-        [`up 7 ${digest} evil`, "refused request"],
-        [`up 7 ${digest}\n--privileged`, "refused request"],
-        ["down 7;docker ps", "refused request"],
-        ["down ../../blog", "refused path"],
-        ["up 7 sha256:abc", "refused digest"],
-        ["x".repeat(5_000), "refused command"],
-      ] as const) {
-        expect(await hand(text), text).toBe(`opscrew-swarm-preview: ${answer}\nexit 2`);
-      }
-      expect(await hand("list", "evil")).toBe("no answer");
-      // A link leads the runner to no file of its own.
-      const linked = await inFront(
-        `const fs = require("fs"); const at = "/run/opscrew/requests/1791590400000-${"0".repeat(32)}"; fs.symlinkSync("/srv/apps/${APP}/previews/values.env", at); const end = Date.now() + 60000; const look = setInterval(() => { let there = true; try { fs.lstatSync(at) } catch { there = false } if (there && Date.now() < end) return; clearInterval(look); console.log(there, fs.readdirSync("/run/opscrew/answers").some((name) => name.endsWith("${"0".repeat(32)}"))) }, 200)`,
+    const { deps } = await w.deps();
+    const old = token;
+    await rotatePreviewToken(deps, plan, { services: w.services });
+    token = await gateToken(w);
+    expect(token).not.toBe(old);
+    await until("the gate's new front", () => {
+      const spec = nodes.onManager("service", "inspect", `${GATE}_gate`);
+      return spec.includes(sha256Hex(token)) && spec.includes('"State": "completed"')
+        ? true
+        : undefined;
+    });
+    expect((await http("list", { token: old })).status).toBe(401);
+    expect((await ask("list")).exitCode).toBe(0);
+  });
+
+  it("refuses every request that isn't GitHub's, over HTTP", {
+    timeout: 10 * MINUTES,
+  }, async () => {
+    await deployByHand(OTHER);
+    otherTasks = taskIds(OTHER);
+    const digest = `sha256:${"ab".repeat(32)}`;
+    expect((await http("list")).status).toBe(401);
+    expect((await http("list", { token: `${token}x` })).status).toBe(401);
+    expect((await http("list", { token: sha256Hex(token) })).status).toBe(401);
+    expect((await http("list", { token, path: "/v1/previews/../../etc/passwd" })).status).toBe(404);
+    expect((await http("", { token, method: "GET" })).status).toBe(405);
+    expect((await http("x".repeat(129), { token })).status).toBe(413);
+    expect([0, 413]).toContain((await http("x".repeat(4096), { token })).status);
+    for (const request of [
+      "",
+      "up 7",
+      `up 0 ${digest}`,
+      `up 7 ${digest};id`,
+      `up 7 ${digest} --privileged`,
+      `up 7\n${digest}`,
+      "up 7 ghcr.io/evil/image:latest",
+      "down ../7",
+      "down blog",
+      "logs 7",
+      "gc",
+      "close",
+      "version: '3.8'",
+    ]) {
+      expect((await http(request, { token })).status, request).toBe(400);
+    }
+    // Any other name under the domain leads nowhere.
+    const { status, text } = await http("list", {
+      token,
+      host: `pr-7-abcdefghij.${PREVIEW_ZONE}`,
+    });
+    expect([status, text]).toEqual([200, ""]);
+    expect(await ask("list")).toMatchObject({
+      exitCode: 0,
+      answer: "opscrew-swarm-preview: listed 0/2",
+    });
+    expect(taskIds(OTHER)).toBe(otherTasks);
+  });
+
+  it("does no more for the half GitHub reaches when someone broke into it", {
+    timeout: 10 * MINUTES,
+  }, async () => {
+    const digest = `sha256:${"ab".repeat(32)}`;
+    /** Hands the runner `text` as the front does, whatever it is, and reads the answer. */
+    const hand = (text: string, name = `1791590400000-${randomBytes(16).toString("hex")}`) =>
+      inFront(
+        `const fs = require("fs"); const { name, text } = JSON.parse(fs.readFileSync(0, "utf8")); const dir = "/run/opscrew/"; fs.writeFileSync(dir + "requests/" + name, text); const end = Date.now() + 60000; const look = setInterval(() => { const there = fs.existsSync(dir + "requests/" + name); let said; try { said = fs.readFileSync(dir + "answers/" + name, "utf8") } catch {} if (said === undefined && there && Date.now() < end) return; clearInterval(look); console.log(said ?? "no answer") }, 200)`,
+        JSON.stringify({ name, text }),
       );
-      expect(linked).toBe("false false");
-      expect(servicesOf(stackOf(7))).toEqual([]);
-      expect(taskIds(OTHER)).toBe(otherTasks);
-    },
-    10 * MINUTES,
-  );
+    for (const [text, answer] of [
+      ["logs 7", "refused command"],
+      ["gc", "refused command"],
+      [`up 7 ${digest} evil`, "refused request"],
+      [`up 7 ${digest}\n--privileged`, "refused request"],
+      ["down 7;docker ps", "refused request"],
+      ["down ../../blog", "refused path"],
+      ["up 7 sha256:abc", "refused digest"],
+      ["x".repeat(5_000), "refused command"],
+    ] as const) {
+      expect(await hand(text), text).toBe(`opscrew-swarm-preview: ${answer}\nexit 2`);
+    }
+    expect(await hand("list", "evil")).toBe("no answer");
+    // A link leads the runner to no file of its own.
+    const linked = await inFront(
+      `const fs = require("fs"); const at = "/run/opscrew/requests/1791590400000-${"0".repeat(32)}"; fs.symlinkSync("/srv/apps/${APP}/previews/values.env", at); const end = Date.now() + 60000; const look = setInterval(() => { let there = true; try { fs.lstatSync(at) } catch { there = false } if (there && Date.now() < end) return; clearInterval(look); console.log(there, fs.readdirSync("/run/opscrew/answers").some((name) => name.endsWith("${"0".repeat(32)}"))) }, 200)`,
+    );
+    expect(linked).toBe("false false");
+    expect(servicesOf(stackOf(7))).toEqual([]);
+    expect(taskIds(OTHER)).toBe(otherTasks);
+  });
 
   it("starts two previews at once from the private image, each with its own data", {
     timeout: 25 * MINUTES,
@@ -422,8 +464,7 @@ describe.skipIf(SKIP !== undefined)("the preview gate in a real Portainer", () =
       [7, seven],
       [8, eight],
     ] as const) {
-      const says = `${answer}\n${tasksOf(stackOf(pr))}\n${runnerLog()}`;
-      expect(exitCode, says).toBe(0);
+      expect(exitCode, about(pr, answer)).toBe(0);
       expect(answer).toMatch(
         new RegExp(`^opscrew-swarm-preview: running pr-${pr}-[a-z0-9]{10}\\.${PREVIEW_ZONE}$`),
       );
@@ -491,13 +532,13 @@ describe.skipIf(SKIP !== undefined)("the preview gate in a real Portainer", () =
       ?.split(" ")
       .at(-1);
     const { exitCode, answer } = await ask(`up 7 ${digestOf(nodes.build("v2"))}`);
-    expect(exitCode, `${answer}\n${tasksOf(stackOf(7))}`).toBe(0);
+    expect(exitCode, about(7, answer)).toBe(0);
     expect(answer.split(" ").at(-1)).toBe(before);
     expect(await served(answer)).toEqual({ status: 200, text: "v2" });
     expect(starts(7).filter((line) => line.startsWith("seed|"))).toEqual(["seed|v1|app_runtime"]);
   });
 
-  it("answers the user through Portainer, and stays as approved", {
+  it("answers the user through Portainer", {
     timeout: 10 * MINUTES,
   }, async () => {
     const { deps } = await w.deps();
@@ -514,27 +555,6 @@ describe.skipIf(SKIP !== undefined)("the preview gate in a real Portainer", () =
     for (const secret of [token, PACKAGE_TOKEN, STRIPE, PREVIEW_ZONE]) {
       expect(log).not.toContain(secret);
     }
-
-    await mergeSetup(w);
-    w.engine.scenario.changes = [];
-    const { result } = await w.run({ planOnly: true });
-    expect(result.stackPlanHash).toBeUndefined();
-  });
-
-  it("refuses the old token once it is rotated", { timeout: 10 * MINUTES }, async () => {
-    const { deps } = await w.deps();
-    const old = token;
-    await rotatePreviewToken(deps, plan, { services: w.services });
-    token = await gateToken(w);
-    expect(token).not.toBe(old);
-    await until("the gate's new front", () => {
-      const spec = nodes.onManager("service", "inspect", `${GATE}_gate`);
-      return spec.includes(sha256Hex(token)) && spec.includes('"State": "completed"')
-        ? true
-        : undefined;
-    });
-    expect((await http("list", { token: old })).status).toBe(401);
-    expect((await ask("list")).exitCode).toBe(0);
   });
 
   it("goes with every preview and its data, and leaves the rest of the Swarm", {
