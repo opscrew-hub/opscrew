@@ -5,7 +5,7 @@
  */
 import { readFile, writeFile } from "node:fs/promises";
 import { type DeployPlan, DeployPlanSchema, writeArtifact } from "@opscrew/plan-schema";
-import { beforeEach, expect, it } from "vitest";
+import { afterEach, beforeEach, expect, it } from "vitest";
 import { MINUTES } from "../../provision/__fixtures__/swarm-nodes";
 import { monitoringValues } from "../../provision/secrets";
 import { generatedValuesFile } from "../../shared/app-secrets";
@@ -33,6 +33,11 @@ const STACKS = [
 
 /** Adds the story's chapters, which build on each other, to the suite around it. */
 export function addonStory(story: () => SwarmStory): void {
+  // `provision` waits until what it deployed runs, and would have warned here.
+  afterEach(() => {
+    expect(story().deps.reporter.text()).not.toContain("doesn't run whole");
+  });
+
   let vpn: Awaited<ReturnType<SwarmWorld["joinVpn"]>>;
   let deployed = false;
   // Without the stacks, every later chapter would only wait for its time to run out.
