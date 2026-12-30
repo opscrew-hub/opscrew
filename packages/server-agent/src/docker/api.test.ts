@@ -167,6 +167,42 @@ describe("stats", () => {
     expect(await docker.stats("shop-app-1")).toEqual({ memoryMb: 40 });
     expect(await docker.stats("shop-worker-2")).toEqual({ memoryMb: 0 });
   });
+
+  it("adds up the network bytes of every interface, and keeps nothing else of them", async () => {
+    const { engine, docker } = setup();
+    engine.route("/containers/shop-app-1/stats", {
+      json: {
+        memory_stats: {},
+        networks: {
+          eth0: { rx_bytes: 1000, rx_packets: 8, rx_dropped: 1, tx_bytes: 90_000, tx_packets: 70 },
+          eth1: { rx_bytes: 24, rx_packets: 1, rx_dropped: 0, tx_bytes: 0, tx_packets: 0 },
+        },
+      },
+    });
+
+    expect(await docker.stats("shop-app-1")).toEqual({
+      memoryMb: 0,
+      network: { rxBytes: 1024, txBytes: 90_000 },
+    });
+  });
+
+  it.each([
+    ["no networks", {}],
+    ["null", { networks: null }],
+    ["no interface, as on the server's own network", { networks: {} }],
+    [
+      "an interface without its figure, whose sum would be too low",
+      { networks: { eth0: { rx_bytes: 5, tx_bytes: 5 }, eth1: { rx_bytes: 5 } } },
+    ],
+    ["a figure that isn't a count", { networks: { eth0: { rx_bytes: "5", tx_bytes: -1 } } }],
+  ])("leaves the network bytes out, and still answers the memory, with %s", async (_, extra) => {
+    const { engine, docker } = setup();
+    engine.route("/containers/shop-app-1/stats", {
+      json: { memory_stats: { usage: 1024 * 1024 }, ...extra },
+    });
+
+    expect(await docker.stats("shop-app-1")).toEqual({ memoryMb: 1 });
+  });
 });
 
 describe("logs", () => {
