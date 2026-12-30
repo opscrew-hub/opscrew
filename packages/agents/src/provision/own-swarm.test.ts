@@ -1090,9 +1090,15 @@ describe("own Swarm lifecycle: interview, design, provision, verify, drift, dest
         }),
       );
       const record = serializeSwarmScaleRecord({
-        ...{ version: 1, stack, clusterId: CLUSTER_1, dataNodeId: NODE_A, reason: "restore" },
-        ...{ recordedAt: "2026-12-28T12:00:00.000Z", status: "partial-restore" },
-        ...{ partialVolumes: ["vol_pgdata"], services: { app: 2 } },
+        version: 1,
+        stack,
+        clusterId: CLUSTER_1,
+        dataNodeId: NODE_A,
+        recordedAt: "2026-12-28T12:00:00.000Z",
+        reason: "restore",
+        status: "partial-restore",
+        partialVolumes: ["vol_pgdata"],
+        services: { app: 2 },
       });
       const half: RemoteExec = {
         ...remote,
