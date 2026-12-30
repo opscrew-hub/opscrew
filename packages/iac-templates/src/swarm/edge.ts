@@ -6,13 +6,13 @@
  * Security & Swarm invariants:
  * - Nginx (`nginxinc/nginx-unprivileged`): `resolver 127.0.0.11 valid=10s ipv6=off;` with dynamic
  *   variable-based `proxy_pass` to `http://app:<port>` so recreated Swarm service VIPs never stay
- *   cached; tmpfs HTTP Basic Auth (`/run/opscrew-auth`) when `security.basicAuth` is set; serves
+ *   cached; HTTP Basic Auth in memory (`/tmp/opscrew-auth`) when `security.basicAuth` is set; serves
  *   `/.well-known/opscrew-version` from `${VERSION_VOLUME}:ro` without Basic Auth.
  * - OpenLiteSpeed (`litespeedtech/openlitespeed`): ADR 0031 PID-1 wrapper loop with `init: true`,
  *   page cache off (`enableCache 0`, `enablePrivateCache 0`), admin console off, tmpfs Basic Auth,
  *   and `/.well-known/opscrew-version` served from `${VERSION_VOLUME}:ro` without Basic Auth.
  * - Both support Cloudflare Tunnel (`web.mode: "tunnel"`), tmpfs Origin Certificates
- *   (`OPSCREW_ORIGIN_TLS` decoded into `/run/opscrew-tls` tmpfs, never in Swarm `configs:`), and
+ *   (`OPSCREW_ORIGIN_TLS` decoded into a folder in memory, never in Swarm `configs:`), and
  *   a `dataNodeId`-pinned `certbot` webroot TLS renewal sidecar (`replicas: 1`, `stop-first`).
  */
 import { escapeRegExp } from "@opscrew/core";
@@ -33,7 +33,6 @@ import {
   LETSENCRYPT,
   MOZILLA_CIPHERS,
   NGINX_HEALTHCHECK,
-  NGINX_LOOP,
   NGINX_PORTS,
   RELOAD_DIR,
 } from "../edge/nginx";
@@ -62,6 +61,31 @@ export const SWARM_EDGE_AUTH_DIR = "/run/opscrew-auth";
 /** Tmpfs mount path for runtime-decoded Cloudflare Origin TLS certificates (never in Swarm `configs:`). */
 export const SWARM_EDGE_TLS_DIR = "/run/opscrew-tls";
 
+/**
+ * The same two for Nginx, inside its `/tmp` in memory. A folder in memory of its own would be root's,
+ * and Nginx runs as an ordinary user that couldn't write there ({@link nginxPrivateFolders}).
+ */
+export const SWARM_NGINX_AUTH_DIR = "/tmp/opscrew-auth";
+export const SWARM_NGINX_TLS_DIR = "/tmp/opscrew-tls";
+
+/** The version file OpenLiteSpeed serves: its own copy ({@link openLiteSpeedVersionCopy}). */
+const OPENLITESPEED_VERSION_FILE = "/usr/local/lsws/opscrew-version";
+
+/**
+ * The certificate certbot got and its key in one file only Nginx's own user can read: certbot's are
+ * root's ({@link certbotForNginx}). Nginx reads it at each handshake, so it starts before there is
+ * one, and a renewed one needs no reload.
+ */
+const NGINX_CERTIFICATE = `${LETSENCRYPT}/opscrew-edge.pem`;
+/** The user of the Nginx image (nginx-unprivileged). */
+const NGINX_USER = "101:101";
+
+/** What OpenLiteSpeed's site is served with: certbot's, or until then one no browser trusts. */
+const OPENLITESPEED_CERTIFICATE = {
+  certificate: "/usr/local/lsws/conf/site.pem",
+  key: "/usr/local/lsws/conf/site.key",
+};
+
 /** Named volumes shared between the Swarm edge proxy and the `dataNodeId`-pinned certbot sidecar. */
 export const SWARM_CERTBOT_VOLUMES = ["letsencrypt", "acme_webroot", "edge_reload"] as const;
 
@@ -81,6 +105,27 @@ export function swarmEdgeProxy(plan: Pick<DeployPlan, "target">): EdgeProxy {
 
 function tmpfsMounts(...targets: string[]): { type: "tmpfs"; target: string }[] {
   return targets.map((target) => ({ type: "tmpfs" as const, target }));
+}
+
+/** Shell lines that make folders in `/tmp` only Nginx's own user can open. */
+function nginxPrivateFolders(...folders: string[]): string[] {
+  return folders.map((folder) => `mkdir -p -m 0700 ${folder}`);
+}
+
+/**
+ * Shell function `version`: copies the version `stamp` wrote to where OpenLiteSpeed serves it, when
+ * it changed. OpenLiteSpeed refuses a configuration that names a missing file, and on a first deploy
+ * there is no version until the app runs, so until then the copy is empty.
+ */
+function openLiteSpeedVersionCopy(): string[] {
+  const copy = OPENLITESPEED_VERSION_FILE;
+  return [
+    "version() {",
+    `  now="$(cat ${SWARM_EDGE_VERSION_DIR}/version 2>/dev/null || true)"`,
+    `  if [ -e ${copy} ] && [ "$now" = "$(cat ${copy})" ]; then return 0; fi`,
+    `  printf '%s\\n' "$now" > ${copy}.new && chmod 0644 ${copy}.new && mv -f ${copy}.new ${copy}`,
+    "}",
+  ];
 }
 
 /**
@@ -125,24 +170,76 @@ function htpasswdWriteLines(
 }
 
 /**
- * Renders the `dataNodeId`-pinned `certbot` webroot renewal sidecar service (FR-11319) shared by
- * both Nginx and OpenLiteSpeed on Docker Swarm when direct HTTPS uses ACME instead of Origin TLS.
+ * Shell function `certificate`: puts certbot's certificate where OpenLiteSpeed's configuration names
+ * it, or until there is one the placeholder, since OpenLiteSpeed refuses a missing file and certbot
+ * needs the running web server for the first.
+ */
+function openLiteSpeedCertificate(app: string): string[] {
+  const { certificate, key } = OPENLITESPEED_CERTIFICATE;
+  const live = certbotLive(app);
+  const copy = (from: string, to: string) => `cp ${from} ${to}.new && mv -f ${to}.new ${to}`;
+  const placeholder = "/usr/local/lsws/conf/default.invalid";
+  return [
+    "certificate() (",
+    "  umask 077",
+    `  if [ -s ${live}/fullchain.pem ] && [ -s ${live}/privkey.pem ]; then`,
+    `    ${copy(`${live}/fullchain.pem`, certificate)}`,
+    `    ${copy(`${live}/privkey.pem`, key)}`,
+    "  else",
+    `    ${copy(`${placeholder}.pem`, certificate)}`,
+    `    ${copy(`${placeholder}.key`, key)}`,
+    "  fi",
+    ")",
+    "certificate",
+  ];
+}
+
+/**
+ * Shell lines that hand certbot's certificate on to Nginx ({@link NGINX_CERTIFICATE}) within seconds
+ * of each new one, in the background.
+ */
+function certbotForNginx(app: string): string[] {
+  const live = certbotLive(app);
+  return [
+    "hand_on() {",
+    "  last=",
+    "  while :; do",
+    `    now="$(cat ${live}/fullchain.pem ${live}/privkey.pem 2>/dev/null | sha256sum)"`,
+    `    if [ -s ${live}/privkey.pem ] && [ "$now" != "$last" ]; then`,
+    `      rm -f ${NGINX_CERTIFICATE}.new`,
+    `      (umask 077; cat ${live}/fullchain.pem ${live}/privkey.pem > ${NGINX_CERTIFICATE}.new)`,
+    `      chown ${NGINX_USER} ${NGINX_CERTIFICATE}.new && mv -f ${NGINX_CERTIFICATE}.new ${NGINX_CERTIFICATE} && last="$now"`,
+    "    fi",
+    "    sleep 5",
+    "  done",
+    "}",
+    "hand_on &",
+  ];
+}
+
+/**
+ * Renders the `dataNodeId`-pinned `certbot` webroot sidecar service (FR-11319) shared by both Nginx
+ * and OpenLiteSpeed on Docker Swarm when direct HTTPS uses ACME instead of Origin TLS. Swarm starts
+ * it beside the web server, so it waits until that serves the challenges' folder; a certificate it
+ * can't get it asks for again every 15 minutes, below Let's Encrypt's five failures an hour.
  */
 export function renderSwarmCertbotService(
   plan: DeployPlan,
   ctx: Pick<RuntimeContext, "acmeEmail">,
+  edge: "nginx" | "openlitespeed",
 ): Record<string, unknown> {
   const hosts = siteHosts(plan);
-  const certonly = certbotCertonly(plan.app.name, hosts, ctx.acmeEmail);
-  const renewBefore = certbotRenewBefore(plan.app.name);
-  const liveCert = `${certbotLive(plan.app.name)}/fullchain.pem`;
+  const challenges = `${ACME_WEBROOT}/.well-known/acme-challenge`;
+  const address = edge === "nginx" ? `nginx:${NGINX_PORTS.http}` : "openlitespeed:80";
   const script = [
     "set -eu",
-    `mkdir -p ${ACME_WEBROOT} ${RELOAD_DIR} /tmp/certbot/work /tmp/certbot/logs`,
-    `if [ ! -s ${liveCert} ]; then`,
-    `  certbot ${certonly} || true`,
-    `  if [ -f ${LETSENCRYPT}/renewal/${plan.app.name}.conf ]; then ${renewBefore}; fi`,
-    "fi",
+    "trap 'exit 0' TERM INT",
+    `mkdir -p ${challenges} ${RELOAD_DIR} /tmp/certbot/work /tmp/certbot/logs`,
+    ...(edge === "nginx" ? certbotForNginx(plan.app.name) : []),
+    `echo ready > ${challenges}/opscrew-ready`,
+    `until wget -q -T 5 -O /dev/null --header 'Host: ${hosts[0]}' http://${address}/.well-known/acme-challenge/opscrew-ready 2>/dev/null; do sleep 2 & wait $!; done`,
+    `until certbot ${certbotCertonly(plan.app.name, hosts, ctx.acmeEmail)}; do sleep 900 & wait $!; done`,
+    certbotRenewBefore(plan.app.name),
     CERTBOT_LOOP,
   ].join("\n");
   return {
@@ -155,6 +252,7 @@ export function renderSwarmCertbotService(
       ...tmpfsMounts("/tmp"),
     ],
     cap_drop: ["ALL"],
+    ...(edge === "nginx" ? { cap_add: ["CHOWN"] } : {}),
     logging: serviceLogging(),
   };
 }
@@ -205,7 +303,7 @@ function nginxProxyLocationLines(appPort: number): string[] {
  * Renders the Swarm Nginx edge service (`target.edge: "nginx"`, FR-11319):
  * - Dedicated `nginx` service on the `edge` overlay network
  * - `resolver 127.0.0.11 valid=10s ipv6=off;` + dynamic `$upstream` proxy to `app:<port>`
- * - Tmpfs HTTP Basic Auth (`/run/opscrew-auth/basic-auth.htpasswd`) when `security.basicAuth` is set
+ * - HTTP Basic Auth in memory (`/tmp/opscrew-auth/basic-auth.htpasswd`) when `security.basicAuth` is set
  * - `/.well-known/opscrew-version` served from `${VERSION_VOLUME}:ro` without Basic Auth
  * - Supports Cloudflare Tunnel, proxy port, tmpfs Origin Cert (`OPSCREW_ORIGIN_TLS`), and
  *   `dataNodeId`-pinned `certbot` TLS renewal sidecar.
@@ -249,7 +347,7 @@ export function renderSwarmNginxEdge(
       ? []
       : [
           `\t\t\tauth_basic "${basicAuth.realm}";`,
-          `\t\t\tauth_basic_user_file ${SWARM_EDGE_AUTH_DIR}/${BASIC_AUTH_FILE.nginx};`,
+          `\t\t\tauth_basic_user_file ${SWARM_NGINX_AUTH_DIR}/${BASIC_AUTH_FILE.nginx};`,
         ]),
     ...nginxProxyLocationLines(appPort),
     "\t\t}",
@@ -264,12 +362,8 @@ export function renderSwarmNginxEdge(
 
   const servers: string[] = [];
   if (usesHttps) {
-    const certPath = usesOriginTls
-      ? `${SWARM_EDGE_TLS_DIR}/origin.pem`
-      : `${certbotLive(plan.app.name)}/fullchain.pem`;
-    const keyPath = usesOriginTls
-      ? `${SWARM_EDGE_TLS_DIR}/origin.key`
-      : `${certbotLive(plan.app.name)}/privkey.pem`;
+    const certPath = usesOriginTls ? `${SWARM_NGINX_TLS_DIR}/origin.pem` : "$opscrew_certificate";
+    const keyPath = usesOriginTls ? `${SWARM_NGINX_TLS_DIR}/origin.key` : "$opscrew_certificate";
     servers.push(
       "\tserver {",
       `\t\tlisten ${NGINX_PORTS.http};`,
@@ -289,7 +383,7 @@ export function renderSwarmNginxEdge(
       `\t\tssl_certificate_key ${keyPath};`,
       ...(usesOriginTls
         ? [
-            `\t\tssl_client_certificate ${SWARM_EDGE_TLS_DIR}/pull.pem;`,
+            `\t\tssl_client_certificate ${SWARM_NGINX_TLS_DIR}/pull.pem;`,
             "\t\tssl_verify_client on;",
           ]
         : []),
@@ -348,6 +442,15 @@ export function renderSwarmNginxEdge(
     '\t\t"" close;',
     "\t}",
     "",
+    ...(usesCertbot
+      ? [
+          "\t# In a variable, so it is read at each handshake: certbot gets the first one once Nginx runs.",
+          "\tmap $https $opscrew_certificate {",
+          `\t\tdefault ${NGINX_CERTIFICATE};`,
+          "\t}",
+          "",
+        ]
+      : []),
     "\t# Docker Swarm embedded DNS for dynamic upstream re-resolution across rolling updates.",
     "\tresolver 127.0.0.11 valid=10s ipv6=off;",
     "",
@@ -370,29 +473,24 @@ export function renderSwarmNginxEdge(
   }
   if (usesOriginTls) {
     env[PORTAINER_STACK_VARIABLES.originTls] = `\${${PORTAINER_STACK_VARIABLES.originTls}}`;
-    initLines.push(...originTlsDecodeLines(SWARM_EDGE_TLS_DIR));
+    initLines.push(
+      ...nginxPrivateFolders(SWARM_NGINX_TLS_DIR),
+      ...originTlsDecodeLines(SWARM_NGINX_TLS_DIR),
+    );
   }
   if (basicAuth !== undefined) {
     env[PORTAINER_STACK_VARIABLES.basicAuth] = `\${${PORTAINER_STACK_VARIABLES.basicAuth}}`;
-    initLines.push(...htpasswdWriteLines(SWARM_EDGE_AUTH_DIR, basicAuth));
+    initLines.push(
+      ...nginxPrivateFolders(SWARM_NGINX_AUTH_DIR),
+      ...htpasswdWriteLines(SWARM_NGINX_AUTH_DIR, basicAuth),
+    );
   }
-  const runCmd = usesCertbot ? NGINX_LOOP : "exec nginx -g 'daemon off;'";
-  const entrypointScript = [...initLines, runCmd].join("\n");
+  const entrypointScript = [...initLines, "exec nginx -g 'daemon off;'"].join("\n");
 
   const volumes: unknown[] = [
     `${versionVolume}:${SWARM_EDGE_VERSION_DIR}:ro`,
-    ...(usesCertbot
-      ? [
-          `letsencrypt:${LETSENCRYPT}:ro`,
-          `acme_webroot:${ACME_WEBROOT}:ro`,
-          `edge_reload:${RELOAD_DIR}`,
-        ]
-      : []),
-    ...tmpfsMounts(
-      "/tmp",
-      ...(usesOriginTls ? [SWARM_EDGE_TLS_DIR] : []),
-      ...(basicAuth === undefined ? [] : [SWARM_EDGE_AUTH_DIR]),
-    ),
+    ...(usesCertbot ? [`letsencrypt:${LETSENCRYPT}:ro`, `acme_webroot:${ACME_WEBROOT}:ro`] : []),
+    ...tmpfsMounts("/tmp"),
   ];
 
   const service: Record<string, unknown> = {
@@ -418,7 +516,7 @@ export function renderSwarmNginxEdge(
     ...(usesCertbot
       ? {
           certbot: {
-            service: renderSwarmCertbotService(plan, ctx),
+            service: renderSwarmCertbotService(plan, ctx, "nginx"),
             memoryMb: CERTBOT_MEMORY_MB,
           },
         }
@@ -463,10 +561,10 @@ export function renderSwarmOpenLiteSpeedEdge(
 
   const certPath = usesOriginTls
     ? `${SWARM_EDGE_TLS_DIR}/origin.pem`
-    : `${certbotLive(plan.app.name)}/fullchain.pem`;
+    : OPENLITESPEED_CERTIFICATE.certificate;
   const keyPath = usesOriginTls
     ? `${SWARM_EDGE_TLS_DIR}/origin.key`
-    : `${certbotLive(plan.app.name)}/privkey.pem`;
+    : OPENLITESPEED_CERTIFICATE.key;
 
   const tlsLines = [
     "  certChain               1",
@@ -588,7 +686,7 @@ export function renderSwarmOpenLiteSpeedEdge(
         ]),
     "# Version endpoint served from VERSION_VOLUME:ro without Basic Auth (FR-11319).",
     `context ${PORTAINER_VERSION_PATH} {`,
-    `  location                ${SWARM_EDGE_VERSION_DIR}/version`,
+    `  location                ${OPENLITESPEED_VERSION_FILE}`,
     "  allowBrowse             1",
     "}",
     "",
@@ -708,8 +806,11 @@ export function renderSwarmOpenLiteSpeedEdge(
           "fi",
         ]
       : []),
+    ...(usesCertbot ? openLiteSpeedCertificate(plan.app.name) : []),
     "running() { pgrep -f '^openlitespeed \\(lshttpd - main\\)' > /dev/null; }",
     'check() { out="$(/usr/local/lsws/bin/openlitespeed -t 2>&1)"; st=$?; [ "$st" -le 1 ] || { printf \'%s\\n\' "$out" >&2; return "$st"; }; }',
+    ...openLiteSpeedVersionCopy(),
+    "version",
     "check || exit 1",
     "rm -f /tmp/lshttpd/lshttpd.pid",
     "/usr/local/lsws/bin/openlitespeed",
@@ -719,10 +820,12 @@ export function renderSwarmOpenLiteSpeedEdge(
     "while running; do",
     "  sleep 5 &",
     "  wait $!",
+    "  version",
     ...(usesCertbot
       ? [
           `  if [ -e ${RELOAD_DIR}/flag ]; then`,
           `    rm -f ${RELOAD_DIR}/flag`,
+          "    certificate",
           '    if check; then kill -USR1 "$(cat /tmp/lshttpd/lshttpd.pid 2>/dev/null)" 2>/dev/null || true; fi',
           "  fi",
         ]
@@ -785,7 +888,7 @@ export function renderSwarmOpenLiteSpeedEdge(
     ...(usesCertbot
       ? {
           certbot: {
-            service: renderSwarmCertbotService(plan, ctx),
+            service: renderSwarmCertbotService(plan, ctx, "openlitespeed"),
             memoryMb: CERTBOT_MEMORY_MB,
           },
         }

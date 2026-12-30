@@ -8,6 +8,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { type DeployPlan, DeployPlanSchema } from "@opscrew/plan-schema";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { portainerTestPlan } from "../portainer-target/__fixtures__/plans";
+import { portainerImageVersion } from "../portainer-target/stack";
 import { skipReason } from "../workflow/__fixtures__/sh";
 import { APP_IMAGE, type DindSwarm, dindSwarm, MINUTES, until } from "./__fixtures__/dind";
 
@@ -40,6 +41,11 @@ describe.skipIf(Boolean(reason)).each(["nginx", "openlitespeed"] as const)(
       swarm.manager.run(
         `wget -qO- -T 5 --header 'Host: shop.example.com' http://127.0.0.1:${PORT}/ 2>&1 || true`,
       );
+    /** The version the edge serves. */
+    const version = () =>
+      swarm.manager.run(
+        `wget -qO- -T 5 --header 'Host: shop.example.com' http://127.0.0.1:${PORT}/.well-known/opscrew-version 2>/dev/null || true`,
+      );
     const answers = () => swarm.containers(APP).some(({ id }) => site().startsWith(id));
     /** The address of the app's service on the network it shares with the edge. */
     const address = () => {
@@ -54,12 +60,21 @@ describe.skipIf(Boolean(reason)).each(["nginx", "openlitespeed"] as const)(
     it(
       "reaches the app over an update, and after the service was made again",
       async () => {
-        // OpenLiteSpeed refuses its configuration, and stops, while this file is missing.
-        swarm.stamp(STACK);
-        swarm.deploy(plan);
+        // One `docker stack deploy` on an empty Swarm: the web server starts beside the app, before
+        // the stack's `stamp` wrote the version it serves.
+        const digest = swarm.push();
+        const deploy = () => swarm.deploy(plan, {}, { digest });
+        deploy();
         await swarm.up(APP);
         await swarm.up(service);
         await until("the site", answers);
+        const expected = portainerImageVersion(`ghcr.io/acme/shop@${digest}`);
+        await until("the version", () => version() === expected, 60);
+        const tasks = swarm.manager.run(
+          `docker service ps --format '{{.CurrentState}} {{.Error}}' ${service}`,
+        );
+        console.log(`[edge address] ${edge}'s tasks since the first deploy: ${tasks}`);
+        expect(tasks.split("\n")).toEqual([expect.stringMatching(/^Running /)]);
         const [first, edgeBefore] = [address(), edgeContainer()];
 
         const old = swarm.containers(APP)[0]?.id;
@@ -78,7 +93,7 @@ describe.skipIf(Boolean(reason)).each(["nginx", "openlitespeed"] as const)(
           `docker service create --quiet --detach --name other --network ${STACK}_edge --no-resolve-image ${APP_IMAGE} sleep 3600`,
         );
         await swarm.up("other");
-        swarm.deploy(plan);
+        deploy();
         await swarm.up(APP);
         expect(address()).not.toBe(first);
         expect(edgeContainer()).toBe(edgeBefore);

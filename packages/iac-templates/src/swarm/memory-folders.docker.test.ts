@@ -12,7 +12,8 @@ import { IMAGES } from "../pins";
 import { portainerTestPlan } from "../portainer-target/__fixtures__/plans";
 import { PORTAINER_STACK_VARIABLES } from "../portainer-target/stack";
 import { skipReason } from "../workflow/__fixtures__/sh";
-import { type DindSwarm, dindSwarm, MINUTES, until } from "./__fixtures__/dind";
+import { type DindSwarm, dindSwarm, leaks, MINUTES, until } from "./__fixtures__/dind";
+import { SWARM_NGINX_AUTH_DIR } from "./edge";
 
 const reason = skipReason();
 if (reason) console.warn(`[iac-templates] skipping Swarm's folders in memory: ${reason}`);
@@ -123,7 +124,7 @@ describe.skipIf(Boolean(reason))("folders in memory on a real Swarm", () => {
     10 * MINUTES,
   );
 
-  function plan(edge?: "openlitespeed"): DeployPlan {
+  function plan(edge?: "nginx" | "openlitespeed"): DeployPlan {
     const base = portainerTestPlan({ web: { mode: "proxy", port: PORT } });
     return DeployPlanSchema.parse({
       ...base,
@@ -148,12 +149,17 @@ describe.skipIf(Boolean(reason))("folders in memory on a real Swarm", () => {
 
   it.each([
     ["caddy", undefined, ["/data", "/config", "/run/opscrew-auth"]],
+    [
+      "nginx",
+      "nginx" as const,
+      ["/tmp"],
+      { owner: "101", file: `${SWARM_NGINX_AUTH_DIR}/basic-auth.htpasswd` },
+    ],
     ["openlitespeed", "openlitespeed" as const, ["/run/opscrew-auth"]],
   ])(
     "keeps the login's file of %s in memory, and asks for the login",
-    async (name, edge, folders) => {
+    async (name, edge, folders, owned?: { owner: string; file: string }) => {
       const service = `opscrew-shop_${name}`;
-      swarm.stamp("opscrew-shop");
       swarm.deploy(plan(edge), values);
       await swarm.up(service);
       await swarm.up("opscrew-shop_app");
@@ -172,11 +178,17 @@ describe.skipIf(Boolean(reason))("folders in memory on a real Swarm", () => {
       expect(status("/")).toBe("401");
       const basic = Buffer.from(`ops:${password}`).toString("base64");
       expect(status("/", `--header 'Authorization: Basic ${basic}'`)).toBe("200");
+      // The login's hash is nowhere else: not in a config, a log or a file of the container.
+      const hash = values[PORTAINER_STACK_VARIABLES.basicAuth]?.slice("ops:".length) ?? "";
+      expect(hash).toMatch(/^\$2/);
+      expect(leaks(swarm, service, hash)).toEqual([]);
+      if (owned === undefined) return;
+      const folder = owned.file.slice(0, owned.file.lastIndexOf("/"));
+      expect(inside(service, "id -u")).toBe(owned.owner);
+      expect(inside(service, `stat -c "%a %u" ${folder} ${owned.file}`)).toBe(
+        `700 ${owned.owner}\n600 ${owned.owner}`,
+      );
     },
     10 * MINUTES,
   );
-
-  // Its folder in memory is root's and the image runs as 101, so it can't write the login there and
-  // never starts (found here; the change belongs in edge.ts).
-  it.todo("keeps the login's file of nginx in memory, and asks for the login");
 });

@@ -10,14 +10,19 @@ import type { DeployPlan } from "@opscrew/plan-schema";
 import { docker } from "../../__fixtures__/docker";
 import { testContext } from "../../__fixtures__/plans";
 import { IMAGES } from "../../pins";
+import type { RenderContext } from "../../types";
 import { renderSwarmStack, swarmStackEnvKeys } from "../index";
 
 export const MINUTES = 60_000;
 
 /** The app's image on every node, which {@link DindSwarm.buildApp} makes. */
 export const APP_IMAGE = "opscrew-test-app:1";
+/** The registry on the manager that {@link DindSwarm.push} uses, and the app's name in it. */
+const REGISTRY = "registry:3.0.0";
+const LOCAL_NAME = "127.0.0.1:5000/shop";
 /** What the stack is rendered with, as a deploy's; {@link APP_IMAGE} takes its place. */
-const PUSHED_IMAGE = `ghcr.io/acme/shop@sha256:${"ab".repeat(32)}`;
+const PUSHED_NAME = "ghcr.io/acme/shop";
+const PUSHED_IMAGE = `${PUSHED_NAME}@sha256:${"ab".repeat(32)}`;
 
 /**
  * Names its container in `x-task` at once, then holds the answer for `?hold=<ms>`. On SIGTERM it
@@ -116,6 +121,16 @@ export interface DindNode {
   run(command: string, input?: string): string;
 }
 
+/** What a deploy of the test is given besides the plan and the values. */
+export interface DindDeploy {
+  /** What the stack is rendered with, over {@link testContext}'s. */
+  context?: Partial<RenderContext>;
+  /** The digest of the app's image, from {@link DindSwarm.push}; {@link APP_IMAGE} without one. */
+  digest?: string;
+  /** Changes the stack file before it is deployed. */
+  edit?(file: string): string;
+}
+
 export interface DindSwarm {
   manager: DindNode;
   /** All of them, the manager first. */
@@ -126,12 +141,12 @@ export interface DindSwarm {
    * Deploys `plan`'s stack as `opscrew-<app>`, as OpsCrew does on the user's own Swarm: its files
    * beside it, the values only in the command's environment. Answers the stack file.
    */
-  deploy(plan: DeployPlan, values?: Record<string, string>): string;
+  deploy(plan: DeployPlan, values?: Record<string, string>, options?: DindDeploy): string;
   /**
-   * Writes the version `stamp` writes once the app runs (for an image with a digest only, which
-   * {@link APP_IMAGE} has not) into the volume of `stack`, which may not exist yet.
+   * Pushes {@link APP_IMAGE} to a registry on the manager and answers its digest: only then does
+   * the stack's `stamp` write the version, as after a real deploy.
    */
-  stamp(stack: string): void;
+  push(): string;
   /** Waits until all `copies` of `service` run (healthy, where it has a check). */
   up(service: string, copies?: number): Promise<void>;
   /** The running containers of `service`, each with its node. */
@@ -162,6 +177,29 @@ export async function until<T>(
     }
     await sleep(1_000);
   }
+}
+
+/**
+ * Where one of `secrets` shows although it must not: a config of the Swarm, the output or the files
+ * of the containers of `service`, or its image. Each is one line.
+ */
+export function leaks(swarm: DindSwarm, service: string, ...secrets: string[]): string[] {
+  const { run } = swarm.manager;
+  const [{ id } = { id: "" }] = swarm.containers(service);
+  const places = {
+    "a config":
+      "for c in $(docker config ls --quiet); do docker config inspect --format '{{json .Spec.Data}}' $c | tr -d '\"' | base64 -d; done",
+    "the stack's files": "cat /srv/*/stack.yaml /srv/*/configs/* 2>/dev/null",
+    "the log": `docker service logs --raw ${service} 2>&1`,
+    "the container's files": `docker export ${id} | tar -xO 2>/dev/null`,
+    "the image": `docker image history --no-trunc $(docker inspect --format '{{.Image}}' ${id})`,
+  };
+  return Object.entries(places)
+    .filter(([, command]) => {
+      const search = secrets.map((secret) => `-e '${secret}'`).join(" ");
+      return run(`{ ${command}; } | grep -a -c -F ${search} || true`) !== "0";
+    })
+    .map(([place]) => place);
 }
 
 /** Starts `count` nodes and joins them; `remove` takes away all of it. */
@@ -217,14 +255,18 @@ export async function dindSwarm(count = 1): Promise<DindSwarm> {
       buildApp() {
         for (const node of nodes) node.run(`docker build --quiet -t ${APP_IMAGE} -`, DOCKERFILE);
       },
-      deploy(plan, values = {}) {
+      deploy(plan, values = {}, { context, digest, edit = (text) => text } = {}) {
         const stack = `opscrew-${plan.app.name}`;
-        const rendered = renderSwarmStack(plan, testContext(), {
+        const rendered = renderSwarmStack(plan, testContext(context), {
           configs: "file",
           dataNodeId: manager.id,
-          image: PUSHED_IMAGE,
+          image: digest === undefined ? PUSHED_IMAGE : `${PUSHED_NAME}@${digest}`,
         });
-        const file = rendered.stack.content.replaceAll(PUSHED_IMAGE, APP_IMAGE);
+        const file = edit(
+          digest === undefined
+            ? rendered.stack.content.replaceAll(PUSHED_IMAGE, APP_IMAGE)
+            : rendered.stack.content.replaceAll(PUSHED_NAME, LOCAL_NAME),
+        );
         const dir = `/srv/${stack}`;
         manager.run(`mkdir -p ${dir}/configs`);
         manager.run(`cat > ${dir}/stack.yaml`, file);
@@ -241,10 +283,15 @@ export async function dindSwarm(count = 1): Promise<DindSwarm> {
         );
         return file;
       },
-      stamp(stack) {
+      push() {
+        const tag = `${LOCAL_NAME}:1`;
         manager.run(
-          `docker run --rm --user 0 --volume ${stack}_version:/version ${APP_IMAGE} sh -c 'echo 1 > /version/version'`,
+          `docker run --detach --name registry --publish 127.0.0.1:5000:5000 ${REGISTRY} && docker tag ${APP_IMAGE} ${tag} && for i in $(seq 1 30); do docker push --quiet ${tag} && exit 0; sleep 1; done; exit 1`,
         );
+        const pushed = manager.run(
+          `docker image inspect --format '{{index .RepoDigests 0}}' ${tag}`,
+        );
+        return pushed.slice(pushed.indexOf("@") + 1);
       },
       async up(service, copies = 1) {
         const list = `docker service ls --filter name=${service} --format '{{.Name}} {{.Replicas}}'`;

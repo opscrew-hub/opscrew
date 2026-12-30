@@ -29,6 +29,8 @@ export {
   SWARM_EDGE_AUTH_DIR,
   SWARM_EDGE_TLS_DIR,
   SWARM_EDGE_VERSION_DIR,
+  SWARM_NGINX_AUTH_DIR,
+  SWARM_NGINX_TLS_DIR,
   swarmEdgeProxy,
 } from "./edge";
 export {

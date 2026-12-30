@@ -1326,10 +1326,7 @@ describe("non-Caddy web servers on Swarm (T11314, FR-11319)", () => {
     expect(doc.services.nginx).toBeDefined();
     expect(doc.services.certbot).toBeDefined();
     expect(doc.services.nginx?.networks).toEqual(["edge"]);
-    expect(doc.services.nginx?.volumes).toContainEqual({
-      type: "tmpfs",
-      target: "/run/opscrew-auth",
-    });
+    expect(doc.services.nginx?.volumes).toContainEqual({ type: "tmpfs", target: "/tmp" });
     expect(doc.services.nginx?.environment).toEqual({
       OPSCREW_BASIC_AUTH: "${OPSCREW_BASIC_AUTH}",
     });
