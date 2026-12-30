@@ -7,10 +7,12 @@ import {
 } from "@opscrew/plan-schema";
 import { refuseOnCloud } from "../shared/managed-cloud";
 import { requireBranchFree } from "./branches";
+import { requireNoClusterSource } from "./cluster-promotion";
 
 /**
  * Stops when `environment` would be deployed with the releases of `source`, whose app a cloud
- * runs: their images are in that cloud's registry, and OpsCrew promotes none from there.
+ * runs: their images are in that cloud's registry, and OpsCrew promotes none from there. Nor from
+ * the user's Kubernetes cluster ({@link requireNoClusterSource}).
  */
 export function requireServerReleases(
   sourcePlan: DeployPlan,
@@ -22,6 +24,7 @@ export function requireServerReleases(
     `deploy ${environment} with ${source}'s releases: ${source} runs`,
     `Deploy ${environment} from a branch of its own (--from main --branch <branch>).`,
   );
+  requireNoClusterSource(sourcePlan, environment, source);
 }
 
 /** `plan.environment.deploySource`: built from main, or promoted from another environment. */

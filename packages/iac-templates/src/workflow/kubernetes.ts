@@ -53,8 +53,6 @@ import {
   imageOutput,
   imageSubpath,
   MODE_ENV,
-  promoted,
-  promotedAbout,
   ROLLBACK_INPUTS,
   run,
   workflowStart,
@@ -230,33 +228,28 @@ function workloadFlags(plan: DeployPlan): string {
 
 /**
  * `workflow_dispatch` inputs for Kubernetes: digest, tag, and rollback (no VPS `values_only` or
- * `canary` inputs).
+ * `canary` inputs). Nothing is promoted into a cluster (`requireKubernetesSupport` refuses it), so
+ * only a rollback uses them: `digest` and `tag` name the earlier image, which the `verify` job
+ * checks was built from this repository's branch before the deploy job runs it.
  */
-function kubernetesDispatch(promotion: boolean): string[] {
-  const fills = promotion
-    ? "`opscrew promote` or `opscrew rollback` fills it in."
-    : "`opscrew rollback` fills it in.";
+function kubernetesDispatch(): string[] {
   const input = (name: string, description: string) => [
     `      ${name}:`,
-    `        description: ${description} ${fills}`,
-    `        required: ${promotion}`,
+    `        description: ${description} \`opscrew rollback\` fills it in.`,
+    "        required: false",
     "        type: string",
-    ...(promotion ? [] : ['        default: ""']),
+    '        default: ""',
   ];
   return [
     "  workflow_dispatch:",
     "    inputs:",
     ...input(
       ROLLBACK_INPUTS.digest,
-      promotion
-        ? "The image to deploy, by its digest (sha256:…);"
-        : "For a rollback, the image to deploy without a build, by its digest (sha256:…);",
+      "For a rollback, the image to deploy without a build, by its digest (sha256:…);",
     ),
     ...input(
       ROLLBACK_INPUTS.tag,
-      promotion
-        ? "The image's commit tag (<commit>, or <commit>-<env> when another environment than prod built it);"
-        : "For a rollback, the image's commit tag (<commit>, or <commit>-<env> outside prod; without it, its build's);",
+      "For a rollback, the image's commit tag (<commit>, or <commit>-<env> outside prod; without it, its build's);",
     ),
     `      ${ROLLBACK_INPUTS.rollback}:`,
     "        description: Deploy the image without running the release Job, for a rollback; `opscrew rollback` sets it.",
@@ -346,20 +339,15 @@ export function renderKubernetesWorkflow(
   const lines = [
     ...workflowStart(
       plan,
-      promoted(plan)
-        ? [
-            ...promotedAbout(plan, ctx),
-            `# ${authSummary} and updates only containers[].image in namespace ${target.namespace} via`,
-            `# OpsCrew's Kubernetes adapter (fieldManager=${K8S_CI_FIELD_MANAGER}, force=true, no pruning).`,
-          ]
-        : [
-            `# Builds the app image, pushes it to GitHub Container Registry, ${authSummary}`,
-            `# and updates only containers[].image in namespace ${target.namespace} via OpsCrew's`,
-            `# Kubernetes adapter (fieldManager=${K8S_CI_FIELD_MANAGER}, force=true, no pruning).`,
-          ],
+      [
+        `# Builds the app image, pushes it to GitHub Container Registry, ${authSummary}`,
+        `# and updates only containers[].image in namespace ${target.namespace} via OpsCrew's`,
+        `# Kubernetes adapter (fieldManager=${K8S_CI_FIELD_MANAGER}, force=true, no pruning).`,
+      ],
       pushPaths(plan, reads, ctx),
-      kubernetesDispatch(promoted(plan)),
+      kubernetesDispatch(),
     ),
+    // Its `verify` job checks the image a rollback names; a push skips it.
     ...jobsBeforeDeploy(plan, ctx, reads),
     "",
     ...deployJob(

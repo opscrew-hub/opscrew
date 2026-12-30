@@ -88,6 +88,7 @@ const REFUSED = [
   "app.dependsOn",
   "environment.previews.**",
   "environment.encryptedEnvFile",
+  ...under("environment.deploySource", "source requiredChecks"),
 ];
 
 /** Refused by `DeployPlanSchema` (`checkKubernetesTarget`) on Kubernetes targets. */
@@ -140,7 +141,7 @@ const BUILD = [
   "supplyChain.sign",
   ...under("environment", "runner build secrets"),
   ...under("environment.runnerHost", "name arch"),
-  ...under("environment.deploySource", "from source requiredChecks"),
+  "environment.deploySource.from",
   "target.clusterKind",
 ];
 
@@ -406,5 +407,12 @@ describe("the fields of a plan on a Kubernetes cluster (T11107)", () => {
         },
       } as unknown as DeployPlan),
     ).toMatch(/environment\.encryptedEnvFile/);
+
+    expect(
+      refusal({
+        ...base,
+        environment: { name: "staging", deploySource: { from: "promote", source: "dev" } },
+      } as unknown as DeployPlan),
+    ).toMatch(/promoted from dev \(environment\.deploySource\)/);
   });
 });

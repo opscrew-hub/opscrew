@@ -563,6 +563,35 @@ describe("addEnvironment", () => {
     ]);
   });
 
+  it("promotes nothing into the user's Kubernetes cluster, or from it, and writes nothing", async () => {
+    const { prod, staging } = await prodApp();
+    const into = await failure(
+      addEnvironment(staging, {
+        answers: { provider: "kubernetes", from: "prod" },
+        design: { catalog: euCatalog() },
+      }),
+    );
+    expect(into.code).toBe("INVALID_INPUT");
+    expect(into.message).toContain("staging is in your Kubernetes cluster");
+    expect(into.hint).toContain("--from main --branch <branch>");
+    expect(await exists(staging.paths.stateDir)).toBe(false);
+    expect(await exists(staging.paths.files.plan)).toBe(false);
+
+    await writeArtifact(
+      "plan",
+      prod.paths.files.plan,
+      testKubernetesPlan({ namespace: "shop", domain: DOMAIN }),
+    );
+    const from = await failure(
+      addEnvironment(staging, {
+        answers: { provider: "hetzner", from: "prod" },
+        design: { catalog: euCatalog() },
+      }),
+    );
+    expect(from.message).toContain("prod is in your Kubernetes cluster");
+    expect(await exists(staging.paths.files.plan)).toBe(false);
+  });
+
   it("refuses a hostname another environment uses, before writing the plan", async () => {
     const { staging } = await prodApp();
     const error = await failure(

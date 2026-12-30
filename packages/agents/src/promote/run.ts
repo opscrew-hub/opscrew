@@ -20,6 +20,7 @@ import type { PhaseDeps } from "../context";
 import { environmentPaths, sharedPartsDiffer } from "../environments";
 import { builderBranch, followsBranch } from "../environments/branches";
 import { commandFlags } from "../environments/choice";
+import { requireNoClusterSource } from "../environments/cluster-promotion";
 import { requireNoUnmigratedRuntimeSwitch } from "../game-migrate/guard";
 import { isOwnSwarmPlan, requireOwnSwarmDeploys } from "../own/swarm";
 import { hasDeployment, PlanRefusedError } from "../shared";
@@ -422,6 +423,7 @@ export async function promote(deps: PhaseDeps, options: PromoteOptions): Promise
     `promote ${source}'s releases: ${source} runs`,
     `Deploy ${target} from its branch: \`opscrew env set ${target} --from main\`, then \`opscrew provision --env ${target}\`.`,
   );
+  requireNoClusterSource(sourcePlan, target, source);
   requireOwnSwarmDeploys(plan);
   if (isOwnSwarmPlan(sourcePlan)) {
     throw new OpsCrewError(

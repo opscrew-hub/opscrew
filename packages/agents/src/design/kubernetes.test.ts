@@ -12,6 +12,7 @@ import {
   writeArtifact,
 } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
+import { environmentPaths } from "../environments";
 import { kubernetesQuestionContext } from "../interview/kubernetes";
 import { type KubernetesConnection, recordKubernetesConnection } from "../kubernetes/record";
 import { writeKubernetesRecord } from "../provision/kubernetes-client";
@@ -23,6 +24,7 @@ import {
   nextPostgresFacts,
   staticSpaFacts,
   type TestPhaseDeps,
+  testPlan,
 } from "../testing";
 import { renderKubernetesBootstrapFile, restrictedLoginSteps } from "./kubernetes";
 import { previewDesignOptions, runDesign } from "./run";
@@ -186,6 +188,35 @@ describe("a design for the user's Kubernetes cluster", () => {
     );
     // The context stays on this computer.
     expect(await readFile(deps.paths.files.plan, "utf8")).not.toContain("context");
+  });
+
+  it("promotes nothing into the cluster or from it, before it reads the cluster", async () => {
+    // A client that is never called: the refusal comes first.
+    const untouched = {
+      kubernetes: { client: new Proxy({}, { get: () => expect.unreachable("read the cluster") }) },
+    } as unknown as ReturnType<typeof cluster>;
+    const deps = await setup();
+    await runDesign(deps, cluster());
+    const staging = environmentPaths(deps.paths, "staging");
+    const prod = await readArtifact("plan", deps.paths.files.plan);
+    const promoted = (plan: DeployPlan, name: string, source: string) =>
+      DeployPlanSchema.parse({
+        ...plan,
+        app: { ...plan.app, name: `${plan.app.name}-${name}` },
+        dns: { ...plan.dns, domain: `${name}.example.com` },
+        environment: { name, deploySource: { from: "promote", source } },
+      });
+    await writeArtifact("plan", staging.files.plan, promoted(testPlan(), "staging", "prod"));
+    const others = await refusal(runDesign(deps, untouched));
+    expect(others.message).toBe(
+      "staging is promoted from prod, and OpsCrew promotes no release from your Kubernetes cluster. Nothing was written.",
+    );
+    expect(others.hint).toContain("`opscrew env set staging --from main --branch <branch>`");
+    expect(await readArtifact("plan", deps.paths.files.plan)).toEqual(prod);
+
+    await writeArtifact("plan", staging.files.plan, promoted(prod, "staging", "prod"));
+    const into = await refusal(runDesign({ ...deps, paths: staging }, untouched));
+    expect(into.message).toContain("OpsCrew can't deploy staging with prod's releases");
   });
 
   it("only reads the cluster", async () => {

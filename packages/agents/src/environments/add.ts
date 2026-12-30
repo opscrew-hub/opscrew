@@ -94,6 +94,7 @@ import {
   remoteEnvironmentBranches,
   requireBranch,
 } from "./branches";
+import { refuseClusterPromotion } from "./cluster-promotion";
 import { baseAppNameFrom, environmentPaths } from "./paths";
 import { addPreviewEnvironment } from "./previews";
 import { readEnvironmentRequirements, writeEnvironmentRequirements } from "./requirements";
@@ -719,7 +720,9 @@ export async function addEnvironment(
   const ask = options.answers === undefined ? options.ask : undefined;
   const proposal = await branchProposal(deps, name, environments);
   const onHost = (await readOrigin(deps)).found?.platform.cicdProvider ?? prodPlan.cicd.provider;
-  const promotes = promotesNothing(onHost, name, "prod") === undefined;
+  const promotes =
+    promotesNothing(onHost, name, "prod") === undefined &&
+    prodPlan.target.provider !== "kubernetes";
   // Interactive: the setup first, whose answer gives the deploy source's default and the branch.
   // Where nothing is promoted, each environment follows its own branch.
   const chosen =
@@ -787,6 +790,7 @@ export async function addEnvironment(
         { hint: "Deploy it from a branch of its own (--from main --branch <branch>)." },
       );
     }
+    if (requirements.provider === "kubernetes") refuseClusterPromotion(name, source);
     const { plan } = environmentPaths(paths, source).files;
     requireServerReleases(await readArtifact("plan", plan), name, source);
   }

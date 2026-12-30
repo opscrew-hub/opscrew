@@ -3,7 +3,6 @@ import { join } from "node:path";
 import { exists, listText, OpsCrewError, toPosixRelative } from "@opscrew/core";
 import { storageRootDir } from "@opscrew/iac-templates";
 import {
-  environmentsOf,
   infraDirFor,
   previewWorkflowPathFor,
   readArtifact,
@@ -15,8 +14,8 @@ import { requireNoSharedPreviews } from "../previews/host";
 import { requireKnownState } from "../shared/managed-cloud";
 import { requireNoPoolOnRecord } from "../shared/pool-record";
 import { resolveEnvironment } from "./choice";
+import { promotedFrom } from "./cluster-promotion";
 import { environmentDeployed } from "./list";
-import { environmentPaths } from "./paths";
 
 /**
  * `opscrew env remove <name>`: removes the files of the environment `deps.paths` belong to: its
@@ -67,14 +66,7 @@ export async function removeEnvironment(
     destroy: `opscrew destroy${app} --env ${name}`,
     again: `opscrew env remove ${name}${app}`,
   });
-  const sources = await Promise.all(
-    (await environmentsOf(paths.root, paths.app)).map(async (other) => {
-      const source = (await readArtifact("plan", environmentPaths(paths, other).files.plan))
-        .environment?.deploySource;
-      return source?.from === "promote" && source.source === name ? other : undefined;
-    }),
-  );
-  const promoted = sources.filter((other) => other !== undefined);
+  const promoted = await promotedFrom(paths, name);
   if (promoted.length > 0) {
     const before = plan.environment?.deploySource;
     const from = before?.from === "promote" ? before.source : "main";

@@ -155,6 +155,7 @@ import {
 import { movedGamePort } from "../declared/apply";
 import { defaultBranchOf } from "../environments/branches";
 import { commandFlags } from "../environments/choice";
+import { refuseClusterPromotion, requireNoneFromCluster } from "../environments/cluster-promotion";
 import { requireOwnHostnames } from "../environments/hostnames";
 import { environmentPaths, referenceAppName } from "../environments/paths";
 import { readEnvironmentRequirements } from "../environments/requirements";
@@ -2109,6 +2110,12 @@ async function design(
       await mayHaveResources(deps, previous),
       await knowsDeployment(deps, previous),
     );
+  }
+  // Before the cluster is read: nothing is promoted into one or from one (111).
+  if (inputs.requirements.provider === "kubernetes") {
+    const from = (previous?.environment ?? options.environment)?.deploySource;
+    if (from?.from === "promote") refuseClusterPromotion(name, from.source);
+    await requireNoneFromCluster(paths);
   }
   // The plan the components are designed from, as far as the earlier plan (or a new
   // environment's block) tells; the plan's own target decides it below.

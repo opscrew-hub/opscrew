@@ -14,6 +14,7 @@ import { gitClient } from "../shared/github";
 import { refuseMailServer } from "../shared/mail-server";
 import { refuseOnCloud } from "../shared/managed-cloud";
 import { requireBranch } from "./branches";
+import { refuseClusterPromotion } from "./cluster-promotion";
 import { type RunnerAnswer, withRunner } from "./runner";
 import { withDeploySource } from "./source";
 
@@ -77,6 +78,9 @@ export async function setEnvironment(
       "deploy an environment with another one's releases",
       `It deploys each push to its branch: \`opscrew env set ${paths.environment} --branch <branch>\` chooses which.`,
     );
+    if (plan.target.provider === "kubernetes") {
+      refuseClusterPromotion(paths.environment, settings.from);
+    }
     const why = promotesNothing(plan.cicd.provider, paths.environment, settings.from);
     if (why !== undefined) {
       throw new OpsCrewError("INVALID_INPUT", `${why} Nothing was changed.`, {

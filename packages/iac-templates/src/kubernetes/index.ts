@@ -158,6 +158,14 @@ export function unsupportedOnKubernetes(plan: DeployPlan): KubernetesRefusal[] {
       fix: `remove environment.previews from ${file}`,
     });
   }
+  if (plan.environment?.deploySource.from === "promote") {
+    const { name = "prod", deploySource } = plan.environment;
+    const flags = plan.app.key === undefined ? "" : ` --app ${plan.app.key}`;
+    found.push({
+      problem: `releases promoted from ${deploySource.source} (environment.deploySource), because no deploy workflow promotes another environment's image into a cluster`,
+      fix: `give ${name} a branch of its own, which deploys it on each push: \`opscrew env set ${name}${flags} --from main --branch <branch>\`; for one image that is already built, \`opscrew provision${flags} --env ${name} --image <repository>@sha256:<digest>\` then deploys it`,
+    });
+  }
   if (plan.environment?.encryptedEnvFile !== undefined) {
     found.push({
       problem:
