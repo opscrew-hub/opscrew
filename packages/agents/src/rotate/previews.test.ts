@@ -5,7 +5,7 @@ import { join } from "node:path";
 import type { ApprovalRequest } from "@opscrew/contracts";
 import { findExecutable, sha256Hex } from "@opscrew/core";
 import { fakeSecret } from "@opscrew/core/testing";
-import { readArtifact, writeArtifact } from "@opscrew/plan-schema";
+import { type DeployPlan, readArtifact, writeArtifact } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
 import {
   failure,
@@ -116,6 +116,31 @@ describe.skipIf(!findExecutable("git"))("opscrew rotate for the preview gate", (
     expect(inGitHub(w)).not.toBe(old);
   }, 180_000);
 
+  it("goes on with the new token when it stopped between the gate's update and keeping it", async () => {
+    const w = await provisioned();
+    const old = await gateToken(w);
+    const cut = await w.rotating();
+    const append = cut.deps.audit.append.bind(cut.deps.audit);
+    cut.deps.audit.append = async (entry) => {
+      if (entry.action === "stack change preview-gate-stack") throw new Error("the power went out");
+      await append(entry);
+    };
+    await failure(rotatePreviewToken(cut.deps, cut.plan, { services: cut.services }));
+    expect(await gateToken(w)).toBe(old);
+    expect(gateStack(w)?.file).not.toContain(sha256Hex(old));
+    const { file } = previewGateTokenFile(cut.deps.paths);
+    expect(existsSync(`${file}.next`)).toBe(true);
+
+    const { requests } = await w.run();
+    // The gate stays as it is, and never takes the old token back.
+    expect(requests.map(({ kind }) => kind)).not.toContain("stack-apply");
+    const token = await gateToken(w);
+    expect(token).not.toBe(old);
+    expect(gateStack(w)?.file).toContain(sha256Hex(token));
+    expect(inGitHub(w)).toBe(token);
+    expect(existsSync(`${file}.next`)).toBe(false);
+  }, 180_000);
+
   it("stops where there is no gate, or none set up yet", async () => {
     const w = await gateWorld();
     const { deps } = await w.deps();
@@ -176,6 +201,8 @@ describe.skipIf(!findExecutable("git"))("opscrew rotate for the preview gate", (
     expect(valuesAtGate(w)).toContain(NEW_PACKAGE_TOKEN);
     expect(valuesAtGate(w)).not.toContain(PACKAGE_TOKEN);
     expect(handler.requests.map(({ kind }) => kind)).not.toContain("github-secrets");
+    // The previews that run now keep the old one, which only GitHub can end.
+    expect(deps.reporter.text()).toContain("still keeps the old GitHub package token");
     const elsewhere = JSON.stringify([
       [...w.github.secrets],
       [...w.github.environments].map(([name, secrets]) => [name, [...secrets]]),
@@ -185,6 +212,26 @@ describe.skipIf(!findExecutable("git"))("opscrew rotate for the preview gate", (
     ]);
     for (const value of [PACKAGE_TOKEN, NEW_PACKAGE_TOKEN]) expect(elsewhere).not.toContain(value);
   }, 240_000);
+
+  it("says where a package token stays that the gate no longer needs", async () => {
+    const w = await provisioned({
+      plan: gatePreviewTestPlan({ deployed: false, previews: { privateImage: true } }),
+      publicImage: false,
+      env: { [REGISTRY_TOKEN_VAR]: PACKAGE_TOKEN },
+      scopes: "read:packages",
+    });
+    const { plan, deps } = await w.rotating();
+    const previews = { ...plan.environment?.previews, privateImage: false };
+    await writeArtifact("plan", deps.paths.files.plan, {
+      ...plan,
+      environment: { ...plan.environment, previews },
+    } as DeployPlan);
+    const after = await w.run({ publicImage: true });
+    expect(valuesAtGate(w)).not.toContain(PACKAGE_TOKEN);
+    expect(after.deps.reporter.text()).toContain("still keeps the old GitHub package token");
+    const again = await w.run({ publicImage: true });
+    expect(again.deps.reporter.text()).not.toContain("still keeps");
+  }, 180_000);
 
   it("restarts the gate's connector with the tunnel's new token, once nothing else waits", async () => {
     const w = await provisioned();

@@ -24,6 +24,7 @@ import type { PhaseDeps } from "../context";
 import { commandFlags } from "../environments/choice";
 import { requireNoUnmigratedRuntimeSwitch } from "../game-migrate/guard";
 import { type InitCheckId, type InitServices, runInitChecks } from "../init";
+import { OLD_PACKAGE_TOKEN } from "../previews/gate-tokens";
 import { providerProfile, tokenNotSet } from "../providers";
 import { setupGitHub } from "../provision/credentials";
 import { replaceOriginCertificateToken } from "../provision/dnssrv-edge";
@@ -508,6 +509,7 @@ export async function replaceToken(
     // fingerprint, so a new one is a change of the gate's stack.
     deps.reporter.step("Replacing the preview gate's token through provision's stack plan");
     await provision({ push: false, secrets: false });
+    deps.reporter.warn(OLD_PACKAGE_TOKEN);
   }
   if (copies.some((copy) => copy.kind === "server-file")) {
     const services = options.server ?? {};

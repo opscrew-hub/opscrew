@@ -422,7 +422,7 @@ export function previewGateDisclosure(plan: PreviewGatePlan): string[] {
     `It accepts only "up <number> <image digest>", "down <number>" and "list": at most ${bodyBytes} bytes, ${perMinute} requests a minute and ${waiting} waiting. It builds each stack itself from the recipe approved here, and changes only stacks named ${swarmPreviewStackPrefix(plan.app.name)}<number> that carry its own label.`,
     ...(plan.environment?.previews?.privateImage === true
       ? [
-          "The gate keeps your GitHub package token (environment.previews.privateImage): whoever breaks into it can read every package that token's account can read. GitHub has no way to list or narrow those, so OpsCrew can't check which they are.",
+          "The gate keeps your GitHub package token (environment.previews.privateImage): whoever breaks into it can read every package that token's account can read. GitHub has no way to list or narrow those, so OpsCrew can't check which they are. Docker Swarm also keeps the token with each preview that runs, until that preview is updated or removed, even after you replace the token or turn this off: revoke the old one on GitHub then.",
         ]
       : []),
   ];

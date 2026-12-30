@@ -130,5 +130,6 @@ describe("the user's package token (113, D7, term 8)", () => {
   it("comes with a plain warning of what a break-in would expose", () => {
     expect(PACKAGE_TOKEN_WARNING).toContain("every package that token's account can read");
     expect(PACKAGE_TOKEN_WARNING).toContain("OpsCrew can't check that");
+    expect(PACKAGE_TOKEN_WARNING).toContain("Docker Swarm also keeps the token with each preview");
   });
 });

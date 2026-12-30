@@ -6,7 +6,12 @@
  */
 import { join } from "node:path";
 import { listText, OpsCrewError } from "@opscrew/core";
-import { DEPLOY_SECRETS, PREVIEW_GATE_SECRET, previewGateHostname } from "@opscrew/iac-templates";
+import {
+  DEPLOY_SECRETS,
+  PREVIEW_GATE_SECRET,
+  PREVIEW_GATE_VARIABLES,
+  previewGateHostname,
+} from "@opscrew/iac-templates";
 import { ghcrImageFor, onGitHub } from "@opscrew/plan-schema";
 import { deploySetupCheck, resumeCheck } from "../check/provision";
 import type { PhaseDeps } from "../context";
@@ -67,8 +72,9 @@ import {
   requireGatePlan,
 } from "./gate-stack";
 import {
-  ensurePreviewGateToken,
+  currentPreviewGateToken,
   nextPreviewGateToken,
+  OLD_PACKAGE_TOKEN,
   PACKAGE_TOKEN_WARNING,
   type PreviewGateToken,
   requirePackageToken,
@@ -152,7 +158,7 @@ export async function provisionPortainerSwarmPreviews(
   const gateToken: PreviewGateToken & { keep?: () => Promise<void> } =
     options.replaceTokens?.previewGate === true
       ? await nextPreviewGateToken(deps, services.portainer?.randomBytes)
-      : await ensurePreviewGateToken(deps, services.portainer?.randomBytes);
+      : await currentPreviewGateToken(deps, swarm.compose, services.portainer?.randomBytes);
 
   // 3. Where the secrets go, the branch the files go on, and the zone.
   const shared = await planSharedCloudflare(deps, {
@@ -294,6 +300,9 @@ export async function provisionPortainerSwarmPreviews(
   // 5. The gate: the standing approval.
   const stack = await step(false, tunnelToken);
   await gateToken.keep?.();
+  if (!keepsToken && swarm.compose?.includes(PREVIEW_GATE_VARIABLES.packageToken) === true) {
+    deps.reporter.warn(OLD_PACKAGE_TOKEN);
+  }
   if (stack.approval !== undefined) approvals.push(approvalEntry(stack.approval));
   await recordConnection(deps, connection, { publicImage });
   plan = requireGatePlan(record(stack.applied));

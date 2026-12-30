@@ -251,9 +251,13 @@ describe("the preview gate's stack", () => {
       "whoever breaks into it controls the whole Swarm, every other stack included",
     );
     expect(text).not.toContain("package token");
-    expect(
-      previewGateDisclosure(gatePlan({ privateImage: true }) as PreviewGatePlan).join("\n"),
-    ).toContain("can read every package that token's account can read");
+    const withToken = previewGateDisclosure(
+      gatePlan({ privateImage: true }) as PreviewGatePlan,
+    ).join("\n");
+    expect(withToken).toContain("can read every package that token's account can read");
+    // Where else the token is, which no rotation reaches.
+    expect(withToken).toContain("Docker Swarm also keeps the token with each preview that runs");
+    expect(withToken).toContain("revoke the old one on GitHub");
   });
 
   it("never sends an empty value for the previews' own values", () => {

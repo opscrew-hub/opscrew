@@ -62,6 +62,22 @@ export function ensurePreviewGateToken(
 }
 
 /**
+ * The gate's token for a run of provision that makes no new one, `compose` being the gate's stack
+ * file in Portainer. When a rotation stopped after the gate had its new token's hash and before that
+ * token was kept, the run goes on with the new one: the old one would undo the rotation.
+ */
+export async function currentPreviewGateToken(
+  deps: Pick<PhaseDeps, "paths" | "redactor">,
+  compose: string | undefined,
+  random?: (size: number) => Uint8Array,
+): Promise<PreviewGateToken & { keep?: () => Promise<void> }> {
+  const next = await readSecretFile(nextPreviewGateTokenFile(deps.paths));
+  return next !== undefined && compose?.includes(sha256Hex(next)) === true
+    ? nextPreviewGateToken(deps)
+    : ensurePreviewGateToken(deps, random);
+}
+
+/**
  * The token that replaces the gate's. It is kept beside the current one until `keep`, once the gate
  * has its hash: a run again after a refusal or a failure, or a script's with the hash of the plan an
  * earlier run showed, goes on with the same one.
@@ -102,7 +118,11 @@ const NEW_TOKEN = `https://github.com/settings/tokens/new?scopes=${PACKAGE_SCOPE
 
 /** What the user takes on with `previews.privateImage`, said before each approval. */
 export const PACKAGE_TOKEN_WARNING =
-  "Your GitHub package token stays at the preview gate (environment.previews.privateImage). Whoever broke into the gate could read every package that token's account can read, private ones of other repositories and organizations too. GitHub can't limit such a token to one package or list what it reaches, so OpsCrew can't check that. Use an account that can read only this app's package.";
+  "Your GitHub package token stays at the preview gate (environment.previews.privateImage). Whoever broke into the gate could read every package that token's account can read, private ones of other repositories and organizations too. GitHub can't limit such a token to one package or list what it reaches, so OpsCrew can't check that. Use an account that can read only this app's package. Docker Swarm also keeps the token with each preview that runs, until that preview is updated or removed, even after you replace the token or turn this off: revoke the old one on GitHub then.";
+
+/** Said once the gate has another package token, or none any more. */
+export const OLD_PACKAGE_TOKEN =
+  "Docker Swarm still keeps the old GitHub package token with every preview that runs now, until that preview is updated or removed. Revoke it on GitHub (https://github.com/settings/tokens), so that it opens nothing any more.";
 
 /**
  * The user's package token for the gate, from `OPSCREW_GHCR_READ_TOKEN`, once GitHub says that it

@@ -645,7 +645,7 @@ describe("Own Swarm pull-request previews renderer (T11312, FR-11314)", () => {
     expect(wf.content).not.toContain("pull_request_target");
     expect(wf.content).toContain("opscrew-swarm-preview: ");
     // A failed release command and a failed seed are answers of their own.
-    expect(wf.content).toContain("4 failed (pull|release|start|edge)");
+    expect(wf.content).toContain("4 failed (pull|release|start|edge|remove)");
     expect(wf.content).toContain("5\\ seed-failed");
   });
 
