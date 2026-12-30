@@ -655,6 +655,12 @@ describe("the app's stacks in a Swarm Portainer (FR-7513, FR-7514)", () => {
     expect(first.deps.reporter.text()).toContain(`--approve ${shown?.planHash}`);
     expect(first.deps.reporter.text()).toMatch(/opscrew-beszel-token-[0-9a-f]{12}/);
     expect(fake.secrets.size).toBe(0);
+    // With the app's stack changed too, a script needs both hashes.
+    const app = "a".repeat(64);
+    await first.run({ planOnly: true, before: [app] });
+    expect(first.deps.reporter.text()).toContain(
+      `Approve it with \`opscrew provision --approve ${app} --approve ${shown?.planHash}\``,
+    );
     // The same values, so the same plan and hash.
     expect((await first.run({})).actions).toEqual([
       { addon: "beszel", action: "installed", planHash: shown?.planHash },

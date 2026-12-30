@@ -1917,6 +1917,7 @@ export async function provisionPortainer(
       );
     }
     let stackHash: string | undefined;
+    let stackChanges = false;
     const tokensKnown =
       (target.web.mode !== "tunnel" || stringOutput(outputs, "tunnel_token") !== undefined) &&
       (updater || stringOutput(outputs, "portainer_tunnel_token") !== undefined);
@@ -1963,7 +1964,9 @@ export async function provisionPortainer(
         why: `${STACK_FOLLOWS} once this Cloudflare plan is applied, because the stack's Caddy needs the origin certificate it creates. Applying it shows the stack plan and asks for its approval separately (in scripts: run with \`--approve\` and this hash, then again with \`--approve\` and the stack plan's hash).`,
       });
     } else {
-      stackHash = (await stackStep(outputs, true)).hash;
+      const planned = await stackStep(outputs, true);
+      stackHash = planned.hash;
+      stackChanges = planned.plan.changes.some(({ state }) => state === "change");
     }
     if (changes.length > 0 && tunnelChange(changes, "delete") && stackHash !== undefined) {
       deps.reporter.info(
@@ -1988,6 +1991,16 @@ export async function provisionPortainer(
         dataNodeId: swarm.dataNodeId,
         planOnly: true,
         command,
+        // A run that applies asks for these first.
+        ...(stackHash === undefined
+          ? {}
+          : {
+              before: [
+                cloudflareHash.cloudflarePlanHash,
+                changes.length > 0 ? iac.planHash : undefined,
+                stackChanges ? stackHash : undefined,
+              ].filter((hash) => hash !== undefined),
+            }),
       });
     }
     // The Cloudflare uptime Worker's plan, shown with its hash (applied at the check's step).
@@ -2635,6 +2648,8 @@ export async function reconcilePortainerSwarmAddons(
     preResolvedEnv?: ReadonlyMap<PortainerSwarmAddonName, SwarmAddonValues>;
     /** The command that a plan shown or refused is approved with. */
     command?: string;
+    /** The plans that a run which applies asks for first, when their hashes are known. */
+    before?: readonly string[];
     /** Between two looks at whether a deployed stack runs (default a real wait). */
     sleep?: ((ms: number) => Promise<void>) | undefined;
   },
@@ -2732,7 +2747,7 @@ export async function reconcilePortainerSwarmAddons(
     const typed = isRemoval ? ` --confirm ${addonStack}` : "";
     if (planOnly) {
       deps.reporter.info(
-        `${swarmAddonDetails(addonPlan)}\nApprove it with \`${command} --approve ${addonHash}${typed}\`.`,
+        `${swarmAddonDetails(addonPlan)}\n${input.before === undefined ? "Once the app's stack is up, approve it" : "Approve it"} with \`${command} ${[...(input.before ?? []), addonHash].map((hash) => `--approve ${hash}`).join(" ")}${typed}\`.`,
       );
       actions.push({ addon, action: "planned", planHash: addonHash });
       continue;
