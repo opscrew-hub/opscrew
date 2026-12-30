@@ -2,7 +2,7 @@
  * Which repository a managed cloud's login trusts (issue #753): from `opscrew provision` and
  * `opscrew drift` themselves, with GitHub's answers as they come.
  */
-import { readdir, readFile } from "node:fs/promises";
+import { mkdir, readdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { OidcSubject } from "@opscrew/connector-github";
 import { OpsCrewError } from "@opscrew/core";
@@ -18,10 +18,11 @@ import { type TokenSubjectInput, tokenSubjectRepo } from "./token-subject";
 const WITH_IDS: OidcSubject = { immutable: true, prefix: "repo:acme@12/shop@34" };
 const NEW_FORM = "repo:acme@12/shop@34:environment:prod";
 const OLD_FORM = "repo:acme/shop:environment:prod";
-const identity = (createdAt: string, fullName = "acme/shop") => ({
+const OLDER = "2020-01-01T00:00:00Z";
+const identity = (createdAt: string, fullName = "acme/shop", id = 34, ownerId = 12) => ({
   fullName,
-  id: 34,
-  ownerId: 12,
+  id,
+  ownerId,
   createdAt,
 });
 
@@ -94,8 +95,61 @@ describe.each(["aws", "azure"] as const)("the login of the deploys on %s", (id) 
     const report = await runDrift(app.deps, { services: app.services });
     expect(report.files.changed).toEqual([file]);
     expect(await app.trusted()).toEqual([OLD_FORM]);
+    const said: string[] = [];
+    app.deps.reporter.info = (text: string) => {
+      said.push(text);
+    };
+    await app.provision({ planOnly: true });
+    const line = expect.stringContaining("acme/shop until now, acme@12/shop@34 from this plan on");
+    expect(said).toContainEqual(line);
     await app.provision();
     expect(await app.trusted()).toEqual([NEW_FORM]);
+    // Nothing changes any more, so nothing is said.
+    said.length = 0;
+    await app.provision();
+    expect(said).not.toContainEqual(expect.stringContaining("until now"));
+  });
+
+  it("isn't handed to another repository that has the name now", async () => {
+    const app = await project(id);
+    app.github.subject = WITH_IDS;
+    await app.provision();
+    const planned = app.engine.planned.length;
+    app.github.subject = { immutable: true, prefix: "repo:acme@99/shop@77" };
+    const error = await app.provision().catch((thrown: unknown) => thrown);
+    expect((error as OpsCrewError).code).toBe("PHASE_PRECONDITION");
+    expect((error as OpsCrewError).message).toContain("another repository now than the one");
+    expect((error as OpsCrewError).hint).toContain(
+      `delete ${app.plan.infra.dir}/${id === "aws" ? "iam-oidc.tf" : "iam.tf"}`,
+    );
+    expect(app.engine.planned).toHaveLength(planned);
+    expect(await app.trusted()).toEqual([NEW_FORM]);
+  });
+
+  it.each([
+    [
+      "a renamed repository",
+      { immutable: true, prefix: "repo:acme@12/store@34" },
+      "acme/store now",
+    ],
+    [
+      "another repository",
+      { immutable: true, prefix: "repo:acme@99/shop@77" },
+      "another repository",
+    ],
+    ["a format of its own", { ...WITH_IDS, claimKeys: ["repo", "actor"] }, "repo and actor"],
+  ])("compares with what it trusts, and warns, for %s", async (_name, subject, words) => {
+    const app = await project(id);
+    app.github.subject = WITH_IDS;
+    await app.provision();
+    app.github.subject = subject;
+    const warned: string[] = [];
+    app.deps.reporter.warn = (text: string) => {
+      warned.push(text);
+    };
+    const report = await runDrift(app.deps, { services: app.services });
+    expect(report.files).toEqual({ changed: [], created: [] });
+    expect(warned).toContainEqual(expect.stringContaining(words));
   });
 
   it("stops before anything is made when the tokens have a format of their own", async () => {
@@ -126,10 +180,16 @@ describe("clouds that don't look at the subject", () => {
 /** What a provision settles on, and what it warns of. */
 async function settled(
   github: TokenSubjectInput["github"],
-  given: Partial<TokenSubjectInput> = {},
+  given: Partial<TokenSubjectInput> & { readonly trusts?: string } = {},
 ) {
   const { deps, plan } = await managedCloudProject("aws", { deployed: false });
-  const input = { plan, githubRepo: "acme/shop", again: "opscrew provision", github, ...given };
+  const { trusts, ...rest } = given;
+  if (trusts !== undefined) {
+    const dir = join(deps.paths.root, plan.infra.dir);
+    await mkdir(dir, { recursive: true });
+    await writeFile(join(dir, "iam-oidc.tf"), `values = ["repo:${trusts}:environment:prod"]\n`);
+  }
+  const input = { plan, githubRepo: "acme/shop", again: "opscrew provision", github, ...rest };
   const warned: string[] = [];
   deps.reporter.warn = (text: string) => {
     warned.push(text);
@@ -159,14 +219,13 @@ describe("the repository in the subject", () => {
   it("is never another repository's: a renamed one stops with what to run", async () => {
     const answers = [
       saying({ immutable: true, prefix: "repo:acme@12/store@34" }),
-      saying("refused", identity("2020-01-01T00:00:00Z", "acme/store")),
+      saying("refused", identity(OLDER, "acme/store")),
     ];
     for (const github of answers) {
       const error = await settled(github).catch((thrown: unknown) => thrown);
       expect((error as OpsCrewError).message).toContain("acme/store now");
-      expect((error as OpsCrewError).hint).toContain(
-        "git remote set-url origin https://github.com/acme/store.git",
-      );
+      expect((error as OpsCrewError).hint).toContain("Point origin at acme/store and run");
+      expect((error as OpsCrewError).hint).not.toContain("https://");
     }
   });
 
@@ -181,8 +240,81 @@ describe("the repository in the subject", () => {
     "",
   ])("never comes from an answer that isn't one: %j", async (prefix) => {
     const { repo, warned } = await settled(saying({ immutable: true, prefix }));
-    expect(repo).toBeUndefined();
+    expect(repo).toBe("acme/shop");
     expect(warned.join()).toContain("a form OpsCrew doesn't know");
+  });
+
+  it("is never another one's that took the name, however GitHub tells", async () => {
+    const answers = [
+      saying({ immutable: true, prefix: "repo:acme@99/shop@77" }),
+      saying("refused", identity(OLDER, "acme/shop", 77, 99)),
+      // The older form says no id: the repository itself does.
+      saying({ immutable: false, prefix: "repo:acme/shop" }, identity(OLDER, "acme/shop", 77, 99)),
+    ];
+    for (const github of answers) {
+      await expect(settled(github, { trusts: "acme@12/shop@34" })).rejects.toMatchObject({
+        code: "PHASE_PRECONDITION",
+        message: expect.stringContaining("than the one AWS trusts"),
+      });
+    }
+  });
+
+  it("follows the user's own repository to a new owner and name", async () => {
+    const trusts = "acme@12/shop@34";
+    const githubRepo = "globex/store";
+    const moved = { immutable: true, prefix: "repo:globex@56/store@34" };
+    const after = { repo: "globex@56/store@34", warned: [] };
+    expect(await settled(saying(moved), { trusts, githubRepo })).toEqual(after);
+    const unread = saying("refused", identity(OLDER, githubRepo, 34, 56));
+    expect((await settled(unread, { trusts, githubRepo })).repo).toBe(after.repo);
+    // Nobody says that it is the same one: the ids stay.
+    expect((await settled(null, { trusts, githubRepo })).repo).toBe(trusts);
+  });
+
+  it("is only one the token can push to, until ids are trusted", async () => {
+    const readOnly = (subject: OidcSubject | "refused") => {
+      const github = saying(subject, identity("2026-08-01T00:00:00Z"));
+      github.canPush = false;
+      return github;
+    };
+    for (const subject of [WITH_IDS, "refused"] as const) {
+      for (const given of [{}, { trusts: "acme/shop" }]) {
+        await expect(settled(readOnly(subject), given)).rejects.toMatchObject({
+          code: "PHASE_PRECONDITION",
+          message: expect.stringContaining("can't push to it"),
+        });
+      }
+    }
+    const known = { trusts: "acme@12/shop@34" };
+    expect((await settled(readOnly(WITH_IDS), known)).repo).toBe("acme@12/shop@34");
+  });
+
+  it("isn't taken from the subject when GitHub doesn't say whose repository it is", async () => {
+    const github = saying(WITH_IDS);
+    github.getRepo = async () => {
+      throw new OpsCrewError("PROVIDER_ERROR", "GitHub refused to read acme/shop.");
+    };
+    const { repo, warned } = await settled(github);
+    expect(repo).toBe("acme/shop");
+    expect(warned).toEqual([expect.stringContaining("GitHub refused to read acme/shop")]);
+    // The older form, without the repository's id, doesn't replace trusted ids.
+    const older = saying({ immutable: false, prefix: "repo:acme/shop" });
+    const kept = await settled(older, { trusts: "acme@12/shop@34" });
+    expect(kept.repo).toBe("acme@12/shop@34");
+    expect(kept.warned).toEqual([expect.stringContaining("which repository has the name now")]);
+  });
+
+  it("keeps the case of the letters that the files have, then GitHub's", async () => {
+    const said = saying("refused", identity(OLDER, "Acme/Shop"));
+    expect((await settled(said, { trusts: "ACME/shop" })).repo).toBe("ACME/shop");
+    expect((await settled(null, { trusts: "Acme/Shop" })).repo).toBe("Acme/Shop");
+    expect((await settled(said)).repo).toBe("Acme/Shop");
+  });
+
+  it("never puts a name in a command that isn't a repository's", async () => {
+    const { repo, warned } = await settled(saying("refused", identity(OLDER, "acme/x`; id #")));
+    expect(repo).toBe("acme/shop");
+    expect(warned.join()).not.toContain("id #");
   });
 
   it("is worked out from the repository's age and ids when GitHub doesn't show it", async () => {
@@ -201,7 +333,7 @@ describe("the repository in the subject", () => {
     offline.oidcSubject = down;
     offline.getRepo = down;
     for (const { repo, warned } of [old, await settled(offline), await settled(null)]) {
-      expect(repo).toBeUndefined();
+      expect(repo).toBe("acme/shop");
       expect(warned).toEqual([expect.stringContaining("trust acme/shop, without the numbers")]);
       expect(warned[0]).toContain("opscrew provision");
     }
