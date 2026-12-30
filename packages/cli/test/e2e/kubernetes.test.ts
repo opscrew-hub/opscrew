@@ -32,7 +32,7 @@ import { FakeGitHub, testKubernetesPlan } from "@opscrew/agents/testing";
 import type { FetchLike } from "@opscrew/contracts";
 import { NodeCommandRunner } from "@opscrew/core";
 import { DeployPlanSchema, writeArtifact } from "@opscrew/plan-schema";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { parse } from "yaml";
 import {
   git,
@@ -182,6 +182,15 @@ describe.skipIf(SKIP !== undefined)("an app in a real Kubernetes cluster", () =>
   let checkout: string;
   let name: string;
   const images: Record<string, string> = {};
+  let failed = false;
+
+  // Each step goes on from the one before.
+  beforeEach((ctx) => {
+    if (failed) ctx.skip("an earlier step failed");
+  });
+  afterEach(({ task }) => {
+    if (task.result?.state === "fail") failed = true;
+  });
 
   /** GitHub's answer on the registry token; nothing else is reached. */
   const fetch: FetchLike = async (input) =>
@@ -496,7 +505,7 @@ describe.skipIf(SKIP !== undefined)("an app in a real Kubernetes cluster", () =>
           },
         }),
       );
-      await opscrew(["adapt", "--no-ai", "--no-push"]);
+      await opscrew(["adapt", "--no-ai", "--no-push", "--yes"]);
       const { env: gitEnv, root } = project;
       await git(gitEnv, root, "checkout", "-q", "main");
       await git(gitEnv, root, "merge", "-q", "opscrew/prepare-deploy");
