@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
-import { newerVersions, pinsInSource } from "../scripts/outdated-pins-lib";
+import { newerVersions, pinsInSource, withTimeout } from "../scripts/outdated-pins-lib";
 import { IMAGES } from "./pins";
 
 const DIGEST = "a".repeat(64);
@@ -88,5 +88,36 @@ describe("images pinned a second time by a provider package", () => {
     for (const { repo, tag, pinned } of pins) {
       expect(known.get(`${repo}:${tag}`), `${repo}:${tag}`).toBe(`sha256:${pinned}`);
     }
+  });
+});
+
+describe("withTimeout", () => {
+  it("gives up on an answer that never comes, naming the address", async () => {
+    const silent = ((_input: unknown, init?: RequestInit) =>
+      new Promise((_resolve, reject) => {
+        init?.signal?.addEventListener("abort", () => reject(init.signal?.reason));
+      })) as typeof fetch;
+    await expect(withTimeout(silent, 20)("https://registry.example.com/v2/?n=1")).rejects.toThrow(
+      "registry.example.com/v2/ did not answer within 0.02 seconds.",
+    );
+  });
+
+  it("passes the request and the answer on, and names an address it can't reach", async () => {
+    const seen: RequestInit[] = [];
+    const answers = (async (_input: unknown, init?: RequestInit) => {
+      seen.push(init ?? {});
+      return new Response("ok");
+    }) as typeof fetch;
+    const init = { headers: { Accept: "application/json" } };
+    expect(await (await withTimeout(answers, 1000)("https://example.com/a", init)).text()).toBe(
+      "ok",
+    );
+    expect(seen[0]).toMatchObject(init);
+    const down = (async () => {
+      throw new TypeError("fetch failed");
+    }) as typeof fetch;
+    await expect(withTimeout(down, 1000)("https://example.com/a")).rejects.toThrow(
+      "example.com/a could not be reached (fetch failed).",
+    );
   });
 });

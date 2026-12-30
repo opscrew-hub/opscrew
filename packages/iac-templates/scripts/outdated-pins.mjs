@@ -11,7 +11,8 @@
 //   failed   the check got no answer; look by hand
 // --all also lists the pins that are current. Every request is anonymous, except GitHub's API with
 // GITHUB_TOKEN when it is set (GitHub allows 60 anonymous requests an hour, fewer than this makes).
-// It exits with 1 when a check failed.
+// It says on stderr how far it is, gives up on a request after 30 seconds, and exits with 1 when a
+// check failed. src/addons/earlier-pins.ts is left out: those stay as they were installed.
 
 import { readdirSync, readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
@@ -33,12 +34,13 @@ import {
   TOOLS,
 } from "../src/pins.ts";
 import { imageDigest, registryRequest } from "../src/registry.ts";
-import { newerVersions, pinsInSource } from "./outdated-pins-lib.ts";
+import { newerVersions, pinsInSource, withTimeout } from "./outdated-pins-lib.ts";
 
 const packages = fileURLToPath(new URL("../../", import.meta.url));
+const ask = withTimeout(fetch, 30_000);
 
 async function answer(url, headers = {}) {
-  const response = await fetch(url, { headers });
+  const response = await ask(url, { headers });
   if (!response.ok) throw new Error(`${url} answered ${response.status}.`);
   return response;
 }
@@ -68,7 +70,7 @@ async function registryTags(repo) {
   const tags = [];
   let path = "tags/list?n=1000";
   while (path) {
-    const response = await registryRequest(fetch, repo, path);
+    const response = await registryRequest(ask, repo, path);
     tags.push(...((await response.json()).tags ?? []));
     const next = /<[^>]*\/(tags\/list\?[^>]*)>;\s*rel="?next/.exec(response.headers.get("link"));
     path = next?.[1];
@@ -116,7 +118,9 @@ const files = readdirSync(packages, { recursive: true })
   .filter(
     (path) =>
       /\/src\/.*\.ts$/.test(path) &&
-      !/node_modules|\.test\.ts$|__fixtures__|\/testing\/|\/generated\//.test(path),
+      !/node_modules|\.test\.ts$|__fixtures__|\/testing\/|\/generated\/|\/earlier-pins\.ts$/.test(
+        path,
+      ),
   )
   .map((path) => ({ path, text: readFileSync(`${packages}${path}`, "utf8") }));
 
@@ -133,7 +137,7 @@ for (const pin of pinsInSource(files)) {
     const [now, versions] =
       kind === "image"
         ? await Promise.all([
-            shared(`digest ${repo}:${tag}`, () => imageDigest(fetch, repo, tag)),
+            shared(`digest ${repo}:${tag}`, () => imageDigest(ask, repo, tag)),
             imageTags(repo, tag),
           ])
         : await Promise.all([
@@ -207,6 +211,7 @@ const showAll = process.argv.includes("--all");
 const lines = [];
 let failed = 0;
 let outdated = 0;
+let done = 0;
 const queue = checks.map((entry, index) => ({ ...entry, index }));
 async function work() {
   for (let entry = queue.shift(); entry; entry = queue.shift()) {
@@ -223,6 +228,10 @@ async function work() {
     } catch (error) {
       failed++;
       found = [`  failed   ${error instanceof Error ? error.message : error}`];
+    }
+    done++;
+    if (done % 20 === 0 || done === checks.length) {
+      console.error(`${done} of ${checks.length} pins checked`);
     }
     if (found.length > 0 || showAll) lines[index] = [`${name}: ${current}`, ...found].join("\n");
   }

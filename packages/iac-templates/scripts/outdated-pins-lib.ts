@@ -39,6 +39,25 @@ export function pinsInSource(files: readonly { path: string; text: string }[]): 
   return [...pins.values()];
 }
 
+/**
+ * `fetch` that gives up on an answer after `ms`, so one silent registry can't hold the list back.
+ * An error names the address and not the caller's code.
+ */
+export function withTimeout(send: typeof fetch, ms: number): typeof fetch {
+  return async (input, init) => {
+    try {
+      return await send(input, { ...init, signal: AbortSignal.timeout(ms) });
+    } catch (error) {
+      const url = new URL(input instanceof Request ? input.url : input);
+      const reason =
+        error instanceof Error && error.name === "TimeoutError"
+          ? `did not answer within ${ms / 1000} seconds`
+          : `could not be reached (${error instanceof Error ? error.message : error})`;
+      throw new Error(`${url.host}${url.pathname} ${reason}.`);
+    }
+  };
+}
+
 /** The numbers of a version, and the text around them: `v1.2-alpine` is `v#-alpine`, [[1, 2]]. */
 function shape(version: string): { text: string; numbers: number[][] } {
   const numbers: number[][] = [];
