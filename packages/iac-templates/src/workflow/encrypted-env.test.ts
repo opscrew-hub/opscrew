@@ -852,8 +852,9 @@ describe("encrypted values with the app's other settings (116, review of #712)",
     const plan: DeployPlan = {
       ...base,
       environment: runnerPlan({ encryptedEnvFile }).environment,
+      processes: { ...base.processes, workers: [], cron: [] },
     };
-    return { plan, host: new Host({ app: running(), mailer: running(), reports: running() }) };
+    return { plan, host: new Host({ app: running() }) };
   };
   const names = (host: Host) =>
     existsSync(join(host.app, ENCRYPTED_ENV_NAMES_FILE))

@@ -1732,7 +1732,7 @@ jobs:
             _switch_mode=rolling
             install_edge
             _switch_mode=""
-            printf 'APP_IMAGE=%s\\n' "$APP_IMAGE" > .env && : > .start.switched && rm -rf .values.before
+            printf 'APP_IMAGE=%s\\n' "$APP_IMAGE" > .env && : > .start.switched && rm -rf .values.before && rm -f .encrypted-env-names.previous && { [ ! -f .encrypted-env-names ] || mv .encrypted-env-names .encrypted-env-names.previous; }
             for id in $old; do
               docker stop "$id" > /dev/null
               docker rm "$id" > /dev/null
@@ -1748,7 +1748,7 @@ jobs:
             fi
             trap 'if ! [ -f .maintenance ]; then docker compose exec -T app-proxy kamal-proxy resume shop-staging < /dev/null > /dev/null 2>&1 || true; edge exec -T kamal-proxy kamal-proxy resume shop-staging < /dev/null > /dev/null 2>&1 || true; fi; if [ -f .maintenance ]; then docker compose stop app > /dev/null 2>&1 || true; fi; docker logout ghcr.io > /dev/null 2>&1' EXIT
             if ! [ -f .maintenance ]; then docker compose exec -T app-proxy kamal-proxy pause shop-staging --drain-timeout 30s --max-pause 90s < /dev/null > /dev/null 2>&1 || true; edge exec -T kamal-proxy kamal-proxy pause shop-staging --drain-timeout 30s --max-pause 90s < /dev/null > /dev/null 2>&1 || true; fi
-            printf 'APP_IMAGE=%s\\n' "$APP_IMAGE" > .env && : > .start.switched && rm -rf .values.before
+            printf 'APP_IMAGE=%s\\n' "$APP_IMAGE" > .env && : > .start.switched && rm -rf .values.before && rm -f .encrypted-env-names.previous && { [ ! -f .encrypted-env-names ] || mv .encrypted-env-names .encrypted-env-names.previous; }
             docker compose up -d --no-deps --remove-orphans app
             new="$(docker compose ps -aq app)"
             name="$(docker inspect --format '{{.Name}}' "$new")"
@@ -1974,6 +1974,7 @@ jobs:
           restore_values() {
             if [ -n "$values" ]; then
               cp -p app.env.previous app.env
+              mv -n .encrypted-env-names.previous .encrypted-env-names 2> /dev/null || true
             fi
           }
           if [ -f .database.changed ]; then
@@ -3908,7 +3909,7 @@ jobs:
             _switch_mode=rolling
             install_edge
             _switch_mode=""
-            printf 'APP_IMAGE=%s\\n' "$APP_IMAGE" > .env && : > .start.switched && rm -rf .values.before
+            printf 'APP_IMAGE=%s\\n' "$APP_IMAGE" > .env && : > .start.switched && rm -rf .values.before && rm -f .encrypted-env-names.previous && { [ ! -f .encrypted-env-names ] || mv .encrypted-env-names .encrypted-env-names.previous; }
             for id in $old; do
               docker stop "$id" > /dev/null
               docker rm "$id" > /dev/null
@@ -3924,7 +3925,7 @@ jobs:
             fi
             trap 'if ! [ -f .maintenance ]; then docker compose exec -T app-proxy kamal-proxy resume shop < /dev/null > /dev/null 2>&1 || true; edge exec -T kamal-proxy kamal-proxy resume shop < /dev/null > /dev/null 2>&1 || true; fi; if [ -f .maintenance ]; then docker compose stop app > /dev/null 2>&1 || true; fi; docker logout ghcr.io > /dev/null 2>&1' EXIT
             if ! [ -f .maintenance ]; then docker compose exec -T app-proxy kamal-proxy pause shop --drain-timeout 30s --max-pause 90s < /dev/null > /dev/null 2>&1 || true; edge exec -T kamal-proxy kamal-proxy pause shop --drain-timeout 30s --max-pause 90s < /dev/null > /dev/null 2>&1 || true; fi
-            printf 'APP_IMAGE=%s\\n' "$APP_IMAGE" > .env && : > .start.switched && rm -rf .values.before
+            printf 'APP_IMAGE=%s\\n' "$APP_IMAGE" > .env && : > .start.switched && rm -rf .values.before && rm -f .encrypted-env-names.previous && { [ ! -f .encrypted-env-names ] || mv .encrypted-env-names .encrypted-env-names.previous; }
             docker compose up -d --no-deps --remove-orphans app
             new="$(docker compose ps -aq app)"
             name="$(docker inspect --format '{{.Name}}' "$new")"
@@ -4150,6 +4151,7 @@ jobs:
           restore_values() {
             if [ -n "$values" ]; then
               cp -p app.env.previous app.env
+              mv -n .encrypted-env-names.previous .encrypted-env-names 2> /dev/null || true
             fi
           }
           if [ -f .database.changed ]; then
@@ -5672,7 +5674,7 @@ exports[`the deploy job > reads OPSCREW_<ENV>_* repository secrets with prefixed
             _switch_mode=rolling
             install_edge
             _switch_mode=""
-            printf 'APP_IMAGE=%s\\n' "$APP_IMAGE" > .env && : > .start.switched && rm -rf .values.before
+            printf 'APP_IMAGE=%s\\n' "$APP_IMAGE" > .env && : > .start.switched && rm -rf .values.before && rm -f .encrypted-env-names.previous && { [ ! -f .encrypted-env-names ] || mv .encrypted-env-names .encrypted-env-names.previous; }
             for id in $old; do
               docker stop "$id" > /dev/null
               docker rm "$id" > /dev/null
@@ -5688,7 +5690,7 @@ exports[`the deploy job > reads OPSCREW_<ENV>_* repository secrets with prefixed
             fi
             trap 'if ! [ -f .maintenance ]; then docker compose exec -T app-proxy kamal-proxy resume shop-eu-staging < /dev/null > /dev/null 2>&1 || true; edge exec -T kamal-proxy kamal-proxy resume shop-eu-staging < /dev/null > /dev/null 2>&1 || true; fi; if [ -f .maintenance ]; then docker compose stop app > /dev/null 2>&1 || true; fi; docker logout ghcr.io > /dev/null 2>&1' EXIT
             if ! [ -f .maintenance ]; then docker compose exec -T app-proxy kamal-proxy pause shop-eu-staging --drain-timeout 30s --max-pause 90s < /dev/null > /dev/null 2>&1 || true; edge exec -T kamal-proxy kamal-proxy pause shop-eu-staging --drain-timeout 30s --max-pause 90s < /dev/null > /dev/null 2>&1 || true; fi
-            printf 'APP_IMAGE=%s\\n' "$APP_IMAGE" > .env && : > .start.switched && rm -rf .values.before
+            printf 'APP_IMAGE=%s\\n' "$APP_IMAGE" > .env && : > .start.switched && rm -rf .values.before && rm -f .encrypted-env-names.previous && { [ ! -f .encrypted-env-names ] || mv .encrypted-env-names .encrypted-env-names.previous; }
             docker compose up -d --no-deps --remove-orphans app
             new="$(docker compose ps -aq app)"
             name="$(docker inspect --format '{{.Name}}' "$new")"
@@ -5914,6 +5916,7 @@ exports[`the deploy job > reads OPSCREW_<ENV>_* repository secrets with prefixed
           restore_values() {
             if [ -n "$values" ]; then
               cp -p app.env.previous app.env
+              mv -n .encrypted-env-names.previous .encrypted-env-names 2> /dev/null || true
             fi
           }
           if [ -f .database.changed ]; then
@@ -7396,7 +7399,7 @@ exports[`the deploy job on a self-hosted runner > deploys on the runner's own ma
             _switch_mode=rolling
             install_edge
             _switch_mode=""
-            printf 'APP_IMAGE=%s\\n' "$APP_IMAGE" > .env && : > .start.switched && rm -rf .values.before
+            printf 'APP_IMAGE=%s\\n' "$APP_IMAGE" > .env && : > .start.switched && rm -rf .values.before && rm -f .encrypted-env-names.previous && { [ ! -f .encrypted-env-names ] || mv .encrypted-env-names .encrypted-env-names.previous; }
             for id in $old; do
               docker stop "$id" > /dev/null
               docker rm "$id" > /dev/null
@@ -7412,7 +7415,7 @@ exports[`the deploy job on a self-hosted runner > deploys on the runner's own ma
             fi
             trap 'if ! [ -f .maintenance ]; then docker compose exec -T app-proxy kamal-proxy resume shop-staging < /dev/null > /dev/null 2>&1 || true; edge exec -T kamal-proxy kamal-proxy resume shop-staging < /dev/null > /dev/null 2>&1 || true; fi; if [ -f .maintenance ]; then docker compose stop app > /dev/null 2>&1 || true; fi; docker logout ghcr.io > /dev/null 2>&1' EXIT
             if ! [ -f .maintenance ]; then docker compose exec -T app-proxy kamal-proxy pause shop-staging --drain-timeout 30s --max-pause 90s < /dev/null > /dev/null 2>&1 || true; edge exec -T kamal-proxy kamal-proxy pause shop-staging --drain-timeout 30s --max-pause 90s < /dev/null > /dev/null 2>&1 || true; fi
-            printf 'APP_IMAGE=%s\\n' "$APP_IMAGE" > .env && : > .start.switched && rm -rf .values.before
+            printf 'APP_IMAGE=%s\\n' "$APP_IMAGE" > .env && : > .start.switched && rm -rf .values.before && rm -f .encrypted-env-names.previous && { [ ! -f .encrypted-env-names ] || mv .encrypted-env-names .encrypted-env-names.previous; }
             docker compose up -d --no-deps --remove-orphans app
             new="$(docker compose ps -aq app)"
             name="$(docker inspect --format '{{.Name}}' "$new")"
@@ -7637,6 +7640,7 @@ exports[`the deploy job on a self-hosted runner > deploys on the runner's own ma
           restore_values() {
             if [ -n "$values" ]; then
               cp -p app.env.previous app.env
+              mv -n .encrypted-env-names.previous .encrypted-env-names 2> /dev/null || true
             fi
           }
           if [ -f .database.changed ]; then
@@ -9099,7 +9103,7 @@ exports[`the deploy job on a self-hosted runner > deploys on the runner's own ma
             _switch_mode=rolling
             install_edge
             _switch_mode=""
-            printf 'APP_IMAGE=%s\\n' "$APP_IMAGE" > .env && : > .start.switched && rm -rf .values.before
+            printf 'APP_IMAGE=%s\\n' "$APP_IMAGE" > .env && : > .start.switched && rm -rf .values.before && rm -f .encrypted-env-names.previous && { [ ! -f .encrypted-env-names ] || mv .encrypted-env-names .encrypted-env-names.previous; }
             for id in $old; do
               docker stop "$id" > /dev/null
               docker rm "$id" > /dev/null
@@ -9115,7 +9119,7 @@ exports[`the deploy job on a self-hosted runner > deploys on the runner's own ma
             fi
             trap 'docker compose exec -T app-proxy kamal-proxy resume shop-dev < /dev/null > /dev/null 2>&1 || true; edge exec -T kamal-proxy kamal-proxy resume shop-dev < /dev/null > /dev/null 2>&1 || true; docker logout ghcr.io > /dev/null 2>&1' EXIT
             docker compose exec -T app-proxy kamal-proxy pause shop-dev --drain-timeout 30s --max-pause 90s < /dev/null > /dev/null 2>&1 || true; edge exec -T kamal-proxy kamal-proxy pause shop-dev --drain-timeout 30s --max-pause 90s < /dev/null > /dev/null 2>&1 || true
-            printf 'APP_IMAGE=%s\\n' "$APP_IMAGE" > .env && : > .start.switched && rm -rf .values.before
+            printf 'APP_IMAGE=%s\\n' "$APP_IMAGE" > .env && : > .start.switched && rm -rf .values.before && rm -f .encrypted-env-names.previous && { [ ! -f .encrypted-env-names ] || mv .encrypted-env-names .encrypted-env-names.previous; }
             docker compose up -d --no-deps --remove-orphans app
             new="$(docker compose ps -aq app)"
             name="$(docker inspect --format '{{.Name}}' "$new")"
@@ -9326,6 +9330,7 @@ exports[`the deploy job on a self-hosted runner > deploys on the runner's own ma
           restore_values() {
             if [ -n "$values" ]; then
               cp -p app.env.previous app.env
+              mv -n .encrypted-env-names.previous .encrypted-env-names 2> /dev/null || true
             fi
           }
           if [ -f .database.changed ]; then

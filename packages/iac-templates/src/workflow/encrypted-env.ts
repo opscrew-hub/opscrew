@@ -83,7 +83,7 @@ export function encryptedEnvNamesRemoval(plan: DeployPlan, dir: string): string[
 }
 
 /** The rollback's line that takes {@link RETIRE_ENCRYPTED_ENV_NAMES} back, with the earlier `app.env`. */
-export const RESTORE_ENCRYPTED_ENV_NAMES = `[ -f ${ENCRYPTED_ENV_NAMES_FILE} ] || mv ${ENCRYPTED_ENV_NAMES_FILE}.previous ${ENCRYPTED_ENV_NAMES_FILE} 2> /dev/null || true`;
+export const RESTORE_ENCRYPTED_ENV_NAMES = `mv -n ${ENCRYPTED_ENV_NAMES_FILE}.previous ${ENCRYPTED_ENV_NAMES_FILE} 2> /dev/null || true`;
 
 /** Where `runner-sops` installs the pinned `sops` binary and the runner's age key. */
 export function runnerSopsDir(app: string): string {
