@@ -36,14 +36,20 @@ export async function warnOfDownSwarmAddons(
   );
   await Promise.all(
     addons.map(async ({ stack, compose }) => {
-      const watch = { stack, clock: deps.clock, sleep: at.sleep, state: () => at.state(stack) };
-      const trouble = await waitSwarmHealthy(
-        watch,
+      let read = false;
+      const state = async () => {
+        const services = await at.state(stack);
+        read ||= services !== undefined;
+        return services;
+      };
+      const down = await waitSwarmHealthy(
+        { stack, clock: deps.clock, sleep: at.sleep, state },
         swarmAddonServices(compose),
         ADDON_MINUTES,
         true,
       ).catch(errorText);
-      if (trouble === undefined) return;
+      if (down === undefined) return;
+      const trouble = read ? down : "OpsCrew couldn't see its services on the Swarm in time.";
       deps.reporter.warn(
         deps.redactor.redact(
           `The add-on stack ${stack} doesn't run whole. ${trouble} ${at.where(stack)} \`opscrew addon status\` shows later whether it runs. The rest of this run goes on.`,

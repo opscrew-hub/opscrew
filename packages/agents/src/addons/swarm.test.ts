@@ -194,6 +194,7 @@ describe("opscrew addon on a Docker Swarm (113, FR-11318)", () => {
     });
     await p.enable("grafana-cloud", GRAFANA);
     p.deps.reporter.lines.length = 0;
+    p.deps.env.OPSCREW_GRAFANA_CLOUD_TOKEN = fakeSecret("generic-password", "another token");
     await p.enable("grafana-cloud", GRAFANA);
     expect(p.deps.reporter.text()).toContain("in the project of every app that uses it");
   });

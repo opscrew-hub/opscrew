@@ -364,14 +364,14 @@ export function swarmAddonChangeNotes(change: SwarmAddonChange, keepsData: boole
 /** Why the stack stays as it is, and what to do about it. */
 export function swarmAddonLeftText(addon: SwarmAddonKind, change: SwarmAddonLeave): string {
   const stack = `opscrew-${addon}`;
-  const command = addon === "portainer" ? "opscrew portainer" : "opscrew addon";
-  const [on, off] = ["enable", "disable"].map(
-    (verb) => `\`${command} ${verb}${addon === "portainer" ? "" : ` ${addon}`}\``,
-  );
+  const command = (verb: "enable" | "disable", options = "") =>
+    addon === "portainer"
+      ? `\`opscrew portainer ${verb}\``
+      : `\`opscrew addon ${verb} ${addon}${options}\``;
   // The volumes of these were made with passwords of the project that set the stack up.
   const passwords = addon === "monitoring" || addon === "gitea" || addon === "beszel";
   const anew = (volumes: boolean) =>
-    `turn it off here with ${off}, run \`opscrew provision\`, ${volumes ? `delete its volumes (\`${stack}_…\`) on their node, ` : ""}and turn it on again`;
+    `turn it off here with ${command("disable")}, run \`opscrew provision\`, ${volumes ? `delete its volumes (\`${stack}_…\`) on their node, ` : ""}and turn it on again`;
   switch (change.why) {
     case "newer": {
       const { versions } = change;
@@ -383,10 +383,10 @@ export function swarmAddonLeftText(addon: SwarmAddonKind, change: SwarmAddonLeav
       const inPlan = addon === "gitea" || addon === "headscale";
       const steps = [
         ...(!inPlan || versions.some((one) => one !== own) ? ["Update OpsCrew"] : []),
-        ...(inPlan ? [] : [`run ${on}`]),
+        ...(inPlan ? [] : [`run ${command("enable")}`]),
         ...(inPlan && own !== undefined
           ? [
-              `set \`${addon}.version\` to ${own.runs} in this project's plan${addon === "headscale" ? ` (or run ${on.slice(0, -1)} --headscale-version ${own.runs}\`)` : ""}`,
+              `set \`${addon}.version\` to ${own.runs} in this project's plan${addon === "headscale" ? ` (or run ${command("enable", ` --headscale-version ${own.runs}`)})` : ""}`,
             ]
           : []),
       ];

@@ -80,6 +80,6 @@ describe("waiting for the add-ons' stacks on a Swarm (113, FR-11318)", () => {
   it("gives up on a stack that can't be read, and goes on", async () => {
     const { warned } = await wait(() => undefined);
     expect(warned).toHaveLength(2);
-    expect(warned[0]).toContain("couldn't read the stack's state");
+    expect(warned[0]).toContain("couldn't see its services");
   });
 });

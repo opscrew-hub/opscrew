@@ -17,7 +17,6 @@ import {
   swarmStackName,
 } from "@opscrew/connector-ssh-host";
 import type { RemoteExec } from "@opscrew/contracts";
-import { listText } from "@opscrew/core";
 import {
   enabledSwarmAddons,
   renderSwarmAddonStack,
