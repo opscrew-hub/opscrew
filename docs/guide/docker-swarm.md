@@ -197,6 +197,9 @@ npx opscrew addon status        # what runs, how to open it, where its password 
   their read-only proxy mounts Docker's socket. Portainer allows that only with an administrator's
   access token, or with **Allow bind mounts for regular users** (`AllowBindMountsForRegularUsers`) on
   in the environment's settings. OpsCrew warns about it in `design`, `addon enable` and `provision`.
+- **A deployment that Portainer shows as failed:** Portainer deploys a stack after `provision` has gone
+  on. It can show Headscale's as failed, because Headscale stops and starts again until its settings are
+  written, a few seconds later. `opscrew status` says whether an add-on runs.
 - **Several apps on one Swarm** share an add-on's stack: see
   [Apps that share an add-on](#apps-that-share-an-add-on).
 
