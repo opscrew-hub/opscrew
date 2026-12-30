@@ -157,7 +157,10 @@ the audit log, and alerts."
   `order: stop-first`, pinned to `dataNodeId`. No add-on mounts the raw Docker socket, not even
   read-only: each agent reads Docker through the allowlist proxy, with only the calls it needs. A
   second app on the same Swarm reuses an add-on's stack, and the stack is never removed while another
-  app uses it. On Portainer Swarm, design notes that host bind mounts require an Admin token or
+  app uses it. The project that turned an add-on on owns its settings, recorded on the stack without an
+  address or an account. Another project's `provision` leaves a stack with other settings as it is and
+  says whose it is; it can bring newer versions, and takes the stack over once the owner's app no longer
+  uses it. The plan names every other app that uses the add-on. On Portainer Swarm, design notes that host bind mounts require an Admin token or
   `AllowBindMountsForRegularUsers`, and `portainer` add-on stays refused on Portainer targets.
   `opscrew addon enable|disable` write only the plan there, and `opscrew provision` deploys, changes or
   removes each stack once its plan is approved by its hash. Refused on a Swarm: monitoring on a server

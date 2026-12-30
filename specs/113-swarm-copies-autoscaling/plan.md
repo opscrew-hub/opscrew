@@ -271,9 +271,9 @@
     mounts the socket, runs on each node beside the agent and publishes no port.
   - **A second app on the same Swarm:** an add-on's stack belongs to the Swarm, not to one app. An app
     that turns the add-on on puts the label `dev.opscrew.addon.<addon>` on its own `app` service. When
-    the stack is there already, provision reuses it as it is. Turning the add-on off, or destroying
-    an app, removes the stack only when no other stack's service has that label; otherwise it stays,
-    and the plan says which apps use it.
+    the same stack is there already, provision reuses it as it is; "Whose settings" below says what
+    happens to one that differs. Turning the add-on off, or destroying an app, removes the stack only
+    when no other stack's service has that label; otherwise it stays, and the plan says which apps use it.
   - **Stateful hubs/UIs:** Grafana/Prometheus/Loki, Beszel hub, Gitea, Headscale, and Portainer
     (Own Swarm only) run `replicas: 1`, `order: stop-first`, pinned to `dataNodeId`.
   - **Portainer Swarm caveats:** `portainer` add-on stays refused on `target.provider === "portainer"`
@@ -281,6 +281,21 @@
     `/sys`, the proxy's `/var/run/docker.sock`) require a Portainer Admin token or
     `AllowBindMountsForRegularUsers`.
 - **After the live checks (T11326, the lead's decisions of 2026-12-30):**
+  - **Whose settings.** The project that turned an add-on on owns its settings. Its stack records it in
+    two labels: `dev.opscrew.addon-owner` (the app's stack name) and `dev.opscrew.addon-settings-sha256`
+    (a hash of the stack without its versions), so no address or account. `swarmAddonChange` decides:
+    - the same stack: reused;
+    - the owner's run: changes the settings;
+    - another project's run: swaps newer images into the stack file that is there and keeps the owner,
+      its settings and its values. A stack with other settings, or newer versions, stays as it is, with
+      whose it is and what to do;
+    - the owner's app no longer has the label on a running service: the next user's run takes it over.
+
+    The plan names every other app that uses the add-on, and says when it is a version update or a
+    takeover, so its hash binds that. A password the add-on's data was made with keeps the value the
+    running stack has: on the own Swarm the manager reads it from the service and it never leaves it, in
+    a Portainer the client reads the stack's variables again as it saves them. A removal needs this
+    app's own label on a running service, or this project as the owner, and never follows a failed read.
   - **The plan takes them on a Portainer Swarm.** The schema refused every add-on on
     `target.provider: portainer`. `runsAddons(target)` now allows them on a server, the user's own
     Swarm and a Swarm in Portainer. A Portainer without a Swarm stays refused, and `portainer` on

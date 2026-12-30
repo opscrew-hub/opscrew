@@ -197,14 +197,31 @@ npx opscrew addon status        # what runs, how to open it, where its password 
   their read-only proxy mounts Docker's socket. Portainer allows that only with an administrator's
   access token, or with **Allow bind mounts for regular users** (`AllowBindMountsForRegularUsers`) on
   in the environment's settings. OpsCrew warns about it in `design`, `addon enable` and `provision`.
-- **Several apps on one Swarm** share an add-on's stack. The second app's `provision` leaves a stack
-  that is the same as it is. The stack goes only when no app uses it any more, and until then the plan
-  names the apps that do. Two apps with different settings for one add-on: each app's `provision`
-  changes the stack to its own, but only from the project that made its passwords; from any other
-  the stack stays as it is, and OpsCrew says so.
+- **Several apps on one Swarm** share an add-on's stack: see
+  [Apps that share an add-on](#apps-that-share-an-add-on).
 
-`opscrew status` says whether each add-on's services run, and `opscrew drift` when a stack is missing,
-differs from the plan, or is still there after you turned it off.
+`opscrew status` says whether each add-on's services run. `opscrew drift` says when a stack is missing,
+differs from the plan and whose settings it has, or is still there after you turned it off.
+
+### Apps that share an add-on
+
+There is one stack for each add-on, whichever app turned it on. **The project that turned it on owns its
+settings.** The stack's own labels record the name of that project's app, and a hash of the settings
+instead of the settings themselves. When another project has the same add-on in its plan:
+
+- **Same settings:** its `provision` leaves the stack as it is.
+- **Other settings** (another Grafana Cloud account, other people in Headscale, another number of days):
+  the stack stays as it is. `provision` and `drift` say whose settings it has. Change them in that app's
+  project, or set the same ones in this one.
+- **Newer versions:** any of the projects can bring them, once its plan is approved. Only the images
+  change; the owner's settings and passwords stay. A project with older versions never takes them back.
+- **The owner's app no longer uses it:** the next `provision` of a project that does takes the stack
+  over, with its own settings. The plan says so. Monitoring, Beszel's hub and Gitea keep their data and
+  the passwords they have, so those stay in the earlier project's files. `opscrew addon status` in the
+  new project names a file of its own, which doesn't open them.
+
+Whenever other apps use the add-on, the plan you approve names them. The stack goes only when no app
+uses it any more, and only from the project of an app that used it or that owns it.
 
 ### Opening an add-on
 
@@ -268,7 +285,8 @@ Turn a service on or off and run `provision`: the policy follows. On a single se
 it also opens SSH and the dashboards.
 
 The people it lets in are the Headscale users in `headscale.adminUsers` (`admin@` unless you change it).
-On a Swarm that several apps share, the policy is of the app that was deployed last.
+On a Swarm that several apps share, there is one policy: that of the app whose project turned Headscale
+on. It opens that app's services only, and another app's `provision` doesn't change it.
 
 A device reaches a service through a **gateway**: a Tailscale container on the app's private network that
 you add. After `provision`, and with your HTTPS proxy in front of `127.0.0.1:8080`, run this on the data

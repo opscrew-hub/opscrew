@@ -578,5 +578,7 @@ The founder approved it on 2026-12-28, also for a Swarm that has other stacks. I
     9. Every add-on works through `addon enable` and `provision` on both kinds of Swarm: Beszel shows
        each node with figures in both modes, and Headscale's policy opens the plan's services only.
     10. The plan schema takes the add-ons on a Portainer Swarm; `status`, `drift` and `destroy` know them.
+    11. The project that turned an add-on on owns its settings (`plan.md` D9, "Whose settings"), on both
+        kinds of Swarm: another project's settings, a version update, a takeover and a removal.
   - **Verify:** `OPSCREW_DOCKER_TESTS=1 pnpm turbo run test --filter=@opscrew/iac-templates --filter=@opscrew/connector-ssh-host --filter=@opscrew/connector-portainer --filter=@opscrew/agents`
   - **Effort:** high. **Size:** M.
