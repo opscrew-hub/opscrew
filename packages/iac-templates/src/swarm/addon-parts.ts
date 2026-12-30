@@ -192,9 +192,10 @@ export const BESZEL_AGENT_FILES_COMMAND = [
 
 /**
  * Sets up Beszel's hub through its own API, from the Swarm secrets: its one user, and the agents'
- * token, which the hub then takes from any node (`universal-token`). Repeated every five minutes,
- * so a node that joins later, or a hub started on an empty volume, needs nobody. No value is ever
- * in an argument or printed: curl reads them on its standard input.
+ * token, which the hub then takes from any node (`universal-token`), also from one that joins later.
+ * Its work is done once the hub has the token. It also stops when the hub has a user but refuses the
+ * password, as after someone changed it in the dashboard: the hub keeps the token it has. No value is
+ * ever in an argument or printed: curl reads them on its standard input.
  */
 export const BESZEL_SETUP_COMMAND = [
   `hub=http://beszel:${BESZEL_PORT}/api`,
@@ -202,17 +203,25 @@ export const BESZEL_SETUP_COMMAND = [
   "token=$(cat /run/secrets/beszel_token)",
   // `send <path>`: posts the JSON that the curl settings on standard input carry.
   `send() { curl -fsS -m 20 -H 'Content-Type: application/json' -K - "$hub$1" 2>/dev/null; }`,
+  String.raw`login() { printf 'data = "{\\"identity\\":\\"%s\\",\\"password\\":\\"%s\\"}"\n' "$BESZEL_USER_EMAIL" "$password"; }`,
+  "refused() {",
+  `  curl -fsS -m 20 "$hub/beszel/first-run" 2>/dev/null | grep -q '"firstRun":false' || return 1`,
+  `  [ "$(login | curl -sS -m 20 -o /dev/null -w '%{http_code}' -H 'Content-Type: application/json' -K - "$hub/collections/users/auth-with-password" 2>/dev/null)" = 400 ]`,
+  "}",
   "said=",
   'say() { [ "$said" = "$1" ] || echo "$1"; said=$1; }',
   "while true; do",
   // Refused once the hub has a user.
   String.raw`  printf 'data = "{\\"email\\":\\"%s\\",\\"password\\":\\"%s\\"}"\n' "$BESZEL_USER_EMAIL" "$password" | send /beszel/create-user >/dev/null`,
-  String.raw`  session=$(printf 'data = "{\\"identity\\":\\"%s\\",\\"password\\":\\"%s\\"}"\n' "$BESZEL_USER_EMAIL" "$password" | send /collections/users/auth-with-password | sed -n 's/.*"token":"\([^"]*\)".*/\1/p')`,
+  String.raw`  session=$(login | send /collections/users/auth-with-password | sed -n 's/.*"token":"\([^"]*\)".*/\1/p')`,
   String.raw`  if [ -n "$session" ] && printf 'header = "Authorization: %s"\ndata = "{\\"token\\":\\"%s\\",\\"enable\\":1,\\"permanent\\":1}"\n' "$session" "$token" | send /beszel/universal-token >/dev/null; then`,
   '    say "The hub takes the agents of every node."',
-  "    sleep 300",
+  "    exec sleep infinity",
+  '  elif [ -z "$session" ] && refused; then',
+  '    say "The hub has another password than the one OpsCrew keeps, so it stays as it is. If it shows no node, its data is from an earlier hub."',
+  "    exec sleep infinity",
   "  else",
-  '    say "Waiting for the hub, or it does not take the password OpsCrew keeps."',
+  '    say "Waiting for the hub."',
   "    sleep 5",
   "  fi",
   "done",

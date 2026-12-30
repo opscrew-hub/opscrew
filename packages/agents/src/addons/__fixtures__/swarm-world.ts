@@ -338,7 +338,10 @@ export async function swarmWorld(input: SwarmWorldInput) {
 
     /** From hub to agent mode as the refusal says, against a hub elsewhere. */
     async beszelAgentWorks() {
-      nodes.onManager("volume", "rm", "opscrew-beszel_beszel_data");
+      // In use until the hub's container is gone.
+      await waitFor("the hub's volume to go", () =>
+        nodes.onManager("volume", "rm", "opscrew-beszel_beszel_data"),
+      );
       await rm(deps.paths.files.beszelSecrets);
       nodes.beside("hub", [], IMAGES.beszel.ref, []);
       const url = `http://${nodes.network}-hub:8090`;
@@ -457,7 +460,7 @@ export async function swarmWorld(input: SwarmWorldInput) {
         fromGateway: (service: string, port: keyof typeof questions) =>
           nodes.onManager(
             ...["exec", gateway(), "sh", "-c"],
-            `(printf '${questions[port]}'; sleep 3) | timeout 10 nc ${service} ${port} | head -c 40`,
+            `(printf '${questions[port]}'; sleep 3) | timeout 10 nc ${service} ${port} | head -c 400`,
           ),
         /** How many packets the gateway dropped because the policy says no. */
         refused: () => {

@@ -274,7 +274,9 @@ describe("Non-Caddy web servers on Swarm (Feature 113, T11314, FR-11319)", () =>
       } else {
         const wrapper = (certbotDoc.services[edge]?.entrypoint as string[] | undefined)?.[2] ?? "";
         expect(wrapper.indexOf("\ncertificate\n")).toBeGreaterThan(0);
-        expect(wrapper.indexOf("\ncertificate\n")).toBeLessThan(wrapper.indexOf("\ncheck || exit"));
+        expect(wrapper.indexOf("\ncertificate\n")).toBeLessThan(
+          wrapper.indexOf("\nuntil check; do"),
+        );
       }
     }
   });

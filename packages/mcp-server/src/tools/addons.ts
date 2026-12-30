@@ -218,7 +218,7 @@ export function registerAddonTools(
     {
       title: "Turn an add-on on",
       description:
-        "Enable Beszel, Grafana Cloud, monitoring, Gitea, or Headscale. Tokens come from the server's env or `npx opscrew credentials set`. USER approves plans in a dialog; monitoring writes plan for `npx opscrew provision`.",
+        "Enable Beszel, Grafana Cloud, monitoring, Gitea, or Headscale. Tokens come from the server's env or `npx opscrew credentials set`. USER approves plans in a dialog; monitoring, and on a Docker Swarm every add-on, only writes the plan for `npx opscrew provision`.",
       inputSchema: z.object({
         ...projectDirInput,
         ...appInput,
@@ -291,7 +291,7 @@ export function registerAddonTools(
     {
       title: "Turn an add-on off",
       description:
-        "Remove an add-on from the app's server after the USER approves each plan in a dialog. Deleting Beszel's history is terminal-only (`npx opscrew addon disable beszel`); monitoring leaves the plan, for `npx opscrew provision`.",
+        "Remove an add-on from the app's server after the USER approves each plan in a dialog. Deleting Beszel's history is terminal-only (`npx opscrew addon disable beszel`). Monitoring, and on a Docker Swarm every add-on, only leaves the plan; `npx opscrew provision` then removes it.",
       inputSchema: z.object({ ...projectDirInput, ...appInput, ...environmentInput, ...kindInput }),
       annotations: {
         readOnlyHint: false,
