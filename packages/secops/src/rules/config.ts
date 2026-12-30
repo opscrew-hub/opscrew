@@ -15,7 +15,12 @@ import {
   readText,
   splitLines,
 } from "../scan/text";
-import { arm64Dockerfiles, streamingServerFindings } from "./streaming-servers";
+import {
+  arm64Dockerfiles,
+  companionServerFindings,
+  plansOf,
+  streamingServerFindings,
+} from "./streaming-servers";
 
 const SOURCE = "opscrew-config";
 const READ_CONCURRENCY = 16;
@@ -538,7 +543,7 @@ function scanStreamingServers(
     stages.add(stage?.toLowerCase());
     return image === undefined || own
       ? []
-      : streamingServerFindings({ file, line, image }, arm64Plan);
+      : streamingServerFindings({ file, line, image, evidence: `FROM ${image}` }, arm64Plan);
   });
 }
 
@@ -570,8 +575,8 @@ async function scanFile(
  * Built-in configuration scanner (`opscrew-config`): Dockerfiles running as root (medium),
  * `latest` or untagged base images (low), base images without a digest (low), literal secrets
  * in `ENV`/`ARG` (high) and build arguments with a secret name (medium); how a Dockerfile installs
- * and starts Bun or Deno (`checkJsRuntimeConfig`); SHOUTcast on an ARM64 server and Icecast 2.4
- * (medium); Django
+ * and starts Bun or Deno (`checkJsRuntimeConfig`); SHOUTcast on an ARM64 server and Icecast 2.4,
+ * also as a companion (medium); Django
  * `DEBUG = True` and Flask debug mode (high); CORS `*` combined with credentials (medium);
  * client-exposed env names containing `SECRET`, `SERVICE_ROLE`, `PRIVATE` or `PASSWORD`
  * (critical); and `.env` files that `.gitignore` does not exclude, unless they are encrypted (medium).
@@ -582,11 +587,16 @@ export function createConfigScanner(): Scanner {
     kind: "builtin",
     isAvailable: async () => true,
     async scan(context) {
-      const arm64 = await arm64Dockerfiles(context);
+      const plans = await plansOf(context);
+      const arm64 = arm64Dockerfiles(plans);
       const results = await mapConcurrent(context.files, READ_CONCURRENCY, (file) =>
         scanFile(context, file, arm64),
       );
-      return [...results.flat(), ...(await scanEnvIgnored(context))];
+      return [
+        ...results.flat(),
+        ...companionServerFindings(plans),
+        ...(await scanEnvIgnored(context)),
+      ];
     },
   };
 }

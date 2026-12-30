@@ -31,12 +31,13 @@ async function scan(files: Record<string, string>) {
 }
 
 /** A plan for the user's own server with `arch`, which builds `dockerfile`. */
-async function plan(arch: "amd64" | "arm64", dockerfile = "Dockerfile") {
+async function plan(arch: "amd64" | "arm64", dockerfile = "Dockerfile", companions: object[] = []) {
   const base = await readArtifact("plan", PLAN_FIXTURE);
   return serializeArtifact("plan", {
     ...base,
     app: { ...base.app, dockerfile },
     target: { provider: "own", mode: "vps-compose", arch, access: "public" },
+    ...(companions.length === 0 ? {} : { companions }),
   } as typeof base);
 }
 
@@ -82,6 +83,8 @@ describe("Icecast 2.4", () => {
 
   it.each([
     "acme/icecast:2.4.4",
+    "acme/icecast:debian-2.4.4",
+    "acme/icecast:alpine_2.4.4",
     "ghcr.io/acme/docker-icecast2:v2.4",
     `registry.example.com:5000/icecast:2.4.4-alpine@sha256:${"0".repeat(64)}`,
   ])("fails for %s", async (image) => {
@@ -93,12 +96,41 @@ describe("Icecast 2.4", () => {
   it.each([
     "acme/icecast:2.5.0",
     "acme/icecast:2.40",
+    "acme/icecast:debian-2.40",
     "acme/icecast",
     // Icecast-KH, which AzuraCast uses, is maintained on its own.
     "ghcr.io/azuracast/icecast-kh-ac:2.4.0-kh22-ac1",
     "acme/icecast:2.4.0-kh22",
+    "acme/icecast:kh-2.4.0",
     "acme/icecast-exporter:2.4.1",
   ])("passes for %s", async (image) => {
     expect(await from(image)).toEqual([]);
+  });
+});
+
+describe("a plan's companions", () => {
+  const companion = (repository: string, tag: string, enabled = true) => ({
+    name: "stream",
+    image: { repository, tag, digest: `sha256:${"a".repeat(64)}` },
+    memoryMb: 256,
+    enabled,
+  });
+  const file = "opscrew/plan.yaml";
+  const run = async (arch: "amd64" | "arm64", one: object) =>
+    scan({ [file]: await plan(arch, "Dockerfile", [one]) });
+
+  it("fails for Icecast 2.4, and for SHOUTcast on ARM64, in the plan's file", async () => {
+    const icecast = await run("amd64", companion("acme/icecast", "2.4.4"));
+    expect(icecast).toMatchObject([{ ruleId: ICECAST, file }]);
+    expect(icecast[0]?.evidence).toContain("companion stream: acme/icecast:2.4.4");
+    expect(await run("arm64", companion("acme/shoutcast", "2.6"))).toMatchObject([
+      { ruleId: SHOUTCAST, file },
+    ]);
+  });
+
+  it("passes for Icecast 2.5, SHOUTcast on amd64, and a companion that is off", async () => {
+    expect(await run("arm64", companion("acme/icecast", "2.5.0"))).toEqual([]);
+    expect(await run("amd64", companion("acme/shoutcast", "2.6"))).toEqual([]);
+    expect(await run("amd64", companion("acme/icecast", "2.4.4", false))).toEqual([]);
   });
 });

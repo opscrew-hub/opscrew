@@ -1,5 +1,5 @@
 /**
- * Radio streaming servers a Dockerfile builds `FROM`:
+ * Radio streaming servers a Dockerfile builds `FROM`, or a plan runs as a companion:
  * - SHOUTcast on an ARM64 server. Its documentation lists Linux for 32-bit and 64-bit PCs, and its
  *   only ARM build is a 32-bit one for the Raspberry Pi (`docs/Getting_Started.html`, section 2.1,
  *   in https://download.nullsoft.com/shoutcast/tools/sc_serv2_linux_x64-latest.tar.gz, and the
@@ -9,7 +9,13 @@
  *   also start with 2.4.0 (`2.4.0-kh22`), isn't meant.
  */
 import type { Finding, ScanContext } from "@opscrew/contracts";
-import { parseArtifact, targetArch } from "@opscrew/plan-schema";
+import {
+  companionImageRef,
+  companionsOf,
+  type DeployPlan,
+  parseArtifact,
+  targetArch,
+} from "@opscrew/plan-schema";
 import { createFinding, type FindingInput } from "../scan/finding";
 
 /** Every environment's plan of every app of the repository. */
@@ -18,8 +24,9 @@ const PLAN_FILE = /^opscrew\/(?:apps\/[^/]+\/)?(?:environments\/[^/]+\/)?plan\.y
 /** An image's own name for one of the servers: `shoutcast`, `docker-icecast`, `icecast2-alpine`. */
 const SHOUTCAST = /^(?:docker-)?(?:shoutcast2?|sc[-_]serv2?)(?:-(?:alpine|debian|docker|server))?$/;
 const ICECAST = /^(?:docker-)?icecast2?(?:-(?:alpine|debian|docker|server))?$/;
-const ICECAST_2_4 = /^v?2\.4(?!\d)/;
-const ICECAST_KH = /[-_.]kh(?![a-z])/;
+/** At the start of the tag, or after a word: `2.4.4`, `v2.4`, `debian-2.4.4`. */
+const ICECAST_2_4 = /(?:^|[-_])v?2\.4(?!\d)/;
+const ICECAST_KH = /(?:^|[-_.])kh(?![a-z])/;
 
 /** The last part of an image's name and its tag, in lower case, without its digest. */
 function imageName(image: string): { name: string; tag: string } {
@@ -28,29 +35,54 @@ function imageName(image: string): { name: string; tag: string } {
   return { name, tag };
 }
 
-/** The Dockerfiles that a plan of the repository builds for ARM64, each with that plan's file. */
-export async function arm64Dockerfiles(context: ScanContext): Promise<Map<string, string>> {
-  const found = new Map<string, string>();
+/** A plan of the repository, by its file. */
+interface PlanInRepository {
+  file: string;
+  plan: DeployPlan;
+}
+
+/** The repository's plans that can be read. */
+export async function plansOf(context: ScanContext): Promise<PlanInRepository[]> {
+  const plans: PlanInRepository[] = [];
   for (const file of context.files.filter((path) => PLAN_FILE.test(path))) {
     try {
-      const plan = parseArtifact("plan", await context.readFile(file), file);
-      const dockerfile = plan.app.dockerfile.replace(/^\.\//, "");
-      if (targetArch(plan.target) === "arm64" && !found.has(dockerfile)) {
-        found.set(dockerfile, file);
-      }
+      plans.push({ file, plan: parseArtifact("plan", await context.readFile(file), file) });
     } catch {
-      // An invalid plan says nothing of the processor; the commands that use it say what is wrong.
+      // An invalid plan names no processor or companion; the commands that use it say what is wrong.
     }
+  }
+  return plans;
+}
+
+/** The Dockerfiles that one of `plans` builds for ARM64, each with the first such plan's file. */
+export function arm64Dockerfiles(plans: readonly PlanInRepository[]): Map<string, string> {
+  const found = new Map<string, string>();
+  for (const { file, plan } of plans) {
+    const dockerfile = plan.app.dockerfile.replace(/^\.\//, "");
+    if (targetArch(plan.target) === "arm64" && !found.has(dockerfile)) found.set(dockerfile, file);
   }
   return found;
 }
 
+/** The findings for the images of the companions that `plans` run. */
+export function companionServerFindings(plans: readonly PlanInRepository[]): Finding[] {
+  return plans.flatMap(({ file, plan }) =>
+    companionsOf(plan).flatMap((companion) => {
+      const image = companionImageRef(companion.image);
+      return streamingServerFindings(
+        { file, image, evidence: `companion ${companion.name}: ${image}` },
+        targetArch(plan.target) === "arm64" ? file : undefined,
+      );
+    }),
+  );
+}
+
 /**
- * The findings for a Dockerfile's `FROM image` at `file:line`. `arm64Plan` is the plan that builds
- * this Dockerfile for an ARM64 server, when one does.
+ * The findings for `image`, which `file` names (a Dockerfile's `FROM` at `line`, or a plan's
+ * companion). `arm64Plan` is the plan that runs it on an ARM64 server, when one does.
  */
 export function streamingServerFindings(
-  { file, line, image }: { file: string; line: number; image: string },
+  { file, line, image, evidence }: { file: string; line?: number; image: string; evidence: string },
   arm64Plan: string | undefined,
 ): Finding[] {
   const { name, tag } = imageName(image);
@@ -61,9 +93,9 @@ export function streamingServerFindings(
       category: "config",
       source: "opscrew-config",
       file,
-      line,
-      evidence: `FROM ${image}`,
-      rawMatch: `FROM ${image}`,
+      ...(line === undefined ? {} : { line }),
+      evidence,
+      rawMatch: evidence,
     });
   if (arm64Plan !== undefined && SHOUTCAST.test(name)) {
     return [
