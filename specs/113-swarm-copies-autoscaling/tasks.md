@@ -574,7 +574,7 @@ One pull request. "Term n" is a numbered term of ADR 0026's amendment of 2026-12
       records every request without its content. An own Swarm gets both.
     - A real container test (`OPSCREW_DOCKER_TESTS=1`, `docker:28-dind` Swarm): `up`, an update, the cap,
       `down`, the idle cleanup, hostile requests over HTTP, a foreign stack with a preview's name, and
-      a second stack left untouched.
+      a second stack left untouched (T11330's test).
   - **Verify:** `pnpm turbo run typecheck test --filter=@opscrew/iac-templates`
   - **Effort:** xhigh. **Size:** L.
 
@@ -602,10 +602,12 @@ One pull request. "Term n" is a numbered term of ADR 0026's amendment of 2026-12
     - A plan object with a hash over the stack file, each config, the token's hash, the values'
       fingerprints and the Swarm it was made for. Apply refuses another hash, a missing `allowDestroy`,
       another typed name, a changed file, and a stack or config of that name that isn't OpsCrew's.
-    - Removal stops the front first, removes the previews through the runner, then the stack, its
-      volumes and its configs, and touches nothing without OpsCrew's label.
+    - Removal closes the runner, which takes no more requests and removes the previews, then removes
+      the stack, its volumes and its configs, and touches nothing without OpsCrew's label.
     - A real container test (`OPSCREW_DOCKER_TESTS=1`, `docker:28-dind` with Portainer CE 2.45.2)
-      installs the gate through Portainer, runs a preview over HTTP and removes everything.
+      installs the gate through Portainer, runs a preview over HTTP and removes everything
+      (`packages/agents/src/previews/portainer-swarm.docker.test.ts`, one test for T11328, T11330 and
+      T11331, through `opscrew provision` itself).
   - **Verify:** `pnpm turbo run typecheck test --filter=@opscrew/connector-portainer`
   - **Effort:** xhigh. **Size:** L.
 
@@ -644,7 +646,8 @@ One pull request. "Term n" is a numbered term of ADR 0026's amendment of 2026-12
   - **Effort:** high. **Size:** M.
 
 - [ ] T11332 Guide pages for previews on a Portainer Swarm
-  - **Owns:** `docs/guide/{docker-swarm,previews,portainer-target}.md`
+  - **Owns:** `docs/guide/{docker-swarm,previews,portainer-target,credential-rotation,environments}.md`,
+    `plugin/skills/opscrew-rotate/SKILL.md`, `docs/e2e-coverage.md`
   - **Reads:** `plan.md` D7
   - **Depends:** T11331, T11333
   - **Accept:** FR-11331.

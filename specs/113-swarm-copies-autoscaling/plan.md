@@ -266,7 +266,16 @@ pinned to `node.id == <dataNodeId>`, the Swarm's one manager.
   manifest before each request. The preview environment's own values reach only the runner, as the
   stack's environment in Portainer, never a config or the stack file.
 - **Lost work.** A request is safe to repeat: `up` with the same digest and `down` of a preview that is
-  gone both end the same way. The two folders are memory only and empty after a restart.
+  gone both end the same way. The two folders are memory only. A request whose work a restart of the
+  runner cut off starts again, as long as its folder stands.
+- **Four at once.** The runner works on up to 4 requests, so that one long `up` holds nobody else up;
+  the helper's own locks keep two for the same pull request apart. The front lets 8 wait.
+- **Caddy keeps one capability,** `NET_BIND_SERVICE`: its program carries it and doesn't start without.
+- **The record** (`previews.log` in the runner's volume, one line a request, without values or
+  addresses) is printed in the runner's container log too: `opscrew logs --service runner` shows it.
+- **Closing.** `opscrew destroy` first has the runner close: it takes no more requests and removes
+  every preview with its data. Then the stack goes. The front isn't stopped on its own before that: a
+  request it still hands over stays unanswered.
 
 #### How GitHub reaches it
 
@@ -277,6 +286,8 @@ the front.
 - **Only through the tunnel:** `target.web.mode` must be `"tunnel"` with previews. Previews already
   need Cloudflare's proxy, and with the tunnel the Swarm opens no port and publishes no address, so
   nothing reaches the gate around Cloudflare. The other web modes are refused with that reason.
+  secops' tunnel policy knows the gate's two routes (`gate.<domain>` and `*.<domain>` to Caddy) and
+  still blocks any other.
 - **A long `up`:** Cloudflare ends a request that is silent for about 100 seconds, so the front sends
   an empty line every 10 seconds until the runner has answered. The last line is the exit code.
 - **Cloudflare Access** on the previews (`security.cloudflareAccess`) would stop GitHub at the login
@@ -287,12 +298,12 @@ the front.
 | Threat | What limits it |
 |---|---|
 | Someone finds the gate's address | It isn't secret. Without the token every request gets the same `401` before its body is read, and refused tokens have a rate limit of their own, so guessing can't use up GitHub's |
-| The token leaks, or someone who can push a branch reads it | They can start, replace or remove previews within the recipe, with an image that is already in this repository's package. No other stack, no other image, no Docker or Portainer access. `opscrew provision --replace-token gate` makes a new one, with a new approval |
+| The token leaks, or someone who can push a branch reads it | They can start, replace or remove previews within the recipe, with an image that is already in this repository's package. No other stack, no other image, no Docker or Portainer access. `opscrew rotate preview-token` makes a new one, with a new approval |
 | Cloudflare, which ends TLS, sees the token | As with every app behind Cloudflare. The token's reach is the row above |
 | A preview's code attacks the gate from inside | Previews join only `opscrew-<app>-preview-edge`. The front, the runner and the tunnel's traffic are on networks no preview is on, so a preview can't read the token on its way; it can ask Caddy for the gate's address like anyone else |
 | The front is broken into | Three requests, one file at a time, each checked again by the runner |
 | The runner is broken into, or its socket reached | **The whole Swarm, every other stack and its secrets.** The approval says so. Hence no network, no port, a read-only root, no capability, pinned images, and never a Swarm that runs production |
-| A flood of requests | 128 bytes, 30 requests a minute, 8 waiting, one at a time; more get `429` or `503` |
+| A flood of requests | 128 bytes, 30 requests a minute (60 for refused tokens), 8 waiting, 4 at once; more get `429` or `503` |
 | A preview's name is taken by a stack OpsCrew didn't make | The own label: the helper refuses it |
 | Someone with Portainer or Docker rights on the Swarm changes the gate | They already control the Swarm. `opscrew drift` shows it |
 
@@ -302,7 +313,10 @@ the front.
   to something OpsCrew doesn't know. Allowed: the gate stack, this environment's previews, Portainer's
   own stack, and, with `previews.server.environment`, that named environment's stacks.
 - Provisioning **production** on a Swarm that has a preview gate is refused too.
-- The Swarm can change after the check. `opscrew drift` repeats it.
+- Plain containers on the manager, outside any stack, don't stop it: OpsCrew can't tell whose they are
+  (Portainer's own is one). The approval names them.
+- The Swarm can change after the check. The apply repeats it right before the change, and `opscrew
+  drift` and `opscrew secure` whenever they run.
 
 #### What is not offered
 

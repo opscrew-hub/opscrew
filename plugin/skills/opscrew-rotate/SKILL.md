@@ -48,7 +48,8 @@ Several services and the app's own secrets rotate together in one plan
 `app:<NAME>` (the app's own secrets, on every target, a site through its GitHub secrets and a
 deploy; `npx opscrew rotate app --drop-previous` drops Laravel's or Better Auth's previous value
 once no data encrypted with it remains, after the user types the app's name), `deploy-key`,
-`check-key`, `preview-key`, `access-token`, `tunnel-token` (terminal only), `state-passphrase`,
+`check-key`, `preview-key`, `preview-token` (GitHub's token at the preview gate in the user's
+Portainer), `access-token`, `tunnel-token` (terminal only), `state-passphrase`,
 `monitoring`, `portainer`, `beszel`, and `recovery-key` (`--key-out <file>` for the new age key;
 never read that file).
 

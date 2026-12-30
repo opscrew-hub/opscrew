@@ -223,7 +223,7 @@ For an app on [AWS](aws.md#mongodb-on-aws-ec2-ebs-mongodb-and-mongodb-atlas-aws)
 |---|---|
 | `deploy-key` | Every server of the environment, for the deploys. |
 | `check-key` | The servers the [scheduled check](alerts.md) reads over SSH. |
-| `preview-key` | The [preview](previews.md) server. |
+| `preview-key` | The [preview](previews.md) server. For previews in your Portainer, see [`preview-token`](#the-preview-gates-token). |
 
 A new pair is made on this computer, and its public half is added on every server it opens,
 beside the old one. GitHub's secret is replaced. Then the new key proves itself: a deploy, a
@@ -245,6 +245,20 @@ again with that hash added to its `--approve` hashes and `--confirm <app>`, and 
 saved plan. The Access token and the state passphrase work the same way.
 
 The preview key is in the recovery copy too.
+
+### The preview gate's token
+
+| Name | What it opens |
+|---|---|
+| `preview-token` | The [preview gate](docker-swarm.md#pull-request-previews-on-a-swarm-in-your-portainer) of previews on a Docker Swarm in your Portainer, and nothing else. |
+
+The gate gets the new token's hash, in a plan you approve by its hash and by typing `<app>-<env>`
+(in a script, `--approve <hash>` with `--confirm shop-preview`). Then GitHub gets the token, with its
+own approval. From the first step on the gate refuses the old token, so a pull request's run between
+the two fails: start it again afterwards. Running previews aren't touched.
+
+The token is in the recovery copy too. With a private image the gate also keeps a package token of
+yours, [`ghcr`](#your-own-tokens), and `tunnel-token` restarts the gate's connector.
 
 ### The private network, devices and their logins
 

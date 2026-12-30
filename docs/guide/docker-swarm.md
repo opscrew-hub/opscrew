@@ -91,7 +91,6 @@ that names every feature it can't carry and what to change. For each one:
 | Automatic scaling, a canary or another part of `scaling` | Remove `scaling` from `opscrew/plan.yaml`. |
 | Bare-metal LinuxGSM (`gameServer.runtime: "linuxgsm"`) or the game-server action agent (`gameServer.agent.enabled: true`) | LinuxGSM installs host OS packages and systemd units on a standalone server, and `gameServer.agent` is not supported on Swarm yet. Use `gameServer.runtime: "docker"` without `gameServer.agent` for a [containerized game server on Swarm](#public-ports-and-containerized-game-servers), or deploy to a standalone Linux server. |
 | The Portainer add-on (`portainer`) on a Portainer Swarm (`target.provider: portainer`) | Turn `portainer.enabled: false` in the plan: the app already runs inside your existing Portainer. On your own Swarm over SSH, the Portainer add-on works as its own `opscrew-portainer` stack. |
-| Previews of pull requests (`environment.previews`) on a Portainer Swarm | Portainer's stack webhook can only redeploy one pre-existing stack, and creating per-PR stacks from CI would put `PORTAINER_API_KEY` in GitHub Actions, which ADR 0026 forbids (tracked for follow-up work in `T11327`). Run pull-request previews on **your own Docker Swarm over SSH** ([below](#pull-request-previews-on-your-own-swarm)) or on a server outside Portainer. |
 
 Then run the command again. If the app needs one of these as it is, deploy it to a server or a
 Docker host without Swarm.
@@ -160,10 +159,94 @@ stateful preview services, isolated `edge`/`internal` overlay networks):
   accepts **only** a pull request number and a digest-pinned image reference. Stack files, flags,
   paths, tags, out-of-prefix stack names, tampered recipes, and requests exceeding the configured
   preview cap are refused on the target, and production stacks are never touched.
-- **Why Portainer Swarm stays refused for now:** Portainer's stack webhook only redeploys one
-  pre-existing stack, and creating per-PR stacks from GitHub Actions would require exposing
-  `PORTAINER_API_KEY` to CI, which ADR 0026 and OpsCrew's safety model forbid. Previews on a
-  Portainer Swarm are deferred to follow-up work (`T11327`).
+
+On a Swarm in your Portainer, previews work [another way](#pull-request-previews-on-a-swarm-in-your-portainer).
+
+## Pull-request previews on a Swarm in your Portainer
+
+Portainer has no key that may start only previews: whoever has your API key controls every stack. So
+GitHub never gets one. OpsCrew puts a small stack on the Swarm, `opscrew-<app>-preview-gate`, and
+GitHub gets a token that works only there. For each pull request the **preview gate** starts a stack
+of its own, `opscrew-<app>-pr-<number>`, the same as on your own Swarm.
+
+**Before you turn it on:** the gate has full access to Docker on your Swarm's manager, because Docker
+Swarm has no rights for single stacks. Whoever breaks into the gate controls the whole Swarm, every
+other stack included, with their data and secrets. That is why:
+
+- **Nothing else may run on that Swarm** when you set the gate up, but Portainer itself. OpsCrew reads
+  the Swarm first, and refuses with the names of what it found. Later `npx opscrew drift` and
+  `npx opscrew secure` tell you when something was added.
+- **Production never runs there.** Provisioning production on a Swarm with a preview gate is refused
+  too.
+- **A dev or staging environment may share it** only by your choice, `--share-server <env>`, after the
+  same warning as [on a server](previews.md#on-another-environments-server).
+- **You approve it once**, by the plan's hash and by typing `<app>-<env>`, for example `shop-preview`.
+  The approval says all of this and lists the previews' bounds.
+
+### Setting it up
+
+You need a Swarm with one manager in your Portainer, an administrator's `PORTAINER_API_KEY`, a
+repository on GitHub, and a domain on Cloudflare used only for previews. Then, in a terminal:
+
+```bash
+npx opscrew env add preview --previews --domain example.net --target portainer
+npx opscrew provision --env preview
+```
+
+The first command asks for Portainer's address and which of its environments is the Swarm. The second
+sets up a Cloudflare Tunnel, so that your Swarm opens no port, then the gate, then puts the token in
+GitHub and opens the pull request with the preview workflow. Previews answer at
+`pr-<number>-<random>.example.net` and the gate at `gate.example.net`.
+
+**Your app's image.** By default the gate pulls it without a login, so the image must be public on
+GitHub Container Registry; say so with `npx opscrew provision --env preview --public-image`. To keep
+it private, the gate needs a token of its own, which is off until you turn it on:
+
+1. Make a [classic token with only `read:packages`](https://github.com/settings/tokens/new?scopes=read:packages).
+   OpsCrew refuses one with any other scope.
+2. Set `environment.previews.privateImage: true` in `opscrew/environments/preview/plan.yaml`.
+3. Set the token as `OPSCREW_GHCR_READ_TOKEN` and run `npx opscrew provision --env preview`.
+
+The token is kept in the gate's stack in Portainer, never in GitHub, in a file or in a plan. Whoever
+breaks into the gate can read every package that token's account can read, and GitHub offers no way
+to narrow or list those. A separate GitHub account that can read only this app's package keeps that
+small.
+
+### What the gate does and doesn't do
+
+- **It accepts three requests:** `up <number> <image digest>`, `down <number>` and `list`, of at most
+  128 bytes, 30 a minute. There is no way to send it a stack file, an option, a path or an image's
+  name. It builds each stack itself from the recipe you approved.
+- **It is two halves.** The one that reads requests from the internet has no access to Docker. The
+  one with access to Docker has no network, and checks each request again. Both are read-only and
+  without privileges.
+- **It keeps the bounds:** how many previews run at once, their memory, how long an idle one lives, and
+  your app's image as the only one. It removes idle previews itself, every hour.
+- **It touches only its own previews:** stacks named `opscrew-<app>-pr-<number>` that carry its label.
+  One with that name and without the label stays as it is.
+- **It stores only the token's SHA-256.** The token itself is in GitHub, in the preview environment,
+  and in OpsCrew's secrets on your computer.
+- **It records every request**, without values or addresses:
+  `npx opscrew logs --env preview --service runner`.
+
+### Looking after it
+
+| To | Run |
+|---|---|
+| See the previews, one's log, or remove one | `npx opscrew preview list`, `preview logs 42`, `preview destroy 42` |
+| See the gate and its previews | `npx opscrew status --env preview` |
+| Check that it answers, and only with its token | `npx opscrew verify --env preview` |
+| See what changed, on the gate or beside it | `npx opscrew drift --env preview` |
+| Check how it is locked down | `npx opscrew secure --env preview` |
+| Give GitHub a new token | `npx opscrew rotate preview-token --env preview` |
+| Remove the gate with every preview and its data | `npx opscrew destroy --env preview` |
+
+For these, OpsCrew uses your Portainer key on your computer.
+
+**It works only** with a Cloudflare Tunnel, Caddy and one manager. HTTP Basic Auth on previews isn't
+supported on a Swarm yet, your own over SSH included; [Cloudflare Access](previews.md#password-or-cloudflare-access-protection)
+is. The gate doesn't delete the images of removed previews from the Swarm's nodes: run
+`docker image prune --all` there when they take too much room.
 
 ## Add-ons and monitoring on a Swarm
 

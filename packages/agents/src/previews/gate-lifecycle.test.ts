@@ -29,6 +29,7 @@ import {
   gateWorld,
   PACKAGE_TOKEN,
   PORTAINER_TOKEN,
+  readyToDestroy,
   STRIPE,
 } from "./__fixtures__/gate";
 import { destroyPreview } from "./destroy";

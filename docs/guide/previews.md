@@ -15,6 +15,8 @@ Previews run on one small server of their own, beside nothing else: no prod, no 
 app. That server is their whole cost. OpsCrew shows its monthly price, against your budget, when it
 designs the previews, before anything is created. If you'd rather run them on your dev or staging
 server, or below your app's own domain, see [Fewer servers or one domain](#fewer-servers-or-one-domain).
+They can also run on a Docker Swarm of yours: [over SSH](docker-swarm.md#pull-request-previews-on-your-own-swarm)
+or [in your Portainer](docker-swarm.md#pull-request-previews-on-a-swarm-in-your-portainer).
 
 Previews work for a repository on GitHub or [GitLab](gitlab.md).
 
@@ -42,8 +44,9 @@ OpsCrew asks only what previews need:
 
 - **Where they run.** A new small server at one of
   [the cloud providers OpsCrew creates servers on](index.md#where-your-app-runs) (prod's provider by
-  default), or [a server you already have](own-server.md) with a public address and nothing else
-  on it. OpsCrew refuses a server another environment or app runs on: a pull request's code would
+  default), [a server you already have](own-server.md) with a public address and nothing else
+  on it, or a [Docker Swarm in your Portainer](docker-swarm.md#pull-request-previews-on-a-swarm-in-your-portainer)
+  that runs no production. OpsCrew refuses a server another environment or app runs on: a pull request's code would
   run beside it. Another environment's server is offered too, after a warning: see
   [On another environment's server](#on-another-environments-server).
 - **How many run at once:** the cap, 3 by default (1 to 20). The server's size follows from the
@@ -76,7 +79,7 @@ npx opscrew env add preview --previews --domain example.net --target own --seed 
 | `--lifetime <days>` | how many days without a push before a preview is removed |
 | `--seed <command>` | the command that fills a new preview's database, once |
 | `--no-seed` | no seed: each preview starts with empty databases |
-| `--target <provider>` | where they run: `hetzner`, `digitalocean` or `own` |
+| `--target <provider>` | where they run: a cloud provider such as `hetzner` or `digitalocean`, `own`, or `portainer` for a Docker Swarm in your Portainer |
 | `--share-server <env>` | run them on that environment's server instead (see [On another environment's server](#on-another-environments-server)) |
 | `--app-zone` | let `--domain` be a name below your app's domain (see [Below your app's own domain](#below-your-apps-own-domain)) |
 
@@ -404,7 +407,8 @@ OpsCrew refuses, before anything changes:
   [Caddy](https://caddyserver.com/), which every app on a server shares;
 - **a server on a private network** (other servers, your devices, services or dashboards you
   granted): a preview's containers could reach them without escaping anything;
-- **a preview environment, a [Portainer](https://www.portainer.io/), this computer or a site**;
+- **a preview environment, this computer, a site, or a single Docker host in your
+  [Portainer](portainer-target.md)**; a Docker Swarm there [can share](docker-swarm.md#pull-request-previews-on-a-swarm-in-your-portainer);
 - **an environment not provisioned yet**: it has no server yet;
 - **a cap that doesn't fit** the memory dev's server has left after dev's own needs. OpsCrew says
   the cap that fits;
@@ -593,8 +597,9 @@ recipe.
 ## What previews don't do
 
 - **Not for sites** on [Cloudflare's hosting](cloudflare-hosting.md) or
-  [GitHub Pages](github-pages.md), and not on [a Portainer](portainer-target.md) or
-  [this computer](localhost.md): previews need a server of their own.
+  [GitHub Pages](github-pages.md), and not on a single Docker host in
+  [your Portainer](portainer-target.md) or on [this computer](localhost.md): previews need a server or
+  a Docker Swarm.
 - **Not several apps wired to each other:** in a repository with [several apps](several-apps.md),
   each app has its own preview environment and server, and a pull request touching two apps gets
   two separate previews.
