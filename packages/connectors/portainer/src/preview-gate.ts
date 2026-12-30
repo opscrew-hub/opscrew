@@ -165,6 +165,37 @@ const DesiredPreviewGateSchema = z.strictObject({
 });
 export type DesiredPreviewGate = z.input<typeof DesiredPreviewGateSchema>;
 
+/**
+ * How the gate in Portainer differs from the one the plan makes, each a sentence that names no
+ * value; none: it is as approved. Nothing of it there is one difference.
+ */
+export function previewGateDifferences(
+  facts: PreviewGateFacts,
+  desired: Pick<DesiredPreviewGate, "compose" | "configs" | "fingerprints">,
+): string[] {
+  const { stack, compose } = facts;
+  if (stack === undefined) return ["The preview gate is not in your Portainer."];
+  const present = new Set(facts.configs.map(({ name }) => name));
+  const missing = desired.configs.filter(({ name }) => !present.has(name)).map(({ name }) => name);
+  const values = Object.keys(desired.fingerprints)
+    .filter((key) => stack.envFingerprints?.[key] !== desired.fingerprints[key])
+    .sort();
+  return [
+    ...(compose !== undefined && sha256Hex(compose) === sha256Hex(desired.compose)
+      ? []
+      : ["The preview gate's stack file is not the one the plan makes."]),
+    ...(stack.status === undefined || stack.status === 1
+      ? []
+      : ["The preview gate is stopped in Portainer."]),
+    ...(values.length === 0
+      ? []
+      : [
+          `The preview gate's ${listText(values)} in Portainer ${values.length === 1 ? "differs" : "differ"} from what OpsCrew sends now.`,
+        ]),
+    ...(missing.length === 0 ? [] : [`The Swarm lacks the gate's config ${listText(missing)}.`]),
+  ];
+}
+
 /** The plan that creates or updates the gate, or says it is in place or what stands in its way. */
 export function planPreviewGate(facts: PreviewGateFacts, desired: DesiredPreviewGate): StackPlan {
   const parsed = DesiredPreviewGateSchema.safeParse(desired);
@@ -224,19 +255,11 @@ export function planPreviewGate(facts: PreviewGateFacts, desired: DesiredPreview
       });
     }
   }
-  const present = new Set(facts.configs.map(({ name }) => name));
-  const composeSha256 = sha256Hex(d.compose);
-  const same =
-    stack !== undefined &&
-    facts.compose !== undefined &&
-    sha256Hex(facts.compose) === composeSha256 &&
-    (stack.status === undefined || stack.status === 1) &&
-    envKeys.every((key) => stack.envFingerprints?.[key] === d.fingerprints[key]) &&
-    [...wanted.keys()].every((name) => present.has(name));
+  const same = previewGateDifferences(facts, d).length === 0;
   const params = {
     name: names.stack,
     ...(stack === undefined ? {} : { stackId: stack.id }),
-    composeSha256,
+    composeSha256: sha256Hex(d.compose),
     configHashes: d.configs.map(({ name, sha256 }) => `${name}=${sha256}`).sort(),
     envKeys,
     otherStacks: [...new Set(d.others)].sort(),

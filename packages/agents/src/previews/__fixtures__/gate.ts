@@ -157,6 +157,13 @@ export async function gateWorld(options: GateWorldOptions = {}) {
 
 export type GateWorld = Awaited<ReturnType<typeof gateWorld>>;
 
+/** The user merges the pull request of the first run and goes back to the updated main. */
+export async function mergeSetup({ git, root }: Pick<GateWorld, "git" | "root">): Promise<void> {
+  await git(root, "checkout", "-q", "main");
+  await git(root, "merge", "-q", "--ff-only", "opscrew/deploy-setup");
+  await git(root, "push", "-q", "origin", "main");
+}
+
 /** The gate's stack in the fake Portainer. */
 export const gateStack = (w: GateWorld) => w.fake.stacks.find(({ Name }) => Name === GATE);
 /** The gate's token, as this computer keeps it. */

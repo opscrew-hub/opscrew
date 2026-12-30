@@ -69,7 +69,7 @@ async function provisioned(options: GateWorldOptions = {}) {
   await w.run();
   const { deps, handler } = await w.deps();
   const plan = await readArtifact("plan", deps.paths.files.plan);
-  return Object.assign(w, { deps, handler, plan, portainer: w.services.portainer });
+  return { ...w, depsFor: w.deps, deps, handler, plan, portainer: w.services.portainer };
 }
 
 it("names the gate the same where it is rendered and where Portainer is asked for it", () => {
@@ -221,7 +221,7 @@ async function deployed(options: GateWorldOptions = {}, extra: ExtraService[] = 
     closeAfter: 1,
   });
   const destroy = async (destroyOptions: DestroyOptions = {}, answer?: () => boolean) => {
-    const { deps, handler } = await w.deps("preview", answer);
+    const { deps, handler } = await w.depsFor("preview", answer);
     deps.fetch = api.fetch;
     deps.env.CLOUDFLARE_API_TOKEN = fakeSecret("cloudflare-token", "gate destroy");
     const promise = runDestroy(deps, {

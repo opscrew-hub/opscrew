@@ -124,6 +124,7 @@ export {
   type PreviewGateFacts,
   planPreviewGate,
   planPreviewGateRemoval,
+  previewGateDifferences,
   type RemovePreviewGateOptions,
   removePreviewGate,
   runInPreviewGate,

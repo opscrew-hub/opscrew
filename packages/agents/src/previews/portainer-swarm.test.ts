@@ -29,6 +29,7 @@ import {
   gateStack,
   gateToken,
   gateWorld,
+  mergeSetup,
   PACKAGE_TOKEN,
   PORTAINER_TOKEN,
   PROD_STRIPE,
@@ -98,14 +99,14 @@ describe.skipIf(!findExecutable("git"))("previews on a Docker Swarm in Portainer
     expect([...w.fake.configs.values()].join("\n") + stack?.file).toContain(sha256Hex(token));
     expect(inPortainer).not.toContain(PROD_STRIPE);
 
-    // GitHub: the gate's token and the build values, in the previews' own environment.
-    expect([...w.github.secrets]).toEqual([]);
-    const secrets = w.github.environments.get("preview");
-    expect([...(secrets ?? [])].map(([name]) => name).sort()).toEqual([
-      "OPSCREW_BUILD_ENV",
-      "OPSCREW_BUILD_SECRETS",
-      "OPSCREW_PREVIEW_GATE_TOKEN",
+    // GitHub: the gate's token in the previews' own environment, and the build values (none here)
+    // where the build job, which has no environment, reads them.
+    expect([...w.github.secrets].map(([name, value]) => [name, value.trim()])).toEqual([
+      ["OPSCREW_PREVIEW_BUILD_ENV", ""],
+      ["OPSCREW_PREVIEW_BUILD_SECRETS", ""],
     ]);
+    const secrets = w.github.environments.get("preview");
+    expect([...(secrets ?? [])].map(([name]) => name)).toEqual(["OPSCREW_PREVIEW_GATE_TOKEN"]);
     expect(secrets?.get("OPSCREW_PREVIEW_GATE_TOKEN")).toBe(token);
 
     // What is committed and said holds no value, no token and no address of Portainer's.
@@ -137,6 +138,7 @@ describe.skipIf(!findExecutable("git"))("previews on a Docker Swarm in Portainer
     await w.run();
     const before = w.fake.mutations().length;
     w.engine.scenario.changes = [];
+    await mergeSetup(w);
     const second = await w.run();
     expect(second.requests.map(({ kind }) => kind)).not.toContain("stack-apply");
     expect(second.deps.reporter.text()).toContain("The preview gate in your Portainer is as you");

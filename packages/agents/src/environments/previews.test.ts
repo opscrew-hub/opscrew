@@ -258,6 +258,7 @@ describe("addEnvironment with previews", () => {
     expect(questions[0]?.options?.map((o) => o.value)).toEqual([
       ...CLOUD_TARGET_PROVIDERS.map(({ id }) => id),
       "own",
+      "portainer",
     ]);
     const plan = await readArtifact("plan", preview.paths.files.plan);
     expect(plan.environment?.previews).toEqual({
@@ -1268,6 +1269,7 @@ describe("previews on a Docker Swarm in the user's Portainer (feature 113, D7, T
       await writeArtifact("plan", paths.files.plan, {
         ...plan,
         app: { ...plan.app, name: name === "prod" ? "shop" : `shop-${name}` },
+        ...(name === "prod" ? {} : { environment: { name } }),
       });
       await recordPortainerConnection(paths, {
         url: PORTAINER_URL,

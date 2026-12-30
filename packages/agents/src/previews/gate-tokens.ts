@@ -8,7 +8,7 @@ import { join } from "node:path";
 import { OpsCrewError, type ProjectPaths, sha256Hex } from "@opscrew/core";
 import type { PhaseDeps } from "../context";
 import { REGISTRY_TOKEN_VAR } from "../provision/portainer";
-import { ensureSecretFile, type SecretFile } from "../shared/secret-files";
+import { ensureSecretFile, readSecretFile, type SecretFile } from "../shared/secret-files";
 
 /** `~/.opscrew/projects/<id>/…/preview-gate-token` (0600): what GitHub sends the gate. */
 export function previewGateTokenFile(paths: Pick<ProjectPaths, "projectHomeDir">): SecretFile {
@@ -36,6 +36,16 @@ export async function ensurePreviewGateToken(
   );
   deps.redactor.addLiteral(token, "preview-gate-token");
   return { token, sha256: sha256Hex(token) };
+}
+
+/** The SHA-256 of the gate's token, when this computer has it. */
+export async function readPreviewGateTokenSha256(
+  deps: Pick<PhaseDeps, "paths" | "redactor">,
+): Promise<string | undefined> {
+  const token = await readSecretFile(previewGateTokenFile(deps.paths));
+  if (token === undefined) return undefined;
+  deps.redactor.addLiteral(token, "preview-gate-token");
+  return sha256Hex(token);
 }
 
 /** The one scope the package token may have. */

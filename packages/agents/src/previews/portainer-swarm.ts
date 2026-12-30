@@ -6,13 +6,7 @@
  */
 import { join } from "node:path";
 import { listText, OpsCrewError } from "@opscrew/core";
-import {
-  DEPLOY_SECRETS,
-  PREVIEW_GATE_SECRET,
-  previewGateHostname,
-  renderInfra,
-  renderSwarmPreviewWorkflow,
-} from "@opscrew/iac-templates";
+import { DEPLOY_SECRETS, PREVIEW_GATE_SECRET, previewGateHostname } from "@opscrew/iac-templates";
 import { ghcrImageFor, onGitHub } from "@opscrew/plan-schema";
 import { deploySetupCheck, resumeCheck } from "../check/provision";
 import type { PhaseDeps } from "../context";
@@ -27,7 +21,6 @@ import {
   requirePortainerToken,
 } from "../provision/portainer";
 import { connectPortainer, type PortainerFlowInput } from "../provision/portainer-flow";
-import { deploymentRenderContext } from "../provision/render";
 import {
   PORTAINER_SECRETS_RECORD,
   placeDeploySecrets,
@@ -62,6 +55,7 @@ import {
 import { STACK_FOLLOWS, STACK_PLAN } from "../shared/apply-command";
 import { tunnelChange } from "../shared/tunnel-connections";
 import { appZoneDomain, requireAppZonePreviews, waitForPreviewsPack } from "./app-zone";
+import { gateFiles } from "./gate-files";
 import {
   inspectGateSwarm,
   type PreviewGate,
@@ -201,19 +195,9 @@ export async function provisionPortainerSwarmPreviews(
   if (zone?.infrastructureWaits) {
     return { ...zone.fields, later: zone.later, applied: false, outputs: {} };
   }
-  const context = await deploymentRenderContext(deps, {
-    plan,
-    requirements: input.requirements,
-    github,
-    deployPublicKey: "",
-    cloudflare,
-    edge: {},
-  });
   const check = await deploySetupCheck(deps, plan, github);
   const files = [
-    ...renderInfra(plan, context),
-    renderSwarmPreviewWorkflow(plan, context),
-    ...rendered.repoFiles,
+    ...(await gateFiles(deps, plan, { github, cloudflare, recipe: rendered.repoFiles })),
     ...check.files,
   ];
   // A saved plan is applied with the infrastructure code it was made from.

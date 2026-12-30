@@ -134,12 +134,18 @@ export function renderGate(
   });
 }
 
+/**
+ * The previews' own values as the gate's stack has them: the stack holds the app's variables under
+ * names of its own, so the values come under those.
+ */
+export const gateAppValues = (env: Pick<PreviewEnvironment, "values">): string =>
+  previewGateValues(swarmPreviewAppEnv(env.values));
+
 /** The values of the gate's stack in Portainer (secrets). */
 function gateValues(gate: PreviewGate, tunnelToken: string): Record<string, string> {
   return {
     [PREVIEW_GATE_VARIABLES.tunnelToken]: tunnelToken,
-    // The stack holds the app's variables under names of its own, so its values come under those.
-    [PREVIEW_GATE_VARIABLES.values]: previewGateValues(swarmPreviewAppEnv(gate.env.values)),
+    [PREVIEW_GATE_VARIABLES.values]: gateAppValues(gate.env),
     ...(gate.packageToken === undefined
       ? {}
       : { [PREVIEW_GATE_VARIABLES.packageToken]: gate.packageToken }),

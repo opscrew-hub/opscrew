@@ -9,10 +9,13 @@ import {
 } from "@opscrew/core";
 import {
   additionsPath,
+  hasPreviewGate,
   homeMode,
   isOwnSwarmPlan,
   onForge,
   type PreviewEnvTemplates,
+  type PreviewGatePlan,
+  previewRecipeDir,
   type RenderedFile,
   type RenderedFileKind,
   type RuntimeContext,
@@ -49,6 +52,8 @@ import { commandFlags } from "../environments/choice";
 import { readEnvironmentRequirements } from "../environments/requirements";
 import { requireNoUnmigratedRuntimeSwitch } from "../game-migrate/guard";
 import { previewLocalStack } from "../localhost/stack";
+import { gateFiles, recordedGate, renderRecordedGate } from "../previews/gate-files";
+import { requireGatePlan } from "../previews/gate-stack";
 import { previewServer } from "../previews/host";
 import { previewEnvironment } from "../previews/setup";
 import { planFile } from "../runners/words";
@@ -679,6 +684,7 @@ export async function previewDeploymentFiles(
       { hint: `To see how the site deploys, read ${listText(files)} in the repository.` },
     );
   }
+  if (hasPreviewGate(plan)) return previewGateFiles(deps, plan, options);
   const preview = await deploymentPreviewContext(deps, plan, options);
   plan = preview.plan;
   const { cloudflare, values, serverAgent, context } = preview;
@@ -696,6 +702,19 @@ export async function previewDeploymentFiles(
           host: shared?.plan,
         },
   );
+  return {
+    ...(await comparedFiles(deps, plan, files, cloudflare)),
+    ...(serverAgent !== undefined ? { serverAgent } : {}),
+  };
+}
+
+/** `files` of `plan` beside the repository's, as {@link previewDeploymentFiles} returns them. */
+async function comparedFiles(
+  deps: Pick<PhaseDeps, "paths" | "version">,
+  plan: DeployPlan,
+  files: readonly RenderedFile[],
+  cloudflare: CloudflareSetup | undefined,
+): Promise<DeploymentPreview> {
   const diff = await diffRenderedFiles(deps.paths.root, files, { version: deps.version });
   const edited = diff.changed.filter((f) => diff.states?.[f.path] === "edited").map((f) => f.path);
   return {
@@ -706,6 +725,36 @@ export async function previewDeploymentFiles(
     changed: diff.changed.map((f) => f.path),
     ...(edited.length > 0 ? { edited } : {}),
     unchanged: diff.unchanged.map((f) => f.path),
-    ...(serverAgent !== undefined ? { serverAgent } : {}),
   };
+}
+
+/** {@link previewDeploymentFiles} of the previews a gate in the user's Portainer starts. */
+async function previewGateFiles(
+  deps: PhaseDeps,
+  plan: PreviewGatePlan,
+  options: { services?: ProvisionServices; foreignRecords?: "stop" | "report" },
+): Promise<DeploymentPreview> {
+  const github = await githubCoordinates(await requireGitRepo(deps), deps.env);
+  const cloudflare = await setupCloudflare(deps, plan, options.services ?? {}, {
+    foreignRecords: options.foreignRecords ?? "stop",
+  });
+  const current = requireGatePlan(withCloudflareZone(plan, cloudflare));
+  const repository = `${github.owner}/${github.repo}`;
+  const gate = await renderRecordedGate(
+    deps,
+    { plan: current, repository },
+    await recordedGate(deps, current),
+  );
+  if (gate === undefined) {
+    const flags = await commandFlags(deps.paths.root, deps.paths.environment, deps.paths.app);
+    deps.reporter.info(
+      `The previews' recipe (${previewRecipeDir(current)}/) is left out: it names your Docker Swarm, which \`opscrew provision${flags}\` reads first.`,
+    );
+  }
+  const files = await gateFiles(deps, current, {
+    github,
+    cloudflare,
+    recipe: gate?.repoFiles ?? [],
+  });
+  return comparedFiles(deps, current, files, cloudflare);
 }

@@ -1,7 +1,7 @@
 import { type HostFacts, inspectHost } from "@opscrew/connector-ssh-host";
 import type { ResourceChange } from "@opscrew/contracts";
 import { isUserFacingError, tfstateFile } from "@opscrew/core";
-import { usesTunnel } from "@opscrew/iac-templates";
+import { hasPreviewGate, usesTunnel } from "@opscrew/iac-templates";
 import {
   APP_SERVER,
   type DeployPlan,
@@ -51,6 +51,7 @@ import { monitoringDrift } from "./monitoring";
 import { ownSwarmDrift } from "./own-swarm";
 import { poolProjectDrift } from "./pool";
 import { portainerDrift } from "./portainer";
+import { gatePreviewsDrift } from "./portainer-previews";
 import { appZoneDrift, previewRecipeDrift } from "./previews";
 import { providerBackupsNotes } from "./provider-backups";
 import { namedDifferences, type ServersDriftOptions, serversDrift } from "./servers";
@@ -88,7 +89,8 @@ const NO_CLOUD_RESOURCES_NOTE =
  * missing state is no reason to stop there.
  *
  * In the user's Portainer (FR-1013) it compares the stacks, the registry entry and the deploy
- * branch with what OpsCrew sets up now (`report.portainer`, see `portainerDrift`).
+ * branch with what OpsCrew sets up now (`report.portainer`, see `portainerDrift`); for previews on
+ * a Docker Swarm there, their gate and what else the Swarm runs (`gatePreviewsDrift`).
  *
  * On Cloudflare's hosting and GitHub Pages it compares the site with its plan and its IaC state
  * (`report.site`, see `siteDrift`).
@@ -134,6 +136,7 @@ async function driftOf(
   if (!hasDeployment(plan) && !(swarm && (await readOwnSwarmPin(deps.paths)) !== undefined)) {
     throw nothingDeployed();
   }
+  if (hasPreviewGate(plan)) return gatePreviewsDrift(deps, plan, options);
   if (plan.target.provider === "portainer") return portainerDrift(deps, plan, options);
   if (plan.target.provider === "kubernetes") return kubernetesDrift(deps, plan, options);
   if (swarm) return ownSwarmDrift(deps, plan, options);
