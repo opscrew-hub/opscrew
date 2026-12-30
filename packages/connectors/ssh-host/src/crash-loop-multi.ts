@@ -8,8 +8,8 @@
  * is the last healthy one (FR-11502, D5, FR-11508), checks every precondition across all kept web
  * and worker servers before switching anything (FR-11503, D4), records the rollback before the
  * first switch (FR-11505, SC-11503), switches `app` then each web copy then each worker server one
- * at a time (FR-11504), stops halfway on failure leaving the failed server out of load and naming
- * each server's release (FR-11506), and never touches databases, volumes, migrations, or servers
+ * at a time (FR-11504), stops halfway on failure saying whether the failed server is out of load
+ * and each server's release (FR-11506), and never touches databases, volumes, migrations, or servers
  * (FR-11507). Created copies follow `app`'s release as today (FR-11509).
  */
 import { APP_WAITS_FNS } from "@opscrew/core";
@@ -805,7 +805,10 @@ case "$DEC_ACTION" in
     ;;
   disarmed | already-rolled-back)
     write_state "$DISARMED" "$DISARMED_REASON" "$ROLLED_BACK_JSON" '' '' "$LAST_ROLLBACK_AT" "$EXISTING_PROGRESS" "$EXISTING_FAILED_SERVER" "$EXISTING_RELEASES_JSON"
-    append_action_once "$DEC_ACTION:$REL_DIGEST:$VERIFIED_PREV_IMAGE" "$DEC_ACTION" "\${DEC_REASON:-Stopped without rolling back}" true "$REL_DIGEST" "$VERIFIED_PREV_IMAGE"
+    # Only the newest line is the alert: the one that says where a rollback stopped stays it.
+    if [ "$DISARMED" != "true" ] || [ "$(json_str_of action "$(newest_action)")" != "rollback-failed" ]; then
+      append_action_once "$DEC_ACTION:$REL_DIGEST:$VERIFIED_PREV_IMAGE" "$DEC_ACTION" "\${DEC_REASON:-Stopped without rolling back}" true "$REL_DIGEST" "$VERIFIED_PREV_IMAGE"
+    fi
     exit 0
     ;;
 esac
@@ -1005,7 +1008,9 @@ while kill -0 "$_rb_pid" 2>/dev/null; do
   if [ $((_rb_sec % 240)) -eq 0 ]; then mark_run 0 || true; fi
 done
 if ! wait "$_rb_pid"; then
-  fail_halfway "app" "start.sh rollback failed"
+  _app_load=
+  [ "$APP_GATE_CLOSED" = "yes" ] || _app_load="that server may still be in load"
+  fail_halfway "app" "start.sh rollback failed" "$_app_load"
 fi
 
 # app is now healthy on DEC_TO.

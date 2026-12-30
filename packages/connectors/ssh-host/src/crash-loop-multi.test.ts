@@ -808,6 +808,14 @@ describe("Feature 115 T11502: multi-server crash-loop controller", () => {
         expect(String(res.actions[0]?.reason)).toContain("web-2");
         expect(String(res.actions[0]?.reason)).toContain(`app=sha256:${"b".repeat(12)}`);
         expect(String(res.actions[0]?.reason)).toContain(`web-2=sha256:${"a".repeat(12)}`);
+
+        // The timer runs again while web-2 still crashes in the release's window: the alert that
+        // names each server's release stays the newest line.
+        const second = fx.runOnce("inv-2");
+        expect(second.status, second.stderr).toBe(0);
+        expect(second.events).toEqual(res.events);
+        expect(second.actions).toEqual(res.actions);
+        expect(second.state).toMatchObject({ rollbackProgress: "failed", failedServer: "web-2" });
       });
 
       it("reports interrupted state and never repeats when a prior run was killed mid-rollback (FR-11505, SC-11503)", async () => {
@@ -852,10 +860,11 @@ describe("Feature 115 T11502: multi-server crash-loop controller", () => {
         expect(String(res.actions[0]?.reason)).toContain(`app=sha256:${"b".repeat(12)}`);
         expect(String(res.actions[0]?.reason)).toContain(`web-2=sha256:${"a".repeat(12)}`);
 
-        // A third run stays disarmed and still never repeats.
+        // A third run stays disarmed and still never repeats, and its alert stays the newest line.
         const third = fx.runOnce("inv-third");
         expect(third.status).toBe(0);
         expect(third.events).toEqual([]);
+        expect(third.actions).toEqual(res.actions);
       });
 
       describe("a copy that can't leave or rejoin load stops the rollback there", () => {
@@ -910,6 +919,24 @@ describe("Feature 115 T11502: multi-server crash-loop controller", () => {
           const reason = String(res.actions[0]?.reason);
           expect(reason).toContain("could not close health gate");
           expect(reason).toContain("may still be in load");
+        });
+
+        it("app itself fails: still in load behind the front proxy, out of it with its gate closed", async () => {
+          const front = await runMultiFixture({ copies: webCopies, appStartFails: true });
+          const inLoad = front.runOnce();
+          expect(inLoad.status).toBe(1);
+          expect(inLoad.state).toMatchObject({ rollbackProgress: "failed", failedServer: "app" });
+          expect(String(inLoad.actions[0]?.reason)).toContain("may still be in load");
+
+          const gated = await runMultiFixture({
+            loadBalancerKind: "provider",
+            copies: webCopies,
+            appStartFails: true,
+          });
+          const out = gated.runOnce();
+          expect(out.status).toBe(1);
+          expect(out.appGateClosed).toBe(true);
+          expect(String(out.actions[0]?.reason)).toContain("stays out of load");
         });
 
         it("a refusal doesn't say it was taken out of load", async () => {
