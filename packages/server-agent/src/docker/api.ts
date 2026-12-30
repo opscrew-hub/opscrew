@@ -41,6 +41,8 @@ export interface ContainerInspect {
 export interface ContainerStats {
   /** Memory used now, without the page cache, in MB. */
   memoryMb: number;
+  /** All its interfaces' bytes since it started. Absent when Docker's answer has none. */
+  network?: { rxBytes: number; txBytes: number };
 }
 
 export interface LogQuery {
@@ -184,11 +186,18 @@ const EventSchema = z.object({
 /** The longest event line kept while Docker sends it. */
 const EVENT_LINE_BYTES = 1024 * 1024;
 
+const byteCount = z.number().check(z.int(), z.nonnegative());
+
 const StatsSchema = z.object({
   memory_stats: z.object({
     usage: z.optional(z.number().check(z.nonnegative())),
     stats: z.optional(z.record(z.string(), z.number())),
   }),
+  /** By interface. A figure that can't be read leaves the bytes unknown, and the memory stands. */
+  networks: z.catch(
+    z.nullish(z.record(z.string(), z.object({ rx_bytes: byteCount, tx_bytes: byteCount }))),
+    undefined,
+  ),
 });
 
 /** The reader over `transport`, bound to the app's project and offered services. */
@@ -350,8 +359,17 @@ export function dockerApi(options: DockerApiOptions): DockerApi {
 
     async stats(name) {
       const path = `${containerPath(name, "stats")}?stream=false&one-shot=true`;
-      const { memory_stats: memory } = await getJson(path, StatsSchema);
-      return { memoryMb: toMb(usedWithoutCache(memory.usage ?? 0, memory.stats ?? {})) };
+      const { memory_stats: memory, networks } = await getJson(path, StatsSchema);
+      const interfaces = Object.values(networks ?? {});
+      return {
+        memoryMb: toMb(usedWithoutCache(memory.usage ?? 0, memory.stats ?? {})),
+        ...(interfaces.length > 0 && {
+          network: {
+            rxBytes: interfaces.reduce((sum, { rx_bytes }) => sum + rx_bytes, 0),
+            txBytes: interfaces.reduce((sum, { tx_bytes }) => sum + tx_bytes, 0),
+          },
+        }),
+      };
     },
 
     logs(name, query, signal) {
@@ -387,7 +405,7 @@ function usedWithoutCache(usage: number, stats: Record<string, number>): number 
 }
 
 /** Bytes in MB, to one decimal. */
-function toMb(bytes: number): number {
+export function toMb(bytes: number): number {
   return Math.round((bytes / MB) * 10) / 10;
 }
 
