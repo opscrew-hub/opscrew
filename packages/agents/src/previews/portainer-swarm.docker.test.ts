@@ -261,6 +261,14 @@ describe.skipIf(SKIP !== undefined)("the preview gate in a real Portainer", () =
     expect(exitCode, stderr).toBe(0);
     await until(`the stack ${stack}`, () => tasksOf(stack).includes("Running") || undefined);
   };
+  const removeByHand = async (stack: string) => {
+    nodes.onManager("stack", "rm", stack);
+    await until(`the end of ${stack}`, () =>
+      nodes.onManager("network", "ls", "--quiet", "--filter", `name=${stack}`) === ""
+        ? true
+        : undefined,
+    );
+  };
   const runnerLog = () => nodes.onManager("service", "logs", "--raw", `${GATE}_runner`);
 
   /** How the gate's tasks stand, for a failure's message. */
@@ -289,12 +297,7 @@ describe.skipIf(SKIP !== undefined)("the preview gate in a real Portainer", () =
     expect(refused.message).toContain(`This Docker Swarm also has "${OTHER}"`);
     expect(nodes.onManager("stack", "ls", "--format", "{{.Name}}")).toBe(OTHER);
     expect(nodes.onManager("config", "ls", "--quiet")).toBe("");
-    nodes.onManager("stack", "rm", OTHER);
-    await until(`the end of ${OTHER}`, () =>
-      nodes.onManager("network", "ls", "--quiet", "--filter", `name=${OTHER}`) === ""
-        ? true
-        : undefined,
-    );
+    await removeByHand(OTHER);
 
     // The gate's connector starts, but reaches no Cloudflare from here: it only tries.
     for (const protocol of ["tcp", "udp"]) {
@@ -396,7 +399,7 @@ describe.skipIf(SKIP !== undefined)("the preview gate in a real Portainer", () =
     await mergeSetup(w);
     w.engine.scenario.changes = [];
     const { result } = await w.run({ planOnly: true });
-    expect(result.stackPlanHash).toBeUndefined();
+    expect(result.typedNames).toBeUndefined();
 
     const { deps } = await w.deps();
     const old = token;
@@ -586,6 +589,8 @@ describe.skipIf(SKIP !== undefined)("the preview gate in a real Portainer", () =
   it("removes a preview whose pull request is closed while it starts", {
     timeout: 15 * MINUTES,
   }, async () => {
+    // The stack someone gave a preview's name takes one of the two places.
+    await removeByHand(stackOf(5));
     const up = ask(`up 8 ${v1}`);
     await until("the preview's release command", () =>
       servicesOf(stackOf(8)).some((line) => line.includes("_release ")) ? true : undefined,
@@ -598,6 +603,7 @@ describe.skipIf(SKIP !== undefined)("the preview gate in a real Portainer", () =
     expect(servicesOf(stackOf(8))).toEqual([]);
     expect(volumesOf(8)).toEqual([]);
     expect((await ask("list")).answer).toBe("opscrew-swarm-preview: listed 1/2");
+    await deployByHand(stackOf(5));
   });
 
   it("answers the user through Portainer", {
