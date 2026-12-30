@@ -224,7 +224,7 @@ export function atlasMonthlyUsd(input: {
 /**
  * Builds the MongoDB whole-price comparison (FR-11419, FR-11420, SC-11405):
  * - `ec2-ebs-mongodb`: dedicated private `t4g.small` (2 GiB RAM) + 50 GiB `gp3` + DLM snapshots
- *   behind an existing NAT Gateway (`~$17.90–$19.40/mo` in `us-east-1`, `$0` extra VPC endpoints)
+ *   behind an existing NAT Gateway (`~$17.53–$19.40/mo` in `us-east-1`, `$0` extra VPC endpoints)
  * - `ec2-ebs-mongodb` with SSM Interface Endpoints cost trap (`+$14.60–$21.90/mo` — never offered)
  * - `mongodb-atlas-aws` (`M10` 3-node Multi-AZ `$56.94/mo` + AWS VPC Peering `$0` Atlas fee)
  * - `mongodb-atlas-aws` with AWS PrivateLink (`$56.94 + $14.60 = $71.54/mo`)
@@ -298,14 +298,14 @@ export function atlasWarnings(
   const out: string[] = [
     `MongoDB Atlas on AWS (${cfg.tier}) is billed by MongoDB Atlas as a separate vendor account outside AWS. Set ${ATLAS_ENV_VARS.clientId}, ${ATLAS_ENV_VARS.clientSecret} (OAuth 2.0 Service Account), and ${ATLAS_ENV_VARS.orgId} before running \`opscrew provision\`.`,
   ];
+  const plFee = regionalUsd(AWS_INTERFACE_ENDPOINT_MONTHLY_USD * 2, region);
   if (cfg.privateLink) {
-    const plFee = regionalUsd(AWS_INTERFACE_ENDPOINT_MONTHLY_USD * 2, region);
     out.push(
       `AWS PrivateLink is enabled for MongoDB Atlas (+$${plFee.toFixed(2)}/mo for 2-AZ AWS Interface Endpoints + AWS data processing). Use \`--set database.privateLink=false\` for AWS VPC Peering ($0 Atlas fee).`,
     );
   } else {
     out.push(
-      "MongoDB Atlas connects over private AWS VPC Peering ($0 Atlas fee; AWS cross-VPC data transfer ~$0.01/GB). Use `--set database.privateLink=true` (+$14.60/mo) if your security policy requires AWS PrivateLink.",
+      `MongoDB Atlas connects over private AWS VPC Peering ($0 Atlas fee; AWS cross-VPC data transfer ~$0.01/GB). Use \`--set database.privateLink=true\` (+$${plFee.toFixed(2)}/mo) if your security policy requires AWS PrivateLink.`,
     );
     if (options.existingVpc === true) {
       out.push(

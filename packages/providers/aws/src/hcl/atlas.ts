@@ -46,6 +46,9 @@ export function renderAtlasTf(ctx: RenderAwsHclContext): string | undefined {
   const atlasCidr = hclString(cfg.atlasCidrBlock);
   const ownedVpc = ctx.target.pins.existingVpcId === undefined;
   const behindNat = awsBehindNat(ctx.target);
+  const connection = cfg.privateLink
+    ? "mongodbatlas_privatelink_endpoint_service.app"
+    : "aws_vpc_peering_connection_accepter.atlas";
 
   const networkTf = cfg.privateLink
     ? `# Private AWS PrivateLink connection (+$14.60/mo for 2-AZ AWS Interface Endpoints).
@@ -213,5 +216,13 @@ resource "mongodbatlas_advanced_cluster" "app" {
   }
 }
 
-${networkTf}`;
+${networkTf}
+# Read once the private connection is there: until then the cluster has no private address.
+data "mongodbatlas_advanced_cluster" "app" {
+  project_id = mongodbatlas_project.app.id
+  name       = mongodbatlas_advanced_cluster.app.name
+
+  depends_on = [${connection}]
+}
+`;
 }

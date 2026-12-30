@@ -21,6 +21,7 @@
  */
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
+import { readFileSync } from "node:fs";
 import type { FetchLike, ProviderRedactor } from "@opscrew/contracts";
 import { describe, expect, it } from "vitest";
 
@@ -115,9 +116,8 @@ describe("114 Wave 4 — MongoDB on AWS design, pricing & refusals (T11414)", ()
     expect(designed.target.components.database?.service).toBe("ec2-ebs-mongodb");
     expect(designed.target.components.database?.config.instanceType).toBe("t4g.small");
     expect(designed.target.components.database?.config.storageGb).toBe(50);
-    // Dedicated t4g.small + 50 GiB gp3 + DLM snapshots: ~$17.90–$19.40/mo
-    expect(designed.target.components.database?.monthlyCostUsd).toBeGreaterThanOrEqual(16);
-    expect(designed.target.components.database?.monthlyCostUsd).toBeLessThanOrEqual(22);
+    // Dedicated t4g.small + 50 GiB gp3 + DLM snapshots.
+    expect(designed.target.components.database?.monthlyCostUsd).toBe(17.53);
 
     const alts = designed.target.components.database?.alternatives ?? [];
     expect(alts.some((a) => a.service === "mongodb-atlas-aws")).toBe(true);
@@ -172,7 +172,17 @@ describe("114 Wave 4 — MongoDB on AWS design, pricing & refusals (T11414)", ()
     });
     expect(cmp.atlasPeeringUsd).toBe(56.94);
     expect(cmp.atlasPrivateLinkUsd).toBeCloseTo(71.54, 2);
-    expect(cmp.ec2TrapLowUsd).toBeGreaterThan(cmp.ec2LowUsd + 14);
+    expect(cmp).toMatchObject({
+      ec2LowUsd: 17.53,
+      ec2HighUsd: 19.4,
+      ec2TrapLowUsd: 32.13,
+      ec2TrapHighUsd: 41.3,
+    });
+    // The guide names the same prices.
+    const guide = readFileSync(new URL("../../../../docs/guide/aws.md", import.meta.url), "utf8");
+    for (const price of ["~$17.53–$19.40/mo", "~$32.13–$41.30/mo", "`$56.94/mo`", "`$71.54/mo`"]) {
+      expect(guide).toContain(price);
+    }
 
     for (const preset of ["lean", "balanced", "production-ha"] as const) {
       const designed = designAwsTarget({
@@ -566,9 +576,15 @@ describe("114 Wave 4 — MongoDB HCL rendering, byte-identity & zero secrets (T1
     expect(outTf).toContain("atlas:${mongodbatlas_project.app.id}:");
     expect(outTf).toContain('output "database_user"');
     expect(outTf).toContain('value = "opscrew_a"');
-    // L3: coalesce skips null/empty private_srv and falls back cleanly to standard_srv
-    expect(outTf).toContain("coalesce(");
-    expect(outTf).toContain("mongodbatlas_advanced_cluster.app.connection_strings.private_srv");
+    // L3: coalesce skips a private address that is null or empty. The cluster is read again once the
+    // peering is there: as it is made, it has no private address.
+    const read = "data.mongodbatlas_advanced_cluster.app.connection_strings";
+    expect(outTf).toContain(
+      `value = trimprefix(coalesce(${read}.private_srv, ${read}.standard_srv), "mongodb+srv://")`,
+    );
+    expect(dbTf).toMatch(
+      /data "mongodbatlas_advanced_cluster" "app" \{[^}]*depends_on = \[aws_vpc_peering_connection_accepter\.atlas\]/,
+    );
 
     // L4: existing VPC with Atlas VPC Peering warns that route-table entries must be added
     const existingVpcTarget = {
@@ -591,7 +607,8 @@ describe("114 Wave 4 — MongoDB HCL rendering, byte-identity & zero secrets (T1
         dataTask: DATA_TASK,
       }).find((f) => f.path.endsWith("database.tf"))?.content ?? "";
     expect(existingVpcDbTf).toContain("existing VPC");
-    expect(existingVpcDbTf).not.toContain('resource "aws_route" "atlas"');
+    expect(dbTf).toContain('resource "aws_route" "atlas_private"');
+    expect(existingVpcDbTf).not.toContain('resource "aws_route"');
 
     // 2. PrivateLink + MONGODB-AWS IAM Auth + production-ha termination protection
     const haBase = designAwsTarget({
@@ -626,6 +643,12 @@ describe("114 Wave 4 — MongoDB HCL rendering, byte-identity & zero secrets (T1
     expect(privDbTf).not.toContain("0.0.0.0/0");
     expect(privComputeTf).toContain('resource "aws_iam_role" "ecs_app"');
     expect(privOutTf).toContain("aws_iam_role.ecs_app.arn");
+    // Over PrivateLink the standard address reaches nothing, so it never stands in.
+    expect(privOutTf).toContain(`try(trimprefix(${read}.private_endpoint[0].srv_connection_string`);
+    expect(privOutTf).not.toContain("standard_srv");
+    expect(privDbTf).toMatch(
+      /data "mongodbatlas_advanced_cluster" "app" \{[^}]*depends_on = \[mongodbatlas_privatelink_endpoint_service\.app\]/,
+    );
   });
 
   it("renders ec2-ebs-mongodb HCL with MongoDB 8.0, local X.509 admin cert, and zero secrets in user_data", () => {

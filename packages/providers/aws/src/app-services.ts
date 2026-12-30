@@ -336,12 +336,15 @@ export function awsAppServiceOutputs(
   const aurSpec = auroraSpec(target.components.database?.service);
   const atlas = atlasConfig(target);
   const ec2HostRef = "aws_instance.db";
-  const atlasSrvExpr =
+  // The standard address leads to the same servers over the peering, and to none over PrivateLink:
+  // there an address that is missing stays empty, and provision says so.
+  const atlasAddresses = "data.mongodbatlas_advanced_cluster.app.connection_strings";
+  const atlasHostExpr =
     atlas?.privateLink === true
-      ? 'coalesce(try(mongodbatlas_advanced_cluster.app.connection_strings.private_endpoint[0].srv_connection_string, ""), mongodbatlas_advanced_cluster.app.connection_strings.standard_srv)'
-      : "coalesce(mongodbatlas_advanced_cluster.app.connection_strings.private_srv, mongodbatlas_advanced_cluster.app.connection_strings.standard_srv)";
-  // Initial bootstrap slot (`opscrew_a`); `opscrew rotate` and subsequent `opscrew provision` runs
-  // preserve whichever dual-user slot (`opscrew_a` or `opscrew_b`) is active in recorded values.
+      ? `try(trimprefix(${atlasAddresses}.private_endpoint[0].srv_connection_string, "mongodb+srv://"), "")`
+      : `trimprefix(coalesce(${atlasAddresses}.private_srv, ${atlasAddresses}.standard_srv), "mongodb+srv://")`;
+  // The login the database starts with. A rotation changes to the other one, which isn't known here:
+  // the app's store or Atlas's own list says which one it is.
   const atlasUserExpr =
     atlas?.iamAuth === true && target.compute !== undefined
       ? `aws_iam_role.${appRole({ compute: target.compute, components: target.components })}.arn`
@@ -407,7 +410,7 @@ output "opscrew_after_apply" {
             ]
           : atlas !== undefined
             ? [
-                output("database_host", `trimprefix(${atlasSrvExpr}, "mongodb+srv://")`),
+                output("database_host", atlasHostExpr),
                 output("database_port", "0"),
                 output("database_name", `"${AWS_DATABASE_NAME}"`),
                 output("database_user", atlasUserExpr),
