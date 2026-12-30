@@ -30,6 +30,7 @@ import { recordGeneratedEntries } from "../shared/app-secrets";
 import { updateServerAddresses } from "../shared/server-record";
 import { createTestPhaseDeps, freshFacts, ScriptedApprovalHandler, testKeyMaker } from "../testing";
 import { deviceConfigFile, vpnAdd, vpnRemove } from "./devices";
+import { vpnList } from "./list";
 import type { VpnServices } from "./servers";
 
 const NOW = new Date("2026-11-04T12:00:00.000Z");
@@ -246,10 +247,12 @@ describe("opscrew vpn on an environment that sends to another environment's moni
     expect(config).toContain(`AllowedIPs = ${self.address}/32`);
     expect(config).toContain(`PresharedKey = ${monitoringLaptopPsk}`);
 
-    // The output says where Grafana is, and that it shows every environment.
-    expect(r.deps.reporter.text()).toContain(
-      `Device laptop also reaches Grafana on server monitoring of opscrew/plan.yaml, at http://${self.address}:${MONITORING_GRAFANA_PORT}: it sees the dashboards of every environment there, as Grafana has one login for all of them.`,
+    // OpsCrew made that server's firewall, which has only prod's port open: no promise of Grafana.
+    const text = r.deps.reporter.text();
+    expect(text).toContain(
+      "Device laptop can't open Grafana on server monitoring of opscrew/plan.yaml through its tunnel: the firewall OpsCrew made for that server lets in only the devices of that environment's own network. `opscrew addon open monitoring --env staging` opens Grafana on this computer through an SSH tunnel.",
     );
+    expect(text).not.toContain("also reaches Grafana");
     expect((await r.plan()).approvals.map((a) => a.kind)).toEqual([
       "host-apply",
       "host-apply",
@@ -261,6 +264,50 @@ describe("opscrew vpn on an environment that sends to another environment's moni
       monitoringLaptopPsk as string,
       ...Object.values(privateKeys),
     ]);
+  });
+
+  it("vpn add says where Grafana is when that server is the user's own, with no firewall of OpsCrew's (#750)", async () => {
+    const { plan, privateKeys } = staging();
+    const owner = ownerPlan().plan;
+    const servers = owner.servers.map((server) =>
+      server.name === "monitoring" ? { ...server, provider: "own" } : server,
+    );
+    const r = await repository({
+      plan,
+      privateKeys,
+      environment: "staging",
+      owner: { ...owner, servers } as unknown as DeployPlan,
+    });
+
+    await vpnAdd(r.deps, "laptop", { services: r.services });
+
+    const { address } = memberOf(plan, "monitoring");
+    expect(r.deps.reporter.text()).toContain(
+      `Device laptop also reaches Grafana on server monitoring of opscrew/plan.yaml, at http://${address}:${MONITORING_GRAFANA_PORT}: it sees the dashboards of every environment there, as Grafana has one login for all of them.`,
+    );
+  });
+
+  it("vpn list asks for no new configuration over that server's closed firewall (#750)", async () => {
+    const { plan, privateKeys } = staging();
+    const r = await repository({ plan, privateKeys, environment: "staging" });
+    await vpnAdd(r.deps, "laptop", { services: r.services });
+    const publicKey = r.keys.made[0]?.publicKey as string;
+    const services: VpnServices = {
+      remote: async (server) => ({
+        host: server,
+        run: async () => ({ exitCode: 0, stdout: "docker\n", stderr: "" }),
+      }),
+      readWireGuard: async (remote) =>
+        remote.host === "app"
+          ? [{ publicKey, latestHandshake: new Date(NOW.getTime() - 10_000), allowedIps: [] }]
+          : [],
+    };
+
+    const { devices } = await vpnList(r.deps, { services });
+
+    // Server data is staging's own, so a configuration without it is worth writing again.
+    expect(devices[0]?.links.map((link) => link.server)).toEqual(["app", "data", "monitoring"]);
+    expect(devices[0]?.missing).toEqual(["data"]);
   });
 
   it("vpn remove also takes the device off the monitoring server's interface for this network", async () => {

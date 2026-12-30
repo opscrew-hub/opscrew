@@ -698,7 +698,7 @@ function summaryText(input: SummaryInput): string {
   if (where.kind === "shared") {
     lines.push(
       `This environment sends its figures and logs to the repository's monitoring server, ${stack.words}, which already keeps every environment's; no new server. ${stack.line}`,
-      `A device on any of ${stack.words}'s private networks sees every environment's dashboards, this one's too.`,
+      `A device that reaches Grafana on ${stack.words} sees every environment's dashboards, this one's too.`,
     );
   } else {
     lines.push(

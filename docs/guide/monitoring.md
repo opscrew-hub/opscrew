@@ -120,8 +120,14 @@ network, and Grafana shows every app and environment, each one a choice in the d
 shows the disk estimate for everything the server will then keep, and `provision` there also shows
 the host plans that change the monitoring server, each approved by its hash.
 
-A device on any of those networks sees every environment's dashboards: Grafana has one login.
-`addon enable` says so when a second environment joins.
+A device that reaches Grafana sees every environment's dashboards: Grafana has one login.
+`addon enable` says so when a second environment joins. Which devices reach it depends on the
+monitoring server:
+
+- **A server OpsCrew created:** its provider's firewall lets in only the devices of the network of the
+  environment that owns the server. Devices of the other environments open Grafana with
+  `opscrew addon open monitoring`, through an SSH tunnel.
+- **A server you already had:** devices of every one of those networks reach it.
 
 `--new-server` gives the environment a monitoring server of its own instead.
 
@@ -134,8 +140,9 @@ price shown is the monitoring server's.
 npx opscrew addon open monitoring
 ```
 
-- **This computer is a [device on the private network](private-network.md):** it prints Grafana's
-  private address. Open it with the [WireGuard](https://www.wireguard.com/) tunnel on.
+- **This computer is a [device on the private network](private-network.md)** that reaches Grafana:
+  it prints Grafana's private address. Open it with the [WireGuard](https://www.wireguard.com/)
+  tunnel on.
 - **Otherwise:** it opens an SSH tunnel to the monitoring server and keeps it open until you stop it
   with Ctrl+C. While it runs, open <http://localhost:3000>. `--port <local>` picks another local
   port.

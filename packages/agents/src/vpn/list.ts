@@ -11,6 +11,7 @@ import { serverRemote } from "../shared/server-address";
 import { readServerAddresses } from "../shared/server-record";
 import { handshakeText, notReadText } from "../status/network";
 import { closedPortText, closedWireGuardPorts } from "./closed-ports";
+import { closedMonitoringServer } from "./monitoring";
 import { refuseMailNetwork, type VpnServices } from "./servers";
 
 /** A device's link with one server. */
@@ -89,12 +90,16 @@ export async function vpnList(
   deps.reporter.step("Reading the private network on each server (read-only)");
   const links = await readNetwork(deps, plan, services);
   const thisDevice = (await readServerAddresses(deps.paths)).thisDevice;
+  // No new configuration gets a device through another environment's firewall (#750).
+  const shut = await closedMonitoringServer(deps, plan);
   const lines = [`Devices on the app's private network (${network.range ?? "WireGuard"}):`];
   const devices = network.devices.map((device): VpnDevice => {
     const own = links.filter((link) => link.to === device.name);
     const connected = own.some((link) => link.up);
     const missing = connected
-      ? own.filter((link) => !link.up && link.reason === undefined).map((link) => link.from)
+      ? own
+          .filter((link) => !link.up && link.reason === undefined && link.from !== shut)
+          .map((link) => link.from)
       : [];
     const thisComputer = device.name === thisDevice;
     lines.push(

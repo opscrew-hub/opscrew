@@ -80,7 +80,9 @@ open instead of starting an SSH tunnel, when this computer is on the network and
 is one OpsCrew created.
 
 With [self-hosted monitoring](monitoring.md) on, `npx opscrew addon open monitoring` likewise gives
-you [Grafana](https://grafana.com/oss/grafana/)'s private address on the monitoring server.
+you [Grafana](https://grafana.com/oss/grafana/)'s private address on the monitoring server. When that
+server belongs to another environment and OpsCrew created it, the command opens an SSH tunnel instead:
+its firewall lets in only [that environment's devices](monitoring.md#several-apps-and-environments-one-monitoring-server).
 
 A device reaches the servers' SSH and these dashboards, nothing else: the app's databases and
 caches answer a device only when you [grant it access](database-access.md), and an app's own admin
