@@ -32,10 +32,22 @@ const stackOf = (pr: number) => `opscrew-${APP}-pr-${pr}`;
 /** Fails for the version `bad-seed`; otherwise writes itself to the app's table. */
 const SEED = `test "$VERSION" != bad-seed && psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -qc "insert into starts(kind, version, login) values ('seed', '$VERSION', current_user)"`;
 
-/** The preview environment's plan: a PostgreSQL with two logins, a release command and a seed. */
-function previewPlan(): DeployPlan {
+/**
+ * The preview environment's plan with a PostgreSQL: with `steps` one with two logins, a release
+ * command and a seed.
+ */
+function previewPlan(steps: boolean): DeployPlan {
   const preview = previewTestPlan();
   const own = ownSwarmPlan();
+  if (!steps) {
+    return DeployPlanSchema.parse({
+      ...preview,
+      target: own.target,
+      deploy: own.deploy,
+      app: { ...own.app, name: APP },
+      services: own.services,
+    });
+  }
   return DeployPlanSchema.parse({
     ...preview,
     target: own.target,
@@ -53,9 +65,11 @@ function previewPlan(): DeployPlan {
   });
 }
 
-describe.skipIf(SKIP !== undefined)("pull-request previews on a Swarm", () => {
-  let nodes: SwarmNodes;
+const digestOf = (image: string) => image.slice(image.indexOf("@") + 1);
 
+/** A throwaway Swarm with the previews of `plan` installed, and what a test asks of them. */
+async function previewSwarm(plan: DeployPlan) {
+  const nodes = await swarmNodes();
   /** Asks the preview command as GitHub's key does; its last line and its exit code. */
   const ask = async (request: string): Promise<{ exitCode: number; answer: string }> => {
     const { exitCode, stdout } = await nodes.manager.run(
@@ -64,7 +78,6 @@ describe.skipIf(SKIP !== undefined)("pull-request previews on a Swarm", () => {
     );
     return { exitCode, answer: stdout.trim().split("\n").pop() ?? "" };
   };
-  const digestOf = (image: string) => image.slice(image.indexOf("@") + 1);
   /** What started in the preview `pr`, in order: `<kind>|<version>|<login>`. */
   const starts = (pr: number) =>
     nodes
@@ -89,36 +102,69 @@ describe.skipIf(SKIP !== undefined)("pull-request previews on a Swarm", () => {
       throw new Error(`${error.message}\n${tasks(pr)}\nThe database says: ${databaseSays(pr)}`);
     });
 
+  nodes.login();
+  const deps = await createTestPhaseDeps({
+    environment: "preview",
+    runner: projectRunner(`ssh-ed25519 ${ED25519}`),
+  });
+  await writeArtifact("plan", deps.paths.files.plan, plan);
+  await recordOwnServer(deps.paths, {
+    host: OWN_IPV4,
+    port: 22,
+    user: "root",
+    agent: true,
+    reachable: true,
+    serve: "dns-only",
+    hostKey: ED25519_FINGERPRINT,
+    swarm: true,
+  });
+  // The node has no systemd, only the folder its units go to.
+  await nodes.manager.run("mkdir -p /etc/systemd/system");
+  const install = async () =>
+    expect(
+      await provisionOwnSwarmPreviews(
+        deps,
+        plan,
+        { services: { own: { remote: () => nodes.manager } } },
+        { repository: { owner: "acme", repo: "shop" } },
+      ),
+    ).toMatchObject({ applied: true });
+  await install().catch(async (error) => {
+    await nodes.remove();
+    throw error;
+  });
+  return { nodes, ask, starts, started };
+}
+type PreviewSwarm = Awaited<ReturnType<typeof previewSwarm>>;
+
+describe.skipIf(SKIP !== undefined)("a pull-request preview with a database on a Swarm", () => {
+  let swarm: PreviewSwarm;
   beforeAll(async () => {
-    nodes = await swarmNodes();
-    nodes.login();
-    const deps = await createTestPhaseDeps({
-      environment: "preview",
-      runner: projectRunner(`ssh-ed25519 ${ED25519}`),
-    });
-    const plan = previewPlan();
-    await writeArtifact("plan", deps.paths.files.plan, plan);
-    await recordOwnServer(deps.paths, {
-      host: OWN_IPV4,
-      port: 22,
-      user: "root",
-      agent: true,
-      reachable: true,
-      serve: "dns-only",
-      hostKey: ED25519_FINGERPRINT,
-      swarm: true,
-    });
-    // The node has no systemd, only the folder its units go to.
-    await nodes.manager.run("mkdir -p /etc/systemd/system");
-    const provisioned = await provisionOwnSwarmPreviews(
-      deps,
-      plan,
-      { services: { own: { remote: () => nodes.manager } } },
-      { repository: { owner: "acme", repo: "shop" } },
-    );
-    expect(provisioned).toMatchObject({ applied: true });
+    swarm = await previewSwarm(previewPlan(false));
+    // The `flock` of a server's Linux, where the other tests have BusyBox's.
+    await swarm.nodes.manager.run("apk add --no-cache flock");
   }, 20 * MINUTES);
-  afterAll(async () => nodes?.remove(), 5 * MINUTES);
+  afterAll(async () => swarm?.nodes.remove(), 5 * MINUTES);
+
+  it("starts with a password of its own", { timeout: 25 * MINUTES }, async () => {
+    const { nodes, ask, started } = swarm;
+    expect(await ask(`up 7 ${digestOf(nodes.build("v1"))}`)).toMatchObject({ exitCode: 0 });
+    await started(7, "web|v1|app");
+    expect(await ask("down 7")).toMatchObject({ exitCode: 0 });
+  });
+});
+
+describe.skipIf(SKIP !== undefined)("a pull-request preview's steps on a Swarm", () => {
+  let swarm: PreviewSwarm;
+  let nodes: SwarmNodes;
+  let ask: PreviewSwarm["ask"];
+  let starts: PreviewSwarm["starts"];
+  let started: PreviewSwarm["started"];
+  beforeAll(async () => {
+    swarm = await previewSwarm(previewPlan(true));
+    ({ nodes, ask, starts, started } = swarm);
+  }, 20 * MINUTES);
+  afterAll(async () => swarm?.nodes.remove(), 5 * MINUTES);
 
   it("starts a preview with its own database, releases before its first start and seeds it", {
     timeout: 25 * MINUTES,
