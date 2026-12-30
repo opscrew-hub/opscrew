@@ -33,10 +33,10 @@ import {
   type Migrations,
   ONLINE_SNAPSHOT_KINDS,
   onOneServer,
+  snapshotFolders,
   snapshotStopOf,
   snapshotsByDefault,
   snapshotsOn,
-  storageVolumesCopied,
 } from "@opscrew/plan-schema";
 import { formatUtc } from "@opscrew/secops";
 import type { PhaseDeps } from "../context";
@@ -393,8 +393,8 @@ function leftOutLines(plan: DeployPlan, abouts: ReadonlyMap<string, About>): str
       );
     }
   }
-  for (const volume of storageVolumesCopied(plan, "none")) {
-    items.push(`the folder ${volume.name} (no snapshot copies it: its snapshot is "none")`);
+  for (const { name } of snapshotFolders(plan, "none")) {
+    items.push(`the folder ${name} (no snapshot copies it: its snapshot is "none")`);
   }
   if (items.length === 0) return [];
   return [`Kept as they are, since the snapshot holds no copy of them: ${listText(items)}.`];

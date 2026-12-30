@@ -221,7 +221,7 @@ export function checkImages(
 ): void {
   for (const holder of holders) {
     // A folder has no image of its own, also one the app stops for (`snapshot: "stopped"`).
-    for (const part of holder.parts.filter((each) => !each.online && each.kind !== "volume")) {
+    for (const part of holder.parts.filter((each) => !each.online && each.stopsApp !== true)) {
       const entry = holder.about.services.find((each) => each.name === part.name);
       const then = entry !== undefined && "image" in entry ? entry.image : undefined;
       const now = holder.images.get(part.name) ?? part.image;

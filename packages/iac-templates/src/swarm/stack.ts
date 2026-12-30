@@ -33,6 +33,7 @@ import {
   type PublicPort,
   snapshotOffsiteOf,
   snapshotsOn,
+  storageVolumesCopied,
   webProcessOf,
 } from "@opscrew/plan-schema";
 import { stringify } from "yaml";
@@ -116,7 +117,7 @@ import {
   swarmReleaseIdle,
 } from "./one-shot";
 import { isOwnSwarmPlan, swarmOverlayEncrypted } from "./own";
-import { portainerSwarmScheduleRefusal } from "./snapshots";
+import { portainerSwarmScheduleRefusal, SWARM_FOLDER_STOP_SECONDS } from "./snapshots";
 import {
   type StageServices,
   stageFunctions,
@@ -1176,6 +1177,7 @@ export function renderSwarmStack(
     ready: {},
     stackVariable: swarmAppVariable,
   });
+  const stoppedFolders = storageVolumesCopied(plan, "stopped").map((volume) => volume.name);
   for (const [name, raw] of Object.entries(companions.services)) {
     const { shm_size: _shm, tmpfs: _tmpfs, ports: _ports, ...rec } = raw as Record<string, unknown>;
     const hasVolumes = Array.isArray(rec.volumes) && rec.volumes.length > 0;
@@ -1201,6 +1203,12 @@ export function renderSwarmStack(
     ];
     if (extraMounts.length > 0) {
       rec.volumes = [...(hasVolumes ? (rec.volumes as unknown[]) : []), ...extraMounts];
+    }
+    // Swarm's own 10 seconds would kill a database before a snapshot copies its files.
+    if (
+      companion?.volumes?.some((mount) => !mount.readOnly && stoppedFolders.includes(mount.volume))
+    ) {
+      rec.stop_grace_period = `${SWARM_FOLDER_STOP_SECONDS}s`;
     }
     services[name] = toSwarmService(rec, {
       fallbackMemoryMb: 256,

@@ -195,7 +195,8 @@ export function keptEdits(
           );
           continue;
         }
-        storage = { ...storage, [kind]: { dir: beforeDir } };
+        const more = kind === "files" && !hosting ? shared.storage?.files : undefined;
+        storage = { ...storage, [kind]: { ...more, dir: beforeDir } };
         if (kind === "sqlite" && deploy.strategy !== "recreate") {
           deploy = { ...deploy, strategy: "recreate", reason: SQLITE_RECREATE_NOTE };
         }
@@ -213,6 +214,14 @@ export function keptEdits(
           `Set storage.${kind}.dir to ${foundDir}, which analyze found; ${file} had none.`,
         );
       }
+    }
+    const copied = shared.storage?.files?.snapshot;
+    const files = storage?.files;
+    if (copied !== undefined && files !== undefined && files.snapshot === undefined && !hosting) {
+      storage = { ...storage, files: { ...files, snapshot: copied } };
+      lines.push(
+        `Kept storage.files.snapshot ${copied} from ${file}: it says how a snapshot copies ${files.dir}. For the default, remove it in ${file}.`,
+      );
     }
     const sharedVolumes = shared.storage?.volumes;
     const freshVolumes = fresh.storage?.volumes;

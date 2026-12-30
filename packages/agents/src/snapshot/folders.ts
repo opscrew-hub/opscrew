@@ -1,39 +1,34 @@
 /**
  * What each command says of the app's folders by how a snapshot copies them
- * (`storage.volumes[].snapshot`, #617): those the app stops for, those no snapshot holds, and a
+ * (`storage.files.snapshot`, `storage.volumes[].snapshot`, #617): those the app stops for, those
+ * no snapshot holds, and a
  * companion's database copied while it writes.
  */
 import { listText, upperFirst } from "@opscrew/core";
-import { companionsInOrder, isDatabaseCompanion } from "@opscrew/iac-templates";
+import { companionsMounting, isDatabaseCompanion, onSwarm } from "@opscrew/iac-templates";
 import {
   companionsOf,
   type DeployPlan,
+  type SnapshotFolder,
+  snapshotFolders,
   snapshotScheduleOf,
   snapshotsOn,
-  storageVolumeKey,
   storageVolumesCopied,
 } from "@opscrew/plan-schema";
 import { STOP_SECONDS } from "../retarget/sides/types";
 
-/** The companions that mount one of `volumes` (names of `storage.volumes`), as they start. */
-function mounting(plan: DeployPlan, volumes: readonly string[]): string[] {
-  return companionsInOrder(plan)
-    .filter((companion) => companion.volumes?.some((mount) => volumes.includes(mount.volume)))
-    .map((companion) => companion.name);
-}
-
 /** `the app`, or `the app and its companion db`: what stops for the copy of `volumes`. */
 export function stoppedForCopy(plan: DeployPlan, volumes: readonly string[]): string {
-  const companions = mounting(plan, volumes);
+  const companions = companionsMounting(plan, volumes).map((companion) => companion.name);
   if (companions.length === 0) return "the app";
   return `the app and its ${companions.length === 1 ? "companion" : "companions"} ${listText(companions)}`;
 }
 
-/** The volumes whose copy stops the app, among `parts` (`vol_<name>`) when given. */
+/** The folders whose copy stops the app, among `parts` (`files`, `vol_<name>`) when given. */
 export function stoppedVolumes(plan: DeployPlan, parts?: readonly string[]): string[] {
-  return storageVolumesCopied(plan, "stopped")
-    .map((volume) => volume.name)
-    .filter((name) => parts === undefined || parts.includes(storageVolumeKey(name)));
+  return snapshotFolders(plan, "stopped")
+    .filter(({ part }) => parts === undefined || parts.includes(part))
+    .map(({ name }) => name);
 }
 
 /**
@@ -43,7 +38,20 @@ export function stoppedVolumes(plan: DeployPlan, parts?: readonly string[]): str
  */
 export function appStopsText(plan: DeployPlan, volumes: readonly string[], when: string): string {
   const who = stoppedForCopy(plan, volumes);
-  return `${upperFirst(who)} stop${who === "the app" ? "s" : ""} ${when} while OpsCrew copies ${listText(volumes)} (snapshot: "stopped"), so the app isn't reachable meanwhile: up to ${STOP_SECONDS} seconds for each to stop, then as long as copying the files takes. Then they start again, also when the copy fails or the server restarts.`;
+  // SQLite's folder and the kept one stop the app on the user's own Docker Swarm without being asked.
+  const asked = snapshotFolders(plan, "stopped").every(
+    ({ name, field }) => field !== undefined || !volumes.includes(name),
+  );
+  // A service Swarm scaled to 0 stays there after a restart, until the next snapshot finds it.
+  const again = onSwarm(plan)
+    ? "also when the copy fails; if the server restarts during the copy, the next snapshot starts them"
+    : "also when the copy fails or the server restarts";
+  return `${upperFirst(who)} stop${who === "the app" ? "s" : ""} ${when} while OpsCrew copies ${listText(volumes)}${asked ? ' (snapshot: "stopped")' : ""}, so the app isn't reachable meanwhile: up to ${STOP_SECONDS} seconds for each to stop, then as long as copying the files takes. Then they start again, ${again}.`;
+}
+
+/** True when a deploy of `plan` takes a snapshot first; on a Docker Swarm none does. */
+export function releaseSnapshots(plan: DeployPlan): boolean {
+  return snapshotsOn(plan) && !onSwarm(plan);
 }
 
 /**
@@ -53,19 +61,25 @@ export function appStopsText(plan: DeployPlan, volumes: readonly string[], when:
 export function planStopsText(plan: DeployPlan): string | undefined {
   const volumes = stoppedVolumes(plan);
   const when = [
-    ...(snapshotsOn(plan) ? ["before each release"] : []),
+    ...(releaseSnapshots(plan) ? ["before each release"] : []),
     ...(snapshotScheduleOf(plan) === undefined ? [] : ["at each scheduled snapshot"]),
   ];
   if (volumes.length === 0 || when.length === 0) return undefined;
   return appStopsText(plan, volumes, when.join(" and "));
 }
 
+/** The plan's fields that say how `folders` are copied, each once. */
+export function snapshotFields(folders: readonly SnapshotFolder[]): string {
+  return listText([...new Set(folders.flatMap(({ field }) => field ?? []))]);
+}
+
 /** The folders no snapshot holds, by name; undefined without one. */
 export function notCopiedText(plan: DeployPlan): string | undefined {
-  const names = storageVolumesCopied(plan, "none").map((volume) => volume.name);
+  const folders = snapshotFolders(plan, "none");
+  const names = folders.map(({ name }) => name);
   if (names.length === 0) return undefined;
   const one = names.length === 1;
-  return `Not in any snapshot, as the plan says (storage.volumes[].snapshot: "none"): ${listText(names)}. A restore leaves ${one ? "that folder as it is" : "those folders as they are"}, and a restore drill starts with ${one ? "an empty one" : "empty ones"}.`;
+  return `Not in any snapshot, as the plan says (${snapshotFields(folders)}: "none"): ${listText(names)}. A restore leaves ${one ? "that folder as it is" : "those folders as they are"}, and a restore drill starts with ${one ? "an empty one" : "empty ones"}.`;
 }
 
 /** A known database server's folder that is copied while the database writes to it. */

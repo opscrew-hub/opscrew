@@ -119,6 +119,23 @@ describe("keptEdits: storage.sqlite and storage.files (#143)", () => {
     ]);
   });
 
+  it("keeps storage.files.snapshot, whether analyze finds the folder or not", () => {
+    const withCopy = (how: "stopped") => {
+      const plan = planWithStorage({ files: "uploads" });
+      return { ...plan, storage: { files: { dir: "uploads", snapshot: how } } };
+    };
+    const prev = withCopy("stopped");
+    const line =
+      "Kept storage.files.snapshot stopped from opscrew/plan.yaml: it says how a snapshot copies uploads. For the default, remove it in opscrew/plan.yaml.";
+    const found = keptEdits(planWithStorage({ files: "uploads" }), prev, prev);
+    expect(found.plan.storage).toEqual({ files: { dir: "uploads", snapshot: "stopped" } });
+    expect(found.lines).toEqual([line]);
+    const gone = keptEdits(planWithStorage({}), prev, prev);
+    expect(gone.plan.storage).toEqual({ files: { dir: "uploads", snapshot: "stopped" } });
+    // The design says it itself, from opscrew/declared.yaml.
+    expect(keptEdits(withCopy("stopped"), prev, prev).lines).toEqual([]);
+  });
+
   it("emits a warning when a kept storage folder differs from what analyze/Dockerfile now says", () => {
     const fresh = planWithStorage({
       builder: "own-dockerfile",

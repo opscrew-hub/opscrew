@@ -4,7 +4,7 @@
  */
 import { readFile } from "node:fs/promises";
 import { COMPANION_FOLDERS_SERVICE, type DrillRecord, snapshotParts } from "@opscrew/iac-templates";
-import { type DeployPlan, writeArtifact } from "@opscrew/plan-schema";
+import { type DeployPlan, DeployPlanSchema, writeArtifact } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
 import { readingsOf, validated } from "../advise/rules/__fixtures__/rule-readings";
 import { reliabilityRules } from "../advise/rules/reliability";
@@ -18,14 +18,20 @@ import {
 } from "../design/strategy";
 import { deploySetupPullRequestBody } from "../provision/publish";
 import { oneShotServices } from "../status/components";
-import { createTestPhaseDeps, testPlan } from "../testing";
+import { createTestPhaseDeps, ownPlan, testPlan } from "../testing";
 import { portainerPlan } from "../testing/portainer";
 import { withOwnDatabase } from "./__fixtures__/own-database";
 import { SH_AVAILABLE } from "./__fixtures__/server";
 import { snapshotWorld, stagingPlan } from "./__fixtures__/world";
 import { drillApprovalLines } from "./drill-core";
 import { drillSummary } from "./drill-report";
-import { liveDatabases, planStopsText } from "./folders";
+import {
+  appStopsText,
+  liveDatabases,
+  notCopiedText,
+  planStopsText,
+  stoppedVolumes,
+} from "./folders";
 import { snapshotScheduleOn } from "./schedule";
 import { takeSnapshot } from "./take";
 
@@ -141,6 +147,49 @@ describe("design and advise", () => {
     expect(text).toContain(`The app and its companion pg stop at each deploy ${STOPS}`);
     expect(text).toContain("`deploy.snapshots: false` in opscrew/plan.yaml");
     expect(text).toContain(NOT_COPIED);
+  });
+});
+
+describe("the kept folder's own choice (storage.files.snapshot)", () => {
+  const files = (snapshot?: "live" | "stopped" | "none", swarm = false) => {
+    const base = swarm ? ownPlan() : SERVER;
+    return DeployPlanSchema.parse({
+      ...base,
+      ...(swarm ? { target: { ...base.target, swarm } } : {}),
+      storage: { files: { dir: "data", ...(snapshot === undefined ? {} : { snapshot }) } },
+    });
+  };
+  const stops = (plan: DeployPlan) => appStopsText(plan, stoppedVolumes(plan), "at once");
+
+  it("says the app stops for it, and which field asked for that", () => {
+    expect(planStopsText(files())).toBeUndefined();
+    expect(planStopsText(files("stopped"))).toContain(
+      'The app stops before each release while OpsCrew copies files (snapshot: "stopped")',
+    );
+    expect(notCopiedText(files("none"))).toContain(
+      '(storage.files.snapshot: "none"): files. A restore leaves that folder as it is',
+    );
+  });
+
+  it("says on the user's own Swarm that it stops by default, and what a restarted server does", () => {
+    const text = stops(files(undefined, true));
+    expect(text).toContain("while OpsCrew copies files, so the app isn't reachable meanwhile");
+    expect(text).toContain("if the server restarts during the copy, the next snapshot starts them");
+    // A deploy takes no snapshot on a Swarm.
+    expect(planStopsText(files("stopped", true))).toBeUndefined();
+  });
+
+  it("starts a restore drill with an empty folder for none", () => {
+    const plan = files("none");
+    const lines = drillApprovalLines({
+      plan,
+      parts: snapshotParts(plan),
+      checked: true,
+      valueNames: [],
+    });
+    expect(JSON.stringify(lines)).toContain(
+      "The copy starts with an empty folder for files: the snapshot holds none.",
+    );
   });
 });
 

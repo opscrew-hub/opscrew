@@ -114,7 +114,13 @@ export function withDeclaredFacts(
     (storage?.volumes ?? []).some((volume) =>
       storageDirsOverlap(detectedFiles.dir, volume.dir, facts.build.workdir),
     );
-  const files = storage?.files ?? (filesOverlappedByVolumes ? undefined : detectedFiles);
+  // The folder only: how a snapshot copies it (`snapshot`) is the plan's.
+  const files =
+    storage?.files === undefined
+      ? filesOverlappedByVolumes
+        ? undefined
+        : detectedFiles
+      : { dir: storage.files.dir };
   return {
     ...rest,
     ...(port === undefined ? {} : { port }),

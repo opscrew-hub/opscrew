@@ -1503,7 +1503,7 @@ function componentLines(components: Components, facts: ProjectFacts): string[] {
   if (files !== undefined) {
     const dirLabel = files.dir.startsWith("/") ? files.dir : `${files.dir}/`;
     lines.push(
-      `The app keeps the files it writes in ${dirLabel} on a persistent volume: every deploy keeps them, and \`opscrew snapshot\` copies them.`,
+      `The app keeps the files it writes in ${dirLabel} on a persistent volume: every deploy keeps them${files.snapshot === "none" ? "" : ", and `opscrew snapshot` copies them"}.`,
     );
     if (facts.files?.extraDirs !== undefined && facts.files.extraDirs.length > 0) {
       lines.push(

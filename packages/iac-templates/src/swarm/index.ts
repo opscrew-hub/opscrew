@@ -94,10 +94,13 @@ export {
   swarmDrillContainerInitEnv,
   swarmDrillReadinessCommand,
   swarmDrillStackName,
+  swarmFolderPart,
+  swarmFolderServices,
   swarmOnlineExecCountCommand,
   swarmOnlineExecDumpCommand,
   swarmOnlineExecRestoreCommand,
   swarmPartVolumeKey,
+  swarmStopWaitSeconds,
 } from "./snapshots";
 export {
   hasSwarmCaddyCapabilities,

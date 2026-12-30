@@ -2,6 +2,7 @@
 import { APP_MARKERS, closedTest, holdTest, otherHoldTest } from "@opscrew/core";
 import {
   APP_SERVER,
+  appFolderSnapshotOf,
   companionsOf,
   DATABASE_KINDS,
   type DeployPlan,
@@ -15,9 +16,11 @@ import {
   postgresUsesVector,
   REDIS_PROTOCOL_KINDS,
   type SelfHostedServiceKind,
+  type StorageVolumeSnapshot,
   servicesOn,
   snapshotScheduleOf,
   snapshotsOn,
+  storageFilesSnapshotOf,
   storageVolumeKey,
   storageVolumeSnapshotOf,
   storageVolumesOf,
@@ -163,7 +166,7 @@ export interface SnapshotPart {
   /** Copied while it runs; otherwise stopped alone for its copy. */
   online: boolean;
   /**
-   * A volume with `snapshot: "stopped"` (#617), which is not `online`: instead of one service, every
+   * A folder with `snapshot: "stopped"` (#617), which is not `online`: instead of one service, every
    * container that mounts it stops for the copy, the app's included, in every kind of snapshot.
    */
   stopsApp?: true;
@@ -210,6 +213,11 @@ function redisProtocolKind(kind: string): kind is (typeof REDIS_PROTOCOL_KINDS)[
   return REDIS_PROTOCOL_KINDS.some((redis) => redis === kind);
 }
 
+/** How a folder's part is copied: while the app runs, or once what mounts it has stopped. */
+function copied(how: StorageVolumeSnapshot): Pick<SnapshotPart, "online" | "stopsApp"> {
+  return how === "stopped" ? { online: false, stopsApp: true } : { online: true };
+}
+
 /**
  * The parts of a snapshot on `server` (the app's by default, or an extra server's name), in the
  * plan's order: each enabled service placed there, then on the app's server the app's SQLite
@@ -220,8 +228,10 @@ function redisProtocolKind(kind: string): kind is (typeof REDIS_PROTOCOL_KINDS)[
  * the kept folder `files.tar`, the game's data `game-data.tar`, the world backups' folder
  * `game-backups.tar` and every other kind's volumes `<service>.tar` (024 plan.md 1., the store's
  * contract). The kept folder, the game's data and the world backups are copied while the app
- * runs, as their files are. A volume with `snapshot: "none"` is no part; those with `"stopped"`
- * ({@link SnapshotPart.stopsApp}) are copied last, in one stop of the containers that mount them.
+ * runs, as their files are. A folder with `snapshot: "none"` (`storage.files`, `storage.volumes[]`)
+ * is no part; those with `"stopped"` ({@link SnapshotPart.stopsApp}) are copied last, in one stop of
+ * the containers that mount them. On the user's own Docker Swarm SQLite's folder and the kept one stop
+ * the app by default ({@link storageFilesSnapshotOf}).
  */
 export function snapshotParts(plan: DeployPlan, server: string = APP_SERVER): SnapshotPart[] {
   // A mail server runs nothing else (feature 103).
@@ -296,9 +306,8 @@ export function snapshotParts(plan: DeployPlan, server: string = APP_SERVER): Sn
         name: key,
         kind: "volume",
         file: `volumes/${volume.name}.tar.gz`,
-        online: how === "live",
         volumeKey: key,
-        ...(how === "stopped" ? { stopsApp: true as const } : {}),
+        ...copied(how),
       },
     ];
   });
@@ -309,10 +318,24 @@ export function snapshotParts(plan: DeployPlan, server: string = APP_SERVER): Sn
     ...services,
     ...(sqlite === undefined
       ? []
-      : [{ name: "sqlite", kind: "sqlite", file: "sqlite.tar", online: true } as const]),
-    ...(files === undefined
+      : [
+          {
+            name: "sqlite",
+            kind: "sqlite",
+            file: "sqlite.tar",
+            ...copied(appFolderSnapshotOf(plan)),
+          } as const,
+        ]),
+    ...(files === undefined || storageFilesSnapshotOf(plan) === "none"
       ? []
-      : [{ name: "files", kind: "files", file: "files.tar", online: true } as const]),
+      : [
+          {
+            name: "files",
+            kind: "files",
+            file: "files.tar",
+            ...copied(storageFilesSnapshotOf(plan)),
+          } as const,
+        ]),
     ...extraVolumes,
     ...giteaParts,
     ...(game === undefined
@@ -1357,7 +1380,7 @@ export const STOPPED_CONTAINERS = `${SNAPSHOTS_DIR}/stopped-containers`;
 /** How long a companion may take to get healthy again after a copy, before the app starts anyway. */
 const STARTS_AGAIN_SECONDS = 120;
 
-/** The names of the plan's volumes whose copy stops the app, as parts, in the plan's order. */
+/** The names of the plan's folders whose copy stops the app, as parts, in the plan's order. */
 export function stoppedVolumeParts(plan: DeployPlan, server: string = APP_SERVER): string[] {
   return snapshotParts(plan, server)
     .filter((part) => part.stopsApp === true)
@@ -1365,7 +1388,7 @@ export function stoppedVolumeParts(plan: DeployPlan, server: string = APP_SERVER
 }
 
 /**
- * The functions that copy the volumes with `snapshot: "stopped"` (#617), for a plan with one:
+ * The functions that copy the folders with `snapshot: "stopped"` (#617), for a plan with one:
  * - `snapshot_stopped <folder> <part>...`, in a subshell: every running container of the app's
  *   project that mounts one of them stops (the app's first, then the companions, each after those
  *   that need it; 120 seconds each, and a companion that writes there and that Docker had to kill
@@ -1821,7 +1844,10 @@ function functionPieces(
           plan.dataEncryption !== undefined,
         )
       : [],
-    snapshot_app_volume: parts.some((part) => part.kind === "volume")
+    // A stopped copy finds the kept folder's volume by this one too, by its part's name.
+    snapshot_app_volume: parts.some(
+      (part) => part.kind === "volume" || (part.kind === "files" && part.stopsApp === true),
+    )
       ? namedAppVolumeFunction(plan, project, plan.dataEncryption !== undefined)
       : [],
     snapshot_alone: project === undefined ? snapshotAlone(plan, companionParts(plan, server)) : [],

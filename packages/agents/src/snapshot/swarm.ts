@@ -48,10 +48,13 @@ import {
   swarmDrillContainerInitEnv,
   swarmDrillReadinessCommand,
   swarmDrillStackName,
+  swarmFolderPart,
+  swarmFolderServices,
   swarmOnlineExecCountCommand,
   swarmOnlineExecDumpCommand,
   swarmOnlineExecRestoreCommand,
   swarmPartVolumeKey,
+  swarmStopWaitSeconds,
 } from "@opscrew/iac-templates";
 import { APP_SERVER, type DeployPlan } from "@opscrew/plan-schema";
 import { resolveOwnSwarmNode } from "../own/swarm";
@@ -139,6 +142,8 @@ export function ownSwarmScaleTransport(
     acquireHold?: () => Promise<void>;
     releaseHold?: () => Promise<void>;
     sleep?: (ms: number) => Promise<void>;
+    /** How long each service gets to stop (default: the connector's). */
+    stopTimeoutMs?: number;
   },
 ): SwarmScaleTransport {
   const holder = input.holder ?? `opscrew-swarm-scale-${input.app}`;
@@ -187,6 +192,7 @@ export function ownSwarmScaleTransport(
       waitSwarmTasksStopped(remote, {
         stackName: input.stackName,
         serviceName: service,
+        ...(input.stopTimeoutMs === undefined ? {} : { timeoutMs: input.stopTimeoutMs }),
         ...(input.sleep === undefined ? {} : { sleep: input.sleep }),
       }),
   };
@@ -200,11 +206,36 @@ export type SwarmScaleStep =
   | "after-operation"
   | `after-scale-back:${string}`;
 
+/** What a snapshot is refused with while a volume of the stack holds half-restored data. */
+function halfRestored(record: SwarmScaleRecord): OpsCrewError {
+  const partials = record.partialVolumes ?? [];
+  return new OpsCrewError(
+    "PHASE_PRECONDITION",
+    `A previous Swarm restore of ${record.stack} stopped after modifying a volume${partials.length > 0 ? ` (${listText(partials)})` : ""}, so OpsCrew keeps its services scaled to 0 and refuses to run a snapshot on half-restored data.`,
+    {
+      hint: "Run `opscrew restore <id>` with a known-good snapshot to finish restoring and bring the services back up.",
+    },
+  );
+}
+
+/** The live replica counts of `services`, in the order they start again: the last stopped first. */
+async function startCounts(
+  transport: SwarmScaleTransport,
+  services: readonly string[],
+): Promise<Record<string, number>> {
+  const counts: Record<string, number> = {};
+  for (const service of [...services].reverse()) {
+    counts[service] = await transport.getReplicas(service);
+  }
+  return counts;
+}
+
 export interface RunSwarmScaledInput {
   stack: string;
   clusterId: string;
   dataNodeId: string;
   reason: "snapshot" | "restore";
+  /** What stops, in the order it stops, each once the one before it has. */
   services: readonly string[];
   /** Volume/part name being restored or snapshotted (recorded in `# partial-volumes` on failure, S1). */
   volumeName?: string;
@@ -273,8 +304,8 @@ export async function resumeSwarmScale(
  *    - If a normal crashed scale-down record is present: scales those services back and clears it
  *      first before recording fresh counts.
  * 3. Persists live replica counts to `.swarm-scale` BEFORE scaling any service to `0`.
- * 4. Scales each service to `0` (never `docker stop`), waits for zero non-terminal tasks, and runs
- *    `operation`.
+ * 4. Scales each service to `0` in turn (never `docker stop`), waits for its zero non-terminal tasks,
+ *    and runs `operation`.
  * 5. On `SwarmVolumePartialRestoreError`, marks `# status=partial-restore`, keeps services at `0`,
  *    and leaves `.swarm-scale` and `.held` intact. Otherwise scales every service back on EVERY
  *    exit, then clears the record and releases the hold.
@@ -298,16 +329,9 @@ export async function runSwarmScaledOperation<T>(
     if (existing !== undefined) {
       if (existing.status === "partial-restore") {
         const existingPartials = existing.partialVolumes ?? [];
-        const partialLabel = existingPartials.length > 0 ? ` (${listText(existingPartials)})` : "";
         if (input.reason !== "restore") {
           keepHoldOnSetupError = true;
-          throw new OpsCrewError(
-            "PHASE_PRECONDITION",
-            `A previous Swarm restore of ${existing.stack} stopped after modifying a volume${partialLabel}, so OpsCrew keeps its services scaled to 0 and refuses to run a snapshot on half-restored data.`,
-            {
-              hint: "Run `opscrew restore <id>` with a known-good snapshot to finish restoring and bring the services back up.",
-            },
-          );
+          throw halfRestored(existing);
         }
         // S1: refuse restoring an unrelated volume while partial volume(s) remain un-restored.
         if (
@@ -329,8 +353,12 @@ export async function runSwarmScaledOperation<T>(
         // (never overwrite them with the current 0 replicas!).
         continuingPartialRestore = true;
         recoveredPrevious = true;
-        record = existing;
-        recorded = { ...existing.services };
+        // This volume may stop services that the failed one didn't: their counts are recorded too,
+        // before they stop, so they start again with the others.
+        const more = input.services.filter((service) => !(service in existing.services));
+        recorded = { ...(await startCounts(transport, more)), ...existing.services };
+        record = { ...existing, services: recorded };
+        if (more.length > 0) await transport.markPartialRestore?.(record);
       } else {
         for (const [service, replicas] of Object.entries(existing.services)) {
           await transport.setReplicas(service, replicas);
@@ -338,10 +366,7 @@ export async function runSwarmScaledOperation<T>(
         }
         await transport.clearRecord();
         recoveredPrevious = true;
-        recorded = {};
-        for (const service of input.services) {
-          recorded[service] = await transport.getReplicas(service);
-        }
+        recorded = await startCounts(transport, input.services);
         record = {
           version: 1,
           stack: input.stack,
@@ -354,10 +379,7 @@ export async function runSwarmScaledOperation<T>(
         await transport.writeRecord(record);
       }
     } else {
-      recorded = {};
-      for (const service of input.services) {
-        recorded[service] = await transport.getReplicas(service);
-      }
+      recorded = await startCounts(transport, input.services);
       record = {
         version: 1,
         stack: input.stack,
@@ -383,8 +405,6 @@ export async function runSwarmScaledOperation<T>(
     for (const service of input.services) {
       await transport.setReplicas(service, 0);
       await input.onStep?.(`after-scale-down:${service}`);
-    }
-    for (const service of input.services) {
       await transport.waitStopped(service);
       await input.onStep?.(`after-wait-stopped:${service}`);
     }
@@ -484,6 +504,7 @@ export async function runOwnSwarmVolumeOperation(
     archivePath: string;
     onStep?: (step: SwarmScaleStep) => void | Promise<void>;
     sleep?: (ms: number) => Promise<void>;
+    stopTimeoutMs?: number;
   },
 ): Promise<{ recoveredPrevious: boolean; restored: Record<string, number>; size?: number }> {
   const transport = ownSwarmScaleTransport(remote, {
@@ -492,6 +513,7 @@ export async function runOwnSwarmVolumeOperation(
     clusterId: input.clusterId,
     dataNodeId: input.dataNodeId,
     ...(input.sleep === undefined ? {} : { sleep: input.sleep }),
+    ...(input.stopTimeoutMs === undefined ? {} : { stopTimeoutMs: input.stopTimeoutMs }),
   });
   const outcome = await runSwarmScaledOperation(
     transport,
@@ -521,6 +543,32 @@ export async function runOwnSwarmVolumeOperation(
     restored: outcome.restored,
     ...(outcome.result.size === undefined ? {} : { size: outcome.result.size }),
   };
+}
+
+/** What stops while `part` is copied stopped, or restored, in order: what mounts a folder, or itself. */
+function stoppedServices(plan: DeployPlan, part: SnapshotPart): string[] {
+  return swarmFolderPart(part) ? swarmFolderServices(plan, [part]) : [part.name];
+}
+
+/** Copies the folder `volumeKey` while everything runs (`snapshot: "live"`), never half-restored. */
+async function copyLiveFolder(
+  remote: RemoteExec,
+  app: string,
+  place: { stackName: string; clusterId: string; dataNodeId: string },
+  copy: { volumeKey: string; archivePath: string },
+): Promise<{ size?: number }> {
+  const record = await readSwarmScaleRecord(remote, app, {
+    stack: place.stackName,
+    clusterId: place.clusterId,
+    dataNodeId: place.dataNodeId,
+  });
+  if (record?.status === "partial-restore") throw halfRestored(record);
+  return swarmVolumeArchive(remote, {
+    ...place,
+    ...copy,
+    mode: "backup",
+    busyboxImage: IMAGES.busybox.ref,
+  });
 }
 
 /**
@@ -576,10 +624,24 @@ export async function takeOnOwnSwarm(
         `Part "${part.name}" (${part.kind}) has no Swarm volume mapping for stop-only snapshots.`,
       );
     }
-    const stopServices =
-      part.kind === "sqlite" || part.kind === "files" || part.kind === "volume"
-        ? ["app"]
-        : [part.name];
+    if (part.online) {
+      deps.reporter.step(`Copying ${part.name} on your Docker Swarm while the app runs`);
+      const { size } = await copyLiveFolder(
+        session.remote,
+        plan.app.name,
+        { stackName, clusterId: resolved.clusterId, dataNodeId: resolved.dataNodeId },
+        { volumeKey, archivePath: targetPath },
+      );
+      aboutServices.push({ name: part.name, kind: part.kind, file: part.file, size: size ?? 0 });
+      recordedServices.push({
+        name: part.name,
+        kind: part.kind,
+        state: "copied",
+        size: size ?? 0,
+      });
+      continue;
+    }
+    const stopServices = stoppedServices(plan, part);
     deps.reporter.step(
       `Scaling ${listText(stopServices)} to 0 and archiving ${part.name} on your Docker Swarm`,
     );
@@ -589,6 +651,7 @@ export async function takeOnOwnSwarm(
       clusterId: resolved.clusterId,
       dataNodeId: resolved.dataNodeId,
       services: stopServices,
+      stopTimeoutMs: swarmStopWaitSeconds(plan) * 1000,
       volumeKey,
       mode: "backup",
       archivePath: targetPath,
@@ -780,10 +843,7 @@ export async function restoreOnOwnSwarm(
         `Part "${part.name}" (${part.kind}) has no Swarm volume mapping for restore.`,
       );
     }
-    const stopServices =
-      part.kind === "sqlite" || part.kind === "files" || part.kind === "volume"
-        ? ["app"]
-        : [part.name];
+    const stopServices = stoppedServices(plan, part);
     deps.reporter.step(
       `Scaling ${listText(stopServices)} to 0 and restoring ${part.name} on your Docker Swarm`,
     );
@@ -793,6 +853,7 @@ export async function restoreOnOwnSwarm(
       clusterId: resolved.clusterId,
       dataNodeId: resolved.dataNodeId,
       services: stopServices,
+      stopTimeoutMs: swarmStopWaitSeconds(plan) * 1000,
       volumeKey,
       volumeName: part.name,
       ...(coversPartial ? { allowUnrelatedPartial: true } : {}),

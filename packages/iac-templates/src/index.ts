@@ -186,6 +186,7 @@ export {
 export {
   companionEnvFile,
   companionsInOrder,
+  companionsMounting,
   filterCompanionEnv,
   writeCompanionEnvFilesScript,
 } from "./runtime/companions";
