@@ -540,6 +540,17 @@ describe("list", () => {
     ]);
   });
 
+  it("says that a server with paid backups may get no copy", async () => {
+    const { pool, linode } = setup();
+    linode.addCopy("web-2");
+    linode.addCopy("web-3").backups = { enabled: true };
+    const { resources } = await pool.list();
+    expect(resources.map((r) => [r.name, r.kind === "server" && r.unfit === true])).toEqual([
+      ["web-2", false],
+      ["web-3", true],
+    ]);
+  });
+
   it("gives no list at all when a server's firewall can't be read", async () => {
     const { pool, linode } = setup({
       faults: { "GET /v4/linode/instances/1002/firewalls": failures(3, 500) },
@@ -967,8 +978,12 @@ describe("delete", () => {
     expect(later.account().firewalls).toHaveLength(1);
   });
 
-  it("deletes the old firewalls of creates that never brought a server, with the last server", async () => {
+  it.each([
+    ["at once", false],
+    ["slowly", true],
+  ])("deletes the old firewalls of creates that never brought a server, with the last server (it goes %s)", async (_how, slowly) => {
     const linode = new FakeLinode();
+    linode.deletesSlowly = slowly;
     linode.addCopy("web-2");
     linode.addCopy("web-3");
     const lost = (copy: string, created: string, tags = [...APP_TAGS, POOL_TAG]) =>

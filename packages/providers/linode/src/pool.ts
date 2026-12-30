@@ -289,6 +289,8 @@ export function linodeServerPool(options: ServerPoolOptions): ServerPoolApi {
       location: instance.region,
       createdAt: normalizeLinodeUtc(instance.created),
       ready: instance.status === "running" && guarded,
+      // One that a create was cut off from before it was checked.
+      ...(instance.backups?.enabled === true && { unfit: true as const }),
       ...(ipv4 !== undefined && { ipv4 }),
     };
   }
@@ -593,8 +595,8 @@ export function linodeServerPool(options: ServerPoolOptions): ServerPoolApi {
         );
         if (seen || isOld(firewall.created)) await deleteFirewall(firewall.id);
       });
+      await sweepFirewalls(going);
     }
-    if (left.length === 0) await sweepFirewalls();
     return left.map((instance) => described(instance));
   }
 
@@ -602,9 +604,10 @@ export function linodeServerPool(options: ServerPoolOptions): ServerPoolApi {
    * With the last server go the firewalls of creates that never brought one. One of the last quarter
    * of an hour stays, as its server may still come.
    */
-  const sweepFirewalls = () =>
+  const sweepFirewalls = (going: ReadonlySet<number>) =>
     quietly(async () => {
-      if ((await servers()).length > 0) return;
+      // The list still shows one for a while after its delete.
+      if ((await servers()).some(({ id, status }) => status !== DELETING && !going.has(id))) return;
       for (const { id, tags, created } of await listWhole(client, FIREWALLS, firewallSchema)) {
         if (isPools(tags) && isOld(created)) await deleteFirewall(id);
       }

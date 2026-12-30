@@ -547,6 +547,30 @@ describe("a create that fails", () => {
     expect(world.took()).toEqual(["create web-2"]);
   });
 
+  it("gives no copy to a server that is unfit for one, and leaves one that has a copy", async () => {
+    const world = new World().want(NEW("web-2"));
+    // Cut off between the create and the check of its answer.
+    world.failing.create = () => {
+      world.server("web-2", { unfit: true });
+      return Promise.reject(new Error("it was cut off"));
+    };
+    await world.run();
+    while (world.servers().length > 0) {
+      await world.minutes(1);
+      expect(["ready", "spare"]).not.toContain(world.state("web-2"));
+    }
+    expect(world.took()).toEqual(["create web-2", "delete web-2"]);
+
+    const serves = await ready(new World(), "web-2");
+    serves.serving.add("web-2");
+    serves.took();
+    for (const server of serves.servers()) server.unfit = true;
+    await serves.minutes(120);
+    expect(serves.took()).toEqual([]);
+    expect(serves.state("web-2")).toBe("ready");
+    expect(serves.troubles).toEqual([]);
+  });
+
   it("stays a failed create until the server it left is used or gone", async () => {
     const world = new World().want(NEW("web-2"));
     world.failing.create = () => {

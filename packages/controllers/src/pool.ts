@@ -477,12 +477,14 @@ export async function runPoolRound(input: PoolRoundInput): Promise<PoolRoundResu
         ["asked", "unsure", "waiting"].includes(before.state) &&
         created !== undefined &&
         created >= before.since - 5 * 60;
-      const used = server.ready || (same ? before.used : !ours);
+      const usedBefore = same ? before.used : !ours;
+      const ready = server.ready && (server.unfit !== true || usedBefore);
+      const used = ready || usedBefore;
       const age =
         now === undefined || created === undefined ? undefined : Math.max(0, now - created);
       const givenUp = word?.word === "failed" && word.id === id;
       const stuck =
-        !server.ready &&
+        !ready &&
         !used &&
         age !== undefined &&
         age >= READY_WITHIN_SEC &&
@@ -532,7 +534,7 @@ export async function runPoolRound(input: PoolRoundInput): Promise<PoolRoundResu
         mark(slot, "leaving");
         if (!resting) slot.since = now;
       } else {
-        if (server.ready) {
+        if (ready) {
           slot.state =
             dropped || (wanted === undefined && same && before.state === "spare")
               ? "spare"
@@ -763,8 +765,8 @@ export async function runPoolRound(input: PoolRoundInput): Promise<PoolRoundResu
       const made = await api.create({ name, serverType: own.serverType, userData });
       slot.id = encodeURIComponent(made.id);
       slot.created = seconds(made.createdAt);
-      slot.used = made.ready;
-      slot.state = made.ready ? "ready" : "making";
+      slot.used = made.ready && made.unfit !== true;
+      slot.state = slot.used ? "ready" : "making";
       slot.since = now;
       slot.until = undefined;
       result.notes.push({
