@@ -34,10 +34,10 @@ import { composeLiteral, hardened, shellQuote } from "../runtime/services";
 import {
   DRAGONFLY_SAVE,
   databaseCount,
+  dragonflySave,
   filesTar,
   onlineCopy,
   partRestore,
-  REDIS_CLIENTS,
   type SnapshotPart,
   SQLITE_COPY,
   scheduleHours,
@@ -182,7 +182,6 @@ export function portainerSnapshotParts(plan: DeployPlan): PortainerSnapshotPart[
           copy: `python3 -c ${shellQuote(SQLITE_COPY)} ${SQLITE_MOUNT} > "$t"`,
         };
       }
-      const { cli, password } = REDIS_CLIENTS.dragonfly;
       return {
         ...part,
         service,
@@ -194,10 +193,9 @@ export function portainerSnapshotParts(plan: DeployPlan): PortainerSnapshotPart[
           target: dir,
           readOnly: true,
         })),
-        // redis-cli answers an error with exit code 0, so Dragonfly's reply is read.
         copy:
           onlineCopy(part, '"$t"') ??
-          `REDISCLI_AUTH="$${password}" ${cli} -h ${service.name} SAVE RDB ${DRAGONFLY_SAVE} | grep -qx OK && cat /data/${DRAGONFLY_SAVE}.rdb > "$t"`,
+          `${dragonflySave(service.name)} && cat /data/${DRAGONFLY_SAVE}.rdb > "$t"`,
       };
     });
 }

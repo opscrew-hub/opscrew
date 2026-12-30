@@ -1210,7 +1210,9 @@ No new credential reaches GitHub Actions for this.
 ### Restoring a scheduled dump on a Portainer Swarm
 
 Scheduled snapshots on a Portainer Swarm write dumps into the `opscrew-<app>_snapshots` volume on
-the Swarm's **data node** (`<id>/<service>.dump`). To restore one by hand on the data node:
+the Swarm's **data node**: `<id>/<service>.dump` for a database, `<id>/<service>.rdb` for Valkey,
+Redis or Dragonfly. Each `<id>` folder holds the copy of one service. To restore one by hand on the
+data node:
 
 1. **Scale the app service to `0`** so nothing writes while you restore, and wait until its tasks
    stop:
@@ -1221,21 +1223,21 @@ the Swarm's **data node** (`<id>/<service>.dump`). To restore one by hand on the
    ```
 
 2. **Locate the snapshot dump** on the data node (each folder is a UTC timestamp `<id>` with
-   `about.json` and `<service>.dump`):
+   `about.json`, which names its service, and the copy):
 
    ```sh
    SNAP_DIR="$(docker volume inspect --format '{{.Mountpoint}}' opscrew-<app>_snapshots)"
-   ls -1 "$SNAP_DIR"
+   ls -1 "$SNAP_DIR"/*
    ```
 
-3. **Find the running database container** on the data node by its Swarm labels:
+3. **For a database, find its running container** on the data node by its Swarm labels:
 
    ```sh
    DB_CID="$(docker ps -q --filter label=com.docker.stack.namespace=opscrew-<app> --filter label=com.docker.swarm.service.name=opscrew-<app>_db --filter status=running | head -n 1)"
    ```
 
-4. **Load the dump into that container** using the container's own environment variables (never
-   passing a password on a command line):
+4. **Put the copy back.** A database's dump loads into that container using the container's own
+   environment variables (never passing a password on a command line):
 
    - **PostgreSQL:**
 
@@ -1259,6 +1261,61 @@ the Swarm's **data node** (`<id>/<service>.dump`). To restore one by hand on the
 
      ```sh
      docker exec -i "$DB_CID" sh -c 'umask 077 && trap "rm -f /tmp/opscrew-mongo.yaml" EXIT && printf "password: '\''%s'\''\n" "$MONGO_INITDB_ROOT_PASSWORD" > /tmp/opscrew-mongo.yaml && HOME=/tmp mongosh --quiet --nodb --eval '\''const c = connect("mongodb://127.0.0.1:27017/admin"); c.auth("app", process.env.MONGO_INITDB_ROOT_PASSWORD); c.getSiblingDB("app").dropDatabase()'\'' && mongorestore --host 127.0.0.1 --username app --authenticationDatabase admin --config /tmp/opscrew-mongo.yaml --nsInclude="app.*" --archive --gzip' < "$SNAP_DIR/<id>/db.dump"
+     ```
+
+   **Valkey, Redis or Dragonfly** (as root on the data node): name the service, here `cache`. Its
+   `options.mode` in `opscrew/plan.yaml` says whether it is a cache or a queue.
+
+   ```sh
+   SERVICE=cache
+   DATA_DIR="$(docker volume inspect --format '{{.Mountpoint}}' "opscrew-<app>_${SERVICE}_data")"
+   OWNER="$(stat -c %u:%g "$DATA_DIR")"
+   ```
+
+   - **Dragonfly as a cache** loads the copy while it runs, and answers `OK`:
+
+     ```sh
+     cp "$SNAP_DIR/<id>/$SERVICE.rdb" "$DATA_DIR/opscrew-snapshot.rdb"
+     chown "$OWNER" "$DATA_DIR/opscrew-snapshot.rdb"
+     docker exec "$(docker ps -q --filter "label=com.docker.swarm.service.name=opscrew-<app>_$SERVICE")" sh -c 'REDISCLI_AUTH="$DFLY_requirepass" redis-cli DFLY LOAD opscrew-snapshot.rdb'
+     rm "$DATA_DIR/opscrew-snapshot.rdb"
+     ```
+
+   - **The others** load it when they start, so stop the service first:
+
+     ```sh
+     docker service scale "opscrew-<app>_$SERVICE=0"
+     until [ -z "$(docker ps -q --filter "label=com.docker.swarm.service.name=opscrew-<app>_$SERVICE")" ]; do sleep 1; done
+     ```
+
+     Then, for **Valkey or Redis as a queue**:
+
+     ```sh
+     rm -rf "${DATA_DIR:?}/appendonlydir"
+     mkdir "$DATA_DIR/appendonlydir"
+     cp "$SNAP_DIR/<id>/$SERVICE.rdb" "$DATA_DIR/appendonlydir/appendonly.aof.1.base.rdb"
+     echo "file appendonly.aof.1.base.rdb seq 1 type b" > "$DATA_DIR/appendonlydir/appendonly.aof.manifest"
+     chown -R "$OWNER" "$DATA_DIR/appendonlydir"
+     docker service scale "opscrew-<app>_$SERVICE=1"
+     ```
+
+     For **Dragonfly as a queue**:
+
+     ```sh
+     rm -f "${DATA_DIR:?}"/dump*
+     cp "$SNAP_DIR/<id>/$SERVICE.rdb" "$DATA_DIR/dump.rdb"
+     chown "$OWNER" "$DATA_DIR/dump.rdb"
+     docker service scale "opscrew-<app>_$SERVICE=1"
+     ```
+
+     For **Valkey or Redis as a cache**, whose last line keeps later starts from loading the copy
+     again:
+
+     ```sh
+     cp "$SNAP_DIR/<id>/$SERVICE.rdb" "$DATA_DIR/dump.rdb"
+     chown "$OWNER" "$DATA_DIR/dump.rdb"
+     docker service scale "opscrew-<app>_$SERVICE=1"
+     rm "$DATA_DIR/dump.rdb"
      ```
 
 5. **Scale the app back up** to its original replica count (e.g. `1` or your `app.replicas` value):

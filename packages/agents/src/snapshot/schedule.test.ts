@@ -56,7 +56,7 @@ describe("opscrew snapshot schedule on", () => {
     });
     expect(change.lines).toEqual([
       "Scheduled snapshots of staging's data (snapshots.schedule in opscrew/environments/staging/plan.yaml): off → weekly, the last 4 kept.",
-      "events is left out: it must stop for its copy. Add --stop events to copy it on the schedule, stopped alone meanwhile.",
+      "events is left out: it must stop for its copy. `opscrew snapshot schedule on --stop events` copies it on the schedule too, stopped alone meanwhile.",
       "Each stays on the machine that holds the data, as the snapshots by hand do.",
       "Run `opscrew provision` to put the schedule on the server.",
     ]);
@@ -127,6 +127,27 @@ describe("opscrew snapshot schedule on", () => {
       "Each stays on the machine that holds the data, as the snapshots by hand do.",
       "Run `opscrew provision` to put the schedule on the app's stack in your Portainer.",
     ]);
+  });
+
+  it("names what neither the schedule nor its drills cover on a Swarm in Portainer", async () => {
+    const base = stagingPlan(
+      [
+        { kind: "postgres", name: "db" },
+        { kind: "dragonfly", name: "cache" },
+        { kind: "kafka", name: "events" },
+      ],
+      { base: portainerPlan({ deployed: true }) },
+    );
+    const plan = DeployPlanSchema.parse({ ...base, target: { ...base.target, swarm: true } });
+    const { deps } = await world(plan);
+    const change = await snapshotScheduleOn(deps);
+    expect(change.lines[1]).toBe(
+      "events is left out: in Portainer the scheduled snapshots copy only the services copied while they run, because stopping one needs Docker on the host, which the stack has no access to. Back it up yourself: `opscrew snapshot` can't take a snapshot by hand on a Docker Swarm in Portainer either.",
+    );
+    const drills = await snapshotDrillScheduleOn(deps);
+    expect(drills.lines).toContain(
+      "The scheduled restore drills test databases only, not cache.",
+    );
   });
 
   it("refuses this computer, a preview environment, a site and an environment without data", async () => {

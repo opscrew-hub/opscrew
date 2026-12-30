@@ -14,11 +14,12 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { type DeployPlan, DeployPlanSchema } from "@opscrew/plan-schema";
+import { type DeployPlan, DeployPlanSchema, ONLINE_SNAPSHOT_KINDS } from "@opscrew/plan-schema";
 import { afterEach, describe, expect, it } from "vitest";
 import { parse } from "yaml";
 import { testContext } from "../__fixtures__/plans";
 import { serviceSpec } from "../catalog";
+import { withServices } from "../catalog/__fixtures__/plans";
 import { portainerTestPlan } from "../portainer-target/__fixtures__/plans";
 import { withOwnDatabase } from "../workflow/__fixtures__/own-database";
 import { withBuild } from "../workflow/__fixtures__/plans";
@@ -268,6 +269,145 @@ describe("Swarm snapshots, schedules, and drills templates (T11309, FR-11309..11
     expect(doc.services["drill-db"]?.volumes).toContain("snapshots:/snapshots:ro");
     expect(doc.services["drill-db"]?.cap_drop).toEqual(["ALL"]);
     expect(doc.services["drill-db"]?.cap_add).toEqual(["CHOWN", "SETUID", "SETGID"]);
+  });
+
+  describe("the services a Portainer Swarm's schedule copies", () => {
+    type Kind = (typeof ONLINE_SNAPSHOT_KINDS)[number];
+    const scheduled = (...kinds: Kind[]) => {
+      const { services: _, ...fields } = portainerSwarmPostgres({
+        snapshots: { schedule: { every: "daily", keep: 1 }, drills: { schedule: "weekly" } },
+      });
+      return withServices(
+        kinds.map((kind) => ({ kind, name: `my-${kind}` })),
+        fields,
+      );
+    };
+    type Service = { entrypoint: string[]; volumes: string[]; cap_add?: string[] };
+    const render = (plan: DeployPlan) => {
+      const { parts, compose } = renderPortainerSwarmScheduleStack(plan, { dataNodeId: NODE });
+      const { services, volumes } = parse(compose) as {
+        services: Record<string, Service>;
+        volumes: Record<string, unknown>;
+      };
+      return { parts, services, volumes };
+    };
+
+    it.each(ONLINE_SNAPSHOT_KINDS)("copies %s, alone too, and on the user's own Swarm", (kind) => {
+      const plan = scheduled(kind);
+      const { parts, services } = render(plan);
+      expect(parts).toEqual([`my-${kind}`]);
+      expect(Object.keys(services)).toContain(`snapshot-my-${kind}`);
+      const [part] = snapshotParts(plan);
+      expect(part && swarmOnlineExecDumpCommand(part)).toBeDefined();
+    });
+
+    it("reads Dragonfly's save from its volume, and mounts no other service's", () => {
+      const { services, volumes } = render(scheduled("postgres", "dragonfly"));
+      const dragonfly = services["snapshot-my-dragonfly"] as Service;
+      const { entrypoint, volumes: mounts } = dragonfly;
+      expect(entrypoint[2]).toContain(
+        'redis-cli -h my-dragonfly SAVE RDB opscrew-snapshot | grep -qx OK && cat /data/opscrew-snapshot.rdb > "$$t"',
+      );
+      expect(mounts).toEqual(["snapshots:/snapshots", "my-dragonfly_data:/data:ro"]);
+      expect(volumes["my-dragonfly_data"]).toEqual({
+        name: "opscrew-shop_my-dragonfly_data",
+        external: true,
+      });
+      expect(services["snapshot-my-postgres"]?.volumes).toEqual(["snapshots:/snapshots"]);
+      expect(volumes).not.toHaveProperty("my-postgres_data");
+      // The save is its user's alone, and the container has no other right than to read it.
+      expect(dragonfly).toMatchObject({
+        cap_drop: ["ALL"],
+        cap_add: ["DAC_READ_SEARCH"],
+        environment: { DFLY_requirepass: expect.any(String) },
+      });
+      expect(services["snapshot-my-postgres"]).not.toHaveProperty("cap_add");
+    });
+
+    /**
+     * Runs one turn of Dragonfly's loop, whose client answers `reply`, beside what `before` left:
+     * the snapshots then there, what it said and how long it waits for the next.
+     */
+    const turn = (reply: string, before: Record<string, string>) => {
+      const dir = mkdtempSync(join(tmpdir(), "opscrew-swarm-loop-"));
+      tempDirs.push(dir);
+      const at = toPosixPath(dir);
+      for (const name of ["bin", "data", "snapshots"]) mkdirSync(join(dir, name));
+      for (const [id, name] of Object.entries(before)) {
+        mkdirSync(join(dir, "snapshots", id));
+        writeFileSync(
+          join(dir, "snapshots", id, "about.json"),
+          `${JSON.stringify({ id, services: [{ name }] })}\n`,
+        );
+      }
+      writeFileSync(join(dir, "data", "opscrew-snapshot.rdb"), "REDIS");
+      const tools = {
+        "redis-cli": `#!/bin/sh\necho "${reply}"\n`,
+        // The wait for the next turn ends the loop.
+        sleep: `#!/bin/sh\n[ "$1" != 1 ] || exec /bin/sleep 1\necho "$1" > "${at}/waits"\nkill -9 "$PPID"\n`,
+      };
+      for (const [name, text] of Object.entries(tools)) {
+        writeFileSync(join(dir, "bin", name), text);
+        chmodSync(join(dir, "bin", name), 0o755);
+      }
+      const loop = render(scheduled("postgres", "dragonfly")).services["snapshot-my-dragonfly"];
+      const script = (loop?.entrypoint[2] ?? "")
+        .replaceAll("$$", "$")
+        .replaceAll("/snapshots", `${at}/snapshots`)
+        .replaceAll("/data/", `${at}/data/`);
+      const windows = process.platform === "win32";
+      const path = [
+        join(dir, "bin"),
+        ...(windows ? ["C:\\Program Files\\Git\\usr\\bin"] : []),
+        process.env.PATH ?? "",
+      ].join(windows ? ";" : ":");
+      const { stderr, status, signal, error } = spawnSync(posixSh(), ["-c", script], {
+        env: { ...process.env, PATH: path, DFLY_requirepass: "stand-in" },
+        timeout: 30_000,
+        encoding: "utf8",
+      });
+      if (!existsSync(join(dir, "waits"))) {
+        throw new Error(`The loop ended before its wait: ${status} ${signal} ${error} ${stderr}`);
+      }
+      const waits = readFileSync(join(dir, "waits"), "utf8").trim();
+      return { dir, stderr, waits, ids: readdirSync(join(dir, "snapshots")).sort() };
+    };
+    const BEFORE = {
+      "20260101T000000Z": "my-dragonfly",
+      "20260102T000000Z": "my-postgres",
+      "20260103T000000Z-my-dragonfly.partial": "my-dragonfly",
+      "20260104T000000Z-my-postgres.partial": "my-postgres",
+    };
+
+    it("deletes only its own service's older copies and unfinished ones", () => {
+      const { dir, ids, waits, stderr } = turn("OK", BEFORE);
+      expect(stderr).not.toContain("failed");
+      expect(waits).toBe("86400");
+      const [database, unfinished, id = "", ...others] = ids;
+      expect([database, unfinished, others]).toEqual([
+        "20260102T000000Z",
+        "20260104T000000Z-my-postgres.partial",
+        [],
+      ]);
+      expect(id).toMatch(/^\d{8}T\d{6}Z$/);
+      // The second of the two services writes in the odd seconds, so no two folders share a name.
+      expect(Number(id.slice(13, 15)) % 2).toBe(1);
+      expect(readFileSync(join(dir, "snapshots", id, "my-dragonfly.rdb"), "utf8")).toBe("REDIS");
+      expect(JSON.parse(readFileSync(join(dir, "snapshots", id, "about.json"), "utf8"))).toMatchObject(
+        { id, kind: "scheduled", services: [{ name: "my-dragonfly", kind: "dragonfly", size: 5 }] },
+      );
+    }, 30_000);
+
+    it("says that a copy failed, keeps the ones before, and tries again within the hour", () => {
+      const { ids, waits, stderr } = turn("ERR SAVING - can not save database", BEFORE);
+      expect(stderr).toContain("OpsCrew: the snapshot of my-dragonfly failed");
+      expect(waits).toBe("900");
+      expect(ids).toEqual([
+        "20260101T000000Z",
+        "20260102T000000Z",
+        "20260104T000000Z-my-postgres.partial",
+      ]);
+    }, 30_000);
   });
 
   it("refuses scheduled snapshots on Portainer Swarm when SQLite, files, snapshotStop, or stopped volumes require stopping a service", () => {

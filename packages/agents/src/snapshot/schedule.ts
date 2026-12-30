@@ -9,10 +9,13 @@
 import { listText, OpsCrewError } from "@opscrew/core";
 import {
   drillSlotText,
+  onSwarm,
   portainerSwarmScheduleRefusal,
   snapshotParts,
+  swarmFolderPart,
 } from "@opscrew/iac-templates";
 import {
+  DATABASE_KINDS,
   type DeployPlan,
   isHostingTarget,
   snapshotFolders,
@@ -79,16 +82,41 @@ function stopOnlyServices(plan: DeployPlan): string[] {
 }
 
 /** What the schedule leaves out: the stop-only services it does not stop, and why. */
-function leftOutLine(run: SnapshotRun, plan: DeployPlan): string | undefined {
+export function leftOutLine(plan: DeployPlan, flags: string): string | undefined {
   const stop = snapshotScheduleOf(plan)?.stop ?? [];
   const left = stopOnlyServices(plan).filter((name) => !stop.includes(name));
   if (left.length === 0) return undefined;
   const names = listText(left);
   const verb = left.length === 1 ? "is" : "are";
   if (plan.target.provider === "portainer") {
-    return `${names} ${verb} left out: in Portainer the scheduled snapshots copy only the services copied while they run, because stopping one needs Docker on the host, which the stack has no access to. Take a snapshot with ${left.length === 1 ? "it" : "them"} by hand with \`opscrew snapshot${run.flags}\`.`;
+    const them = left.length === 1 ? "it" : "them";
+    const instead = onSwarm(plan)
+      ? `Back ${them} up yourself: \`opscrew snapshot\` can't take a snapshot by hand on a Docker Swarm in Portainer either.`
+      : `Take a snapshot with ${them} by hand with \`opscrew snapshot${flags}\`.`;
+    return `${names} ${verb} left out: in Portainer the scheduled snapshots copy only the services copied while they run, because stopping one needs Docker on the host, which the stack has no access to. ${instead}`;
   }
-  return `${names} ${verb} left out: ${left.length === 1 ? "it" : "each"} must stop for its copy. Add ${left.map((name) => `--stop ${name}`).join(" ")} to copy ${left.length === 1 ? "it" : "them"} on the schedule, stopped alone meanwhile.`;
+  return `${names} ${verb} left out: ${left.length === 1 ? "it" : "each"} must stop for its copy. \`opscrew snapshot schedule on ${[...stop, ...left].map((name) => `--stop ${name}`).join(" ")}${flags}\` copies ${left.length === 1 ? "it" : "them"} on the schedule too, stopped alone meanwhile.`;
+}
+
+/**
+ * What the scheduled restore drills leave untested in Portainer and on a Docker Swarm, where they
+ * restore the databases' dumps: the other services' copies, and in a Portainer without Swarm the
+ * folders' (the user's own Swarm reads each folder's copy, one in Portainer copies none). Undefined
+ * without scheduled drills, without such a part, and on servers, whose drills restore everything.
+ */
+export function undrilledLine(plan: DeployPlan): string | undefined {
+  const portainer = plan.target.provider === "portainer";
+  if (plan.snapshots?.drills?.schedule === undefined) return undefined;
+  if (!portainer && !onSwarm(plan)) return undefined;
+  const copied = snapshotParts(plan).filter(
+    (part) => part.online && !(onSwarm(plan) && swarmFolderPart(part)),
+  );
+  const rest = copied.filter((part) => !DATABASE_KINDS.some((kind) => kind === part.kind));
+  if (rest.length === 0) return undefined;
+  if (portainer && rest.length === copied.length) {
+    return "No scheduled restore drill runs: they test databases only, and the scheduled snapshots copy none.";
+  }
+  return `The scheduled restore drills test databases only, not ${listText(rest.map(({ name }) => name))}.`;
 }
 
 /** That the app stops for each copy, and the folders no snapshot holds (#617). */
@@ -177,7 +205,7 @@ export async function snapshotScheduleOn(
     },
     "take scheduled snapshots",
   );
-  const left = leftOutLine(run, after);
+  const left = leftOutLine(after, run.flags);
   return writeSnapshotSetting(
     run,
     after,
@@ -302,12 +330,14 @@ export async function snapshotDrillScheduleOn(
   const current = plan.snapshots?.drills?.schedule;
   const every = options.every ?? current ?? "weekly";
   const after = withDrillSchedule(plan, every, "schedule restore drills");
+  const undrilled = undrilledLine(after);
   return writeSnapshotSetting(
     run,
     after,
     [
       `Scheduled restore drills of ${run.environment} (snapshots.drills.schedule in ${planFile(plan)}): ${current ?? "off"} → ${every}, three hours after the scheduled snapshot.`,
       "Each one restores the latest scheduled snapshot into a throwaway copy with no internet and none of the production .env's values, checks it and removes it. A deploy or a snapshot running, or too little disk or memory, skips it.",
+      ...(undrilled === undefined ? [] : [undrilled]),
       provisionLine(run, `put the schedule on ${where(after)}`),
     ],
     `Scheduled restore drills of ${run.environment} are already ${every}.`,

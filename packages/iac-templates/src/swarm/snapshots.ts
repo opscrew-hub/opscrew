@@ -41,7 +41,7 @@ import { enabledServices, serviceImageRef } from "../catalog";
 import { DRILL_RECORD_PREFIX } from "../drill/record";
 import { drillScheduleHours } from "../drill/script";
 import { IMAGES } from "../pins";
-import { SNAPSHOTS_VOLUME } from "../portainer-target/snapshots";
+import { portainerSnapshotParts, SNAPSHOTS_VOLUME } from "../portainer-target/snapshots";
 import { portainerServiceEnvironment, portainerStackName } from "../portainer-target/stack";
 import { appStopGraceSeconds } from "../python/server";
 import { FILES_VOLUME, SQLITE_VOLUME } from "../runtime";
@@ -51,10 +51,11 @@ import { composeLiteral, serviceLogging, shellQuote } from "../runtime/services"
 import { processServices, processStopSeconds } from "../workflow/shared";
 import {
   DATABASES,
+  DRAGONFLY_SAVE,
   databaseCount,
   databaseRestore,
+  dragonflySave,
   onlineCopy,
-  REDIS_CLIENTS,
   SNAPSHOT_GENERATIONS,
   type SnapshotPart,
   scheduleHours,
@@ -321,8 +322,8 @@ export function swarmOnlineExecDumpCommand(part: SnapshotPart): string | undefin
     return shared;
   }
   if (part.kind === "dragonfly") {
-    const { cli, password } = REDIS_CLIENTS.dragonfly;
-    return `export REDISCLI_AUTH="$${password}" && ${cli} -h 127.0.0.1 --rdb -`;
+    const saved = `/data/${DRAGONFLY_SAVE}.rdb`;
+    return `${dragonflySave("127.0.0.1")} && cat ${saved} && rm -f ${saved}`;
   }
   return undefined;
 }
@@ -462,6 +463,12 @@ export interface RenderedSwarmScheduleStack {
   drillParts: string[];
 }
 
+/**
+ * How long a scheduled copy that failed waits for its next try: provision installs the schedule
+ * before the app's first deploy, whose services it can't reach yet, and a slot may be a week long.
+ */
+const SCHEDULE_RETRY_SECONDS = 15 * 60;
+
 function pinnedDeploy(dataNodeId: string, memoryMb: number) {
   return {
     replicas: 1,
@@ -505,10 +512,11 @@ export function renderPortainerSwarmScheduleStack(
   const stack = portainerStackName(plan);
   const scheduleStack = `${stack}${SWARM_SNAPSHOT_SCHEDULE_SUFFIX}`;
   const everySeconds = scheduleHours(schedule.every) * 3600;
-  const onlineServiceParts = snapshotParts(plan).filter(
-    (part) => part.online && plan.services.some((s) => s.enabled && s.name === part.name),
+  // The app's folders have no service: `design` names those no snapshot here holds.
+  const copied = portainerSnapshotParts(plan).flatMap(({ service, ...part }) =>
+    service === undefined ? [] : [{ ...part, service }],
   );
-  if (onlineServiceParts.length === 0) {
+  if (copied.length === 0) {
     throw new OpsCrewError(
       "PHASE_PRECONDITION",
       "No online backing service is enabled to schedule on this Portainer Swarm.",
@@ -519,45 +527,68 @@ export function renderPortainerSwarmScheduleStack(
   }
 
   const services: Record<string, unknown> = {};
-  const extraVolumes: Record<string, Record<string, never>> = {};
-  const parts: string[] = [];
+  const extraVolumes: Record<string, { name?: string; external?: true }> = {};
   const drillParts: string[] = [];
 
-  for (const part of onlineServiceParts) {
-    const svc = enabledServices(plan).find((s) => s.name === part.name);
-    if (svc === undefined) continue;
-    const copyCmd = onlineCopy(part, '"$t"');
-    if (copyCmd === undefined) continue;
-    parts.push(part.name);
+  for (const [index, part] of copied.entries()) {
+    const svc = part.service;
     const env = portainerServiceEnvironment(plan, svc);
+    // Dragonfly's copy is read from its data volume; the others come over the network.
+    const mounts = part.kind === "dragonfly" ? part.mounts : [];
+    for (const { volume } of mounts) {
+      extraVolumes[volume] = { name: `${stack}_${volume}`, external: true };
+    }
     const script = [
       "set -eu",
       `EVERY=${everySeconds}`,
       `KEEP=${schedule.keep}`,
+      // What a copy of this part that was cut off left.
+      `rm -rf /snapshots/*Z-${part.name}.partial`,
       "while true; do",
-      '  id="$(date -u +%Y%m%dT%H%M%SZ)"',
-      '  dir="/snapshots/${id}.partial"',
+      '  now="$(date +%s)"',
+      // Each part's copy is a folder of its own, so each part has seconds of its own to name it by.
+      ...(copied.length === 1
+        ? []
+        : [
+            `  while [ $((now % ${copied.length})) -ne ${index} ]; do sleep 1; now="$(date +%s)"; done`,
+          ]),
+      '  id="$(date -u -d "@$now" +%Y%m%dT%H%M%SZ)"',
+      `  dir="/snapshots/$id-${part.name}.partial"`,
       '  mkdir -p "$dir"',
       `  t="$dir/${part.file}.tmp"`,
-      `  if (umask 077 && ${copyCmd}) && [ -s "$t" ] && mv "$t" "$dir/${part.file}"; then`,
+      `  if (umask 077 && ${part.copy}) && [ -s "$t" ] && mv "$t" "$dir/${part.file}"; then`,
       `    size="$(stat -c %s "$dir/${part.file}")"`,
       `    printf '{"id":"%s","kind":"scheduled","taken":"%s","version":"","services":[{"name":"${part.name}","kind":"${part.kind}","file":"${part.file}","size":%s}]}\\n' "$id" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$size" > "$dir/about.json"`,
       '    mv "$dir" "/snapshots/$id"',
-      "    ls -1d /snapshots/[0-9]* 2>/dev/null | sort -r | tail -n +$((KEEP + 1)) | xargs -r rm -rf",
+      // Only this part's own copies: another part's aren't its to count or delete.
+      "    kept=0",
+      "    for each in $(ls -1d /snapshots/[0-9]*Z | sort -r); do",
+      `      grep -qsF '"name":"${part.name}"' "$each/about.json" || continue`,
+      "      kept=$((kept + 1))",
+      '      [ "$kept" -le "$KEEP" ] || rm -rf "$each"',
+      "    done",
       "  else",
       '    rm -rf "$dir"',
+      `    echo ${shellQuote(`OpsCrew: the snapshot of ${part.name} failed; its output is above. Trying again in ${SCHEDULE_RETRY_SECONDS / 60} minutes.`)} >&2`,
+      `    sleep ${SCHEDULE_RETRY_SECONDS}`,
+      "    continue",
       "  fi",
       '  sleep "$EVERY"',
       "done",
     ].join("\n");
 
     services[`snapshot-${part.name}`] = {
-      image: serviceImageRef(svc),
+      image: part.image,
       entrypoint: ["/bin/sh", "-c", composeLiteral(script)],
       ...(Object.keys(env).length > 0 ? { environment: env } : {}),
-      volumes: [`${SNAPSHOTS_VOLUME}:/snapshots`],
+      volumes: [
+        `${SNAPSHOTS_VOLUME}:/snapshots`,
+        ...mounts.map(({ volume, target }) => `${volume}:${target}:ro`),
+      ],
       networks: ["app_internal"],
       cap_drop: ["ALL"],
+      // Dragonfly writes its save for its own user alone.
+      ...(mounts.length === 0 ? {} : { cap_add: ["DAC_READ_SEARCH"] }),
       logging: serviceLogging(),
       deploy: pinnedDeploy(options.dataNodeId, 256),
     };
@@ -578,7 +609,7 @@ export function renderPortainerSwarmScheduleStack(
         `EVERY=${drillEverySeconds}`,
         "while true; do",
         '  latest=""',
-        "  for d in /snapshots/[0-9]*; do",
+        "  for d in /snapshots/[0-9]*Z; do",
         `    if [ -f "$d/about.json" ] && [ -f "$d/${part.file}" ]; then latest="$d"; fi`,
         "  done",
         '  if [ -n "$latest" ]; then',
@@ -597,7 +628,7 @@ export function renderPortainerSwarmScheduleStack(
       ].join("\n");
 
       services[`drill-${part.name}`] = {
-        image: serviceImageRef(svc),
+        image: part.image,
         entrypoint: ["/bin/sh", "-c", composeLiteral(drillScript)],
         volumes: [`${SNAPSHOTS_VOLUME}:/snapshots:ro`, `${scratchVol}:/scratch`],
         networks: ["drill_isolated"],
@@ -639,7 +670,7 @@ export function renderPortainerSwarmScheduleStack(
     stackName: scheduleStack,
     compose,
     sha256: sha256Hex(compose),
-    parts,
+    parts: copied.map((part) => part.name),
     drillParts,
   };
 }

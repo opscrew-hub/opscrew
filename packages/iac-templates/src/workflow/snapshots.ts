@@ -684,6 +684,16 @@ export const REDIS_CLIENTS: Record<
 export const DRAGONFLY_SAVE = "opscrew-snapshot";
 
 /**
+ * Has the running Dragonfly at `host` write {@link DRAGONFLY_SAVE}, over the one from before: it has
+ * no SYNC for its client's `--rdb`. sh with the service's environment; redis-cli answers an error
+ * with exit code 0, so the reply is read.
+ */
+export function dragonflySave(host: string): string {
+  const { cli, password } = REDIS_CLIENTS.dragonfly;
+  return `REDISCLI_AUTH="$${password}" ${cli} -h ${host} SAVE RDB ${DRAGONFLY_SAVE} | grep -qx OK`;
+}
+
+/**
  * The copy of the app's SQLite volume (plan.md D6, research R7 S1): a Python program for the pinned
  * Python image, run as root with the volume mounted read-write at `sys.argv[1]` while the app runs.
  * It takes the volume's owner, the app's user, so no `-wal` or `-shm` file it opens belongs to root,

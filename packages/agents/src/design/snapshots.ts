@@ -36,7 +36,7 @@ import {
 } from "../snapshot/folders";
 import { dataServers } from "../snapshot/hosts";
 import { backupsBucketName, offsitePriceText, offsiteText } from "../snapshot/offsite";
-import { scheduleText } from "../snapshot/schedule";
+import { leftOutLine, scheduleText, undrilledLine } from "../snapshot/schedule";
 import { swarmCopyHint } from "../snapshot/settings";
 import { storageServerOf } from "../storage-server/provision";
 
@@ -186,7 +186,8 @@ function folderSnapshotLines(plan: DeployPlan): string[] {
 
 /**
  * What design says of the plan's snapshots: the services the snapshot before each release stops
- * ({@link stoppedForReleaseText}), the schedule and the off-server copy with its expected cost, and
+ * ({@link stoppedForReleaseText}), the schedule with what it leaves out in Portainer and on a Docker
+ * Swarm, and its drills there, the off-server copy with its expected cost, and
  * on an own server or Portainer with a schedule but no copy, how to add one; its commands carry
  * `flags` (` --app …`/` --env …`).
  */
@@ -220,6 +221,14 @@ export function snapshotDesignLines(plan: DeployPlan, flags: string): string[] {
   if (snapshots.schedule !== undefined) {
     lines.push(
       `Scheduled snapshots of the app's data (snapshots.schedule): ${scheduleText(plan)}, on ${where}; \`opscrew snapshot schedule off${flags}\` turns them off.`,
+    );
+    // On a server each scheduled snapshot says itself what it left out.
+    const left =
+      plan.target.provider === "portainer" || onSwarm(plan) ? leftOutLine(plan, flags) : undefined;
+    const undrilled = undrilledLine(plan);
+    lines.push(
+      ...(left === undefined ? [] : [left]),
+      ...(undrilled === undefined ? [] : [undrilled]),
     );
   }
   const storageServer = storageServerOf(plan);
