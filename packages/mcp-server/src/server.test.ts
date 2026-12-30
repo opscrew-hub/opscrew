@@ -165,6 +165,11 @@ describe("createOpscrewMcpServer", () => {
       "`--undo-host`",
       "rotating a credential, `npx opscrew rotate <name>` (the recovery key also by opscrew_secrets_rotate)",
       "never asks for contact details",
+      // Reading production data has a way, and an agent looks before it says no (#736).
+      "`npx opscrew vpn add <name> --this-computer`",
+      "`npx opscrew vpn grant <name> <service> --login-file` (read-only)",
+      "Never suggest --full",
+      "Before saying OpsCrew can't do something, check `npx opscrew --help` and https://docs.opscrew.dev",
       "it backs up only the app's data, by snapshots",
       "a Portainer host is the user's to back up",
     ]) {
@@ -220,6 +225,16 @@ describe("createOpscrewMcpServer", () => {
     }
     expect(byName.get("opscrew_select_design")?.inputSchema.required).toContain("optionId");
     expect(byName.get("opscrew_save_requirements")?.inputSchema.required).toContain("answers");
+  });
+
+  it("sends no unfilled template placeholder in the instructions, a tool or an input", async () => {
+    const h = await connect(await fixture("static-vite"));
+    const { tools } = await h.client.listTools();
+    expect(h.client.getInstructions()).not.toContain("${");
+    for (const tool of tools) expect(JSON.stringify(tool), tool.name).not.toContain("${");
+    expect(tools.find((tool) => tool.name === "opscrew_logs")?.description).toContain(
+      "at most 500",
+    );
   });
 
   // Codex prompts before a tool that isn't read-only when either hint is true or missing.

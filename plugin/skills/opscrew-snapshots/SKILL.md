@@ -1,6 +1,6 @@
 ---
 name: opscrew-snapshots
-description: Back up and restore the data of an app OpsCrew deployed, with OpsCrew's snapshots: see which snapshots exist (read-only), put one back or prove one restores (a drill) with `opscrew_restore` in a dialog, and guide the user through taking one before a risky change, deleting one, a snapshot of the whole server at a cloud provider, scheduled snapshots and an encrypted copy off the server, each run in their own terminal. Use when the user asks "is my data backed up?", "back up my database", "take a snapshot", "restore yesterday's data", "I deleted rows by mistake", "what snapshots do I have?", "schedule backups", "keep a copy somewhere else", "what if the server dies?", or about backups on their own server or Portainer.
+description: Back up and restore the data of an app OpsCrew deployed, with OpsCrew's snapshots: see which snapshots exist (read-only), get a few deleted rows back from a copy, put a whole snapshot back or prove one restores (a drill) with `opscrew_restore` in a dialog, and guide the user through taking one before a risky change, deleting one, a snapshot of the whole server at a cloud provider, scheduled snapshots and an encrypted copy off the server, each run in their own terminal. Use when the user asks "is my data backed up?", "back up my database", "take a snapshot", "restore yesterday's data", "I deleted a customer (or some rows) by mistake", "what snapshots do I have?", "schedule backups", "keep a copy somewhere else", "what if the server dies?", or about backups on their own server or Portainer.
 ---
 
 # Snapshots and restores with OpsCrew
@@ -48,9 +48,34 @@ The user runs `npx opscrew snapshot` (add `--env <name>`, and `--app <key>` for 
   `snapshot` stop the app for their copy too. In a Swarm in Portainer, `npx opscrew snapshot` is
   refused, and the schedule copies databases and caches but no folder of the app.
 
+## A few rows back (something deleted by mistake)
+
+Don't put the snapshot back for this: a restore takes the whole database back and loses everything
+written since. Open the snapshot as a copy beside the running app and take the rows from there.
+
+1. **Pick the snapshot** with `opscrew_snapshots`: the newest one from before the deletion. When there is
+   none, say so: OpsCrew can't bring the rows back.
+2. **The user makes the copy** in their terminal: `npx opscrew restore --drill <id> --keep` (add
+   `--only <service>` for the one database). They approve it by typing `<app>-drill`. The app keeps running and
+   the copy can reach nothing outside.
+3. **The user reads the rows from the copy** on the machine that runs it, in the app's folder. The copy
+   is the Compose project `<app>-drill` (`<app>-<env>-drill` outside prod), so for a PostgreSQL named `db`:
+   `docker compose -p <app>-drill exec db psql -U app -d app`. The guide has the lines for the others and
+   how to get onto the server. You never sign in to the server yourself.
+4. **The user puts the missing rows into the app** through the app itself, or with a small script or
+   migration you write and they review. Watch for related rows deleted with them.
+5. **Remove the copy:** `npx opscrew restore --drill --remove`. It holds production's data, and no other drill
+   runs while it is there.
+
+`--keep` works on a server and on this computer. In a Portainer, on a hosting account, on AWS, Azure or
+Google Cloud, and for a storage server the copy always goes at the end: say so, and don't replace it with a
+full restore unless the user says that losing everything since is fine.
+
+The guide: https://docs.opscrew.dev/snapshots/ ("Getting a few rows back").
+
 ## Putting one back
 
-Once the user asks for it, call `opscrew_restore` with the `id` `opscrew_snapshots` shows (and
+This is for when the whole data must go back. Once the user asks for it, call `opscrew_restore` with the `id` `opscrew_snapshots` shows (and
 `environment` when there are several). When the client can't show dialogs, the tool refuses and
 changes nothing: then the user runs the command it gives, `npx opscrew restore <id>`, in their
 terminal. The options below are terminal-only.
@@ -92,6 +117,10 @@ it and removes the copy; the app's own data is never touched. Call `opscrew_rest
 dialog. A drill that doesn't pass comes back as an error with its summary: say what it found.
 Without dialogs, the user runs `npx opscrew restore --drill [<id>]` in their terminal, which also
 takes `--only <service>`, `--keep` (keep the copy to look at) and `--remove` (remove a kept copy).
+
+`npx opscrew snapshot drill schedule on` has a server, a Portainer or a hosting account drill by itself each
+week (`--every daily`), from the next `npx opscrew provision`. On a server and in a Portainer it needs the
+snapshot schedule on. `npx opscrew snapshot drill schedule off` stops it.
 
 On AWS, Azure and Google Cloud the copy is a paid database server for up to a few hours, so say that
 first; the dialog shows its price. The drill reads every table and doesn't start the app. When the

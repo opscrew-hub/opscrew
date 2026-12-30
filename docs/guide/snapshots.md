@@ -657,6 +657,37 @@ when it isn't there. When it's gone, the drill says so; `--allow-other-version` 
 the app runs today on the restored data instead. On your computer each local build gets a new
 image, so a drill there often needs it.
 
+### Getting a few rows back
+
+When someone deleted a customer or a few rows, don't restore the snapshot: that takes the whole
+database back and loses everything written since. Keep a drill's copy and read the rows from it, while
+the app runs on:
+
+```bash
+npx opscrew restore --drill 20261106T190000Z --only db --keep
+```
+
+The copy is the Compose project `<app>-drill` (`<app>-<env>-drill` outside prod). On the server (the
+`ssh` line is in `opscrew/RUNBOOK.md`), or on your computer for an app that runs there, open its
+database from the app's folder:
+
+| Service | Command |
+|---|---|
+| PostgreSQL | `docker compose -p shop-drill exec db psql -U app -d app` |
+| MySQL | `docker compose -p shop-drill exec db sh -c 'mysql -u root -p"$MYSQL_ROOT_PASSWORD" app'` |
+| MariaDB | `docker compose -p shop-drill exec db sh -c 'mariadb -u root -p"$MARIADB_ROOT_PASSWORD" app'` |
+| MongoDB | `docker compose -p shop-drill exec db sh -c 'mongosh -u "$MONGO_INITDB_ROOT_USERNAME" -p "$MONGO_INITDB_ROOT_PASSWORD" --authenticationDatabase admin app'` |
+
+Here `shop` is the app and `db` the service's name in the plan. Put the missing rows back through your
+app, or with a script or a migration you reviewed. Then remove the copy, which holds production's data:
+
+```bash
+npx opscrew restore --drill --remove
+```
+
+This works where the app runs on a server or on your computer. In a Portainer, on a hosting account
+and at AWS, Azure or Google Cloud a drill always removes its copy.
+
 ### Approving a drill
 
 A drill removes the copy it made, so you approve it as a removal of its own: the approval names

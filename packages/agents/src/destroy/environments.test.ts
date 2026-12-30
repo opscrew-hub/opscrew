@@ -1,9 +1,15 @@
+import { existsSync } from "node:fs";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import type { ApprovalRequest } from "@opscrew/contracts";
 import { findExecutable, OpsCrewError, tfstateFile } from "@opscrew/core";
 import { fakeSecret } from "@opscrew/core/testing";
-import { type DeployPlan, DeployPlanSchema, writeArtifact } from "@opscrew/plan-schema";
+import {
+  type DeployPlan,
+  DeployPlanSchema,
+  readArtifact,
+  writeArtifact,
+} from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
 import { environmentPaths } from "../environments";
 import { deploySecretNames } from "../provision/secrets";
@@ -22,6 +28,7 @@ import {
   testPlan,
 } from "../testing";
 import { firstAppLook } from "../testing/other-apps";
+import { loginFilePath } from "../vpn/login-file";
 import { runDestroy } from "./run";
 import type { DestroyServices } from "./types";
 
@@ -198,6 +205,32 @@ describe.skipIf(!findExecutable("git"))("destroy per environment", () => {
       expect(JSON.parse(await readFile(file, "utf8"))).toEqual({ "acme/shop": {} });
     },
   );
+
+  it("deletes the login files of the environment it destroys (#736)", async () => {
+    const s = await twoEnvironments("staging", "environment");
+    const file = loginFilePath(s.deps.paths, "laptop", "db");
+    const kept = join(dirname(file), "staging-laptop.conf");
+    await mkdir(dirname(file), { recursive: true });
+    for (const path of [file, kept]) await writeFile(path, "");
+    await runDestroy(s.deps, { services: s.services, snapshot: false });
+    expect(existsSync(file)).toBe(false);
+    expect(existsSync(kept)).toBe(true);
+  });
+
+  it("finishes and names a login file it can't delete (#736)", async () => {
+    const s = await twoEnvironments("staging", "environment");
+    // A folder in its place, which deleting a file refuses as Windows does an open one.
+    const stuck = loginFilePath(s.deps.paths, "laptop", "cache");
+    const file = loginFilePath(s.deps.paths, "laptop", "db");
+    await mkdir(stuck, { recursive: true });
+    await writeFile(file, "");
+    await runDestroy(s.deps, { services: s.services, snapshot: false });
+    expect(existsSync(file)).toBe(false);
+    expect(s.deps.reporter.text()).toContain(`could not delete ${stuck}`);
+    expect(
+      (await readArtifact("plan", s.deps.paths.files.plan)).deployment?.destroyedAt,
+    ).toBeDefined();
+  });
 
   it("deletes the created environment when only the deploy secrets' approval is granted", async () => {
     // A script with --confirm and no --yes: the typed name grants the deploy secrets, and no
