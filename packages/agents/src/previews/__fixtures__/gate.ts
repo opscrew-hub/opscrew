@@ -176,10 +176,13 @@ export async function gateWorld(options: GateWorldOptions = {}) {
 
 export type GateWorld = Awaited<ReturnType<typeof gateWorld>>;
 
-/** The user merges the pull request of the first run and goes back to the updated main. */
-export async function mergeSetup({ git, root }: Pick<GateWorld, "git" | "root">): Promise<void> {
+/** The user merges the pull request from `branch` and goes back to the updated main. */
+export async function mergeSetup(
+  { git, root }: Pick<GateWorld, "git" | "root">,
+  branch = "opscrew/deploy-setup",
+): Promise<void> {
   await git(root, "checkout", "-q", "main");
-  await git(root, "merge", "-q", "--ff-only", "opscrew/deploy-setup");
+  await git(root, "merge", "-q", "--ff-only", branch);
   await git(root, "push", "-q", "origin", "main");
 }
 

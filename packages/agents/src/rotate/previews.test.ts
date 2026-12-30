@@ -230,6 +230,7 @@ describe.skipIf(!findExecutable("git"))("opscrew rotate for the preview gate", (
     const after = await w.run({ publicImage: true });
     expect(valuesAtGate(w)).not.toContain(PACKAGE_TOKEN);
     expect(after.deps.reporter.text()).toContain("still keeps the old GitHub package token");
+    await mergeSetup(w, "opscrew/deploy-setup-2");
     const again = await w.run({ publicImage: true });
     expect(again.deps.reporter.text()).not.toContain("still keeps");
   }, 180_000);
