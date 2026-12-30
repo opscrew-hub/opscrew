@@ -539,7 +539,7 @@ The founder approved it on 2026-12-28, also for a Swarm that has other stacks. I
 
 One pull request. "Term n" is a numbered term of ADR 0026's amendment of 2026-12-30.
 
-- [ ] T11327 Decision, ADRs and plan rules for the preview gate
+- [x] T11327 Decision, ADRs and plan rules for the preview gate
   - **Owns:** `docs/adr/{0012-portainer-target,0026-preview-environments}.md`,
     `.specify/memory/constitution.md` (the one sentence), `specs/113-swarm-copies-autoscaling/**`,
     `packages/plan-schema/src/{plan,previews.test}.ts`, `packages/plan-schema/schemas/plan.schema.json`
@@ -554,7 +554,7 @@ One pull request. "Term n" is a numbered term of ADR 0026's amendment of 2026-12
   - **Verify:** `pnpm turbo run typecheck test --filter=@opscrew/plan-schema && pnpm lint`
   - **Effort:** high. **Size:** M.
 
-- [ ] T11328 The gate stack, its front and runner, and the shared helper's own label and records
+- [x] T11328 The gate stack, its front and runner, and the shared helper's own label and records
   - **Owns:** `packages/iac-templates/src/swarm/{previews,preview-gate,ignored,index}.ts` and their tests,
     `packages/iac-templates/src/swarm/plan-fields.test.ts`,
     `packages/iac-templates/src/infra/{portainer,cloudflare}.ts`,
@@ -579,14 +579,15 @@ One pull request. "Term n" is a numbered term of ADR 0026's amendment of 2026-12
   - **Verify:** `pnpm turbo run typecheck test --filter=@opscrew/iac-templates`
   - **Effort:** xhigh. **Size:** L.
 
-- [ ] T11329 The GitHub workflow that asks the gate
+- [x] T11329 The GitHub workflow that asks the gate
   - **Owns:** `packages/iac-templates/src/swarm/{previews,previews.test}.ts`,
     `packages/iac-templates/src/workflow/shared.ts`
   - **Reads:** `plan.md` D7; ADR 0026
   - **Depends:** T11328
   - **Accept:** terms 2, 3, 7.
-    - One renderer for both Swarms; only the way the request travels differs. The own Swarm's workflow
-      stays byte-identical.
+    - One renderer for both Swarms; only the way the request travels differs. Both comment the
+      preview's address on the pull request and end its deployments, with the standalone previews' own
+      steps; the standalone workflow stays byte-identical.
     - The gate's token comes from the preview environment's secrets, never in an argument or a log. No
       Portainer or registry credential is in the file. `pull_request` only, never
       `pull_request_target`; forks and Dependabot get no preview.
@@ -594,7 +595,7 @@ One pull request. "Term n" is a numbered term of ADR 0026's amendment of 2026-12
   - **Verify:** `pnpm --filter @opscrew/iac-templates exec vitest run src/swarm/previews src/workflow`
   - **Effort:** high. **Size:** M.
 
-- [ ] T11330 The Portainer connector's preview-gate plan, apply and removal
+- [x] T11330 The Portainer connector's preview-gate plan, apply and removal
   - **Owns:** `packages/connectors/portainer/src/{preview-gate,preview-gate.test,client,names,index}.ts`,
     `packages/connectors/portainer/src/*.docker.test.ts`
   - **Reads:** `plan.md` D7; ADR 0012; `packages/connectors/portainer/src/{plan,apply}.ts` (the scaler)
@@ -605,6 +606,7 @@ One pull request. "Term n" is a numbered term of ADR 0026's amendment of 2026-12
       another typed name, a changed file, and a stack or config of that name that isn't OpsCrew's.
     - Removal closes the runner, which takes no more requests and removes the previews, then removes
       the stack, its volumes and its configs, and touches nothing without OpsCrew's label.
+    - The client lists a Swarm's stacks: Portainer leaves them out when it is asked by environment only.
     - A real container test (`OPSCREW_DOCKER_TESTS=1`, `docker:28-dind` with Portainer CE 2.45.2)
       installs the gate through Portainer, runs a preview over HTTP and removes everything
       (`packages/agents/src/previews/portainer-swarm.docker.test.ts`, one test for T11328, T11330 and
@@ -612,7 +614,7 @@ One pull request. "Term n" is a numbered term of ADR 0026's amendment of 2026-12
   - **Verify:** `pnpm turbo run typecheck test --filter=@opscrew/connector-portainer`
   - **Effort:** xhigh. **Size:** L.
 
-- [ ] T11331 Provision, destroy, status, drift and `opscrew preview` on a Portainer Swarm
+- [x] T11331 Provision, destroy, status, drift and `opscrew preview` on a Portainer Swarm
   - **Owns:** `packages/agents/src/previews/**`, `packages/agents/src/environments/{add,previews}.ts`,
     `packages/agents/src/design/{previews,run}.ts`, `packages/agents/src/provision/{run,portainer-flow}.ts`,
     `packages/agents/src/destroy/{run,previews}.ts`, `packages/agents/src/drift/**`,
@@ -629,7 +631,7 @@ One pull request. "Term n" is a numbered term of ADR 0026's amendment of 2026-12
   - **Verify:** `pnpm --filter @opscrew/agents exec vitest run src/previews src/provision src/destroy src/drift src/status src/environments src/design && pnpm turbo run typecheck --filter=@opscrew/agents --filter=@opscrew/cli --filter=@opscrew/mcp-server`
   - **Effort:** xhigh. **Size:** L.
 
-- [ ] T11333 Private images: the gate's opt-in, read-only package token
+- [x] T11333 Private images: the gate's opt-in, read-only package token
   - **Owns:** the files of T11328, T11330 and T11331, `packages/agents/src/rotate/**`,
     `packages/connectors/github/src/github.ts`
   - **Reads:** `plan.md` D7 "Private images"
@@ -646,7 +648,7 @@ One pull request. "Term n" is a numbered term of ADR 0026's amendment of 2026-12
   - **Verify:** `pnpm --filter @opscrew/agents exec vitest run src/previews src/rotate && pnpm --filter @opscrew/iac-templates exec vitest run src/swarm`
   - **Effort:** high. **Size:** M.
 
-- [ ] T11332 Guide pages for previews on a Portainer Swarm
+- [x] T11332 Guide pages for previews on a Portainer Swarm
   - **Owns:** `docs/guide/{docker-swarm,previews,portainer-target,credential-rotation,environments}.md`,
     `plugin/skills/opscrew-rotate/SKILL.md`, `docs/e2e-coverage.md`
   - **Reads:** `plan.md` D7

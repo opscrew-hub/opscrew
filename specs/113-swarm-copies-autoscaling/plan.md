@@ -235,7 +235,7 @@
 - **Portainer Swarm: a preview gate (approved by the founder, 2026-12-30; Wave 5, `T11327`–`T11333`).**
   Portainer's stack webhook can only redeploy one pre-existing stack, and creating per-PR stacks from
   CI would need a `PORTAINER_API_KEY` there. The gate takes the forced command's place, under the
-  seven terms of ADR 0026's amendment of 2026-12-30.
+  terms of ADR 0026's amendment of 2026-12-30.
 
 #### The gate stack
 
