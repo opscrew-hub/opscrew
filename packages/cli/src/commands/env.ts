@@ -575,7 +575,7 @@ export function register(program: Command, ctx: CliContext): void {
     )
     .option(
       "--previews",
-      `A preview environment: one preview of the app per pull request, built and deployed by GitHub Actions on a server of its own (--target ${CLOUD_TARGET_PROVIDERS.map((provider) => provider.id).join(", ")} or own; default prod's provider) or, with --share-server, another environment's`,
+      `A preview environment: one preview of the app per pull request, built and deployed by GitHub Actions on a server of its own (--target ${CLOUD_TARGET_PROVIDERS.map((provider) => provider.id).join(", ")} or own; default prod's provider), on a Docker Swarm in your Portainer that runs no production (--target portainer) or, with --share-server, on another environment's`,
     )
     .option("--cap <n>", "With --previews: how many previews run at once, 1 to 20 (default 3)")
     .option(
@@ -592,7 +592,7 @@ export function register(program: Command, ctx: CliContext): void {
     )
     .option(
       "--share-server <env>",
-      "With --previews: run the previews on that environment's server, beside it, instead of a server of their own (never prod's); anyone who can push a branch then runs code beside its data and secrets, so only for an environment with test data and test keys",
+      "With --previews: run the previews on that environment's server or Docker Swarm, beside it, instead of one of their own (never prod's); anyone who can push a branch then runs code beside its data and secrets, so only for an environment with test data and test keys",
     )
     .option(
       "--app-zone",

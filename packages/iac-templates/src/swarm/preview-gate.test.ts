@@ -719,6 +719,28 @@ while [ ! -e "${root}/go" ]; do sleep 0.1; done
     for (const name of names) expect(await runner.answerTo(name)).toBe("\nexit 0\n");
   });
 
+  it("prints each line the helper records, once, and nothing the helper answers", async () => {
+    const runner = startRunner({
+      helper: (root) => `#!/bin/sh
+state="${root}/srv/apps/${APP}/previews/state"
+mkdir -p "$state"
+echo "2026-12-30T10:00:00Z \${SSH_ORIGINAL_COMMAND:-gc} - github running" >> "$state/previews.log"
+echo "opscrew-swarm-preview: running pr-12-secret.example.net"
+`,
+    });
+    runner.start();
+    await runner.answerTo(runner.request("down 12"));
+    await runner.answerTo(runner.request("list"));
+    const lines = (what: string) =>
+      runner
+        .said()
+        .split("\n")
+        .filter((line) => line.includes(` ${what} - github running`)).length;
+    await until(() => (lines("list") > 0 ? true : undefined), `the record (${runner.said()})`);
+    expect([lines("gc"), lines("down 12"), lines("list")]).toEqual([1, 1, 1]);
+    expect(runner.said()).not.toContain("pr-12-secret");
+  });
+
   it("closes: takes no request any more and removes each preview, but nothing foreign", async () => {
     const helper = (root: string) => `#!/bin/sh
 shift

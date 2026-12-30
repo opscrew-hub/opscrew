@@ -292,8 +292,14 @@ handle() {
   rm -f "\${WORK:?}/jobs/\${1:?}"
 }
 
+# What the helper recorded since the last look, so that the container's own log shows it: one line for
+# each request and each cleanup, with no value and no address in it.
+RECORD="$RECIPE/state/previews.log"
+recorded() { if [ -f "$RECORD" ]; then wc -l < "$RECORD" | tr -d ' '; else echo 0; fi; }
+
 trap 'exit 0' TERM INT
 cleaned=0
+shown="$(recorded)"
 echo "Ready for the previews of $APP."
 while :; do
   : > "$WORK/alive"
@@ -321,6 +327,9 @@ while :; do
     cleaned="$now"
     "$HELPER" "$APP" gc < /dev/null &
   fi
+  lines="$(recorded)"
+  if [ "$lines" -gt "$shown" ]; then sed -n "$((shown + 1)),\${lines}p" "$RECORD"; fi
+  shown="$lines"
   # The front read an answer long before it is this old.
   find "$ANSWERS" -type f -mmin +5 -delete 2>/dev/null || true
   sleep 1
