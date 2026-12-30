@@ -324,8 +324,9 @@ with these differences, each explained in [Deploy to a Docker Swarm in your Port
 
 - **One manager:** OpsCrew stops when the Swarm has more than one, and when Portainer's
   environment points at a worker node.
-- **Refused, never left out:** a plan feature a Swarm stack can't carry yet (HTTP Basic Auth,
-  snapshots, and a few more) stops the plan with what to change instead.
+- **Refused, never left out:** a plan feature a Swarm stack can't carry yet stops the plan with
+  what to change instead. See
+  [what OpsCrew can't deploy to a Swarm yet](docker-swarm.md#what-opscrew-cant-deploy-to-a-swarm-yet).
 - **Migrations and one-time setups** run before the new version starts, in
   [stages](docker-swarm.md#migrations-and-one-time-setups). A release command needs a site that
   GitHub can reach.
@@ -334,7 +335,10 @@ with these differences, each explained in [Deploy to a Docker Swarm in your Port
   on purpose.
 - **Settings files are Swarm configs,** named by their content and labelled with the app; OpsCrew
   removes the old ones after an update.
-- **No snapshots:** back the data up yourself.
+- **Only scheduled snapshots and restore drills,** of the databases and caches OpsCrew can copy
+  while they run. Snapshots, restores and drills by hand are refused, and so is a schedule that has
+  to stop a service first. See [Backups](docker-swarm.md#backups) for the steps to restore a
+  scheduled dump yourself.
 - **No Cloudflare account move** for an app on a Swarm yet.
 
 Without Portainer, OpsCrew can deploy to
@@ -378,8 +382,8 @@ interview says the data matters, design proposes both.
 
 Your NAS's own snapshot or backup feature, if it has one, still covers the rest of the host.
 
-On a Docker Swarm OpsCrew takes no snapshots; see
-[Backups on a Swarm](docker-swarm.md#backups).
+On a Docker Swarm in your Portainer, OpsCrew takes only scheduled snapshots, and you restore them by
+hand; see [Backups on a Swarm](docker-swarm.md#backups).
 
 ## Restore drills
 
