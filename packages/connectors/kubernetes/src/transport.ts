@@ -595,10 +595,16 @@ export function createK8sClient(
     }
   }
 
+  /**
+   * What a request for a pod's log accepts, as `kubectl logs` sends it: the API server answers a
+   * plain `text/plain` with 406, since it must be able to answer an error as JSON.
+   */
+  const LOG_ACCEPT = "application/json, */*";
+
   async function requestText(req: K8sTransportRequest): Promise<string> {
     const res = await transport.request({
       ...req,
-      headers: { Accept: "text/plain", ...req.headers },
+      headers: { Accept: LOG_ACCEPT, ...req.headers },
     });
     if (res.status < 200 || res.status >= 300) {
       throw parseApiError(res.status, res.body, req.method, req.path, redact);
@@ -610,7 +616,7 @@ export function createK8sClient(
     if (transport.stream !== undefined) {
       const res = await transport.stream({
         ...req,
-        headers: { Accept: "text/plain", ...req.headers },
+        headers: { Accept: LOG_ACCEPT, ...req.headers },
       });
       if (res.status < 200 || res.status >= 300) {
         let body = "";

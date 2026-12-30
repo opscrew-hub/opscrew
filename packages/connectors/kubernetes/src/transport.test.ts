@@ -325,6 +325,32 @@ describe("createK8sTransport — local HTTPS with CA pinning", () => {
 });
 
 describe("createK8sClient — offline fake transport", () => {
+  it("asks for a log as a real API server takes it: JSON for an error, else anything", async () => {
+    const asked: (string | undefined)[] = [];
+    const answer = async (req: K8sTransportRequest) => {
+      asked.push(req.headers?.Accept);
+      return { status: 200, headers: {}, body: "line\n" };
+    };
+    const path = "/api/v1/namespaces/app/pods/p1/log";
+    const client = createK8sClient({
+      clusterServer: "https://fake.cluster.local:6443",
+      clusterCaSha256: "a".repeat(64),
+      request: answer,
+      stream: async (req) => ({
+        ...(await answer(req)),
+        chunks: (async function* () {
+          yield "line\n";
+        })(),
+      }),
+    });
+    expect(await client.requestText({ method: "GET", path })).toBe("line\n");
+    for await (const chunk of await client.streamText({ method: "GET", path })) {
+      expect(chunk).toBe("line\n");
+    }
+    // `text/plain` alone gets HTTP 406.
+    expect(asked).toEqual(["application/json, */*", "application/json, */*"]);
+  });
+
   it("sends SSA PATCH with application/apply-patch+yaml and redacts API errors", async () => {
     const requests: K8sTransportRequest[] = [];
     const secretVal = fakeSecret("generic-password", "api-error-leak");
