@@ -321,7 +321,7 @@ describe.skipIf(!findExecutable("git"))("provision with the scheduled check", ()
     expect(push?.details).toMatch(/^ {2}\.forgejo\/workflows\/opscrew-deploy\.yml$/m);
     expect(deps.reporter.text()).toContain("the pull request removes its files");
     expect(deps.reporter.text()).toContain(
-      "The repository is on Forgejo now, so the pull request removes .github/workflows/opscrew-deploy.yml. The old repository on GitHub keeps its workflow and deploy secrets",
+      "The repository is on Forgejo now, so the pull request removes .github/workflows/opscrew-deploy.yml and the scripts it ran. The old repository on GitHub keeps its workflow and deploy secrets",
     );
   });
 
