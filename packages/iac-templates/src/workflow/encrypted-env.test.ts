@@ -707,4 +707,68 @@ describe("encrypted values with the app's other settings (116, review of #712)",
     expect(refused.status).not.toBe(0);
     expect(refused.output).toContain(`Both ${FILE} and OpsCrew define STRIPE_SECRET_KEY`);
   });
+
+  it.skipIf(!shWorks())(
+    "masks no text that is as common as true, a short number or the image's name, and warns of a short secret",
+    () => {
+      const work = makeTmp("opscrew-enc-short-");
+      mkdirSync(join(work, "bin"), { recursive: true });
+      const sopsDir = join(work, "sops");
+      write(join(work, FILE), sopsDotenv({ DEBUG: sopsValue("short") }));
+      const long = fakeSecret("generic-password", "long");
+      installStubSops(sopsDir, {
+        plaintextByMarker: {
+          sops_mac: [
+            "DEBUG=true",
+            "CACHE=False",
+            "RETRIES=1",
+            "REGION=eu",
+            "SLUG=shop",
+            "SMTP_PASSWORD=abc",
+            "DASHBOARD_PIN=123",
+            `API_TOKEN=${long}`,
+            "WORDS=four",
+          ].join("\n"),
+        },
+      });
+      const plan = runnerPlan({ encryptedEnvFile: FILE });
+      const res = runSh(
+        [
+          "set -eu",
+          `cd ${JSON.stringify(toPosix(work))}`,
+          ...decryptEncryptedEnvLines(plan, {
+            baseVar: DEPLOY_SECRETS.appEnv,
+            rollback: { kind: "tag" },
+            sopsDir: toPosix(sopsDir),
+          }),
+          "printf '%s\\n' \"$OPSCREW_APP_ENV\" > app.env",
+        ],
+        [],
+        {
+          WORK: work,
+          MODE: "deploy",
+          OPSCREW_APP_ENV: "",
+          TAG: `ghcr.io/acme/shop:${"a".repeat(40)}`,
+        },
+        "sh",
+      );
+      expect(res.status, res.output).toBe(0);
+      const lines = res.output.trim().split(/\r?\n/);
+      expect(lines.filter((line) => line.startsWith("::add-mask::"))).toEqual([
+        `::add-mask::${long}`,
+        "::add-mask::four",
+      ]);
+      const warnings = lines.filter((line) => line.startsWith("::warning::"));
+      expect(warnings).toEqual([
+        expect.stringMatching(
+          /^::warning::SMTP_PASSWORD .* fewer than 4 characters.*can't mask it/,
+        ),
+        expect.stringMatching(/^::warning::DASHBOARD_PIN /),
+      ]);
+      expect(warnings.join("\n")).not.toMatch(/abc|123/);
+      expect(lines).toHaveLength(4);
+      // The app gets every value.
+      expect(readFileSync(join(work, "app.env"), "utf8")).toContain("SMTP_PASSWORD=abc\n");
+    },
+  );
 });

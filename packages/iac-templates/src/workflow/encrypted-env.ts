@@ -13,8 +13,8 @@
  *   naming offending variables without ever echoing a value.
  * - Decrypts through a pipe (`sops decrypt --input-type dotenv --output-type dotenv
  *   --filename-override <path>`), never using `exec-file` and never writing plaintext to disk.
- * - Immediately emits `::add-mask::<line>` for each non-empty line of every decrypted value on
- *   runners that support dynamic masking (`PIPELINE_FACTS[provider].supportsAddMask`, B2).
+ * - Immediately emits `::add-mask::<line>` for the lines of every decrypted value on runners that
+ *   support dynamic masking (`PIPELINE_FACTS[provider].supportsAddMask`, {@link EMIT_ADD_MASK_AWK}).
  * - Re-formats every decrypted `KEY=value` with Compose-safe quoting (`dotenvLine` rules, B3) so
  *   `$`, ` #`, quotes, backslashes and multi-line values (PEM keys) survive `env_file:` verbatim.
  * - Fails closed before touching the server if any variable name collides with OpsCrew's own
@@ -207,10 +207,18 @@ const PARSE_DECRYPTED_AWK_FUNCTIONS = [
   "}",
 ].join("\n");
 
+/** The shortest line of a decrypted value that the job's log masks. */
+const MIN_MASKED_LENGTH = 4;
+
 /**
- * POSIX `awk` program emitting `::add-mask::<escaped-line>` for every non-empty line of every
- * decrypted value (B2). Escapes `%` -> `%25`, `\r` -> `%0D`, `\n` -> `%0A` as GitHub/Forgejo/Gitea
- * Actions runners expect.
+ * POSIX `awk` program emitting `::add-mask::<escaped-line>` for the lines of every decrypted value
+ * (B2). Escapes `%` -> `%25`, `\r` -> `%0D`, `\n` -> `%0A` as GitHub/Forgejo/Gitea Actions runners
+ * expect.
+ *
+ * GitHub drops every job output that contains a masked text, so a mask on `1`, `true` or the app's
+ * own name would drop the deploy job's image references. Lines under {@link MIN_MASKED_LENGTH}
+ * characters, `true`, `false` and texts within `public` (`$TAG`, the image's own public name) get no
+ * mask. A value that short under a secret's name gets a warning with the name alone.
  */
 const EMIT_ADD_MASK_AWK = [
   PARSE_DECRYPTED_AWK_FUNCTIONS,
@@ -227,11 +235,12 @@ const EMIT_ADD_MASK_AWK = [
   "}",
   "function emit_mask(v,   m, j, parts, line) {",
   "  v = unquote_val(v)",
+  `  if (length(v) > 0 && length(v) < ${MIN_MASKED_LENGTH} && toupper(cur_key) ~ /(^|_)(SECRET|TOKEN|PASSWORD|PASSWD|PASSPHRASE|PASS|PWD|PIN|KEY|APIKEY|CREDENTIALS?)(_|$)/) print "::warning::" cur_key " in the encrypted file has fewer than ${MIN_MASKED_LENGTH} characters, so this log can\\047t mask it. If it is a secret, give it a longer value."`,
   '  m = split(v, parts, "\\n")',
   "  for (j = 1; j <= m; j++) {",
   "    line = parts[j]",
   '    sub(/\\r$/, "", line)',
-  '    if (length(line) > 0) print "::add-mask::" mask_escape(line)',
+  `    if (length(line) >= ${MIN_MASKED_LENGTH} && tolower(line) !~ /^(true|false)$/ && index(tolower(public), tolower(line)) == 0) print "::add-mask::" mask_escape(line)`,
   "  }",
   "}",
   "function flush_entry() {",
@@ -385,7 +394,11 @@ export function decryptEncryptedEnvLines(
         : readCheckoutLines("");
 
   const addMaskLines = supportsAddMask
-    ? ["printf '%s\\n' \"$_opscrew_dec_raw\" | awk '", ...EMIT_ADD_MASK_AWK.split("\n"), "'"]
+    ? [
+        'printf \'%s\\n\' "$_opscrew_dec_raw" | awk -v public="${TAG:-}" \'',
+        ...EMIT_ADD_MASK_AWK.split("\n"),
+        "'",
+      ]
     : [];
 
   const composeReservedLines =
