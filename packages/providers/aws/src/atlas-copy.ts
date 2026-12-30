@@ -479,6 +479,13 @@ export function awsAtlasCopies(tools: AtlasCopiesTools) {
       // The login goes first, but never keeps the cluster, which costs money: it is listed alone too.
       try {
         await client.deleteDatabaseUser(projectId, atlasCopyLogin(input.copyId));
+      } catch (error) {
+        const { code, hint, status } = error as Partial<AwsProviderError>;
+        throw new AwsProviderError(
+          code ?? "PROVIDER_ERROR",
+          `MongoDB Atlas didn't delete the copy's login ${atlasCopyLogin(input.copyId)}: ${error instanceof Error ? error.message : String(error)}`,
+          { ...(hint === undefined ? {} : { hint }), ...(status === undefined ? {} : { status }) },
+        );
       } finally {
         if (existing !== undefined && !/^DELET/.test(existing.stateName)) {
           await client.deleteCluster(projectId, name);

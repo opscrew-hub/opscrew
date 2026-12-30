@@ -206,7 +206,7 @@ For an app on [AWS](aws.md#mongodb-on-aws-ec2-ebs-mongodb-and-mongodb-atlas-aws)
   deploy: `npx opscrew rotate database` makes the password, `npx opscrew provision` gives it to the
   other user and stores it for the deploy, and the running app keeps its own until that deploy. Then
   `npx opscrew rotate database` removes the old user. Here OpsCrew takes the user in use from this
-  computer's record, since nothing at AWS has it. So with two users it first checks with GitHub that
+  computer's record, since nothing at AWS has it. So it first checks with GitHub that
   this computer was the last one to store the app's settings, and again right before it removes a
   user. If another computer was, or GitHub can't be read, it stops without a change: run
   `npx opscrew secrets restore`, or go to the computer that ran `npx opscrew provision` last.

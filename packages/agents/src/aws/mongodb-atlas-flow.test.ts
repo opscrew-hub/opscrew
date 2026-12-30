@@ -516,7 +516,7 @@ describe("an app on MongoDB Atlas, from its first provision to its end", () => {
       const { first, second, logins } = await rotated();
       await expect(second.rotateHost()).rejects.toMatchObject({
         code: "PHASE_PRECONDITION",
-        message: expect.stringMatching(/which of the database's two logins.*Nothing was changed/s),
+        message: expect.stringMatching(/which database login.*Nothing was changed/s),
         hint: expect.stringContaining("opscrew secrets restore"),
       });
       expect(second.asked()).toEqual([]);

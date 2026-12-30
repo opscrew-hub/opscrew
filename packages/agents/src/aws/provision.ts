@@ -3075,6 +3075,22 @@ async function provision(
     applyResult.outputs.database_instance === previous.database_instance
       ? signedInAs(applyResult.outputs, logins, login)
       : applyResult.outputs;
+  // Back from a role of the cloud's to a password: the role signed in, so nothing was swapped.
+  // Said before anything else can fail: the next run no longer knows of the role.
+  const { database_instance: instance, database_user: role } = previous;
+  const dual =
+    typeof instance === "string" && instance === applyResult.outputs.database_instance
+      ? connector.databaseDualUsers?.({ region: target.region, instance })
+      : undefined;
+  const signIns: readonly string[] = dual?.names ?? [];
+  if (
+    typeof role === "string" &&
+    role !== "" &&
+    !signIns.includes(role) &&
+    signIns.includes(String(effectiveOutputs.database_user))
+  ) {
+    deps.reporter.warn(otherSignIn([role]));
+  }
   const baseWrittenSecretNames = await storeManagedValues(deps, {
     ...(gathers || hosts
       ? awsValueStore(deps, { plan, target, connector })
@@ -3092,21 +3108,6 @@ async function provision(
     again,
   });
 
-  // Back from a role of the cloud's to a password: the role signed in, so nothing was swapped.
-  const { database_instance: instance, database_user: role } = previous;
-  const dual =
-    typeof instance === "string" && instance === applyResult.outputs.database_instance
-      ? connector.databaseDualUsers?.({ region: target.region, instance })
-      : undefined;
-  const signIns: readonly string[] = dual?.names ?? [];
-  if (
-    typeof role === "string" &&
-    role !== "" &&
-    !signIns.includes(role) &&
-    signIns.includes(String(effectiveOutputs.database_user))
-  ) {
-    deps.reporter.warn(otherSignIn([role]));
-  }
   if (logins !== undefined) {
     const { active, other, made, spare } = logins;
     const { root, environment, app } = deps.paths;

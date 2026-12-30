@@ -222,7 +222,7 @@ export async function requireNewestLogin(
 ): Promise<void> {
   const { again, unchanged } = input;
   const place = deploySecretPlace(plan, DEPLOY_SECRETS.appEnv);
-  const cant = "OpsCrew can't tell which of the database's two logins the app uses";
+  const cant = "OpsCrew can't tell which database login the app uses";
   const repository = await github?.();
   let now: string | undefined;
   try {
