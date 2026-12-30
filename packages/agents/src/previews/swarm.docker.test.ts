@@ -10,7 +10,13 @@ import { SWARM_PREVIEW_HELPER_PATH } from "@opscrew/connector-ssh-host";
 import { IMAGES } from "@opscrew/iac-templates";
 import { type DeployPlan, DeployPlanSchema, writeArtifact } from "@opscrew/plan-schema";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { MINUTES, type SwarmNodes, swarmNodes, until } from "../provision/__fixtures__/swarm-nodes";
+import {
+  MINUTES,
+  SEED,
+  type SwarmNodes,
+  swarmNodes,
+  until,
+} from "../provision/__fixtures__/swarm-nodes";
 import { recordOwnServer } from "../shared";
 import {
   createTestPhaseDeps,
@@ -30,8 +36,6 @@ if (SKIP !== undefined) console.warn(`Skipping previews on a Swarm: ${SKIP}.`);
 
 const APP = "shop-preview";
 const stackOf = (pr: number) => `opscrew-${APP}-pr-${pr}`;
-/** Fails for the version `bad-seed`; otherwise writes itself to the app's table. */
-const SEED = `test "$VERSION" != bad-seed && psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -qc "insert into starts(kind, version, login) values ('seed', '$VERSION', current_user)"`;
 
 /**
  * The preview environment's plan with a PostgreSQL and a seed: with `steps` one with two logins and

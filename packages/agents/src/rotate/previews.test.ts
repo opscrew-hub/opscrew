@@ -222,11 +222,11 @@ describe.skipIf(!findExecutable("git"))("opscrew rotate for the preview gate", (
     const before = w.fake.mutations().length;
     const github = { owner: "acme", repo: "shop", api: w.github };
     for (const attempt of [
-      rotateSshKey(deps, plan, "preview-key", { github } as never),
-      rotateSshKey(deps, plan, "deploy-key", { github } as never),
-      rotatePortainerServices(deps, plan, ["db"], { services: { provision: services } }),
+      () => rotateSshKey(deps, plan, "preview-key", { github } as never),
+      () => rotateSshKey(deps, plan, "deploy-key", { github } as never),
+      () => rotatePortainerServices(deps, plan, ["db"], { services: { provision: services } }),
     ]) {
-      const error = await failure(attempt);
+      const error = await failure(attempt());
       expect(error.message).toContain("Nothing was changed.");
       expect(error.hint).toContain("opscrew rotate preview-token --env preview");
     }

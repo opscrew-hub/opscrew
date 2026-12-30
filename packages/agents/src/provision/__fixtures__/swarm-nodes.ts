@@ -30,6 +30,11 @@ export const COMPANIONS = [
     healthCheck: { command: ["valkey-cli", "ping"] },
   },
 ];
+/**
+ * A seed for previews of the app: fails for the version `bad-seed`; otherwise writes itself to the
+ * app's table.
+ */
+export const SEED = `test "$VERSION" != bad-seed && psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -qc "insert into starts(kind, version, login) values ('seed', '$VERSION', current_user)"`;
 const REGISTRY = "registry:3.0.0";
 const LOGIN = "opscrew-test";
 
@@ -107,6 +112,8 @@ export interface SwarmNodes {
   containersOf(stack: string): string[];
   /** The node each running task of `service` is on, by the node's name. */
   nodesOf(service: string): string[];
+  /** This computer's address of the manager's `port`, which {@link SwarmNodesOptions} names. */
+  addressOf(port: number): string;
   remove(): Promise<void>;
 }
 
@@ -130,8 +137,15 @@ export async function until<T>(
   }
 }
 
+export interface SwarmNodesOptions {
+  /** Ports of the manager to reach from this computer, on 127.0.0.1 only. */
+  publish?: readonly number[];
+  /** One more login of the registry, beside the test's own. */
+  reader?: { user: string; password: string };
+}
+
 /** Starts the registry and the two nodes and joins them. */
-export async function swarmNodes(): Promise<SwarmNodes> {
+export async function swarmNodes(options: SwarmNodesOptions = {}): Promise<SwarmNodes> {
   const run = `opscrew-619-${randomBytes(4).toString("hex")}`;
   const names = { registry: `${run}-registry`, manager: `${run}-manager`, worker: `${run}-worker` };
   const dir = await mkdtemp(join(tmpdir(), "opscrew-swarm-nodes-"));
@@ -159,11 +173,16 @@ export async function swarmNodes(): Promise<SwarmNodes> {
     docker(["cp", join(dir, "make.sh"), `${keys}:/make.sh`]);
     docker(["start", "--attach", keys]);
     for (const file of ["cert.pem", "key.pem"]) docker(["cp", `${keys}:/srv/${file}`, join(dir, file)]);
-    const hash = docker(
-      ["run", "--rm", "--interactive", IMAGES.caddy.ref, "caddy", "hash-password"],
-      `${password}\n${password}\n`,
+    const logins = [{ user: LOGIN, password }, ...(options.reader ? [options.reader] : [])].map(
+      (login) => {
+        const hash = docker(
+          ["run", "--rm", "--interactive", IMAGES.caddy.ref, "caddy", "hash-password"],
+          `${login.password}\n${login.password}\n`,
+        );
+        return `${login.user}:${hash.split("\n").pop()}\n`;
+      },
     );
-    await writeFile(join(dir, "htpasswd"), `${LOGIN}:${hash.split("\n").pop()}\n`);
+    await writeFile(join(dir, "htpasswd"), logins.join(""));
 
     made.push(names.registry);
     const settings = {
@@ -188,6 +207,9 @@ export async function swarmNodes(): Promise<SwarmNodes> {
       made.push(node);
       docker([
         ...["create", "--name", node, "--hostname", node, "--privileged", "--memory", "4g"],
+        ...(node === names.manager
+          ? (options.publish ?? []).flatMap((port) => ["--publish", `127.0.0.1::${port}`])
+          : []),
         ...["--network", run, "--entrypoint", "sh", IMAGES.dockerDind.ref, "-c"],
         "cat /registry.pem >> /etc/ssl/certs/ca-certificates.crt && exec dockerd-entrypoint.sh dockerd --host=unix:///var/run/docker.sock",
       ]);
@@ -275,6 +297,7 @@ export async function swarmNodes(): Promise<SwarmNodes> {
           .filter((node) => node !== "")
           .map((node) => node.slice(run.length + 1));
       },
+      addressOf: (port) => docker(["port", names.manager, `${port}/tcp`]).split("\n")[0] ?? "",
       remove,
     };
   } catch (error) {

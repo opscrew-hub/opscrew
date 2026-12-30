@@ -7,11 +7,14 @@ import { OpsCrewError } from "@opscrew/core";
 import { fakeSecret } from "@opscrew/core/testing";
 import { type DeployPlan, writeArtifact } from "@opscrew/plan-schema";
 import { expect } from "vitest";
+import { runDestroy } from "../../destroy/run";
+import type { DestroyOptions } from "../../destroy/types";
 import { type SwarmPortainerOptions, swarmPortainer } from "../../portainer/__fixtures__/swarm";
 import { REGISTRY_TOKEN_VAR } from "../../provision/portainer";
 import { runProvision } from "../../provision/run";
 import type { ProvisionOptions, ProvisionServices } from "../../provision/types";
 import { recordPortainerConnection } from "../../shared";
+import { deleteTunnelIn, fakeTunnelApi } from "../../shared/__fixtures__/tunnel";
 import {
   createProject,
   createTestPhaseDeps,
@@ -27,6 +30,7 @@ import {
   ScriptedApprovalHandler,
   testPlan,
   writeArchitecture,
+  writeFakeState,
 } from "../../testing";
 import { previewGateTokenFile } from "../gate-tokens";
 
@@ -75,6 +79,8 @@ export interface GateWorldOptions {
   publicImage?: boolean;
   /** What GitHub says that a token may do. */
   scopes?: string;
+  /** A real Portainer in the fake one's place: `plan` names its environment. */
+  real?: { url: string; certFingerprint: string; environmentId: number; token: string };
 }
 
 /**
@@ -82,6 +88,7 @@ export interface GateWorldOptions {
  * their plan, `.env.preview`, which git ignores, and the recorded connection.
  */
 export async function gateWorld(options: GateWorldOptions = {}) {
+  const { real } = options;
   const plan = options.plan ?? gatePreviewTestPlan({ deployed: false });
   const project = await createProject(testPlan());
   const { root, git } = project;
@@ -107,12 +114,15 @@ export async function gateWorld(options: GateWorldOptions = {}) {
     github,
     cloudflare: { ...fakeCloudflare(), listAccounts: async () => [{ id: "acc-1", name: "acc" }] },
     sleep: async () => undefined,
-    portainer: {
-      client: (endpoint, token, clientDeps) =>
-        portainerClient(endpoint, token, { ...clientDeps, request: fake.request }),
-      inspectCertificate: async () => CERT,
-      wait: { now: () => 0, sleep: async () => undefined },
-    },
+    portainer:
+      real === undefined
+        ? {
+            client: (endpoint, token, clientDeps) =>
+              portainerClient(endpoint, token, { ...clientDeps, request: fake.request }),
+            inspectCertificate: async () => CERT,
+            wait: { now: () => 0, sleep: async () => undefined },
+          }
+        : {},
     sharedCloudflare: fakeSharedCloudflare(zone),
   };
   const deps = async (environment = "preview", answer = options.answer) => {
@@ -124,7 +134,7 @@ export async function gateWorld(options: GateWorldOptions = {}) {
         ...process.env,
         OPSCREW_HOME: join(root, ".home-opscrew"),
         OPSCREW_APP_ENV_FILE: "production.env",
-        PORTAINER_API_KEY: PORTAINER_TOKEN,
+        PORTAINER_API_KEY: real?.token ?? PORTAINER_TOKEN,
         [REGISTRY_TOKEN_VAR]: undefined,
         ...options.env,
       },
@@ -142,9 +152,9 @@ export async function gateWorld(options: GateWorldOptions = {}) {
   const first = await deps();
   await writeArtifact("plan", first.deps.paths.files.plan, plan);
   await recordPortainerConnection(first.deps.paths, {
-    url: PORTAINER_URL,
-    certFingerprint: CERT.fingerprint,
-    environmentId: 3,
+    url: real?.url ?? PORTAINER_URL,
+    certFingerprint: real?.certFingerprint ?? CERT.fingerprint,
+    environmentId: real?.environmentId ?? 3,
     environmentName: "local",
     arch: "amd64",
     publicImage: options.publicImage ?? true,
@@ -164,6 +174,42 @@ export async function mergeSetup({ git, root }: Pick<GateWorld, "git" | "root">)
   await git(root, "checkout", "-q", "main");
   await git(root, "merge", "-q", "--ff-only", "opscrew/deploy-setup");
   await git(root, "push", "-q", "origin", "main");
+}
+
+/**
+ * `opscrew destroy` of `w`'s previews, once they are set up: Cloudflare deletes the tunnel only
+ * after `connectorRunning` says that the gate's connector is gone.
+ */
+export async function readyToDestroy(
+  w: Pick<GateWorld, "deps" | "engine" | "events" | "first" | "github" | "services">,
+  connectorRunning: () => boolean,
+) {
+  await writeFakeState(w.first.deps.paths);
+  w.engine.scenario.changes = [];
+  deleteTunnelIn(w.engine, w.events, (options) => options?.destroy === true);
+  const api = fakeTunnelApi({ events: w.events, connectorRunning, closeAfter: 1 });
+  return async (destroyOptions: DestroyOptions = {}, answer?: () => boolean) => {
+    const { deps, handler } = await w.deps("preview", answer);
+    deps.fetch = api.fetch;
+    deps.env.CLOUDFLARE_API_TOKEN = fakeSecret("cloudflare-token", "gate destroy");
+    const { engine, sharedCloudflare, portainer } = w.services;
+    const promise = runDestroy(deps, {
+      services: {
+        engine,
+        github: w.github,
+        cloudflare: { verifyToken: async () => ({ ok: true, message: "ok" }) },
+        ...(sharedCloudflare === undefined ? {} : { sharedCloudflare }),
+        sleep: async () => undefined,
+        portainer: {
+          ...(portainer?.client === undefined ? {} : { client: portainer.client }),
+          ...(portainer?.wait === undefined ? {} : { wait: portainer.wait }),
+        },
+      },
+      confirm: async () => true,
+      ...destroyOptions,
+    });
+    return { promise, deps, requests: handler.requests };
+  };
 }
 
 /** The gate's stack in the fake Portainer. */

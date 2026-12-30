@@ -3,7 +3,6 @@ import { readdir } from "node:fs/promises";
 import { previewGateNames } from "@opscrew/connector-portainer";
 import type { FetchLike } from "@opscrew/contracts";
 import { findExecutable } from "@opscrew/core";
-import { fakeSecret } from "@opscrew/core/testing";
 import {
   PREVIEW_GATE_CLOSE,
   PREVIEW_GATE_RUNNER_PATH,
@@ -14,14 +13,11 @@ import {
 } from "@opscrew/iac-templates";
 import { readArtifact } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
-import { runDestroy } from "../destroy/run";
-import type { DestroyOptions } from "../destroy/types";
 import type { ExtraService, GateExec } from "../portainer/__fixtures__/swarm";
 import { swarmPinFile } from "../portainer/swarm";
 import { portainerValueKeyFile, REGISTRY_TOKEN_VAR } from "../provision/portainer";
-import { deleteTunnelIn, fakeTunnelApi } from "../shared/__fixtures__/tunnel";
 import { componentStatusReport } from "../status/run";
-import { gatePreviewTestPlan, PREVIEW_ZONE, writeFakeState } from "../testing";
+import { gatePreviewTestPlan, PREVIEW_ZONE } from "../testing";
 import { verifyPreviews } from "../verify/previews";
 import {
   failure,
@@ -208,42 +204,12 @@ async function deployed(options: GateWorldOptions = {}, extra: ExtraService[] = 
     },
   });
   added.push(...running, ...extra);
-  await writeFakeState(w.deps.paths);
-  w.engine.scenario.changes = [];
-  deleteTunnelIn(w.engine, w.events, (options) => options?.destroy === true);
   const { request } = w.fake;
   w.fake.request = async (init) => {
     if (init.method === "DELETE") w.events.push(`portainer:${init.path.split("?")[0]}`);
     return request(init);
   };
-  const api = fakeTunnelApi({
-    events: w.events,
-    connectorRunning: () => gateStack(w) !== undefined,
-    closeAfter: 1,
-  });
-  const destroy = async (destroyOptions: DestroyOptions = {}, answer?: () => boolean) => {
-    const { deps, handler } = await w.depsFor("preview", answer);
-    deps.fetch = api.fetch;
-    deps.env.CLOUDFLARE_API_TOKEN = fakeSecret("cloudflare-token", "gate destroy");
-    const promise = runDestroy(deps, {
-      services: {
-        engine: w.services.engine,
-        github: w.github,
-        cloudflare: { verifyToken: async () => ({ ok: true, message: "ok" }) },
-        ...(w.services.sharedCloudflare === undefined
-          ? {}
-          : { sharedCloudflare: w.services.sharedCloudflare }),
-        sleep: async () => undefined,
-        portainer: {
-          ...(w.portainer?.client === undefined ? {} : { client: w.portainer.client }),
-          wait: { now: () => 0, sleep: async () => undefined },
-        },
-      },
-      confirm: async () => true,
-      ...destroyOptions,
-    });
-    return { promise, deps, requests: handler.requests };
-  };
+  const destroy = await readyToDestroy({ ...w, deps: w.depsFor }, () => gateStack(w) !== undefined);
   w.events.length = 0;
   return Object.assign(w, { destroy });
 }

@@ -31,7 +31,7 @@ describe("advise --env <preview>", () => {
     expect(error).toMatchObject({
       code: "PHASE_PRECONDITION",
       message: expect.stringContaining("Nothing was changed."),
-      hint: expect.stringContaining("opscrew status --env preview"),
+      hint: expect.stringContaining("`opscrew status` shows the preview gate"),
     });
     expect(s.servers.commands).toEqual([]);
   });
