@@ -274,6 +274,8 @@ function caddySidecarService(
       volumes: baseVolumes,
       read_only: true,
       cap_drop: ["ALL"],
+      // Caddy's binary carries it: without it, no container of the image starts.
+      cap_add: ["NET_BIND_SERVICE"],
       logging: serviceLogging(),
       networks: [...networks],
       deploy,
@@ -292,6 +294,7 @@ function caddySidecarService(
     volumes: [{ type: "tmpfs", target: "/run/opscrew-proxy" }, ...baseVolumes],
     read_only: true,
     cap_drop: ["ALL"],
+    cap_add: ["NET_BIND_SERVICE"],
     logging: serviceLogging(),
     networks: [...networks],
     deploy,

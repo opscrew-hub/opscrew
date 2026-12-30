@@ -3,6 +3,7 @@ import { type DeployPlan, DeployPlanSchema } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
 import { parse } from "yaml";
 import { testContext } from "../__fixtures__/plans";
+import { IMAGES } from "../pins";
 import { portainerTestPlan } from "../portainer-target/__fixtures__/plans";
 import {
   enabledSwarmAddons,
@@ -186,6 +187,29 @@ describe("Swarm add-on dedicated stacks (Feature 113, T11313, FR-11318)", () => 
       }
     }
   });
+
+  it.each(["file", "inline"] as const)(
+    "gives every Caddy of the add-ons the capability its binary needs to start (%s configs)",
+    (configs) => {
+      const plan = ownSwarmPlan({
+        portainer: { enabled: true, version: "2.45.2", access: "local" },
+        observability: {
+          beszel: { enabled: true, version: "0.21.1", mode: "hub", access: "local" },
+          monitoring: MONITORING_ON,
+        },
+      });
+      for (const kind of ["monitoring", "beszel", "portainer"] as const) {
+        const caddies = Object.entries(parseAddon(plan, kind, configs).doc.services).filter(
+          ([, service]) => service.image === IMAGES.caddy.ref,
+        );
+        expect(caddies.length).toBeGreaterThan(0);
+        for (const [name, service] of caddies) {
+          expect(service.cap_drop, `${kind} ${name}`).toEqual(["ALL"]);
+          expect(service.cap_add, `${kind} ${name}`).toEqual(["NET_BIND_SERVICE"]);
+        }
+      }
+    },
+  );
 
   it("enforces per-agent read-only allowlist Docker proxy patterns (Beszel vs Alloy)", () => {
     const beszelRe = new RegExp(swarmAddonProxyPattern("beszel"));

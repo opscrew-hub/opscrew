@@ -6,12 +6,12 @@
  */
 import { randomBytes } from "node:crypto";
 import { setTimeout as sleep } from "node:timers/promises";
-import { DeployPlanSchema } from "@opscrew/plan-schema";
+import { type DeployPlan, DeployPlanSchema } from "@opscrew/plan-schema";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { portainerTestPlan } from "../portainer-target/__fixtures__/plans";
 import { skipReason } from "../workflow/__fixtures__/sh";
 import { type DindSwarm, dindSwarm, MINUTES, until } from "./__fixtures__/dind";
-import { renderSwarmAddonStack } from "./addons";
+import { renderSwarmAddonStack, type SwarmAddonKind } from "./addons";
 
 const reason = skipReason();
 if (reason) console.warn(`[iac-templates] skipping Beszel on a Swarm: ${reason}`);
@@ -19,59 +19,138 @@ if (reason) console.warn(`[iac-templates] skipping Beszel on a Swarm: ${reason}`
 const HUB = "http://127.0.0.1:8090";
 const EMAIL = "ops@example.com";
 
-describe.skipIf(Boolean(reason))("Beszel's agents on a real Swarm", () => {
+describe.skipIf(Boolean(reason))("the add-ons on a real Swarm", () => {
   let swarm: DindSwarm;
   beforeAll(async () => {
     swarm = await dindSwarm(2);
   }, 10 * MINUTES);
   afterAll(() => swarm?.remove());
 
+  const base = portainerTestPlan({ web: { mode: "proxy", port: 8080 } });
+  const plan: DeployPlan = DeployPlanSchema.parse({
+    ...base,
+    target: { provider: "own", mode: "vps-compose", arch: "amd64", access: "public", swarm: true },
+    deploy: { ...base.deploy, snapshots: false },
+    portainer: { enabled: true, version: "2.45.2", access: "local" },
+    gitea: {
+      enabled: true,
+      version: "28.4.0",
+      hostname: "git.example.com",
+      adminEmail: "admin@example.com",
+    },
+    headscale: { enabled: true, version: "0.29.8", hostname: "mesh.example.com" },
+    observability: {
+      beszel: { enabled: true, version: "0.21.1", mode: "hub", access: "local" },
+      monitoring: {
+        enabled: true,
+        where: { kind: "app" },
+        versions: { prometheus: "3.15.1", loki: "3.7.9", grafana: "13.3.0", alloy: "1.21.3" },
+        retention: { metricsDays: 15, logsDays: 7, metricsMaxGb: 5 },
+      },
+      grafanaCloud: {
+        enabled: true,
+        version: "1.21.3",
+        metrics: { url: "https://metrics.example.invalid/push", user: "1" },
+        logs: { url: "https://logs.example.invalid/push", user: "2" },
+      },
+    },
+  });
+
+  /** Deploys the add-on's stack as provision does and answers its name. */
+  function deploy(
+    kind: SwarmAddonKind,
+    configs: "file" | "inline",
+    values: Record<string, string>,
+  ): string {
+    const { manager } = swarm;
+    const { stackName, compose, configFiles, envKeys } = renderSwarmAddonStack(plan, kind, {
+      dataNodeId: manager.id,
+      configs,
+    });
+    expect(Object.keys(values).sort()).toEqual([...envKeys].sort());
+    const dir = `/srv/${stackName}`;
+    manager.run(`mkdir -p ${dir}/configs && cat > ${dir}/stack.yaml`, compose);
+    for (const { path, content } of configFiles) manager.run(`cat > ${dir}/${path}`, content);
+    manager.run(
+      `set -e; . /dev/stdin; cd ${dir}; docker stack deploy --detach=true -c stack.yaml ${stackName}`,
+      Object.entries(values)
+        .map(([key, value]) => `export ${key}='${value}'\n`)
+        .join(""),
+    );
+    return stackName;
+  }
+  /** What the stack's services do, with the last lines each printed. */
+  const state = (stack: string) =>
+    swarm.manager.run(
+      `for s in $(docker stack services --format '{{.Name}}' ${stack}); do echo "== $s"; docker service ps --no-trunc --format '{{.Name}} {{.Node}} {{.CurrentState}} {{.Error}}' $s | head -n 5; docker service logs --raw --tail 15 $s 2>&1 | cut -c1-400; done`,
+    );
+  /** Waits until every service of the stack runs in full, without a task that failed since. */
+  async function allUp(stack: string): Promise<void> {
+    const counts = () =>
+      swarm.manager.run(`docker stack services --format '{{.Name}} {{.Replicas}}' ${stack}`);
+    const full = () =>
+      counts()
+        .split("\n")
+        .every((line) => /(\d+)\/\1(?: |$)/.test(line));
+    await until(`all of ${stack}`, full, 240, () => state(stack));
+    const failed = () =>
+      swarm.manager
+        .run(`docker stack ps --format '{{.Name}} {{.CurrentState}} {{.Error}}' ${stack}`)
+        .split("\n")
+        .filter((line) => /failed|rejected/i.test(line)).length;
+    const before = failed();
+    await sleep(20_000);
+    if (!full() || failed() !== before) throw new Error(`${stack} keeps failing:\n${state(stack)}`);
+  }
+
+  const secret = () => randomBytes(16).toString("hex");
+  const addons: [SwarmAddonKind, Record<string, string>, string | undefined][] = [
+    ["monitoring", { OPSCREW_GRAFANA_PASSWORD: secret() }, "http://127.0.0.1:3000/api/health"],
+    [
+      "gitea",
+      { GITEA_ROOT_URL: "https://git.example.com/", GITEA_SECRET_KEY: secret() },
+      "http://127.0.0.1:3001/api/healthz",
+    ],
+    ["headscale", {}, "http://127.0.0.1:8080/health"],
+    ["portainer", {}, "https://127.0.0.1:9443/api/system/status"],
+    ["grafana-cloud", { GRAFANA_API_KEY: secret() }, undefined],
+  ];
+  for (const configs of ["file", "inline"] as const) {
+    it.each(addons.filter(([kind]) => configs === "file" || kind !== "portainer"))(
+      `runs all of %s, and answers on the node itself (${configs} configs)`,
+      async (kind, values, url) => {
+        const stack = deploy(kind, configs, values);
+        try {
+          await allUp(stack);
+          if (url !== undefined) {
+            await until(
+              url,
+              () => swarm.manager.run(`wget -qO- -T 5 --no-check-certificate ${url}`) !== "",
+              60,
+              () => state(stack),
+            );
+          }
+        } finally {
+          await swarm.removeStack(stack);
+        }
+      },
+      10 * MINUTES,
+    );
+  }
+
   it(
-    "send each node's figures to the hub, but the network's of their own container",
+    "gets Beszel each node's figures, but the network's of the agent's own container",
     async () => {
       const { manager } = swarm;
-      const base = portainerTestPlan({ web: { mode: "proxy", port: 8080 } });
-      const plan = DeployPlanSchema.parse({
-        ...base,
-        target: {
-          provider: "own",
-          mode: "vps-compose",
-          arch: "amd64",
-          access: "public",
-          swarm: true,
-        },
-        deploy: { ...base.deploy, snapshots: false },
-        observability: {
-          beszel: { enabled: true, version: "0.21.1", mode: "hub", access: "local" },
-        },
-      });
-      const rendered = renderSwarmAddonStack(plan, "beszel", {
-        dataNodeId: manager.id,
-        configs: "file",
-      });
-      const password = randomBytes(12).toString("hex");
-      const token = randomBytes(16).toString("hex");
-      manager.run("mkdir -p /srv/beszel && ssh-keygen -q -t ed25519 -N '' -f /srv/hub-key");
-      const values: Record<string, string> = {
+      const password = secret();
+      manager.run("ssh-keygen -q -t ed25519 -N '' -f /srv/hub-key");
+      const stack = deploy("beszel", "file", {
         BESZEL_USER_EMAIL: EMAIL,
         BESZEL_PASSWORD: password,
         BESZEL_KEY: manager.run("cut -d' ' -f1,2 /srv/hub-key.pub"),
-        BESZEL_TOKEN: token,
-      };
-      expect(Object.keys(values).sort()).toEqual([...rendered.envKeys].sort());
-      manager.run("cat > /srv/beszel/stack.yaml", rendered.compose);
-      for (const { path, content } of rendered.configFiles) {
-        manager.run(`mkdir -p "$(dirname /srv/beszel/${path})" && cat > /srv/beszel/${path}`, content);
-      }
-      manager.run(
-        `set -e; . /dev/stdin; cd /srv/beszel; docker stack deploy --detach=true -c stack.yaml ${rendered.stackName}`,
-        Object.entries(values)
-          .map(([key, value]) => `export ${key}='${value}'\n`)
-          .join(""),
-      );
-      await swarm.up(`${rendered.stackName}_beszel`);
-      await swarm.up(`${rendered.stackName}_beszel-loopback`);
-      await swarm.up(`${rendered.stackName}_docker-proxy`, 2);
+        BESZEL_TOKEN: secret(),
+      });
+      await allUp(stack);
       const get = (path: string, login = "") =>
         JSON.parse(manager.run(`wget -qO- -T 10 ${login} '${HUB}${path}'`));
       await until("the hub's API", () => get("/api/health") !== undefined);
@@ -85,11 +164,7 @@ describe.skipIf(Boolean(reason))("Beszel's agents on a real Swarm", () => {
       await sleep(60_000);
       console.log("[beszel] systems:", JSON.stringify(systems()));
       console.log("[beszel] info:", JSON.stringify(get("/api/beszel/info", login)));
-      for (const name of ["beszel", "beszel-agent", "docker-proxy"]) {
-        console.log(
-          `[beszel] ${name}:\n${manager.run(`docker service ps --no-trunc ${rendered.stackName}_${name}; docker service logs --tail 40 ${rendered.stackName}_${name} 2>&1`)}`,
-        );
-      }
+      console.log(`[beszel] ${state(stack)}`);
       expect(systems()).toHaveLength(2);
     },
     20 * MINUTES,
