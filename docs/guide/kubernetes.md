@@ -1,7 +1,7 @@
 # Deploying to a Kubernetes cluster you already run
 
 OpsCrew can deploy containerized apps into a single namespace of a Kubernetes cluster you already
-operate, using Server-Side Apply plans approved by their SHA-256 hash (ADR 0046).
+operate, using Server-Side Apply plans approved by their SHA-256 hash.
 
 OpsCrew never creates, upgrades, or deletes the Kubernetes cluster itself and never deletes the
 `Namespace`. External databases and managed storage stay outside the cluster and connect over
