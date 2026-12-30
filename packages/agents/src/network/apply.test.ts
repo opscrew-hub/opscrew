@@ -4,7 +4,7 @@ import { networkInterface } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
 import { APP_HOST, DATA_HOST, splitWorld } from "../status/__fixtures__/split";
 import { freshFacts } from "../testing";
-import { missingLoadedPresharedPeers, networkPlanStep } from "./apply";
+import { missingLoadedPresharedPeers, networkPlanStep, removedPeers } from "./apply";
 import { presharedPairKey, wireGuardPresharedKey } from "./keys";
 
 function factsWithPsk(
@@ -34,6 +34,27 @@ function factsWithPsk(
     },
   };
 }
+
+describe("removedPeers (#750)", () => {
+  it("names the peers the command takes off and those whose keys outlived their link", async () => {
+    const { plan } = await splitWorld();
+    const keys = (...pairs: [string, string][]) =>
+      Object.fromEntries(pairs.map(([a, b]) => [presharedPairKey(a, b), wireGuardPresharedKey()]));
+    expect(removedPeers(plan, "app", undefined)).toEqual([]);
+    expect(removedPeers(plan, "app", undefined, ["phone"])).toEqual(["phone"]);
+    // The monitoring server left the plan, and this computer still has its key with app.
+    const left = keys(["app", "monitoring"], ["data", "tablet"]);
+    expect(removedPeers(plan, "app", left)).toEqual(["monitoring"]);
+    expect(removedPeers(plan, "app", left, ["phone", "monitoring"])).toEqual([
+      "monitoring",
+      "phone",
+    ]);
+    // Never a peer the plan still has, whose missing key stays a loss.
+    expect(removedPeers(plan, "app", {}, ["data", "laptop"])).toEqual([]);
+    // With a planned preshared key, the server drops every key it isn't given.
+    expect(removedPeers(plan, "app", { ...left, ...keys(["app", "data"]) }, ["phone"])).toEqual([]);
+  });
+});
 
 describe("networkPlanStep preshared-key loss prevention (#196 review finding 1)", () => {
   it("refuses with PHASE_PRECONDITION when server facts report loaded presharedPeers but this computer lacks those keys", async () => {

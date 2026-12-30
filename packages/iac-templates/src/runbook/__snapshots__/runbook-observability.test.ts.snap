@@ -8,7 +8,7 @@ this environment's servers sends them the server's and its containers' figures, 
 the app's log lines, masked on the server before they leave it. None of it is reachable from the internet.
 
 - **Open Grafana** with \`opscrew addon open monitoring\`: it gives Grafana's private address when this computer is a device
-  on the private network, or else keeps an SSH tunnel open to http://localhost:3000. Log in as \`admin\` with
+  that reaches Grafana, or else keeps an SSH tunnel open to http://localhost:3000. Log in as \`admin\` with
   \`monitoring.grafanaAdminPassword\` in \`~/.opscrew/projects/shop-0123456789ab/generated_values.json\` on the machine that set the stack up (never in this repository), or in its recovery copy.
 - **The dashboards** are in Grafana's folder OpsCrew: servers, containers, HTTP traffic, Caddy, Postgres and logs, each with
   the app, the environment and the server to choose. They are read-only: save a changed one as a copy.
@@ -29,7 +29,7 @@ this environment's servers sends them the server's and its containers' figures, 
 the app's log lines, masked on the server before they leave it. None of it is reachable from the internet.
 
 - **Open Grafana** with \`opscrew addon open monitoring\`: it gives Grafana's private address when this computer is a device
-  on the private network, or else keeps an SSH tunnel open to http://localhost:3000. Log in as \`admin\` with
+  that reaches Grafana, or else keeps an SSH tunnel open to http://localhost:3000. Log in as \`admin\` with
   \`monitoring.grafanaAdminPassword\` in \`~/.opscrew/projects/shop-0123456789ab/generated_values.json\` on the machine that set the stack up (never in this repository), or in its recovery copy.
 - **The dashboards** are in Grafana's folder OpsCrew: servers, containers, HTTP traffic, Caddy, Postgres and logs, each with
   the app, the environment and the server to choose. They are read-only: save a changed one as a copy.
@@ -50,7 +50,7 @@ this environment's servers sends them the server's and its containers' figures, 
 the app's log lines, masked on the server before they leave it. None of it is reachable from the internet.
 
 - **Open Grafana** with \`opscrew addon open monitoring\`: it gives Grafana's private address when this computer is a device
-  on the private network, or else keeps an SSH tunnel open to http://localhost:3000. Log in as \`admin\` with
+  that reaches Grafana, or else keeps an SSH tunnel open to http://localhost:3000. Log in as \`admin\` with
   \`monitoring.grafanaAdminPassword\` in the generated values of the environment of \`opscrew/plan.yaml\`, on the machine that set the stack up (never in this repository), or in its recovery copy.
 - **The dashboards** are in Grafana's folder OpsCrew: servers, containers, HTTP traffic, Caddy, Postgres and logs, each with
   the app, the environment and the server to choose. They are read-only: save a changed one as a copy.

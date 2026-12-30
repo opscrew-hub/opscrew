@@ -15,6 +15,7 @@ import {
   type Network,
 } from "@opscrew/plan-schema";
 import type { NetworkLink } from "../network";
+import { type ClosedPort, closedPortText } from "../vpn/closed-ports";
 
 /** A service a server should publish on its private address and does not. */
 export interface UnpublishedPort {
@@ -82,13 +83,15 @@ export function grantWords(plan: DeployPlan, grant: Network["grants"][number]): 
 
 /**
  * The lines of the private network's section; none without a network. `flag` is the command's
- * ` --env <name>` for the fix.
+ * ` --env <name>` for the fix, and `closed` the servers whose firewall doesn't let the network's
+ * port in yet.
  */
 export function networkStatusLines(
   plan: DeployPlan,
   links: readonly NetworkLink[],
   unpublished: readonly UnpublishedPort[],
   flag = "",
+  closed: readonly ClosedPort[] = [],
 ): string[] {
   const network = plan.network;
   if (network === undefined) return [];
@@ -157,6 +160,7 @@ export function networkStatusLines(
       ? "  Public SSH: open on every server"
       : "  Public SSH: closed on every server (SSH answers only on the private network)",
   );
+  if (closed.length > 0) lines.push(`  Warning: ${closedPortText(closed, flag)}`);
   for (const port of unpublished) {
     if (port.page !== undefined) {
       lines.push(

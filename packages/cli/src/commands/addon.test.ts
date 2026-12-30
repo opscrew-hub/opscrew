@@ -40,6 +40,7 @@ import {
   type TempProject,
   tempProject,
 } from "../ui/__fixtures__/harness";
+import { PLAN_ONLY_FILES_NOTE } from "../ui/deploy";
 
 let project: TempProject | undefined;
 afterEach(async () => {
@@ -322,6 +323,7 @@ describe("opscrew addon", () => {
       const code = await run(ctx, "addon", "enable", "beszel", ...options, "--plan-only", "--yes");
       expect(code, ctx.errors).toBe(0);
       expect(s.host.applies).toEqual([]);
+      expect(ctx.output).toContain(PLAN_ONLY_FILES_NOTE);
       const printed = /\n {4}(opscrew addon enable beszel [^\n]*)\n/.exec(ctx.output)?.[1];
       expect(printed).toMatch(
         new RegExp(

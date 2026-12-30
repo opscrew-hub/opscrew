@@ -104,6 +104,7 @@ import {
   type HostPlanOutcome,
   knownHostsName,
   randomPassword,
+  reachedPrivately,
   readOwnServer,
   readSecretFile,
   readServerAddresses,
@@ -2029,7 +2030,8 @@ export async function addExtraServerCheckKey(
  * How the deploy reaches the extra server `run.name` the user owns: its public address (as design
  * recorded it in `.opscrew/server.json` → `servers`) on the login's SSH port, with the pinned host
  * key under that name (`[host]:port` when the port is not 22); once public SSH is closed, where
- * this run connected to it instead (`session.reach`: its private address, sshd's port there).
+ * this run connected to it instead (`session.reach`: its private address, sshd's port there), unless
+ * only this run goes there (`withPrivateReach`) and the deploy finds public SSH open.
  * @throws OpsCrewError `PHASE_PRECONDITION` when its public address is not known.
  */
 export async function extraOwnReach(
@@ -2042,7 +2044,9 @@ export async function extraOwnReach(
     host,
     knownHosts: `${knownHostsName(host, port)} ${hostKey.type} ${hostKey.key}\n`,
   });
-  if (reach !== undefined) return at(reach.host, reach.port);
+  if (reach !== undefined && !reachedPrivately(deps.paths, run.name)) {
+    return at(reach.host, reach.port);
+  }
   const address =
     (await readServerAddresses(deps.paths)).servers?.[run.name] ??
     ownServerPublicAddress(connection, run.facts);

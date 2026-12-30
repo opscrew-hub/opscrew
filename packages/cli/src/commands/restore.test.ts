@@ -214,7 +214,7 @@ describe("opscrew restore <id>", () => {
     expect(decisions).toHaveLength(1);
     expect(decisions[0]).not.toBe("approved");
     expect(ctx.output).toContain(HASH);
-    expect(ctx.output).toContain("nothing was changed");
+    expect(ctx.output).toContain("Stopped after planning (--plan-only). Nothing was changed.");
     const typed = ["--confirm", "shop-staging", "--approve", HASH];
     expect(await run(ctx, ...base, ...typed), ctx.errors).toBe(0);
     expect(decisions[1]).toBe("approved");

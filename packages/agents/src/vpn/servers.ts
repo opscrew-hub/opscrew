@@ -25,6 +25,7 @@ import {
   type TailscalePolicyApi,
 } from "../network";
 import { refuseOnOwnSwarm } from "../own/swarm";
+import { requireNoMoveInProgress } from "../provision/guard";
 import type { NetworkServer } from "../provision/network";
 import { type HostAdapterApi, hasDeployment, serverLogin, serverRemote } from "../shared";
 import { refuseMailServer } from "../shared/mail-server";
@@ -80,6 +81,9 @@ export function refuseMailNetwork(plan: DeployPlan, command = "opscrew vpn"): vo
 /**
  * Stops before any change unless the app runs on servers that exist: a cloud server or the user's
  * own (devices join no other target's network), deployed; and for a mail server, as `command`.
+ * Nor while `opscrew retarget` moves the app: the plan then has the new side's network, while the
+ * recorded address is still the old server's, so a change would go to the wrong one and
+ * `retarget --abort` would not take it back.
  */
 export function requireServers(plan: DeployPlan, command?: string): void {
   refuseMailNetwork(plan, command);
@@ -97,6 +101,7 @@ export function requireServers(plan: DeployPlan, command?: string): void {
       },
     );
   }
+  requireNoMoveInProgress(plan, { allowCloudflareMove: true });
   if (!hasDeployment(plan)) {
     throw new OpsCrewError(
       "PHASE_PRECONDITION",
