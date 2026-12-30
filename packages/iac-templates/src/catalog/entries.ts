@@ -1230,8 +1230,10 @@ const MONGODB: ServiceSpec = {
 };
 
 /**
- * RabbitMQ's settings: an absolute memory alarm at 0.4 of the limit, since its own reading of
- * the container's limit is unreliable (research R4). The alarm blocks publishers, not the node.
+ * RabbitMQ's settings: an absolute memory alarm at 0.6 of the limit (RabbitMQ's own default share),
+ * since its own reading of the container's limit is unreliable (research R4). The alarm blocks
+ * publishers, not the node. An idle node uses about 135 MB and up to 175 MB while it starts, so at 0.4
+ * a 256 MB one never took a message (`rabbitmq-memory.docker.test.ts`).
  */
 function rabbitmqConf(plan: DeployPlan, memoryMb: number): string {
   return [
@@ -1241,7 +1243,7 @@ function rabbitmqConf(plan: DeployPlan, memoryMb: number): string {
       `RabbitMQ settings for its ${memoryMb} MB memory limit, loaded after the image's own.`,
       "The memory alarm blocks publishers well before Docker's limit would stop the node.",
     ),
-    `vm_memory_high_watermark.absolute = ${Math.floor(memoryMb * 0.4)}MB`,
+    `vm_memory_high_watermark.absolute = ${Math.floor(memoryMb * 0.6)}MB`,
     "# The default user is `app` (RABBITMQ_DEFAULT_USER), so RabbitMQ never creates `guest`; were",
     "# it there, it could log in only from inside the container.",
     "loopback_users.guest = true",

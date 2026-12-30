@@ -30,6 +30,7 @@ import { provisionedPlanSha256 } from "../shared/provisioned-plan";
 import { setupGitHub } from "./credentials";
 import { readDataKey, requireValidDataEncryptionPolicies } from "./data-encryption";
 import { type GitPlatformSetup, setupGitPlatform } from "./git-platform";
+import { requireOfferedRuntime } from "./offered-runtime";
 import {
   chooseDeployBranch,
   commitAndPropose,
@@ -156,6 +157,7 @@ export async function updateWorkflows(
     });
   const why = unsupported(plan);
   if (why !== undefined) throw refuse(why);
+  requireOfferedRuntime(plan, { command: "opscrew workflows update", flags });
   const file = planFile(plan);
   const recorded = plan.deployment.provisionedPlanSha256?.toLowerCase();
   const by = plan.deployment.provisionedBy;

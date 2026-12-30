@@ -85,12 +85,12 @@ describe("resolveRuntime: rule 2, range", () => {
   it("treats go.mod's version as a minimum inside its release line", () => {
     const go = (declared: string) =>
       version("go", facts({ go: declared }), undefined, BUILDPACKS_OFFERS.go);
-    expect(go("1.25.0")).toBe("1.25");
-    expect(go("1.25.3")).toBe("1.25");
+    expect(go("1.26.0")).toBe("1.26");
+    expect(go("1.27.3")).toBe("1.27");
     expect(go("1.26")).toBe("1.26");
-    // No offer is 1.26.9 or newer in its line: the minimum stays, so it reads as not offered.
-    expect(go("1.26.9")).toBe("1.26.9");
-    expect(offered(go("1.26.9") ?? "", BUILDPACKS_OFFERS.go)).toBe(false);
+    // No offer is 1.26.12 or newer in its line: the minimum stays, so it reads as not offered.
+    expect(go("1.26.12")).toBe("1.26.12");
+    expect(offered(go("1.26.12") ?? "", BUILDPACKS_OFFERS.go)).toBe(false);
   });
 
   it("prefers the newest version a builder offers inside the range", () => {
@@ -220,8 +220,8 @@ describe("resolveRuntime: rules 6 and 7, majors are the user's, end of life", ()
 describe("offered", () => {
   it("matches by prefix at the declared precision", () => {
     expect(offered("3.4", BUILDPACKS_OFFERS.ruby)).toBe(true);
-    expect(offered("4.0.6", BUILDPACKS_OFFERS.ruby)).toBe(true);
-    expect(offered("4.0.7", BUILDPACKS_OFFERS.ruby)).toBe(false);
+    expect(offered("4.0.10", BUILDPACKS_OFFERS.ruby)).toBe(true);
+    expect(offered("4.0.11", BUILDPACKS_OFFERS.ruby)).toBe(false);
     expect(offered("3", ["3.40.1"])).toBe(true);
     expect(offered("3.4", ["3.40.1"])).toBe(false);
   });

@@ -359,7 +359,7 @@ export function resolveRuntime(
   return { runtime: { language, version }, warnings };
 }
 
-/** True when one of `offers` is `version` at its precision (`3.4` matches `3.4.10`, `4.0.7` not `4.0.6`). */
+/** True when one of `offers` is `version` at its precision (`3.4` matches `3.4.10`, `4.0.11` not `4.0.10`). */
 export function offered(version: string, offers: readonly string[]): boolean {
   const wanted = partsOf(version);
   return (
@@ -369,4 +369,15 @@ export function offered(version: string, offers: readonly string[]): boolean {
       return parts !== undefined && covers(wanted, parts);
     })
   );
+}
+
+/**
+ * The oldest of `offers` after `version`, as precise as `version` is (`1.25` → `1.26`, `4.0.6` →
+ * `4.0.9`); the newest one when none is newer.
+ */
+export function nextOffered(version: string, offers: readonly string[]): string {
+  const wanted = partsOf(version) ?? [];
+  const sorted = offers.map((offer) => partsOf(offer) ?? []).sort(compare);
+  const next = sorted.find((offer) => compare(offer, wanted) > 0) ?? sorted.at(-1) ?? [];
+  return text(next.slice(0, wanted.length));
 }

@@ -13,7 +13,12 @@ import { privateConfigFence, type StockConfig } from "./postgres-rebuild-config"
 import { privateColdCopy, privateWorkingCopy } from "./postgres-rebuild-copy";
 import { databaseFingerprint } from "./postgres-rebuild-data";
 import { sourceFence } from "./postgres-rebuild-fence";
-import { approvedCatalog, PG17_DATA_DIR, rebuildCatalogQueries } from "./postgres-rebuild-host";
+import {
+  approvedCatalog,
+  PG17_DATA_DIR,
+  rebuildCatalogQueries,
+  sourceImage,
+} from "./postgres-rebuild-host";
 import { generationRecord } from "./postgres-rebuild-layout";
 
 /**
@@ -38,8 +43,9 @@ export function finalCopyScript(
   const paths = rebuildPaths(plan, change.service, facts.layout);
   if ((facts.layout === "private") !== Boolean(config))
     throw new Error("Unbound PostgreSQL source configuration.");
+  const stock = sourceImage(facts);
   const freeze = config
-    ? privateConfigFence(paths.source, approved, config, "retire")
+    ? privateConfigFence(paths.source, approved, config, "retire", stock)
     : sourceFence(plan.app.name, name, facts.container, approved, "retire");
   const finalFolder = postgresGenerationFolder(
     plan.app.name,
@@ -86,11 +92,12 @@ export function finalCopyScript(
           window: approved,
           config,
           freeze,
+          image: stock,
         })
       : [
-          `docker run --rm --network none --read-only --mount ${shellQuote(`type=bind,source=${old},target=/original,readonly`)} --mount "type=bind,source=$work/frozen,target=/copy" --entrypoint sh ${shellQuote(IMAGES.postgres.ref)} -ec 'test -z "$(find /original -type l -print -quit)" && cp -a /original/. /copy/'`,
+          `docker run --rm --network none --read-only --mount ${shellQuote(`type=bind,source=${old},target=/original,readonly`)} --mount "type=bind,source=$work/frozen,target=/copy" --entrypoint sh ${shellQuote(stock)} -ec 'test -z "$(find /original -type l -print -quit)" && cp -a /original/. /copy/'`,
         ]),
-    `frozen="$(docker create --network none --restart no --name ${shellQuote(`opscrew-frozen-${approved.slice(0, 20)}`)} --label ${shellQuote(`dev.opscrew.postgres-cutover=${approved}`)} --env-file ${env} --mount "${config ? `type=volume,source=${privateWorkingCopy(approved).volume}` : "type=bind,source=$work/frozen"},target=${PG17_DATA_DIR}" ${shellQuote(IMAGES.postgres.ref)})"`,
+    `frozen="$(docker create --network none --restart no --name ${shellQuote(`opscrew-frozen-${approved.slice(0, 20)}`)} --label ${shellQuote(`dev.opscrew.postgres-cutover=${approved}`)} --env-file ${env} --mount "${config ? `type=volume,source=${privateWorkingCopy(approved).volume}` : "type=bind,source=$work/frozen"},target=${PG17_DATA_DIR}" ${shellQuote(stock)})"`,
     'printf "%s\\n" "$frozen" > "$work/source-container"',
     'ready() { tries=0; until docker exec "$1" pg_isready -q -h 127.0.0.1 -U app -d app; do tries=$((tries + 1)); test "$tries" -lt 120 || return 1; sleep 1; done; }',
     'docker start "$frozen" > /dev/null; ready "$frozen"',

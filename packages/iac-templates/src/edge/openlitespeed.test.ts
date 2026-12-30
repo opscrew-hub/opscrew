@@ -107,7 +107,7 @@ describe("the OpenLiteSpeed edge's Compose project", () => {
   it("runs the pinned image under Docker's init with OpsCrew's loop, on 80 and 443", () => {
     expect(service.image).toBe(IMAGES.openlitespeed.ref);
     expect(IMAGES.openlitespeed.ref).toMatch(
-      /^litespeedtech\/openlitespeed:1\.9\.4-lsphp84@sha256:84b5a648789f0c4ba1da9ffe3cb3ba79ae30a9c5c95f1e6a7f9302f8b273f2f8$/,
+      /^litespeedtech\/openlitespeed:1\.9\.6-lsphp84@sha256:ed1f56d316dc77ee6598adbd50cdf6b3c5cccb2cde009591a5a8890e703f1ab7$/,
     );
     expect(service.init).toBe(true);
     expect(service.user).toBeUndefined();

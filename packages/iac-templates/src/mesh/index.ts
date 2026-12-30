@@ -5,9 +5,10 @@
  */
 import type { DeployPlan, MeshConfig } from "@opscrew/plan-schema";
 import { serviceSpec } from "../catalog";
+import { IMAGES } from "../pins";
 
-/** Pinned Headscale stable release (BSD-3-Clause, released 2026-11-26). */
-export const HEADSCALE_PINNED_VERSION = "v0.29.8";
+/** Pinned Headscale stable release (BSD-3-Clause), the tag of `IMAGES.headscale`. */
+export const HEADSCALE_PINNED_VERSION = IMAGES.headscale.ref.split(/[:@]/)[1] as string;
 
 /** Official Headscale container image pinned to {@link HEADSCALE_PINNED_VERSION}. */
 export const HEADSCALE_IMAGE = `ghcr.io/juanfont/headscale:${HEADSCALE_PINNED_VERSION}`;
@@ -611,7 +612,7 @@ function simpleLineDiff(before: string, after: string): string[] {
 export interface HeadscaleRenderOptions {
   /** Public HTTPS URL of the Headscale coordination server (e.g. `https://hs.example.com`). */
   serverUrl: string;
-  /** Pinned Headscale release version (default `v0.29.8`). */
+  /** Pinned Headscale release version (default {@link HEADSCALE_PINNED_VERSION}). */
   version?: string;
   /** Base MagicDNS domain inside the tailnet (default `mesh.internal`). */
   baseDomain?: string;
@@ -658,7 +659,7 @@ export function renderHeadscaleConfig(options: HeadscaleRenderOptions): string {
 
 /**
  * Renders a hardened Docker Compose file for self-hosted Headscale pinned to `options.version`
- * (default `v0.29.8`, BSD-3-Clause), binding only to `127.0.0.1:8080` behind a TLS reverse proxy.
+ * (default {@link HEADSCALE_PINNED_VERSION}, BSD-3-Clause), binding only to `127.0.0.1:8080` behind a TLS reverse proxy.
  */
 export function renderHeadscaleCompose(options: { version?: string } = {}): string {
   const version = options.version ?? HEADSCALE_PINNED_VERSION;

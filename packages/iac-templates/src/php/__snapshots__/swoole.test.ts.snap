@@ -178,11 +178,11 @@ exports[`renderPhpSwooleImage > renders a Laravel app's image on Swoole > Docker
 # Swoole compiled from its PECL tarball, checked by SHA-256, with its pinned configure flags.
 # Only the extension and the list of the shared libraries it links go on: no compiler does.
 FROM <pin:IMAGES.php84CliAlpine> AS opscrew-swoole
-ADD --checksum=sha256:<pin:PECL_EXTENSIONS.swoole.sha256> https://pecl.php.net/get/swoole-6.3.1.tgz /tmp/opscrew-pecl/swoole.tgz
+ADD --checksum=sha256:<pin:PECL_EXTENSIONS.swoole.sha256> https://pecl.php.net/get/swoole-6.3.3.tgz /tmp/opscrew-pecl/swoole.tgz
 RUN apk add --no-cache $PHPIZE_DEPS linux-headers curl-dev openssl-dev zlib-dev pax-utils \\
     && mkdir /tmp/opscrew-pecl/swoole \\
     && tar -xzf /tmp/opscrew-pecl/swoole.tgz -C /tmp/opscrew-pecl/swoole \\
-    && cd /tmp/opscrew-pecl/swoole/swoole-6.3.1 \\
+    && cd /tmp/opscrew-pecl/swoole/swoole-6.3.3 \\
     && phpize \\
     && ./configure --enable-swoole-curl \\
     && make -j"$(nproc)" \\

@@ -9,6 +9,7 @@ import type { ApprovalRequest, RemoteExec } from "@opscrew/contracts";
 import { findExecutable, sha256Hex } from "@opscrew/core";
 import { fakeSecret } from "@opscrew/core/testing";
 import {
+  EARLIER_POSTGRES_PINS,
   IMAGES,
   type RenderedFile,
   runtimeDir,
@@ -46,6 +47,8 @@ import { runProvision } from "./run";
 import type { ProvisionServices } from "./types";
 
 const MIB = 1024 * 1024;
+/** What `postgres:17-alpine` was in a release before this one. */
+const EARLIER = EARLIER_POSTGRES_PINS[0] ?? "";
 const CONTAINER = "a".repeat(64);
 const IMAGE_ID = `sha256:${"b".repeat(64)}`;
 
@@ -348,6 +351,14 @@ describe("the PostgreSQL rebuild's plan (T4508)", () => {
     expect(rehearsalFailure("", true)).toContain("timed out");
   });
 
+  it("takes a database an earlier release set up, naming the digest it runs", async () => {
+    const plan = makePlan();
+    const old = await planFor(plan, { digest: [`postgres@${pinDigest(EARLIER)}`] });
+    expect(old.lines.join("\n")).toContain(`of postgres:17-alpine (${pinDigest(EARLIER)}, amd64)`);
+    expect(old.lines.join("\n")).not.toContain(pinDigest(IMAGES.postgres.ref));
+    expect(old.hash).not.toBe((await planFor(plan)).hash);
+  });
+
   it("binds a root-owned data parent's rehearsal to a private app and service namespace", async () => {
     const plan = makePlan();
     const legacy = await planFor(plan);
@@ -420,7 +431,10 @@ describe("the PostgreSQL rebuild's plan (T4508)", () => {
   it.each([
     [{ containers: "0" }, /0 containers of db run/],
     [{ containers: "2" }, /2 containers of db run/],
-    [{ digest: [`postgres@sha256:${"e".repeat(64)}`] }, /doesn't run OpsCrew's pinned/],
+    [
+      { digest: [`postgres@sha256:${"e".repeat(64)}`] },
+      /doesn't run the .* image this or an earlier release/,
+    ],
     [{ mount: [`volume db_data ${PG17_DATA_DIR}`] }, /isn't the folder .* bind-mounted/],
     [{ mount: [`bind /srv/data/other/db ${PG17_DATA_DIR}`] }, /isn't the folder/],
     [{ dataVersion: "16" }, /not 17/],
@@ -664,9 +678,19 @@ describe.skipIf(!findExecutable("git"))("runProvision with a PostgreSQL rebuild 
     };
   }
 
-  it.each(["reconcile", "changed helper", "cancel", "concurrent rotation", "private"])(
+  it.each([
+    "reconcile",
+    "changed helper",
+    "cancel",
+    "concurrent rotation",
+    "private",
+    "cancel earlier image",
+    "private earlier image",
+  ])(
     "stages an actual Git release and resumes from the server checkpoint (%s)",
-    async (mode) => {
+    async (name) => {
+      const mode = name.replace(" earlier image", "");
+      const image = name === mode ? IMAGES.postgres.ref : EARLIER;
       const plan = makePlan();
       const checksum = "b".repeat(64),
         appId = "c".repeat(64);
@@ -676,7 +700,7 @@ describe.skipIf(!findExecutable("git"))("runProvision with a PostgreSQL rebuild 
         name: plan.app.name,
         services: {
           db: {
-            image: IMAGES.postgres.ref,
+            image,
             volumes: [`/srv/data/${plan.app.name}/db:${PG17_DATA_DIR}`],
           },
           app: { image: "example/app" },
@@ -719,6 +743,7 @@ describe.skipIf(!findExecutable("git"))("runProvision with a PostgreSQL rebuild 
             return checksum;
           if (cmd.startsWith("sha256sum ")) return sha256Hex(source);
           return lookOutput(plan, {
+            digest: [`postgres@${pinDigest(image)}`],
             candidate: "present",
             dump: "present",
             ...(mode === "private" ? { layout: "private", privateParent: "1:2:1000:750" } : {}),
@@ -877,6 +902,10 @@ describe.skipIf(!findExecutable("git"))("runProvision with a PostgreSQL rebuild 
         expect(resume.postgresRebuildPlanHash).not.toBe(preview.postgresRebuildPlanHash);
         expect(followingPlans(resume)).toEqual([others]);
         await cancel(false);
+        // The guards look for the image the original runs.
+        const guards = s.shell.commands.filter((cmd) => cmd.includes(`{{.Config.Image}}' "$id"`));
+        expect(guards.length).toBeGreaterThan(0);
+        for (const guard of guards) expect(guard).toContain(pinDigest(image));
         expect(
           await github.getRepoVariable("acme", "shop", "OPSCREW_DEPLOY_PAUSED"),
         ).toBeUndefined();
@@ -892,6 +921,12 @@ describe.skipIf(!findExecutable("git"))("runProvision with a PostgreSQL rebuild 
       activation = go.postgresRebuildPlanHash ?? "";
       expect(activation).not.toBe(stage.postgresRebuildPlanHash);
       await expect(runProvision(s.deps, { services })).rejects.toThrow("terminal state");
+      // The copy, the fence and the recovery run and expect the source's own image only.
+      const cutover = s.shell.commands.find((cmd) => cmd.includes("advance forward")) ?? "";
+      expect(cutover).toContain(image);
+      for (const ref of [IMAGES.postgres.ref, EARLIER]) {
+        if (ref !== image) expect(cutover).not.toContain(pinDigest(ref));
+      }
       await rm(join(s.deps.paths.projectHomeDir, "pending_postgres_rebuild.json"));
       if (mode === "changed helper") {
         await writeFile(join(root, helper), "different helper bytes\n");

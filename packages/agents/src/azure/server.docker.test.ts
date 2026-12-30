@@ -20,7 +20,7 @@ const TMP = process.env.OPSCREW_TEST_TMP ?? os.tmpdir();
 const IMAGE = "opscrew-azure-server-test:1";
 const CRASHES = "opscrew-azure-server-test:crashes";
 const BUSYBOX =
-  "busybox:1.38.0@sha256:a46257e06c82ad85242d0d38077d0a52d9896389ca60a1a59d3463db586e5fa4";
+  "busybox:1.38.0@sha256:850f8d5ddea5167d5818f023fbbf809d9dcffc9d3c844e597e26b27b401ab7d5";
 /** What a shell, YAML and Docker Compose would each change, if they read it. */
 const VALUE = `p$HOME\${X}$$"'\\ #: é\nsecond line`;
 

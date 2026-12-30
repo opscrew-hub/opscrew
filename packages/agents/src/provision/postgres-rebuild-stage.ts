@@ -16,7 +16,7 @@ import { setupGitHub } from "./credentials";
 import { type PostgresRebuild, type RebuildInput, rebuildPlan } from "./postgres-rebuild";
 import { activatePostgres } from "./postgres-rebuild-activate";
 import { hostCheckpoint, saveCheckpoint } from "./postgres-rebuild-checkpoint";
-import { RebuildFactsSchema } from "./postgres-rebuild-host";
+import { RebuildFactsSchema, sourceImage } from "./postgres-rebuild-host";
 import { generationRecord } from "./postgres-rebuild-layout";
 import { postgresRelease } from "./postgres-rebuild-release";
 import { Window } from "./postgres-rebuild-window";
@@ -166,6 +166,7 @@ export async function stagePostgres(
       changed: workflow.files.map((f) => f.path),
     },
     generation,
+    sourceImage(input.facts),
   );
   const pending: PendingPostgresRelease = {
     app: plan.app.name,

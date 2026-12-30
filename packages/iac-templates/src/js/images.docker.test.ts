@@ -103,14 +103,14 @@ const BUN: Omit<Case, "app"> = {
   runtime: "bun",
   fixture: "bun",
   facts: { packageManager: "bun", frameworks: [], build: {} },
-  whoami: { bun: "1.4.4", nodeEnv: "production", uid: 10001 },
+  whoami: { bun: "1.4.5", nodeEnv: "production", uid: 10001 },
   evaluate: (script) => ["bun", "-e", script],
 };
 
 const DENO: Omit<Case, "app" | "fixture"> = {
   runtime: "deno",
   facts: { packageManager: "none", frameworks: [], build: {} },
-  whoami: { deno: "2.9.9" },
+  whoami: { deno: "2.9.10" },
   evaluate: (script) => ["deno", "eval", script],
 };
 

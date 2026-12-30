@@ -36,6 +36,7 @@ export {
   sqlDatabases,
   workerVariables,
 } from "./catalog";
+export { EARLIER_POSTGRES_PINS } from "./catalog/earlier-pins";
 export { POOLER_MEMORY_MB, POOLER_PORT } from "./catalog/pooler";
 export * from "./catalog/postgres-extensions";
 export * from "./catalog/postgres-logins";
