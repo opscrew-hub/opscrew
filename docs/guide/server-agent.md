@@ -65,7 +65,9 @@ grace period longer than 3610 seconds, the longest a plan can give.
 A container that keeps failing is reported at most once a minute, and the agent sends at most 30
 such reports an hour. When it held some back, it sends the newest of them once the minute is over,
 with the number of the others. So the dashboard also learns of the last failure of a container that
-then stays down. What fails while the agent isn't connected isn't reported.
+then stays down. A failure isn't reported when it happens while the agent isn't connected. A report
+is lost, with the number it carries, when the connection breaks as it is sent or when the agent
+restarts before sending it. Otherwise the numbers add up to every failure.
 
 ### With autoscaling
 

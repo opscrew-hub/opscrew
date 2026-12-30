@@ -160,7 +160,7 @@ their hash (constitution I); only reading needs to be fast.
 |---|---|---|
 | `deploy_telemetry` | `deploy` (the `deploy` messages' id), `outcome` (`done` \| `failed`), `at` (RFC 3339, the end's line), `steps`: `[{name, state (done \| failed \| skipped), durationMs}]` (`upload`, `release`, `start`, `switch`, in order; `skipped` for a step with no line), `service?`, `exitCode?`, `oomKilled`, `outputBytes` (0 to 262144; 0 when `done`) | after the `deploy` line that ends a deploy (`switch done`, or any step `failed`), with no request; sent again with the newest deploy's lines on a new connection |
 | `deploy_output` | `deploy`, `part` (from 1), `parts`, `text` (at most 32 KiB, so 8 parts at most; masked) | after `deploy_telemetry`, when `outputBytes` is above 0: the tail of the failed deploy's output, in order |
-| `container_event` | `service`, `kind` (`restart` \| `oom`), `at`, `exitCode?`, `restarts`, `image`, `startedAt?`, `stderrTail` (the last stderr lines, masked, at most 16 KiB), `suppressed` (events of that service held back since the last one sent) | one of the offered services' containers stopped by itself, outside a deploy, within the rate limit |
+| `container_event` | `service`, `kind` (`restart` \| `oom`), `at`, `exitCode?`, `restarts`, `image`, `startedAt?`, `stderrTail` (the last stderr lines, masked, at most 16 KiB), `suppressed` (events of that service held back beside this one, since the last one sent) | one of the offered services' containers stopped by itself, outside a deploy, within the rate limit |
 
 **How the fields are filled:**
 
@@ -205,8 +205,10 @@ their hash (constitution I); only reading needs to be fast.
   - **Its fields** are the death's own: `at`, the exit code and stderr's last lines are from then, not
     from when it's sent.
   - **It counts** toward both limits. Past the hour's 30, it waits until one of them is an hour old.
-  - **Between connections** it's kept in the agent's memory, and goes out on the next one. A
-    restarted agent has lost it.
+  - **Between connections** it's kept in the agent's memory, and goes out on the next one.
+  - **What is lost:** an event already handed to a connection that then breaks, with the count it
+    carries; what the agent held when it restarted; and a death while no connection is open, which
+    the agent doesn't see. Nothing acknowledges an event. Otherwise the sum is exact.
 - **`network` in each entry of `status`'s `services`,** optional: `{rxBytes, txBytes}`, what the
   container received and sent since it started, over all its interfaces.
   - It comes from the same Docker figures as the memory, so the proxy allows nothing new. No
