@@ -7,6 +7,7 @@ import type { ManagedCloudAppServices, ManagedCloudProviderDefinition } from "@o
 import { serviceSpec, serviceUrlKind } from "@opscrew/iac-templates";
 import {
   type DeployPlan,
+  MONGODB_REPLICA_SET,
   type PlanService,
   PlanServiceSchema,
   type ProjectFacts,
@@ -225,9 +226,12 @@ export function databaseTlsQuery(
     // disk, which ECS Fargate / remote app containers cannot mount directly; matching RDS's
     // `sslmode=no-verify` / `rejectUnauthorized: false` convention, traffic is encrypted in transit
     // inside the private VPC security group with `tls=true&tlsAllowInvalidCertificates=true`.
+    //
+    // It is a replica set of one member, which knows itself by a name of its own: the app's driver
+    // is told not to look for the members' addresses.
     return kind === "mongodb-atlas"
       ? "?authSource=admin&tls=true"
-      : "?authSource=admin&tls=true&tlsAllowInvalidCertificates=true";
+      : `?authSource=admin&replicaSet=${MONGODB_REPLICA_SET}&directConnection=true&tls=true&tlsAllowInvalidCertificates=true`;
   }
   const drivers = databaseDrivers(engine, facts);
   const uses = (name: string) => drivers.includes(name);

@@ -39,7 +39,12 @@ import {
   ec2DbPlacementFor,
   ec2DbSpec,
 } from "../ec2-db";
-import { MONGO_KERNEL_CHECK_SH, mongoReadyCheck } from "../ec2-mongo";
+import {
+  MONGO_KERNEL_CHECK_SH,
+  MONGO_RUN_OPTIONS,
+  MONGO_SERVER_OPTIONS,
+  mongoReadyCheck,
+} from "../ec2-mongo";
 import { hclString, type RenderAwsHclContext } from "./index";
 
 /** Escapes bash `${...}` and `%{...}` sequences for an HCL template heredoc. */
@@ -201,6 +206,8 @@ export function renderEc2DbContainerStartScript(input: {
           `  chmod 600 "${mountPath}/tls/server.pem" "${mountPath}/tls/admin.pem"`,
           `  chmod 644 "${mountPath}/tls/ca.crt"`,
           "fi",
+          `if [ ! -s "${mountPath}/tls/keyfile" ]; then (umask 077 && openssl rand -base64 756 > "${mountPath}/tls/keyfile"); fi`,
+          `chmod 400 "${mountPath}/tls/keyfile"`,
           `cat > "${mountPath}/init/01-local-admin.js" <<'EOJS'`,
           'db.getSiblingDB("$external").runCommand({',
           '  createUser: "CN=opscrew-local-admin",',
@@ -213,6 +220,7 @@ export function renderEc2DbContainerStartScript(input: {
           `if ! docker inspect "${containerName}" >/dev/null 2>&1; then`,
           `  docker run -d --name "${containerName}" --restart unless-stopped \\`,
           `    -p "${portBind}" \\`,
+          `    ${MONGO_RUN_OPTIONS} \\`,
           `    -e "MONGO_INITDB_DATABASE=${AWS_DATABASE_NAME}" \\`,
           `    -v "${mountPath}/data/db:/data/db" \\`,
           `    -v "${mountPath}/tls:/etc/opscrew-tls:ro" \\`,
@@ -221,7 +229,8 @@ export function renderEc2DbContainerStartScript(input: {
           `    --auth --bind_ip_all --tlsMode ${input.requireTls ? "requireTLS" : "preferTLS"} \\`,
           "    --tlsCertificateKeyFile /etc/opscrew-tls/server.pem \\",
           "    --tlsCAFile /etc/opscrew-tls/ca.crt \\",
-          "    --tlsAllowConnectionsWithoutCertificates",
+          "    --tlsAllowConnectionsWithoutCertificates \\",
+          `    ${MONGO_SERVER_OPTIONS}`,
           "fi",
           "READY=0",
           "for _i in $(seq 1 90); do",

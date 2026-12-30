@@ -599,9 +599,11 @@ describe.skipIf(!DOCKER_TESTS || process.platform !== "linux")(
     const passwords = [1, 2, 3].map((one) => ["Mongo'Pass", String(one), suffix].join("$"));
     let root = "";
     let copyRoot = "";
+    let port = 0;
 
     beforeAll(async () => {
       const base = process.env.OPSCREW_TEST_TMP || os.tmpdir();
+      port = await freePort();
       root = await mkdtemp(path.join(base, "opscrew-mongo-live-"));
       copyRoot = await mkdtemp(path.join(base, "opscrew-mongo-copy-"));
       const start = `set -euo pipefail\n${renderEc2DbContainerStartScript({
@@ -609,7 +611,7 @@ describe.skipIf(!DOCKER_TESTS || process.platform !== "linux")(
         requireTls: true,
         mountPath: root,
         containerName: live,
-        hostPort: await freePort(),
+        hostPort: port,
         bindHost: "127.0.0.1",
       })}`;
       await asRoot(start).catch(async (error: unknown) => {
@@ -659,6 +661,34 @@ describe.skipIf(!DOCKER_TESTS || process.platform !== "linux")(
       );
     const app = (password: string, code: string) =>
       shell([...TLS, "-u", "opscrew", "-p", password, "--authenticationDatabase", "admin"], code);
+
+    /**
+     * The app, as it connects from another machine with the address that OpsCrew gives it
+     * (`databaseTlsQuery` in `packages/agents/src/shared/managed-services.ts`): to the published
+     * port, from a container that knows no `opscrew-db`.
+     */
+    const OPTIONS =
+      "authSource=admin&replicaSet=rs0&directConnection=true&tls=true&tlsAllowInvalidCertificates=true";
+    const outside = async (password: string, code: string) =>
+      (
+        await dockerCmd([
+          ...["run", "--rm", "--network", "host", "--entrypoint", "mongosh"],
+          EC2_DB_SPECS["ec2-ebs-mongodb"].image,
+          `mongodb://opscrew:${encodeURIComponent(password)}@127.0.0.1:${port}/app?${OPTIONS}`,
+          ...["--quiet", "--eval", code],
+        ])
+      ).stdout.trim();
+    /** A transaction that is taken back and one that stays: `held` is how many documents that leaves. */
+    const transaction = `const session = db.getMongo().startSession();
+      const held = session.getDatabase("app").held;
+      session.startTransaction(); held.insertOne({ of: "aborted" }); session.abortTransaction();
+      session.withTransaction(() => { held.insertOne({ of: "a" }); held.insertOne({ of: "b" }); });
+      print(db.held.countDocuments({}) + " " + db.held.countDocuments({ of: "aborted" }));`;
+    const set = () =>
+      admin(
+        "const at = rs.status(); print(JSON.stringify([at.set, at.members.map((one) => [one.name, one.stateStr])]));",
+      );
+    const ALONE = '["rs0",[["opscrew-db:27017","PRIMARY"]]]';
 
     const setPassword = async (password: string) => {
       const file = path.join(root, ".pw-feed");
@@ -765,6 +795,11 @@ describe.skipIf(!DOCKER_TESTS || process.platform !== "linux")(
       }
     }, 120_000);
 
+    it("B-4: takes the app's transactions from its first start", async () => {
+      expect(await set()).toBe(ALONE);
+      expect(await outside(passwords[0] ?? "", transaction)).toBe("2 0");
+    }, 120_000);
+
     it("changes the password without a restart and keeps it over one", async () => {
       const started = () => dockerCmd(["inspect", "-f", "{{.State.StartedAt}}", live]);
       const before = (await started()).stdout;
@@ -778,6 +813,11 @@ describe.skipIf(!DOCKER_TESTS || process.platform !== "linux")(
       // The first program after a restart waits for the database by itself.
       await setPassword(passwords[1] ?? "");
       expect(await app(passwords[1] ?? "", "print(db.items.countDocuments({}));")).toBe("3");
+
+      // B-4: the server still knows itself as the set's member, and the new password opens the same.
+      expect(await set()).toBe(ALONE);
+      expect(await outside(passwords[1] ?? "", transaction)).toBe("4 0");
+      await app(passwords[1] ?? "", "db.held.drop();");
     }, 180_000);
 
     it("restores a snapshot whole, and keeps the app out until all of it is back", async () => {
@@ -791,7 +831,10 @@ describe.skipIf(!DOCKER_TESTS || process.platform !== "linux")(
          db.figures.insertMany([{ at: new Date(), v: 1 }, { at: new Date(), v: 2 }]);
          db.createView("names", "items", [{ $project: { name: 1 } }]);`,
       );
-      await dockerCmd(["stop", live]);
+      // A disk snapshot is what a power cut leaves: the newest write is only in the log by then.
+      await admin("db.adminCommand({ fsync: 1 });");
+      await app(pw, 'db.items.insertOne({ name: "newest" }, { writeConcern: { w: 1, j: true } });');
+      await dockerCmd(["kill", "--signal", "KILL", live]);
       await asRoot(`cp -a '${root}/data' '${copyRoot}/data'`);
       await dockerCmd(["start", live]);
       await setPassword(pw);
@@ -858,7 +901,11 @@ describe.skipIf(!DOCKER_TESTS || process.platform !== "linux")(
           'print(JSON.stringify([db.items.countDocuments({}), db.figures.countDocuments({}), db.names.countDocuments({}), db.getCollectionNames().includes("later")]));',
         ),
       );
-      expect(has).toEqual([3, 2, 3, false]);
+      expect(has).toEqual([4, 2, 4, false]);
+      // B-4: what came back takes transactions as before.
+      expect(await set()).toBe(ALONE);
+      expect(await outside(passwords[2] ?? "", transaction)).toBe("2 0");
+      await app(passwords[2] ?? "", "db.held.drop();");
 
       // The same run again only ends itself, also when the copy is gone; another one waits for it.
       await dockerCmd(["rm", "-f", "-v", copy]);
@@ -867,7 +914,7 @@ describe.skipIf(!DOCKER_TESTS || process.platform !== "linux")(
       expect((await failed(data("copy", "restore-2", { copyId }))).stdout).toContain(
         "reason=other-run",
       );
-      expect(await app(passwords[2] ?? "", "print(db.items.countDocuments({}));")).toBe("4");
+      expect(await app(passwords[2] ?? "", "print(db.items.countDocuments({}));")).toBe("5");
       await data("finish", "restore-1");
       expect(await now()).toContain("run=- at=- app=in back=yes free=yes");
       expect(

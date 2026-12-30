@@ -245,6 +245,7 @@ export {
   MONGODB_REFUSED_KERNELS_TEXT,
   mongodbRefusesKernel,
 } from "./mongodb-kernel";
+export { MONGODB_REPLICA_SET, mongodbInitiate } from "./mongodb-replica-set";
 export { isOutsideMember, monitoringOf, monitoringServerName } from "./monitoring";
 export {
   ENABLED_PHP_RUNTIMES,

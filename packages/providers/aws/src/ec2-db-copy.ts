@@ -49,6 +49,7 @@ import {
   parseEc2DbInstanceId,
 } from "./ec2-db";
 import {
+  MONGO_COPY_OPTIONS,
   MONGO_KERNEL_CHECK_SH,
   mongoDataTaskScript,
   mongoPasswordCommand,
@@ -912,7 +913,7 @@ export function buildEc2DbCopyStartScript(input: {
       `docker run -d --name ${shellSingleQuote(input.containerName)} --network none --memory ${memoryMb}m ${labelFlags} \\`,
       `  -v ${shellSingleQuote(`${input.mountDir}/data/db:/data/db`)} \\`,
       // The copy shows what the snapshot holds: documents past their time stay in it.
-      `  ${shellSingleQuote(spec.image)} --noauth --setParameter ttlMonitorEnabled=false`,
+      `  ${shellSingleQuote(spec.image)} ${MONGO_COPY_OPTIONS}`,
       "READY=0",
       "for _i in $(seq 1 60); do",
       `  if [ "$(docker exec ${shellSingleQuote(input.containerName)} mongosh --quiet --eval 'db.runCommand({ ping: 1 }).ok' 2>/dev/null | tr -d '[:space:]')" = "1" ]; then READY=1; break; fi`,

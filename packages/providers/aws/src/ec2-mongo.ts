@@ -5,11 +5,18 @@
  * There is no root password anywhere. The container's first start makes one administrator,
  * `CN=opscrew-local-admin`, who signs in with a client certificate that only the database machine
  * has; that also closes MongoDB's localhost exception. All programs here sign in as that one.
+ *
+ * The server is a replica set of one member, as on a server of the user's own, because transactions
+ * need one. The member goes by a name that only its own container knows, so neither a restart nor a
+ * new machine with another address makes it a stranger to its own set; clients therefore connect
+ * with `directConnection=true` instead of asking the set for addresses.
  */
 import {
   kernelNumber,
   MONGODB_REFUSED_KERNELS,
   MONGODB_REFUSED_KERNELS_TEXT,
+  MONGODB_REPLICA_SET,
+  mongodbInitiate,
 } from "@opscrew/plan-schema";
 import { AwsProviderError } from "./connector";
 import { ALONE, DATA_TASK_MARK, quoted } from "./ec2-data-job";
@@ -20,6 +27,17 @@ const rolesJs = (database: string) =>
   `[{ role: "readWrite", db: "${database}" }, { role: "dbAdmin", db: "${database}" }]`;
 
 const CERTIFICATES = "/etc/opscrew-tls";
+const MEMBER = "opscrew-db";
+/** What `docker run` gets for it, and what its `mongod` gets. */
+export const MONGO_RUN_OPTIONS = `--hostname ${MEMBER}`;
+export const MONGO_SERVER_OPTIONS = `--replSet ${MONGODB_REPLICA_SET} --keyFile ${CERTIFICATES}/keyfile`;
+/**
+ * A restored disk's server, alone: it reads the disk as the set's member left it. A member's last
+ * writes are only in its oplog until the next checkpoint, up to a minute later, and a server that
+ * starts without its set skips them unless it is told to read them; it takes no writes then.
+ */
+export const MONGO_COPY_OPTIONS =
+  "--noauth --setParameter ttlMonitorEnabled=false --setParameter recoverFromOplogAsStandalone=true";
 const X509 = "--authenticationDatabase '$external' --authenticationMechanism MONGODB-X509";
 /** How mongosh signs in as the administrator, and how MongoDB's tools do, which have older names. */
 const SHELL_LOGIN = `--tls --tlsCAFile ${CERTIFICATES}/ca.crt --tlsCertificateKeyFile ${CERTIFICATES}/admin.pem --tlsAllowInvalidHostnames ${X509}`;
@@ -48,11 +66,18 @@ export const MONGO_KERNEL_CHECK_SH = [
 ].join("\n");
 
 /**
- * Whether the container's MongoDB is up for good: the administrator signs in, and signing in is
- * asked for. The entrypoint's own first server answers too, but asks nobody to sign in.
+ * Whether the container's MongoDB is up for good and takes writes: the administrator signs in, and
+ * signing in is asked for. The entrypoint's own first server answers too, but asks nobody to sign
+ * in. Starts the replica set if there is none yet, so asking again ends a start that was cut.
  */
 export const mongoReadyCheck = (container: string) =>
-  `docker exec ${container} mongosh --quiet ${SHELL_LOGIN} --eval 'quit(db.adminCommand({ getCmdLineOpts: 1 }).parsed.security?.authorization === "enabled" ? 0 : 1)' >/dev/null 2>&1`;
+  [
+    `docker exec ${container} mongosh --quiet ${SHELL_LOGIN} --eval '`,
+    'const up = db.adminCommand({ getCmdLineOpts: 1 }).parsed.security?.authorization === "enabled";',
+    `if (up && db.hello().isreplicaset) ${mongodbInitiate(`${MEMBER}:27017`)};`,
+    "quit(up && db.hello().isWritablePrimary ? 0 : 1);",
+    "' >/dev/null 2>&1",
+  ].join("\n");
 
 /**
  * Makes the app's login with the password in `NEW_PW`, or gives it that password. Its rights are

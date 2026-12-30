@@ -285,6 +285,12 @@ npx opscrew design --option aws-balanced --set database.service=mongodb-atlas-aw
   Because ECS Fargate tasks do not mount the DB host's self-signed `ca.crt`, `ec2-ebs-mongodb`
   connects with `tls=true&tlsAllowInvalidCertificates=true` inside the private VPC security group
   (matching RDS's `sslmode=no-verify`); MongoDB Atlas uses public-CA TLS (`tls=true`).
+- **Transactions on `ec2-ebs-mongodb`:** MongoDB runs as a replica set of one member (`rs0`), which
+  [Prisma](https://www.prisma.io/) and multi-document transactions need, also after a restart and a
+  restore. The address OpsCrew writes to your app's settings has `replicaSet=rs0&directConnection=true`:
+  the member goes by a name that only the database machine knows, so the driver uses the address it is
+  given instead of asking for another. Keep both options if you build the address yourself. A driver too
+  old to know `directConnection` (from before about 2020) can't connect.
 - **Atlas's disk and tiers:** each tier takes a largest disk: `M10` 128 GB, `M20` 255 GB, `M30` 512 GB,
   `M40` 1 TB, and `M50` and larger 4 TB
   ([Atlas on AWS](https://www.mongodb.com/docs/atlas/reference/amazon-aws/), read 2026-12-30). `design`

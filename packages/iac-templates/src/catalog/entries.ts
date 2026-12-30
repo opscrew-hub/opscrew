@@ -13,6 +13,8 @@ import {
   APP_SERVER,
   type DeployPlan,
   DeviceNameSchema,
+  MONGODB_REPLICA_SET,
+  mongodbInitiate,
   type PlanService,
   type PostgresExtension,
   poolerName,
@@ -1096,8 +1098,7 @@ const MARIADB: ServiceSpec = {
   },
 };
 
-/** MongoDB's replica set: one member, named after the service (clients connect to that name). */
-const REPLICA_SET = "rs0";
+/** A replica set with a password needs one. Its member is the service, whose name clients connect to. */
 const KEY_FILE = "/data/configdb/keyfile";
 
 /** WiredTiger's cache: about half the limit, at least 0.25 GB (it may ignore container limits). */
@@ -1118,7 +1119,7 @@ function replicaSet(ctx: ServiceContext): boolean {
 function mongoCommand(ctx: ServiceContext): string[] {
   const cache = ["--wiredTigerCacheSizeGB", String(mongoCacheGb(ctx.service.memoryMb))];
   const mongod = replicaSet(ctx)
-    ? ["mongod", "--replSet", REPLICA_SET, "--keyFile", KEY_FILE, ...cache]
+    ? ["mongod", "--replSet", MONGODB_REPLICA_SET, "--keyFile", KEY_FILE, ...cache]
     : ["mongod", ...cache];
   return [
     "bash",
@@ -1167,7 +1168,7 @@ function mongoInit(ctx: ServiceContext): ServiceInitStep[] {
       ...(host === undefined ? {} : { ready: ["mongosh", "--host", host, ...ping] }),
       check: mongosh("rs.status().ok", host),
       run: mongosh(
-        `rs.initiate({ _id: "${REPLICA_SET}", members: [{ _id: 0, host: "${member}" }] }); for (let i = 0; i < 60 && !db.hello().isWritablePrimary; i++) sleep(500)`,
+        `${mongodbInitiate(member)}; for (let i = 0; i < 60 && !db.hello().isWritablePrimary; i++) sleep(500)`,
         host,
       ),
     },
@@ -1204,7 +1205,7 @@ const MONGODB: ServiceSpec = {
   secrets: [PASSWORD],
   address: (ctx) => {
     const query = replicaSet(ctx)
-      ? `?authSource=admin&replicaSet=${REPLICA_SET}`
+      ? `?authSource=admin&replicaSet=${MONGODB_REPLICA_SET}`
       : "?authSource=admin";
     return loginUrl(ctx, "mongodb", 27017, `/app${query}`);
   },

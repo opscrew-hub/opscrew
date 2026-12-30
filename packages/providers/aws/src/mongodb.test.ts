@@ -57,7 +57,11 @@ import {
 import { createFakeAtlas, type FakeAtlasOptions } from "./atlas.fakes";
 import { createAwsConnector } from "./connector";
 import { designAwsTarget } from "./design";
-import { buildEc2DbDataTaskScript, buildEc2DbPasswordScript } from "./ec2-db-copy";
+import {
+  buildEc2DbCopyStartScript,
+  buildEc2DbDataTaskScript,
+  buildEc2DbPasswordScript,
+} from "./ec2-db-copy";
 import { MONGO_KERNEL_CHECK_SH } from "./ec2-mongo";
 import { renderAwsHcl } from "./hcl";
 import { renderEc2DbUserData } from "./hcl/ec2-db";
@@ -772,6 +776,10 @@ describe("114 Wave 4 — MongoDB HCL rendering, byte-identity & zero secrets (T1
     for (const folder of ["data", "tls"]) {
       expect(dbTf).toMatch(new RegExp(`chown -R 999:999 "[^"]+/${folder}"\\n`));
     }
+    // B-4: transactions need a replica set, whose one member proves itself with a file of its own.
+    expect(dbTf).toContain("--hostname opscrew-db");
+    expect(dbTf).toContain("--replSet rs0 --keyFile /etc/opscrew-tls/keyfile");
+    expect(dbTf).toMatch(/chmod 400 "[^"]+\/tls\/keyfile"\n.*chown -R 999:999 "[^"]+\/tls"\n/s);
     // EC2 takes 16 KiB of user data, before base64.
     const userData = renderEc2DbUserData({
       service: "ec2-ebs-mongodb",
@@ -793,6 +801,22 @@ describe("114 Wave 4 — MongoDB HCL rendering, byte-identity & zero secrets (T1
       'admin.createUser({ user, pwd, roles: [{ role: "readWrite", db: "app" }, { role: "dbAdmin", db: "app" }] })',
     );
     expect(password).toContain("else admin.updateUser(user, { pwd });");
+    // B-4: a start that was cut before the set was there is ended here, by the same question.
+    for (const program of [userData, password]) {
+      expect(program).toContain(
+        'if (up && db.hello().isreplicaset) rs.initiate({ _id: "rs0", members: [{ _id: 0, host: "opscrew-db:27017" }] });',
+      );
+      expect(program).toContain("quit(up && db.hello().isWritablePrimary ? 0 : 1);");
+    }
+    // B-4: a member's disk, opened alone, lacks its last writes unless they are read from its log.
+    expect(
+      buildEc2DbCopyStartScript({
+        service: "ec2-ebs-mongodb",
+        containerName: "copy-1",
+        mountDir: "/mnt/copy-1",
+        marks: {},
+      }),
+    ).toContain("--setParameter recoverFromOplogAsStandalone=true");
     // The user hears of the kernel here: nobody reads a machine's first-boot log.
     expect(password.startsWith(MONGO_KERNEL_CHECK_SH)).toBe(true);
   });
