@@ -263,7 +263,7 @@ VPC Peering / PrivateLink and out-of-band Atlas Admin API users) — with MongoD
 Settled on 2026-12-27 (`plan.md` D4.1): EC2 with its own disk plus Atlas `M10+`, no DocumentDB, and Atlas
 only after an explicit `--set`.
 
-- [ ] T11413 (shared: contracts, plan-schema) Wave 4 contracts, schema validation, SecOps policies, and MongoDB data-task scripts
+- [x] T11413 (shared: contracts, plan-schema) Wave 4 contracts, schema validation, SecOps policies, and MongoDB data-task scripts
   - **Owns:** `packages/contracts/src/managed-provider.ts`, `packages/plan-schema/src/aws.ts`,
     `packages/plan-schema/schemas/plan.schema.json`, `packages/secops/src/policies/aws.ts`,
     `packages/iac-templates/src/data-task/{index,mongodb}.ts`,
@@ -281,7 +281,7 @@ only after an explicit `--set`.
   - **Verify:** `pnpm turbo run typecheck test --filter=@opscrew/contracts --filter=@opscrew/plan-schema --filter=@opscrew/secops --filter=@opscrew/iac-templates`
   - **Effort:** xhigh. **Size:** L.
 
-- [ ] T11414 Wave 4 MongoDB on AWS design, pricing, HCL (`ec2-ebs-mongodb` + Atlas `M10+`), and out-of-band connection
+- [x] T11414 Wave 4 MongoDB on AWS design, pricing, HCL (`ec2-ebs-mongodb` + Atlas `M10+`), and out-of-band connection
   - **Owns:** `packages/providers/aws/src/{pricing,design,overrides,atlas,connector}.ts`,
     `packages/providers/aws/src/hcl/{index,ec2-db,atlas}.ts`,
     `packages/agents/src/aws/{design,provision}.ts`,
@@ -303,7 +303,7 @@ only after an explicit `--set`.
   - **Verify:** `pnpm turbo run typecheck test --filter=@opscrew/provider-aws && pnpm --filter @opscrew/agents exec vitest run src/aws src/provision`
   - **Effort:** xhigh. **Size:** L.
 
-- [ ] T11415 Wave 4 MongoDB on AWS `rotate`, restore, and ADR 0034 drill (both `ec2-ebs-mongodb` and Atlas `M10+`)
+- [x] T11415 Wave 4 MongoDB on AWS `rotate`, restore, and ADR 0034 drill (both `ec2-ebs-mongodb` and Atlas `M10+`)
   - **Owns:** `packages/providers/aws/src/{atlas,atlas-copy,ec2-db-copy,connector}.ts`,
     `packages/agents/src/rotate/cloud-database.ts`,
     `packages/agents/src/snapshot/{cloud,cloud-restore,cloud-drill,cloud-copy}.ts`,
@@ -322,7 +322,7 @@ only after an explicit `--set`.
   - **Verify:** `pnpm turbo run typecheck test --filter=@opscrew/provider-aws && pnpm --filter @opscrew/agents exec vitest run src/rotate/cloud src/snapshot/cloud`
   - **Effort:** xhigh. **Size:** L.
 
-- [ ] T11416 Wave 4 MongoDB on AWS `destroy`, `status`, docs, and 6-dimension gate
+- [x] T11416 Wave 4 MongoDB on AWS `destroy`, `status`, docs, and 6-dimension gate
   - **Owns:** `packages/agents/src/aws/operations.ts`, `packages/providers/aws/src/app-services.ts`
     (enable Wave 4 service IDs once gate passes), `packages/providers/aws/src/hcl.validate.test.ts`,
     `docs/guide/aws.md`, `docs/guide/snapshots.md`, `docs/guide/rotate.md`,
