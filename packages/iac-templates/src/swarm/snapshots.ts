@@ -38,6 +38,7 @@ import { SNAPSHOTS_VOLUME } from "../portainer-target/snapshots";
 import { portainerServiceEnvironment, portainerStackName } from "../portainer-target/stack";
 import { appStopGraceSeconds } from "../python/server";
 import { FILES_VOLUME, SQLITE_VOLUME } from "../runtime";
+import { COMPANION_FOLDERS_SERVICE, companionFolders } from "../runtime/companion-folders";
 import { companionsMounting } from "../runtime/companions";
 import { composeLiteral, serviceLogging, shellQuote } from "../runtime/services";
 import { processServices, processStopSeconds } from "../workflow/shared";
@@ -666,6 +667,10 @@ export function swarmFolderServices(plan: DeployPlan, parts: readonly SnapshotPa
     ...companionsMounting(plan, volumes)
       .map((companion) => companion.name)
       .reverse(),
+    // It gives these folders their owner whenever they are empty, for as long as the stack runs.
+    ...(companionFolders(plan).some(({ key }) => keys.includes(key))
+      ? [COMPANION_FOLDERS_SERVICE]
+      : []),
   ];
 }
 
@@ -988,7 +993,7 @@ export function renderOwnSwarmSnapshotUnits(
     "    _live=1",
     '    while [ "$_tries" -gt 0 ]; do',
     "      # A read that fails says nothing about what runs, so it ends the snapshot.",
-    "      _tasks=\"$(docker service ps --format '{{.CurrentState}}' \"${STACK_NAME}_${_svc}\")\"",
+    '      _tasks="$(docker service ps --format \'{{.CurrentState}}\' "${STACK_NAME}_${_svc}")"',
     "      _live=\"$(printf '%s\\n' \"$_tasks\" | grep -Ec '^(New|Pending|Assigned|Accepted|Ready|Preparing|Starting|Running)' || true)\"",
     '      [ "$_live" = "0" ] && break',
     "      _tries=$((_tries - 1))",
@@ -1010,7 +1015,7 @@ export function renderOwnSwarmSnapshotUnits(
     "# Only the schedule's own snapshots are its to delete: one taken by hand stays",
     "_kept=0",
     `for _each in $(ls -1d ${appRoot}/.snapshots/[0-9]* 2>/dev/null | sort -r); do`,
-    "  grep -qsF '\"kind\":\"scheduled\"' \"$_each/about.json\" || continue",
+    '  grep -qsF \'"kind":"scheduled"\' "$_each/about.json" || continue',
     "  _kept=$((_kept + 1))",
     '  [ "$_kept" -le "$KEEP" ] || rm -rf "$_each"',
     "done",

@@ -117,6 +117,7 @@ function runScheduled(
     "app",
     ...plan.processes.workers.map(({ name }) => name),
     ...(plan.companions ?? []).map(({ name }) => name),
+    ...(plan.companions?.some(({ user }) => user !== undefined) ? ["companion_folders"] : []),
   ];
   mkdirSync(join(dir, "live"));
   mkdirSync(join(dir, "bin"));
@@ -187,7 +188,7 @@ function runScheduled(
           .sort()
           .map((name) => [name, readFileSync(join(dir, "live", name), "utf8").trim()]),
       ),
-    about: (id === undefined
+    about: (id === undefined || id.endsWith(".partial")
       ? { services: [] }
       : JSON.parse(readFileSync(join(snapshots, id, "about.json"), "utf8"))) as {
       services: { name: string }[];
@@ -372,7 +373,7 @@ describe("Swarm snapshots, schedules, and drills templates (T11309, FR-11309..11
     );
     const parts = snapshotParts(plan);
     // indexer needs pg, so it stops before it; idle mounts nothing.
-    const stops = ["app", "mail", "indexer", "pg"];
+    const stops = ["app", "mail", "indexer", "pg", "companion_folders"];
     const one = (name: string) => parts.filter((part) => part.name === name);
     expect(swarmFolderServices(plan, one("vol_pgdata"))).toEqual(stops);
     expect(swarmFolderServices(plan, one("vol_uploads"))).toEqual(["app", "mail"]);
@@ -382,12 +383,14 @@ describe("Swarm snapshots, schedules, and drills templates (T11309, FR-11309..11
     expect(status).toBe(0);
     expect(log).toEqual([
       // The live folder first, while everything runs; `scratch` (none) never.
-      "copy vol_uploads with app idle indexer mail pg",
+      "copy vol_uploads with app companion_folders idle indexer mail pg",
       ...stops.map((name) => `scale ${name}=0`),
       "copy vol_pgdata with idle",
       ...[...stops].reverse().map((name) => `scale ${name}=1`),
     ]);
-    expect(replicas()).toEqual({ app: "1", idle: "1", indexer: "1", mail: "1", pg: "1" });
+    expect(replicas()).toEqual({
+      ...{ app: "1", companion_folders: "1", idle: "1", indexer: "1", mail: "1", pg: "1" },
+    });
     expect(about.services.map(({ name }) => name)).toEqual(["vol_uploads", "vol_pgdata"]);
     expect(archived).toEqual(["pgdata.tar.gz", "uploads.tar.gz"]);
   });
@@ -399,7 +402,9 @@ describe("Swarm snapshots, schedules, and drills templates (T11309, FR-11309..11
     const { status, log, replicas, archived } = runScheduled(plan, { fail: "vol_pgdata" });
     expect(status).not.toBe(0);
     expect(log).toContain("scale pg=0");
-    expect(replicas()).toEqual({ app: "1", idle: "1", indexer: "1", pg: "1" });
+    expect(replicas()).toEqual({
+      ...{ app: "1", companion_folders: "1", idle: "1", indexer: "1", pg: "1" },
+    });
     expect(archived).toEqual([]);
   });
 
