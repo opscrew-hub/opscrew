@@ -13,13 +13,12 @@ environment variables stored in Kubernetes `Secret` objects.
 |---|---|
 | Asks for the kubeconfig context and the namespace, and plans the app there | Run the cluster, its Ingress controller and its nodes |
 | Writes the file that creates its own restricted login | Apply that file once with your administrator login |
-| Deploys the app, its workers, cron jobs and release command from an image you name | Build each release's image, push it to a registry and pass its digest to `opscrew provision --image` |
-| Creates the Ingress, or runs the connector of a Cloudflare Tunnel | Create the DNS record, the TLS certificate, or the tunnel |
+| Opens a pull request with a pipeline that builds, scans and deploys each push, on GitHub or GitLab | Merge it |
+| Creates the Ingress or the Cloudflare Tunnel, and the DNS record when the domain is on Cloudflare | Add the record it shows you at any other DNS provider, and provide the TLS certificate |
 | Stores the app's settings and secrets in the namespace | Provide a hosted database, or one you already run |
+| Checks the app on a schedule (on GitHub) | Back up your database where it runs |
 
-Not built yet for a cluster: a pipeline that builds and deploys each push (`opscrew provision`
-opens no pull request here), DNS records, creating the tunnel, the scheduled check, and apps without
-a web process.
+The app's repository must be on GitHub or GitLab. Another Git host is refused before anything changes.
 
 ## Plan the app
 
@@ -47,7 +46,8 @@ writing a plan, when:
 - the namespace is managed by Argo CD or Flux CD;
 - your login can change the whole cluster. It still writes `bootstrap-rbac.yaml`, so you can
   create the restricted login, give it to OpsCrew and run design again;
-- the app keeps SQLite, uploaded files or volumes on disk, or you asked OpsCrew to run its database.
+- the app keeps SQLite, uploaded files or volumes on disk, or you asked OpsCrew to run its database;
+- the app already runs in another cluster or namespace: run `opscrew destroy` there first.
 
 When the cluster can't be reached, design says so and plans anyway: `opscrew provision` checks all of
 this again before it changes anything.
@@ -123,33 +123,41 @@ kubectl -n <namespace> delete rolebinding,role,serviceaccount opscrew-deployer
 Never run `kubectl delete -f` with `bootstrap-rbac.yaml`: the namespace is in that file, so this
 deletes the namespace with every app, Secret and volume in it.
 
-### Cluster-specific authentication
+### Your login, and the pipeline's
 
-The CI logins below are for a pipeline of your own that runs `opscrew k8s ci-deploy`. OpsCrew doesn't
-write that pipeline or store its secrets yet.
+On your computer OpsCrew uses your kubeconfig, with the program it names (`aws eks get-token`,
+`gke-gcloud-auth-plugin` or `kubelogin`), or `OPSCREW_K8S_TOKEN`.
 
-- **Amazon EKS** (`clusterKind: eks`): local CLI runs use your kubeconfig's `aws eks get-token`
-  exec plugin; CI deploys authenticate via OIDC (`OPSCREW_AWS_DEPLOY_ROLE_ARN`,
-  `OPSCREW_AWS_REGION`, `OPSCREW_EKS_CLUSTER_NAME`, `OPSCREW_K8S_SERVER`, `OPSCREW_K8S_CA_DATA`)
-  bound to the `opscrew-deployer` identity in your namespace.
-- **Google GKE** (`clusterKind: gke`): local CLI runs use `gke-gcloud-auth-plugin`; CI deploys
-  authenticate via Workload Identity Federation (`OPSCREW_GCP_WIF_PROVIDER`,
-  `OPSCREW_GCP_DEPLOY_SA`, `OPSCREW_K8S_SERVER`, `OPSCREW_K8S_CA_DATA`).
-- **Azure AKS** (`clusterKind: aks`): local CLI runs use `kubelogin`; CI deploys authenticate via
-  Entra ID OIDC (`OPSCREW_AZURE_CLIENT_ID`, `OPSCREW_AZURE_TENANT_ID`,
-  `OPSCREW_AZURE_SUBSCRIPTION_ID`, `OPSCREW_K8S_SERVER`, `OPSCREW_K8S_CA_DATA`).
-- **DigitalOcean DOKS** (`clusterKind: doks`) and **k3s / other clusters** (`clusterKind: k3s` or
-  `other`): mint a time-bounded ServiceAccount token for `opscrew-deployer` and store it in
-  `OPSCREW_K8S_TOKEN` (never in `.opscrew/kubernetes.<env>.json` or Git):
+The pipeline gets a login of its own, and never your kubeconfig. `opscrew provision` lists every
+secret it stores before you approve it, and refuses a login that reaches beyond the namespace.
+
+**DigitalOcean DOKS, k3s and other clusters** use a token of the namespace's `opscrew-deployer`:
 
 ```bash
 kubectl create token opscrew-deployer -n <namespace> --duration=2160h
 ```
 
-> **Token lifetime caveat**: running `kubectl create token` without `--duration` defaults to
-> roughly 1 hour on most clusters. OpsCrew inspects the JWT `exp` claim on every run and warns
-> before the token expires. To renew it, mint a fresh token with the command above and update
-> `OPSCREW_K8S_TOKEN` locally and in your CI environment.
+Set `OPSCREW_K8S_CI_TOKEN` to its answer when you run `opscrew provision`. If your own login is
+already such a token (`OPSCREW_K8S_TOKEN`), the pipeline gets that one and you can leave it out.
+
+> **The token ends.** Without `--duration` it lasts about an hour on most clusters, and your cluster
+> may shorten a longer one. Provision says until when it works. Before that, make a new one, set
+> `OPSCREW_K8S_CI_TOKEN` and run `opscrew provision` again, or deploys start to fail.
+
+**Amazon EKS, Google GKE and Azure AKS** need no stored password: each run trades its own short-lived
+OIDC token for the cluster's. You make the cloud identity once, bind it to the namespace's Role and
+give OpsCrew its name:
+
+| | EKS | GKE | AKS |
+|---|---|---|---|
+| The identity | An IAM role that trusts this repository's OIDC tokens | A service account this repository uses through Workload Identity Federation | An app registration with a federated credential for this repository |
+| Known to the cluster as | The group you give its access entry: `aws eks create-access-entry --cluster-name <cluster> --principal-arn <role ARN> --kubernetes-groups opscrew-ci` | A user with the service account's e-mail | A user with the service principal's object ID |
+| Bound with | `kubectl -n <namespace> create rolebinding opscrew-ci --role=opscrew-deployer --group=opscrew-ci` | `kubectl -n <namespace> create rolebinding opscrew-ci --role=opscrew-deployer --user=<e-mail>` | `kubectl -n <namespace> create rolebinding opscrew-ci --role=opscrew-deployer --user=<object ID>` |
+| Set for `opscrew provision` | `OPSCREW_AWS_DEPLOY_ROLE_ARN`, `OPSCREW_AWS_REGION`, `OPSCREW_EKS_CLUSTER_NAME` | `OPSCREW_GCP_WIF_PROVIDER`, `OPSCREW_GCP_DEPLOY_SA` | `OPSCREW_AZURE_CLIENT_ID`, `OPSCREW_AZURE_TENANT_ID`, `OPSCREW_AZURE_SUBSCRIPTION_ID` |
+
+On GitHub, prod's jobs run in the GitHub environment `production`, so trust that environment rather
+than a branch. The Role `opscrew-deployer` comes from `bootstrap-rbac.yaml`. When you remove
+OpsCrew's login, delete the binding `opscrew-ci` too.
 
 ## Argo CD and Flux CD conflict protection
 
@@ -181,13 +189,17 @@ and:
   retired in March 2026). Set `target.ingressClassName` to the class installed on your cluster
   (for example `traefik`, `cilium`, `alb`, or `envoy-gateway`) and set `target.tlsSecretName`
   to your TLS Secret (for example managed by `cert-manager`).
-- **DNS**: point your domain at your Ingress controller's address. OpsCrew creates no DNS record for a
-  cluster. Without a domain it creates no Ingress, and the app answers only inside the cluster.
+- **DNS on Cloudflare**: OpsCrew creates the domain's record at the address your Ingress controller
+  gave the app, after you approve that plan. When the cluster shows no public address, set
+  `OPSCREW_INGRESS_ADDRESS` to the one the controller is reached at. If the hostname has a record of
+  your own already, OpsCrew stops and leaves it alone.
+- **DNS elsewhere**: `opscrew provision` shows the exact record to add.
+- **No domain**: OpsCrew creates no Ingress, and the app answers only inside the cluster.
 - **Cloudflare Tunnel**: if your cluster has no public Ingress, answer `tunnel`
-  (`target.tunnel: cloudflare`) to deploy an in-namespace `cloudflared` Deployment alongside your
-  app. Create the tunnel in Cloudflare yourself, route your hostname to `http://<app>-web:80`, and set
-  its token in `OPSCREW_TUNNEL_TOKEN` when you run `opscrew provision`, which stores it in a managed
-  Secret (`<app>-cloudflared-token`).
+  (`target.tunnel: cloudflare`), with the domain on Cloudflare. OpsCrew creates the tunnel and the
+  domain's record after you approve that plan, and runs the tunnel's connector in the namespace. The
+  connector's token goes from the infrastructure's state straight into a Secret there
+  (`<app>-cloudflared-token`), never into a file in Git or a log.
 - **NetworkPolicy caveat**: OpsCrew renders a default-deny ingress `NetworkPolicy` by default
   (`target.networkPolicy: true`), allowing traffic only from your Ingress controller or
   in-namespace workloads. Enforcement depends on your cluster's CNI plugin (for example Cilium or
@@ -208,21 +220,40 @@ and:
 
 ### Provision
 
-Build the app's image for your nodes' CPU, push it, and pass its digest (or set it in
-`OPSCREW_K8S_IMAGE`). Do the same for each release:
-
 ```bash
-npx opscrew provision --image ghcr.io/you/app@sha256:<digest> --plan-only
-npx opscrew provision --image ghcr.io/you/app@sha256:<digest> --approve <hash>
+npx opscrew provision
 ```
 
-For a private registry, first add its pull secret to the namespace's `default` ServiceAccount.
+Your nodes pull the app's image from the registry of your Git host. For a private image, first give
+OpsCrew a login that can only read it:
 
-OpsCrew writes committed manifests under `opscrew/k8s/` (without plaintext secrets or
-`opscrew.dev/secret-hash`), runs RBAC, GitOps, `metrics-server`, and Server-Side Apply dry-run
-checks, and applies only after you approve the plan's SHA-256 hash (`k8s-apply`). Non-secret
-metadata (cluster API server URL, CA fingerprint, namespace, and image digest history) is saved
-locally in `.opscrew/kubernetes.<env>.json`.
+- **GitHub:** a classic token with only the `read:packages` scope, in `OPSCREW_REGISTRY_TOKEN`. GitHub
+  can't limit such a token to one image. To narrow it, use an account that can read this package alone.
+- **GitLab:** a deploy token with only `read_registry`, in `OPSCREW_REGISTRY_PULL_USER` and
+  `OPSCREW_REGISTRY_PULL_TOKEN`.
+- **A public image:** run `opscrew provision --public-image` instead.
+
+The login is kept in the namespace (`<app>-registry`), so later runs don't need it again.
+
+Provision checks everything first. Then it goes step by step, and each change waits for its own
+approval:
+
+1. the Cloudflare Tunnel, if you chose one;
+2. the app's resources in the namespace;
+3. the domain's record, if the domain is on Cloudflare and you use an Ingress;
+4. the pipeline's secrets, and the pull request with the pipeline and the manifests in `opscrew/k8s/`.
+
+**The first deploy.** No image exists yet, so the pods wait (`ImagePullBackOff`) and nothing serves.
+Merging the pull request builds the first image, runs the release command and starts the pods.
+
+**Each later push** to the deploy branch builds and scans the image, runs the release command, then
+replaces the pods one by one. If the release command fails, the pods aren't touched. If the new pods
+don't get ready, the run fails: they receive no visitors, and the last healthy version keeps running.
+
+`--plan-only` shows and saves the plans without changing anything. `--image <repository>@sha256:<digest>`
+(or `OPSCREW_K8S_IMAGE`) deploys an image you built yourself.
+
+`opscrew workflows check` and `opscrew workflows update` keep the pipeline current, as elsewhere.
 
 ### Status
 
@@ -234,6 +265,26 @@ npx opscrew status --json
 Shows Deployments (desired, ready, available, updated), Pod states including waiting or
 terminated reasons (`CrashLoopBackOff`, `ImagePullBackOff`, `OOMKilled`), HPA replica counts,
 CronJobs, and recent `Warning` events. Also available via the `opscrew_status` MCP tool.
+
+### The scheduled check
+
+For a repository on GitHub, [the scheduled check](alerts.md) is on for prod. It opens an issue when:
+
+- a hostname's health path or certificate fails;
+- for an app with workers, cron jobs or no web process: pods aren't ready for two minutes, or the last
+  run of a cron job didn't succeed. A job of its own reads this, with the pipeline's login.
+
+It reads no disk: OpsCrew never reaches your nodes. In a named environment (such as `staging`) whose
+secrets are in its own GitHub environment, only that environment's branch may use the login, so the
+check asks its hostnames but can't read its pods. `opscrew status` reads them.
+
+### Apps without a web process
+
+A bot or a worker with no web server works too. It needs `app.healthCheck` in place of a port, as
+[Apps without a web process](apps-without-web.md) says. It gets no Service or Ingress and no opening for
+incoming traffic, and it can't have a domain, a tunnel or an autoscaler on requests. Its health is
+whether its pods are ready and its cron jobs' last runs succeeded, and `status` and the scheduled
+check say so instead of asking an address. An update stops the old pod before it starts the new one.
 
 ### Logs
 
@@ -299,7 +350,8 @@ npx opscrew destroy --confirm <app-name>
 
 Lists and deletes **only** resources in `target.namespace` carrying OpsCrew's ownership labels
 (`app.kubernetes.io/managed-by=opscrew`, `opscrew.dev/app=<app>`, `opscrew.dev/env=<env>`), after
-typed app-name confirmation (`allowDestroy: true`). Never deletes the `Namespace`, bootstrap
+typed app-name confirmation (`allowDestroy: true`). It also removes the tunnel or record it made at
+Cloudflare, and the secrets it stored for the pipeline. Never deletes the `Namespace`, bootstrap
 RBAC, user-owned resources in the namespace, or external databases.
 
 ### What works differently here
@@ -308,7 +360,9 @@ RBAC, user-owned resources in the namespace, or external databases.
   command for your app. OpsCrew never reboots your nodes.
 - **Change a setting**: edit it in your env file, then run `opscrew provision` again.
 - **Deploy the version another environment runs**: `opscrew provision --env <name> --image` with that
-  image's digest. `opscrew promote` needs a deploy workflow, which a cluster doesn't have yet.
+  image's digest. `opscrew promote` doesn't work for a cluster yet.
+- **Deploy an image from another registry** with `--image`: it must be public. The pods have a login
+  only for the registry of your Git host.
 - **Not available for a cluster**: `opscrew maintenance`, `advise`, `verify`, `secure`, `snapshot`,
   `retarget` and the monitoring add-ons. Each says so and changes nothing. Back up your database
   where it runs.

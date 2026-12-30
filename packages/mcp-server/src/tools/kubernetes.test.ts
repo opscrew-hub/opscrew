@@ -146,7 +146,7 @@ describe("planning for the user's Kubernetes cluster over MCP (T11115)", () => {
     });
     const status = await (await connect(after))("opscrew_status", { projectDir: dir });
     expect(status.isError, textOf(status)).not.toBe(true);
-    expect(textOf(status)).toContain("npx opscrew provision --image <repository>@sha256:<digest>");
+    expect(textOf(status)).toContain("provision with `npx opscrew provision`");
   });
 });
 

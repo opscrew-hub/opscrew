@@ -105,9 +105,8 @@ reference file before giving target-specific or day-2 guidance:
    stores deploy secrets in CI, and opens a pull request with the infrastructure and deploy
    workflow. Merging that pull request deploys the app, except on the user's own Docker Swarm: there
    it only builds the image, and `npx opscrew provision` run again afterwards puts it live (so does
-   every later version). On the user's Kubernetes cluster there is no pull request or pipeline: the
-   user builds and pushes the image and runs `npx opscrew provision --image <repository>@sha256:<digest>`
-   in their terminal, for each release.
+   every later version). On the user's Kubernetes cluster the pods wait for the first image, which the
+   merge builds.
 
    If the user wants to approve from chat instead, call `opscrew_plan`, show them the plan, cost
    and policy results, then call `opscrew_apply` with every returned plan hash (`planHash`, plus

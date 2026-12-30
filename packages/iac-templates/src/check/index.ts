@@ -21,7 +21,7 @@ import type {
   ServerEntry,
 } from "../../check/check.mjs";
 import { CHECK_SCRIPT } from "../generated/check";
-import { kubernetesTarget } from "../kubernetes";
+import { kubernetesTarget } from "../kubernetes/workloads";
 import { ACTIONS, RUNTIME_DEFAULTS } from "../pins";
 import { siteHosts } from "../runtime";
 import { storageFolder } from "../runtime/components";
@@ -34,7 +34,7 @@ import {
   githubClusterEnv,
   isOidcClusterKind,
   opscrewCliPackageSpec,
-} from "../workflow/kubernetes";
+} from "../workflow/kubernetes-login";
 import {
   block,
   deploySecretName,

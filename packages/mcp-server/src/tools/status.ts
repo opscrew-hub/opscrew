@@ -49,7 +49,6 @@ function nextStep(
     planFile: string;
     flag: string;
     mailServer: boolean;
-    inCluster: boolean;
   },
 ): string {
   const app = andApp(input.appKey, "with");
@@ -60,9 +59,6 @@ function nextStep(
   if (!have.plan) return `Call opscrew_design_options and then opscrew_select_design${app}.`;
   if (input.mailServer) {
     return `A mail server needs no code changes: call opscrew_plan, or run \`npx opscrew provision${input.flag}\` in a terminal, to set it up or go on from what is there. Then call opscrew_verify.`;
-  }
-  if (input.inCluster) {
-    return `Apply the pending code changes from ${input.planFile} (opscrew-adapt skill). Then the user builds the app's image, pushes it to a registry their Kubernetes cluster can pull from, and runs \`npx opscrew provision${input.flag} --image <repository>@sha256:<digest>\` in a terminal.`;
   }
   return `Apply the pending code changes from ${input.planFile} (opscrew-adapt skill), then provision with \`npx opscrew provision${input.flag}\` in a terminal.`;
 }
@@ -293,7 +289,6 @@ export function registerStatusTool(
                   planFile: toPosixRelative(paths.root, paths.files.plan),
                   flag,
                   mailServer: plan?.mailServer !== undefined,
-                  inCluster: plan?.target.provider === "kubernetes",
                 });
         const components =
           plan === undefined ? undefined : await componentsOf(phase, plan, options);

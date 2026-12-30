@@ -342,9 +342,9 @@ export async function promote(deps: PhaseDeps, options: PromoteOptions): Promise
   if (plan.target.provider === "kubernetes") {
     throw new OpsCrewError(
       "PHASE_PRECONDITION",
-      `${target} runs in your Kubernetes cluster, where no deploy workflow promotes an image yet. ${NOTHING_CHANGED}`,
+      `${target} runs in your Kubernetes cluster, whose deploy workflow doesn't promote another environment's image yet. ${NOTHING_CHANGED}`,
       {
-        hint: `Deploy the image another environment runs with \`opscrew provision${targetFlags} --image <repository>@sha256:<digest>\`; \`opscrew rollback --list\` goes back to an earlier one.`,
+        hint: `Merge or push to ${plan.cicd.branch}: the deploy workflow builds that commit and deploys it. Or deploy the image another environment runs with \`opscrew provision${targetFlags} --image <repository>@sha256:<digest>\`; \`opscrew rollback --list\` goes back to an earlier one.`,
       },
     );
   }

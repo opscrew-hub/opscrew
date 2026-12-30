@@ -198,9 +198,15 @@ and changes nothing. Pass on what it says:
 - A login that can change the whole cluster is refused: design writes
   `opscrew/k8s/bootstrap-rbac.yaml` and no plan. The user applies that file once with their
   administrator login, gives OpsCrew the restricted login it creates, and you call design again.
-- OpsCrew doesn't build the image, deploy on each push, or create the DNS record or the tunnel
-  there yet: the user builds and pushes the image and passes its digest to
-  `npx opscrew provision --image`, for each release, and sets up DNS or the tunnel.
+- The repository must be on GitHub or GitLab. Provision opens the pull request with the pipeline, which
+  builds each image, the first one too. With the domain on Cloudflare it also creates the DNS record or
+  the tunnel; at another DNS provider the user adds the record it shows.
+- Provision stops before any change until these are in its environment (its message says how to make
+  each): a login the pods pull a private image with, and the pipeline's own login to the namespace, a
+  token (`OPSCREW_K8S_CI_TOKEN`) or on EKS, GKE and AKS the cloud identity's name. Never ask for them in
+  the chat.
+- An app without a web process works, with `app.healthCheck`: its health is its pods and cron jobs, not
+  an address.
 - An app that keeps SQLite or uploaded files on disk does not fit: offer a server instead.
 
 ### Provider caveats before paying
