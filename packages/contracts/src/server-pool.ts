@@ -101,6 +101,11 @@ export interface CreatedServer {
   createdAt: string;
   /** Whether the provider is done making it and has started it. The first boot may still run. */
   ready: boolean;
+  /**
+   * Set on one that must not be given a copy, such as one that costs more than was approved: it
+   * then counts as not `ready`. One that has a copy already keeps it.
+   */
+  unfit?: true;
   /** Its public IPv4 address, once it has one. */
   ipv4?: string;
 }

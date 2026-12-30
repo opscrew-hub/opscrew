@@ -1,7 +1,7 @@
 import { listText, OpsCrewError } from "@opscrew/core";
 import type { DeployPlan } from "@opscrew/plan-schema";
 import { stringify } from "yaml";
-import type { RenderContext, RenderedFile } from "../types";
+import type { RenderedFile } from "../types";
 import { hasReleaseDbEnv, planFilePath } from "../workflow/shared";
 import { assertHpaContainerRequests, renderHpa } from "./hpa";
 import { renderCloudflaredDeployment, renderIngress } from "./ingress";
@@ -152,8 +152,8 @@ export function requireKubernetesSupport(plan: DeployPlan): void {
 /** Options for {@link renderKubernetesManifests}. */
 export interface RenderKubernetesOptions {
   /**
-   * Pinned image digest (`<repo>@sha256:<64-hex>`). When omitted, derives a deterministic
-   * digest-pinned placeholder from `ctx.github` and `plan.cicd.provider`.
+   * Pinned image digest (`<repo>@sha256:<64-hex>`), required: a missing or placeholder one is
+   * refused.
    */
   readonly image?: string;
   /** Optional `imagePullSecrets` names for private container registries. */
@@ -256,7 +256,6 @@ export function injectSecretHashAnnotation(
  */
 export function renderKubernetesManifests(
   plan: DeployPlan,
-  _ctx: Pick<RenderContext, "github">,
   options: RenderKubernetesOptions = {},
 ): RenderedKubernetesBundle {
   requireKubernetesSupport(plan);

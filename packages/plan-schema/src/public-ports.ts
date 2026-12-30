@@ -338,6 +338,7 @@ function refusedTargetName(provider: string): string {
 /** What {@link checkPublicPorts} reads of a plan. */
 export interface PublicPortsPlanFields {
   readonly app: {
+    readonly port?: number | undefined;
     readonly publicPorts?: readonly PublicPort[] | undefined;
     readonly servers?: readonly string[] | undefined;
   };
@@ -365,6 +366,20 @@ export interface PublicPortsPlanFields {
         readonly ssh?: { readonly enabled: boolean; readonly port: number } | undefined;
       }
     | undefined;
+}
+
+/**
+ * The TCP port a Portainer Swarm publishes for the user's own reverse proxy (`target.web.port`),
+ * which no public port may take. An app without a web process publishes none.
+ */
+export function swarmProxyPortOf(
+  plan: Pick<PublicPortsPlanFields, "app" | "target">,
+): number | undefined {
+  const { provider, swarm, web } = plan.target;
+  if (provider !== "portainer" || swarm !== true || webProcessOf(plan) === undefined) {
+    return undefined;
+  }
+  return web?.mode === "proxy" ? web.port : undefined;
 }
 
 /**
@@ -453,14 +468,7 @@ export function checkPublicPorts(plan: PublicPortsPlanFields, ctx: z.RefinementC
     plan.gitea?.enabled === true && plan.gitea.ssh?.enabled === true
       ? plan.gitea.ssh.port
       : undefined;
-  // L4: Portainer Swarm proxy-mode target.web.port TCP collision.
-  const portainerProxyPort =
-    onSwarm &&
-    plan.target.provider === "portainer" &&
-    plan.target.web?.mode === "proxy" &&
-    plan.target.web.port !== undefined
-      ? plan.target.web.port
-      : undefined;
+  const portainerProxyPort = swarmProxyPortOf(plan);
 
   for (let i = 0; i < ports.length; i += 1) {
     const entry = ports[i] as PublicPort;

@@ -116,7 +116,7 @@ const APPROVALS: Record<string, Partial<Record<Shown, number>>> = {
   "provision/mail-server.ts": { planned: 1 },
   "provision/monitoring.ts": { planned: 1 },
   "provision/network.ts": { planned: 1 },
-  "provision/own-swarm.ts": { planned: 5, applying: 2 },
+  "provision/own-swarm.ts": { planned: 6 },
   "provision/own.ts": { planned: 4 },
   // An edited pipeline this run can't work with (#749): replaced only when the user agrees.
   "provision/pipeline-needs.ts": { stops: 1 },
@@ -124,7 +124,7 @@ const APPROVALS: Record<string, Partial<Record<Shown, number>>> = {
   // The servers on demand that left the plan: one plan, by the program on `app` or from here.
   "provision/pool-from-here.ts": { planned: 1 },
   "provision/pool-removal.ts": { planned: 2 },
-  "provision/portainer-flow.ts": { planned: 3, applying: 2 },
+  "provision/portainer-flow.ts": { planned: 5 },
   "provision/postgres-enable-extension.ts": { planned: 1 },
   "provision/postgres-logins.ts": { planned: 1 },
   "provision/postgres-rebuild-activate.ts": { planned: 1 },

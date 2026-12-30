@@ -547,6 +547,7 @@ describe("swarm-gate: target-enforced scale-gate runtime (T11321)", () => {
     await writeFile(recipePath, rawFast, "utf8");
 
     const updates: Array<{ url: string; body: SwarmServiceInspect["Spec"] }> = [];
+    let cpuUsed = 900;
     const server = http.createServer(async (req, res) => {
       const url = req.url ?? "";
       if (req.method === "GET" && url.startsWith("/containers/json")) {
@@ -569,7 +570,7 @@ describe("swarm-gate: target-enforced scale-gate runtime (T11321)", () => {
         res.end(
           JSON.stringify({
             cpu_stats: {
-              cpu_usage: { total_usage: 900 },
+              cpu_usage: { total_usage: cpuUsed },
               system_cpu_usage: 1000,
               online_cpus: 1,
             },
@@ -642,6 +643,28 @@ describe("swarm-gate: target-enforced scale-gate runtime (T11321)", () => {
         fromCopies: 2,
         targetCopies: 3,
       });
+
+      // Tick 3 finds another tick at work: it changes nothing, its own readings included.
+      const statePath = join(stateDir, "swarm-autoscale.state.json");
+      const lockPath = join(stateDir, "scaler.lock");
+      const before = await readFile(statePath, "utf8");
+      await writeFile(lockPath, "another tick\n", "utf8");
+      cpuUsed = 110;
+      const tick3 = { ...baseEnv, OPSCREW_NOW_MS: String(NOW + 140_000) };
+      await execFileAsync(process.execPath, [scriptPath, "--once"], {
+        env: tick3,
+        timeout: 15_000,
+      });
+      expect(await readFile(statePath, "utf8")).toBe(before);
+      expect(updates).toHaveLength(1);
+
+      // Once the lock is free, the same reading is written down.
+      await rm(lockPath);
+      await execFileAsync(process.execPath, [scriptPath, "--once"], {
+        env: tick3,
+        timeout: 15_000,
+      });
+      expect(await readFile(statePath, "utf8")).not.toBe(before);
     } finally {
       await new Promise<void>((resolve) => server.close(() => resolve()));
       await rm(dir, { recursive: true, force: true });
@@ -1028,5 +1051,97 @@ describe("swarm-gate: target-enforced scale-gate runtime (T11321)", () => {
       },
     });
     expect(verifySwarmScalerRecipeLite(badBounds, sha256Hex(badBounds)).ok).toBe(false);
+  });
+
+  /** One tick of the lite runtime over services with these copies; what it changed and logged. */
+  async function liteTick(options: {
+    copies: { app?: number; jobs?: number };
+    recipe?: SwarmScalerRecipe;
+    web?: number;
+    backlog?: number;
+    state?: SwarmGatePersistedState;
+  }) {
+    const raw = JSON.stringify(options.recipe ?? RECIPE);
+    const changed: Record<string, number | undefined> = {};
+    const memory = makeMemoryStore(options.state);
+    const outcome = await runSwarmScaleGateTickLite({
+      rawRecipe: raw,
+      expectedRecipeSha256: sha256Hex(raw),
+      docker: {
+        async inspectService(name) {
+          const service = name.replace("opscrew-shop_", "") as "app" | "jobs";
+          const copies = options.copies[service];
+          return copies === undefined
+            ? undefined
+            : makeService({
+                ID: service,
+                Spec: {
+                  ...makeService().Spec,
+                  Name: name,
+                  Mode: { Replicated: { Replicas: copies } },
+                },
+              });
+        },
+        async updateService(id, _version, spec) {
+          changed[id] = spec.Mode?.Replicated?.Replicas;
+          return { ok: true };
+        },
+      },
+      lock: { tryAcquire: async () => async () => {} },
+      store: memory.store,
+      holder: "tick",
+      nowMs: NOW,
+      ...(options.web !== undefined && {
+        webMetrics: { cpu_percent: { value: options.web, sustainedSeconds: 120 } },
+      }),
+      readWorkerBacklog: async () =>
+        options.backlog === undefined
+          ? undefined
+          : { value: options.backlog, sustainedSeconds: 120 },
+    });
+    return { outcome, changed, logs: memory.logs };
+  }
+  const OVER_BUDGET: SwarmScalerRecipe = {
+    ...RECIPE,
+    pricing: { billing: "kept", monthlyTotal: 100, currency: "EUR" },
+  };
+
+  it("scales a worker in although the budget refuses the web's scale-out in the same tick", async () => {
+    const tick = await liteTick({
+      recipe: OVER_BUDGET,
+      copies: { app: 3, jobs: 2 },
+      web: 90,
+      backlog: 0,
+    });
+    expect(tick.outcome).toMatchObject({ status: "scaled", service: "jobs", targetCopies: 1 });
+    expect(tick.changed).toEqual({ jobs: 1 });
+
+    const refused = await liteTick({ recipe: OVER_BUDGET, copies: { app: 3, jobs: 1 }, web: 90 });
+    expect(refused.outcome).toMatchObject({ status: "refused", action: "refused-budget" });
+    expect(refused.changed).toEqual({});
+  });
+
+  it("brings a service outside its approved range straight to the bound", async () => {
+    expect((await liteTick({ copies: { app: 7 }, web: 50 })).changed).toEqual({ app: 5 });
+    expect((await liteTick({ copies: { app: 1 }, web: 50 })).changed).toEqual({ app: 2 });
+    expect((await liteTick({ copies: { app: 3, jobs: 9 }, web: 50 })).changed).toEqual({ jobs: 4 });
+  });
+
+  it("leaves a web app its owner stopped at no copies", async () => {
+    const tick = await liteTick({ copies: { app: 0 }, web: 90 });
+    expect(tick.outcome).toEqual({ status: "noop" });
+    expect(tick.changed).toEqual({});
+  });
+
+  it("lets web and workers take turns when both want a change", async () => {
+    const both = { copies: { app: 3, jobs: 2 }, web: 90, backlog: 50 };
+    const old = { lastScaleAtMs: NOW - 600_000, lastChange: "scale-out" as const };
+    const older = { lastScaleAtMs: NOW - 900_000, lastChange: "scale-out" as const };
+    expect(
+      (await liteTick({ ...both, state: { web: older, workers: { jobs: old } } })).changed,
+    ).toEqual({ app: 4 });
+    expect(
+      (await liteTick({ ...both, state: { web: old, workers: { jobs: older } } })).changed,
+    ).toEqual({ jobs: 3 });
   });
 });

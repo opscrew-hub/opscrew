@@ -9,7 +9,7 @@ import type {
   ApprovalRequest,
   GitPlatformClient,
 } from "@opscrew/contracts";
-import { generateAgeIdentity, resolveProjectPaths } from "@opscrew/core";
+import { generateAgeIdentity, OpsCrewError, resolveProjectPaths } from "@opscrew/core";
 import {
   dotenvxValue,
   fakeSecret,
@@ -36,9 +36,12 @@ import {
 } from "../ui/__fixtures__/harness";
 
 let project: DeployProject | undefined;
+/** Further projects of a test that needs several. */
+const more: DeployProject[] = [];
 afterEach(async () => {
   await project?.cleanup();
   project = undefined;
+  for (const other of more.splice(0)) await other.cleanup();
 });
 
 /** Approves everything, and keeps what it was asked. */
@@ -672,6 +675,71 @@ describe.skipIf(!GIT)("opscrew values", () => {
       expect(await git(p.env, p.root, "rev-parse", "--abbrev-ref", "HEAD")).toBe("main");
       expect(await git(p.env, p.root, "rev-parse", "HEAD")).toBe(headBefore);
       expect(await git(p.env, p.root, "diff", "--cached", "--name-only")).toBe("draft.txt");
+    });
+
+    it("brings a recovery copy in a folder up to date when the value is there already", async () => {
+      const p = await setup();
+      const recipient = generateAgeIdentity(undefined, { postQuantum: false }).recipient;
+      // Set while the app had no recovery copy, so no copy ever got the value.
+      const first = context(p, { stdin: `${NEW_KEY}\n` });
+      expect(await run(first.ctx, "values", "set", "STRIPE_SECRET_KEY"), first.ctx.errors).toBe(0);
+
+      const paths = resolveProjectPaths(p.root, { env: p.env });
+      const folder = path.join(p.dir, "recovery-folder");
+      await setRecoveryFolder({ paths }, folder);
+      await mkdir(paths.stateDir, { recursive: true });
+      await writeFile(
+        path.join(paths.stateDir, "recovery.json"),
+        `${JSON.stringify({ publicConfirmed: false, recipients: [recipient] })}\n`,
+      );
+      const inFolder = context(p, { stdin: `${NEW_KEY}\n` });
+      expect(await run(inFolder.ctx, "values", "set", "STRIPE_SECRET_KEY")).toBe(0);
+      expect(inFolder.ctx.output).toContain("has these values already; nothing was changed");
+      expect(inFolder.github.secrets.size).toBe(0);
+      expect((await readdir(folder)).some((file) => file.endsWith(".sops.json"))).toBe(true);
+    });
+
+    it("proposes a recovery copy in the repository when the value is there already", async () => {
+      const p = await setup();
+      const recipient = generateAgeIdentity(undefined, { postQuantum: false }).recipient;
+      const first = context(p, { stdin: `${NEW_KEY}\n` });
+      expect(await run(first.ctx, "values", "set", "STRIPE_SECRET_KEY"), first.ctx.errors).toBe(0);
+      expect(first.github.pulls).toEqual([]);
+
+      await writeFile(
+        path.join(p.root, "opscrew", ".sops.yaml"),
+        `creation_rules:\n  - path_regex: 'secrets\\.sops\\.json$'\n    age: ${recipient}\n`,
+      );
+      await git(p.env, p.root, "add", "opscrew/.sops.yaml");
+      await git(p.env, p.root, "commit", "-q", "-m", "add sops config");
+      await git(p.env, p.root, "push", "-q", "origin", "main");
+      const inRepo = context(p, { stdin: `${NEW_KEY}\n` });
+      expect(await run(inRepo.ctx, "values", "set", "STRIPE_SECRET_KEY"), inRepo.ctx.errors).toBe(
+        0,
+      );
+      expect(inRepo.ctx.output).toContain("has these values already; nothing was changed");
+      expect(inRepo.ctx.output).not.toContain("The app gets the new values");
+      expect(inRepo.github.secrets.size).toBe(0);
+      expect(inRepo.github.pulls).toHaveLength(1);
+      expect(inRepo.ctx.output).toContain("Pull request: ");
+      const committed = (
+        await git(p.env, p.root, "show", "--name-only", "--format=", "HEAD")
+      ).split("\n");
+      expect(committed).toContain("opscrew/secrets.sops.json");
+      expect(committed).not.toContain("opscrew/plan.yaml");
+    });
+
+    it("looks at the open pull requests before it asks for the value, with nothing to publish too (FR-12100)", async () => {
+      const p = await setup();
+      await git(p.env, p.root, "push", "-q", "origin", "HEAD:refs/heads/opscrew/deploy-setup");
+      const prompts = new ScriptedPrompts([]);
+      const c = context(p, { prompts });
+      c.github.findOpenPullRequest = () =>
+        Promise.reject(new OpsCrewError("PROVIDER_ERROR", "GitHub refused the pull request list."));
+      expect(await run(c.ctx, "values", "set", "STRIPE_SECRET_KEY")).toBe(2);
+      expect(c.ctx.errors).toContain("GitHub refused the pull request list.");
+      expect(prompts.calls).toEqual([]);
+      expect(c.github.secrets.size).toBe(0);
     });
 
     it("refreshes the recovery copy on `values unset` of a declared variable (L3)", async () => {
@@ -1361,6 +1429,7 @@ describe.skipIf(!GIT)("opscrew values", () => {
           },
         });
         const pProj = await deployProject(pPlan, spec.remoteUrl);
+        more.push(pProj);
         await commitPlanOnMain(pProj);
         pProj.env[spec.tokenEnv] = fakeSecret(spec.tokenKind, `cli-values-${spec.provider}-121`);
         const pHome = resolveProjectPaths(pProj.root, { env: pProj.env }).projectHomeDir;
@@ -1390,7 +1459,6 @@ describe.skipIf(!GIT)("opscrew values", () => {
           `${spec.provider}: ${cF.ctx.errors}`,
         ).toBe(0);
         expect(trig, spec.provider).toHaveLength(1);
-        await pProj.cleanup();
       }
     });
 

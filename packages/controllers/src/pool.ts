@@ -17,7 +17,7 @@
  * deleted on its word.
  */
 import type { CreatedServer, Money, PoolResource, ServerPoolApi } from "@opscrew/contracts";
-import { isUserFacingError } from "@opscrew/core";
+import { isUserFacingError, UnusableServerError } from "@opscrew/core";
 import { ServerNameSchema } from "@opscrew/plan-schema";
 import { z } from "zod";
 
@@ -423,13 +423,7 @@ export async function runPoolRound(input: PoolRoundInput): Promise<PoolRoundResu
     if (slot.fails > 0) waits.push(now + retryAfter(slot.fails));
     // Without an id there was no server, only what a refused create left.
     if (recipe.startedHours && slot.id !== undefined) {
-      waits.push(
-        slot.created === undefined
-          ? now + HOUR
-          : slot.created +
-              Math.max(1, Math.ceil((now + MARGIN_SEC - slot.created) / HOUR)) * HOUR +
-              MARGIN_SEC,
-      );
+      waits.push(slot.created === undefined ? now + HOUR : paidUntil(slot.created, now));
     }
     return Math.max(...waits);
   };
@@ -483,16 +477,14 @@ export async function runPoolRound(input: PoolRoundInput): Promise<PoolRoundResu
         ["asked", "unsure", "waiting"].includes(before.state) &&
         created !== undefined &&
         created >= before.since - 5 * 60;
-      const used = server.ready || (same ? before.used : !ours);
+      const usedBefore = same ? before.used : !ours;
+      const ready = server.ready && (server.unfit !== true || usedBefore);
+      const used = ready || usedBefore;
       const age =
         now === undefined || created === undefined ? undefined : Math.max(0, now - created);
       const givenUp = word?.word === "failed" && word.id === id;
       const stuck =
-        !server.ready &&
-        !used &&
-        age !== undefined &&
-        age >= READY_WITHIN_SEC &&
-        servers.length === 1;
+        !ready && !used && age !== undefined && age >= READY_WITHIN_SEC && servers.length === 1;
       const resting = same && ["spare", "down", "leaving"].includes(before.state);
       // A name outside the recipe is one the controller can't speak for, unless it did before.
       const spoken =
@@ -538,7 +530,7 @@ export async function runPoolRound(input: PoolRoundInput): Promise<PoolRoundResu
         mark(slot, "leaving");
         if (!resting) slot.since = now;
       } else {
-        if (server.ready) {
+        if (ready) {
           slot.state =
             dropped || (wanted === undefined && same && before.state === "spare")
               ? "spare"
@@ -769,8 +761,8 @@ export async function runPoolRound(input: PoolRoundInput): Promise<PoolRoundResu
       const made = await api.create({ name, serverType: own.serverType, userData });
       slot.id = encodeURIComponent(made.id);
       slot.created = seconds(made.createdAt);
-      slot.used = made.ready;
-      slot.state = made.ready ? "ready" : "making";
+      slot.used = made.ready && made.unfit !== true;
+      slot.state = slot.used ? "ready" : "making";
       slot.since = now;
       slot.until = undefined;
       result.notes.push({
@@ -784,10 +776,16 @@ export async function runPoolRound(input: PoolRoundInput): Promise<PoolRoundResu
       const asked = !(error instanceof Refusal) || resources.some((r) => r.name === name);
       slot.state = asked ? "unsure" : "waiting";
       slot.since = now;
-      slot.until = now === undefined ? undefined : now + retryAfter(slot.fails);
+      let wait = retryAfter(slot.fails);
+      const madeAt = error instanceof UnusableServerError ? seconds(error.madeAt) : undefined;
+      // It made a server and deleted it again: the next one before the end of that hour costs another.
+      if (recipe.startedHours && madeAt !== undefined && now !== undefined) {
+        wait = Math.max(wait, paidUntil(madeAt, now) - now);
+      }
+      slot.until = now === undefined ? undefined : now + wait;
       refuse(
         `create:${name}`,
-        `No server could be made for ${name}: ${why(error)} OpsCrew tries again in ${retryAfter(slot.fails) / 60} minutes if it is still needed.`,
+        `No server could be made for ${name}: ${why(error)} OpsCrew tries again in ${Math.ceil(wait / 60)} minutes if it is still needed.`,
         error instanceof Refusal ? error.action : "refused-state",
       );
     }
@@ -823,6 +821,12 @@ export async function runPoolRound(input: PoolRoundInput): Promise<PoolRoundResu
   );
   result.slots = poolSlotsText({ boot, listed: resources.length, readAt: now, slots: kept });
   return result;
+}
+
+/** When the last hour started of a server that was made at `created` and is deleted by `now` is over. */
+function paidUntil(created: number, now: number): number {
+  const hours = Math.max(1, Math.ceil((now + MARGIN_SEC - created) / HOUR));
+  return created + hours * HOUR + MARGIN_SEC;
 }
 
 function retryAfter(fails: number): number {
