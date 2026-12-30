@@ -1,5 +1,6 @@
 import { readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
+import type { ApprovalRequest } from "@opscrew/contracts";
 import { OpsCrewError } from "@opscrew/core";
 import { type DeployPlan, DeployPlanSchema, readArtifact } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
@@ -32,7 +33,9 @@ import {
 } from "../testing";
 import { verifyOwnSwarmStack } from "../verify/own-swarm";
 import { requireServers } from "../vpn/servers";
+import { followingPlans } from "./more-plans";
 import { provisionOwnSwarm } from "./own-swarm";
+import { pendingPlans } from "./pending-plans";
 import { runProvision } from "./run";
 
 const WORKFLOW = ".github/workflows/opscrew-deploy.yml";
@@ -47,9 +50,12 @@ function built(github: FakeGitHub, branch = "main") {
 }
 
 /** A repository on GitHub whose app `plan` runs on the user's own Swarm, and every approval asked. */
-async function project(plan: DeployPlan = ownSwarmPlan()) {
+async function project(
+  plan: DeployPlan = ownSwarmPlan(),
+  answer: (request: ApprovalRequest) => boolean = () => true,
+) {
   const created = await createProject(plan);
-  const handler = new ScriptedApprovalHandler(() => true);
+  const handler = new ScriptedApprovalHandler(answer);
   const deps = await createTestPhaseDeps({
     root: created.root,
     env: { ...process.env, OPSCREW_HOME: join(created.root, ".home-opscrew") },
@@ -900,5 +906,134 @@ describe("provision onto the user's own Swarm, from the repository to the stack 
         (r) => r.address === `systemd_timer.opscrew-swarm-autoscale@${base.app.name}`,
       ),
     ).toBe(true);
+  });
+
+  it("names with --plan-only every plan the run that applies asks for, installs and removals", async () => {
+    const base = ownSwarmPlan();
+    const on = DeployPlanSchema.parse({
+      ...base,
+      observability: {
+        check: { enabled: true, intervalMinutes: 5 },
+        beszel: {
+          enabled: true,
+          version: "0.21.1",
+          mode: "hub",
+          access: "local",
+          memoryMb: { hub: 192, agent: 64 },
+        },
+      },
+      snapshots: { schedule: { every: "daily", keep: 4 }, drills: { schedule: "weekly" } },
+      scaling: {
+        swarmAutoscale: {
+          app: base.app.name,
+          environment: "prod",
+          billing: "kept",
+          monthlyBudgetCap: { amount: 50, currency: "EUR" },
+          web: {
+            minCopies: 2,
+            maxCopies: 5,
+            triggers: [{ metric: "cpu_percent", scaleOutAbove: 75, scaleInBelow: 30 }],
+          },
+        },
+      },
+    });
+    /** What a `--plan-only` run names, once the run that applies asked for exactly those plans. */
+    const named = async (s: Awaited<ReturnType<typeof project>>, plan: DeployPlan) => {
+      s.handler.requests.length = 0;
+      const planned = await runProvision(s.deps, { planOnly: true, services: s.services });
+      expect(s.handler.requests).toEqual([]);
+      const pending = await pendingPlans(s.deps.paths, plan, planned, {
+        host: "",
+        stack: "",
+        local: "",
+      });
+      const text = s.deps.reporter.text();
+      const [stack, ...beside] = pending;
+      expect(text).toContain(`--approve ${stack?.hash}\``);
+      // Each command works alone: it approves the stack's plan too, which is asked for first.
+      for (const { hash, confirm } of beside) {
+        const names = confirm.map((name) => ` --confirm ${name}`).join("");
+        expect(text).toContain(`--approve ${stack?.hash} --approve ${hash}${names}\``);
+      }
+      await runProvision(s.deps, { services: s.services });
+      const asked = s.handler.requests.flatMap(({ planHash, confirmPhrase }) =>
+        planHash === undefined ? [] : [[planHash, confirmPhrase ?? ""]],
+      );
+      expect(pending.map(({ hash, confirm }) => [hash, confirm.join(" ")])).toEqual(asked);
+      return pending.map(({ label, deletes }) => [label, deletes === true]);
+    };
+
+    const s = await project(on);
+    built(s.github);
+    expect(await named(s, on)).toEqual([
+      ["plan for your Docker Swarm", false],
+      ["scheduled snapshots on your Docker Swarm", false],
+      ["add-on stack opscrew-beszel", false],
+      ["autoscaler on your Docker Swarm", false],
+    ]);
+
+    // Now all of it is on the Swarm, and the plan has none of it any more.
+    let refuses = false;
+    const gone = await project(
+      base,
+      ({ confirmPhrase }) => !refuses || confirmPhrase === undefined,
+    );
+    built(gone.github);
+    const { branch } = await runProvision(gone.deps, { services: gone.services });
+    await gone.git(gone.root, "checkout", "main");
+    if (branch !== undefined) {
+      await gone.git(gone.root, "merge", branch);
+      await gone.git(gone.root, "push", "origin", "main");
+    }
+    gone.manager.autoscale = { hasTimer: true, hasDropIn: true, hasHelper: true };
+    gone.manager.extraStacks.push({ name: "opscrew-beszel", services: 2 });
+    const { remote } = gone.manager;
+    const answers: [string, string][] = [
+      ["HAS_SNAPSHOT=1", "HAS_SNAPSHOT=1\nHAS_DRILL=1\n"],
+      [
+        "swarm-addon-users",
+        "opscrew-shop dev.opscrew.addon.beszel=true\nopscrew-beszel dev.opscrew.addon-stack=beszel",
+      ],
+    ];
+    gone.services.own.remote = () => ({
+      ...remote,
+      run: async (command, options) => {
+        const stdout = answers.find(([script]) => command.includes(script))?.[1];
+        return stdout === undefined
+          ? remote.run(command, options)
+          : { exitCode: 0, stdout, stderr: "", timedOut: false };
+      },
+    });
+    // The stack's plan is asked for first again, so a refused removal has no command of its own.
+    refuses = true;
+    await runProvision(gone.deps, { services: gone.services });
+    refuses = false;
+    const refused = gone.deps.reporter.text();
+    expect(
+      refused.match(/was not approved\. Run `[^`]* --plan-only` for the command/g),
+    ).toHaveLength(3);
+    expect(refused).not.toMatch(/was not approved.*--approve/);
+    expect(await named(gone, base)).toEqual([
+      ["plan for your Docker Swarm", false],
+      ["removal of the scheduled snapshots from your Docker Swarm", true],
+      ["removal of the add-on stack opscrew-beszel", true],
+      ["removal of the autoscaler from your Docker Swarm", true],
+    ]);
+  });
+
+  it("says with --plan-only that the plans beside the stack come with the image", async () => {
+    const base = ownSwarmPlan();
+    const snapshots = { schedule: { every: "daily" as const, keep: 4 } };
+    const later = async (plan: DeployPlan) => {
+      const s = await project(plan);
+      const planned = await runProvision(s.deps, { planOnly: true, services: s.services });
+      return followingPlans(planned).map(({ plan: what, certain }) => [what, certain]);
+    };
+    const image = ["the plan that deploys the app's image to your Swarm", true];
+    expect(await later(base)).toEqual([image]);
+    expect(await later(DeployPlanSchema.parse({ ...base, snapshots }))).toEqual([
+      image,
+      ["the plans for what goes with the app's stack", false],
+    ]);
   });
 });

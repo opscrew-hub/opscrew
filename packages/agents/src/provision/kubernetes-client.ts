@@ -1,6 +1,5 @@
 import { randomBytes as nodeRandomBytes } from "node:crypto";
 import { join } from "node:path";
-import { parseGitHubRepo } from "@opscrew/connector-github";
 import {
   createK8sClient,
   createK8sTransport,
@@ -53,8 +52,6 @@ export interface KubernetesServices {
   releaseDbSecrets?: Readonly<Record<string, string>>;
   /** Optional Cloudflare Tunnel token override (when not supplied by external IaC outputs). */
   tunnelToken?: string;
-  /** Optional repo coordinates override when not inside a git clone with a remote. */
-  github?: { owner: string; repo: string };
 }
 
 /**
@@ -201,78 +198,6 @@ export function releaseRunIdFromImage(image: string): string {
   const pinned = assertPinnedImageDigest(image);
   const idx = pinned.indexOf("@sha256:");
   return pinned.slice(idx + 8, idx + 20);
-}
-
-/** Parses owner/repo coordinates from a generic git remote URL (GitHub, GitLab, SSH, HTTPS). */
-function parseGenericGitRemote(remote: string): { owner: string; repo: string } | undefined {
-  const github = parseGitHubRepo(remote);
-  if (github !== undefined) return github;
-  const trimmed = remote.trim().replace(/\.git$/i, "");
-  // SSH form: git@gitlab.com:owner/repo or ssh://git@host/owner/repo
-  const scp = /^[^@\s]+@[^:\s]+:([^/\s]+)\/([^/\s]+)$/.exec(trimmed);
-  if (scp?.[1] && scp[2]) return { owner: scp[1], repo: scp[2] };
-  try {
-    const parsed = new URL(trimmed);
-    const segments = parsed.pathname.split("/").filter((s) => s.length > 0);
-    if (segments.length >= 2) {
-      const repo = segments[segments.length - 1];
-      const owner = segments.slice(0, -1).join("/");
-      if (owner && repo) return { owner, repo };
-    }
-  } catch {
-    // Ignore non-URL strings.
-  }
-  return undefined;
-}
-
-/** Extracts `{ owner, repo }` from a pinned container image reference (`<registry>/<owner>/<repo>@sha256:...`). */
-function coordsFromImageRef(
-  image: string | undefined,
-): { owner: string; repo: string } | undefined {
-  if (image === undefined) return undefined;
-  const at = image.indexOf("@sha256:");
-  if (at <= 0) return undefined;
-  const parts = image
-    .slice(0, at)
-    .split("/")
-    .filter((s) => s.length > 0);
-  if (parts.length < 2) return undefined;
-  const repo = parts[parts.length - 1];
-  const owner = parts[parts.length - 2];
-  return owner && repo ? { owner, repo } : undefined;
-}
-
-/**
- * Resolves repository `{ owner, repo }` coordinates from injected services, the local git `origin`
- * remote, or the pinned image reference — never falling back to a fabricated `"org"` placeholder (B1).
- */
-export async function resolveKubernetesRepoCoords(
-  deps: Pick<PhaseDeps, "paths" | "runner">,
-  _plan: DeployPlan,
-  services?: KubernetesServices,
-  image?: string,
-): Promise<{ owner: string; repo: string }> {
-  if (services?.github !== undefined) return services.github;
-  try {
-    const res = await deps.runner.run("git", ["remote", "get-url", "origin"], {
-      cwd: deps.paths.root,
-    });
-    if (res.exitCode === 0 && res.stdout.trim() !== "") {
-      const parsed = parseGenericGitRemote(res.stdout.trim());
-      if (parsed !== undefined) return parsed;
-    }
-  } catch {
-    // Not a git checkout or no origin remote; fall through to image coords check.
-  }
-  const fromImage = coordsFromImageRef(image);
-  if (fromImage !== undefined) return fromImage;
-  throw new OpsCrewError(
-    "PHASE_PRECONDITION",
-    "Could not determine repository owner/name from the git origin remote or container image reference.",
-    {
-      hint: "Configure a git `origin` remote or pass a full pinned image digest with `--image <registry>/<owner>/<repo>@sha256:<64-hex>`.",
-    },
-  );
 }
 
 /**

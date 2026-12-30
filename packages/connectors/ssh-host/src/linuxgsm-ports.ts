@@ -350,7 +350,8 @@ export const ADMIN_EDGE_SITE_FUNCTIONS = `admin_edge_sites_present() {
   return 1
 }
 admin_edge_remove_sites() {
-  [ -d "$EDGE_DIR/sites" ] || return 0
+  # Nothing to remove: root must not be the first to make the lock, which deploys open as their user.
+  admin_edge_sites_present || return 0
   (
     if command -v flock >/dev/null 2>&1; then flock 9; fi
     _had=0

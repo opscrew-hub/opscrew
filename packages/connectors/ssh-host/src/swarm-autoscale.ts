@@ -143,7 +143,8 @@ export function renderOwnSwarmAutoscaleDropIn(
   if (!SHA256_RE.test(gateScriptSha256)) {
     throw new OpsCrewError("INVALID_INPUT", "Invalid Swarm autoscaler gate script SHA-256.");
   }
-  if (!/^[^\s"'`\r\n\0]+$/.test(nodeImage)) {
+  // An image reference is printable ASCII; `%` and `\` would mean something to systemd.
+  if (!/^[A-Za-z0-9][A-Za-z0-9._:/@-]*$/.test(nodeImage)) {
     throw new OpsCrewError("INVALID_INPUT", `Invalid Swarm autoscaler node image "${nodeImage}".`);
   }
   return [

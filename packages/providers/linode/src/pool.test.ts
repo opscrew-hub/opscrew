@@ -1,4 +1,4 @@
-import { OpsCrewError, Redactor } from "@opscrew/core";
+import { OpsCrewError, Redactor, UnusableServerError } from "@opscrew/core";
 import { fakeToken } from "@opscrew/core/testing";
 import { describe, expect, it } from "vitest";
 import {
@@ -29,6 +29,7 @@ interface FakeInstance {
   ipv4: string[];
   tags: string[];
   firewallIds: number[];
+  backups?: { enabled: boolean };
 }
 
 interface FakeFirewall {
@@ -98,6 +99,10 @@ class FakeLinode {
   sharedAccount = false;
   /** When true, POST /v4/linode/instances ignores firewall_id (simulating Linode Interfaces). */
   dropFirewallOnCreate = false;
+  /** The account's own setting that puts backups on every new Linode, whatever the create says. */
+  accountBackups = false;
+  /** When true, a deleted Linode stays on the list as `deleting`, as it does for a while. */
+  deletesSlowly = false;
   pageSize = 100;
   httpNow = HTTP_NOW;
   regions: Record<string, { id: string; capabilities: string[] }> = {
@@ -156,6 +161,7 @@ class FakeLinode {
   addCopy(copy: string, fields: Partial<FakeInstance> = {}): FakeInstance {
     const fw = this.addFirewall({
       label: linodeFirewallLabel(POOL_ID, copy),
+      created: "2026-12-28T09:59:50",
       tags: [...APP_TAGS, POOL_TAG, `opscrew-copy:${copy}`],
     });
     return this.addInstance({
@@ -285,6 +291,7 @@ class FakeLinode {
         region: string;
         tags?: string[];
         firewall_id?: number;
+        backups_enabled?: boolean;
       };
       const firewallIds =
         !this.dropFirewallOnCreate && b.firewall_id !== undefined ? [b.firewall_id] : [];
@@ -298,6 +305,7 @@ class FakeLinode {
           ipv4: ["203.0.113.99"],
           tags: b.tags ?? [],
           firewallIds,
+          backups: { enabled: this.accountBackups || b.backups_enabled === true },
         },
         token,
       );
@@ -327,7 +335,9 @@ class FakeLinode {
       }
       if (method === "DELETE") {
         if (idx < 0) return this.#json(404, { errors: [{ reason: "Not found" }] });
-        acc.instances.splice(idx, 1);
+        const gone = acc.instances[idx] as FakeInstance;
+        if (this.deletesSlowly) gone.status = "deleting";
+        else acc.instances.splice(idx, 1);
         return this.#json(200, {});
       }
     }
@@ -400,6 +410,11 @@ function setup(
   });
   return { pool, linode, calls, waits, redactor };
 }
+
+const refusal = (status: number, reason: string) =>
+  new Response(JSON.stringify({ errors: [{ reason }] }), { status });
+const failures = (count: number, status: number) =>
+  Array.from({ length: count }, () => refusal(status, "Internal error"));
 
 async function failure(promise: Promise<unknown>): Promise<OpsCrewError> {
   const error = await promise.then(
@@ -511,6 +526,39 @@ describe("list", () => {
     expect(readAt).toBe(HTTP_NOW);
   });
 
+  it("calls no server ready that lacks the pool's firewall, so none ever gets a copy", async () => {
+    const { pool, linode } = setup();
+    linode.addCopy("web-2");
+    linode.addCopy("web-3", { firewallIds: [] });
+    const foreign = linode.addFirewall({ label: "someone-elses", tags: [] });
+    linode.addCopy("web-4", { firewallIds: [foreign.id] });
+    const { resources } = await pool.list();
+    expect(resources.map((r) => [r.name, r.kind === "server" && r.ready])).toEqual([
+      ["web-2", true],
+      ["web-3", false],
+      ["web-4", false],
+    ]);
+  });
+
+  it("says that a server with paid backups may get no copy", async () => {
+    const { pool, linode } = setup();
+    linode.addCopy("web-2");
+    linode.addCopy("web-3").backups = { enabled: true };
+    const { resources } = await pool.list();
+    expect(resources.map((r) => [r.name, r.kind === "server" && r.unfit === true])).toEqual([
+      ["web-2", false],
+      ["web-3", true],
+    ]);
+  });
+
+  it("gives no list at all when a server's firewall can't be read", async () => {
+    const { pool, linode } = setup({
+      faults: { "GET /v4/linode/instances/1002/firewalls": failures(3, 500) },
+    });
+    linode.addCopy("web-2");
+    expect((await failure(pool.list())).code).toBe("PROVIDER_ERROR");
+  });
+
   it("refuses corrupted pagination (wrong page number)", async () => {
     const { pool } = setup({
       faults: {
@@ -600,25 +648,133 @@ describe("create", () => {
     expect(calls.some((c) => c.call.startsWith("DELETE /v4/linode/instances/"))).toBe(true);
   });
 
-  it("deletes the newly created Linode and fails closed if post-create firewall check errors with 500/timeout", async () => {
+  it("looks for the firewall again before it gives a billed server up", async () => {
     const linode = new FakeLinode();
+    // PoolClient repeats a GET twice on a 5xx, so three failures are one look.
     const { pool, calls } = setup({
       linode,
+      faults: { "GET /v4/linode/instances/1002/firewalls": failures(6, 503) },
+    });
+    expect((await pool.create(web2)).id).toBe("1002");
+    expect(linode.account().instances).toHaveLength(1);
+    expect(calls.some((c) => c.call.startsWith("DELETE "))).toBe(false);
+  });
+
+  it("deletes the server when its firewall can't be read at all, frees the name, and says when it was made", async () => {
+    const { pool, linode, calls } = setup({
+      faults: { "GET /v4/linode/instances/1002/firewalls": failures(60, 500) },
+    });
+    const error = await failure(pool.create(web2));
+    expect(error.message).toContain("could not confirm its deny-all firewall");
+    expect(error.message).toContain("so the server was deleted");
+    // The controller waits for the end of the hour that this server is billed for.
+    expect(error).toBeInstanceOf(UnusableServerError);
+    expect((error as UnusableServerError).madeAt).toBe(HTTP_NOW);
+    expect(linode.account().instances).toHaveLength(0);
+    expect(linode.account().firewalls).toHaveLength(0);
+    expect(calls.some((c) => c.call === "DELETE /v4/linode/instances/1002")).toBe(true);
+  });
+
+  it("deletes a server that the account's own setting put paid backups on, and says which setting", async () => {
+    const linode = new FakeLinode();
+    linode.accountBackups = true;
+    const { pool } = setup({ linode });
+    const error = await failure(pool.create(web2));
+    expect(error).toBeInstanceOf(UnusableServerError);
+    expect(error.message).toContain("paid backups");
+    expect(error.message).toContain("so the server was deleted");
+    expect(error.hint).toContain("Account Settings");
+    expect(linode.account().instances).toHaveLength(0);
+    expect(linode.account().firewalls).toHaveLength(0);
+  });
+
+  it("never takes the firewall of another create at the same moment for its own", async () => {
+    const linode = new FakeLinode();
+    const { pool } = setup({
+      linode,
       faults: {
-        // PoolClient retries GET twice on 5xx, so supply 3 failures to exhaust retries.
-        "GET /v4/linode/instances/1002/firewalls": [
-          new Response(JSON.stringify({ errors: [{ reason: "Internal error" }] }), { status: 500 }),
-          new Response(JSON.stringify({ errors: [{ reason: "Internal error" }] }), { status: 500 }),
-          new Response(JSON.stringify({ errors: [{ reason: "Internal error" }] }), { status: 500 }),
+        "POST /v4/networking/firewalls": [
+          // The other create's firewall arrives first, and this one gets no answer.
+          () => {
+            linode.addFirewall({
+              label: linodeFirewallLabel(POOL_ID, "web-2"),
+              tags: [...APP_TAGS, POOL_TAG, "opscrew-copy:web-2", "opscrew-lock:0123456789abcdef"],
+            });
+            return refusal(504, "Gateway timeout");
+          },
         ],
       },
     });
-
     const error = await failure(pool.create(web2));
-    expect(error.code).toBe("PROVIDER_ERROR");
-    expect(error.message).toContain("could not confirm its deny-all firewall");
+    expect(error.message).toContain("may have made the server web-2 already");
     expect(linode.account().instances).toHaveLength(0);
-    expect(calls.some((c) => c.call === "DELETE /v4/linode/instances/1002")).toBe(true);
+  });
+
+  it("goes on with its own firewall when only the answer to that was lost", async () => {
+    const { pool, linode } = setup({ faults: { "POST /v4/networking/firewalls": ["lost"] } });
+    expect((await pool.create(web2)).name).toBe("web-2");
+    expect(linode.account().firewalls).toHaveLength(1);
+  });
+
+  it("checks a server that stands already: one without the firewall is deleted, not used", async () => {
+    const linode = new FakeLinode();
+    linode.addCopy("web-2", { firewallIds: [] });
+    const { pool, calls } = setup({ linode });
+    const error = await failure(pool.create(web2));
+    expect(error.message).toContain("so the server was deleted");
+    expect(linode.account().instances).toHaveLength(0);
+    expect(calls.some((c) => c.call === "POST /v4/linode/instances")).toBe(false);
+  });
+
+  it("makes none, and takes none for its own, while Akamai still deletes the last one", async () => {
+    const linode = new FakeLinode();
+    linode.addCopy("web-2", { status: "deleting" });
+    const { pool, calls } = setup({ linode });
+    const error = await failure(pool.create(web2));
+    expect(error.message).toContain("is still deleting the server web-2");
+    expect(calls.every((c) => c.call.startsWith("GET "))).toBe(true);
+  });
+
+  describe("when the server without a confirmed firewall can't be deleted", () => {
+    /** A create whose firewall is never attached, with these answers to the DELETE of the server. */
+    const unattached = (answers: Fault[]) => {
+      const linode = new FakeLinode();
+      linode.dropFirewallOnCreate = true;
+      return setup({ linode, faults: { "DELETE /v4/linode/instances/1002": answers } });
+    };
+
+    it("says that it still exists and costs money, never that it was deleted", async () => {
+      const { pool, linode } = unattached([refusal(403, "Unauthorized")]);
+      const error = await failure(pool.create(web2));
+      expect(linode.account().instances).toHaveLength(1);
+      expect(error.message).toContain("could not delete the server");
+      expect(error.message).toContain("costs money");
+      expect(error.message).toContain("Unauthorized");
+      expect(error.message).not.toContain("was deleted");
+      expect(error.hint).toContain("1002");
+    });
+
+    it("asks again while Akamai is still busy making it, or its answer was lost", async () => {
+      const { pool, linode, calls } = unattached([
+        refusal(400, "Linode busy."),
+        refusal(400, "Linode busy."),
+        "lost",
+      ]);
+      const error = await failure(pool.create(web2));
+      expect(error.message).toContain("so the server was deleted");
+      expect(linode.account().instances).toHaveLength(0);
+      expect(
+        calls.filter((c) => c.call === "DELETE /v4/linode/instances/1002").length,
+      ).toBeGreaterThanOrEqual(3);
+    });
+
+    it("gives up on one that stays busy, and says so", async () => {
+      const busy = Array.from({ length: 20 }, () => refusal(400, "Linode busy."));
+      const { pool, linode } = unattached(busy);
+      const error = await failure(pool.create(web2));
+      expect(linode.account().instances).toHaveLength(1);
+      expect(error.message).toContain("could not delete the server");
+    });
   });
 
   it("is idempotent when the copy already exists and enforces type/location via requireAsked", async () => {
@@ -786,6 +942,66 @@ describe("delete", () => {
     // The 404 on DELETE is ignored; instance still in fake list so returned in left without throwing.
     expect(await delPromise).toHaveLength(1);
   });
+
+  it("frees the name as soon as the delete is accepted, though Akamai lists the server for a while", async () => {
+    const linode = new FakeLinode();
+    linode.deletesSlowly = true;
+    linode.addCopy("web-2");
+    const { pool, calls } = setup({ linode });
+    expect(await pool.delete("web-2")).toMatchObject([{ name: "web-2", ready: false }]);
+    expect(linode.account().firewalls).toHaveLength(0);
+    // The next call doesn't ask again for what is on its way.
+    await pool.delete("web-2");
+    expect(calls.filter((c) => c.call === "DELETE /v4/linode/instances/1002")).toHaveLength(1);
+
+    linode.account().instances.length = 0;
+    expect((await pool.create(web2)).name).toBe("web-2");
+  });
+
+  it("keeps the firewall of a server it couldn't delete, and of a create that may still bring one", async () => {
+    const linode = new FakeLinode();
+    linode.addCopy("web-2");
+    const { pool } = setup({
+      linode,
+      faults: { "DELETE /v4/linode/instances/1002": [refusal(403, "Unauthorized")] },
+    });
+    await failure(pool.delete("web-2"));
+    expect(linode.account().firewalls).toHaveLength(1);
+
+    // Made after the server that is deleted: a create without an answer has the name.
+    const later = new FakeLinode();
+    later.addCopy("web-2");
+    const [firewall] = later.account().firewalls;
+    if (firewall === undefined) throw new Error("expected firewall");
+    firewall.created = "2026-12-28T12:25:00";
+    expect(await setup({ linode: later }).pool.delete("web-2")).toEqual([]);
+    expect(later.account().firewalls).toHaveLength(1);
+  });
+
+  it.each([
+    ["at once", false],
+    ["slowly", true],
+  ])(
+    "deletes the old firewalls of creates that never brought a server, with the last server (it goes %s)",
+    async (_how, slowly) => {
+      const linode = new FakeLinode();
+      linode.deletesSlowly = slowly;
+      linode.addCopy("web-2");
+      linode.addCopy("web-3");
+      const lost = (copy: string, created: string, tags = [...APP_TAGS, POOL_TAG]) =>
+        linode.addFirewall({ label: linodeFirewallLabel(POOL_ID, copy), created, tags });
+      lost("web-4", "2026-12-28T11:00:00");
+      lost("web-5", "2026-12-28T12:25:00");
+      lost("other", "2026-12-28T11:00:00", ["managed-by:someone"]);
+      const { pool } = setup({ linode });
+      const labels = () => linode.account().firewalls.map(({ label }) => label);
+
+      await pool.delete("web-2");
+      expect(labels()).toContain(linodeFirewallLabel(POOL_ID, "web-4"));
+      await pool.delete("web-3");
+      expect(labels()).toEqual(["web-5", "other"].map((c) => linodeFirewallLabel(POOL_ID, c)));
+    },
+  );
 
   it("respects NAME_HELD_MS via HTTP Date when cleaning up an orphan firewall", async () => {
     const linode = new FakeLinode();
