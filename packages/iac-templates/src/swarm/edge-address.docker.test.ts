@@ -43,9 +43,7 @@ describe.skipIf(Boolean(reason)).each(["nginx", "openlitespeed"] as const)(
     const answers = () => swarm.containers(APP).some(({ id }) => site().startsWith(id));
     /** The address of the app's service on the network it shares with the edge. */
     const address = () => {
-      const network = swarm.manager.run(
-        `docker network inspect --format '{{.Id}}' ${STACK}_edge`,
-      );
+      const network = swarm.manager.run(`docker network inspect --format '{{.Id}}' ${STACK}_edge`);
       const addresses = JSON.parse(
         swarm.manager.run(`docker service inspect --format '{{json .Endpoint.VirtualIPs}}' ${APP}`),
       ) as { NetworkID: string; Addr: string }[];
@@ -56,6 +54,8 @@ describe.skipIf(Boolean(reason)).each(["nginx", "openlitespeed"] as const)(
     it(
       "reaches the app over an update, and after the service was made again",
       async () => {
+        // OpenLiteSpeed refuses its configuration, and stops, while this file is missing.
+        swarm.stamp(STACK);
         swarm.deploy(plan);
         await swarm.up(APP);
         await swarm.up(service);

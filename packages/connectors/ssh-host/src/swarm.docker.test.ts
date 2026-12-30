@@ -8,12 +8,7 @@ import { randomBytes } from "node:crypto";
 import { setTimeout as sleep } from "node:timers/promises";
 import type { RemoteExec } from "@opscrew/contracts";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import {
-  type SwarmServiceState,
-  swarmNetworks,
-  swarmServiceUses,
-  swarmStackState,
-} from "./swarm";
+import { type SwarmServiceState, swarmNetworks, swarmServiceUses, swarmStackState } from "./swarm";
 
 /** Each may show a service's and a task's settings its own way. */
 const DOCKERS = [

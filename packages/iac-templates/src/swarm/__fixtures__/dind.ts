@@ -127,6 +127,11 @@ export interface DindSwarm {
    * beside it, the values only in the command's environment. Answers the stack file.
    */
   deploy(plan: DeployPlan, values?: Record<string, string>): string;
+  /**
+   * Writes the version `stamp` writes once the app runs (for an image with a digest only, which
+   * {@link APP_IMAGE} has not) into the volume of `stack`, which may not exist yet.
+   */
+  stamp(stack: string): void;
   /** Waits until all `copies` of `service` run (healthy, where it has a check). */
   up(service: string, copies?: number): Promise<void>;
   /** The running containers of `service`, each with its node. */
@@ -235,6 +240,11 @@ export async function dindSwarm(count = 1): Promise<DindSwarm> {
           exports.join(""),
         );
         return file;
+      },
+      stamp(stack) {
+        manager.run(
+          `docker run --rm --user 0 --volume ${stack}_version:/version ${APP_IMAGE} sh -c 'echo 1 > /version/version'`,
+        );
       },
       async up(service, copies = 1) {
         const list = `docker service ls --filter name=${service} --format '{{.Name}} {{.Replicas}}'`;

@@ -59,7 +59,12 @@ describe.skipIf(Boolean(reason))("fewer copies of the web app under load on a re
 
       // As the visitors ask, through the published port and Caddy, which keeps its connections.
       const args = (load: Load) => `${APP_IMAGE} node /load.mjs '${JSON.stringify(load)}'`;
-      const visitors: Load = { url: `http://127.0.0.1:${PORT}/`, workers: 8, seconds: 45, hold: 20 };
+      const visitors: Load = {
+        url: `http://127.0.0.1:${PORT}/`,
+        workers: 8,
+        seconds: 45,
+        hold: 20,
+      };
       manager.run(`docker run --detach --name visitors --network host ${args(visitors)}`);
       // And straight to the service's address, from the stack's own network.
       const inside = {
@@ -105,9 +110,7 @@ describe.skipIf(Boolean(reason))("fewer copies of the web app under load on a re
                 Actor: { ID: string; Attributes: Record<string, string> };
               },
           )
-          .filter(
-            ({ Actor }) => Actor.Attributes["com.docker.swarm.service.name"] === APP,
-          ),
+          .filter(({ Actor }) => Actor.Attributes["com.docker.swarm.service.name"] === APP),
       );
       const kept = new Set(swarm.containers(APP).map(({ id }) => id));
       expect(kept.size).toBe(1);

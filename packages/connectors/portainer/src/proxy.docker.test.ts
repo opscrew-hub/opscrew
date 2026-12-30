@@ -576,7 +576,10 @@ function gitServer(root: string, login: { username: string; password: string }):
           .subarray(0, split)
           .toString("latin1")
           .split("\r\n")
-          .map((line) => [line.slice(0, line.indexOf(":")), line.slice(line.indexOf(":") + 1).trim()]),
+          .map((line) => [
+            line.slice(0, line.indexOf(":")),
+            line.slice(line.indexOf(":") + 1).trim(),
+          ]),
       );
       const { Status: status = "200", ...rest } = headers;
       res.writeHead(Number.parseInt(status, 10), rest).end(answer.subarray(split + 4));
@@ -647,7 +650,7 @@ describe.skipIf(SKIP !== undefined)("Portainer's stacks on a Docker Swarm", () =
           environment: {
             VERSION: version,
             DATABASE_URL: `postgresql://app:\${${SECRET}}@db:5432/app`,
-            OTHER: "\${OTHER}",
+            OTHER: "${OTHER}",
           },
           networks: ["edge"],
           deploy: {
@@ -674,7 +677,13 @@ describe.skipIf(SKIP !== undefined)("Portainer's stacks on a Docker Swarm", () =
   beforeAll(async () => {
     await docker(["network", "create", NAME]);
     gateway = (
-      await dockerOut(["network", "inspect", "--format", "{{(index .IPAM.Config 0).Gateway}}", NAME])
+      await dockerOut([
+        "network",
+        "inspect",
+        "--format",
+        "{{(index .IPAM.Config 0).Gateway}}",
+        NAME,
+      ])
     ).trim();
     await docker(
       [
@@ -747,10 +756,11 @@ describe.skipIf(SKIP !== undefined)("Portainer's stacks on a Docker Swarm", () =
     until(`two copies of ${version}`, 4 * MINUTES, async () => {
       const { service, copies } = await variables();
       return (
-        has(service, version, password) &&
-        copies.length === 2 &&
-        copies.every((env) => has(env, version, password))
-      ) || undefined;
+        (has(service, version, password) &&
+          copies.length === 2 &&
+          copies.every((env) => has(env, version, password))) ||
+        undefined
+      );
     });
   /** Asks Portainer to deploy the branch, as the deploy workflow does; the status it answers. */
   const callWebhook = async () =>
@@ -779,7 +789,12 @@ describe.skipIf(SKIP !== undefined)("Portainer's stacks on a Docker Swarm", () =
         ...settings(first),
       });
       stackId = created.id;
-      await waitForDeploy({ client: admin, wait, again: "the test" }, created, { kind: "new" }, STACK);
+      await waitForDeploy(
+        { client: admin, wait, again: "the test" },
+        created,
+        { kind: "new" },
+        STACK,
+      );
       await running("v1", first);
       push(compose("v2"));
       await deploy();
@@ -832,11 +847,17 @@ describe.skipIf(SKIP !== undefined)("Portainer's stacks on a Docker Swarm", () =
       ] as const) {
         const name = `${STACK}_${mode}`;
         const spec = JSON.parse(
-          await inSwarm("service", "inspect", "--format", "{{json .Spec.EndpointSpec.Ports}}", name),
+          await inSwarm(
+            "service",
+            "inspect",
+            "--format",
+            "{{json .Spec.EndpointSpec.Ports}}",
+            name,
+          ),
         ) as { Protocol: string; PublishedPort: number; PublishMode: string }[];
-        expect(
-          spec.map((p) => `${p.PublishedPort}/${p.Protocol} ${p.PublishMode}`).sort(),
-        ).toEqual([`${port}/tcp ${mode}`, `${port}/udp ${mode}`]);
+        expect(spec.map((p) => `${p.PublishedPort}/${p.Protocol} ${p.PublishMode}`).sort()).toEqual(
+          [`${port}/tcp ${mode}`, `${port}/udp ${mode}`],
+        );
         expect(services.find((service) => service.name === name)?.publishedPortSpecs).toEqual(
           expect.arrayContaining([
             { port, protocol: "tcp" },
