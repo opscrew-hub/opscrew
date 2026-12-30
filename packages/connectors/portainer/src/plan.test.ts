@@ -1587,6 +1587,77 @@ describe("planSwarmAddonStack & applySwarmAddonStack (Feature 113, T11313, FR-11
       { id: 99, env: [{ name: "OPSCREW_GRAFANA_PASSWORD", value: "real-secret-value" }] },
     ]);
   });
+
+  it("makes an add-on's Swarm secrets before its stack, by the names the plan holds, and removes them with it", async () => {
+    const value = `${"v".repeat(24)}-${Date.now()}`;
+    const name = `opscrew-gitea-admin-password-${sha256Hex(value).slice(0, 12)}`;
+    const old = "opscrew-gitea-admin-password-0123456789ab";
+    const stacks = [
+      { id: 77, name: "opscrew-gitea", status: 1, envKeys: [], deploymentStatus: [] },
+    ];
+    const desired = {
+      app: "shop",
+      addon: "gitea" as const,
+      environmentId: 3,
+      swarmId: "swarm-1",
+      action: "install" as const,
+      compose: ADDON_COMPOSE,
+      secretNames: [name],
+    };
+    const said: string[] = [];
+    const live = [{ name: old, addon: "gitea" }];
+    const client = {
+      createSwarmStringStack: async () => ({ id: 77 }) as never,
+      updateStringStack: async () => {
+        said.push("update");
+        return { id: 77 } as never;
+      },
+      removeStack: async () => {
+        said.push("remove stack");
+        return "removed" as const;
+      },
+      listSwarmAddonSecrets: async () => live,
+      createSwarmAddonSecret: async (_id: number, input: { name: string; value: string }) => {
+        expect(input.value).toBe(value);
+        said.push(`create ${input.name}`);
+      },
+      removeSwarmSecret: async (_id: number, secret: string) => {
+        said.push(`remove ${secret}`);
+        return "removed" as const;
+      },
+    };
+    const found = {
+      stacks,
+      existingCompose: `${ADDON_COMPOSE}# older\n`,
+      secretNames: live.map((secret) => secret.name),
+    };
+    const plan = planSwarmAddonStack(found, desired);
+    expect(plan.changes[0]?.params).toMatchObject({ secretNames: [name], oldSecretNames: [old] });
+    expect(JSON.stringify(plan)).not.toContain(value);
+    // Another app uses it, set up with secrets this project doesn't have.
+    expect(
+      planSwarmAddonStack({ ...found, usedByOtherStacks: ["opscrew-blog"] }, desired).changes[0],
+    ).toMatchObject({ state: "in-place", params: { action: "reuse" } });
+
+    const approved = { approvedHash: stackPlanHash(plan), compose: ADDON_COMPOSE, env: {} };
+    for (const secrets of [{}, { [name]: "another" }]) {
+      await expect(
+        applySwarmAddonStack(client, plan, { ...approved, secrets }),
+      ).rejects.toMatchObject({ code: "PLAN_HASH_MISMATCH" });
+    }
+    expect(said).toEqual([]);
+    await applySwarmAddonStack(client, plan, { ...approved, secrets: { [name]: value } });
+    expect(said).toEqual([`create ${name}`, "update", `remove ${old}`]);
+
+    said.length = 0;
+    const { compose: _compose, secretNames: _names, ...rest } = desired;
+    const removal = planSwarmAddonStack(found, { ...rest, action: "remove" });
+    await applySwarmAddonStack(client, removal, {
+      approvedHash: stackPlanHash(removal),
+      allowDestroy: true,
+    });
+    expect(said).toEqual(["remove stack", `remove ${old}`]);
+  });
 });
 
 describe("planSwarmScalerStack (Feature 113, T11323)", () => {

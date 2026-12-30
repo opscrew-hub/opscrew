@@ -2166,4 +2166,84 @@ describe("Own Swarm shared add-on stacks (Feature 113, T11313, FR-11318)", () =>
     });
     expect(updatePlan).toMatchObject({ action: "deploy", replacingExisting: true });
   });
+
+  it("makes an add-on's secrets from standard input before its stack, and removes them with it", async () => {
+    const value = `${"v".repeat(20)}-${Date.now()}`;
+    const name = `opscrew-beszel-token-${sha256Hex(value).slice(0, 12)}`;
+    const old = "opscrew-beszel-token-0123456789ab";
+    const facts = (stacks: { Name: string; Services: string }[]) =>
+      parseSwarmInspectOutput(inspectOutput({ swarm: MANAGER, stacks }));
+    const running = facts([{ Name: "opscrew-beszel", Services: "3" }]);
+    const state = await inspectSwarmAddonState(
+      fakeRemote(() => ({
+        exitCode: 0,
+        stdout: [
+          `opscrew-beszel dev.opscrew.addon-stack=beszel dev.opscrew.addon-spec-sha256=${"a".repeat(64)}`,
+          `@secret beszel ${old}`,
+        ].join("\n"),
+      })).remote,
+    );
+    expect(state.secrets).toEqual({ beszel: [old] });
+    const input = {
+      addon: "beszel" as const,
+      dataNodeId: NODE_ID,
+      stackContent: ADDON_YAML,
+      envKeys: ["BESZEL_TOKEN_SECRET"],
+      specSha256: "b".repeat(64),
+      managedStacks: state.managedStacks,
+      secretNames: [name],
+      liveSecretNames: state.secrets.beszel ?? [],
+    };
+    const plan = planSwarmAddonDeploy(running, input);
+    expect(plan).toMatchObject({
+      action: "deploy",
+      replacingExisting: true,
+      secretNames: [name],
+      oldSecretNames: [old],
+    });
+    // Another app uses it with secrets this project doesn't have: they stay.
+    expect(planSwarmAddonDeploy(running, { ...input, otherUsers: ["opscrew-blog"] }).action).toBe(
+      "reuse",
+    );
+    expect(
+      planSwarmAddonDeploy(running, {
+        ...input,
+        otherUsers: ["opscrew-blog"],
+        liveSecretNames: [name],
+      }).action,
+    ).toBe("deploy");
+
+    const { remote, calls } = fakeRemote(() => ({ exitCode: 0, stdout: "" }));
+    const given = {
+      approvedHash: swarmAddonPlanHash(plan),
+      stackContent: ADDON_YAML,
+      env: { BESZEL_TOKEN_SECRET: name },
+    };
+    for (const secrets of [{}, { [name]: "another" }, { [name]: value, more: "x" }]) {
+      await expect(applySwarmAddonPlan(remote, plan, { ...given, secrets })).rejects.toMatchObject({
+        code: "PLAN_HASH_MISMATCH",
+      });
+    }
+    expect(calls).toEqual([]);
+    await applySwarmAddonPlan(remote, plan, { ...given, secrets: { [name]: value } });
+    const at = (what: string) => calls.findIndex(({ command }) => command.includes(what));
+    expect(at("docker secret create")).toBeGreaterThanOrEqual(0);
+    expect(at("docker secret create")).toBeLessThan(at("docker stack deploy"));
+    expect(calls[at("docker stack deploy")]?.command).toContain(old);
+    const encoded = Buffer.from(value).toString("base64");
+    for (const { command } of calls) {
+      expect(command).not.toContain(value);
+      expect(command).not.toContain(encoded);
+    }
+    expect(calls[at("docker secret create")]?.input).toBe(`${encoded}\n.\n`);
+
+    const remove = planSwarmAddonRemove(running, {
+      addon: "beszel",
+      ownerStack: "opscrew-shop",
+      users: ["opscrew-shop"],
+      managedStacks: state.managedStacks,
+      liveSecretNames: [name],
+    });
+    expect(remove).toMatchObject({ action: "remove", secretNames: [name] });
+  });
 });

@@ -1028,6 +1028,7 @@ export {
   releaseSwarmApp,
   requireSwarmTurn,
   SWARM_ADDON_NAMES,
+  SWARM_ADDON_SECRET_LABEL,
   SWARM_HOST_PLAN_VERSION,
   SWARM_INSPECT_SCRIPT,
   type SwarmAddonLiveMeta,
