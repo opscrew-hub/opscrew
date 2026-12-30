@@ -93,6 +93,7 @@ import { edgeCheckStep } from "./edge-check";
 import {
   decryptEncryptedEnvLines,
   encryptedEnvCheckoutWith,
+  encryptedEnvNamesRemoval,
   encryptedEnvNamesWriteCommand,
   encryptedEnvStepEnv,
 } from "./encrypted-env";
@@ -854,6 +855,7 @@ function envFileWrites(
     return [
       ...(names === undefined ? [] : [`    ${names}`]),
       line,
+      ...encryptedEnvNamesRemoval(plan, dir).map((removal) => `    ${on(removal)}`),
     ];
   });
 }

@@ -21,9 +21,10 @@
  *   deploy secret (D6) or with `compose.yaml`'s `environment:` map (such as `PORT`, L1), then
  *   joins them in memory so `app.env` and Grafana Alloy's `mask.re` receive the combined values.
  *
- * Returns empty arrays when `plan.environment?.encryptedEnvFile` is absent (SC-11603: zero diff).
+ * Returns empty arrays when `plan.environment?.encryptedEnvFile` is absent (SC-11603). A plan without
+ * it renders only what takes away the names an earlier deploy left ({@link RETIRE_ENCRYPTED_ENV_NAMES}).
  */
-import type { DeployPlan } from "@opscrew/plan-schema";
+import { type DeployPlan, linuxGsmOf } from "@opscrew/plan-schema";
 import { composeEnvironmentNames } from "../runtime";
 import { shellQuote } from "../runtime/services";
 import { PIPELINE_FACTS } from "./git-host-facts";
@@ -63,6 +64,26 @@ export function encryptedEnvNamesWriteCommand(
   if (plan.environment?.encryptedEnvFile === undefined) return undefined;
   return `{ if [ -n "\${${ENCRYPTED_ENV_NAMES_VAR}:-}" ]; then printf '%s\\n' "\${${ENCRYPTED_ENV_NAMES_VAR}}"; fi; } | ${on(encryptedEnvNamesWrite(dir))}`;
 }
+
+/**
+ * The start script's line, in the app's folder, for a plan without `encryptedEnvFile`: once the
+ * switch runs this deploy's values, the names an earlier deploy decrypted no longer describe
+ * `app.env`, so {@link ENCRYPTED_ENV_NAMES_FILE} moves to its `.previous`.
+ */
+export const RETIRE_ENCRYPTED_ENV_NAMES = `rm -f ${ENCRYPTED_ENV_NAMES_FILE}.previous && { [ ! -f ${ENCRYPTED_ENV_NAMES_FILE} ] || mv ${ENCRYPTED_ENV_NAMES_FILE} ${ENCRYPTED_ENV_NAMES_FILE}.previous; }`;
+
+/**
+ * The same for a native game, whose deploy has no start script and no rollback: right after its
+ * upload wrote `app.env` in `dir`. Nothing for any other plan.
+ */
+export function encryptedEnvNamesRemoval(plan: DeployPlan, dir: string): string[] {
+  if (linuxGsmOf(plan) === undefined || plan.environment?.encryptedEnvFile !== undefined) return [];
+  const path = `${dir}/${ENCRYPTED_ENV_NAMES_FILE}`;
+  return [`rm -f ${path} ${path}.previous`];
+}
+
+/** The rollback's line that takes {@link RETIRE_ENCRYPTED_ENV_NAMES} back, with the earlier `app.env`. */
+export const RESTORE_ENCRYPTED_ENV_NAMES = `[ -f ${ENCRYPTED_ENV_NAMES_FILE} ] || mv ${ENCRYPTED_ENV_NAMES_FILE}.previous ${ENCRYPTED_ENV_NAMES_FILE} 2> /dev/null || true`;
 
 /** Where `runner-sops` installs the pinned `sops` binary and the runner's age key. */
 export function runnerSopsDir(app: string): string {

@@ -187,6 +187,35 @@ export async function readServerEncryptedEnvNames(
 }
 
 /**
+ * Stops when the encrypted file on this computer (`local`) has other names than the last deploy
+ * decrypted (`server`, from {@link readServerEncryptedEnvNames}): a value that moved out of the file
+ * and into OpsCrew's since then would be taken for a decrypted one and lost, or the other way round.
+ * Only for a command that may still ask for a deploy first.
+ * @throws OpsCrewError `PHASE_PRECONDITION` naming the variables.
+ */
+export function requireDeployedEncryptedNames(
+  local: { file: string; names: ReadonlySet<string> } | undefined,
+  server: ReadonlySet<string> | undefined,
+  stopped = "Nothing was changed.",
+): void {
+  if (local === undefined || server === undefined) return;
+  const added = [...local.names].filter((name) => !server.has(name)).sort();
+  const gone = [...server].filter((name) => !local.names.has(name)).sort();
+  if (added.length + gone.length === 0) return;
+  const said = [
+    ...(added.length > 0 ? [`${listText(added)} ${added.length === 1 ? "is" : "are"} new`] : []),
+    ...(gone.length > 0 ? [`${listText(gone)} ${gone.length === 1 ? "is" : "are"} gone`] : []),
+  ].join(", and ");
+  throw new OpsCrewError(
+    "PHASE_PRECONDITION",
+    `${local.file} has other variables than the last deploy decrypted (${said}), so OpsCrew can't tell which values on the app's server are its own. ${stopped}`,
+    {
+      hint: `Push ${local.file} and let its deploy finish, or pull the latest version of the repository if this copy is behind, then try again.`,
+    },
+  );
+}
+
+/**
  * Removes every variable declared in `plan.environment.encryptedEnvFile` (both on this computer and
  * in the deployed names file read from the server when provided) from an `app.env` string before
  * it is stored in a Git host's secret (`OPSCREW_APP_ENV` or a copy server's `app.env`) or recorded

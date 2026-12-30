@@ -3,6 +3,7 @@
 import { execFileSync } from "node:child_process";
 import {
   chmodSync,
+  existsSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
@@ -32,8 +33,10 @@ import { renderGitLabPipeline } from "./gitlab";
 import { renderWorkflowFiles } from "./index";
 import { DEPLOY_SECRETS } from "./shared";
 import {
+  appEnvWrite,
   keepValues,
   rollbackCommands,
+  switchCommands,
   valuesBackCommands,
 } from "./switch";
 
@@ -566,7 +569,8 @@ describe.skipIf(!shWorks())(
       const ghPlain = renderWorkflowFiles(plainPlan, testContext())
         .map((f) => f.content)
         .join("\n");
-      expect(ghPlain).not.toContain(".encrypted-env-names");
+      // Without the setting, only the lines that take an earlier deploy's names away and back.
+      expect(ghPlain).not.toContain("cat > /srv/apps/shop/.encrypted-env-names");
       expect(ghPlain).not.toContain("_OPSCREW_ENCRYPTED_ENV_NAMES");
     });
 
@@ -868,4 +872,38 @@ describe("encrypted values with the app's other settings (116, review of #712)",
     expect(host.read("app.env")).toBe("KEY=running\n");
     expect(names(host)).toBe("KEY\n");
   });
+
+  it.skipIf(!shWorks())(
+    "takes the names away with the first deploy without the setting, and brings them back when it fails",
+    () => {
+      const { plan, host } = server();
+      const values = (text: string) =>
+        upload(host, `printf '%s\\n' '${text}' | ${HERE(appEnvWrite("."))}`);
+      const deploy = (env: Record<string, string> = {}) =>
+        host.run(switchCommands(plan, []), [NEW, "deploy"], env);
+      host.write("app.env", "KEY=decrypted\n");
+      host.write(ENCRYPTED_ENV_NAMES_FILE, "KEY\n");
+
+      // It fails after the switch: app.env and the names of its decrypted values come back.
+      values("KEY=set in OpsCrew");
+      expect(deploy({ FAKE_UNHEALTHY: "1" }).status).not.toBe(0);
+      host.run(rollbackCommands(plan), [NEW]);
+      expect(host.read("app.env")).toBe("KEY=decrypted\n");
+      expect(names(host)).toBe("KEY\n");
+
+      // It passes: nothing in app.env is decrypted any more.
+      values("KEY=set in OpsCrew");
+      const passed = deploy();
+      expect(passed.status, passed.stdout + passed.stderr).toBe(0);
+      expect(names(host)).toBeUndefined();
+
+      // The next one that fails brings back no names: the values before it held none.
+      host.write(".env", `APP_IMAGE=${OLD}\n`);
+      values("KEY=changed");
+      expect(deploy({ FAKE_UNHEALTHY: "1" }).status).not.toBe(0);
+      host.run(rollbackCommands(plan), [NEW]);
+      expect(host.read("app.env")).toBe("KEY=set in OpsCrew\n");
+      expect(names(host)).toBeUndefined();
+    },
+  );
 });

@@ -100,6 +100,11 @@ secrets store.
   `<file>` was in the repository has none, so OpsCrew refuses that rollback and changes nothing. Roll
   back to a version built after the file was added, or put the older code back in a new commit that
   keeps the file (`git revert`), and deploy that.
+- **Taking the setting away:** after `opscrew env set --no-encrypted-env-file`, give OpsCrew the values
+  (`opscrew provision` asks for them) and deploy. Until that deploy is done, `opscrew rotate` and a
+  move of a service stop: the app's server still runs on decrypted values.
+- **Variables you add to or remove from the file:** push them and let the deploy finish before
+  `opscrew rotate` or a move of a service. Both stop while the file and the server differ.
 - **Removing a runner:** removing the runner deletes `/srv/runners/<app>/.sops/` and prints the
   removed public key. Take that public key out of `.sops.yaml`, run `sops updatekeys <file>`, and
   rotate every value the old runner could open (old commits remain readable by any key that could

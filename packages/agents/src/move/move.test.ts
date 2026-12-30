@@ -1,6 +1,7 @@
 import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { OpsCrewError } from "@opscrew/core";
+import { sopsDotenv, sopsValue } from "@opscrew/core/testing";
 import { agentReload, CHECK_PAUSED_VARIABLE, DEPLOY_PAUSED_VARIABLE } from "@opscrew/iac-templates";
 import {
   ADDON_MEMORY_DEFAULTS,
@@ -1011,6 +1012,34 @@ describe("runMove", () => {
       expect(plan.move?.step).toBe("switched");
       expect(missed).toBe(2);
     });
+  });
+
+  it("changes nothing while the last deploy decrypted other values than this checkout knows (116)", async () => {
+    // A plan without the setting: an older checkout, or no deploy ran since the setting went.
+    const w = await moveWorld({ step: "deployed" });
+    w.servers.app.encryptedNames = "STRIPE_SECRET_KEY\n";
+    const before = new Map(w.github.secrets);
+    const env = w.servers.app.env;
+    await expect(runMove(w.deps, { plan: w.plan, services: w.services })).rejects.toMatchObject({
+      code: "PHASE_PRECONDITION",
+      message: expect.stringContaining("has no environment.encryptedEnvFile"),
+    });
+    // The file here has other names than the last deploy decrypted.
+    const plan = DeployPlanSchema.parse({
+      ...w.plan,
+      environment: { ...w.plan.environment, runner: "server", encryptedEnvFile: ".env.production" },
+    });
+    await writeFile(
+      join(w.deps.paths.root, ".env.production"),
+      sopsDotenv({ SENDGRID_KEY: sopsValue("move-names") }),
+    );
+    await expect(runMove(w.deps, { plan, services: w.services })).rejects.toMatchObject({
+      code: "PHASE_PRECONDITION",
+      message: expect.stringContaining("(SENDGRID_KEY is new, and STRIPE_SECRET_KEY is gone)"),
+    });
+    expect(w.handler.requests).toEqual([]);
+    expect(w.github.secrets).toEqual(before);
+    expect(w.servers.app.env).toBe(env);
   });
 
   it("only says what is left once switched", async () => {

@@ -56,10 +56,12 @@ import {
   parseDotenv,
   readServerEncryptedEnvNames,
   registerAppValues,
+  requireDeployedEncryptedNames,
   storageLoginValue,
   stripEncryptedEnvText,
 } from "../shared/app-env";
 import { reasonOf } from "../shared/errors";
+import { readEncryptedEnvNames } from "../shared/values-file";
 import { readAppValues, recordAppEnvText } from "../values/record";
 import { bucketKey, lastBackupsCopy, moveBuckets, type PointAtB } from "./buckets";
 import { serverWords } from "./connector";
@@ -233,10 +235,13 @@ async function serverAppEnv(
     throw failed(result.stderr.trim() || `exit code ${result.exitCode}`);
   }
   registerAppValues(deps, plan, parseDotenv(result.stdout));
-  const encryptedNames = await readServerEncryptedEnvNames(
-    remote,
-    plan,
-    "OpsCrew stopped before updating the Git host's deploy secrets so decrypted values are not stored there.",
+  const stopped =
+    "OpsCrew stopped before updating the Git host's deploy secrets so decrypted values are not stored there.";
+  const encryptedNames = await readServerEncryptedEnvNames(remote, plan, stopped);
+  requireDeployedEncryptedNames(
+    await readEncryptedEnvNames(deps, plan, stopped),
+    encryptedNames,
+    stopped,
   );
   return { text: result.stdout, encryptedNames };
 }

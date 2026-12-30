@@ -28,7 +28,11 @@ import { tunnelMode } from "../tunnel";
 import { agentConnectionLines, agentUploadLines, agentVariables, withRunId } from "./agent";
 import { composeTakeOver } from "./crypt-unlock";
 import { COMMIT_LABEL, pipelineDeployedLines, sayNotDeployed, saysDeployed } from "./deployed-line";
-import { decryptEncryptedEnvLines, encryptedEnvNamesWriteCommand } from "./encrypted-env";
+import {
+  decryptEncryptedEnvLines,
+  encryptedEnvNamesRemoval,
+  encryptedEnvNamesWriteCommand,
+} from "./encrypted-env";
 import {
   gameAgentConnectionLines,
   gameAgentUploadLines,
@@ -553,7 +557,10 @@ export function serverSteps(
       return [`(${readVar(variable)}) | ${onTarget(`umask 077 && cat > ${targetDir}/${file}`)}`];
     }
     if (!hasEncryptedEnv) {
-      return [`(${readVar(variable)}) | ${onTarget(appEnvWrite(targetDir))}`];
+      return [
+        `(${readVar(variable)}) | ${onTarget(appEnvWrite(targetDir))}`,
+        ...encryptedEnvNamesRemoval(plan, targetDir).map(onTarget),
+      ];
     }
     const namesLine = encryptedEnvNamesWriteCommand(plan, targetDir, onTarget);
     return [

@@ -73,6 +73,7 @@ import type { ProvisionServices } from "../provision/types";
 import { type RefreshRecoveryResult, refreshRecoveryCopy } from "../secrets/copy";
 import {
   readServerEncryptedEnvNames,
+  requireDeployedEncryptedNames,
   stripEncryptedEnvText,
 } from "../shared/app-env";
 import { registerAppSecrets } from "../shared/app-secrets";
@@ -1304,6 +1305,7 @@ async function runRotation(
     /** The names one server decrypted. A rotation that began holds the deploys, so it goes on. */
     const addNames = async (host: RotateHost) => {
       const names = await readServerEncryptedEnvNames(host, plan, encStopped);
+      if (!begun) requireDeployedEncryptedNames(local, names, encStopped);
       for (const name of names ?? []) encryptedServerNames.add(name);
     };
     await addNames(hosts.get(APP_SERVER) as RotateHost);

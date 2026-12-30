@@ -7,7 +7,7 @@ import { describe, expect, it } from "vitest";
 import { buildAppEnvironment, requireReadableValues } from "../provision/secrets";
 import { SAFE_FORK_PR_POLICY } from "../runners/github";
 import { runnerChecks, runnerStatusLines } from "../runners/status";
-import { stripEncryptedEnvText } from "../shared/app-env";
+import { requireDeployedEncryptedNames, stripEncryptedEnvText } from "../shared/app-env";
 import { readEncryptedEnvNames } from "../shared/values-file";
 import {
   createProject,
@@ -266,5 +266,31 @@ describe("provision, values, and status with environment.encryptedEnvFile (T1161
     const privateLines = await runnerStatusLines(deps, plan, { runnerGitHub: privateGh });
     expect(privateLines.some((l) => l.includes("encrypted values: .env.production"))).toBe(true);
     expect(privateLines.some((l) => l.includes("repository: private"))).toBe(true);
+  });
+});
+
+describe("the encrypted file against the names of the last deploy (116, review of #712)", () => {
+  const local = (...names: string[]) => ({ file: ".env.production", names: new Set(names) });
+  const stop = (...args: Parameters<typeof requireDeployedEncryptedNames>) => {
+    try {
+      requireDeployedEncryptedNames(...args);
+    } catch (error) {
+      return error as { code: string; message: string; hint?: string };
+    }
+    return undefined;
+  };
+
+  it("goes on with the same names, and when either side has no list", () => {
+    expect(stop(local("A", "B"), new Set(["B", "A"]))).toBeUndefined();
+    expect(stop(undefined, new Set(["A"]))).toBeUndefined();
+    expect(stop(local("A"), undefined)).toBeUndefined();
+  });
+
+  it("names what is new and what is gone, and asks for a deploy", () => {
+    const error = stop(local("A", "NEW_KEY"), new Set(["A", "C", "OLD_KEY"]), "OpsCrew stopped.");
+    expect(error).toMatchObject({ code: "PHASE_PRECONDITION" });
+    expect(error?.message).toContain("(NEW_KEY is new, and C and OLD_KEY are gone)");
+    expect(error?.message).toMatch(/OpsCrew stopped\.$/);
+    expect(error?.hint).toContain("Push .env.production and let its deploy finish");
   });
 });

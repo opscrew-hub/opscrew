@@ -43,8 +43,10 @@ import {
 } from "../retarget/server-ops";
 import { downtimeMinutes, MAINTENANCE_WINDOW_TITLE, sizeText } from "../retarget/texts";
 import { requireGitRepo, serverWords, writePlanIfChanged } from "../shared";
+import { requireDeployedEncryptedNames } from "../shared/app-env";
 import { askClosedAgain, closedRefusal } from "../shared/closed";
 import { codeOf, hintOf } from "../shared/errors";
+import { readEncryptedEnvNames } from "../shared/values-file";
 import {
   reloadAgent,
   type SwitchedEnv,
@@ -213,6 +215,7 @@ export async function moveWindow(run: MoveRun): Promise<DeployPlan> {
   const { ops, github, target } = setup;
   const env = await switchedEnv(deps, app, plan, move);
   if (env.switched) return rollForward(run, setup, env);
+  requireDeployedEncryptedNames(await readEncryptedEnvNames(deps, plan), env.encryptedNames);
   const changes = env.after !== env.before;
   if (!changes && move.copy === "dump") {
     throw new OpsCrewError(
