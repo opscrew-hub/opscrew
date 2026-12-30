@@ -318,7 +318,7 @@ describe("Kubernetes CI/CD workflows (T11108)", () => {
     const base = k8sGitLabPlan("gke");
     const plan: DeployPlan = {
       ...base,
-      environment: { name: "staging" },
+      environment: { name: "staging", deploySource: { from: "main" }, runner: "github" },
       cicd: { ...base.cicd, workflowPath: ".gitlab/opscrew-deploy-staging.yml" },
     };
     const pipeline = parse(renderGitLabPipeline(plan, testContext()).content) as Record<
