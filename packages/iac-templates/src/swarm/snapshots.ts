@@ -25,7 +25,6 @@ import { listText, OpsCrewError, sha256Hex } from "@opscrew/core";
 import {
   type DeployPlan,
   snapshotScheduleOf,
-  storageFilesSnapshotOf,
   storageVolumeKey,
   storageVolumesCopied,
   storageVolumesOf,
@@ -97,10 +96,11 @@ const SCALE_STACK_RE = /^opscrew-[a-z0-9][a-z0-9-]{0,62}$/;
 
 /**
  * Formats a Swarm scale-to-0 record in the single canonical line format shared by TypeScript and
- * POSIX shell (`# key=value` metadata headers followed by sorted `service=N` lines).
+ * POSIX shell (`# key=value` metadata headers followed by `service=N` lines in the order the services
+ * start again, a database before what needs it).
  */
 export function formatSwarmScaleRecord(record: SwarmScaleRecordData): string {
-  const entries = Object.entries(record.services).sort(([a], [b]) => a.localeCompare(b));
+  const entries = Object.entries(record.services);
   if (entries.length === 0) {
     throw new OpsCrewError("INVALID_INPUT", "Swarm scale record must list at least one service.");
   }
@@ -269,7 +269,9 @@ export function portainerSwarmScheduleStopReasons(plan: DeployPlan): string[] {
   if (plan.storage?.sqlite !== undefined) {
     reasons.push("SQLite (storage.sqlite)");
   }
-  if (plan.storage?.files !== undefined && storageFilesSnapshotOf(plan) !== "none") {
+  // Without a choice of its own, the kept folder stops the app on a Swarm; `live` stops nothing.
+  const files = plan.storage?.files;
+  if (files !== undefined && files.snapshot !== "none" && files.snapshot !== "live") {
     reasons.push("local files (storage.files)");
   }
   const stoppedVols = storageVolumesCopied(plan, "stopped").map((v) => v.name);
@@ -677,6 +679,93 @@ export function swarmStopWaitSeconds(plan: DeployPlan): number {
   );
 }
 
+/** How long a snapshot or a restore by hand may be silent before the schedule takes over from it. */
+const HOLD_STALE_SECONDS = 120;
+
+/**
+ * The scheduled script's lines, under the lock, that take the app: from an earlier scheduled snapshot
+ * that was cut off (this one has the lock that one would keep), or one by hand, or a restore, that was
+ * cut off; never from a rotation or a run that goes on, nor while a release command writes. The
+ * unfinished snapshot of a run that was cut off goes.
+ */
+function takeHoldLines(stack: string): string[] {
+  return [
+    'if [ -e "$HOLD_FILE" ]; then',
+    '  _held_by="$(cat "$HOLD_FILE")"',
+    '  case "$_held_by" in',
+    "    scheduled-snapshot*) ;;",
+    "    opscrew-swarm-scale-*)",
+    '      _seen="$(stat -c %Y "$HOLD_FILE-alive" 2>/dev/null || echo 0)"',
+    `      if [ "$(($(date +%s) - _seen))" -lt ${HOLD_STALE_SECONDS} ]; then`,
+    '        echo "A snapshot or a restore by hand is running; skipping scheduled snapshot" >&2',
+    "        exit 7",
+    "      fi ;;",
+    '    *) echo "App is held by another operation; skipping scheduled snapshot" >&2; exit 7 ;;',
+    "  esac",
+    "fi",
+    'if [ -f "$SCALE_RECORD" ] && grep -q "^# status=partial-restore$" "$SCALE_RECORD"; then',
+    '  echo "A restore left the app\'s data half restored, so the app stays stopped and no snapshot is taken; run opscrew restore to finish it." >&2',
+    "  exit 12",
+    "fi",
+    `_release="$(docker service ls --format '{{.Name}}' --filter "name=${stack}_release")"`,
+    `if printf '%s\\n' "$_release" | grep -Fxq "${stack}_release"; then`,
+    `  _tasks="$(docker service ps --format '{{.DesiredState}} {{.CurrentState}}' "${stack}_release")"`,
+    "  if printf '%s\\n' \"$_tasks\" | grep -Eq '^(Running|Ready|Accepted) (New|Pending|Assigned|Accepted|Ready|Preparing|Starting|Running)( |$)'; then",
+    '    echo "The release command of a deploy is running; skipping scheduled snapshot" >&2',
+    "    exit 7",
+    "  fi",
+    "fi",
+    'printf "%s\\n" "$HOLDER" > "$HOLD_FILE.tmp.$$" && mv -f "$HOLD_FILE.tmp.$$" "$HOLD_FILE"',
+    'rm -rf "$(dirname "$HOLD_FILE")"/[0-9]*T*Z.partial',
+  ];
+}
+
+/**
+ * The scheduled script's lines that take no snapshot, before anything stops, when less than 1 GiB or
+ * 10% of the disk would stay free beside a copy of the folders `volumes`, as on a single server.
+ */
+function roomLines(volumes: readonly string[]): string[] {
+  const mounts = volumes.map((volume) => `-v "${volume}:/size/${volume}:ro"`).join(" ");
+  return [
+    `set -- $(df -Pk "$(dirname "$HOLD_FILE")" | awk 'NR == 2 { print $2, $4 }')`,
+    '[ "$#" -eq 2 ] || { echo "Could not read the free disk space" >&2; exit 13; }',
+    "_data_kb=0",
+    ...(volumes.length === 0
+      ? []
+      : [
+          `_data_kb="$(docker run --rm --network none ${mounts} ${IMAGES.busybox.ref} du -sk /size | awk '{ print $1 }')"`,
+          '[ -n "$_data_kb" ] || { echo "Could not read how much the folders hold" >&2; exit 13; }',
+        ]),
+    '_need_kb="$(($1 / 10))"',
+    '[ "$_need_kb" -ge 1048576 ] || _need_kb=1048576',
+    'if [ "$(($2 - _data_kb))" -lt "$_need_kb" ]; then',
+    '  echo "Too little free disk space for a snapshot: $2 KiB are free, the folders hold $_data_kb KiB, and $_need_kb KiB (1 GiB and 10% of the disk) must stay free. Nothing was stopped." >&2',
+    "  exit 13",
+    "fi",
+  ];
+}
+
+/** The scheduled script's lines that fail when a container still mounts one of `volumes`. */
+function aloneLines(volumes: readonly string[]): string[] {
+  if (volumes.length === 0) return [];
+  return [
+    "  # Nothing outside the plan's list may write meanwhile: a service the plan no longer has, say.",
+    `  for _vol in ${volumes.join(" ")}; do`,
+    "    _tries=10",
+    `    _users="$(docker ps --filter "volume=$_vol" --format '{{.Names}}')"`,
+    '    while [ -n "$_users" ] && [ "$_tries" -gt 0 ]; do',
+    "      _tries=$((_tries - 1))",
+    "      sleep 1",
+    `      _users="$(docker ps --filter "volume=$_vol" --format '{{.Names}}')"`,
+    "    done",
+    '    if [ -n "$_users" ]; then',
+    '      echo "Still using $_vol after the plan\'s services stopped:" $_users "- not copied." >&2',
+    "      exit 14",
+    "    fi",
+    "  done",
+  ];
+}
+
 /** Rendered systemd units + runner scripts for Own Swarm scheduled snapshots & drills. */
 export interface RenderedOwnSwarmSnapshotUnits {
   serviceName: string;
@@ -738,6 +827,8 @@ export function renderOwnSwarmSnapshotUnits(
   const stopParts = allParts.filter(
     (part) => !part.online && (swarmFolderPart(part) || stop.includes(part.name)),
   );
+  const stopOnlyParts = stopParts.filter((part) => !swarmFolderPart(part));
+  const volumeOf = (part: SnapshotPart) => `${stack}_${swarmPartVolumeKey(part)}`;
   // The app's side first, then what it uses.
   const uniqueStop = [
     ...new Set([
@@ -791,7 +882,7 @@ export function renderOwnSwarmSnapshotUnits(
     `LOCK_FILE="${lockFile}"`,
     `HOLD_FILE="${holdFile}"`,
     `SCALE_RECORD="${scaleRecordPath}"`,
-    'HOLDER="scheduled-snapshot"',
+    'HOLDER="scheduled-snapshot-$(date +%s)-$$"',
     `KEEP=${schedule.keep}`,
     `STOP_SERVICES="${uniqueStop.join(" ")}"`,
     `START_SERVICES="${[...uniqueStop].reverse().join(" ")}"`,
@@ -803,10 +894,8 @@ export function renderOwnSwarmSnapshotUnits(
     'mkdir -p "$(dirname "$SCALE_RECORD")"',
     'exec 9>"$LOCK_FILE"',
     "flock -w 60 9 || { echo 'Could not acquire Swarm lock' >&2; exit 6; }",
-    'if [ -e "$HOLD_FILE" ] && [ "$(cat "$HOLD_FILE")" != "$HOLDER" ]; then',
-    '  echo "App is held by another operation; skipping scheduled snapshot" >&2',
-    "  exit 7",
-    "fi",
+    "# This script keeps the lock for as long as it runs",
+    ...takeHoldLines(stack),
     "",
     "# Verify every scaled service returns to its recorded count BEFORE clearing record/hold (B2, B4, R1)",
     "restore_scaled() {",
@@ -839,15 +928,13 @@ export function renderOwnSwarmSnapshotUnits(
     "      return 1",
     "    fi",
     "  fi",
-    '  if [ -e "$HOLD_FILE" ] && [ "$(cat "$HOLD_FILE")" = "$HOLDER" ]; then',
-    '    rm -f "$HOLD_FILE"',
-    "  fi",
     "  return 0",
     "}",
+    "# The unfinished copy goes first: a full disk could keep a database from starting.",
     "on_exit() {",
     "  _rc=$?",
-    "  if ! restore_scaled; then _rc=1; fi",
-    '  if [ "$_rc" -ne 0 ] && [ -n "${_dir:-}" ] && [ -d "$_dir" ]; then rm -rf "$_dir"; fi',
+    '  if [ -n "${_dir:-}" ] && [ -d "$_dir" ]; then rm -rf "$_dir" || true; fi',
+    '  if restore_scaled; then rm -f "$HOLD_FILE" "$HOLD_FILE-alive"; else _rc=1; fi',
     '  exit "$_rc"',
     "}",
     "trap on_exit EXIT INT TERM",
@@ -856,6 +943,8 @@ export function renderOwnSwarmSnapshotUnits(
     'if [ -f "$SCALE_RECORD" ]; then',
     "  restore_scaled",
     "fi",
+    "",
+    ...roomLines(folders.concat(stopOnlyParts).map(volumeOf)),
     "",
     'id="$(date -u +%Y%m%dT%H%M%SZ)"',
     `_dir="${appRoot}/.snapshots/${"${id}"}.partial"`,
@@ -873,10 +962,9 @@ export function renderOwnSwarmSnapshotUnits(
           ...liveParts.flatMap(archiveLines),
           "",
         ]),
-    "# Stop-only services: acquire .snapshots/.held, record exact replica counts BEFORE scaling to 0 (B2, B3, B4)",
+    "# Stop-only services: record exact replica counts BEFORE scaling to 0 (B2, B3, B4)",
     'if [ -n "$STOP_SERVICES" ]; then',
     '  [ ! -e "$SCALE_RECORD" ] || { echo "Refusing to overwrite existing $SCALE_RECORD" >&2; exit 8; }',
-    '  printf "%s\\n" "$HOLDER" > "$HOLD_FILE.tmp.$$" && mv -f "$HOLD_FILE.tmp.$$" "$HOLD_FILE"',
     "  {",
     '    echo "# version=1"',
     '    echo "# stack=$STACK_NAME"',
@@ -899,7 +987,9 @@ export function renderOwnSwarmSnapshotUnits(
     `    _tries=${swarmStopWaitSeconds(plan)}`,
     "    _live=1",
     '    while [ "$_tries" -gt 0 ]; do',
-    "      _live=\"$(docker service ps --format '{{.CurrentState}}' \"${STACK_NAME}_${_svc}\" | grep -Ec '^(New|Pending|Assigned|Accepted|Ready|Preparing|Starting|Running)' || true)\"",
+    "      # A read that fails says nothing about what runs, so it ends the snapshot.",
+    "      _tasks=\"$(docker service ps --format '{{.CurrentState}}' \"${STACK_NAME}_${_svc}\")\"",
+    "      _live=\"$(printf '%s\\n' \"$_tasks\" | grep -Ec '^(New|Pending|Assigned|Accepted|Ready|Preparing|Starting|Running)' || true)\"",
     '      [ "$_live" = "0" ] && break',
     "      _tries=$((_tries - 1))",
     "      sleep 1",
@@ -909,6 +999,7 @@ export function renderOwnSwarmSnapshotUnits(
     "      exit 9",
     "    fi",
     "  done",
+    ...aloneLines(stopParts.map(volumeOf)),
     ...stopParts.flatMap(archiveLines),
     "  restore_scaled",
     "fi",
@@ -916,7 +1007,13 @@ export function renderOwnSwarmSnapshotUnits(
     `printf '{"id":"%s","kind":"scheduled","taken":"%s","version":"","services":[%s]}\\n' "$id" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$_services_json" > "$_dir/about.json"`,
     `mv "$_dir" "${appRoot}/.snapshots/$id"`,
     '_dir=""',
-    `ls -1d ${appRoot}/.snapshots/[0-9]* 2>/dev/null | sort -r | tail -n +$((KEEP + 1)) | xargs -r rm -rf`,
+    "# Only the schedule's own snapshots are its to delete: one taken by hand stays",
+    "_kept=0",
+    `for _each in $(ls -1d ${appRoot}/.snapshots/[0-9]* 2>/dev/null | sort -r); do`,
+    "  grep -qsF '\"kind\":\"scheduled\"' \"$_each/about.json\" || continue",
+    "  _kept=$((_kept + 1))",
+    '  [ "$_kept" -le "$KEEP" ] || rm -rf "$_each"',
+    "done",
     "",
   ].join("\n");
 
