@@ -481,7 +481,10 @@ describe("DeployPlan app.publicPorts rules (FR-6702, FR-6703)", () => {
                 ],
               }
             : { app: { ...plan.app, publicPorts } }),
-          deploy: { ...plan.deploy, strategy: "rolling" },
+          deploy: {
+            ...plan.deploy,
+            strategy: plan.app.port === undefined ? "recreate" : "rolling",
+          },
         }).error?.issues ?? []
       ).map(({ path, message }) => ({ path: path.join("."), message }));
     };
