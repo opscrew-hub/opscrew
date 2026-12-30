@@ -311,16 +311,53 @@ describe.skipIf(!shWorks())("snapshot.sh take with a stopped folder", { timeout:
     expect(existsSync(`${dir()}/${STOPPED_CONTAINERS}`)).toBe(false);
   });
 
-  it("copies nothing of a companion Docker had to kill, and starts it again", () => {
+  it.each(["app", "worker", "pg"])(
+    "copies nothing when Docker had to kill %s, which writes there, and starts all again",
+    (service) => {
+      server();
+      const taken = take({ KILLED: `c-${service}` });
+      expect(taken.status).not.toBe(0);
+      expect(taken.output).toContain(
+        `${service} did not stop cleanly within 120 seconds: Docker killed it. Its program may ignore the stop signal, or need more time or memory. OpsCrew did not copy its files.`,
+      );
+      expect(copied()).toBe(false);
+      expect(running()).toEqual(ALL);
+      expect(policies()).toEqual(POLICIES);
+      expect(snapshots()).toEqual([]);
+    },
+  );
+
+  it("copies nothing of an app with its database in its kept folder when Docker had to kill it", () => {
     server();
-    const taken = take({ KILLED: "c-pg" });
+    const kept = (snapshot: string) =>
+      DeployPlanSchema.parse({
+        ...BASE,
+        ...{ services: [], externalServices: [], storage: { files: { dir: "data", snapshot } } },
+      });
+    write(`${dir()}/snapshot.sh`, `${snapshotScript(kept("stopped")).join("\n")}\n`);
+    for (const service of ["app", "worker"]) write(`${work}/c/c-${service}/mounts`, "files\n");
+    const taken = take({ KILLED: "c-app" });
     expect(taken.status).not.toBe(0);
-    expect(taken.output).toContain(
-      "pg did not stop cleanly within 120 seconds: Docker killed it. Its program may ignore the stop signal, or need more time or memory. OpsCrew did not copy its files.",
-    );
-    expect(copied()).toBe(false);
+    expect(taken.output).toContain("app did not stop cleanly within 120 seconds");
     expect(running()).toEqual(ALL);
     expect(snapshots()).toEqual([]);
+
+    // Copied while it runs, nothing stops, so nothing is killed.
+    write(`${dir()}/snapshot.sh`, `${snapshotScript(kept("live")).join("\n")}\n`);
+    write(`${work}/docker.log`, "");
+    const live = take({ KILLED: "c-app" });
+    expect(live.status, live.output).toBe(0);
+    expect(calls().some((call) => call.startsWith("stop "))).toBe(false);
+  });
+
+  it("copies all the same when Docker had to kill what can't write to the stopped folder", () => {
+    server();
+    // The script asks which mounts are writable: this app's own `stopped` one isn't.
+    write(`${work}/c/c-app/mounts`, `${PG} ro\nvol_uploads\nvol_scratch\n`);
+    const taken = take({ KILLED: "c-app" });
+    expect(taken.status, taken.output).toBe(0);
+    expect(copied()).toBe(true);
+    expect(running()).toEqual(ALL);
   });
 
   it.each(["HUP", "INT", "TERM"])(

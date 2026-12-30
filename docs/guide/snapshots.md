@@ -129,12 +129,14 @@ by hand, before a release and on the schedule.
 - **Only when it fits.** OpsCrew first compares the folder's size with the free space. When less than
   1 GiB or 10% of the disk would stay free beside a copy of that size, it stops nothing and takes no
   snapshot.
-- **A database that doesn't stop cleanly** within 120 seconds is not copied: the snapshot fails and
-  everything starts again. A companion that only reads the folder doesn't matter here. **On your own
-  Docker Swarm OpsCrew can't tell:** Swarm kills such a container after its 120 seconds and keeps no
-  reliable record of it, so the copy counts as good. It is then like one taken after a power cut,
-  which most databases recover from at their next start. A [drill](#restore-drills) shows whether
-  one of OpsCrew's own databases restores; try a copy of the app's own database yourself.
+- **What doesn't stop cleanly** within 120 seconds is not copied: when Docker has to kill the app,
+  one of its workers or a companion that can write to the folder, the snapshot fails and names it,
+  and everything starts again. One that only reads the folder doesn't matter here.
+  **On your own Docker Swarm OpsCrew can't tell:** Swarm kills such a container when its stop time is
+  over ([how long each gets](docker-swarm.md#backups)) and keeps no reliable record of it, so the copy
+  counts as good. It is then like one taken after a power cut, which most databases recover from at
+  their next start. A [drill](#restore-drills) shows whether one of OpsCrew's own databases restores;
+  try a copy of the app's own database yourself.
 - `--skip vol_<name>` (hyphens as underscores), or `--skip files` for the kept folder, leaves the
   folder out of one snapshot, and stops nothing for it.
 - **On [your own Docker Swarm](docker-swarm.md#backups)** the same services stop, scaled to 0 and

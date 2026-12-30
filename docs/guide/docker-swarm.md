@@ -882,9 +882,11 @@ No new credential reaches GitHub Actions for this.
     password, which OpsCrew can't set again on a Swarm. Take a snapshot after each rotation, or
     restore the other parts with `--only`.
   - A companion that writes to a `stopped` folder gets 120 seconds to stop (Swarm's own limit is 10).
-    The next `npx opscrew provision` sets that, which restarts it once. **OpsCrew can't tell when
-    that wasn't enough:** Swarm then kills the container and keeps no reliable record of it, so the
-    copy counts as good. It is like one taken after a power cut.
+    The next `npx opscrew provision` sets that, which restarts it once. The app, its workers and its
+    cron get the same time as in a deploy (for the app `deploy.drainSeconds` and a few seconds), also
+    when they write to such a folder.
+  - **OpsCrew can't tell when that time wasn't enough:** Swarm then kills the container and keeps no
+    reliable record of it, so the copy counts as good. It is like one taken after a power cut.
   - **Everything stops once,** together, for all the copies of a snapshot that need it. What can be
     copied while it runs is copied first.
   - **A copy that is cut off,** because the connection is lost or the server restarts, leaves the

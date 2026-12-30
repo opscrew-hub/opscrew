@@ -1391,8 +1391,8 @@ export function stoppedVolumeParts(plan: DeployPlan, server: string = APP_SERVER
  * The functions that copy the folders with `snapshot: "stopped"` (#617), for a plan with one:
  * - `snapshot_stopped <folder> <part>...`, in a subshell: every running container of the app's
  *   project that mounts one of them stops (the app's first, then the companions, each after those
- *   that need it; 120 seconds each, and a companion that writes there and that Docker had to kill
- *   fails the copy), each part is copied, and they start again: the companions in their order, each
+ *   that need it; 120 seconds each, and one that can write there and that Docker had to kill fails
+ *   the copy), each part is copied, and they start again: the companions in their order, each
  *   healthy, then the rest. Also when a copy fails or a signal ends it, once the unfinished copy is
  *   off the disk. Meanwhile their restart policy is `always`, so Docker starts them after a reboot
  *   too, and {@link STOPPED_CONTAINERS} lists them. It stops nothing when Docker doesn't say what
@@ -1465,6 +1465,12 @@ function stoppedFunctions(plan: DeployPlan, folder: string): string[] {
       "  done",
       "  return 1",
     ]),
+    ...shellFunction("snapshot_stopped_clean", [
+      // Fails, saying so, when Docker had to kill the container $1, which can write to one of them.
+      `  if [ "$(docker inspect --format '{{.State.ExitCode}}' "$1")" != 137 ] || ! snapshot_stopped_writes "$1"; then return 0; fi`,
+      `  printf ${printfFormat("%s did not stop cleanly within 120 seconds: Docker killed it. Its program may ignore the stop signal, or need more time or memory. OpsCrew did not copy its files.")} "$(docker inspect --format '{{index .Config.Labels "com.docker.compose.service"}}' "$1")" >&2`,
+      "  return 1",
+    ]),
     "snapshot_stopped() (",
     "  umask 077",
     '  _st_to="$1"; shift',
@@ -1517,12 +1523,10 @@ function stoppedFunctions(plan: DeployPlan, folder: string): string[] {
     "    trap 'exit 129' HUP; trap 'exit 130' INT; trap 'exit 143' TERM",
     `    docker update --restart always $_st_ids >> ${log} 2>&1 || exit 1`,
     `    if [ -n "$_st_apps" ]; then docker stop -t 120 $_st_apps >> ${log} 2>&1 || exit 1; fi`,
+    '    for _st_id in $_st_apps; do snapshot_stopped_clean "$_st_id" || exit 1; done',
     "    for _st_id in $_st_companions; do",
     `      docker stop -t 120 "$_st_id" >> ${log} 2>&1 || exit 1`,
-    `      if [ "$(docker inspect --format '{{.State.ExitCode}}' "$_st_id")" = 137 ] && snapshot_stopped_writes "$_st_id"; then`,
-    `        printf ${printfFormat("%s did not stop cleanly within 120 seconds: Docker killed it. Its program may ignore the stop signal, or need more time or memory. OpsCrew did not copy its files.")} "$(docker inspect --format '{{index .Config.Labels "com.docker.compose.service"}}' "$_st_id")" >&2`,
-    "        exit 1",
-    "      fi",
+    '      snapshot_stopped_clean "$_st_id" || exit 1',
     "    done",
     "  fi",
     '  for _st_part in "$@"; do',
