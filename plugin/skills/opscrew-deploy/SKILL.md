@@ -39,11 +39,12 @@ reference file before giving target-specific or day-2 guidance:
   rollback details, localhost, runner machines & hardening, monorepos / multi-app repos, Portainer
   add-on, split placement, VPN devices, teardown (`destroy`), retargeting (`retarget`), and
   Cloudflare account moves.
-- `references/capabilities.md` — Read when the user asks for anything these steps don't cover, and always
-  **before you say that OpsCrew can't do something**: every feature by what a user asks for, with its
-  tool or terminal command and guide.
 - `references/bug-reporting.md` — Read when an OpsCrew command or tool produces concrete evidence
   of a likely OpsCrew product bug.
+
+When the user asks for anything these steps don't cover, and always **before you say that OpsCrew can't
+do something**, use the `opscrew-capabilities` skill: every feature by what a user asks for, with its tool or
+terminal command and guide.
 
 ## Steps
 
@@ -149,6 +150,9 @@ reference file before giving target-specific or day-2 guidance:
   in the user's terminal via `npx opscrew values set <NAME>`), and
   `opscrew_secrets_status|restore|rotate|folder` for `opscrew/secrets.sops.json` (never read key
   files). See `references/day2-and-operations.md` for full details.
+- **No Git host yet, or WordPress.** A project that is only a folder goes to a private repository with
+  `npx opscrew publish --to github|gitlab|forgejo|gitea`. After a WordPress app's first deploy,
+  `npx opscrew wordpress install` makes its tables and first admin. Both run in the user's terminal.
 - **Rolling back.** To undo a release that deploys fine but is wrong, call `opscrew_rollback` once
   the user asks; when the client can't show dialogs it refuses, and the user runs
   `npx opscrew rollback` in their terminal. Follow the `opscrew-troubleshoot` skill's

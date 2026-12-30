@@ -74,9 +74,17 @@ command that signs in with that file, which you give to the agent:
 | Service | The command it prints |
 |---|---|
 | Postgres | `psql -w "postgresql://laptop@…/app?passfile=…"` |
-| MySQL, MariaDB | `mysql --defaults-extra-file="…" app` |
+| MySQL | `mysql --defaults-file="…" -h … -P … -u laptop app` |
+| MariaDB | `mariadb --defaults-file="…" -h … -P … -u laptop app` |
 | MongoDB | `mongosh --nodb --file "…" --file <query.js>` |
 | Valkey, Redis, Dragonfly | `REDISCLI_AUTH="$(cat "…")" redis-cli -h … -p … --user laptop` |
+
+The Valkey, Redis and Dragonfly line is for a POSIX shell. In PowerShell, use the same file and address
+like this:
+
+```powershell
+$env:REDISCLI_AUTH = Get-Content "<file>"; redis-cli -h … -p … --user laptop
+```
 
 - **What the agent reads leaves your computer:** the rows a query returns go to the agent and the
   company behind its model. Ask for what you need, not for whole tables of personal data.
@@ -85,7 +93,7 @@ command that signs in with that file, which you give to the agent:
 - **Only read-only:** `--login-file` refuses `--full`, and giving the device full access later removes the
   file.
 - The file goes when you revoke the login. A new password (`npx opscrew rotate grant:laptop/db`)
-  removes it too: run the command again for a new one.
+  removes it too: run the command again for a new one. So does removing the app or the environment.
 
 ## What read-only allows
 
@@ -116,7 +124,9 @@ Full access is all of the app's data, never control of the server:
 - **Valkey, Redis and Dragonfly:** every command except the admin ones (no `CONFIG`, `MODULE`,
   `SHUTDOWN`, `REPLICAOF` or `ACL`).
 
-Running `vpn grant` again with or without `--full` changes the grant's kind and keeps its password.
+Running `vpn grant` again with or without `--full` changes the grant's kind and keeps its password, with
+one exception: a Valkey, Redis or Dragonfly login that goes from full back to read-only gets a new
+password, because the old one gives full access until the next deploy has run.
 
 ## Who has access
 

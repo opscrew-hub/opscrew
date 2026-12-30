@@ -64,6 +64,12 @@ user approves in OpsCrew's dialog. Secrets in log lines arrive masked; never try
 4. If the server does not answer, say so and suggest `npx opscrew verify` in a terminal; it checks
    the app from the outside.
 5. For what to change, see "What to change: advise" below.
+   - **Restarting one part** (a stuck worker, say): `npx opscrew restart --service <name>` in the user's
+     terminal; without `--service` the whole app.
+   - **The app's data is locked** (its `Data:` line says so after the server restarted, and visitors get a
+     503 page): `npx opscrew unlock` in the user's terminal opens it with their key and starts the app.
+   - **The server waits for a reboot:** `npx opscrew reboot` on a server OpsCrew created; on their own server
+     the user runs `sudo reboot` with their own login.
 6. When the cause is in the data itself, or the user asks you to look something up in the production
    database, follow the `opscrew-database-access` skill: this computer can get a read-only login.
 
@@ -84,8 +90,10 @@ monitoring, else one reading), its monthly price before and after, and how to ap
   changes only `opscrew/plan.yaml`, then `npx opscrew provision` shows the change and applies it
   once they approve its hash. For the others, pass on the command it names, or what to do by hand.
 - Without history it never proposes a smaller server; its last line says that
-  `npx opscrew addon enable monitoring` gives two weeks of figures so it can. Offer that when the
-  user wants to know whether the server could be cheaper.
+  `npx opscrew addon enable monitoring` gives two weeks of figures so it can. **That costs money by
+  default:** it adds a small server of its own, with a monthly price. So when the user wants to pay less,
+  say that first and don't lead with it: `npx opscrew addon enable monitoring --on app` runs it on the app's
+  server for no extra price, when that has room (OpsCrew refuses when it hasn't).
 - What it couldn't read is listed with why (a missing token, a server out of reach): say so rather
   than guessing.
 

@@ -59,6 +59,7 @@ the Claude Agent SDK that the CLI's own AI steps install once, when you first ru
 | `/opscrew:opscrew-adapt` | Prepare the code for container deployment |
 | `/opscrew:opscrew-troubleshoot` | Why the app is failing or slow, and what it uses: status, figures, alerts and logs, read-only; a rollback in the terminal when a release is the cause |
 | `/opscrew:opscrew-snapshots` | Which snapshots of the app's data exist, read-only; taking, restoring and deleting them, scheduled snapshots and an encrypted copy off the server, all in the terminal |
+| `/opscrew:opscrew-capabilities` | Everything OpsCrew can do, by what you ask, with the tool or terminal command and the guide for each |
 | `/opscrew:opscrew-database-access` | Looking at the production database or cache through a read-only login the user gives this computer in the terminal |
 
 Claude also uses these skills on its own when you ask things like "deploy my app", "is my app

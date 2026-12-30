@@ -19,14 +19,12 @@ import { createTestContext } from "./test-context";
 const ROOT = fileURLToPath(new URL("../../../", import.meta.url));
 
 /** The table, one row per thing a user asks. */
-const TABLE = readFileSync(
-  path.join(ROOT, "plugin/skills/opscrew-deploy/references/capabilities.md"),
-  "utf8",
-);
+const TABLE = readFileSync(path.join(ROOT, "plugin/skills/opscrew-capabilities/SKILL.md"), "utf8");
 
 /** The commands no user asks for. */
 const COMMANDS_LEFT_OUT: Record<string, string> = {
   "k8s ci-deploy": "only the deploy workflow OpsCrew writes for a Kubernetes cluster runs it",
+  mcp: "the AI app starts it; `mcp install` adds it to one",
 };
 
 /** The pages that tell an agent nothing a user would ask of it. */
@@ -35,16 +33,38 @@ const GUIDES_LEFT_OUT: Record<string, string> = {
   "provider-packages": "for contributors who add a provider",
 };
 
-/** The full names of `command`'s runnable commands: one without subcommands, or with its own action. */
+/**
+ * The full names of `command`'s runnable commands: those without subcommands, and a group with an
+ * action of its own, such as `snapshot`. A group that only holds others, such as `vpn`, is none.
+ */
 function commandNames(command: Command, prefix = ""): string[] {
   return command.commands.flatMap((sub) => {
     const name = `${prefix}${sub.name()}`;
-    return sub.commands.length === 0 ? [name] : [name, ...commandNames(sub, `${name} `)];
+    const inner = commandNames(sub, `${name} `);
+    // Commander keeps a command's action in `_actionHandler` and has no public way to ask for it.
+    const runs = (sub as unknown as { _actionHandler?: unknown })._actionHandler != null;
+    return sub.commands.length === 0 || runs ? [name, ...inner] : inner;
   });
 }
 
-/** True when the table has `npx opscrew <name>` as whole words. */
-const tableHasCommand = (name: string) => new RegExp(`npx opscrew ${name}(?![\\w-])`).test(TABLE);
+/**
+ * The commands `text` writes as `npx opscrew …`, each as the longest name in `names` that its words
+ * start with, so `snapshot list` isn't also `snapshot`; and the ones that start with no name.
+ */
+function commandsIn(text: string, names: readonly string[]) {
+  const known = new Set<string>();
+  const unknown: string[] = [];
+  for (const [, words = ""] of text.matchAll(
+    /npx opscrew ([a-z][a-z0-9-]*(?: [a-z][a-z0-9-]*)*)/g,
+  )) {
+    const name = names
+      .filter((one) => `${words} `.startsWith(`${one} `))
+      .sort((a, b) => b.length - a.length)[0];
+    if (name === undefined) unknown.push(words);
+    else known.add(name);
+  }
+  return { known, unknown };
+}
 
 /** The table's rows without their headings: what is asked, how, and the guides. */
 const ROWS = TABLE.split("\n")
@@ -61,28 +81,37 @@ describe("what the skills say OpsCrew can do", () => {
 
   it("names every CLI command, or leaves it out with a reason", () => {
     expect(names.length).toBeGreaterThan(80);
-    const missing = names.filter(
-      // A group such as `k8s` is there when one of its commands is.
-      (name) =>
-        !tableHasCommand(name) &&
-        !Object.keys(COMMANDS_LEFT_OUT).some((left) => `${left} `.startsWith(`${name} `)),
-    );
-    expect(missing, "add each to capabilities.md, with what a user would ask").toEqual([]);
+    const { known } = commandsIn(TABLE, names);
+    const missing = names.filter((name) => !known.has(name) && !(name in COMMANDS_LEFT_OUT));
+    expect(missing, "add each to the skill's table, with what a user would ask").toEqual([]);
     for (const left of Object.keys(COMMANDS_LEFT_OUT)) {
       expect(names, `${left} is no command any more`).toContain(left);
-      expect(tableHasCommand(left), `${left} is in the table`).toBe(false);
+      expect(known.has(left), `${left} is in the table`).toBe(false);
     }
   });
 
-  it("names no command that doesn't exist", () => {
-    const written = [...TABLE.matchAll(/npx opscrew ([a-z][a-z0-9 -]*[a-z0-9])/g)].map(
-      ([, words = ""]) => words.split(" --")[0] as string,
+  it("tells a command from its group and from a name that isn't one", () => {
+    expect(names).toContain("snapshot");
+    expect(names).not.toContain("vpn");
+    const read = (text: string) => {
+      const { known, unknown } = commandsIn(text, names);
+      return { known: [...known], unknown };
+    };
+    expect(read("`npx opscrew vpn nonsense`")).toEqual({ known: [], unknown: ["vpn nonsense"] });
+    expect(read("`npx opscrew snapshot list`")).toEqual({ known: ["snapshot list"], unknown: [] });
+    expect(read("`npx opscrew snapshot --server`")).toEqual({ known: ["snapshot"], unknown: [] });
+  });
+
+  it("names no command that doesn't exist, in the table or in any skill", () => {
+    const skills = path.join(ROOT, "plugin/skills");
+    const files = readdirSync(skills, { recursive: true, encoding: "utf8" }).filter((file) =>
+      file.endsWith(".md"),
     );
-    // Words after the command are its arguments, such as `snapshot schedule on`.
-    const unknown = written.filter(
-      (words) => !names.some((name) => `${words} `.startsWith(`${name} `)),
-    );
-    expect(unknown).toEqual([]);
+    expect(files.length).toBeGreaterThan(8);
+    for (const file of files) {
+      const text = readFileSync(path.join(skills, file), "utf8");
+      expect(commandsIn(text, names).unknown, file).toEqual([]);
+    }
   });
 
   it("names every tool, and no other", async () => {
@@ -127,7 +156,7 @@ describe("what the skills say OpsCrew can do", () => {
     const missing = GUIDES.filter(
       (page) => !linked.has(page) && !providers.has(page) && !(page in GUIDES_LEFT_OUT),
     );
-    expect(missing, "add each to capabilities.md, with what a user would ask").toEqual([]);
+    expect(missing, "add each to the skill's table, with what a user would ask").toEqual([]);
     for (const page of Object.keys(GUIDES_LEFT_OUT)) {
       expect(GUIDES).toContain(page);
       expect(linked.has(page), page).toBe(false);

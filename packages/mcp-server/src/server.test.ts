@@ -227,6 +227,16 @@ describe("createOpscrewMcpServer", () => {
     expect(byName.get("opscrew_save_requirements")?.inputSchema.required).toContain("answers");
   });
 
+  it("sends no unfilled template placeholder in the instructions, a tool or an input", async () => {
+    const h = await connect(await fixture("static-vite"));
+    const { tools } = await h.client.listTools();
+    expect(h.client.getInstructions()).not.toContain("${");
+    for (const tool of tools) expect(JSON.stringify(tool), tool.name).not.toContain("${");
+    expect(tools.find((tool) => tool.name === "opscrew_logs")?.description).toContain(
+      "at most 500",
+    );
+  });
+
   // Codex prompts before a tool that isn't read-only when either hint is true or missing.
   it("every tool states whether it only reads, and every other tool whether it deletes and reaches outside", async () => {
     const h = await connect(await fixture("static-vite"));
