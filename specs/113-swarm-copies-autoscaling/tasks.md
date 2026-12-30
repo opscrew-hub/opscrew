@@ -563,8 +563,9 @@ One pull request. "Term n" is a numbered term of ADR 0026's amendment of 2026-12
   - **Depends:** T11327
   - **Accept:** terms 1, 2, 3, 4.
     - The rendered stack: static, every service pinned to the manager, read-only, `cap_drop: ALL`; only
-      the runner has the Docker socket, and it has no network; the front has neither socket nor
-      internet; no secret and no token in the stack file or a config, only the token's SHA-256.
+      the runner has the Docker socket, and it is alone on a network that leads nowhere; the front has
+      neither socket nor internet; no secret and no token in the stack file or a config, only the
+      token's SHA-256.
     - The front refuses, with tests that run it: no token, a wrong one, one of another length, a body
       over 128 bytes, another method or path, a request over the rate, and each request that is not
       exactly `up <n> sha256:<64 hex>`, `down <n>` or `list`. A refused token can't use up the rate of a

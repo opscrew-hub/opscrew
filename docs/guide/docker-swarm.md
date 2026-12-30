@@ -218,8 +218,8 @@ small.
   128 bytes, 30 a minute. There is no way to send it a stack file, an option, a path or an image's
   name. It builds each stack itself from the recipe you approved.
 - **It is two halves.** The one that reads requests from the internet has no access to Docker. The
-  one with access to Docker has no network, and checks each request again. Both are read-only and
-  without privileges.
+  one with access to Docker is on no network that leads anywhere, and checks each request again. Both
+  are read-only and without privileges.
 - **It keeps the bounds:** how many previews run at once, their memory, how long an idle one lives, and
   your app's image as the only one. It removes idle previews itself, every hour.
 - **It touches only its own previews:** stacks named `opscrew-<app>-pr-<number>` that carry its label.

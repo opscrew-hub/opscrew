@@ -10,7 +10,8 @@
  * to open port 80):
  * - `cloudflared` and `caddy` serve the previews and the gate's address through a Cloudflare Tunnel;
  * - `gate`, the front, checks the token and the request, and has no Docker access;
- * - `runner` has the manager's Docker socket, and no network.
+ * - `runner` has the manager's Docker socket, and a network of its own that nothing else is on and
+ *   that leads nowhere: Docker Swarm starts no service without one.
  *
  * Every program and the recipe are Swarm configs named by their content, so the stack file's
  * SHA-256, which the user approves, binds each byte. The stack file holds the token's SHA-256 only.
@@ -60,6 +61,9 @@ export const PREVIEW_GATE_LABEL = "dev.opscrew.preview-gate";
 
 /** The service that runs Docker for the gate, in which OpsCrew runs the helper for the user. */
 export const PREVIEW_GATE_RUNNER_SERVICE = "runner";
+
+/** The runner's network, in the stack file: nothing else is on it, and it has no way out. */
+export const PREVIEW_GATE_RUNNER_NETWORK = "alone";
 
 /** The gate's name under the previews' domain. */
 export const PREVIEW_GATE_SUBDOMAIN = "gate";
@@ -343,7 +347,7 @@ export function renderPreviewGate(
           start_period: "20s",
         },
       },
-      ["none"],
+      [PREVIEW_GATE_RUNNER_NETWORK],
     ),
   };
 
@@ -364,7 +368,7 @@ export function renderPreviewGate(
       tunnel: overlay,
       gate: { ...overlay, internal: true },
       preview_edge: { ...overlay, name: swarmPreviewEdgeNetwork(app) },
-      none: { external: true, name: "none" },
+      [PREVIEW_GATE_RUNNER_NETWORK]: { ...overlay, internal: true },
     },
     volumes: {
       requests: shared(64, `uid=${PREVIEW_GATE_UID},gid=${PREVIEW_GATE_UID},mode=0770`),

@@ -31,6 +31,7 @@ import {
   hasPreviewGate,
   PREVIEW_GATE_LABEL,
   PREVIEW_GATE_MANAGED_MARKER,
+  PREVIEW_GATE_RUNNER_NETWORK,
   PREVIEW_GATE_VARIABLES,
   type PreviewGatePlan,
   previewGateDisclosure,
@@ -126,13 +127,20 @@ describe("the preview gate's stack", () => {
     }
   });
 
-  it("gives Docker only to the half that has no network", () => {
+  it("gives Docker only to the half that no network leads to or from", () => {
     const withSocket = Object.entries(doc.services).filter(([, { volumes = [] }]) =>
       volumes.some(({ source, type }) => type === "bind" || source?.includes("docker.sock")),
     );
     expect(withSocket.map(([name]) => name)).toEqual(["runner"]);
-    expect(runner.networks).toEqual(["none"]);
-    expect(doc.networks.none).toEqual({ external: true, name: "none" });
+    expect(runner.networks).toEqual([PREVIEW_GATE_RUNNER_NETWORK]);
+    expect(doc.networks[PREVIEW_GATE_RUNNER_NETWORK]).toEqual({
+      driver: "overlay",
+      internal: true,
+    });
+    const beside = Object.entries(doc.services).filter(([, { networks = [] }]) =>
+      networks.includes(PREVIEW_GATE_RUNNER_NETWORK),
+    );
+    expect(beside.map(([name]) => name)).toEqual(["runner"]);
 
     // The front is on a network without a way out, and can't change an answer.
     expect(front.networks).toEqual(["gate"]);

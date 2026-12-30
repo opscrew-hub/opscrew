@@ -15,6 +15,7 @@ import {
   hasPreviewGate,
   hasSwarmCaddyCapabilities,
   isSwarmStatusService,
+  PREVIEW_GATE_RUNNER_NETWORK,
   PREVIEW_GATE_RUNNER_SERVICE,
   type PreviewGatePlan,
   portainerDeployBranch,
@@ -175,6 +176,21 @@ const SWARM_NO_NEW_PRIVILEGES =
 /** Said of a Swarm stack's hardening: why `swarm-status` may reach Docker's socket. */
 const SWARM_STATUS_SOCKET = `${SWARM_STATUS_SERVICE} reads the app's service through a GET-only proxy of Docker's socket (ADR 0036's pattern).`;
 
+/** Whether a preview gate's runner is alone on its network, which leads nowhere. */
+function runnerIsAlone(services: Record<string, Service>, networks: unknown): boolean {
+  const all = (networks ?? {}) as Record<string, Record<string, unknown> | null>;
+  const own = all[PREVIEW_GATE_RUNNER_NETWORK];
+  if (own?.internal !== true || own.external !== undefined || own.attachable === true) return false;
+  return Object.entries(services).every(([service, spec]) => {
+    const on = (spec as { networks?: unknown } | null)?.networks ?? [];
+    if (service === PREVIEW_GATE_RUNNER_SERVICE) {
+      return isDeepStrictEqual(on, [PREVIEW_GATE_RUNNER_NETWORK]);
+    }
+    const names = Array.isArray(on) ? on : Object.keys(on);
+    return !names.includes(PREVIEW_GATE_RUNNER_NETWORK);
+  });
+}
+
 /**
  * The hardening of a stack file, service by service: every service runs with
  * `no-new-privileges` (not on a Docker Swarm, `swarm`, whose services have no such setting), none
@@ -182,8 +198,8 @@ const SWARM_STATUS_SOCKET = `${SWARM_STATUS_SERVICE} reads the app's service thr
  * Docker socket, each rotates its logs, and the stack publishes only the host ports the plan's web
  * mode needs. On a Swarm, `caddy` may keep Caddy's one capability and `swarm-status` its socket
  * proxy, each only as OpsCrew renders it (`hasSwarmCaddyCapabilities`, `isSwarmStatusService`).
- * A preview gate's runner reaches Docker (ADR 0026) and so no network at all, and each of the gate's
- * services has a read-only root filesystem and no capability.
+ * A preview gate's runner reaches Docker (ADR 0026), so no network leads to it or from it, and each of
+ * the gate's services has a read-only root filesystem and no capability.
  * `where` names the environment's ` --env <name>` and deploy branch for the remediations.
  */
 function fileChecks(
@@ -208,8 +224,10 @@ function fileChecks(
     ];
   }
   let services: Record<string, Service>;
+  let networks: unknown;
   try {
-    const document = parse(file) as { services?: unknown } | null;
+    const document = parse(file) as { services?: unknown; networks?: unknown } | null;
+    networks = document?.networks;
     const parsed = document?.services;
     if (typeof parsed !== "object" || parsed === null) throw new Error("no services");
     services = parsed as Record<string, Service>;
@@ -240,10 +258,10 @@ function fileChecks(
       isStatus || (where.swarm && service === "caddy" && hasSwarmCaddyCapabilities(fields));
     if (isStatus) statusProxy = true;
     const isRunner = gate && service === PREVIEW_GATE_RUNNER_SERVICE;
-    if (isRunner && !isDeepStrictEqual(fields.networks, ["none"])) {
+    if (isRunner && !runnerIsAlone(services, networks)) {
       problems.push({
         severity: "critical",
-        text: `${service}, which reaches the Docker socket, is on a network`,
+        text: `${service}, which reaches the Docker socket, is on a network with a way in or out`,
       });
     }
     if (gate && fields.read_only !== true) {

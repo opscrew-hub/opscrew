@@ -1,5 +1,5 @@
 import { findExecutable } from "@opscrew/core";
-import { PREVIEW_GATE_RUNNER_SERVICE } from "@opscrew/iac-templates";
+import { PREVIEW_GATE_RUNNER_NETWORK, PREVIEW_GATE_RUNNER_SERVICE } from "@opscrew/iac-templates";
 import { describe, expect, it } from "vitest";
 import { parse, stringify } from "yaml";
 import type { ExtraService } from "../portainer/__fixtures__/swarm";
@@ -42,12 +42,12 @@ async function provisioned(options: GateWorldOptions = {}) {
     return { result, failed };
   };
   /** Someone edits the gate's stack in Portainer. */
-  const tamper = (edit: (services: Services) => void) => {
+  const tamper = (edit: (services: Services, networks: Services) => void) => {
     const stack = gateStack(w);
     if (stack === undefined) throw new Error("no gate");
     const [marker] = stack.file.split("\n");
-    const file = parse(stack.file) as { services: Services };
-    edit(file.services);
+    const file = parse(stack.file) as { services: Services; networks: Services };
+    edit(file.services, file.networks);
     stack.file = `${marker}\n${stringify(file)}`;
   };
   return { ...w, others, secure, tamper };
@@ -72,12 +72,26 @@ describe.skipIf(!findExecutable("git"))("opscrew secure for previews behind the 
     expect(ids.filter((id) => id.startsWith("stack-app"))).toEqual([]);
   }, 120_000);
 
-  it.each<[string, string, (services: Services) => void]>([
+  it.each<[string, string, (services: Services, networks: Services) => void]>([
     [
       "a runner on a network",
-      "is on a network",
+      "is on a network with a way in or out",
       (services) => {
-        (services[PREVIEW_GATE_RUNNER_SERVICE] as Record<string, unknown>).networks = ["edge"];
+        (services[PREVIEW_GATE_RUNNER_SERVICE] as Record<string, unknown>).networks = ["gate"];
+      },
+    ],
+    [
+      "another service on the runner's network",
+      "is on a network with a way in or out",
+      (services) => {
+        (services.caddy as Record<string, unknown>).networks = [PREVIEW_GATE_RUNNER_NETWORK];
+      },
+    ],
+    [
+      "a way out of the runner's network",
+      "is on a network with a way in or out",
+      (_services, networks) => {
+        delete (networks[PREVIEW_GATE_RUNNER_NETWORK] as Record<string, unknown>).internal;
       },
     ],
     [

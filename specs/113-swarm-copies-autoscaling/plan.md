@@ -247,13 +247,17 @@ pinned to `node.id == <dataNodeId>`, the Swarm's one manager.
 | `cloudflared` | Dials out to Cloudflare | Caddy, on the `tunnel` network |
 | `caddy` | Serves `pr-<n>-<random>.<domain>` and `gate.<domain>` | The previews, on `opscrew-<app>-preview-edge`; the front, on the internal `gate` network |
 | `gate` | The front: checks the token, the size, the rate and the request's form | Two small folders it shares with the runner. **No Docker socket**, no internet |
-| `runner` | Runs the approved recipe's program for each request, and hourly for idle previews | The manager's Docker socket. **No network at all**, no port |
+| `runner` | Runs the approved recipe's program for each request, and hourly for idle previews | The manager's Docker socket. Its one network, `alone`, has nothing else on it and no way out (`internal`); no port |
 
 - **Why two halves.** The part that reads bytes from the internet has no Docker access, and the part
-  with Docker access has no network. A request crosses as one file of at most 128 bytes in a folder
-  only the front writes; the answer comes back in a folder only the runner writes. The runner treats
-  the front as hostile: it checks the request again, with the same program as on an own Swarm. A bug
-  in the front's HTTP handling therefore gives an attacker the gate's three requests, not the Swarm.
+  with Docker access can't be reached from a network and can't reach one. A request crosses as one
+  file of at most 128 bytes in a folder only the front writes; the answer comes back in a folder only
+  the runner writes. The runner treats the front as hostile: it checks the request again, with the
+  same program as on an own Swarm. A bug in the front's HTTP handling therefore gives an attacker the
+  gate's three requests, not the Swarm.
+- **Why the runner has a network of its own.** Docker Swarm starts no service without one: it refuses
+  Docker's `none` ("network none not found", seen on Docker 28 with Portainer 2.45.2, 2026-12-30). The
+  container test tries the internet, the manager and the front from it, and reaches none.
 - **One source for the rules.** The runner runs `opscrew-swarm-preview`, the own Swarm's helper,
   unchanged in form: same grammar, bounds, recipe manifest, cap, lifetime and cleanup. What the gate
   needs and the helper lacked goes into the shared helper, so an own Swarm gets it too:
@@ -302,7 +306,7 @@ the front.
 | Cloudflare, which ends TLS, sees the token | As with every app behind Cloudflare. The token's reach is the row above |
 | A preview's code attacks the gate from inside | Previews join only `opscrew-<app>-preview-edge`. The front, the runner and the tunnel's traffic are on networks no preview is on, so a preview can't read the token on its way; it can ask Caddy for the gate's address like anyone else |
 | The front is broken into | Three requests, one file at a time, each checked again by the runner |
-| The runner is broken into, or its socket reached | **The whole Swarm, every other stack and its secrets.** The approval says so. Hence no network, no port, a read-only root, no capability, pinned images, and never a Swarm that runs production |
+| The runner is broken into, or its socket reached | **The whole Swarm, every other stack and its secrets.** The approval says so. Hence no way in or out by network, no port, a read-only root, no capability, pinned images, and never a Swarm that runs production |
 | A flood of requests | 128 bytes, 30 requests a minute (60 for refused tokens), 8 waiting, 4 at once; more get `429` or `503` |
 | A preview's name is taken by a stack OpsCrew didn't make | The own label: the helper refuses it |
 | Someone with Portainer or Docker rights on the Swarm changes the gate | They already control the Swarm. `opscrew drift` shows it |

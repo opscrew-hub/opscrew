@@ -318,14 +318,17 @@ describe.skipIf(SKIP !== undefined)("the preview gate in a real Portainer", () =
   }, 25 * MINUTES);
   afterAll(async () => nodes?.remove(), 5 * MINUTES);
 
-  it("gives the half GitHub reaches no Docker, and the half with Docker no network", {
+  it("gives the half GitHub reaches no Docker, and the half with Docker no way in or out", {
     timeout: 5 * MINUTES,
   }, async () => {
     const inspected = async (service: string) =>
       JSON.parse(nodes.onManager("inspect", await container(service)))[0] as {
         HostConfig: { ReadonlyRootfs: boolean; CapDrop: string[]; Privileged: boolean };
         Mounts: { Source: string }[];
-        NetworkSettings: { Networks: Record<string, unknown>; Ports: Record<string, unknown> };
+        NetworkSettings: {
+          Networks: Record<string, { IPAddress: string }>;
+          Ports: Record<string, unknown>;
+        };
       };
     for (const service of ["caddy", "gate", "runner"]) {
       const { HostConfig, Mounts, NetworkSettings } = await inspected(service);
@@ -334,17 +337,37 @@ describe.skipIf(SKIP !== undefined)("the preview gate in a real Portainer", () =
       expect(Object.values(NetworkSettings.Ports).filter((port) => port !== null)).toEqual([]);
       const socket = Mounts.some(({ Source }) => Source.endsWith("docker.sock"));
       expect(socket, service).toBe(service === "runner");
-      if (service === "runner") expect(Object.keys(NetworkSettings.Networks)).toEqual(["none"]);
+      const networks = Object.keys(NetworkSettings.Networks).sort();
+      if (service === "runner") expect(networks).toEqual([`${GATE}_alone`]);
+      else expect(networks).not.toContain(`${GATE}_alone`);
     }
     const runner = await container("runner");
-    const inside = "grep CapEff /proc/1/status; ls /sys/class/net; touch /x 2>&1 || true";
-    expect(nodes.onManager("exec", runner, "sh", "-c", inside)).toMatch(
-      /^CapEff:\s+0{16}\nlo\ntouch: .*Read-only file system$/,
-    );
-    const front = await inFront(
+    const inside = (command: string) =>
+      nodes.onManager("exec", runner, "sh", "-c", `${command} 2>&1 || true`);
+    expect(inside("grep CapEff /proc/1/status")).toMatch(/^CapEff:\s+0{16}$/);
+    expect(inside("touch /x")).toContain("Read-only file system");
+    // Its one network leads nowhere: no route out, not to the manager itself and not to the front.
+    expect(inside("ip route")).not.toContain("default");
+    const manager = (await nodes.manager.run("hostname -i")).stdout.trim().split(/\s+/)[0] ?? "";
+    expect(inside("command -v nc")).toContain("/nc");
+    const open = await nodes.manager.run(`nc -z -w 3 ${manager} 2377 && echo reached`);
+    expect(open.stdout).toContain("reached");
+    const front = Object.values((await inspected("gate")).NetworkSettings.Networks);
+    const addresses = front.map(({ IPAddress }) => IPAddress).filter((address) => address !== "");
+    for (const address of [
+      "1.1.1.1:443",
+      `${manager}:2377`,
+      ...addresses.map((ip) => `${ip}:8080`),
+    ]) {
+      const [host, port] = address.split(":");
+      expect(inside(`nc -z -w 3 ${host} ${port} && echo reached`), address).not.toContain(
+        "reached",
+      );
+    }
+    const half = await inFront(
       'const { existsSync, writeFileSync } = require("fs"); let wrote = "wrote"; try { writeFileSync("/run/opscrew/answers/x", "") } catch (error) { wrote = error.code } console.log(existsSync("/var/run/docker.sock"), wrote, process.getuid())',
     );
-    expect(front).toMatch(/^false (?:EROFS|EACCES) 1000$/);
+    expect(half).toMatch(/^false (?:EROFS|EACCES) 1000$/);
 
     // The gate knows the token's hash only, and nothing of it knows Portainer's.
     const all = nodes.onManager(

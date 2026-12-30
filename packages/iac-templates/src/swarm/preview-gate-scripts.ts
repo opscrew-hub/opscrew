@@ -3,8 +3,8 @@
  * The two programs of the preview gate (feature 113, plan.md D7, ADR 0026's amendment of
  * 2026-12-30), which lets GitHub start and remove the previews of a Docker Swarm in the user's
  * Portainer. The front reads what comes from the internet and has no Docker access; the runner has
- * Docker access and no network. A request crosses between them as one small file in a folder, its
- * answer as one in another folder that the front can only read.
+ * Docker access, and no network leads to it or from it. A request crosses between them as one small
+ * file in a folder, its answer as one in another folder that the front can only read.
  */
 import { SWARM_PREVIEW_HELPER_PATH } from "./previews";
 
@@ -208,8 +208,8 @@ process.on("SIGTERM", () => process.exit(0));
 export function renderPreviewGateRunner(): string {
   const { bodyBytes, running } = PREVIEW_GATE_LIMITS;
   return `#!/bin/sh
-# OpsCrew's preview gate, the half that runs Docker. It has no network: a request is a file of at most
-# ${bodyBytes} bytes in a folder the front writes, and opscrew-swarm-preview checks and runs it.
+# OpsCrew's preview gate, the half that runs Docker. No network leads here: a request is a file of at
+# most ${bodyBytes} bytes in a folder the front writes, and opscrew-swarm-preview checks and runs it.
 set -eu
 umask 027
 LC_ALL=C
