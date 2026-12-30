@@ -14,7 +14,7 @@ import { testTarget } from "../__fixtures__/layouts";
 import { CF_RANGES, testCloudflareAccount, testContext, testPlan } from "../__fixtures__/plans";
 import { BESZEL_SUBDOMAIN, observabilityPlan } from "../addons/__fixtures__/plans";
 import { MODULE_FILES } from "../generated/modules";
-import { portainerTestPlan } from "../portainer-target/__fixtures__/plans";
+import { portainerTestPlan, previewGateTestPlan } from "../portainer-target/__fixtures__/plans";
 import { previewPlan } from "../previews/__fixtures__/plans";
 import type { RenderContext, RenderedFile } from "../types";
 import { accountVariables } from "./cloudflare-move";
@@ -156,6 +156,11 @@ const CASES: {
     tunnels: ["portainer_tunnel"],
   },
   { name: "previews", plan: () => previewPlan(), tunnels: [] },
+  {
+    name: "previews behind the preview gate in Portainer",
+    plan: () => previewGateTestPlan(),
+    tunnels: ["tunnel"],
+  },
 ];
 
 function rootFile(files: readonly RenderedFile[], name: string): string | undefined {

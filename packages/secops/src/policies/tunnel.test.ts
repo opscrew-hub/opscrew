@@ -768,6 +768,79 @@ describe("evaluatePlanPolicies on a tunnel carrying the deploy's SSH (#492)", ()
       });
     });
 
+    describe("pull requests' previews behind the preview gate (113, D7)", () => {
+      const PREVIEWS = "previews.example.com";
+      const GATE = `gate.${PREVIEWS}`;
+      const CADDY = "http://caddy:80";
+      const plan = deployPlan(
+        {
+          provider: "portainer",
+          mode: "portainer-stack",
+          environmentId: 3,
+          arch: "amd64",
+          swarm: true,
+          redeploy: "updater",
+          web: { mode: "tunnel" },
+        },
+        { domain: undefined },
+        {
+          app: { name: "shop-preview", port: 3000, healthPath: "/health", env: [] },
+          deploy: { snapshots: false },
+          environment: {
+            name: "preview",
+            deploySource: { from: "main" },
+            runner: "github",
+            previews: { cap: 2, lifetimeDays: 7, domain: PREVIEWS, seed: null },
+          },
+        },
+      );
+      const resources = (routes = [route(CADDY, GATE), route(CADDY, `*.${PREVIEWS}`)]) => [
+        tunnel("tunnel"),
+        tunnelConfig("tunnel", [...routes, CATCH_ALL]),
+        record("tunnel", GATE),
+        record("tunnel", `*.${PREVIEWS}`),
+      ];
+      const failures = (planned: Resource[]) =>
+        blockingPolicyFailures(evaluatePlanPolicies(planJson(planned, {}), plan));
+
+      it("passes the gate's hostname and the previews' wildcard, both to the previews' Caddy", () => {
+        expect(failures(resources())).toEqual([]);
+      });
+
+      it.each([
+        [
+          "Portainer behind the wildcard",
+          [route(CADDY, GATE), route(PORTAINER_ORIGIN, `*.${PREVIEWS}`)],
+        ],
+        [
+          "the gate's own containers",
+          [route("http://gate:8080", GATE), route(CADDY, `*.${PREVIEWS}`)],
+        ],
+        [
+          "another hostname",
+          [route(CADDY, GATE), route(CADDY, `*.${PREVIEWS}`), route(CADDY, "example.com")],
+        ],
+        ["the wildcard before the gate", [route(CADDY, `*.${PREVIEWS}`), route(CADDY, GATE)]],
+        ["the wildcard alone", [route(CADDY, `*.${PREVIEWS}`)]],
+      ])("fails a tunnel that routes %s", (_what, routes) => {
+        expect(failures(resources(routes)).map((r) => r.policyId)).toEqual(["tunnel-ingress"]);
+      });
+
+      it("fails a record of theirs that leads past the tunnel", () => {
+        const direct = resources().map((r) =>
+          r.type === "cloudflare_dns_record" && r.index === `["${GATE}"]`
+            ? { ...r, values: { ...r.values, type: "A", content: "192.0.2.7" }, unknown: {} }
+            : r,
+        );
+        expect(failures(direct).map((r) => r.policyId)).toEqual(["tunnel-host-dns"]);
+      });
+
+      it("fails a second tunnel beside theirs, also Portainer's webhook's", () => {
+        const webhook = portainerResources().filter((r) => r.module === "portainer_tunnel");
+        expect(failures([...resources(), ...webhook]).length).toBeGreaterThan(0);
+      });
+    });
+
     const withPolicyInclude = (resources: Resource[]) =>
       mutate(resources, ACCESS_POLICY, "ssh", (r) => ({
         ...r,
