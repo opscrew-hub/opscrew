@@ -116,7 +116,7 @@ describe.skipIf(!GIT)("opscrew portainer", () => {
     const hash = printedHash(first.output);
     expect(first.output).toContain(`    opscrew portainer enable --approve ${hash} --yes\n`);
     // Without a subdomain it writes no infrastructure files, so it doesn't say so.
-    expect(first.output).not.toContain("in this checkout");
+    expect(first.output).not.toContain(PLAN_ONLY_FILES_NOTE);
 
     const second = s.context();
     const code = await run(second, "portainer", "enable", "--approve", hash, "--yes");
@@ -150,7 +150,8 @@ describe.skipIf(!GIT)("opscrew portainer", () => {
     expect(await run(ctx, ...planOnly), ctx.errors).toBe(0);
     expect(ctx.output).toContain("Cloudflare plan for example.com");
     expect(ctx.output).not.toContain("Nothing to apply");
-    expect(ctx.output).toContain(PLAN_ONLY_FILES_NOTE);
+    // It stops at the Cloudflare plan, before it writes any file.
+    expect(ctx.output).not.toContain(PLAN_ONLY_FILES_NOTE);
     const hash = /Cloudflare plan hash: ([0-9a-f]{64})/.exec(ctx.output)?.[1];
     expect(hash).toBeDefined();
     expect(ctx.output).toMatch(

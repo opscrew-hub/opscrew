@@ -68,9 +68,10 @@ export function refusePlanOnlyWithApprove(
 /**
  * What a `--plan-only` run did change, of a command that writes the generated files its plans are
  * made from: a plan's hash covers them, so the run that approves the hash needs them as they are.
+ * "Any", as a run whose first plan (Cloudflare's) waits for its approval stops before it writes them.
  */
 export const PLAN_ONLY_FILES_NOTE =
-  "The generated files these plans are made from are in this checkout (`git status` shows what changed there); nothing else was changed.";
+  "Any generated files these plans are made from are now in this checkout (`git status` shows what changed there); nothing else was changed.";
 
 /**
  * Runs a mutating command under `--plan-only` (Feature 041): when `planOnly` is true, stopping at
