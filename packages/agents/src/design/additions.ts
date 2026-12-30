@@ -4,7 +4,7 @@
  */
 import { mkdir, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
-import { readTextIfExists } from "@opscrew/core";
+import { listText, readTextIfExists } from "@opscrew/core";
 import { detectProjectDetails } from "@opscrew/detect";
 import {
   additionsPath,
@@ -30,8 +30,35 @@ function header(sha256: string, label: string): string {
   ].join("\n");
 }
 
+/** What `vercel.json` asks for, counted: "2 redirects, 1 header rule and cleanUrls". */
+function routingParts(routing: NonNullable<ProjectFacts["platformRouting"]>): string {
+  const { redirects, rewrites, headers, cleanUrls, trailingSlash, unsupported } = routing;
+  const counted = (count: number, one: string) =>
+    count === 0 ? [] : [`${count} ${count === 1 ? one : `${one}s`}`];
+  return listText([
+    ...counted(redirects.length, "redirect"),
+    ...counted(rewrites.length, "rewrite"),
+    ...counted(headers.length, "header rule"),
+    ...(cleanUrls === undefined ? [] : ["cleanUrls"]),
+    ...(trailingSlash === undefined ? [] : ["trailingSlash"]),
+    ...counted(unsupported.length, "rule OpsCrew can't read"),
+  ]);
+}
+
+/** Where the user puts the rules OpsCrew has no proxy of its own for; `undefined` on a server. */
+function ownProxyHint(plan: DeployPlan): string | undefined {
+  switch (plan.target.provider) {
+    case "portainer":
+      return "in your Portainer, where OpsCrew runs no proxy. Set them in the app, or in the proxy you run in front of it.";
+    case "kubernetes":
+      return "in your Kubernetes cluster, where OpsCrew runs no proxy. Set them in the app, or for your Ingress controller in target.ingressAnnotations of the plan.";
+    default:
+      return undefined;
+  }
+}
+
 /**
- * For a plan on a server (not a Portainer stack), with `facts` from the analysis:
+ * For a plan on a server, with `facts` from the analysis:
  * - when `facts` carry `vercel.json`'s routing rules and the app's additions file
  *   (`additionsPath`: `opscrew/proxy/additions.<proxy>` for the first app) does not exist, writes
  *   their translation there with a header naming `vercel.json`'s SHA-256, and says
@@ -39,7 +66,8 @@ function header(sha256: string, label: string): string {
  *   `scanProxyAdditions` refuses the translation, which design then warns about);
  * - when the file exists with that header and a fresh detect finds another `vercel.json` (detect
  *   hashes its text without a BOM), warns that the file was not changed.
- * Returns the lines to show and the warnings.
+ * In a Portainer or a cluster of the user's OpsCrew has no proxy to write the rules for: it warns
+ * that they don't apply there. Returns the lines to show and the warnings.
  */
 export async function vercelAdditions(
   root: string,
@@ -47,7 +75,17 @@ export async function vercelAdditions(
   facts: ProjectFacts,
 ): Promise<{ lines: string[]; warnings: string[] }> {
   const none = { lines: [], warnings: [] };
-  if (plan.target.provider === "portainer") return none;
+  const elsewhere = ownProxyHint(plan);
+  if (elsewhere !== undefined) {
+    const { platformRouting } = facts;
+    if (platformRouting === undefined) return none;
+    return {
+      lines: [],
+      warnings: [
+        `vercel.json's routing (${routingParts(platformRouting)}) doesn't apply ${elsewhere}`,
+      ],
+    };
+  }
   const proxy = edgeProxy(plan);
   const { label } = EDGE_PROXIES[proxy];
   const upstream = edgeAppUpstream(proxy, plan.app.name);
