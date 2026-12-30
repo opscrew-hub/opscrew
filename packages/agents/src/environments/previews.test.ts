@@ -1407,13 +1407,19 @@ describe("previews on a Docker Swarm in the user's Portainer (feature 113, D7, T
 
   it("keeps prod off the previews' Swarm when it is added later", async () => {
     const { preview, add } = await world();
-    await add({ provider: "portainer", ...SWARM });
+    const { plan } = (await add({ provider: "portainer", ...SWARM })).design;
     const check = (environmentId: number) =>
       requireNoPreviewsBesideProd(
         environmentPaths(preview.paths, "prod"),
         { url: PORTAINER_URL, environmentId },
         "opscrew env add prod",
       );
+    // Only designed, they are nowhere yet; whichever is set up first keeps the other off.
+    await check(5);
+    await writeArtifact("plan", preview.paths.files.plan, {
+      ...plan,
+      deployment: { ...plan.deployment, lastApplyAt: "2026-12-01T10:00:00.000Z" },
+    });
     const error = await failure(check(5));
     expect(error.message).toContain("runs pull requests' previews on this Docker Swarm");
     expect(error.hint).toContain("opscrew destroy --env preview");

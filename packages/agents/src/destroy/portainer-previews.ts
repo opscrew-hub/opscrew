@@ -9,7 +9,7 @@ import { join } from "node:path";
 import { inspectPreviewGate, planPreviewGateRemoval } from "@opscrew/connector-portainer";
 import type { ApprovalRecord, ResourceChange } from "@opscrew/contracts";
 import { plural } from "@opscrew/core";
-import { portainerTarget } from "@opscrew/iac-templates";
+import { portainerTarget, previewRecipeDir, previewWorkflowPath } from "@opscrew/iac-templates";
 import type { DeployPlan } from "@opscrew/plan-schema";
 import type { PhaseDeps } from "../context";
 import { swarmPinFile } from "../portainer/swarm";
@@ -80,6 +80,8 @@ export async function destroyGatePreviews(
   const name = plan.app.name;
   const stateHere = await hasState(deps.paths);
   if (!hasDeployment(plan) && !(stateHere && plan.deployment.destroyedAt === undefined)) {
+    // A run that only planned the gate made a token for it, which would count as a gate's.
+    await forgetPreviewGateToken(deps.paths);
     // Only what a stopped provision left in OpsCrew's shared Cloudflare rules, when any.
     const removed = await removeSharedOnly(deps, plan, services);
     if (removed !== undefined) return removed;
@@ -226,6 +228,7 @@ export async function destroyGatePreviews(
         ]
       : []),
     ...deploySecretsLeft(github, { plan, removed: secretsRemoved }),
+    `The previews' files in the repository (${previewRecipeDir(plan)}/ and ${previewWorkflowPath(plan)}): each pull request still starts that workflow, which finds no gate and fails. Delete both, unless you set the previews up again.`,
     containerImagesLeft(github, plan),
   ];
   deps.reporter.info(["What remains:", ...remaining.map((item) => `  - ${item}`)].join("\n"));

@@ -2,7 +2,7 @@ import { existsSync } from "node:fs";
 import { readdir, rm } from "node:fs/promises";
 import { previewGateNames } from "@opscrew/connector-portainer";
 import type { FetchLike } from "@opscrew/contracts";
-import { findExecutable } from "@opscrew/core";
+import { findExecutable, tfstateFile } from "@opscrew/core";
 import {
   PREVIEW_GATE_CLOSE,
   PREVIEW_GATE_RUNNER_PATH,
@@ -254,6 +254,8 @@ describe.skipIf(!findExecutable("git"))("opscrew destroy for previews behind the
     expect(existsSync(portainerValueKeyFile(deps.paths))).toBe(false);
     const plans = await readdir(deps.paths.files.plansDir).catch(() => []);
     expect(plans.filter((file) => file.startsWith("stack-"))).toEqual([]);
+    // The workflow stays in the repository, and would ask a gate that is gone.
+    expect(result.remaining.join("\n")).toContain(".github/workflows/opscrew-preview.yml");
     const plan = await readArtifact("plan", deps.paths.files.plan);
     expect(plan.deployment.destroyedAt).toBeDefined();
     expect(plan.approvals.map(({ kind }) => kind)).toContain("stack-apply");
@@ -268,13 +270,18 @@ describe.skipIf(!findExecutable("git"))("opscrew destroy for previews behind the
     expect(w.events.some((event) => event.includes(other))).toBe(false);
   }, 120_000);
 
-  it.each<[string, boolean, (plan: DeployPlan) => DeployPlan]>([
-    ["by the token kept here", true, (plan) => plan],
-    ["by its stack, set up from another computer", false, (plan) => plan],
-    ["by the token kept here, with another target too", true, () => previewTestPlan()],
+  it.each<[string, boolean, string, (plan: DeployPlan) => DeployPlan]>([
+    ["by the token kept here", true, "may still be", (plan) => plan],
+    ["by its stack, set up from another computer", false, "is still", (plan) => plan],
+    [
+      "by the token kept here, with another target too",
+      true,
+      "may still be",
+      () => previewTestPlan(),
+    ],
   ])(
     "stops when the previews were taken out of the plan by hand, %s",
-    async (_, keepToken, changed) => {
+    async (_, keepToken, says, changed) => {
       const w = await deployed();
       const { plan: file } = w.deps.paths.files;
       const whole = await readArtifact("plan", file);
@@ -289,7 +296,7 @@ describe.skipIf(!findExecutable("git"))("opscrew destroy for previews behind the
       const { promise, requests } = await w.destroy();
       const stopped = await failure(promise);
       expect(stopped.code).toBe("PHASE_PRECONDITION");
-      expect(stopped.message).toContain(`The preview gate of preview is still set up`);
+      expect(stopped.message).toContain(`The preview gate of preview ${says} set up`);
       expect(stopped.message).toContain(GATE);
       expect(stopped.hint).toContain("Put environment.previews and the target back in");
       expect(stopped.hint).toContain("run `opscrew destroy --env preview`");
@@ -311,19 +318,45 @@ describe.skipIf(!findExecutable("git"))("opscrew destroy for previews behind the
     120_000,
   );
 
-  it("holds up nothing when the gate was only planned", async () => {
-    const w = await gateWorld();
-    const { deps } = await w.run({ planOnly: true });
-    expect(existsSync(previewGateTokenFile(deps.paths).file)).toBe(true);
-    const { plan: file } = deps.paths.files;
+  /** Takes the previews out of the plan `file` by hand, and gives back how it was. */
+  async function withoutPreviews(file: string): Promise<DeployPlan> {
     const plan = await readArtifact("plan", file);
     const { previews: _previews, ...environment } = plan.environment ?? {};
     const dns = { ...plan.dns, domain: `preview.${PREVIEW_ZONE}` };
     await writeArtifact("plan", file, { ...plan, environment, dns } as DeployPlan);
+    return plan;
+  }
+
+  it("holds up nothing when the gate was only planned", async () => {
+    const w = await gateWorld();
+    const { deps } = await w.run({ planOnly: true });
+    expect(existsSync(previewGateTokenFile(deps.paths).file)).toBe(true);
+    await withoutPreviews(deps.paths.files.plan);
     // It goes on as an app's own stack, whose image and repository are private here.
     const further = await failure(w.run());
     expect(further.message).toContain("OPSCREW_REPO_READ_TOKEN is not set");
   }, 120_000);
+
+  it("lets go of a gate that was destroyed, planned again and then given up", async () => {
+    const w = await deployed();
+    await (await w.destroy()).promise;
+    const { files } = w.deps.paths;
+    const token = previewGateTokenFile(w.deps.paths).file;
+    // The state a destroy leaves is encrypted: it doesn't show that it is empty.
+    expect(existsSync(tfstateFile(w.deps.paths))).toBe(true);
+    await w.run({ planOnly: true });
+    expect(existsSync(token)).toBe(true);
+
+    // Given up: the plan goes on without them, whichever command comes first.
+    const whole = await withoutPreviews(files.plan);
+    expect((await failure(w.run())).message).toContain("OPSCREW_REPO_READ_TOKEN is not set");
+    expect((await failure((await w.destroy()).promise)).message).toContain("Nothing is deployed");
+
+    // With them, destroy has nothing to remove but the token that planning made.
+    await writeArtifact("plan", files.plan, whole);
+    expect((await failure((await w.destroy()).promise)).message).toContain("Nothing is deployed");
+    expect(existsSync(token)).toBe(false);
+  }, 180_000);
 
   it("removes nothing without the approval", async () => {
     const w = await deployed();

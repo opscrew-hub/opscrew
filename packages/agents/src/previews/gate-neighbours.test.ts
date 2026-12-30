@@ -1,6 +1,7 @@
-import { join } from "node:path";
+import { mkdir, writeFile } from "node:fs/promises";
+import { dirname, join } from "node:path";
 import type { PreviewGateFacts } from "@opscrew/connector-portainer";
-import { OpsCrewError } from "@opscrew/core";
+import { OpsCrewError, type ProjectPaths, tfstateFile } from "@opscrew/core";
 import { type DeployPlan, DeployPlanSchema, writeArtifact } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
 import { appPaths } from "../apps/list";
@@ -12,7 +13,13 @@ import {
   recordPortainerConnection,
 } from "../shared";
 import { createTestPhaseDeps, gatePreviewTestPlan, PORTAINER_URL } from "../testing";
-import { requireNoPreviewsOnSwarm, requirePreviewSwarm } from "./gate-neighbours";
+import {
+  requireNoPreviewsBesideProd,
+  requireNoPreviewsOnSwarm,
+  requireNoStrandedGate,
+  requirePreviewSwarm,
+} from "./gate-neighbours";
+import { previewGateTokenFile } from "./gate-tokens";
 
 const AGAIN = "opscrew provision --env preview";
 
@@ -36,6 +43,24 @@ function environmentPlan(name: string): DeployPlan {
     cicd: { ...plan.cicd, workflowPath: `.github/workflows/opscrew-deploy-${name}.yml` },
   });
 }
+
+const APPLIED = "2026-12-01T10:00:00.000Z";
+/** What a deployment's record says after `opscrew destroy`. */
+const DESTROYED = { lastApplyAt: APPLIED, destroyedAt: "2026-12-02T10:00:00.000Z" };
+/** A state with one resource, and what a destroy leaves of it. */
+const HELD = { resources: [{ type: "cloudflare_dns_record" }] };
+const EMPTIED = { resources: [] };
+
+async function writeFiles(files: Record<string, string>): Promise<void> {
+  for (const [file, text] of Object.entries(files)) {
+    await mkdir(dirname(file), { recursive: true });
+    await writeFile(file, text);
+  }
+}
+
+/** Gives the environment of `paths` a state holding `state` on this computer. */
+const writeState = (paths: ProjectPaths, state: object) =>
+  writeFiles({ [tfstateFile(paths)]: JSON.stringify(state) });
 
 const facts = (more: Partial<PreviewGateFacts> = {}): PreviewGateFacts => ({
   swarmId: SWARM_ID,
@@ -109,6 +134,24 @@ describe("what may run beside the preview gate (113, D7, term 6)", () => {
     expect(error.message).toContain("prod");
     expect(error.message).toContain("never run beside production");
     expect(error.message).toContain("Nothing was changed.");
+  });
+
+  it.each([
+    ["was destroyed", DESTROYED],
+    ["is only designed", {}],
+  ])("takes the Swarm of a production that %s", async (_, deployment) => {
+    const { deps, check } = await world({ prod: 3 });
+    const { files } = environmentPaths(deps.paths, "prod");
+    await writeArtifact("plan", files.plan, { ...swarmPlan(), deployment });
+    expect(await check(facts())).toEqual({ stacks: [], containers: [] });
+  });
+
+  it("refuses the Swarm of a production whose first run stopped half-way", async () => {
+    const { deps, check } = await world({ prod: 3 });
+    const prod = environmentPaths(deps.paths, "prod");
+    await writeArtifact("plan", prod.files.plan, { ...swarmPlan(), deployment: {} });
+    await writeState(prod, HELD);
+    expect((await failure(check(facts()))).message).toContain("never run beside production");
   });
 
   it("takes another Portainer environment than prod's", async () => {
@@ -252,5 +295,115 @@ describe("an environment on a Swarm that runs previews (113, D7, term 6)", () =>
     expect(
       (await failure(check([GATE, "opscrew-other-preview-preview-gate"], paths))).message,
     ).toContain('the previews of "other-preview"');
+  });
+});
+
+describe("production beside previews OpsCrew knows of (113, D7, term 6)", () => {
+  /** Production asks for environment 3, where `deployment` says how the previews stand. */
+  async function beside(deployment: DeployPlan["deployment"]) {
+    const { deps, plan } = await world({ prod: 3 });
+    const file = deps.paths.files.plan;
+    await writeArtifact("plan", file, { ...plan, deployment });
+    const check = () =>
+      requireNoPreviewsBesideProd(
+        environmentPaths(deps.paths, "prod"),
+        { url: PORTAINER_URL, environmentId: 3 },
+        "opscrew provision",
+      );
+    return { paths: deps.paths, file, plan, check };
+  }
+
+  it("refuses it while they are set up", async () => {
+    const { check } = await beside({ lastApplyAt: APPLIED });
+    const error = await failure(check());
+    expect(error.message).toContain("runs pull requests' previews on this Docker Swarm");
+    expect(error.hint).toContain("`opscrew destroy --env preview`");
+  });
+
+  it("refuses it when their first run stopped half-way", async () => {
+    const { paths, check } = await beside({});
+    await writeState(paths, HELD);
+    expect((await failure(check())).message).toContain("production never runs beside them");
+  });
+
+  it.each([
+    ["were destroyed", DESTROYED],
+    ["are only designed", {}],
+  ])("lets it on the Swarm once they %s", async (_, deployment) => {
+    const { paths, check } = await beside(deployment);
+    // A run that only plans leaves a token, and a destroy an empty state.
+    await writeFiles({ [previewGateTokenFile(paths).file]: "planned" });
+    if ("destroyedAt" in deployment) await writeState(paths, HELD);
+    await check();
+  });
+
+  it("isn't stopped by another environment's invalid plan, unless a gate was set up for it", async () => {
+    const { paths, file, plan, check } = await beside({ lastApplyAt: APPLIED });
+    await writeFile(file, JSON.stringify({ ...plan, app: { ...plan.app, port: "none" } }));
+    await check();
+
+    await writeFiles({ [previewGateTokenFile(paths).file]: "kept" });
+    await writeState(paths, HELD);
+    const error = await failure(check());
+    expect(error.message).toContain("runs pull requests' previews on this Docker Swarm");
+    expect(error.hint).toContain("opscrew/environments/preview/plan.yaml, isn't valid now");
+  });
+});
+
+describe("a gate whose previews were taken out of the plan (113, D7)", () => {
+  const GATE_FILE = "opscrew/environments/preview/previews/gate/swarm-stack.yaml";
+  interface Left {
+    token?: boolean;
+    state?: object;
+    committed?: boolean;
+    deployment?: DeployPlan["deployment"];
+    stacks?: string[];
+  }
+
+  async function check({ token, state, committed, deployment = {}, stacks }: Left) {
+    const { deps } = await world();
+    const { paths } = deps;
+    if (token === true) await writeFiles({ [previewGateTokenFile(paths).file]: "kept" });
+    if (state !== undefined) await writeState(paths, state);
+    if (committed === true) await writeFiles({ [join(paths.root, GATE_FILE)]: "services: {}" });
+    await requireNoStrandedGate(
+      paths,
+      { ...environmentPlan("preview"), deployment },
+      { ...(stacks === undefined ? {} : { stacks }), again: AGAIN },
+    );
+  }
+
+  it.each<[string, Left]>([
+    ["nothing of one", {}],
+    ["only a token, which planning makes", { token: true }],
+    ["the empty state of a destroyed one", { token: true, state: EMPTIED }],
+    [
+      "a destroyed one, by the plan's record",
+      { token: true, state: HELD, committed: true, deployment: DESTROYED },
+    ],
+    ["its file, and this computer's own state without a token", { state: HELD, committed: true }],
+    ["another app's gate", { stacks: ["opscrew-other-preview-gate"] }],
+  ])("goes on with %s", async (_, left) => {
+    await check(left);
+  });
+
+  it("stops for its stack, which is still there", async () => {
+    const error = await failure(check({ stacks: ["opscrew-shop-preview-preview-gate"] }));
+    expect(error.message).toContain("The preview gate of preview is still set up");
+    expect(error.hint).not.toContain(GATE_FILE);
+  });
+
+  it("stops for what this computer keeps, also when only the tunnel was applied", async () => {
+    const error = await failure(check({ token: true, state: HELD }));
+    expect(error.message).toContain("The preview gate of preview may still be set up");
+    expect(error.hint).toContain(`and run \`${AGAIN}\` again.`);
+    expect(error.hint).not.toContain(GATE_FILE);
+  });
+
+  it("stops on another computer than the one that set it up, by the file in the repository", async () => {
+    const error = await failure(check({ committed: true }));
+    expect(error.message).toContain("The preview gate of preview may still be set up");
+    expect(error.hint).toContain("on the computer that set it up");
+    expect(error.hint).toContain(`If the gate is gone already, delete ${GATE_FILE} instead`);
   });
 });
