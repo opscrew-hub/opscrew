@@ -66,10 +66,11 @@ describe.skipIf(reason !== undefined)("RabbitMQ's memory alarm on Docker", () =>
         ...["run", "-d", "--name", name, "--hostname", "rabbitmq", "--memory", `${memoryMb}m`],
         ...["-v", `${file}:${target}:ro`, IMAGE],
       ]);
-      const check = (command: string) =>
-        spawnSync("docker", ["exec", name, "rabbitmq-diagnostics", "-q", command], {
-          encoding: "utf8",
-        });
+      // A check made before the server wrote its cookie writes one as root, which the server can't read.
+      const check = (command: string) => {
+        const script = `[ -s /var/lib/rabbitmq/.erlang.cookie ] && exec rabbitmq-diagnostics -q ${command}`;
+        return spawnSync("docker", ["exec", name, "sh", "-c", script], { encoding: "utf8" });
+      };
       const log = () => {
         const { stdout, stderr } = spawnSync("docker", ["logs", "--tail", "60", name], {
           encoding: "utf8",
