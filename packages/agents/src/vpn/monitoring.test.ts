@@ -281,6 +281,13 @@ describe("opscrew vpn on an environment that sends to another environment's moni
       owner: { ...owner, servers } as unknown as DeployPlan,
     });
 
+    const prod = await createTestPhaseDeps({ root: r.deps.paths.root, env: r.deps.env });
+    const login = { host: MONITORING_IPV4, user: "ops", port: 22, agent: true };
+    await updateServerAddresses(prod.paths, (now) => ({
+      ...now,
+      ownServers: { monitoring: login },
+    }));
+
     await vpnAdd(r.deps, "laptop", { services: r.services });
 
     const { address } = memberOf(plan, "monitoring");
