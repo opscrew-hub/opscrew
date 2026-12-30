@@ -1,5 +1,6 @@
 import { randomBytes as nodeRandomBytes } from "node:crypto";
 import { join } from "node:path";
+import { isDeepStrictEqual } from "node:util";
 import { parseGitHubRepo } from "@opscrew/connector-github";
 import {
   createK8sClient,
@@ -164,12 +165,19 @@ export async function readKubernetesRecord(
   return parsed.data;
 }
 
-/** Atomically writes strictly non-secret metadata to `.opscrew/kubernetes.<env>.json`. */
+/**
+ * Atomically writes strictly non-secret metadata to `.opscrew/kubernetes.<env>.json`. One that says
+ * nothing new keeps its time, so it changes no recovery copy.
+ */
 export async function writeKubernetesRecord(
   paths: Pick<ProjectPaths, "stateDir" | "environment">,
   record: KubernetesDeploymentRecord,
 ): Promise<void> {
   const validated = KubernetesDeploymentRecordSchema.parse(record);
+  const before = await readKubernetesRecord(paths).catch(() => undefined);
+  if (before !== undefined && isDeepStrictEqual({ ...validated, updatedAt: before.updatedAt }, before)) {
+    return;
+  }
   await writeFileAtomic(kubernetesRecordFile(paths), `${JSON.stringify(validated, null, 2)}\n`, {
     mode: 0o600,
   });
