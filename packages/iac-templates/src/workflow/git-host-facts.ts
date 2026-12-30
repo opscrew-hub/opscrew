@@ -6,6 +6,23 @@ import { posix } from "node:path";
 import type { CicdProvider, DeployPlan } from "@opscrew/plan-schema";
 import { opscrew, provisionCommand } from "./shared";
 
+/** The token on the user's computer a cluster or Portainer pulls the app's image from GHCR with. */
+export const GHCR_READ_TOKEN_VAR = "OPSCREW_GHCR_READ_TOKEN";
+/** A deploy token's name and value, for a cluster's pulls. */
+export const PULL_USER_VAR = "OPSCREW_REGISTRY_PULL_USER";
+export const PULL_TOKEN_VAR = "OPSCREW_REGISTRY_PULL_TOKEN";
+
+/** The login that may only read the app's image, which a cluster's pods pull it with. */
+export interface ClusterPullFacts {
+  /**
+   * What it is: a `classic-token`, whose owner and scopes the host's API tells, or a
+   * `deploy-token` with a name of its own.
+   */
+  login: "classic-token" | "deploy-token";
+  /** Where the user makes it and what to set, after a message saying that it is missing or wrong. */
+  hint: string;
+}
+
 /** What the pipeline OpsCrew writes for one Git host is like, besides its renderer. */
 export interface GitHostFacts {
   /** Whether the platform keeps secrets by environment; elsewhere the repository has them all. */
@@ -36,6 +53,8 @@ export interface GitHostFacts {
   supportsAddMask: boolean;
   /** Whether OpsCrew writes a pipeline there that deploys to the user's Kubernetes cluster. */
   deploysToCluster: boolean;
+  /** The login the cluster's pods pull the image with; only where {@link deploysToCluster}. */
+  clusterPull?: ClusterPullFacts;
   /** Whether the deploy unlocks the app's encrypted data itself (`plan.dataEncryption`). */
   unlocksData: boolean;
   /** The variable of the run that holds its id, digits only (`.deploy-progress`'s first column). */
@@ -114,6 +133,10 @@ export const PIPELINE_FACTS: Readonly<Record<CicdProvider, GitHostFacts>> = {
   "github-actions": {
     ...PLAIN,
     deploysToCluster: true,
+    clusterPull: {
+      login: "classic-token",
+      hint: `Create a classic token with only the read:packages scope at https://github.com/settings/tokens/new?scopes=read:packages, set ${GHCR_READ_TOKEN_VAR} to it and run the command again. OpsCrew puts it only into the app's namespace. If you made the image public on GitHub, run the command with \`--public-image\` instead.`,
+    },
     valuesPlace: actionsPlace,
     storeValue: setValue,
     manualDeployCommand: githubManualCommand,
@@ -123,6 +146,10 @@ export const PIPELINE_FACTS: Readonly<Record<CicdProvider, GitHostFacts>> = {
   "gitlab-ci": {
     ...PLAIN,
     deploysToCluster: true,
+    clusterPull: {
+      login: "deploy-token",
+      hint: `In the project on GitLab, open Settings > Repository > Deploy tokens and create one with only the read_registry scope. Set ${PULL_USER_VAR} to its username and ${PULL_TOKEN_VAR} to its value, then run the command again. OpsCrew puts it only into the app's namespace. If everyone may read the project's container registry, run the command with \`--public-image\` instead.`,
+    },
     supportsAddMask: false,
     unlocksData: false,
     formerEnvironment: "production",

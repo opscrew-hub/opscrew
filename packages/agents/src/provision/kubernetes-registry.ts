@@ -3,17 +3,24 @@
  * `<app>-registry` in the app's namespace, never a file, a log or a manifest in Git. It may only
  * read images. Kubernetes keeps it, so a later run needs the token again only to replace it.
  */
-import type { K8sClient, K8sPlanSecretInput } from "@opscrew/connector-kubernetes";
+import {
+  isOwnResource,
+  type K8sClient,
+  type K8sPlanSecretInput,
+} from "@opscrew/connector-kubernetes";
 import { OpsCrewError } from "@opscrew/core";
-import { k8sRegistrySecretName, kubernetesTarget, PIPELINES } from "@opscrew/iac-templates";
-import { type DeployPlan, onGitHub } from "@opscrew/plan-schema";
+import {
+  type ClusterPullFacts,
+  k8sRegistrySecretName,
+  kubernetesTarget,
+  PIPELINES,
+  PULL_TOKEN_VAR,
+  PULL_USER_VAR,
+} from "@opscrew/iac-templates";
+import type { DeployPlan } from "@opscrew/plan-schema";
 import type { PhaseDeps } from "../context";
 import { REGISTRY_TOKEN_VAR } from "./portainer";
 import type { ProvisionOptions } from "./types";
-
-/** A GitLab deploy token's name and value, for the cluster's pulls. */
-export const PULL_USER_VAR = "OPSCREW_REGISTRY_PULL_USER";
-export const PULL_TOKEN_VAR = "OPSCREW_REGISTRY_PULL_TOKEN";
 
 /** The key of a `kubernetes.io/dockerconfigjson` Secret. */
 const DOCKER_CONFIG = ".dockerconfigjson";
@@ -42,10 +49,14 @@ const dockerConfig = (host: string, username: string, password: string): string 
 const registryHost = (plan: DeployPlan): string =>
   PIPELINES[plan.cicd.provider].image(plan).split("/")[0] ?? "";
 
-/** The registry Secret the namespace has already: its content while it fits `host`. */
+/**
+ * What OpsCrew's own registry Secret in the namespace holds, while it fits `host`. One of someone
+ * else's is never read: the plan refuses its name.
+ */
 async function keptLogin(
   client: K8sClient,
   plan: DeployPlan,
+  environment: string,
   host: string,
 ): Promise<string | undefined> {
   const live = await client.getResource(kubernetesTarget(plan).namespace, {
@@ -53,7 +64,10 @@ async function keptLogin(
     kind: "Secret",
     name: k8sRegistrySecretName(plan),
   });
-  const encoded = (live?.data as Record<string, unknown> | undefined)?.[DOCKER_CONFIG];
+  if (live === undefined || !isOwnResource(live, { app: plan.app.name, environment })) {
+    return undefined;
+  }
+  const encoded = (live.data as Record<string, unknown> | undefined)?.[DOCKER_CONFIG];
   if (typeof encoded !== "string") return undefined;
   const text = Buffer.from(encoded, "base64").toString("utf8");
   try {
@@ -72,6 +86,7 @@ async function keptLogin(
 async function githubTokenFacts(
   deps: Pick<PhaseDeps, "fetch" | "version">,
   token: string,
+  hint: string,
 ): Promise<{ login: string; scopes: string[] | undefined }> {
   const response = await deps.fetch("https://api.github.com/user", {
     headers: {
@@ -84,7 +99,7 @@ async function githubTokenFacts(
     throw new OpsCrewError(
       "CREDENTIALS_INVALID",
       `GitHub refused ${REGISTRY_TOKEN_VAR} (HTTP ${response.status}), so the cluster couldn't pull the app's image with it. Nothing was changed.`,
-      { hint: GHCR_HINT },
+      { hint },
     );
   }
   const { login } = (await response.json()) as { login?: unknown };
@@ -101,18 +116,18 @@ async function githubTokenFacts(
   };
 }
 
-const GHCR_HINT = `Create a classic token with only the read:packages scope at https://github.com/settings/tokens/new?scopes=read:packages, set ${REGISTRY_TOKEN_VAR} to it and run the command again. OpsCrew puts it only into the app's namespace. If you made the image public on GitHub, run the command with \`--public-image\` instead.`;
-
-const GITLAB_HINT = `In the project on GitLab, open Settings > Repository > Deploy tokens and create one with only the read_registry scope. Set ${PULL_USER_VAR} to its username and ${PULL_TOKEN_VAR} to its value, then run the command again. OpsCrew puts it only into the app's namespace. If everyone may read the project's container registry, run the command with \`--public-image\` instead.`;
-
-async function githubLogin(
+/** Reads one kind of login from the environment; undefined when it isn't set. */
+type ReadLogin = (
   deps: Pick<PhaseDeps, "env" | "fetch" | "redactor" | "version">,
   host: string,
-): Promise<{ config: string; note: string } | undefined> {
+  hint: string,
+) => Promise<{ config: string; note: string } | undefined>;
+
+const classicToken: ReadLogin = async (deps, host, hint) => {
   const token = deps.env[REGISTRY_TOKEN_VAR]?.trim();
   if (!token) return undefined;
   deps.redactor.addLiteral(token, REGISTRY_TOKEN_VAR);
-  const { login, scopes } = await githubTokenFacts(deps, token);
+  const { login, scopes } = await githubTokenFacts(deps, token, hint);
   const more = scopes?.filter((scope) => scope !== "read:packages") ?? [];
   if (scopes === undefined || !scopes.includes("read:packages") || more.length > 0) {
     throw new OpsCrewError(
@@ -124,19 +139,16 @@ async function githubLogin(
             ? `may do more than read packages (${more.join(", ")}), and everyone who can read Secrets in the namespace could use it`
             : "may not read packages"
       }. Nothing was changed.`,
-      { hint: GHCR_HINT },
+      { hint },
     );
   }
   return {
     config: dockerConfig(host, login, token),
     note: `Your pods pull the app's image with ${REGISTRY_TOKEN_VAR}, kept only in the namespace. It can only read packages, but GitHub can't limit such a token to one image: it reads every package ${login} can. To narrow that, use a token of a GitHub account that has access to this repository's package alone.`,
   };
-}
+};
 
-function gitlabLogin(
-  deps: Pick<PhaseDeps, "env" | "redactor">,
-  host: string,
-): { config: string; note: string } | undefined {
+const deployToken: ReadLogin = async (deps, host, hint) => {
   const user = deps.env[PULL_USER_VAR]?.trim();
   const token = deps.env[PULL_TOKEN_VAR]?.trim();
   if (!token && !user) return undefined;
@@ -145,21 +157,26 @@ function gitlabLogin(
     throw new OpsCrewError(
       "CREDENTIALS_MISSING",
       `${token ? PULL_USER_VAR : PULL_TOKEN_VAR} is not set, so OpsCrew has only half of the login your cluster pulls the app's image with. Nothing was changed.`,
-      { hint: GITLAB_HINT },
+      { hint },
     );
   }
   if (token.startsWith("glpat-")) {
     throw new OpsCrewError(
       "CREDENTIALS_INVALID",
       `${PULL_TOKEN_VAR} is an access token, which can do more than read this project's images. Nothing was changed.`,
-      { hint: GITLAB_HINT },
+      { hint },
     );
   }
   return {
     config: dockerConfig(host, user, token),
     note: `Your pods pull the app's image with the project's deploy token (${PULL_USER_VAR}), kept only in the namespace. With only read_registry it can read this project's images and nothing else.`,
   };
-}
+};
+
+const LOGINS: Readonly<Record<ClusterPullFacts["login"], ReadLogin>> = {
+  "classic-token": classicToken,
+  "deploy-token": deployToken,
+};
 
 /**
  * The registry Secret of `plan`'s app: the login set in the environment, else the one the
@@ -168,7 +185,7 @@ function gitlabLogin(
  * @throws OpsCrewError `CREDENTIALS_MISSING` for a private image without a login, before any change.
  */
 export async function pullSecret(
-  deps: Pick<PhaseDeps, "env" | "fetch" | "redactor" | "version">,
+  deps: Pick<PhaseDeps, "env" | "fetch" | "paths" | "redactor" | "version">,
   plan: DeployPlan,
   input: { client: K8sClient; options: Pick<ProvisionOptions, "publicImage"> },
 ): Promise<PullSecret> {
@@ -189,15 +206,19 @@ export async function pullSecret(
   if (publicImage === true) {
     return made(NO_LOGIN, `Your pods pull the app's public image from ${host} without a login.`);
   }
-  const given = onGitHub(plan.cicd) ? await githubLogin(deps, host) : gitlabLogin(deps, host);
+  const { clusterPull } = PIPELINES[plan.cicd.provider];
+  const given =
+    clusterPull === undefined
+      ? undefined
+      : await LOGINS[clusterPull.login](deps, host, clusterPull.hint);
   if (given !== undefined) return made(given.config, given.note);
-  const kept = await keptLogin(input.client, plan, host);
+  const kept = await keptLogin(input.client, plan, deps.paths.environment, host);
   if (kept !== undefined && !(publicImage === false && kept === NO_LOGIN)) {
     return made(kept, "Your pods pull the app's image with the login the namespace has already.");
   }
   throw new OpsCrewError(
     "CREDENTIALS_MISSING",
     `Your cluster needs a login that may only read the app's image on ${host}, and none is set. Nothing was changed.`,
-    { hint: onGitHub(plan.cicd) ? GHCR_HINT : GITLAB_HINT },
+    clusterPull === undefined ? {} : { hint: clusterPull.hint },
   );
 }

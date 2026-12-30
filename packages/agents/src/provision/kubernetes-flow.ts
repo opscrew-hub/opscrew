@@ -5,10 +5,18 @@
  * the first one too.
  */
 import type { GitClient } from "@opscrew/connector-github";
+import {
+  assertNamespaceRbac,
+  assertNoGitOps,
+  assertOwnResources,
+  requiredRbacRules,
+} from "@opscrew/connector-kubernetes";
 import { OpsCrewError } from "@opscrew/core";
 import { gitPlatformByCicdProvider } from "@opscrew/git-platforms";
 import {
   k8sAppSecretName,
+  k8sRegistrySecretName,
+  k8sTunnelSecretName,
   kubernetesCloudflare,
   kubernetesTarget,
   requireKubernetesSupport,
@@ -51,7 +59,7 @@ import {
   requireOwnRoot,
 } from "./kubernetes-dns";
 import { type WorkflowLogin, workflowLogin } from "./kubernetes-login";
-import { dockerfileUid } from "./kubernetes-manifests";
+import { dockerfileUid, renderAppManifests } from "./kubernetes-manifests";
 import { pullSecret } from "./kubernetes-registry";
 import { follows } from "./plan-steps";
 import { platformEnvironmentName } from "./platform-environment";
@@ -141,6 +149,7 @@ export async function provisionKubernetesApp(
       : await setupCloudflare(deps, plan, services);
   ({ plan } = withLearnedZone(deps, plan, cloudflare, command));
   const resolved = await resolveK8sClient(deps, plan, services.kubernetes);
+  await checkNamespace(deps, plan, options, resolved);
   await requireAppValues(deps, plan, options, { repository, resolved, command });
   const login = stores ? await pipelineLogin(deps, plan, options, resolved) : undefined;
   const pull = await pullSecret(deps, plan, {
@@ -338,6 +347,50 @@ async function requireAppValues(
     ...look,
     there: () => appSetUp(plan, { github, mayRefuse }),
   });
+}
+
+/**
+ * What the cluster's plan checks as well, before anything at Cloudflare or on the Git host changes:
+ * the login's access to the namespace, no GitOps controller there, and no resource of someone
+ * else's under a name the app needs.
+ */
+async function checkNamespace(
+  deps: PhaseDeps,
+  plan: DeployPlan,
+  options: ProvisionOptions,
+  { client }: ResolvedK8sClient,
+): Promise<void> {
+  const { namespace, hpa } = kubernetesTarget(plan);
+  await assertNamespaceRbac(
+    client,
+    namespace,
+    requiredRbacRules({ includeMetrics: hpa !== undefined }),
+  );
+  await assertNoGitOps(client, namespace);
+  const { bundle } = await renderAppManifests(deps, plan, {
+    client,
+    services: options.services?.kubernetes,
+    image: options.image,
+    user: "dockerfile",
+  });
+  const secrets = [
+    k8sAppSecretName(plan),
+    k8sRegistrySecretName(plan),
+    ...(kubernetesTarget(plan).tunnel === undefined ? [] : [k8sTunnelSecretName(plan)]),
+  ];
+  await assertOwnResources(
+    client,
+    namespace,
+    { app: plan.app.name, environment: deps.paths.environment },
+    [
+      ...secrets.map((name) => ({ apiVersion: "v1", kind: "Secret", name })),
+      ...bundle.manifests.map(({ apiVersion, kind, metadata }) => ({
+        apiVersion,
+        kind,
+        name: metadata.name,
+      })),
+    ],
+  );
 }
 
 /** The pipeline's own login to the cluster, checked against the namespace. */

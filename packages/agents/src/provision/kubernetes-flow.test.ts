@@ -361,6 +361,65 @@ describe.skipIf(!findExecutable("git"))("provision for a Kubernetes cluster", ()
     expect(`${text}\n${said}\n${deps.reporter.text()}`).not.toContain(token);
   });
 
+  /** A project with a tunnel whose cluster is `cluster`, up to provision's refusal. */
+  async function refusedTunnel(cluster: FakeK8sCluster) {
+    const project = await kubernetesProject({
+      plan: onCloudflare("cloudflare"),
+      env: { CLOUDFLARE_API_TOKEN: fakeSecret("cloudflare-token") },
+      cluster,
+    });
+    const error = await runProvision(project.deps, {
+      publicImage: true,
+      services: project.services,
+    }).then(
+      () => undefined,
+      (cause: unknown) => cause as Error,
+    );
+    return { project, message: error?.message ?? "" };
+  }
+
+  it.each([
+    ["a login that lacks access", { missingRbacVerbs: ["patch"] }, /patch/],
+    ["a login for the whole cluster", { overPrivileged: true }, /cluster-admin|cluster-wide/i],
+    [
+      "a GitOps controller",
+      {
+        liveObjects: [
+          {
+            apiVersion: "v1",
+            kind: "ConfigMap",
+            metadata: {
+              name: "theirs",
+              namespace: "shop-prod",
+              labels: { "kustomize.toolkit.fluxcd.io/name": "apps" },
+            },
+          },
+        ],
+      },
+      /Flux/,
+    ],
+    [
+      "a Secret of the user's own under a name the app needs",
+      {
+        liveObjects: [
+          {
+            apiVersion: "v1",
+            kind: "Secret",
+            metadata: { name: "shop-registry", namespace: "shop-prod" },
+          },
+        ],
+      },
+      /Secret\/shop-registry in namespace "shop-prod" is there already/,
+    ],
+  ])("asks for no approval and creates no tunnel with %s", async (_what, options, says) => {
+    const cluster = new FakeK8sCluster({ namespace: "shop-prod", ...options });
+    const before = structuredClone([...cluster.objects.values()]);
+    const { project, message } = await refusedTunnel(cluster);
+    expect(message).toMatch(says);
+    expect(project.handler.requests).toEqual([]);
+    expect([...cluster.objects.values()]).toEqual(before);
+  });
+
   it("points the domain at the Ingress controller, in no committed file, once it has an address", async () => {
     const plan = onCloudflare();
     const make = (ingressAddress?: { ip: string }) =>
