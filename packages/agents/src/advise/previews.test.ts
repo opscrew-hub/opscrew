@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { figuresOutput, previewTestPlan } from "../testing";
+import { figuresOutput, gatePreviewTestPlan, previewTestPlan } from "../testing";
 import { scenario } from "./__fixtures__/environment";
 import { runAdvise } from "./run";
 
@@ -22,5 +22,17 @@ describe("advise --env <preview>", () => {
     expect(checks.length).toBeGreaterThan(0);
     expect(checks.some((c) => c.command.includes("project=shop-preview"))).toBe(false);
     expect(JSON.stringify(report)).not.toContain("shop.example.com");
+  });
+
+  it("says where to look for previews behind a gate, asking their Swarm nothing", async () => {
+    const plan = gatePreviewTestPlan();
+    const s = await scenario({ plan, init: { environment: "preview" } });
+    const error = await runAdvise(s.deps, plan, s.options).catch((thrown: unknown) => thrown);
+    expect(error).toMatchObject({
+      code: "PHASE_PRECONDITION",
+      message: expect.stringContaining("Nothing was changed."),
+      hint: expect.stringContaining("opscrew status --env preview"),
+    });
+    expect(s.servers.commands).toEqual([]);
   });
 });
