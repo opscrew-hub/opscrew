@@ -749,7 +749,7 @@ describe("Own Swarm pull-request previews (Feature 113, T11312, FR-11314)", () =
 
     await removeOwnSwarmPin(deps.paths);
     const elsewhere = await drift({ installed });
-    expect(elsewhere.notes.join("\n")).toContain(
+    expect(elsewhere.notes?.join("\n")).toContain(
       "(.opscrew/own-swarm.json) is not on this computer",
     );
   }, 180_000);
