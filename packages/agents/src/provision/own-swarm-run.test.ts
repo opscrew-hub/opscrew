@@ -948,7 +948,13 @@ describe("provision onto the user's own Swarm, from the repository to the stack 
         local: "",
       });
       const text = s.deps.reporter.text();
-      for (const { hash } of pending) expect(text).toContain(`--approve ${hash}`);
+      const [stack, ...beside] = pending;
+      expect(text).toContain(`--approve ${stack?.hash}\``);
+      // Each command works alone: it approves the stack's plan too, which is asked for first.
+      for (const { hash, confirm } of beside) {
+        const names = confirm.map((name) => ` --confirm ${name}`).join("");
+        expect(text).toContain(`--approve ${stack?.hash} --approve ${hash}${names}\``);
+      }
       await runProvision(s.deps, { services: s.services });
       const asked = s.handler.requests.flatMap(({ planHash, confirmPhrase }) =>
         planHash === undefined ? [] : [[planHash, confirmPhrase ?? ""]],
@@ -998,16 +1004,15 @@ describe("provision onto the user's own Swarm, from the repository to the stack 
           : { exitCode: 0, stdout, stderr: "", timedOut: false };
       },
     });
-    // A refused removal says how to approve it, with the name it asks for.
+    // The stack's plan is asked for first again, so a refused removal has no command of its own.
     refuses = true;
     await runProvision(gone.deps, { services: gone.services });
     refuses = false;
     const refused = gone.deps.reporter.text();
-    for (const name of ["shop", "opscrew-beszel", "shop-prod"]) {
-      expect(refused).toMatch(
-        new RegExp(`was not approved; run .* --approve [0-9a-f]{64} --confirm ${name}\\\``),
-      );
-    }
+    expect(refused.match(/was not approved\. Run `[^`]* --plan-only` for the command/g)).toHaveLength(
+      3,
+    );
+    expect(refused).not.toMatch(/was not approved.*--approve/);
     expect(await named(gone, base)).toEqual([
       ["plan for your Docker Swarm", false],
       ["removal of the scheduled snapshots from your Docker Swarm", true],

@@ -297,10 +297,14 @@ async function applyOwnSwarmCloudflareAccess(
       ...(summary.hasDestroy ? { allowDestroy: true, confirmPhrase: plan.app.name } : {}),
     });
     if (!decision.approved) {
+      const flags = approveStepFlags({
+        hash: summary.planHash,
+        ...(summary.hasDestroy ? { typed: { phrase: plan.app.name, deletes: true } } : {}),
+      });
       throw new OpsCrewError(
         "APPROVAL_REFUSED",
         "Cloudflare Access plan was not approved. Nothing on your Docker Swarm was changed.",
-        { hint: `Run \`${rerun} --approve ${summary.planHash}\` when ready.` },
+        { hint: `Run \`${rerun} ${flags}\` when ready.` },
       );
     }
     await engine.apply(
@@ -1278,6 +1282,17 @@ export async function provisionOwnSwarm(
     const addonSteps = addonPlans.flatMap(({ plan: ap, hash: ah }) =>
       ap.action === "reuse" || ap.action === "keep" ? [] : [addonStep(ap, ah)],
     );
+    // The run that applies asks for these before any plan beside the stack, and stops at the first
+    // that isn't approved.
+    const first: Parameters<typeof approveStepFlags> = [
+      ...(storagePlanHash === undefined ? [] : [{ hash: storagePlanHash }]),
+      ...(cfAccess?.cloudflarePlanHash === undefined
+        ? []
+        : [{ hash: cfAccess.cloudflarePlanHash }]),
+      ...(access === undefined ? [] : [access]),
+      { hash },
+    ];
+    const approves = (step: SwarmStepPlan) => `\`${rerun} ${approveStepFlags(...first, step)}\``;
     deps.reporter.info(
       [
         details,
@@ -1291,8 +1306,8 @@ export async function provisionOwnSwarm(
           ? []
           : [
               schedulePlan.action === "remove"
-                ? `Planned removal of stale Swarm snapshot & drill systemd timers (${schedulePlan.timerName}, ${drillMetaAll.timerName}). Approve with \`${rerun} ${approveStepFlags(scheduleStep)}\`.`
-                : `Planned Swarm snapshot schedule systemd units (${schedulePlan.timerName}). Approve with \`${rerun} ${approveStepFlags(scheduleStep)}\`.`,
+                ? `Planned removal of stale Swarm snapshot & drill systemd timers (${schedulePlan.timerName}, ${drillMetaAll.timerName}). Approve it with the stack: ${approves(scheduleStep)}.`
+                : `Planned Swarm snapshot schedule systemd units (${schedulePlan.timerName}). Approve it with the stack: ${approves(scheduleStep)}.`,
             ]),
         ...addonPlans.map(({ plan: ap, hash: ah }) =>
           ap.action === "reuse"
@@ -1300,13 +1315,13 @@ export async function provisionOwnSwarm(
             : ap.action === "keep"
               ? `Planned Swarm add-on stack "${ap.stackName}": keep (still used by ${ap.usedBy.join(", ")}).`
               : ap.action === "remove"
-                ? `Planned removal of unused Swarm add-on stack "${ap.stackName}". Approve with \`${rerun} ${approveStepFlags(addonStep(ap, ah))}\`.`
-                : `Planned Swarm add-on stack "${ap.stackName}". Approve with \`${rerun} --approve ${ah}\`.`,
+                ? `Planned removal of unused Swarm add-on stack "${ap.stackName}". Approve it with the stack: ${approves(addonStep(ap, ah))}.`
+                : `Planned Swarm add-on stack "${ap.stackName}". Approve it with the stack: ${approves(addonStep(ap, ah))}.`,
         ),
         ...(autoscale === undefined || autoscaleStep === undefined
           ? []
           : [
-              `Planned: ${autoscale.title}.\n${autoscale.details}\nApprove with \`${rerun} ${approveStepFlags(autoscaleStep)}\`.`,
+              `Planned: ${autoscale.title}.\n${autoscale.details}\nApprove it with the stack: ${approves(autoscaleStep)}.`,
             ]),
       ].join("\n"),
     );
@@ -1329,6 +1344,9 @@ export async function provisionOwnSwarm(
       outputs,
     };
   }
+
+  /** For a plan beside the stack that wasn't approved: the stack's own is asked for first again. */
+  const approveLater = `Run \`${rerun} --plan-only\` for the command that approves it with the stack's plan.`;
 
   // B5: fail closed if Cloudflare Access was required by the plan but was NOT applied (e.g.
   // missing Cloudflare credentials or shared rules waiting on approval), so the app never goes
@@ -1580,7 +1598,7 @@ export async function provisionOwnSwarm(
       });
     } else {
       deps.reporter.warn(
-        `Swarm snapshot schedule ${isRemoval ? "removal" : "installation"} (${schedulePlan.timerName}) was not approved; run \`${rerun} ${approveStepFlags(scheduleStep)}\` to apply it.`,
+        `Swarm snapshot schedule ${isRemoval ? "removal" : "installation"} (${schedulePlan.timerName}) was not approved. ${approveLater}`,
       );
     }
   }
@@ -1643,7 +1661,7 @@ export async function provisionOwnSwarm(
       });
     } else {
       deps.reporter.warn(
-        `Swarm add-on stack ${isRemoval ? "removal" : "deployment"} ("${addonPlan.stackName}") was not approved; run \`${rerun} ${approveStepFlags(addonStep(addonPlan, addonHash))}\` to apply it.`,
+        `Swarm add-on stack ${isRemoval ? "removal" : "deployment"} ("${addonPlan.stackName}") was not approved. ${approveLater}`,
       );
     }
   }
@@ -1683,7 +1701,7 @@ export async function provisionOwnSwarm(
       });
     } else {
       deps.reporter.warn(
-        `Own Swarm autoscaler ${removes ? "removal" : "installation"} (${unit}) was not approved; run \`${rerun} --approve ${planHash} --confirm ${confirmPhrase}\` to apply it.`,
+        `Own Swarm autoscaler ${removes ? "removal" : "installation"} (${unit}) was not approved. ${approveLater}`,
       );
     }
   }

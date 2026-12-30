@@ -11,9 +11,15 @@ export interface SwarmStepPlan {
   typed?: TypedApproval;
 }
 
-/** What follows `opscrew provision` to approve `step` in a script. */
-export function approveStepFlags({ hash, typed }: SwarmStepPlan): string {
-  return `--approve ${hash}${typed === undefined ? "" : ` --confirm ${typed.phrase}`}`;
+/** What follows `opscrew provision` to approve `steps` in a script, each typed name once. */
+export function approveStepFlags(
+  ...steps: readonly Pick<SwarmStepPlan, "hash" | "typed">[]
+): string {
+  const names = new Set(steps.flatMap(({ typed }) => (typed === undefined ? [] : [typed.phrase])));
+  return [
+    ...steps.map(({ hash }) => `--approve ${hash}`),
+    ...[...names].map((name) => `--confirm ${name}`),
+  ].join(" ");
 }
 
 /** True when `name` is an add-on's stack on the Docker Swarm of `plan`: typed to remove it. */
