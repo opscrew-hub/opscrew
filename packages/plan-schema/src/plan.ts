@@ -4634,14 +4634,17 @@ function checkSnapshots(plan: DeployPlanFields, ctx: z.RefinementCtx): void {
       volume.snapshot,
     ]),
   ];
+  const instead =
+    plan.target.provider === "portainer" && plan.target.swarm === true
+      ? '"none" and back the folder up yourself, as no snapshot holds it on a Docker Swarm there'
+      : '"live" (a copy while the app runs, from which a database in the folder may not open again), or "none" and back the folder up yourself';
   for (const [path, snapshot] of folders) {
     if (snapshot !== "stopped") continue;
     if (plan.target.provider === "portainer") {
       ctx.addIssue({
         code: "custom",
         path,
-        message:
-          'can\'t be "stopped" on a Portainer target: stopping the app for a copy needs Docker on the host, which the stack has no access to; use "live" (a copy while the app runs, from which a database in the folder may not open again), or "none" and back the folder up yourself, or choose a server target',
+        message: `can't be "stopped" on a Portainer target: stopping the app for a copy needs Docker on the host, which the stack has no access to; use ${instead}, or choose a server target`,
       });
     }
   }

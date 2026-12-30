@@ -6,6 +6,7 @@ import {
   toPosixRelative,
 } from "@opscrew/core";
 import { type DeployPlan, type PlanService, readOptionalArtifact } from "@opscrew/plan-schema";
+import { folderCopy, withFolderCopies, withoutFolderCopies } from "../design/folder-copies";
 import { singleWebDeploy } from "../design/strategy";
 import { requireNoUnmigratedRuntimeSwitch } from "../game-migrate/guard";
 import { imageSource } from "../localhost/image";
@@ -31,8 +32,9 @@ const SHARED_PARTS = {
   "app.dependsOn": (plan) => plan.app.dependsOn,
   processes: (plan) => plan.processes,
   "storage.sqlite": (plan) => plan.storage?.sqlite,
-  "storage.files": (plan) => plan.storage?.files,
-  "storage.volumes": (plan) => plan.storage?.volumes,
+  // How a snapshot copies the folders is each environment's own.
+  "storage.files": (plan) => withoutFolderCopies(plan.storage)?.files,
+  "storage.volumes": (plan) => withoutFolderCopies(plan.storage)?.volumes,
   companions: (plan) => plan.companions,
   externalServices: (plan) => plan.externalServices,
   // The source environment's workflow signs, and the promoted one's verify job checks it.
@@ -60,19 +62,23 @@ export function sharedPartsDiffer(source: DeployPlan, plan: DeployPlan): string[
   return [...services, ...parts];
 }
 
-/** `own` storage with the SQLite, kept folder and named volumes of `source` in place of its own. */
+/**
+ * `own` storage with the SQLite, kept folder and named volumes of `source` in place of its own, each
+ * copied by a snapshot as `own` says.
+ */
 export function sharedStorage(
   own: DeployPlan["storage"],
   source: DeployPlan,
 ): NonNullable<DeployPlan["storage"]> {
   const { sqlite: _sqlite, files: _files, volumes: _volumes, ...ownStorage } = own ?? {};
   const { sqlite, files, volumes } = source.storage ?? {};
-  return {
+  const storage = {
     ...ownStorage,
     ...(sqlite === undefined ? {} : { sqlite }),
     ...(files === undefined ? {} : { files }),
     ...(volumes === undefined ? {} : { volumes }),
   };
+  return withFolderCopies(storage, (_dir, volume) => folderCopy(own, volume));
 }
 
 /**
