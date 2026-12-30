@@ -252,10 +252,13 @@ For an AWS app using `mongodb-atlas-aws` (Dedicated `M10+`):
   OpsCrew never sets a password on your app's login for a copy. It makes a login of its own, which the
   approval names. For a drill it opens the throwaway cluster alone; for a restore that one and your
   app's cluster. OpsCrew deletes it when the run ends, and Atlas does so by itself after 24 hours if
-  OpsCrew couldn't. Your app's own login, or its IAM role, stays as it is.
+  OpsCrew couldn't; the next drill also deletes one that a drill left, and the next restore one that a
+  restore left. Your app's own login, or its IAM role, stays as it is.
 - **With `database.iamAuth` a restore asks twice:** your app has no password that OpsCrew could look at
-  the database with, so the temporary login is approved first, and then the restore. In a script, give
-  both hashes with `--approve`.
+  the database with, so the temporary login is approved first, and then the restore. A script needs three
+  runs, since what the restore's approval says depends on that look: the first stops and names the
+  login's hash, the second, with `--approve` and that hash, stops and names the restore's hash, and
+  the third gets both hashes and restores.
 - **Stop the app before a restore:** OpsCrew can't close an Atlas database to the app while it is
   emptied and filled again, and the approval says so. Run `npx opscrew stop` before you approve, and
   `npx opscrew start` once the restore has ended.

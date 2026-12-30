@@ -163,7 +163,7 @@ export interface RestorePlanFacts {
   /** The throwaway server's name, and whether the one an earlier run made is used. */
   readonly copyId: string;
   readonly reused: boolean;
-  /** The temporary login that loads the data, in words, where the copy has no users of its own. */
+  /** The temporary login that works in the database, in words, where the app's own can't. */
   readonly login: string | undefined;
   /** The servers that go first. */
   readonly leftovers: readonly ManagedCloudDatabaseCopy[];
@@ -326,14 +326,18 @@ export function restoreLines(o: RestorePlanFacts): string[] {
               ]),
           runsItself(o.kind),
         ]
-      : []),
+      : course !== "over" && o.login !== undefined
+        ? [`It works in the database with ${o.login}. The app's own login isn't changed.`]
+        : []),
     ...(o.leftovers.length === 0
       ? []
       : loads(course)
         ? [
             `It first deletes ${listText(o.leftovers.map(named))}, which an earlier restore left. If a restore runs now on another computer, this stops it.`,
           ]
-        : [`It deletes the throwaway database server ${listText(o.leftovers.map(named))}.`]),
+        : [
+            `It deletes ${listText(o.leftovers.map((one) => (one.kind === "login" ? named(one) : `the throwaway database server ${named(one)}`)))}.`,
+          ]),
     ...(course === "over"
       ? []
       : [

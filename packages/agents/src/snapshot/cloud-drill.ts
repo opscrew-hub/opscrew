@@ -59,10 +59,12 @@ import {
   copyPrefix,
   type FoundCopies,
   findCopies,
+  goneText,
   makeCopy,
   makesCopies,
   type Removal,
   removeCopy,
+  serversOf,
   unmarkedText,
 } from "./cloud-copy";
 import { type CopyLogin, copyLoginOf, loginLine } from "./copy-login";
@@ -98,12 +100,13 @@ export function priceText(
 }
 
 /**
- * What an approval's hash has of `facts`: not the memory that is free, which is another every time,
- * nor a backup schedule that is read apart from the database and may be unreadable the next time.
+ * What an approval's hash has of `facts`: not the memory that is free or what the cloud does with the
+ * cluster at the moment, which are others the next time, nor a backup schedule that is read apart from the database and may be unreadable the next time.
  */
 export function approvedFacts({
   freeMemoryMb: _free,
   copy,
+  clusterStatus: _status,
   dlmPolicyId,
   backupsStopped,
   backupsUnread,
@@ -290,7 +293,7 @@ function told(
 }
 
 /** A copy that is, or may be, still there. */
-type Left = { readonly id: string } & Extract<Removal, { state: "left" }>;
+type Left = Pick<ManagedCloudDatabaseCopy, "id"> & Extract<Removal, { state: "left" }>;
 
 /** Removes `copies`, which were listed; those that may still be there, each with why. */
 async function removeAll(
@@ -326,7 +329,7 @@ function leftText(run: SnapshotRun, left: readonly Left[]): string {
   const remove = left.some(({ unmarked }) => unmarked !== true)
     ? `run \`${drillCommandText(run.flags, { remove: true })}\`, or delete it in ${cloud}'s console. The next drill removes it first, too.`
     : `delete it in ${cloud}'s console, by its name.`;
-  return `OpsCrew couldn't confirm that the throwaway database server ${left.map(({ id, why }) => `${id} is gone (${why})`).join(", nor that ")}. It costs money until it is deleted: ${remove}`;
+  return `OpsCrew couldn't confirm that ${left.map(goneText).join(", nor that ")}. ${serversOf(left).length > 0 ? "A server costs money until it is deleted" : "To delete it"}: ${remove}`;
 }
 
 /** Warns of servers with a copy's name and without its marks, which OpsCrew never deletes. */
@@ -354,6 +357,8 @@ async function removeLeft(run: SnapshotRun, at: CopyPlace): Promise<DrillReport>
     return { ...base, outcome: "none", summary };
   }
   const ids = copies.map(({ id }) => id).sort();
+  const servers = serversOf(copies).length > 0;
+  const what = servers ? "The drill's copy" : "The drill's temporary login";
   const name = drillName(plan.app.name);
   const hash = sha256Hex(
     canonicalJson({
@@ -370,9 +375,11 @@ async function removeLeft(run: SnapshotRun, at: CopyPlace): Promise<DrillReport>
   );
   const approval = await deps.approvals.request({
     kind: "remote-exec",
-    title: `Remove the restore drill's copy of ${environment} ${where}`,
+    title: servers
+      ? `Remove the restore drill's copy of ${environment} ${where}`
+      : `Remove the temporary login of a restore drill of ${environment} ${where}`,
     details: [
-      `It deletes ${listText(copies.map(named))} ${where} (${region}, in ${accountText(plugin, account)}), with the copy's data: throwaway database servers that restore drills of ${instance} made and left.`,
+      `It deletes ${listText(copies.map(named))} ${where} (${region}, in ${accountText(plugin, account)})${servers ? `, with the copy's data: throwaway database servers that restore drills of ${instance} made and left` : `, which a restore drill of ${instance} made and left. No data goes with it`}.`,
       "If a drill runs now on another computer, this stops it.",
       `The app's own database ${instance} is not touched.`,
       `Typing ${name} approves it.`,
@@ -384,7 +391,7 @@ async function removeLeft(run: SnapshotRun, at: CopyPlace): Promise<DrillReport>
   });
   if (!approval.approved) {
     throw typedApprovalRefused(
-      "The drill's copy was not removed",
+      `${what} was not removed`,
       approval.reason,
       drillCommandText(flags, { remove: true }),
       name,
@@ -405,7 +412,7 @@ async function removeLeft(run: SnapshotRun, at: CopyPlace): Promise<DrillReport>
     deps.reporter.warn(summary);
     return { ...base, outcome: "failed", removal: "failed", reason: "not-removed", summary };
   }
-  const summary = `Removed the drill's copy ${where}: ${listText(ids)}.`;
+  const summary = `Removed ${what.replace("The", "the")} ${where}: ${listText(ids)}.`;
   deps.reporter.success(summary);
   return { ...base, outcome: "removed", removal: "removed", summary };
 }

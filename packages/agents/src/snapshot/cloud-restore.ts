@@ -58,8 +58,10 @@ import {
   copyPrefix,
   type FoundCopies,
   findCopies,
+  goneText,
   makeCopy,
   makesCopies,
+  type Removal,
   removeCopy,
   serversOf,
   unmarkedText,
@@ -268,7 +270,7 @@ async function approveLook(
       "APPROVAL_REFUSED",
       `OpsCrew didn't look at the app's database${approval.reason === undefined ? "" : `: ${approval.reason}`}. ${NOTHING_CHANGED}`,
       {
-        hint: `Run the same command again and approve the login (in a script: --approve ${hash}, beside the hash of the restore${flags === "" ? "" : `, with${flags}`}).`,
+        hint: `Run the same command again and approve the login (in a script: --approve ${hash}${flags === "" ? "" : ` with${flags}`}; that run names the restore's hash, and the one after it needs both).`,
       },
     );
   }
@@ -458,7 +460,7 @@ type OwnCopy = Pick<FoundCopies["own"][number], "id" | "kind">;
 /** Deletes `copies`; what the user is told of those that may still be there. */
 async function removeServers(s: Session, copies: readonly OwnCopy[]): Promise<string | undefined> {
   const { deps, plan } = s.run;
-  const left: string[] = [];
+  const left: ({ id: string } & Extract<Removal, { state: "left" }>)[] = [];
   for (const { id, kind } of copies) {
     // A copy's login goes with it.
     s.login?.forget();
@@ -466,11 +468,12 @@ async function removeServers(s: Session, copies: readonly OwnCopy[]): Promise<st
       `Deleting the ${copyKind(kind)} ${id} ${place(plan)}: this can take minutes`,
     );
     const removal = await removeCopy(deps, s.at, "restore", id, () => "listed", s.sleep);
-    if (removal.state === "left") left.push(`${id} is gone (${removal.why})`);
+    if (removal.state !== "left") continue;
+    left.push({ id, ...removal });
   }
   if (left.length === 0) return undefined;
   const cloud = managedCloudName(plan.target.provider);
-  return `OpsCrew couldn't confirm that the throwaway database server ${left.join(", nor that ")}. It costs money until it is deleted: run \`${undoing(s.run)}\`, which looks for it again, or delete it in ${cloud}'s console.`;
+  return `OpsCrew couldn't confirm that ${left.map(goneText).join(", nor that ")}. ${serversOf(left).length > 0 ? "A server costs money until it is deleted: run" : "To delete it, run"} \`${undoing(s.run)}\`, which looks for it again, or delete it in ${cloud}'s console.`;
 }
 
 /** Whether the app answers at its address; undefined when that can't be told. */
@@ -708,9 +711,13 @@ async function restoreCopy(
         leftovers,
         unknown: earlier === undefined && serversOf(copies.own).some((one) => one.id === copyId),
         login:
-          login !== undefined && loads(course)
-            ? loginLine(login, "the throwaway server and the app's own database", login.username)
-            : undefined,
+          login === undefined
+            ? undefined
+            : loads(course)
+              ? loginLine(login, "the throwaway server and the app's own database", login.username)
+              : s.password === undefined
+                ? loginLine(login, "the app's own database", login.username)
+                : undefined,
         vanished: earlier?.step === "load",
         untouched: earlier !== undefined && earlier.step !== "undo",
         answers: course === "end" ? await answers(s) : undefined,
@@ -1472,6 +1479,8 @@ async function undo(
     return "nothing";
   }
   const name = plan.app.name;
+  // It works in the database only where that isn't whole or open, and as the app where it can.
+  const works = !clean && s.password === undefined ? login : undefined;
   const hash = sha256Hex(
     canonicalJson({
       environment,
@@ -1484,6 +1493,7 @@ async function undo(
       instance,
       found: { at: live.at, app: live.app, back: live.back, run: live.run ?? "" },
       copies: ids,
+      ...(works === undefined ? {} : { login: works.username }),
     }),
   );
   const approval = await deps.approvals.request({
@@ -1495,6 +1505,11 @@ async function undo(
         : live.at === "loaded"
           ? `The app gets back the data it had before the restore, on ${instance}. WHAT IS LOST: everything that was written to the database ${s.database} since the restore gave the app its data. The app is away for seconds.`
           : `The app keeps the data it had before the restore, on ${instance}, and what the restore loaded is deleted. The app ${live.app === "in" ? "reaches its database all along" : "CAN'T REACH its database now, and can then"}.`,
+      ...(works === undefined
+        ? []
+        : [
+            `It works in the database with ${loginLine(works, "the app's own database", works.username)}. The app's own login isn't changed.`,
+          ]),
       ...(ids.length === 0
         ? []
         : [

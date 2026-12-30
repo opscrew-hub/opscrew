@@ -66,7 +66,7 @@ export function copyLoginOf(
         made = false;
         return undefined;
       } catch (error) {
-        return `OpsCrew couldn't confirm that the temporary database login ${username} is gone: ${deps.redactor.redact(errorText(error))} Nobody has its password, and it is deleted by itself within ${hours} hours. The next restore or drill deletes it too.`;
+        return `OpsCrew couldn't confirm that the temporary database login ${username} is gone: ${deps.redactor.redact(errorText(error))} Nobody has its password, and it is deleted by itself within ${hours} hours. The next ${use} deletes it too.`;
       }
     },
   };

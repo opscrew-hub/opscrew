@@ -5,14 +5,19 @@
  * of the connector hid that a drill changed the app's password and that no copy was found again.
  */
 import { createHash } from "node:crypto";
+import { cp } from "node:fs/promises";
 import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import type { ManagedCloudConnector, ManagedCloudDataTaskRun } from "@opscrew/contracts";
 import { fakeSecret } from "@opscrew/core/testing";
 import { describe, expect, it } from "vitest";
+import type { PhaseDeps } from "../context";
 import { databasePassword } from "../provision/managed-values";
-import { rotateCloudDatabase, rotateHostDatabase } from "../rotate/cloud-database";
+import { deploySecretPlace, setSecretAt } from "../provision/secrets";
+import { rotateCloudAppSecrets } from "../rotate/cloud";
+import { rotateCloudDatabase } from "../rotate/cloud-database";
 import { appEnvText } from "../shared/app-env";
+import type { DispatchRepository } from "../shared/deploy-run";
 import { drillSnapshot } from "../snapshot/drill";
 import { listSnapshots, snapshotListLines } from "../snapshot/list";
 import { restoreSnapshot, undoRestore } from "../snapshot/restore";
@@ -20,6 +25,7 @@ import type { RestoreSnapshotOptions } from "../snapshot/restore-checks";
 import { takeSnapshot } from "../snapshot/take";
 import {
   DATA_TASK_OUTPUTS,
+  FakeGitHub,
   managedCloudProject,
   provisionWithValues,
   type ScriptedApprovalHandler,
@@ -50,6 +56,7 @@ interface FakeAtlas {
   readonly snapshots: Map<string, { id: string; description?: string; expiresAt: string }[]>;
   readonly schedules: Map<string, unknown>;
   readonly made: string[];
+  readonly updating: Set<string>;
   readonly fetch: typeof fetch;
   add(input: Record<string, unknown>): Cluster;
   addSnapshot(name: string, input?: Record<string, unknown>): { id: string };
@@ -82,6 +89,12 @@ async function deployed(
     readonly diskGb?: number;
     readonly tier?: string;
     readonly setFlags?: readonly string[];
+    /** The app as another computer has it: that one's folders as they are now, and its cloud. */
+    readonly beside?: {
+      readonly deps: PhaseDeps;
+      readonly atlas: FakeAtlas;
+      readonly github: { readonly api: FakeGitHub; readonly owner: string; readonly repo: string };
+    };
   } = {},
 ) {
   const runner = new ScriptedRunner((command, args) =>
@@ -152,7 +165,8 @@ async function deployed(
     },
   });
   const { deps, engine, plan } = project;
-  const atlas = createFakeAtlas({ now: () => deps.clock.now(), ...o.atlas });
+  const atlas = o.beside?.atlas ?? createFakeAtlas({ now: () => deps.clock.now(), ...o.atlas });
+  const github = o.beside?.github ?? { api: new FakeGitHub(), owner: "acme", repo: "shop" };
   real.now = createAwsConnector({
     ...{ fetch: atlas.fetch, env, redactor: deps.redactor, sleep: async () => undefined },
     now: () => deps.clock.now(),
@@ -220,18 +234,27 @@ async function deployed(
     if (appEnvironment === undefined) return;
     // A server's settings go to GitHub for its deploy, which records them here.
     const appEnv = appEnvText(appEnvironment.values.app);
+    await setSecretAt(deps, github, deploySecretPlace(as, "OPSCREW_APP_ENV"), appEnv);
     await recordStoredValues(deps, as, { appEnv });
   };
-  await provision();
+  if (o.beside === undefined) {
+    await provision();
+  } else {
+    const { root, projectHomeDir } = o.beside.deps.paths;
+    await cp(root, deps.paths.root, { recursive: true });
+    await cp(projectHomeDir, deps.paths.projectHomeDir, { recursive: true });
+    engine.outputs = { ...outputs };
+    engine.resources = ["mongodbatlas_advanced_cluster.app"];
+  }
   const live = () => atlas.clusters.get(CLUSTER);
   const asked = (deps.approvalHandler as ScriptedApprovalHandler).requests;
   const first = asked.length;
-  const github = { listWorkflowRuns: async () => [] } as unknown as NonNullable<
+  const runs = { listWorkflowRuns: async () => [] } as unknown as NonNullable<
     NonNullable<RestoreSnapshotOptions["services"]>["github"]
   >;
-  const services = { ...project.services, sleep: async () => undefined, github };
+  const services = { ...project.services, sleep: async () => undefined, github: runs };
   return {
-    ...{ deps, plan, engine, outputs, atlas, stored, jobs, services, provision, live, ran },
+    ...{ deps, plan, engine, outputs, atlas, github, stored, jobs, services, provision, live, ran },
     /** Runs `command` until OpsCrew is killed at the data task's `job`: nothing it left is cleaned. */
     killed: async (job: string, when: "before" | "after", command: () => Promise<unknown>) => {
       const reached = new Promise<void>((hit) => Object.assign(kill, { job, when, hit }));
@@ -266,6 +289,12 @@ async function deployed(
       restoreSnapshot(deps, id, { services, ...more }),
     undo: () => undoRestore(deps, { services }),
     rotate: () => rotateCloudDatabase(deps, plan, { engine, flags: "" }),
+    /** `opscrew rotate database` of an app on a server. */
+    rotateHost: () =>
+      rotateCloudAppSecrets(deps, plan, ["database"], {
+        engine,
+        github: async () => ({ ...github, defaultBranch: "main" }) as unknown as DispatchRepository,
+      }),
     destroy: (deleteData = true) =>
       runAwsDestroy(deps, { plan, engine, deleteData, allowWorkspaceFallback: true }),
   };
@@ -409,7 +438,12 @@ describe("an app on MongoDB Atlas, from its first provision to its end", () => {
     app.jobs.length = 0;
     const { request } = app.deps.approvals;
     app.deps.approvals.request = async () => ({ approved: false, reason: "no" }) as never;
-    await expect(app.restore(id)).rejects.toMatchObject({ code: "APPROVAL_REFUSED" });
+    // R-4: a script learns the restore's hash only from a run that has the look's.
+    const lookHash = /Look hash: ([0-9a-f]{64})/.exec(look ?? "")?.[1];
+    await expect(app.restore(id)).rejects.toMatchObject({
+      code: "APPROVAL_REFUSED",
+      hint: expect.stringMatching(`--approve ${lookHash}.*that run names the restore's hash`),
+    });
     expect(app.jobs).toEqual([]);
     expect(app.left()).toEqual([]);
     // The look allowed and the restore not: no copy was made that would take the login with it.
@@ -451,7 +485,7 @@ describe("an app on MongoDB Atlas, from its first provision to its end", () => {
   it("L-2: rotates the logins of an app on a server by turns, so that the running one keeps its own", async () => {
     const app = await deployed({ setFlags: ["compute.service=ec2-compose"] });
     const first = { ...app.atlas.users.get("opscrew_a") };
-    const { next } = await rotateHostDatabase(app.deps, app.plan, { engine: app.engine });
+    const { next } = await app.rotateHost();
     expect(next).toContain("opscrew_b");
     expect([...app.atlas.users.keys()]).toEqual(["opscrew_a"]);
     await app.provision();
@@ -461,9 +495,181 @@ describe("an app on MongoDB Atlas, from its first provision to its end", () => {
     const logins = ownLogins(app.atlas);
     await app.provision();
     expect(ownLogins(app.atlas)).toEqual(logins);
-    await rotateHostDatabase(app.deps, app.plan, { engine: app.engine });
+    await app.rotateHost();
     expect(app.asked().at(-1)).toContain("Remove the old login opscrew_a");
     expect([...app.atlas.users.keys()]).toEqual(["opscrew_b"]);
+  });
+
+  describe("R-1: an app on a server, with two computers", () => {
+    const setFlags = ["compute.service=ec2-compose"];
+    /** The first computer, once it has rotated; the second has what the first had before that. */
+    const rotated = async () => {
+      const first = await deployed({ setFlags });
+      const second = await deployed({ setFlags, beside: first });
+      await first.rotateHost();
+      await first.provision();
+      expect([...first.atlas.users.keys()]).toEqual(["opscrew_a", "opscrew_b"]);
+      return { first, second, logins: ownLogins(first.atlas) };
+    };
+
+    it("removes no login from the one that missed the rotation", async () => {
+      const { first, second, logins } = await rotated();
+      await expect(second.rotateHost()).rejects.toMatchObject({
+        code: "PHASE_PRECONDITION",
+        message: expect.stringMatching(/which of the database's two logins.*Nothing was changed/s),
+        hint: expect.stringContaining("opscrew secrets restore"),
+      });
+      expect(second.asked()).toEqual([]);
+      expect(ownLogins(first.atlas)).toEqual(logins);
+      // What `secrets restore` brings, so the two agree on the login that goes.
+      const { projectHomeDir } = second.deps.paths;
+      await cp(first.deps.paths.projectHomeDir, projectHomeDir, { recursive: true });
+      await second.rotateHost();
+      expect(second.asked().at(-1)).toContain("Remove the old login opscrew_a");
+      expect([...first.atlas.users.keys()]).toEqual(["opscrew_b"]);
+    });
+
+    it("removes none when the other one stores its settings while the question is open", async () => {
+      const { first, logins } = await rotated();
+      const { request } = first.deps.approvals;
+      first.deps.approvals.request = async (one) => {
+        const place = deploySecretPlace(first.plan, "OPSCREW_APP_ENV");
+        await first.github.api.setActionsSecret("acme", "shop", place.name, "of the other one");
+        return request.call(first.deps.approvals, one);
+      };
+      await expect(first.rotateHost()).rejects.toThrow(/Nothing was removed/);
+      expect(ownLogins(first.atlas)).toEqual(logins);
+    });
+
+    it("removes none when GitHub can't be read, or a run stopped before it kept what it stored", async () => {
+      const { first, logins } = await rotated();
+      const { api } = first.github;
+      const read = api.actionsSecretUpdatedAt.bind(api);
+      api.actionsSecretUpdatedAt = async () => {
+        throw new Error("GitHub answered 502");
+      };
+      await expect(first.rotateHost()).rejects.toThrow(/GitHub answered 502.*Nothing was changed/s);
+      // Repositories whose secrets have no date that this token may read.
+      api.actionsSecretUpdatedAt = async () => undefined;
+      await expect(first.rotateHost()).rejects.toThrow(/Nothing was changed/);
+      api.actionsSecretUpdatedAt = read;
+      const password = fakeSecret("generic-password", "before");
+      const appEnv = appEnvText({ DATABASE_URL: `mongodb+srv://opscrew_a:${password}@db/app` });
+      await recordStoredValues(first.deps, first.plan, { appEnv });
+      await expect(first.rotateHost()).rejects.toThrow(/Nothing was changed/);
+      expect(first.asked().join()).not.toContain("Remove the old login");
+      expect(ownLogins(first.atlas)).toEqual(logins);
+    });
+
+    it("R-2: sends nobody from one command to the other and back", async () => {
+      const { first, second } = await rotated();
+      await first.rotateHost();
+      // The database has the new login alone, and this computer's record the one that is gone.
+      for (const command of [second.provision, second.rotateHost]) {
+        const { hint } = await command().then(
+          () => ({ hint: "it ran" }),
+          (error: { hint: string }) => error,
+        );
+        expect(hint).toContain("opscrew secrets restore");
+        expect(hint).not.toMatch(/opscrew rotate database`\. Then/);
+      }
+      expect([...first.atlas.users.keys()]).toEqual(["opscrew_b"]);
+    });
+  });
+
+  it("R-3: names the login that ends or undoes a restore", async () => {
+    const app = await deployed({ iamAuth: true });
+    const { id } = app.atlas.addSnapshot(CLUSTER);
+    const login =
+      /a temporary database login, opscrew_copy_[0-9a-f]{10}, which opens the app's own database and nothing else/;
+    // Loaded, and cut before the end: the same command only ends it.
+    await app.killed("finish", "before", () => app.restore(id));
+    await app.restore(id);
+    expect(app.asked().at(-1)).toMatch(/^Restore the snapshot/);
+    expect(app.asked().at(-1)).toMatch(login);
+    expect(app.asked().at(-1)).not.toContain("throwaway server and the app's own database");
+    const cluster = app.live();
+    if (cluster === undefined) throw new Error();
+    // An app that a cut run may have closed out: its database is whole, and the undo opens it.
+    await app.killed("copy", "before", () => app.restore(id));
+    cluster.state = "- closed";
+    await app.undo();
+    expect(app.asked().at(-1)).toMatch(/^Undo the restore/);
+    expect(app.asked().at(-1)).toMatch(login);
+    expect(app.left()).toEqual([]);
+  });
+
+  it("R-5: says what stays at Atlas when an app goes back from its role to a password", async () => {
+    const app = await deployed({ iamAuth: true });
+    const { target } = app.plan;
+    if (target.provider !== "aws" || target.components.database === undefined) throw new Error();
+    const { iamAuth: _role, ...config } = target.components.database.config;
+    const database = { ...target.components.database, config };
+    const plan = {
+      ...app.plan,
+      target: { ...target, components: { ...target.components, database } },
+    };
+    Object.assign(app.outputs, { database_user: "opscrew_a" });
+    await app.provision(plan);
+    expect(app.atlas.users.get("opscrew_a")?.password).toBeDefined();
+    expect(app.stored.get(PARAMETER)).toContain("://opscrew_a:");
+    // The running app signs in as the role until its next deploy.
+    expect(app.atlas.users.has(ROLE)).toBe(true);
+    const said = `delete the login ${ROLE} under Database Access`;
+    expect(app.deps.reporter.text()).toContain(said);
+    await app.provision(plan);
+    expect(app.deps.reporter.text().split(said)).toHaveLength(2);
+  });
+
+  it("R-6, R-7: speaks of a login alone where a drill or a restore left only that", async () => {
+    const forced = { on: false };
+    const app = await deployed({
+      atlas: {
+        failOn: ({ method, path }: { method: string; path: string }) =>
+          forced.on && method === "DELETE" && path.includes("opscrew_copy_")
+            ? { status: 503, body: '{"detail":"maintenance"}' }
+            : undefined,
+      },
+    });
+    const { id } = app.atlas.addSnapshot(CLUSTER);
+    forced.on = true;
+    await app.drill();
+    const [login = ""] = app.left();
+    expect(app.left()).toEqual([expect.stringMatching(/^opscrew_copy_/)]);
+    const text = app.deps.reporter.text();
+    expect(text).toContain("The next drill deletes it too");
+    // Still refused: it costs nothing and ends by itself, unlike a server.
+    const again = await app.drill({ remove: true });
+    expect(again.summary).toContain(`the temporary database login ${login} is gone`);
+    expect(again.summary).not.toMatch(/server|costs money/);
+    forced.on = false;
+    expect(await app.drill({ remove: true })).toMatchObject({ outcome: "removed" });
+    expect(app.asked().at(-1)).toMatch(/^Remove the temporary login of a restore drill/);
+    expect(app.asked().at(-1)).toContain(login);
+    expect(app.asked().at(-1)).not.toMatch(/throwaway|the copy's data/);
+    expect(app.left()).toEqual([]);
+
+    forced.on = true;
+    await app.restore(id);
+    expect(app.deps.reporter.text()).toContain("The next restore deletes it too");
+    // A drill leaves a restore's login alone.
+    forced.on = false;
+    const [kept] = app.left();
+    await app.drill();
+    expect(app.left()).toEqual([kept]);
+    expect(await app.undo()).toBe("removed");
+    expect(app.left()).toEqual([]);
+  });
+
+  it("R-8: takes the approval of a drill whose cluster was busy when it was planned", async () => {
+    const app = await deployed();
+    app.atlas.addSnapshot(CLUSTER);
+    await app.drill();
+    const hash = /Drill hash: ([0-9a-f]{64})/.exec(app.asked().at(-1) ?? "")?.[1];
+    expect(hash).toBeDefined();
+    app.atlas.updating.add(CLUSTER);
+    await app.drill();
+    expect(app.asked().at(-1)).toContain(`Drill hash: ${hash}`);
   });
 
   it("B-11: drills a cluster with a large disk, and says the tier and price of the copy", async () => {

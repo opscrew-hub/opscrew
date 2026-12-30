@@ -123,12 +123,21 @@ export async function findCopies(
 }
 
 /** Those of `copies` that are more than the login of one: they cost money and are in the network. */
-export const serversOf = (copies: readonly ManagedCloudDatabaseCopy[]) =>
+export const serversOf = <T extends Pick<ManagedCloudDatabaseCopy, "kind">>(copies: readonly T[]) =>
   copies.filter(({ kind }) => kind !== "login");
 
 /** What a copy is, for the user. */
 export const copyKind = (kind: ManagedCloudDatabaseCopy["kind"]) =>
   kind === "login" ? "temporary database login" : "throwaway database server";
+
+/** What OpsCrew couldn't confirm of a copy it had to leave, and why. */
+export const goneText = ({
+  id,
+  kind,
+  name = id,
+  why,
+}: Pick<ManagedCloudDatabaseCopy, "id" | "kind" | "name"> & { readonly why: string }): string =>
+  `the ${copyKind(kind)} ${kind === "login" ? name : id} is gone (${why})`;
 
 /** What the user is told of servers with a copy's name and without its marks. */
 export function unmarkedText(copies: readonly { readonly id: string }[], provider: string): string {
@@ -235,12 +244,18 @@ export async function makeCopy(
   return { instance: copy.instance, host: copy.host, port: copy.port };
 }
 
-/** What became of a copy; `left` says why it is, or may be, still there. */
+/**
+ * What became of a copy; `left` says why it is, or may be, still there, and what the cloud listed of
+ * it last: its server may be gone and its login not.
+ */
 export type Removal =
   | { readonly state: "deleted" }
   /** The cloud made none. */
   | { readonly state: "none" }
-  | { readonly state: "left"; readonly why: string; readonly unmarked?: true };
+  | ({ readonly state: "left"; readonly why: string; readonly unmarked?: true } & Pick<
+      ManagedCloudDatabaseCopy,
+      "kind" | "name"
+    >);
 
 /**
  * Deletes the copy `copyId`, if it is one of OpsCrew's, and waits until the cloud no longer lists
@@ -258,7 +273,13 @@ export async function removeCopy(
   const { connector, region, service, instance } = place;
   const cloud = managedCloudName(place.plugin.id);
   const marks = copyMarks(instance, use, copyId);
-  const left = (why: string): Removal => ({ state: "left", why });
+  let last: ManagedCloudDatabaseCopy | undefined;
+  const left = (why: string): Removal => ({
+    state: "left",
+    why,
+    ...(last?.kind === undefined ? {} : { kind: last.kind }),
+    ...(last?.name === undefined ? {} : { name: last.name }),
+  });
   const said = (error: unknown) => deps.redactor.redact(errorText(error)).replace(/\.$/, "");
   // An answer with a way out, such as a missing right, doesn't change by itself.
   const final = (error: unknown) => typeof (error as { hint?: unknown }).hint === "string";
@@ -277,7 +298,9 @@ export async function removeCopy(
       continue;
     }
     silent = 0;
-    if (found.own.some(({ id }) => id === copyId)) {
+    const own = found.own.find(({ id }) => id === copyId);
+    if (own !== undefined) {
+      last = own;
       [seen, absent, unmarked] = [true, 0, 0];
       try {
         await connector.deleteDatabaseCopy({ region, service, instance, copyId, marks });
