@@ -30,7 +30,7 @@ import { previewGateConnectors, rotatePreviewToken } from "./previews";
 import { credentialsRecordFile, readCredentialsRecord } from "./record";
 import { replaceToken } from "./tokens";
 
-const NEW_PACKAGE_TOKEN = fakeSecret("github-pat", "gate package token, rotated");
+const NEW_PACKAGE_TOKEN = fakeSecret("github-token", "gate package token, rotated");
 
 /** Previews that are set up, their pull request merged, and a rotation's deps and plan. */
 async function provisioned(options: GateWorldOptions = {}) {

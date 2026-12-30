@@ -36,7 +36,7 @@ import { previewGateTokenFile } from "../gate-tokens";
 
 export const PORTAINER_TOKEN = fakeSecret("generic-password", "gate portainer token");
 export const TUNNEL_TOKEN = fakeSecret("generic-password", "gate tunnel token");
-export const PACKAGE_TOKEN = fakeSecret("github-pat", "gate package token");
+export const PACKAGE_TOKEN = fakeSecret("github-token", "gate package token");
 /** Prod's own value, which must never reach a preview. */
 export const PROD_STRIPE = fakeSecret("stripe-live-key", "gate prod");
 export const STRIPE = fakeSecret("stripe-live-key", "gate preview");
