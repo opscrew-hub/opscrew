@@ -11,7 +11,7 @@
  * - End-to-end `destroyOwnSwarmPreviews` wired into `destroy/run.ts`: tears down all active
  *   `opscrew-<app>-pr-<N>` preview stacks, revokes the forced-command key first, disables the GC
  *   timer, and deletes the recipe & manifest without touching production or other stacks.
- * - Portainer Swarm previews stay refused with a plain explanation of why and what to use instead.
+ * Those on a Swarm in the user's Portainer go through a preview gate (`portainer-swarm.ts`).
  */
 import { mkdir, rm, writeFile } from "node:fs/promises";
 import { isIP } from "node:net";
