@@ -100,6 +100,7 @@ export {
   swarmOnlineExecDumpCommand,
   swarmOnlineExecRestoreCommand,
   swarmPartVolumeKey,
+  swarmRestoreServices,
   swarmStopWaitSeconds,
 } from "./snapshots";
 export {
@@ -123,6 +124,7 @@ export {
   swarmOneShots,
   swarmReleaseCompanions,
   swarmStackEnvKeys,
+  swarmStackServices,
   swarmWorkerReplicasVar,
 } from "./stack";
 export { swarmAppVariable } from "./variables";

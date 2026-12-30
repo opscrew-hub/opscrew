@@ -21,7 +21,7 @@
  *   with no external network, verify database counts / archive integrity, and remove the throwaway
  *   copy on exit.
  */
-import { listText, OpsCrewError, sha256Hex } from "@opscrew/core";
+import { listText, OpsCrewError, SWARM_HOLD_STALE_SECONDS, sha256Hex } from "@opscrew/core";
 import {
   type DeployPlan,
   snapshotScheduleOf,
@@ -39,7 +39,7 @@ import { portainerServiceEnvironment, portainerStackName } from "../portainer-ta
 import { appStopGraceSeconds } from "../python/server";
 import { FILES_VOLUME, SQLITE_VOLUME } from "../runtime";
 import { COMPANION_FOLDERS_SERVICE, companionFolders } from "../runtime/companion-folders";
-import { companionsMounting } from "../runtime/companions";
+import { companionsInOrder, companionsMounting } from "../runtime/companions";
 import { composeLiteral, serviceLogging, shellQuote } from "../runtime/services";
 import { processServices, processStopSeconds } from "../workflow/shared";
 import {
@@ -674,6 +674,25 @@ export function swarmFolderServices(plan: DeployPlan, parts: readonly SnapshotPa
   ];
 }
 
+/**
+ * What a restore of `parts` stops of the app's side, in order, as on a single server: the app, its
+ * workers and its cron, then every companion, also one that mounts no folder, since it may write to a
+ * database that goes back; and what gives the companions' folders their owner, for one of those.
+ */
+export function swarmRestoreServices(plan: DeployPlan, parts: readonly SnapshotPart[]): string[] {
+  if (parts.length === 0) return [];
+  return [
+    ...new Set([
+      "app",
+      ...processServices(plan),
+      ...companionsInOrder(plan)
+        .map((companion) => companion.name)
+        .reverse(),
+      ...swarmFolderServices(plan, parts.filter(swarmFolderPart)),
+    ]),
+  ];
+}
+
 /** How long a companion that writes to a `stopped` folder gets to stop, as on a single server. */
 export const SWARM_FOLDER_STOP_SECONDS = 120;
 
@@ -683,9 +702,6 @@ export function swarmStopWaitSeconds(plan: DeployPlan): number {
     Math.max(SWARM_FOLDER_STOP_SECONDS, appStopGraceSeconds(plan), processStopSeconds(plan)) + 30
   );
 }
-
-/** How long a snapshot or a restore by hand may be silent before the schedule takes over from it. */
-const HOLD_STALE_SECONDS = 120;
 
 /**
  * The scheduled script's lines, under the lock, that take the app: from an earlier scheduled snapshot
@@ -701,7 +717,7 @@ function takeHoldLines(stack: string): string[] {
     "    scheduled-snapshot*) ;;",
     "    opscrew-swarm-scale-*)",
     '      _seen="$(stat -c %Y "$HOLD_FILE-alive" 2>/dev/null || echo 0)"',
-    `      if [ "$(($(date +%s) - _seen))" -lt ${HOLD_STALE_SECONDS} ]; then`,
+    `      if [ "$(($(date +%s) - _seen))" -lt ${SWARM_HOLD_STALE_SECONDS} ]; then`,
     '        echo "A snapshot or a restore by hand is running; skipping scheduled snapshot" >&2',
     "        exit 7",
     "      fi ;;",
@@ -748,6 +764,17 @@ function roomLines(volumes: readonly string[]): string[] {
     "  exit 13",
     "fi",
   ];
+}
+
+/**
+ * The scheduled script's lines that take no snapshot when one of `volumes` isn't there: `docker run`
+ * would make it, and its empty copy would count as the folder's.
+ */
+function volumeLines(volumes: readonly string[]): string[] {
+  return volumes.map(
+    (volume) =>
+      `docker volume inspect "${volume}" >/dev/null 2>&1 || { echo "The volume ${volume} isn't on this node; run opscrew provision, which makes it. Nothing was stopped." >&2; exit 15; }`,
+  );
 }
 
 /** The scheduled script's lines that fail when a container still mounts one of `volumes`. */
@@ -845,6 +872,14 @@ export function renderOwnSwarmSnapshotUnits(
     ]),
   ];
 
+  // A copy's image tells a restore whether its files fit the version that runs then.
+  const imageLines = (part: SnapshotPart) =>
+    swarmFolderPart(part)
+      ? ['  _image=""']
+      : [
+          `  _image=",\\"image\\":\\"$(docker service inspect --format '{{.Spec.TaskTemplate.ContainerSpec.Image}}' "${stack}_${part.name}")\\""`,
+        ];
+
   // Fail closed when any expected online container is absent (B2).
   const onlineLines = onlineParts.flatMap((part) => {
     const cmd = swarmOnlineExecDumpCommand(part);
@@ -855,11 +890,12 @@ export function renderOwnSwarmSnapshotUnits(
       `    echo "Expected running container for ${stack}_${part.name} was not found on dataNodeId." >&2`,
       `    exit 4`,
       `  fi`,
-      `  (umask 077 && docker exec "$_cid" sh -c ${shellQuote(cmd)}) > "$_dir/${part.file}.tmp"`,
+      `  docker exec "$_cid" sh -c ${shellQuote(cmd)} > "$_dir/${part.file}.tmp"`,
       `  [ -s "$_dir/${part.file}.tmp" ] || { echo "Empty dump for ${part.name}" >&2; exit 4; }`,
       `  mv -f "$_dir/${part.file}.tmp" "$_dir/${part.file}"`,
       `  _sz="$(stat -c %s "$_dir/${part.file}")"`,
-      `  _services_json="\${_services_json}\${_sep}{\\"name\\":\\"${part.name}\\",\\"kind\\":\\"${part.kind}\\",\\"file\\":\\"${part.file}\\",\\"size\\":\${_sz}}"`,
+      ...imageLines(part),
+      `  _services_json="\${_services_json}\${_sep}{\\"name\\":\\"${part.name}\\",\\"kind\\":\\"${part.kind}\\",\\"file\\":\\"${part.file}\\",\\"size\\":\${_sz}\${_image}}"`,
       `  _sep=","`,
     ];
   });
@@ -873,7 +909,8 @@ export function renderOwnSwarmSnapshotUnits(
     return [
       `  docker run --rm --network none -v "${stack}_${volKey}:/data:ro" -v "$_dir:/out" ${IMAGES.busybox.ref} sh -c 'set -eu; umask 077; tar -C /data ${tarFlags} "/out/${part.file}.tmp" .; tar ${verifyFlags} "/out/${part.file}.tmp" >/dev/null; mv -f "/out/${part.file}.tmp" "/out/${part.file}"'`,
       `  _sz="$(stat -c %s "$_dir/${part.file}")"`,
-      `  _services_json="\${_services_json}\${_sep}{\\"name\\":\\"${part.name}\\",\\"kind\\":\\"${part.kind}\\",\\"file\\":\\"${part.file}\\",\\"size\\":\${_sz}}"`,
+      ...imageLines(part),
+      `  _services_json="\${_services_json}\${_sep}{\\"name\\":\\"${part.name}\\",\\"kind\\":\\"${part.kind}\\",\\"file\\":\\"${part.file}\\",\\"size\\":\${_sz}\${_image}}"`,
       `  _sep=","`,
     ];
   };
@@ -881,6 +918,8 @@ export function renderOwnSwarmSnapshotUnits(
   const script = [
     "#!/bin/sh",
     "set -eu",
+    "# Dumps hold the app's data: root's alone, those of an earlier version of this script too",
+    "umask 077",
     `STACK_NAME="${stack}"`,
     `CLUSTER_ID="${options.clusterId}"`,
     `DATA_NODE_ID="${options.dataNodeId}"`,
@@ -901,6 +940,7 @@ export function renderOwnSwarmSnapshotUnits(
     "flock -w 60 9 || { echo 'Could not acquire Swarm lock' >&2; exit 6; }",
     "# This script keeps the lock for as long as it runs",
     ...takeHoldLines(stack),
+    `find ${appRoot}/.snapshots -mindepth 1 -maxdepth 1 -name '[0-9]*' -exec chmod -R go-rwx {} +`,
     "",
     "# Verify every scaled service returns to its recorded count BEFORE clearing record/hold (B2, B4, R1)",
     "restore_scaled() {",
@@ -949,6 +989,7 @@ export function renderOwnSwarmSnapshotUnits(
     "  restore_scaled",
     "fi",
     "",
+    ...volumeLines(folders.concat(stopOnlyParts).map(volumeOf)),
     ...roomLines(folders.concat(stopOnlyParts).map(volumeOf)),
     "",
     'id="$(date -u +%Y%m%dT%H%M%SZ)"',
@@ -981,7 +1022,7 @@ export function renderOwnSwarmSnapshotUnits(
     "    for _svc in $START_SERVICES; do",
     '      _rep="$(docker service inspect --format \'{{.Spec.Mode.Replicated.Replicas}}\' "${STACK_NAME}_${_svc}" 2>/dev/null || true)"',
     '      case "$_rep" in',
-    '        ""|*[!0-9]*) echo "Could not read integer replica count for ${STACK_NAME}_${_svc}: ${_rep:-empty}" >&2; exit 5 ;;',
+    '        ""|*[!0-9]*) echo "Could not read integer replica count for ${STACK_NAME}_${_svc}: ${_rep:-empty}. If the plan has it since the last deploy, run opscrew provision first." >&2; exit 5 ;;',
     "      esac",
     '      printf "%s=%s\\n" "$_svc" "$_rep"',
     "    done",
@@ -1009,7 +1050,9 @@ export function renderOwnSwarmSnapshotUnits(
     "  restore_scaled",
     "fi",
     "",
-    `printf '{"id":"%s","kind":"scheduled","taken":"%s","version":"","services":[%s]}\\n' "$id" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$_services_json" > "$_dir/about.json"`,
+    "# The app's version, by its image's digest; empty for an image without one",
+    `_version="$(docker service inspect --format '{{.Spec.TaskTemplate.ContainerSpec.Image}}' "${stack}_app" | sed -n 's/^.*@\\(sha256:[0-9a-f]\\{64\\}\\)$/\\1/p')"`,
+    `printf '{"id":"%s","kind":"scheduled","taken":"%s","version":"%s","services":[%s]}\\n' "$id" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$_version" "$_services_json" > "$_dir/about.json"`,
     `mv "$_dir" "${appRoot}/.snapshots/$id"`,
     '_dir=""',
     "# Only the schedule's own snapshots are its to delete: one taken by hand stays",
