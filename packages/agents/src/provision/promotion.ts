@@ -292,6 +292,8 @@ async function serverAppEnv(
     remote,
     plan,
     "OpsCrew stopped before updating the Git host's deploy secrets so decrypted values are not stored there.",
+    // The promotion holds the deploys itself.
+    "the promotion is published",
   );
   return { text: result.stdout, encryptedNames };
 }

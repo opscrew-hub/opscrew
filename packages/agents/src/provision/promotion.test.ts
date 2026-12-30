@@ -487,6 +487,18 @@ describe.skipIf(!findExecutable("git"))("publishing a promotion during a Cloudfl
     expect(stored(w).DATABASE_URL).toContain(w.standbyAddress);
   });
 
+  it("asks for the encrypted file's setting back when it went during a promotion (116)", async () => {
+    const w = await movingWorld();
+    w.state.app.files.set(".encrypted-env-names", "SENDGRID_KEY\n");
+    await w.promote();
+    await expect(w.provision()).rejects.toMatchObject({
+      code: "PHASE_PRECONDITION",
+      hint: expect.stringMatching(
+        /put it back until the promotion is published: no deploy can run before that/,
+      ),
+    });
+  });
+
   it("names a value it keeps that the plan no longer has, and what it can't read on GitHub", async () => {
     const w = await movingWorld({ values: { OLD_FLAG: "unset-elsewhere" } });
     await w.promote();

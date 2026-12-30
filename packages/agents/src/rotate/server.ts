@@ -1302,9 +1302,10 @@ async function runRotation(
     const encStopped =
       "OpsCrew stopped before pausing deploys or updating the Git host's deploy secrets so decrypted values are not stored there.";
     const local = await readEncryptedEnvNames(deps, plan, encStopped);
+    const held = begun ? "the rotation is done" : undefined;
     /** The names one server decrypted. A rotation that began holds the deploys, so it goes on. */
     const addNames = async (host: RotateHost, appEnv: string) => {
-      const names = await readServerEncryptedEnvNames(host, plan, encStopped);
+      const names = await readServerEncryptedEnvNames(host, plan, encStopped, held);
       if (!begun) requireDeployedEncryptedNames(plan, local, { names, appEnv }, encStopped);
       for (const name of names ?? []) encryptedServerNames.add(name);
     };
