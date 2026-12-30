@@ -293,6 +293,10 @@ npx opscrew design --option aws-balanced --set database.service=mongodb-atlas-aw
   Because ECS Fargate tasks do not mount the DB host's self-signed `ca.crt`, `ec2-ebs-mongodb`
   connects with `tls=true&tlsAllowInvalidCertificates=true` inside the private VPC security group
   (matching RDS's `sslmode=no-verify`); MongoDB Atlas uses public-CA TLS (`tls=true`).
+- **A first start that was cut (`ec2-ebs-mongodb`):** if the database machine stops while MongoDB is
+  set up for the first time, MongoDB still asks everyone to sign in and nobody can yet. `provision`
+  stops and names the command that runs the setup again on the machine
+  (`sudo cloud-init clean --reboot`). It goes on where it stopped and deletes no data.
 - **Transactions on `ec2-ebs-mongodb`:** MongoDB runs as a replica set of one member (`rs0`), which
   [Prisma](https://www.prisma.io/) and multi-document transactions need, also after a restart and a
   restore. The address OpsCrew writes to your app's settings has `replicaSet=rs0&directConnection=true`:

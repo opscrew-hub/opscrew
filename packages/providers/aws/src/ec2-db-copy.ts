@@ -52,6 +52,7 @@ import {
 import {
   MONGO_COPY_OPTIONS,
   MONGO_KERNEL_CHECK_SH,
+  MONGO_NOT_READY,
   mongoDataTaskScript,
   mongoPasswordCommand,
   mongoReadyCheck,
@@ -439,7 +440,7 @@ export function buildEc2DbPasswordScript(input: {
     "  sleep 2",
     "  INIT_SECS=$((INIT_SECS + 2))",
     "done",
-    `if [ ! -f ${shellSingleQuote(`${mountPath}/.initialized`)} ]; then echo "Database first boot did not finish within \${INIT_WAIT_MAX}s." >&2; exit 1; fi`,
+    `if [ ! -f ${shellSingleQuote(`${mountPath}/.initialized`)} ]; then echo "Database first boot did not finish within \${INIT_WAIT_MAX}s.${input.isMongoDb ? ` ${MONGO_NOT_READY}` : ""}" >&2; exit 1; fi`,
     "READY=0",
     "for _i in $(seq 1 60); do",
     `  if ${readyCheck}; then READY=1; break; fi`,

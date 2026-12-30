@@ -830,6 +830,17 @@ describe("114 Wave 4 — MongoDB HCL rendering, byte-identity & zero secrets (T1
     ].map((text) => userData.indexOf(text));
     expect(setup).not.toContain(-1);
     expect(setup).toEqual([...setup].sort((a, b) => a - b));
+    // A first start that was cut: the image doesn't run its setup again, so the next start ends it
+    // from inside the container, and only where nobody can sign in yet.
+    expect(userData).toMatch(/if \(db\.hello\(\)\.setName === undefined\) rs\.initiate/);
+    expect(userData).toMatch(
+      /else docker start "opscrew-db" [^\n]+\n.*if \(!refused\(\{ getCmdLineOpts: 1 \}\) \|\| refused\(\{ replSetGetStatus: 1 \}\)\) quit\(1\); load\("\/docker-entrypoint-initdb\.d\/01-local-admin\.js"\)/s,
+    );
+    for (const program of [userData, password]) {
+      expect(program).toContain(
+        "sudo cloud-init clean --reboot. Then run opscrew provision again.",
+      );
+    }
     for (const program of [userData, password]) {
       expect(program).toContain('=== "enabled" && db.hello().isWritablePrimary ? 0 : 1)');
     }

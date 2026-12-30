@@ -593,20 +593,23 @@ describe.skipIf(!DOCKER_TESTS || process.platform !== "linux")(
   "114 Wave 4 — real Docker container lifecycle for MongoDB",
   () => {
     const suffix = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
-    const live = `opscrew-test-mongo-live-${suffix}`;
+    // The server that everything below speaks to; the last tests give each its own.
+    let live = `opscrew-test-mongo-live-${suffix}`;
     const copy = `opscrew-test-mongo-copy-${suffix}`;
     const copyId = `restore-mongo-${suffix}`;
     const passwords = [1, 2, 3].map((one) => ["Mongo'Pass", String(one), suffix].join("$"));
     let root = "";
     let copyRoot = "";
     let port = 0;
-
-    beforeAll(async () => {
-      const base = process.env.OPSCREW_TEST_TMP || os.tmpdir();
-      port = await freePort();
-      root = await mkdtemp(path.join(base, "opscrew-mongo-live-"));
-      copyRoot = await mkdtemp(path.join(base, "opscrew-mongo-copy-"));
-      const start = `set -euo pipefail\n${renderEc2DbContainerStartScript({
+    const containers = [live, copy];
+    const folders: string[] = [];
+    const folder = async (name: string) => {
+      const made = await mkdtemp(path.join(process.env.OPSCREW_TEST_TMP || os.tmpdir(), name));
+      folders.push(made);
+      return made;
+    };
+    const startScript = () =>
+      `set -euo pipefail\n${renderEc2DbContainerStartScript({
         service: "ec2-ebs-mongodb",
         requireTls: true,
         mountPath: root,
@@ -614,20 +617,29 @@ describe.skipIf(!DOCKER_TESTS || process.platform !== "linux")(
         hostPort: port,
         bindHost: "127.0.0.1",
       })}`;
-      await asRoot(start).catch(async (error: unknown) => {
-        const logs = await dockerCmd(["logs", "--tail", "40", live]).catch(() => undefined);
-        throw new Error(`${String(error)}\n${logs?.stdout ?? ""}${logs?.stderr ?? ""}`);
+    const logs = async () => {
+      const { stdout, stderr } = await dockerCmd(["logs", "--tail", "400", live]);
+      return `${stdout}${stderr}`;
+    };
+    const started = () =>
+      asRoot(startScript()).catch(async (error: unknown) => {
+        const said = await logs().catch(() => "");
+        throw new Error(`${String(error)}\n${said.slice(-6000)}`);
       });
+
+    beforeAll(async () => {
+      port = await freePort();
+      root = await folder("opscrew-mongo-live-");
+      copyRoot = await folder("opscrew-mongo-copy-");
+      await started();
     }, 300_000);
 
     afterAll(async () => {
-      for (const name of [live, copy]) {
+      for (const name of containers) {
         await dockerCmd(["rm", "-f", "-v", name]).catch(() => undefined);
       }
-      for (const dir of [root, copyRoot]) {
-        if (dir !== "") {
-          await execFileAsync("sudo", ["-n", "rm", "-rf", dir]).catch(() => undefined);
-        }
+      for (const dir of folders) {
+        await execFileAsync("sudo", ["-n", "rm", "-rf", dir]).catch(() => undefined);
       }
     }, 120_000);
 
@@ -669,12 +681,12 @@ describe.skipIf(!DOCKER_TESTS || process.platform !== "linux")(
      */
     const OPTIONS =
       "authSource=admin&replicaSet=rs0&directConnection=true&tls=true&tlsAllowInvalidCertificates=true";
-    const outside = async (password: string, code: string) =>
+    const outside = async (password: string | undefined, code: string) =>
       (
         await dockerCmd([
           ...["run", "--rm", "--network", "host", "--entrypoint", "mongosh"],
           EC2_DB_SPECS["ec2-ebs-mongodb"].image,
-          `mongodb://opscrew:${encodeURIComponent(password)}@127.0.0.1:${port}/app?${OPTIONS}`,
+          `mongodb://${password === undefined ? "" : `opscrew:${encodeURIComponent(password)}@`}127.0.0.1:${port}/app?${password === undefined ? OPTIONS.replace("replicaSet=rs0&", "") : OPTIONS}`,
           ...["--quiet", "--eval", code],
         ])
       ).stdout.trim();
@@ -730,19 +742,16 @@ describe.skipIf(!DOCKER_TESTS || process.platform !== "linux")(
           }),
         ].join("\n"),
       );
-    it("makes one administrator with a certificate and asks everyone to sign in", async () => {
-      const users = JSON.parse(
-        await admin(
-          'print(JSON.stringify(["$external", "admin", "app"].map((name) => db.getSiblingDB(name).getUsers().users.map((one) => [one.user, one.roles]))));',
+    const expectOneAdministrator = async () =>
+      expect(
+        JSON.parse(
+          await admin(
+            'print(JSON.stringify(["$external", "admin", "app"].map((name) => db.getSiblingDB(name).getUsers().users.map((one) => [one.user, one.roles]))));',
+          ),
         ),
-      );
-      expect(users).toEqual([
-        [["CN=opscrew-local-admin", [{ role: "root", db: "admin" }]]],
-        [],
-        [],
-      ]);
-
-      // Nobody else: not a reader, and not a first user through MongoDB's localhost exception.
+      ).toEqual([[["CN=opscrew-local-admin", [{ role: "root", db: "admin" }]]], [], []]);
+    /** Not a reader, and not a first user through MongoDB's localhost exception. */
+    const expectClosed = async (as: (code: string) => Promise<string>) => {
       for (const code of [
         "db.adminCommand({ listDatabases: 1 });",
         "db.items.findOne();",
@@ -750,10 +759,14 @@ describe.skipIf(!DOCKER_TESTS || process.platform !== "linux")(
         'db.getSiblingDB("$external").runCommand({ createUser: "CN=extra", roles: [{ role: "root", db: "admin" }] });',
       ]) {
         const { stdout, stderr } = await failed(
-          nobody(`const said = ${code} if (said?.ok === 0) throw new Error(said.errmsg);`),
+          as(`const said = ${code} if (said?.ok === 0) throw new Error(said.errmsg);`),
         );
         expect(`${stdout}${stderr}`).toMatch(/requires authentication|not authorized/i);
       }
+    };
+    it("makes one administrator with a certificate and asks everyone to sign in", async () => {
+      await expectOneAdministrator();
+      await expectClosed(nobody);
       // Without TLS there is no answer at all.
       const plain = await failed(
         dockerCmd([
@@ -929,5 +942,62 @@ describe.skipIf(!DOCKER_TESTS || process.platform !== "linux")(
       const { stderr } = await failed(execFileAsync("dash", ["-c", "set -euo pipefail"]));
       expect(stderr).toContain("pipefail");
     });
+
+    // The machine stops during the first start. The image runs its setup only on an empty disk, so
+    // the container's next start alone has no administrator and may have no set.
+    it.each([
+      { cut: "before the set is made", at: "if (db.hello()", next: "started" },
+      { cut: "before the administrator is made", at: "const made =", next: "started" },
+      { cut: "before the administrator is made", at: "const made =", next: "stopped" },
+      { cut: "before the set is made", at: "if (db.hello()", next: "gone" },
+    ])(
+      "finishes a first start that was cut $cut, with the container $next",
+      async ({ at, next }) => {
+        live = `opscrew-test-mongo-cut-${containers.length}-${suffix}`;
+        containers.push(live);
+        root = await folder("opscrew-mongo-cut-");
+        port = await freePort();
+        const whole = startScript();
+        const held = whole
+          .replace(at, `print("the cut " + "is here"); sleep(600000);\n${at}`)
+          .replace("seq 1 90", "seq 1 1");
+        expect(held).toContain("the cut");
+        expect(held).toContain("seq 1 1)");
+        await failed(asRoot(held));
+        await expect.poll(logs, { timeout: 60_000, interval: 500 }).toContain("the cut is here");
+        // Another start leaves the setup that is still at work alone, and says what to do.
+        const { stderr } = await failed(asRoot(whole.replace("seq 1 90", "seq 1 1")));
+        expect(stderr).toContain("sudo cloud-init clean --reboot");
+        expect(
+          await nobody(
+            'const at = db.hello().setName; print(at === undefined ? "no set" : db.getSiblingDB("$external").getUsers().users.length + " users");',
+          ),
+        ).toBe(at.startsWith("if") ? "no set" : "0 users");
+        await dockerCmd(["kill", live]);
+
+        if (next === "started") {
+          await dockerCmd(["start", live]);
+          await expect
+            .poll(() => outside(undefined, "print(db.hello().ok);").catch(() => ""), {
+              ...{ timeout: 60_000, interval: 1_000 },
+            })
+            .toBe("1");
+          await expectClosed((code) => outside(undefined, code));
+        }
+        // A new machine has the same disk and no container.
+        if (next === "gone") await dockerCmd(["rm", "-f", "-v", live]);
+
+        await started();
+        await expectOneAdministrator();
+        await expectClosed(nobody);
+        expect(await set()).toBe(ALONE);
+        await setPassword(passwords[0] ?? "");
+        expect(await outside(passwords[0] ?? "", transaction)).toBe("2 0");
+        // And once more, which changes nothing.
+        await started();
+        expect(await outside(passwords[0] ?? "", transaction)).toBe("4 0");
+      },
+      300_000,
+    );
   },
 );

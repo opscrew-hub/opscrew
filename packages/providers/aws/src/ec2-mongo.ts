@@ -28,15 +28,18 @@ const rolesJs = (database: string) =>
 
 const CERTIFICATES = "/etc/opscrew-tls";
 const MEMBER = "opscrew-db";
+/** Where the image looks for what its first start runs. */
+export const MONGO_SETUP_FILE = "/docker-entrypoint-initdb.d/01-local-admin.js";
 /** What `docker run` gets for it, and what its `mongod` gets. */
 export const MONGO_RUN_OPTIONS = `--add-host ${MEMBER}:127.0.0.1`;
 export const MONGO_SERVER_OPTIONS = `--replSet ${MONGODB_REPLICA_SET} --keyFile ${CERTIFICATES}/keyfile`;
 /**
  * What the container's first start does, before anyone else can connect. The image starts its setup
- * server as a member too, so there is no administrator before there is a set.
+ * server as a member too, so there is no administrator before there is a set. It goes on where an
+ * earlier start of it was cut ({@link mongoFinishSetup}).
  */
 export const MONGO_SETUP_JS = [
-  `${mongodbInitiate(`${MEMBER}:27017`)};`,
+  `if (db.hello().setName === undefined) ${mongodbInitiate(`${MEMBER}:27017`)};`,
   "for (let i = 0; i < 120 && !db.hello().isWritablePrimary; i++) sleep(500);",
   'const made = db.getSiblingDB("$external").runCommand({',
   '  createUser: "CN=opscrew-local-admin",',
@@ -85,6 +88,24 @@ export const MONGO_KERNEL_CHECK_SH = [
  */
 export const mongoReadyCheck = (container: string) =>
   `docker exec ${container} mongosh --quiet ${SHELL_LOGIN} --eval 'quit(db.adminCommand({ getCmdLineOpts: 1 }).parsed.security?.authorization === "enabled" && db.hello().isWritablePrimary ? 0 : 1)' >/dev/null 2>&1`;
+
+/**
+ * Finishes a first start that was cut before there was an administrator. The image runs its setup
+ * only on an empty disk, so the server is up by now, asks everyone to sign in and knows nobody. As
+ * long as it has no user, MongoDB lets a client in its own container, and no other, make the first
+ * one and the set. Does nothing while the image's own setup is still at work, whose server asks
+ * nobody to sign in, and nothing once there is an administrator.
+ */
+export const mongoFinishSetup = (container: string) =>
+  `docker exec ${container} mongosh --quiet --tls --tlsCAFile ${CERTIFICATES}/ca.crt --tlsAllowInvalidHostnames --eval '${[
+    "const refused = (command) => { try { db.adminCommand(command); } catch (error) { return error.code === 13; } return false; };",
+    "if (!refused({ getCmdLineOpts: 1 }) || refused({ replSetGetStatus: 1 })) quit(1);",
+    `load("${MONGO_SETUP_FILE}");`,
+  ].join(" ")}' >/dev/null 2>&1`;
+
+/** What the user can do when the server's first start doesn't end. */
+export const MONGO_NOT_READY =
+  "Open the machine in AWS Session Manager and look at: sudo docker logs --tail 50 opscrew-db. To run the setup again, which goes on where it stopped and deletes no data: sudo cloud-init clean --reboot. Then run opscrew provision again.";
 
 /**
  * Makes the app's login with the password in `NEW_PW`, or gives it that password. Its rights are

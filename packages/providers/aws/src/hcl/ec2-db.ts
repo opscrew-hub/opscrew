@@ -42,9 +42,12 @@ import {
 } from "../ec2-db";
 import {
   MONGO_KERNEL_CHECK_SH,
+  MONGO_NOT_READY,
   MONGO_RUN_OPTIONS,
   MONGO_SERVER_OPTIONS,
+  MONGO_SETUP_FILE,
   MONGO_SETUP_JS,
+  mongoFinishSetup,
   mongoReadyCheck,
 } from "../ec2-mongo";
 import { hclString, type RenderAwsHclContext } from "./index";
@@ -223,20 +226,20 @@ export function renderEc2DbContainerStartScript(input: {
           `    -e "MONGO_INITDB_DATABASE=${AWS_DATABASE_NAME}" \\`,
           `    -v "${mountPath}/data/db:/data/db" \\`,
           `    -v "${mountPath}/tls:/etc/opscrew-tls:ro" \\`,
-          `    -v "${mountPath}/init/01-local-admin.js:/docker-entrypoint-initdb.d/01-local-admin.js:ro" \\`,
+          `    -v "${mountPath}/init/01-local-admin.js:${MONGO_SETUP_FILE}:ro" \\`,
           `    "${spec.image}" \\`,
           `    --auth --bind_ip_all --tlsMode ${input.requireTls ? "requireTLS" : "preferTLS"} \\`,
           "    --tlsCertificateKeyFile /etc/opscrew-tls/server.pem \\",
           "    --tlsCAFile /etc/opscrew-tls/ca.crt \\",
           "    --tlsAllowConnectionsWithoutCertificates \\",
           `    ${MONGO_SERVER_OPTIONS}`,
-          "fi",
+          `else docker start "${containerName}" >/dev/null; fi`,
           "READY=0",
           "for _i in $(seq 1 90); do",
           `  if ${mongoReadyCheck(`"${containerName}"`)}; then READY=1; break; fi`,
-          "  sleep 2",
+          `  ${mongoFinishSetup(`"${containerName}"`)} || sleep 2`,
           "done",
-          'if [ "$READY" -ne 1 ]; then echo "Database container did not become ready." >&2; exit 1; fi',
+          `if [ "$READY" -ne 1 ]; then echo "The database did not become ready. ${MONGO_NOT_READY}" >&2; exit 1; fi`,
         ].join("\n")
       : spec.engine === "postgres"
         ? [
