@@ -43,14 +43,14 @@ const COMMANDS: [string, (deps: PhaseDeps) => Promise<unknown>, RegExp, RegExp][
   [
     "opscrew promote",
     (deps) => promote(deps, { target: "prod" }),
-    /runs in your Kubernetes cluster, where no deploy workflow promotes an image yet/,
+    /runs in your Kubernetes cluster, whose deploy workflow doesn't promote another environment's image yet/,
     /`opscrew provision --image <repository>/,
   ],
   [
     "opscrew_render",
     (deps) => previewDeploymentFiles(deps),
     /those of an app in your Kubernetes cluster are written with its plan/,
-    /--plan-only --image/,
+    /`opscrew provision --plan-only`/,
   ],
   [
     "opscrew advise",

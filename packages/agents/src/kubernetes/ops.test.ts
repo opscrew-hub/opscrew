@@ -279,6 +279,7 @@ describe("Kubernetes day-to-day operations: status, logs, drift (T11110)", () =>
     it("ignores HPA spec.replicas, opscrew-ci image updates, and Secret.data — zero false drift after CI deploy", async () => {
       const plan = testKubernetesPlan({
         namespace: "shop-prod",
+        deployed: true,
         hpa: { minReplicas: 2, maxReplicas: 6, targetCpuPercent: 70 },
       });
       const deps = await createTestPhaseDeps({
@@ -343,6 +344,7 @@ describe("Kubernetes day-to-day operations: status, logs, drift (T11110)", () =>
     it("finds nothing changed after a deploy in a checkout without OpsCrew's local records", async () => {
       // As provision left it before the first image: the cron job waits, suspended.
       const plan = testKubernetesPlan({
+        deployed: true,
         cron: [{ name: "report", schedule: "0 4 * * *", command: "node report.js" }],
       });
       const { deps, cluster, services } = await kubernetesProject({ plan });
@@ -367,7 +369,7 @@ describe("Kubernetes day-to-day operations: status, logs, drift (T11110)", () =>
     });
 
     it("reports manifest diffs, orphaned OpsCrew resources, and newly added GitOps markers", async () => {
-      const plan = testKubernetesPlan({ namespace: "shop-prod" });
+      const plan = testKubernetesPlan({ namespace: "shop-prod", deployed: true });
       const deps = await createTestPhaseDeps({
         approvalHandler: new ScriptedApprovalHandler(() => true),
       });

@@ -444,7 +444,7 @@ describe("Kubernetes mutations: rollback, rotate, destroy (T11111)", () => {
 
     it("keeps OpsCrew's login and the namespace while another environment or app uses them", async () => {
       const cases: { name: string; staging?: boolean; live?: string; users: string }[] = [
-        { name: "staging of this app", staging: true, users: "shop (staging) still uses them" },
+        { name: "staging of this app", staging: true, users: "shop-staging (staging) still uses them" },
         {
           name: "an app of another repository",
           live: "blog",
@@ -454,7 +454,7 @@ describe("Kubernetes mutations: rollback, rotate, destroy (T11111)", () => {
           name: "both",
           staging: true,
           live: "blog",
-          users: "blog (prod), shop (staging) still use",
+          users: "blog (prod), shop-staging (staging) still use",
         },
       ];
       for (const { name, staging, live, users } of cases) {
@@ -471,6 +471,7 @@ describe("Kubernetes mutations: rollback, rotate, destroy (T11111)", () => {
             {
               ...plan,
               environment: { name: "staging" },
+              app: { ...plan.app, name: "shop-staging" },
               cicd: { ...plan.cicd, workflowPath: ".github/workflows/opscrew-deploy-staging.yml" },
               infra: { ...plan.infra, dir: "opscrew/infra/staging" },
             },

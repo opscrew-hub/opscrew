@@ -62,6 +62,12 @@ async function pushedText({ bare, git }: Pick<Project, "bare" | "git">, branch: 
   return { names, text: texts.join("\n") };
 }
 
+/** What the user does between two runs: merges OpsCrew's pull request, back on main. */
+async function mergeSetup({ git, root }: Pick<Project, "git" | "root">) {
+  await git(root, "checkout", "-q", "main");
+  await git(root, "merge", "-q", "opscrew/deploy-setup");
+}
+
 const onCloudflare = (tunnel?: "cloudflare"): DeployPlan => {
   const plan = testKubernetesPlan({
     domain: "shop.example.com",
@@ -98,7 +104,13 @@ describe.skipIf(!findExecutable("git"))("provision for a Kubernetes cluster", ()
     // Every secret the workflow gets was named before it was stored.
     const asked = handler.requests.find(({ kind }) => kind === "github-secrets");
     const names = storedNames(project);
-    expect(names).toEqual(["OPSCREW_K8S_CA_DATA", "OPSCREW_K8S_SERVER", "OPSCREW_K8S_TOKEN"]);
+    expect(names).toEqual([
+      "OPSCREW_BUILD_ENV",
+      "OPSCREW_BUILD_SECRETS",
+      "OPSCREW_K8S_CA_DATA",
+      "OPSCREW_K8S_SERVER",
+      "OPSCREW_K8S_TOKEN",
+    ]);
     for (const name of names) expect(asked?.details).toContain(name);
     expect(asked?.details).toContain("works in the namespace shop-prod alone");
 
@@ -197,8 +209,11 @@ describe.skipIf(!findExecutable("git"))("provision for a Kubernetes cluster", ()
     const token = fakeSecret("generic-password", "ci token");
     const given = await kubernetesProject({ auth, env: { OPSCREW_K8S_CI_TOKEN: token } });
     await runProvision(given.deps, { publicImage: true, services: given.services });
-    const values = [...given.github.environments.values()].flatMap((all) => [...all.values()]);
-    expect([...given.github.secrets.values(), ...values]).toHaveLength(3);
+    expect(storedNames(given).filter((name) => name.startsWith("OPSCREW_K8S_"))).toEqual([
+      "OPSCREW_K8S_CA_DATA",
+      "OPSCREW_K8S_SERVER",
+      "OPSCREW_K8S_TOKEN",
+    ]);
     expect(given.deps.reporter.text()).not.toContain(token);
 
     // A token that may change the whole cluster is refused, though the user's own login is fine.
@@ -237,6 +252,8 @@ describe.skipIf(!findExecutable("git"))("provision for a Kubernetes cluster", ()
     expect(storedNames(project)).toEqual([
       "OPSCREW_AWS_DEPLOY_ROLE_ARN",
       "OPSCREW_AWS_REGION",
+      "OPSCREW_BUILD_ENV",
+      "OPSCREW_BUILD_SECRETS",
       "OPSCREW_EKS_CLUSTER_NAME",
       "OPSCREW_K8S_CA_DATA",
       "OPSCREW_K8S_SERVER",
@@ -256,7 +273,7 @@ describe.skipIf(!findExecutable("git"))("provision for a Kubernetes cluster", ()
     });
 
     const wide = await kubernetesProject({
-      env: { OPSCREW_REGISTRY_TOKEN: token },
+      env: { OPSCREW_GHCR_READ_TOKEN: token },
       fetch: answer("repo, write:packages, read:packages"),
     });
     await expect(runProvision(wide.deps, { services: wide.services })).rejects.toMatchObject({
@@ -266,7 +283,7 @@ describe.skipIf(!findExecutable("git"))("provision for a Kubernetes cluster", ()
     expect(wide.cluster.patchCalls).toEqual([]);
 
     const project = await kubernetesProject({
-      env: { OPSCREW_REGISTRY_TOKEN: token },
+      env: { OPSCREW_GHCR_READ_TOKEN: token },
       fetch: answer("read:packages"),
     });
     await runProvision(project.deps, { services: project.services });
@@ -276,7 +293,7 @@ describe.skipIf(!findExecutable("git"))("provision for a Kubernetes cluster", ()
       auths: { "ghcr.io": { username: "acme-bot" } },
     });
     // Nowhere else: not on GitHub, in a file or in what the run said.
-    expect(storedNames(project)).not.toContain("OPSCREW_REGISTRY_TOKEN");
+    expect(storedNames(project)).not.toContain("OPSCREW_GHCR_READ_TOKEN");
     const { text } = await pushedText(project, project.github.pulls[0]?.head ?? "");
     const said = project.handler.requests.map(({ details }) => details).join("\n");
     expect(`${text}\n${project.deps.reporter.text()}\n${said}`).not.toContain(token);
@@ -305,14 +322,10 @@ describe.skipIf(!findExecutable("git"))("provision for a Kubernetes cluster", ()
     expect(pipeline).toContain("k8s ci-deploy");
     expect(webPod(gitlab).container?.image).toMatch(/^registry\.gitlab\.com\/acme\/shop@/);
 
-    const other = await kubernetesProject({
-      plan: on({ provider: "bitbucket-pipelines", registry: "bitbucket-packages", branch: "main" }),
-    });
-    await expect(
-      runProvision(other.deps, { publicImage: true, services: other.services }),
-    ).rejects.toThrow(/Bitbucket/);
-    expect(other.handler.requests).toEqual([]);
-    expect(other.cluster.patchCalls).toEqual([]);
+    // No command gets further than reading such a plan.
+    expect(() =>
+      on({ provider: "bitbucket-pipelines", registry: "bitbucket-packages", branch: "main" }),
+    ).toThrow(/only with \\?"github-actions\\?" or \\?"gitlab-ci/);
   });
 
   it("creates the tunnel first, and keeps its token in the namespace alone", async () => {
@@ -443,6 +456,7 @@ describe.skipIf(!findExecutable("git"))("provision for a Kubernetes cluster", ()
     const project = await kubernetesProject();
     const { deps, services, cluster } = project;
     await runProvision(deps, { publicImage: true, services });
+    await mergeSetup(project);
     const image = `ghcr.io/acme/shop@sha256:${"4".repeat(64)}`;
     cluster.simulateCiImageDeploy("shop-web", "web", image);
     await runProvision(deps, { publicImage: true, services });
@@ -457,6 +471,7 @@ describe.skipIf(!findExecutable("git"))("provision for a Kubernetes cluster", ()
     const prod = testKubernetesPlan();
     const project = await kubernetesProject({ plan: prod });
     await runProvision(project.deps, { publicImage: true, services: project.services });
+    await mergeSetup(project);
     const before = storedNames(project).length;
     await writeArtifact(
       "plan",
@@ -469,6 +484,8 @@ describe.skipIf(!findExecutable("git"))("provision for a Kubernetes cluster", ()
         cicd: { ...prod.cicd, workflowPath: ".github/workflows/opscrew-deploy-staging.yml" },
       }),
     );
+    await project.git(project.root, "add", "opscrew/environments");
+    await project.git(project.root, "commit", "-qm", "staging");
     // Both environments are in the repository now: prod's workflow stays prod's.
     await runProvision(project.deps, { publicImage: true, services: project.services });
     expect(storedNames(project)).toHaveLength(before);

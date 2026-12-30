@@ -257,7 +257,8 @@ describe("a design for the user's Kubernetes cluster", () => {
     const { plan } = await runDesign(deps, cluster());
     const staging = DeployPlanSchema.parse({
       ...plan,
-      environment: { name: "staging", branch: "staging" },
+      environment: { name: "staging" },
+      app: { ...plan.app, name: `${plan.app.name}-staging` },
     });
     const file = renderKubernetesBootstrapFile(staging);
     expect(file.path).not.toBe("opscrew/k8s/bootstrap-rbac.yaml");
@@ -312,7 +313,7 @@ describe("a design for the user's Kubernetes cluster", () => {
 
 describe("an app without a web process", () => {
   const worker = () => ({ ...staticSpaFacts(), appKind: "worker" as const });
-  const requirements = () => answers({ domain: undefined });
+  const requirements = () => answers({ domain: undefined, dnsProvider: "none" });
 
   it("gets a plan without a port, an address, an Ingress or a tunnel", async () => {
     const deps = await setup({
