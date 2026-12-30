@@ -432,10 +432,24 @@ write_active_copies_set() {
   mv -f "$_wac_tmp" "$ACTIVE_FILE" || { rm -f "$_wac_tmp"; return 1; }
 }
 
+# Writes the active copies and has the front proxy take them up. When it does not, the file goes
+# back to the set before ($1), so it never says a copy is out of load (or in) while it isn't.
+switch_active_copies() {
+  if write_active_copies_set &&
+     [ -f "$START_SCRIPT" ] && [ ! -L "$START_SCRIPT" ] && [ -x "$START_SCRIPT" ] &&
+     (cd "$APP_DIR" && OPSCREW_CONTROLLER_LOCKED=1 sh "$START_SCRIPT" upstreams >/dev/null 2>&1); then
+    return 0
+  fi
+  ACTIVE_SET=$1
+  write_active_copies_set || true
+  return 1
+}
+
 edge_take_out() {
   _eto_name=$1
   read_active_copies
   case "$ACTIVE_SET" in *" $_eto_name "*) ;; *) return 0 ;; esac
+  _eto_old=$ACTIVE_SET
   _eto_new=" "
   for _eto_n in $WEB_COPY_NAMES; do
     if [ "$_eto_n" != "$_eto_name" ]; then
@@ -443,26 +457,23 @@ edge_take_out() {
     fi
   done
   ACTIVE_SET="$_eto_new"
-  write_active_copies_set || return 1
-  [ -f "$START_SCRIPT" ] && [ ! -L "$START_SCRIPT" ] && [ -x "$START_SCRIPT" ] || return 1
-  (cd "$APP_DIR" && OPSCREW_CONTROLLER_LOCKED=1 sh "$START_SCRIPT" upstreams >/dev/null 2>&1) || return 1
+  switch_active_copies "$_eto_old"
 }
 
 edge_put_back() {
   _epb_name=$1
   read_active_copies
   case "$ACTIVE_SET" in *" $_epb_name "*) return 0 ;; esac
+  _epb_old=$ACTIVE_SET
   ACTIVE_SET="\${ACTIVE_SET}\${_epb_name} "
-  write_active_copies_set || return 1
-  [ -f "$START_SCRIPT" ] && [ ! -L "$START_SCRIPT" ] && [ -x "$START_SCRIPT" ] || return 1
-  (cd "$APP_DIR" && OPSCREW_CONTROLLER_LOCKED=1 sh "$START_SCRIPT" upstreams >/dev/null 2>&1) || return 1
+  switch_active_copies "$_epb_old"
 }
 
 app_gate_close() {
   if [ -L "$GATE_DIR" ] || [ -L "$GATE_OUT" ]; then return 1; fi
-  mkdir -p "$GATE_DIR"
+  mkdir -p "$GATE_DIR" || return 1
   chmod 0755 "$GATE_DIR" 2>/dev/null || true
-  : > "$GATE_OUT"
+  touch "$GATE_OUT" || return 1
   chmod 0644 "$GATE_OUT" 2>/dev/null || true
 }
 
@@ -816,15 +827,16 @@ done < "$OBS_FILE"
 
 TAKEN_OUT=" "
 if [ "$MAX_WEB_RESTARTS" -ge "$R_THRESHOLD" ]; then
-  # Take crashing remote web copies out if at least one healthy copy stays in load.
+  # Take crashing remote web copies out if at least one healthy copy stays in load. Only a copy
+  # that did leave load counts as taken out: the rollback tries the others again and stops there.
   while IFS=' ' read -r _cn _ca _cp _cr _creach _crun _crst _cgate _ccur _crd _cprev _cpimg _cset _cstart _cbusy _cwin || [ -n "$_cn" ]; do
     [ -n "$_cn" ] || continue
     if [ "$_cr" = "web" ] && [ "$_creach" = "yes" ] && [ "$_crst" -ge "$R_THRESHOLD" ] && [ "$_cwin" = "yes" ]; then
       if [ "$HEALTHY_IN_LOAD" -ge 1 ]; then
         if [ "$LB_KIND" = "provider" ]; then
-          copy_ssh "$_ca" "$_cp" gate-close >/dev/null 2>&1 || true
+          copy_ssh "$_ca" "$_cp" gate-close >/dev/null 2>&1 || continue
         else
-          edge_take_out "$_cn" || true
+          edge_take_out "$_cn" || continue
         fi
         TAKEN_OUT="\${TAKEN_OUT}\${_cn} "
       fi
@@ -832,9 +844,10 @@ if [ "$MAX_WEB_RESTARTS" -ge "$R_THRESHOLD" ]; then
   done < "$OBS_FILE"
   # Behind a provider LB, app itself can also leave load via 112's gate when a healthy remote copy serves.
   if [ "$LB_KIND" = "provider" ] && [ "$APP_RESTARTS" -ge "$R_THRESHOLD" ] && [ "$APP_GATE_CLOSED" = "no" ] && [ "$HEALTHY_REMOTE_IN_LOAD" -ge 1 ]; then
-    app_gate_close || true
-    APP_GATE_CLOSED=yes
-    TAKEN_OUT="\${TAKEN_OUT}app "
+    if app_gate_close; then
+      APP_GATE_CLOSED=yes
+      TAKEN_OUT="\${TAKEN_OUT}app "
+    fi
   fi
 fi
 
@@ -952,12 +965,13 @@ write_state true "rolling back $DEC_FROM to $DEC_TO" "$NEXT_ROLLED_JSON" "$HOLDE
 fail_halfway() {
   _fh_server=$1
   _fh_why=$2
+  _fh_load=\${3:-that server stays out of load}
   _fh_json=$(server_releases_json)
   _fh_txt=$(server_releases_text)
   write_paused "$DEC_FROM" "$DEC_TO" "crash-loop-rollback-failed"
   write_state true "rollback failed on $_fh_server from $DEC_FROM to $DEC_TO" "$NEXT_ROLLED_JSON" '' '' "$NOW_ISO" "failed" "$_fh_server" "$_fh_json"
   rm -f "$ALERTED_FILE" 2>/dev/null || true
-  append_action "rollback-failed" "Rollback stopped on $_fh_server ($_fh_why); that server stays out of load and deploys stay paused. Releases: $_fh_txt." true "$DEC_FROM" "$DEC_TO"
+  append_action "rollback-failed" "Rollback stopped on $_fh_server ($_fh_why); $_fh_load and deploys stay paused. Releases: $_fh_txt." true "$DEC_FROM" "$DEC_TO"
   exit 1
 }
 
@@ -972,12 +986,12 @@ wait_edge_drain() {
 
 # 10a. FR-11504: switch app first (behind provider LB, gate out if another healthy copy serves;
 #      behind edge LB, switch in place per D5).
-APP_GATED_FOR_SWITCH=no
 if [ "$LB_KIND" = "provider" ] && [ "$APP_GATE_CLOSED" = "no" ] && [ "$HEALTHY_REMOTE_IN_LOAD" -ge 1 ]; then
-  app_gate_close || true
-  APP_GATE_CLOSED=yes
-  APP_GATED_FOR_SWITCH=yes
-  wait_provider_drain
+  # A gate that can't close leaves app in load, so it is switched in place, as behind edge LB.
+  if app_gate_close; then
+    APP_GATE_CLOSED=yes
+    wait_provider_drain
+  fi
 elif [ "$LB_KIND" = "provider" ] && [ "$APP_GATE_CLOSED" = "yes" ]; then
   case "$TAKEN_OUT" in *" app "*) wait_provider_drain ;; esac
 fi
@@ -1014,12 +1028,12 @@ while IFS=' ' read -r _cn _ca _cp _cr _creach _crun _crst _cgate _ccur _crd _cpr
   if [ "$_cwin" = "yes" ]; then
     if [ "$LB_KIND" = "provider" ]; then
       if [ "$_already_out" = "no" ]; then
-        copy_ssh "$_ca" "$_cp" gate-close >/dev/null 2>&1 || fail_halfway "$_cn" "could not close health gate"
+        copy_ssh "$_ca" "$_cp" gate-close >/dev/null 2>&1 || fail_halfway "$_cn" "could not close health gate" "that server may still be in load"
       fi
       wait_provider_drain
     else
       if [ "$_already_out" = "no" ]; then
-        edge_take_out "$_cn" || fail_halfway "$_cn" "could not remove copy from front proxy"
+        edge_take_out "$_cn" || fail_halfway "$_cn" "could not remove copy from front proxy" "that server may still be in load"
       fi
       wait_edge_drain
     fi
