@@ -96,6 +96,12 @@ const ServiceStatusSchema = z.object({
   memoryLimitMb: z.optional(z.number().check(z.nonnegative())),
   image: z.string(),
   /**
+   * What the container received and sent over all its network interfaces since it started. Absent
+   * means unknown, never zero: a container on the server's own network or a stopped one has no
+   * figure, and older agents send none.
+   */
+  network: z.optional(z.object({ rxBytes: count, txBytes: count })),
+  /**
    * How many of the service's containers run on this server, only for an app that scales (feature
    * 100). Its copies on other servers are unknown to the agent and never counted.
    */
@@ -115,6 +121,14 @@ const StatusReplySchema = z.object({
   /** The agent's clock when it sends the message; agents before feature 101 leave it out. */
   at: z.optional(rfc3339),
   services: z.array(ServiceStatusSchema),
+  /** The memory of the server the agent runs on, all of it; older agents leave it out. */
+  host: z.optional(
+    z.object({
+      memoryMb: z.number().check(z.nonnegative()),
+      /** What programs can still take, the page cache the kernel would give up included. */
+      memoryAvailableMb: z.number().check(z.nonnegative()),
+    }),
+  ),
 });
 
 const DeploySchema = z.object({

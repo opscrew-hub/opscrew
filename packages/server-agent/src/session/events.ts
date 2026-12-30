@@ -1,8 +1,8 @@
 /**
  * The app's containers that stop by themselves (ADR 0036, amendment of 2026-12-04): Docker's event
  * stream, read through the proxy, gives each death. One nobody asked for, outside a deploy, goes to
- * the dashboard as `container_event`, rate-limited; one during a deploy is kept for the deploy's
- * `deploy_telemetry`.
+ * the dashboard as `container_event`, rate-limited, with the newest one held back following once the
+ * limit allows it; one during a deploy is kept for the deploy's `deploy_telemetry`.
  */
 import { constants } from "node:os";
 import { redactKeyLines } from "@opscrew/core/key-lines";
@@ -41,31 +41,58 @@ const STDERR_LINES = 50;
 
 /**
  * The rate limit of `container_event`, for the agent's whole life: at most one per service in
- * `LIMITS.eventSeconds`, and `LIMITS.eventsPerHour` an hour in all. It counts, per service, the
- * events it held back since the last one sent.
+ * `LIMITS.eventSeconds`, and `LIMITS.eventsPerHour` an hour in all. Per service, it counts the
+ * events it held back since the last one sent and keeps the newest, so a container that died a few
+ * times and then stopped is still told of. Each event sent stands for itself and its `suppressed`.
  */
 export class EventLimiter {
   private readonly last = new Map<string, number>();
   private sent: number[] = [];
-  private readonly held = new Map<string, number>();
+  /** Per service, in the order each began to wait. */
+  private readonly held = new Map<string, { count: number; newest: EventMessage }>();
 
   /**
-   * For an event of `service` at `now` (ms): the `suppressed` count to send with it, or
-   * `undefined` when it is held back, and counted.
+   * For an event of `service` at `now` (ms): the `suppressed` count to send with it, or `undefined`
+   * when the limit is reached, and the event goes to {@link EventLimiter.hold}.
    */
   take(service: string, now: number): number | undefined {
-    this.sent = this.sent.filter((at) => now - at < HOUR_MS);
-    const last = this.last.get(service);
-    const tooSoon = last !== undefined && now - last < LIMITS.eventSeconds * 1000;
-    if (tooSoon || this.sent.length >= LIMITS.eventsPerHour) {
-      this.held.set(service, (this.held.get(service) ?? 0) + 1);
-      return undefined;
-    }
+    if (this.waitMs(service, now) > 0) return undefined;
     this.last.set(service, now);
     this.sent.push(now);
-    const suppressed = this.held.get(service) ?? 0;
+    const suppressed = this.held.get(service)?.count ?? 0;
     this.held.delete(service);
     return suppressed;
+  }
+
+  /** Counts `message` as held back, and keeps it in place of its service's older one. */
+  hold(message: EventMessage): void {
+    const count = (this.held.get(message.service)?.count ?? 0) + 1;
+    this.held.set(message.service, { count, newest: message });
+  }
+
+  /** The services with an event held, and how long until the limit lets each go. */
+  due(now: number): { service: string; inMs: number }[] {
+    return [...this.held.keys()].map((service) => ({ service, inMs: this.waitMs(service, now) }));
+  }
+
+  /**
+   * `service`'s newest held event, to send now: it counts as sent, and its `suppressed` is the
+   * others held with it. `undefined` when none is held or the limit is reached.
+   */
+  takeHeld(service: string, now: number): EventMessage | undefined {
+    const held = this.held.get(service);
+    if (held === undefined || this.take(service, now) === undefined) return undefined;
+    return { ...held.newest, suppressed: held.count - 1 };
+  }
+
+  /** How long until one more event of `service` may go; 0 when it may now. */
+  private waitMs(service: string, now: number): number {
+    this.sent = this.sent.filter((at) => now - at < HOUR_MS);
+    const last = this.last.get(service);
+    const minute = last === undefined ? 0 : last + LIMITS.eventSeconds * 1000 - now;
+    const oldest = this.sent[this.sent.length - LIMITS.eventsPerHour];
+    const hour = oldest === undefined ? 0 : oldest + HOUR_MS - now;
+    return Math.max(0, minute, hour);
   }
 }
 
@@ -92,7 +119,8 @@ export interface WatchDeps {
  * autoscaling's or the user's own `docker compose`) and is left alone; so is one of a worker that
  * autoscaling keeps stopped and Docker doesn't start again, whose `kill` an earlier connection may
  * have seen, and every death while a deploy runs, the last of which is kept in
- * {@link ContainerWatch.death}.
+ * {@link ContainerWatch.death}. While it is open it also sends each event the limiter holds, an
+ * earlier connection's included, once the limit lets it go.
  */
 export class ContainerWatch {
   /** The last of the app's containers that stopped by itself while a deploy ran. */
@@ -104,16 +132,36 @@ export class ContainerWatch {
   private readonly ooms = new Set<string>();
   private readonly stopped = new AbortController();
   private stopRetry: StopTimer | undefined;
+  private stopHeld: StopTimer | undefined;
 
   constructor(private readonly deps: WatchDeps) {}
 
   start(): void {
+    this.sendHeld();
     void this.run();
   }
 
   close(): void {
     this.stopped.abort();
     this.stopRetry?.();
+    this.stopHeld?.();
+  }
+
+  /** Sends each held event the limit lets go, then waits for the next one. */
+  private sendHeld(): void {
+    this.stopHeld?.();
+    this.stopHeld = undefined;
+    if (this.stopped.signal.aborted) return;
+    const { limiter, clock, outbox } = this.deps;
+    const now = clock.now();
+    for (const { service } of limiter.due(now)) {
+      const message = limiter.takeHeld(service, now);
+      if (message !== undefined) outbox.push(message);
+    }
+    const waits = limiter.due(now).map(({ inMs }) => inMs);
+    if (waits.length > 0) {
+      this.stopHeld = clock.after(Math.min(...waits), () => this.sendHeld());
+    }
   }
 
   private async run(): Promise<void> {
@@ -158,8 +206,6 @@ export class ContainerWatch {
       this.death = { service: event.service, ...exit, oomKilled, at: event.at };
       return;
     }
-    const suppressed = this.deps.limiter.take(event.service, this.deps.clock.now());
-    if (suppressed === undefined) return;
     const message: EventMessage = {
       v: PROTOCOL_VERSION,
       type: "container_event",
@@ -171,17 +217,28 @@ export class ContainerWatch {
       image: event.image,
       ...(inspected?.startedAt !== undefined && { startedAt: inspected.startedAt }),
       stderrTail: "",
-      suppressed,
+      suppressed: 0,
     };
     const lines = await this.stderrLines(event.name);
     const tail = fittingTail(lines, LIMITS.stderrTailBytes, (stderrTail) =>
-      fits({ ...message, stderrTail }),
+      // Room for any count: how many it stands for is known only when it goes.
+      fits({ ...message, stderrTail, suppressed: Number.MAX_SAFE_INTEGER }),
     );
     // Whole lines, unless the last one alone is longer.
     const cut = tail.length < lines.length && lines[lines.length - tail.length - 1] !== "\n";
     const newline = tail.indexOf("\n");
     const stderrTail = cut && newline !== -1 ? tail.slice(newline + 1) : tail;
-    this.deps.outbox.push({ ...message, stderrTail });
+    const { limiter, clock, outbox } = this.deps;
+    // Held as well when the connection closed meanwhile: the next one sends it.
+    const suppressed = this.stopped.signal.aborted
+      ? undefined
+      : limiter.take(event.service, clock.now());
+    if (suppressed === undefined) {
+      limiter.hold({ ...message, stderrTail });
+      this.sendHeld();
+    } else {
+      outbox.push({ ...message, stderrTail, suppressed });
+    }
   }
 
   /**

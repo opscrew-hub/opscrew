@@ -44,7 +44,7 @@ interface Harness {
 }
 
 async function harness(
-  options: { limiter?: EventLimiter; output?: string; scaled?: string[] } = {},
+  options: { limiter?: EventLimiter; output?: string; scaled?: string[]; start?: number } = {},
 ) {
   const root = await tempDir("agent-telemetry-");
   await mkdir(join(root, "env"));
@@ -52,7 +52,7 @@ async function harness(
   await writeFile(join(root, "deploy-progress"), "");
   if (options.output !== undefined) await writeFile(join(root, "deploy-output"), options.output);
   const files = filesUnder(root);
-  const clock = new FakeClock(START);
+  const clock = new FakeClock(options.start ?? START);
   const engine = fakeEngine();
   const events = new FakeLogFeed();
   engine.route("/events", events);
@@ -88,6 +88,7 @@ async function harness(
       },
       agentVersion: "1.0.2",
       docker: dockerApi({ transport: engine, project: "shop", services: SERVICES }),
+      hostMemory: () => ({ total: 0, available: 0 }),
       redaction,
       files,
       clock,
@@ -594,49 +595,197 @@ describe("container_event", () => {
     h.close();
   });
 
-  it("sends at most one per service a minute, counting the ones held back", async () => {
+  /** One death of `name`'s container, handled before the clock moves on. */
+  async function died(h: Harness, name: string, exitCode = "1"): Promise<void> {
+    const reads = () => h.engine.calls.filter((call) => call.path.includes("/logs?")).length;
+    const before = reads();
+    h.event("die", name, { exitCode });
+    await until(() => reads() > before);
+    await settle();
+  }
+  /** Each event sent, by its service, its exit code and the deaths it stands for beside its own. */
+  const sentEvents = (h: Harness) =>
+    h.of("container_event").map((m) => [m.service, m.exitCode, m.suppressed]);
+  /** How many deaths the events sent stand for. */
+  const deaths = (...hs: Harness[]) =>
+    hs.flatMap((h) => h.of("container_event")).reduce((sum, m) => sum + 1 + m.suppressed, 0);
+
+  it("sends the newest of the deaths held back once the minute is over, with the others' count", async () => {
     const h = await harness();
-    const inspects = () => h.engine.calls.filter((call) => call.path.endsWith("/json")).length;
-    /** One death, handled before the clock moves on. */
-    const died = async (name: string) => {
-      const before = inspects();
-      h.event("die", name, { exitCode: "1" });
-      await until(() => inspects() > before);
-      await settle();
-    };
-    await died("shop-worker-1");
-    h.clock.advance(10_000);
-    await died("shop-worker-1");
-    h.clock.advance(10_000);
-    await died("shop-worker-1");
+    // Five deaths in 15 seconds, then none.
+    for (const exitCode of ["1", "2", "3", "4", "5"]) {
+      if (exitCode === "5") {
+        h.engine.route("/containers/shop-worker-1/logs", {
+          chunks: [muxFrame(2, `2026-11-26T10:00:14.000000000Z the last: ${appSecret}\n`)],
+        });
+      }
+      await died(h, "shop-worker-1", exitCode);
+      if (exitCode !== "5") h.clock.advance(3750);
+    }
     // Another service has its own minute.
-    await died("shop-app-1");
-    h.clock.advance(40_000);
-    await died("shop-worker-1");
+    await died(h, "shop-app-1");
+    h.clock.advance(44_999);
+    await settle();
+    expect(sentEvents(h)).toEqual([
+      ["worker", 1, 0],
+      ["app", 1, 0],
+    ]);
+    h.clock.advance(1);
     await until(() => h.of("container_event").length === 3);
 
-    expect(h.of("container_event").map((m) => [m.service, m.suppressed])).toEqual([
-      ["worker", 0],
-      ["app", 0],
-      ["worker", 2],
+    // It is told as it happened, not as when it was sent.
+    expect(h.of("container_event")[2]).toEqual({
+      v: 1,
+      type: "container_event",
+      service: "worker",
+      kind: "restart",
+      at: new Date(START + 15_000).toISOString(),
+      exitCode: 5,
+      restarts: 2,
+      image: "ghcr.io/example/shop@sha256:abc",
+      startedAt: "2026-11-26T09:00:00.123456789Z",
+      stderrTail: "the last: [REDACTED:SESSION_SIGNING]",
+      suppressed: 3,
+    });
+    expect(deaths(h)).toBe(6);
+    // Nothing more follows.
+    h.clock.advance(60 * 60 * 1000);
+    await settle();
+    expect(h.of("container_event")).toHaveLength(3);
+    expectNoLeak(h);
+    h.close();
+  });
+
+  it("starts the service's next minute with the held event it sent", async () => {
+    const h = await harness();
+    await died(h, "shop-worker-1", "1");
+    h.clock.advance(10_000);
+    await died(h, "shop-worker-1", "2");
+    h.clock.advance(50_000);
+    await until(() => h.of("container_event").length === 2);
+    await died(h, "shop-worker-1", "3");
+    h.clock.advance(59_999);
+    await settle();
+    expect(h.of("container_event")).toHaveLength(2);
+    h.clock.advance(1);
+    await until(() => h.of("container_event").length === 3);
+    expect(sentEvents(h)).toEqual([
+      ["worker", 1, 0],
+      ["worker", 2, 0],
+      ["worker", 3, 0],
     ]);
     h.close();
   });
 
-  it("is shared by the agent's connections: 30 an hour in all", async () => {
+  it("sends what was held on the next connection, when this one closed first", async () => {
     const limiter = new EventLimiter();
-    let now = START;
-    const sent: (number | undefined)[] = [];
-    for (let i = 0; i < 40; i += 1) {
-      sent.push(limiter.take(`s${i}`, now));
-      now += 1000;
-    }
+    const first = await harness({ limiter });
+    for (const exitCode of ["1", "2", "3"]) await died(first, "shop-worker-1", exitCode);
+    first.close();
+    // The held event's timer goes with the connection.
+    expect(first.clock.pending).toBe(0);
+    first.clock.advance(60_000);
+    await settle();
+    expect(sentEvents(first)).toEqual([["worker", 1, 0]]);
+
+    // Back within the minute: the event waits for its end.
+    const second = await harness({ limiter });
+    second.clock.advance(10_000);
+    await died(second, "shop-worker-1", "4");
+    await settle();
+    expect(sentEvents(second)).toEqual([]);
+    second.close();
+
+    // Back after it: the event goes at once, and hello still goes first.
+    const third = await harness({ limiter, start: START + 90_000 });
+    await until(() => third.of("container_event").length === 1);
+    expect(sentEvents(third)).toEqual([["worker", 4, 2]]);
+    expect(third.messages()[0]?.type).toBe("hello");
+    expect(deaths(first, second, third)).toBe(4);
+    third.close();
+  });
+
+  it("holds a death the connection closed on, for the next connection", async () => {
+    const limiter = new EventLimiter();
+    const first = await harness({ limiter });
+    // stderr's lines are still coming when the connection closes.
+    first.engine.route("/containers/shop-worker-1/logs", new FakeLogFeed());
+    first.event("die", "shop-worker-1", { exitCode: "7" });
+    await until(() => first.engine.calls.some((call) => call.path.includes("/logs?")));
+    first.close();
+    await settle();
+    expect(first.of("container_event")).toEqual([]);
+
+    const second = await harness({ limiter });
+    await until(() => second.of("container_event").length === 1);
+    expect(sentEvents(second)).toEqual([["worker", 7, 0]]);
+    second.close();
+  });
+
+  it("holds an event past the hour's 30 until one of them is an hour old", async () => {
+    const HOUR = 60 * 60 * 1000;
+    const limiter = new EventLimiter();
+    // 29 other events, a second apart, the first 29 seconds before the test starts.
+    for (let i = 0; i < 29; i += 1) limiter.take(`s${i}`, START - (29 - i) * 1000);
+    const h = await harness({ limiter });
+    await died(h, "shop-app-1", "1");
+    await died(h, "shop-worker-1", "2");
+    await died(h, "shop-app-1", "3");
+    await died(h, "shop-worker-1", "4");
+    h.clock.advance(HOUR - 29_001);
+    await settle();
+    expect(sentEvents(h)).toEqual([["app", 1, 0]]);
+    // One may go: the service that has waited longer.
+    h.clock.advance(1);
+    await until(() => h.of("container_event").length === 2);
+    h.clock.advance(999);
+    await settle();
+    expect(h.of("container_event")).toHaveLength(2);
+    h.clock.advance(1);
+    await until(() => h.of("container_event").length === 3);
+    expect(sentEvents(h)).toEqual([
+      ["app", 1, 0],
+      ["worker", 4, 1],
+      ["app", 3, 0],
+    ]);
+    expect(deaths(h)).toBe(4);
+    h.close();
+  });
+
+  it("is shared by the agent's connections: 30 an hour in all", () => {
+    const limiter = new EventLimiter();
+    const HOUR = 60 * 60 * 1000;
+    const event = (service: string): Of<"container_event"> => ({
+      v: 1,
+      type: "container_event",
+      service,
+      kind: "restart",
+      at: iso(START),
+      restarts: 0,
+      image: "",
+      stderrTail: "",
+      suppressed: 0,
+    });
+    /** What a watch does with an event: the count it goes with, or it is held. */
+    const offer = (service: string, now: number): number | undefined => {
+      const suppressed = limiter.take(service, now);
+      if (suppressed === undefined) limiter.hold(event(service));
+      return suppressed;
+    };
+    const sent = Array.from({ length: 40 }, (_, i) => offer(`s${i}`, START + i * 1000));
     expect(sent.filter((s) => s !== undefined)).toHaveLength(30);
     // An hour after the first, one more may go, with the count its service held back.
-    expect(limiter.take("s35", START + 60 * 60 * 1000)).toBe(1);
-    expect(limiter.take("s36", START + 60 * 60 * 1000 + 1)).toBeUndefined();
-    expect(limiter.take("s37", START + 60 * 60 * 1000 + 1000)).toBe(1);
-    expect(limiter.take("s36", START + 60 * 60 * 1000 + 2000)).toBe(2);
+    expect(offer("s35", START + HOUR)).toBe(1);
+    expect(offer("s36", START + HOUR + 1)).toBeUndefined();
+    expect(limiter.takeHeld("s36", START + HOUR + 1)).toBeUndefined();
+    expect(limiter.due(START + HOUR + 1)).toContainEqual({ service: "s36", inMs: 999 });
+    expect(offer("s37", START + HOUR + 1000)).toBe(1);
+    // The held event sent stands for itself and the one held before it.
+    expect(limiter.takeHeld("s36", START + HOUR + 2000)).toEqual({
+      ...event("s36"),
+      suppressed: 1,
+    });
+    expect(limiter.takeHeld("s36", START + 2 * HOUR)).toBeUndefined();
   });
 
   it("keeps a stderr full of escapes within the message limit and 16 KiB", async () => {

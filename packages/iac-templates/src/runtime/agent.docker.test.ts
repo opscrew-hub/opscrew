@@ -656,6 +656,12 @@ describe.skipIf(reason !== undefined)("OpsCrew's agent on Docker", { timeout: 60
     expect(app?.memoryMb).toBeGreaterThan(0);
     expect(app?.startedAt).toMatch(/^\d{4}-\d{2}-\d{2}T/);
     expect(db).toEqual({ name: "db", state: "missing", restarts: 0, memoryMb: 0, image: "" });
+    expect(app?.network).toEqual({ rxBytes: expect.any(Number), txBytes: expect.any(Number) });
+    // The server's memory as Docker counts it, not the agent's own limit.
+    const serverMb = Number(docker(["info", "--format", "{{.MemTotal}}"])) / 1024 / 1024;
+    expect(reply.host?.memoryMb).toBeCloseTo(serverMb, 0);
+    expect(reply.host?.memoryAvailableMb).toBeGreaterThan(64);
+    expect(reply.host?.memoryAvailableMb).toBeLessThan(serverMb);
     expectNoLeak(dashboard);
   });
 
