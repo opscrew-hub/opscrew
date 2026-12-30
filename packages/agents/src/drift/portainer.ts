@@ -808,6 +808,19 @@ export async function portainerDrift(
         detail: "Run `opscrew provision` to remove it.",
       });
     }
+    const swarmId = facts.environment?.swarm?.id;
+    if (swarmId !== undefined && swarmPinNodeId !== undefined) {
+      const addons = await portainerSwarmAddonDifferences(
+        deps,
+        current,
+        portainerClientFor(deps, { connection, token, client: services.portainer?.client }),
+        { environmentId: target.environmentId, swarmId, dataNodeId: swarmPinNodeId },
+        services,
+      );
+      differences.push(
+        ...addons.map(({ title, detail }) => ({ area: "portainer" as const, title, detail })),
+      );
+    }
   }
 
   // 5. The deploy branch's head against the committed template with its image.

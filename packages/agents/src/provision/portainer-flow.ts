@@ -2339,14 +2339,14 @@ export function swarmAddonDetails(plan: StackPlan): string {
 }
 
 /** The add-ons' stacks, Swarm secrets and users in the environment, read once. */
-interface SwarmAddonFacts {
+export interface SwarmAddonFacts {
   stacks: Awaited<ReturnType<PortainerClient["listStacks"]>>;
   secrets: Awaited<ReturnType<PortainerClient["listSwarmAddonSecrets"]>>;
   /** The other apps' stacks that use each add-on, by the labels on their services. */
   otherUsers: ReadonlyMap<PortainerSwarmAddonName, string[]>;
 }
 
-async function swarmAddonFacts(
+export async function swarmAddonFacts(
   client: PortainerClient,
   plan: DeployPlan,
   environmentId: number,
@@ -2377,7 +2377,7 @@ async function swarmAddonFacts(
 }
 
 /** The facts {@link planSwarmAddonStack} needs of `addon`. */
-async function foundAddon(
+export async function foundSwarmAddon(
   client: PortainerClient,
   facts: SwarmAddonFacts,
   addon: PortainerSwarmAddonName,
@@ -2416,7 +2416,7 @@ export async function swarmAddonInstall(
 }> {
   const { plan, addon, environmentId, swarmId, dataNodeId, facts } = input;
   const rendered = renderSwarmAddonStack(plan, addon, { dataNodeId, configs: "inline" });
-  const found = await foundAddon(client, facts, addon);
+  const found = await foundSwarmAddon(client, facts, addon);
   const desired = {
     app: plan.app.name,
     addon,
@@ -2561,7 +2561,7 @@ export async function reconcilePortainerSwarmAddons(
         : {
             rendered: undefined,
             values: undefined,
-            addonPlan: planSwarmAddonStack(await foundAddon(client, facts, addon), {
+            addonPlan: planSwarmAddonStack(await foundSwarmAddon(client, facts, addon), {
               app: plan.app.name,
               addon,
               environmentId,

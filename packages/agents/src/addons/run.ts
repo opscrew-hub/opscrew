@@ -9,8 +9,17 @@ import {
   planAddon,
 } from "@opscrew/connector-ssh-host";
 import type { RemoteExec } from "@opscrew/contracts";
-import { formatMoney, OpsCrewError } from "@opscrew/core";
-import { type AddonKind, beszelHostname, renderAddon, usesTunnel } from "@opscrew/iac-templates";
+import { formatMoney, listText, OpsCrewError } from "@opscrew/core";
+import {
+  type AddonKind,
+  beszelHostname,
+  enabledSwarmAddons,
+  onSwarm,
+  portainerSwarmBindMountWarning,
+  renderAddon,
+  swarmAddonStackName,
+  usesTunnel,
+} from "@opscrew/iac-templates";
 import {
   APP_SERVER,
   type BeszelSettings,
@@ -23,8 +32,22 @@ import {
 } from "@opscrew/plan-schema";
 import type { PhaseDeps } from "../context";
 import { commandFlags } from "../environments/choice";
-import { type GiteaServices, giteaDisable, giteaEnable } from "../gitea";
-import { type HeadscaleServices, headscaleDisable, headscaleEnable } from "../headscale";
+import {
+  type GiteaServices,
+  giteaDisable,
+  giteaEnable,
+  giteaSettings,
+  requireGiteaTarget,
+  withGitea,
+} from "../gitea";
+import {
+  type HeadscaleServices,
+  headscaleDisable,
+  headscaleEnable,
+  headscaleSettings,
+  requireHeadscaleTarget,
+  withHeadscale,
+} from "../headscale";
 import { monitoringDisable } from "../monitoring/disable";
 import {
   enableFlags,
@@ -32,6 +55,7 @@ import {
   type MonitoringServices,
   monitoringEnable,
 } from "../monitoring/enable";
+import { withMonitoring } from "../monitoring/settings";
 import {
   cloudTunnelConnector,
   NO_LOGIN_CHECK,
@@ -40,6 +64,7 @@ import {
   type TunnelledChangeServices,
 } from "../portainer/change";
 import { CLOUD_TUNNEL_DIR } from "../portainer/settings";
+import { requireSwarmStack } from "../portainer/swarm";
 import { refusedBeforeChange, requireNoNetworkBesidePreviews } from "../previews/host";
 import { setupCloudflare } from "../provision/credentials";
 import { requireNoMoveInProgress } from "../provision/guard";
@@ -51,11 +76,13 @@ import {
   type OwnServerRun,
 } from "../provision/own";
 import { monitoringPassword, monitoringValues } from "../provision/secrets";
+import { planFile } from "../runners/words";
 import { approveAndApplyHostPlan, hasDeployment } from "../shared";
 import { withHostKey } from "../shared/host-keys";
 import { refuseMailServer } from "../shared/mail-server";
 import { refuseOnCloud, seeOnCloud } from "../shared/managed-cloud";
 import { connectAndInspectOwnServer } from "../shared/own-server";
+import { writePlanIfChanged } from "../shared/plan-file";
 import type { HostChangeResult } from "../shared/tunnel-connections";
 import { requireNoOtherApps } from "../shares/guard";
 import { hasAppInterface } from "../vpn/dashboards";
@@ -81,6 +108,7 @@ import {
   withAddon,
 } from "./settings";
 import { type AddonStatus, addonStatusOf, deployUserShell, describeAddonStatus } from "./status";
+import { SWARM_ADDON_NAMES, swarmMonitoring } from "./swarm";
 
 /** A value OpsCrew asks for in an interactive run. */
 export interface AddonQuestion {
@@ -327,7 +355,9 @@ async function beszelInput(
       "INVALID_INPUT",
       `Beszel's history from hub mode may be kept on the server, and its dashboard's password is in ${deps.paths.files.beszelSecrets}, so OpsCrew does not turn on agent mode over it. Nothing was changed.`,
       {
-        hint: "Turn hub mode on again with `opscrew addon enable beszel`, or delete the kept history with `opscrew addon disable beszel` (it asks for the app's name), then run this command again.",
+        hint: onSwarm(plan)
+          ? `Turn hub mode on again with \`opscrew addon enable beszel\`. To give up its history instead, delete the volume ${swarmAddonStackName("beszel")}_beszel_data on the Swarm's data node and ${deps.paths.files.beszelSecrets} on this computer, then run this command again.`
+          : "Turn hub mode on again with `opscrew addon enable beszel`, or delete the kept history with `opscrew addon disable beszel` (it asks for the app's name), then run this command again.",
       },
     );
   }
@@ -911,6 +941,185 @@ function serverAddonServices<T extends { otherApps?: AddonServices["otherApps"] 
   };
 }
 
+/** The names `opscrew addon` takes. */
+type AnyAddon = AddonKind | "monitoring" | "gitea" | "headscale";
+
+/**
+ * True when `opscrew addon enable|disable` only writes the plan, for `opscrew provision` to show and
+ * apply each change: self-hosted monitoring, and every add-on on a Docker Swarm.
+ */
+export function addonWaitsForProvision(plan: DeployPlan, kind: AnyAddon): boolean {
+  return kind === "monitoring" || onSwarm(plan);
+}
+
+/** Stops in a preview environment, whose server's apps come and go. */
+function requireLastingEnvironment(deps: PhaseDeps, plan: DeployPlan, kind: AnyAddon): void {
+  if (plan.environment?.previews === undefined) return;
+  throw new OpsCrewError(
+    "PHASE_PRECONDITION",
+    `${deps.paths.environment} is a preview environment: add-ons watch servers that run an app for good, and previews come and go with pull requests. Nothing was changed.`,
+    {
+      hint: `Turn the add-on on for another environment, for example \`opscrew addon enable ${kind}\` for prod.`,
+    },
+  );
+}
+
+/** Stops when Grafana Cloud is given one of Beszel's options. */
+function requireNoBeszelOptions(options: AddonEnableOptions): void {
+  const beszelOnly = ["mode", "access", "hostname", "allowEmails", "hubUrl", "hubKey"] as const;
+  if (beszelOnly.every((key) => options[key] === undefined)) return;
+  throw new OpsCrewError(
+    "INVALID_INPUT",
+    "`--mode`, `--access`, `--hostname`, `--allow-email`, `--hub-url` and `--hub-key` are Beszel's options.",
+    { hint: "Leave them out for Grafana Cloud." },
+  );
+}
+
+/** The options of `opscrew addon enable` that an add-on's stack on a Swarm has nothing for. */
+function requireSwarmOptions(options: AddonEnableOptions): void {
+  const given = [
+    ...(options.on === "server" ? ["`--on server`"] : []),
+    ...(options.newServer === true ? ["`--new-server`"] : []),
+    ...(options.access === "subdomain" ? ["`--access subdomain`"] : []),
+    ...(options.database === "postgres" ? ["`--database postgres`"] : []),
+    ...(options.webhookPath === undefined ? [] : ["`--webhook-path`"]),
+  ];
+  if (given.length === 0) return;
+  throw new OpsCrewError(
+    "INVALID_INPUT",
+    `On a Docker Swarm an add-on runs as a stack of its own beside the app, with its dashboard only on the data node's own 127.0.0.1, so ${listText(given)} ${given.length === 1 ? "does" : "do"} not apply there. Nothing was changed.`,
+    { hint: `Run the command again without ${given.length === 1 ? "it" : "them"}.` },
+  );
+}
+
+/** What an add-on's change on a Swarm did: only the plan. */
+async function swarmResult(
+  deps: PhaseDeps,
+  plan: DeployPlan,
+  command: string,
+): Promise<AddonResult> {
+  return {
+    applied: false,
+    hostPlanHashes: [],
+    hostApplied: false,
+    files: [],
+    status: await addonStatusOf(deps, plan),
+    approveCommand: command,
+  };
+}
+
+/**
+ * `opscrew addon enable` on a Docker Swarm (FR-11318): the add-on's settings, checked against what
+ * its stack does there, go in the plan; a token the user gives is kept on this computer. Nothing on
+ * the Swarm changes: `opscrew provision` shows each stack's plan and deploys what is approved.
+ */
+async function enableOnSwarm(
+  deps: PhaseDeps,
+  plan: DeployPlan,
+  kind: AnyAddon,
+  options: AddonEnableOptions,
+  flag: string,
+): Promise<AddonResult> {
+  const command = `opscrew addon enable ${kind}${flag}`;
+  requireNoMoveInProgress(plan);
+  requireSwarmOptions(options);
+  let after: DeployPlan;
+  let input: EnableInput | undefined;
+  if (kind === "gitea") {
+    requireGiteaTarget(plan, command);
+    after = withGitea(plan, giteaSettings(plan, { ...options, appIntegrationEnabled: false }));
+  } else if (kind === "headscale") {
+    requireHeadscaleTarget(plan, command);
+    const { headscaleVersion: version, ...rest } = options;
+    after = withHeadscale(
+      plan,
+      headscaleSettings(plan, { ...rest, ...(version === undefined ? {} : { version }) }),
+    );
+  } else {
+    requireLastingEnvironment(deps, plan, kind);
+    if (kind === "monitoring") {
+      after = swarmMonitoring(plan, options);
+    } else {
+      if (kind === "grafana-cloud") requireNoBeszelOptions(options);
+      input = await (kind === "beszel" ? beszelInput : grafanaInput)(deps, plan, options);
+      after = input.after;
+    }
+  }
+  requireSwarmStack(after);
+  const wasOn = enabledSwarmAddons(plan).includes(kind);
+  await writePlanIfChanged(deps, after);
+  await input?.keep?.();
+  deps.reporter.success(`${SWARM_ADDON_NAMES[kind]} is on in ${planFile(plan)}.`);
+  deps.reporter.info(
+    `Nothing on the Swarm changed yet: \`opscrew provision${flag}\` shows the plan of the stack ${swarmAddonStackName(kind)} and deploys it once you approve it.`,
+  );
+  if (wasOn && input?.tokenVariable !== undefined) {
+    deps.reporter.info(
+      `A stack that already runs keeps the token it was deployed with. To give it this one, turn it off with \`opscrew addon disable ${kind}${flag}\`, run \`opscrew provision${flag}\`, then turn it on again.`,
+    );
+  }
+  const bindMounts = portainerSwarmBindMountWarning(after);
+  if (bindMounts !== undefined) deps.reporter.warn(bindMounts);
+  return swarmResult(deps, after, command);
+}
+
+/**
+ * `opscrew addon disable` on a Docker Swarm: the add-on leaves the plan, and `opscrew provision`
+ * removes its stack once that is approved, unless another app there still uses it. Its data stays in
+ * the stack's volumes, which only the user deletes.
+ */
+async function disableOnSwarm(
+  deps: PhaseDeps,
+  plan: DeployPlan,
+  kind: AnyAddon,
+  options: AddonDisableOptions,
+  flag: string,
+): Promise<AddonResult> {
+  const command = `opscrew addon disable ${kind}${flag}`;
+  const stack = swarmAddonStackName(kind);
+  const volumes = `docker volume ls --filter label=com.docker.stack.namespace=${stack}`;
+  requireNoMoveInProgress(plan);
+  if (options.keepData === false) {
+    throw new OpsCrewError(
+      "INVALID_INPUT",
+      "OpsCrew never deletes an add-on's data on a Docker Swarm, so `--delete-data` does not apply there. Nothing was changed.",
+      {
+        hint: `Turn it off without \`--delete-data\`, run \`opscrew provision${flag}\`, then delete its volumes on the data node yourself (\`${volumes}\` lists them).`,
+      },
+    );
+  }
+  const name = SWARM_ADDON_NAMES[kind];
+  if (!enabledSwarmAddons(plan).includes(kind)) {
+    deps.reporter.info(`${name} is already off for this app; nothing to do.`);
+    return swarmResult(deps, plan, command);
+  }
+  const agent = kind === "beszel" && plan.observability?.beszel?.mode === "agent";
+  const after =
+    kind === "gitea"
+      ? withGitea(plan, undefined)
+      : kind === "headscale"
+        ? withHeadscale(plan, undefined)
+        : kind === "monitoring"
+          ? withMonitoring(plan, undefined)
+          : withAddon(plan, kind, undefined);
+  await writePlanIfChanged(deps, after);
+  // A token of the user's own account or hub is only a copy here; what OpsCrew made stays, since
+  // the add-on's kept data goes on expecting it.
+  if (kind === "grafana-cloud" || agent) await removeAddonSecrets(deps.paths, kind);
+  deps.reporter.success(`${name} is off in ${planFile(plan)}.`);
+  deps.reporter.info(
+    [
+      `Nothing on the Swarm changed yet: \`opscrew provision${flag}\` shows the removal of the stack ${stack} and does it once you approve it, unless another app there still uses it.`,
+      ...(kind === "grafana-cloud" || agent
+        ? []
+        : [
+            `Its data stays in the stack's volumes on the data node (\`${volumes}\` lists them): turning it on again goes on with it.`,
+          ]),
+    ].join(" "),
+  );
+  return swarmResult(deps, after, command);
+}
+
 /**
  * `opscrew addon enable <beszel|grafana-cloud>`: turns the add-on on for the app's server (a cloud
  * server or the user's own), pinned, under the server's hardening, reading Docker only through
@@ -939,6 +1148,7 @@ export async function addonEnable(
     "Turn it on from the repository of another app, on that app's server.",
   );
   refuseOnCloud(plan, `add ${kind} to an app`, seeOnCloud(plan, flag));
+  if (onSwarm(plan)) return enableOnSwarm(deps, plan, kind, options, flag);
   if (kind === "headscale") {
     const res = await headscaleEnable(deps, plan, {
       ...(options.hostname === undefined ? {} : { hostname: options.hostname }),
@@ -986,15 +1196,7 @@ export async function addonEnable(
       approveCommand: res.approveCommand,
     };
   }
-  if (plan.environment?.previews !== undefined) {
-    throw new OpsCrewError(
-      "PHASE_PRECONDITION",
-      `${deps.paths.environment} is a preview environment: add-ons watch servers that run an app for good, and previews come and go with pull requests. Nothing was changed.`,
-      {
-        hint: `Turn the add-on on for another environment, for example \`opscrew addon enable ${kind}\` for prod.`,
-      },
-    );
-  }
+  requireLastingEnvironment(deps, plan, kind);
   if (kind === "monitoring") {
     const { on, newServer, metricsDays, logsDays, services } = options;
     const change = await monitoringEnable(deps, plan, {
@@ -1018,16 +1220,7 @@ export async function addonEnable(
       );
     }
   }
-  if (kind === "grafana-cloud") {
-    const beszelOnly = ["mode", "access", "hostname", "allowEmails", "hubUrl", "hubKey"] as const;
-    if (beszelOnly.some((key) => options[key] !== undefined)) {
-      throw new OpsCrewError(
-        "INVALID_INPUT",
-        "`--mode`, `--access`, `--hostname`, `--allow-email`, `--hub-url` and `--hub-key` are Beszel's options.",
-        { hint: "Leave them out for Grafana Cloud." },
-      );
-    }
-  }
+  if (kind === "grafana-cloud") requireNoBeszelOptions(options);
   const input =
     kind === "beszel"
       ? await beszelInput(deps, plan, options)
@@ -1080,6 +1273,7 @@ export async function addonDisable(
     `turn ${kind} off for an app, as it never puts it there,`,
     seeOnCloud(plan, flag),
   );
+  if (onSwarm(plan)) return disableOnSwarm(deps, plan, kind, options, flag);
   if (kind === "headscale") {
     const res = await headscaleDisable(deps, plan, {
       ...(options.keepData === undefined ? {} : { keepData: options.keepData }),

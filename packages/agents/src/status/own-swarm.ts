@@ -11,6 +11,7 @@ import { errorText, isUserFacingError, writeFileAtomic } from "@opscrew/core";
 import { appDir, renderSwarmScalerRecipe, swarmOneShots } from "@opscrew/iac-templates";
 import type { DeployPlan } from "@opscrew/plan-schema";
 import { z } from "zod";
+import { swarmAddonStatusLines, swarmAddonsOf, withSwarmServices } from "../addons/swarm";
 import { checkLeftOut } from "../check/settings";
 import type { PhaseDeps } from "../context";
 import {
@@ -320,6 +321,9 @@ export async function ownSwarmStatusReport(
         }).map((line) => deps.redactor.redact(line)),
       ];
     }
+    const addonLines = await swarmAddonStatusLines(deps, plan, async () =>
+      withSwarmServices(swarmAddonsOf(deps, plan), facts.services),
+    );
     return {
       lines: [
         `Services of the stack ${stack} on your Docker Swarm:`,
@@ -327,6 +331,7 @@ export async function ownSwarmStatusReport(
         ...(pin?.unfinished === true ? [`  ${SWARM_UNFINISHED}`] : []),
         `  ${SWARM_SHOWS}`,
         ...autoscaleLines,
+        ...(addonLines.length === 0 ? [] : ["", ...addonLines]),
         "",
         ...deploys.lines,
         ...(noCheck === undefined ? [] : ["", noCheck]),

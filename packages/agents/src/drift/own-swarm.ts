@@ -20,6 +20,7 @@ import {
 } from "../own/swarm";
 import { connectOwnServer } from "../shared/own-server";
 import type { HostDifference } from "./host";
+import { ownSwarmAddonDifferences } from "./swarm-addons";
 import type { DriftOptions, DriftReport } from "./types";
 
 /**
@@ -143,6 +144,16 @@ export async function ownSwarmDrift(
         });
       }
       if (updating.length > 0) notes.push(`Swarm still updates ${listText(updating)}.`);
+    }
+    if (facts.nodeId !== undefined) {
+      const addons = await ownSwarmAddonDifferences(
+        deps,
+        plan,
+        session.remote,
+        facts,
+        facts.nodeId,
+      );
+      differences.push(...addons.map((one) => ({ area: "app" as const, ...one })));
     }
     if ((facts.managers ?? 1) > 1) {
       notes.push(

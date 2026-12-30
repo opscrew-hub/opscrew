@@ -36,6 +36,12 @@ export function swarmPlan(options: PortainerPlanOptions = {}): DeployPlan {
   });
 }
 
+/** The stack whose services or tasks the request `path` asks for, by its label. */
+function stackAsked(path: string): string | undefined {
+  const filters = new URL(`http://portainer${path}`).searchParams.get("filters");
+  return filters === null ? undefined : /namespace=([^"]+)"/.exec(filters)?.[1];
+}
+
 export interface SwarmPortainerOptions extends FakePortainerOptions {
   /** The node Portainer reaches (default {@link NODE_ID}). */
   nodeId?: string;
@@ -65,6 +71,8 @@ export interface SwarmPortainer extends FakePortainer {
   readonly swarmIds: Map<string, string>;
   /** The Swarm stacks whose services someone removed by hand, by name. */
   readonly emptied: Set<string>;
+  /** The Swarm stacks whose service waits for a node that takes it, by name. */
+  readonly waiting: Set<string>;
   /** Mutable map of stack name -> enabled add-on names emitted as `dev.opscrew.addon.<addon>` service labels. */
   readonly serviceAddonLabels: Map<string, string[]>;
 }
@@ -94,6 +102,7 @@ export function swarmPortainer(options: SwarmPortainerOptions): SwarmPortainer {
   const swarmCalls: string[] = [];
   const swarmIds = new Map<string, string>();
   const emptied = new Set<string>();
+  const waiting = new Set<string>();
   const serviceAddonLabels = new Map<string, string[]>(
     Object.entries(options.serviceAddonLabels ?? {}).map(([k, v]) => [k, [...v]]),
   );
@@ -194,7 +203,19 @@ export function swarmPortainer(options: SwarmPortainerOptions): SwarmPortainer {
       return json(204);
     }
     if (authorized && init.method === "GET" && path === `${docker}/services`) {
+      const asked = stackAsked(init.path);
       const running = fake.stacks.filter(({ Name }) => swarmIds.has(Name) && !emptied.has(Name));
+      if (asked !== undefined) {
+        return json(
+          200,
+          running
+            .filter(({ Name }) => Name === asked)
+            .map(({ Name }) => ({
+              ID: sha256Hex(Name).slice(0, 25),
+              Spec: { Name: `${Name}_app`, TaskTemplate: {}, Mode: { Replicated: { Replicas: 1 } } },
+            })),
+        );
+      }
       const knownNames = new Set(running.map((s) => s.Name));
       const extraStacks = [...serviceAddonLabels.keys()].filter((name) => !knownNames.has(name));
       return json(200, [
@@ -228,6 +249,17 @@ export function swarmPortainer(options: SwarmPortainerOptions): SwarmPortainer {
             },
           },
         })),
+      ]);
+    }
+    if (authorized && init.method === "GET" && path === `${docker}/tasks`) {
+      const asked = stackAsked(init.path) ?? "";
+      return json(200, [
+        {
+          ID: sha256Hex(`${asked} task`).slice(0, 25),
+          ServiceID: sha256Hex(asked).slice(0, 25),
+          Spec: {},
+          Status: { State: waiting.has(asked) ? "pending" : "running" },
+        },
       ]);
     }
     const network = path.startsWith(`${docker}/networks/`) ? path.split("/").at(-1) : undefined;
@@ -264,6 +296,7 @@ export function swarmPortainer(options: SwarmPortainerOptions): SwarmPortainer {
     swarmCalls,
     swarmIds,
     emptied,
+    waiting,
     serviceAddonLabels,
   };
 }

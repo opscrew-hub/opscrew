@@ -1238,6 +1238,34 @@ describe("runDesign", () => {
         expect(result.plan.portainer).toEqual(local);
       });
 
+      it("keeps a self-hosted Gitea and Headscale, which only their own commands change", async () => {
+        const gitea = {
+          enabled: true,
+          version: "1.27.3",
+          hostname: "git.example.com",
+          database: "sqlite" as const,
+          adminEmail: "admin@example.com",
+          appIntegration: { enabled: false },
+        };
+        const headscale = {
+          enabled: true,
+          version: "0.29.8",
+          hostname: "hs.example.com",
+          magicDnsSuffix: "tailnet.local",
+        };
+        const deps = await existingPlan("hetzner-single-cx13-fsn1", (plan) => ({
+          ...deployed(plan),
+          gitea,
+          headscale,
+        }));
+        const result = await runDesign(deps, {
+          catalog: euCatalog(),
+          optionId: "hetzner-single-cx13-fsn1",
+        });
+        expect(result.plan.gitea).toMatchObject(gitea);
+        expect(result.plan.headscale).toMatchObject(headscale);
+      });
+
       it("stops without touching plan.yaml when its subdomain no longer fits the new DNS", async () => {
         const deps = await withPortainer();
         const before = await readFile(deps.paths.files.plan, "utf8");
