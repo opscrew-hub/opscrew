@@ -17,7 +17,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { parse } from "yaml";
 import { testContext } from "../__fixtures__/plans";
 import { withServices } from "../catalog/__fixtures__/plans";
-import { portainerTestPlan } from "../portainer-target/__fixtures__/plans";
+import { previewGateTestPlan } from "../portainer-target/__fixtures__/plans";
 import type { PreviewEnvTemplates } from "../previews";
 import { withBuild } from "../workflow/__fixtures__/plans";
 import {
@@ -104,31 +104,6 @@ function stepsPlan(seed: string | null = "echo seeded"): DeployPlan {
       previews: { ...plan.environment?.previews, seed },
     },
   });
-}
-
-function portainerSwarmPreviewPlan(): DeployPlan {
-  const base = portainerTestPlan({ web: { mode: "proxy", port: 8080 }, postgres: true });
-  const parsed = DeployPlanSchema.parse({
-    ...base,
-    app: { ...base.app, name: "shop-preview" },
-    deploy: { ...base.deploy, snapshots: false },
-    target: { ...base.target, swarm: true },
-  });
-  // Past the schema (which already refuses previews on Portainer) to test runtime refusal.
-  return {
-    ...parsed,
-    environment: {
-      name: "preview",
-      deploySource: { from: "main" },
-      runner: "github",
-      previews: {
-        cap: 2,
-        lifetimeDays: 7,
-        domain: PREVIEW_DOMAIN,
-        seed: null,
-      },
-    },
-  } as DeployPlan;
 }
 
 function shAvailable(): boolean {
@@ -291,6 +266,8 @@ case "$1 $2" in
     for _task in "$@"; do
       _name="\${_task#task-}"
       _once="$(cat "$S/services/$_name" 2>/dev/null)"
+      # The first stage has an idle service of the release command's name, which always ends well.
+      case "$_name $(tail -n 1 "$S/sent.log")" in *"_release before.yaml "*) FAKE_ENDS="" ;; esac
       case ",\${FAKE_ENDS:-}," in
         *",\${_name##*_},"*) echo "shutdown|failed|{"$_name"}" ;;
         *) if [ -n "$_once" ]; then echo "shutdown|complete|{"$_name"}"; else echo "running|running|{"$_name"}"; fi ;;
@@ -591,7 +568,7 @@ describe("Own Swarm pull-request previews renderer (T11312, FR-11314)", () => {
   });
 
   it("refuses Portainer Swarm previews with why and what to use instead", () => {
-    const plan = portainerSwarmPreviewPlan();
+    const plan = previewGateTestPlan();
     const refusal = portainerSwarmPreviewsRefusal(plan);
     expect(refusal).toBeDefined();
     expect(refusal?.problem).toContain("Portainer Swarm");
@@ -608,7 +585,7 @@ describe("Own Swarm pull-request previews renderer (T11312, FR-11314)", () => {
         memoryCapMb: 512,
         env: { app: "", services: {} },
       }),
-    ).toThrow(/Portainer Swarm/);
+    ).toThrow(/no previews on a Docker Swarm of the user's own/);
     expect(() => renderSwarmPreviewWorkflow(plan, testContext())).toThrow(/Portainer Swarm/);
   });
 
@@ -688,7 +665,11 @@ describe("Own Swarm pull-request previews renderer (T11312, FR-11314)", () => {
       clusterId: CLUSTER,
       dataNodeId: NODE,
       memoryCapMb: 2048,
-      env: { app: "", services: {}, stack: "OPSCREW_SVC_CACHE_PASSWORD=@SECRET:c:hex32@\n" },
+      env: {
+        app: "REDIS_URL=redis://:@SECRET:c:hex32@@cache:6379\n",
+        services: {},
+        stack: "OPSCREW_SVC_CACHE_PASSWORD=@SECRET:c:hex32@\n",
+      },
     });
     const doc = parse(rendered.recipeFiles["template/swarm-stack.yaml"] ?? "") as {
       services: Record<
@@ -715,7 +696,11 @@ describe.skipIf(!SH_WORKS)("opscrew-swarm-preview forced-command helper (real sh
         `^opscrew-swarm-preview: running pr-42-[a-z0-9]{10}\\.${PREVIEW_DOMAIN.replaceAll(".", "\\.")}\\n$`,
       ),
     );
-    expect(h.readState("deployed.log").trim()).toBe("opscrew-shop-preview-pr-42");
+    // Its database first, then all of it, and nothing under another name.
+    expect(h.sent().map((line) => line.split(" ")[0])).toEqual(["before.yaml", "swarm-stack.yaml"]);
+    expect(new Set(h.readState("deployed.log").trim().split("\n"))).toEqual(
+      new Set(["opscrew-shop-preview-pr-42"]),
+    );
 
     // Rendered stack substitutes @IMAGE@, @N@, @R@ and keeps replicas: 1 and dataNodeId pin.
     const deployedStack = readFileSync(

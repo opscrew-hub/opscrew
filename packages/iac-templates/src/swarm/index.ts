@@ -39,6 +39,23 @@ export {
 } from "./one-shot";
 export { isOwnSwarmPlan, onSwarm, ownSwarmImageTag, swarmOverlayEncrypted } from "./own";
 export {
+  hasPreviewGate,
+  PREVIEW_GATE_LABEL,
+  PREVIEW_GATE_MANAGED_MARKER,
+  PREVIEW_GATE_RUNNER_SERVICE,
+  PREVIEW_GATE_SUBDOMAIN,
+  PREVIEW_GATE_VARIABLES,
+  type PreviewGateOptions,
+  type PreviewGatePlan,
+  previewGateDisclosure,
+  previewGateHostname,
+  previewGateStackName,
+  previewGateUrl,
+  previewGateValues,
+  type RenderedPreviewGate,
+  renderPreviewGate,
+} from "./preview-gate";
+export {
   formatSwarmPreviewManifest,
   PORTAINER_SWARM_PREVIEWS_REFUSAL,
   portainerSwarmPreviewsRefusal,
@@ -51,6 +68,7 @@ export {
   SWARM_PREVIEW_HELPER_PATH,
   SWARM_PREVIEW_LABEL,
   SWARM_PREVIEW_MANIFEST_DIR,
+  type SwarmPreviewRecipe,
   type SwarmPreviewRecipeOptions,
   swarmPreviewAppEnv,
   swarmPreviewEdgeNetwork,

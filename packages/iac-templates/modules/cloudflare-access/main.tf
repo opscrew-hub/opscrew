@@ -14,6 +14,7 @@ locals {
   app         = length(var.app_hostnames) > 0
   app_health  = local.app && var.app_health_path != null && var.app_health_path != "" && var.app_health_path != "/"
   app_version = local.app && var.app_version_path != null && var.app_version_path != "" && var.app_version_path != "/"
+  app_bypass  = local.app && var.app_bypass_hostname != null
 }
 
 resource "cloudflare_zero_trust_access_service_token" "ssh" {
@@ -162,6 +163,29 @@ resource "cloudflare_zero_trust_access_application" "app_version" {
   session_duration     = "24h"
   policies = [
     { id = cloudflare_zero_trust_access_policy.app_version[0].id, precedence = 1 },
+  ]
+}
+
+# A whole hostname that a wildcard of app_hostnames would cover: the more specific one wins.
+resource "cloudflare_zero_trust_access_policy" "app_bypass" {
+  count      = local.app_bypass ? 1 : 0
+  account_id = var.account_id
+  name       = "OpsCrew app bypass (${var.app_name})"
+  decision   = "bypass"
+  include    = [{ everyone = {} }]
+}
+
+resource "cloudflare_zero_trust_access_application" "app_bypass" {
+  count                = local.app_bypass && var.applications ? 1 : 0
+  account_id           = var.account_id
+  name                 = "OpsCrew app bypass (${var.app_name})"
+  type                 = "self_hosted"
+  domain               = var.app_bypass_hostname
+  destinations         = [{ type = "public", uri = var.app_bypass_hostname }]
+  app_launcher_visible = false
+  session_duration     = "24h"
+  policies = [
+    { id = cloudflare_zero_trust_access_policy.app_bypass[0].id, precedence = 1 },
   ]
 }
 

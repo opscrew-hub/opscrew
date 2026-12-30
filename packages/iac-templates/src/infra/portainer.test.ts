@@ -7,7 +7,7 @@ import { checkDialect, detectEngines } from "@opscrew/iac-engine";
 import { describe, expect, it, type TestContext } from "vitest";
 import { testTarget } from "../__fixtures__/layouts";
 import { testCloudflare, testCloudflareAccount, testContext } from "../__fixtures__/plans";
-import { portainerTestPlan } from "../portainer-target/__fixtures__/plans";
+import { portainerTestPlan, previewGateTestPlan } from "../portainer-target/__fixtures__/plans";
 import type { RenderContext, RenderedFile } from "../types";
 import {
   moveLayout,
@@ -338,6 +338,84 @@ describe("renderInfra for a Portainer target, web mode caddy with the records Op
   });
 });
 
+describe("renderInfra for a preview environment on a Docker Swarm in Portainer", () => {
+  const files = renderInfra(previewGateTestPlan(), accountCtx());
+  const main = file(files, "preview/main.tf");
+  const pin = testCloudflareAccount();
+
+  it("serves the gate and the previews through one tunnel to Caddy, and nothing else", () => {
+    expect(main).toContain(
+      [
+        "  routes = [",
+        '    { hostname = "gate.${var.preview_domain}", service = "http://caddy:80" },',
+        '    { hostname = "*.${var.preview_domain}", service = "http://caddy:80" },',
+        "  ]",
+      ].join("\n"),
+    );
+    expect(main).not.toContain('module "dns"');
+    expect(main).not.toContain('module "access"');
+    expect(main).not.toContain("var.domain");
+    expect(JSON.parse(file(files, "terraform.tfvars.json"))).toEqual({
+      app_name: "shop-preview",
+      preview_domain: "preview.example.com",
+      cloudflare_zone_id: pin.zoneId,
+      cloudflare_account_id: pin.accountId,
+    });
+    expectNoAddress(files);
+  });
+
+  it("goes to Caddy whatever the app's own edge is", () => {
+    const nginx = previewGateTestPlan({ target: { edge: "nginx" } });
+    expect(file(renderInfra(nginx, accountCtx()), "preview/main.tf")).not.toContain("nginx");
+  });
+
+  it("orders the certificate of previews below the app's zone, and none in a zone of their own", () => {
+    expect(main).toContain('hosts                 = ["example.com", "*.${var.preview_domain}"]');
+    const own = previewGateTestPlan({ previews: { domain: "example.com" } });
+    expect(file(renderInfra(own, accountCtx()), "preview/main.tf")).not.toContain(
+      "cloudflare_certificate_pack",
+    );
+  });
+
+  it("outputs the tunnel's token and no address of an app", () => {
+    const outputs = file(files, "outputs.tf");
+    expect(outputs).toContain(
+      'output "tunnel_token" {\n  value     = module.tunnel.token\n  sensitive = true\n}',
+    );
+    expect(outputs).not.toContain('output "url"');
+  });
+
+  it("puts Access in front of the previews and not of the gate, which GitHub couldn't pass", () => {
+    const access = previewGateTestPlan({
+      plan: { security: { cloudflareAccess: { allowedEmails: ["dev@example.com"] } } },
+    });
+    const protectedFiles = renderInfra(
+      access,
+      testContext({
+        cloudflare: { ...testCloudflareAccount(), oneTimePinIdentityProviderId: "pin-id" },
+      }),
+    );
+    const text = file(protectedFiles, "preview/main.tf");
+    expect(text).toContain(
+      '{ hostname = "gate.${var.preview_domain}", service = "http://caddy:80" },',
+    );
+    expect(text).toContain(
+      '{ hostname = "*.${var.preview_domain}", service = "http://caddy:80", protected = true },',
+    );
+    expect(text).toMatch(/app_hostnames\s+= \["\*\.\$\{var\.preview_domain\}"\]/);
+    expect(text).toMatch(/app_bypass_hostname\s+= "gate\.\$\{var\.preview_domain\}"/);
+    expect(text).not.toContain("app_version_path");
+    expect(text).not.toContain("app_health_path");
+    const module = file(protectedFiles, "modules/cloudflare-access/main.tf");
+    expect(module).toContain("domain               = var.app_bypass_hostname");
+    expect(checkDialect(protectedFiles)).toEqual([]);
+  });
+
+  it("is dialect-neutral", () => {
+    expect(checkDialect(files)).toEqual([]);
+  });
+});
+
 describe("renderInfra for a Portainer target refuses", () => {
   it("a move layout with a Portainer side served through a Cloudflare Tunnel", () => {
     const refusal = expect.objectContaining({
@@ -395,8 +473,16 @@ const validated = {
     portainerTestPlan({ web: { mode: "caddy", records: true }, www: true, proxied: false }),
   "caddy with records + cloudflare": () =>
     portainerTestPlan({ web: { mode: "caddy", records: true }, redeploy: "cloudflare" }),
+  "previews through the gate": () => previewGateTestPlan(),
+  "previews through the gate, behind Access": () =>
+    previewGateTestPlan({
+      plan: { security: { cloudflareAccess: { allowedEmails: ["dev@example.com"] } } },
+    }),
 };
-const validatedContext = () => testContext({ cloudflare: testCloudflareAccount() });
+const validatedContext = () =>
+  testContext({
+    cloudflare: { ...testCloudflareAccount(), oneTimePinIdentityProviderId: "pin-id" },
+  });
 
 async function write(root: string, files: readonly RenderedFile[]): Promise<string> {
   for (const f of files) {
@@ -404,7 +490,9 @@ async function write(root: string, files: readonly RenderedFile[]): Promise<stri
     await mkdir(dirname(target), { recursive: true });
     await writeFile(target, f.content);
   }
-  return join(root, "opscrew/infra/prod");
+  const main = files.find(({ path }) => /^opscrew\/infra\/[^/]+\/main\.tf$/.test(path));
+  if (main === undefined) throw new Error("no root");
+  return join(root, dirname(main.path));
 }
 
 describe.skipIf(!runIt)("the Portainer roots validate and plan (integration)", () => {

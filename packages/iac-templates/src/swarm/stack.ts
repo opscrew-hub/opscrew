@@ -392,12 +392,15 @@ function unsupported(
   ctx: Pick<RuntimeContext, "originTls">,
   web: PortainerWeb | { mode: "none" },
   image: string | undefined,
+  preview: boolean,
 ): SwarmRefusal[] {
   const file = planFilePath(plan);
   const found: SwarmRefusal[] = [];
   if (
     plan.app.releaseCommand !== undefined &&
     !isOwnSwarmPlan(plan) &&
+    // What starts a preview waits for its release command on the Swarm itself.
+    !preview &&
     (web.mode === "none" || plan.dns.domain === undefined)
   ) {
     found.push({
@@ -477,9 +480,15 @@ function unsupported(
 export function requireSwarmStackSupport(
   plan: DeployPlan,
   ctx: Pick<RuntimeContext, "originTls">,
-  options: Pick<SwarmStackOptions, "image" | "web"> = {},
+  options: Pick<SwarmStackOptions, "image" | "web" | "preview"> = {},
 ): void {
-  const refused = unsupported(plan, ctx, resolveSwarmWeb(plan, options.web), options.image);
+  const refused = unsupported(
+    plan,
+    ctx,
+    resolveSwarmWeb(plan, options.web),
+    options.image,
+    options.preview !== undefined || plan.environment?.previews !== undefined,
+  );
   if (refused.length === 0) return;
   throw new OpsCrewError(
     "PHASE_PRECONDITION",
@@ -1042,6 +1051,7 @@ export function renderSwarmStack(
   requireSwarmStackSupport(plan, ctx, {
     web,
     ...(options.image === undefined ? {} : { image: options.image }),
+    ...(options.preview === undefined ? {} : { preview: options.preview }),
   });
 
   const singleWeb = plan.app.single === true;

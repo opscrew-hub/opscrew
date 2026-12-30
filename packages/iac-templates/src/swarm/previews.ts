@@ -120,6 +120,12 @@ export function swarmPreviewEdgeStackName(app: string): string {
   return `opscrew-${app}-preview-edge`;
 }
 
+/** Whether visitors reach the previews through a Cloudflare Tunnel, which ends TLS. */
+function previewsThroughTunnel({ target }: Pick<DeployPlan, "target">): boolean {
+  if (target.provider === "portainer") return target.web.mode === "tunnel";
+  return target.provider === "own" && target.access === "tunnel";
+}
+
 /** Valid POSIX SSH username (`deploy`, `ubuntu`, `root`, etc.). */
 const SSH_USER_RE = /^[a-z_][a-z0-9_-]{0,31}$/;
 
@@ -171,7 +177,7 @@ export function renderSwarmPreviewEdgeStack(
   }
   const stackName = swarmPreviewEdgeStackName(plan.app.name);
   const edgeNetwork = swarmPreviewEdgeNetwork(plan.app.name);
-  const tunnelMode = plan.target.provider === "own" && plan.target.access === "tunnel";
+  const tunnelMode = previewsThroughTunnel(plan);
   const sitesDir = options.sitesDir ?? `/srv/apps/${plan.app.name}/previews/sites`;
   const originTlsDir = options.originTlsDir ?? `/srv/apps/${plan.app.name}/previews/edge/tls`;
 
@@ -298,6 +304,13 @@ export function swarmPreviewKeyLine(publicKey: string, repository: string, app: 
   return `restrict,command="${SWARM_PREVIEW_HELPER_PATH} ${app}" ${trimmedKey} opscrew-swarm-preview:${repository}:${app}`;
 }
 
+/** Stops for a plan whose previews don't run on the user's own Swarm. */
+function requireOwnSwarm(plan: DeployPlan): void {
+  if (!isOwnSwarmPlan(plan)) {
+    throw wrongTarget(`${planFilePath(plan)} has no previews on a Docker Swarm of the user's own.`);
+  }
+}
+
 /** Canonical plain-English refusal for pull-request previews on Portainer Swarm (FR-11314). */
 export const PORTAINER_SWARM_PREVIEWS_REFUSAL: SwarmRefusal = {
   problem:
@@ -316,7 +329,7 @@ export function portainerSwarmPreviewsRefusal(plan: DeployPlan): SwarmRefusal | 
   return PORTAINER_SWARM_PREVIEWS_REFUSAL;
 }
 
-/** Options to render an Own Swarm pull-request preview recipe. */
+/** What a Swarm's preview recipe needs besides the plan. */
 export interface SwarmPreviewRecipeOptions {
   /** GitHub repository `<owner>/<repo>`. */
   repository: string;
@@ -339,14 +352,14 @@ export interface SwarmPreviewRecipeOptions {
   /** Optional TLS mode for the preview edge Caddy site (`origin-ca` or `acme`). */
   tlsMode?: "origin-ca" | "acme";
   /**
-   * The server's login GitHub's key asks as, default `deploy`: the hourly cleanup runs as the same
-   * one, so that neither leaves files the other can't change.
+   * An own Swarm's login GitHub's key asks as, default `deploy`: the hourly cleanup runs as the
+   * same one, so that neither leaves files the other can't change.
    */
   sshUser?: string;
 }
 
-/** Rendered Own Swarm preview recipe artifacts ready for repository commit and host-plan install. */
-export interface RenderedSwarmPreviewRecipe {
+/** A preview recipe as the server or the gate gets it: {@link renderSwarmPreviewHelperScript} runs it. */
+export interface SwarmPreviewRecipe {
   /** Repo-relative recipe files (`opscrew/environments/<env>/previews/...`). */
   repoFiles: RenderedFile[];
   /** Relative path -> content map under `/srv/apps/<app>/previews/` (covered by `manifest`). */
@@ -357,6 +370,10 @@ export interface RenderedSwarmPreviewRecipe {
   manifestSha256: string;
   /** The most memory (MB) one preview's services may have together (`MEMORY_CAP_MB`). */
   memoryCapMb: number;
+}
+
+/** Rendered Own Swarm preview recipe artifacts ready for repository commit and host-plan install. */
+export interface RenderedSwarmPreviewRecipe extends SwarmPreviewRecipe {
   /** Root-owned forced-command helper installed at `/usr/local/libexec/opscrew-swarm-preview`. */
   helperScript: string;
   /** Systemd oneshot service unit for hourly idle-preview cleanup (`gc`). */
@@ -562,7 +579,7 @@ function renderSwarmPreviewStackTemplate(
   }));
 
   const port = appWeb?.port ?? 3000;
-  const tunnelMode = plan.target.provider === "own" && plan.target.access === "tunnel";
+  const tunnelMode = previewsThroughTunnel(plan);
   const siteAddress = tunnelMode
     ? `http://pr-@N@-@R@.${previews.domain}`
     : `pr-@N@-@R@.${previews.domain}`;
@@ -1459,34 +1476,25 @@ finish running "$HOST" 0
 }
 
 /**
- * Renders the complete Own Swarm pull-request preview recipe (FR-11314, ADR 0026 & ADR 0045):
+ * The preview recipe of `plan` (FR-11314, ADR 0026) for the server whose edge is the stack
+ * `edgeStack`:
  * - `settings.env` (app, strict `opscrew-<app>-pr-` stack prefix, cap, lifetime, memory cap,
  *   image name, domain, cluster ID, dataNodeId)
  * - `template/swarm-stack.yaml` (isolated Swarm stack, `replicas: 1`, `dataNodeId`-pinned stateful
- *   services, isolated `edge`/`internal` networks + external preview edge network on `app`)
+ *   services, isolated `edge`/`internal` networks + external preview edge network on `app`) and the
+ *   stages around it
  * - `template/configs/*`, `template/site.caddy`, `template/env/*` (no plaintext secrets)
  * - SHA-256 manifest covering every recipe file for `/etc/opscrew/swarm-previews/<app>.sha256`
- * - Root-owned `/usr/local/libexec/opscrew-swarm-preview` forced-command helper
- * - Hourly systemd GC service & timer units
  */
-export function renderSwarmPreviewRecipe(
+export function swarmPreviewRecipe(
   plan: DeployPlan,
   options: SwarmPreviewRecipeOptions,
-): RenderedSwarmPreviewRecipe {
+  edgeStack: string,
+): SwarmPreviewRecipe {
   const previews = plan.environment?.previews;
   if (previews === undefined) {
     throw wrongTarget(
       `The environment of ${planFilePath(plan)} has no previews (environment.previews), so it has no Swarm preview recipe.`,
-    );
-  }
-  const portainerRefusal = portainerSwarmPreviewsRefusal(plan);
-  if (portainerRefusal !== undefined) {
-    throw new OpsCrewError(
-      "PHASE_PRECONDITION",
-      `Cannot render Swarm preview recipe: ${portainerRefusal.problem}.`,
-      {
-        hint: portainerRefusal.fix,
-      },
     );
   }
   if (!SWARM_PREVIEW_APP_RE.test(plan.app.name)) {
@@ -1506,7 +1514,6 @@ export function renderSwarmPreviewRecipe(
   if (!/^[A-Za-z0-9._-]{1,128}$/.test(options.clusterId)) {
     throw wrongTarget(`"${options.clusterId}" is not a valid Docker Swarm cluster ID.`);
   }
-  const sshUser = checkSshUser(options.sshUser);
   const envFiles: Record<string, string> = {
     "app.env": swarmPreviewAppEnv(options.env.app),
     ...(options.env.stack === undefined ? {} : { "stack.env": options.env.stack }),
@@ -1520,7 +1527,7 @@ export function renderSwarmPreviewRecipe(
 
   const stackPrefix = swarmPreviewStackPrefix(plan.app.name);
   const settings = [
-    `# Approved Own Swarm PR preview bounds for ${options.repository}, from ${planFilePath(plan)}.`,
+    `# Approved Swarm PR preview bounds for ${options.repository}, from ${planFilePath(plan)}.`,
     "# Verified by SHA-256 manifest on every invocation of /usr/local/libexec/opscrew-swarm-preview.",
     `APP=${plan.app.name}`,
     `STACK_PREFIX=${stackPrefix}`,
@@ -1532,7 +1539,7 @@ export function renderSwarmPreviewRecipe(
     `BASE=${previews.domain}`,
     `CLUSTER_ID=${options.clusterId}`,
     `DATA_NODE_ID=${options.dataNodeId}`,
-    `EDGE_STACK=${swarmPreviewEdgeStackName(plan.app.name)}`,
+    `EDGE_STACK=${edgeStack}`,
     `EDGE_NETWORK=${swarmPreviewEdgeNetwork(plan.app.name)}`,
     "",
   ].join("\n");
@@ -1552,7 +1559,39 @@ export function renderSwarmPreviewRecipe(
 
   const manifest = formatSwarmPreviewManifest(recipeFiles);
   const manifestSha256 = sha256Hex(manifest);
-  const helperScript = renderSwarmPreviewHelperScript();
+
+  const dir = previewRecipeDir(plan);
+  const repoFiles: RenderedFile[] = [
+    ...Object.keys(recipeFiles)
+      .sort()
+      .map((rel) => ({
+        path: `${dir}/${rel}`,
+        content: recipeFiles[rel] as string,
+        kind: "runtime" as const,
+      })),
+    {
+      path: `${dir}/recipe.sha256`,
+      content: manifest,
+      kind: "runtime" as const,
+    },
+  ];
+
+  return { repoFiles, recipeFiles, manifest, manifestSha256, memoryCapMb };
+}
+
+/**
+ * Renders the complete Own Swarm pull-request preview recipe ({@link swarmPreviewRecipe}, ADR 0045)
+ * with what the server needs around it: the root-owned
+ * `/usr/local/libexec/opscrew-swarm-preview` forced-command helper, the hourly systemd GC service &
+ * timer units and the preview edge stack.
+ */
+export function renderSwarmPreviewRecipe(
+  plan: DeployPlan,
+  options: SwarmPreviewRecipeOptions,
+): RenderedSwarmPreviewRecipe {
+  requireOwnSwarm(plan);
+  const sshUser = checkSshUser(options.sshUser);
+  const recipe = swarmPreviewRecipe(plan, options, swarmPreviewEdgeStackName(plan.app.name));
   const edgeStack = renderSwarmPreviewEdgeStack(plan, {
     dataNodeId: options.dataNodeId,
     ...(options.tlsMode === undefined ? {} : { tlsMode: options.tlsMode }),
@@ -1587,29 +1626,9 @@ export function renderSwarmPreviewRecipe(
     "",
   ].join("\n");
 
-  const dir = previewRecipeDir(plan);
-  const repoFiles: RenderedFile[] = [
-    ...Object.keys(recipeFiles)
-      .sort()
-      .map((rel) => ({
-        path: `${dir}/${rel}`,
-        content: recipeFiles[rel] as string,
-        kind: "runtime" as const,
-      })),
-    {
-      path: `${dir}/recipe.sha256`,
-      content: manifest,
-      kind: "runtime" as const,
-    },
-  ];
-
   return {
-    repoFiles,
-    recipeFiles,
-    manifest,
-    manifestSha256,
-    memoryCapMb,
-    helperScript,
+    ...recipe,
+    helperScript: renderSwarmPreviewHelperScript(),
     gcServiceName,
     gcServiceUnit,
     gcTimerName,
