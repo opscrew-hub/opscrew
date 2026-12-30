@@ -965,11 +965,16 @@ export function fakePortainer(options: FakePortainerOptions = {}) {
     return reply(204);
   });
   route("GET", /^\/api\/stacks$/, ({ user, query }) => {
-    const filters = JSON.parse(query.get("filters") ?? "{}") as { EndpointID?: number };
+    // As Portainer: a filter by environment lists no Swarm's stacks, which go by the Swarm's id.
+    const { EndpointID = 0, SwarmID = "" } = JSON.parse(query.get("filters") ?? "{}") as {
+      EndpointID?: number;
+      SwarmID?: string;
+    };
     const visible = state.stacks.filter(
       (stack) =>
         mayUseStack(user, stack) &&
-        (filters.EndpointID === undefined || stack.EndpointId === filters.EndpointID),
+        ((EndpointID === 0 && SwarmID === "") ||
+          (stack.Type === 1 ? stack.swarmId === SwarmID : stack.EndpointId === EndpointID)),
     );
     for (const stack of visible) progress(stack);
     return reply(200, visible.map(stackJson));

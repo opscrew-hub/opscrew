@@ -796,6 +796,7 @@ describe.skipIf(SKIP !== undefined)("Portainer's stacks on a Docker Swarm", () =
         STACK,
       );
       await running("v1", first);
+      expect((await admin.listStacks(environmentId)).map(({ name }) => name)).toContain(STACK);
       push(compose("v2"));
       await deploy();
       await running("v2", first);

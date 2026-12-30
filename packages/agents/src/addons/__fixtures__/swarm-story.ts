@@ -4,7 +4,7 @@
  * `opscrew addon enable` and `opscrew provision` leave there. Tests only.
  */
 import { type DeployPlan, DeployPlanSchema, writeArtifact } from "@opscrew/plan-schema";
-import { expect, it } from "vitest";
+import { beforeEach, expect, it } from "vitest";
 import { MINUTES } from "../../provision/__fixtures__/swarm-nodes";
 import type { TestPhaseDeps } from "../../testing";
 import { addonDisable } from "../index";
@@ -31,6 +31,9 @@ const STACKS = [
 /** Adds the story's chapters, which build on each other, to the suite around it. */
 export function addonStory(story: () => SwarmStory): void {
   let vpn: Awaited<ReturnType<SwarmWorld["joinVpn"]>>;
+  let deployed = false;
+  // Without the stacks, every later chapter would only wait for its time to run out.
+  beforeEach((context) => context.skip(!deployed && !context.task.name.startsWith("deploys every")));
 
   it("deploys every add-on's stack whole, from a plan the schema takes", {
     timeout: 40 * MINUTES,
@@ -43,6 +46,7 @@ export function addonStory(story: () => SwarmStory): void {
     await deployApp("v0");
     expect(world.left().stacks).toEqual(STACKS);
     for (const stack of STACKS) await world.allUp(stack);
+    deployed = true;
   });
 
   it("shows Beszel's hub both nodes with their figures", { timeout: 20 * MINUTES }, () =>

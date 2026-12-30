@@ -1182,13 +1182,10 @@ export function portainerClient(
       return result === "absent" ? "absent" : "removed";
     },
     async listStacks(environmentId) {
-      const filters = encodeURIComponent(JSON.stringify({ EndpointID: id(environmentId) }));
-      const list = await get(
-        `/api/stacks?filters=${filters}`,
-        z.array(z.unknown()),
-        "list its stacks",
-        STACK_ACCESS,
-      );
+      id(environmentId);
+      // Without Portainer's filter: by its environment it leaves a Swarm's stacks out, which it
+      // lists by the Swarm's id only. The environment is compared below instead.
+      const list = await get("/api/stacks", z.array(z.unknown()), "list its stacks", STACK_ACCESS);
       const out: StackDetails[] = [];
       for (const item of list) {
         // Only the shape of stacks OpsCrew may touch matters; others are skipped, never failed on.

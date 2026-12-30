@@ -99,7 +99,7 @@ export async function swarmWorld(input: SwarmWorldInput) {
       site(
         "grafana",
         "log",
-        `basic_auth {\nmetrics-user ${hash}\nlogs-user ${hash}\n}`,
+        `basic_auth {\n1000001 ${hash}\n1000002 ${hash}\n}`,
         "respond 204",
       ),
       "",
@@ -224,9 +224,9 @@ export async function swarmWorld(input: SwarmWorldInput) {
         ...(kind === "grafana-cloud"
           ? {
               metricsUrl: `${GRAFANA_URL}/api/prom/push`,
-              metricsUser: "metrics-user",
+              metricsUser: "1000001",
               logsUrl: `${GRAFANA_URL}/loki/api/v1/push`,
-              logsUser: "logs-user",
+              logsUser: "1000002",
             }
           : {}),
         ...(kind === "gitea"
