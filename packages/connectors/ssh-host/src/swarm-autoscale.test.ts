@@ -93,6 +93,10 @@ describe("Own Swarm autoscaler host-plan adapter (T11322)", () => {
     expect(files.helperScript).toContain("ACTUAL_GATE=");
     expect(files.helperScript).toContain("10-recipe.conf");
     expect(files.helperScript).not.toContain("/bin/true");
+    // It scales nothing while a snapshot or a restore has the services at 0 on purpose.
+    const held = files.helperScript.indexOf('if [ -e "/srv/apps/$APP/.snapshots/.held" ]; then');
+    expect(held).toBeGreaterThan(files.helperScript.indexOf("flock -n 9 || exit 1"));
+    expect(held).toBeLessThan(files.helperScript.indexOf("docker run --rm --read-only"));
     expect(files.gateScript.length).toBeGreaterThan(100);
 
     const { remote, commands } = fakeRemote(() => ({ exitCode: 0, stdout: "" }));
