@@ -2,7 +2,7 @@ import { type DeployPlan, DeployPlanSchema } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
 import { ownPlan, testPlan } from "../testing";
 import { previewTestPlan } from "../testing/previews";
-import { snapshotDesignLines, withDesignedSnapshots } from "./snapshots";
+import { droppedOffsiteLine, snapshotDesignLines, withDesignedSnapshots } from "./snapshots";
 
 const important = { dataCriticality: "important" as const };
 const SCHEDULE = { every: "weekly", keep: 4 };
@@ -208,5 +208,15 @@ describe("snapshotDesignLines: the services stopped for the snapshot before each
       expect(said).not.toContain("offsite on");
       expect(said).toContain("/srv/apps/shop/.snapshots off the Swarm's data node yourself");
     }
+    // The copy an app had before it moved to a Swarm goes with a word, and nothing else of it.
+    expect(droppedOffsiteLine(plan, before)).toMatch(
+      /^Took snapshots\.offsite out of opscrew\/plan\.yaml: .*\(before: the folder .* on b\.example\.com/,
+    );
+    expect(droppedOffsiteLine(plan, undefined)).toBeUndefined();
+    expect(droppedOffsiteLine(own, before)).toBeUndefined();
+    const both = { ...before, snapshots: { ...before.snapshots, schedule: { every: "daily" } } };
+    expect(withDesignedSnapshots(plan, both, important).snapshots).toEqual({
+      schedule: { every: "daily" },
+    });
   });
 });

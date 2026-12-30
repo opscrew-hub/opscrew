@@ -195,7 +195,8 @@ export function keptEdits(
           );
           continue;
         }
-        const more = kind === "files" && !hosting ? shared.storage?.files : undefined;
+        // The design's own choice of how a snapshot copies it stays; the plan's follows below.
+        const more = kind === "files" && !hosting ? fresh.storage?.files : undefined;
         storage = { ...storage, [kind]: { ...more, dir: beforeDir } };
         if (kind === "sqlite" && deploy.strategy !== "recreate") {
           deploy = { ...deploy, strategy: "recreate", reason: SQLITE_RECREATE_NOTE };

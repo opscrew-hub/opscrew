@@ -44,7 +44,7 @@ export function appStopsText(plan: DeployPlan, volumes: readonly string[], when:
   );
   // A service Swarm scaled to 0 stays there after a restart, until the next snapshot finds it.
   const again = onSwarm(plan)
-    ? "also when the copy fails; if the server restarts during the copy, the next snapshot starts them"
+    ? "also when the copy fails; if the connection is lost or the server restarts during the copy, the next snapshot starts them"
     : "also when the copy fails or the server restarts";
   return `${upperFirst(who)} stop${who === "the app" ? "s" : ""} ${when} while OpsCrew copies ${listText(volumes)}${asked ? ' (snapshot: "stopped")' : ""}, so the app isn't reachable meanwhile: up to ${STOP_SECONDS} seconds for each to stop, then as long as copying the files takes. Then they start again, ${again}.`;
 }
@@ -73,8 +73,23 @@ export function snapshotFields(folders: readonly SnapshotFolder[]): string {
   return listText([...new Set(folders.flatMap(({ field }) => field ?? []))]);
 }
 
-/** The folders no snapshot holds, by name; undefined without one. */
+/** True on a Swarm in the user's Portainer, whose snapshots hold databases and no folder. */
+function copiesNoFolder(plan: DeployPlan): boolean {
+  return onSwarm(plan) && plan.target.provider === "portainer";
+}
+
+/** The folders no snapshot holds, by name, and why; undefined without one. */
 export function notCopiedText(plan: DeployPlan): string | undefined {
+  const asked = askedOutText(plan);
+  const others = copiesNoFolder(plan) ? snapshotFolders(plan, "live") : [];
+  if (others.length === 0) return asked;
+  const names = listText(others.map(({ name }) => name));
+  const portainer = `Not in any snapshot${asked === undefined ? "" : " either"}: ${names}. On a Docker Swarm in Portainer, OpsCrew's scheduled snapshots copy databases and no folder of the app, so back ${others.length === 1 ? "it" : "them"} up yourself.`;
+  return asked === undefined ? portainer : `${asked} ${portainer}`;
+}
+
+/** The folders the plan keeps out of every snapshot; undefined without one. */
+function askedOutText(plan: DeployPlan): string | undefined {
   const folders = snapshotFolders(plan, "none");
   const names = folders.map(({ name }) => name);
   if (names.length === 0) return undefined;
@@ -90,6 +105,7 @@ export interface LiveDatabase {
 
 /** The {@link LiveDatabase}s of `plan`, each folder once. */
 export function liveDatabases(plan: DeployPlan): LiveDatabase[] {
+  if (copiesNoFolder(plan)) return [];
   const live = new Set(storageVolumesCopied(plan, "live").map((volume) => volume.name));
   const found: LiveDatabase[] = [];
   for (const companion of companionsOf(plan)) {

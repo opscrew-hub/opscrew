@@ -1407,7 +1407,7 @@ export function designComponents(input: {
     ...(filtered.storage === undefined ? {} : { storage: filtered.storage }),
   };
 
-  lines.push(...componentLines(components, facts));
+  lines.push(...componentLines(components, facts, portainer));
   lines.push(...filtered.lines);
   lines.push(...externalLines(facts, externalServices, settingProblem));
   const bucketLine =
@@ -1442,7 +1442,11 @@ export function designComponents(input: {
 }
 
 /** The components, one plain sentence each, with each licence that is not permissive (FR-1327). */
-function componentLines(components: Components, facts: ProjectFacts): string[] {
+function componentLines(
+  components: Components,
+  facts: ProjectFacts,
+  portainer: boolean,
+): string[] {
   const lines: string[] = [];
   for (const service of components.services) {
     const spec = serviceSpec(service.kind);
@@ -1502,8 +1506,10 @@ function componentLines(components: Components, facts: ProjectFacts): string[] {
   const files = components.storage?.files;
   if (files !== undefined) {
     const dirLabel = files.dir.startsWith("/") ? files.dir : `${files.dir}/`;
+    // A Portainer may run a Swarm, where no snapshot copies a folder; design's snapshot lines say so.
+    const copied = files.snapshot !== "none" && !portainer;
     lines.push(
-      `The app keeps the files it writes in ${dirLabel} on a persistent volume: every deploy keeps them${files.snapshot === "none" ? "" : ", and `opscrew snapshot` copies them"}.`,
+      `The app keeps the files it writes in ${dirLabel} on a persistent volume: every deploy keeps them${copied ? ", and `opscrew snapshot` copies them" : ""}.`,
     );
     if (facts.files?.extraDirs !== undefined && facts.files.extraDirs.length > 0) {
       lines.push(

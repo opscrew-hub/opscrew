@@ -174,9 +174,25 @@ describe("the kept folder's own choice (storage.files.snapshot)", () => {
   it("says on the user's own Swarm that it stops by default, and what a restarted server does", () => {
     const text = stops(files(undefined, true));
     expect(text).toContain("while OpsCrew copies files, so the app isn't reachable meanwhile");
-    expect(text).toContain("if the server restarts during the copy, the next snapshot starts them");
+    expect(text).toContain(
+      "if the connection is lost or the server restarts during the copy, the next snapshot starts them",
+    );
     // A deploy takes no snapshot on a Swarm.
     expect(planStopsText(files("stopped", true))).toBeUndefined();
+  });
+
+  it("says on a Swarm in Portainer that no snapshot copies a folder, a database's neither", () => {
+    const base = portainerPlan({ deployed: true });
+    const onSwarm = (plan: DeployPlan) =>
+      ({ ...plan, target: { ...plan.target, swarm: true } }) as DeployPlan;
+    const kept = { ...base, storage: { files: { dir: "data", snapshot: "live" as const } } };
+    expect(notCopiedText(onSwarm(kept))).toBe(
+      "Not in any snapshot: files. On a Docker Swarm in Portainer, OpsCrew's scheduled snapshots copy databases and no folder of the app, so back it up yourself.",
+    );
+    const own = onSwarm(withOwnDatabase(base, { pgdata: "live" }));
+    expect(liveDatabases(own)).toEqual([]);
+    expect(notCopiedText(own)).toMatch(/"none"\): scratch\. .* Not in any snapshot either: pgdata\./);
+    expect(notCopiedText(kept)).toBeUndefined();
   });
 
   it("starts a restore drill with an empty folder for none", () => {

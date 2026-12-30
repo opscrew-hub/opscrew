@@ -132,6 +132,11 @@ describe("keptEdits: storage.sqlite and storage.files (#143)", () => {
     expect(found.lines).toEqual([line]);
     const gone = keptEdits(planWithStorage({}), prev, prev);
     expect(gone.plan.storage).toEqual({ files: { dir: "uploads", snapshot: "stopped" } });
+    expect(gone.lines).toContain(line);
+    // Another folder than the detected one, whose snapshot stays as the plan has it: said too.
+    const moved = keptEdits(planWithStorage({ files: "public/media" }), prev, prev);
+    expect(moved.plan.storage).toEqual({ files: { dir: "uploads", snapshot: "stopped" } });
+    expect(moved.lines).toContain(line);
     // The design says it itself, from opscrew/declared.yaml.
     expect(keptEdits(withCopy("stopped"), prev, prev).lines).toEqual([]);
   });
