@@ -27,6 +27,9 @@ change runs as two short dispatches:
      can hold secrets: encrypt it.
    - **Every other plan:** it reads the live state again, and the plan it makes must have the
      approved hash.
+   - **On a Docker Swarm,** scheduled snapshots, add-ons and the autoscaler each have a plan of their own.
+     When only the app's plan is approved, the run still ends with `status: "ok"` and warns. Its report
+     lists each of the others in `plans` with its `planHash` and `approved: false`.
 
 Supported `--plan-only` commands include `provision`, `destroy`, `promote`, `rollback`, `restore`,
 `rotate`, `retarget`, `secure --close-public-ssh|--open-public-ssh`, `addon enable|disable`,

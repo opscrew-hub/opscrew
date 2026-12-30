@@ -155,6 +155,7 @@ import {
   approveStepFlags,
   type StepApproval,
   type SwarmStepPlan,
+  stepNotApprovedText,
   swarmStepFields,
 } from "./swarm-steps";
 import type { LaterPlan, PlanToCome, ProvisionOptions, ProvisionResult } from "./types";
@@ -1439,9 +1440,6 @@ export async function provisionOwnSwarm(
     };
   }
 
-  /** For a plan beside the stack that wasn't approved: the stack's own is asked for first again. */
-  const approveLater = `Run \`${rerun} --plan-only\` for the command that approves it with the stack's plan.`;
-
   // B5: fail closed if Cloudflare Access was required by the plan but was NOT applied (e.g.
   // missing Cloudflare credentials or shared rules waiting on approval), so the app never goes
   // live unprotected.
@@ -1680,7 +1678,10 @@ export async function provisionOwnSwarm(
       });
     } else {
       deps.reporter.warn(
-        `Swarm snapshot schedule ${isRemoval ? "removal" : "installation"} (${schedulePlan.timerName}) was not approved. ${approveLater}`,
+        stepNotApprovedText(
+          `Swarm snapshot schedule ${isRemoval ? "removal" : "installation"} (${schedulePlan.timerName})`,
+          rerun,
+        ),
       );
     }
   }
@@ -1761,7 +1762,10 @@ export async function provisionOwnSwarm(
       });
     } else {
       deps.reporter.warn(
-        `Swarm add-on stack ${isRemoval ? "removal" : "deployment"} ("${addonPlan.stackName}") was not approved. ${approveLater}`,
+        stepNotApprovedText(
+          `Swarm add-on stack ${isRemoval ? "removal" : "deployment"} ("${addonPlan.stackName}")`,
+          rerun,
+        ),
       );
     }
   }
@@ -1807,7 +1811,10 @@ export async function provisionOwnSwarm(
       });
     } else {
       deps.reporter.warn(
-        `Own Swarm autoscaler ${removes ? "removal" : "installation"} (${unit}) was not approved. ${approveLater}`,
+        stepNotApprovedText(
+          `Own Swarm autoscaler ${removes ? "removal" : "installation"} (${unit})`,
+          rerun,
+        ),
       );
     }
   }

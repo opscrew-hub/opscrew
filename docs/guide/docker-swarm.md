@@ -186,6 +186,9 @@ npx opscrew provision
 npx opscrew addon status        # what runs, how to open it, where its password is
 ```
 
+A plan you don't approve changes nothing. `provision` warns, goes on, and names the command that shows how
+to approve it later.
+
 - **Not on a Swarm:** monitoring on a server of its own (`--on server`, `--new-server`), Beszel on a
   subdomain (`--access subdomain`), Gitea on PostgreSQL (`--database postgres`) or connected to the app
   (`gitea.appIntegration`, `--webhook-path`), and `--delete-data`. OpsCrew says so and changes nothing.

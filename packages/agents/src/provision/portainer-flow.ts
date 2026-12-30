@@ -236,6 +236,7 @@ import {
   approveStepFlags,
   type StepApproval,
   type SwarmStepPlan,
+  stepNotApprovedText,
   swarmStepFields,
 } from "./swarm-steps";
 import type {
@@ -2147,6 +2148,7 @@ export async function provisionPortainer(
       swarmId: facts.environment.swarm.id,
       dataNodeId: swarm.dataNodeId,
       appEnvironment,
+      command,
     });
     await reconcilePortainerSwarmAddons(deps, {
       plan,
@@ -2169,6 +2171,7 @@ export async function provisionPortainer(
         swarmId: facts.environment.swarm.id,
         dataNodeId: swarm.dataNodeId,
         nodeCount: facts.environment.swarm.nodes ?? 1,
+        command,
       });
     }
   }
@@ -2283,6 +2286,15 @@ function showStepPlan(
   );
 }
 
+/** Warns of a plan of a Swarm stack beside the app's that wasn't approved: the run goes on. */
+function warnNotApproved(
+  deps: Pick<PhaseDeps, "reporter">,
+  what: string,
+  { command = "opscrew provision" }: StepPlanning,
+): void {
+  deps.reporter.warn(stepNotApprovedText(what, command));
+}
+
 /**
  * The plans a run that applies asks for on a Portainer Swarm once the app's stack is up (scheduled
  * snapshots, add-ons, the autoscaler), shown and named for a `--plan-only` run. None of them needs
@@ -2314,10 +2326,10 @@ async function planPortainerSwarmSteps(
 const changeTitles = (stackPlan: StackPlan) =>
   stackPlan.changes.map(({ title }) => title).join("\n");
 
-/** How a `--plan-only` run is told of a plan of a Swarm stack beside the app's. */
+/** How a run is told of a plan of a Swarm stack beside the app's. */
 interface StepPlanning {
   readonly planOnly?: boolean;
-  /** The command that approves what is shown. */
+  /** The command that approves what is shown, or shows again what wasn't approved. */
   readonly command?: string;
   /** The plans a run asks for before it, up to the app's stack, when their hashes are known. */
   readonly before?: readonly StepApproval[];
@@ -2419,7 +2431,14 @@ export async function reconcilePortainerSwarmScheduleStack(
     details: changeTitles(schedulePlan),
     ...(isRemoval ? { allowDestroy: true, confirmPhrase: plan.app.name } : {}),
   });
-  if (!schedApproval.approved) return { action: "noop", planHash: scheduleHash };
+  if (!schedApproval.approved) {
+    warnNotApproved(
+      deps,
+      `Swarm snapshot schedule stack ${isRemoval ? "removal" : "deployment"} ("${schedStackName}")`,
+      input,
+    );
+    return { action: "noop", planHash: scheduleHash };
+  }
 
   if (isRemoval) {
     await applySwarmScheduleStack(client, schedulePlan, {
@@ -2841,7 +2860,6 @@ export async function reconcilePortainerSwarmAddons(
     dataNodeId,
     planOnly = false,
     preResolvedEnv,
-    command = "opscrew provision",
   } = input;
   const refusal = portainerSwarmPortainerAddonRefusal(plan);
   if (refusal !== undefined) {
@@ -2945,8 +2963,10 @@ export async function reconcilePortainerSwarmAddons(
       ...(isRemoval ? { allowDestroy: true, confirmPhrase: addonStack } : {}),
     });
     if (!approval.approved) {
-      deps.reporter.warn(
-        `Swarm add-on stack ${isRemoval ? "removal" : "deployment"} ("${addonStack}") was not approved. Run \`${command} --plan-only\` for the command that approves it.`,
+      warnNotApproved(
+        deps,
+        `Swarm add-on stack ${isRemoval ? "removal" : "deployment"} ("${addonStack}")`,
+        input,
       );
       actions.push({ addon, action: "noop", planHash: addonHash });
       continue;
@@ -3119,6 +3139,7 @@ export async function syncPortainerSwarmScalerStack(
       allowDestroy: true,
     });
     if (!approval.approved) {
+      warnNotApproved(deps, `Swarm autoscaler stack removal ("${stackName}")`, options);
       return { action: "noop", stackName, planHash };
     }
     const result = await applySwarmScalerStack(client, removePlan, {
@@ -3204,6 +3225,7 @@ export async function syncPortainerSwarmScalerStack(
     ...(allowScaleInRemoval ? { allowDestroy: true } : {}),
   });
   if (!approval.approved) {
+    warnNotApproved(deps, `Swarm autoscaler stack deployment ("${stackName}")`, options);
     return { action: "noop", stackName, planHash };
   }
   const configContents = Object.fromEntries(rendered.configs.map((c) => [c.name, c.content]));
