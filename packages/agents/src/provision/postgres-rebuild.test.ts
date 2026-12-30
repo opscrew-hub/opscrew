@@ -431,7 +431,10 @@ describe("the PostgreSQL rebuild's plan (T4508)", () => {
   it.each([
     [{ containers: "0" }, /0 containers of db run/],
     [{ containers: "2" }, /2 containers of db run/],
-    [{ digest: [`postgres@sha256:${"e".repeat(64)}`] }, /doesn't run OpsCrew's pinned/],
+    [
+      { digest: [`postgres@sha256:${"e".repeat(64)}`] },
+      /doesn't run the .* image this or an earlier release/,
+    ],
     [{ mount: [`volume db_data ${PG17_DATA_DIR}`] }, /isn't the folder .* bind-mounted/],
     [{ mount: [`bind /srv/data/other/db ${PG17_DATA_DIR}`] }, /isn't the folder/],
     [{ dataVersion: "16" }, /not 17/],
@@ -900,7 +903,7 @@ describe.skipIf(!findExecutable("git"))("runProvision with a PostgreSQL rebuild 
         expect(followingPlans(resume)).toEqual([others]);
         await cancel(false);
         // The guards look for the image the original runs.
-        const guards = s.shell.commands.filter((cmd) => cmd.includes("--status running -q db"));
+        const guards = s.shell.commands.filter((cmd) => cmd.includes(`{{.Config.Image}}' "$id"`));
         expect(guards.length).toBeGreaterThan(0);
         for (const guard of guards) expect(guard).toContain(pinDigest(image));
         expect(
