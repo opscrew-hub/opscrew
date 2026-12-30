@@ -1,6 +1,6 @@
 import { existsSync } from "node:fs";
-import { mkdir, readdir, readFile, stat } from "node:fs/promises";
-import { join } from "node:path";
+import { mkdir, readdir, readFile, stat, writeFile } from "node:fs/promises";
+import { dirname, join } from "node:path";
 import {
   type ApplyOptions,
   type ApplyResult,
@@ -13,7 +13,7 @@ import {
 } from "@opscrew/connector-ssh-host";
 import type { CommandResult, RemoteExec } from "@opscrew/contracts";
 import { OpsCrewError } from "@opscrew/core";
-import { IMAGES } from "@opscrew/iac-templates";
+import { IMAGES, rootMainFile } from "@opscrew/iac-templates";
 import { type DeployPlan, type Network, readArtifact, writeArtifact } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
 import { allocateNetwork } from "../network";
@@ -152,6 +152,17 @@ async function world(o: {
 }
 
 type World = Awaited<ReturnType<typeof world>>;
+
+/** Writes the checkout's `main.tf`, which opens WireGuard's port on `open`'s server modules. */
+async function writeMain(w: World, plan: DeployPlan, open: readonly string[]) {
+  const file = join(w.deps.paths.root, rootMainFile(plan));
+  await mkdir(dirname(file), { recursive: true });
+  const blocks = ["server", "server_data"].map(
+    (module) =>
+      `module "${module}" {\n${open.includes(module) ? "  wireguard_port = 51820\n" : ""}}\n`,
+  );
+  await writeFile(file, blocks.join("\n"));
+}
 
 /** The peers of the `network` step in a host plan. */
 function peersOf(plan: HostPlan): { name: string; publicKey: string; allowedIp: string }[] {
@@ -347,6 +358,23 @@ describe("opscrew vpn add", () => {
     expect(w.deps.reporter.text()).toContain("`opscrew provision`");
   });
 
+  it("says that the port is closed on every run until the infrastructure opens it (#750)", async () => {
+    const { plan, privateKeys } = networked();
+    const w = await world({ plan, privateKeys });
+    await writeMain(w, plan, []);
+    const said = "UDP 51820 on server app and UDP 51820 on server data";
+    for (const again of [false, true]) {
+      w.deps.reporter.lines.length = 0;
+      await vpnAdd(w.deps, "laptop", { again, services: w.services });
+      expect(w.deps.reporter.text()).toContain(said);
+      expect(w.deps.reporter.text()).toContain("`opscrew provision`");
+    }
+    await writeMain(w, plan, ["server", "server_data"]);
+    w.deps.reporter.lines.length = 0;
+    await vpnAdd(w.deps, "phone", { services: w.services });
+    expect(w.deps.reporter.text()).not.toContain("UDP 51820");
+  });
+
   it("refuses an app whose only server has no public address, before any change", async () => {
     const plan = ownPlan({ access: "tunnel", deployed: true });
     const w = await world({
@@ -514,6 +542,46 @@ describe("opscrew vpn remove", () => {
     expect((await readServerAddresses(w.deps.paths)).thisDevice).toBeUndefined();
   });
 
+  it("tells the servers that the last device left on purpose, on a computer with or without its keys (#750)", async () => {
+    const removedOn = (apply: Apply | undefined) =>
+      apply?.plan.steps.find((s) => s.id === "network")?.params.removedPeers;
+    const base = networked();
+    const w = await world({ ...base });
+    await vpnAdd(w.deps, "laptop", { services: w.services });
+    const plan = await w.plan();
+    w.applies.length = 0;
+    await vpnRemove(w.deps, "laptop", { services: w.services });
+    expect(w.applies.map(removedOn)).toEqual(["laptop", "laptop"]);
+    expect((await w.plan()).network?.devices).toEqual([]);
+    const kept = await readValidJson(generatedValuesFile(w.deps), GeneratedValuesSchema);
+    expect(Object.keys(kept?.networkPresharedKeys ?? {})).toEqual([]);
+
+    // Another computer, whose generated values have no preshared key.
+    const other = await world({ plan, privateKeys: base.privateKeys });
+    await vpnRemove(other.deps, "laptop", { services: other.services });
+    expect(other.applies.map(removedOn)).toEqual(["laptop", "laptop"]);
+
+    // With a device left, the servers drop what the plan doesn't name.
+    await vpnAdd(w.deps, "laptop", { services: w.services });
+    await vpnAdd(w.deps, "phone", { services: w.services });
+    w.applies.length = 0;
+    await vpnRemove(w.deps, "laptop", { services: w.services });
+    expect(w.applies.map(removedOn)).toEqual([undefined, undefined]);
+  });
+
+  it("finishes a removal that stopped between two servers, with the device still in the plan", async () => {
+    const base = networked([laptop(100)]);
+    let asked = 0;
+    const w = await world({ ...base, answer: () => ++asked !== 2 });
+    const error = await failure(vpnRemove(w.deps, "laptop", { services: w.services }));
+    expect(error.code).toBe("APPROVAL_REFUSED");
+    expect(w.applies.map((a) => a.server)).toEqual(["app"]);
+    expect((await w.plan()).network?.devices.map((d) => d.name)).toEqual(["laptop"]);
+    await vpnRemove(w.deps, "laptop", { services: w.services });
+    expect(w.applies.map((a) => a.server)).toEqual(["app", "app", "data"]);
+    expect((await w.plan()).network?.devices).toEqual([]);
+  });
+
   it("a refused host plan leaves the device in the plan", async () => {
     const { plan, privateKeys } = networked([laptop(100)]);
     const w = await world({ plan, privateKeys, answer: () => false });
@@ -549,6 +617,7 @@ describe("opscrew vpn list", () => {
   it("lists each device with its address and last handshake per server, and the servers a configuration lacks", async () => {
     const { plan } = networked([laptop(100), device(SPLIT, "phone")(101)]);
     const w = await world({ plan, record: { thisDevice: "laptop" } });
+    await writeMain(w, plan, []);
     const remote = async (server: string): Promise<RemoteExec> => ({
       host: server,
       async run(command): Promise<CommandResult> {
@@ -600,6 +669,9 @@ describe("opscrew vpn list", () => {
     expect(text).toContain("server data: down, no handshake yet");
     expect(text).toContain("opscrew vpn add laptop --again");
     expect(text).not.toContain("opscrew vpn add phone --again");
+    // The laptop's handshake shows that server app's firewall is open; server data's is not (#750).
+    expect(text).toContain("in yet (UDP 51820 on server data)");
+    expect(text).toContain("`opscrew provision`");
   });
 
   it("says when the network has no devices", async () => {

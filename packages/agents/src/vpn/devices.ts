@@ -38,6 +38,7 @@ import {
 } from "../shared/app-secrets";
 import { appServers } from "../shared/servers";
 import { requireNoOtherApps } from "../shares/guard";
+import { closedPortText, closedWireGuardPorts } from "./closed-ports";
 import { memberAddress } from "./grants";
 import { sharedMonitoringServer } from "./monitoring";
 import {
@@ -348,11 +349,11 @@ export async function vpnAdd(
       `${listText(dashboards.map((d) => d.name))} ${dashboards.length === 1 ? "goes" : "go"} on the app's server's private address for your devices once applied again: run ${listText(commands)}.`,
     );
   }
-  if (created && plan.target.provider !== "own") {
-    deps.reporter.info(
-      `The app's cloud firewall doesn't let the private network's port (UDP ${plan.network?.members[0]?.port}) in yet: run \`opscrew provision${flag}\`, which shows the infrastructure plan that opens it, before turning the tunnel on.`,
-    );
-  }
+  const closed = await closedWireGuardPorts(deps, plan, {
+    created,
+    remote: async (name) => servers.find((server) => server.name === name)?.remote,
+  });
+  if (closed.length > 0) deps.reporter.warn(closedPortText(closed, flag));
   return {
     device,
     address,
@@ -422,6 +423,7 @@ export async function vpnRemove(
     command: `opscrew vpn remove ${device}${flag}`,
     phase: VPN_PHASE,
     closing: true,
+    leaving: [device],
   });
   await writePlanIfChanged(deps, withApprovals(after, outcomes.values()));
   const existingPsks =

@@ -8,7 +8,9 @@ import type { PhaseDeps } from "../context";
 import { commandFlags } from "../environments/choice";
 import { type NetworkLink, readNetwork } from "../network";
 import { readServerAddresses } from "../shared/server-record";
+import { serverRemote } from "../shared/server-address";
 import { handshakeText, notReadText } from "../status/network";
+import { closedPortText, closedWireGuardPorts } from "./closed-ports";
 import { refuseMailNetwork, type VpnServices } from "./servers";
 
 /** A device's link with one server. */
@@ -52,7 +54,8 @@ function linkText(link: NetworkLink): string {
  * `opscrew vpn list`: each device on the app's private network with its address and its last
  * handshake on each server with a public address (`readNetwork`, read-only). A device connected to
  * some servers but not to others is listed with those it lacks, and how to get a configuration
- * with every server (`vpn add <name> --again`).
+ * with every server (`vpn add <name> --again`). It warns of each server whose firewall doesn't let
+ * the network's port in yet ({@link closedWireGuardPorts}).
  */
 export async function vpnList(
   deps: PhaseDeps,
@@ -120,5 +123,10 @@ export async function vpnList(
     };
   });
   deps.reporter.info(lines.join("\n"));
+  const closed = await closedWireGuardPorts(deps, plan, {
+    links,
+    remote: services.remote ?? ((server) => serverRemote(deps, plan, server)),
+  });
+  if (closed.length > 0) deps.reporter.warn(closedPortText(closed, flag));
   return { devices };
 }
