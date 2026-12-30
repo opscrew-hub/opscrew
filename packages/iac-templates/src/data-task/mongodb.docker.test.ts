@@ -1,80 +1,75 @@
 /**
- * The data task's own program on real MongoDB 8.0 (Feature 114, Wave 4, T11413 & B5): checks,
- * dumps, loads, and copies a MongoDB database using the digest-pinned `mongo:8.0` image without
- * ever exposing credentials in process argv (`/proc/<pid>/cmdline`) or leaking collection/document
- * values in output, and enforces TLS by default when `DATA_TLS` is unset.
- *
- * Needs Docker, so it runs only with `OPSCREW_DOCKER_TESTS=1`.
+ * The data task's own program on real MongoDB 8.0 (feature 114, Wave 4, T11413), as the user the app
+ * has: with rights on its own database alone. Needs Docker, so it runs only with
+ * `OPSCREW_DOCKER_TESTS=1`.
  */
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { hasImage } from "../__fixtures__/docker";
 import { IMAGES } from "../pins";
 import { skipReason } from "../workflow/__fixtures__/sh";
-import { DataTaskWorld, inject, PASSWORD } from "./__fixtures__/world";
+import { cut, DataTaskWorld, PASSWORD } from "./__fixtures__/world";
 
 const reason = skipReason();
 if (reason) console.warn(`[iac-templates] skipping the data task on MongoDB: ${reason}`);
 
-const HOOK_MS = 300_000;
+const HOOK_MS = 600_000;
 const DISK = String(20 * 1024 ** 3);
+const IMAGE = IMAGES.mongodb.ref;
 
-function parseFields(line: string): Record<string, string> {
-  const out: Record<string, string> = {};
-  for (const part of line.split(/s+/)) {
-    const eq = part.indexOf("=");
-    if (eq > 0) out[part.slice(0, eq)] = part.slice(eq + 1);
-  }
-  return out;
-}
+/** The first run of the image's entrypoint has a server without sign-in, which is not the one meant. */
+const ready = (tls: string) => [
+  "sh",
+  "-c",
+  `mongosh --quiet ${tls} -u root -p "$MONGO_INITDB_ROOT_PASSWORD" --eval 'quit(db.adminCommand({ getCmdLineOpts: 1 }).parsed.security?.authorization === "enabled" ? 0 : 1)'`,
+];
 
 describe.skipIf(reason !== undefined)("the data task on MongoDB 8.0", () => {
   const world = new DataTaskWorld("mongodb", "mongo80");
-  const live = "live";
-  const copy = "copy";
-  const tlsHost = "tls-live";
+  const ROOT = { MONGO_INITDB_ROOT_USERNAME: "root", MONGO_INITDB_ROOT_PASSWORD: PASSWORD };
+  const copied = { DATA_SOURCE_HOST: "copy", DATA_DISK_BYTES: DISK };
 
-  const mongosh = (host: string, evalJs: string, extraArgs: readonly string[] = []) =>
-    world.exec(host, ["mongosh", "--quiet", ...extraArgs, "--eval", evalJs], "", {
-      MONGO_PASS: PASSWORD,
-    });
-
-  const seed = (host: string, count: number, tls = false) => {
-    const qs = tls
-      ? "authSource=admin&tls=true&tlsAllowInvalidCertificates=true"
-      : "authSource=admin";
-    mongosh(
+  /** Runs `code` as root at `host`, on the app's database. */
+  const as = (host: string, code: string, tls = "") =>
+    world.exec(
       host,
-      `
-      const conn = new Mongo("mongodb://opscrew:" + encodeURIComponent(process.env.MONGO_PASS) + "@127.0.0.1:27017/app?${qs}");
-      const db = conn.getDB("app");
-      db.dropDatabase();
-      if (${count} > 0) {
-        const items = [];
-        for (let i = 1; i <= ${count}; i++) 
-          items.push({ _id: i, name: "secret-item-" + i, note: "confidential-" + i });
-        db.items.insertMany(items);
-        db.orders.insertMany([{ _id: 1, itemId: 1, total: 42 }, { _id: 2, itemId: 1, total: 99 }]);
-      }
-      `,
+      [
+        "sh",
+        "-c",
+        `mongosh --quiet ${tls} -u root -p "$MONGO_PASS" --authenticationDatabase admin app --eval "$CODE"`,
+      ],
+      "",
+      { MONGO_PASS: PASSWORD, CODE: code },
     );
-  };
-
-  const docCount = (host: string, coll: string) =>
-    Number(
-      mongosh(
-        host,
-        `
-        const conn = new Mongo("mongodb://opscrew:" + encodeURIComponent(process.env.MONGO_PASS) + "@127.0.0.1:27017/app?authSource=admin");
-        print(conn.getDB("app").getCollection(${JSON.stringify(coll)}).countDocuments({}));
-        `,
-      ).trim(),
+  const USERS = `
+    const admin = db.getSiblingDB("admin");
+    const on = (role) => ({ role, db: "app" });
+    admin.createUser({ user: "opscrew", pwd: process.env.MONGO_PASS, roles: [on("readWrite"), on("dbAdmin")] });
+    admin.createUser({ user: "reader", pwd: process.env.MONGO_PASS, roles: [on("read")] });`;
+  /** Fills the app's database at `host` anew: `count` items, two orders and what `more` adds. */
+  const fill = (host: string, count: number, more = "", tls = "") =>
+    as(
+      host,
+      `db.dropDatabase();
+      db.items.insertMany(Array.from({ length: ${count} }, (_, i) => ({ _id: i, name: "secret-item-" + i })));
+      db.items.createIndex({ name: 1 }, { unique: true });
+      db.orders.insertMany([{ _id: 1, item: 1 }, { _id: 2, item: 1 }]);
+      ${more}`,
+      tls,
     );
+  const names = () =>
+    JSON.parse(
+      as(
+        "live",
+        `print(JSON.stringify(db.getCollectionNames().filter((n) => !n.startsWith("system.")).sort()))`,
+      ),
+    );
+  const items = () => Number(as("live", "print(db.items.countDocuments({}))"));
 
   const run = (job: string, env: Record<string, string> = {}, script = world.script) =>
     world.task(
       {
         DATA_JOB: job,
-        DATA_HOST: live,
+        DATA_HOST: "live",
         DATA_PORT: "27017",
         DATA_NAME: "app",
         DATA_TLS: "0",
@@ -82,168 +77,185 @@ describe.skipIf(reason !== undefined)("the data task on MongoDB 8.0", () => {
       },
       script,
     );
+  const look = () => run("look").last;
 
+  let ca = "";
   beforeAll(async () => {
-    if (!hasImage(IMAGES.mongodb.ref)) {
-      world.pull([IMAGES.mongodb.ref]);
+    if (!hasImage(IMAGE)) world.pull([IMAGE]);
+    for (const host of ["live", "copy"]) {
+      await world.start(host, IMAGE, ROOT, ready(""));
+      as(host, USERS);
     }
-    for (const host of [live, copy]) {
-      await world.start(
-        host,
-        IMAGES.mongodb.ref,
-        {
-          MONGO_INITDB_ROOT_USERNAME: "opscrew",
-          MONGO_INITDB_ROOT_PASSWORD: PASSWORD,
-        },
-        ["mongosh", "--quiet", "--eval", "db.runCommand({ ping: 1 }).ok"],
-      );
-    }
-    // B5: Start a TLS-only MongoDB 8.0 container to verify default TLS behavior when DATA_TLS is unset.
-    await world.start(
-      tlsHost,
-      IMAGES.mongodb.ref,
-      {
-        MONGO_INITDB_ROOT_USERNAME: "opscrew",
-        MONGO_INITDB_ROOT_PASSWORD: PASSWORD,
-      },
-      [
-        "mongosh",
-        "--quiet",
-        "--tls",
-        "--tlsAllowInvalidCertificates",
-        "--eval",
-        "db.runCommand({ ping: 1 }).ok",
-      ],
+    const pem = world.exec(
+      "live",
       [
         "sh",
         "-c",
-        'mkdir -p /tmp/tls && openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj "/CN=tls-live" -keyout /tmp/tls/k.pem -out /tmp/tls/c.pem 2>/dev/null && cat /tmp/tls/c.pem /tmp/tls/k.pem > /tmp/tls/srv.pem && chmod 600 /tmp/tls/srv.pem && exec docker-entrypoint.sh mongod --auth --bind_ip_all --tlsMode requireTLS --tlsCertificateKeyFile /tmp/tls/srv.pem',
+        "openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj /CN=secured -addext subjectAltName=DNS:secured -keyout /tmp/key -out /tmp/crt 2> /dev/null && cat /tmp/key /tmp/crt",
+      ],
+      "",
+    );
+    ca = pem.slice(pem.indexOf("-----BEGIN CERTIFICATE-----"));
+    // MongoDB 8 doesn't start with a certificate and no authority to check others by, and its
+    // entrypoint leaves root before it reads the file.
+    await world.start(
+      "secured",
+      IMAGE,
+      { ...ROOT, PEM: pem },
+      ready("--tls --tlsAllowInvalidCertificates"),
+      [
+        "sh",
+        "-c",
+        'printf "%s\\n" "$PEM" > /tmp/server.pem && chown mongodb /tmp/server.pem && chmod 600 /tmp/server.pem && exec docker-entrypoint.sh mongod --tlsMode requireTLS --tlsCertificateKeyFile /tmp/server.pem --tlsCAFile /tmp/server.pem --tlsAllowConnectionsWithoutCertificates',
       ],
     );
+    as("secured", USERS, "--tls --tlsAllowInvalidCertificates");
   }, HOOK_MS);
 
-  afterAll(() => {
-    world.remove();
-  }, HOOK_MS);
+  afterAll(() => world.remove(), HOOK_MS);
 
-  it("checks, dumps, loads, and copies MongoDB collections with count-only redacted output and never exposes DATA_PASSWORD in ps", () => {
-    seed(live, 5);
-    seed(copy, 9);
-
-    const looked = run("look");
-    expect(looked.status).toBe(0);
-    expect(parseFields(looked.last)).toMatchObject({
-      job: "look",
-      app: "in",
-      back: "no",
-    });
-
+  it("reads the database, and prints counts alone", { timeout: HOOK_MS }, () => {
+    fill("live", 5);
+    expect(look()).toMatch(/^done job=look run=- at=- app=in back=yes free=yes bytes=[1-9]/);
     const checked = run("check");
-    expect(checked.status).toBe(0);
-    expect(parseFields(checked.last)).toMatchObject({
-      job: "check",
-      tables: "2",
-      rows: "7",
-    });
-    expect(checked.output).not.toContain(PASSWORD);
-    expect(checked.output).not.toContain("secret-item");
-    expect(checked.output).not.toContain("confidential");
-
-    const dumped = run("dump", { DATA_FILE: "snap.archive.gz" });
-    expect(dumped.status).toBe(0);
-    expect(parseFields(dumped.last)).toMatchObject({
-      job: "dump",
-      tables: "2",
-      rows: "7",
-    });
-
-    // B5: Sample /proc/*/cmdline while `copy` runs mongodump/mongorestore to prove DATA_PASSWORD never enters argv.
-    const spyScript = inject(
-      world.script,
-      'say "step load"',
-      [
-        '( while :; do for p in /proc/[0-9]*/cmdline; do tr "\\0" " " < "$p" 2>/dev/null; echo; done >> "$work/ps.log"; sleep 0.05; done ) &',
-        "SPY_PID=$!",
-        'trap \'kill "$SPY_PID" 2>/dev/null || true; if grep -Fq "$DATA_PASSWORD" "$work/ps.log" 2>/dev/null; then echo "LEAKED_PASSWORD_IN_PS" >&2; fi; rm -rf "$work"\' EXIT',
-        "",
-      ].join("\n"),
-    );
-
-    const copied = run(
-      "copy",
-      {
-        DATA_RUN: "r1",
-        DATA_SOURCE_HOST: copy,
-        DATA_SOURCE_PORT: "27017",
-        DATA_DISK_BYTES: DISK,
-      },
-      spyScript,
-    );
-    expect(copied.status).toBe(0);
-    expect(copied.output).not.toContain("LEAKED_PASSWORD_IN_PS");
-    expect(copied.output).not.toContain(PASSWORD);
-    expect(parseFields(copied.last)).toMatchObject({
-      job: "copy",
-      tables: "2",
-      rows: "11",
-    });
-    expect(docCount(live, "items")).toBe(9);
-
-    const finished = run("finish");
-    expect(finished.status).toBe(0);
-
-    const loaded = run("load", {
-      DATA_RUN: "r2",
-      DATA_FILE: "snap.archive.gz",
-      DATA_DISK_BYTES: DISK,
-      DATA_SOURCE_BYTES: "4096",
-    });
-    expect(loaded.status).toBe(0);
-    expect(parseFields(loaded.last)).toMatchObject({
-      job: "load",
-      tables: "2",
-      rows: "7",
-    });
-    expect(docCount(live, "items")).toBe(5);
+    expect(checked.last).toBe("done job=check databases=1 tables=2 rows=7");
+    const dumped = run("dump", { DATA_FILE: "a.archive.gz" });
+    expect(dumped.last).toMatch(/^done job=dump tables=2 rows=7 bytes=/);
+    for (const { output } of [checked, dumped]) {
+      expect(output).not.toMatch(/secret-item|orders|items/);
+      expect(output).not.toContain(PASSWORD);
+    }
   });
 
-  it("B5: requires TLS by default when DATA_TLS is unset (refuses plain server, verifies CA on TLS server)", () => {
-    seed(tlsHost, 3, true);
+  it("puts a copy in the place of all the app has, and says so until it is finished", {
+    timeout: HOOK_MS,
+  }, () => {
+    fill("live", 5, "db.only_live.insertOne({}); db.createView('seen', 'items', []);");
+    fill("copy", 9, "db.extra.insertOne({});");
+    const done = run("copy", { ...copied, DATA_RUN: "r1" });
+    expect(done.last).toBe("done job=copy tables=3 rows=12");
+    // Nothing that only the app's own had is left beside it.
+    expect(names()).toEqual(["_opscrew_restore_state", "extra", "items", "orders"]);
+    expect(as("live", "print(db.items.getIndexes().length)")).toBe("2");
+    expect(look()).toMatch(/^done job=look run=r1 at=loaded app=in back=no free=no /);
 
-    // 1. With DATA_TLS unset against the plaintext server, TLS handshake fails (never silently downgrades).
-    const plainDefaultTls = world.task({
-      DATA_JOB: "check",
-      DATA_HOST: live,
-      DATA_PORT: "27017",
-      DATA_NAME: "app",
-    });
-    expect(plainDefaultTls.status).not.toBe(0);
-    expect(plainDefaultTls.output).not.toContain(PASSWORD);
+    // The same run again loads nothing, and another can't take its place.
+    const again = run("copy", { ...copied, DATA_RUN: "r1", DATA_SOURCE_HOST: "loaded.invalid" });
+    expect(again.last).toBe("done job=copy tables=3 rows=12");
+    expect(run("copy", { ...copied, DATA_RUN: "r2" }).last).toContain("reason=other-run");
+    expect(run("undo", { DATA_RUN: "r1" }).last).toContain("reason=no-way-back");
+    expect(run("finish", { DATA_RUN: "r2" }).last).toContain("reason=other-run");
+    expect(run("finish", { DATA_RUN: "r1" }).last).toBe("done job=finish");
+    expect(names()).toEqual(["extra", "items", "orders"]);
+    expect(run("undo", { DATA_RUN: "r1" }).last).toBe("done job=undo back=no");
+  });
 
-    // 2. With DATA_TLS unset against the self-signed TLS server (untrusted CA), cert verification fails.
-    const untrustedDefaultTls = world.task({
-      DATA_JOB: "check",
-      DATA_HOST: tlsHost,
-      DATA_PORT: "27017",
-      DATA_NAME: "app",
-    });
-    expect(untrustedDefaultTls.status).not.toBe(0);
-    expect(untrustedDefaultTls.output).not.toContain(PASSWORD);
+  it("knows a load that was cut, and only a whole one ends it", { timeout: HOOK_MS }, () => {
+    fill("live", 5);
+    expect(run("dump", { DATA_FILE: "whole.archive" }).status).toBe(0);
+    fill("copy", 9);
+    const killed = run("copy", { ...copied, DATA_RUN: "r1" }, cut(world.script, "  loads=$?"));
+    expect(killed.status).not.toBe(0);
+    // The app still reaches it: nothing here can close it.
+    expect(look()).toMatch(/^done job=look run=r1 at=part app=in back=no free=yes /);
+    for (const job of ["check", "dump"]) {
+      expect(run(job, { DATA_FILE: "no.archive" }).last).toContain("reason=unfinished");
+    }
+    expect(run("finish", { DATA_RUN: "r1" }).last).toContain("reason=unfinished");
+    expect(run("undo", { DATA_RUN: "r1" }).last).toContain("reason=no-way-back");
+    const loads = { DATA_DISK_BYTES: DISK, DATA_SOURCE_BYTES: "4096" };
+    const loaded = run("load", { ...loads, DATA_RUN: "r2", DATA_FILE: "whole.archive" });
+    expect(loaded.last).toBe("done job=load tables=2 rows=7");
+    expect(items()).toBe(5);
+    expect(run("finish", { DATA_RUN: "r2" }).status).toBe(0);
+  });
 
-    // 3. With DATA_TLS=insecure against the self-signed TLS server, TLS check succeeds and masks secrets.
-    const insecureTls = world.task({
-      DATA_JOB: "check",
-      DATA_HOST: tlsHost,
-      DATA_PORT: "27017",
-      DATA_NAME: "app",
-      DATA_TLS: "insecure",
-    });
-    expect(insecureTls.status).toBe(0);
-    expect(parseFields(insecureTls.last)).toMatchObject({
-      job: "check",
-      tables: "2",
-      rows: "5",
-    });
-    expect(insecureTls.output).not.toContain(PASSWORD);
+  it("changes nothing where it can't note how far it is, or read all of the source", {
+    timeout: HOOK_MS,
+  }, () => {
+    fill("live", 5);
+    fill("copy", 9);
+    const refused = run("copy", { ...copied, DATA_RUN: "r1", DATA_USER: "reader" });
+    expect(refused.last).toMatch(/reason=permission app=in/);
+    expect(names()).toEqual(["items", "orders"]);
+
+    // A user with rights on its own database alone may not read a time series' buckets.
+    fill(
+      "copy",
+      9,
+      'db.createCollection("ts", { timeseries: { timeField: "t" } }); db.ts.insertOne({ t: new Date() });',
+    );
+    expect(run("copy", { ...copied, DATA_RUN: "r1" }).last).toContain(
+      "step=source reason=time-series app=in",
+    );
+    as("copy", "db.dropDatabase()");
+    expect(run("copy", { ...copied, DATA_RUN: "r1" }).last).toContain("reason=no-database app=in");
+    expect(items()).toBe(5);
+    expect(look()).toMatch(/run=- at=- app=in back=yes free=yes/);
+  });
+
+  it("finds what was written during the load", { timeout: HOOK_MS }, () => {
+    fill("live", 5);
+    fill("copy", 9);
+    const at = '  [ "$loads" = 0 ] || broke "$work/load.err"\n';
+    const written = world.script.replace(
+      at,
+      () => `${at}  live 'db.orders.insertOne({ late: 1 });' > /dev/null\n`,
+    );
+    expect(written).not.toBe(world.script);
+    const { last } = run("copy", { ...copied, DATA_RUN: "r1" }, written);
+    expect(last).toContain("reason=other-counts app=in");
+    expect(look()).toMatch(/run=r1 at=part app=in back=no/);
+    expect(run("copy", { ...copied, DATA_RUN: "r1" }).status).toBe(0);
+    expect(run("finish", { DATA_RUN: "r1" }).status).toBe(0);
+  });
+
+  it("has the password in no command's arguments during a copy", { timeout: HOOK_MS }, () => {
+    fill("live", 5);
+    fill("copy", 9);
+    const spied = `cat > /tmp/task.sh << 'TASK_ENDS'
+${world.script}
+TASK_ENDS
+( while :; do cat /proc/[0-9]*/cmdline 2> /dev/null | tr '\\0' ' '; echo; done > /tmp/seen ) &
+spy=$!
+sh /tmp/task.sh
+status=$?
+kill "$spy"
+for tool in mongosh mongodump mongorestore; do grep -aq "$tool --" /tmp/seen && echo "saw $tool"; done
+encoded=$(mongosh --quiet --nodb --eval 'print(encodeURIComponent(process.env.DATA_PASSWORD))')
+[ -n "$encoded" ] || exit 9
+if grep -aqF -e "$DATA_PASSWORD" -e "$encoded" /tmp/seen; then echo "SAW THE PASSWORD"; fi
+exit "$status"
+`;
+    const { status, output } = run("copy", { ...copied, DATA_RUN: "r1" }, spied);
+    expect(output).toContain("saw mongosh\nsaw mongodump\nsaw mongorestore");
+    expect(output).not.toContain("SAW THE PASSWORD");
+    expect(output).not.toContain(PASSWORD);
+    expect(status).toBe(0);
+    expect(run("finish", { DATA_RUN: "r1" }).status).toBe(0);
+  });
+
+  it("without DATA_TLS takes only a server with TLS and a certificate it can check", {
+    timeout: HOOK_MS,
+  }, () => {
+    fill("secured", 3, "", "--tls --tlsAllowInvalidCertificates");
+    const check = (host: string, script = world.script) =>
+      world.task(
+        { DATA_JOB: "check", DATA_HOST: host, DATA_PORT: "27017", DATA_NAME: "app", CA: ca },
+        script,
+      );
+    // Never without TLS, and never without knowing whose certificate it is.
+    for (const host of ["live", "secured"]) {
+      const { status, last, output } = check(host);
+      expect(status).toBe(1);
+      expect(last).toMatch(
+        /^failed job=check step=look reason=(unreachable|connection-lost|error) /,
+      );
+      expect(output).not.toContain(PASSWORD);
+    }
+    const trusting = `printf '%s\\n' "$CA" > /tmp/ca.pem
+export SSL_CERT_FILE=/tmp/ca.pem NODE_EXTRA_CA_CERTS=/tmp/ca.pem
+${world.script}`;
+    expect(check("secured", trusting).last).toBe("done job=check databases=1 tables=2 rows=5");
   });
 });

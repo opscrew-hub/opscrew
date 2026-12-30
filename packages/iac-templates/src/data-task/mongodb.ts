@@ -1,210 +1,160 @@
 import { PRELUDE } from "./common";
 
 /**
- * The data task on MongoDB (Feature 114, Wave 4, T11413): checks, dumps, loads, and copies a
- * MongoDB database (`8.0` digest-pinned image) using `mongosh`, `mongodump`, and `mongorestore`.
+ * The data task on MongoDB (feature 114, Wave 4, T11413), for a database it reaches as the app's own
+ * user, as on MongoDB Atlas. MongoDB can't rename a database, so a copy or a load empties the app's
+ * and loads the data in its place.
  *
- * Security invariants (Constitution IV):
- * - Passwords never appear in process argv (`mongosh` builds the connection URI from
- *   `process.env.DATA_PASSWORD` inside `--nodb --eval`; `mongodump`/`mongorestore` read a `0600`
- *   YAML `--config` file holding `uri:` inside `$work`, deleted on `EXIT`).
- * - Supports both direct TCP (`DATA_PORT > 0`, e.g. `ec2-ebs-mongodb` or local Docker) and Atlas
- *   SRV (`DATA_PORT=0` -> `mongodb+srv://`, always TLS with CA verification).
- * - Prints only redacted collection/document counts (`tables=<n> rows=<n>`) and status codes; never
- *   collection names, document fields, or credentials.
+ * No command can close the database to the app: the task signs in as the app does, and Atlas takes
+ * changes of users only through its own API. So this never says `app=out`. The app reaches the
+ * database while it is empty or half loaded, which the approval says, and what it writes meanwhile is
+ * found when the counts are compared.
+ *
+ * How far a run came is in the collection `_opscrew_restore_state`: `<run> emptied` from before the
+ * first collection goes, `<run> ready` once all is loaded and compared. `finish` removes it. It is in
+ * no count and no load, so a snapshot of a database that wasn't whole is known by it.
+ *
+ * - The password is in no command's arguments: `mongosh` makes the address from its environment, and
+ *   the tools read it from a file that only this user can read and that goes at the end.
+ * - `DATA_PORT=0` stands for an Atlas address (`mongodb+srv://`). TLS with a checked certificate is
+ *   always on; only the tests' own servers without TLS set `DATA_TLS=0`.
+ * - What it prints names no collection and no value of a document: only counts and an error's text.
  */
 export const MONGODB_SCRIPT = `${PRELUDE}${String.raw`
 : "\${DATA_TLS:=required}"
-export DATA_HOST DATA_PORT DATA_USER DATA_NAME DATA_SOURCE_HOST DATA_SOURCE_PORT DATA_TLS
+export DATA_HOST DATA_PORT DATA_USER DATA_NAME DATA_SOURCE_HOST DATA_SOURCE_PORT DATA_TLS DATA_RUN
 err="$work/err"
 : > "$err"
 
 reason() {
   case "$(cat "$1")" in
-    *"Authentication failed"* | *"AuthenticationFailed"* | *"bad auth"*) echo login ;;
-    *"ECONNREFUSED"* | *"ENOTFOUND"* | *"Server selection timed out"* | *"MongoServerSelectionError"* | *"no reachable servers"* | *"getaddrinfo"* | *"Connection refused"* | *"No route to host"*) echo unreachable ;;
-    *"No space left"* | *"disk full"*) echo no-space ;;
-    *"NotAuthorized"* | *"not authorized"* | *"Unauthorized"* | *"permission denied"*) echo permission ;;
-    *"MongoNetworkError"* | *"NotWritablePrimary"* | *"HostUnreachable"* | *"InterruptedAtShutdown"* | *"Connection reset"* | *"Connection timed out"*) echo connection-lost ;;
+    *"Authentication failed"* | *"AuthenticationFailed"* | *"auth error"* | *"bad auth"*) echo login ;;
+    *"No space left"* | *"disk full"* | *"OutOfDiskSpace"*) echo no-space ;;
+    *"NotAuthorized"* | *"not authorized"* | *"Unauthorized"* | *"not allowed to do action"* | *"permission denied"*) echo permission ;;
+    *"unexpected EOF"* | *"corruption found"*) echo cut-file ;;
+    *"ECONNREFUSED"* | *"ENOTFOUND"* | *"erver selection"* | *"ServerSelectionError"* | *"no reachable servers"* | *"getaddrinfo"* | *"no such host"* | *"onnection refused"* | *"No route to host"*) echo unreachable ;;
+    *"MongoNetworkError"* | *"NotWritablePrimary"* | *"HostUnreachable"* | *"InterruptedAtShutdown"* | *"onnection reset"* | *"onnection timed out"* | *"socket was unexpectedly closed"* | *"onnection pool"*) echo connection-lost ;;
     *) echo error ;;
   esac
 }
 
-# Builds a MongoDB connection URI for $1 (host) and $2 (port; 0 means mongodb+srv://) inside Node/JS
-# so DATA_PASSWORD never appears on any command line, and writes a 0600 YAML --config file at $3.
+# Stops with the error in $1: without its key's value, and without a collection's name.
+broke() {
+  why=$(reason "$1")
+  grep -aE 'Failed:|[Ee]rror' "$1" | head -n 1 | sed -E -e 's/^.*Failed: /error: /' -e 's/dup key: .*/dup key/' -e "s/(^|[^A-Za-z0-9_-])$DATA_NAME\.[^ :,]+/\1(collection)/g" > "$work/said"
+  fail "$why" "$work/said"
+}
+
+# The address of a server for a client; the password comes from the environment.
+address='
+  const address = (host, port, name) => {
+    const login = encodeURIComponent(process.env.DATA_USER) + ":" + encodeURIComponent(process.env.DATA_PASSWORD);
+    const at = port === "0" ? "mongodb+srv://" + login + "@" + host : "mongodb://" + login + "@" + host + ":" + port;
+    const tls = port !== "0" && process.env.DATA_TLS === "0" ? "" : "&tls=true";
+    return at + "/" + encodeURIComponent(name) + "?authSource=admin" + tls;
+  };
+'
+
+# Writes the settings of mongodump and mongorestore for the server $1:$2 to $3.
 write_cfg() {
-  target_host=$1
-  target_port=$2
-  target_file=$3
-  M_HOST="$target_host" M_PORT="$target_port" M_OUT="$target_file" mongosh --quiet --nodb --eval '
-    const fs = require("node:fs");
-    const host = process.env.M_HOST || "";
-    const port = process.env.M_PORT || "0";
-    const user = encodeURIComponent(process.env.DATA_USER || "");
-    const pass = encodeURIComponent(process.env.DATA_PASSWORD || "");
-    const dbName = encodeURIComponent(process.env.DATA_NAME || "app");
-    const tlsMode = process.env.DATA_TLS || "required";
-    const srv = port === "0";
-    const params = ["authSource=admin"];
-    if (srv) {
-      params.push("tls=true");
-    } else if (tlsMode === "insecure") {
-      params.push("tls=true", "tlsAllowInvalidCertificates=true");
-    } else if (tlsMode !== "0" && tlsMode !== "off") {
-      params.push("tls=true");
-    }
-    const base = srv
-      ? "mongodb+srv://" + user + ":" + pass + "@" + host + "/" + dbName
-      : "mongodb://" + user + ":" + pass + "@" + host + ":" + port + "/" + dbName;
-    const uri = base + "?" + params.join("&");
-    fs.writeFileSync(process.env.M_OUT, "uri: " + JSON.stringify(uri) + "\n", { mode: 0o600 });
-  ' 2> "$err" || broke "$err"
+  M_HOST=$1 M_PORT=$2 M_OUT=$3 mongosh --quiet --nodb --eval "$address"'
+    const line = "uri: " + JSON.stringify(address(process.env.M_HOST, process.env.M_PORT, "")) + "\n";
+    require("node:fs").writeFileSync(process.env.M_OUT, line, { mode: 0o600 });
+  ' > /dev/null 2> "$err" || broke "$err"
 }
 
-# Runs JS snippet $3 against host $1 port $2 with db bound to database $4 (or DATA_NAME).
+# Runs the program $3 on the database $4 (the app's without it) of the server $1:$2, as "db". mongosh
+# has to see its text: what goes through eval() doesn't wait for the server's answers.
 run_js() {
-  M_HOST="$1" M_PORT="$2" M_DB="\${4:-$DATA_NAME}" M_CODE="$3" mongosh --quiet --nodb --eval '
-    const host = process.env.M_HOST || "";
-    const port = process.env.M_PORT || "0";
-    const user = encodeURIComponent(process.env.DATA_USER || "");
-    const pass = encodeURIComponent(process.env.DATA_PASSWORD || "");
-    const dbName = process.env.M_DB || process.env.DATA_NAME || "app";
-    const tlsMode = process.env.DATA_TLS || "required";
-    const srv = port === "0";
-    const params = ["authSource=admin"];
-    if (srv) {
-      params.push("tls=true");
-    } else if (tlsMode === "insecure") {
-      params.push("tls=true", "tlsAllowInvalidCertificates=true");
-    } else if (tlsMode !== "0" && tlsMode !== "off") {
-      params.push("tls=true");
-    }
-    const base = srv
-      ? "mongodb+srv://" + user + ":" + pass + "@" + host + "/" + encodeURIComponent(dbName)
-      : "mongodb://" + user + ":" + pass + "@" + host + ":" + port + "/" + encodeURIComponent(dbName);
-    const conn = new Mongo(base + "?" + params.join("&"));
-    const db = conn.getDB(dbName);
-    eval(process.env.M_CODE);
-  ' 2> "$err"
+  M_HOST=$1 M_PORT=$2 M_DB=\${4:-$DATA_NAME} mongosh --quiet --nodb --eval "$address"'
+    const db = new Mongo(address(process.env.M_HOST, process.env.M_PORT, process.env.M_DB)).getDB(process.env.M_DB);
+    const kept = "_opscrew_restore_state";
+  '"$3" 2> "$err"
 }
+live() { run_js "$DATA_HOST" "$DATA_PORT" "$@"; }
+origin() { run_js "$DATA_SOURCE_HOST" "$DATA_SOURCE_PORT" "$@"; }
 
-# Writes sorted "<sha256-of-collection-name> <doc-count>" lines to $4 for host $1 port $2 db $3.
+# Writes a line "<a collection's name, hashed> <its documents>" for each of the database $2 to $3, and
+# "expiring" behind it where MongoDB deletes documents by their age. $1 says at which server. It stops at a time series whose buckets the user may not read, as one with
+# rights on its own database alone may not: mongodump couldn't either, and doesn't always say why.
 counts() {
-  run_js "$1" "$2" '
+  "$1" '
+    for (const { name } of db.getCollectionInfos({ type: "timeseries" })) db.getCollection("system.buckets." + name).findOne();
+  ' "$2" > /dev/null || { [ "$(reason "$err")" != permission ] || fail time-series; broke "$err"; }
+  "$1" '
     const crypto = require("node:crypto");
-    const infos = db.getCollectionInfos({ type: "collection" })
-      .map((c) => c.name)
-      .filter((n) => !n.startsWith("system.") && n !== "_opscrew_restore_state")
-      .sort();
-    for (const name of infos) {
-      const h = crypto.createHash("sha256").update(name).digest("hex").slice(0, 32);
-      print(h + " " + db.getCollection(name).countDocuments({}));
+    for (const { name, options } of db.getCollectionInfos({ type: { $in: ["collection", "timeseries"] } })) {
+      if (name.startsWith("system.") || name === kept) continue;
+      const hash = crypto.createHash("sha256").update(name).digest("hex").slice(0, 32);
+      const expires = [options, ...db.getCollection(name).getIndexes()].some((one) => one?.expireAfterSeconds !== undefined);
+      print(hash + " " + db.getCollection(name).countDocuments({}) + (expires ? " expiring" : ""));
     }
-  ' "$3" > "$4.all" || broke "$err"
-  sort "$4.all" > "$4"
+  ' "$2" > "$3.all" || broke "$err"
+  sort "$3.all" > "$3"
 }
 
-# Prints database size in bytes (dataSize + indexSize) for host $1 port $2 db $3.
-db_bytes() {
-  run_js "$1" "$2" '
-    const s = db.stats(1);
-    const total = Math.round((s.dataSize || 0) + (s.indexSize || 0));
-    print(String(total));
-  ' "$3"
+# Whether two of those are the same. A session or another document that has expired goes at any time,
+# at either server, so how many there are of them says nothing.
+alike() {
+  for one in "$1" "$2"; do sed 's/ [0-9]* expiring$/ expiring/' "$one" > "$one.lasting"; done
+  same "$1.lasting" "$2.lasting"
 }
 
-# Prints major*100+minor server version for host $1 port $2.
-version() {
-  run_js "$1" "$2" '
-    const v = String(db.version() || "0.0").split(".");
-    print(String((parseInt(v[0], 10) || 0) * 100 + (parseInt(v[1], 10) || 0)));
-  ' "$DATA_NAME"
-}
+size() { "$1" 'const s = db.stats(1); print(Math.round((s.dataSize || 0) + (s.indexSize || 0)));'; }
+version() { "$1" 'const v = db.version().split("."); print(Number(v[0]) * 100 + Number(v[1]));'; }
 
-# Lists non-system databases on host $1 port $2.
-list_dbs() {
-  run_js "$1" "$2" '
-    const res = db.adminCommand({ listDatabases: 1, nameOnly: true });
-    const skip = new Set(["admin", "local", "config"]);
-    const names = (res.databases || []).map((d) => d.name).filter((n) => !skip.has(n)).sort();
-    for (const n of names) print(n);
-  ' "admin"
+# How far a run came, as "<run> emptied" or "<run> ready"; "-" for a database that no run has.
+state_of() {
+  said=$("$1" 'const doc = db.getCollection(kept).findOne({ _id: "opscrew" }); print(doc === null ? "-" : doc.run + " " + doc.at);') || broke "$err"
+  case "$said" in - | *" emptied" | *" ready") ;; *) fail error ;; esac
 }
-
-# Verifies live connectivity and checks whether DATA_NAME exists (or has collections).
-ping_host() {
-  run_js "$1" "$2" 'db.runCommand({ ping: 1 });' "admin" > /dev/null
+look() {
+  step=look
+  state_of live
+  state=$said
+  # The task signs in as the app does.
+  app=in
 }
-
-# Records or reads lightweight restore state in _opscrew_restore_state (excluded from counts).
-set_state() {
-  M_RUN="$1" M_AT="$2" M_APP="$3" run_js "$DATA_HOST" "$DATA_PORT" '
-    const col = db.getCollection("_opscrew_restore_state");
-    if (process.env.M_AT === "clear") {
-      col.drop();
-    } else {
-      col.replaceOne(
-        { _id: "opscrew" },
-        { _id: "opscrew", run: process.env.M_RUN || "-", at: process.env.M_AT || "none", app: process.env.M_APP || "in" },
-        { upsert: true }
-      );
-    }
-  ' "$DATA_NAME" > /dev/null 2>&1 || true
+note() {
+  M_AT=$1 live 'db.getCollection(kept).replaceOne({ _id: "opscrew" }, { run: process.env.DATA_RUN, at: process.env.M_AT }, { upsert: true, writeConcern: { w: "majority" } });' > /dev/null || broke "$err"
 }
-
-read_state() {
-  run_js "$DATA_HOST" "$DATA_PORT" '
-    const doc = db.getCollection("_opscrew_restore_state").findOne({ _id: "opscrew" });
-    if (!doc) {
-      print("- none in");
-    } else {
-      print((doc.run || "-") + " " + (doc.at || "none") + " " + (doc.app || "in"));
-    }
-  ' "$DATA_NAME"
-}
-
-# Locks or restores a distinct DATA_APP_USER during in-place load when running with an admin login.
-set_app_access() {
-  if [ -z "\${DATA_APP_USER:-}" ] || [ "$DATA_APP_USER" = "$DATA_USER" ]; then return 0; fi
-  M_MODE="$1" M_APP_USER="$DATA_APP_USER" run_js "$DATA_HOST" "$DATA_PORT" '
-    const u = process.env.M_APP_USER;
-    const dbn = process.env.DATA_NAME || "app";
-    const roles = process.env.M_MODE === "out" ? [] : [{ role: "readWrite", db: dbn }, { role: "dbAdmin", db: dbn }];
-    db.getSiblingDB("admin").updateUser(u, { roles });
-  ' "admin" > /dev/null 2>&1 || true
+forget() { live 'db.getCollection(kept).drop();' > /dev/null || broke "$err"; }
+# For the jobs that only read: stops when what they would read isn't the app's whole data.
+readable() {
+  look
+  case "$state" in *" emptied") fail unfinished ;; esac
 }
 
 job_look() {
-  step=look
-  ping_host "$DATA_HOST" "$DATA_PORT" || broke "$err"
-  st=$(read_state) || st="- none in"
-  set -- $st
-  lrun=\${1:--}
-  lat=\${2:-none}
-  app=\${3:-in}
-  free=yes
-  [ "$lat" = "loading" ] && free=no
+  look
+  at=- back=yes free=yes who=-
+  case "$state" in
+    *" emptied") at=part back=no ;;
+    *" ready") at=loaded back=no free=no ;;
+  esac
+  [ "$state" = - ] || who=\${state% *}
   step=space
-  has=$(db_bytes "$DATA_HOST" "$DATA_PORT" "$DATA_NAME") || broke "$err"
-  say "done job=look run=$lrun at=$lat app=$app back=no free=$free bytes=$has others=0"
+  has=$(size live) || broke "$err"
+  say "done job=look run=$who at=$at app=$app back=$back free=$free bytes=$has others=0"
 }
 
 job_check() {
+  readable
   step=read
-  ping_host "$DATA_HOST" "$DATA_PORT" || broke "$err"
   write_cfg "$DATA_HOST" "$DATA_PORT" "$work/live.yaml"
-  list_dbs "$DATA_HOST" "$DATA_PORT" > "$work/names" || broke "$err"
-  if ! grep -qx "$DATA_NAME" "$work/names"; then
-    # An empty MongoDB database does not appear in listDatabases until its first collection;
-    # still check it explicitly if it is the target database.
-    printf '%s\n' "$DATA_NAME" >> "$work/names"
-  fi
+  live '
+    const skip = ["admin", "local", "config"];
+    const names = db.adminCommand({ listDatabases: 1, nameOnly: true }).databases.map((one) => one.name);
+    for (const name of names) if (!skip.includes(name)) print(name);
+  ' admin > "$work/names" || broke "$err"
+  # An empty database isn't in the list.
+  grep -qxF "$DATA_NAME" "$work/names" || printf '%s\n' "$DATA_NAME" >> "$work/names"
   databases=0
   : > "$work/every"
   while IFS= read -r name; do
-    [ -n "$name" ] || continue
-    mongodump --config "$work/live.yaml" --db="$name" --archive --quiet > /dev/null 2> "$err" || broke "$err"
-    counts "$DATA_HOST" "$DATA_PORT" "$name" "$work/one"
+    counts live "$name" "$work/one" < /dev/null
+    # Reads every document whole; the counts alone may come from an index.
+    mongodump --config "$work/live.yaml" --db="$name" --archive > /dev/null 2> "$err" < /dev/null || broke "$err"
     cat "$work/one" >> "$work/every"
     databases=$((databases + 1))
     shown=$name
@@ -214,125 +164,138 @@ job_check() {
   say "done job=check databases=$databases $(totals "$work/every")"
 }
 
-job_copy() {
-  step=source
-  ping_host "$DATA_SOURCE_HOST" "$DATA_SOURCE_PORT" || broke "$err"
-  ping_host "$DATA_HOST" "$DATA_PORT" || broke "$err"
-  app=in
-  bytes=$(db_bytes "$DATA_SOURCE_HOST" "$DATA_SOURCE_PORT" "$DATA_NAME") || broke "$err"
-  counts "$DATA_SOURCE_HOST" "$DATA_SOURCE_PORT" "$DATA_NAME" "$work/before"
-  say "count of=source $(totals "$work/before") bytes=$bytes"
-  step=versions
-  from=$(version "$DATA_SOURCE_HOST" "$DATA_SOURCE_PORT") || broke "$err"
-  to=$(version "$DATA_HOST" "$DATA_PORT") || broke "$err"
-  [ "$to" -ge "$from" ] || fail newer-engine
+# Goes on from where a run stopped: returns 1 when there is still something to load.
+resumed() {
+  look
+  case "$state" in
+    "$DATA_RUN ready") return 0 ;;
+    *" ready") fail other-run ;;
+  esac
+  return 1
+}
+# Stops, before anything is changed, when the disk has no room for data of $1 bytes.
+room_for() {
   step=space
-  needs=$(roomy "$bytes")
+  needs=$(roomy "$1")
   ! more "$needs" "$DATA_DISK_BYTES" || fail no-space "" "needs=$needs disk=$DATA_DISK_BYTES"
-  write_cfg "$DATA_SOURCE_HOST" "$DATA_SOURCE_PORT" "$work/src.yaml"
-  write_cfg "$DATA_HOST" "$DATA_PORT" "$work/live.yaml"
+}
+# Takes away all the app has, so that nothing of it is left beside the loaded data: --drop only
+# replaces the collections that the archive has too.
+empty() {
   step=load
   say "step load"
-  app=out
-  set_app_access out
-  set_state "\${DATA_RUN:--}" "loading" "out"
+  note emptied
+  live '
+    for (const { name } of db.getCollectionInfos()) {
+      if (!name.startsWith("system.") && name !== kept) db.getCollection(name).drop();
+    }
+  ' > /dev/null || broke "$err"
+}
+restore() {
+  mongorestore --config "$work/live.yaml" --drop --archive --nsInclude="$DATA_NAME.*" --nsExclude="$DATA_NAME._opscrew_restore_state" "$@" 2> "$work/load.err"
+}
+finished() {
+  counts live "$DATA_NAME" "$work/now"
+  say "count of=live $(totals "$work/now")"
+  say "done job=$DATA_JOB $(totals "$work/now")"
+}
+
+from_copy() { mongodump --config "$work/source.yaml" --db="$DATA_NAME" --archive 2> "$work/made.err"; }
+
+job_copy() {
+  if resumed; then finished; return; fi
+  step=source
+  state_of origin
+  case "$said" in *" emptied") fail unfinished-source ;; esac
+  bytes=$(size origin) || broke "$err"
+  counts origin "$DATA_NAME" "$work/before"
+  [ -s "$work/before" ] || fail no-database
+  say "count of=source $(totals "$work/before") bytes=$bytes"
+  step=versions
+  from=$(version origin) || broke "$err"
+  to=$(version live) || broke "$err"
+  [ "$to" -ge "$from" ] || fail newer-engine
+  room_for "$bytes"
+  write_cfg "$DATA_SOURCE_HOST" "$DATA_SOURCE_PORT" "$work/source.yaml"
+  write_cfg "$DATA_HOST" "$DATA_PORT" "$work/live.yaml"
+  # Reads all of it once before the app's own goes.
+  step=read
+  from_copy > /dev/null || broke "$work/made.err"
+  empty
   rm -f "$work/made"
-  { mongodump --config "$work/src.yaml" --db="$DATA_NAME" --archive --quiet 2> "$work/made.err" && : > "$work/made"; } | \
-    mongorestore --config "$work/live.yaml" --drop --archive --quiet --nsInclude="$DATA_NAME.*" --nsExclude="$DATA_NAME._opscrew_restore_state" 2> "$work/load.err"
+  { from_copy && : > "$work/made"; } | restore
   loads=$?
-  if [ ! -e "$work/made" ]; then
-    set_app_access in
-    set_state "-" "clear" "in"
-    source_broke "$work/made.err"
-    broke "$work/made.err"
-  fi
+  # A load that ended early breaks the dump off too, with no reason of its own.
+  [ -e "$work/made" ] || [ "$(reason "$work/made.err")" = error ] || broke "$work/made.err"
   [ "$loads" = 0 ] || broke "$work/load.err"
+  [ -e "$work/made" ] || broke "$work/made.err"
   step=compare
-  counts "$DATA_HOST" "$DATA_PORT" "$DATA_NAME" "$work/after"
-  same "$work/before" "$work/after" || fail other-counts "" "$(totals "$work/after")"
-  set_app_access in
-  app=in
-  set_state "\${DATA_RUN:--}" "loaded" "in"
-  say "count of=live $(totals "$work/after")"
-  say "done job=copy $(totals "$work/after")"
+  counts live "$DATA_NAME" "$work/after"
+  alike "$work/before" "$work/after" || fail other-counts "" "$(totals "$work/after")"
+  note ready
+  finished
+}
+
+text_of() { case "$DATA_FILE" in *.gz) gunzip -c < "$file" ;; *) cat "$file" ;; esac; }
+
+job_load() {
+  if resumed; then finished; return; fi
+  same_file
+  # What every archive of mongodump starts with.
+  [ "$(text_of 2> "$err" | head -c 4 | od -An -tx1 | tr -d ' \n')" = 6de29981 ] || fail other-engine
+  room_for "$DATA_SOURCE_BYTES"
+  write_cfg "$DATA_HOST" "$DATA_PORT" "$work/live.yaml"
+  empty
+  rm -f "$work/made"
+  { text_of 2> "$work/made.err" && : > "$work/made"; } | restore || broke "$work/load.err"
+  [ -e "$work/made" ] || fail cut-file "$work/made.err"
+  step=compare
+  counts live "$DATA_NAME" "$work/after"
+  # Nothing comes from the archive of a database with another name.
+  [ -s "$work/after" ] || fail other-counts "" "$(totals "$work/after")"
+  note ready
+  finished
 }
 
 job_dump() {
+  readable
   step=source
-  ping_host "$DATA_HOST" "$DATA_PORT" || broke "$err"
-  bytes=$(db_bytes "$DATA_HOST" "$DATA_PORT" "$DATA_NAME") || broke "$err"
-  counts "$DATA_HOST" "$DATA_PORT" "$DATA_NAME" "$work/before"
+  bytes=$(size live) || broke "$err"
+  counts live "$DATA_NAME" "$work/before"
   say "count of=live $(totals "$work/before") bytes=$bytes"
   step=space
   fits "$bytes"
-  write_cfg "$DATA_HOST" "$DATA_PORT" "$work/live.yaml"
   step=dump
-  case "$DATA_FILE" in
-    *.gz)
-      mongodump --config "$work/live.yaml" --db="$DATA_NAME" --archive --gzip --quiet > "$file" 2> "$err" || broke "$err"
-      ;;
-    *)
-      mongodump --config "$work/live.yaml" --db="$DATA_NAME" --archive --quiet > "$file" 2> "$err" || broke "$err"
-      ;;
-  esac
-  [ -s "$file" ] || fail cut-file "$err"
+  write_cfg "$DATA_HOST" "$DATA_PORT" "$work/live.yaml"
+  rm -f "$work/made"
+  { mongodump --config "$work/live.yaml" --db="$DATA_NAME" --excludeCollection=_opscrew_restore_state --archive 2> "$err" && : > "$work/made"; } | case "$DATA_FILE" in *.gz) gzip ;; *) cat ;; esac > "$file" 2> "$work/file.err" || broke "$work/file.err"
+  [ -e "$work/made" ] || broke "$err"
   wrote_file
   say "done job=dump $(totals "$work/before") bytes=$bytes"
 }
 
-job_load() {
-  step=look
-  ping_host "$DATA_HOST" "$DATA_PORT" || broke "$err"
-  app=in
-  same_file
-  step=space
-  needs=$(roomy "$DATA_SOURCE_BYTES")
-  ! more "$needs" "$DATA_DISK_BYTES" || fail no-space "" "needs=$needs disk=$DATA_DISK_BYTES"
-  write_cfg "$DATA_HOST" "$DATA_PORT" "$work/live.yaml"
-  step=load
-  say "step load"
-  app=out
-  set_app_access out
-  set_state "\${DATA_RUN:--}" "loading" "out"
-  case "$DATA_FILE" in
-    *.gz)
-      mongorestore --config "$work/live.yaml" --drop --archive --gzip --quiet --nsInclude="$DATA_NAME.*" --nsExclude="$DATA_NAME._opscrew_restore_state" < "$file" 2> "$err" || broke "$err"
-      ;;
-    *)
-      mongorestore --config "$work/live.yaml" --drop --archive --quiet --nsInclude="$DATA_NAME.*" --nsExclude="$DATA_NAME._opscrew_restore_state" < "$file" 2> "$err" || broke "$err"
-      ;;
-  esac
-  step=compare
-  counts "$DATA_HOST" "$DATA_PORT" "$DATA_NAME" "$work/now"
-  set_app_access in
-  app=in
-  set_state "\${DATA_RUN:--}" "loaded" "in"
-  say "count of=live $(totals "$work/now")"
-  say "done job=load $(totals "$work/now")"
-}
-
 job_finish() {
+  look
   step=finish
-  ping_host "$DATA_HOST" "$DATA_PORT" || broke "$err"
-  set_app_access in
-  set_state "-" "clear" "in"
+  case "$state" in
+    "-") ;;
+    "$DATA_RUN ready") forget ;;
+    "$DATA_RUN "*) fail unfinished ;;
+    *) fail other-run ;;
+  esac
   say "done job=finish"
 }
 
+# What the app had is gone from the first change on.
 job_undo() {
+  look
   step=undo
-  ping_host "$DATA_HOST" "$DATA_PORT" || broke "$err"
-  set_app_access in
-  set_state "-" "clear" "in"
+  case "$state" in
+    "-") ;;
+    "$DATA_RUN "*) fail no-way-back ;;
+    *) fail other-run ;;
+  esac
   say "done job=undo back=no"
-}
-
-job_open() {
-  step=open
-  ping_host "$DATA_HOST" "$DATA_PORT" || broke "$err"
-  set_app_access in
-  set_state "-" "clear" "in"
-  say "done job=open"
 }
 
 say "start job=$DATA_JOB"

@@ -67,8 +67,16 @@ export class DataTaskWorld {
       { env: { ...dockerEnv(), ...env } },
     );
     const end = Date.now() + 180_000;
-    while (this.attempt(["exec", name, ...ready]).status !== 0) {
-      if (Date.now() > end) throw new Error(`${name} did not start.`);
+    for (;;) {
+      const asked = this.attempt(["exec", name, ...ready]);
+      if (asked.status === 0) break;
+      const runs = this.attempt(["inspect", "-f", "{{.State.Running}}", name]).output.trim();
+      if (runs !== "true" || Date.now() > end) {
+        const log = this.attempt(["logs", "--tail", "40", name]).output;
+        throw new Error(
+          `${name} ${runs === "true" ? "did not get ready" : "has ended"}. Asked, it said:\n${asked.output}\nIts log:\n${log}`,
+        );
+      }
       await new Promise((resolve) => setTimeout(resolve, 500));
     }
   }
