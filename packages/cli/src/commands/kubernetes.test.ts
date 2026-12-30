@@ -34,14 +34,14 @@ afterEach(async () => {
 /** The project as a repository on GitHub (pushes go to a folder) whose Dockerfile names its user. */
 async function onGitHub(temp: TempProject): Promise<void> {
   const bare = path.join(temp.dir, "remote.git");
-  await git(temp, "init", "--bare", bare);
-  await git(temp, "init", "-b", "main");
-  await git(temp, "remote", "add", "origin", "https://github.com/acme/shop.git");
-  await git(temp, "remote", "set-url", "--push", "origin", bare);
+  await git(temp.env, temp.root, "init", "--bare", bare);
+  await git(temp.env, temp.root, "init", "-b", "main");
+  await git(temp.env, temp.root, "remote", "add", "origin", "https://github.com/acme/shop.git");
+  await git(temp.env, temp.root, "remote", "set-url", "--push", "origin", bare);
   await writeFile(path.join(temp.root, "Dockerfile"), "FROM node:24-alpine\nUSER node\n");
   await writeFile(path.join(temp.root, ".gitignore"), ".opscrew/\n");
-  await git(temp, "add", "--all");
-  await git(temp, "commit", "-m", "init");
+  await git(temp.env, temp.root, "add", "--all");
+  await git(temp.env, temp.root, "commit", "-m", "init");
 }
 
 async function setupKubernetesProject(options?: {
