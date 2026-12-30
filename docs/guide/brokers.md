@@ -98,7 +98,7 @@ Valkey, which speaks the same protocol, and design says so.
 ## RabbitMQ
 
 RabbitMQ runs with a user `app` and a generated password; it never creates its `guest` user. Its
-memory alarm is set to 0.4 of the container's limit: when RabbitMQ reaches it, it stops accepting
+memory alarm is set to 0.6 of the container's limit: when RabbitMQ reaches it, it stops accepting
 new messages until consumers catch up, well before the container could be stopped for lack of
 memory. Its management web interface is not included.
 

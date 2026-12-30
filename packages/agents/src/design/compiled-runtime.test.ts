@@ -56,7 +56,7 @@ const DOTNET_CSPROJ = [
   "</Project>",
 ].join("\n");
 
-const GO_MOD = "module example.com/shop\n\ngo 1.25\n";
+const GO_MOD = "module example.com/shop\n\ngo 1.26\n";
 
 const RUST_CARGO = [
   "[package]",
@@ -107,7 +107,7 @@ describe("design: compiled & JVM/CLR runtimes end-to-end (T8807)", () => {
       packageManager: "none",
       appKind: "api",
       port: 8080,
-      runtimeVersions: { go: "1.25" },
+      runtimeVersions: { go: "1.26" },
     });
     const deps = await setupCompiledRepo(facts, {
       "go.mod": GO_MOD,
@@ -119,7 +119,7 @@ describe("design: compiled & JVM/CLR runtimes end-to-end (T8807)", () => {
       builder: "buildpacks",
       chosen: "auto",
       probe: "bash",
-      runtime: { language: "go", version: "1.25" },
+      runtime: { language: "go", version: "1.26" },
     });
     expect(result.plan.app.build?.goCgoEnabled).toBeUndefined();
     expect(deps.reporter.lines.map((l) => l.message).join("\n")).toContain(
@@ -466,11 +466,11 @@ describe("design: compiled & JVM/CLR runtimes end-to-end (T8807)", () => {
       packageManager: "none",
       appKind: "api",
       port: 8080,
-      runtimeVersions: { go: "1.25" },
+      runtimeVersions: { go: "1.26" },
     });
     const deps = await setupCompiledRepo(facts, {
       "go.mod":
-        "module example.com/shop\n\ngo 1.25\n\nrequire github.com/mattn/go-sqlite3 v1.14.24\n",
+        "module example.com/shop\n\ngo 1.26\n\nrequire github.com/mattn/go-sqlite3 v1.14.24\n",
       "main.go": "package main\nfunc main() {}\n",
       "opscrew/declared.yaml":
         "schemaVersion: 1\napp:\n  build:\n    builder: generated-dockerfile\n",

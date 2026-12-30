@@ -118,6 +118,8 @@ const APPROVALS: Record<string, Partial<Record<Shown, number>>> = {
   "provision/network.ts": { planned: 1 },
   "provision/own-swarm.ts": { planned: 6 },
   "provision/own.ts": { planned: 4 },
+  // An edited pipeline this run can't work with (#749): replaced only when the user agrees.
+  "provision/pipeline-needs.ts": { stops: 1 },
   "provision/plan-apply.ts": { planned: 1 },
   // The servers on demand that left the plan: one plan, by the program on `app` or from here.
   "provision/pool-from-here.ts": { planned: 1 },

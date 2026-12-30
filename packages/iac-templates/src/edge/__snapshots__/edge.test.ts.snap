@@ -240,7 +240,7 @@ volumes:
 # Caddy's memory limit is the app's target.caddyMemoryMb (128 MB unless set); while other
 # OpsCrew apps have sites here, a deploy keeps the server's limit when it is larger.
 name: opscrew-edge
-x-opscrew-edge-version: 2026121401
+x-opscrew-edge-version: 2026123001
 x-opscrew-edge-proxy: caddy
 services:
   kamal-proxy:
@@ -498,7 +498,7 @@ volumes:
 # Caddy's memory limit is the app's target.caddyMemoryMb (128 MB unless set); while other
 # OpsCrew apps have sites here, a deploy keeps the server's limit when it is larger.
 name: opscrew-edge
-x-opscrew-edge-version: 2026121401
+x-opscrew-edge-version: 2026123001
 x-opscrew-edge-proxy: caddy
 services:
   kamal-proxy:
@@ -682,7 +682,7 @@ exports[`snapshots > two apps: two site files, one edge 1`] = `
 # Caddy's memory limit is the app's target.caddyMemoryMb (128 MB unless set); while other
 # OpsCrew apps have sites here, a deploy keeps the server's limit when it is larger.
 name: opscrew-edge
-x-opscrew-edge-version: 2026121401
+x-opscrew-edge-version: 2026123001
 x-opscrew-edge-proxy: caddy
 services:
   kamal-proxy:

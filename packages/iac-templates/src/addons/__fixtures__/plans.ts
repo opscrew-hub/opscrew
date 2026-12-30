@@ -8,7 +8,7 @@ export const HUB_KEY = `ssh-ed25519 AAAAC3NzaC1lZDI1NTE5${"A".repeat(48)}`;
 /** Beszel at a subdomain, behind Cloudflare Access. */
 export const BESZEL_SUBDOMAIN = {
   enabled: true,
-  version: "0.21.1",
+  version: "0.21.2",
   access: "subdomain",
   hostname: "beszel.example.com",
   allowedEmails: ["ops@example.com", "dev@example.com"],
@@ -34,7 +34,7 @@ export function observabilityPlan(
 export const MONITORING = {
   enabled: true,
   where: { kind: "server", server: "monitoring" },
-  versions: { prometheus: "3.15.1", loki: "3.7.9", grafana: "13.3.0", alloy: "1.21.3" },
+  versions: { prometheus: "3.15.1", loki: "3.7.11", grafana: "13.3.4", alloy: "1.21.3" },
   retention: { metricsDays: 15, logsDays: 7, metricsMaxGb: 24 },
 } as const;
 

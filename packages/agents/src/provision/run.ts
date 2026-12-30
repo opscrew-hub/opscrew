@@ -433,6 +433,7 @@ import { MANAGED_PLAN_SUFFIXES } from "./managed-plan";
 import { managedCacheConnected } from "./managed-values";
 import { monitoringHostPlans } from "./monitoring";
 import { markMeshNodesFiltered } from "./network";
+import { requireOfferedRuntime, warnDroppedRuntime } from "./offered-runtime";
 import { checkOffsiteWriteOnServers } from "./offsite-check";
 import { askApp, leftOnServer, type OnServer } from "./on-server";
 import { orderedServerFollows, ordersServer, rebuildOrdered, resolveEarlierOrder } from "./ordered";
@@ -477,6 +478,11 @@ import { ownDnsNote } from "./own-dns";
 import { provisionOwnSwarm } from "./own-swarm";
 import { ownSwarmRepository } from "./own-swarm-repository";
 import { keepShownHashes, shownHashFile } from "./pending-plans";
+import {
+  pipelineShortfall,
+  requireRunnableBranch,
+  requireRunnablePipeline,
+} from "./pipeline-needs";
 import {
   findSavedPlan,
   planAndApply,
@@ -727,6 +733,22 @@ export interface PhaseFlowExtras {
   addressWasPublic?: boolean;
   /** {@link RunProvisionOptions.liftConfirmedBy}. */
   liftConfirmedBy?: readonly string[];
+  /** Stops the run once no PostgreSQL rebuild in progress is left for it to go on with. */
+  afterRebuild?: () => void;
+}
+
+/** The PostgreSQL release a rebuild staged and this computer has no finished record of. */
+async function stagedPostgres(deps: PhaseDeps, plan: DeployPlan) {
+  const local = await pendingPostgresRelease(deps);
+  const generations = Object.entries(plan.deployment.postgresDataGenerations ?? {});
+  const records =
+    generations.length > 0
+      ? await readStrict(generatedValuesFile(deps), GeneratedValuesSchema)
+      : undefined;
+  const unknownGeneration = generations.some(
+    ([name, value]) => records?.postgresDataGenerations?.[name] !== value,
+  );
+  return { generations, pending: local !== undefined || unknownGeneration };
 }
 
 /**
@@ -1490,6 +1512,13 @@ async function provisionFlow(
     await keepCertificateRequest(deps, tls, shared.main.plan);
   }
   if (previews) requirePreviewCertificate(plan, shared?.main?.plan, again);
+  // Before anything is applied: an edited pipeline this run can't leave as it is (issue #749).
+  const replaces = await requireRunnablePipeline(deps, plan, {
+    command: `opscrew provision${flags}`,
+    originTls:
+      (await recordedEdge(deps, persisted(plan))).edge.originTls !== undefined ||
+      (shared?.main !== undefined && bringsOriginTls(shared.main.plan, [])),
+  });
   // A server OpsCrew creates holds only this app, so a proxy switch there is planned and said.
   const edgeNotes: string[] = [];
   // An app without a website brings no proxy: another app's may run there (108).
@@ -1612,6 +1641,13 @@ async function provisionFlow(
           push: options.push !== false,
         })
       : undefined;
+  if (deployBranch !== undefined && !replaces) {
+    await requireRunnableBranch(deps, plan, {
+      command: `opscrew provision${flags}`,
+      git,
+      branch: deployBranch.branch,
+    });
+  }
   await extras.ready?.();
   const hadDeployment = hasDeployment(plan);
   // The note's advice (a new server for a fresh address) is for servers OpsCrew creates.
@@ -2108,6 +2144,7 @@ async function provisionFlow(
     approveHash === undefined ? files : files.filter((f) => f.kind !== "infra"),
     {
       note: pinnedAddressNote(plan),
+      needed: await pipelineShortfall(deps, plan, { originTls: ctx.originTls !== undefined }),
       ...(cloudflareApplied.length === 0
         ? {}
         : {
@@ -4641,20 +4678,12 @@ async function loginsFirst(
     options.onPostgresRebuild?.();
     return rebuildRemote ? rebuildRemote(plan) : serverRemote(deps, plan, APP_SERVER);
   };
-  const local = await pendingPostgresRelease(deps);
-  const generations = Object.entries(plan.deployment.postgresDataGenerations ?? {});
-  const records =
-    generations.length > 0
-      ? await readStrict(generatedValuesFile(deps), GeneratedValuesSchema)
-      : undefined;
-  const unknownGeneration = generations.some(
-    ([name, value]) => records?.postgresDataGenerations?.[name] !== value,
-  );
+  const { generations, pending } = await stagedPostgres(deps, plan);
   const ongoing =
-    local || unknownGeneration || options.cancelPostgresRebuild
+    pending || options.cancelPostgresRebuild
       ? await hostCheckpoint(await remoteForRebuild(), plan)
       : undefined;
-  if (!ongoing && (local || unknownGeneration || options.cancelPostgresRebuild))
+  if (!ongoing && (pending || options.cancelPostgresRebuild))
     throw new OpsCrewError(
       "PHASE_PRECONDITION",
       "No matching staged PostgreSQL release exists on this server. Check the environment and its recovered deployment records before provisioning.",
@@ -4858,6 +4887,7 @@ export async function runPhaseFlow(
     }
     const logins = await loginsFirst(deps, phase, options, extras);
     if (logins.stop !== undefined) return logins.stop;
+    extras.afterRebuild?.();
     const lastFiles: LastRootFiles = {};
     try {
       const { beforeSwitch } = logins;
@@ -4971,6 +5001,7 @@ export async function runProvision(
     await finishMove(deps, options.services ?? {});
     return { applied: false, outputs: {} };
   }
+  let afterRebuild: (() => void) | undefined;
   // An unreadable plan is reported by the flow itself (and recorded as a failed phase).
   const plan = await readArtifact("plan", deps.paths.files.plan).catch(() => undefined);
   if (
@@ -4992,6 +5023,18 @@ export async function runProvision(
       requireNoGameMigration(plan, `opscrew provision${flags}`, { flags });
     }
     await requireNoUnmigratedRuntimeSwitch(deps, plan, `opscrew provision${flags}`, { flags });
+    const requireBuilds = () =>
+      requireOfferedRuntime(plan, { command: "opscrew provision", flags });
+    // A rebuild of PostgreSQL in progress keeps the deploys paused: it can be finished or cancelled
+    // first, with the workflow it staged.
+    const rebuilding =
+      !isManagedCloudTarget(plan.target) &&
+      (options.cancelPostgresRebuild === true || (await stagedPostgres(deps, plan)).pending);
+    if (rebuilding) afterRebuild = requireBuilds;
+    // Replacing a token without pushing leaves the workflow in the repository as it is.
+    else if (options.push === false && options.replaceTokens !== undefined) {
+      warnDroppedRuntime(deps, plan, `opscrew provision${flags}`);
+    } else requireBuilds();
   }
   const pendingStorageRotation = await readPendingStorageRotation(deps);
   if (pendingStorageRotation !== undefined) {
@@ -5009,12 +5052,10 @@ export async function runProvision(
   }
   await warnInTempFolder(deps, options.services?.tempDir);
   const { liftConfirmedBy, ...flow } = options;
-  return runPhaseFlow(
-    deps,
-    "provision",
-    flow,
-    liftConfirmedBy === undefined ? {} : { liftConfirmedBy },
-  );
+  return runPhaseFlow(deps, "provision", flow, {
+    ...(liftConfirmedBy === undefined ? {} : { liftConfirmedBy }),
+    ...(afterRebuild === undefined ? {} : { afterRebuild }),
+  });
 }
 
 /**

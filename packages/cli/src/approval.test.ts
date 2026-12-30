@@ -6,6 +6,8 @@ import {
   InteractiveApprovalHandler,
   MaintenanceWindowApproval,
   NonInteractiveApprovalHandler,
+  namesFile,
+  withReplacedFiles,
   withServerLost,
   withServerRepair,
   withSharedSecretsConsent,
@@ -916,6 +918,118 @@ describe("withServerRepair (a new server's restart, --confirm <app>; its install
     expect((await handler([], [], true).handler.request(install)).approver).toBe("base");
     const hostKey = { ...restart, title: "Trust the server's new SSH host key" };
     expect((await handler(["shop"]).handler.request(hostKey)).approver).toBe("base");
+  });
+});
+
+describe("withReplacedFiles (--confirm <path>)", () => {
+  const WORKFLOW = ".github/workflows/opscrew-deploy.yml";
+  const SCRIPT = "opscrew/deploy-steps/deploy-upload.sh";
+  const replace: ApprovalRequest = {
+    kind: "repo-write",
+    title: `Replace ${WORKFLOW} (edited by hand)`,
+    details: "-my line\n+OpsCrew's line",
+    confirmPhrase: WORKFLOW,
+  };
+  const handler = (paths: string[], options: { interactive?: boolean } = {}) => {
+    const printed: string[] = [];
+    const ctx = {
+      isInteractive: options.interactive ?? false,
+      stdout: (text: string) => printed.push(text),
+    } as unknown as CliContext;
+    const under =
+      options.interactive === true
+        ? base
+        : new NonInteractiveApprovalHandler({ assumeYes: true, approver: "--yes flag", clock });
+    return { printed, handler: withReplacedFiles(ctx, paths, under, clock) };
+  };
+
+  it("replaces the file a script names, after showing the change", async () => {
+    const { handler: named, printed } = handler([WORKFLOW]);
+    expect(await named.request(replace)).toMatchObject({ approved: true, confirmation: WORKFLOW });
+    expect(printed.join("")).toContain(replace.details);
+  });
+
+  it("never replaces one by --yes or another path, and names the flag to add", async () => {
+    for (const paths of [[], [SCRIPT]]) {
+      const { handler: unnamed, printed } = handler(paths);
+      const decision = await unnamed.request(replace);
+      expect(decision.approved).toBe(false);
+      expect(decision.reason).toContain(`--confirm ${WORKFLOW}`);
+      expect(decision.reason).toContain("--yes keeps it");
+      expect(printed.join("")).toContain(replace.details);
+    }
+  });
+
+  it("needs every path of a request that names several", async () => {
+    const both = { ...replace, confirmPhrase: `${WORKFLOW} ${SCRIPT}` };
+    const one = await handler([WORKFLOW]).handler.request(both);
+    expect(one.approved).toBe(false);
+    expect(one.reason).toContain(`--confirm ${SCRIPT}`);
+    expect((await handler([WORKFLOW, SCRIPT]).handler.request(both)).approved).toBe(true);
+  });
+
+  it("asks in a terminal for a file no --confirm names, and leaves other requests alone", async () => {
+    const asked = await handler([SCRIPT], { interactive: true }).handler.request(replace);
+    expect(asked.approver).toBe("base");
+    const { confirmPhrase: _, ...plain } = replace;
+    expect((await handler([WORKFLOW]).handler.request(plain)).approver).toBe("--yes flag");
+    const deletes = { ...replace, kind: "iac-apply" as const };
+    expect((await handler([WORKFLOW]).handler.request(deletes)).approved).toBe(false);
+  });
+
+  it("asks once in a terminal for the files a run needs, then shows each change", async () => {
+    const early = { ...replace, confirmPhrase: `${WORKFLOW} ${SCRIPT}` };
+    const change = (path: string) => ({
+      ...replace,
+      confirmPhrase: path,
+      artifacts: [{ path, digest: `sha256:${HASH}` }],
+    });
+    const printed: string[] = [];
+    const stdout = (text: string) => void printed.push(text);
+    const typed: string[] = [];
+    const person = new InteractiveApprovalHandler({
+      stdout,
+      runner: { run: async () => ({ exitCode: 0, stdout: "Ana\n", stderr: "" }) },
+      prompts: {
+        confirm: async () => false,
+        text: async () => typed.shift() ?? "",
+        isCancel: (value): value is symbol => typeof value === "symbol",
+      },
+      clock,
+    });
+    const ctx = { isInteractive: true, stdout } as unknown as CliContext;
+    const terminal = withReplacedFiles(ctx, [], person, clock);
+    // Not agreed before: asked for this change.
+    expect((await terminal.request(change(WORKFLOW))).approved).toBe(false);
+    typed.push(early.confirmPhrase);
+    expect((await terminal.request(early)).approved).toBe(true);
+    // Nothing more is typed, so a second question would be refused.
+    printed.length = 0;
+    for (const path of [WORKFLOW, SCRIPT]) {
+      expect(await terminal.request(change(path))).toMatchObject({
+        approved: true,
+        approver: "path typed earlier in this run",
+        confirmation: path,
+      });
+    }
+    expect(printed.join("").split(replace.details)).toHaveLength(3);
+    expect((await terminal.request(change("opscrew/deploy-steps/other.sh"))).approved).toBe(false);
+  });
+
+  it("tells a file's path from every other name --confirm takes", () => {
+    for (const path of [
+      WORKFLOW,
+      SCRIPT,
+      ".gitlab-ci.yml",
+      "bitbucket-pipelines.yml",
+      "ci/deploy.yml",
+      "ci/deploy.yaml",
+    ]) {
+      expect(namesFile(path), path).toBe(true);
+    }
+    for (const name of ["shop", "shop-db", "shop-prod", "acme/shop", "example.com", "MX"]) {
+      expect(namesFile(name), name).toBe(false);
+    }
   });
 });
 

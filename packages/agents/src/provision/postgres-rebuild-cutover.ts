@@ -13,6 +13,7 @@ import { inspectStockConfig, privateConfigFence } from "./postgres-rebuild-confi
 import { privateWorkingCopy } from "./postgres-rebuild-copy";
 import { sourceFence } from "./postgres-rebuild-fence";
 import { finalCopyScript } from "./postgres-rebuild-final";
+import { sourceImage } from "./postgres-rebuild-host";
 import { generationRecord } from "./postgres-rebuild-layout";
 import { postgresSnapshotScripts } from "./postgres-rebuild-release";
 import type { PendingPostgresRelease } from "./postgres-rebuild-stage";
@@ -60,6 +61,7 @@ export function cutoverScript(
   const service = change.service.name;
   const paths = rebuildPaths(plan, change.service, facts.layout);
   const config = window.config;
+  const stock = sourceImage(facts);
   if ((facts.layout === "private") !== Boolean(config))
     throw new Error("Unbound PostgreSQL source configuration.");
   const snapshot = postgresSnapshotScripts(plan, service, change.recorded);
@@ -89,7 +91,7 @@ export function cutoverScript(
   const active = { ...input, facts: { ...facts, container: db.id } };
   const freeze = finalCopyScript(active, pending.rehearsal, window.hash, config);
   const undo = config
-    ? privateConfigFence(paths.source, window.hash, config, "restore")
+    ? privateConfigFence(paths.source, window.hash, config, "restore", stock)
     : sourceFence(plan.app.name, service, db.id, window.hash, "restore");
   return [
     "set -eu",
@@ -118,7 +120,7 @@ export function cutoverScript(
     '  test "$(state)" = working || return 1',
     `  retained="$original"; if [ -f "$original" ]; then retained="${paths.source}.original-${window.hash}"; fi`,
     '  test -d "$retained" && test ! -L "$retained" && test "$(stat -c "%d:%i" "$retained")" = "$(cat "$journal/source-inode")" || return 1',
-    `  system="$(docker run --rm --network none --read-only --cap-drop ALL --cap-add DAC_OVERRIDE --mount "type=bind,source=$retained,target=/cluster,readonly" --entrypoint pg_controldata ${shellQuote(IMAGES.postgres.ref)} -D /cluster | awk -F ': *' '/^Database system identifier:/ { print $2 }')" || return 1`,
+    `  system="$(docker run --rm --network none --read-only --cap-drop ALL --cap-add DAC_OVERRIDE --mount "type=bind,source=$retained,target=/cluster,readonly" --entrypoint pg_controldata ${shellQuote(stock)} -D /cluster | awk -F ': *' '/^Database system identifier:/ { print $2 }')" || return 1`,
     '  test -n "$system" && test "$system" = "$(cat "$journal/source-system")" || return 1',
     `  copies="$(docker ps -q --filter ${shellQuote("label=dev.opscrew.postgres-cutover=" + window.hash)})" || return 1`,
     `  for copy in $copies; do test "$(docker inspect -f '{{.HostConfig.NetworkMode}} {{.HostConfig.RestartPolicy.Name}}' "$copy")" = 'none no' && docker stop -t 30 "$copy" >/dev/null || return 1; done`,
@@ -153,7 +155,7 @@ export function cutoverScript(
     "  fi",
     '  ids="$(docker ps -aq --no-trunc)" || return 1',
     `  if printf '%s\\n' "$ids" | grep -Fxq ${db.id}; then docker update --restart ${shellQuote(policy(db))} ${db.id} >/dev/null && docker start ${db.id} >/dev/null || return 1; else docker compose up -d --no-deps --pull never ${shellQuote(service)} >/dev/null 2>&1 || return 1; fi`,
-    `  old="$(docker compose ps -q ${shellQuote(service)})"; test -n "$old" && test "$(docker inspect -f '{{.Config.Image}}' "$old")" = ${shellQuote(IMAGES.postgres.ref)} && test "$(docker inspect -f '{{range .Mounts}}{{if eq .Destination "/var/lib/postgresql/data"}}{{.Source}}{{end}}{{end}}' "$old")" = "$original" && wait_db "$old" || return 1`,
+    `  old="$(docker compose ps -q ${shellQuote(service)})"; test -n "$old" && test "$(docker inspect -f '{{.Config.Image}}' "$old")" = ${shellQuote(stock)} && test "$(docker inspect -f '{{range .Mounts}}{{if eq .Destination "/var/lib/postgresql/data"}}{{.Source}}{{end}}{{end}}' "$old")" = "$original" && wait_db "$old" || return 1`,
     ...(config ? ["  cleanup_clone || return 1"] : []),
     '  printf "%s\\n" "$old" > "$journal/recovered-source"; sync -f "$journal"; resume_writers || return 1; advance recovered',
     "}",

@@ -20,7 +20,7 @@ import { type AddonKind, BESZEL_TOKEN_PLACEHOLDER, renderAddon } from "./index";
 import { allowedPathPattern } from "./proxy";
 import { re2TokenPatterns } from "./re2";
 
-const BESZEL = { enabled: true, version: "0.21.1" } as const;
+const BESZEL = { enabled: true, version: "0.21.2" } as const;
 const AGENT_MODE = {
   ...BESZEL,
   mode: "agent",

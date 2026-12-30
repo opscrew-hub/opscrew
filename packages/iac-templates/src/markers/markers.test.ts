@@ -6,8 +6,10 @@ import {
   IMAGES,
   markerLine,
   parseMarker,
+  sameVersion,
   stampMarker,
   TEMPLATE_REVISIONS,
+  type TemplateId,
 } from "../index";
 
 const sha = (c: string) => c.repeat(40);
@@ -229,5 +231,43 @@ describe("TEMPLATE_REVISIONS", () => {
       "check-script": 11,
       "linuxgsm-ports": 3,
     });
+  });
+});
+
+describe("sameVersion", () => {
+  const marker = (generator: string, template: string, revision: number) => ({
+    generator,
+    template,
+    revision,
+    digest: `sha256:${"0".repeat(64)}`,
+  });
+  const NOW = "0.2.18";
+  const now = (template: TemplateId, generator = NOW) =>
+    marker(generator, template, TEMPLATE_REVISIONS[template]);
+
+  it("takes files of one template for one version when their revision is the same", () => {
+    const step = marker("0.2.15", "deploy-steps", 14);
+    expect(sameVersion(step, marker("0.2.17", "deploy-steps", 14), NOW)).toBe(true);
+    expect(sameVersion(step, marker("0.2.14", "deploy-steps", 2), NOW)).toBe(false);
+  });
+
+  it("tells a workflow of one release from the scripts of another", () => {
+    const old = marker("0.2.14", "gha-deploy", 2);
+    expect(sameVersion(old, marker("0.2.14", "deploy-steps", 2), NOW)).toBe(true);
+    expect(sameVersion(old, now("deploy-steps"), NOW)).toBe(false);
+    expect(sameVersion(now("gha-deploy"), marker("0.2.14", "deploy-steps", 2), NOW)).toBe(false);
+    expect(sameVersion(now("gha-deploy"), now("deploy-steps"), NOW)).toBe(true);
+  });
+
+  it("doesn't take a file whose content a later release left as it was for a mix", () => {
+    expect(
+      sameVersion(marker("0.2.15", "gha-deploy", 10), marker("0.2.17", "deploy-steps", 14), NOW),
+    ).toBe(true);
+  });
+
+  it("says nothing against versions it doesn't know", () => {
+    expect(
+      sameVersion(marker("0.1.9", "gha-deploy", 1), marker("0.1.8", "deploy-steps", 1), NOW),
+    ).toBe(true);
   });
 });

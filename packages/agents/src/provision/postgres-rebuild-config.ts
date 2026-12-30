@@ -31,6 +31,8 @@ export function privateConfigFence(
   window: string,
   config: StockConfig,
   direction: "retire" | "restore",
+  /** The source's own image. */
+  image: string,
 ): string {
   if (
     !/^\/srv\/data\/[a-z0-9][a-z0-9-]*\/[a-z][a-z0-9-]*$/.test(source) ||
@@ -42,7 +44,7 @@ export function privateConfigFence(
   const args = `--network none --read-only --cap-drop ALL --security-opt no-new-privileges --user ${uid}:${gid}`;
   const clean = `test "$(cat PG_VERSION)" = 17 && test ! -e postmaster.pid && LC_ALL=C pg_controldata . | grep -Eq "^Database cluster state:[[:space:]]+shut down$"`;
   return [
-    `docker run --rm ${args} --mount ${shellQuote(`type=bind,source=${source},target=${PG17_DATA_DIR},readonly`)} -w ${PG17_DATA_DIR} --entrypoint sh ${shellQuote(IMAGES.postgres.ref)} -ec ${shellQuote(clean)} || exit 1`,
+    `docker run --rm ${args} --mount ${shellQuote(`type=bind,source=${source},target=${PG17_DATA_DIR},readonly`)} -w ${PG17_DATA_DIR} --entrypoint sh ${shellQuote(image)} -ec ${shellQuote(clean)} || exit 1`,
     `docker run -i --rm ${args} --mount ${mount} -w ${PG17_DATA_DIR} --entrypoint python3 ${shellQuote(IMAGES.python.ref)} -I -B - ${window} ${inode} ${digest} ${direction} <<'OPSCREW_STOCK_CONFIG'`,
     CONFIG_RENAME,
     "OPSCREW_STOCK_CONFIG",

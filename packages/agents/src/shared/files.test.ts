@@ -248,24 +248,24 @@ describe("approveAndWriteRenderedFiles (feature 061 T6105)", () => {
     const files = [infraFile(), wf, scriptFile(), newerRender];
     const written = await approveAndWriteRenderedFiles(deps, project.root, files);
     expect(written.map((f) => f.path)).toEqual([INFRA_PATH]);
-    // 1 normal approval for created infra + 3 per-file diff approvals (each requiring confirmPhrase).
+    // 3 per-file diff approvals (each requiring confirmPhrase), then the one for created infra.
     expect(handler.requests).toHaveLength(4);
-    expect(handler.requests[0]?.title).toContain("1 new file");
-    expect(handler.requests[0]?.confirmPhrase).toBeUndefined();
-    expect(handler.requests[1]?.title).toContain(WORKFLOW_PATH);
-    expect(handler.requests[1]?.confirmPhrase).toBe(WORKFLOW_PATH);
-    expect(handler.requests[1]?.details).toContain("edited by hand");
-    expect(handler.requests[1]?.details).toContain("--- a/.github/workflows/opscrew-deploy.yml");
-    expect(handler.requests[1]?.details).toContain("-# my custom step");
-    expect(handler.requests[1]?.artifacts).toHaveLength(1);
-    expect(handler.requests[2]?.title).toContain(unknownPath);
-    expect(handler.requests[2]?.confirmPhrase).toBe(unknownPath);
-    expect(handler.requests[2]?.details).toContain("unknown");
-    expect(handler.requests[2]?.details).toContain("-console.log('hand-written');");
-    expect(handler.requests[3]?.title).toContain(newerPath);
-    expect(handler.requests[3]?.confirmPhrase).toBe(newerPath);
-    expect(handler.requests[3]?.details).toContain("0.3.0");
-    expect(handler.requests[3]?.details).toContain("generator=0.3.0");
+    expect(handler.requests[3]?.title).toContain("1 new file");
+    expect(handler.requests[3]?.confirmPhrase).toBeUndefined();
+    expect(handler.requests[0]?.title).toContain(WORKFLOW_PATH);
+    expect(handler.requests[0]?.confirmPhrase).toBe(WORKFLOW_PATH);
+    expect(handler.requests[0]?.details).toContain("edited by hand");
+    expect(handler.requests[0]?.details).toContain("--- a/.github/workflows/opscrew-deploy.yml");
+    expect(handler.requests[0]?.details).toContain("-# my custom step");
+    expect(handler.requests[0]?.artifacts).toHaveLength(1);
+    expect(handler.requests[1]?.title).toContain(unknownPath);
+    expect(handler.requests[1]?.confirmPhrase).toBe(unknownPath);
+    expect(handler.requests[1]?.details).toContain("unknown");
+    expect(handler.requests[1]?.details).toContain("-console.log('hand-written');");
+    expect(handler.requests[2]?.title).toContain(newerPath);
+    expect(handler.requests[2]?.confirmPhrase).toBe(newerPath);
+    expect(handler.requests[2]?.details).toContain("0.3.0");
+    expect(handler.requests[2]?.details).toContain("generator=0.3.0");
 
     // Declined files stay byte-for-byte untouched on disk!
     expect(await readFile(join(project.root, WORKFLOW_PATH), "utf8")).toBe(editedBytes);
@@ -341,7 +341,7 @@ describe("approveAndWriteRenderedFiles (feature 061 T6105)", () => {
     // Normal created file succeeds under --yes; guarded hand-edited file is refused and kept byte-for-byte.
     expect(written.map((f) => f.path)).toEqual([INFRA_PATH]);
     expect(yesHandler.requests).toHaveLength(2);
-    expect(yesHandler.requests[1]?.confirmPhrase).toBe(WORKFLOW_PATH);
+    expect(yesHandler.requests[0]?.confirmPhrase).toBe(WORKFLOW_PATH);
     expect(await readFile(join(project.root, WORKFLOW_PATH), "utf8")).toBe(editedBytes);
   });
 
@@ -368,11 +368,11 @@ describe("approveAndWriteRenderedFiles (feature 061 T6105)", () => {
       await mkdir(dirname(join(project.root, WORKFLOW_PATH)), { recursive: true });
       await writeFile(join(project.root, WORKFLOW_PATH), `${stamped.content}# hand edit\n`);
 
-      // 1 normal approval (scriptFile) + 1 guarded per-file approval (workflowFile).
+      // 1 guarded per-file approval (workflowFile), then 1 normal approval (scriptFile).
       await approveAndWriteRenderedFiles(deps, project.root, [scriptFile(), wf]);
       const approvals = await store.list();
       expect(approvals).toHaveLength(2);
-      const [normalApproval, guardedApproval] = approvals;
+      const [guardedApproval, normalApproval] = approvals;
 
       const result = await publishDeploySetup(deps, {
         git: gitClient(deps),

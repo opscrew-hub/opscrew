@@ -1,5 +1,5 @@
 import { rm } from "node:fs/promises";
-import { join } from "node:path";
+import { join, posix } from "node:path";
 import type { GitClient } from "@opscrew/connector-github";
 import type {
   GitPlatformChangeRequest,
@@ -29,6 +29,7 @@ import {
   gitPlatformWording,
 } from "@opscrew/git-platforms";
 import {
+  contentDigest,
   DEPLOY_SECRETS,
   deploySecretName,
   deploySecretNamesFor,
@@ -37,6 +38,8 @@ import {
   gitlabEnvironmentName,
   onForge,
   PIPELINES,
+  parseMarker,
+  pipelineScripts,
   REGISTRY_USER_SECRET,
   type RenderedFile,
   runnerLabelsOf,
@@ -66,6 +69,7 @@ import {
 import { consumeApprovedArtifacts, writePlanIfChanged } from "../shared";
 import { gitPlatformConnectorFor, requirePlanRemote } from "../shared/git-platform";
 import { trackedFiles } from "../shared/github";
+import { commitPaths, requireRunnablePipelines } from "../shared/pipeline-commit";
 import { recordStoredValues } from "../values/record";
 import { platformEnvironmentName } from "./platform-environment";
 import {
@@ -136,11 +140,33 @@ export async function removeGitHubWorkflow(
     (await deps.runner.run("git", ["-C", deps.paths.root, "show", `:${path}`])).stdout;
   if (!OPSCREW_WORKFLOW.test(content)) return [];
   await rm(file, { force: true });
+  const scripts = await removeScripts(deps, content);
   const { displayName, texts } = gitPlatformByCicdProvider(plan.cicd.provider);
   deps.reporter.info(
-    `The repository is on ${displayName} now, so the ${texts.changeRequestNoun} removes ${path}. The old repository on GitHub keeps its workflow and deploy secrets, and can still deploy from there: delete the secrets in its Settings > Secrets and variables > Actions (and Settings > Environments), or turn Actions off in Settings > Actions.`,
+    `The repository is on ${displayName} now, so the ${texts.changeRequestNoun} removes ${path}${scripts.length === 0 ? "" : " and the scripts it ran"}. The old repository on GitHub keeps its workflow and deploy secrets, and can still deploy from there: delete the secrets in its Settings > Secrets and variables > Actions (and Settings > Environments), or turn Actions off in Settings > Actions.`,
   );
-  return [path];
+  return [path, ...scripts];
+}
+
+/**
+ * Deletes the repository scripts the removed `workflow` ran, with the Git attributes beside them,
+ * and answers their paths: those Git tracks that nobody edited.
+ */
+async function removeScripts(
+  deps: Pick<PhaseDeps, "paths" | "runner">,
+  workflow: string,
+): Promise<string[]> {
+  const run = pipelineScripts(workflow);
+  const attributes = run.map((path) => `${posix.dirname(path)}/.gitattributes`);
+  const removed: string[] = [];
+  for (const path of await trackedFiles(deps, [...new Set([...run, ...attributes])])) {
+    const file = join(deps.paths.root, path);
+    const text = await readTextIfExists(file);
+    if (text !== undefined && parseMarker(text)?.digest !== contentDigest(text)) continue;
+    await rm(file, { force: true });
+    removed.push(path);
+  }
+  return removed;
 }
 
 /** Authenticated git platform context for provisioning on any registered platform. */
@@ -1123,13 +1149,12 @@ export async function publishPlatformDeployment(
   for (const file of recoveryFiles) {
     await writeFileAtomic(join(deps.paths.root, file.path), file.content);
   }
-  const paths = [
-    ...new Set([
-      ...input.files,
-      toPosixRelative(deps.paths.root, deps.paths.files.plan),
-      ...recoveryFiles.map((file) => file.path),
-    ]),
-  ];
+  const paths = await commitPaths(deps, git, [
+    ...input.files,
+    toPosixRelative(deps.paths.root, deps.paths.files.plan),
+    ...recoveryFiles.map((file) => file.path),
+  ]);
+  await requireRunnablePipelines(deps, git, { plan, branch, paths });
   await git.add(paths);
   const staged = await git.hasStagedChanges(paths);
   // An earlier run's commit whose push was declined or failed: go on to the push.

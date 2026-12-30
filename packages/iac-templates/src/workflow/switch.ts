@@ -1258,7 +1258,7 @@ function builderHint(plan: DeployPlan): string {
  * one-shot containers that set their host kernel settings (named here, since `--no-deps` starts no
  * dependency), then each PostgreSQL's pooler (050).
  */
-function steadyServices(plan: DeployPlan, server: string = APP_SERVER): string[] {
+export function steadyServices(plan: DeployPlan, server: string = APP_SERVER): string[] {
   const services =
     server === APP_SERVER ? servicesOn(plan, APP_SERVER) : servicesRunningOn(plan, server);
   return [
@@ -1350,7 +1350,7 @@ function processFailed(plan: DeployPlan, stays = false, hasPrevious = true): str
  * Where the start script records, before the switch, which of the workers and cron had a running
  * container (one service per line), so the rollback restarts only those.
  */
-const PREVIOUS_PROCESSES = ".processes.previous";
+export const PREVIOUS_PROCESSES = ".processes.previous";
 
 /** Beside {@link PREVIOUS_PROCESSES}: the workers the controller had stopped then (feature 100). */
 const IDLE_PROCESSES = ".processes.idle";

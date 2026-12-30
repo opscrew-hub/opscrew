@@ -286,7 +286,7 @@ describe("opscrew vpn", () => {
     expect(ctx.output).toContain("Least-privilege mesh ACL policy");
     expect(ctx.output).not.toContain("autogroup:admin");
     expect(ctx.output).toContain("server_url: https://headscale.example.com");
-    expect(ctx.output).toContain("ghcr.io/juanfont/headscale:v0.29.8");
+    expect(ctx.output).toContain("ghcr.io/juanfont/headscale:v0.29.9");
     expect(`${ctx.output}${ctx.errors}`).not.toContain(authKey);
     expect(await auditText(project)).not.toContain(authKey);
     expect(await readFile(paths.files.plan, "utf8")).not.toContain(authKey);

@@ -15,7 +15,7 @@
  */
 import type { RemoteExec } from "@opscrew/contracts";
 import { errorMessage, OpsCrewError, sha256Hex } from "@opscrew/core";
-import { shellQuote } from "@opscrew/iac-templates";
+import { EARLIER_POSTGRES_PINS, IMAGES, shellQuote } from "@opscrew/iac-templates";
 import { AppNameSchema } from "@opscrew/plan-schema";
 import { z } from "zod";
 import { withoutData } from "../retarget/server-ops";
@@ -348,6 +348,24 @@ export function parseRebuildLook(service: string, stdout: string): RebuildLook {
   if (!parsed.success || (parsed.data.layout === "private" && !parsed.data.privateParent))
     throw unexpected(service, "its output was not what OpsCrew expects");
   return { containers, facts: parsed.data };
+}
+
+/**
+ * The stock PostgreSQL image the source runs, as this or an earlier release pinned it; `undefined`
+ * for any other image. The rebuild compares the source with it and reads the source's files with it,
+ * never with this release's own pin: that may be a newer PostgreSQL.
+ */
+export function stockImage(facts: Pick<RebuildFacts, "digests">): string | undefined {
+  return [IMAGES.postgres.ref, ...EARLIER_POSTGRES_PINS].find((ref) =>
+    facts.digests.some((digest) => digest.endsWith(ref.slice(ref.indexOf("@")))),
+  );
+}
+
+/** {@link stockImage} of a source whose facts passed the rebuild's checks. */
+export function sourceImage(facts: Pick<RebuildFacts, "digests">): string {
+  const image = stockImage(facts);
+  if (image === undefined) throw new Error("The PostgreSQL source doesn't run a stock image.");
+  return image;
 }
 
 /** How long the look may take. */

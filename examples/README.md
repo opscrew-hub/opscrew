@@ -9,7 +9,7 @@ They are not part of the pnpm workspace.
   from `@opscrew/core/testing`. Nothing secret-shaped is committed.
 - One app per language OpsCrew builds without its own Dockerfile (feature 012): `go-api`,
   `rails-api`, `spring-boot-api` and `dotnet-api` build with Buildpacks, `laravel-app` and
-  `rust-api` with Railpack. `rails-api` pins Ruby 4.0.6 in `.ruby-version`, a version the pinned
+  `rust-api` with Railpack. `rails-api` pins Ruby 4.0.10 in `.ruby-version`, a version the pinned
   Buildpacks builder offers (`BUILDPACKS_OFFERS.ruby` in `packages/iac-templates/src/pins.ts`).
   Rails' `master.key` and credentials and Laravel's `.env` are not committed: they hold keys, and
   production reads `SECRET_KEY_BASE` and `APP_KEY` from the environment.
