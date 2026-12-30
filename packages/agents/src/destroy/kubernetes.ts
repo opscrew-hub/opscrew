@@ -44,6 +44,7 @@ import {
 } from "./common";
 import { type DeletionSession, deletionSession, discardPlan } from "./deletion";
 import { namespaceLeft } from "./kubernetes-namespace";
+import { nothingLeftToDelete, StoppedAfterPlanning } from "./plan-only";
 import type { DestroyOptions, DestroyPreview, DestroyResult } from "./types";
 
 /** An address for the engine's required variable when this computer has none: a removal uses none. */
@@ -88,7 +89,7 @@ async function edgeRemoval(
   const setup = await setupEngine(deps, plan, options);
   const record = await readKubernetesRecord(deps.paths).catch(() => undefined);
   const env = { ...setup.env, [INGRESS_ADDRESS_VARIABLE]: record?.ingressAddress ?? NO_ADDRESS };
-  const session = deletionSession(teardownScope(deps, plan, "kubernetes"), {
+  const session = deletionSession(teardownScope(deps, plan, "kubernetes", options.planOnly), {
     ...setup,
     env,
     dir: join(deps.paths.root, plan.infra.dir),
@@ -189,7 +190,12 @@ export async function destroyKubernetes(
   const left = await namespaceLeft(deps, plan, client);
   const edge = await edgeRemoval(deps, plan, options, words);
 
-  if (prune.length === 0 && edge === undefined && !hasDeployment(plan)) {
+  const nothing = prune.length === 0 && edge === undefined;
+  if (nothing && options.planOnly === true) {
+    deps.reporter.info(nothingLeftToDelete(COMMAND));
+    throw new StoppedAfterPlanning();
+  }
+  if (nothing && !hasDeployment(plan)) {
     await rm(kubernetesRecordFile(deps.paths), { force: true });
     deps.reporter.info(`No OpsCrew-managed resources were found in namespace "${namespace}".`);
     return {
@@ -213,7 +219,9 @@ export async function destroyKubernetes(
     snapshot: false,
     confirmPrompt: `Type "${appName}" to delete ${plural(prune.length, "OpsCrew-managed resource")} in namespace "${namespace}"${edge === undefined ? "" : ` and the app's ${words.what}`} (the Namespace itself and user-owned resources will NOT be deleted):`,
   };
-  if (options.confirm !== undefined && !(await options.confirm(preview))) {
+  const confirmed = options.confirm === undefined || (await options.confirm(preview));
+  if (options.planOnly === true) throw new StoppedAfterPlanning();
+  if (!confirmed) {
     throw new OpsCrewError(
       "APPROVAL_REFUSED",
       `The Kubernetes teardown was not confirmed. Nothing in namespace "${namespace}" was deleted.`,

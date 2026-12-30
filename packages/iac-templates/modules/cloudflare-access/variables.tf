@@ -50,6 +50,12 @@ variable "app_hostnames" {
   default     = []
 }
 
+variable "app_bypass_hostname" {
+  description = "Hostname under a wildcard of app_hostnames that Access lets everyone reach, because what it serves checks its own token (a preview gate); null for none."
+  type        = string
+  default     = null
+}
+
 variable "app_allowed_emails" {
   description = "Email addresses Access lets through to app_hostnames."
   type        = list(string)

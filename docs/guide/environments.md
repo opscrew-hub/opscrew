@@ -11,9 +11,9 @@ A change can then be tried somewhere first, and the live site is never the first
 it works in staging, you promote exactly that image to prod: nothing is rebuilt.
 
 A preview environment goes one step earlier: every pull request gets its own copy of the app at
-its own address, before anything is merged. See [Previews](previews.md). Previews get a server and a
-domain of their own, unless you choose to run them on your dev or staging server or below your
-app's domain: see [Fewer servers or one domain](previews.md#fewer-servers-or-one-domain).
+its own address, before anything is merged. See [Previews](previews.md). Previews get a server (or a
+Docker Swarm) and a domain of their own, unless you choose to run them on your dev or staging server
+or below your app's domain: see [Fewer servers or one domain](previews.md#fewer-servers-or-one-domain).
 
 ## Prod is the default environment (or start with another first)
 

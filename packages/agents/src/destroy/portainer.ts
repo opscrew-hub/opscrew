@@ -2,23 +2,13 @@ import { readdir, rm } from "node:fs/promises";
 import { join } from "node:path";
 import {
   type applyStackPlan,
-  applySwarmAddonStack,
-  applySwarmScalerStack,
-  applySwarmScheduleStack,
-  PORTAINER_SWARM_ADDON_NAMES,
   type PortainerClient,
   planStackTeardown,
-  planSwarmScalerStack,
-  planSwarmScheduleStack,
   type StackPlan,
   stackPlanHash,
-  swarmAddonStackName,
-  swarmScalerStackName,
-  swarmScheduleStackName,
 } from "@opscrew/connector-portainer";
 import type { ApprovalRecord, PhaseName, ResourceChange } from "@opscrew/contracts";
 import {
-  errorText,
   isUserFacingError,
   listText,
   OpsCrewError,
@@ -33,11 +23,11 @@ import {
   portainerVersionVolume,
 } from "@opscrew/iac-templates";
 import type { DeployPlan } from "@opscrew/plan-schema";
-import { swarmSecretsLeftText } from "../addons/swarm-share";
 import { planUptimeTeardown } from "../check/uptime";
 import type { PhaseDeps } from "../context";
 import { portainerNotes } from "../design/portainer";
 import { swarmPinFile } from "../portainer/swarm";
+import { requireNoStrandedGate } from "../previews/gate-neighbours";
 import { providerBucket } from "../provision";
 import { portainerCloudflare } from "../provision/credentials";
 import { recordedScratchVolumes } from "../provision/drill-scratch";
@@ -49,13 +39,6 @@ import {
   setPortainerOrigin,
   stackPlanFile,
 } from "../provision/portainer";
-import {
-  isItsPortainerSwarmAddon,
-  type SwarmAddonFacts,
-  swarmAddonDetails,
-  swarmAddonFacts,
-  swarmAddonRemoval,
-} from "../provision/portainer-flow";
 import { recordConnection } from "../provision/stack-plan";
 import {
   adapterBlocked,
@@ -105,6 +88,13 @@ import {
 import { confirmDeletion, type DeletionSession, deletionSession, discardPlan } from "./deletion";
 import { offsiteCopiesStay } from "./own";
 import {
+  approveStacksBeside,
+  planStacksBeside,
+  removeStackBeside,
+  type StacksBeside,
+  showStacksBeside,
+} from "./portainer-beside";
+import {
   applySharedRemoval,
   planSharedRemoval,
   removalDetails,
@@ -145,7 +135,7 @@ function removalWords(plan: DeployPlan): CloudflareRemovalWords {
 }
 
 /** Stops (`PHASE_PRECONDITION`, nothing changed) when the teardown plan cannot run. */
-function requireNoStackBlockers(plan: StackPlan, name: string): void {
+export function requireNoStackBlockers(plan: StackPlan, name: string): void {
   const blocked = plan.changes.filter((change) => change.state === "blocked");
   if (plan.findings.length === 0 && blocked.length === 0) return;
   throw adapterBlocked({
@@ -161,7 +151,7 @@ function requireNoStackBlockers(plan: StackPlan, name: string): void {
  * Once OpsCrew's stacks are gone: the app stack's webhook, the value key and the saved stack plans
  * (`.opscrew/plans/stack-*.json`) are of no use any more, so they leave this computer.
  */
-async function forgetLocalStackFiles(deps: PhaseDeps): Promise<void> {
+export async function forgetLocalStackFiles(deps: Pick<PhaseDeps, "paths">): Promise<void> {
   await rm(portainerWebhookFile(deps.paths), { force: true });
   await rm(portainerValueKeyFile(deps.paths), { force: true });
   const plans = await readdir(deps.paths.files.plansDir).catch(() => [] as string[]);
@@ -428,85 +418,6 @@ function remainingInPortainer(input: {
 }
 
 /**
- * Removes the add-ons' stacks that were this app's alone (T11313, FR-11318), each after its own
- * approval: those a service of the app used, as `services` said before its stack went, or its
- * project owns, once no other app's service uses them. When Portainer doesn't answer, nobody knows
- * who uses them, and they stay.
- */
-export async function removeSwarmAddons(
-  deps: PhaseDeps,
-  client: PortainerClient,
-  plan: DeployPlan,
-  at: {
-    environmentId: number;
-    swarmId: string;
-    services: Awaited<ReturnType<PortainerClient["listSwarmServices"]>>;
-  },
-): Promise<void> {
-  const { environmentId, swarmId } = at;
-  const own = portainerStackName(plan);
-  let facts: SwarmAddonFacts;
-  const its: (typeof PORTAINER_SWARM_ADDON_NAMES)[number][] = [];
-  try {
-    facts = {
-      ...(await swarmAddonFacts(client, plan, environmentId)),
-      ownUse: new Set(
-        PORTAINER_SWARM_ADDON_NAMES.filter((addon) =>
-          at.services.some(
-            ({ stack, addonLabels }) => stack === own && addonLabels?.includes(addon),
-          ),
-        ),
-      ),
-    };
-    for (const addon of PORTAINER_SWARM_ADDON_NAMES) {
-      if (await isItsPortainerSwarmAddon(client, plan, facts, addon)) its.push(addon);
-    }
-  } catch (error) {
-    deps.reporter.warn(
-      `OpsCrew could not read which apps use the add-ons on your Swarm, so it leaves their stacks: ${errorText(error)}. Run \`opscrew destroy\` again to remove those that only this app used.`,
-    );
-    return;
-  }
-  for (const addon of its) {
-    const stack = swarmAddonStackName(addon);
-    const others = facts.otherUsers.get(addon) ?? [];
-    if (others.length > 0) {
-      deps.reporter.info(
-        `Keeping Swarm add-on stack "${stack}" in Portainer because ${others.join(", ")} still uses it.`,
-      );
-      continue;
-    }
-    const removal = await swarmAddonRemoval(client, { plan, addon, environmentId, swarmId, facts });
-    if (!removal.changes.some((change) => change.state === "change")) continue;
-    const planHash = stackPlanHash(removal);
-    const { approved } = await deps.approvals.request({
-      kind: "stack-apply",
-      planHash,
-      title: `Remove unused Swarm add-on stack "${stack}" from Portainer`,
-      details: swarmAddonDetails(removal),
-      allowDestroy: true,
-      confirmPhrase: stack,
-    });
-    if (!approved) {
-      deps.reporter.warn(`The removal of "${stack}" was not approved, so it stays in Portainer.`);
-      continue;
-    }
-    const { leftSecrets = [] } = await applySwarmAddonStack(client, removal, {
-      approvedHash: planHash,
-      allowDestroy: true,
-    });
-    await deps.audit.append({
-      kind: "provider-call",
-      actor: "opscrew",
-      action: `remove static Swarm add-on stack ${stack} (${planHash.slice(0, 12)})`,
-      target: "portainer",
-      decision: "allow",
-    });
-    if (leftSecrets.length > 0) deps.reporter.warn(swarmSecretsLeftText(stack, leftSecrets));
-  }
-}
-
-/**
  * `opscrew destroy` for the user's Portainer (FR-1014). It never touches Portainer itself, its
  * settings or anything OpsCrew's record does not list. In order, each step only after the one
  * before succeeded: preconditions (the record of what OpsCrew created; the state when the plan has
@@ -516,7 +427,9 @@ export async function removeSwarmAddons(
  * shown and confirmed once with the typed app name → the Cloudflare destroy plan (`iac-apply`,
  * `allowDestroy` + typed app name) → the stack teardown plan (`stack-apply` by its hash,
  * `allowDestroy` + typed app name): the updater or connector stack first, then (with `deleteData`)
- * the recorded volumes, the app stack and the registry entry OpsCrew added → once the stacks are
+ * the recorded volumes, the app stack and the registry entry OpsCrew added → on a Docker Swarm, the
+ * stacks of the scheduled snapshots, the autoscaler and the add-ons nobody uses any more, each by its
+ * own approval (one refused stays) → once the stacks are
  * gone, the webhook, the value key and the saved stack plans leave this computer (and once the
  * volumes are deleted too, the record of the Swarm node that kept them) → the Cloudflare plan,
  * once Cloudflare reports no active connections for a tunnel it deletes → the deploy secrets and
@@ -540,7 +453,7 @@ export async function destroyPortainer(
     (await stateContents(deps, tfstateFile(deps.paths), () =>
       chooseEngine(deps, options.engine ?? plan.infra.engine, services.engine),
     )) !== "nothing";
-  const scope = teardownScope(deps, plan, "portainer");
+  const scope = teardownScope(deps, plan, "portainer", options.planOnly);
 
   // 1. Preconditions: OpsCrew's record of what it created in Portainer, and the state of the
   // Cloudflare resources when the plan has any (without it they cannot be removed).
@@ -548,7 +461,7 @@ export async function destroyPortainer(
   if (recorded === undefined) {
     if (!hasDeployment(plan)) {
       // Only what a stopped provision left in OpsCrew's shared Cloudflare rules, when any.
-      const removed = await removeSharedOnly(deps, plan, services);
+      const removed = await removeSharedOnly(deps, plan, services, options.planOnly);
       if (removed !== undefined) return removed;
       throw nothingDeployed(plan);
     }
@@ -570,7 +483,7 @@ export async function destroyPortainer(
     (stateHere && plan.deployment.destroyedAt === undefined);
   const dataOnly = !removeApp && deleteData && record.volumes.length > 0;
   if (!removeApp && !dataOnly) {
-    const removed = await removeSharedOnly(deps, plan, services);
+    const removed = await removeSharedOnly(deps, plan, services, options.planOnly);
     if (removed !== undefined) return removed;
     throw nothingDeployed(plan);
   }
@@ -609,6 +522,20 @@ export async function destroyPortainer(
     phase: "provision",
     detail: "destroy",
   });
+  // Nor past a preview gate that is still there, set up from another computer (113).
+  const swarm =
+    portainerTarget(plan.target).swarm === true
+      ? {
+          environmentId: connection.environmentId,
+          swarmId: facts.environment?.swarm?.id ?? "swarm",
+          stacks: await client.listStacks(connection.environmentId),
+        }
+      : undefined;
+  if (swarm !== undefined) {
+    await requireNoStrandedGate(deps.paths, plan, {
+      stacks: swarm.stacks.map((stack) => stack.name),
+    });
+  }
 
   // 4. What the teardown removes: checked before anything changes, shown, confirmed once
   // The stamp's version volume goes with the data volumes, but holds no data to warn about; the
@@ -673,7 +600,16 @@ export async function destroyPortainer(
     removeApp && canDeleteBranch(github)
       ? `Once the app's stack is gone, OpsCrew also deletes the branch ${deployBranchOf(plan)} of ${github.owner}/${github.repo}, which holds the stack's file.`
       : undefined;
-  const stackTitles = stackWork.map((change) => change.title);
+  // The stacks of the scheduled snapshots, the autoscaler and the add-ons no other app uses, each
+  // with an approval of its own: who uses an add-on is read while the app's services still say so.
+  const beside: StacksBeside =
+    removeApp && swarm !== undefined
+      ? await planStacksBeside(deps, client, plan, swarm)
+      : { removals: [], left: [] };
+  const stackTitles = [
+    ...stackWork.map((change) => change.title),
+    ...beside.removals.map(({ title }) => title),
+  ];
   // This app's hostnames in OpsCrew's shared Cloudflare rules: removed after the rest.
   const shared = removeApp ? await planSharedRemoval(deps, plan, services) : undefined;
   const cloudflarePlan = removalDetails(shared);
@@ -701,6 +637,9 @@ export async function destroyPortainer(
     deps.reporter.info(bucketStays(bucketAt));
   }
   if (removeApp) for (const note of checkPauseNote(plan, uptime)) deps.reporter.info(note);
+  if (options.planOnly === true && removeApp && swarm !== undefined) {
+    await showStacksBeside(deps, beside, name);
+  }
   await confirmDeletion(
     scope,
     {
@@ -728,6 +667,7 @@ export async function destroyPortainer(
   let stackApproval: ApprovalRecord | undefined;
   let bucketDeleted: BucketDeleted | undefined;
   let stackHash: string | undefined;
+  const besideApprovals: ApprovalRecord[] = [];
   try {
     if (session !== undefined && resources.length > 0) {
       removal = await approveCloudflareRemoval(session, {
@@ -770,6 +710,7 @@ export async function destroyPortainer(
             refused: `The removal of ${name} from your Portainer was not approved, so nothing in your Portainer was changed and nothing in Cloudflare was deleted.`,
           })
         : undefined;
+    const approvedBeside = await approveStacksBeside(deps, beside);
     // An R2 bucket first, once the rest is approved: Cloudflare refuses one that holds files, and
     // then nothing else is deleted yet.
     if (bucket?.bucket.provider === "r2") bucketDeleted = await deleteBucket(bucket);
@@ -801,64 +742,9 @@ export async function destroyPortainer(
         created: { stacks: [], volumes: [...record.volumes] },
       });
     }
-    // B1 & L5: remove OpsCrew-managed static Swarm snapshot schedule stack (`opscrew-<app>-snapshots`)
-    // when destroying a Portainer Swarm app, refusing to touch any user-owned stack of that name.
-    const pt = portainerTarget(plan.target);
-    if (removeApp && pt.swarm === true) {
-      const allStacks = await client.listStacks(pt.environmentId).catch(() => []);
-      const schedName = swarmScheduleStackName(plan.app.name);
-      const existingSched = allStacks.find((s) => s.name.toLowerCase() === schedName);
-      if (existingSched !== undefined && existingSched.gitConfig === undefined) {
-        const existingCompose = await client.getStackFile(existingSched.id).catch(() => "");
-        const removeSched = planSwarmScheduleStack(
-          { stacks: allStacks, existingCompose },
-          {
-            app: plan.app.name,
-            environmentId: pt.environmentId,
-            swarmId: facts.environment?.swarm?.id ?? "swarm",
-            action: "remove",
-          },
-        );
-        if (removeSched.changes.some((c) => c.state === "change")) {
-          await applySwarmScheduleStack(client, removeSched, {
-            approvedHash: stackPlanHash(removeSched),
-            allowDestroy: true,
-          });
-        }
-      }
-      // B3: remove OpsCrew-managed static Swarm autoscaler stack (`opscrew-<app>-scaler`).
-      const scalerName = swarmScalerStackName(plan.app.name);
-      const existingScaler = allStacks.find((s) => s.name.toLowerCase() === scalerName);
-      if (existingScaler !== undefined && existingScaler.gitConfig === undefined) {
-        const existingCompose = await client.getStackFile(existingScaler.id).catch(() => undefined);
-        const environment = plan.environment?.name ?? "prod";
-        const removeScaler = planSwarmScalerStack(
-          {
-            stacks: allStacks,
-            ...(existingCompose === undefined ? {} : { existingCompose }),
-          },
-          {
-            app: plan.app.name,
-            environment,
-            environmentId: pt.environmentId,
-            swarmId: facts.environment?.swarm?.id ?? "swarm",
-            action: "remove",
-          },
-        );
-        if (removeScaler.changes.some((c) => c.state === "change")) {
-          await applySwarmScalerStack(client, removeScaler, {
-            approvedHash: stackPlanHash(removeScaler),
-            confirmPhrase: `${plan.app.name}-${environment}`,
-            allowDestroy: true,
-          });
-        }
-      }
-      await removeSwarmAddons(deps, client, plan, {
-        environmentId: pt.environmentId,
-        swarmId: facts.environment?.swarm?.id ?? "swarm",
-        // Read before the app's stack went, with the labels on its services.
-        services: facts.swarmServices ?? [],
-      });
+    for (const { removal: stack, approval } of approvedBeside) {
+      await removeStackBeside(deps, stack);
+      besideApprovals.push(approval);
     }
     if (connection.created.stacks.length === 0) await forgetLocalStackFiles(deps);
     // The Swarm node the data was pinned to means nothing once the data is gone: a later
@@ -905,7 +791,13 @@ export async function destroyPortainer(
       done: "The app is removed from your Portainer and Cloudflare.",
       reach: "your Portainer",
     });
-    const approvals = [removal?.approval, bucketDeleted?.approval, stackApproval, sharedApproval];
+    const approvals = [
+      removal?.approval,
+      bucketDeleted?.approval,
+      stackApproval,
+      ...besideApprovals,
+      sharedApproval,
+    ];
     await recordTeardown(deps, plan, approvals, {
       summary: "app removed from your Portainer",
       forgetAddress: false,
@@ -937,7 +829,7 @@ export async function destroyPortainer(
     branchUnapproved,
     files: options.moved === true ? undefined : await deploymentFiles(deps, plan),
   });
-  remaining.push(...bucketStillListed(bucketDeleted));
+  remaining.push(...beside.left, ...bucketStillListed(bucketDeleted));
   remaining.push(
     ...(await offsiteCopiesLeft(deps, plan, () =>
       chooseEngine(deps, options.engine ?? plan.infra.engine, services.engine),

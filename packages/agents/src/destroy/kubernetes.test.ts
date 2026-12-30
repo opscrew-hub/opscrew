@@ -17,6 +17,7 @@ import {
   testKubernetesPlan,
   writeFakeState,
 } from "../testing";
+import { plansOnly } from "./__fixtures__/plan-only";
 import { runDestroy } from "./run";
 
 /** A public load balancer's address (documentation addresses count as private). */
@@ -99,6 +100,41 @@ describe.skipIf(!findExecutable("git"))("destroy for a Kubernetes cluster", () =
     await runDestroy(deps, { services, confirm: async () => true });
     expect(cluster.get("apps/v1", "Deployment", "shop-cloudflared")).toBeUndefined();
     expect(events).toEqual(["poll", "poll", "app gone", "iac-apply"]);
+  });
+
+  it("changes and records nothing with --plan-only, whatever is left", async () => {
+    const { deps, services, events, cluster, github, engine, handler } = await deployed(false);
+    const left = () => ({
+      events: [...events],
+      app: cluster.get("apps/v1", "Deployment", "shop-web") !== undefined,
+      secrets: [...github.secrets.keys()],
+      asked: handler.requests.length,
+    });
+    let before = left();
+    const asked: string[][] = [];
+    const planOnly = () =>
+      plansOnly(deps.paths.root, () =>
+        runDestroy(deps, {
+          services,
+          planOnly: true,
+          confirm: async ({ resources }) => {
+            asked.push(resources.map(({ type }) => type));
+            return false;
+          },
+        }),
+      );
+    await planOnly();
+    expect(asked).toEqual([expect.arrayContaining(["Deployment", "cloudflare_dns_record"])]);
+    expect(left()).toEqual(before);
+
+    // Removed by hand since: nothing is left to ask about, and the records stay as well.
+    engine.scenario.changes = [];
+    cluster.objects.clear();
+    before = left();
+    await planOnly();
+    expect(asked).toHaveLength(1);
+    expect(left()).toEqual(before);
+    expect(deps.reporter.text()).toContain("Nothing is left to delete.");
   });
 
   it("changes nothing when the teardown isn't confirmed", async () => {

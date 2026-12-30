@@ -28,6 +28,7 @@ import {
   checkEnvironmentKey,
   checkGameServerAgent,
   DEPLOY_SECRETS,
+  hasPreviewGate,
   homeMode,
   KAMAL_PROXY_MEMORY_MB,
   loadBalancerCertificateName,
@@ -160,6 +161,7 @@ import {
 } from "../own/swarm";
 import { cloudConnectorRemoval } from "../portainer/run";
 import { appZoneDomain, requireAppZonePreviews, waitForPreviewsPack } from "../previews/app-zone";
+import { requireNoStrandedGate } from "../previews/gate-neighbours";
 import {
   refusedBeforeChange,
   requireNoForeignPreviews,
@@ -167,6 +169,7 @@ import {
   requireNoSharedPreviews,
 } from "../previews/host";
 import { ensurePreviewKey } from "../previews/keys";
+import { provisionPortainerSwarmPreviews } from "../previews/portainer-swarm";
 import { previewShell } from "../previews/remote";
 import {
   applyPreviewsHostPlan,
@@ -1037,7 +1040,7 @@ async function provisionFlow(
   if (isOwnSwarmPlan(plan)) {
     await requireDockerfile(deps, git, plan);
     if (plan.environment?.previews !== undefined) {
-      return provisionOwnSwarmPreviews(deps, plan, options, { git, phase, requirements });
+      return provisionOwnSwarmPreviews(deps, plan, options, { git, phase });
     }
     const noCheck = checkLeftOut(plan);
     if (noCheck !== undefined) deps.reporter.warn(noCheck);
@@ -1137,15 +1140,11 @@ async function provisionFlow(
     }
     // The user's Portainer: no server, SSH or deploy key; stacks through Portainer's API.
     const saved = await savedInfrastructureHashes(deps, options, plan, uptimeHashes);
-    return provisionPortainer(deps, options, {
-      plan,
-      requirements,
-      git,
-      phase,
-      saved,
-      extras,
-      uptime,
-    });
+    const input = { plan, requirements, git, phase, saved, extras, uptime };
+    // Previews on a Docker Swarm there (113): a gate starts them, and the app has no stack.
+    return hasPreviewGate(plan)
+      ? provisionPortainerSwarmPreviews(deps, options, input)
+      : provisionPortainer(deps, options, input);
   }
   // A live service placed on another server moves only as design plans it, with its data.
   requireDesignedPlacement(plan, command);
@@ -5027,6 +5026,8 @@ export async function runProvision(
     if (promotion !== undefined) return promotion;
     requireNoMoveInProgress(plan);
     const flags = await commandFlags(deps.paths.root, deps.paths.environment, deps.paths.app);
+    // Previews taken out of the plan by hand leave a gate behind, with full access to the Swarm.
+    await requireNoStrandedGate(deps.paths, plan, { again: `opscrew provision${flags}` });
     if (hasGameMigration(plan)) {
       requireNoGameMigration(plan, `opscrew provision${flags}`, { flags });
     }

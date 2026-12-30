@@ -331,6 +331,9 @@ describe("opscrew rotate", () => {
       [["--json", "db"], "--json goes only with the list"],
       [["db", "--qr"], "--qr goes only with network and device:<name>"],
       [["tunnel-token", "--approve", HASH], "rotates only in a terminal"],
+      [["preview-token", "--approve", HASH], "rotates only in a terminal"],
+      [["preview-token", "--confirm", "shop-preview"], "rotates only in a terminal"],
+      [["preview-token"], "rotates only in a terminal"],
       [["network", "db"], "network rotates on its own"],
       [["vault:db"], "vault:db is not a name `opscrew rotate` takes."],
       [["grant:laptop"], "grant:laptop is not a name"],
@@ -344,7 +347,7 @@ describe("opscrew rotate", () => {
       [["db", "--approve", "not-a-hash"], "--approve expects the 64-character SHA-256 hash"],
       [
         ["network", "--confirm", "shop"],
-        "--confirm goes only with the app's secrets, access-token and deploy-key",
+        "--confirm goes only with the app's secrets, access-token, deploy-key and ghcr",
       ],
       // --yes publishes a rotation's record, so it needs a rotation.
       [["--yes"], "--yes goes with a rotation: name the credential to rotate."],

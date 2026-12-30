@@ -430,6 +430,8 @@ export async function requireStorageKey(
     account?: string;
     /** When true, ignore any saved key and prompt for (or read from env) a replacement key. */
     rotate?: boolean;
+    /** A run that only plans records no ordered storage it finds. */
+    planOnly?: boolean | undefined;
   },
 ): Promise<StorageLogin> {
   const bucket = options.bucket ?? providerBucket(plan);
@@ -788,7 +790,7 @@ async function knownStorage(
   deps: PhaseDeps,
   bucket: OrderedBucket,
   api: ObjectStorageApi,
-  command: string,
+  { command, planOnly }: { command: string; planOnly?: boolean | undefined },
 ): Promise<ProviderObjectStorage | undefined> {
   const { provider } = bucket;
   const { who, panel } = orderedAt(provider);
@@ -815,7 +817,7 @@ async function knownStorage(
       },
     );
   }
-  if (mine?.storageId !== found.id) {
+  if (mine?.storageId !== found.id && planOnly !== true) {
     await writeOrderedStorage(deps, { provider, region: bucket.region, storageId: found.id });
     deps.reporter.info(`The app's bucket goes into the ${storageWords(bucket)} (${found.id}).`);
   }
@@ -852,10 +854,10 @@ async function orderedStorageKey(
   deps: PhaseDeps,
   bucket: OrderedBucket,
   services: Pick<ProvisionServices, "objectStorage">,
-  options: { command: string; already?: string },
+  options: { command: string; already?: string; planOnly?: boolean | undefined },
 ): Promise<StorageLogin> {
   const api = orderedStorageApi(deps, services, bucket.provider);
-  const storage = await knownStorage(deps, bucket, api, options.command);
+  const storage = await knownStorage(deps, bucket, api, options);
   if (storage === undefined) {
     throw new OpsCrewError(
       "PHASE_PRECONDITION",
@@ -943,7 +945,7 @@ export async function prepareOrderedStorage(
   const { provider } = bucket;
   const { who, panel, sizeGb } = orderedAt(provider);
   const api = orderedStorageApi(deps, services, provider);
-  const known = await knownStorage(deps, bucket, api, options.command);
+  const known = await knownStorage(deps, bucket, api, { command: options.command });
   if (known?.cancelledUntil !== undefined) {
     throw new OpsCrewError(
       "PHASE_PRECONDITION",

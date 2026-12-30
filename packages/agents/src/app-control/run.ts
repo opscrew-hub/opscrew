@@ -146,7 +146,7 @@ export async function controlApp(
   const { plan, environment, flags } = run;
   await requireNoUnmigratedRuntimeSwitch(deps, plan, `opscrew ${verb}${flags}`, { flags });
 
-  const refused = targetRefusal(plan, verb);
+  const refused = targetRefusal(plan, verb, flags);
   if (refused !== undefined) throw refused;
 
   await requireNoDeployOrMove(run, `${verb} the app`);

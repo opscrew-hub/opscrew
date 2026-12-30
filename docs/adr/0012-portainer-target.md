@@ -147,15 +147,24 @@ that asks Docker's API to run the command (it would need write access to the man
   over SSH (ADR 0045), or a standalone Portainer host.
 
 
-## Addendum (2026-12-29, Feature 113 T11312): Pull-request previews on a Portainer Swarm
+## Addendum (2026-12-30, Feature 113 T11327): Pull-request previews on a Portainer Swarm
 
-Pull-request previews (`environment.previews`) remain refused on a Portainer Swarm in `0.2.18`
-(`T11327` is deferred). Portainer's stack webhook can only redeploy one pre-existing stack, and
-creating per-PR stacks from CI would require placing a `PORTAINER_API_KEY` in GitHub Actions (which
-ADR 0026 and Constitution Principle I forbid because Portainer cannot scope a token to preview
-bounds) or running a Docker-socket preview gate behind a bearer token outside ADR 0026. The refusal
-explains this plainly and directs users to pull-request previews on an Own Docker Swarm over SSH
-(ADR 0045) or on a standalone Docker Compose server outside Portainer.
+Pull-request previews (`environment.previews`) run on a Docker Swarm in the user's Portainer through a
+**preview gate** (ADR 0026, the amendment of 2026-12-30). This replaces the refusal of 2026-12-29.
+
+- **Why not Portainer itself:** its stack webhook redeploys one stack that already exists, and
+  creating a stack per pull request from CI would put a `PORTAINER_API_KEY` in GitHub, which
+  Portainer can't limit to previews.
+- **What OpsCrew creates:** one static stack, `opscrew-<app>-preview-gate` (string-created, no Git, no
+  webhook), with the gate and the previews' own reverse proxy and tunnel, through a stack plan
+  approved by its hash with `allowDestroy` and the typed `<app>-<env>`. The gate holds the manager's
+  Docker socket and no Portainer credential. The pull requests' stacks are made by the gate, so
+  Portainer lists them as created outside it.
+- **Only a Swarm:** previews on a standalone Docker environment in Portainer stay refused. So does a
+  Swarm that runs a production environment.
+- **Private images are an opt-in** (`previews.privateImage`): GitHub can't send the gate a registry
+  credential, so the app's image on GitHub Container Registry has to be public, or the user lets the
+  gate keep a read-only package token of theirs.
 
 
 ## Addendum (2026-12-29, Feature 113 T11313): Dedicated Swarm add-on stacks and global monitoring agents

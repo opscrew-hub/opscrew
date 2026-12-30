@@ -2,16 +2,16 @@
  * `opscrew preview destroy <n>` (FR-2219, spec.md US6): removes one preview as if its pull
  * request closed, through the preview command's `down <n>`, after the typed `pr-<n>`.
  */
-import { previewCommand, swarmPreviewCommand } from "@opscrew/connector-ssh-host";
 import { OpsCrewError } from "@opscrew/core";
+import { hasPreviewGate } from "@opscrew/iac-templates";
 import type { DeployPlan } from "@opscrew/plan-schema";
 import type { PhaseDeps } from "../context";
 import { commandFlags } from "../environments/choice";
-import { isOwnSwarmPlan } from "../own/swarm";
 import { refusalReason } from "../shared";
 import {
   type PreviewServices,
   previewCommandFailed,
+  previewCommandOf,
   previewNumber,
   previewServerTarget,
   previewShell,
@@ -43,8 +43,10 @@ export async function destroyPreview(
     details: [
       `Preview pr-${n} is removed as if its pull request closed: its containers, its databases and files, its site and its route. This cannot be undone.`,
       "A new push to the pull request creates it again, empty (seeded when the recipe has a seed).",
-      "On the preview server, as deploy:",
-      `  ${isOwnSwarmPlan(plan) ? swarmPreviewCommand(plan.app.name) : previewCommand(plan.app.name)} down ${n}`,
+      hasPreviewGate(plan)
+        ? "In the preview gate on your Docker Swarm, through your Portainer:"
+        : "On the preview server, as deploy:",
+      `  ${previewCommandOf(plan)} down ${n}`,
     ].join("\n"),
     allowDestroy: true,
     confirmPhrase: `pr-${n}`,
@@ -69,8 +71,15 @@ export async function destroyPreview(
   });
   // `down` waits up to 600 seconds for the preview's lock.
   const answer = await runPreviewCommand(deps, plan, remote, `down ${n}`, 15 * 60_000);
+  // Its deploy still runs, and removes it at its end.
+  if (answer.exitCode === 7 && answer.reply.state === "removing") {
+    deps.reporter.warn(
+      `Preview pr-${n} is still being deployed. It is removed with its data as soon as that ends; \`opscrew preview list${flag}\` shows whether it is gone.`,
+    );
+    return;
+  }
   if (answer.exitCode !== 0 || answer.reply.state !== "removed") {
-    throw await previewCommandFailed(deps, answer, `remove pr-${n}`);
+    throw await previewCommandFailed(deps, plan, answer, `remove pr-${n}`);
   }
   deps.reporter.success(`Removed preview pr-${n} with its data.`);
 }

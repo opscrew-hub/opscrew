@@ -55,6 +55,7 @@ import {
   serverIdsInPlan,
   unprotectPlanProblems,
 } from "./checks";
+import { nothingLeftToDelete, StoppedAfterPlanning } from "./plan-only";
 import { type DestroyTexts, destroyTexts } from "./texts";
 import type { DeletionProvider, DestroyPreview } from "./types";
 
@@ -99,6 +100,8 @@ export interface DeletionScope {
    * the connector's), which gives the bucket's key.
    */
   objectStorage?: ObjectStorageApi | undefined;
+  /** `--plan-only`: {@link confirmDeletion} shows what goes and stops the run there. */
+  planOnly?: boolean | undefined;
 }
 
 /** A deletion of a provider's server, which may have snapshots and delete protection. */
@@ -348,6 +351,8 @@ export function assertDeletionPlan(
  * server-less target the app's name is typed, and the changes there (`hostSteps`, `stackChanges`,
  * `pagesChanges`) count as well, as does the Cloudflare plan for OpsCrew's shared rules
  * (`cloudflarePlan`).
+ * With `scope.planOnly` it always stops here ({@link StoppedAfterPlanning}), also when nothing is
+ * left to delete, and audits no answer: nobody gave one.
  */
 export async function confirmDeletion(
   scope: DeletionScope,
@@ -364,7 +369,13 @@ export async function confirmDeletion(
           : undefined;
   const changes = elsewhere?.changes.length ?? 0;
   const shared = preview.cloudflarePlan !== undefined;
-  if (confirm === undefined || (preview.resources.length === 0 && changes === 0 && !shared)) return;
+  const nothing = preview.resources.length === 0 && changes === 0 && !shared;
+  if (scope.planOnly === true) {
+    if (nothing) scope.deps.reporter.info(nothingLeftToDelete(scope.command));
+    else await confirm?.(preview);
+    throw new StoppedAfterPlanning();
+  }
+  if (confirm === undefined || nothing) return;
   const confirmed = await confirm(preview);
   const resources = plural(preview.resources.length, "resource");
   const rules = shared ? ", and this app's hostnames in OpsCrew's shared Cloudflare rules" : "";

@@ -46,6 +46,7 @@ import {
   STORAGE_KEY_VARS,
   STORAGE_PLAN_SUFFIX,
   stackFollowsReason,
+  stackPlanName,
   storageOrderPlanFile,
   stringOutput,
   summarizeChecks,
@@ -985,6 +986,8 @@ export function registerDeployTools(
             ...(replaceTokens === undefined ? {} : { replaceTokens }),
           },
         )}${skipOtherAppsFlag(skipOtherAppsCheck)}`;
+        /** What the stack plan that follows needs typed. */
+        const stackName = stackPlanName(plan);
         const { args } = applyArguments(applicable);
         const unchecked = notCheckedText(result);
         const applyArgs = [
@@ -1016,7 +1019,7 @@ export function registerDeployTools(
             : []),
           ...(stackFollows !== undefined
             ? [
-                `The stack plan for the user's Portainer follows once ${stackFollows}: opscrew_apply then shows it to the user in its own dialog. In a terminal script that takes three runs: \`opscrew provision${flag} --plan-only\`, the command above, then \`opscrew provision${flag} --approve <stack plan hash>\`.`,
+                `The stack plan for the user's Portainer follows once ${stackFollows}: opscrew_apply then shows it to the user in its own dialog${stackName === undefined ? "" : `, where they must type "${stackName}"`}. In a terminal script that takes three runs: \`opscrew provision${flag} --plan-only\`, the command above, then \`opscrew provision${flag} --approve <stack plan hash>${stackName === undefined ? "" : ` --confirm ${stackName}`}\`.`,
               ]
             : []),
           // The sentence above says it of the stack plan already.

@@ -223,7 +223,7 @@ For an app on [AWS](aws.md#mongodb-on-aws-ec2-ebs-mongodb-and-mongodb-atlas-aws)
 |---|---|
 | `deploy-key` | Every server of the environment, for the deploys. |
 | `check-key` | The servers the [scheduled check](alerts.md) reads over SSH. |
-| `preview-key` | The [preview](previews.md) server. |
+| `preview-key` | The [preview](previews.md) server. For previews in your Portainer, see [`preview-token`](#the-preview-gates-token). |
 
 A new pair is made on this computer, and its public half is added on every server it opens,
 beside the old one. GitHub's secret is replaced. Then the new key proves itself: a deploy, a
@@ -245,6 +245,29 @@ again with that hash added to its `--approve` hashes and `--confirm <app>`, and 
 saved plan. The Access token and the state passphrase work the same way.
 
 The preview key is in the recovery copy too.
+
+### The preview gate's token
+
+| Name | What it opens |
+|---|---|
+| `preview-token` | The [preview gate](docker-swarm.md#pull-request-previews-on-a-swarm-in-your-portainer) of previews on a Docker Swarm in your Portainer, and nothing else. |
+
+Run it in a terminal; it doesn't work in a script. The gate gets the new token's hash, in a plan you
+approve by typing `<app>-<env>`, for example `shop-preview`. Then GitHub gets the token, with its own
+approval. From the first step on the gate refuses the old token, so a pull request's run between
+the two fails: start it again afterwards. Running previews aren't touched.
+
+The rotation also changes the gate's file in your repository, and OpsCrew proposes it in the deploy
+pull request. Until that is merged, `npx opscrew drift --env preview` in another clone reports that the
+gate differs from its file.
+
+The token is in the recovery copy too. If the rotation stops after the gate has the new hash, the next
+`npx opscrew provision --env preview` goes on with the new token.
+
+With a private image the gate also keeps a package token of yours, [`ghcr`](#your-own-tokens), and
+`tunnel-token` restarts the gate's connector. After you replace `ghcr`, Docker Swarm still keeps the old
+one with every preview that runs, until that preview is updated or removed. So
+[revoke the old token on GitHub](https://github.com/settings/tokens) right after.
 
 ### The private network, devices and their logins
 

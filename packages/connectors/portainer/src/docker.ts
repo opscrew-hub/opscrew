@@ -138,6 +138,18 @@ export function serviceLogLines(
   return parseLogStream(body, redact, "service");
 }
 
+/** What a command run without a TTY wrote to stdout: Docker's frames without their headers. */
+export function execOutput(body: Uint8Array): string {
+  const view = new DataView(body.buffer, body.byteOffset, body.byteLength);
+  const parts: Uint8Array[] = [];
+  for (let offset = 0; offset + 8 <= body.length; ) {
+    const end = Math.min(offset + 8 + view.getUint32(offset + 4), body.length);
+    if (body[offset] === 1) parts.push(body.subarray(offset + 8, end));
+    offset = end;
+  }
+  return Buffer.concat(parts).toString("utf8");
+}
+
 /** Appends each complete line of `data` to `out`; returns what follows the last newline. */
 function splitLines(data: Buffer, stream: ContainerLogLine["stream"], out: ContainerLogLine[]) {
   let start = 0;

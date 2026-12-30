@@ -72,3 +72,40 @@ export const TEST_ENV: DeployPlan["app"]["env"] = [
   { name: "NEXT_PUBLIC_SITE_NAME", secret: false, source: "user" },
   { name: "LOG_LEVEL", secret: false, source: "user", optional: true },
 ];
+
+export interface PreviewGateTestPlanOptions {
+  /** Over the previews' own settings (`environment.previews`). */
+  previews?: Record<string, unknown>;
+  /** Over the target's. */
+  target?: Record<string, unknown>;
+  /** Over the whole plan's. */
+  plan?: Record<string, unknown>;
+}
+
+/** The previews' own domain in {@link previewGateTestPlan}, one level below its zone. */
+export const PREVIEW_GATE_TEST_DOMAIN = "preview.example.com";
+
+/** The `preview` environment of `shop` on a Docker Swarm in Portainer: previews through the gate. */
+export function previewGateTestPlan(o: PreviewGateTestPlanOptions = {}): DeployPlan {
+  const base = portainerTestPlan({ web: { mode: "tunnel" }, postgres: true });
+  return DeployPlanSchema.parse({
+    ...base,
+    app: { ...base.app, name: "shop-preview" },
+    deploy: { ...base.deploy, snapshots: false },
+    dns: { provider: "cloudflare", zone: "example.com", proxied: true, www: false },
+    target: { ...base.target, swarm: true, ...o.target },
+    environment: {
+      name: "preview",
+      deploySource: { from: "main" },
+      runner: "github",
+      previews: {
+        cap: 2,
+        lifetimeDays: 7,
+        domain: PREVIEW_GATE_TEST_DOMAIN,
+        seed: null,
+        ...o.previews,
+      },
+    },
+    ...o.plan,
+  });
+}

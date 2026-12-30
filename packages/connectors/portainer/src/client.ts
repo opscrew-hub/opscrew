@@ -6,6 +6,7 @@ import {
   type ContainerLogLine,
   containerFigures,
   dockerStatsSchema,
+  execOutput,
   logLines,
   type ServiceLogResult,
   type StackServiceState,
@@ -19,6 +20,7 @@ import {
   COMPOSE_PROJECT_LABEL,
   COMPOSE_SERVICE_LABEL,
   OPSCREW_APP_LABEL,
+  PREVIEW_LABEL,
   SWARM_NODE_LABEL,
   SWARM_SERVICE_LABEL,
   SWARM_STACK_LABEL,
@@ -122,6 +124,10 @@ export interface SwarmServiceSummary {
   secrets?: string[];
   /** Add-on names declared via `dev.opscrew.addon.<addon>` labels on this service (FR-11318). */
   addonLabels?: string[];
+  /** The image its spec names, as Docker gives it. */
+  image?: string;
+  /** Its `dev.opscrew.preview` label: the app whose pull request's preview it is of. */
+  previewOf?: string;
 }
 
 /** Docker label of an add-on's Swarm secrets, with the add-on's name. */
@@ -147,6 +153,8 @@ export interface ContainerSummary {
    * it runs on.
    */
   swarm?: { stack: string; service: string; node: string };
+  /** The image it runs, as Docker gives it. */
+  image?: string;
   running: boolean;
   publishedPorts: number[];
   /** Published ports with transport protocol when reported by Docker (`tcp` or `udp`). */
@@ -185,6 +193,8 @@ export interface VolumeSummary {
   name: string;
   /** Its Compose project, or its Swarm stack (`com.docker.stack.namespace`). */
   project?: string;
+  /** Its `dev.opscrew.preview` label: the app whose pull request's preview it is of. */
+  previewOf?: string;
 }
 
 /** A registry entry (its password is never returned by Portainer, nor kept). */
@@ -366,6 +376,16 @@ export interface PortainerClient {
     containerId: string,
     input: { command: readonly string[]; env: Readonly<Record<string, string>> },
   ): Promise<number>;
+  /**
+   * {@link containerExec} for a command whose output says nothing secret by itself: returns what it
+   * wrote to stdout, redacted like every text of the client's, with its exit code. It waits at most
+   * `timeoutMs` (default 2 minutes).
+   */
+  containerExecOutput(
+    environmentId: number,
+    containerId: string,
+    input: { command: readonly string[]; timeoutMs?: number },
+  ): Promise<{ exitCode: number; output: string }>;
   /**
    * `GET /api/endpoints/{id}/docker/volumes`: every volume, with its Compose project or Swarm stack
    * (`com.docker.stack.namespace`) as `project`.
@@ -644,6 +664,73 @@ export function portainerClient(
     };
   }
 
+  /** Runs a command in a container through Docker's exec; its output stream and exit code. */
+  async function exec(
+    environmentId: number,
+    containerId: string,
+    input: {
+      command: readonly string[];
+      env: Readonly<Record<string, string>>;
+      timeoutMs?: number;
+    },
+  ): Promise<{ exitCode: number; bytes: Uint8Array }> {
+    if (input.command.length === 0) {
+      throw new OpsCrewError("INTERNAL", "A command to run in a container has a program.");
+    }
+    const env = Object.entries(input.env).map(([name, value]) => {
+      if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(name)) {
+        throw new OpsCrewError("INTERNAL", "An exec's variable has an environment variable name.");
+      }
+      if (value !== "") redactor.addLiteral(value, name);
+      return `${name}=${value}`;
+    });
+    const created = (await call({
+      method: "POST",
+      path: `${containerPath(environmentId, containerId)}/exec`,
+      body: {
+        AttachStdin: false,
+        AttachStdout: true,
+        AttachStderr: true,
+        Tty: false,
+        Cmd: input.command,
+        Env: env,
+      },
+      schema: execCreatedSchema,
+      action: "run a command in the container",
+      ...EXEC_ACCESS,
+    })) as z.output<typeof execCreatedSchema>;
+    const path = `/api/endpoints/${id(environmentId)}/docker/exec/${created.Id}`;
+    // The answer is the command's output stream, which ends when it exits.
+    const answer = (await send({
+      method: "POST",
+      path: `${path}/start`,
+      body: { Detach: false, Tty: false },
+      action: "run a command in the container",
+      raw: true,
+      timeoutMs: input.timeoutMs ?? EXEC_TIMEOUT_MS,
+      ...EXEC_ACCESS,
+    })) as PinnedResponse;
+    // Docker may still show the exec running for a moment after its stream ended.
+    for (let read = 0; read < EXEC_READS; read++) {
+      if (read > 0) await sleep(EXEC_READ_PAUSE_MS);
+      const state = (await call({
+        method: "GET",
+        path: `${path}/json`,
+        schema: execStateSchema,
+        action: "read how the command in the container ended",
+        ...EXEC_ACCESS,
+      })) as z.output<typeof execStateSchema>;
+      if (!state.Running && state.ExitCode !== null) {
+        return { exitCode: state.ExitCode, bytes: answer.bytes ?? new Uint8Array() };
+      }
+    }
+    throw new OpsCrewError(
+      "PROVIDER_ERROR",
+      "Docker did not say how a command OpsCrew ran in a container ended.",
+      { hint: "Check the container in Portainer, then run the command again." },
+    );
+  }
+
   /** Removes a Swarm config or secret by name; `in-use` while a service still has it. */
   const removeSwarmObject = async (
     what: "config" | "secret",
@@ -791,6 +878,8 @@ export function portainerClient(
           .map((key) => key.slice("dev.opscrew.addon.".length))
           .filter(Boolean)
           .sort();
+        const image = svc.Spec?.TaskTemplate?.ContainerSpec?.Image;
+        const previewOf = svc.Spec?.Labels?.[PREVIEW_LABEL];
         const sortedSpecs = [...portSpecs.values()].sort(
           (a, b) => a.port - b.port || a.protocol.localeCompare(b.protocol),
         );
@@ -803,6 +892,8 @@ export function portainerClient(
           configs: [...new Set(configs)].sort(),
           ...(secrets.length > 0 ? { secrets: [...new Set(secrets)].sort() } : {}),
           ...(addonLabels.length > 0 ? { addonLabels } : {}),
+          ...(image !== undefined && image !== "" && { image }),
+          ...(previewOf !== undefined && previewOf !== "" && { previewOf }),
         };
       });
     },
@@ -941,6 +1032,8 @@ export function portainerClient(
           ...(stack !== undefined &&
             swarmService !== undefined &&
             node !== undefined && { swarm: { stack, service: swarmService, node } }),
+          ...(container.Image !== undefined &&
+            container.Image !== "" && { image: container.Image }),
           running: container.State === "running",
           publishedPorts: [...ports].sort((a, b) => a - b),
           ...(sortedSpecs.length > 0 ? { publishedPortSpecs: sortedSpecs } : {}),
@@ -1021,62 +1114,12 @@ export function portainerClient(
       };
     },
     async containerExec(environmentId, containerId, input) {
-      if (input.command.length === 0) {
-        throw new OpsCrewError("INTERNAL", "A command to run in a container has a program.");
-      }
-      const env = Object.entries(input.env).map(([name, value]) => {
-        if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(name)) {
-          throw new OpsCrewError(
-            "INTERNAL",
-            "An exec's variable has an environment variable name.",
-          );
-        }
-        if (value !== "") redactor.addLiteral(value, name);
-        return `${name}=${value}`;
-      });
-      const created = (await call({
-        method: "POST",
-        path: `${containerPath(environmentId, containerId)}/exec`,
-        body: {
-          AttachStdin: false,
-          AttachStdout: true,
-          AttachStderr: true,
-          Tty: false,
-          Cmd: input.command,
-          Env: env,
-        },
-        schema: execCreatedSchema,
-        action: "run a command in the container",
-        ...EXEC_ACCESS,
-      })) as z.output<typeof execCreatedSchema>;
-      const exec = `/api/endpoints/${id(environmentId)}/docker/exec/${created.Id}`;
-      // The answer is the command's output stream, which ends when it exits; it is dropped.
-      await send({
-        method: "POST",
-        path: `${exec}/start`,
-        body: { Detach: false, Tty: false },
-        action: "run a command in the container",
-        raw: true,
-        timeoutMs: EXEC_TIMEOUT_MS,
-        ...EXEC_ACCESS,
-      });
-      // Docker may still show the exec running for a moment after its stream ended.
-      for (let read = 0; read < EXEC_READS; read++) {
-        if (read > 0) await sleep(EXEC_READ_PAUSE_MS);
-        const state = (await call({
-          method: "GET",
-          path: `${exec}/json`,
-          schema: execStateSchema,
-          action: "read how the command in the container ended",
-          ...EXEC_ACCESS,
-        })) as z.output<typeof execStateSchema>;
-        if (!state.Running && state.ExitCode !== null) return state.ExitCode;
-      }
-      throw new OpsCrewError(
-        "PROVIDER_ERROR",
-        "Docker did not say how a command OpsCrew ran in a container ended.",
-        { hint: "Check the container in Portainer, then run the command again." },
-      );
+      // Its output is dropped: it can quote a value.
+      return (await exec(environmentId, containerId, input)).exitCode;
+    },
+    async containerExecOutput(environmentId, containerId, input) {
+      const { exitCode, bytes } = await exec(environmentId, containerId, { ...input, env: {} });
+      return { exitCode, output: redactor.redact(execOutput(bytes)) };
     },
     async listVolumes(environmentId) {
       // Every volume (not only labelled ones): a volume named like OpsCrew's without the app's
@@ -1091,7 +1134,12 @@ export function portainerClient(
         // A Swarm stack's volume carries its stack's name instead of a Compose project.
         const project =
           volume.Labels?.[COMPOSE_PROJECT_LABEL] ?? volume.Labels?.[SWARM_STACK_LABEL];
-        return { name: volume.Name, ...(project !== undefined && { project }) };
+        const previewOf = volume.Labels?.[PREVIEW_LABEL];
+        return {
+          name: volume.Name,
+          ...(project !== undefined && { project }),
+          ...(previewOf !== undefined && previewOf !== "" && { previewOf }),
+        };
       });
     },
     async removeVolume(environmentId, name) {
@@ -1625,6 +1673,7 @@ const swarmServiceSchema = z.object({
         .object({
           ContainerSpec: z
             .object({
+              Image: z.string().optional(),
               Configs: z
                 .array(z.object({ ConfigName: z.string().optional() }))
                 .nullable()
@@ -1658,6 +1707,7 @@ const swarmServiceSchema = z.object({
     .optional(),
 });
 const containerSchema = z.object({
+  Image: z.string().optional(),
   Id: z.string().min(1),
   Labels: labelsSchema,
   State: z.string().optional(),

@@ -17,6 +17,9 @@ export function swarmInitService(service: string): string {
 /** The service that runs the app's release command. */
 export const SWARM_RELEASE_SERVICE = "release";
 
+/** The service that runs a preview's seed command (`environment.previews.seed`), once. */
+export const SWARM_SEED_SERVICE = "seed";
+
 /** What tells one run of a one-shot service from the next: Swarm starts it again on a new value. */
 export const SWARM_RUN_VARIABLE = "OPSCREW_RUN";
 
@@ -152,30 +155,29 @@ export function swarmReleaseIdle(run: string, dataNodeId: string): Record<string
   };
 }
 
-/**
- * `release` with the app's release command: the new image, `app` (what a container of it gets:
- * its environment, volumes and capabilities) and the owner's logins (`owner`, the catalog's
- * `releaseVariables`), which no other service of the stack has. Pinned to `dataNodeId` when the app
- * keeps data in volumes there.
- */
-export function swarmRelease(
-  app: { image: string; environment: Record<string, string | null> } & Record<string, unknown>,
-  options: {
-    start: { entrypoint?: string[]; command: string[] };
-    owner: Record<string, string>;
-    run: string;
-    memoryMb: number;
-    dataNodeId: string | undefined;
-  },
+/** What a container of the app gets: its image, environment, volumes and capabilities. */
+type AppContainer = {
+  image: string;
+  environment: Record<string, string | null>;
+} & Record<string, unknown>;
+
+interface AppOneShotOptions {
+  start: { entrypoint?: string[]; command: string[] };
+  run: string;
+  memoryMb: number;
+  /** Set when the app keeps data in volumes there. */
+  dataNodeId: string | undefined;
+}
+
+/** A service that runs one command in a container of the `app`, with `variables` of its own. */
+function appOneShot(
+  app: AppContainer,
+  options: AppOneShotOptions,
+  variables: Record<string, string>,
 ): Record<string, unknown> {
   return {
     ...app,
-    environment: {
-      ...app.environment,
-      ...options.owner,
-      [SWARM_RELEASE_VARIABLE]: "run",
-      [SWARM_RUN_VARIABLE]: options.run,
-    },
+    environment: { ...app.environment, ...variables, [SWARM_RUN_VARIABLE]: options.run },
     ...options.start,
     healthcheck: { disable: true },
     logging: serviceLogging(),
@@ -183,4 +185,20 @@ export function swarmRelease(
     deploy: oneShotDeploy(`${options.memoryMb}M`, options.dataNodeId),
     networks: ["edge", "internal"],
   };
+}
+
+/**
+ * `release` with the app's release command: the new image, `app` and the owner's logins (`owner`,
+ * the catalog's `releaseVariables`), which no other service of the stack has.
+ */
+export function swarmRelease(
+  app: AppContainer,
+  options: AppOneShotOptions & { owner: Record<string, string> },
+): Record<string, unknown> {
+  return appOneShot(app, options, { ...options.owner, [SWARM_RELEASE_VARIABLE]: "run" });
+}
+
+/** `seed` with a preview's seed command, with the app's own logins. */
+export function swarmSeed(app: AppContainer, options: AppOneShotOptions): Record<string, unknown> {
+  return appOneShot(app, options, {});
 }

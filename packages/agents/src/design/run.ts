@@ -410,13 +410,11 @@ import {
 } from "./plan";
 import {
   buildPortainerOption,
-  componentsKeepData,
   PORTAINER_HOST_NOTE,
   PORTAINER_PRICE_NOTE,
-  PORTAINER_SWARM_NOTE,
   type PortainerDesignChoice,
-  portainerBackupsNote,
   portainerChoiceProblem,
+  portainerDataNote,
   portainerDesignChoice,
 } from "./portainer";
 import {
@@ -425,6 +423,7 @@ import {
   previewCapacity,
   previewEdits,
   previewMemoryText,
+  previewNeedsText,
   previewPlan,
   previewStorageLine,
   previewsLine,
@@ -1194,6 +1193,7 @@ async function pricePortainer(
   warnings: string[],
   designed: Designed,
   choice: PortainerDesignChoice,
+  previewCap: number | undefined,
 ): Promise<DesignPreview> {
   const problem = portainerChoiceProblem(requirements, choice);
   if (problem !== undefined) {
@@ -1204,6 +1204,7 @@ async function pricePortainer(
     requirements,
     choice,
     components: designed.components,
+    ...(previewCap === undefined ? {} : { previewCap }),
     now: deps.clock.now(),
   });
   deps.reporter.info(
@@ -1212,11 +1213,7 @@ async function pricePortainer(
     ),
   );
   deps.reporter.info(PORTAINER_HOST_NOTE);
-  deps.reporter.info(
-    choice.swarm === true
-      ? PORTAINER_SWARM_NOTE
-      : portainerBackupsNote(componentsKeepData(designed.components)),
-  );
+  deps.reporter.info(portainerDataNote(choice, designed.components, previewCap));
   appWarnings(facts, designed.components, warner(deps, warnings));
   return {
     options: [option],
@@ -1695,7 +1692,7 @@ async function priceOptions(
   const withCaddyMb = caddyMb === undefined ? {} : { caddyMb };
   if (portainer !== undefined) {
     return {
-      ...(await pricePortainer(deps, inputs, warnings, designed, portainer)),
+      ...(await pricePortainer(deps, inputs, warnings, designed, portainer, basis.previews?.cap)),
       ...withCaddyMb,
     };
   }
@@ -3459,6 +3456,9 @@ async function design(
               )
             : previewMemoryText(plan, cap, serverMb, edgeMb, previewHost),
         ]),
+    ...(cap === undefined || plan.target.provider !== "portainer"
+      ? []
+      : [previewNeedsText(plan, cap)]),
   ].map(say);
   for (const line of componentLines) reporter.info(line);
   const droppedOffsite = droppedOffsiteLine(plan, previous);

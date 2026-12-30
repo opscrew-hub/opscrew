@@ -289,8 +289,8 @@ most tasks change `swarm/ignored.ts`, and several `swarm/stack.ts` and `provisio
     - The forced command renders the stack itself from the approved recipe and accepts only a pull
       request number and an image digest. Tests give it a stack file, an option, a path and a tag, and
       each is refused.
-    - On Portainer Swarm, previews stay refused, and the message says why and what to use instead
-      (the gate is T11327, after 0.2.18).
+    - On Portainer Swarm, previews stay refused in this task, and the message says why and what to
+      use instead (Wave 5 builds the gate there).
     - ADR 0045 and ADR 0012's addendum record what this changes on each target.
     - Tests verify out-of-prefix stack names, exceeding max previews, and tampered recipes are
       refused on the target.
@@ -535,16 +535,137 @@ The founder approved it on 2026-12-28, also for a Swarm that has other stacks. I
 
 ---
 
-## Later: pull-request previews on a Portainer Swarm (after `0.2.18`, the founder, 2026-12-28)
+## Wave 5: pull-request previews on a Portainer Swarm (in `0.2.18`, approved by the founder, 2026-12-30)
 
-- [ ] T11327 (**later — does NOT block `0.2.18`**) Preview gate for `environment.previews` on Portainer Swarm
-  - **Owns:** decided when the hold is lifted
-  - **Reads:** `plan.md` D7; `research.md` R6.4; ADR 0026
-  - **Depends:** the founder's approval on `[113]`, T11312
-  - **Accept:** The founder decides whether a static, non-Git gate service may hold the manager's Docker
-    socket behind one per-environment token, a new standing right that ADR 0026 doesn't cover (it
-    would need that ADR amended). Until then previews on a Portainer Swarm stay refused.
+One pull request. "Term n" is a numbered term of ADR 0026's amendment of 2026-12-30.
+
+- [x] T11327 Decision, ADRs and plan rules for the preview gate
+  - **Owns:** `docs/adr/{0012-portainer-target,0026-preview-environments}.md`,
+    `.specify/memory/constitution.md` (the one sentence), `specs/113-swarm-copies-autoscaling/**`,
+    `packages/plan-schema/src/{plan,previews.test}.ts`, `packages/plan-schema/schemas/plan.schema.json`
+  - **Reads:** `plan.md` D7; `research.md` R6.4; ADR 0026; ADR 0042 (the amendment of 2026-12-28)
+  - **Depends:** the founder's approval (2026-12-30), T11312
+  - **Accept:** FR-11331.
+    - A plan with `environment.previews` is valid with `target.provider: "portainer"` only with
+      `swarm: true`, `web.mode: "tunnel"` and `redeploy: "updater"`; each other combination is refused
+      with what to set. `previews.server` is allowed there, never naming `prod`.
+      `previews.privateImage` is valid only there.
+    - Every other target's plans validate as before.
+  - **Verify:** `pnpm turbo run typecheck test --filter=@opscrew/plan-schema && pnpm lint`
+  - **Effort:** high. **Size:** M.
+
+- [x] T11328 The gate stack, its front and runner, and the shared helper's own label and records
+  - **Owns:** `packages/iac-templates/src/swarm/{previews,preview-gate,ignored,index}.ts` and their tests,
+    `packages/iac-templates/src/swarm/plan-fields.test.ts`,
+    `packages/iac-templates/src/infra/{portainer,cloudflare}.ts`,
+    `packages/iac-templates/modules/cloudflare-access/**`
+  - **Reads:** `plan.md` D7; `packages/iac-templates/src/swarm/scaler.ts`
+  - **Depends:** T11327
+  - **Accept:** terms 1, 2, 3, 4.
+    - The rendered stack: static, every service pinned to the manager, read-only, `cap_drop: ALL`; only
+      the runner has the Docker socket, and it is alone on a network that leads nowhere; the front has
+      neither socket nor internet; no secret and no token in the stack file or a config, only the
+      token's SHA-256.
+    - The front refuses, with tests that run it: no token, a wrong one, one of another length, a body
+      over 128 bytes, another method or path, a request over the rate, and each request that is not
+      exactly `up <n> sha256:<64 hex>`, `down <n>` or `list`. A refused token can't use up the rate of a
+      good one.
+    - The runner refuses a request file that is a link, a pipe, too long or badly named.
+    - The shared helper refuses to change a stack or volume without `dev.opscrew.preview=<app>`, and
+      records every request without its content. An own Swarm gets both.
+    - A preview is `removed` only when its containers and volumes are gone; else the answer is
+      `failed remove`, its record stays and the hourly cleanup tries again. A `down` while an `up` runs is
+      recorded and carried out at that `up`'s end (`removing <n>`). The cleanup skips a busy preview.
+    - A real container test (`OPSCREW_DOCKER_TESTS=1`, `docker:28-dind` Swarm): `up`, an update, the cap,
+      `down`, the idle cleanup, hostile requests over HTTP, a foreign stack with a preview's name, and
+      a second stack left untouched (T11330's test).
+  - **Verify:** `pnpm turbo run typecheck test --filter=@opscrew/iac-templates`
   - **Effort:** xhigh. **Size:** L.
+
+- [x] T11329 The GitHub workflow that asks the gate
+  - **Owns:** `packages/iac-templates/src/swarm/{previews,previews.test}.ts`,
+    `packages/iac-templates/src/workflow/shared.ts`
+  - **Reads:** `plan.md` D7; ADR 0026
+  - **Depends:** T11328
+  - **Accept:** terms 2, 3, 7.
+    - One renderer for both Swarms; only the way the request travels differs. Both comment the
+      preview's address on the pull request and end its deployments, with the standalone previews' own
+      steps; the standalone workflow stays byte-identical.
+    - The gate's token comes from the preview environment's secrets, never in an argument or a log. No
+      Portainer or registry credential is in the file. `pull_request` only, never
+      `pull_request_target`; forks and Dependabot get no preview.
+    - An answer that isn't one of the known ones is an error, never text for a shell.
+    - Its jobs end on their own (`timeout-minutes`), after the longest the recipe lets a preview take.
+  - **Verify:** `pnpm --filter @opscrew/iac-templates exec vitest run src/swarm/previews src/workflow`
+  - **Effort:** high. **Size:** M.
+
+- [x] T11330 The Portainer connector's preview-gate plan, apply and removal
+  - **Owns:** `packages/connectors/portainer/src/{preview-gate,preview-gate.test,client,names,index}.ts`,
+    `packages/connectors/portainer/src/*.docker.test.ts`
+  - **Reads:** `plan.md` D7; ADR 0012; `packages/connectors/portainer/src/{plan,apply}.ts` (the scaler)
+  - **Depends:** T11328
+  - **Accept:** terms 1, 5.
+    - A plan object with a hash over the stack file, each config, the token's hash, the values'
+      fingerprints and the Swarm it was made for. Apply refuses another hash, a missing `allowDestroy`,
+      another typed name, a changed file, and a stack or config of that name that isn't OpsCrew's.
+    - Removal closes the runner, which takes no more requests and removes the previews, then removes
+      the stack, its volumes and its configs, and touches nothing without OpsCrew's label.
+    - The client lists a Swarm's stacks: Portainer leaves them out when it is asked by environment only.
+    - A real container test (`OPSCREW_DOCKER_TESTS=1`, `docker:28-dind` with Portainer CE 2.45.2)
+      installs the gate through Portainer, runs a preview over HTTP and removes everything
+      (`packages/agents/src/previews/portainer-swarm.docker.test.ts`, one test for T11328, T11330 and
+      T11331, through `opscrew provision` itself).
+  - **Verify:** `pnpm turbo run typecheck test --filter=@opscrew/connector-portainer`
+  - **Effort:** xhigh. **Size:** L.
+
+- [x] T11331 Provision, destroy, status, drift and `opscrew preview` on a Portainer Swarm
+  - **Owns:** `packages/agents/src/previews/**`, `packages/agents/src/environments/{add,previews}.ts`,
+    `packages/agents/src/design/{previews,run}.ts`, `packages/agents/src/provision/{run,portainer-flow}.ts`,
+    `packages/agents/src/destroy/{run,previews}.ts`, `packages/agents/src/drift/**`,
+    `packages/agents/src/status/run.ts`, `packages/cli/src/commands/{env,preview}.ts`, and their tests
+  - **Reads:** `plan.md` D7; the own Swarm's `packages/agents/src/previews/swarm.ts`
+  - **Depends:** T11329, T11330
+  - **Accept:** terms 5, 6, 7.
+    - `opscrew env add preview --previews --target portainer`, `design` and `provision` work end to end
+      against fakes. The approval names the bounds and says that whoever breaks into the gate controls
+      the whole Swarm, every other stack included.
+    - Provision refuses a Swarm with production, with a stack it doesn't know, or with another
+      environment without `previews.server`; and refuses production on a Swarm with a preview gate, also
+      by OpsCrew's own record when the Portainer token can't see that stack.
+    - With the previews taken out of the plan by hand while the gate is there, `provision` and `destroy`
+      stop and say how to remove it.
+    - `opscrew preview list|logs|destroy`, `status`, `drift` and `destroy` work without SSH.
+  - **Verify:** `pnpm --filter @opscrew/agents exec vitest run src/previews src/provision src/destroy src/drift src/status src/environments src/design && pnpm turbo run typecheck --filter=@opscrew/agents --filter=@opscrew/cli --filter=@opscrew/mcp-server`
+  - **Effort:** xhigh. **Size:** L.
+
+- [x] T11333 Private images: the gate's opt-in, read-only package token
+  - **Owns:** the files of T11328, T11330 and T11331, `packages/agents/src/rotate/**`,
+    `packages/connectors/github/src/github.ts`
+  - **Reads:** `plan.md` D7 "Private images"
+  - **Depends:** T11331
+  - **Accept:** term 8.
+    - Without `previews.privateImage` nothing of the stack names the token, and provision refuses a
+      private image with both ways out.
+    - The token comes from `OPSCREW_GHCR_READ_TOKEN` through OpsCrew's own prompts. It is refused when
+      GitHub lists a scope besides `read:packages`, or lists none. It is in no plan, log, audit entry,
+      repository file or GitHub secret, and only in the runner's environment.
+    - The setup and the approval say that whoever breaks into the gate can read every package that
+      token's account can read, and that OpsCrew can't check which those are.
+    - `opscrew rotate` replaces it, and removal takes it out. The approval, the rotation and turning the
+      option off say that running previews keep the old one, and to revoke it on GitHub.
+  - **Verify:** `pnpm --filter @opscrew/agents exec vitest run src/previews src/rotate && pnpm --filter @opscrew/iac-templates exec vitest run src/swarm`
+  - **Effort:** high. **Size:** M.
+
+- [x] T11332 Guide pages for previews on a Portainer Swarm
+  - **Owns:** `docs/guide/{docker-swarm,previews,portainer-target,credential-rotation,environments}.md`,
+    `plugin/skills/opscrew-rotate/SKILL.md`, `docs/e2e-coverage.md`
+  - **Reads:** `plan.md` D7
+  - **Depends:** T11331, T11333
+  - **Accept:** FR-11331.
+    - The pages say how to set it up, what the gate can reach, where it is refused, what a private
+      image needs and exposes, and how to replace each token, as built.
+  - **Verify:** `pnpm lint && pnpm --filter @opscrew/cli exec vitest run src/shared-prose.test.ts`
+  - **Effort:** medium. **Size:** S.
 
 ---
 

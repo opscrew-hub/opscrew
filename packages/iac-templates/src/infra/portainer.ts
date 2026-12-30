@@ -10,12 +10,14 @@ import { usesCloudflare } from "../predicates";
 import { portainerTarget } from "../providers";
 import { PORTAINER_VERSION_PATH } from "../runtime/services";
 import { swarmEdgeProxy } from "../swarm/edge";
+import { hasPreviewGate, PREVIEW_GATE_SUBDOMAIN } from "../swarm/preview-gate";
 import type { RenderContext } from "../types";
 import {
   accessArguments,
   accountId,
   DEPLOY_TOKEN_OUTPUTS,
   dnsModule,
+  previewsCertificatePack,
   tunnelArguments,
   type ZoneUse,
   zoneTfvars,
@@ -37,8 +39,12 @@ import {
 import { addressVariables } from "./servers";
 import { ACCESS_HOLD_TFVARS, ACCESS_HOLD_VARIABLES } from "./tunnel";
 
-/** Where the app's stack connector sends the app's hostnames on the stack's `edge` network. */
+/**
+ * Where the app's stack connector sends the app's hostnames on the stack's `edge` network, or the
+ * preview gate's connector the previews': their edge is Caddy whatever the plan's is.
+ */
 function appOrigin(plan: DeployPlan): string {
+  if (hasPreviewGate(plan)) return '"http://caddy:80"';
   const edge = swarmEdgeProxy(plan);
   if (edge === "nginx") return `"http://nginx:${NGINX_PORTS.http}"`;
   if (edge === "openlitespeed") return '"http://openlitespeed:80"';
@@ -58,6 +64,8 @@ export function managesPortainerRecords(target: PortainerDeployTarget): boolean 
 
 /** What the root module contains for the plan. */
 interface Shape {
+  /** The previews' gate instead of an app: its tunnel serves `*.<domain>` and `gate.<domain>`. */
+  previews: boolean;
   /** `module "tunnel"`: the app's tunnel (web mode `tunnel`). */
   appTunnel: boolean;
   /** `module "portainer_tunnel"` and `module "access"`: the webhook behind Access. */
@@ -70,8 +78,11 @@ interface Shape {
 
 function shape(plan: DeployPlan): Shape {
   const target = portainerTarget(plan.target);
-  const cloudflare = usesCloudflare(plan);
+  // Previews have a zone and no domain of their own.
+  const previews = plan.dns.provider === "cloudflare" && hasPreviewGate(plan);
+  const cloudflare = usesCloudflare(plan) || previews;
   return {
+    previews,
     appTunnel: cloudflare && target.web.mode === "tunnel",
     webhook: cloudflare && target.redeploy === "cloudflare",
     dns: cloudflare && managesPortainerRecords(target),
@@ -81,11 +92,17 @@ function shape(plan: DeployPlan): Shape {
 
 /** What the root needs from the zone: the domain for the app's tunnel or Access, its records, or neither. */
 function zoneUse(s: Shape): ZoneUse {
+  if (s.previews) return "previews";
   if (s.appTunnel || s.appAccess) return "domain";
   return s.dns ? "records" : "zone";
 }
 
+/** The gate's address in HCL. */
+const gateHostname = () => `"${PREVIEW_GATE_SUBDOMAIN}.\${var.preview_domain}"`;
+
 function portainerAppHealthPath(plan: DeployPlan): string | undefined {
+  // Each preview's workflow asks the gate, never a preview.
+  if (hasPreviewGate(plan)) return undefined;
   const path = requireWebProcess(plan, "Cloudflare Access").healthPath;
   return path.startsWith("/") && path !== "/" ? path : undefined;
 }
@@ -158,22 +175,37 @@ function mainTf(plan: DeployPlan, s: Shape): string {
         : swarmEdgeProxy(plan) === "openlitespeed"
           ? "OpenLiteSpeed"
           : "Caddy";
+    const routes = s.previews
+      ? [
+          `    { hostname = ${gateHostname()}, service = ${origin} },`,
+          `    { hostname = "*.\${var.preview_domain}", service = ${origin}${protect} },`,
+        ]
+      : [
+          `    { hostname = var.domain, service = ${origin}${protect} },`,
+          ...(www
+            ? [`    { hostname = "www.\${var.domain}", service = ${origin}${protect} },`]
+            : []),
+        ];
     lines.push(
       ...moduleBlock({
-        comment: [
-          "# A Cloudflare Tunnel for the app: the cloudflared service of the app's stack dials out to",
-          `# Cloudflare and reaches ${edgeName} on the stack's network, so the host opens no port. Its token is`,
-          "# the sensitive output tunnel_token.",
-        ],
+        comment: s.previews
+          ? [
+              "# A Cloudflare Tunnel for the pull-request previews and the gate GitHub asks for them: the",
+              "# cloudflared service of the gate's stack dials out to Cloudflare and reaches Caddy on the",
+              "# stack's network, so the Swarm opens no port. Each preview is pr-<number>-<random>.<base>, a",
+              "# name in no public certificate. The tunnel's token is the sensitive output tunnel_token.",
+            ]
+          : [
+              "# A Cloudflare Tunnel for the app: the cloudflared service of the app's stack dials out to",
+              `# Cloudflare and reaches ${edgeName} on the stack's network, so the host opens no port. Its token is`,
+              "# the sensitive output tunnel_token.",
+            ],
         name: "tunnel",
         source: "cloudflare-tunnel",
         args: tunnelArguments('"opscrew-${var.app_name}"'),
         body: [
           "  routes = [",
-          `    { hostname = var.domain, service = ${origin}${protect} },`,
-          ...(www
-            ? [`    { hostname = "www.\${var.domain}", service = ${origin}${protect} },`]
-            : []),
+          ...routes,
           "  ]",
           ...(s.appAccess
             ? [
@@ -187,6 +219,7 @@ function mainTf(plan: DeployPlan, s: Shape): string {
       }),
     );
   }
+  lines.push(...(previewsCertificatePack(plan)?.main ?? []));
   if (s.webhook) {
     lines.push(
       ...moduleBlock({
@@ -221,7 +254,11 @@ function mainTf(plan: DeployPlan, s: Shape): string {
   }
   if (s.webhook || s.appAccess) {
     const healthPath = s.appAccess ? portainerAppHealthPath(plan) : undefined;
-    const hostnamesExpr = plan.dns.www ? '[var.domain, "www.${var.domain}"]' : "[var.domain]";
+    const hostnamesExpr = s.previews
+      ? '["*.${var.preview_domain}"]'
+      : plan.dns.www
+        ? '[var.domain, "www.${var.domain}"]'
+        : "[var.domain]";
     const accessArgs: [string, string][] = [
       ...(s.webhook
         ? ([
@@ -232,9 +269,10 @@ function mainTf(plan: DeployPlan, s: Shape): string {
       ...(s.appAccess
         ? ([
             ["app_hostnames", hostnamesExpr],
+            ...(s.previews ? [["app_bypass_hostname", gateHostname()]] : []),
             ["app_allowed_emails", "var.app_allowed_emails"],
             ...(healthPath === undefined ? [] : [["app_health_path", "var.app_health_path"]]),
-            ["app_version_path", "var.app_version_path"],
+            ...(s.previews ? [] : [["app_version_path", "var.app_version_path"]]),
             ["one_time_pin_identity_provider_id", "var.one_time_pin_identity_provider_id"],
           ] as [string, string][])
         : []),
@@ -248,7 +286,13 @@ function mainTf(plan: DeployPlan, s: Shape): string {
                 "# the deploy workflow's service token through (the module's service-token hostname).",
               ]
             : []),
-          ...(s.appAccess
+          ...(s.appAccess && s.previews
+            ? [
+                "# Cloudflare Access in front of the previews (security.cloudflareAccess), but not of the gate's",
+                "# address: GitHub can't log in there, and the gate checks a token of its own.",
+              ]
+            : []),
+          ...(s.appAccess && !s.previews
             ? [
                 "# Cloudflare Access in front of this Swarm app's hostnames (security.cloudflareAccess),",
                 `# keeping ${PORTAINER_VERSION_PATH} open for staged deploy checks.`,
@@ -313,12 +357,16 @@ function variables(plan: DeployPlan, s: Shape): VariableSpec[] {
                 "Exact health-check path bypassed in Cloudflare Access for uptime checks.",
             },
           ]),
-      {
-        name: "app_version_path",
-        type: "string",
-        description:
-          "Exact version-check path bypassed in Cloudflare Access so staged deploy checks pass without login.",
-      },
+      ...(s.previews
+        ? []
+        : [
+            {
+              name: "app_version_path",
+              type: "string",
+              description:
+                "Exact version-check path bypassed in Cloudflare Access so staged deploy checks pass without login.",
+            },
+          ]),
       {
         name: "one_time_pin_identity_provider_id",
         type: "string",
@@ -339,12 +387,14 @@ function outputsTf(plan: DeployPlan, s: Shape): string {
   if (s.dns) lines.push(...output("url", "module.dns.url"));
   if (s.appTunnel) {
     lines.push(
-      ...output("url", '"https://${var.domain}"'),
+      // A preview environment serves no address of its own.
+      ...(s.previews ? [] : output("url", '"https://${var.domain}"')),
       ...output("tunnel_id", "module.tunnel.tunnel_id"),
-      "# The app stack's connector token: it goes only into the stack's environment in Portainer.",
+      `# The ${s.previews ? "gate's" : "app"} stack's connector token: it goes only into the stack's environment in Portainer.`,
       ...sensitiveOutput("tunnel_token", "module.tunnel.token"),
     );
   }
+  lines.push(...(previewsCertificatePack(plan)?.outputs ?? []));
   if (s.webhook) {
     lines.push(
       ...output("portainer_hostname", "var.portainer_hostname"),
@@ -374,7 +424,7 @@ function tfvars(plan: DeployPlan, ctx: RenderContext, s: Shape): Record<string, 
     appAccessVars = {
       app_allowed_emails: plan.security.cloudflareAccess?.allowedEmails ?? [],
       ...(healthPath === undefined ? {} : { app_health_path: healthPath }),
-      app_version_path: PORTAINER_VERSION_PATH,
+      ...(s.previews ? {} : { app_version_path: PORTAINER_VERSION_PATH }),
       one_time_pin_identity_provider_id: pin,
     };
   }
@@ -409,6 +459,11 @@ function tfvars(plan: DeployPlan, ctx: RenderContext, s: Shape): Record<string, 
  * Service Auth policy for the deploy workflow's service token (outputs `portainer_hostname`,
  * `portainer_tunnel_id`, `portainer_tunnel_token`, `deploy_service_token_client_id` and
  * `deploy_service_token_client_secret`, the tokens sensitive).
+ *
+ * A preview environment (a Docker Swarm, `hasPreviewGate`) gets `module "tunnel"` to Caddy in the
+ * gate's stack for `gate.<base>` and `*.<base>`, the certificate pack of previews below the app's
+ * zone, and with `security.cloudflareAccess` the previews behind Access and the gate's address in
+ * front of it; no `url`.
  */
 export function portainerRoot(plan: DeployPlan, ctx: RenderContext): RootFiles | undefined {
   const s = shape(plan);

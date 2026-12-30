@@ -47,4 +47,32 @@ describe("destroyPreview", () => {
       destroyPreview(deps, plan, "42", { services: { remote: shell.remote } }),
     ).rejects.toThrow("busy for 600 seconds");
   });
+
+  it("says that a preview whose deploy still runs is removed when that ends", async () => {
+    const { deps, plan } = await previewProject();
+    const shell = fakeShell(() => ({
+      exitCode: 7,
+      stdout: "opscrew-swarm-preview: removing 42\n",
+    }));
+    await destroyPreview(deps, plan, "42", { services: { remote: shell.remote } });
+    expect(deps.reporter.text()).toContain("It is removed with its data as soon as that ends");
+    expect(deps.reporter.text()).not.toContain("Removed preview");
+  });
+
+  it("never says a preview is removed while something of it is left", async () => {
+    const { deps, plan } = await previewProject();
+    const shell = fakeShell(() => ({
+      exitCode: 4,
+      stdout: "opscrew-swarm-preview: failed remove\n",
+    }));
+    const error = await destroyPreview(deps, plan, "42", {
+      services: { remote: shell.remote },
+    }).catch((e: unknown) => e);
+    expect(error).toMatchObject({
+      code: "COMMAND_FAILED",
+      message: expect.stringContaining("could not remove pr-42 completely"),
+      hint: expect.stringContaining("tries again every hour"),
+    });
+    expect(deps.reporter.text()).not.toContain("Removed preview");
+  });
 });

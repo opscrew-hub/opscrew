@@ -133,20 +133,165 @@ describe("environment.previews", () => {
   });
 
   it("refuses a target that is not a server OpsCrew deploys to over SSH", async () => {
-    const issue = await refused((p) => {
-      p.target = {
-        provider: "portainer",
-        mode: "portainer-stack",
-        environmentId: 3,
-        arch: "amd64",
-        redeploy: "updater",
-        web: { mode: "proxy", port: 8080 },
-      };
-    });
-    expect(issue.path).toBe("target.provider");
-    expect(issue.message).toContain(
+    const found = issues(
+      DeployPlanSchema.safeParse(
+        await previewPlan((p) => {
+          p.target = {
+            provider: "localhost",
+            mode: "local-compose",
+            arch: "amd64",
+            ports: { https: 443, http: 80 },
+            image: "registry",
+          };
+        }),
+      ),
+    );
+    const provider = found.find((issue) => issue.path === "target.provider");
+    expect(provider?.message).toContain(
       `can be ${orText([...CLOUD_TARGET_PROVIDER_IDS, "own"].map((id) => `"${id}"`))} with previews`,
     );
+  });
+
+  describe("in a Portainer the user runs (ADR 0026, 2026-12-30)", () => {
+    const portainer = (changes: Loose = {}): Loose => ({
+      provider: "portainer",
+      mode: "portainer-stack",
+      environmentId: 3,
+      arch: "amd64",
+      redeploy: "updater",
+      web: { mode: "tunnel" },
+      swarm: true,
+      ...changes,
+    });
+
+    it("allows them on a Docker Swarm behind a Cloudflare Tunnel, and round-trips", async () => {
+      const plan = DeployPlanSchema.parse(
+        await previewPlan((p) => {
+          p.target = portainer();
+        }),
+      );
+      expect(plan.dns.domain).toBeUndefined();
+      expect(parseArtifact("plan", serializeArtifact("plan", plan), "plan.yaml")).toEqual(plan);
+      const access = await previewPlan((p) => {
+        p.target = portainer();
+        p.security.cloudflareAccess = { allowedEmails: ["dev@example.com"] };
+      });
+      expect(DeployPlanSchema.safeParse(access).success).toBe(true);
+    });
+
+    it("allows another named environment's Swarm, never prod's", async () => {
+      const shared = (environment: string) =>
+        previewPlan((p) => {
+          p.target = portainer();
+          p.environment.previews.server = { environment };
+        });
+      expect(DeployPlanSchema.safeParse(await shared("dev")).success).toBe(true);
+      expect(issues(DeployPlanSchema.safeParse(await shared("prod")))[0]?.path).toBe(
+        "environment.previews.server.environment",
+      );
+    });
+
+    it("refuses a standalone Docker environment, with and without another environment's", async () => {
+      for (const server of [undefined, { environment: "dev" }]) {
+        const issue = await refused((p) => {
+          p.target = portainer({ swarm: undefined });
+          if (server !== undefined) p.environment.previews.server = server;
+        });
+        expect(issue.path).toBe("target.swarm");
+        expect(issue.message).toContain("must be true with previews");
+      }
+    });
+
+    it("lets the gate keep a package token only when the plan says so, and only there", async () => {
+      const kept = await previewPlan((p) => {
+        p.target = portainer();
+        p.environment.previews.privateImage = true;
+      });
+      expect(DeployPlanSchema.parse(kept).environment?.previews?.privateImage).toBe(true);
+      const absent = await previewPlan((p) => {
+        p.target = portainer();
+      });
+      expect(DeployPlanSchema.parse(absent).environment?.previews).not.toHaveProperty(
+        "privateImage",
+      );
+      const elsewhere = await refused((p) => {
+        p.environment.previews.privateImage = true;
+      });
+      expect(elsewhere.path).toBe("environment.previews.privateImage");
+      expect(elsewhere.message).toContain("is only for previews on a Docker Swarm in Portainer");
+      expect(PreviewsSchema.safeParse({ domain: "example.com", privateImage: false }).success).toBe(
+        false,
+      );
+    });
+
+    it("refuses a password no preview on a Docker Swarm asks for, the user's own Swarm included", async () => {
+      const basicAuth = { username: "team" };
+      const inPortainer = await refused((p) => {
+        p.target = portainer();
+        p.security.basicAuth = basicAuth;
+      });
+      expect(inPortainer.path).toBe("security.basicAuth");
+      expect(inPortainer.message).toContain("use security.cloudflareAccess instead");
+      const own = { provider: "own", mode: "vps-compose", arch: "amd64", access: "public" };
+      const onOwnSwarm = await refused((p) => {
+        p.target = { ...own, swarm: true };
+        p.security.basicAuth = basicAuth;
+      });
+      expect(onOwnSwarm.path).toBe("security.basicAuth");
+      // Nor does Cloudflare Access stand in front of those on the user's own Swarm.
+      const access = await refused((p) => {
+        p.target = { ...own, swarm: true };
+        p.security.cloudflareAccess = { allowedEmails: ["dev@example.com"] };
+      });
+      expect(access.path).toBe("security.cloudflareAccess");
+      expect(access.message).toContain("each would be open to whoever has its address");
+      // Previews on one server do ask for it.
+      const onServer = await previewPlan((p) => {
+        p.target = own;
+        p.security.basicAuth = basicAuth;
+      });
+      expect(DeployPlanSchema.safeParse(onServer).success).toBe(true);
+    });
+
+    it("refuses every way in but the tunnel, and calling Portainer's webhook", async () => {
+      for (const web of [{ mode: "proxy", port: 8080 }, { mode: "caddy" }]) {
+        const issue = await refused((p) => {
+          p.target = portainer({ web });
+        });
+        expect(issue.path).toBe("target.web.mode");
+        expect(issue.message).toContain('must be "tunnel" with previews');
+      }
+      const webhook = await refused((p) => {
+        p.target = portainer({ redeploy: "cloudflare" });
+      });
+      expect(webhook.path).toBe("target.redeploy");
+      expect(webhook.message).toContain('must be "updater" with previews');
+    });
+
+    it("refuses OpsCrew Managed DNS and a DNS provider of the user's: the tunnel needs Cloudflare", async () => {
+      const managed = issues(
+        DeployPlanSchema.safeParse(
+          await previewPlan((p) => {
+            p.target = portainer();
+            p.dns = { provider: "dnssrv", zone: "example-previews.com", proxied: false };
+            p.security.httpAllowedFrom = "any";
+          }),
+        ),
+      );
+      expect(managed).toContainEqual({
+        path: "dns.provider",
+        message: expect.stringContaining('must be "cloudflare" with previews in Portainer'),
+      });
+      const none = issues(
+        DeployPlanSchema.safeParse(
+          await previewPlan((p) => {
+            p.target = portainer();
+            p.dns = { provider: "none", proxied: false };
+          }),
+        ),
+      );
+      expect(none.map((issue) => issue.path)).toContain("dns.provider");
+    });
   });
 
   it("refuses a runner or a build other than GitHub's", async () => {
@@ -372,18 +517,6 @@ describe("environment.previews", () => {
       p.environment.previews.server = { environment: "dev" };
     });
     expect(cloud).toEqual({ path: "target.provider", message });
-    const portainer = await refused((p) => {
-      p.environment.previews.server = { environment: "dev" };
-      p.target = {
-        provider: "portainer",
-        mode: "portainer-stack",
-        environmentId: 3,
-        arch: "amd64",
-        redeploy: "updater",
-        web: { mode: "proxy", port: 8080 },
-      };
-    });
-    expect(portainer).toEqual({ path: "target.provider", message });
     const tunnel = await refused((p) => {
       p.environment.previews.server = { environment: "dev" };
       p.target = { provider: "own", mode: "vps-compose", arch: "amd64", access: "tunnel" };

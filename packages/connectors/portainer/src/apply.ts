@@ -1061,7 +1061,7 @@ function param(params: Readonly<Record<string, StackParamValue>>, key: string): 
   return value;
 }
 
-function str(params: Readonly<Record<string, StackParamValue>>, key: string): string {
+export function str(params: Readonly<Record<string, StackParamValue>>, key: string): string {
   const value = param(params, key);
   if (typeof value !== "string")
     throw invalid(`The stack plan's ${key} is not text; make a fresh plan.`);

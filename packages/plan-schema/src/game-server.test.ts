@@ -1170,6 +1170,7 @@ describe("typed writableConfigs entries (feature 089, ADR 0043 2026-12-16 amendm
     // and the architecture, declared and plan schemas re-pinned after feature 087's Elixir fields.
     // The declared schema re-pinned after feature 091's T9113 reworded game.rcon's description.
     // The declared and plan schemas re-pinned after #629's security.probeRule.
+    // The plan schema re-pinned after feature 113's environment.previews.privateImage.
     const BEFORE = {
       "plan.yaml": "840f365f6c73e5be81fb61baacbfec35e975bebfb6afb456049316dd85e5bcb0",
       "plan-no-web.yaml": "9bbfd275ca0d97932755b8df04561a81de0515c2bf38aadb1107515ab7caee0e",
@@ -1193,7 +1194,7 @@ describe("typed writableConfigs entries (feature 089, ADR 0043 2026-12-16 amendm
       "schema declared": "fd4d756ec99151ab0c6a80b173a5d75838999b3d539c693d0aefd241dc3705b5",
       "schema architecture": "1bb6131eac5776f8e38829b7fc6312569aef702fe20bb94641701b6192073d3d",
       "schema requirements": "09e6e326aaa604422b02f4a6caec9c95859a800c5224b90cc09c0273bace58e5",
-      "schema plan": "611434f1ca96a4066cbb546d85f251b020a64d7f0226b2764d1e3bdf7b2c9233",
+      "schema plan": "5961a4b98b1bb48a371e93fce158fb9b7bb8f03f3db05a515829dba3646f2edd",
       "schema credentials": "af61145a075699203195868646dcc112147808ea51c9d8c436b9b357fd34962c",
     };
 

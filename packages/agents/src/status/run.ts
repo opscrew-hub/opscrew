@@ -3,11 +3,13 @@ import type { HostFacts } from "@opscrew/connector-ssh-host";
 import type { ManagedCloudStatusSummary, RemoteExec } from "@opscrew/contracts";
 import { errorText, isUserFacingError, OpsCrewError } from "@opscrew/core";
 import {
+  hasPreviewGate,
   homeMode,
   isOwnSwarmPlan,
   onSwarm,
   portainerStackName,
   portainerTarget,
+  previewGateStackName,
   publishedOnNetwork,
   publishedPages,
   renderSwarmScalerRecipe,
@@ -31,7 +33,7 @@ import { localComponentStatus } from "../localhost/status";
 import type { MonitoringReading } from "../monitoring/status";
 import type { NetworkLink, ReadNetworkServices } from "../network";
 import { listPreviews, previewListLines } from "../previews/list";
-import { previewShell } from "../previews/remote";
+import { previewPlace, previewShell } from "../previews/remote";
 import type { PromoteGitHubApi } from "../promote/types";
 import { requirePortainerConnection, requirePortainerToken } from "../provision/portainer";
 import type { ProvisionServices } from "../provision/types";
@@ -298,9 +300,10 @@ async function portainerSwarmAutoscaleLines(
   });
   const target = portainerTarget(plan.target);
   const scalerName = swarmScalerStackName(plan.app.name);
-  let state: "armed" | "paused" = "paused";
+  let state: SwarmAutoscaleStatusSnapshot["state"] = "paused";
   let pauseReason: string | undefined = `static stack ${scalerName} is not installed in Portainer`;
   let installedRecipeHash: string | undefined;
+  let recipeUnread: string | undefined;
   try {
     const client = portainerClientFor(deps, {
       connection: await requirePortainerConnection(deps, plan),
@@ -316,15 +319,18 @@ async function portainerSwarmAutoscaleLines(
       } else {
         pauseReason = `static stack ${scalerName} is stopped in Portainer (status ${scaler.status})`;
       }
-      const compose = await client.getStackFile(scaler.id).catch(() => undefined);
-      const match =
-        compose === undefined
-          ? null
-          : /OPSCREW_RECIPE_SHA256:\s*["']?([0-9a-f]{64})["']?/.exec(compose);
+      const compose = await client.getStackFile(scaler.id).catch((error: unknown) => {
+        recipeUnread = errorText(error);
+        return "";
+      });
+      const match = /OPSCREW_RECIPE_SHA256:\s*["']?([0-9a-f]{64})["']?/.exec(compose);
       if (match?.[1]) installedRecipeHash = match[1];
     }
   } catch (error) {
-    pauseReason = `could not inspect ${scalerName} in Portainer (${errorText(error)})`;
+    // Nobody knows then whether it runs: it may well go on scaling.
+    recipeUnread = errorText(error);
+    state = "unknown";
+    pauseReason = `could not inspect ${scalerName} in Portainer (${recipeUnread})`;
   }
   const byService = new Map((components ?? []).map((c) => [c.service, c.running]));
   const svcStatuses: SwarmAutoscaleStatusSnapshot["services"][number][] = [
@@ -350,6 +356,7 @@ async function portainerSwarmAutoscaleLines(
     ...(pauseReason === undefined ? {} : { pauseReason }),
     approvedRecipeHash: approvedRecipe.recipeSha256,
     ...(installedRecipeHash === undefined ? {} : { installedRecipeHash }),
+    ...(recipeUnread === undefined ? {} : { recipeUnread }),
     services: svcStatuses,
     actions: [],
   });
@@ -714,7 +721,9 @@ async function previewStatusReport(
   if (!hasDeployment(plan)) {
     const flag = await commandFlags(deps.paths.root, deps.paths.environment, deps.paths.app);
     return {
-      lines: [`The preview server is not set up yet: \`opscrew provision${flag}\` sets it up.`],
+      lines: [
+        `The ${previewPlace(plan)} is not set up yet: \`opscrew provision${flag}\` sets it up.`,
+      ],
     };
   }
   const { check, ...read } = options;
@@ -722,6 +731,21 @@ async function previewStatusReport(
     if (!isUserFacingError(error) || error instanceof HostKeyStop) throw error;
     return [deps.redactor.redact(`OpsCrew could not read ${what}. ${errorText(error)}`)];
   };
+  // On a Docker Swarm in the user's Portainer: the gate, which has no server's figures to show.
+  if (hasPreviewGate(plan)) {
+    const { portainer } = read.services ?? {};
+    try {
+      await check?.();
+      const list = await listPreviews(deps, plan, {
+        services: portainer === undefined ? {} : { portainer },
+      });
+      const gate = `The preview gate runs in your Portainer (stack ${previewGateStackName(plan.app.name)}).`;
+      const lines = previewListLines(list, deps.clock.now());
+      return { lines: joinBlocks([gate], lines).map((line) => deps.redactor.redact(line)) };
+    } catch (error) {
+      return { lines: note("the previews", error) };
+    }
+  }
   let resources: ResourceReading | undefined;
   let figures: string[];
   try {

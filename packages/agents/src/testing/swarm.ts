@@ -69,6 +69,8 @@ export class FakeSwarmManager {
     installedRecipeSha256?: string;
     installedGateSha256?: string;
   } = { hasDropIn: false, hasTimer: false, hasHelper: false };
+  /** True while the timers of the scheduled snapshots and restore drills are on the manager. */
+  schedule = false;
   /** Extra stack names reported alongside the app stack (e.g. previews or runners). */
   extraStacks: { name: string; services: number }[] = [];
   /**
@@ -150,6 +152,14 @@ export class FakeSwarmManager {
     }
     if (script.includes("systemctl disable --now 'opscrew-swarm-autoscale@")) {
       this.autoscale = { hasDropIn: false, hasTimer: false, hasHelper: false };
+      return "";
+    }
+    if (script.includes('echo "HAS_SNAPSHOT=1"')) {
+      const there = this.schedule ? "1" : "0";
+      return `HAS_SNAPSHOT=${there}\nHAS_DRILL=${there}\n`;
+    }
+    if (script.includes("systemctl disable --now 'opscrew-swarm-snapshot-")) {
+      this.schedule = false;
       return "";
     }
     if (script.includes("swarm-replicas")) {
