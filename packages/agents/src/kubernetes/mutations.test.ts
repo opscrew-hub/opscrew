@@ -399,6 +399,49 @@ describe("Kubernetes mutations: rollback, rotate, destroy (T11111)", () => {
   });
 
   describe("rotate with generated secrets and Cloudflare tunnel (L3, B1-R2, B2-R2, S3)", () => {
+    it("keeps the staged values after a refusal, so the --approve its hint names still works", async () => {
+      const plan = testKubernetesPlan({
+        namespace: "shop-prod",
+        env: [{ name: "SESSION_SECRET", source: "generated", secret: true }],
+      });
+      const cluster = new FakeK8sCluster({ namespace: "shop-prod" });
+      let fill = 0x20;
+      let refuse = false;
+      const deps = await createTestPhaseDeps({
+        approvalHandler: new ScriptedApprovalHandler(() => !refuse),
+      });
+      await writeArtifact("plan", deps.paths.files.plan, plan);
+      // No Git remote here and an image without an owner: neither is needed.
+      const services = {
+        kubernetes: {
+          client: cluster.createClient(deps.redactor),
+          image: `shop@sha256:${"4".repeat(64)}`,
+          randomBytes: (size: number) => new Uint8Array(size).fill(fill++ & 0xff),
+          wait: { intervalMs: 1, timeoutMs: 5_000 },
+        },
+      };
+      await provisionKubernetes(deps, plan, { services });
+      const before = cluster.get("v1", "Secret", "shop-env")?.data;
+
+      refuse = true;
+      const refused = await rotateKubernetesSecrets(deps, plan, { services }).catch(
+        (error: unknown) => error,
+      );
+      const hint = (refused as { hint?: string }).hint ?? "";
+      const hash = /--approve ([0-9a-f]{64})/.exec(hint)?.[1];
+      expect(hash, String(refused)).toBeDefined();
+      expect(cluster.get("v1", "Secret", "shop-env")?.data).toEqual(before);
+
+      refuse = false;
+      const rotated = await rotateKubernetesSecrets(deps, plan, {
+        services,
+        approveHash: hash ?? "",
+      });
+      expect(rotated.applied).toBe(true);
+      expect(cluster.get("v1", "Secret", "shop-env")?.data).not.toEqual(before);
+      expect(await exists(k8sPendingRotateFile(deps.paths))).toBe(false);
+    });
+
     it("stages non-constant generated values across --plan-only -> --approve, persists them so next provision keeps them, and reads live tunnel Secret without OPSCREW_TUNNEL_TOKEN", async () => {
       const tunnelToken = fakeSecret("cloudflare-token", "l3-rotate");
       const plan = testKubernetesPlan({

@@ -324,4 +324,103 @@ describe("runReleaseJob & applyK8s release Job gating (SC-11104)", () => {
     ).rejects.toMatchObject({ code: "PHASE_PRECONDITION" });
     expect(deleted).toBe(false);
   });
+
+  /** A cluster whose release Job already exists as `existing`; it goes `lingers` reads after a delete. */
+  function clusterWithJob(existing: K8sResource, lingers = 0) {
+    let job: K8sResource | undefined = existing;
+    let left = lingers;
+    let going = false;
+    const deletes: string[] = [];
+    const transport: K8sTransport = {
+      clusterServer: "https://k8s.example.com:6443",
+      clusterCaSha256: "a".repeat(64),
+      async request(req) {
+        if (req.method === "POST") {
+          if (going && left-- <= 0) {
+            job = undefined;
+            going = false;
+          }
+          if (job !== undefined) {
+            return {
+              status: 409,
+              headers: {},
+              body: JSON.stringify({ reason: "AlreadyExists", message: "already exists" }),
+            };
+          }
+          job = {
+            ...(JSON.parse(req.body ?? "{}") as K8sResource),
+            status: { conditions: [{ type: "Complete", status: "True" }] },
+          };
+          return { status: 201, headers: {}, body: JSON.stringify(job) };
+        }
+        if (req.method === "DELETE") {
+          deletes.push(req.path);
+          going = true;
+          if (job !== undefined) {
+            job = {
+              ...job,
+              metadata: { ...job.metadata, deletionTimestamp: "2026-12-30T00:00:00Z" },
+            };
+          }
+          return { status: 200, headers: {}, body: "{}" };
+        }
+        return job === undefined
+          ? { status: 404, headers: {}, body: "{}" }
+          : { status: 200, headers: {}, body: JSON.stringify(job) };
+      },
+    };
+    return { client: createK8sClient(transport), deletes, job: () => job };
+  }
+
+  const owned = (app: string): K8sResource => {
+    const job = makeReleaseJob();
+    return {
+      ...job,
+      metadata: {
+        ...job.metadata,
+        labels: {
+          "app.kubernetes.io/managed-by": "opscrew",
+          "opscrew.dev/app": app,
+          "opscrew.dev/env": "prod",
+        },
+      },
+    };
+  };
+  const finished = { conditions: [{ type: "Complete", status: "True" }] };
+  const timing = () => {
+    let now = 0;
+    return {
+      now: () => now,
+      sleep: async (ms: number) => {
+        now += ms;
+      },
+      intervalMs: 1_000,
+      timeoutMs: 600_000,
+    };
+  };
+
+  it("waits while Kubernetes still lists the finished Job it is removing", async () => {
+    const cluster = clusterWithJob({ ...owned("shop"), status: finished }, 3);
+    const done = await runReleaseJob(cluster.client, "shop-prod", owned("shop"), timing());
+    expect(done.status).toBe("complete");
+    expect(cluster.deletes).toHaveLength(1);
+    expect(cluster.job()?.metadata.deletionTimestamp).toBeUndefined();
+  });
+
+  it("stops after a minute when the finished Job does not go", async () => {
+    const cluster = clusterWithJob({ ...owned("shop"), status: finished }, 1_000);
+    await expect(
+      runReleaseJob(cluster.client, "shop-prod", owned("shop"), timing()),
+    ).rejects.toThrow(/still being removed/);
+  });
+
+  it("never deletes a Job of the same name that is not this app's", async () => {
+    for (const other of [makeReleaseJob(), owned("blog")]) {
+      const cluster = clusterWithJob({ ...other, status: finished });
+      await expect(
+        runReleaseJob(cluster.client, "shop-prod", owned("shop"), timing()),
+      ).rejects.toThrow(/did not make for this app/);
+      expect(cluster.deletes).toEqual([]);
+    }
+  });
 });

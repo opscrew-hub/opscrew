@@ -64,7 +64,6 @@ export {
   releaseRunIdFromImage,
   resolveK8sClient,
   resolveKubernetesImage,
-  resolveKubernetesRepoCoords,
   saveK8sPlan,
   writeKubernetesRecord,
 } from "./kubernetes";

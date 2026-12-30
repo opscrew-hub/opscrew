@@ -17,7 +17,6 @@ import {
   describeK8sPlan,
   readKubernetesRecord,
   resolveK8sClient,
-  resolveKubernetesRepoCoords,
   saveK8sPlan,
   writeKubernetesRecord,
 } from "../provision/kubernetes-client";
@@ -121,8 +120,7 @@ export async function rollbackKubernetes(run: RollbackRun): Promise<RollbackResu
   }
 
   const targetImage = resolveTargetDigest(options.to, runningImage, previousDigests);
-  const repoCoords = await resolveKubernetesRepoCoords(deps, plan, k8sServices, targetImage);
-  const bundle = renderKubernetesManifests(plan, { github: repoCoords }, { image: targetImage });
+  const bundle = renderKubernetesManifests(plan, { image: targetImage });
 
   // Preserve the live `opscrew.dev/secret-hash` annotation so rollback changes only the image.
   const webDepManifest = bundle.manifests.find(

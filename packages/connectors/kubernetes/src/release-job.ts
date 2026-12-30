@@ -1,5 +1,12 @@
 import { durationText, OpsCrewError, realSleep } from "@opscrew/core";
-import { K8sApiError, type K8sClient, type K8sResource } from "./types";
+import {
+  K8sApiError,
+  type K8sClient,
+  type K8sResource,
+  OPSCREW_APP_LABEL,
+  OPSCREW_ENV_LABEL,
+  OPSCREW_MANAGED_BY_LABEL,
+} from "./types";
 
 const DEFAULT_JOB_TIMEOUT_MS = 10 * 60_000;
 const DEFAULT_JOB_POLL_INTERVAL_MS = 2_000;
@@ -111,10 +118,80 @@ function isJobActive(job: K8sResource): boolean {
   return !isJobFinished(job);
 }
 
+/** The labels that say which app and environment of OpsCrew's an object belongs to. */
+const OWNER_LABELS = [OPSCREW_MANAGED_BY_LABEL, OPSCREW_APP_LABEL, OPSCREW_ENV_LABEL];
+
+/** How long a finished `Job` of the same name may take to go before the deploy stops. */
+const JOB_REMOVAL_TIMEOUT_MS = 60_000;
+
+/**
+ * Creates the release `Job`, first removing a finished one of the same name from an earlier run.
+ * One without this app's OpsCrew labels is someone else's: it stays and the deploy stops. Kubernetes
+ * may still list the old one for a while after it accepted the delete, so a second `409` waits.
+ */
+async function createReleaseJob(
+  client: K8sClient,
+  namespace: string,
+  manifest: K8sResource,
+  timing: Required<Pick<ReleaseJobWaitOptions, "now" | "sleep" | "intervalMs">>,
+): Promise<void> {
+  const jobName = manifest.metadata.name;
+  const ref = { apiVersion: "batch/v1", kind: "Job", name: jobName };
+  const giveUpAt = timing.now() + JOB_REMOVAL_TIMEOUT_MS;
+  let deleted = false;
+  for (;;) {
+    let conflict: K8sApiError;
+    try {
+      await client.createResource(namespace, manifest);
+      return;
+    } catch (error) {
+      if (!(error instanceof K8sApiError && error.status === 409)) throw error;
+      conflict = error;
+    }
+    const existing = await client.getResource(namespace, ref);
+    if (
+      existing !== undefined &&
+      OWNER_LABELS.some(
+        (label) => existing.metadata.labels?.[label] !== manifest.metadata.labels?.[label],
+      )
+    ) {
+      throw new OpsCrewError(
+        "PHASE_PRECONDITION",
+        `A Job named "${jobName}" that OpsCrew did not make for this app is in namespace "${namespace}", so the release command did not run. That Job, Deployments and CronJobs were NOT changed.`,
+        { hint: "Rename or remove that Job, then deploy again.", cause: conflict },
+      );
+    }
+    const going = existing?.metadata.deletionTimestamp !== undefined;
+    if (existing !== undefined && !going && isJobActive(existing)) {
+      throw new OpsCrewError(
+        "PHASE_PRECONDITION",
+        `Release Job "${jobName}" in namespace "${namespace}" is already running. Existing Deployments and CronJobs were NOT changed.`,
+        {
+          hint: "Wait for the in-progress release Job to finish, or inspect it with `opscrew status` and `opscrew logs`, then retry.",
+          cause: conflict,
+        },
+      );
+    }
+    if (timing.now() >= giveUpAt) {
+      throw new OpsCrewError(
+        "PHASE_PRECONDITION",
+        `The finished release Job "${jobName}" in namespace "${namespace}" is still being removed, so the release command did not run again. Existing Deployments and CronJobs were NOT changed.`,
+        { hint: "Wait until Kubernetes has removed it, then deploy again.", cause: conflict },
+      );
+    }
+    if (deleted) await timing.sleep(timing.intervalMs);
+    if (existing !== undefined && !going) {
+      await client.deleteResource(namespace, ref, { propagationPolicy: "Background" });
+    }
+    deleted = true;
+  }
+}
+
 /**
  * Creates a `batch/v1` release `Job` in `namespace` and waits until `Complete=True` or
  * `Failed=True`. If a finished `Job` of the same name already exists (`409 AlreadyExists`),
- * deletes it with `propagationPolicy=Background` and recreates it cleanly; if an active `Job` of
+ * deletes it with `propagationPolicy=Background` and recreates it cleanly (only one with this
+ * app's OpsCrew labels); if an active `Job` of
  * the same name is still running, refuses before touching workloads. On failure or timeout,
  * fetches redacted pod logs and throws {@link K8sReleaseJobError} BEFORE any `Deployment` or
  * `CronJob` is patched (`FR-11105`, `SC-11104`).
@@ -140,32 +217,7 @@ export async function runReleaseJob(
     ...jobManifest,
     metadata: { ...jobManifest.metadata, namespace },
   };
-  try {
-    await client.createResource(namespace, namespacedManifest);
-  } catch (error) {
-    if (!(error instanceof K8sApiError && error.status === 409)) throw error;
-    const existing = await client.getResource(namespace, {
-      apiVersion: "batch/v1",
-      kind: "Job",
-      name: jobName,
-    });
-    if (existing !== undefined && isJobActive(existing)) {
-      throw new OpsCrewError(
-        "PHASE_PRECONDITION",
-        `Release Job "${jobName}" in namespace "${namespace}" is already running. Existing Deployments and CronJobs were NOT changed.`,
-        {
-          hint: "Wait for the in-progress release Job to finish, or inspect it with `opscrew status` and `opscrew logs`, then retry.",
-          cause: error,
-        },
-      );
-    }
-    await client.deleteResource(
-      namespace,
-      { apiVersion: "batch/v1", kind: "Job", name: jobName },
-      { propagationPolicy: "Background" },
-    );
-    await client.createResource(namespace, namespacedManifest);
-  }
+  await createReleaseJob(client, namespace, namespacedManifest, { now, sleep, intervalMs });
 
   for (;;) {
     const live = await client.getResource(namespace, {
