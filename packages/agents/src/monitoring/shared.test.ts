@@ -162,7 +162,7 @@ describe("the repository's monitoring server", () => {
       "This environment sends its figures and logs to the repository's monitoring server, server monitoring of opscrew/plan.yaml, which already keeps every environment's; no new server. Server monitoring: Hetzner cx21",
     );
     expect(summary).toContain(
-      "A device on any of server monitoring of opscrew/plan.yaml's private networks sees every environment's dashboards, this one's too.",
+      "A device that reaches Grafana on server monitoring of opscrew/plan.yaml sees every environment's dashboards, this one's too.",
     );
     expect(summary).toContain("(392 series");
     expect(summary).toContain(

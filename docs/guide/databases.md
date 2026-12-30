@@ -1077,7 +1077,8 @@ your server's provider:
    to the server yet is replaced by the server's: in that case, run it on that computer.
 3. Once the pull request is merged, run it again: it resumes the deploys and starts one.
 
-`npx opscrew provision --plan-only` shows all of it and changes nothing. A run that stopped part way
+`npx opscrew provision --plan-only` shows all of it; it writes the generated files to your checkout
+and changes nothing else. A run that stopped part way
 goes on when you run it again. The move's switch and its finish are refused until the deploys have
 resumed; then run the one that stopped again. Don't end the pause by hand: a deploy of the branch's
 old files can start the old primary again.

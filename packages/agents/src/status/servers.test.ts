@@ -1,8 +1,9 @@
 import { mkdir, writeFile } from "node:fs/promises";
-import { dirname } from "node:path";
+import { dirname, join } from "node:path";
 import type { CommandResult, RemoteExec } from "@opscrew/contracts";
 import { OpsCrewError } from "@opscrew/core";
 import { fakeSecret } from "@opscrew/core/testing";
+import { rootMainFile } from "@opscrew/iac-templates";
 import { type DeployPlan, DeployPlanSchema } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
 import { splitPlan } from "../network/__fixtures__/plans";
@@ -240,6 +241,27 @@ describe("status of an app on two servers", () => {
     const audit = w.deps.audit.entries;
     expect(audit.map((e: { target?: string }) => e.target)).toContain("server data");
     expect(JSON.stringify(audit)).not.toContain(DATA_HOST);
+  });
+
+  it("warns while the servers' firewall doesn't let the network's port in, with provision (#750)", async () => {
+    const w = await splitWorld();
+    w.handshakes.app = { data: 5 };
+    w.handshakes.data = { app: 10 };
+    const main = join(w.deps.paths.root, rootMainFile(w.plan));
+    await mkdir(dirname(main), { recursive: true });
+    const read = async (text: string) => {
+      await writeFile(main, text);
+      const { lines } = await componentStatusReport(w.deps, w.plan, {
+        services: { remote: w.remote },
+        network: w.network,
+      });
+      return lines.filter((line) => line.includes("UDP 51820"));
+    };
+    const closed = 'module "server" {\n}\n\nmodule "server_data" {\n}\n';
+    expect(await read(closed)).toEqual([
+      expect.stringMatching(/^ {2}Warning: .*server app and .*server data.*`opscrew provision`/),
+    ]);
+    expect(await read(closed.replaceAll("{\n", "{\n  wireguard_port = 51820\n"))).toEqual([]);
   });
 
   it("flags a service that should be published on the private address and isn't, with provision", async () => {

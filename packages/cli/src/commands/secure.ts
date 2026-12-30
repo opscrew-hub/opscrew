@@ -1,11 +1,18 @@
 import {
+  applyCommand,
   closePublicSsh,
+  notCheckedText,
   openPublicSsh,
+  type PhaseDeps,
   type PublicSshOptions,
+  type PublicSshResult,
+  pendingPlans,
+  restText,
   runProvision,
   runSecure,
 } from "@opscrew/agents";
-import { OpsCrewError, toPosixRelative } from "@opscrew/core";
+import { listText, OpsCrewError, toPosixRelative } from "@opscrew/core";
+import { readArtifact } from "@opscrew/plan-schema";
 import type { Command } from "commander";
 import type { CliContext } from "../context";
 import { createPhaseDeps, servicesOf } from "../deps";
@@ -13,13 +20,23 @@ import { CliExit, REFUSED_EXIT_CODE } from "../exit";
 import {
   assumeYesHint,
   collect,
+  keepMorePlans,
+  type PlannedHash,
+  printMorePlans,
+  printPlanHashes,
   refusePlanOnlyWithApprove,
-  runApprovalPlanOnly,
-  runPhaseCommand,
+  runPlanOnlyCommand,
 } from "../ui/deploy";
 import { type AppEnvFlags, addEnvOption, chooseEnvironment } from "../ui/environment";
+import { recordPlans } from "../ui/events/result";
 import { printNextSteps } from "../ui/output";
-import { checkApproveFlags, skipOtherAppsOption, YES_DESCRIPTION } from "./provision";
+import {
+  checkApproveFlags,
+  DAMAGED_PLAN_HINT,
+  skipOtherAppsFlag,
+  skipOtherAppsOption,
+  YES_DESCRIPTION,
+} from "./provision";
 
 interface SecureFlags extends AppEnvFlags {
   planOnly?: boolean;
@@ -36,27 +53,31 @@ interface SecureFlags extends AppEnvFlags {
 /**
  * `secure --close-public-ssh` or `--open-public-ssh` (feature 018, FR-1815): the conditions are
  * checked first, then the infrastructure plan (the cloud firewalls) and each server's host plan,
- * each approved by its hash, and the deploy-setup pull request (`--yes` in a script).
+ * each approved by its hash, and the deploy-setup pull request (`--yes` in a script). With
+ * `--plan-only` every plan is shown with its hash, and `opscrew/plan.yaml` stays as it was.
  */
 async function publicSsh(ctx: CliContext, flags: SecureFlags): Promise<void> {
   const close = flags.closePublicSsh === true;
   const command = `secure ${close ? "--close-public-ssh" : "--open-public-ssh"}`;
-  await runPhaseCommand(
+  const planOnly = flags.planOnly === true;
+  const outcome = await runPlanOnlyCommand(
     ctx,
+    planOnly ? { yes: flags.yes } : undefined,
     async () => {
       const hashes = checkApproveFlags(command, flags, `opscrew ${command}`);
       refusePlanOnlyWithApprove(flags.planOnly, hashes, `opscrew ${command}`);
-      const { app, name } = await chooseEnvironment(ctx, flags, "secure");
+      if (planOnly) ctx.report?.markPlanOnly();
+      const { app, name, flag } = await chooseEnvironment(ctx, flags, "secure");
       const deps = createPhaseDeps(ctx, {
         ai: false,
         app,
         environment: name,
         approveHashes: hashes,
-        ...(flags.planOnly === true ? { planOnly: true } : {}),
         ...(flags.yes === true ? { assumeYes: true } : {}),
       });
       const provision = servicesOf(ctx).provision;
       const options: PublicSshOptions = {
+        ...(planOnly ? { planOnly: true } : {}),
         ...(hashes.length > 0 ? { approveHashes: hashes } : {}),
         ...(flags.skipOtherAppsCheck === true ? { skipOtherAppsCheck: true } : {}),
         services: {
@@ -65,12 +86,102 @@ async function publicSsh(ctx: CliContext, flags: SecureFlags): Promise<void> {
             runProvision(d, provision === undefined ? o : { ...o, services: provision }),
         },
       };
-      return runApprovalPlanOnly(ctx, flags.planOnly, () =>
-        close ? closePublicSsh(deps, options) : openPublicSsh(deps, options),
-      );
+      const result = await (close ? closePublicSsh(deps, options) : openPublicSsh(deps, options));
+      return { result, flag, planned: planOnly ? await plannedPlans(deps, result, flag) : [] };
     },
     assumeYesHint(ctx, flags.yes),
   );
+  if (!planOnly || outcome === undefined) return;
+  const { result, flag, planned } = outcome;
+  ctx.stdout(`\n${planOnlyNote(result)}\n`);
+  if (result.provision !== undefined) keepMorePlans(ctx, result.provision);
+  if (planned.length === 0) {
+    const rest =
+      result.provision === undefined
+        ? undefined
+        : restText(result.provision, `opscrew ${command}${flag}`, `\`opscrew secure${flag}\``);
+    ctx.stdout(`\n${rest ?? "Nothing to apply: the firewalls already match."}\n`);
+    return;
+  }
+  if (planned.some(({ confirm }) => confirm.length > 0)) {
+    printTypedPlans(ctx, planned, `opscrew ${command}${flag}${skipOtherAppsFlag(flags)}`);
+  } else {
+    printPlanHashes(
+      ctx,
+      planned,
+      applyCommand(
+        `${command}${flag}`,
+        planned.map(({ hash }) => hash),
+        flags.yes === true ? { yes: true } : {},
+      ) + skipOtherAppsFlag(flags),
+    );
+  }
+  if (result.provision === undefined) return;
+  const unchecked = notCheckedText(result.provision);
+  if (unchecked !== undefined) ctx.stdout(`${unchecked}\n`);
+  printMorePlans(ctx, result.provision);
+}
+
+/** A plan of a `--plan-only` run, with the names typed to approve it (none: its hash is enough). */
+interface PlannedPlan extends PlannedHash {
+  confirm: readonly string[];
+}
+
+/**
+ * The hashes of plans that `secure` can't apply with `--approve`, because it has no `--confirm` for
+ * the names one of them needs typed: `command` asks for those in a terminal.
+ */
+function printTypedPlans(ctx: CliContext, planned: readonly PlannedPlan[], command: string): void {
+  ctx.report?.recordPlannedHashes(planned, command);
+  recordPlans(ctx, planned);
+  const typed = planned.filter(({ confirm }) => confirm.length > 0);
+  const names = typed.map(({ label, confirm }) => `${label} ("${confirm.join(" ")}")`);
+  ctx.stdout(
+    [
+      "",
+      "Plan hashes (SHA-256), one approval each:",
+      "",
+      ...planned.map(({ label, hash }) => `    ${label}: ${hash}`),
+      "",
+      `Approving these also needs a name typed, which OpsCrew asks for only in a terminal: ${listText(names)}. So no --approve command applies them. Review the plans above, then run this in a terminal; it shows each plan again and asks before applying it:`,
+      "",
+      `    ${command}`,
+      "",
+    ].join("\n"),
+  );
+}
+
+/** What `secure --close-public-ssh|--open-public-ssh --plan-only` did change. */
+function planOnlyNote(result: Pick<PublicSshResult, "planLeft">): string {
+  const files =
+    "Any generated files these plans are made from are now in this checkout (`git status` shows what changed there)";
+  return result.planLeft === true
+    ? `${files}. opscrew/plan.yaml was changed meanwhile and was not put back, as the warning above says. Nothing else was changed.`
+    : `${files}, and opscrew/plan.yaml is as it was before. Nothing else was changed.`;
+}
+
+/** The plans a `--plan-only` run left to approve: provision's, then each server's host plan. */
+async function plannedPlans(
+  deps: PhaseDeps,
+  result: PublicSshResult,
+  flag: string,
+): Promise<PlannedPlan[]> {
+  const plan = await readArtifact("plan", deps.paths.files.plan);
+  const pending =
+    result.provision === undefined
+      ? []
+      : await pendingPlans(deps.paths, plan, result.provision, {
+          ...DAMAGED_PLAN_HINT,
+          local: `Run \`opscrew provision${flag} --plan-only\` again to save a new local plan, then approve its hash.`,
+        });
+  return [
+    ...pending.map(({ label, hash, confirm }) => ({ label, hash, confirm })),
+    ...(result.pendingHostPlans ?? []).map(({ server, hash }) => ({
+      label: `public SSH on server ${server}`,
+      hash,
+      confirm: [],
+    })),
+  ];
 }
 
 /**
@@ -103,7 +214,7 @@ export function register(program: Command, ctx: CliContext): void {
     )
     .option(
       "--plan-only",
-      "With --close-public-ssh or --open-public-ssh: show the plans and their hashes without changing anything",
+      "With --close-public-ssh or --open-public-ssh: show the plans and their hashes; writes the generated files to this checkout, leaves opscrew/plan.yaml as it was and changes nothing else",
     )
     .option(
       "--approve <hash>",

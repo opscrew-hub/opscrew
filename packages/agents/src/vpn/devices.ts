@@ -38,6 +38,7 @@ import {
 } from "../shared/app-secrets";
 import { appServers } from "../shared/servers";
 import { requireNoOtherApps } from "../shares/guard";
+import { closedPortText, closedWireGuardPorts } from "./closed-ports";
 import { memberAddress } from "./grants";
 import { sharedMonitoringServer } from "./monitoring";
 import {
@@ -215,7 +216,8 @@ function serverAddressesText(plan: DeployPlan, servers: readonly string[]): stri
  *   `--approve` and the hashes (the same key, the same plans), without a new key.
  * - On an environment that sends to another environment's monitoring server, that server's
  *   interface for this network gets the peer too, last, over its owner's login
- *   (`sharedMonitoringServer`), so the device reaches Grafana, which shows every environment.
+ *   (`sharedMonitoringServer`), so the device reaches Grafana, which shows every environment; on
+ *   one whose firewall OpsCrew made it can't yet, and the reporter says how to open Grafana.
  * - `thisComputer` records the device as this computer once every server has it.
  * @throws OpsCrewError before any change: no server with a public address, the device is this
  * computer's while public SSH is closed (`again`), a server's address is not on this computer, or
@@ -336,7 +338,11 @@ export async function vpnAdd(
       `Device ${device} (${address}) is on ${listText(names.map((n) => `server ${n}`))}. Its configuration is the one OpsCrew wrote for it last (${file}); OpsCrew keeps no copy of its key${options.qr === true ? ", so it can't show it as a QR code again" : ""}. For a new configuration, run \`opscrew vpn add ${device}${flag} --again\`.`,
     );
   }
-  if (monitoring !== undefined) {
+  if (monitoring?.closed === true) {
+    deps.reporter.info(
+      `Device ${device} can't open Grafana on ${monitoring.words} through its tunnel: the firewall OpsCrew made for that server lets in only the devices of that environment's own network. \`opscrew addon open monitoring${flag}\` opens Grafana on this computer through an SSH tunnel.`,
+    );
+  } else if (monitoring !== undefined) {
     deps.reporter.info(
       `Device ${device} also reaches Grafana on ${monitoring.words}, at ${monitoring.grafana}: it sees the dashboards of every environment there, as Grafana has one login for all of them.`,
     );
@@ -348,11 +354,11 @@ export async function vpnAdd(
       `${listText(dashboards.map((d) => d.name))} ${dashboards.length === 1 ? "goes" : "go"} on the app's server's private address for your devices once applied again: run ${listText(commands)}.`,
     );
   }
-  if (created && plan.target.provider !== "own") {
-    deps.reporter.info(
-      `The app's cloud firewall doesn't let the private network's port (UDP ${plan.network?.members[0]?.port}) in yet: run \`opscrew provision${flag}\`, which shows the infrastructure plan that opens it, before turning the tunnel on.`,
-    );
-  }
+  const closed = await closedWireGuardPorts(deps, plan, {
+    created,
+    remote: async (name) => servers.find((server) => server.name === name)?.remote,
+  });
+  if (closed.length > 0) deps.reporter.warn(closedPortText(closed, flag));
   return {
     device,
     address,
@@ -422,6 +428,7 @@ export async function vpnRemove(
     command: `opscrew vpn remove ${device}${flag}`,
     phase: VPN_PHASE,
     closing: true,
+    leaving: [device],
   });
   await writePlanIfChanged(deps, withApprovals(after, outcomes.values()));
   const existingPsks =

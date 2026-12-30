@@ -1743,6 +1743,8 @@ function networkScripts(plan: HostPlan, step: HostStep): StepScripts {
         .map((peer) => `${peer.publicKey} `)
         .sort()
         .join(""),
+      // Peers that left on purpose: only their preshared keys go when the plan carries none.
+      REMOVED_PEERS: (p.removedPeers ?? []).join(" "),
       DROPIN_B64: base64(dropIn),
       DROPIN_SHA256: sha256Hex(dropIn),
       SSH_PORT: p.sshPort,
@@ -1786,7 +1788,10 @@ stale_local() {
       [ -f "$PSK_DIR/$peer_name.psk" ] && [ -s "$PSK_DIR/$peer_name.psk" ] || return 1
     done
     [ "$(wg show "$IFACE" preshared-keys 2>/dev/null | awk '$2 != "(none)" && $2 != "" { print $1 }' | sort | tr '\\n' ' ')" = "$PSK_PEER_KEYS" ] || return 1
-  fi`,
+  fi
+  for peer_name in $REMOVED_PEERS; do
+    [ ! -e "$PSK_DIR/$peer_name.psk" ] || return 1
+  done`,
     apply: `# The private key and per-peer preshared keys arrive only on standard input, read before
 # anything else can read the session's stdin (apt). Only builtins see them; the key files are
 # root's alone (0600), and the configuration never holds any key.
@@ -1859,9 +1864,18 @@ if [ -n "$PSK_PEERS" ]; then
     esac
   done
 elif [ -d "$PSK_DIR" ]; then
+  # The keys of peers that left on purpose go. Any other key means the computer that made this
+  # plan lacks the keys: nothing is deleted then.
   for psk_file in "$PSK_DIR"/*.psk; do
-    [ -f "$psk_file" ] && fail "The server already has WireGuard preshared keys in $PSK_DIR, and this plan carries none. Refusing to remove them; restore your recovery copy (opscrew secrets restore) or run opscrew rotate network."
+    [ -f "$psk_file" ] || continue
+    base=\${psk_file##*/}
+    base=\${base%.psk}
+    case " $REMOVED_PEERS " in
+      *" $base "*) ;;
+      *) fail "The server already has WireGuard preshared keys in $PSK_DIR, and this plan carries none. Refusing to remove them; restore your recovery copy (opscrew secrets restore) or run opscrew rotate network." ;;
+    esac
   done
+  for peer_name in $REMOVED_PEERS; do rm -f "$PSK_DIR/$peer_name.psk"; done
 fi
 printf '%s' "$CONFIG_B64" | base64 -d | write_file "$CONFIG" 0600
 # Docker starts after every OpsCrew interface, and wants them without requiring them.

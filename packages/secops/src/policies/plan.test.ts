@@ -256,6 +256,10 @@ describe("evaluatePlanPolicies", () => {
       ).find((r) => r.policyId === "no-open-admin-ports");
     expect(open("51820")).toMatchObject({ passed: true });
     expect(open("51820")?.message).toContain("UDP 51820");
+    expect(open("51820")?.title).toBe(
+      "Only SSH, the web ports and the private network's WireGuard port (UDP 51820) are open to the internet",
+    );
+    expect(open("443", "tcp")?.title).toBe("Only SSH and web ports are open to the internet");
     expect(open("51821")?.message).toContain("udp/51821");
     expect(open("51820", "tcp")?.message).toContain("tcp/51820");
     // Without a network, the port is like any other.

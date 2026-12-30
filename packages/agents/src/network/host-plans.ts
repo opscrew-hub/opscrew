@@ -34,6 +34,8 @@ export function networkHostPlan(
     alone: boolean;
     /** The plan only takes access away (`planNetwork`). */
     closing?: boolean | undefined;
+    /** Peers that left the server on purpose (`removedPeers`). */
+    removedPeers?: readonly string[];
   },
   command: string,
 ): HostPlan {
@@ -45,11 +47,19 @@ export function networkHostPlan(
     sshPort: input.sshPort,
     ...(input.presharedPeers !== undefined ? { presharedPeers: input.presharedPeers } : {}),
   });
+  // A server on demand (100) is a peer the keys' names don't tell apart from one that left.
+  const removed = (input.removedPeers ?? []).filter(
+    (peer) => !steps.network.peers.some((linked) => linked.name === peer),
+  );
   return planNetwork(
     facts,
     {
       app: plan.app.name,
-      network: { ...steps.network, localPorts },
+      network: {
+        ...steps.network,
+        localPorts,
+        ...(removed.length === 0 ? {} : { removedPeers: removed }),
+      },
       filter: steps.filter,
       // A game's last grant went and the server's rules couldn't be read: its script looks for them.
       adminPorts:

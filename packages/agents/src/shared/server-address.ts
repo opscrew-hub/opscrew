@@ -33,6 +33,7 @@ import {
 import { SshRemoteExec, type SshRemoteExecOptions } from "./remote";
 import {
   isUnmade,
+  reachedPrivately,
   readServerAddresses,
   recordServerAddress,
   type ServerAddress,
@@ -385,6 +386,8 @@ export interface SshReach {
  * (`network.publicSsh: false`): its private address, on the port sshd listens on there.
  * `undefined` while public SSH is open, for a server without a public address (its SSH was never
  * public: OpsCrew keeps reaching it at its login's address), and for a server not on the network.
+ * It follows the plan alone, so files and values are made from it; a connection goes where
+ * {@link connectionReach} says.
  */
 export async function privateReach(
   deps: Pick<EngineDeps, "paths">,
@@ -396,6 +399,20 @@ export async function privateReach(
   const host = networkMemberAddress(plan.network, name);
   if (host === undefined) return undefined;
   return { host, port: await privateSshPort(deps, plan, name, login) };
+}
+
+/**
+ * {@link privateReach} for a connection of this run: also while the plan says public SSH is open,
+ * for a server the run reaches over the private network all the same (`withPrivateReach`).
+ */
+export async function connectionReach(
+  deps: Pick<EngineDeps, "paths">,
+  plan: DeployPlan,
+  name: string,
+  login: Pick<ServerLogin, "port" | "own">,
+): Promise<SshReach | undefined> {
+  const at = reachedPrivately(deps.paths, name) ? closedPlan(plan) : plan;
+  return privateReach(deps, at, name, login);
 }
 
 /**
@@ -436,7 +453,7 @@ export function reopenedPlan(plan: DeployPlan): DeployPlan {
 }
 
 /**
- * {@link privateReach} of a server the user owns (`app` or an extra server), with the project's
+ * {@link connectionReach} of a server the user owns (`app` or an extra server), with the project's
  * plan: for the connections that open with its login and confirm its host key. `undefined`
  * without a readable plan.
  */
@@ -448,7 +465,7 @@ export async function ownServerReach(
   const plan = await readOptionalArtifact("plan", deps.paths.files.plan).catch(() => undefined);
   return plan === undefined
     ? undefined
-    : privateReach(deps, plan, name, { port: login.port, own: true });
+    : connectionReach(deps, plan, name, { port: login.port, own: true });
 }
 
 /**
@@ -499,7 +516,7 @@ async function requireDeployKey(paths: EngineDeps["paths"], name: string): Promi
  * host key pinned in the project's known_hosts, which the first connection to a server the user
  * owns confirms first (`confirmHostKey`). It connects to the public address, or, once
  * public SSH is closed, to the server's private address on the port sshd listens on there
- * ({@link privateReach}), with the same host key, pinned under that address as well. Then, when
+ * ({@link connectionReach}), with the same host key, pinned under that address as well. Then, when
  * this computer is a device on the network (`thisDevice`), a connection that fails says this
  * computer's tunnel looks down and how to check it. `options` are ssh's as other connections take
  * them: a new connection every time (`fresh`), keep-alive probes for long commands.
@@ -584,7 +601,7 @@ export interface NetworkReach extends SshReach {
 
 /**
  * Where provision waits for the server `name` OpsCrew created (public address `ipv4`) and reaches
- * it, once public SSH is closed: its {@link privateReach}, with the deploy user's shell there as
+ * it, once public SSH is closed: its {@link connectionReach}, with the deploy user's shell there as
  * {@link appServerShell} opens it (the host key pinned under the private address too, the tunnel's
  * hint when it fails). `undefined` while public SSH is open, and for a server whose host key is not
  * pinned yet (OpsCrew is creating it), which provision waits for at its public address.
@@ -597,7 +614,7 @@ export async function networkReach(
   remote?: (host: string) => RemoteExec,
 ): Promise<NetworkReach | undefined> {
   const login = { host: ipv4, port: 22 };
-  const reach = await privateReach(deps, plan, name, { ...login, own: false });
+  const reach = await connectionReach(deps, plan, name, { ...login, own: false });
   if (reach === undefined) return undefined;
   const pinned = (await readTextIfExists(deps.paths.files.knownHosts)) ?? "";
   if (keysFor(pinned, knownHostsName(ipv4)).length === 0) return undefined;
@@ -621,7 +638,7 @@ export async function networkReach(
 
 /**
  * The shell `ssh` opens on the server `name` at `login`, or, once public SSH is closed, at its
- * private address ({@link privateReach}) with the host key pinned there too; then, when this
+ * private address ({@link connectionReach}) with the host key pinned there too; then, when this
  * computer is a device on the network (or on a mesh-only tailnet), a connection that fails says
  * its tunnel or mesh looks down. The host key of a server the user owns is confirmed first with
  * `confirm` (the deploy user's key file for its shell), absent for a fake shell.
@@ -634,7 +651,7 @@ async function remoteAt(
   ssh: (at: SshReach) => RemoteExec,
   confirm: { deploy?: string } | undefined,
 ): Promise<RemoteExec> {
-  const reach = await privateReach(deps, plan, name, login);
+  const reach = await connectionReach(deps, plan, name, login);
   if (confirm !== undefined) await confirmHostKey(deps, plan, name, login, { ...confirm, reach });
   if (reach === undefined) return ssh(login);
   await pinPrivateName(

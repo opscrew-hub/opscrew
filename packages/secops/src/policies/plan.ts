@@ -228,10 +228,23 @@ function openPortResults(
     declared.length === 0
       ? ""
       : `, plus declared public ${declared.length === 1 ? "port" : "ports"} (${declared.join(", ")})`;
+  // The title names every open port, as it is all the printed policy line says.
+  const beside = [
+    ...(wireguard.length === 0
+      ? []
+      : [
+          `the private network's WireGuard ${wireguard.length === 1 ? "port" : "ports"} (UDP ${wireguard.join(", ")})`,
+        ]),
+    ...(declared.length === 0
+      ? []
+      : [
+          `the declared public ${declared.length === 1 ? "port" : "ports"} (${declared.join(", ")})`,
+        ]),
+  ];
   const out = [
     result(
       "no-open-admin-ports",
-      "Only SSH and web ports are open to the internet",
+      `Only ${listText(beside.length === 0 ? ["SSH", "web ports"] : ["SSH", "the web ports", ...beside])} are open to the internet`,
       "critical",
       openAdminPorts.length === 0,
       openAdminPorts.length === 0
@@ -578,6 +591,22 @@ function meshSshDifference(
         ? `the ${noun} admits tailscale0 (SSH port ${a}), which the plan doesn't`
         : `the ${noun} admits SSH port ${a} on tailscale0 and the plan ${b}`;
   return [`tailscale0 mesh: ${said}`];
+}
+
+/**
+ * The UDP port the server module `module` opens for WireGuard in a plan's JSON, `""` when it opens
+ * none; undefined when the JSON doesn't say (no such module, or not a plan's JSON).
+ */
+export function plannedWireGuardPort(planJson: unknown, module: string): string | undefined {
+  const parsed = z
+    .object({ configuration: PlannedNetworksSchema.shape.configuration })
+    .safeParse(planJson);
+  if (!parsed.success) return undefined;
+  const call = ModuleCallSchema.safeParse(
+    parsed.data.configuration.root_module.module_calls[module],
+  );
+  if (!call.success) return undefined;
+  return String(call.data.expressions?.wireguard_port?.constant_value ?? "");
 }
 
 /** Maps a server module call name (`server`, `server_db`, `server_previous`) to its OpsCrew server name. */
