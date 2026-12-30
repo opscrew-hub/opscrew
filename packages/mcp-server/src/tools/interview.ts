@@ -233,7 +233,7 @@ const KUBERNETES_ANSWER_HELP: Record<string, string> = {
   "kubernetes.clusterKind":
     'Kubernetes cluster: what it runs on, "eks", "gke", "aks", "doks", "k3s" or "other" (default: read from the context).',
   "kubernetes.web":
-    'Kubernetes cluster: how visitors reach the app, "ingress" (the cluster\'s own Ingress controller) or "tunnel" (a Cloudflare Tunnel the user creates; needs the domain on Cloudflare).',
+    'Kubernetes cluster: how visitors reach the app, "ingress" (the cluster\'s own Ingress controller) or "tunnel" (a Cloudflare Tunnel OpsCrew creates in the user\'s account, for a cluster with no public address; needs a domain whose DNS is on Cloudflare).',
   "kubernetes.ingressClassName":
     "Kubernetes cluster with web 'ingress': the Ingress class, for example traefik (leave it out for the cluster's default).",
   "kubernetes.tlsSecretName":
@@ -530,9 +530,13 @@ export function registerInterviewTools(
                 ? { noWeb: withoutWeb }
                 : await kubernetesQuestionContext(phase, {
                     noWeb: withoutWeb,
-                    cloudflareDomain:
-                      previous?.dnsProvider === "cloudflare" && previous.domain !== undefined,
-                    ...(previous?.domain === undefined ? {} : { domain: previous.domain }),
+                    // Not known before a domain is saved: the tunnel is offered with what it needs.
+                    ...(previous?.domain === undefined
+                      ? {}
+                      : {
+                          cloudflareDomain: previous.dnsProvider === "cloudflare",
+                          domain: previous.domain,
+                        }),
                   }),
             );
         const advancedItems = [

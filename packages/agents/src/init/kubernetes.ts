@@ -1,12 +1,19 @@
 import { isUserFacingError } from "@opscrew/core";
 import type { PhaseDeps } from "../context";
-import { kubernetesQuestionContext } from "../interview/kubernetes";
+import { incompleteLogin, kubernetesQuestionContext } from "../interview/kubernetes";
 import { type CheckResult, failFrom } from "./check-result";
 
-/** What a check says where OpsCrew talks to the cluster's API and needs no such program. */
-export const NOT_NEEDED_FOR_KUBERNETES: CheckResult = {
+/** OpsCrew talks to the cluster's API. */
+export const SSH_NOT_NEEDED_FOR_KUBERNETES: CheckResult = {
   status: "skip",
   message: "Not needed: OpsCrew deploys to your Kubernetes cluster through its API.",
+};
+
+/** Only the domain's record or tunnel at Cloudflare is made with OpenTofu or Terraform there. */
+export const ENGINE_NOT_NEEDED_FOR_KUBERNETES: CheckResult = {
+  status: "skip",
+  message:
+    "Not needed: OpsCrew deploys to your Kubernetes cluster through its API, and the domain's DNS isn't on Cloudflare, where it would create the record.",
 };
 
 /**
@@ -27,6 +34,14 @@ export async function checkKubernetesLogin(
   const { previous, contexts = [], fromEnvironment } = context;
   const checksLater =
     "`opscrew design` and `opscrew provision` check what the login may do in the namespace.";
+  const incomplete = incompleteLogin(context);
+  if (incomplete !== undefined) {
+    return {
+      status: "fail",
+      message: `${deploysTo} to your Kubernetes cluster, but ${incomplete.reason}.`,
+      fix: incomplete.fix,
+    };
+  }
   if (fromEnvironment === true) {
     return {
       status: "pass",

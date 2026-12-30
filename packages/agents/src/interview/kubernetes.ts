@@ -1,3 +1,4 @@
+import { relative } from "node:path";
 import {
   K8S_ENV_CA_DATA,
   K8S_ENV_NAMESPACE,
@@ -14,6 +15,7 @@ import {
   KubernetesNamespaceSchema,
   KubernetesSubdomainSchema,
   type Question,
+  readArtifact,
 } from "@opscrew/plan-schema";
 import type { PhaseDeps } from "../context";
 import {
@@ -21,7 +23,7 @@ import {
   readKubernetesConnection,
   recordKubernetesConnection,
 } from "../kubernetes/record";
-import { readKubernetesRecord } from "../provision/kubernetes-client";
+import { kubernetesRecordFile, readKubernetesRecord } from "../provision/kubernetes-client";
 import { deepDomainProblem } from "../shared";
 import {
   FIX_ANSWERS_HINT,
@@ -67,9 +69,11 @@ export interface KubernetesQuestionContext {
   current?: string;
   /** The `OPSCREW_K8S_*` variables name the cluster, so no context is asked. */
   fromEnvironment?: boolean;
+  /** With `fromEnvironment`: the variables of the login that aren't set. */
+  missingVariables?: readonly string[];
   /** `OPSCREW_K8S_NAMESPACE`: the namespace's default when nothing was answered before. */
   namespace?: string;
-  /** Whether the app's domain is on Cloudflare (the tunnel needs it). */
+  /** Whether the app's domain is on Cloudflare (the tunnel needs it); absent while not answered. */
   cloudflareDomain?: boolean;
   /** The app's domain; an Ingress needs one. */
   domain?: string;
@@ -100,6 +104,21 @@ const CLUSTER_KIND_LABELS: Readonly<Record<KubernetesClusterKind, string>> = {
 
 /** How to give OpsCrew a way to the cluster. */
 const REACH_HINT = `Set KUBECONFIG to your kubeconfig file (or put it at ~/.kube/config), or set ${K8S_ENV_SERVER}, ${K8S_ENV_CA_DATA} and ${K8S_ENV_TOKEN}. Then run \`opscrew interview\` again.`;
+
+/** The variables that together are a login of the cluster. */
+const LOGIN_VARIABLES = [K8S_ENV_SERVER, K8S_ENV_CA_DATA, K8S_ENV_TOKEN] as const;
+
+/** What an incomplete login from the variables lacks and how to complete it; else `undefined`. */
+export function incompleteLogin(
+  context: Pick<KubernetesQuestionContext, "missingVariables">,
+): { reason: string; fix: string } | undefined {
+  const missing = context.missingVariables ?? [];
+  if (missing.length === 0) return undefined;
+  return {
+    reason: `the cluster's login from the OPSCREW_K8S_* variables is incomplete: ${listText(missing)} ${missing.length === 1 ? "is" : "are"} not set`,
+    fix: `Set ${listText(LOGIN_VARIABLES)} together, or unset them to use your kubeconfig.`,
+  };
+}
 
 const text = (value: unknown) => (isBlank(value) ? undefined : String(value).trim());
 
@@ -138,13 +157,20 @@ function chosenContext(
   );
 }
 
-/** The namespace's default: the earlier one, else the one the context or the environment names. */
+/** Whether the earlier answers are about the cluster `chosen` reaches. */
+const sameContext = (context: KubernetesQuestionContext, chosen: K8sContextInfo | undefined) =>
+  context.previous !== undefined && context.previous.context === chosen?.name;
+
+/** The namespace's default: the earlier one there, else what the context or environment names. */
 function namespaceDefault(
   context: KubernetesQuestionContext,
   chosen: K8sContextInfo | undefined,
 ): string | undefined {
   const named = chosen?.namespace ?? context.namespace;
-  return context.previous?.namespace ?? (named === "default" ? undefined : named);
+  const fresh = named === "default" ? undefined : named;
+  return sameContext(context, chosen) || context.fromEnvironment === true
+    ? (context.previous?.namespace ?? fresh)
+    : fresh;
 }
 
 /** The kind's default: the earlier one for the same context, else what the context shows. */
@@ -152,9 +178,8 @@ function clusterKindDefault(
   context: KubernetesQuestionContext,
   chosen: K8sContextInfo | undefined,
 ): KubernetesClusterKind {
-  const { previous } = context;
-  return previous !== undefined && previous.context === chosen?.name
-    ? previous.clusterKind
+  return sameContext(context, chosen)
+    ? (context.previous?.clusterKind ?? "other")
     : clusterKindOf(chosen);
 }
 
@@ -169,30 +194,36 @@ const webDefault = (context: KubernetesQuestionContext) =>
 /**
  * The follow-up questions for a Kubernetes cluster the user already runs, with defaults from the
  * earlier answers and the user's kubeconfig. The context is asked only when the kubeconfig names
- * the cluster, and the tunnel only for a domain on Cloudflare.
+ * the cluster, and the tunnel is offered unless the domain is known not to be on Cloudflare.
+ *
+ * With several contexts, the namespace and the kind get a default only once `answered` holds the
+ * context: another cluster's would be wrong.
  */
 export function buildKubernetesQuestions(
   context: KubernetesQuestionContext = {},
+  answered: { readonly context?: unknown } = {},
 ): KubernetesQuestion[] {
-  const chosen = chosenContext(context);
+  const chosen = chosenContext(context, answered.context);
   const contexts = context.contexts ?? [];
+  const decided = contexts.length <= 1 || text(answered.context) !== undefined;
   const web: KubernetesQuestion[] =
-    context.cloudflareDomain === true
+    context.cloudflareDomain !== false
       ? [
           {
             id: "kubernetes.web",
             prompt: "How do visitors reach the app in the cluster?",
+            help: "The tunnel needs a domain whose DNS is on Cloudflare.",
             kind: "single-select",
             options: [
               {
                 value: "ingress",
                 label: "Through the cluster's Ingress controller",
-                hint: "the cluster already runs one with an address visitors reach; you point the domain's DNS record at it",
+                hint: "the cluster already runs one with an address visitors reach; OpsCrew creates the domain's record there when its DNS is on Cloudflare, else it shows you the record to add",
               },
               {
                 value: "tunnel",
                 label: "Through a Cloudflare tunnel",
-                hint: "for a cluster with no public address: cloudflared runs in the namespace. You create the tunnel in Cloudflare and give OpsCrew its token when you provision",
+                hint: "for a cluster with no public address: cloudflared runs in the namespace, and OpsCrew creates the tunnel and the domain's record in your Cloudflare account",
               },
             ],
             default: webDefault(context),
@@ -227,7 +258,7 @@ export function buildKubernetesQuestions(
       prompt: "Which namespace should the app run in?",
       help: "OpsCrew works in this namespace only. `opscrew design` writes a file that creates it with OpsCrew's own restricted login, for you to apply once.",
       kind: "text",
-      ...withDefault(namespaceDefault(context, chosen)),
+      ...(decided ? withDefault(namespaceDefault(context, chosen)) : {}),
       required: true,
     },
     {
@@ -239,7 +270,7 @@ export function buildKubernetesQuestions(
         value: kind,
         label: CLUSTER_KIND_LABELS[kind],
       })),
-      default: clusterKindDefault(context, chosen),
+      ...(decided ? { default: clusterKindDefault(context, chosen) } : {}),
       required: false,
     },
     ...(context.noWeb === true ? [] : [...web, ...ingressQuestions(context)]),
@@ -362,6 +393,34 @@ export function answersToKubernetes(
 }
 
 /**
+ * The earlier answers with the Ingress class and certificate the user edited in `plan.yaml` since:
+ * the plan is the newer of the two once design has written the answers into it.
+ */
+async function withPlanEdits(
+  deps: Pick<PhaseDeps, "paths">,
+  recorded: KubernetesConnection,
+): Promise<KubernetesConnection> {
+  const { files } = deps.paths;
+  const plan = await readArtifact("plan", files.plan).catch(() => undefined);
+  const answers = await readArtifact("requirements", files.requirements).catch(() => undefined);
+  if (
+    plan?.target.provider !== "kubernetes" ||
+    plan.target.tunnel !== undefined ||
+    recorded.tunnel !== undefined ||
+    (answers !== undefined && Date.parse(answers.answeredAt) > Date.parse(plan.updatedAt))
+  ) {
+    return recorded;
+  }
+  const { ingressClassName: _class, tlsSecretName: _secret, ...rest } = recorded;
+  const { ingressClassName, tlsSecretName } = plan.target;
+  return {
+    ...rest,
+    ...(ingressClassName === undefined ? {} : { ingressClassName }),
+    ...(tlsSecretName === undefined ? {} : { tlsSecretName }),
+  };
+}
+
+/**
  * What the questions start from: the earlier answers and the user's kubeconfig. It reads files
  * only, never the cluster. With the `OPSCREW_K8S_*` variables set no kubeconfig is read.
  */
@@ -369,9 +428,12 @@ export async function kubernetesQuestionContext(
   deps: Pick<PhaseDeps, "paths" | "env">,
   options: Omit<KubernetesInterviewOptions, "askKubernetes"> = {},
 ): Promise<KubernetesQuestionContext> {
-  const previous = (await readKubernetesConnection(deps.paths)) ?? options.previous;
+  const recorded = await readKubernetesConnection(deps.paths);
+  const previous =
+    recorded === undefined ? options.previous : await withPlanEdits(deps, recorded);
   const set = (name: string) => !isBlank(deps.env[name]);
-  const fromEnvironment = [K8S_ENV_SERVER, K8S_ENV_CA_DATA, K8S_ENV_TOKEN].some(set);
+  const missingVariables = LOGIN_VARIABLES.filter((name) => !set(name));
+  const fromEnvironment = missingVariables.length < LOGIN_VARIABLES.length;
   const namespace = text(deps.env[K8S_ENV_NAMESPACE]);
   return {
     ...(previous === undefined ? {} : { previous }),
@@ -382,16 +444,42 @@ export async function kubernetesQuestionContext(
     ...(options.domain === undefined ? {} : { domain: options.domain }),
     ...(options.noWeb === true ? { noWeb: true } : {}),
     ...(fromEnvironment
-      ? { fromEnvironment: true }
+      ? { fromEnvironment: true, ...(missingVariables.length > 0 ? { missingVariables } : {}) }
       : await listK8sContexts({ env: deps.env, ...options.config })),
   };
+}
+
+/** Asks the questions; with several contexts the context first, since the others depend on it. */
+async function askInOrder(
+  context: KubernetesQuestionContext,
+  ask: (questions: KubernetesQuestion[]) => Promise<InterviewAnswers>,
+): Promise<InterviewAnswers> {
+  if (context.fromEnvironment === true || (context.contexts ?? []).length <= 1) {
+    return ask(buildKubernetesQuestions(context));
+  }
+  const id = "kubernetes.context";
+  const first = await ask(buildKubernetesQuestions(context).filter((each) => each.id === id));
+  const name = text(first[id]) ?? chosenContext(context)?.name;
+  const answered = name === undefined ? {} : { context: name };
+  const rest = buildKubernetesQuestions(context, answered).filter((each) => each.id !== id);
+  return { ...(await ask(rest)), ...(name === undefined ? {} : { [id]: name }) };
+}
+
+/** An API server's address in one form, to compare two of them. */
+function serverAddress(server: string | undefined): string | undefined {
+  try {
+    return server === undefined ? undefined : new URL(server.trim()).href.replace(/\/+$/, "");
+  } catch {
+    return undefined;
+  }
 }
 
 /**
  * The follow-ups for a Kubernetes cluster the user already runs: the answers given win; otherwise
  * `options.askKubernetes` asks them. Nothing is written, and the cluster is not contacted.
- * @throws OpsCrewError `CREDENTIALS_MISSING` when nothing names a cluster, `INVALID_INPUT` for a
- * missing or invalid answer, `PHASE_PRECONDITION` when the app still runs in another namespace.
+ * @throws OpsCrewError `CREDENTIALS_MISSING` when nothing names a cluster or its login is
+ * incomplete, `INVALID_INPUT` for a missing or invalid answer, `PHASE_PRECONDITION` when the app
+ * still runs in another cluster or namespace.
  */
 export async function kubernetesAnswers(
   deps: Pick<PhaseDeps, "paths" | "env">,
@@ -406,16 +494,42 @@ export async function kubernetesAnswers(
       { hint: REACH_HINT },
     );
   }
+  const incomplete = incompleteLogin(context);
+  if (incomplete !== undefined) {
+    throw new OpsCrewError(
+      "CREDENTIALS_MISSING",
+      `You chose a Kubernetes cluster you already run, but ${incomplete.reason}. Nothing was written.`,
+      { hint: `${incomplete.fix} Then run \`opscrew interview\` again.` },
+    );
+  }
   let answers = given;
   if (!hasFollowUps(given) && options.askKubernetes !== undefined) {
     answers = splitFollowUps(
-      await options.askKubernetes(buildKubernetesQuestions(context)),
+      await askInOrder(context, options.askKubernetes),
       "kubernetes",
       KUBERNETES_FIELDS,
     );
   }
   const next = answersToKubernetes(answers, context);
   const deployed = await readKubernetesRecord(deps.paths);
+  const server = serverAddress(
+    context.fromEnvironment === true
+      ? deps.env[K8S_ENV_SERVER]
+      : context.contexts?.find(({ name }) => name === next.context)?.clusterServer,
+  );
+  if (
+    deployed !== undefined &&
+    server !== undefined &&
+    server !== serverAddress(deployed.clusterServer)
+  ) {
+    throw new OpsCrewError(
+      "PHASE_PRECONDITION",
+      `OpsCrew deployed this app to another Kubernetes cluster than the one ${next.context === undefined ? "the OPSCREW_K8S_* variables name" : `the context "${next.context}" reaches`}. Nothing was written.`,
+      {
+        hint: `To move the app, run \`opscrew destroy\` first: it removes what OpsCrew created in the cluster the app runs in. Otherwise choose that cluster again. If it is the same cluster under a new address, or it is gone, delete ${relativeRecord(deps.paths)} and run \`opscrew interview\` again.`,
+      },
+    );
+  }
   if (deployed !== undefined && deployed.namespace !== next.namespace) {
     throw new OpsCrewError(
       "PHASE_PRECONDITION",
@@ -427,6 +541,10 @@ export async function kubernetesAnswers(
   }
   return next;
 }
+
+/** The deployment record as messages name it. */
+const relativeRecord = (paths: PhaseDeps["paths"]) =>
+  relative(paths.root, kubernetesRecordFile(paths)).replaceAll("\\", "/");
 
 /** Records the answers in `.opscrew/kubernetes.json`, on this computer only. */
 export const recordKubernetesAnswers = recordKubernetesConnection;

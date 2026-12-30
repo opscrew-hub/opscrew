@@ -43,7 +43,12 @@ import {
   gitPlatformWording,
 } from "@opscrew/git-platforms";
 import { detectEngines, MIN_ENGINE_VERSION, versionAtLeast } from "@opscrew/iac-engine";
-import { addressUpdaterName, CHECK_PAUSED_VARIABLE, usesTunnel } from "@opscrew/iac-templates";
+import {
+  addressUpdaterName,
+  CHECK_PAUSED_VARIABLE,
+  kubernetesCloudflare,
+  usesTunnel,
+} from "@opscrew/iac-templates";
 import {
   type ArtifactKind,
   type ArtifactOf,
@@ -101,7 +106,11 @@ import {
   readGitignore,
 } from "./gitignore";
 import { checkHostingAccount, checkHostingTools, hostingReachOf } from "./hosting";
-import { checkKubernetesLogin, NOT_NEEDED_FOR_KUBERNETES } from "./kubernetes";
+import {
+  checkKubernetesLogin,
+  ENGINE_NOT_NEEDED_FOR_KUBERNETES,
+  SSH_NOT_NEEDED_FOR_KUBERNETES,
+} from "./kubernetes";
 import {
   checkPortainer,
   checkPortainerTokens,
@@ -269,7 +278,7 @@ function cloudflareUsage({ plan, requirements }: ProjectArtifacts): CloudflareUs
       ? {
           needed: true,
           domain: plan.dns.domain,
-          tunnel: usesTunnel(plan),
+          tunnel: usesTunnel(plan) || kubernetesCloudflare(plan) === "tunnel",
           access: plan.security.cloudflareAccess !== undefined,
           r2: plan.storage?.objectStorage?.provider === "r2",
           offsiteR2: snapshotOffsiteOf(plan)?.provider === "r2",
@@ -367,7 +376,9 @@ export async function runInitChecks(
       async () => checkRepository(resolvedRepo),
     ),
     guard("engine", "OpenTofu or Terraform", true, async () =>
-      provider === "kubernetes" ? NOT_NEEDED_FOR_KUBERNETES : checkEngine(deps, which),
+      provider === "kubernetes" && cloudflareUsage(artifacts).needed !== true
+        ? ENGINE_NOT_NEEDED_FOR_KUBERNETES
+        : checkEngine(deps, which),
     ),
     provider === "hosting"
       ? guard("ssh", "sftp and ssh-keyscan", true, async () =>
@@ -381,7 +392,7 @@ export async function runInitChecks(
                   "Not needed: OpsCrew deploys to your Portainer through its API and never connects over SSH.",
               }
             : provider === "kubernetes"
-              ? NOT_NEEDED_FOR_KUBERNETES
+              ? SSH_NOT_NEEDED_FOR_KUBERNETES
               : checkSsh(which),
         ),
     guard("provider", providerTitle(choice), true, () =>

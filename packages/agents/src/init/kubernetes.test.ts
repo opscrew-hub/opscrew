@@ -30,12 +30,22 @@ const REQUIREMENTS: Requirements = {
 };
 
 /** The checks of a project whose answers (or plan) name a cluster; `context` is the recorded one. */
-async function checks(o: { context?: string; plan?: boolean; env?: Record<string, string> } = {}) {
+async function checks(
+  o: {
+    context?: string;
+    plan?: boolean;
+    env?: Record<string, string>;
+    answers?: Partial<Requirements>;
+  } = {},
+) {
   const deps = await createTestPhaseDeps({ runner: new ScriptedRunner() });
   const file = join(deps.paths.root, "kubeconfig");
   await writeFile(file, KUBECONFIG);
   deps.env = { ...deps.env, KUBECONFIG: file, ...o.env };
-  await writeArtifact("requirements", deps.paths.files.requirements, REQUIREMENTS);
+  await writeArtifact("requirements", deps.paths.files.requirements, {
+    ...REQUIREMENTS,
+    ...o.answers,
+  });
   if (o.plan) await writeArtifact("plan", deps.paths.files.plan, testKubernetesPlan());
   if (o.context !== undefined) {
     await recordKubernetesConnection(deps.paths, {
@@ -65,6 +75,17 @@ describe("opscrew init for a Kubernetes cluster", () => {
     }
   });
 
+  it("needs OpenTofu and a Cloudflare token only to create the domain's record or tunnel", async () => {
+    const elsewhere = await checks({ context: "home" });
+    expect(elsewhere("engine")?.status).toBe("skip");
+    expect(elsewhere("cloudflare")?.status).not.toBe("fail");
+    const check = await checks({ context: "home", answers: { dnsProvider: "cloudflare" } });
+    expect(check("engine")?.status).toBe("fail");
+    expect(check("cloudflare")?.status).toBe("fail");
+    // The deploy workflow's pull request and secrets need the token of the repository's host.
+    expect(check("github")?.status).toBe("fail");
+  });
+
   it("fails when the kubeconfig lost the context, or nothing was answered here", async () => {
     const lost = (await checks({ context: "work" }))("provider");
     expect(lost).toMatchObject({ status: "fail", fix: expect.stringContaining("KUBECONFIG") });
@@ -78,9 +99,25 @@ describe("opscrew init for a Kubernetes cluster", () => {
 
   it("passes with the variables that win over the kubeconfig", async () => {
     const check = await checks({
-      env: { OPSCREW_K8S_SERVER: "https://k3s.example.com:6443", OPSCREW_K8S_TOKEN: TOKEN },
+      env: {
+        OPSCREW_K8S_SERVER: "https://k3s.example.com:6443",
+        OPSCREW_K8S_CA_DATA: "ca",
+        OPSCREW_K8S_TOKEN: TOKEN,
+      },
     });
     expect(check("provider")).toMatchObject({ status: "pass" });
     expect(check("provider")?.message).toContain("OPSCREW_K8S_*");
+  });
+
+  it("fails with an incomplete login in the variables, naming what is missing", async () => {
+    const check = await checks({
+      context: "home",
+      env: { OPSCREW_K8S_SERVER: "https://k3s.example.com:6443", OPSCREW_K8S_TOKEN: TOKEN },
+    });
+    expect(check("provider")).toMatchObject({
+      status: "fail",
+      message: expect.stringContaining("OPSCREW_K8S_CA_DATA is not set"),
+      fix: expect.stringContaining("unset them to use your kubeconfig"),
+    });
   });
 });

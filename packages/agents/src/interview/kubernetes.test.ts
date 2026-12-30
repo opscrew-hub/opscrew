@@ -92,8 +92,9 @@ describe("the provider question", () => {
 describe("the questions about the cluster", () => {
   it("offers the kubeconfig's contexts and starts from the selected one", () => {
     const questions = buildKubernetesQuestions({
-      contexts: [{ name: "home", namespace: "shop" }, { name: "cloud" }],
+      contexts: [{ name: "home", namespace: "shop" }],
       current: "home",
+      cloudflareDomain: false,
     });
     expect(questions.map(({ id }) => id)).toEqual([
       "kubernetes.context",
@@ -103,15 +104,49 @@ describe("the questions about the cluster", () => {
       "kubernetes.tlsSecretName",
     ]);
     expect(questions[0]).toMatchObject({ kind: "single-select", default: "home" });
-    expect(questions[0]?.options?.map(({ value }) => value)).toEqual(["home", "cloud"]);
+    expect(questions[0]?.options?.map(({ value }) => value)).toEqual(["home"]);
     expect(questions[1]).toMatchObject({ default: "shop" });
   });
 
-  it("offers the tunnel only for a domain on Cloudflare, and no context for the variables", () => {
-    const questions = buildKubernetesQuestions({ fromEnvironment: true, cloudflareDomain: true });
-    const ids = questions.map(({ id }) => id);
-    expect(ids).toContain("kubernetes.web");
-    expect(ids).not.toContain("kubernetes.context");
+  it("takes the namespace and the kind from the chosen context, never from another one", () => {
+    const context = {
+      contexts: [
+        { name: "home-k3s", namespace: "shop" },
+        { name: "cloud", clusterServer: "https://x.azmk8s.io", namespace: "web" },
+      ],
+      current: "home-k3s",
+      previous: {
+        schemaVersion: 1 as const,
+        context: "home-k3s",
+        namespace: "mine",
+        clusterKind: "k3s" as const,
+      },
+    };
+    const defaults = (answered?: { context: string }) =>
+      buildKubernetesQuestions(context, answered)
+        .filter(({ id }) => /namespace|clusterKind/.test(id))
+        .map((question) => question.default);
+    expect(defaults()).toEqual([undefined, undefined]);
+    expect(defaults({ context: "home-k3s" })).toEqual(["mine", "k3s"]);
+    expect(defaults({ context: "cloud" })).toEqual(["web", "aks"]);
+    expect(answersToKubernetes({ values: { context: "cloud" }, unknown: [] }, context)).toEqual({
+      schemaVersion: 1,
+      context: "cloud",
+      namespace: "web",
+      clusterKind: "aks",
+    });
+  });
+
+  it("offers the tunnel unless the domain isn't on Cloudflare, and no context for the variables", () => {
+    const ids = (cloudflareDomain?: boolean) =>
+      buildKubernetesQuestions({
+        fromEnvironment: true,
+        ...(cloudflareDomain === undefined ? {} : { cloudflareDomain }),
+      }).map(({ id }) => id);
+    expect(ids(true)).toContain("kubernetes.web");
+    expect(ids()).toContain("kubernetes.web");
+    expect(ids(false)).not.toContain("kubernetes.web");
+    expect(ids(true)).not.toContain("kubernetes.context");
   });
 
   it("asks nothing about visitors for an app without a web process, and refuses such answers", () => {
@@ -119,7 +154,13 @@ describe("the questions about the cluster", () => {
       fromEnvironment: true,
       cloudflareDomain: true,
       noWeb: true,
-      previous: { tunnel: "cloudflare" as const, tlsSecretName: "shop-tls" },
+      previous: {
+        schemaVersion: 1 as const,
+        namespace: "jobs",
+        clusterKind: "other" as const,
+        tunnel: "cloudflare" as const,
+        tlsSecretName: "shop-tls",
+      },
     };
     expect(buildKubernetesQuestions(context).map(({ id }) => id)).toEqual([
       "kubernetes.namespace",
@@ -130,6 +171,7 @@ describe("the questions about the cluster", () => {
       unknown: [],
     });
     expect(answersToKubernetes(given({}), context)).toEqual({
+      schemaVersion: 1,
       namespace: "jobs",
       clusterKind: "other",
     });
@@ -167,7 +209,18 @@ describe("a Kubernetes cluster you already run", () => {
         };
       },
     });
-    expect(asked).toHaveLength(1);
+    // The context comes first: the namespace and the kind are the chosen cluster's.
+    expect(asked.map((questions) => questions.map(({ id }) => id))).toEqual([
+      ["kubernetes.context"],
+      [
+        "kubernetes.namespace",
+        "kubernetes.clusterKind",
+        "kubernetes.ingressClassName",
+        "kubernetes.tlsSecretName",
+      ],
+    ]);
+    expect(asked[1]?.[0]?.default).toBeUndefined();
+    expect(asked[1]?.[1]?.default).toBe("eks");
     expect(result.requirements).toMatchObject({
       provider: "kubernetes",
       budgetMonthly: { amount: 0, currency: "EUR" },
@@ -225,6 +278,14 @@ describe("a Kubernetes cluster you already run", () => {
     });
   });
 
+  it("stops with an incomplete login in the variables, naming what is missing", async () => {
+    const deps = await project(undefined, { OPSCREW_K8S_TOKEN: TOKEN });
+    const error = await refusal(runInterview(deps, { answers: BASE }));
+    expect(error.code).toBe("CREDENTIALS_MISSING");
+    expect(error.message).toContain("OPSCREW_K8S_SERVER and OPSCREW_K8S_CA_DATA are not set");
+    expect(await readKubernetesConnection(deps.paths)).toBeUndefined();
+  });
+
   it("records the tunnel, and refuses it without a domain on Cloudflare", async () => {
     const deps = await project();
     const error = await refusal(
@@ -277,6 +338,29 @@ describe("a Kubernetes cluster you already run", () => {
     );
     expect(error.code).toBe("PHASE_PRECONDITION");
     expect(error.hint).toContain("opscrew destroy");
+  });
+
+  it("refuses another cluster with the same namespace while the app runs in the first", async () => {
+    const deps = await project();
+    const record = (clusterServer: string) =>
+      writeKubernetesRecord(deps.paths, {
+        clusterServer,
+        clusterCaSha256: "a".repeat(64),
+        namespace: "shop",
+        updatedAt: "2026-12-01T00:00:00Z",
+      });
+    await record("https://k3s.example.com:6443");
+    const answers = { ...BASE, "kubernetes.namespace": "shop" };
+    const error = await refusal(
+      runInterview(deps, { answers: { ...answers, "kubernetes.context": "cloud" } }),
+    );
+    expect(error.code).toBe("PHASE_PRECONDITION");
+    expect(error.message).toContain('another Kubernetes cluster than the one the context "cloud"');
+    expect(`${error.message}${error.hint}`).not.toMatch(/amazonaws|k3s\.example/);
+    expect(error.hint).toContain(".opscrew/kubernetes.prod.json");
+    expect(await readKubernetesConnection(deps.paths)).toBeUndefined();
+    await runInterview(deps, { answers: { ...answers, "kubernetes.context": "home" } });
+    expect(await readKubernetesConnection(deps.paths)).toMatchObject({ context: "home" });
   });
 
   it("says when answers about a cluster are ignored", async () => {

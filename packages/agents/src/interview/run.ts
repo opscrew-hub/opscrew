@@ -1184,10 +1184,7 @@ export async function runInterview(
     reporter.success(`Wrote ${toPosixRelative(paths.root, paths.files.requirements)}.`);
     const publicLog = signingPublicLog(options.repositoryPrivate);
     if (requirements.signImages === true && publicLog !== undefined) reporter.warn(publicLog);
-    // OpsCrew pushes no images for an app in the user's cluster yet, so it deletes none.
-    if (mail === undefined && requirements.provider !== "kubernetes") {
-      reporter.info(IMAGE_RETENTION_NOTE);
-    }
+    if (mail === undefined) reporter.info(IMAGE_RETENTION_NOTE);
     const setup = await environmentSetupNote(deps, facts);
     if (setup !== undefined) reporter.info(setup);
     const budget = requirements.budgetMonthly;

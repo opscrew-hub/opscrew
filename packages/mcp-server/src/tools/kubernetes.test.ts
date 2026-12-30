@@ -104,6 +104,9 @@ describe("planning for the user's Kubernetes cluster over MCP (T11115)", () => {
     expect(asked).toContain("kubernetes.namespace");
     expect(asked).toContain("home");
     expect(asked).not.toContain(token);
+    // No domain is saved yet: the tunnel is offered with what it needs.
+    expect(asked).toContain("kubernetes.web");
+    expect(asked).toContain("needs a domain whose DNS is on Cloudflare");
 
     const saved = await call("opscrew_save_requirements", {
       projectDir: dir,
