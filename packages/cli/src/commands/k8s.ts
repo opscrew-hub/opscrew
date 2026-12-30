@@ -5,17 +5,25 @@ import {
   applyCiImageUpdate,
   assertNamespaceRbac,
   assertNoGitOps,
+  cloudClusterToken,
   createK8sClient,
   createK8sTransport,
+  K8S_CLOUD_LOGINS,
+  K8S_ENV_TOKEN,
   type K8sClient,
+  type K8sCloudLogin,
   type K8sResource,
   loadK8sConnectionConfig,
   OPSCREW_CI_FIELD_MANAGER,
   readWorkloadContainers,
   runReleaseJob,
 } from "@opscrew/connector-kubernetes";
-import { OpsCrewError } from "@opscrew/core";
-import { assertPinnedImageDigest } from "@opscrew/iac-templates";
+import { OpsCrewError, systemClock } from "@opscrew/core";
+import {
+  assertPinnedImageDigest,
+  isPlaceholderImageDigest,
+  K8S_OIDC_TOKEN,
+} from "@opscrew/iac-templates";
 import { type Command, Option } from "commander";
 import { parse as parseYaml } from "yaml";
 import type { CliContext } from "../context";
@@ -31,6 +39,7 @@ interface CiDeployFlags {
   forceImageOnly?: boolean;
   workloads: string;
   releaseJob?: string;
+  login?: K8sCloudLogin;
 }
 
 interface ParsedWorkload {
@@ -130,11 +139,37 @@ async function loadReleaseJobManifest(
   return job;
 }
 
-async function resolveCiK8sClient(ctx: CliContext): Promise<K8sClient> {
+/** The job's environment with the cluster's token in it, traded for the job's OIDC token. */
+async function loggedIn(
+  ctx: CliContext,
+  login: K8sCloudLogin | undefined,
+): Promise<Readonly<Record<string, string | undefined>>> {
+  if (login === undefined) return ctx.env;
+  const services = servicesOf(ctx);
+  const oidcToken = ctx.env[K8S_OIDC_TOKEN]?.trim();
+  if (!oidcToken) {
+    throw new OpsCrewError(
+      "CREDENTIALS_MISSING",
+      `${K8S_OIDC_TOKEN} is not set, so OpsCrew can't log in to the cluster.`,
+      { hint: "The generated pipeline asks GitLab for it with id_tokens; run it from there." },
+    );
+  }
+  const token = await cloudClusterToken({
+    login,
+    oidcToken,
+    env: ctx.env,
+    fetch: services.fetch ?? ((url, init) => globalThis.fetch(url, init)),
+    now: () => (services.clock ?? systemClock).now(),
+    registerSecret: (value, name) => ctx.redactor.addLiteral(value, name),
+  });
+  return { ...ctx.env, [K8S_ENV_TOKEN]: token };
+}
+
+async function resolveCiK8sClient(ctx: CliContext, login?: K8sCloudLogin): Promise<K8sClient> {
   const k8sServices = servicesOf(ctx).provision?.kubernetes;
   if (k8sServices?.client !== undefined) return k8sServices.client;
   const config = await loadK8sConnectionConfig({
-    env: ctx.env,
+    env: await loggedIn(ctx, login),
     ...(k8sServices?.config ?? {}),
   });
   if (config.auth.kind === "bearer") {
@@ -187,6 +222,12 @@ export function register(program: Command, ctx: CliContext): void {
       "--release-job <path>",
       "Path to rendered release-job.yaml (executed in deploy mode only; skipped on rollback)",
     )
+    .addOption(
+      new Option(
+        "--login <cloud>",
+        "Trade the CI job's OIDC token (OPSCREW_OIDC_TOKEN) for the cluster's token",
+      ).choices([...K8S_CLOUD_LOGINS]),
+    )
     .action(async (flags: CiDeployFlags) => {
       const image = assertPinnedImageDigest(flags.image.trim());
       if (flags.fieldManager !== OPSCREW_CI_FIELD_MANAGER) {
@@ -203,7 +244,7 @@ export function register(program: Command, ctx: CliContext): void {
         );
       }
       const workloads = parseWorkloads(flags.workloads);
-      const client = await resolveCiK8sClient(ctx);
+      const client = await resolveCiK8sClient(ctx, flags.login);
       const wait = servicesOf(ctx).provision?.kubernetes?.wait;
 
       // 1. Re-verify single-namespace RBAC and GitOps absence before any mutation.
@@ -222,7 +263,8 @@ export function register(program: Command, ctx: CliContext): void {
         const liveContainer = readWorkloadContainers(live).find(
           (c) => c.name === primary.container,
         );
-        if (liveContainer?.image !== undefined) {
+        // Before the first deploy the app has no image to roll back to.
+        if (liveContainer?.image !== undefined && !isPlaceholderImageDigest(liveContainer.image)) {
           previousImage = liveContainer.image;
         }
       }

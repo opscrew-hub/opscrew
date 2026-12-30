@@ -13,6 +13,7 @@ import {
   containerResources,
   containerSecurityContext,
   DEFAULT_K8S_MEMORY_MB,
+  firstDeployImage,
   isPlaceholderImageDigest,
   K8S_LABELS,
   K8S_MANAGED_BY_VALUE,
@@ -23,6 +24,7 @@ import {
   type K8sObjectMeta,
   k8sAppSecretName,
   k8sManifestDir,
+  k8sRegistrySecretName,
   k8sReleaseDbSecretName,
   k8sTunnelSecretName,
   k8sWorkloadName,
@@ -37,6 +39,7 @@ import {
   sanitizeK8sName,
   selectorLabels,
   type WorkloadRenderOptions,
+  workloadImage,
 } from "./workloads";
 
 export {
@@ -46,6 +49,7 @@ export {
   containerResources,
   containerSecurityContext,
   DEFAULT_K8S_MEMORY_MB,
+  firstDeployImage,
   isPlaceholderImageDigest,
   K8S_LABELS,
   K8S_MANAGED_BY_VALUE,
@@ -56,6 +60,7 @@ export {
   type K8sObjectMeta,
   k8sAppSecretName,
   k8sManifestDir,
+  k8sRegistrySecretName,
   k8sReleaseDbSecretName,
   k8sReleaseJobName,
   k8sTunnelSecretName,
@@ -152,11 +157,15 @@ export function requireKubernetesSupport(plan: DeployPlan): void {
 /** Options for {@link renderKubernetesManifests}. */
 export interface RenderKubernetesOptions {
   /**
-   * Pinned image digest (`<repo>@sha256:<64-hex>`). When omitted, derives a deterministic
-   * digest-pinned placeholder from `ctx.github` and `plan.cicd.provider`.
+   * Pinned image digest (`<repo>@sha256:<64-hex>`); with `awaitingFirstImage`, also
+   * {@link firstDeployImage}.
    */
   readonly image?: string;
-  /** Optional `imagePullSecrets` names for private container registries. */
+  /** The app's first image doesn't exist yet: its workloads wait for the first deploy. */
+  readonly awaitingFirstImage?: boolean;
+  /** The user id the app's image runs as, when its Dockerfile gives the user's name. */
+  readonly runAsUser?: number;
+  /** `imagePullSecrets` names (default: OpsCrew's own, {@link k8sRegistrySecretName}). */
   readonly imagePullSecrets?: readonly string[];
   /**
    * Keyed HMAC-SHA-256 secret-hash annotation (`opscrew.dev/secret-hash`) injected ONLY into the
@@ -271,11 +280,13 @@ export function renderKubernetesManifests(
       },
     );
   }
-  const image = assertPinnedImageDigest(options.image);
   const workloadOpts: WorkloadRenderOptions = {
-    image,
-    ...(options.imagePullSecrets !== undefined && { imagePullSecrets: options.imagePullSecrets }),
+    image: options.image,
+    imagePullSecrets: options.imagePullSecrets ?? [k8sRegistrySecretName(plan)],
+    ...(options.awaitingFirstImage === true && { awaitingFirstImage: true }),
+    ...(options.runAsUser !== undefined && { runAsUser: options.runAsUser }),
   };
+  workloadImage(workloadOpts);
 
   const dir = k8sManifestDir(plan);
   const rawManifests: K8sObject[] = [];

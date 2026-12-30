@@ -4,11 +4,13 @@ import { parse } from "yaml";
 import { testContext, testPlan } from "../__fixtures__/plans";
 import {
   assertHpaContainerRequests,
+  firstDeployImage,
   injectSecretHashAnnotation,
   K8S_LABELS,
   K8S_SECRET_HASH_ANNOTATION,
   type K8sObject,
   k8sAppSecretName,
+  k8sRegistrySecretName,
   k8sReleaseDbSecretName,
   k8sTunnelSecretName,
   NETWORK_POLICY_CNI_WARNING,
@@ -144,10 +146,18 @@ describe("Kubernetes manifest renderer (T11107)", () => {
     });
     expect(container?.envFrom).toEqual([{ secretRef: { name: k8sAppSecretName(plan) } }]);
     expect(container?.readinessProbe).toMatchObject({
-      httpGet: { path: "/api/health", port: "http" },
+      httpGet: {
+        path: "/api/health",
+        port: "http",
+        httpHeaders: [{ name: "Host", value: "shop.example.com" }],
+      },
     });
     expect(container?.livenessProbe).toMatchObject({
-      httpGet: { path: "/api/health", port: "http" },
+      httpGet: {
+        path: "/api/health",
+        port: "http",
+        httpHeaders: [{ name: "Host", value: "shop.example.com" }],
+      },
     });
 
     const svc = findManifest(bundle.manifests, "Service", "shop-web");
@@ -469,12 +479,18 @@ describe("Kubernetes manifest renderer (T11107)", () => {
     const ping = requireManifest(bundle.manifests, "CronJob", "shop-cron-ping");
     const pingContainer = containersOf(ping);
     expect(pingContainer[0]?.command).toEqual([
-      "curl",
-      "-fsS",
-      "--max-time",
-      "300",
-      "http://shop-web/internal/tick",
+      "/bin/sh",
+      "-c",
+      `printf 'Authorization: Bearer %s' "$CRON_SECRET" | curl -fsS --max-time 300 -o /dev/null -H @- 'http://shop-web/internal/tick'`,
     ]);
+    expect(pingContainer[0]?.env).toEqual([
+      {
+        name: "CRON_SECRET",
+        valueFrom: { secretKeyRef: { name: k8sAppSecretName(plan), key: "CRON_SECRET" } },
+      },
+    ]);
+    // The curl image names its user, and Kubernetes needs a number to know it isn't root.
+    expect(podTemplateOf(ping).spec.securityContext).toMatchObject({ runAsUser: 65532 });
 
     expect(findManifest(bundle.manifests, "CronJob", "shop-cron-off")).toBeUndefined();
   });
@@ -569,5 +585,97 @@ describe("Kubernetes manifest renderer (T11107)", () => {
         image: `ghcr.io/acme/shop@sha256:${"0".repeat(64)}`,
       }),
     ).toThrow(/placeholder/i);
+  });
+
+  it("renders every workload before the first image exists, and only when asked to", () => {
+    const plan = k8sPlan({
+      app: { ...k8sPlan().app, releaseCommand: "npm run migrate" },
+      processes: {
+        workers: [{ name: "mail", command: "node dist/mail.js", source: "user" }],
+        cron: [{ name: "cleanup", schedule: "0 3 * * *", command: "node dist/cleanup.js" }],
+      },
+    });
+    const image = firstDeployImage("ghcr.io/acme/shop");
+    const bundle = renderKubernetesManifests(plan, testContext(), {
+      image,
+      awaitingFirstImage: true,
+    });
+    const appObjects = [...bundle.manifests, ...(bundle.releaseJob ? [bundle.releaseJob] : [])]
+      .filter((obj) => ["Deployment", "CronJob", "Job"].includes(obj.kind))
+      .map((obj) => containersOf(obj)[0]?.image);
+    expect(appObjects).toEqual([image, image, image, image]);
+    expect(() =>
+      renderKubernetesManifests(plan, testContext(), {
+        image: "ghcr.io/acme/shop:latest",
+        awaitingFirstImage: true,
+      }),
+    ).toThrow(/pinned by a real SHA-256 digest/);
+  });
+
+  it("pulls the app's image with its own registry Secret in every workload", () => {
+    const plan = k8sPlan({
+      processes: {
+        workers: [{ name: "mail", command: "node dist/mail.js", source: "user" }],
+        cron: [{ name: "cleanup", schedule: "0 3 * * *", command: "node dist/cleanup.js" }],
+      },
+    });
+    const { manifests } = renderKubernetesManifests(plan, testContext(), { image: IMAGE });
+    expect(k8sRegistrySecretName(plan)).toBe("shop-registry");
+    for (const [kind, name] of [
+      ["Deployment", "shop-web"],
+      ["Deployment", "shop-worker-mail"],
+      ["CronJob", "shop-cron-cleanup"],
+    ] as const) {
+      const spec = podTemplateOf(requireManifest(manifests, kind, name)).spec;
+      expect(spec.imagePullSecrets, name).toEqual([{ name: "shop-registry" }]);
+    }
+  });
+
+  it("starts the app's containers as a server does: PORT, the image's entrypoint, a numbered user", () => {
+    const processes = {
+      workers: [{ name: "mail", command: "node dist/mail.js", source: "user" }],
+      cron: [{ name: "cleanup", schedule: "0 3 * * *", command: "npm ci && npm run cleanup" }],
+    };
+    const own = k8sPlan({
+      processes,
+      app: { ...k8sPlan().app, releaseCommand: "npm run migrate" },
+    });
+    const bundle = renderKubernetesManifests(own, testContext(), { image: IMAGE, runAsUser: 1000 });
+    const port = String(own.app.port);
+    for (const [kind, name, args] of [
+      ["Deployment", "shop-web", undefined],
+      ["Deployment", "shop-worker-mail", ["node", "dist/mail.js"]],
+      ["CronJob", "shop-cron-cleanup", ["sh", "-c", "npm ci && npm run cleanup"]],
+    ] as const) {
+      const manifest = requireManifest(bundle.manifests, kind, name);
+      const [container] = containersOf(manifest);
+      expect(container?.command, name).toBeUndefined();
+      expect(container?.args, name).toEqual(args);
+      expect(container?.env, name).toContainEqual({ name: "PORT", value: port });
+      expect(podTemplateOf(manifest).spec.securityContext, name).toMatchObject({ runAsUser: 1000 });
+    }
+    expect(bundle.releaseJob).toBeDefined();
+    const [release] = containersOf(bundle.releaseJob as K8sObject);
+    expect(release?.command).toBeUndefined();
+    expect(release?.args).toEqual(["npm", "run", "migrate"]);
+
+    // Without a number to go by, the image's own USER decides.
+    const plain = renderKubernetesManifests(own, testContext(), { image: IMAGE });
+    const web = requireManifest(plain.manifests, "Deployment", "shop-web");
+    expect(podTemplateOf(web).spec.securityContext).not.toHaveProperty("runAsUser");
+  });
+
+  it("counts a worker's pod as started only once it stayed up for ten seconds", () => {
+    const plan = k8sPlan({
+      processes: {
+        workers: [{ name: "mail", command: "node dist/mail.js", source: "user" }],
+        cron: [],
+      },
+    });
+    const { manifests } = renderKubernetesManifests(plan, testContext(), { image: IMAGE });
+    const spec = (name: string) =>
+      requireManifest(manifests, "Deployment", name).spec as Record<string, unknown>;
+    expect(spec("shop-worker-mail").minReadySeconds).toBe(10);
+    expect(spec("shop-web").minReadySeconds).toBeUndefined();
   });
 });

@@ -6,6 +6,8 @@ import {
   webProcessOf,
 } from "@opscrew/plan-schema";
 import { IMAGES } from "../pins";
+import { composeEnvironmentMap, shellQuote } from "../runtime";
+import { imageStart, plainWords, sqliteVolumeOwner } from "../runtime/components";
 import { artefactsFolder } from "../runtime-dir";
 import { environmentName } from "../workflow/shared";
 
@@ -51,6 +53,14 @@ export function isPlaceholderImageDigest(image: string): boolean {
   return PLACEHOLDER_IMAGE_DIGEST_RE.test(image);
 }
 
+/**
+ * The image of an app before its first deploy: `repository` with a digest no image can have. The
+ * pods wait for it, and the first deploy replaces it as every later one replaces the image before.
+ */
+export function firstDeployImage(repository: string): string {
+  return `${repository}@sha256:${"0".repeat(64)}`;
+}
+
 /** Standard Kubernetes `ObjectMeta` structure compatible with `@opscrew/connector-kubernetes`. */
 export interface K8sObjectMeta {
   name: string;
@@ -89,6 +99,13 @@ export interface WorkloadRenderOptions {
   readonly image: string;
   /** Optional `imagePullSecrets` names for private container registries. */
   readonly imagePullSecrets?: readonly string[];
+  /** Accepts {@link firstDeployImage}: the app's first image doesn't exist yet. */
+  readonly awaitingFirstImage?: boolean;
+  /**
+   * The user id the app's image runs as, when its Dockerfile names the user: Kubernetes starts a
+   * container that must not be root only when it is told the number.
+   */
+  readonly runAsUser?: number;
 }
 
 /** Narrows `plan.target` to a `KubernetesTarget` or throws `PHASE_PRECONDITION`. */
@@ -116,6 +133,19 @@ export function assertPinnedImageDigest(image: string): string {
   }
   return image;
 }
+
+/** The app's image as a workload takes it: pinned, and a real one unless the first is awaited. */
+export function workloadImage(opts: WorkloadRenderOptions): string {
+  return opts.awaitingFirstImage === true && isPlaceholderImageDigest(opts.image)
+    ? opts.image
+    : assertPinnedImageDigest(opts.image);
+}
+
+/**
+ * How long a new pod without a readiness probe must stay up before a rollout counts it: one that
+ * stops at once would otherwise pass for a good release.
+ */
+const MIN_READY_SECONDS = 10;
 
 /** Sanitizes an arbitrary identifier into a valid DNS-1123 label fragment (<= 63 chars). */
 export function sanitizeK8sName(raw: string, maxLength = 63): string {
@@ -149,6 +179,11 @@ export function k8sAppSecretName(plan: DeployPlan): string {
 /** Name of the separate DB-owner `Secret` mounted ONLY by the release `Job` (ADR 0037). */
 export function k8sReleaseDbSecretName(plan: DeployPlan): string {
   return k8sWorkloadName(plan.app.name, "release-db-env");
+}
+
+/** Name of the `Secret` the cluster pulls the app's image from its registry with. */
+export function k8sRegistrySecretName(plan: DeployPlan): string {
+  return k8sWorkloadName(plan.app.name, "registry");
 }
 
 /** Name of the `Secret` holding `TUNNEL_TOKEN` for an in-namespace `cloudflared` Deployment. */
@@ -189,11 +224,54 @@ export function selectorLabels(
 }
 
 /** Pod-level hardened security context. */
-export function podSecurityContext(): Record<string, unknown> {
+export function podSecurityContext(
+  user: { runAsUser?: number; runAsGroup?: number } = {},
+): Record<string, unknown> {
   return {
     runAsNonRoot: true,
+    ...user,
     seccompProfile: { type: "RuntimeDefault" },
   };
+}
+
+/**
+ * The user of the pods that run no app image (the tunnel's connector, a job that calls a route):
+ * the curl image names its user, and Kubernetes needs a number. Neither writes a file.
+ */
+export const HELPER_USER = { runAsUser: 65532, runAsGroup: 65532 };
+
+/** The user the app's containers run as: the one OpsCrew's own build gives it, or `opts`'. */
+export function imageUser(
+  plan: DeployPlan,
+  opts: Pick<WorkloadRenderOptions, "runAsUser">,
+): { runAsUser?: number; runAsGroup?: number } {
+  const [uid, gid] = sqliteVolumeOwner(plan)?.split(":").map(Number) ?? [];
+  if (uid !== undefined && gid !== undefined) return { runAsUser: uid, runAsGroup: gid };
+  return opts.runAsUser === undefined ? {} : { runAsUser: opts.runAsUser };
+}
+
+/** Where a Buildpacks image has its launcher, which puts the runtime on the PATH. */
+const LAUNCHER = "/cnb/lifecycle/launcher";
+
+/**
+ * How a container runs `script` (a worker's or scheduled job's command, the release command): as
+ * on a server, the image's own entrypoint gets it.
+ */
+export function containerStart(
+  plan: DeployPlan,
+  script: string,
+  o: { exec?: boolean } = {},
+): { command?: string[]; args: string[] } {
+  const args = imageStart(plan, script, o);
+  return plan.app.build?.builder === "buildpacks" ? { command: [LAUNCHER], args } : { args };
+}
+
+/** What the container is told besides the app's own values: `PORT` and its runtime's settings. */
+export function containerEnv(plan: DeployPlan): { env?: { name: string; value: string }[] } {
+  const env = Object.entries(composeEnvironmentMap(plan))
+    .map(([name, value]) => ({ name, value }))
+    .sort((a, b) => a.name.localeCompare(b.name));
+  return env.length === 0 ? {} : { env };
 }
 
 /** Container-level hardened security context (`runAsNonRoot`, no priv esc, drop ALL caps). */
@@ -259,7 +337,7 @@ export function imagePullSecretsBlock(
  */
 export function renderWebDeployment(plan: DeployPlan, opts: WorkloadRenderOptions): K8sObject {
   const target = kubernetesTarget(plan);
-  const image = assertPinnedImageDigest(opts.image);
+  const image = workloadImage(opts);
   const web = webProcessOf(plan);
   const hpaEnabled = target.hpa !== undefined;
   const memoryMb = plan.app.memoryMb ?? DEFAULT_K8S_MEMORY_MB;
@@ -285,6 +363,7 @@ export function renderWebDeployment(plan: DeployPlan, opts: WorkloadRenderOption
   const container: Record<string, unknown> = {
     name: "web",
     image,
+    ...containerEnv(plan),
     envFrom: [{ secretRef: { name: k8sAppSecretName(plan) } }],
     resources: containerResources(memoryMb),
     securityContext: containerSecurityContext(plan.app.capAdd),
@@ -292,16 +371,18 @@ export function renderWebDeployment(plan: DeployPlan, opts: WorkloadRenderOption
 
   if (web !== undefined) {
     const path = normalizeHealthPath(web.healthPath);
+    // The app's own name, not the pod's address: many frameworks refuse a host they don't know.
+    const httpHeaders = [{ name: "Host", value: plan.dns.domain ?? "localhost" }];
     container.ports = [{ name: "http", containerPort: web.port, protocol: "TCP" }];
     container.readinessProbe = {
-      httpGet: { path, port: "http" },
+      httpGet: { path, port: "http", httpHeaders },
       initialDelaySeconds: 5,
       periodSeconds: 10,
       timeoutSeconds: 5,
       failureThreshold,
     };
     container.livenessProbe = {
-      httpGet: { path, port: "http" },
+      httpGet: { path, port: "http", httpHeaders },
       initialDelaySeconds: 15,
       periodSeconds: 15,
       timeoutSeconds: 5,
@@ -309,8 +390,14 @@ export function renderWebDeployment(plan: DeployPlan, opts: WorkloadRenderOption
     };
   } else if (plan.app.healthCheck?.kind === "command") {
     const startDelay = plan.app.healthCheck.startPeriodSeconds ?? 10;
+    const { command } = plan.app.healthCheck;
     const probe = {
-      exec: { command: ["/bin/sh", "-c", plan.app.healthCheck.command] },
+      exec: {
+        command: [
+          ...(plan.app.build?.builder === "buildpacks" ? [LAUNCHER, "--"] : []),
+          ...(plainWords(command) ?? ["sh", "-c", command]),
+        ],
+      },
       initialDelaySeconds: startDelay,
       periodSeconds: 15,
       timeoutSeconds: 5,
@@ -323,6 +410,7 @@ export function renderWebDeployment(plan: DeployPlan, opts: WorkloadRenderOption
   const spec: Record<string, unknown> = {
     // OMIT spec.replicas whenever HPA is active so SSA never fights kube-controller-manager.
     ...(hpaEnabled ? {} : { replicas: single ? 1 : (plan.app.replicas ?? 1) }),
+    ...(container.readinessProbe === undefined ? { minReadySeconds: MIN_READY_SECONDS } : {}),
     revisionHistoryLimit: 5,
     strategy,
     selector: { matchLabels: selectorLabels(plan, "web") },
@@ -334,7 +422,7 @@ export function renderWebDeployment(plan: DeployPlan, opts: WorkloadRenderOption
         },
       },
       spec: {
-        securityContext: podSecurityContext(),
+        securityContext: podSecurityContext(imageUser(plan, opts)),
         terminationGracePeriodSeconds: plan.deploy.drainSeconds,
         ...imagePullSecretsBlock(opts.imagePullSecrets),
         containers: [container],
@@ -421,7 +509,7 @@ export function renderWorkerDeployments(
   opts: WorkloadRenderOptions,
 ): K8sObject[] {
   const target = kubernetesTarget(plan);
-  const image = assertPinnedImageDigest(opts.image);
+  const image = workloadImage(opts);
   const out: K8sObject[] = [];
 
   for (const worker of plan.processes.workers) {
@@ -443,20 +531,22 @@ export function renderWorkerDeployments(
       },
       spec: {
         replicas,
+        minReadySeconds: MIN_READY_SECONDS,
         revisionHistoryLimit: 5,
         strategy,
         selector: { matchLabels },
         template: {
           metadata: { labels: { ...labels, ...matchLabels } },
           spec: {
-            securityContext: podSecurityContext(),
+            securityContext: podSecurityContext(imageUser(plan, opts)),
             terminationGracePeriodSeconds: worker.stopGraceSeconds,
             ...imagePullSecretsBlock(opts.imagePullSecrets),
             containers: [
               {
                 name: sanitizeK8sName(worker.name),
                 image,
-                command: ["/bin/sh", "-c", worker.command],
+                ...containerStart(plan, worker.command, { exec: true }),
+                ...containerEnv(plan),
                 envFrom: [{ secretRef: { name: k8sAppSecretName(plan) } }],
                 resources: containerResources(worker.memoryMb),
                 securityContext: containerSecurityContext(),
@@ -478,7 +568,7 @@ export function renderWorkerDeployments(
  */
 export function renderCronJobs(plan: DeployPlan, opts: WorkloadRenderOptions): K8sObject[] {
   const target = kubernetesTarget(plan);
-  const image = assertPinnedImageDigest(opts.image);
+  const image = workloadImage(opts);
   const webServiceName = k8sWorkloadName(plan.app.name, "web");
   const out: K8sObject[] = [];
 
@@ -491,12 +581,17 @@ export function renderCronJobs(plan: DeployPlan, opts: WorkloadRenderOptions): K
       ? {
           name: sanitizeK8sName(cron.name),
           image: IMAGES.curl.ref,
+          // The bearer token goes in on standard input, so it is in no process list.
           command: [
-            "curl",
-            "-fsS",
-            "--max-time",
-            "300",
-            `http://${webServiceName}${cron.route?.startsWith("/") ? cron.route : `/${cron.route}`}`,
+            "/bin/sh",
+            "-c",
+            `printf 'Authorization: Bearer %s' "$CRON_SECRET" | curl -fsS --max-time 300 -o /dev/null -H @- ${shellQuote(`http://${webServiceName}${cron.route?.startsWith("/") ? cron.route : `/${cron.route}`}`)}`,
+          ],
+          env: [
+            {
+              name: "CRON_SECRET",
+              valueFrom: { secretKeyRef: { name: k8sAppSecretName(plan), key: "CRON_SECRET" } },
+            },
           ],
           resources: containerResources(64),
           securityContext: containerSecurityContext(),
@@ -504,7 +599,8 @@ export function renderCronJobs(plan: DeployPlan, opts: WorkloadRenderOptions): K
       : {
           name: sanitizeK8sName(cron.name),
           image,
-          command: ["/bin/sh", "-c", cron.command ?? ""],
+          ...containerStart(plan, cron.command ?? ""),
+          ...containerEnv(plan),
           envFrom: [{ secretRef: { name: k8sAppSecretName(plan) } }],
           resources: containerResources(plan.app.memoryMb ?? DEFAULT_K8S_MEMORY_MB),
           securityContext: containerSecurityContext(),
@@ -535,7 +631,7 @@ export function renderCronJobs(plan: DeployPlan, opts: WorkloadRenderOptions): K
               metadata: { labels },
               spec: {
                 restartPolicy: "Never",
-                securityContext: podSecurityContext(),
+                securityContext: podSecurityContext(isRoute ? HELPER_USER : imageUser(plan, opts)),
                 ...(isRoute ? {} : imagePullSecretsBlock(opts.imagePullSecrets)),
                 containers: [container],
               },

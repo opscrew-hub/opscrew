@@ -6,7 +6,8 @@
  * - GitHub Actions (`renderKubernetesWorkflow`) and GitLab CI (`renderKubernetesGitLabPipeline`).
  * - OIDC authentication for EKS (`aws-actions/configure-aws-credentials` + `aws eks get-token`),
  *   GKE (`google-github-actions/auth` + `gke-gcloud-auth-plugin`), and AKS (`azure/login` +
- *   `kubelogin`).
+ *   `az account get-access-token`) in GitHub Actions. In GitLab CI, OpsCrew's own adapter trades the
+ *   job's `id_tokens` token for the cluster's (`--login`), so the job needs no cloud CLI.
  * - Namespace-scoped ServiceAccount token authentication (`OPSCREW_K8S_TOKEN`,
  *   `OPSCREW_K8S_SERVER`, `OPSCREW_K8S_CA_DATA`) for DOKS, k3s, and other clusters.
  * - ZERO `kubectl` dependency and ZERO cluster-admin kubeconfig references.
@@ -42,6 +43,7 @@ import { dockerBuildLines, GUARD_FUNCTIONS, labelLines } from "./pipeline-shell"
 import {
   CHECK_IMAGE,
   cpuCheck,
+  deploySecretName,
   environmentName,
   environmentTag,
   imageOutput,
@@ -54,6 +56,7 @@ import {
   secret,
   workflowStart,
 } from "./shared";
+import { templateOf } from "./template";
 
 /**
  * Commit-pinned official cloud OIDC GitHub Actions (matching `packages/providers/{aws,gcp,azure}`
@@ -68,7 +71,7 @@ export const KUBERNETES_WORKFLOW_ACTIONS = {
   azureLogin: "azure/login@a641126d1b8aa4d1fa005f4f92df94a3a4c4c906 # v3.1.0",
 } as const;
 
-/** Official Microsoft Entra ID resource app ID for Azure Kubernetes Service (`kubelogin`). */
+/** Microsoft Entra ID's resource app ID of Azure Kubernetes Service. */
 export const AKS_AAD_SERVER_APP_ID = "6dae42f8-4368-4678-94ff-3960e28e3630";
 
 /** Dedicated SSA field manager used exclusively by CI workflows for `containers[].image`. */
@@ -91,7 +94,11 @@ export const K8S_DEPLOY_SECRETS = {
   caData: "OPSCREW_K8S_CA_DATA",
 } as const;
 
-/** Non-secret repository/environment variables for OIDC cluster auth (EKS, GKE, AKS). */
+/**
+ * What the deploy workflow of an EKS, GKE or AKS cluster reads to trade its OIDC token for the
+ * cluster's. None of them is a password; they are stored as the environment's secrets beside the
+ * others, so one approval lists all of them.
+ */
 export const K8S_OIDC_VARS = {
   server: "OPSCREW_K8S_SERVER",
   caData: "OPSCREW_K8S_CA_DATA",
@@ -104,6 +111,9 @@ export const K8S_OIDC_VARS = {
   azureTenantId: "OPSCREW_AZURE_TENANT_ID",
   azureSubscriptionId: "OPSCREW_AZURE_SUBSCRIPTION_ID",
 } as const;
+
+/** The variable a GitLab job's OIDC token is in, which `k8s ci-deploy --login` trades. */
+export const K8S_OIDC_TOKEN = "OPSCREW_OIDC_TOKEN";
 
 /** Minimal `containers[].image`-only SSA patch for a Kubernetes Deployment or CronJob. */
 export type K8sCiImagePatch =
@@ -144,11 +154,27 @@ export function isOidcClusterKind(kind: KubernetesClusterKind): kind is "eks" | 
   return kind === "eks" || kind === "gke" || kind === "aks";
 }
 
-/** GitHub Actions secrets required for a Kubernetes target (empty for OIDC clusters). */
+/** What each cloud's OIDC login needs besides the cluster's address and certificate. */
+const OIDC_LOGIN: Readonly<Record<"eks" | "gke" | "aks", readonly string[]>> = {
+  eks: [K8S_OIDC_VARS.awsRoleArn, K8S_OIDC_VARS.awsRegion, K8S_OIDC_VARS.eksClusterName],
+  gke: [K8S_OIDC_VARS.gcpWifProvider, K8S_OIDC_VARS.gcpDeploySa],
+  aks: [
+    K8S_OIDC_VARS.azureClientId,
+    K8S_OIDC_VARS.azureTenantId,
+    K8S_OIDC_VARS.azureSubscriptionId,
+  ],
+};
+
+/**
+ * The secrets the workflow of a Kubernetes target logs in to the cluster with: its address and
+ * certificate, and either the namespace-scoped ServiceAccount's token or, on EKS, GKE and AKS, the
+ * identity its OIDC token is traded for.
+ */
 export function kubernetesDeploySecretsFor(plan: DeployPlan): string[] {
-  const target = kubernetesTarget(plan);
-  if (isOidcClusterKind(target.clusterKind)) return [];
-  return [K8S_DEPLOY_SECRETS.token, K8S_DEPLOY_SECRETS.server, K8S_DEPLOY_SECRETS.caData];
+  const { clusterKind } = kubernetesTarget(plan);
+  return isOidcClusterKind(clusterKind)
+    ? [K8S_DEPLOY_SECRETS.server, K8S_DEPLOY_SECRETS.caData, ...OIDC_LOGIN[clusterKind]]
+    : [K8S_DEPLOY_SECRETS.token, K8S_DEPLOY_SECRETS.server, K8S_DEPLOY_SECRETS.caData];
 }
 
 /**
@@ -292,17 +318,17 @@ function kubernetesDispatch(promotion: boolean): string[] {
 }
 
 /** Auth steps for GitHub Actions by `target.clusterKind`. Zero admin kubeconfig, zero `kubectl`. */
-function githubAuthSteps(clusterKind: KubernetesClusterKind): string[] {
+function githubAuthSteps(plan: DeployPlan, clusterKind: KubernetesClusterKind): string[] {
   if (clusterKind === "eks") {
     return [
       "- name: Authenticate to AWS via OIDC",
       `  uses: ${KUBERNETES_WORKFLOW_ACTIONS.configureAwsCredentials}`,
       "  with:",
-      `    role-to-assume: \${{ vars.${K8S_OIDC_VARS.awsRoleArn} }}`,
-      `    aws-region: \${{ vars.${K8S_OIDC_VARS.awsRegion} }}`,
+      `    role-to-assume: ${secret(plan, K8S_OIDC_VARS.awsRoleArn)}`,
+      `    aws-region: ${secret(plan, K8S_OIDC_VARS.awsRegion)}`,
       "- name: Mint short-lived EKS bearer token",
       "  env:",
-      `    EKS_CLUSTER_NAME: \${{ vars.${K8S_OIDC_VARS.eksClusterName} }}`,
+      `    EKS_CLUSTER_NAME: ${secret(plan, K8S_OIDC_VARS.eksClusterName)}`,
       ...run([
         "set -euo pipefail",
         'token="$(aws eks get-token --cluster-name "$EKS_CLUSTER_NAME" --output json | jq -er \'.status.token\')"',
@@ -316,8 +342,8 @@ function githubAuthSteps(clusterKind: KubernetesClusterKind): string[] {
       "- name: Authenticate to Google Cloud via Workload Identity Federation (OIDC)",
       `  uses: ${KUBERNETES_WORKFLOW_ACTIONS.googleAuth}`,
       "  with:",
-      `    workload_identity_provider: \${{ vars.${K8S_OIDC_VARS.gcpWifProvider} }}`,
-      `    service_account: \${{ vars.${K8S_OIDC_VARS.gcpDeploySa} }}`,
+      `    workload_identity_provider: ${secret(plan, K8S_OIDC_VARS.gcpWifProvider)}`,
+      `    service_account: ${secret(plan, K8S_OIDC_VARS.gcpDeploySa)}`,
       "- name: Install gke-gcloud-auth-plugin",
       `  uses: ${KUBERNETES_WORKFLOW_ACTIONS.setupGcloud}`,
       "  with:",
@@ -336,13 +362,13 @@ function githubAuthSteps(clusterKind: KubernetesClusterKind): string[] {
       "- name: Authenticate to Microsoft Entra ID via OIDC",
       `  uses: ${KUBERNETES_WORKFLOW_ACTIONS.azureLogin}`,
       "  with:",
-      `    client-id: \${{ vars.${K8S_OIDC_VARS.azureClientId} }}`,
-      `    tenant-id: \${{ vars.${K8S_OIDC_VARS.azureTenantId} }}`,
-      `    subscription-id: \${{ vars.${K8S_OIDC_VARS.azureSubscriptionId} }}`,
-      "- name: Mint short-lived AKS bearer token via kubelogin",
+      `    client-id: ${secret(plan, K8S_OIDC_VARS.azureClientId)}`,
+      `    tenant-id: ${secret(plan, K8S_OIDC_VARS.azureTenantId)}`,
+      `    subscription-id: ${secret(plan, K8S_OIDC_VARS.azureSubscriptionId)}`,
+      "- name: Mint short-lived AKS bearer token",
       ...run([
         "set -euo pipefail",
-        `token="$(kubelogin get-token --login azurecli --server-id ${AKS_AAD_SERVER_APP_ID} | jq -er '.status.token')"`,
+        `token="$(az account get-access-token --resource ${AKS_AAD_SERVER_APP_ID} --query accessToken --output tsv)"`,
         'echo "::add-mask::$token"',
         'printf \'OPSCREW_K8S_TOKEN=%s\\n\' "$token" >> "$GITHUB_ENV"',
       ]),
@@ -351,19 +377,15 @@ function githubAuthSteps(clusterKind: KubernetesClusterKind): string[] {
   return [];
 }
 
-/** Cluster connection env lines for the GitHub Actions deploy step. */
+/**
+ * Cluster connection env lines for the GitHub Actions deploy step; with OIDC, the step before it
+ * puts the token in the job's environment.
+ */
 function githubClusterEnv(plan: DeployPlan, clusterKind: KubernetesClusterKind): string[] {
-  if (isOidcClusterKind(clusterKind)) {
-    return [
-      `    ${K8S_OIDC_VARS.server}: \${{ vars.${K8S_OIDC_VARS.server} }}`,
-      `    ${K8S_OIDC_VARS.caData}: \${{ vars.${K8S_OIDC_VARS.caData} }}`,
-    ];
-  }
-  return [
-    `    ${K8S_DEPLOY_SECRETS.token}: ${secret(plan, K8S_DEPLOY_SECRETS.token)}`,
-    `    ${K8S_DEPLOY_SECRETS.server}: ${secret(plan, K8S_DEPLOY_SECRETS.server)}`,
-    `    ${K8S_DEPLOY_SECRETS.caData}: ${secret(plan, K8S_DEPLOY_SECRETS.caData)}`,
-  ];
+  const { token, server, caData } = K8S_DEPLOY_SECRETS;
+  return [...(isOidcClusterKind(clusterKind) ? [] : [token]), server, caData].map(
+    (name) => `    ${name}: ${secret(plan, name)}`,
+  );
 }
 
 /**
@@ -428,7 +450,7 @@ export function renderKubernetesWorkflow(
     `  uses: ${ACTIONS.setupNode}`,
     "  with:",
     '    node-version: "22"',
-    ...githubAuthSteps(target.clusterKind),
+    ...githubAuthSteps(plan, target.clusterKind),
     "- id: deploy",
     `  name: Update Kubernetes workloads in namespace ${target.namespace}`,
     "  env:",
@@ -477,7 +499,7 @@ export function renderKubernetesWorkflow(
     path: plan.cicd.workflowPath,
     content: lines.join("\n"),
     kind: "workflow",
-    template: { id: "gha-kubernetes", revision: 1 },
+    template: templateOf("gha-kubernetes"),
   };
 }
 
@@ -557,52 +579,35 @@ function gitlabRegistrySetup(plan: DeployPlan): string[] {
   return ['REGISTRY_HOST="$CI_REGISTRY"', `APP_IMAGE_BASE="$CI_REGISTRY_IMAGE${subpath}"`];
 }
 
-/** GitLab CI OIDC `id_tokens` block and token-minting preamble by `clusterKind`. */
-function gitlabAuthConfig(clusterKind: KubernetesClusterKind): {
+/**
+ * How a GitLab job logs in to the cluster: its `id_tokens` with the audience each cloud expects,
+ * traded for the cluster's token by `k8s ci-deploy --login`, or the ServiceAccount's token. The
+ * script takes the environment's own names (`OPSCREW_STAGING_K8S_TOKEN`) for the plain ones.
+ */
+function gitlabAuthConfig(plan: DeployPlan): {
   readonly idTokens?: Record<string, { readonly aud: string }>;
   readonly authScript: readonly string[];
+  readonly loginFlag: string;
 } {
-  if (clusterKind === "eks") {
-    return {
-      idTokens: { AWS_OIDC_TOKEN: { aud: "https://gitlab.com" } },
-      authScript: [
-        "printf '%s' \"$AWS_OIDC_TOKEN\" > /tmp/aws-oidc-token",
-        'export AWS_WEB_IDENTITY_TOKEN_FILE=/tmp/aws-oidc-token AWS_ROLE_ARN="$OPSCREW_AWS_DEPLOY_ROLE_ARN" AWS_DEFAULT_REGION="$OPSCREW_AWS_REGION"',
-        'OPSCREW_K8S_TOKEN="$(aws eks get-token --cluster-name "$OPSCREW_EKS_CLUSTER_NAME" --output json | node -e "const d = JSON.parse(require(\'fs\').readFileSync(0, \'utf8\')); process.stdout.write(d.status.token)")"',
-        "export OPSCREW_K8S_TOKEN",
-        "rm -f /tmp/aws-oidc-token",
-      ],
-    };
-  }
-  if (clusterKind === "gke") {
-    return {
-      idTokens: {
-        GCP_OIDC_TOKEN: { aud: "https://iam.googleapis.com/$OPSCREW_GCP_WIF_PROVIDER" },
-      },
-      authScript: [
-        "printf '%s' \"$GCP_OIDC_TOKEN\" > /tmp/gcp-oidc-token",
-        'gcloud iam workload-identity-pools create-cred-config "$OPSCREW_GCP_WIF_PROVIDER" --service-account="$OPSCREW_GCP_DEPLOY_SA" --credential-source-file=/tmp/gcp-oidc-token --output-file=/tmp/gcp-cred.json',
-        "export GOOGLE_APPLICATION_CREDENTIALS=/tmp/gcp-cred.json",
-        "OPSCREW_K8S_TOKEN=\"$(gke-gcloud-auth-plugin | node -e \"const d = JSON.parse(require('fs').readFileSync(0, 'utf8')); process.stdout.write(d.status.token)\")\"",
-        "export OPSCREW_K8S_TOKEN",
-        "rm -f /tmp/gcp-oidc-token /tmp/gcp-cred.json",
-      ],
-    };
-  }
-  if (clusterKind === "aks") {
-    return {
-      idTokens: { AZURE_OIDC_TOKEN: { aud: "api://AzureADTokenExchange" } },
-      authScript: [
-        'az login --service-principal -u "$OPSCREW_AZURE_CLIENT_ID" -t "$OPSCREW_AZURE_TENANT_ID" --federated-token "$AZURE_OIDC_TOKEN" > /dev/null',
-        `OPSCREW_K8S_TOKEN="$(kubelogin get-token --login azurecli --server-id ${AKS_AAD_SERVER_APP_ID} | node -e "const d = JSON.parse(require('fs').readFileSync(0, 'utf8')); process.stdout.write(d.status.token)")"`,
-        "export OPSCREW_K8S_TOKEN",
-      ],
-    };
-  }
+  const { clusterKind } = kubernetesTarget(plan);
+  const names = kubernetesDeploySecretsFor(plan);
+  const authScript = [
+    ...names.flatMap((name) => {
+      const stored = deploySecretName(plan, name);
+      return stored === name ? [] : [`export ${name}="\${${stored}:-}"`];
+    }),
+    `for name in ${names.join(" ")}; do if [ -z "$(printenv "$name")" ]; then echo "$name is empty: store the deploy secrets with opscrew provision, and check that this branch may read them." >&2; exit 1; fi; done`,
+  ];
+  if (!isOidcClusterKind(clusterKind)) return { authScript, loginFlag: "" };
+  const audience = {
+    eks: "$CI_SERVER_URL",
+    gke: `https://iam.googleapis.com/$${deploySecretName(plan, K8S_OIDC_VARS.gcpWifProvider)}`,
+    aks: "api://AzureADTokenExchange",
+  }[clusterKind];
   return {
-    authScript: [
-      'if [ -z "${OPSCREW_K8S_TOKEN:-}" ] || [ -z "${OPSCREW_K8S_SERVER:-}" ] || [ -z "${OPSCREW_K8S_CA_DATA:-}" ]; then echo "Missing namespace-scoped Kubernetes ServiceAccount credentials (OPSCREW_K8S_TOKEN, OPSCREW_K8S_SERVER, OPSCREW_K8S_CA_DATA)." >&2; exit 1; fi',
-    ],
+    idTokens: { [K8S_OIDC_TOKEN]: { aud: audience } },
+    authScript,
+    loginFlag: ` --login ${clusterKind}`,
   };
 }
 
@@ -627,7 +632,7 @@ export function renderKubernetesGitLabPipeline(
   const hasRelease = plan.app.releaseCommand !== undefined;
   const releaseManifest = `${dir}/release-job.yaml`;
   const workloads = workloadFlags(plan);
-  const auth = gitlabAuthConfig(target.clusterKind);
+  const auth = gitlabAuthConfig(plan);
 
   const deployRules = [
     GITLAB_CLOUD_SKIP,
@@ -687,7 +692,7 @@ export function renderKubernetesGitLabPipeline(
   const k8sAdapterCmd = (mode: "deploy" | "rollback", imageVar: string) => {
     const releaseFlag =
       mode === "deploy" && hasRelease ? ` --release-job ${shellQuote(releaseManifest)}` : "";
-    return `npx --yes ${cliSpec} k8s ci-deploy --namespace ${shellQuote(target.namespace)} --app ${shellQuote(app)} --env ${shellQuote(environmentName(plan))} --image "${imageVar}" --mode ${mode} --field-manager ${K8S_CI_FIELD_MANAGER} --force-image-only --workloads ${shellQuote(workloads)}${releaseFlag}`;
+    return `npx --yes ${cliSpec} k8s ci-deploy --namespace ${shellQuote(target.namespace)} --app ${shellQuote(app)} --env ${shellQuote(environmentName(plan))} --image "${imageVar}" --mode ${mode} --field-manager ${K8S_CI_FIELD_MANAGER} --force-image-only --workloads ${shellQuote(workloads)}${releaseFlag}${auth.loginFlag}`;
   };
 
   const k8sDeployJob: Record<string, unknown> = {
@@ -800,7 +805,7 @@ export function renderKubernetesGitLabPipeline(
   return {
     path: plan.cicd.workflowPath,
     kind: "workflow",
-    template: { id: "gitlab-kubernetes", revision: 1 },
+    template: templateOf("gitlab-kubernetes"),
     content: `# Generated by OpsCrew — do not put secrets in this file.\n${header}${stringify(pipeline, { lineWidth: 0, aliasDuplicateObjects: false })}`,
   };
 }

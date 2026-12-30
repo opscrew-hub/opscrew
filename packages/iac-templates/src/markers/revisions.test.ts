@@ -70,6 +70,25 @@ function hostingPlan(panel: "cpanel" | "sftp"): DeployPlan {
   });
 }
 
+/** A web app with a release step and a worker in the user's cluster. */
+function clusterPlan(clusterKind: "eks" | "gke" | "aks" | "k3s"): DeployPlan {
+  const base = serverPlan();
+  const { snapshots: _snapshots, ...deploy } = base.deploy;
+  return DeployPlanSchema.parse({
+    ...base,
+    deploy,
+    snapshots: undefined,
+    target: { provider: "kubernetes", mode: "kubernetes", namespace: "shop", clusterKind },
+    app: { ...base.app, releaseCommand: "npm run migrate" },
+    processes: {
+      workers: [{ name: "mail", command: "node dist/mail.js", source: "user" }],
+      cron: [],
+    },
+    services: [],
+    externalServices: ["postgres"],
+  });
+}
+
 const ctx = () => testContext({ cloudflare: testCloudflare() });
 const withCheck = (plan: DeployPlan): DeployPlan =>
   DeployPlanSchema.parse({ ...plan, observability: { check: { enabled: true } } });
@@ -195,6 +214,22 @@ const FIXTURES: readonly {
     files: () => renderWorkflowFiles(hostingPlan("sftp"), ctx()),
     templates: [[/./, "gha-sftp"]],
   },
+  ...(["k3s", "eks", "gke", "aks"] as const).flatMap((kind) => [
+    {
+      name: `kubernetes-${kind}`,
+      files: () => renderWorkflowFiles(clusterPlan(kind), testContext()),
+      templates: [[/./, "gha-kubernetes"]] as [RegExp, TemplateId][],
+    },
+    {
+      name: `gitlab-kubernetes-${kind}`,
+      files: () =>
+        renderWorkflowFiles(
+          onCi(clusterPlan(kind), { provider: "gitlab-ci", registry: "gitlab-registry" }),
+          testContext(),
+        ),
+      templates: [[/./, "gitlab-kubernetes"]] as [RegExp, TemplateId][],
+    },
+  ]),
   {
     name: "gitlab",
     files: () =>

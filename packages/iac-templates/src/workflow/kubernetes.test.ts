@@ -190,23 +190,51 @@ describe("Kubernetes CI/CD workflows (T11108)", () => {
       // Skips release Job on rollback.
       expect(deployStep?.run).toContain('if [[ "$MODE" != "rollback" ]]; then');
 
+      // Every login value comes from the environment's secrets, which one approval lists.
+      expect(file.content).not.toMatch(/vars\.OPSCREW_(K8S|AWS|EKS|GCP|AZURE)/);
+      for (const name of deploySecretNamesFor(plan)) {
+        expect(file.content).toContain(`secrets.${name}`);
+      }
+
       // Auth specifics per cluster kind.
       if (clusterKind === "eks") {
         expect(deploy?.permissions).toMatchObject({ "id-token": "write" });
         expect(file.content).toContain(KUBERNETES_WORKFLOW_ACTIONS.configureAwsCredentials);
         expect(file.content).toContain("aws eks get-token");
-        expect(deploySecretNamesFor(plan)).toEqual(["OPSCREW_BUILD_ENV", "OPSCREW_BUILD_SECRETS"]);
+        expect(deploySecretNamesFor(plan)).toEqual([
+          "OPSCREW_BUILD_ENV",
+          "OPSCREW_BUILD_SECRETS",
+          "OPSCREW_K8S_SERVER",
+          "OPSCREW_K8S_CA_DATA",
+          "OPSCREW_AWS_DEPLOY_ROLE_ARN",
+          "OPSCREW_AWS_REGION",
+          "OPSCREW_EKS_CLUSTER_NAME",
+        ]);
       } else if (clusterKind === "gke") {
         expect(deploy?.permissions).toMatchObject({ "id-token": "write" });
         expect(file.content).toContain(KUBERNETES_WORKFLOW_ACTIONS.googleAuth);
         expect(file.content).toContain("gke-gcloud-auth-plugin");
-        expect(deploySecretNamesFor(plan)).toEqual(["OPSCREW_BUILD_ENV", "OPSCREW_BUILD_SECRETS"]);
+        expect(deploySecretNamesFor(plan).slice(2)).toEqual([
+          "OPSCREW_K8S_SERVER",
+          "OPSCREW_K8S_CA_DATA",
+          "OPSCREW_GCP_WIF_PROVIDER",
+          "OPSCREW_GCP_DEPLOY_SA",
+        ]);
       } else if (clusterKind === "aks") {
         expect(deploy?.permissions).toMatchObject({ "id-token": "write" });
         expect(file.content).toContain(KUBERNETES_WORKFLOW_ACTIONS.azureLogin);
-        expect(file.content).toContain("kubelogin");
-        expect(file.content).toContain(AKS_AAD_SERVER_APP_ID);
-        expect(deploySecretNamesFor(plan)).toEqual(["OPSCREW_BUILD_ENV", "OPSCREW_BUILD_SECRETS"]);
+        // GitHub's machines have az, and no kubelogin.
+        expect(file.content).toContain(
+          `az account get-access-token --resource ${AKS_AAD_SERVER_APP_ID}`,
+        );
+        expect(file.content).not.toContain("kubelogin");
+        expect(deploySecretNamesFor(plan).slice(2)).toEqual([
+          "OPSCREW_K8S_SERVER",
+          "OPSCREW_K8S_CA_DATA",
+          "OPSCREW_AZURE_CLIENT_ID",
+          "OPSCREW_AZURE_TENANT_ID",
+          "OPSCREW_AZURE_SUBSCRIPTION_ID",
+        ]);
       } else {
         // DOKS / k3s: namespace-scoped SA token auth, no id-token: write needed.
         expect(deploy?.permissions).not.toHaveProperty("id-token");
@@ -267,24 +295,44 @@ describe("Kubernetes CI/CD workflows (T11108)", () => {
       expect(rollbackScript).toContain("--mode rollback");
       expect(rollbackScript).not.toContain("--release-job");
 
-      if (clusterKind === "eks") {
-        expect(deploy?.id_tokens).toHaveProperty("AWS_OIDC_TOKEN");
-        expect(deployScript).toContain("aws eks get-token");
-      } else if (clusterKind === "gke") {
-        expect(deploy?.id_tokens).toHaveProperty("GCP_OIDC_TOKEN");
-        expect(deployScript).toContain("gke-gcloud-auth-plugin");
-      } else if (clusterKind === "aks") {
-        expect(deploy?.id_tokens).toHaveProperty("AZURE_OIDC_TOKEN");
-        expect(deployScript).toContain("kubelogin");
-        expect(deployScript).toContain(AKS_AAD_SERVER_APP_ID);
-      } else {
+      // The adapter trades the job's token itself: node's image has no cloud CLI.
+      expect(deployScript).not.toMatch(/\b(aws|gcloud|az|kubelogin|gke-gcloud-auth-plugin) /);
+      const audience = {
+        eks: "$CI_SERVER_URL",
+        gke: "https://iam.googleapis.com/$OPSCREW_GCP_WIF_PROVIDER",
+        aks: "api://AzureADTokenExchange",
+      }[clusterKind as string];
+      if (audience === undefined) {
         expect(deploy?.id_tokens).toBeUndefined();
-        expect(deployScript).toContain("OPSCREW_K8S_TOKEN");
-        expect(deployScript).toContain("OPSCREW_K8S_SERVER");
-        expect(deployScript).toContain("OPSCREW_K8S_CA_DATA");
+        expect(deployScript).not.toContain("--login");
+      } else {
+        expect(deploy?.id_tokens).toEqual({ OPSCREW_OIDC_TOKEN: { aud: audience } });
+        expect(deployScript).toContain(` --login ${clusterKind}`);
+        expect(rollbackScript).toContain(` --login ${clusterKind}`);
       }
+      for (const name of deploySecretNamesFor(plan).slice(2)) expect(deployScript).toContain(name);
     },
   );
+
+  it("reads another environment's own GitLab variables under the adapter's names", () => {
+    const base = k8sGitLabPlan("gke");
+    const plan: DeployPlan = {
+      ...base,
+      environment: { name: "staging" },
+      cicd: { ...base.cicd, workflowPath: ".gitlab/opscrew-deploy-staging.yml" },
+    };
+    const pipeline = parse(renderGitLabPipeline(plan, testContext()).content) as Record<
+      string,
+      { script: string[]; id_tokens: unknown }
+    >;
+    const deploy = pipeline["deploy-staging"];
+    expect(deploy?.script).toContain('export OPSCREW_K8S_SERVER="${OPSCREW_STAGING_K8S_SERVER:-}"');
+    expect(deploy?.id_tokens).toEqual({
+      OPSCREW_OIDC_TOKEN: {
+        aud: "https://iam.googleapis.com/$OPSCREW_STAGING_GCP_WIF_PROVIDER",
+      },
+    });
+  });
 
   it("preserves probes, resources, securityContext, envFrom, HPA omitted replicas, and opscrew.dev/secret-hash across a CI image update", () => {
     const secretHash = "c".repeat(64);

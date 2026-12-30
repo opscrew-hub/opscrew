@@ -329,6 +329,7 @@ export {
   K8S_CLI_PACKAGE_SPEC,
   K8S_CLI_VERSION,
   K8S_DEPLOY_SECRETS,
+  K8S_OIDC_TOKEN,
   K8S_OIDC_VARS,
   opscrewCliPackageSpec,
   renderKubernetesGitLabPipeline,

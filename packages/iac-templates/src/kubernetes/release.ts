@@ -2,12 +2,14 @@ import type { DeployPlan } from "@opscrew/plan-schema";
 import { releaseLimitMinutes } from "../release-task/limit";
 import { hasReleaseDbEnv } from "../workflow/shared";
 import {
-  assertPinnedImageDigest,
   commonLabels,
+  containerEnv,
   containerResources,
   containerSecurityContext,
+  containerStart,
   DEFAULT_K8S_MEMORY_MB,
   imagePullSecretsBlock,
+  imageUser,
   type K8sObject,
   k8sAppSecretName,
   k8sReleaseDbSecretName,
@@ -17,6 +19,7 @@ import {
   sanitizeK8sName,
   selectorLabels,
   type WorkloadRenderOptions,
+  workloadImage,
 } from "./workloads";
 
 /** Options for rendering the `batch/v1` release `Job`. */
@@ -59,7 +62,7 @@ export function renderReleaseJob(
   const command = plan.app.releaseCommand;
   if (command === undefined) return undefined;
 
-  const image = assertPinnedImageDigest(opts.image);
+  const image = workloadImage(opts);
   const labels = commonLabels(plan, "release");
   const matchLabels = selectorLabels(plan, "release");
   const separateDb = opts.separateReleaseDbLogin === true || hasReleaseDbEnv(plan);
@@ -85,13 +88,14 @@ export function renderReleaseJob(
         metadata: { labels: { ...labels, ...matchLabels } },
         spec: {
           restartPolicy: "Never",
-          securityContext: podSecurityContext(),
+          securityContext: podSecurityContext(imageUser(plan, opts)),
           ...imagePullSecretsBlock(opts.imagePullSecrets),
           containers: [
             {
               name: "release",
               image,
-              command: ["/bin/sh", "-c", command],
+              ...containerStart(plan, command),
+              ...containerEnv(plan),
               envFrom,
               resources: containerResources(plan.app.memoryMb ?? DEFAULT_K8S_MEMORY_MB),
               securityContext: containerSecurityContext(),
