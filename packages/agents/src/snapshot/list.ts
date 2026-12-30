@@ -28,7 +28,7 @@ import {
   offsiteNoun,
   type RestoreServices,
 } from "./restore-offsite";
-import { type SnapshotRun, snapshotRun, snapshotTarget } from "./run";
+import { requireNotOwnSwarm, type SnapshotRun, snapshotRun, snapshotTarget } from "./run";
 import { type About, type Listing, offsiteLines, readListing, SERVER_SNAPSHOTS } from "./store";
 import type { SnapshotCommandOptions, SnapshotEntry, SnapshotService } from "./types";
 
@@ -233,14 +233,15 @@ async function readableBucket(
  * With `forgetUnneeded` (the CLI's), once every snapshot was read (each record, the bucket's with the
  * off-server copy on, and each provider's whole-server snapshots), the earlier generations of
  * values none of them needs are forgotten ({@link forgetUnneededGenerations}).
- * @throws OpsCrewError `PHASE_PRECONDITION` for a site, and when a machine is not reachable or
- * its listing fails.
+ * @throws OpsCrewError `PHASE_PRECONDITION` for a site and the user's own Docker Swarm, and when a
+ * machine is not reachable or its listing fails.
  */
 export async function listSnapshots(
   deps: PhaseDeps,
   options: ListSnapshotsOptions = {},
 ): Promise<SnapshotEntry[]> {
   const run = await snapshotRun(deps, options.services);
+  requireNotOwnSwarm(run, "list");
   hideIdentity(run, options.identity);
   if (snapshotsAtCloud(run)) return listCloudSnapshots(run, options.services);
   const listings = await dataListings(run);
