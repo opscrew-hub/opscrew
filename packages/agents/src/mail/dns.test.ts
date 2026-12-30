@@ -253,7 +253,7 @@ describe("opscrew mail dns's run", () => {
   });
 
   it("refuses during a move of the zone or of the app", async () => {
-    const plan = {
+    const zoneMove = {
       ...serverPlan(),
       cloudflareMove: {
         zone: "example.com",
@@ -264,13 +264,26 @@ describe("opscrew mail dns's run", () => {
         step: "started",
       },
     } as DeployPlan;
-    const { zone, run, requests } = await set({ dkim: DKIM }, { plan });
-    await expect(run()).rejects.toMatchObject({
-      code: "PHASE_PRECONDITION",
-      message: expect.stringContaining("to another Cloudflare account is in progress"),
+    const appMove = DeployPlanSchema.parse({
+      ...serverPlan(),
+      retarget: {
+        from: { target: serverPlan().target },
+        step: "renamed",
+        startedAt: "2026-11-20T10:00:00.000Z",
+      },
     });
-    expect(requests).toEqual([]);
-    expect(zone.writes).toEqual([]);
+    for (const [plan, message] of [
+      [zoneMove, /to another Cloudflare account is in progress/],
+      [appMove, /^A move to .+ is in progress\./],
+    ] as const) {
+      const { zone, run, requests } = await set({ dkim: DKIM }, { plan });
+      await expect(run()).rejects.toMatchObject({
+        code: "PHASE_PRECONDITION",
+        message: expect.stringMatching(message),
+      });
+      expect(requests).toEqual([]);
+      expect(zone.writes).toEqual([]);
+    }
   });
 
   it("refuses a zone that moved away, and says when a record in one counts only later", async () => {
