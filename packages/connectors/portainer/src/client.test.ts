@@ -939,6 +939,27 @@ describe("Swarm service log reads (#619)", () => {
     swarmId: swarmEnv.swarmId,
   });
 
+  it("lists the environment's own stacks, a Swarm's too", async () => {
+    const { swarmId: _none, ...stack } = swarmStack(1);
+    const compose = { ...stack, Id: 8, Name: "blog", Type: 2 as const };
+    const elsewhere = { ...swarmStack(1), Id: 9, Name: "far", EndpointId: 4 };
+    const { client, fake, token } = setup({
+      environments: [swarmEnv, { ...swarmEnv, Id: 4, Name: "other" }],
+      stacks: [swarmStack(1), compose, elsewhere],
+    });
+    expect((await client.listStacks(3)).map(({ name }) => name)).toEqual(["opscrew-shop", "blog"]);
+    expect((await client.listStacks(4)).map(({ name }) => name)).toEqual(["far"]);
+    // Portainer answers a filter on the environment without its Swarm stacks.
+    const filters = encodeURIComponent(JSON.stringify({ EndpointID: 3 }));
+    const { body } = await fake.request({
+      method: "GET",
+      path: `/api/stacks?filters=${filters}`,
+      headers: { "X-API-Key": token },
+      timeoutMs: 1_000,
+    });
+    expect((JSON.parse(body) as { Name: string }[]).map(({ Name }) => Name)).toEqual(["blog"]);
+  });
+
   it("reads a Swarm service's log lines with the fixed query, since in nanoseconds", async () => {
     const { client, fake } = setup({
       environments: [swarmEnv],
