@@ -1,14 +1,30 @@
 import { existsSync } from "node:fs";
-import { rm, writeFile } from "node:fs/promises";
-import { join } from "node:path";
+import { mkdir, rm, writeFile } from "node:fs/promises";
+import { dirname, join } from "node:path";
 import { SWARM_PREVIEW_HELPER_PATH } from "@opscrew/connector-ssh-host";
-import type { ApprovalRequest, CommandResult, IacEngine, RemoteExec } from "@opscrew/contracts";
-import { sha256Hex } from "@opscrew/core";
+import type {
+  ApprovalRequest,
+  CommandResult,
+  IacEngine,
+  IacInitOptions,
+  RemoteExec,
+} from "@opscrew/contracts";
+import { sha256Hex, tfstateFile } from "@opscrew/core";
 import { fakeSecret } from "@opscrew/core/testing";
-import { type DeployPlan, DeployPlanSchema, writeArtifact } from "@opscrew/plan-schema";
+import {
+  type DeployPlan,
+  DeployPlanSchema,
+  readArtifact,
+  writeArtifact,
+} from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
+import { plansOnly } from "../destroy/__fixtures__/plan-only";
+import { runDestroy } from "../destroy/run";
+import type { DestroyOptions, DestroyPreview } from "../destroy/types";
+import { runDrift } from "../drift/run";
 import { environmentPaths } from "../environments/paths";
-import { readOwnSwarmPin } from "../own/swarm";
+import { readOwnSwarmPin, removeOwnSwarmPin } from "../own/swarm";
+import { previewDeploymentFiles } from "../provision/render";
 import type { ProvisionOptions } from "../provision/types";
 import { recordOwnServer, updateServerAddresses } from "../shared";
 import { fakeCloudflare, ownPlan, portainerPlan, previewTestPlan } from "../testing";
@@ -174,6 +190,78 @@ function installedBy(calls: readonly { input?: string }[]) {
     edgeStackSha256: digest(5),
     edgeCaddyfileSha256: digest(6),
   };
+}
+
+/**
+ * An engine whose root is the previews' wildcard record. It keeps its state where `init` is told,
+ * else beside the code, and needs the manager's address for every plan, as the real one does.
+ */
+function wildcardEngine() {
+  const planHash = sha256Hex("preview-wildcard-dns");
+  let there = false;
+  let state = "";
+  const dns = {
+    /** The environment each `init` got. */
+    envs: [] as Record<string, string | undefined>[],
+    applied: 0,
+    fails: false,
+    engine: undefined as unknown as IacEngine,
+  };
+  const change = (action: "create" | "delete") => ({
+    address: "module.records.cloudflare_dns_record.wildcard[0]",
+    type: "cloudflare_dns_record",
+    name: "wildcard",
+    provider: "cloudflare",
+    action,
+  });
+  dns.engine = {
+    info: { name: "tofu" as const, version: "1.8.0", binary: "tofu" },
+    async init(dir: string, options?: IacInitOptions) {
+      dns.envs.push({ ...options?.env });
+      state = options?.backendConfig?.path ?? join(dir, "terraform.tfstate");
+    },
+    async validate() {
+      return { valid: true, diagnostics: [] };
+    },
+    async plan(
+      dir: string,
+      planFile: string,
+      options?: IacInitOptions & { destroy?: boolean; refreshOnly?: boolean },
+    ) {
+      if (!options?.env?.TF_VAR_server_ipv4) throw new Error("No value for server_ipv4");
+      const destroy = options.destroy === true;
+      const changes =
+        options.refreshOnly === true || there !== destroy
+          ? []
+          : [change(destroy ? "delete" : "create")];
+      return {
+        engine: { name: "tofu" as const, version: "1.8.0", binary: "tofu" },
+        dir,
+        planFile,
+        planHash,
+        createdAt: "2026-12-29T00:00:00.000Z",
+        changes,
+        counts: { create: 0, update: 0, delete: 0, replace: 0, noop: 0 },
+        hasDestroy: destroy,
+        planJson: {},
+      };
+    },
+    async apply() {
+      if (dns.fails) return { ok: false, outputs: {}, log: "Error: the zone is locked" };
+      dns.applied += 1;
+      there = !there;
+      await mkdir(dirname(state), { recursive: true });
+      await writeFile(state, JSON.stringify({ version: 4 }));
+      return { ok: true, outputs: {}, log: "" };
+    },
+    async output() {
+      return {};
+    },
+    async stateResources() {
+      return there ? [change("create").address] : [];
+    },
+  } as unknown as IacEngine;
+  return dns;
 }
 
 /** {@link ownSwarmPreviewProject} with the previews' own value and the manager's recorded login. */
@@ -465,62 +553,19 @@ describe("Own Swarm pull-request previews (Feature 113, T11312, FR-11314)", () =
       deployment: { ipv4: HOST, ipv6: "2001:db8::88" },
     }));
 
-    const cfPlanHash = sha256Hex("preview-wildcard-dns");
-    const engineCalls: string[] = [];
-    const seenEnvs: Record<string, string | undefined>[] = [];
-    let cfPending = true;
-    const fakeEngine = {
-      info: { name: "tofu" as const, version: "1.8.0", binary: "tofu" },
-      async init(_d: string, opts?: { env?: Record<string, string | undefined> }) {
-        if (opts?.env !== undefined) seenEnvs.push({ ...opts.env });
-      },
-      async validate() {
-        return { valid: true, diagnostics: [] };
-      },
-      async plan(_d: string, planFile: string) {
-        engineCalls.push("plan");
-        const changes = cfPending
-          ? [
-              {
-                address: "module.records.cloudflare_dns_record.wildcard[0]",
-                type: "cloudflare_dns_record",
-                name: "wildcard",
-                provider: "cloudflare",
-                action: "create" as const,
-              },
-            ]
-          : [];
-        return {
-          engine: { name: "tofu" as const, version: "1.8.0", binary: "tofu" },
-          dir: _d,
-          planFile,
-          planHash: cfPlanHash,
-          createdAt: "2026-12-29T00:00:00.000Z",
-          changes,
-          counts: { create: changes.length, update: 0, delete: 0, replace: 0, noop: 0 },
-          hasDestroy: false,
-          planJson: {},
-        };
-      },
-      async apply(_d: string, _pf: string, approval: { approvedPlanHash: string }) {
-        engineCalls.push(`apply:${approval.approvedPlanHash}`);
-        cfPending = false;
-        return { ok: true, outputs: {}, log: "" };
-      },
-      async output() {
-        return {};
-      },
-    } as unknown as IacEngine;
-
+    const dns = wildcardEngine();
     const provision = (remote: ReturnType<typeof makeFakeSwarmRemote>) =>
       provisionWith(remote, {
         secrets: false,
-        services: { cloudflare: fakeCloudflare(), engine: async () => fakeEngine },
+        services: { cloudflare: fakeCloudflare(), engine: async () => dns.engine },
       });
     const firstRemote = makeFakeSwarmRemote({ privilege: "sudo" });
     const first = await provision(firstRemote);
     expect(first.applied).toBe(true);
-    expect(engineCalls).toContain(`apply:${cfPlanHash}`);
+    expect(dns.applied).toBe(1);
+    // Its state is this computer's, where destroy and drift look, and never beside the code.
+    expect(existsSync(tfstateFile(deps.paths))).toBe(true);
+    expect(existsSync(join(root, "opscrew", "infra", "preview", "terraform.tfstate"))).toBe(false);
     // The record's code is in the pull request too.
     const proposed = await git(bare, "diff", "--name-only", "main...opscrew/deploy-setup");
     expect(proposed).toContain("opscrew/infra/preview/main.tf");
@@ -532,8 +577,8 @@ describe("Own Swarm pull-request previews (Feature 113, T11312, FR-11314)", () =
     const installed = installedBy(firstRemote.calls);
 
     // L5: Cloudflare engine received resolved IPv4 and IPv6 via setAddressVariables.
-    expect(seenEnvs[0]?.TF_VAR_server_ipv4).toBe(HOST);
-    expect(seenEnvs[0]?.TF_VAR_server_ipv6).toBe("2001:db8::88");
+    expect(dns.envs[0]?.TF_VAR_server_ipv4).toBe(HOST);
+    expect(dns.envs[0]?.TF_VAR_server_ipv6).toBe("2001:db8::88");
 
     // L1: second provision with matching installed digests & repo files settles to in-place with ZERO approval prompts!
     await mergeSetup({ git, root });
@@ -568,6 +613,144 @@ describe("Own Swarm pull-request previews (Feature 113, T11312, FR-11314)", () =
     });
     await expect(provision(makeFakeSwarmRemote({ privilege: "sudo" }))).rejects.toThrow(
       /is not an IPv4 address/,
+    );
+  }, 180_000);
+
+  it("destroy asks for the previews and their record before the first change, and --plan-only changes neither", async () => {
+    let refused = "nothing";
+    const { deps, git, root, provision, requests } = await swarmProject({
+      answer: ({ title }) => !title.includes(refused),
+    });
+    const dns = wildcardEngine();
+    const services = { cloudflare: fakeCloudflare(), engine: async () => dns.engine };
+    await provision(makeFakeSwarmRemote(), { secrets: false, services });
+    await mergeSetup({ git, root });
+    const remote = makeFakeSwarmRemote({ stacks: ["opscrew-shop-preview-pr-42"] });
+    const destroy = (options: DestroyOptions = {}) =>
+      runDestroy(deps, { services: { ...services, own: remote.own }, ...options });
+    const removals = () => remote.calls.filter(({ cmd }) => cmd.includes("docker stack rm")).length;
+    const destroyedAt = async () =>
+      (await readArtifact("plan", deps.paths.files.plan)).deployment.destroyedAt;
+
+    requests.length = 0;
+    const previews: DestroyPreview[] = [];
+    const confirm = async (preview: DestroyPreview) => {
+      previews.push(preview);
+      return true;
+    };
+    await plansOnly(root, () => destroy({ planOnly: true, confirm }));
+    expect(requests.map(({ kind }) => kind)).toEqual(["host-apply", "iac-apply"]);
+    expect(previews[0]).toMatchObject({
+      hostSteps: [expect.stringContaining("PR previews")],
+      resources: [{ type: "cloudflare_dns_record" }],
+    });
+
+    refused = "wildcard DNS";
+    await expect(destroy()).rejects.toThrow("Nothing was changed");
+    expect([removals(), dns.applied]).toEqual([0, 1]);
+
+    // A removal that fails at Cloudflare isn't recorded as done, and the next run finishes it.
+    refused = "nothing";
+    dns.fails = true;
+    await expect(destroy()).rejects.toMatchObject({
+      code: "ENGINE_FAILED",
+      message: expect.stringContaining("the zone is locked"),
+    });
+    expect(await destroyedAt()).toBeUndefined();
+    dns.fails = false;
+    const { destroyed } = await destroy();
+    expect(destroyed.map(({ type }) => type)).toContain("cloudflare_dns_record");
+    expect(dns.applied).toBe(2);
+    expect(await destroyedAt()).toBeDefined();
+    // The state is still there and holds nothing: there is no record left to plan for.
+    requests.length = 0;
+    await plansOnly(root, () => destroy({ planOnly: true, confirm }));
+    expect(requests.map(({ kind }) => kind)).toEqual(["host-apply"]);
+  }, 180_000);
+
+  it("destroy --plan-only without a record of its own changes nothing", async () => {
+    const { deps, root, provision, requests } = await swarmProject();
+    await provision(makeFakeSwarmRemote(), { secrets: false });
+    requests.length = 0;
+    const remote = makeFakeSwarmRemote({ stacks: ["opscrew-shop-preview-pr-42"] });
+    await plansOnly(root, () =>
+      runDestroy(deps, {
+        services: { own: remote.own },
+        planOnly: true,
+        confirm: async () => true,
+      }),
+    );
+    expect(requests.map(({ kind }) => kind)).toEqual(["host-apply"]);
+    expect(remote.calls.some(({ cmd }) => cmd.includes("docker stack rm"))).toBe(false);
+  }, 120_000);
+
+  it("render writes the Swarm's recipe and workflow, and drift compares what is installed", async () => {
+    const { deps, git, root, github, provision } = await swarmProject();
+    const dns = wildcardEngine();
+    const services = {
+      cloudflare: fakeCloudflare(),
+      engine: async () => dns.engine,
+      github,
+    };
+    const RECIPE = "opscrew/environments/preview/previews";
+    const WORKFLOW = ".github/workflows/opscrew-preview.yml";
+    // The recipe names the Swarm, which is known only once provision has read it.
+    const early = await previewDeploymentFiles(deps, { services });
+    expect(early.created).toContain(WORKFLOW);
+    expect(early.created.filter((file) => file.startsWith(RECIPE))).toEqual([]);
+    expect(deps.reporter.text()).toContain(`The previews' recipe (${RECIPE}/) is left out`);
+
+    const first = makeFakeSwarmRemote();
+    await provision(first, { secrets: false, services });
+    await mergeSetup({ git, root });
+    const rendered = await previewDeploymentFiles(deps, { services });
+    expect(rendered).toMatchObject({ changed: [], created: [] });
+    const paths = rendered.files.map(({ path }) => path);
+    expect(paths).toEqual(expect.arrayContaining([WORKFLOW, `${RECIPE}/recipe.sha256`]));
+    // Never the recipe of a preview server, whose previews are Compose projects behind Caddy.
+    expect(paths.some((path) => path.includes("bin/opscrew-preview"))).toBe(false);
+
+    const installed = installedBy(first.calls);
+    const drift = (options: Parameters<typeof makeFakeSwarmRemote>[0]) =>
+      runDrift(deps, { services: { ...services, own: makeFakeSwarmRemote(options).own } });
+    const clean = await drift({ installed });
+    expect(clean.host?.differences).toEqual([]);
+    expect(clean).toMatchObject({
+      drift: [],
+      pending: [],
+      files: { changed: [], created: [] },
+      provider: "own",
+    });
+
+    const changed = await drift({
+      installed: {
+        ...installed,
+        helperSha256: sha256Hex("edited"),
+        valuesSha256: sha256Hex("old"),
+      },
+      stacks: ["opscrew-billing"],
+    });
+    const details = changed.host?.differences.map(({ detail }) => detail).join("\n") ?? "";
+    expect(details).toContain(
+      "(/usr/local/libexec/opscrew-swarm-preview) is another than the plan",
+    );
+    expect(details).toContain("(values.env) are others than this computer has");
+    expect(details).toContain("`opscrew provision --env preview` puts it back");
+    expect(details).toContain('"opscrew-billing"');
+    expect(details).not.toContain("Nothing was changed.");
+    expect(changed.clean).toBe(false);
+
+    const gone = await drift({});
+    const missing = gone.host?.differences.map(({ detail }) => detail).join("\n") ?? "";
+    expect(missing).toContain("is missing on the Swarm's manager");
+    expect(missing).toContain(
+      "On the Swarm the stack opscrew-shop-preview-preview-edge, which serves the previews, isn't there",
+    );
+
+    await removeOwnSwarmPin(deps.paths);
+    const elsewhere = await drift({ installed });
+    expect(elsewhere.notes.join("\n")).toContain(
+      "(.opscrew/own-swarm.json) is not on this computer",
     );
   }, 180_000);
 
@@ -623,5 +806,15 @@ describe("Own Swarm pull-request previews (Feature 113, T11312, FR-11314)", () =
       `${SWARM_PREVIEW_HELPER_PATH} shop-preview logs 42`,
       `${SWARM_PREVIEW_HELPER_PATH} shop-preview down 42`,
     ]);
+
+    // Docker's own failure isn't the recipe's: setting it up again would change nothing.
+    const answer = { exitCode: 4, stdout: "opscrew-swarm-preview: failed docker\n", stderr: "" };
+    const unanswered = destroyPreview(deps, plan, "42", {
+      services: { remote: () => ({ host: HOST, run: async () => answer }) },
+    });
+    await expect(unanswered).rejects.toMatchObject({
+      message: expect.stringContaining("Docker on the Swarm didn't answer"),
+      hint: expect.stringMatching(/^(?!.*opscrew provision).*docker node ls/),
+    });
   });
 });

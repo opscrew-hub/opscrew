@@ -52,10 +52,17 @@ import { commandFlags } from "../environments/choice";
 import { readEnvironmentRequirements } from "../environments/requirements";
 import { requireNoUnmigratedRuntimeSwitch } from "../game-migrate/guard";
 import { previewLocalStack } from "../localhost/stack";
+import { readOwnSwarmPin } from "../own/swarm";
 import { gateFiles, recordedGate, renderRecordedGate } from "../previews/gate-files";
 import { requireGatePlan } from "../previews/gate-stack";
 import { previewServer } from "../previews/host";
 import { previewEnvironment } from "../previews/setup";
+import {
+  ownSwarmPreviewInfra,
+  ownSwarmPreviewWorkflow,
+  renderOwnSwarmPreviews,
+  setsPreviewRecord,
+} from "../previews/swarm-setup";
 import { planFile } from "../runners/words";
 import {
   diffRenderedFiles,
@@ -72,7 +79,7 @@ import {
 } from "../shared";
 import { requireGitPlatformRemote, requirePlanRemote } from "../shared/git-platform";
 import { githubClientFromToken } from "../shared/github";
-import { readOwnServerRecord } from "../shared/own-server";
+import { readOwnServerRecord, requireOwnServerRecord } from "../shared/own-server";
 import { siteForProbeRule } from "../shared/wordpress-site";
 import { letsIn } from "../shares/web-ports";
 import { type AgentSource, previewServerAgent } from "./agent";
@@ -685,6 +692,9 @@ export async function previewDeploymentFiles(
     );
   }
   if (hasPreviewGate(plan)) return previewGateFiles(deps, plan, options);
+  if (isOwnSwarmPlan(plan) && plan.environment?.previews !== undefined) {
+    return previewOwnSwarmFiles(deps, plan, options);
+  }
   const preview = await deploymentPreviewContext(deps, plan, options);
   plan = preview.plan;
   const { cloudflare, values, serverAgent, context } = preview;
@@ -726,6 +736,48 @@ async function comparedFiles(
     ...(edited.length > 0 ? { edited } : {}),
     unchanged: diff.unchanged.map((f) => f.path),
   };
+}
+
+/**
+ * {@link previewDeploymentFiles} of previews on the user's own Docker Swarm, whose recipe names the
+ * Swarm and its data node: both as this computer recorded them.
+ */
+async function previewOwnSwarmFiles(
+  deps: PhaseDeps,
+  plan: DeployPlan,
+  options: { services?: ProvisionServices; foreignRecords?: "stop" | "report" },
+): Promise<DeploymentPreview> {
+  const github = await githubCoordinates(await requireGitRepo(deps), deps.env);
+  const services = options.services ?? {};
+  const flags = await commandFlags(deps.paths.root, deps.paths.environment, deps.paths.app);
+  const cloudflare = setsPreviewRecord(deps, plan, services)
+    ? await setupCloudflare(deps, plan, services, {
+        foreignRecords: options.foreignRecords ?? "stop",
+      })
+    : undefined;
+  if (cloudflare === undefined && plan.dns.provider === "cloudflare") {
+    deps.reporter.info(
+      `The code of the previews' wildcard record (${plan.infra.dir}/) is left out: OpsCrew writes it only with CLOUDFLARE_API_TOKEN set.`,
+    );
+  }
+  const place = { github, login: await requireOwnServerRecord(deps.paths) };
+  const pin = await readOwnSwarmPin(deps.paths);
+  if (pin === undefined) {
+    deps.reporter.info(
+      `The previews' recipe (${previewRecipeDir(plan)}/) is left out: it names your Docker Swarm, which \`opscrew provision${flags}\` reads first.`,
+    );
+  }
+  const files = [
+    ...(cloudflare === undefined ? [] : ownSwarmPreviewInfra(deps, plan, cloudflare)),
+    ...(pin === undefined
+      ? [ownSwarmPreviewWorkflow(deps, plan, place)]
+      : renderOwnSwarmPreviews(deps, plan, {
+          ...place,
+          pin,
+          env: await previewEnvironment(deps, plan),
+        }).files),
+  ];
+  return comparedFiles(deps, plan, files, cloudflare);
 }
 
 /** {@link previewDeploymentFiles} of the previews a gate in the user's Portainer starts. */
