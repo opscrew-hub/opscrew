@@ -73,7 +73,8 @@ const digestOf = (image: string) => image.slice(image.indexOf("@") + 1);
 /** Makes the login `ops` on the manager, which isn't root and may use its Docker, signed in to it. */
 const MAKE_OPS = [
   "set -e",
-  "addgroup -S docker",
+  // Docker's image has the group already.
+  "grep -q '^docker:' /etc/group || addgroup -S docker",
   "chgrp docker /var/run/docker.sock",
   "adduser -D ops",
   "addgroup ops docker",

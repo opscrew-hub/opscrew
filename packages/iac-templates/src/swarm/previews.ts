@@ -577,6 +577,11 @@ function renderSwarmPreviewStackTemplate(
   return { stacks, configs, siteCaddy, memoryMb };
 }
 
+/** A service's settings that a preview's stack file gives, the same in its spec and in its tasks'. */
+const TASK_SETTINGS = ["Image", "Env", "Configs", "Secrets", "Command", "Args"]
+  .map((name) => `{{json .${name}}}`)
+  .join("");
+
 /**
  * Renders the POSIX shell forced-command helper installed at
  * `/usr/local/libexec/opscrew-swarm-preview`.
@@ -1031,9 +1036,10 @@ services_in() {
 
 # How the service $1 of the preview stands, by the tasks that have its present settings: "ok" (it
 # runs and passes its health check, or it runs once and ended well), "failed", "crash" (it ended
-# three times) or "wait". Docker's answers hold the services' variables: they are only compared.
+# three times) or "wait". Docker's answers hold the services' variables: they are only compared, and
+# only the settings the file gives, as Docker shows a service with defaults its tasks don't have.
 service_state() {
-  _about="$(docker service inspect --format '{{with .UpdateStatus}}{{.State}}{{end}}|{{with .Spec.TaskTemplate.RestartPolicy}}{{.Condition}}{{end}}|{{with .Spec.Mode.Replicated}}{{.Replicas}}{{end}}|{{json .Spec.TaskTemplate.ContainerSpec}}' "\${STACK_NAME}_$1" 2>/dev/null)" || {
+  _about="$(docker service inspect --format '{{with .UpdateStatus}}{{.State}}{{end}}|{{with .Spec.TaskTemplate.RestartPolicy}}{{.Condition}}{{end}}|{{with .Spec.Mode.Replicated}}{{.Replicas}}{{end}}|{{with .Spec.TaskTemplate.ContainerSpec}}${TASK_SETTINGS}{{end}}' "\${STACK_NAME}_$1" 2>/dev/null)" || {
     echo wait
     return 0
   }
@@ -1043,6 +1049,8 @@ service_state() {
   _about="\${_about#*|}"
   _copies="\${_about%%|*}"
   _spec="\${_about#*|}"
+  # Swarm calls the update of a service that runs once "paused", as its task ends.
+  if [ "$_restart" = none ]; then _update=""; fi
   case "$_update" in
     updating | rollback_started)
       echo wait
@@ -1059,7 +1067,7 @@ service_state() {
     return 0
   fi
   # shellcheck disable=SC2086
-  _seen="$(docker inspect --type task --format '{{.DesiredState}}|{{.Status.State}}|{{json .Spec.ContainerSpec}}' $_tasks 2>/dev/null | while IFS='|' read -r _wanted _state _its; do
+  _seen="$(docker inspect --type task --format '{{.DesiredState}}|{{.Status.State}}|{{with .Spec.ContainerSpec}}${TASK_SETTINGS}{{end}}' $_tasks 2>/dev/null | while IFS='|' read -r _wanted _state _its; do
     if [ "$_its" != "$_spec" ]; then continue; fi
     if [ "$_restart" = none ]; then
       case "$_state" in

@@ -248,7 +248,13 @@ describe("the preview gate's plan", () => {
     const hashes = [
       plan,
       planPreviewGate(facts, desired(values, { others: ["portainer"], compose: `${COMPOSE}\n` })),
-      planPreviewGate(facts, desired(values, { others: ["portainer"], configs: [FRONT] })),
+      planPreviewGate(
+        facts,
+        desired(values, {
+          others: ["portainer"],
+          configs: [{ name: FRONT.name, sha256: FRONT.sha256 }],
+        }),
+      ),
       planPreviewGate(facts, desired(env("other"), { others: ["portainer"] })),
       planPreviewGate(facts, desired(values)),
       planPreviewGate({ ...facts, swarmId: "another" }, desired(values, { others: ["portainer"] })),

@@ -197,6 +197,11 @@ case "$1 $2" in
     _services="$(awk '/^services:/ { on = 1; next } /^[^ ]/ { on = 0 } on && /^  [a-z]/ { sub(/^  /, ""); sub(/:.*/, ""); print }' "$4")"
     echo "\${4##*/} $(echo $_services)$(case " $* " in *" --prune "*) echo " --prune" ;; esac)" >> "$S/sent.log"
     mkdir -p "$S/services"
+    # A service that exists is updated, which Swarm ends as "paused" when it runs once.
+    mkdir -p "$S/updated"
+    for _one in $_services; do
+      if [ -f "$S/services/\${_last}_$_one" ]; then touch "$S/updated/\${_last}_$_one"; fi
+    done
     case " $* " in *" --prune "*) rm -f "$S/services/$_last"_* ;; esac
     for _one in $_services; do
       # Which services run once, by the restart policy the file gives them.
@@ -297,8 +302,15 @@ case "$1 $2" in
     case "$*" in
       *ContainerSpec*)
         if [ ! -f "$S/services/$_name" ]; then exit 1; fi
-        if [ -n "$(cat "$S/services/$_name")" ]; then _policy=none; else _policy=any; fi
-        echo "\${FAKE_UPDATE:-}|$_policy|1|{"$_name"}"
+        _update="\${FAKE_UPDATE:-}"
+        _policy=any
+        if [ -n "$(cat "$S/services/$_name")" ]; then
+          _policy=none
+          if [ -f "$S/updated/$_name" ]; then _update=paused; fi
+        fi
+        # The whole settings come with Docker's defaults, which a task's don't have.
+        case "$*" in *"json .Spec.TaskTemplate.ContainerSpec}"*) _name="$_name, defaults" ;; esac
+        echo "$_update|$_policy|1|{"$_name"}"
         ;;
       *) echo "opscrew-${this.app}-pr-42_app" ;;
     esac
