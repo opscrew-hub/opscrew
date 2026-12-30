@@ -573,6 +573,9 @@ One pull request. "Term n" is a numbered term of ADR 0026's amendment of 2026-12
     - The runner refuses a request file that is a link, a pipe, too long or badly named.
     - The shared helper refuses to change a stack or volume without `dev.opscrew.preview=<app>`, and
       records every request without its content. An own Swarm gets both.
+    - A preview is `removed` only when its containers and volumes are gone; else the answer is
+      `failed remove`, its record stays and the hourly cleanup tries again. A `down` while an `up` runs is
+      recorded and carried out at that `up`'s end (`removing <n>`). The cleanup skips a busy preview.
     - A real container test (`OPSCREW_DOCKER_TESTS=1`, `docker:28-dind` Swarm): `up`, an update, the cap,
       `down`, the idle cleanup, hostile requests over HTTP, a foreign stack with a preview's name, and
       a second stack left untouched (T11330's test).
@@ -592,6 +595,7 @@ One pull request. "Term n" is a numbered term of ADR 0026's amendment of 2026-12
       Portainer or registry credential is in the file. `pull_request` only, never
       `pull_request_target`; forks and Dependabot get no preview.
     - An answer that isn't one of the known ones is an error, never text for a shell.
+    - Its jobs end on their own (`timeout-minutes`), after the longest the recipe lets a preview take.
   - **Verify:** `pnpm --filter @opscrew/iac-templates exec vitest run src/swarm/previews src/workflow`
   - **Effort:** high. **Size:** M.
 
@@ -626,7 +630,10 @@ One pull request. "Term n" is a numbered term of ADR 0026's amendment of 2026-12
       against fakes. The approval names the bounds and says that whoever breaks into the gate controls
       the whole Swarm, every other stack included.
     - Provision refuses a Swarm with production, with a stack it doesn't know, or with another
-      environment without `previews.server`; and refuses production on a Swarm with a preview gate.
+      environment without `previews.server`; and refuses production on a Swarm with a preview gate, also
+      by OpsCrew's own record when the Portainer token can't see that stack.
+    - With the previews taken out of the plan by hand while the gate is there, `provision` and `destroy`
+      stop and say how to remove it.
     - `opscrew preview list|logs|destroy`, `status`, `drift` and `destroy` work without SSH.
   - **Verify:** `pnpm --filter @opscrew/agents exec vitest run src/previews src/provision src/destroy src/drift src/status src/environments src/design && pnpm turbo run typecheck --filter=@opscrew/agents --filter=@opscrew/cli --filter=@opscrew/mcp-server`
   - **Effort:** xhigh. **Size:** L.
@@ -644,7 +651,8 @@ One pull request. "Term n" is a numbered term of ADR 0026's amendment of 2026-12
       repository file or GitHub secret, and only in the runner's environment.
     - The setup and the approval say that whoever breaks into the gate can read every package that
       token's account can read, and that OpsCrew can't check which those are.
-    - `opscrew rotate` replaces it, and removal takes it out.
+    - `opscrew rotate` replaces it, and removal takes it out. The approval, the rotation and turning the
+      option off say that running previews keep the old one, and to revoke it on GitHub.
   - **Verify:** `pnpm --filter @opscrew/agents exec vitest run src/previews src/rotate && pnpm --filter @opscrew/iac-templates exec vitest run src/swarm`
   - **Effort:** high. **Size:** M.
 

@@ -173,11 +173,14 @@ of its own, `opscrew-<app>-pr-<number>`, the same as on your own Swarm.
 Swarm has no rights for single stacks. Whoever breaks into the gate controls the whole Swarm, every
 other stack included, with their data and secrets. That is why:
 
-- **Nothing else may run on that Swarm** when you set the gate up, but Portainer itself. OpsCrew reads
-  the Swarm first, and refuses with the names of what it found. Later `npx opscrew drift` and
-  `npx opscrew secure` tell you when something was added.
+- **No other stack or service may run on that Swarm** when you set the gate up, but Portainer itself.
+  OpsCrew reads the Swarm first, and refuses with the names of what it found. Plain containers outside
+  any stack don't stop it, since OpsCrew can't tell whose they are: the approval names them, because the
+  gate could reach them too. Later `npx opscrew drift` and `npx opscrew secure` tell you when something
+  was added.
 - **Production never runs there.** Provisioning production on a Swarm with a preview gate is refused
-  too.
+  too. If your Portainer token isn't an administrator's, Portainer may not show OpsCrew the gate of
+  another repository, and provision warns you to check that yourself.
 - **A dev or staging environment may share it** only by your choice, `--share-server <env>`, after the
   same warning as [on a server](previews.md#on-another-environments-server).
 - **You approve it once**, by the plan's hash and by typing `<app>-<env>`, for example `shop-preview`.
@@ -212,6 +215,11 @@ breaks into the gate can read every package that token's account can read, and G
 to narrow or list those. A separate GitHub account that can read only this app's package keeps that
 small.
 
+Docker Swarm also keeps the token with each preview that runs, to pull its image, until that preview is
+updated or removed. That stays so after you [replace the token](credential-rotation.md#the-preview-gates-token)
+or turn `privateImage` off. So [revoke the old token on GitHub](https://github.com/settings/tokens) then:
+only that makes it useless everywhere.
+
 ### What the gate does and doesn't do
 
 - **It accepts three requests:** `up <number> <image digest>`, `down <number>` and `list`, of at most
@@ -222,12 +230,17 @@ small.
   are read-only and without privileges.
 - **It keeps the bounds:** how many previews run at once, their memory, how long an idle one lives, and
   your app's image as the only one. It removes idle previews itself, every hour.
+- **It calls a preview removed only when its data is gone.** When something still holds a volume, the pull
+  request's comment says so, and the gate tries again every hour. When you close a pull request
+  whose preview is still starting, the comment says that the preview will be removed, and the gate does
+  that as soon as the start ends.
 - **It touches only its own previews:** stacks named `opscrew-<app>-pr-<number>` that carry its label.
   One with that name and without the label stays as it is.
 - **It stores only the token's SHA-256.** The token itself is in GitHub, in the preview environment,
   and in OpsCrew's secrets on your computer.
 - **It records every request**, without values or addresses:
-  `npx opscrew logs --env preview --service runner`.
+  `npx opscrew logs --env preview --service runner`. Only wrong tokens beyond 60 a minute get no line of
+  their own.
 
 ### Looking after it
 
@@ -242,6 +255,10 @@ small.
 | Remove the gate with every preview and its data | `npx opscrew destroy --env preview` |
 
 For these, OpsCrew uses your Portainer key on your computer.
+
+**Remove the gate before you take `environment.previews` out of the plan.** Without that block OpsCrew
+doesn't know the gate, which would stay on your Swarm with its full access. `provision` and `destroy` notice
+and stop: put the block back, run `npx opscrew destroy --env preview`, then change the plan.
 
 **It works only** with a Cloudflare Tunnel, Caddy and one manager. HTTP Basic Auth on previews isn't
 supported on a Swarm yet, your own over SSH included; [Cloudflare Access](previews.md#password-or-cloudflare-access-protection)

@@ -187,6 +187,8 @@ its state:
 | Refused | the server refused the request and nothing changed; if the workflow file was changed, `opscrew provision --env preview` writes it again |
 | Busy, or unreachable | nothing changed; re-run the workflow or push again |
 | Removed | the pull request was closed or merged, and the preview was removed with its data |
+| Will be removed (on a Docker Swarm) | the pull request closed while its preview was still starting; it goes as soon as that ends |
+| Not all removed yet (on a Docker Swarm) | something still held the preview's data; the Swarm tries again every hour |
 
 The comment never holds a secret or a log line. For the logs, run `opscrew preview logs <number>`.
 The pull request's **View deployment** button opens the preview too.

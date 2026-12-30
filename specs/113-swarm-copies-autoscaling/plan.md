@@ -264,7 +264,18 @@ pinned to `node.id == <dataNodeId>`, the Swarm's one manager.
   - every service and volume of a preview carries `dev.opscrew.preview=<app>`, and the helper refuses
     to update or remove a stack or volume of that name without it (`refused label`);
   - every request is recorded, `list` and the refused ones included. What a refused request said is
-    never written, only why it was refused.
+    never written, only why it was refused. The front records what it refuses itself: a wrong token, path,
+    method, size or form. Wrong tokens beyond 60 a minute get `429` and no line each, so that guessing
+    can't fill the record;
+  - a preview is `removed` only when its data is gone. After `docker stack rm` the helper waits as long as
+    the recipe lets a container stop, and 30 seconds more, for the stack's containers and labelled
+    volumes to go. When something is left it keeps the preview's record and answers `failed remove`, and
+    the hourly cleanup tries again. The own Swarm's removal by `opscrew destroy` waits the same way;
+  - a removal is recorded first (`.remove-<n>`), before anything waits. The `up` that still runs for that
+    pull request sees it between its stages and removes the preview at its end. A `down` that can't wait
+    for it answers `removing <n>`, and the pull request's comment says that the preview will be removed;
+  - each pull request has a lock of its own, removed with its preview. The hourly cleanup skips a preview
+    whose lock is held, instead of waiting for it.
 - **The recipe** travels in Swarm configs named by their content (`sha256`), so the approved plan's
   hash binds each byte; the runner unpacks it into memory and the helper checks it against its
   manifest before each request. The preview environment's own values reach only the runner, as the
@@ -273,7 +284,7 @@ pinned to `node.id == <dataNodeId>`, the Swarm's one manager.
   gone both end the same way. The two folders are memory only. A request whose work a restart of the
   runner cut off starts again, as long as its folder stands.
 - **Four at once.** The runner works on up to 4 requests, so that one long `up` holds nobody else up;
-  the helper's own locks keep two for the same pull request apart. The front lets 8 wait.
+  the helper's lock per pull request keeps two for the same one apart. The front lets 8 wait.
 - **Caddy keeps one capability,** `NET_BIND_SERVICE`: its program carries it and doesn't start without.
 - **The record** (`previews.log` in the runner's volume, one line a request, without values or
   addresses) is printed in the runner's container log too: `opscrew logs --service runner` shows it.
@@ -309,6 +320,7 @@ the front.
 | The runner is broken into, or its socket reached | **The whole Swarm, every other stack and its secrets.** The approval says so. Hence no way in or out by network, no port, a read-only root, no capability, pinned images, and never a Swarm that runs production |
 | A flood of requests | 128 bytes, 30 requests a minute (60 for refused tokens), 8 waiting, 4 at once; more get `429` or `503` |
 | A preview's name is taken by a stack OpsCrew didn't make | The own label: the helper refuses it |
+| A preview's code reaches ports the manager itself publishes, such as Portainer's or SSH | It can, as a container on any Docker host can. Those ports' own logins; only code of people who can push to this repository; and never a Swarm that runs production |
 | Someone with Portainer or Docker rights on the Swarm changes the gate | They already control the Swarm. `opscrew drift` shows it |
 
 #### Where it may run
@@ -316,7 +328,12 @@ the front.
 - Provision reads every stack and service of the Swarm and refuses when any belongs to production or
   to something OpsCrew doesn't know. Allowed: the gate stack, this environment's previews, Portainer's
   own stack, and, with `previews.server.environment`, that named environment's stacks.
-- Provisioning **production** on a Swarm that has a preview gate is refused too.
+- Provisioning **production** on a Swarm that has a preview gate is refused too: by what Portainer
+  shows, and by what this computer recorded of the repository's previews. Portainer may hide a stack from
+  a token that isn't an administrator's, so such a run warns that another repository's gate could be there.
+- The gate goes only with the previews in the plan. When someone takes `environment.previews` out of
+  it by hand, `opscrew provision` and `opscrew destroy` stop while the gate's token is on this computer or
+  its stack is on the Swarm, and say to put the block back and run `opscrew destroy` first.
 - Plain containers on the manager, outside any stack, don't stop it: OpsCrew can't tell whose they are
   (Portainer's own is one). The approval names them.
 - The Swarm can change after the check. The apply repeats it right before the change, and `opscrew
@@ -348,9 +365,11 @@ With `privateImage: true` the runner keeps a package token of the user's:
   say so, and suggest a separate GitHub account that can read only this app's package.
 - **Where it is:** in the stack's environment in Portainer and in the runner. For each `up` the runner
   passes it to the shared helper on stdin, as the own Swarm's SSH login does. Docker Swarm then keeps it
-  with the preview's services, to pull their image; its API never shows it.
+  with the preview's services, to pull their image; its API never shows it. It stays there until that
+  preview is updated or removed, also after a new token is set or the option is turned off.
 - **Changing it:** `opscrew rotate` replaces it; `opscrew destroy`, or turning the option off, removes
-  it from the stack. Revoking it at GitHub stays the user's step, and OpsCrew says so.
+  it from the gate's stack. What running previews keep only GitHub can end, so the approval, provision and
+  the rotation all say to revoke the old token there.
 
 ### D8. Companion `tmpfs`, Own Swarm buckets, and Own Swarm deploy tags (Wave 2)
 

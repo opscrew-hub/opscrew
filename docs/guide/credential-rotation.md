@@ -257,8 +257,13 @@ The gate gets the new token's hash, in a plan you approve by its hash and by typ
 own approval. From the first step on the gate refuses the old token, so a pull request's run between
 the two fails: start it again afterwards. Running previews aren't touched.
 
-The token is in the recovery copy too. With a private image the gate also keeps a package token of
-yours, [`ghcr`](#your-own-tokens), and `tunnel-token` restarts the gate's connector.
+The token is in the recovery copy too. If the rotation stops after the gate has the new hash, the next
+`npx opscrew provision --env preview` goes on with the new token.
+
+With a private image the gate also keeps a package token of yours, [`ghcr`](#your-own-tokens), and
+`tunnel-token` restarts the gate's connector. After you replace `ghcr`, Docker Swarm still keeps the old
+one with every preview that runs, until that preview is updated or removed. So
+[revoke the old token on GitHub](https://github.com/settings/tokens) right after.
 
 ### The private network, devices and their logins
 

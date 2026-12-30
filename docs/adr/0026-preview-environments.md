@@ -132,7 +132,8 @@ workflow would be no bound at all.
      stacks named `opscrew-<app>-pr-<n>` that carry its own label.
   4. **The bounds hold at the gate:** how many previews at once, their memory, their lifetime and
      the one allowed image. It removes idle previews itself and records every request, the refused
-     ones too, without secrets.
+     ones too, without secrets. The one exception: requests with a wrong token beyond 60 a minute get
+     `429` and no line each, so that guessing can't fill the record.
   5. **The approval** is bound to the plan's hash, needs `allowDestroy` and the typed `<app>-<env>`,
      and says plainly that whoever breaks into the gate controls the whole Swarm, every other stack
      included.
@@ -145,9 +146,10 @@ workflow would be no bound at all.
      The gate then keeps a read-only GitHub package token, a classic one with `read:packages`, in
      the half GitHub has no network path to. The setup and the approval warn that a break-in would
      expose every package that token's account can read. The token never reaches GitHub Actions, a
-     plan, a log or the repository, and `opscrew rotate` and removal cover it. OpsCrew refuses a
-     token with any wider scope. GitHub doesn't say which packages a token can read, so OpsCrew
-     can't check or narrow that.
+     plan, a log or the repository, and `opscrew rotate` and removal cover it. Docker Swarm also keeps
+     it with each running preview, until that one is updated or removed, so an old token has to be
+     revoked at GitHub, and OpsCrew says so. OpsCrew refuses a token with any wider scope. GitHub
+     doesn't say which packages a token can read, so OpsCrew can't check or narrow that.
 
   The stack also holds the token of its own Cloudflare Tunnel, in the tunnel's connector, as every
   app served through a tunnel does. Its reverse proxy, Caddy, keeps the one capability its program
