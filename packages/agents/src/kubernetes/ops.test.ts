@@ -1,4 +1,6 @@
+import { rm } from "node:fs/promises";
 import {
+  applyCiImageUpdate,
   OPSCREW_APP_LABEL,
   OPSCREW_COMPONENT_LABEL,
   OPSCREW_ENV_LABEL,
@@ -11,10 +13,12 @@ import { describe, expect, it } from "vitest";
 import { renderDriftReport, runDrift } from "../drift";
 import { readLogs } from "../logs";
 import { provisionKubernetes } from "../provision/kubernetes";
+import { kubernetesRecordFile } from "../provision/kubernetes-client";
 import { componentStatusReport } from "../status";
 import {
   createTestPhaseDeps,
   FakeK8sCluster,
+  kubernetesProject,
   ScriptedApprovalHandler,
   TEST_K8S_IMAGE,
   TEST_K8S_IMAGE_CI,
@@ -334,6 +338,32 @@ describe("Kubernetes day-to-day operations: status, logs, drift (T11110)", () =>
       const rendered = renderDriftReport(report, plan);
       expect(rendered).toContain('Kubernetes namespace "shop-prod"');
       expect(rendered).not.toContain("live-secret-value");
+    });
+
+    it("finds nothing changed after a deploy in a checkout without OpsCrew's local records", async () => {
+      // As provision left it before the first image: the cron job waits, suspended.
+      const plan = testKubernetesPlan({
+        cron: [{ name: "report", schedule: "0 4 * * *", command: "node report.js" }],
+      });
+      const { deps, cluster, services } = await kubernetesProject({ plan });
+      await provisionKubernetes(deps, plan, { services });
+      for (const kind of ["Deployment", "CronJob"] as const) {
+        await applyCiImageUpdate(cluster.createClient(deps.redactor), {
+          namespace: "shop-prod",
+          target: {
+            apiVersion: kind === "CronJob" ? "batch/v1" : "apps/v1",
+            kind,
+            name: kind === "CronJob" ? "shop-cron-report" : "shop-web",
+          },
+          containers: [{ name: kind === "CronJob" ? "report" : "web", image: TEST_K8S_IMAGE_CI }],
+        });
+      }
+      await rm(kubernetesRecordFile(deps.paths));
+
+      const report = await runDrift(deps, { services });
+      expect(report.files).toEqual({ changed: [], created: [] });
+      expect(report.kubernetes?.diffs).toEqual([]);
+      expect(report.clean).toBe(true);
     });
 
     it("reports manifest diffs, orphaned OpsCrew resources, and newly added GitOps markers", async () => {

@@ -88,14 +88,18 @@ export async function dockerfileUid(
   );
 }
 
-/** A manifest without the parts each release changes: the app image's digest and the Job's run. */
+/**
+ * A manifest without the parts each release changes: the app image's digest, the Job's run, and the
+ * cron jobs' wait for the first image, which the first deploy ends.
+ */
 function withoutRelease(content: string, repository: string): string {
   return content
     .replace(/\r\n/g, "\n")
     .replaceAll(/([^\s"']+)@sha256:[0-9a-f]{64}/g, (whole, name: string) =>
       name === repository ? `${name}@` : whole,
     )
-    .replace(/^( {2}name: \S+)-[0-9a-f]{12}$/m, "$1");
+    .replace(/^( {2}name: \S+)-[0-9a-f]{12}$/m, "$1")
+    .replace(/^ {2}suspend: true\n/gm, "");
 }
 
 /**
