@@ -369,7 +369,7 @@ describe("Kubernetes CLI commands (T11112)", () => {
     const hash = (await provision("--plan-only")).match(/--approve ([0-9a-f]{64})/)?.[1] ?? "";
     await provision("--approve", hash);
     const suspended = (name: string) =>
-      (cluster.get("batch/v1", "CronJob", name)?.spec as { suspend?: boolean }).suspend;
+      (cluster.get("batch/v1", "CronJob", name)?.spec as { suspend?: boolean } | undefined)?.suspend;
     expect([suspended("shop-cron-report"), suspended("shop-cron-tick")]).toEqual([true, true]);
 
     const deploy = async () => {

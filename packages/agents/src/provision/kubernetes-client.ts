@@ -175,7 +175,10 @@ export async function writeKubernetesRecord(
 ): Promise<void> {
   const validated = KubernetesDeploymentRecordSchema.parse(record);
   const before = await readKubernetesRecord(paths).catch(() => undefined);
-  if (before !== undefined && isDeepStrictEqual({ ...validated, updatedAt: before.updatedAt }, before)) {
+  if (
+    before !== undefined &&
+    isDeepStrictEqual({ ...validated, updatedAt: before.updatedAt }, before)
+  ) {
     return;
   }
   await writeFileAtomic(kubernetesRecordFile(paths), `${JSON.stringify(validated, null, 2)}\n`, {

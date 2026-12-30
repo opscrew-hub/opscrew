@@ -61,7 +61,11 @@ describe("the recovery copy's files", () => {
 
   it("hold what a cluster's app is operated with: the key of its fingerprints and its records (111)", async () => {
     const deps = await createTestPhaseDeps();
-    const paths = ["home/kubernetes-env.key", "state/kubernetes.json", "state/kubernetes.prod.json"];
+    const paths = [
+      "home/kubernetes-env.key",
+      "state/kubernetes.json",
+      "state/kubernetes.prod.json",
+    ];
     for (const path of paths) {
       expect([path, isCopyPath(path), fileMode(path)]).toEqual([path, true, 0o600]);
     }

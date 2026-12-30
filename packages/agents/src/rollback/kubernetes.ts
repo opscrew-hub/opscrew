@@ -13,6 +13,8 @@ import {
   kubernetesTarget,
   PINNED_IMAGE_DIGEST_RE,
 } from "@opscrew/iac-templates";
+import { appImageOf } from "../promote/image";
+import { followsRuns } from "../promote/platforms";
 import {
   describeK8sPlan,
   readKubernetesRecord,
@@ -22,8 +24,6 @@ import {
 } from "../provision/kubernetes-client";
 import { liveSecretHash, renderAppManifests } from "../provision/kubernetes-manifests";
 import { PlanRefusedError } from "../shared/approvals";
-import { appImageOf } from "../promote/image";
-import { followsRuns } from "../promote/platforms";
 import { deployPauseOf } from "../shared/deploy-pause";
 import type { RollbackResult } from "./index";
 import { type RollbackRepository, type RollbackRun, rollbackRepository } from "./run";

@@ -526,7 +526,9 @@ describe.skipIf(SKIP !== undefined)("an app in a real Kubernetes cluster", () =>
       const said = await approved(["provision", "--yes", "--key-out", recoveryKey()]);
       expect(said).toContain("/pull/");
       const waiting = await kubectl("-n", NAMESPACE, "get", "cronjobs,jobs", "-o", "json");
-      const made = JSON.parse(waiting) as { items: { kind: string; spec: { suspend?: boolean } }[] };
+      const made = JSON.parse(waiting) as {
+        items: { kind: string; spec: { suspend?: boolean } }[];
+      };
       expect(made.items.map(({ kind, spec }) => [kind, spec.suspend])).toEqual([
         ["CronJob", true],
         ["CronJob", true],
@@ -701,7 +703,9 @@ describe.skipIf(SKIP !== undefined)("an app in a real Kubernetes cluster", () =>
         );
         expect(open).toBe("");
         // The first app still uses the namespace's login, so its removal isn't offered.
-        expect(await opscrew(["destroy", "--confirm", "bot"], { at: bot })).not.toContain("delete rolebinding");
+        expect(await opscrew(["destroy", "--confirm", "bot"], { at: bot })).not.toContain(
+          "delete rolebinding",
+        );
       } finally {
         await bot.cleanup();
       }
