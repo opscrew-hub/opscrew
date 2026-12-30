@@ -880,8 +880,11 @@ describe("encrypted values with the app's other settings (116, review of #712)",
     "takes the names away with the first deploy without the setting, and brings them back when it fails (%s)",
     (strategy) => {
       const { plan, host } = server(undefined, strategy);
-      const values = (text: string) =>
+      const values = (text: string) => {
+        host.write(".env", `APP_IMAGE=${OLD}\n`);
+        host.write(".env.previous", `APP_IMAGE=${OLD}\n`);
         upload(host, `printf '%s\\n' '${text}' | ${HERE(appEnvWrite("."))}`);
+      };
       const deploy = (env: Record<string, string> = {}) =>
         host.run(switchCommands(plan, []), [NEW, "deploy"], env);
       host.write("app.env", "KEY=decrypted\n");
@@ -901,7 +904,6 @@ describe("encrypted values with the app's other settings (116, review of #712)",
       expect(names(host)).toBeUndefined();
 
       // The next one that fails brings back no names: the values before it held none.
-      host.write(".env", `APP_IMAGE=${OLD}\n`);
       values("KEY=changed");
       expect(deploy({ FAKE_UNHEALTHY: "1" }).status).not.toBe(0);
       host.run(rollbackCommands(plan), [NEW]);
