@@ -1,5 +1,6 @@
 import type {
   ApprovalHandler,
+  ApprovalStore,
   Clock,
   CommandRunner,
   FetchLike,
@@ -39,6 +40,8 @@ export interface PhaseDepsInput {
   redactor: Redactor;
   /** Answers every approval request of the run. */
   approvalHandler: ApprovalHandler;
+  /** Keeps the answers (default: the environment's `.opscrew/approvals.jsonl`). */
+  approvalStore?: ApprovalStore;
   runner: CommandRunner;
   fetch: FetchLike;
   clock: Clock;
@@ -74,7 +77,7 @@ export function buildPhaseDeps(input: PhaseDepsInput): PhaseDeps {
     reporter: input.reporter,
     approvals: new ApprovalGate({
       handler: input.approvalHandler,
-      store: new JsonlApprovalStore(paths.files.approvals),
+      store: input.approvalStore ?? new JsonlApprovalStore(paths.files.approvals),
       audit,
       clock,
     }),

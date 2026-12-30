@@ -69,6 +69,7 @@ import {
 import { buildQuestions, type InterviewAnswers } from "../interview/questions";
 import { portainerAnswers } from "../interview/run";
 import { readKubernetesConnection } from "../kubernetes/record";
+import { requireNoPreviewsBesideProd } from "../previews/gate-neighbours";
 import { originTlsHostnames } from "../provision/origin-tls";
 import type { OwnServerServices } from "../provision/types";
 import { listRunnerHosts } from "../runners/machine";
@@ -912,6 +913,9 @@ export async function addEnvironment(
       cloudflareDomain,
       ...domain,
     });
+    if (name === "prod") {
+      await requireNoPreviewsBesideProd(paths, portainer, `opscrew env add prod${app}`);
+    }
   }
   let kubernetes: KubernetesAnswers | undefined;
   if (requirements.provider === "kubernetes") {

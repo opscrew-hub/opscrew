@@ -54,7 +54,7 @@ export function register(program: Command, ctx: CliContext): void {
   const listing = preview
     .command("list")
     .description(
-      "List the previews on the preview server: pull request, address, state, commit and age (read-only)",
+      "List the previews on the preview server or Docker Swarm: pull request, address, state, commit and age (read-only)",
     )
     .option("--json", "Print the previews as JSON");
   addEnvOption(listing).action(async (flags: ListFlags) => {

@@ -1,9 +1,15 @@
+import { rm } from "node:fs/promises";
 import { join } from "node:path";
 import type { ApprovalRecord, ResourceChange } from "@opscrew/contracts";
 import { exists, listText, lowerFirst, OpsCrewError, plural, tfstateFile } from "@opscrew/core";
 import { edgeProvider } from "@opscrew/edge-providers";
 import { engineLabel } from "@opscrew/iac-engine";
-import { cloudTarget, runnerLabel, usesDns01OriginCertificate } from "@opscrew/iac-templates";
+import {
+  cloudTarget,
+  hasPreviewGate,
+  runnerLabel,
+  usesDns01OriginCertificate,
+} from "@opscrew/iac-templates";
 import {
   APP_SERVER,
   type DeployPlan,
@@ -23,6 +29,7 @@ import { destroyHosting } from "../hosting/destroy";
 import { destroyLocalhost } from "../localhost/destroy";
 import { isOwnSwarmPlan } from "../own/swarm";
 import { acmStaysOn, appZoneDomain } from "../previews/app-zone";
+import { requireNoStrandedGate } from "../previews/gate-neighbours";
 import { requireNoSharedPreviews } from "../previews/host";
 import { destroyOwnSwarmPreviews } from "../previews/swarm";
 import { planProvider, providerProfile } from "../providers";
@@ -58,6 +65,7 @@ import {
 import { removeFirewalls } from "../shared/firewalls";
 import { withHostKey } from "../shared/host-keys";
 import { placedEngine, requireOwnPlace } from "../shared/managed-place";
+import { plannedKnownHosts } from "../shared/own-server";
 import { readPoolRecord } from "../shared/pool-record";
 import { extraCloudProviders, extraCloudServers } from "../shared/servers";
 import {
@@ -136,6 +144,7 @@ import { destroyOwnServer, offsiteCopiesStay } from "./own";
 import { destroyOwnSwarm } from "./own-swarm";
 import { destroyCommands, poolScriptLine, removePoolOnly } from "./pool";
 import { destroyPortainer } from "./portainer";
+import { destroyGatePreviews } from "./portainer-previews";
 import { destroySharedPreviews } from "./previews";
 import { destroyCloudflareWorkers, destroyGithubPages } from "./serverless";
 import {
@@ -692,7 +701,9 @@ export async function runDestroy(
     const flags = await commandFlags(deps.paths.root, deps.paths.environment, deps.paths.app);
     requireNoGameMigration(plan, `opscrew destroy${flags}`, { flags, forDestroy: true });
   }
-  const result = await destroyDeployment(deps, plan, options);
+  const result = await destroyDeployment(deps, plan, options).finally(async () => {
+    if (options.planOnly === true) await rm(plannedKnownHosts(deps.paths), { force: true });
+  });
   if (appZoneDomain(plan) === undefined) return result;
   const acm = acmStaysOn(plan.dns.zone as string);
   deps.reporter.info(acm);
@@ -737,6 +748,8 @@ async function destroyDeployment(
   // 0. Never during a move: it has its own deletions (`opscrew retarget --finish` / `--abort`,
   // and `opscrew cloudflare move --finish` / `--abort` for a move to another Cloudflare account).
   if (plan.retarget !== undefined) throw moveInProgress(plan);
+  // Nor past a preview gate that the plan doesn't have any more (113), whatever its target is now.
+  await requireNoStrandedGate(deps.paths, plan);
   if (isManagedCloudTarget(plan.target)) return destroyAtCloud(deps, plan, options);
   const services = options.services ?? {};
   requireNoCloudflareMove(plan);
@@ -746,6 +759,8 @@ async function destroyDeployment(
   const where = await planWhere(deps.paths.root, plan);
   const here = `opscrew destroy${where.flag}`;
   await requireNoSharedPreviews(deps.paths, `destroying ${deps.paths.environment}`, here);
+  // Those behind a preview gate in the user's Portainer (113): the gate goes with every preview.
+  if (hasPreviewGate(plan)) return destroyGatePreviews(deps, plan, options);
   // Own Swarm pull-request previews (ADR 0026 & ADR 0045): remove key, GC timer, preview stacks & recipe.
   if (isOwnSwarmPlan(plan) && plan.environment?.previews !== undefined) {
     return destroyOwnSwarmPreviews(deps, plan, options);
@@ -779,7 +794,7 @@ async function destroyDeployment(
       appDeleted: plan.deployment.destroyedAt !== undefined && cancelTerm(provider) === undefined,
       planOnly: options.planOnly,
     });
-    const removed = await removeSharedOnly(deps, plan, services);
+    const removed = await removeSharedOnly(deps, plan, services, options.planOnly);
     if (removed !== undefined) return removed;
     if (pool !== undefined) return pool;
   }
@@ -813,7 +828,7 @@ async function destroyDeployment(
   const { engine, env } = setup;
   const session = deletionSession(
     {
-      ...teardownScope(deps, plan, provider),
+      ...teardownScope(deps, plan, provider, options.planOnly),
       firewalls: services.firewalls,
       servers: services.servers,
       objectStorage: services.objectStorage,

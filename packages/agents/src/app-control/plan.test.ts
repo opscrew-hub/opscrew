@@ -13,7 +13,7 @@ import {
   SelfHostedServiceKindSchema,
 } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
-import { testPlan } from "../testing";
+import { gatePreviewTestPlan, testPlan } from "../testing";
 import {
   type AppControlHashInput,
   appControlHash,
@@ -602,6 +602,20 @@ describe("targetRefusal (T7902, FR-7907)", () => {
       expect(err?.hint).toMatch(hintRe);
     }
   });
+});
+
+describe("targetRefusal for previews on a Docker Swarm (113)", () => {
+  it.each(["start", "stop", "restart"] as const)(
+    "names the commands that remove them for %s, never a stack that isn't there",
+    (verb) => {
+      const refused = targetRefusal(gatePreviewTestPlan(), verb, " --env preview");
+      expect(refused?.code).toBe("PHASE_PRECONDITION");
+      expect(refused?.message).toMatch(/pull requests' previews is not available on Docker Swarm/);
+      expect(refused?.hint).toContain("`opscrew preview destroy <number> --env preview`");
+      expect(refused?.hint).toContain("with the preview gate, run `opscrew destroy --env preview`");
+      expect(refused?.hint).not.toContain("Stacks →");
+    },
+  );
 });
 
 describe("appControlHash, appControlRequest and isAppControlRequest (T7902, SC-7903)", () => {

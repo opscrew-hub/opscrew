@@ -1,3 +1,5 @@
+import { hasPreviewGate } from "@opscrew/iac-templates";
+import type { DeployPlan } from "@opscrew/plan-schema";
 import type { ProvisionOptions } from "../provision";
 
 /** The tokens of the user's Portainer that `--replace-token` sends again after a rotation. */
@@ -46,6 +48,14 @@ export function stackFollowsReason(
   return infrastructurePlan
     ? "this infrastructure plan is applied, because it needs the Cloudflare Tunnel's token"
     : undefined;
+}
+
+/**
+ * The name typed to approve the stack plan of `plan` that follows: the app's for a preview gate,
+ * whose approval stands for removing previews too (ADR 0026); none for the app's own stacks.
+ */
+export function stackPlanName(plan: DeployPlan | undefined): string | undefined {
+  return plan !== undefined && hasPreviewGate(plan) ? plan.app.name : undefined;
 }
 
 /** The flags of a planning run that the command applying its plans must repeat. */

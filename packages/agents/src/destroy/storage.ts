@@ -145,7 +145,11 @@ export async function planBucketDeletion(
   const key =
     bucket.provider === "r2"
       ? undefined
-      : await requireStorageKey(deps, plan, services, { command: DELETE_DATA, asks: false });
+      : await requireStorageKey(deps, plan, services, {
+          command: DELETE_DATA,
+          asks: false,
+          planOnly: scope.planOnly,
+        });
   const dir = join(deps.paths.stateDir, "storage-delete");
   await deletionRoot(deps, plan, dir);
   const env = storageEngineEnv(setup.env, plan, key);

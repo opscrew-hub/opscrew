@@ -8,9 +8,12 @@ import {
   EDGE_PROJECT,
   EDGE_PROXIES,
   edgeProxy,
+  hasPreviewGate,
   linuxGsmService,
   localComposeProject,
+  PREVIEW_GATE_RUNNER_SERVICE,
   portainerStackName,
+  previewGateStackName,
   serviceSpec,
 } from "@opscrew/iac-templates";
 import {
@@ -46,6 +49,41 @@ export interface LogPart extends ContainersOf {
   oneShot?: true;
   /** Said in the first line, after how far back the lines go. */
   note?: string;
+}
+
+/** The service whose lines `logs` shows without `--service`. */
+export function defaultPart(plan: DeployPlan): string {
+  return hasPreviewGate(plan) ? GATE_PARTS[0][0] : "app";
+}
+
+const PREVIEW_LINES = "`opscrew preview logs <n>` shows the lines of a preview.";
+
+/** The services of the preview gate's stack (ADR 0026), what each is and what its lines say. */
+const GATE_PARTS = [
+  [
+    "gate",
+    "the preview gate",
+    `These are GitHub's requests, taken or refused; \`--service ${PREVIEW_GATE_RUNNER_SERVICE}\` shows what came of them. ${PREVIEW_LINES}`,
+  ],
+  [
+    PREVIEW_GATE_RUNNER_SERVICE,
+    "the preview gate's runner",
+    `This is what the gate did with the previews, for a request or by itself. ${PREVIEW_LINES}`,
+  ],
+  ["caddy", "the previews' edge (Caddy in the gate's stack)", PREVIEW_LINES],
+  ["cloudflared", "the Cloudflare Tunnel connector", PREVIEW_LINES],
+] as const;
+
+/** An environment of previews behind a gate runs no app of its own: the gate's services. */
+function gateParts(plan: DeployPlan): LogPart[] {
+  return GATE_PARTS.map(([service, what, note]) => ({
+    service,
+    what: `${what} (${service})`,
+    server: APP_SERVER,
+    project: previewGateStackName(plan.app.name),
+    composeService: service,
+    note,
+  }));
 }
 
 /** The Swarm one-shot `release` part of stack `stack`. */
@@ -89,6 +127,7 @@ export function logParts(plan: DeployPlan): LogPart[] {
       : provider === "localhost"
         ? localComposeProject(plan)
         : plan.app.name;
+  if (hasPreviewGate(plan)) return gateParts(plan);
   const components: LogPart[] = plannedComponents(plan).map((component) => ({
     service: component.service,
     what: `${component.what} (${component.service})`,
@@ -206,7 +245,11 @@ export function logPart(plan: DeployPlan, name: string): LogPart {
   throw new OpsCrewError(
     "INVALID_INPUT",
     `${none} --service takes ${listText(parts.map((p) => p.service))}.`,
-    { hint: "Without --service, `opscrew logs` shows the web process's lines (app)." },
+    {
+      hint: hasPreviewGate(plan)
+        ? `Without --service, \`opscrew logs\` shows the preview gate's lines. ${PREVIEW_LINES}`
+        : "Without --service, `opscrew logs` shows the web process's lines (app).",
+    },
   );
 }
 

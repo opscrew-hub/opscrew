@@ -48,6 +48,7 @@ export const STACK_CHANGE_IDS = [
   "snapshot-schedule-stack",
   "addon-stack",
   "scaler-stack",
+  "preview-gate-stack",
 ] as const;
 export type StackChangeId = (typeof STACK_CHANGE_IDS)[number];
 
@@ -162,7 +163,15 @@ const FindingSchema = z.strictObject({
  */
 export const StackPlanSchema = z.strictObject({
   schemaVersion: z.literal(STACK_PLAN_SCHEMA_VERSION),
-  purpose: z.enum(["setup", "teardown", "drill", "snapshot-schedule", "addon", "scaler"]),
+  purpose: z.enum([
+    "setup",
+    "teardown",
+    "drill",
+    "snapshot-schedule",
+    "addon",
+    "scaler",
+    "preview-gate",
+  ]),
   app: AppNameSchema,
   environmentId: z.int().positive(),
   /** Present when the target environment is a Docker Swarm manager (bound by `stackPlanHash`). */

@@ -194,6 +194,29 @@ export function previewStorageLine(designed: DeployPlan, name: string): string |
 }
 
 /**
+ * Where a preview environment runs. Each preview's site is a Caddy site, on a server serving the
+ * wildcard certificate in `/srv/edge/tls/<app>`. In the user's Portainer, visitors and GitHub come
+ * through a Cloudflare Tunnel, and nothing asks Portainer to redeploy: the preview gate starts each
+ * preview (feature 113, D7).
+ */
+function previewTarget(target: DeployPlan["target"]): DeployPlan["target"] {
+  if (target.provider === "portainer") {
+    return { ...target, edge: "caddy", web: { mode: "tunnel" }, redeploy: "updater" };
+  }
+  return "edge" in target ? { ...target, edge: "caddy" } : target;
+}
+
+/**
+ * The memory previews take in the user's Portainer, whose nodes OpsCrew doesn't size: the cap and
+ * each preview's memory limits.
+ */
+export function previewNeedsText(components: AppMemoryInput, cap: number): string {
+  const limits = appMemoryLimits(components);
+  const each = limits.reduce((sum, limit) => sum + limit.memoryMb, 0);
+  return `Memory limits: up to ${plural(cap, "preview")} at once, each ${each} MB (${limits.map((l) => `${l.name} ${l.memoryMb} MB`).join(", ")}), so the Swarm's node they run on needs ${gb(cap * each)} free for them.`;
+}
+
+/**
  * The plan of a preview environment, from the one design made for it: the preview zone, a
  * Cloudflare zone of its own (`previews.domain`, data-model.md), without a hostname of its own,
  * behind Cloudflare's proxy and open to Cloudflare only, no signing and no deploy tags, no bucket
@@ -217,8 +240,7 @@ export function previewPlan(
     ...(environment === undefined || previews === undefined
       ? {}
       : { environment: { ...environment, previews: { ...previews, seed } } }),
-    // Each preview's site is a Caddy site serving the wildcard certificate in /srv/edge/tls/<app>.
-    ...("edge" in plan.target ? { target: { ...plan.target, edge: "caddy" as const } } : {}),
+    target: previewTarget(plan.target),
     dns: dnssrv
       ? { provider: "dnssrv", zone, proxied: false, www: false }
       : { provider: "cloudflare", zone, proxied: true, www: false },

@@ -42,7 +42,7 @@ Portainer password. Give each token only the access listed here.
 | Variable | When you need it | What to create |
 |---|---|---|
 | `PORTAINER_API_KEY` | Always | A Portainer access token: in Portainer, open your user menu → **My account** → **Access tokens** → **Add access token**. Use an administrator's account, or a standard user whom an administrator gave access to the chosen environment (in Portainer's environment settings) and who may manage stacks there. |
-| `OPSCREW_GHCR_READ_TOKEN` | Your app's image is private (the default) | A GitHub classic token with only the `read:packages` scope: <https://github.com/settings/tokens/new?scopes=read:packages>. GitHub's fine-grained tokens cannot read packages. OpsCrew puts it only into Portainer's registry entry. |
+| `OPSCREW_GHCR_READ_TOKEN` | Your app's image is private (the default) | A GitHub classic token with only the `read:packages` scope: <https://github.com/settings/tokens/new?scopes=read:packages>. GitHub's fine-grained tokens cannot read packages. OpsCrew puts it only into Portainer's registry entry, and into the [preview gate](docker-swarm.md#pull-request-previews-on-a-swarm-in-your-portainer) when you turn that on. |
 | `OPSCREW_REPO_READ_TOKEN` | Your repository is private | A GitHub fine-grained token for only this repository with **Contents: Read-only**: <https://github.com/settings/personal-access-tokens/new>. Portainer reads the deploy branch with it; OpsCrew sends it only to Portainer, for this stack. |
 | `CLOUDFLARE_API_TOKEN` | Visitors come through the Cloudflare Tunnel (web mode `tunnel`) | A Cloudflare API token with Zone → Zone → Read, Zone → DNS → Edit, Zone → Zone WAF → Edit, Zone → Config Rules → Edit, Zone → SSL and Certificates → Edit and Zone → Zone Settings → Edit for your zone, plus Account → Cloudflare Tunnel → Edit. Turn on [Cloudflare Zero Trust](https://developers.cloudflare.com/cloudflare-one/) for the account (the free plan is enough). |
 | `CLOUDFLARE_API_TOKEN` | New versions reach Portainer through Cloudflare (redeploy mode `cloudflare`) | A Cloudflare API token with Zone → Zone → Read, Zone → DNS → Edit, Zone → Zone WAF → Edit, Zone → Config Rules → Edit, Zone → SSL and Certificates → Edit and Zone → Zone Settings → Edit for your zone, plus Account → Cloudflare Tunnel → Edit, Account → Access: Apps and Policies → Edit, Account → Access: Service Tokens → Edit and Account → Access: Organizations, Identity Providers, and Groups → Edit. With both modes, give one token both lists. Turn on Cloudflare Zero Trust for the account. |
@@ -336,6 +336,8 @@ with these differences, each explained in [Deploy to a Docker Swarm in your Port
   removes the old ones after an update.
 - **No snapshots:** back the data up yourself.
 - **No Cloudflare account move** for an app on a Swarm yet.
+- **[Previews of pull requests](docker-swarm.md#pull-request-previews-on-a-swarm-in-your-portainer)**
+  run only on a Swarm, and only on one without production.
 
 Without Portainer, OpsCrew can deploy to
 [your own Swarm over SSH](docker-swarm.md#deploying-to-your-own-swarm-over-ssh).

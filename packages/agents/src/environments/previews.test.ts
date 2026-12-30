@@ -3,7 +3,8 @@ import { dirname, join } from "node:path";
 import { HostFactsSchema } from "@opscrew/connector-ssh-host";
 import type { FetchLike } from "@opscrew/contracts";
 import { exists, OpsCrewError } from "@opscrew/core";
-import { edgeMemoryMb, KAMAL_PROXY_MEMORY_MB } from "@opscrew/iac-templates";
+import { fakeSecret } from "@opscrew/core/testing";
+import { edgeMemoryMb, hasPreviewGate, KAMAL_PROXY_MEMORY_MB } from "@opscrew/iac-templates";
 import {
   type DeployPlan,
   DeployPlanSchema,
@@ -17,8 +18,17 @@ import { describe, expect, it } from "vitest";
 import { parse, stringify } from "yaml";
 import { appPaths } from "../apps/list";
 import { runDesign } from "../design/run";
+import type { PortainerInterviewOptions } from "../interview/portainer";
+import { swarmPlan } from "../portainer/__fixtures__/swarm";
+import { requireNoPreviewsBesideProd } from "../previews/gate-neighbours";
 import { sharedServerWarning } from "../previews/host";
-import { readOwnServer, readServerAddresses, updateServerAddresses } from "../shared";
+import {
+  readOwnServer,
+  readPortainerConnection,
+  readServerAddresses,
+  recordPortainerConnection,
+  updateServerAddresses,
+} from "../shared";
 import { appMemoryMb, SYSTEM_RESERVE_MB } from "../shared/memory";
 import {
   createTestPhaseDeps,
@@ -28,6 +38,7 @@ import {
   hostTestPlan,
   makeRequirements,
   nextPostgresFacts,
+  PORTAINER_URL,
   PREVIEW_ZONE,
   previewTestPlan,
   sharedPreviewTestPlan,
@@ -247,6 +258,7 @@ describe("addEnvironment with previews", () => {
     expect(questions[0]?.options?.map((o) => o.value)).toEqual([
       ...CLOUD_TARGET_PROVIDERS.map(({ id }) => id),
       "own",
+      "portainer",
     ]);
     const plan = await readArtifact("plan", preview.paths.files.plan);
     expect(plan.environment?.previews).toEqual({
@@ -343,15 +355,12 @@ describe("addEnvironment with previews", () => {
     );
   });
 
-  it.each([
-    ["portainer", "INVALID_INPUT"],
-    ["localhost", "INVALID_INPUT"],
-  ])("refuses previews on %s before any change", async (target, code) => {
+  it("refuses previews on this computer before any change", async () => {
     const { preview } = await prodApp();
     const error = await failure(
-      addEnvironment(preview, { previews: true, answers: { provider: target } }),
+      addEnvironment(preview, { previews: true, answers: { provider: "localhost" } }),
     );
-    expect(error.code).toBe(code);
+    expect(error.code).toBe("INVALID_INPUT");
     expect(error.message).toMatch(/Nothing was changed\.$/);
     expect(await nothingWritten(preview)).toBe(true);
   });
@@ -749,6 +758,7 @@ describe("addEnvironment with previews on another environment's server (US9)", (
     expect(where?.[0]?.options?.map((o) => o.value)).toEqual([
       ...CLOUD_TARGET_PROVIDERS.map(({ id }) => id),
       "own",
+      "portainer",
       "share:dev",
     ]);
     expect(where?.[0]?.options?.at(-1)?.label).toBe("On the dev environment's server");
@@ -1230,5 +1240,189 @@ describe("addEnvironment with previews below the app's zone (US10)", () => {
     expect(clash.code).toBe("PHASE_PRECONDITION");
     expect(clash.message).toContain("prod never runs beside previews");
     expect(await exists(prod.paths.files.plan)).toBe(false);
+  });
+});
+
+describe("previews on a Docker Swarm in the user's Portainer (feature 113, D7, T11331)", () => {
+  const CERTIFICATE = `SHA256:${"AB:".repeat(31)}AB`;
+  const SWARM = { "portainer.url": PORTAINER_URL, "portainer.environment": "swarm" };
+
+  /** A Portainer with a single Docker host (3) and a Docker Swarm (5). */
+  const portainer: PortainerInterviewOptions = {
+    access: {
+      fetchCertificateFingerprint: async () => CERTIFICATE,
+      listEnvironments: async () => [
+        { id: 3, name: "nas", kind: "docker", up: true, arch: "amd64" },
+        { id: 5, name: "swarm", kind: "swarm", up: true, arch: "arm64" },
+      ],
+    },
+    confirmCertificate: async () => true,
+  };
+
+  /** prodApp with the user's Portainer token, and each of `others` on that Portainer's number. */
+  async function world(others: Record<string, number> = {}) {
+    const { prod, preview } = await prodApp();
+    preview.env.PORTAINER_API_KEY = fakeSecret("generic-password", "portainer");
+    for (const [name, environmentId] of Object.entries(others)) {
+      const paths = environmentPaths(prod.paths, name);
+      const plan = swarmPlan({ deployed: true });
+      const named = {
+        ...plan,
+        app: { ...plan.app, name: name === "prod" ? "shop" : `shop-${name}` },
+        ...(name === "prod" ? {} : { environment: { name } }),
+      };
+      await writeArtifact("plan", paths.files.plan, DeployPlanSchema.parse(named));
+      await recordPortainerConnection(paths, {
+        url: PORTAINER_URL,
+        certFingerprint: CERTIFICATE,
+        environmentId,
+        environmentName: "swarm",
+        arch: "arm64",
+        swarm: true,
+        redeploy: "cloudflare",
+        web: { mode: "caddy" },
+        created: { stacks: [{ id: 4, name: `opscrew-shop-${name}`, role: "app" }], volumes: [] },
+      });
+    }
+    const add = (
+      answers: Record<string, unknown>,
+      more: Partial<Parameters<typeof addEnvironment>[1]> = {},
+    ) =>
+      addEnvironment(preview, {
+        previews: true,
+        portainer,
+        answers: { ...PREVIEWS, ...answers },
+        ...more,
+      });
+    return { prod, preview, add };
+  }
+
+  it("designs them behind the preview gate: a tunnel, no way for GitHub into Portainer", async () => {
+    const { preview, add } = await world();
+    const result = await add({ provider: "portainer", ...SWARM, cap: "2" });
+    const { plan, chosen } = result.design;
+    expect(plan.target).toEqual({
+      provider: "portainer",
+      mode: "portainer-stack",
+      environmentId: 5,
+      arch: "arm64",
+      swarm: true,
+      edge: "caddy",
+      web: { mode: "tunnel" },
+      redeploy: "updater",
+    });
+    expect(hasPreviewGate(plan)).toBe(true);
+    expect(plan.environment?.previews).toEqual({
+      cap: 2,
+      lifetimeDays: 7,
+      domain: PREVIEW_ZONE,
+      seed: null,
+    });
+    expect(plan.dns).toMatchObject({ provider: "cloudflare", zone: PREVIEW_ZONE, proxied: true });
+    expect(plan.dns.domain).toBeUndefined();
+    expect(await readArtifact("plan", preview.paths.files.plan)).toEqual(plan);
+    // What it is, said before anything is set up: no word of the updater or of backups.
+    expect(chosen.summary).toContain("running up to 2 previews at once on its Docker Swarm");
+    expect(chosen.tradeoffs.join(" ")).toContain("full access to that Swarm's Docker");
+    const said = `${chosen.summary} ${chosen.tradeoffs.join(" ")} ${preview.reporter.text()}`;
+    expect(said).not.toMatch(/updater stack|snapshots/);
+    expect(said).toContain("so the Swarm's node they run on needs");
+    // How this computer reaches it, with the token nowhere.
+    expect(await readPortainerConnection(preview.paths)).toEqual({
+      url: PORTAINER_URL,
+      certFingerprint: CERTIFICATE,
+      environmentId: 5,
+      environmentName: "swarm",
+      arch: "arm64",
+      swarm: true,
+      redeploy: "updater",
+      web: { mode: "tunnel" },
+      created: { stacks: [], volumes: [] },
+    });
+
+    // Designed again, it keeps its shape.
+    const again = await runDesign(preview, {});
+    expect(again.plan.target).toEqual(plan.target);
+  });
+
+  it("asks only for the address and the environment", async () => {
+    const { preview } = await world();
+    const asked: string[] = [];
+    await addEnvironment(preview, {
+      previews: true,
+      portainer,
+      ask: async () => ({ ...PREVIEWS, provider: "portainer" }),
+      askPortainer: async (questions) => {
+        asked.push(...questions.map(({ id }) => id));
+        return Object.fromEntries(questions.map(({ id }) => [id, SWARM[id as keyof typeof SWARM]]));
+      },
+    });
+    expect(asked).toEqual(["portainer.url", "portainer.environment"]);
+  });
+
+  it.each([
+    ["a single Docker host", { "portainer.environment": "nas" }, "need a Docker Swarm"],
+    ["another way for visitors", { "portainer.web": "caddy" }, "portainer.web is tunnel"],
+    [
+      "a webhook into Portainer",
+      { "portainer.redeploy": "cloudflare" },
+      "portainer.redeploy is updater",
+    ],
+    ["a server type", { size: "cx33" }, "your own Docker Swarm has its own size"],
+    ["another target's previews", { provider: "hetzner" }, "go only with --target portainer"],
+  ])("refuses %s before any change", async (_case, answers, said) => {
+    const { preview, add } = await world();
+    const error = await failure(add({ provider: "portainer", ...SWARM, ...answers }));
+    expect(error.code).toBe("INVALID_INPUT");
+    expect(error.message).toContain(said);
+    expect(error.message).toMatch(/Nothing was changed\.$/);
+    expect(await nothingWritten(preview)).toBe(true);
+    expect(await readPortainerConnection(preview.paths)).toBeUndefined();
+  });
+
+  it("refuses the Swarm prod is set up on, also when dev shares it", async () => {
+    const { preview, add } = await world({ prod: 5, dev: 5 });
+    for (const attempt of [
+      () => add({ provider: "portainer", ...SWARM }),
+      () => add({}, { shareServer: "dev" }),
+    ]) {
+      const error = await failure(attempt());
+      expect(error.code).toBe("PHASE_PRECONDITION");
+      expect(error.message).toContain("previews never run beside production");
+    }
+    expect(await nothingWritten(preview)).toBe(true);
+  });
+
+  it("--share-server dev: beside dev on its Swarm after the warning, the previews' own way in", async () => {
+    const { preview, add } = await world({ dev: 5 });
+    const { plan } = (await add({}, { shareServer: "dev" })).design;
+    expect(plan.environment?.previews?.server).toEqual({ environment: "dev" });
+    expect(plan.target).toMatchObject({ environmentId: 5, swarm: true, web: { mode: "tunnel" } });
+    expect(preview.reporter.text()).toContain(sharedServerWarning("dev", "Docker Swarm"));
+    const recorded = await readPortainerConnection(preview.paths);
+    expect(recorded).toMatchObject({ environmentId: 5, redeploy: "updater" });
+    // What OpsCrew made there for dev stays dev's.
+    expect(recorded?.created).toEqual({ stacks: [], volumes: [] });
+  });
+
+  it("keeps prod off the previews' Swarm when it is added later", async () => {
+    const { preview, add } = await world();
+    const { plan } = (await add({ provider: "portainer", ...SWARM })).design;
+    const check = (environmentId: number) =>
+      requireNoPreviewsBesideProd(
+        environmentPaths(preview.paths, "prod"),
+        { url: PORTAINER_URL, environmentId },
+        "opscrew env add prod",
+      );
+    // Only designed, they are nowhere yet; whichever is set up first keeps the other off.
+    await check(5);
+    await writeArtifact("plan", preview.paths.files.plan, {
+      ...plan,
+      deployment: { ...plan.deployment, lastApplyAt: "2026-12-01T10:00:00.000Z" },
+    });
+    const error = await failure(check(5));
+    expect(error.message).toContain("runs pull requests' previews on this Docker Swarm");
+    expect(error.hint).toContain("opscrew destroy --env preview");
+    await check(3);
   });
 });

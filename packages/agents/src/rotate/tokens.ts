@@ -11,7 +11,12 @@ import {
 } from "@opscrew/connector-cloudflare";
 import { GitHubClient } from "@opscrew/connector-github";
 import { canonicalJson, errorText, listText, OpsCrewError, sha256Hex } from "@opscrew/core";
-import { CHECK_SECRETS, CLOUDFLARE_DEPLOY_SECRETS, deploySecretName } from "@opscrew/iac-templates";
+import {
+  CHECK_SECRETS,
+  CLOUDFLARE_DEPLOY_SECRETS,
+  deploySecretName,
+  hasPreviewGate,
+} from "@opscrew/iac-templates";
 import { type CloudProvider, type DeployPlan, isCloudProvider } from "@opscrew/plan-schema";
 import { cloudProvider } from "@opscrew/providers";
 import { usesUptimeWorker } from "../check/settings";
@@ -19,6 +24,7 @@ import type { PhaseDeps } from "../context";
 import { commandFlags } from "../environments/choice";
 import { requireNoUnmigratedRuntimeSwitch } from "../game-migrate/guard";
 import { type InitCheckId, type InitServices, runInitChecks } from "../init";
+import { OLD_PACKAGE_TOKEN } from "../previews/gate-tokens";
 import { providerProfile, tokenNotSet } from "../providers";
 import { setupGitHub } from "../provision/credentials";
 import { replaceOriginCertificateToken } from "../provision/dnssrv-edge";
@@ -53,12 +59,14 @@ export interface TokenExpiry {
 }
 
 /**
- * A copy OpsCrew made of a user's token: a GitHub secret, Portainer's registry entry, or the
- * token file of the address updater on a server at home, or of a certificate's renewal (#599).
+ * A copy OpsCrew made of a user's token: a GitHub secret, Portainer's registry entry, the preview
+ * gate's, or the token file of the address updater on a server at home, or of a certificate's
+ * renewal (#599).
  */
 export type TokenCopy =
   | ({ kind: "github-secret" } & SecretPlace)
   | { kind: "portainer-registry" }
+  | { kind: "preview-gate" }
   | { kind: "server-file" };
 
 /** What {@link replaceToken} did. */
@@ -76,9 +84,10 @@ export interface ReplaceTokenOptions {
   init?: InitServices;
   /** GitHub's API for the secrets (default: the client of the user's GitHub token). */
   github?: GitHubApi;
-  /** The provision run that replaces Portainer's registry entry (default: `runProvision`). */
+  /** The provision run that replaces the copy in Portainer (default: `runProvision`). */
   provision?: (options: RunProvisionOptions) => Promise<ProvisionResult>;
-  /** The server and Cloudflare of the host plan that replaces the address updater's token. */
+  /** Provision's services: the server and Cloudflare of the host plan that replaces the address
+   * updater's token, and the user's Portainer. */
   server?: ProvisionServices;
 }
 
@@ -310,6 +319,7 @@ async function tokenCopies(
       return [{ kind: "github-secret", name: CHECK_SECRETS.ntfyToken }];
     // A public image has no registry entry; this computer logs in for each pull and keeps none.
     case "ghcr":
+      if (hasPreviewGate(plan)) return [{ kind: "preview-gate" }];
       return plan.target.provider === "portainer" &&
         (await readPortainerConnection(deps.paths))?.publicImage !== true
         ? [{ kind: "portainer-registry" }]
@@ -348,6 +358,9 @@ function copyText(name: UserTokenName, copy: TokenCopy): string {
   if (copy.kind === "portainer-registry") {
     return "  Portainer's registry entry for ghcr.io, by provision's stack plan, which shows its own hash";
   }
+  if (copy.kind === "preview-gate") {
+    return "  the preview gate's in your Portainer, by provision's stack plan, which shows its own hash";
+  }
   if (copy.kind === "server-file") {
     const what =
       name === "dnssrv-acme"
@@ -367,7 +380,7 @@ function copyText(name: UserTokenName, copy: TokenCopy): string {
  * `init`'s checks of it (the permissions OpsCrew needs); then shows every copy OpsCrew made of it
  * and replaces them: the GitHub secrets after one `github-secrets` approval bound to the hash of
  * the secrets, the repository and the new token's fingerprint (`--approve <hash>` in a script),
- * Portainer's registry entry through provision's stack plan (`replaceTokens.registry`, approved by
+ * Portainer's registry entry or the preview gate's copy through provision's stack plan (approved by
  * its own hash), the address updater's token file on a server at home through the server's host
  * plan, approved by its own hash, after `checkUpdaterToken` ({@link replaceUpdaterToken}). Then it
  * records the new token's first-seen date and the rotation, and names the
@@ -478,12 +491,25 @@ export async function replaceToken(
     });
     for (const place of places) await setSecretAt(deps, github, place, set.value);
   }
+  const provision =
+    options.provision ??
+    ((input) =>
+      runProvision(deps, {
+        ...input,
+        ...(options.server === undefined ? {} : { services: options.server }),
+      }));
   if (copies.some((copy) => copy.kind === "portainer-registry")) {
     deps.reporter.step(
       "Replacing the token of Portainer's registry entry through provision's stack plan",
     );
-    const provision = options.provision ?? ((input) => runProvision(deps, input));
     await provision({ replaceTokens: { registry: true }, push: false, secrets: false });
+  }
+  if (copies.some((copy) => copy.kind === "preview-gate")) {
+    // Provision asks GitHub first that the token only reads packages, and its plan has the token's
+    // fingerprint, so a new one is a change of the gate's stack.
+    deps.reporter.step("Replacing the preview gate's token through provision's stack plan");
+    await provision({ push: false, secrets: false });
+    deps.reporter.warn(OLD_PACKAGE_TOKEN);
   }
   if (copies.some((copy) => copy.kind === "server-file")) {
     const services = options.server ?? {};

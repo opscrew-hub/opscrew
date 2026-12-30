@@ -39,6 +39,7 @@ import {
   ownServerFacts,
   ownServerLoginCheck,
   ownServerPublicAddress,
+  plannedKnownHosts,
   requireOwnServerKey,
 } from "./own-server";
 import { inspectOwnServerForDesign } from "./own-server-design";
@@ -295,6 +296,20 @@ describe("connectOwnServer", () => {
     expect(handler.requests).toHaveLength(0);
     expect(session.hostKey.key).toBe(ED25519);
     expect((await readOwnServer(deps.paths))?.hostKey).toBe(ED25519_FINGERPRINT);
+  });
+
+  it("only checks the key when the run only plans: it pins and records nothing", async () => {
+    const { deps, runner } = await connectSetup();
+    const record = await readOwnServer(deps.paths);
+    const session = await connectOwnServer(deps, { hostKey: ED25519_FINGERPRINT, planOnly: true });
+    expect(await readOwnServer(deps.paths)).toEqual(record);
+    await expect(readFile(deps.paths.files.knownHosts, "utf8")).rejects.toThrow();
+    expect(deps.reporter.text()).not.toContain("Pinned");
+    // It still talks only to that key, kept among the plans.
+    const file = plannedKnownHosts(deps.paths);
+    expect(await readFile(file, "utf8")).toBe(`${OWN_IPV4} ssh-ed25519 ${ED25519}\n`);
+    await session.remote.run("true");
+    expect(runner.calls.at(-1)?.args).toContain(`UserKnownHostsFile=${file}`);
   });
 
   it("pins the RSA key when that is the one named with --host-key", async () => {

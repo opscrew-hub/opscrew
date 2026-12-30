@@ -228,6 +228,7 @@ function mainTf(
       lines.push(
         ...dnsModule(zone, ipv4Expr, ipv6Expr, ipv6Rec, undefined, {
           dependsOnAccess: plan.security.cloudflareAccess !== undefined && pieces !== undefined,
+          publicCertificates: isOwnSwarmPlan(plan),
         }),
       );
     }

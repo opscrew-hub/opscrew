@@ -101,6 +101,7 @@ import {
   swarmEncryptionWarnings,
   usedCompanions,
 } from "../own/swarm";
+import { applySwarmRoot, initSwarmRoot } from "../own/swarm-cloudflare";
 import {
   lastSwarmRun,
   runSwarmStages,
@@ -109,6 +110,7 @@ import {
   swarmHealthyMinutes,
   waitSwarmHealthy,
 } from "../own/swarm-stages";
+import { isPreviewsStack, requireNoPreviewsOnSwarm } from "../previews/gate-neighbours";
 import { readPendingRotation, unfinishedRotation } from "../rotate/values-pending";
 import {
   assembleAppEnv,
@@ -142,6 +144,7 @@ import type { OwnSwarmRepository } from "./own-swarm-repository";
 import { clearDestroyedAt } from "./plan-apply";
 import { planStep, type Unplanned } from "./plan-steps";
 import type { PublishResult } from "./publish";
+import { stackGeneratedVariables } from "./secrets";
 import { applySharedCloudflare, planSharedCloudflare } from "./shared-cloudflare";
 import { deploymentRecord, provisionEngine } from "./steps";
 import {
@@ -289,7 +292,7 @@ async function applyOwnSwarmCloudflareAccess(
   }
   try {
     const { engine, env } = await provisionEngine(deps, plan, options);
-    await engine.init(planDir, { env });
+    await initSwarmRoot(deps, { engine, env }, planDir);
     const planFile = join(deps.paths.stateDir, "plans", `own-swarm-cf-access.tfplan`);
     const summary = await engine.plan(planDir, planFile, { env });
     if (summary.changes.length === 0) {
@@ -324,11 +327,12 @@ async function applyOwnSwarmCloudflareAccess(
         { hint: `Run \`${rerun} ${flags}\` when ready.` },
       );
     }
-    await engine.apply(
-      planDir,
-      planFile,
-      { approvedPlanHash: summary.planHash, allowDestroy: summary.hasDestroy },
-      { env },
+    const approval = { approvedPlanHash: summary.planHash, allowDestroy: summary.hasDestroy };
+    // One that failed stops here: the app must not go up without its login.
+    await applySwarmRoot(
+      deps,
+      { engine, env },
+      { dir: planDir, planFile, approval, command: rerun },
     );
     await deps.audit.append({
       kind: "iac",
@@ -364,7 +368,7 @@ async function removeStaleAccess(
     command: rerun,
     ...(options.services === undefined ? {} : { services: options.services }),
   });
-  await engine.init(infraDir, { env });
+  await initSwarmRoot(deps, { engine, env }, infraDir);
   const planFile = join(deps.paths.stateDir, "plans", "own-swarm-cf-access-remove.tfplan");
   const summary = await engine.plan(infraDir, planFile, { destroy: true, env });
   if (summary.changes.length === 0) return undefined;
@@ -383,11 +387,11 @@ async function removeStaleAccess(
       `Removing stale Cloudflare Access for "${plan.app.name}" was not approved. Nothing on your Docker Swarm was changed.`,
     );
   }
-  await engine.apply(
-    infraDir,
-    planFile,
-    { approvedPlanHash: summary.planHash, allowDestroy: true },
-    { env },
+  const approval = { approvedPlanHash: summary.planHash, allowDestroy: true };
+  await applySwarmRoot(
+    deps,
+    { engine, env },
+    { dir: infraDir, planFile, approval, command: rerun },
   );
   await deps.audit.append({
     kind: "iac",
@@ -481,15 +485,7 @@ async function assembleOwnSwarmValues(
   requireDecrypted({ ...environment.values.app, ...environment.values.build }, stopped);
   await registerAppSecrets(deps, plan, environment);
 
-  const opscrew: Record<string, string | undefined> = {};
-  const { db, services } = environment.values;
-  if (db !== undefined) {
-    opscrew[PORTAINER_STACK_VARIABLES.dbUser] = db.user;
-    opscrew[PORTAINER_STACK_VARIABLES.dbName] = db.name;
-  }
-  for (const { service, secret, variable } of portainerSecretVariables(plan)) {
-    opscrew[variable] = services[service]?.[secret];
-  }
+  const opscrew = stackGeneratedVariables(plan, environment.values);
   if (plan.target.provider === "own" && plan.target.access === "tunnel") {
     const token = deps.env.CLOUDFLARE_TUNNEL_TOKEN?.trim();
     if (token) deps.redactor.addLiteral(token, "CLOUDFLARE_TUNNEL_TOKEN");
@@ -859,6 +855,12 @@ export async function provisionOwnSwarm(
     command: rerun,
   });
 
+  await requireNoPreviewsOnSwarm(
+    deps.paths,
+    plan,
+    facts.stacks.map(({ name }) => name),
+    rerun,
+  );
   const resolved = await resolveOwnSwarmNode(deps.paths, plan, facts, rerun);
   if (resolved.multiManagerNote !== undefined) {
     deps.reporter.info(resolved.multiManagerNote);
@@ -1029,9 +1031,7 @@ export async function provisionOwnSwarm(
   if (plan.scaling?.swarmAutoscale !== undefined) {
     const sharedWithPreviews =
       plan.environment?.previews !== undefined ||
-      facts.stacks.some(
-        (s) => s.name === "opscrew-preview-edge" || s.name.startsWith("opscrew-preview-"),
-      );
+      facts.stacks.some(({ name }) => isPreviewsStack(name));
     const otherAppRunner =
       facts.stacks.some(
         (s) => s.name.startsWith("opscrew-runner-") && s.name !== `opscrew-runner-${plan.app.name}`,

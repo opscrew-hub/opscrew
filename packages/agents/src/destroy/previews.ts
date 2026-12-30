@@ -75,7 +75,9 @@ export async function destroySharedPreviews(
   }
   if (!hasDeployment(plan) && !(stateHere && plan.deployment.destroyedAt === undefined)) {
     // Only what a stopped provision left in OpsCrew's shared Cloudflare rules, when any.
-    const removed = dnssrv ? undefined : await removeSharedOnly(deps, plan, services);
+    const removed = dnssrv
+      ? undefined
+      : await removeSharedOnly(deps, plan, services, options.planOnly);
     if (removed !== undefined) return removed;
     throw nothingDeployed(plan);
   }
@@ -111,7 +113,7 @@ export async function destroySharedPreviews(
   const sharedAddress = await previewServerAddress(server);
 
   // 3. What goes: the wildcard record and the previews (plus dnssrv-acme-tls on dnssrv).
-  const scope = teardownScope(deps, plan, "own");
+  const scope = teardownScope(deps, plan, "own", options.planOnly);
   const place = `${host}'s server`;
   const stays = `${host}'s server and everything of ${host} on it stay as they are.`;
   const words: CloudflareRemovalWords = {

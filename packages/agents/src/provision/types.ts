@@ -426,8 +426,9 @@ export interface ProvisionOptions {
    * The user's Portainer: send the repository token (`OPSCREW_REPO_READ_TOKEN`) or the registry
    * token (`OPSCREW_GHCR_READ_TOKEN`) again, after rotating it. Portainer never shows them back,
    * so OpsCrew replaces them only when asked; set it only on the run that should replace them.
+   * `previewGate`: the previews' gate and GitHub get a new token (`opscrew rotate preview-token`).
    */
-  replaceTokens?: { repository?: boolean; registry?: boolean };
+  replaceTokens?: { repository?: boolean; registry?: boolean; previewGate?: boolean };
   /**
    * What the recovery copy's first key needs, asked only when the first copy is made: the user's
    * own age recipient, or the file to write a new key to (a prompt or `--key-out`), and a backup

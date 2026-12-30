@@ -1027,6 +1027,12 @@ export const PreviewsSchema = z.strictObject({
    * sets the detected one.
    */
   seed: CommandLineSchema.nullable().optional(),
+  /**
+   * Opted into, on a Docker Swarm in Portainer only: the app's image is private, so the preview gate
+   * keeps a read-only GitHub package token of the user's to pull it (ADR 0026). Absent: the image is
+   * public there; everywhere else GitHub sends a token of its own with each preview.
+   */
+  privateImage: z.literal(true).optional(),
 });
 export type Previews = z.output<typeof PreviewsSchema>;
 
@@ -1998,8 +2004,10 @@ function checkPortainerTarget(
 ): void {
   const { dns } = plan;
   // The zone is learned from Cloudflare at provision, before rendering (as for an own tunnel).
+  // Previews have a zone and no domain: `checkPreviewGate` has their rules.
+  const previews = plan.environment?.previews !== undefined;
   const onCloudflare = dns.provider === "cloudflare" && dns.domain !== undefined;
-  if (target.web.mode === "tunnel" && !onCloudflare) {
+  if (target.web.mode === "tunnel" && !onCloudflare && !previews) {
     ctx.addIssue({
       code: "custom",
       path: ["target", "web", "mode"],
@@ -2007,7 +2015,7 @@ function checkPortainerTarget(
         'can be "tunnel" only with a domain on Cloudflare (dns.provider "cloudflare" with dns.domain): the tunnel serves the app on that domain; without one, use "proxy" (a port you route to) or "caddy" (with a domain)',
     });
   }
-  if (target.redeploy === "cloudflare" && !onCloudflare) {
+  if (target.redeploy === "cloudflare" && !onCloudflare && !previews) {
     ctx.addIssue({
       code: "custom",
       path: ["target", "redeploy"],
@@ -2015,7 +2023,7 @@ function checkPortainerTarget(
         'can be "cloudflare" only with a domain on Cloudflare (dns.provider "cloudflare" with dns.domain): the deploy workflow reaches Portainer through Cloudflare Access in that zone; without one, use "updater"',
     });
   }
-  if (target.web.mode === "caddy" && dns.domain === undefined) {
+  if (target.web.mode === "caddy" && dns.domain === undefined && !previews) {
     ctx.addIssue({
       code: "custom",
       path: ["target", "web", "mode"],
@@ -2418,7 +2426,8 @@ export const PREVIEW_APP_NAME_MAX = 31;
 
 /**
  * The rules of a preview environment (`environment.previews`, ADR 0026): a named environment
- * following main on a server OpsCrew deploys to over SSH, built and deployed from GitHub's
+ * following main on a server OpsCrew deploys to over SSH, or on a Docker Swarm in the user's
+ * Portainer through the preview gate ({@link checkPreviewGate}), built and deployed from GitHub's
  * machines; one server, nothing else on it (no add-ons, check, monitoring, signing or deploy
  * tags); a Cloudflare zone of its own behind the proxy, with no hostname of its own; and
  * an app name short enough for each preview's.
@@ -2450,7 +2459,15 @@ function checkPreviews(
     );
   }
   const { provider } = plan.target;
-  if (previews.server !== undefined && provider !== "own") {
+  if (previews.privateImage === true && plan.target.provider !== "portainer") {
+    issue(
+      ["environment", "previews", "privateImage"],
+      "is only for previews on a Docker Swarm in Portainer: everywhere else GitHub sends a token of its own with each preview, so a private image needs no setting; remove it",
+    );
+  }
+  if (plan.target.provider === "portainer") {
+    checkPreviewGate(plan.target, plan, issue);
+  } else if (previews.server !== undefined && provider !== "own") {
     issue(
       ["target", "provider"],
       `must be "own" with environment.previews.server: previews run on the app server of ${previews.server.environment} and OpsCrew creates no server for them; set target.provider to "own" with access "public", or remove environment.previews.server to give previews a server of their own`,
@@ -2511,11 +2528,68 @@ function checkPreviews(
       "must be false with previews: a preview is no deploy of main to tag; set cicd.deployTags.enabled to false",
     );
   }
+  if (
+    "swarm" in plan.target &&
+    plan.target.swarm === true &&
+    plan.security.basicAuth !== undefined
+  ) {
+    issue(
+      ["security", "basicAuth"],
+      `must be absent with previews on a Docker Swarm: no preview there asks for that password, so each would be open to whoever has its address; ${plan.target.provider === "portainer" ? "use security.cloudflareAccess instead, or remove it" : "remove it"}`,
+    );
+  }
+  if (
+    plan.target.provider === "own" &&
+    plan.target.swarm === true &&
+    plan.security.cloudflareAccess !== undefined
+  ) {
+    issue(
+      ["security", "cloudflareAccess"],
+      "must be absent with previews on your own Docker Swarm: OpsCrew can't put Cloudflare Access in front of them there yet, so each would be open to whoever has its address; remove it, or run the previews on a Docker Swarm in Portainer, which can have it",
+    );
+  }
   checkPreviewDns(previews, plan, issue);
   if (plan.app.name.length > PREVIEW_APP_NAME_MAX) {
     issue(
       ["app", "name"],
       `must be at most ${PREVIEW_APP_NAME_MAX} characters with previews: each preview's app is named <app.name>-pr-<number>, which must fit in 41; shorten the app's or the environment's name`,
+    );
+  }
+}
+
+/**
+ * Previews in a Portainer the user runs: only on a Docker Swarm, where the preview gate takes the
+ * place of the SSH login (ADR 0026, the amendment of 2026-12-30). GitHub reaches the gate only
+ * through the Cloudflare Tunnel, and nothing calls Portainer's webhook.
+ */
+function checkPreviewGate(
+  target: z.output<typeof PortainerTargetSchema>,
+  plan: DeployPlanFields,
+  issue: (path: (string | number)[], message: string) => void,
+): void {
+  if (target.swarm !== true) {
+    issue(
+      ["target", "swarm"],
+      "must be true with previews: in Portainer, previews run only on a Docker Swarm, through OpsCrew's preview gate; for a standalone Docker environment choose a cloud server or a server you own for the preview environment",
+    );
+    return;
+  }
+  if (target.web.mode !== "tunnel") {
+    issue(
+      ["target", "web", "mode"],
+      `must be "tunnel" with previews: GitHub reaches the preview gate only through a Cloudflare Tunnel, so your Swarm opens no port for it; set target.web to { mode: "tunnel" }`,
+    );
+  }
+  if (target.redeploy !== "updater") {
+    issue(
+      ["target", "redeploy"],
+      'must be "updater" with previews: GitHub asks the preview gate for each preview and never calls Portainer; set target.redeploy to "updater"',
+    );
+  }
+  if (plan.dns.provider === "dnssrv") {
+    issue(
+      ["dns", "provider"],
+      'must be "cloudflare" with previews in Portainer: they are reached only through a Cloudflare Tunnel; set dns.provider to "cloudflare" with dns.zone',
     );
   }
 }
