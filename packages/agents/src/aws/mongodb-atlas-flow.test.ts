@@ -28,6 +28,7 @@ import {
 } from "../testing";
 import { recordStoredValues } from "../values/record";
 import { runAwsDestroy, runAwsDrift, runAwsStatus } from "./operations";
+import type { runAwsProvision } from "./provision";
 
 interface Cluster {
   readonly name: string;
@@ -212,8 +213,10 @@ async function deployed(
     return apply(dir, file, approval, options);
   };
   const provision = async (as = plan) => {
-    const result = await provisionWithValues("aws", deps, { plan: as, engine });
-    const appEnvironment = "appEnvironment" in result ? result.appEnvironment : undefined;
+    const { appEnvironment } = (await provisionWithValues("aws", deps, {
+      plan: as,
+      engine,
+    })) as Awaited<ReturnType<typeof runAwsProvision>>;
     if (appEnvironment === undefined) return;
     // A server's settings go to GitHub for its deploy, which records them here.
     const appEnv = appEnvText(appEnvironment.values.app);
