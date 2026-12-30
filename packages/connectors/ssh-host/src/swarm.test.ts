@@ -1709,7 +1709,7 @@ esac`,
           await record("mq", 3);
           expect(h.read(FILE)).toBe("mq2 2\nmq 3\n");
           h.write(HELD_FILE, `${THEIRS}\n`);
-          await expect(record("mq", 4)).rejects.toMatchObject({ code: "PHASE_PRECONDITION" });
+          await expect(record("mq", 4)).rejects.toThrow(/Failed to record that mq was rotated/);
           expect(h.read(FILE)).toBe("mq2 2\nmq 3\n");
         } finally {
           h.dispose();

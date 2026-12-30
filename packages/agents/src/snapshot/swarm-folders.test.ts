@@ -391,8 +391,8 @@ describe("a storage.volumes folder on the user's own Swarm", () => {
     });
     const { deps, host, services } = await world(plan);
     const taken = await takeSnapshot(deps, { services });
-    // The kept folder is mounted by the app and its worker, never by a companion.
-    expect(ranAt(host, "files", "backup")).toEqual([APP_STOPPED]);
+    // One stop for both folders, though no companion mounts the kept one.
+    expect(ranAt(host, "files", "backup")).toEqual([STOPPED]);
     host.state.fail = { volume: "files", how: "restore", status: 11, times: 2 };
     await expect(restoreSnapshot(deps, taken.id, { services, only: "files" })).rejects.toThrow(
       /after touching/,
@@ -568,7 +568,7 @@ describe("a restore on the user's own Swarm beside services that OpsCrew runs", 
       expect(loads.map(({ how, id }) => [how, id])).toEqual([["restore", taken.id]]);
       expect(failed, String(status)).toMatchObject({
         message: expect.stringMatching(
-          new RegExp(`may still run .* the snapshot ${saved?.id}\\) back over it.* db may be half`),
+          new RegExp(`may still run .*\\(the snapshot ${saved?.id}\\) back over it.* db may be half`),
         ),
         hint: expect.stringMatching(
           new RegExp(`^Wait until that command has ended.*opscrew restore ${saved?.id}`),
