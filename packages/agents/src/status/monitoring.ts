@@ -3,6 +3,7 @@
  * whether each still sends, read from the stack read-only.
  */
 import { errorText, isUserFacingError } from "@opscrew/core";
+import { onSwarm } from "@opscrew/iac-templates";
 import { type DeployPlan, monitoringOf } from "@opscrew/plan-schema";
 import type { PhaseDeps } from "../context";
 import {
@@ -22,7 +23,10 @@ export async function monitoringStatusReport(
   plan: DeployPlan,
   services: MonitoringStatusServices = {},
 ): Promise<{ lines: string[]; monitoring?: MonitoringReading }> {
-  if (monitoringOf(plan) === undefined || !hasDeployment(plan)) return { lines: [] };
+  // On a Docker Swarm it is one of the add-ons' stacks, which have lines of their own.
+  if (monitoringOf(plan) === undefined || onSwarm(plan) || !hasDeployment(plan)) {
+    return { lines: [] };
+  }
   try {
     const monitoring = await monitoringStatus(deps, plan, services);
     return { lines: [deps.redactor.redact(monitoringStatusLine(monitoring, plan))], monitoring };

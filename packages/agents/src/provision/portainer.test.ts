@@ -2719,7 +2719,8 @@ describe.skipIf(!findExecutable("git"))(
       expect(s.deps.reporter.text()).toContain("IP protocol 50 (ESP)");
     });
 
-    it("on a Docker Swarm, names with --plan-only every plan the run that applies asks for (113)", async () => {
+    /** A Swarm plan with nothing beside the app's stack, and one with snapshots and the autoscaler. */
+    const besidePlans = (): { base: DeployPlan; on: DeployPlan } => {
       const base = DeployPlanSchema.parse({
         ...swarmPlan(),
         observability: { check: { enabled: true, intervalMinutes: 60 } },
@@ -2741,6 +2742,25 @@ describe.skipIf(!findExecutable("git"))(
           },
         },
       });
+      return { base, on };
+    };
+    /** Puts OpsCrew's snapshots, Beszel and autoscaler beside the app's stack, as earlier runs did. */
+    const addStacksBeside = (fake: ReturnType<typeof swarmPortainer>) => {
+      const own = fake.stacks.find(({ Name }) => Name === "opscrew-shop");
+      if (own === undefined) throw new Error("The app's stack is missing.");
+      const { GitConfig: _git, AutoUpdate: _update, ...stack } = own;
+      for (const [index, [name, marker]] of [
+        ["opscrew-shop-snapshots", SWARM_SCHEDULE_MANAGED_MARKER],
+        ["opscrew-beszel", SWARM_ADDON_MANAGED_MARKER],
+        ["opscrew-shop-scaler", SWARM_SCALER_MANAGED_MARKER],
+      ].entries()) {
+        fake.stacks.push({ ...stack, Id: 900 + index, Name: name as string, file: `${marker}\n` });
+      }
+      fake.serviceAddonLabels.set("opscrew-shop", ["beszel"]);
+    };
+
+    it("on a Docker Swarm, names with --plan-only every plan the run that applies asks for (113)", async () => {
+      const { base, on } = besidePlans();
       /** What a `--plan-only` run names, once the run that applies asked for exactly those plans. */
       const named = async (s: Setup, plan: DeployPlan) => {
         s.handler.requests.length = 0;
@@ -2798,16 +2818,7 @@ describe.skipIf(!findExecutable("git"))(
       await gone.run();
       gone.engine.scenario.changes = [];
       gone.github.openPull = OPEN_PULL;
-      const own = fake.stacks.find(({ Name }) => Name === "opscrew-shop");
-      if (own === undefined) throw new Error("The app's stack is missing.");
-      const { GitConfig: _git, AutoUpdate: _update, ...stack } = own;
-      for (const [index, [name, marker]] of [
-        ["opscrew-shop-snapshots", SWARM_SCHEDULE_MANAGED_MARKER],
-        ["opscrew-beszel", SWARM_ADDON_MANAGED_MARKER],
-        ["opscrew-shop-scaler", SWARM_SCALER_MANAGED_MARKER],
-      ].entries()) {
-        fake.stacks.push({ ...stack, Id: 900 + index, Name: name as string, file: `${marker}\n` });
-      }
+      addStacksBeside(fake);
       expect(await named(gone, base)).toEqual([
         ["removal of the scheduled snapshots' stack opscrew-shop-snapshots", true],
         ["removal of the add-on stack opscrew-beszel", true],
@@ -2816,6 +2827,76 @@ describe.skipIf(!findExecutable("git"))(
       expect(fake.stacks.map(({ Name }) => Name)).toEqual(
         expect.not.arrayContaining(["opscrew-beszel", "opscrew-shop-scaler"]),
       );
+    });
+
+    it("on a Docker Swarm, warns of every plan beside the app's stack that isn't approved, and goes on (113)", async () => {
+      const { base, on } = besidePlans();
+      const withBeszel = DeployPlanSchema.parse({
+        ...on,
+        observability: {
+          ...on.observability,
+          beszel: {
+            enabled: true,
+            version: "0.21.1",
+            mode: "hub",
+            access: "local",
+            memoryMb: { hub: 192, agent: 64 },
+          },
+        },
+      });
+      const isBeside = ({ title }: { title: string }) =>
+        /Swarm (snapshot schedule|add-on|autoscaler) stack/.test(title);
+      let refuses = true;
+      const answer = (request: { title: string }) => !refuses || !isBeside(request);
+      /** What a run that applies warns of, once it asked for each of those plans by its hash. */
+      const refused = async (s: Setup) => {
+        s.handler.requests.length = 0;
+        s.deps.reporter.lines.length = 0;
+        const beside = () =>
+          s.fake.stacks
+            .map(({ Name }) => Name)
+            .filter((name) => /-(snapshots|beszel|scaler)$/.test(name));
+        const before = beside();
+        await s.run();
+        // The run's report lists what was asked for, so each needs its hash there.
+        const asked = s.handler.requests.filter(isBeside);
+        expect(asked.map(({ planHash }) => planHash)).toEqual(
+          asked.map(() => expect.stringMatching(/^[0-9a-f]{64}$/)),
+        );
+        expect(asked).toHaveLength(3);
+        expect(beside()).toEqual(before);
+        const later =
+          " was not approved. Run `opscrew provision --plan-only` for the command that approves it with the stack's plan.";
+        return s.deps.reporter.lines.flatMap(({ level, message }) =>
+          level === "warn" && message.endsWith(later) ? [message.slice(0, -later.length)] : [],
+        );
+      };
+
+      const fresh = await setup({
+        plan: withBeszel,
+        fake: swarmPortainer({ token: PORTAINER_TOKEN }),
+        changes: APP_TUNNEL,
+        answer,
+      });
+      expect(await refused(fresh)).toEqual([
+        'Swarm snapshot schedule stack deployment ("opscrew-shop-snapshots")',
+        'Swarm add-on stack deployment ("opscrew-beszel")',
+        'Swarm autoscaler stack deployment ("opscrew-shop-scaler")',
+      ]);
+
+      const fake = swarmPortainer({ token: PORTAINER_TOKEN });
+      const gone = await setup({ plan: base, fake, changes: APP_TUNNEL, answer });
+      refuses = false;
+      await gone.run();
+      refuses = true;
+      gone.engine.scenario.changes = [];
+      gone.github.openPull = OPEN_PULL;
+      addStacksBeside(fake);
+      expect(await refused(gone)).toEqual([
+        'Swarm snapshot schedule stack removal ("opscrew-shop-snapshots")',
+        'Swarm add-on stack removal ("opscrew-beszel")',
+        'Swarm autoscaler stack removal ("opscrew-shop-scaler")',
+      ]);
     });
 
     it("on a Docker Swarm, the Git stack of an app named after an add-on stops no other app's run", async () => {

@@ -1,4 +1,22 @@
 export {
+  keptSwarmAddonVariables,
+  SWARM_ADDON_MANAGED_MARKER,
+  SWARM_ADDON_OWNER_LABEL,
+  SWARM_ADDON_SETTINGS_LABEL,
+  SWARM_ADDON_SPEC_HASH_LABEL,
+  SWARM_ADDON_STACK_LABEL,
+  type SwarmAddonChange,
+  type SwarmAddonRecord,
+  swarmAddonChange,
+  swarmAddonChangeNotes,
+  swarmAddonLeftText,
+  swarmAddonRecordIn,
+  swarmAddonServices,
+  swarmAddonUnusedText,
+  swarmAddonVariableSources,
+} from "./addon-owner";
+export { swarmPrivateServices } from "./addon-parts";
+export {
   enabledSwarmAddons,
   PORTAINER_SWARM_PROXY_PATTERN,
   portainerSwarmBindMountWarning,
@@ -9,15 +27,14 @@ export {
   renderSwarmAddonStack,
   SWARM_ADDON_KINDS,
   SWARM_ADDON_LABEL_PREFIX,
-  SWARM_ADDON_MANAGED_MARKER,
-  SWARM_ADDON_SPEC_HASH_LABEL,
-  SWARM_ADDON_STACK_LABEL,
   SWARM_BIND_MOUNT_ADDONS,
   SWARM_GITEA_HTTP_PORT,
   type SwarmAddonKind,
+  type SwarmAddonSecret,
   swarmAddonAppLabels,
   swarmAddonLabel,
   swarmAddonProxyPattern,
+  swarmAddonSecretName,
   swarmAddonStackName,
 } from "./addons";
 export {
@@ -29,6 +46,8 @@ export {
   SWARM_EDGE_AUTH_DIR,
   SWARM_EDGE_TLS_DIR,
   SWARM_EDGE_VERSION_DIR,
+  SWARM_NGINX_AUTH_DIR,
+  SWARM_NGINX_TLS_DIR,
   swarmEdgeProxy,
 } from "./edge";
 export {

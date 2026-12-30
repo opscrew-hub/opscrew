@@ -8,6 +8,7 @@ export {
   type AddonServices,
   addonDisable,
   addonEnable,
+  addonWaitsForProvision,
 } from "./run";
 export { BESZEL_EMAIL } from "./secrets";
 export { ADDON_NAMES, type BeszelRequest } from "./settings";
@@ -19,9 +20,11 @@ export {
   addonOpen,
   addonStatus,
   addonStatusOf,
+  addonStatusTexts,
   addonsAtCloud,
   BESZEL_LOCAL_URL,
   describeAddonStatus,
   describeMonitoringStatus,
   type MonitoringState,
 } from "./status";
+export type { SwarmAddonService, SwarmAddonState } from "./swarm";

@@ -2188,6 +2188,12 @@ export type SwarmAddonName = (typeof SWARM_ADDON_NAMES)[number];
 const SWARM_ADDON_LABEL_PREFIX = "dev.opscrew.addon.";
 const SWARM_ADDON_STACK_LABEL = "dev.opscrew.addon-stack";
 const SWARM_ADDON_SPEC_HASH_LABEL = "dev.opscrew.addon-spec-sha256";
+const SWARM_ADDON_OWNER_LABEL = "dev.opscrew.addon-owner";
+const SWARM_ADDON_SETTINGS_LABEL = "dev.opscrew.addon-settings-sha256";
+/** Docker label of an add-on's Swarm secrets, with the add-on's name. */
+export const SWARM_ADDON_SECRET_LABEL = "dev.opscrew.addon-secret";
+/** An add-on's Swarm secret: `opscrew-<addon>-<what>-<12 hex of its value's SHA-256>`. */
+const SWARM_ADDON_SECRET_RE = /^opscrew-[a-z-]{1,40}-[0-9a-f]{12}$/;
 const SWARM_ADDON_NODE_RE = /^[a-z0-9]{25}$/;
 const SWARM_ADDON_SHA_RE = /^[0-9a-f]{64}$/;
 
@@ -2207,24 +2213,42 @@ export interface SwarmAddonLiveMeta {
   addon?: string;
   /** Value of `dev.opscrew.addon-spec-sha256` label if present on the stack's services. */
   specSha256?: string;
+  /** The app's stack whose project owns the add-on's settings (`dev.opscrew.addon-owner`). */
+  owner?: string;
+  /** Value of `dev.opscrew.addon-settings-sha256`: the hash of those settings. */
+  settingsSha256?: string;
 }
 
 /**
  * Read-only inspection returning both:
  * - `users`: map of addon name -> sorted app stacks carrying `dev.opscrew.addon.<addon>`
- * - `managedStacks`: map of stack name -> `{ addon, specSha256 }` from `dev.opscrew.addon-stack`
- *   and `dev.opscrew.addon-spec-sha256` labels (L2, L3).
+ * - `managedStacks`: map of stack name -> what its services' labels record of an add-on (L2, L3).
+ * - `secrets`: map of addon name -> sorted names of its Swarm secrets
+ * - `usedSecrets`: map of stack name -> sorted names of the Swarm secrets its services use
+ * A read that fails stops it: "nobody uses the add-on" must never come from one.
  */
 export async function inspectSwarmAddonState(remote: RemoteExec): Promise<{
   users: Record<string, string[]>;
   managedStacks: Record<string, SwarmAddonLiveMeta>;
+  secrets: Record<string, string[]>;
+  usedSecrets: Record<string, string[]>;
 }> {
   const script = buildScript(
     "swarm-addon-users",
     {},
-    `for _id in $(docker service ls --quiet 2>/dev/null || true); do
-  docker service inspect --format '{{index .Spec.Labels "com.docker.stack.namespace"}} {{range $k, $v := .Spec.Labels}}{{$k}}={{$v}} {{end}}' "$_id" 2>/dev/null || true
+    `_ids="$(docker service ls --quiet)"
+for _id in $_ids; do
+  if _line="$(docker service inspect --format '{{index .Spec.Labels "com.docker.stack.namespace"}} {{range $k, $v := .Spec.Labels}}{{$k}}={{$v}} {{end}}{{with .Spec.TaskTemplate.ContainerSpec}}{{range .Secrets}}@uses={{.SecretName}} {{end}}{{end}}' "$_id" 2>/dev/null)"; then
+    printf '%s\\n' "$_line"
+  else
+    # Fine for a service removed meanwhile, not for one that is still there.
+    _now="$(docker service ls --quiet)"
+    case " $(printf '%s' "$_now" | tr '\\n' ' ') " in
+      *" $_id "*) echo "A service of the Swarm could not be read." >&2; exit 1 ;;
+    esac
+  fi
 done
+docker secret ls --filter label=${SWARM_ADDON_SECRET_LABEL} --format '@secret {{.Label "${SWARM_ADDON_SECRET_LABEL}"}} {{.Name}}'
 `,
   );
   const res = await remote.run(script, { timeoutMs: INSPECT_TIMEOUT_MS });
@@ -2236,19 +2260,33 @@ done
   }
   const usage = new Map<string, Set<string>>();
   const managed = new Map<string, SwarmAddonLiveMeta>();
+  const secrets = new Map<string, string[]>();
+  const usedSecrets = new Map<string, string[]>();
+  const RECORDED: Readonly<Record<string, keyof SwarmAddonLiveMeta>> = {
+    [SWARM_ADDON_STACK_LABEL]: "addon",
+    [SWARM_ADDON_SPEC_HASH_LABEL]: "specSha256",
+    [SWARM_ADDON_OWNER_LABEL]: "owner",
+    [SWARM_ADDON_SETTINGS_LABEL]: "settingsSha256",
+  };
   for (const rawLine of res.stdout.split(/\r?\n/)) {
     const line = rawLine.trim();
     if (line === "") continue;
     const [stack, ...rest] = line.split(/\s+/);
     if (!stack) continue;
+    if (stack === "@secret") {
+      const [addon, name] = rest;
+      if (addon && name) secrets.set(addon, [...(secrets.get(addon) ?? []), name]);
+      continue;
+    }
     for (const pair of rest) {
       const eq = pair.indexOf("=");
       const key = eq > 0 ? pair.slice(0, eq) : pair;
       const val = eq > 0 ? pair.slice(eq + 1) : "";
-      if (key === SWARM_ADDON_STACK_LABEL && val !== "") {
-        managed.set(stack, { ...managed.get(stack), addon: val });
-      } else if (key === SWARM_ADDON_SPEC_HASH_LABEL && val !== "") {
-        managed.set(stack, { ...managed.get(stack), specSha256: val });
+      const recorded = RECORDED[key];
+      if (recorded !== undefined && val !== "") {
+        managed.set(stack, { ...managed.get(stack), [recorded]: val });
+      } else if (key === "@uses" && val !== "") {
+        usedSecrets.set(stack, [...new Set([...(usedSecrets.get(stack) ?? []), val])].sort());
       } else if (key.startsWith(SWARM_ADDON_LABEL_PREFIX)) {
         const addon = key.slice(SWARM_ADDON_LABEL_PREFIX.length);
         if (!addon) continue;
@@ -2266,7 +2304,32 @@ done
       [...usage.entries()].map(([addon, stacks]) => [addon, [...stacks].sort()]),
     ),
     managedStacks: Object.fromEntries([...managed.entries()]),
+    secrets: Object.fromEntries([...secrets].map(([addon, names]) => [addon, names.sort()])),
+    usedSecrets: Object.fromEntries(usedSecrets),
   };
+}
+
+/** The stack file OpsCrew deployed `addon` from, on the manager; `undefined` when there is none. */
+export async function readSwarmAddonStackFile(
+  remote: RemoteExec,
+  addon: SwarmAddonName,
+): Promise<string | undefined> {
+  const res = await remote.run(
+    buildScript(
+      "swarm-addon-file",
+      { FILE: `${swarmAddonStackDir(addon)}/swarm-stack.yaml` },
+      `if [ -e "$FILE" ]; then cat "$FILE"; fi
+`,
+    ),
+    { timeoutMs: INSPECT_TIMEOUT_MS },
+  );
+  if (res.exitCode !== 0) {
+    throw new OpsCrewError(
+      "COMMAND_FAILED",
+      `Could not read the stack file of the Swarm add-on ${addon} (exit code ${res.exitCode}).`,
+    );
+  }
+  return res.stdout.trim() === "" ? undefined : res.stdout;
 }
 
 /**
@@ -2276,6 +2339,13 @@ done
 export async function swarmAddonUsers(remote: RemoteExec): Promise<Record<string, string[]>> {
   return (await inspectSwarmAddonState(remote)).users;
 }
+
+/** Who shares an add-on's stack and what the change means for them, for who approves it. */
+const addonSharing = {
+  /** The other apps' stacks that use the add-on now. */
+  usedBy: z.array(z.string().min(1).max(128)).optional(),
+  notes: z.array(z.string().min(1).max(1000)).optional(),
+};
 
 /** Hash-bound plan for managing a shared Own Swarm add-on stack (`opscrew-<addon>`). */
 export const SwarmAddonPlanSchema = z.discriminatedUnion("action", [
@@ -2296,6 +2366,26 @@ export const SwarmAddonPlanSchema = z.discriminatedUnion("action", [
     ),
     envKeys: z.array(z.string().regex(ENV_KEY_RE)),
     replacingExisting: z.boolean().optional(),
+    /** The Swarm secrets made before the stack, by name: each name ends in its value's hash. */
+    secretNames: z.array(z.string().regex(SWARM_ADDON_SECRET_RE)).optional(),
+    /** The add-on's secrets removed after it, which the stack no longer uses. */
+    oldSecretNames: z.array(z.string().regex(SWARM_ADDON_SECRET_RE)).optional(),
+    /** The Swarm secrets that are there and that it goes on using. */
+    keptSecretNames: z.array(z.string().regex(SWARM_ADDON_SECRET_RE)).optional(),
+    /**
+     * The variables that keep their value: the manager reads each from the setting `name` of the
+     * running service `service`, so it never leaves the server.
+     */
+    keptValues: z
+      .array(
+        z.strictObject({
+          key: z.string().regex(ENV_KEY_RE),
+          service: z.string().regex(/^[a-z0-9][a-z0-9-]{0,62}$/),
+          name: z.string().regex(/^[A-Za-z_][A-Za-z0-9_]{0,127}$/),
+        }),
+      )
+      .optional(),
+    ...addonSharing,
   }),
   z.strictObject({
     schemaVersion: z.literal(SWARM_HOST_PLAN_VERSION),
@@ -2303,6 +2393,8 @@ export const SwarmAddonPlanSchema = z.discriminatedUnion("action", [
     addon: z.enum(SWARM_ADDON_NAMES),
     stackName: z.string().regex(/^opscrew-[a-z-]+$/),
     clusterId: z.string().min(1).max(128),
+    /** Why a stack that differs from this project's stays as it is, and what to do about it. */
+    reason: z.string().optional(),
   }),
   z.strictObject({
     schemaVersion: z.literal(SWARM_HOST_PLAN_VERSION),
@@ -2311,6 +2403,9 @@ export const SwarmAddonPlanSchema = z.discriminatedUnion("action", [
     stackName: z.string().regex(/^opscrew-[a-z-]+$/),
     clusterId: z.string().min(1).max(128),
     stackDir: z.string().min(1),
+    /** The add-on's Swarm secrets, removed with it. */
+    secretNames: z.array(z.string().regex(SWARM_ADDON_SECRET_RE)).optional(),
+    notes: addonSharing.notes,
   }),
   z.strictObject({
     schemaVersion: z.literal(SWARM_HOST_PLAN_VERSION),
@@ -2323,6 +2418,15 @@ export const SwarmAddonPlanSchema = z.discriminatedUnion("action", [
 ]);
 export type SwarmAddonPlan = z.output<typeof SwarmAddonPlanSchema>;
 
+/** `names` for a plan, sorted, or nothing: a plan without secrets keeps the hash it had. */
+function secretNamesIn<Key extends "secretNames" | "oldSecretNames" | "keptSecretNames" | "usedBy">(
+  key: Key,
+  names: readonly string[],
+): { [K in Key]?: string[] } {
+  const sorted = [...new Set(names)].sort();
+  return (sorted.length === 0 ? {} : { [key]: sorted }) as { [K in Key]?: string[] };
+}
+
 /**
  * Plans installing or updating a shared Own Swarm add-on stack (`opscrew-<addon>`):
  * - L2: if `opscrew-<addon>` exists on the Swarm without OpsCrew's `dev.opscrew.addon-stack=<addon>`
@@ -2330,6 +2434,9 @@ export type SwarmAddonPlan = z.output<typeof SwarmAddonPlanSchema>;
  * - L3: if the managed stack already runs with the same `specSha256`, returns `action: "reuse"`;
  *   if its `specSha256` changed (pin, memory, or config update), returns `action: "deploy"` with
  *   `replacingExisting: true` so it updates in place.
+ * - `keep` leaves a managed stack as it is (`"reuse"`), with the reason when it differs: whose
+ *   settings it has decides that (`swarmAddonChange` of the templates), and a changed one names the
+ *   other apps that use it.
  */
 export function planSwarmAddonDeploy(
   facts: SwarmHostFacts,
@@ -2343,6 +2450,20 @@ export function planSwarmAddonDeploy(
     specSha256?: string;
     /** Live managed stack markers from {@link inspectSwarmAddonState} (L2, L3). */
     managedStacks?: Readonly<Record<string, SwarmAddonLiveMeta>>;
+    /** The stack's Swarm secrets, by name, as {@link applySwarmAddonPlan} gets their values. */
+    secretNames?: readonly string[];
+    /** The add-on's Swarm secrets there are now, from {@link inspectSwarmAddonState}. */
+    liveSecretNames?: readonly string[];
+    /** Its secrets that are there and stay in use, of {@link liveSecretNames}. */
+    keptSecretNames?: readonly string[];
+    /** The variables that keep the value a running service has. */
+    keptValues?: readonly { key: string; service: string; name: string }[];
+    /** The stack stays as it is; `reason` says why when it differs from this one. */
+    keep?: { reason?: string };
+    /** The other apps' stacks that use the add-on. */
+    usedBy?: readonly string[];
+    /** What the change means for the project that set the stack up. */
+    notes?: readonly string[];
   },
 ): SwarmAddonPlan {
   if (!facts.active || !facts.controlAvailable || !facts.clusterId) {
@@ -2353,6 +2474,9 @@ export function planSwarmAddonDeploy(
   }
   const stackName = swarmAddonStackName(input.addon);
   const exists = facts.stacks.some((s) => s.name === stackName);
+  const secretNames = input.secretNames ?? [];
+  const liveSecretNames = input.liveSecretNames ?? [];
+  const keptSecretNames = input.keptSecretNames ?? [];
   if (exists) {
     const live = input.managedStacks?.[stackName];
     if (input.managedStacks !== undefined && live?.addon !== input.addon) {
@@ -2368,13 +2492,14 @@ export function planSwarmAddonDeploy(
       input.specSha256 !== undefined &&
       live?.specSha256 !== undefined &&
       live.specSha256 !== input.specSha256;
-    if (!specChanged) {
+    if (!specChanged || input.keep !== undefined) {
       return SwarmAddonPlanSchema.parse({
         schemaVersion: SWARM_HOST_PLAN_VERSION,
         action: "reuse",
         addon: input.addon,
         stackName,
         clusterId: facts.clusterId,
+        ...(input.keep?.reason === undefined ? {} : { reason: input.keep.reason }),
       });
     }
   }
@@ -2395,6 +2520,19 @@ export function planSwarmAddonDeploy(
     configFiles: configs,
     envKeys,
     ...(exists ? { replacingExisting: true } : {}),
+    ...secretNamesIn("secretNames", secretNames),
+    ...secretNamesIn(
+      "oldSecretNames",
+      liveSecretNames.filter((name) => ![...secretNames, ...keptSecretNames].includes(name)),
+    ),
+    ...secretNamesIn("keptSecretNames", keptSecretNames),
+    ...((input.keptValues ?? []).length === 0
+      ? {}
+      : {
+          keptValues: [...(input.keptValues ?? [])].sort((a, b) => a.key.localeCompare(b.key)),
+        }),
+    ...secretNamesIn("usedBy", input.usedBy ?? []),
+    ...((input.notes ?? []).length === 0 ? {} : { notes: input.notes }),
   });
 }
 
@@ -2414,6 +2552,10 @@ export function planSwarmAddonRemove(
     users: readonly string[];
     /** Live managed stack markers from {@link inspectSwarmAddonState} (L2). */
     managedStacks?: Readonly<Record<string, SwarmAddonLiveMeta>>;
+    /** The add-on's Swarm secrets there are now, from {@link inspectSwarmAddonState}. */
+    liveSecretNames?: readonly string[];
+    /** What the removal means for the project that set the stack up. */
+    notes?: readonly string[];
   },
 ): SwarmAddonPlan {
   if (!facts.active || !facts.controlAvailable || !facts.clusterId) {
@@ -2455,12 +2597,85 @@ export function planSwarmAddonRemove(
     stackName,
     clusterId: facts.clusterId,
     stackDir: swarmAddonStackDir(input.addon),
+    ...secretNamesIn("secretNames", input.liveSecretNames ?? []),
+    ...((input.notes ?? []).length === 0 ? {} : { notes: input.notes }),
   });
 }
 
 /** Canonical SHA-256 hash of a {@link SwarmAddonPlan} bound by human approval. */
 export function swarmAddonPlanHash(plan: SwarmAddonPlan): string {
   return sha256Hex(canonicalJson(SwarmAddonPlanSchema.parse(plan)));
+}
+
+/**
+ * Shell lines that remove the Swarm secrets in `SECRETS`, again for up to 20 seconds: Docker refuses
+ * one a service still uses, and such a one stays and is said (`@left <name>`).
+ */
+const REMOVE_ADDON_SECRETS = `for _secret in $SECRETS; do
+  for _try in 1 2 3 4 5 6 7 8 9 10; do
+    docker secret inspect "$_secret" >/dev/null 2>&1 || break
+    docker secret rm "$_secret" >/dev/null 2>&1 && break
+    sleep 2
+  done
+  if docker secret inspect "$_secret" >/dev/null 2>&1; then echo "@left $_secret"; fi
+done
+`;
+
+/** The Swarm secrets that {@link REMOVE_ADDON_SECRETS} left, from its script's output. */
+const secretsLeft = (stdout: string) =>
+  [...stdout.matchAll(/^@left (\S+)$/gm)].map(([, name]) => name as string);
+
+/**
+ * Makes each of the plan's Swarm secrets that isn't there yet, its value on standard input: never in
+ * an argument, a file or a message.
+ */
+async function createSwarmAddonSecrets(
+  remote: RemoteExec,
+  plan: Extract<SwarmAddonPlan, { action: "deploy" }>,
+  values: Readonly<Record<string, string>>,
+): Promise<void> {
+  const names = plan.secretNames ?? [];
+  const given = Object.keys(values).sort();
+  if (
+    given.join(" ") !== names.join(" ") ||
+    names.some((name) => {
+      const value = values[name] ?? "";
+      return value === "" || !name.endsWith(`-${sha256Hex(value).slice(0, 12)}`);
+    })
+  ) {
+    throw new OpsCrewError(
+      "PLAN_HASH_MISMATCH",
+      `The secrets for Swarm add-on stack "${plan.stackName}" are not the ones the approved plan names. Nothing was changed.`,
+      { hint: "Run the command again and approve the new plan." },
+    );
+  }
+  for (const name of names) {
+    const script = buildScript(
+      "swarm-addon-secret",
+      { CLUSTER_ID: plan.clusterId, SECRET_NAME: name, ADDON: plan.addon },
+      `${SWARM_GUARD}
+IFS= read -r _b64
+IFS= read -r _end
+if [ "$_end" != "${VALUES_END}" ]; then
+  echo "The connection was cut while a secret was sent, so nothing was deployed." >&2
+  exit 1
+fi
+if ! docker secret inspect "$SECRET_NAME" >/dev/null 2>&1; then
+  printf '%s' "$_b64" | base64 -d | docker secret create --label "${SWARM_ADDON_SECRET_LABEL}=$ADDON" "$SECRET_NAME" - >/dev/null
+fi
+`,
+    );
+    const res = await remote.run(script, {
+      input: `${Buffer.from(values[name] as string, "utf8").toString("base64")}\n${VALUES_END}\n`,
+      timeoutMs: DEPLOY_TIMEOUT_MS,
+    });
+    if (res.exitCode !== 0) {
+      throw new OpsCrewError(
+        "COMMAND_FAILED",
+        `Making the Swarm secret "${name}" for add-on stack "${plan.stackName}" failed (exit code ${res.exitCode}).`,
+      );
+    }
+  }
 }
 
 /**
@@ -2475,13 +2690,20 @@ export async function applySwarmAddonPlan(
     stackContent?: string;
     configFiles?: readonly SwarmConfigFile[];
     env?: Readonly<Record<string, string>>;
+    /** The values of the plan's `secretNames`, by name. */
+    secrets?: Readonly<Record<string, string>>;
     allowDestroy?: boolean;
     confirmStackName?: string;
   } = {},
-): Promise<{ action: SwarmAddonPlan["action"]; stackName: string }> {
+): Promise<{
+  action: SwarmAddonPlan["action"];
+  stackName: string;
+  /** Secrets to remove that a service still used. */
+  leftSecrets: string[];
+}> {
   const plan = SwarmAddonPlanSchema.parse(rawPlan);
   if (plan.action === "reuse" || plan.action === "keep") {
-    return { action: plan.action, stackName: plan.stackName };
+    return { action: plan.action, stackName: plan.stackName, leftSecrets: [] };
   }
   const expected = swarmAddonPlanHash(plan);
   if (
@@ -2504,11 +2726,16 @@ export async function applySwarmAddonPlan(
     }
     const script = buildScript(
       "swarm-addon-remove",
-      { ...guard, STACK_NAME: plan.stackName, STACK_DIR: plan.stackDir },
+      {
+        ...guard,
+        STACK_NAME: plan.stackName,
+        STACK_DIR: plan.stackDir,
+        SECRETS: (plan.secretNames ?? []).join(" "),
+      },
       `${SWARM_GUARD}
 docker stack rm "$STACK_NAME" >/dev/null || true
 rm -rf "$STACK_DIR"
-`,
+${REMOVE_ADDON_SECRETS}`,
     );
     const res = await remote.run(script, { timeoutMs: DEPLOY_TIMEOUT_MS });
     if (res.exitCode !== 0) {
@@ -2517,7 +2744,11 @@ rm -rf "$STACK_DIR"
         `Removing Swarm add-on stack "${plan.stackName}" failed (exit code ${res.exitCode}).`,
       );
     }
-    return { action: "remove", stackName: plan.stackName };
+    return {
+      action: "remove",
+      stackName: plan.stackName,
+      leftSecrets: secretsLeft(res.stdout),
+    };
   }
 
   // action === "deploy"
@@ -2542,7 +2773,9 @@ rm -rf "$STACK_DIR"
     );
   }
   // B3: fail closed if any required env key interpolated by the stack is missing or empty.
-  const missingEnv = plan.envKeys.filter((k) => {
+  const keptValues = plan.keptValues ?? [];
+  const givenKeys = plan.envKeys.filter((k) => !keptValues.some(({ key }) => key === k));
+  const missingEnv = givenKeys.filter((k) => {
     const val = options.env?.[k];
     return val === undefined || val === "";
   });
@@ -2555,9 +2788,12 @@ rm -rf "$STACK_DIR"
       },
     );
   }
+  await createSwarmAddonSecrets(remote, plan, options.secrets ?? {});
   const dir = swarmAddonStackDir(plan.addon);
+  // The file takes its name once it is deployed, so what is there says what runs.
+  const newFile = `${plan.stackFilePath}.new`;
   const written: [string, string][] = [
-    [plan.stackFilePath, stackContent],
+    [newFile, stackContent],
     ...plan.configFiles.map(
       (c) => [`${dir}/${c.path}`, givenConfigs.get(c.path) as string] as [string, string],
     ),
@@ -2573,14 +2809,20 @@ rm -rf "$STACK_DIR"
     }
   }
   const envLines = [
-    ...plan.envKeys.map(
+    ...givenKeys.map(
       (k) => `${k}\t${Buffer.from(options.env?.[k] as string, "utf8").toString("base64")}`,
     ),
     VALUES_END,
   ].join("\n");
   const deployScript = buildScript(
     "swarm-addon-deploy",
-    { ...guard, STACK_NAME: plan.stackName, STACK_FILE: plan.stackFilePath },
+    {
+      ...guard,
+      STACK_NAME: plan.stackName,
+      STACK_FILE: plan.stackFilePath,
+      SECRETS: (plan.oldSecretNames ?? []).join(" "),
+      KEPT: keptValues.map(({ key, service, name }) => `${key}/${service}/${name}`).join(" "),
+    },
     `${SWARM_GUARD}
 _whole=false
 while IFS='	' read -r _k _b64; do
@@ -2593,9 +2835,22 @@ if [ "$_whole" != true ]; then
   echo "The connection was cut while add-on values were sent, so nothing was deployed." >&2
   exit 1
 fi
-unset _k _b64 _v _whole
-docker stack deploy -c "$STACK_FILE" --with-registry-auth --prune --resolve-image always "$STACK_NAME"
-`,
+for _kept in $KEPT; do
+  _k="\${_kept%%/*}"
+  _name="\${_kept##*/}"
+  _service="\${_kept#*/}"
+  _service="\${_service%/*}"
+  _v="$(docker service inspect --format '{{range .Spec.TaskTemplate.ContainerSpec.Env}}{{println .}}{{end}}' "\${STACK_NAME}_$_service" | sed -n "s/^$_name=//p")"
+  if [ -z "$_v" ]; then
+    echo "The running stack has no value for $_k any more, so nothing was deployed." >&2
+    exit 1
+  fi
+  export "$_k=$_v"
+done
+unset _k _b64 _v _whole _kept _name _service
+docker stack deploy -c "$STACK_FILE.new" --with-registry-auth --prune --resolve-image always "$STACK_NAME"
+mv "$STACK_FILE.new" "$STACK_FILE"
+${REMOVE_ADDON_SECRETS}`,
   );
   const res = await remote.run(deployScript, {
     input: `${envLines}\n`,
@@ -2607,5 +2862,5 @@ docker stack deploy -c "$STACK_FILE" --with-registry-auth --prune --resolve-imag
       `Deploying Swarm add-on stack "${plan.stackName}" failed (exit code ${res.exitCode}).`,
     );
   }
-  return { action: "deploy", stackName: plan.stackName };
+  return { action: "deploy", stackName: plan.stackName, leftSecrets: secretsLeft(res.stdout) };
 }

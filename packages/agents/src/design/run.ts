@@ -5066,6 +5066,8 @@ function keepPlanSettings(
     ...(previous.cloudflareMove === undefined ? {} : { cloudflareMove: previous.cloudflareMove }),
     ...(previous.portainer === undefined || serverless ? {} : { portainer: previous.portainer }),
     ...(gameServer === undefined || serverless ? {} : { gameServer }),
+    ...(previous.gitea === undefined || serverless ? {} : { gitea: previous.gitea }),
+    ...(previous.headscale === undefined || serverless ? {} : { headscale: previous.headscale }),
     // The scheduled check and the add-ons are the user's; localhost has no check.
     ...(previous.observability === undefined
       ? {}

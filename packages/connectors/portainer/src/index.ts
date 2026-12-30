@@ -29,6 +29,7 @@ export {
   type PortainerClientDeps,
   type PortainerEnvironment,
   portainerClient,
+  SWARM_ADDON_SECRET_LABEL,
   type SwarmConfigSummary,
   type SwarmServiceSummary,
 } from "./client";

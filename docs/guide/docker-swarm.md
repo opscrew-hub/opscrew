@@ -112,13 +112,16 @@ writes it, and `npx opscrew provision` before its first call to Cloudflare, Port
 - **Companion in-memory folders (`companions[].tmpfs`):** `docker stack deploy` silently ignores a
   Compose service's top-level `tmpfs:` key, so OpsCrew renders every entry in `companions[].tmpfs`
   as a long-syntax `{ type: "tmpfs", target: "<path>" }` volume mount. Memory written to tmpfs
-  counts toward that companion's `memoryMb` cgroup limit.
+  counts toward that companion's `memoryMb` cgroup limit. The folder has the owner and rights of the
+  image's own folder of that name; one the image doesn't have belongs to root, so a companion that
+  runs as another user can write only to a folder its image gives that user (`/tmp` usually works).
 - **HTTP Basic Auth (`security.basicAuth`):** works on both your own Swarm and a Portainer Swarm
   with Caddy, Nginx, or OpenLiteSpeed. OpsCrew passes `OPSCREW_BASIC_AUTH` (`<user>:<bcrypt>`) via
-  the stack's environment in Portainer or on stdin over SSH on your own Swarm — never inside Swarm
-  `configs:`. At container startup, the web server validates the variable, renders its auth include
-  into an in-memory `/run/opscrew-auth` tmpfs mount, and unsets `OPSCREW_BASIC_AUTH` before serving
-  traffic. Both `app.healthPath` and `/.well-known/opscrew-version` stay unauthenticated so health
+  the stack's environment in Portainer or on stdin over SSH on your own Swarm, never inside Swarm
+  `configs:`. At startup the web server's container checks it and writes the login into a folder in
+  memory that only the user the web server runs as can read, and drops the variable before serving
+  traffic. The password's hash is still in the service's settings, so whoever can run
+  `docker service inspect` on a manager can read the hash. Both `app.healthPath` and `/.well-known/opscrew-version` stay unauthenticated so health
   checks and staged deploys keep working.
 - **Cloudflare Access (`security.cloudflareAccess`):** works on both your own Swarm and a Portainer
   Swarm. OpsCrew creates the Cloudflare Access application for your app's hostnames and keeps
@@ -169,58 +172,183 @@ stateful preview services, isolated `edge`/`internal` overlay networks):
 ## Add-ons and monitoring on a Swarm
 
 Self-hosted monitoring (`observability.monitoring`), Beszel (`observability.beszel`), Grafana Cloud
-(`observability.grafanaCloud`), Gitea (`gitea`), Headscale (`headscale`), and — on your own Swarm
-only — Portainer (`portainer`) each deploy as a **dedicated Swarm stack** (`opscrew-<addon>`),
-separate from your app stack so add-on updates never restart your app:
+(`observability.grafanaCloud`), Gitea (`gitea`) and Headscale (`headscale`) work on your own Swarm and
+on one in your Portainer. The Portainer add-on (`portainer`) works on your own Swarm only, and
+`opscrew portainer enable` and `disable` turn it on and off the same way. Each runs as a stack of its
+own (`opscrew-<addon>`), so changing one never restarts your app.
 
-- **Global monitoring agents with Swarm configs and no `network_mode: host`:** Grafana Alloy and
-  the Beszel agent run with `deploy.mode: global`, constrained to `node.platform.os == linux`, with
-  read-only `/proc` and `/sys` bind mounts and no `network_mode: host` (which `docker stack deploy`
-  does not support). On your own Swarm, agent and proxy configs are distributed to worker nodes via
-  content-hashed top-level Swarm `configs:` (never relative host bind mounts). Outbound-pushing
-  agents (`grafana-cloud` Alloy and external-hub `beszel` agent) join a non-internal `egress`
-  overlay network so they can reach external endpoints while `docker-proxy` stays internal-only.
-- **Never a raw Docker socket — allowlist proxy only:** no monitoring or add-on service mounts
-  `/var/run/docker.sock`, not even `:ro`. Monitoring agents read Docker strictly through a
-  dedicated read-only allowlist proxy (`docker-proxy`) publishing zero ports. On your own Swarm,
-  `opscrew-portainer` uses its own Swarm-management allowlist `docker-proxy` permitting only the
-  Docker endpoints Portainer needs (`/services`, `/nodes`, `/tasks`, `/images`, `/volumes`,
-  `/containers`, `/networks`, `/swarm`, `/configs`, `/secrets`, `/_ping`, `/version`, `/info`,
-  `/events`) and returning `403` for everything else.
-- **Pinned stateful hubs bound to loopback only (`127.0.0.1`):** no Swarm add-on UI publishes a
-  `0.0.0.0` host port via Swarm `ports:`. Every stateful hub and UI runs with `replicas: 1`,
-  `order: stop-first`, pinned to `dataNodeId`, and binds **strictly to `127.0.0.1`** on the data
-  node using Swarm's `host` network (or, for overlay-attached hubs like Grafana and Beszel, a
-  `dataNodeId`-pinned loopback Caddy bridge) on distinct ports so multiple add-ons never collide:
-  - Grafana (`opscrew-monitoring`): `127.0.0.1:3000`
-  - Gitea (`opscrew-gitea`): `127.0.0.1:3001` (with `GITEA__service__DISABLE_REGISTRATION` carried
-    from `gitea.disableRegistration`, defaulting to `true`). When `gitea.ssh.enabled` is true on
-    Swarm, Gitea's built-in SSH server also binds loopback-only (`SSH_LISTEN_HOST=127.0.0.1`), so
-    reach it over an SSH tunnel or reverse proxy on the data node.
-  - Headscale (`opscrew-headscale`): plain HTTP on `127.0.0.1:8080` (`server_url: https://<hostname>`,
-    `tls_cert_path: ""`) — put a TLS-terminating reverse proxy in front of `127.0.0.1:8080` for
-    `<hostname>`
-  - Beszel hub (`opscrew-beszel`): `127.0.0.1:8090`
-  - Portainer CE (`opscrew-portainer`, Own Swarm only): `127.0.0.1:9443` (HTTPS only,
-    `--http-disabled`)
-  Access add-on UIs over SSH port-forwarding (`ssh -L 3000:127.0.0.1:3000 <data-node>`) or through
-  a reverse proxy / Cloudflare Tunnel on the data node. If you ever publish an add-on port
-  externally, lock it down in `DOCKER-USER` or your host firewall.
-- **Managed secrets and fail-closed env validation:** add-on credentials (`OPSCREW_GRAFANA_PASSWORD`,
-  `GITEA_SECRET_KEY`, Beszel hub/agent secrets, `GRAFANA_API_KEY`) are generated or loaded from
-  OpsCrew's local `0600` secret store (redacted from all output) and validated **before** deploying
-  the app stack or mutating the Swarm; if any required variable is missing or empty, OpsCrew
-  refuses before changing anything.
-- **Shared across multiple apps, managed markers, and in-place updates:** every OpsCrew-managed
-  add-on service carries `dev.opscrew.addon-stack=<addon>` and `dev.opscrew.addon-spec-sha256`
-  labels, so OpsCrew never mistakes a user's app stack (such as an app named `monitoring`) for an
-  add-on. A second app reuses an unchanged add-on stack as-is, and updates pins, memory limits, or
-  configs in place when the spec hash changes. Turning an add-on off or destroying an app removes
-  the add-on stack only when no other app stack on the Swarm still carries
-  `dev.opscrew.addon.<addon>`; otherwise the stack stays and the plan names the apps still using it.
-- **Portainer Swarm permissions note:** add-on stacks that mount host paths (`/proc`, `/sys`, or the
-  allowlist proxy's Docker socket) require a Portainer Admin API token or Portainer's
-  `AllowBindMountsForRegularUsers` setting enabled on the environment.
+**Turning one on or off.** On a Swarm `opscrew addon enable` and `opscrew addon disable` change only
+the plan. `opscrew provision` then shows a plan for each stack it would deploy, change or remove, and
+does it once you approve that plan's hash:
+
+```bash
+npx opscrew addon enable beszel
+npx opscrew provision
+npx opscrew addon status        # what runs, how to open it, where its password is
+```
+
+A plan you don't approve changes nothing. `provision` warns, goes on, and names the command that shows how
+to approve it later.
+
+- **Not on a Swarm:** monitoring on a server of its own (`--on server`, `--new-server`), Beszel on a
+  subdomain (`--access subdomain`), Gitea on PostgreSQL (`--database postgres`) or connected to the app
+  (`gitea.appIntegration`, `--webhook-path`), and `--delete-data`. OpsCrew says so and changes nothing.
+- **What stays when you turn one off:** its data. OpsCrew removes the stack and its secrets, and keeps
+  the volumes on the data node, so turning it on again goes on where it stopped. To delete the data,
+  remove the volumes there yourself:
+  `docker volume ls --filter label=com.docker.stack.namespace=opscrew-<addon>` lists them.
+- **In Portainer** monitoring, Beszel and Grafana Cloud mount folders of the nodes (`/proc`, `/sys`) and
+  their read-only proxy mounts Docker's socket. Portainer allows that only with an administrator's
+  access token, or with **Allow bind mounts for regular users** (`AllowBindMountsForRegularUsers`) on
+  in the environment's settings. OpsCrew warns about it in `design`, `addon enable` and `provision`.
+- **After a deploy**, `provision` waits up to 3 minutes until every service of the add-on runs. When one
+  doesn't, it warns, names the service and says where to look, and goes on: your app doesn't depend on it.
+- **A deployment that Portainer shows as failed:** Portainer can show Headscale's that way, because
+  Headscale stops and starts again until its settings are written, a few seconds later. Without a warning
+  from `provision`, it runs.
+- **Several apps on one Swarm** share an add-on's stack: see
+  [Apps that share an add-on](#apps-that-share-an-add-on).
+
+`opscrew status` says whether each add-on's services run, and whose settings a stack has when they are
+another project's. `opscrew drift` says when a stack is missing,
+differs from the plan and whose settings it has, or is still there after you turned it off.
+
+### Apps that share an add-on
+
+There is one stack for each add-on, whichever app turned it on. **The project that turned it on owns its
+settings.** The stack's own labels record the name of that project's app, and a hash of the settings
+instead of the settings themselves. When another project has the same add-on in its plan:
+
+- **Same settings:** its `provision` leaves the stack as it is.
+- **Other settings** (another Grafana Cloud account, other people in Headscale, another number of days):
+  the stack stays as it is. `provision`, `drift` and `addon status` say whose settings it has. Change them
+  in that app's project, or set the same ones in this one. Headscale's policy is for one app, so there
+  the settings are never the same. To use this project's settings, turn the add-on off in the other
+  project and run `provision` there, then here.
+- **Newer versions:** any of the projects can bring them, once its plan is approved. Only the images
+  change; the owner's settings and passwords stay.
+- **Older versions** never replace newer ones, whichever project has them, the owner's included.
+  `provision` names the version that runs and what to set: `gitea.version` or `headscale.version` in the
+  plan, or for the others a newer OpsCrew and `opscrew addon enable <addon>`. Headscale goes up one minor
+  version at a time, also when another project brings it.
+- **The owner's app no longer uses it:** the next `provision` of a project that does takes the stack
+  over, with its own settings. The plan says so. Monitoring, Beszel's hub and Gitea keep their data and
+  the passwords they have, so those stay in the earlier project's files. `opscrew addon status` in the
+  new project names a file of its own, which doesn't open them.
+- **The add-on is stopped** (for example in Portainer), so its passwords can't be read: `provision` changes
+  nothing. Start it again first.
+- **The owner is gone, and your app was deployed without the add-on:** nobody's `provision` offers to
+  remove the stack. Turn the add-on on, run `provision`, turn it off, run `provision` again and approve
+  the removal.
+
+Whenever other apps use the add-on, the plan you approve names them. The stack goes only when no app
+uses it any more, and only from the project of an app that used it or that owns it.
+
+### Opening an add-on
+
+Nothing of an add-on is open to the internet or to the other nodes. Each listens only on the data
+node's own `127.0.0.1`. From your computer, forward the port over SSH and keep the command running:
+
+```bash
+ssh -N -L 3000:127.0.0.1:3000 <user>@<data-node>    # then open http://localhost:3000
+```
+
+| Add-on | On the data node | Log in with |
+|---|---|---|
+| Monitoring (Grafana) | `127.0.0.1:3000` | `admin`, and the password `opscrew addon status` names the file of |
+| Beszel (hub mode) | `127.0.0.1:8090` | `admin@opscrew.invalid`, and the password in the file it names |
+| Gitea | `127.0.0.1:3001` | `gitea.adminUser` (`gitea-admin` unless you changed it), and the password in the file it names |
+| Headscale | `127.0.0.1:8080` | no page: see [Headscale](#headscale-on-a-swarm) |
+| Portainer (your own Swarm) | `https://127.0.0.1:9443` | the administrator you make on the first visit, with the setup token from `docker service logs opscrew-portainer_portainer` |
+
+Gitea and Headscale have a hostname of their own. To serve them there, put a reverse proxy with HTTPS on
+the data node in front of their port. OpsCrew sets up neither the proxy nor the DNS record on a Swarm.
+Gitea's SSH (`gitea.ssh.enabled`) also listens only on `127.0.0.1`.
+
+### What monitoring and Beszel show
+
+- **Monitoring:** each node's CPU, load, memory and disk, and the logs of every container on every
+  node, labelled with the node (`server`), the `stack` and the `service`. Grafana has its Prometheus
+  and Loki set up. There are no ready dashboards and no figures of single containers on a Swarm: use
+  Grafana's **Explore**. `--metrics-days` and `--logs-days` set how long both are kept.
+- **Grafana Cloud:** the same figures and logs, sent to your account.
+- **Masking in logs:** values shaped like a known kind of token never leave the node. A value of your app
+  that looks like ordinary text is not masked on a Swarm, since the nodes hold no list of the app's
+  values. Don't print secrets in the app's logs.
+- **Beszel:** every node appears by its hostname, with CPU, memory, disk and containers. Its network
+  figures are those of the agent's own container, not the node's: an agent on a Swarm can't use the
+  node's network. A node that joins the Swarm later appears by itself.
+
+### Passwords and tokens
+
+OpsCrew makes each password, or takes the token you give, and keeps it in this project's private files
+on your computer, where the recovery copy includes it. What a container can read from a file is a **Swarm
+secret**: Beszel's password, token and hub key, and Gitea's administrator password. The plan you approve
+names the secrets it makes and removes (the name ends in a hash of the value), never a value. Grafana's
+password, the Grafana Cloud token and Gitea's `SECRET_KEY` are in the settings of their services instead,
+so whoever can run `docker service inspect` on a manager, or edit the stack in Portainer, can read them.
+
+`opscrew rotate` doesn't change an add-on's passwords on a Swarm. To give Grafana Cloud or Beszel's
+agent **another token**, turn the add-on off and run `provision`, in the project of every app that uses
+it, then turn it on with the new token and run `provision` again. The stack goes only when no app uses it,
+and one that is still there keeps the token it was deployed with.
+
+**Beszel with a hub of your own** (`--mode agent`): take the hub's key and a universal token from its
+**Add system** window, and set `OPSCREW_BESZEL_TOKEN` in your terminal. The hub must take that token from
+several computers, so turn on **permanent** for it.
+
+### Headscale on a Swarm
+
+Headscale's access policy comes from the plan, like the rest. **People on the VPN reach only the app's
+private services that the plan lists (`services`), each on its own port, and nothing else.** There is no
+way to the nodes, to SSH, to an add-on's page, to your app's own port or to anything else in the Swarm's
+networks, and none between devices. A plan without private services has a policy that allows nothing.
+Turn a service on or off and run `provision`: the policy follows. On a single server the policy is wider:
+it also opens SSH and the dashboards.
+
+The people it lets in are the Headscale users in `headscale.adminUsers` (`admin@` unless you change it).
+On a Swarm that several apps share, there is one policy: that of the app whose project turned Headscale
+on. It opens that app's services only, and another app's `provision` doesn't change it.
+
+A device reaches a service through a **gateway**: a Tailscale container on the app's private network that
+you add. After `provision`, and with your HTTPS proxy in front of `127.0.0.1:8080`, run this on the data
+node, with your app's name for `shop`:
+
+```bash
+hs=$(docker ps -q --filter name=opscrew-headscale_headscale)
+docker exec "$hs" headscale users create admin
+docker exec "$hs" headscale users list                       # the user's ID, here 1
+docker exec "$hs" headscale preauthkeys create --user 1 --tags tag:opscrew-shop > /root/gateway.key
+docker secret create vpn-gateway-key /root/gateway.key && rm /root/gateway.key
+
+# One line for each service of the plan: its port, and its name in the stack with that port.
+echo '{"TCP":{"5432":{"TCPForward":"db:5432"}}}' | docker config create vpn-gateway-serve -
+
+docker service create --name vpn-gateway \
+  --constraint "node.id==$(docker info --format '{{.Swarm.NodeID}}')" \
+  --network opscrew-shop_internal --network opscrew-shop_edge \
+  --secret vpn-gateway-key --config source=vpn-gateway-serve,target=/serve.json \
+  --mount type=volume,source=vpn-gateway,target=/var/lib/tailscale \
+  --env TS_AUTHKEY=file:/run/secrets/vpn-gateway-key --env TS_STATE_DIR=/var/lib/tailscale \
+  --env TS_USERSPACE=true --env TS_HOSTNAME=shop --env TS_SERVE_CONFIG=/serve.json \
+  --env TS_EXTRA_ARGS=--login-server=https://hs.example.com \
+  tailscale/tailscale:v1.106.6
+```
+
+Then join each person's computer with `tailscale up --login-server https://hs.example.com --auth-key <key>`,
+with a key made the same way but without `--tags`. They reach the database at the gateway's name or VPN address, on port 5432. The gateway must have the app's tag
+(`tag:opscrew-<app>`), and a port it hands on that the policy doesn't list stays closed.
+
+### How they run
+
+- **Monitoring agents** (Grafana Alloy, Beszel's agent) run once on every Linux node
+  (`deploy.mode: global`), with `/proc` and `/sys` read-only.
+- **No add-on gets Docker's socket,** not even read-only. A proxy of its own (`docker-proxy`), which
+  publishes no port, passes on only the read calls the agent needs. Portainer on your own Swarm has one
+  that also lets it manage the Swarm, and refuses the rest (`/build`, `/plugins` and the like).
+- **What keeps data** runs once, on the data node, and stops before its new version starts.
+- **OpsCrew changes only its own stacks:** each service carries `dev.opscrew.addon-stack`. A stack of
+  yours that has the same name is never touched; OpsCrew refuses and says so.
 
 ## Nginx and OpenLiteSpeed web servers (`target.edge`)
 
@@ -230,17 +358,21 @@ Both your own Swarm and a Portainer Swarm support `target.edge: nginx` and
 - **Nginx (`target.edge: nginx`):** renders a dedicated unprivileged Nginx edge service on the
   `edge` overlay network with `resolver 127.0.0.11 valid=10s ipv6=off;` and dynamic variable-based
   `proxy_pass` to `app:<port>` so recreated Swarm service VIPs never get stuck in cache. Honors
-  `app.maxBodyMb`, serves `/.well-known/opscrew-version` from `${VERSION_VOLUME}:ro` without Basic
-  Auth, and renders HTTP Basic Auth into `/run/opscrew-auth` tmpfs when enabled.
+  `app.maxBodyMb` and serves `/.well-known/opscrew-version` from `${VERSION_VOLUME}:ro` without Basic
+  Auth. The Basic Auth login and an Origin Certificate's key are in folders in memory that only
+  Nginx's own user can read.
 - **OpenLiteSpeed (`target.edge: openlitespeed`):** renders OpenLiteSpeed with ADR 0031's PID-1
   wrapper and `init: true`, page cache off (`enableCache 0`, `enablePrivateCache 0`), web admin
   console disabled, tmpfs HTTP Basic Auth support, and `/.well-known/opscrew-version` served without
-  Basic Auth.
+  Basic Auth. On a first deploy it starts beside the app and serves the version once the app runs. It looks up the app's address only when it starts. Deploys keep that address, but if you
+  remove the app's service yourself and deploy again, visitors get a 503 error until you run
+  `docker service update --force opscrew-<app>_openlitespeed`.
 - **TLS modes for both:** both Nginx and OpenLiteSpeed support Cloudflare Tunnel
-  (`web.mode: tunnel`), Cloudflare Origin Certificates decoded from `OPSCREW_ORIGIN_TLS` into
-  `/run/opscrew-tls` tmpfs at startup (never stored in Swarm `configs:`), and direct HTTPS using a
-  `dataNodeId`-pinned `certbot` webroot renewal sidecar (`replicas: 1`, `stop-first`) that signals
-  graceful reloads.
+  (`web.mode: tunnel`), Cloudflare Origin Certificates decoded from `OPSCREW_ORIGIN_TLS` into a folder
+  in memory at startup (never stored in Swarm `configs:`), and direct HTTPS with a `certbot` container
+  on the data node (`replicas: 1`, `stop-first`). It gets the first certificate through the running web
+  server, asks again every 15 minutes if that fails, and the web server takes a new or renewed
+  certificate by itself.
 
 ## Public ports and containerized game servers
 
@@ -391,10 +523,12 @@ It is off unless you set it, because it asks something of the nodes, which OpsCr
 - **Every firewall between the nodes must let IP protocol 50 (ESP) through,** the nodes' own and your
   provider's in front of them, besides the ports a Swarm needs anyway (TCP 2377, TCP and UDP 7946 and
   UDP 4789). ESP is a protocol of its own, not a port: a firewall that knows only TCP and UDP drops it.
-  Then services on different nodes can't reach each other.
+  Then services on different nodes can't reach each other, while Swarm still shows every copy as
+  healthy, since each health check runs inside its own container.
 - **Linux nodes only.** On a Windows node, containers on an encrypted network lose their connection
   without an error.
-- **It costs CPU time and about 100 bytes of every packet,** so large transfers between nodes get slower.
+- **It costs CPU time and 26 more bytes of every packet,** so large transfers between nodes get slower.
+  (Containers get packets of 1424 bytes on an ordinary 1500-byte network, instead of 1450.)
 
 Design and provision say this before you approve anything. To stop using it, remove the line; `false`
 isn't accepted.

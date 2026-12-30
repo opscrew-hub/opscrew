@@ -150,6 +150,19 @@ describe("renderSwarmStack", () => {
     });
   });
 
+  it.each(["caddy", "nginx", "openlitespeed"])(
+    "gives no health check a start_interval behind %s, which `docker stack deploy` refuses",
+    (edge) => {
+      const plan = onSwarmPlan(swarmPlan({ web: { mode: "caddy" }, postgres: true, redis: true }), {
+        edge,
+      });
+      const { doc, stack } = render(plan);
+      expect(doc.services[edge]).toBeDefined();
+      expect(doc.services.db?.healthcheck).toBeDefined();
+      expect(stack.content).not.toContain("start_interval");
+    },
+  );
+
   it("gives Caddy its folders in memory as volumes, since Swarm ignores a service's tmpfs", () => {
     for (const web of [
       { mode: "caddy" },
@@ -1313,10 +1326,7 @@ describe("non-Caddy web servers on Swarm (T11314, FR-11319)", () => {
     expect(doc.services.nginx).toBeDefined();
     expect(doc.services.certbot).toBeDefined();
     expect(doc.services.nginx?.networks).toEqual(["edge"]);
-    expect(doc.services.nginx?.volumes).toContainEqual({
-      type: "tmpfs",
-      target: "/run/opscrew-auth",
-    });
+    expect(doc.services.nginx?.volumes).toContainEqual({ type: "tmpfs", target: "/tmp" });
     expect(doc.services.nginx?.environment).toEqual({
       OPSCREW_BASIC_AUTH: "${OPSCREW_BASIC_AUTH}",
     });

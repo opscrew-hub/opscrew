@@ -84,3 +84,101 @@ describe("target.swarm on a Portainer target (FR-7513)", () => {
     ).toBe(true);
   });
 });
+
+describe("the add-ons on a Portainer target (FR-11318)", () => {
+  const swarm = { ...portainerTarget, swarm: true };
+  const versions = { prometheus: "3.15.1", loki: "3.7.9", grafana: "13.3.0", alloy: "1.21.3" };
+  const push = (host: string) => ({ url: `https://${host}.example.net/push`, user: "1" });
+  const addons: [string, Record<string, unknown>][] = [
+    ["observability.beszel", { observability: { beszel: { enabled: true, version: "0.21.1" } } }],
+    [
+      "observability.grafanaCloud",
+      {
+        observability: {
+          grafanaCloud: {
+            enabled: true,
+            version: versions.alloy,
+            metrics: push("metrics"),
+            logs: push("logs"),
+          },
+        },
+      },
+    ],
+    [
+      "observability.monitoring",
+      {
+        observability: {
+          monitoring: {
+            enabled: true,
+            where: { kind: "app" },
+            versions,
+            retention: { metricsDays: 15, logsDays: 7, metricsMaxGb: 5 },
+          },
+        },
+      },
+    ],
+    [
+      "gitea",
+      {
+        gitea: {
+          enabled: true,
+          version: "28.4.0",
+          hostname: "git.example.com",
+          adminEmail: "admin@example.com",
+        },
+      },
+    ],
+    [
+      "headscale",
+      {
+        headscale: {
+          enabled: true,
+          version: "0.29.8",
+          hostname: "mesh.example.com",
+          baseDomain: "mesh.internal",
+          adminUsers: ["admin@"],
+        },
+      },
+    ],
+  ];
+  const parse = (target: Record<string, unknown>, fields: Record<string, unknown>) => {
+    const plan = portainerPlan(target);
+    return DeployPlanSchema.safeParse({
+      ...plan,
+      dns: { ...plan.dns, proxied: false },
+      ...fields,
+    });
+  };
+  const paths = (result: ReturnType<typeof parse>) =>
+    result.error?.issues.map((issue) => issue.path.join("."));
+
+  it.each(addons)("accepts %s on a Swarm, and refuses it without one", (path, fields) => {
+    expect(paths(parse(swarm, fields))).toBeUndefined();
+    const alone = parse(portainerTarget, fields);
+    expect(paths(alone)).toEqual([`${path}.enabled`]);
+    expect(alone.error?.issues[0]?.message).toContain("or a Swarm in your Portainer");
+  });
+
+  it("refuses the Portainer add-on on every Portainer target", () => {
+    const fields = { portainer: { enabled: true, version: "2.45.2" } };
+    for (const target of [swarm, portainerTarget]) {
+      expect(paths(parse(target, fields))).toContain("portainer");
+    }
+  });
+
+  it("takes Headscale beside an app behind Cloudflare, which doesn't carry Headscale", () => {
+    const [, fields] = addons[4] ?? [];
+    const plan = portainerPlan({ ...swarm, web: { mode: "tunnel" } });
+    const result = DeployPlanSchema.safeParse({
+      ...plan,
+      dns: {
+        provider: "cloudflare",
+        domain: "shop.example.com",
+        zone: "example.com",
+        proxied: true,
+      },
+      ...fields,
+    });
+    expect(result.error?.issues).toBeUndefined();
+  });
+});

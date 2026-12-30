@@ -9,7 +9,7 @@
  * lifecycle of an add-on's rotation that `./addons-beszel` shares.
  */
 import { listText, OpsCrewError } from "@opscrew/core";
-import { postgresOn } from "@opscrew/iac-templates";
+import { onSwarm, postgresOn } from "@opscrew/iac-templates";
 import { type DeployPlan, monitoringOf, onOneServer } from "@opscrew/plan-schema";
 import type { PhaseDeps } from "../context";
 import { commandFlags } from "../environments/choice";
@@ -61,6 +61,15 @@ export function requireAddonServers(plan: DeployPlan, what: string, flags: strin
       "PHASE_PRECONDITION",
       `${plan.app.name} has no deployment on a server yet, so there are no values of ${what} on one to rotate. Nothing was changed.`,
       { hint: `Run \`opscrew provision${flags}\` first.` },
+    );
+  }
+  if (onSwarm(plan)) {
+    throw new OpsCrewError(
+      "PHASE_PRECONDITION",
+      `OpsCrew does not rotate the values of ${what} on a Docker Swarm: its stack keeps the ones it was first deployed with. Nothing was changed.`,
+      {
+        hint: "Change the password in its own dashboard (`opscrew addon status` says how to open it).",
+      },
     );
   }
   requireNoMoveInProgress(plan);

@@ -211,3 +211,8 @@ and `allowDestroy` + typed `opscrew-<addon>` confirmation on removal):
   reuses an already-deployed `opscrew-<addon>` stack without redeploying it, and disabling an
   add-on or destroying an app never removes `opscrew-<addon>` while any other app stack on the
   Swarm still carries `dev.opscrew.addon.<addon>`.
+- **Settings have one owner (2026-12-30).** The project that turned an add-on on owns its settings; the
+  stack's labels record it, without an address or an account. Another project leaves a stack with other
+  settings as it is, can only move its versions on, and takes it over once the owner's app no longer
+  uses it. The plan names every other app that uses the add-on, so its hash binds them. Only an app
+  that used the add-on, or its owner, removes the stack.

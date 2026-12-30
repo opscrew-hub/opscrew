@@ -437,7 +437,7 @@ describe("Grafana Cloud's settings", () => {
 describe("where the add-ons and the check run", () => {
   const beszel = { enabled: true, version: "0.21.0" };
   const why =
-    "Beszel and Grafana Cloud run on a server OpsCrew deploys to (a cloud server or your own)";
+    "Beszel and Grafana Cloud run on a cloud server, your own server or Swarm, or a Swarm in your Portainer";
 
   it("accepts the add-ons on a cloud server and on your own server", async () => {
     const own = { provider: "own", mode: "vps-compose", arch: "amd64", access: "public" };
@@ -460,11 +460,11 @@ describe("where the add-ons and the check run", () => {
     expect(issues(portainer)).toEqual([
       {
         path: "observability.beszel.enabled",
-        message: `can be true only on a server: ${why}; set observability.beszel.enabled to false, or choose a server target for Beszel`,
+        message: `can be true only on a server or a Docker Swarm: ${why}; set observability.beszel.enabled to false, or choose a server target for Beszel`,
       },
       {
         path: "observability.grafanaCloud.enabled",
-        message: `can be true only on a server: ${why}; set observability.grafanaCloud.enabled to false, or choose a server target for Grafana Cloud`,
+        message: `can be true only on a server or a Docker Swarm: ${why}; set observability.grafanaCloud.enabled to false, or choose a server target for Grafana Cloud`,
       },
     ]);
     const local = DeployPlanSchema.safeParse(await localPlan({ grafanaCloud: grafana }));
