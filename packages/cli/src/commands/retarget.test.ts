@@ -773,3 +773,16 @@ describe.skipIf(!GIT)("opscrew retarget", () => {
     expect(plan.retarget).toBeUndefined();
   });
 });
+
+describe("retarget --plan-only", () => {
+  it("says that a move it started is in opscrew/plan.yaml, and what takes it back (#750)", async () => {
+    move = await moveProject();
+    const ctx = move.context();
+    const args = ["--to", "digitalocean", "--empty", "db", "--plan-only"];
+    expect(await run(ctx, "retarget", ...args), ctx.errors).toBe(0);
+    expect((await readArtifact("plan", move.paths.files.plan)).retarget).toBeDefined();
+    expect(ctx.output).toContain("A move that this run started is recorded in opscrew/plan.yaml");
+    expect(ctx.output).toContain("`opscrew retarget --abort` takes it back");
+    expect(move.engine.applied).toEqual([]);
+  });
+});

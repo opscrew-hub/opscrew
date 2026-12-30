@@ -4,7 +4,7 @@ import { isAbsolute, relative, resolve, sep } from "node:path";
 import { OpsCrewError } from "@opscrew/core";
 import { APP_SERVER, type CloudflareMove, type DeployPlan } from "@opscrew/plan-schema";
 import type { PhaseDeps } from "../context";
-import { placeWords } from "../retarget/sides";
+import { placeWords } from "../providers/place-words";
 
 /** What to say while `opscrew retarget` is moving the deployment. */
 export interface MoveInProgress {

@@ -518,7 +518,7 @@ export async function runDestroyCommand(
       });
     } catch (error) {
       if (planOnlyStopped) {
-        ctx.stdout("\nStopped after planning (--plan-only); nothing was changed.\n");
+        ctx.stdout("\nStopped after planning (--plan-only). Nothing was changed.\n");
         return undefined;
       }
       throw error;

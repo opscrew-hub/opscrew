@@ -55,6 +55,7 @@ import { siteWebPorts } from "../shares/web-ports";
 import { readStorageServerStatus, storageServerStatusLines } from "../storage-server/status";
 import { tuningStatusLines } from "../tuning";
 import { appProcessCheck, readAppProcessState } from "../verify/process";
+import { closedWireGuardPorts } from "../vpn/closed-ports";
 import { type AgentState, agentState, agentStatusLines } from "./agent";
 import { deployShell } from "./certificates";
 import { type CheckState, checkStateReport } from "./check-state";
@@ -821,7 +822,13 @@ async function componentsReport(
   const unpublished = servers.flatMap((server) =>
     server.unpublished.map((port) => ({ server: server.name, ...port })),
   );
-  const section = [...networkStatusLines(plan, links, unpublished, flag), ...ports.note];
+  const closed = await closedWireGuardPorts(deps, plan, {
+    links,
+    remote: async (server) =>
+      (await options.network?.remote?.(server)) ??
+      (await serverShell(deps, plan, server, options.services)).remote,
+  });
+  const section = [...networkStatusLines(plan, links, unpublished, flag, closed), ...ports.note];
   return {
     ...app,
     lines: joinBlocks(

@@ -38,7 +38,7 @@ import {
   snapshotOffsiteOf,
 } from "@opscrew/plan-schema";
 import type { PhaseDeps } from "../context";
-import { privateReach, sshArgs } from "../shared";
+import { connectionReach, sshArgs } from "../shared";
 import { serverWords } from "../shared/server-address";
 import { serverShell } from "../status/servers";
 import { OFFSITE_KEY_VARS, OFFSITE_SFTP_KEY_VAR, storageKeyFile } from "./storage";
@@ -78,7 +78,7 @@ export async function serverDocker(
     injected ??
     (await (async () => {
       const { login, sudo } = await serverShell(deps, plan, server, services);
-      const reach = (await privateReach(deps, plan, server, login)) ?? login;
+      const reach = (await connectionReach(deps, plan, server, login)) ?? login;
       deps.redactor.addName(reach.host, "server-address");
       const streams = deps.streams ?? new NodeStreamRunner();
       if (login.keyFile !== undefined) {

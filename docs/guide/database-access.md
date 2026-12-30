@@ -57,6 +57,13 @@ OpsCrew folder on this computer, readable only by you.
   from the next deploy.
 - **A service that didn't answer on the private network yet** (it only served the app on its own
   server): OpsCrew says to run `npx opscrew provision`; the grant works once its deploy has run.
+- **While the firewall of a server OpsCrew created doesn't let the network's port in yet** (usual
+  after the first device): `npx opscrew provision` opens it.
+
+`vpn grant` ends with what is left in your case, in order: `npx opscrew provision` with the keys it
+needs (your cloud provider's, your DNS or edge provider's and your Git host's), the pull request to
+merge, and the tunnel. **The deploy restarts the database or cache** with its new settings, so the app
+can't reach it for a moment: merge when that suits you.
 
 ## Let your AI agent read the data
 

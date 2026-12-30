@@ -27,7 +27,6 @@ import {
 import {
   type DeployPlan,
   isCloudHostTarget,
-  isManagedCloudProvider,
   isManagedCloudTarget,
   readArtifact,
 } from "@opscrew/plan-schema";
@@ -36,6 +35,9 @@ import type { PhaseDeps } from "../context";
 import { commandFlags } from "../environments/choice";
 import { requestApproval } from "./approvals";
 import { stateHoldsNothing } from "./infra-state";
+import { managedCloudName } from "./vps-target";
+
+export { managedCloudName };
 
 /** The databases a cloud runs and backs up whole, by the plan's service name. */
 const DATABASES: ReadonlySet<string> = new Set([
@@ -59,11 +61,6 @@ export function managedDatabase(plan: Pick<DeployPlan, "target">): string | unde
   if (!isManagedCloudTarget(plan.target)) return undefined;
   const service = plan.target.components.database?.service;
   return service !== undefined && DATABASES.has(service) ? service : undefined;
-}
-
-/** The cloud's name in prose; `undefined` for a target that isn't a managed cloud. */
-export function managedCloudName(provider: string): string | undefined {
-  return isManagedCloudProvider(provider) ? MANAGED_CLOUD_NAMES[provider].name : undefined;
 }
 
 /**

@@ -182,7 +182,8 @@ command it names (`npx opscrew provision`).
 (never through a tool):
 - on a device of the app's private network, it prints Grafana's private address; they open it with
   the WireGuard tunnel on;
-- otherwise it opens an SSH tunnel and keeps it open until Ctrl+C: they open
+- otherwise (also when another environment owns the monitoring server and OpsCrew created it: its
+  firewall lets in only that environment's devices) it opens an SSH tunnel and keeps it open until Ctrl+C: they open
   `http://localhost:3000` while it runs (`--port <local>` picks another port);
 - when public SSH is closed and the computer is not a device, it says so, with the command that adds
   it as one (`npx opscrew vpn add <name> --this-computer`).
