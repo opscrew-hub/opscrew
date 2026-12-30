@@ -7,11 +7,9 @@ import {
   addonDisable,
   addonEnable,
   addonStatus,
+  addonStatusTexts,
   addonsAtCloud,
-  describeAddonStatus,
-  describeGiteaStatus,
-  describeHeadscaleStatus,
-  describeMonitoringStatus,
+  addonWaitsForProvision,
   type PhaseDeps,
 } from "@opscrew/agents";
 import { exists, OpsCrewError } from "@opscrew/core";
@@ -80,10 +78,7 @@ async function planOf(
 /** Each add-on's state in words, then the notes on their secrets; never a secret. */
 function statusText(status: AddonStatus, app: string, now: Date): string {
   return [
-    ...status.addons.map((state) => describeAddonStatus(state, app)),
-    ...(status.monitoring === undefined ? [] : [describeMonitoringStatus(status.monitoring, now)]),
-    ...(status.gitea === undefined ? [] : [describeGiteaStatus(status.gitea)]),
-    ...(status.headscale === undefined ? [] : [describeHeadscaleStatus(status.headscale, app)]),
+    ...addonStatusTexts(status, app, now),
     [SECRETS_NOTE, ...(status.monitoring === undefined ? [] : [MONITORING_NOTE])].join(" "),
   ].join("\n\n");
 }
@@ -134,13 +129,14 @@ function changeText(result: AddonResult, plan: DeployPlan, now: Date): string {
 }
 
 /**
- * What turning monitoring on or off did, in plain text: its summary (what it adds, costs and keeps,
+ * What turning monitoring, or any add-on on a Docker Swarm, on or off did, in plain text: its summary (what it adds, costs and keeps,
  * or what provision removes), that only the plan changed, and the `provision` the user runs.
  */
-function monitoringChangeText(
+function planChangeText(
   call: ToolCall,
   result: AddonResult,
   plan: DeployPlan,
+  addon: AddonKind,
   sub: "enable" | "disable",
   terminal: string,
   now: Date,
@@ -151,7 +147,7 @@ function monitoringChangeText(
   return [
     ...summary,
     "",
-    `Nothing changed on any server, account or repository yet. Ask the user to run \`npx opscrew provision${terminal}\` in a terminal to ${sub === "enable" ? "set it up" : "remove what monitoring installed"}: it shows each change for their approval by its hash. Then they commit opscrew/plan.yaml.`,
+    `Nothing changed on any server, account or repository yet. Ask the user to run \`npx opscrew provision${terminal}\` in a terminal to ${sub === "enable" ? "set it up" : `remove what ${addon} installed`}: it shows each change for their approval by its hash. Then they commit opscrew/plan.yaml.`,
     "",
     statusText(result.status, plan.app.name, now),
   ].join("\n");
@@ -259,12 +255,17 @@ export function registerAddonTools(
         const given = Object.fromEntries(
           Object.entries(request).filter(([, value]) => value !== undefined),
         );
-        if (addon === "monitoring") {
+        const written = await planOf(call, app, environment);
+        if (addonWaitsForProvision(written.plan, addon)) {
           // Only the plan is written, as the CLI's: there is nothing to approve here.
-          const { phase, plan, terminal } = await planOf(call, app, environment);
+          const { phase, plan, terminal } = written;
+          if (addon === "beszel" || addon === "grafana-cloud") {
+            await requireToken(phase, addon, request.mode, terminal);
+          }
           const result = await addonEnable(phase, plan, addon, { ...given, ...services });
+          const now = phase.clock.now();
           return {
-            text: monitoringChangeText(call, result, plan, "enable", terminal, phase.clock.now()),
+            text: planChangeText(call, result, plan, addon, "enable", terminal, now),
             data: changeData(result, []),
           };
         }
@@ -302,11 +303,13 @@ export function registerAddonTools(
     },
     ({ projectDir, app, environment, addon }, ctx: CallExtra) =>
       runTool(deps, ctx, "opscrew_addon_disable", projectDir, async (call) => {
-        if (addon === "monitoring") {
-          const { phase, plan, terminal } = await planOf(call, app, environment);
+        const written = await planOf(call, app, environment);
+        if (addonWaitsForProvision(written.plan, addon)) {
+          const { phase, plan, terminal } = written;
           const result = await addonDisable(phase, plan, addon, services);
+          const now = phase.clock.now();
           return {
-            text: monitoringChangeText(call, result, plan, "disable", terminal, phase.clock.now()),
+            text: planChangeText(call, result, plan, addon, "disable", terminal, now),
             data: changeData(result, []),
           };
         }

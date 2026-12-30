@@ -7,6 +7,7 @@ import {
   addonEnable,
   addonOpen,
   addonStatus,
+  addonWaitsForProvision,
   changesNothing,
   findSavedPlan,
   type PhaseDeps,
@@ -116,12 +117,13 @@ function parsePort(value: string): number {
 }
 
 /**
- * Stops before anything changes when `addon enable|disable monitoring` is given a flag of the
- * add-ons that change the server: monitoring only writes the plan, and `opscrew provision` shows
- * and applies each change by its hash.
+ * Stops before anything changes when `addon enable|disable monitoring`, or any add-on on a Docker
+ * Swarm, is given a flag of the add-ons that change the server: they only write the plan, and
+ * `opscrew provision` shows and applies each change by its hash.
  */
 function requirePlanFlagsOnly(
   sub: "enable" | "disable",
+  kind: AddonKind,
   flags: ChangeFlags & { confirm?: string; keepData?: boolean; skipOtherAppsCheck?: boolean },
 ): void {
   const given = [
@@ -129,14 +131,14 @@ function requirePlanFlagsOnly(
     (flags.approve ?? []).length > 0 ? "--approve" : undefined,
     flags.hostKey !== undefined ? "--host-key" : undefined,
     flags.engine !== undefined ? "--engine" : undefined,
-    flags.keepData === true ? "--keep-data" : undefined,
+    kind === "monitoring" && flags.keepData === true ? "--keep-data" : undefined,
     flags.confirm !== undefined ? "--confirm" : undefined,
     flags.skipOtherAppsCheck === true ? "--skip-other-apps-check" : undefined,
   ].filter((flag) => flag !== undefined);
   if (given.length === 0) return;
   throw new OpsCrewError(
     "INVALID_INPUT",
-    `\`opscrew addon ${sub} monitoring\` only writes the plan, so ${given.join(", ")} ${given.length === 1 ? "does" : "do"} not apply to it. Nothing was changed.`,
+    `\`opscrew addon ${sub} ${kind}\` only writes the plan${kind === "monitoring" ? "" : " on a Docker Swarm"}, so ${given.join(", ")} ${given.length === 1 ? "does" : "do"} not apply to it. Nothing was changed.`,
     {
       hint: `Leave ${given.length === 1 ? "it" : "them"} out; \`opscrew provision\` then shows each change for your approval by its hash.`,
     },
@@ -202,7 +204,7 @@ async function runChange(
   const outcome = await runPhaseCommand(
     ctx,
     async () => {
-      if (kind === "monitoring") requirePlanFlagsOnly(sub, flags);
+      if (kind === "monitoring") requirePlanFlagsOnly(sub, kind, flags);
       const hashes = checkApproveFlags(`addon ${sub} ${kind}`, flags);
       const environment = await chooseEnvironment(ctx, flags, `addon ${sub} ${kind}`);
       flag = environment.flag;
@@ -212,6 +214,8 @@ async function runChange(
         createPhaseDeps(ctx, { ai: false, ...where }).paths.files.plan,
       );
       requireServer(plan, `\`opscrew addon ${sub} ${kind}\``, ON_HOSTING_INSTEAD.addons);
+      const waits = addonWaitsForProvision(plan, kind);
+      if (waits) requirePlanFlagsOnly(sub, kind, flags);
       const app = plan.app.name;
       const giteaResource = plan.gitea?.hostname ?? "opscrew-gitea";
       const headscaleResource = plan.headscale?.hostname ?? "opscrew-headscale";
@@ -272,6 +276,7 @@ async function runChange(
         result,
         app,
         planned: planOnly ? await plannedHashes(deps, result) : [],
+        waits,
         agentMode: plan.observability?.beszel?.mode === "agent",
       };
     },
@@ -299,9 +304,9 @@ async function runChange(
     }
     return;
   }
-  if (kind === "monitoring") {
+  if (outcome.waits) {
     printNextSteps(ctx, [
-      `run \`opscrew provision${flag}\` to ${sub === "enable" ? "set it up" : "remove what monitoring installed"}: it shows each change for your approval by its hash.`,
+      `run \`opscrew provision${flag}\` to ${sub === "enable" ? "set it up" : `remove what ${kind} installed`}: it shows each change for your approval by its hash.`,
     ]);
     return;
   }
