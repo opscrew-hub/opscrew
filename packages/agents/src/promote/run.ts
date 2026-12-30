@@ -19,7 +19,7 @@ import {
 import type { PhaseDeps } from "../context";
 import { environmentPaths, sharedPartsDiffer } from "../environments";
 import { builderBranch, followsBranch } from "../environments/branches";
-import { commandFlags } from "../environments/choice";
+import { appFlag, commandFlags } from "../environments/choice";
 import { requireNoClusterSource } from "../environments/cluster-promotion";
 import { requireNoUnmigratedRuntimeSwitch } from "../game-migrate/guard";
 import { isOwnSwarmPlan, requireOwnSwarmDeploys } from "../own/swarm";
@@ -341,11 +341,17 @@ export async function promote(deps: PhaseDeps, options: PromoteOptions): Promise
     `Merge or push to ${plan.cicd.branch}: the deploy workflow builds that commit and deploys it to ${target}.`,
   );
   if (plan.target.provider === "kubernetes") {
+    const image = "<repository>@sha256:<digest>";
+    // Set to be promoted, it follows no branch, and provision refuses it until it does.
+    const promoted = plan.environment?.deploySource.from === "promote";
+    const app = await appFlag(targetPaths.root, targetPaths.app);
     throw new OpsCrewError(
       "PHASE_PRECONDITION",
       `${target} runs in your Kubernetes cluster, whose deploy workflow doesn't promote another environment's image yet. ${NOTHING_CHANGED}`,
       {
-        hint: `Merge or push to ${plan.cicd.branch}: the deploy workflow builds that commit and deploys it. Or deploy the image another environment runs with \`opscrew provision${targetFlags} --image <repository>@sha256:<digest>\`; \`opscrew rollback --list\` goes back to an earlier one.`,
+        hint: promoted
+          ? `Give ${target} a branch of its own first: \`opscrew env set ${target}${app} --from main --branch <branch>\`. Then run \`opscrew provision${targetFlags}\`, with \`--image ${image}\` for a version that is already built.`
+          : `Merge or push to ${plan.cicd.branch}: the deploy workflow builds that commit and deploys it. To run an image that is already built, such as another environment's, use \`opscrew provision${targetFlags} --image ${image}\` before the workflow's first deploy to ${target}, and \`opscrew rollback${targetFlags} --to ${image}\` after it.`,
       },
     );
   }

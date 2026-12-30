@@ -1,7 +1,7 @@
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { exists, OpsCrewError, Redactor, resolveProjectPaths, tfstateFile } from "@opscrew/core";
-import { renderDependabot } from "@opscrew/iac-templates";
+import { renderDependabot, requireKubernetesSupport } from "@opscrew/iac-templates";
 import {
   type DeployPlan,
   DeployPlanSchema,
@@ -10,6 +10,7 @@ import {
 } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
 import { selfHostedServices } from "../design/sizing";
+import { promote } from "../promote/run";
 import { dependabotStep } from "../provision/dependabot";
 import { pullPemFile } from "../provision/origin-tls";
 import { writeCloudflareRecord } from "../provision/shared-cloudflare";
@@ -479,6 +480,24 @@ describe("setEnvironment --from", () => {
       "`opscrew provision --env staging --image <repository>@sha256:<digest>`",
     );
     expect(await readFile(stagingFile, "utf8")).toBe(before);
+    expect((await failure(promote(into, { target: "staging" }))).hint).toContain(
+      "`opscrew rollback --env staging --to <repository>@sha256:<digest>` after it",
+    );
+
+    // A plan written by hand: it follows no branch, so a push wouldn't deploy it either.
+    const plan = inEnvironment(cluster, "staging", {
+      deploySource: { from: "promote", source: "prod" },
+    });
+    await writeArtifact("plan", stagingFile, plan);
+    const stuck = await failure(promote(into, { target: "staging" }));
+    expect(stuck.hint).toBe(
+      "Give staging a branch of its own first: `opscrew env set staging --from main --branch <branch>`. Then run `opscrew provision --env staging`, with `--image <repository>@sha256:<digest>` for a version that is already built.",
+    );
+    const freed = await setEnvironment(at(into, "staging"), { from: "main" });
+    expect(freed.environment?.deploySource).toEqual({ from: "main" });
+    // Provision refuses the one and takes the other.
+    expect(() => requireKubernetesSupport(plan)).toThrow("releases promoted from prod");
+    expect(() => requireKubernetesSupport(freed)).not.toThrow();
 
     const from = await project({ prod: cluster, staging: inEnvironment(prodPlan(), "staging") });
     const given = await failure(setEnvironment(at(from, "staging"), { from: "prod" }));

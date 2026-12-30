@@ -373,7 +373,8 @@ RBAC, user-owned resources in the namespace, or external databases.
   command for your app. OpsCrew never reboots your nodes.
 - **Change a setting**: edit it in your env file, then run `opscrew provision` again.
 - **Deploy the version another environment runs**: `opscrew provision --env <name> --image` with that
-  image's digest. An environment in a cluster can't be set to take another one's releases, or give
+  image's digest before the workflow's first deploy there, and `opscrew rollback --env <name> --to`
+  after it (on GitHub, this pauses its deploys until `--resume`). An environment in a cluster can't be set to take another one's releases, or give
   others its own: `design`, `env add`, `env set` and `provision` refuse it, and `opscrew promote` too.
   Give each environment a branch of its own instead.
 - **Deploy an image from another registry** with `--image`: it must be public. The pods have a login
