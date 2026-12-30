@@ -24,9 +24,20 @@ const HOST = "shop.example.com";
 
 describe.skipIf(Boolean(reason))("folders in memory on a real Swarm", () => {
   let swarm: DindSwarm;
+  const password = randomBytes(12).toString("hex");
+  /** The stack's values: the visitors' login, whose hash the stack holds. */
+  let values: Record<string, string>;
   beforeAll(async () => {
     swarm = await dindSwarm();
     swarm.buildApp();
+    const hash = swarm.manager
+      .run(
+        `docker run --rm --interactive ${IMAGES.caddy.ref} caddy hash-password`,
+        `${password}\n${password}\n`,
+      )
+      .split("\n")
+      .pop();
+    values = { [PORTAINER_STACK_VARIABLES.basicAuth]: `ops:${hash}` };
   }, 10 * MINUTES);
   afterAll(() => swarm?.remove());
 
@@ -70,20 +81,31 @@ describe.skipIf(Boolean(reason))("folders in memory on a real Swarm", () => {
     "gives a companion its folders in memory, writable without root, within its memory limit",
     async () => {
       const service = "opscrew-shop_cache";
-      swarm.deploy(plan(), secrets());
+      swarm.deploy(plan(), values);
       await swarm.up(service);
-      expect(mounted(service, "/tmp", "/var/cache", "/dev/shm")).toEqual(
+      const memory = (target: string, options: RegExp) => ({
+        target,
+        type: "tmpfs",
+        options: expect.stringMatching(options),
+      });
+      expect(mounted(service, "/tmp", "/scratch", "/var/cache", "/dev/shm")).toEqual(
         expect.arrayContaining([
-          { target: "/tmp", type: "tmpfs", options: expect.stringMatching(/^rw/) },
-          { target: "/var/cache", type: "tmpfs", options: expect.stringMatching(/^rw/) },
-          { target: "/dev/shm", type: "tmpfs", options: expect.stringContaining("size=65536k") },
+          memory("/tmp", /^rw/),
+          memory("/scratch", /^rw/),
+          memory("/var/cache", /^rw/),
+          memory("/dev/shm", /size=65536k/),
         ]),
       );
       expect(inside(service, "id -u")).toBe("999");
+      // A folder in memory keeps the owner and rights the image's folder of that name has.
+      const writable = (folder: string) =>
+        inside(service, `touch ${folder}/file 2>/dev/null && echo yes || echo no`);
+      const rights = inside(service, "stat -c \"%n %a %u\" /tmp /scratch /var/cache");
+      console.log(`[memory folders] rights: ${rights.replaceAll("\n", ", ")}`);
+      expect(["/tmp", "/scratch", "/var/cache"].map(writable)).toEqual(["yes", "yes", "no"]);
       const used = () => Number(inside(service, "cat /sys/fs/cgroup/memory.current"));
       const before = used();
-      inside(service, "dd if=/dev/zero of=/var/cache/file bs=1M count=48 2>/dev/null");
-      inside(service, "echo ok > /tmp/file");
+      inside(service, "dd if=/dev/zero of=/scratch/file bs=1M count=48 2>/dev/null");
       const grown = (used() - before) / 1024 ** 2;
       console.log(`[memory folders] 48 MiB written count as ${Math.round(grown)} MiB of memory.`);
       expect(grown).toBeGreaterThan(40);
@@ -91,23 +113,11 @@ describe.skipIf(Boolean(reason))("folders in memory on a real Swarm", () => {
       const id = swarm.containers(service)[0]?.id;
       swarm.manager.run(`docker rm --force ${id}`);
       await until("the next container", () => swarm.containers(service)[0]?.id !== undefined);
-      expect(inside(service, "ls /tmp /var/cache | grep -c file || true")).toBe("0");
+      expect(inside(service, "ls /tmp /scratch | grep -c file || true")).toBe("0");
     },
     10 * MINUTES,
   );
 
-  let password = "";
-  function secrets(): Record<string, string> {
-    password = randomBytes(12).toString("hex");
-    const hash = swarm.manager
-      .run(
-        `docker run --rm --interactive ${IMAGES.caddy.ref} caddy hash-password`,
-        `${password}\n${password}\n`,
-      )
-      .split("\n")
-      .pop();
-    return { [PORTAINER_STACK_VARIABLES.basicAuth]: `ops:${hash}` };
-  }
   function plan(edge?: "nginx" | "openlitespeed"): DeployPlan {
     const base = portainerTestPlan({ web: { mode: "proxy", port: PORT } });
     return DeployPlanSchema.parse({
@@ -123,7 +133,8 @@ describe.skipIf(Boolean(reason))("folders in memory on a real Swarm", () => {
           user: "999:1000",
           readOnlyRoot: true,
           shmSizeMb: 64,
-          tmpfs: ["/tmp", "/var/cache"],
+          // One the image has for everyone, one it hasn't, and one that is root's there.
+          tmpfs: ["/tmp", "/scratch", "/var/cache"],
           healthCheck: { command: ["valkey-cli", "ping"] },
         },
       ],
@@ -138,7 +149,7 @@ describe.skipIf(Boolean(reason))("folders in memory on a real Swarm", () => {
     "keeps the login's file of %s in memory, and asks for the login",
     async (name, edge, folders) => {
       const service = `opscrew-shop_${name}`;
-      swarm.deploy(plan(edge), secrets());
+      swarm.deploy(plan(edge), values);
       await swarm.up(service);
       await swarm.up("opscrew-shop_app");
       expect(mounted(service, ...folders).map(({ target, type }) => `${target} ${type}`).sort()).toEqual(

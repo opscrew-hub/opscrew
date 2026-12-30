@@ -150,6 +150,19 @@ describe("renderSwarmStack", () => {
     });
   });
 
+  it.each(["caddy", "nginx", "openlitespeed"])(
+    "gives no health check a start_interval behind %s, which `docker stack deploy` refuses",
+    (edge) => {
+      const plan = onSwarmPlan(swarmPlan({ web: { mode: "caddy" }, postgres: true, redis: true }), {
+        edge,
+      });
+      const { doc, stack } = render(plan);
+      expect(doc.services[edge]).toBeDefined();
+      expect(doc.services.db?.healthcheck).toBeDefined();
+      expect(stack.content).not.toContain("start_interval");
+    },
+  );
+
   it("gives Caddy its folders in memory as volumes, since Swarm ignores a service's tmpfs", () => {
     for (const web of [
       { mode: "caddy" },

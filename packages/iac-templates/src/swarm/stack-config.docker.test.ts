@@ -89,6 +89,11 @@ describe.skipIf(reason !== undefined)("docker stack config (OPSCREW_DOCKER_TESTS
     ["caddy, Postgres, Redis, a worker and cron", full({ web: { mode: "caddy" } }), {}],
     ["a tunnel", full({ web: { mode: "tunnel" } }), {}],
     ["the user's proxy", full({ web: { mode: "proxy", port: 8080 } }), {}],
+    ...(["nginx", "openlitespeed"] as const).map((edge): [string, DeployPlan, object] => {
+      const plan = full({ web: { mode: "caddy" } });
+      const target = { ...plan.target, swarm: true, edge };
+      return [`${edge} in front of the app`, DeployPlanSchema.parse({ ...plan, target }), {}];
+    }),
     [
       "SQLite",
       withSqlite(withBuild(noSnapshots(portainerTestPlan({ web: { mode: "caddy" } })), "railpack")),
