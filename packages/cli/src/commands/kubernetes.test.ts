@@ -442,7 +442,7 @@ describe("Kubernetes CLI commands (T11112)", () => {
     expect(own.ctx.output).toMatch(/--approve [0-9a-f]{64}/);
     expect(own.ctx.output).toContain(`--image ${TEST_K8S_IMAGE}`);
     const zeros = provision(`ghcr.io/acme/shop@sha256:${"0".repeat(64)}`);
-    expect(await zeros.code).toBe(1);
+    expect(await zeros.code).toBe(2);
     expect(zeros.ctx.errors).toContain("placeholder");
   });
 
