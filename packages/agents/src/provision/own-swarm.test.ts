@@ -2329,6 +2329,27 @@ describe("own Swarm lifecycle: interview, design, provision, verify, drift, dest
       expect(deps.redactor.redact(`it is ${value}`)).not.toContain(value);
     }
 
+    // Drift compares the stack that is there with the one the plan as it is now would deploy.
+    const addonDrift = async (plan: DeployPlan) =>
+      (
+        await ownSwarmDrift(deps, plan, { services: { own: { remote: makeAddonRemote } } })
+      ).host?.differences
+        .map(({ title }) => title)
+        .filter((title) => title.startsWith("Add-on stack") && !title.endsWith("run whole"));
+    expect(await addonDrift(withBeszel)).toEqual([]);
+    const beszelBlock = withBeszel.observability?.beszel;
+    expect(
+      await addonDrift(
+        DeployPlanSchema.parse({
+          ...withBeszel,
+          observability: { beszel: { ...beszelBlock, memoryMb: { hub: 256, agent: 64 } } },
+        }),
+      ),
+    ).toEqual(["Add-on stack opscrew-beszel differs from the plan"]);
+    expect(await addonDrift(withoutBeszel)).toEqual([
+      "Add-on stack opscrew-beszel is still on the Swarm after it was turned off",
+    ]);
+
     // 2. Second app on the same Swarm enables Beszel -> reuses existing `opscrew-beszel`.
     const dir2 = await mkdtemp(join(tmpdir(), "opscrew-own-swarm-addons2-"));
     dirs.push(dir2);

@@ -16,6 +16,7 @@ import {
   firstAppLook,
   forbiddenFetch,
   freshFacts,
+  ownSwarmPlan,
   ScriptedRunner,
   SERVER_IPV4,
   testKeyMaker,
@@ -101,12 +102,18 @@ async function connect(
     deployRemote?: (host: string) => RemoteExec;
     /** The look for apps from other repositories on the server fails with it. */
     lookFails?: Error;
+    /** The app is on the user's own Docker Swarm. */
+    swarm?: boolean;
   } = {},
 ) {
   const dir = await mkdtemp(path.join(tmpdir(), "opscrew-mcp-addons-"));
   cleanups.push(() => rm(dir, { recursive: true, force: true }));
   const planFile = path.join(dir, "opscrew", "plan.yaml");
-  await writeArtifact("plan", planFile, testPlan({ deployed: true, userSecret: false }));
+  await writeArtifact(
+    "plan",
+    planFile,
+    options.swarm ? ownSwarmPlan() : testPlan({ deployed: true, userSecret: false }),
+  );
   const env = { OPSCREW_HOME: path.join(dir, "home"), ...options.env };
   const paths = resolveProjectPaths(dir, { env });
   await recordServerAddress(paths, { ipv4: SERVER_IPV4 });
@@ -314,6 +321,30 @@ describe("the add-on tools and other apps on the server", () => {
     });
     expect(enabled.isError, textOf(enabled)).toBeFalsy();
     expect(h.host.applies).toHaveLength(1);
+  });
+});
+
+describe("the add-on tools on a Docker Swarm", () => {
+  it("only write the plan, with no dialog, and send provision to the terminal", async () => {
+    const h = await connect({ swarm: true, dialogs: false });
+    const enabled = await h.call("opscrew_addon_enable", { addon: "beszel" });
+    expect(enabled.isError, textOf(enabled)).toBeFalsy();
+    expect((await h.plan()).observability?.beszel?.mode).toBe("hub");
+    expect(textOf(enabled)).toContain("Ask the user to run `npx opscrew provision` in a terminal");
+    const status = await h.call("opscrew_addon_status");
+    expect(textOf(status)).toContain("127.0.0.1:8090");
+    const disabled = await h.call("opscrew_addon_disable", { addon: "beszel" });
+    expect(textOf(disabled)).toContain("to remove what beszel installed");
+    expect((await h.plan()).observability).toBeUndefined();
+    expect(h.host.applies).toEqual([]);
+  });
+
+  it("ask for Grafana Cloud's token outside the chat", async () => {
+    const h = await connect({ swarm: true, dialogs: false });
+    const result = await h.call("opscrew_addon_enable", { addon: "grafana-cloud", ...GRAFANA });
+    expect(result.isError).toBe(true);
+    expect(textOf(result)).toContain("which OpsCrew never takes through this chat");
+    expect((await h.plan()).observability).toBeUndefined();
   });
 });
 

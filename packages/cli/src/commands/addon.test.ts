@@ -10,6 +10,7 @@ import {
   firstAppLook,
   freshFacts,
   ownCloudflare,
+  ownSwarmPlan,
   SERVER_IPV4,
   TUNNEL_ID,
   testKeyMaker,
@@ -85,10 +86,12 @@ const GRAFANA = {
  * A deployed Hetzner app `shop` whose server is a {@link FakeAddonServer}; with `cloudflare`, at
  * shop.example.com on Cloudflare, with its fakes for a subdomain.
  */
-async function setup(options: { cloudflare?: boolean } = {}) {
+async function setup(options: { cloudflare?: boolean; swarm?: boolean } = {}) {
   const plan = options.cloudflare
     ? testPlan({ domain: "shop.example.com", deployed: true, userSecret: false })
-    : testPlan({ deployed: true, userSecret: false });
+    : options.swarm
+      ? ownSwarmPlan()
+      : testPlan({ deployed: true, userSecret: false });
   // A subdomain's infrastructure plan goes through the repository's files: a git project.
   project = options.cloudflare ? await deployProject(plan) : await tempProject();
   const paths = resolveProjectPaths(project.root, { env: project.env });
@@ -561,6 +564,27 @@ describe("opscrew addon … monitoring", () => {
     expect(onApp.output).toContain("The monitoring stack runs on the app's server; no new server.");
     const bad = s.context();
     expect(await run(bad, "addon", "enable", "monitoring", "--on", "laptop")).toBe(2);
+  });
+
+  it("only writes the plan for any add-on on a Docker Swarm, and sends the user to provision", async () => {
+    const s = await setup({ swarm: true });
+    const enabled = s.context();
+    expect(await run(enabled, "addon", "enable", "beszel"), enabled.errors).toBe(0);
+    expect((await s.plan()).observability?.beszel?.mode).toBe("hub");
+    expect(enabled.output).toContain("127.0.0.1:8090");
+    expect(enabled.output).toContain(
+      "\nNext: run `opscrew provision` to set it up: it shows each change for your approval by its hash.\n",
+    );
+    const approve = s.context();
+    expect(await run(approve, "addon", "disable", "beszel", "--plan-only")).toBe(2);
+    expect(approve.errors).toContain(
+      "`opscrew addon disable beszel` only writes the plan on a Docker Swarm, so --plan-only does not apply to it. Nothing was changed.",
+    );
+    const disabled = s.context();
+    expect(await run(disabled, "addon", "disable", "beszel"), disabled.errors).toBe(0);
+    expect((await s.plan()).observability).toBeUndefined();
+    expect(disabled.output).toContain("to remove what beszel installed");
+    expect(s.host.applies).toEqual([]);
   });
 
   it("refuses the flags of server changes before anything changes: it only writes the plan", async () => {
