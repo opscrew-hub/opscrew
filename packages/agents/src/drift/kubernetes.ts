@@ -116,6 +116,7 @@ export async function kubernetesDrift(
     manifests: manifestsForDrift as unknown as readonly K8sResource[],
     secrets: [],
     hpaEnabled: target.hpa !== undefined,
+    notOwn: "report",
   });
 
   const managedSecretNames = new Set(bundle.secretNames);

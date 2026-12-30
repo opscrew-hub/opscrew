@@ -11,6 +11,7 @@ import {
   sortManifests,
   sortResourceRefs,
 } from "./hash";
+import { isOwnResource, notOwnError, ownerSelector } from "./ownership";
 import { assertNamespaceRbac, type RbacRuleRequirement, requiredRbacRules } from "./rbac";
 import {
   K8S_NAMESPACE_PATTERN,
@@ -18,12 +19,8 @@ import {
   type K8sClient,
   type K8sResource,
   type K8sResourceRef,
-  OPSCREW_APP_LABEL,
   OPSCREW_CI_FIELD_MANAGER,
-  OPSCREW_ENV_LABEL,
   OPSCREW_FIELD_MANAGER,
-  OPSCREW_MANAGED_BY_LABEL,
-  OPSCREW_MANAGED_BY_VALUE,
 } from "./types";
 
 /** Resource kinds tracked for OpsCrew-owned pruning inside the target namespace. */
@@ -65,6 +62,11 @@ export interface PlanK8sInput {
   readonly hpaEnabled?: boolean;
   /** Optional custom RBAC rule subset (defaults to full R1.2 rules). */
   readonly requiredRbacRules?: readonly RbacRuleRequirement[];
+  /**
+   * A resource of the plan that exists without OpsCrew's labels for this app stops the plan before
+   * any change. `report` lists it among the conflicts instead, for a command that only looks.
+   */
+  readonly notOwn?: "refuse" | "report";
 }
 
 /** Diff summary for one resource in {@link PlanK8sResult}. */
@@ -319,7 +321,7 @@ export async function listOpsCrewResources(
   environment: string,
   options?: { includeJobs?: boolean },
 ): Promise<K8sResource[]> {
-  const selector = `${OPSCREW_MANAGED_BY_LABEL}=${OPSCREW_MANAGED_BY_VALUE},${OPSCREW_APP_LABEL}=${app},${OPSCREW_ENV_LABEL}=${environment}`;
+  const selector = ownerSelector({ app, environment });
   const kinds = options?.includeJobs
     ? [...PRUNABLE_RESOURCE_KINDS, { apiVersion: "batch/v1", kind: "Job" }]
     : PRUNABLE_RESOURCE_KINDS;
@@ -461,9 +463,11 @@ export function referencedSecretNames(manifests: readonly K8sResource[]): Set<st
  * 5. On `rollback`, takes `containers[].image` back from `opscrew-ci`: a dry-run without that image
  *    and with `force=false` first, so other managers' fields are never silently overridden, then
  *    the whole manifest with `force=true`.
- * 6. Lists OpsCrew-labeled resources in `namespace` to compute deterministic `prune[]` (never
+ * 6. Refuses resources and Secrets that exist without OpsCrew's labels for this app: applying them
+ *    would take over someone else's, and a later destroy would delete them.
+ * 7. Lists OpsCrew-labeled resources in `namespace` to compute deterministic `prune[]` (never
  *    including `Namespace`).
- * 7. Returns the canonical `K8sPlan`, `k8sPlanHash`, diffs, conflicts, and warnings.
+ * 8. Returns the canonical `K8sPlan`, `k8sPlanHash`, diffs, conflicts, and warnings.
  */
 export async function planK8s(client: K8sClient, input: PlanK8sInput): Promise<PlanK8sResult> {
   if (!K8S_NAMESPACE_PATTERN.test(input.namespace)) {
@@ -534,6 +538,12 @@ export async function planK8s(client: K8sClient, input: PlanK8sInput): Promise<P
   const diffs: K8sResourceDiff[] = [];
   const conflicts: K8sFieldConflict[] = [];
   const preservedCiImages: PreservedCiImage[] = [];
+  const notOwn: K8sResourceRef[] = [];
+  for (const { name } of planSecrets) {
+    const ref: K8sResourceRef = { apiVersion: "v1", kind: "Secret", name };
+    const live = await client.getResource(input.namespace, ref);
+    if (live !== undefined && !isOwnResource(live, input)) notOwn.push(ref);
+  }
 
   for (const manifest of sortedInput) {
     if (manifest.metadata.namespace !== input.namespace) {
@@ -558,6 +568,11 @@ export async function planK8s(client: K8sClient, input: PlanK8sInput): Promise<P
       name: manifest.metadata.name,
     };
     const live = await client.getResource(input.namespace, ref);
+    if (live !== undefined && !isOwnResource(live, input)) {
+      notOwn.push(ref);
+      boundManifests.push(manifest);
+      continue;
+    }
     const ciOwned = managedContainerImageNames(live, OPSCREW_CI_FIELD_MANAGER);
 
     let effectiveManifest = manifest;
@@ -668,6 +683,13 @@ export async function planK8s(client: K8sClient, input: PlanK8sInput): Promise<P
     }
 
     boundManifests.push(effectiveManifest);
+  }
+
+  if (notOwn.length > 0 && input.notOwn !== "report") {
+    throw notOwnError(input.namespace, input, notOwn);
+  }
+  for (const ref of notOwn) {
+    conflicts.push({ ref, message: "OpsCrew didn't make it for this app", fields: [] });
   }
 
   // 6. Compute deterministic prune[] from live OpsCrew-labeled resources in namespace.

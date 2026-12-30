@@ -7,26 +7,26 @@ import {
   k8sSecretFingerprints,
   parseK8sPlan,
 } from "./hash";
+import { assertOwnResources, type K8sResourceOwner, ownerLabels, ownerSelector } from "./ownership";
 import { buildImageOnlyPatch, managedContainerImageNames, stripContainerImages } from "./plan";
 import { assertNamespaceRbac, type RbacRuleRequirement } from "./rbac";
-import { runReleaseJob } from "./release-job";
+import { assertNoOtherRelease, runReleaseJob } from "./release-job";
 import {
   K8sApiError,
   type K8sClient,
   type K8sResource,
   type K8sResourceRef,
-  OPSCREW_APP_LABEL,
   OPSCREW_CI_FIELD_MANAGER,
-  OPSCREW_ENV_LABEL,
   OPSCREW_FIELD_MANAGER,
-  OPSCREW_MANAGED_BY_LABEL,
-  OPSCREW_MANAGED_BY_VALUE,
 } from "./types";
 
 const DEFAULT_ROLLOUT_TIMEOUT_MS = 10 * 60_000;
 const DEFAULT_ROLLOUT_INTERVAL_MS = 2_000;
 
-/** Timing options for release Job & Deployment rollout polling (injectable for tests). */
+/**
+ * Timing options for release Job & Deployment rollout polling (injectable for tests). A release Job
+ * is waited for until its own deadline, whatever `timeoutMs` says.
+ */
 export interface K8sWaitOptions {
   readonly timeoutMs?: number;
   readonly intervalMs?: number;
@@ -57,6 +57,8 @@ export interface ApplyK8sOptions {
    * image doesn't exist until its first deploy.
    */
   readonly awaitingImage?: ReadonlySet<string>;
+  /** Called once every check passed, right before the first change to the cluster. */
+  readonly onFirstChange?: () => void;
 }
 
 /** Redacted summary returned by {@link applyK8s} (zero secret values). */
@@ -75,6 +77,8 @@ export interface ApplyK8sResult {
 /** Input for {@link applyCiImageUpdate} (CI-only minimal image patch). */
 export interface CiImageUpdateInput {
   readonly namespace: string;
+  /** Whose workload it is: one without OpsCrew's labels for it is refused. */
+  readonly owner: K8sResourceOwner;
   readonly target: {
     readonly apiVersion: "apps/v1" | "batch/v1";
     readonly kind: "Deployment" | "CronJob";
@@ -242,7 +246,8 @@ function verifyAndRegisterSecrets(
  * 2. Verifies `clusterServer`, `clusterCaSha256`, and `namespace` match the live client.
  * 3. Enforces `allowDestroy` + typed confirmation when `prune[]` is non-empty or `action === "destroy"`.
  * 4. Verifies secret HMAC-SHA-256 fingerprints in memory (zero plaintext in plan or logs).
- * 5. Re-verifies namespace RBAC (refusing over-privileged credentials) and GitOps absence.
+ * 5. Re-verifies namespace RBAC (refusing over-privileged credentials) and GitOps absence, that
+ *    every resource it writes is this app's own, and that no other release `Job` of it runs.
  * 6. Upserts managed `Secret`s in memory over TLS.
  * 7. Runs `releaseJob` to completion (stopping with redacted logs on failure BEFORE touching workloads).
  * 8. Applies `plan.manifests[]` via SSA (`fieldManager=opscrew`, `force=false`), failing closed
@@ -314,6 +319,22 @@ export async function applyK8s(
   // 5. Re-verify RBAC and GitOps absence right before mutation.
   await assertNamespaceRbac(client, valid.namespace, options.requiredRbacRules);
   await assertNoGitOps(client, valid.namespace);
+  await assertOwnResources(client, valid.namespace, valid, [
+    ...valid.secrets.map(({ name }) => ({ apiVersion: "v1", kind: "Secret", name })),
+    ...valid.manifests.map(({ apiVersion, kind, metadata }) => ({
+      apiVersion,
+      kind,
+      name: metadata.name,
+    })),
+  ]);
+  if (valid.releaseJob !== undefined) {
+    await assertNoOtherRelease(client, valid.namespace, valid.releaseJob);
+  }
+  let begun = false;
+  const changing = () => {
+    if (!begun) options.onFirstChange?.();
+    begun = true;
+  };
 
   // 6. Upsert managed Secrets in memory over TLS (base64 data never logged or returned).
   const secretsApplied: string[] = [];
@@ -331,14 +352,13 @@ export async function applyK8s(
         name: plannedSecret.name,
         namespace: valid.namespace,
         labels: {
-          [OPSCREW_MANAGED_BY_LABEL]: OPSCREW_MANAGED_BY_VALUE,
-          [OPSCREW_APP_LABEL]: valid.app,
-          [OPSCREW_ENV_LABEL]: valid.environment,
+          ...ownerLabels(valid),
           ...(plannedSecret.labels ?? {}),
         },
       },
       data: encodedData,
     };
+    changing();
     await client.applyManifest(valid.namespace, secretResource, {
       fieldManager: OPSCREW_FIELD_MANAGER,
       force: true,
@@ -349,6 +369,7 @@ export async function applyK8s(
   // 7. Run release Job to completion BEFORE touching any Deployment or CronJob.
   let releaseJobCompleted: string | undefined;
   if (valid.releaseJob !== undefined) {
+    changing();
     const jobRes = await runReleaseJob(client, valid.namespace, valid.releaseJob, options.wait);
     releaseJobCompleted = jobRes.jobName;
   }
@@ -380,6 +401,7 @@ export async function applyK8s(
           { fieldManager: OPSCREW_FIELD_MANAGER, force: false, dryRun: true },
         );
       }
+      changing();
       await client.applyManifest(valid.namespace, manifest, {
         fieldManager: OPSCREW_FIELD_MANAGER,
         force: ciOwned.size > 0,
@@ -420,6 +442,7 @@ export async function applyK8s(
       ref.apiVersion === "batch/v1" && ref.kind === "Job"
         ? { propagationPolicy: "Background" }
         : undefined;
+    changing();
     const outcome = await client.deleteResource(valid.namespace, ref, deleteQuery);
     if (outcome === "deleted") {
       pruned.push(ref);
@@ -464,9 +487,8 @@ export async function startWaitingCronJobs(
   client: K8sClient,
   input: { readonly namespace: string; readonly app: string; readonly environment: string },
 ): Promise<string[]> {
-  const labelSelector = `${OPSCREW_APP_LABEL}=${input.app},${OPSCREW_ENV_LABEL}=${input.environment}`;
   const cronJobs = await client.listResources(input.namespace, "batch/v1", "CronJob", {
-    labelSelector,
+    labelSelector: ownerSelector(input),
   });
   const started: string[] = [];
   for (const cronJob of cronJobs.filter(waitsForImage)) {
@@ -501,6 +523,7 @@ export async function applyCiImageUpdate(
 ): Promise<CiImageUpdateResult> {
   await assertNamespaceRbac(client, input.namespace, input.requiredRbacRules);
   await assertNoGitOps(client, input.namespace);
+  await assertOwnResources(client, input.namespace, input.owner, [input.target]);
 
   const patch = buildImageOnlyPatch(
     {

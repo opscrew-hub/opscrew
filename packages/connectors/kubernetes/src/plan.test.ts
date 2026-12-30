@@ -302,6 +302,7 @@ describe("planK8s — post-strip hashing, rollback reclaim, pruning, and metrics
       metadata: {
         name: "web",
         namespace: "shop-prod",
+        labels: makeDeployment("").metadata.labels,
         managedFields: [
           {
             manager: OPSCREW_CI_FIELD_MANAGER,

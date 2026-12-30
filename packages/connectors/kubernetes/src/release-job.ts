@@ -4,15 +4,21 @@ import {
   type K8sClient,
   type K8sResource,
   OPSCREW_APP_LABEL,
+  OPSCREW_COMPONENT_LABEL,
   OPSCREW_ENV_LABEL,
   OPSCREW_MANAGED_BY_LABEL,
 } from "./types";
 
 const DEFAULT_JOB_TIMEOUT_MS = 10 * 60_000;
+/** How long after the Job's own deadline Kubernetes may take to say that it failed. */
+const JOB_DEADLINE_MARGIN_MS = 2 * 60_000;
+/** How long the cluster's API may not answer while a Job is waited for. */
+const API_AWAY_MS = 2 * 60_000;
 const DEFAULT_JOB_POLL_INTERVAL_MS = 2_000;
 
 /** Timing options for waiting on a release `Job` (injectable for fast offline tests). */
 export interface ReleaseJobWaitOptions {
+  /** For a Job without a deadline of its own (`activeDeadlineSeconds`), which counts first. */
   readonly timeoutMs?: number;
   readonly intervalMs?: number;
   readonly now?: () => number;
@@ -113,6 +119,19 @@ function isJobFinished(job: K8sResource): boolean {
   );
 }
 
+/** How long the Job itself says it may run. */
+function deadlineMs(job: K8sResource): number | undefined {
+  const seconds = (job.spec as Record<string, unknown> | undefined)?.activeDeadlineSeconds;
+  return typeof seconds === "number" ? seconds * 1000 : undefined;
+}
+
+/** An answer of the cluster's API that may be another one a moment later. */
+function isPassing(error: unknown): boolean {
+  return error instanceof K8sApiError
+    ? error.status === 429 || error.status >= 500
+    : error instanceof OpsCrewError && error.code === "PROVIDER_ERROR";
+}
+
 function isJobActive(job: K8sResource): boolean {
   const status = job.status as Record<string, unknown> | undefined;
   if (typeof status?.active === "number" && status.active > 0) return true;
@@ -121,6 +140,49 @@ function isJobActive(job: K8sResource): boolean {
 
 /** The labels that say which app and environment of OpsCrew's an object belongs to. */
 const OWNER_LABELS = [OPSCREW_MANAGED_BY_LABEL, OPSCREW_APP_LABEL, OPSCREW_ENV_LABEL];
+
+/** What to do while `job` still runs. */
+function waitHint(namespace: string, job: K8sResource): string {
+  const deadline = deadlineMs(job);
+  const most =
+    deadline === undefined ? "" : ` It ends after ${durationText(deadline)} at the latest.`;
+  return `Wait until it has ended, then deploy again.${most} \`kubectl -n ${namespace} logs job/${job.metadata.name}\` shows what it does.`;
+}
+
+/**
+ * Refuses to go on while a release `Job` of another image of the same app and environment runs:
+ * two migrations would work on one database at once. A Job of the same name is
+ * {@link runReleaseJob}'s to judge.
+ */
+export async function assertNoOtherRelease(
+  client: K8sClient,
+  namespace: string,
+  manifest: K8sResource,
+): Promise<void> {
+  const labels = [...OWNER_LABELS, OPSCREW_COMPONENT_LABEL].flatMap((label) => {
+    const value = manifest.metadata.labels?.[label];
+    return value === undefined ? [] : [`${label}=${value}`];
+  });
+  if (labels.length <= OWNER_LABELS.length) {
+    throw new OpsCrewError(
+      "INVALID_INPUT",
+      `Release Job "${manifest.metadata.name}" lacks OpsCrew's labels, so OpsCrew can't tell whether another one of the app runs. Nothing was changed.`,
+      { hint: "Run `opscrew provision` to write the release Job's file again, then deploy again." },
+    );
+  }
+  const jobs = await client.listResources(namespace, "batch/v1", "Job", {
+    labelSelector: labels.join(","),
+  });
+  const other = jobs.find(
+    (job) => job.metadata.name !== manifest.metadata.name && isJobActive(job),
+  );
+  if (other === undefined) return;
+  throw new OpsCrewError(
+    "PHASE_PRECONDITION",
+    `The release command of an earlier deploy still runs in namespace "${namespace}" (Job "${other.metadata.name}"), and two at once could harm the database, so this one did not start. Nothing was changed.`,
+    { hint: waitHint(namespace, other) },
+  );
+}
 
 /** How long a finished `Job` of the same name may take to go before the deploy stops. */
 const JOB_REMOVAL_TIMEOUT_MS = 60_000;
@@ -168,7 +230,7 @@ async function createReleaseJob(
         "PHASE_PRECONDITION",
         `Release Job "${jobName}" in namespace "${namespace}" is already running. Existing Deployments and CronJobs were NOT changed.`,
         {
-          hint: "Wait for the in-progress release Job to finish, or inspect it with `opscrew status` and `opscrew logs`, then retry.",
+          hint: waitHint(namespace, existing),
           cause: conflict,
         },
       );
@@ -193,7 +255,8 @@ async function createReleaseJob(
  * `Failed=True`. If a finished `Job` of the same name already exists (`409 AlreadyExists`),
  * deletes it with `propagationPolicy=Background` and recreates it cleanly (only one with this
  * app's OpsCrew labels); if an active `Job` of
- * the same name is still running, refuses before touching workloads. On failure or timeout,
+ * the same name is still running, or one of another image of the app, refuses before touching
+ * workloads. It waits as long as the Job may run (`activeDeadlineSeconds`). On failure or timeout,
  * fetches redacted pod logs and throws {@link K8sReleaseJobError} BEFORE any `Deployment` or
  * `CronJob` is patched (`FR-11105`, `SC-11104`).
  */
@@ -209,7 +272,11 @@ export async function runReleaseJob(
   const jobName = jobManifest.metadata.name;
   const now = options.now ?? Date.now;
   const sleep = options.sleep ?? realSleep;
-  const timeoutMs = options.timeoutMs ?? DEFAULT_JOB_TIMEOUT_MS;
+  const deadline = deadlineMs(jobManifest);
+  const timeoutMs =
+    deadline === undefined
+      ? (options.timeoutMs ?? DEFAULT_JOB_TIMEOUT_MS)
+      : deadline + JOB_DEADLINE_MARGIN_MS;
   const intervalMs = options.intervalMs ?? DEFAULT_JOB_POLL_INTERVAL_MS;
   const logTailLines = options.logTailLines ?? 200;
 
@@ -218,14 +285,26 @@ export async function runReleaseJob(
     ...jobManifest,
     metadata: { ...jobManifest.metadata, namespace },
   };
+  await assertNoOtherRelease(client, namespace, namespacedManifest);
   await createReleaseJob(client, namespace, namespacedManifest, { now, sleep, intervalMs });
 
+  let awaySince: number | undefined;
   for (;;) {
-    const live = await client.getResource(namespace, {
-      apiVersion: "batch/v1",
-      kind: "Job",
-      name: jobName,
-    });
+    let live: K8sResource | undefined;
+    try {
+      live = await client.getResource(namespace, {
+        apiVersion: "batch/v1",
+        kind: "Job",
+        name: jobName,
+      });
+      awaySince = undefined;
+    } catch (error) {
+      // The command goes on in the cluster while its API restarts or the network drops.
+      awaySince ??= now();
+      if (!isPassing(error) || now() - awaySince >= API_AWAY_MS) throw error;
+      await sleep(intervalMs);
+      continue;
+    }
     if (live !== undefined) {
       const conditions = jobConditions(live);
       const complete = conditions.find((c) => c.type === "Complete" && c.status === "True");

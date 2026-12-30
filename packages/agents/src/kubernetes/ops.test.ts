@@ -352,6 +352,7 @@ describe("Kubernetes day-to-day operations: status, logs, drift (T11110)", () =>
       for (const kind of ["Deployment", "CronJob"] as const) {
         await applyCiImageUpdate(cluster.createClient(deps.redactor), {
           namespace: "shop-prod",
+          owner: { app: "shop", environment: "prod" },
           target: {
             apiVersion: kind === "CronJob" ? "batch/v1" : "apps/v1",
             kind,
@@ -366,6 +367,21 @@ describe("Kubernetes day-to-day operations: status, logs, drift (T11110)", () =>
       expect(report.files).toEqual({ changed: [], created: [] });
       expect(report.kubernetes?.diffs).toEqual([]);
       expect(report.clean).toBe(true);
+    });
+
+    it("reports a resource of someone else's under a name of the app's, and goes on", async () => {
+      const plan = testKubernetesPlan({ deployed: true });
+      const { deps, cluster, services } = await kubernetesProject({ plan });
+      await provisionKubernetes(deps, plan, { services });
+      const service = cluster.get("v1", "Service", "shop-web");
+      if (service === undefined) throw new Error("no Service");
+      cluster.put({ ...service, metadata: { name: "shop-web", namespace: "shop-prod" } });
+      const report = await runDrift(deps, { services });
+      expect(report.clean).toBe(false);
+      expect(report.kubernetes?.conflicts).toEqual([
+        expect.objectContaining({ kind: "Service", name: "shop-web" }),
+      ]);
+      expect(renderDriftReport(report, plan)).toContain("OpsCrew didn't make it for this app");
     });
 
     it("reports manifest diffs, orphaned OpsCrew resources, and newly added GitOps markers", async () => {
