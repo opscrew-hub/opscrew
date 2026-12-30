@@ -14,13 +14,16 @@ import {
   swarmScalerStackName,
   swarmScheduleStackName,
 } from "@opscrew/connector-portainer";
-import { listText, type ProjectPaths, plural, upperFirst } from "@opscrew/core";
-import { hasPreviewGate } from "@opscrew/iac-templates";
+import { exists, listText, type ProjectPaths, plural, upperFirst } from "@opscrew/core";
+import { hasPreviewGate, previewGateStackName } from "@opscrew/iac-templates";
 import type { DeployPlan } from "@opscrew/plan-schema";
 import { appPaths } from "../apps/list";
 import { type AppEnvironmentPlan, environmentText, repositoryEnvironments } from "../apps/names";
+import type { PhaseDeps } from "../context";
 import { commandFlags } from "../environments/choice";
+import { planFile } from "../runners/words";
 import { type PortainerConnection, readPortainerConnection } from "../shared";
+import { previewGateTokenFile } from "./gate-tokens";
 import { refusedBeforeChange, sharedPreviewsOn } from "./host";
 
 /** Portainer's own programs, without which there is no gate. */
@@ -100,9 +103,13 @@ export async function requireNoPreviewsBesideProd(
   place: PortainerPlace,
   again: string,
 ): Promise<void> {
-  const previews = (await environmentsThere(paths, place)).find(
-    (entry) => entry.plan !== undefined && hasPreviewGate(entry.plan),
-  );
+  let previews: AppEnvironmentPlan | undefined;
+  for (const entry of await environmentsThere(paths, place)) {
+    if (entry.plan === undefined) continue;
+    const { file } = previewGateTokenFile(appPaths(paths, entry.app, entry.environment));
+    // Also a gate that is still there while its plan has no previews any more.
+    if (hasPreviewGate(entry.plan) || (await exists(file))) previews = entry;
+  }
   if (previews === undefined) return;
   const flags = await commandFlags(paths.root, previews.environment, previews.app);
   throw refusedBeforeChange(
@@ -177,12 +184,59 @@ export async function requirePreviewSwarm(
   };
 }
 
+/**
+ * Refuses to go on with an environment whose preview gate is still set up while its plan has no
+ * previews any more: nothing but `opscrew destroy` with the previews in the plan removes the gate,
+ * which has full access to the Swarm. What tells is the token this computer keeps for it, or its
+ * stack among `stacks`, the names of what runs there. `again` is the command that waits for that.
+ * @throws OpsCrewError `PHASE_PRECONDITION`, before any change.
+ */
+export async function requireNoStrandedGate(
+  paths: ProjectPaths,
+  plan: DeployPlan,
+  { stacks = [], again }: { stacks?: readonly string[]; again?: string } = {},
+): Promise<void> {
+  if (hasPreviewGate(plan)) return;
+  const gate = previewGateStackName(plan.app.name);
+  if (!stacks.includes(gate) && !(await exists(previewGateTokenFile(paths).file))) return;
+  const file = planFile(plan);
+  const flags = await commandFlags(paths.root, paths.environment, paths.app);
+  throw refusedBeforeChange(
+    "PHASE_PRECONDITION",
+    `The preview gate of ${paths.environment} is still set up (the stack ${gate} on your Docker Swarm, with full access to it), and ${file} doesn't have its previews any more.`,
+    `Put environment.previews and the target back in ${file} as they were (\`git log -p -- ${file}\` shows them) and run \`opscrew destroy${flags}\`: it removes the gate with every preview.${again === undefined ? "" : ` Then take them out and run \`${again}\` again.`}`,
+  );
+}
+
 /** The stacks that are always there where a Swarm runs previews, whichever way GitHub asks for them. */
 const PREVIEWS_STACK = /^opscrew-([a-z0-9][a-z0-9-]*)-preview-(?:gate|edge)$/;
 
 /** Whether the stack `name` says that its Swarm runs pull requests' previews. */
 export function isPreviewsStack(name: string): boolean {
   return PREVIEWS_STACK.test(name) || name.startsWith("opscrew-preview-");
+}
+
+/**
+ * Refuses the environment of `deps` on a Swarm in the user's Portainer that runs previews, by what
+ * Portainer shows of it (`stacks`) and, for prod, by OpsCrew's own record too: Portainer may leave a
+ * gate out of what it shows a user who is no administrator.
+ * @throws OpsCrewError `PHASE_PRECONDITION`, before any change.
+ */
+export async function requireNoPreviewsInPortainer(
+  deps: Pick<PhaseDeps, "paths" | "reporter">,
+  plan: DeployPlan,
+  input: { stacks: readonly string[]; place: PortainerPlace; admin: boolean; again: string },
+): Promise<void> {
+  const { paths } = deps;
+  const { stacks, place, admin, again } = input;
+  await requireNoStrandedGate(paths, plan, { stacks, again });
+  await requireNoPreviewsOnSwarm(paths, plan, stacks, again);
+  if (paths.environment !== "prod") return;
+  await requireNoPreviewsBesideProd(paths, place, again);
+  if (admin) return;
+  deps.reporter.warn(
+    "Your Portainer token isn't an administrator's, so Portainer may not show OpsCrew every stack of this Docker Swarm. OpsCrew found no pull requests' previews there and knows of none in this repository. If another repository's previews run there, move them or production first: whoever broke into their gate would control production too.",
+  );
 }
 
 /**

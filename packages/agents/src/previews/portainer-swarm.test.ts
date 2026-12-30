@@ -1,15 +1,18 @@
 import { existsSync } from "node:fs";
 import { readdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
+import { portainerClient } from "@opscrew/connector-portainer";
 import type { ApprovalRequest } from "@opscrew/contracts";
 import { findExecutable, sha256Hex } from "@opscrew/core";
 import { fakeSecret } from "@opscrew/core/testing";
 import { readArtifact, writeArtifact } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
 import { environmentPaths } from "../environments/paths";
-import { NODE_ID, swarmPlan } from "../portainer/__fixtures__/swarm";
+import { NODE_ID, swarmPlan, swarmPortainer } from "../portainer/__fixtures__/swarm";
+import { pendingPlans } from "../provision/pending-plans";
 import { REGISTRY_TOKEN_VAR } from "../provision/portainer";
 import { runProvision } from "../provision/run";
+import type { ProvisionServices } from "../provision/types";
 import { readPortainerConnection, recordPortainerConnection } from "../shared";
 import {
   FakeEngine,
@@ -188,6 +191,25 @@ describe.skipIf(!findExecutable("git"))("previews on a Docker Swarm in Portainer
       `${AGAIN} --approve ${stackPlanHash} --confirm shop-preview`,
     );
     expect(gateStack(w)).toBeUndefined();
+    // What the CLI and the MCP server list: that plan, with the name its approval needs.
+    const { paths } = second.deps;
+    const plan = await readArtifact("plan", paths.files.plan);
+    const hints = { host: "again", stack: "again", local: "again" };
+    expect(await pendingPlans(paths, plan, second.result, hints)).toEqual([
+      expect.objectContaining({
+        field: "stackPlanHash",
+        hash: stackPlanHash,
+        confirm: ["shop-preview"],
+      }),
+    ]);
+
+    // Once the gate runs nothing waits, and no stack plan is said to follow.
+    await w.run();
+    await mergeSetup(w);
+    const third = await w.run({ planOnly: true });
+    expect(third.result.stackPlanHash).toMatch(/^[0-9a-f]{64}$/);
+    expect(third.result.typedNames).toBeUndefined();
+    expect(await pendingPlans(paths, plan, third.result, hints)).toEqual([]);
   }, 180_000);
 
   describe("stops before any change", () => {
@@ -315,22 +337,58 @@ describe.skipIf(!findExecutable("git"))("previews on a Docker Swarm in Portainer
     expect(said).not.toContain(PACKAGE_TOKEN);
   }, 120_000);
 
-  it("keeps production off the Swarm afterwards", async () => {
+  const CONNECTION = {
+    url: PORTAINER_URL,
+    certFingerprint: CERT.fingerprint,
+    environmentId: 3,
+    environmentName: "local",
+    arch: "amd64" as const,
+    publicImage: true,
+  };
+
+  /** Previews that are set up, and prod's plan for the same Swarm. */
+  const withProd = async () => {
     const w = await gateWorld();
     await w.run();
     const prod = environmentPaths(w.first.deps.paths, "prod");
     const plan = swarmPlan();
     await writeArtifact("plan", prod.files.plan, plan);
-    await recordPortainerConnection(prod, {
-      url: PORTAINER_URL,
-      certFingerprint: CERT.fingerprint,
-      environmentId: 3,
-      environmentName: "local",
-      arch: "amd64",
-      publicImage: true,
-    });
+    await recordPortainerConnection(prod, CONNECTION);
     await w.git(w.root, "checkout", "-q", "main");
     const { deps } = await w.deps("prod");
+    return { w, plan, deps };
+  };
+
+  it("keeps production off the Swarm also when Portainer doesn't show the gate to the token", async () => {
+    const { w, plan, deps } = await withProd();
+    // What a user who is no administrator sees: neither the gate's stack nor its services.
+    const limited = swarmPortainer({ token: PORTAINER_TOKEN, admin: false });
+    const engine = new FakeEngine({ planJson: portainerPlanJson(plan) });
+    const services: ProvisionServices = {
+      ...w.services,
+      engine: async () => engine,
+      portainer: {
+        ...w.services.portainer,
+        client: (endpoint, token, clientDeps) =>
+          portainerClient(endpoint, token, { ...clientDeps, request: limited.request }),
+      },
+    };
+    const error = await failure(runProvision(deps, { services }));
+    expect(error.message).toContain("runs pull requests' previews on this Docker Swarm");
+    expect(error.hint).toContain("opscrew destroy --env preview");
+    expect(limited.mutations()).toEqual([]);
+    expect(engine.calls).toEqual([]);
+
+    // With the previews on another Swarm it goes on, and says what the token can't tell.
+    await recordPortainerConnection(w.first.deps.paths, { ...CONNECTION, environmentId: 4 });
+    const { deps: next } = await w.deps("prod");
+    await runProvision(next, { services, planOnly: true });
+    expect(next.reporter.text()).toContain("Your Portainer token isn't an administrator's");
+    expect(next.reporter.text()).toContain("If another repository's previews run there");
+  }, 120_000);
+
+  it("keeps production off the Swarm afterwards", async () => {
+    const { w, plan, deps } = await withProd();
     const before = w.fake.mutations().length;
     const engine = new FakeEngine({ planJson: portainerPlanJson(plan) });
     const error = await failure(

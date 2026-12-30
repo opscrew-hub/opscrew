@@ -37,6 +37,7 @@ import { planUptimeTeardown } from "../check/uptime";
 import type { PhaseDeps } from "../context";
 import { portainerNotes } from "../design/portainer";
 import { swarmPinFile } from "../portainer/swarm";
+import { requireNoStrandedGate } from "../previews/gate-neighbours";
 import { providerBucket } from "../provision";
 import { portainerCloudflare } from "../provision/credentials";
 import { recordedScratchVolumes } from "../provision/drill-scratch";
@@ -522,6 +523,11 @@ export async function destroyPortainer(
     phase: "provision",
     detail: "destroy",
   });
+  // Nor past a preview gate that is still there, set up from another computer (113).
+  if (portainerTarget(plan.target).swarm === true) {
+    const stacks = await client.listStacks(connection.environmentId);
+    await requireNoStrandedGate(deps.paths, plan, { stacks: stacks.map((stack) => stack.name) });
+  }
 
   // 4. What the teardown removes: checked before anything changes, shown, confirmed once
   // The stamp's version volume goes with the data volumes, but holds no data to warn about; the

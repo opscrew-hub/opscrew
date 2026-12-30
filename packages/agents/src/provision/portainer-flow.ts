@@ -94,7 +94,7 @@ import {
   withSwarmStack,
   withSwarmTemplate,
 } from "../portainer/swarm";
-import { isPreviewsStack, requireNoPreviewsOnSwarm } from "../previews/gate-neighbours";
+import { isPreviewsStack, requireNoPreviewsInPortainer } from "../previews/gate-neighbours";
 import { readPendingRotation, unfinishedRotation } from "../rotate/values-pending";
 import { planFile } from "../runners/words";
 import { knownRecipients } from "../secrets/store";
@@ -1419,12 +1419,12 @@ export async function provisionPortainer(
     // Previews of an own Swarm that Portainer manages too are no stacks of Portainer's: their
     // services tell.
     const services = (facts.swarmServices ?? []).flatMap(({ stack }) => stack ?? []);
-    await requireNoPreviewsOnSwarm(
-      deps.paths,
-      plan,
-      [...allStacks.map(({ name }) => name), ...services],
-      `${command}${await commandFlags(root, deps.paths.environment, deps.paths.app)}`,
-    );
+    await requireNoPreviewsInPortainer(deps, plan, {
+      stacks: [...allStacks.map(({ name }) => name), ...services],
+      place: connection,
+      admin: facts.user?.role === "admin",
+      again: `${command}${await commandFlags(root, deps.paths.environment, deps.paths.app)}`,
+    });
   }
   // The values the app's stack runs with, by their fingerprints: none is replaced unseen (#580).
   const running = (

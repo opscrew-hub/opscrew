@@ -160,6 +160,7 @@ import {
 } from "../own/swarm";
 import { cloudConnectorRemoval } from "../portainer/run";
 import { appZoneDomain, requireAppZonePreviews, waitForPreviewsPack } from "../previews/app-zone";
+import { requireNoStrandedGate } from "../previews/gate-neighbours";
 import {
   refusedBeforeChange,
   requireNoForeignPreviews,
@@ -4986,6 +4987,8 @@ export async function runProvision(
     if (promotion !== undefined) return promotion;
     requireNoMoveInProgress(plan);
     const flags = await commandFlags(deps.paths.root, deps.paths.environment, deps.paths.app);
+    // Previews taken out of the plan by hand leave a gate behind, with full access to the Swarm.
+    await requireNoStrandedGate(deps.paths, plan, { again: `opscrew provision${flags}` });
     if (hasGameMigration(plan)) {
       requireNoGameMigration(plan, `opscrew provision${flags}`, { flags });
     }

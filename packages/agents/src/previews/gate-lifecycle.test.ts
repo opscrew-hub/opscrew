@@ -1,5 +1,5 @@
 import { existsSync } from "node:fs";
-import { readdir } from "node:fs/promises";
+import { readdir, rm } from "node:fs/promises";
 import { previewGateNames } from "@opscrew/connector-portainer";
 import type { FetchLike } from "@opscrew/contracts";
 import { findExecutable } from "@opscrew/core";
@@ -11,7 +11,7 @@ import {
   SWARM_PREVIEW_LABEL,
   swarmPreviewStackPrefix,
 } from "@opscrew/iac-templates";
-import { readArtifact } from "@opscrew/plan-schema";
+import { type DeployPlan, readArtifact, writeArtifact } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
 import type { ExtraService, GateExec } from "../portainer/__fixtures__/swarm";
 import { swarmPinFile } from "../portainer/swarm";
@@ -267,6 +267,51 @@ describe.skipIf(!findExecutable("git"))("opscrew destroy for previews behind the
     expect(result.remaining.join("\n")).toContain(`The stack ${other}, which only has a preview's`);
     expect(w.events.some((event) => event.includes(other))).toBe(false);
   }, 120_000);
+
+  it.each<[string, boolean, (plan: DeployPlan) => DeployPlan]>([
+    ["by the token kept here", true, (plan) => plan],
+    ["by its stack, set up from another computer", false, (plan) => plan],
+    [
+      "by the token kept here, with another target too",
+      true,
+      (plan) => ({ ...plan, target: { ...plan.target, swarm: false } as DeployPlan["target"] }),
+    ],
+  ])(
+    "stops when the previews were taken out of the plan by hand, %s",
+    async (_, keepToken, changed) => {
+      const w = await deployed();
+      const { plan: file } = w.deps.paths.files;
+      const whole = await readArtifact("plan", file);
+      const { previews: _previews, ...environment } = whole.environment ?? {};
+      await writeArtifact("plan", file, changed({ ...whole, environment } as DeployPlan));
+      const token = previewGateTokenFile(w.deps.paths).file;
+      if (!keepToken) await rm(token);
+      const before = w.fake.mutations().length;
+
+      const { promise, requests } = await w.destroy();
+      const stopped = await failure(promise);
+      expect(stopped.code).toBe("PHASE_PRECONDITION");
+      expect(stopped.message).toContain(`The preview gate of preview is still set up`);
+      expect(stopped.message).toContain(GATE);
+      expect(stopped.hint).toContain("Put environment.previews and the target back in");
+      expect(stopped.hint).toContain("run `opscrew destroy --env preview`");
+      expect(requests).toEqual([]);
+
+      const again = await failure(w.run());
+      expect(again.message).toBe(stopped.message);
+      expect(again.hint).toContain("run `opscrew provision --env preview` again");
+      expect(w.fake.mutations()).toHaveLength(before);
+      expect(w.events).toEqual([]);
+      expect(gateStack(w)).toBeDefined();
+
+      // With them back, destroy removes the gate as ever.
+      await writeArtifact("plan", file, whole);
+      await (await w.destroy()).promise;
+      expect(w.fake.stacks).toEqual([]);
+      expect(existsSync(token)).toBe(false);
+    },
+    120_000,
+  );
 
   it("removes nothing without the approval", async () => {
     const w = await deployed();

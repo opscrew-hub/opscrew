@@ -28,6 +28,7 @@ import { destroyHosting } from "../hosting/destroy";
 import { destroyLocalhost } from "../localhost/destroy";
 import { isOwnSwarmPlan } from "../own/swarm";
 import { acmStaysOn, appZoneDomain } from "../previews/app-zone";
+import { requireNoStrandedGate } from "../previews/gate-neighbours";
 import { requireNoSharedPreviews } from "../previews/host";
 import { destroyOwnSwarmPreviews } from "../previews/swarm";
 import { planProvider, providerProfile } from "../providers";
@@ -743,6 +744,8 @@ async function destroyDeployment(
   // 0. Never during a move: it has its own deletions (`opscrew retarget --finish` / `--abort`,
   // and `opscrew cloudflare move --finish` / `--abort` for a move to another Cloudflare account).
   if (plan.retarget !== undefined) throw moveInProgress(plan);
+  // Nor past a preview gate that the plan doesn't have any more (113), whatever its target is now.
+  await requireNoStrandedGate(deps.paths, plan);
   if (isManagedCloudTarget(plan.target)) return destroyAtCloud(deps, plan, options);
   const services = options.services ?? {};
   requireNoCloudflareMove(plan);
