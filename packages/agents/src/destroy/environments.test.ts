@@ -4,7 +4,12 @@ import { dirname, join } from "node:path";
 import type { ApprovalRequest } from "@opscrew/contracts";
 import { findExecutable, OpsCrewError, tfstateFile } from "@opscrew/core";
 import { fakeSecret } from "@opscrew/core/testing";
-import { type DeployPlan, DeployPlanSchema, writeArtifact } from "@opscrew/plan-schema";
+import {
+  type DeployPlan,
+  DeployPlanSchema,
+  readArtifact,
+  writeArtifact,
+} from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
 import { environmentPaths } from "../environments";
 import { deploySecretNames } from "../provision/secrets";
@@ -210,6 +215,21 @@ describe.skipIf(!findExecutable("git"))("destroy per environment", () => {
     await runDestroy(s.deps, { services: s.services, snapshot: false });
     expect(existsSync(file)).toBe(false);
     expect(existsSync(kept)).toBe(true);
+  });
+
+  it("finishes and names a login file it can't delete (#736)", async () => {
+    const s = await twoEnvironments("staging", "environment");
+    // A folder in its place, which deleting a file refuses as Windows does an open one.
+    const stuck = loginFilePath(s.deps.paths, "laptop", "cache");
+    const file = loginFilePath(s.deps.paths, "laptop", "db");
+    await mkdir(stuck, { recursive: true });
+    await writeFile(file, "");
+    await runDestroy(s.deps, { services: s.services, snapshot: false });
+    expect(existsSync(file)).toBe(false);
+    expect(s.deps.reporter.text()).toContain(`could not delete ${stuck}`);
+    expect(
+      (await readArtifact("plan", s.deps.paths.files.plan)).deployment?.destroyedAt,
+    ).toBeDefined();
   });
 
   it("deletes the created environment when only the deploy secrets' approval is granted", async () => {

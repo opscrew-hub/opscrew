@@ -34,34 +34,48 @@ const GUIDES_LEFT_OUT: Record<string, string> = {
 };
 
 /**
- * The full names of `command`'s runnable commands: those without subcommands, and a group with an
+ * `command`'s runnable commands by full name: those without subcommands, and a group with an
  * action of its own, such as `snapshot`. A group that only holds others, such as `vpn`, is none.
  */
-function commandNames(command: Command, prefix = ""): string[] {
+function commandsOf(command: Command, prefix = ""): [string, Command][] {
   return command.commands.flatMap((sub) => {
     const name = `${prefix}${sub.name()}`;
-    const inner = commandNames(sub, `${name} `);
+    const inner = commandsOf(sub, `${name} `);
     // Commander keeps a command's action in `_actionHandler` and has no public way to ask for it.
     const runs = (sub as unknown as { _actionHandler?: unknown })._actionHandler != null;
-    return sub.commands.length === 0 || runs ? [name, ...inner] : inner;
+    return sub.commands.length === 0 || runs ? [[name, sub], ...inner] : inner;
   });
 }
 
+/** The long flags `command` takes, those of the groups above it and `--help` included. */
+function flagsOf(command: Command | null): (string | null | undefined)[] {
+  if (command === null) return ["--help"];
+  return [...command.options.map((option) => option.long), ...flagsOf(command.parent)];
+}
+
 /**
- * The commands `text` writes as `npx opscrew …`, each as the longest name in `names` that its words
- * start with, so `snapshot list` isn't also `snapshot`; and the ones that start with no name.
+ * The commands `text` writes as `npx opscrew …`, each as the longest name in `commands` that its words
+ * start with, so `snapshot list` isn't also `snapshot`; and the unknown ones: those that start with no
+ * name, and each flag up to the closing backtick or the line's end that its command doesn't take.
  */
-function commandsIn(text: string, names: readonly string[]) {
+function commandsIn(text: string, commands: ReadonlyMap<string, Command>) {
   const known = new Set<string>();
   const unknown: string[] = [];
-  for (const [, words = ""] of text.matchAll(
-    /npx opscrew ([a-z][a-z0-9-]*(?: [a-z][a-z0-9-]*)*)/g,
+  for (const [, words = "", rest = ""] of text.matchAll(
+    /npx opscrew ([a-z][a-z0-9-]*(?: [a-z][a-z0-9-]*)*)([^`\n]*)/g,
   )) {
-    const name = names
+    const name = [...commands.keys()]
       .filter((one) => `${words} `.startsWith(`${one} `))
       .sort((a, b) => b.length - a.length)[0];
-    if (name === undefined) unknown.push(words);
-    else known.add(name);
+    if (name === undefined) {
+      unknown.push(words);
+      continue;
+    }
+    known.add(name);
+    const flags = flagsOf(commands.get(name) ?? null);
+    for (const [flag] of rest.matchAll(/(?<=[ [|])--[a-z][a-z0-9-]*/g)) {
+      if (!flags.includes(flag)) unknown.push(`${name} ${flag}`);
+    }
   }
   return { known, unknown };
 }
@@ -77,11 +91,12 @@ const GUIDES = readdirSync(path.join(ROOT, "docs/guide"))
   .map((name) => name.slice(0, -3));
 
 describe("what the skills say OpsCrew can do", () => {
-  const names = commandNames(createProgram(createTestContext()));
+  const commands = new Map(commandsOf(createProgram(createTestContext())));
+  const names = [...commands.keys()];
 
   it("names every CLI command, or leaves it out with a reason", () => {
     expect(names.length).toBeGreaterThan(80);
-    const { known } = commandsIn(TABLE, names);
+    const { known } = commandsIn(TABLE, commands);
     const missing = names.filter((name) => !known.has(name) && !(name in COMMANDS_LEFT_OUT));
     expect(missing, "add each to the skill's table, with what a user would ask").toEqual([]);
     for (const left of Object.keys(COMMANDS_LEFT_OUT)) {
@@ -90,19 +105,23 @@ describe("what the skills say OpsCrew can do", () => {
     }
   });
 
-  it("tells a command from its group and from a name that isn't one", () => {
+  it("tells a command from its group, from a name that isn't one and from another's flag", () => {
     expect(names).toContain("snapshot");
     expect(names).not.toContain("vpn");
     const read = (text: string) => {
-      const { known, unknown } = commandsIn(text, names);
+      const { known, unknown } = commandsIn(text, commands);
       return { known: [...known], unknown };
     };
     expect(read("`npx opscrew vpn nonsense`")).toEqual({ known: [], unknown: ["vpn nonsense"] });
     expect(read("`npx opscrew snapshot list`")).toEqual({ known: ["snapshot list"], unknown: [] });
     expect(read("`npx opscrew snapshot --server`")).toEqual({ known: ["snapshot"], unknown: [] });
+    expect(read("`npx opscrew stop [--nonsense]`, not `--server`")).toEqual({
+      known: ["stop"],
+      unknown: ["stop --nonsense"],
+    });
   });
 
-  it("names no command that doesn't exist, in the table or in any skill", () => {
+  it("names no command or flag that doesn't exist, in the table or in any skill", () => {
     const skills = path.join(ROOT, "plugin/skills");
     const files = readdirSync(skills, { recursive: true, encoding: "utf8" }).filter((file) =>
       file.endsWith(".md"),
@@ -110,7 +129,7 @@ describe("what the skills say OpsCrew can do", () => {
     expect(files.length).toBeGreaterThan(8);
     for (const file of files) {
       const text = readFileSync(path.join(skills, file), "utf8");
-      expect(commandsIn(text, names).unknown, file).toEqual([]);
+      expect(commandsIn(text, commands).unknown, file).toEqual([]);
     }
   });
 

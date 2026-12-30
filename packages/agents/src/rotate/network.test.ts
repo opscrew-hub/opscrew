@@ -708,6 +708,21 @@ describe("opscrew rotate grant:<device>/<service>", () => {
     expect(existsSync(file)).toBe(false);
     expect(w.deps.reporter.text()).toContain("vpn grant laptop db --login-file");
 
+    // Not approved: the file is gone all the same, so OpsCrew has to say so.
+    const refused = await world({
+      plan,
+      privateKeys,
+      grants: { "laptop/db": OLD_GRANT },
+      answer: () => false,
+    });
+    const gone = loginFilePath(refused.deps.paths, "laptop", "db");
+    await mkdir(dirname(gone), { recursive: true });
+    await writeFile(gone, "old");
+    const no = await failure(rotateGrant(refused.deps, plan, "laptop", "db", services(refused)));
+    expect(no.code).toBe("APPROVAL_REFUSED");
+    expect(existsSync(gone)).toBe(false);
+    expect(refused.deps.reporter.text()).toContain("vpn grant laptop db --login-file");
+
     const stuck = await world({ plan, privateKeys, grants: { "laptop/db": OLD_GRANT } });
     await mkdir(loginFilePath(stuck.deps.paths, "laptop", "db"), { recursive: true });
     const error = await failure(rotateGrant(stuck.deps, plan, "laptop", "db", services(stuck)));

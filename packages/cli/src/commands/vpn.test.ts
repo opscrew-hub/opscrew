@@ -186,7 +186,7 @@ describe("opscrew vpn", () => {
     expect(password, "the file is libpq's password file").toBeDefined();
     if (process.platform !== "win32") expect((await stat(file)).mode & 0o777).toBe(0o600);
     expect(ctx.output).toMatch(
-      /psql -w "postgresql:\/\/laptop@10\.\d+\.\d+\.\d+:5432\/app\?passfile=[^"]+"/,
+      /psql -w -d "postgresql:\/\/laptop@10\.\d+\.\d+\.\d+:5432\/app\?passfile=[^"]+"/,
     );
     expect(ctx.output).not.toContain("Password:");
     expect(`${ctx.output}${ctx.errors}${await auditText(project)}`).not.toContain(password);

@@ -1,6 +1,6 @@
 import { existsSync } from "node:fs";
 import { mkdir, readdir, readFile, writeFile } from "node:fs/promises";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import {
   type ApplyOptions,
   type ApplyResult,
@@ -650,6 +650,19 @@ describe("opscrew vpn grant --login-file", () => {
     const file = (await vpnGrant(w.deps, "laptop", "db", options(w))).loginFile?.file as string;
     await vpnRevoke(w.deps, "laptop", "db", { services: w.services });
     expect(existsSync(file)).toBe(false);
+  });
+
+  it("a revoke the user doesn't approve says that the file is gone, and how to write it again", async () => {
+    const grants: Grant[] = [{ device: "laptop", service: "db", access: "read-only" }];
+    const w = await world({ ...split(grants), answer: () => false });
+    const file = loginFilePath(w.deps.paths, "laptop", "db");
+    await mkdir(dirname(file), { recursive: true });
+    await writeFile(file, "login");
+    const error = await failure(vpnRevoke(w.deps, "laptop", "db", { services: w.services }));
+    expect(error.code).toBe("APPROVAL_REFUSED");
+    expect(existsSync(file)).toBe(false);
+    expect(w.deps.reporter.text()).toContain(`Removed ${file}`);
+    expect(w.deps.reporter.text()).toContain("opscrew vpn grant laptop db --login-file");
   });
 
   it("a revoke stops before any change when the file can't be deleted", async () => {
