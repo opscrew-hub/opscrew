@@ -296,7 +296,9 @@ describe("opscrew_plan and opscrew_apply of a preview gate (113)", () => {
     await wrong.call("opscrew_plan");
     const refused = await wrong.call("opscrew_apply", { planHash: GATE });
     expect(refused.result.isError).toBe(true);
-    expect(refused.text).toContain("Not approved");
+    expect(refused.text).toContain(
+      "The user declined the stack plan; nothing in the user's Portainer",
+    );
   });
 
   it("says that the gate's plan follows, with the name to type for it", async () => {
