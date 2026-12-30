@@ -34,7 +34,7 @@ if (SKIP !== undefined) console.warn(`Skipping the mail test's Docker test: ${SK
 const MINUTES = 60_000;
 const SMTP_IMAGE =
   "axllent/mailpit:v1.35.1@sha256:1f1a10999bb1ff72519f4d2693b1e08d878dd90f3beeb6abb5ecf1889f960721";
-const RUN = `opscrew-mail-${randomBytes(4).toString("hex")}`;
+const RUN = `opscrew-mail-${randomBytes(4).toString("hex")}-staging`;
 const TRUSTING = `${RUN}-node`;
 const NODE = IMAGES.nodeAlpine.ref;
 const HOST = "smtp.shop.test";
