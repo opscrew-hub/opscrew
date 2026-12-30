@@ -204,7 +204,7 @@ describe("a hold whose run was cut off, to a deploy and to the autoscaler", () =
     holdSwarmApp(
       remote,
       { clusterId: CLUSTER, stackName: "opscrew-shop", holder: "rotation abc" },
-      { run: 0, again: "opscrew provision" },
+      { run: 1, again: "opscrew provision" },
       new Map(),
     );
   /** The helper the timer runs, from its lock on: true when it goes on to scale. */

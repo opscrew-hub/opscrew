@@ -607,9 +607,9 @@ describe("a restore on the user's own Swarm beside services that OpsCrew runs", 
     expect(await lines()).not.toContain("hasn't finished");
     host.state.fail = { volume: "vol_pgdata", how: "restore", status: 11, times: 2 };
     await expect(restoreSnapshot(deps, taken.id, { services })).rejects.toThrow(/after touching/);
-    const saved = JSON.parse(host.abouts.at(-1) ?? "").id;
+    // Both snapshots, also the restore's own copy, hold all of it; the clock here stands still.
     expect(await lines()).toContain(
-      `A restore of vol_pgdata hasn't finished, so that data may be half changed: the app stays stopped, and no deploy or snapshot starts it. If no restore runs now, run \`opscrew restore ${saved}\``,
+      `A restore of vol_pgdata hasn't finished, so that data may be half changed: the app stays stopped, and no deploy or snapshot starts it. If no restore runs now, run \`opscrew restore ${taken.id}\``,
     );
   });
 });
