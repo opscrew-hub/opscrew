@@ -724,7 +724,9 @@ esac`,
         const h = harness();
         try {
           const dbPsk = wireguardKeys("psk-app-db").privateKey;
-          const both = appNetwork({ peers: [db, laptop].map((p) => ({ ...p, presharedKey: true })) });
+          const both = appNetwork({
+            peers: [db, laptop].map((p) => ({ ...p, presharedKey: true })),
+          });
           const set = h.run(
             only(await setupPlan(both)).scripts.apply,
             `${APP_KEY}\n${bundle({ db: dbPsk, laptop: laptopPsk })}\n`,

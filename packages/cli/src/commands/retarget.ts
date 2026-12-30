@@ -737,7 +737,10 @@ export function register(program: Command, ctx: CliContext): void {
       "--pages-verification <value>",
       "A site moving to GitHub Pages: the value of GitHub's domain verification record, which GitHub shows in your account's Pages settings once you add the domain there (a terminal asks for it)",
     )
-    .option("--plan-only", "Show the move's next plan and its hash; writes the move's infrastructure files to this checkout and changes nothing else")
+    .option(
+      "--plan-only",
+      "Show the move's next plan and its hash; writes the move's infrastructure files to this checkout and changes nothing else",
+    )
     .option(
       "--approve <hash>",
       "Apply exactly the saved plan with this hash (printed by the previous run) and continue",

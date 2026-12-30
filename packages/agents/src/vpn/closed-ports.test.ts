@@ -162,7 +162,8 @@ describe("closedWireGuardPorts (#750)", () => {
         },
       });
     };
-    const read = (remote: () => Promise<RemoteExec>) => closedWireGuardPorts(deps, plan, { remote });
+    const read = (remote: () => Promise<RemoteExec>) =>
+      closedWireGuardPorts(deps, plan, { remote });
     expect(await read(server({ stdout: record(PORT) }))).toEqual([]);
     expect(await read(server({ stdout: record() }))).toEqual([APP]);
     // Without a record, its firewall is still the one the applied plan made at the first boot.

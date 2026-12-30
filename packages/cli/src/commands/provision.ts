@@ -273,7 +273,10 @@ export const APPROVE_DESCRIPTION =
 /** Adds `--plan-only` and the repeatable `--approve <hash>` to `command`. */
 export function addPlanApproveOptions(command: Command): Command {
   return command
-    .option("--plan-only", "Plan, run the policy checks and print the plan hash; writes the generated files to this checkout and changes nothing else")
+    .option(
+      "--plan-only",
+      "Plan, run the policy checks and print the plan hash; writes the generated files to this checkout and changes nothing else",
+    )
     .option("--approve <hash>", APPROVE_DESCRIPTION, collect);
 }
 

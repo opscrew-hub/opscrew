@@ -147,7 +147,10 @@ function requirePlanFlagsOnly(
 /** Adds the options `enable` and `disable` share: plan only, approvals by hash, host key, engine. */
 function addChangeOptions(command: Command): Command {
   addEnvOption(command)
-    .option("--plan-only", "Show the plans and their hashes; writes the generated files they are made from to this checkout and changes nothing else")
+    .option(
+      "--plan-only",
+      "Show the plans and their hashes; writes the generated files they are made from to this checkout and changes nothing else",
+    )
     .option("--approve <hash>", APPROVE_DESCRIPTION, collect);
   return addHostKeyOption(command).addOption(engineOption()).option("--yes", YES_DESCRIPTION);
 }
