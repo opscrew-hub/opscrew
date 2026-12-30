@@ -38,6 +38,7 @@ import {
   type SwarmScaleRecord,
   SwarmVolumePartialRestoreError,
   scaleSwarmService,
+  swarmEndCommandText,
   swarmOnlineDump,
   swarmRunGoesOn,
   swarmStackName,
@@ -524,6 +525,18 @@ export function requireVolumeKey(part: SnapshotPart): string {
     "PHASE_PRECONDITION",
     `Part "${part.name}" (${part.kind}) has no Swarm volume mapping. ${NOTHING_CHANGED}`,
   );
+}
+
+/**
+ * How the user ends a command that hangs while it copies or loads one of the parts `names` (all of
+ * them without a name); empty when none is a database whose container it works in.
+ */
+export function endCommandText(plan: DeployPlan, names: readonly string[]): string {
+  const [one, ...more] = snapshotParts(plan).filter(
+    (part) => dumpsOnline(part) && (names.length === 0 || names.includes(part.name)),
+  );
+  if (one === undefined) return "";
+  return ` ${swarmEndCommandText(plan.app.name, more.length === 0 ? one.name : undefined)}`;
 }
 
 /** True for a part copied by its own dump while it runs. */

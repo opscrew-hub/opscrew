@@ -130,7 +130,7 @@ describe("the hold of a snapshot or restore by hand", () => {
     await acquireSwarmSnapshotHold(remote, FIRST);
     await expect(acquireSwarmSnapshotHold(remote, SECOND)).rejects.toMatchObject({
       message: expect.stringContaining('currently holding "shop"'),
-      hint: expect.stringContaining("gives way 2 minutes after it stopped"),
+      hint: expect.stringMatching(/gives way 2 minutes after it stopped\.$/),
     });
     // Any command of the first one shows that it goes on.
     silent(SWARM_HOLD_STALE_SECONDS + 60);
@@ -183,10 +183,19 @@ describe("the hold of a snapshot or restore by hand", () => {
       const late = "touch /srv/apps/shop/.snapshots/late";
       await expect(first.run(late)).rejects.toBeInstanceOf(SwarmCommandBusyError);
       expect(existsSync(at("late"))).toBe(false);
+      // While it keeps the hold fresh, and once it doesn't, the refusal says how to end it.
+      const ending = "`docker service update --force opscrew-shop_<service>` on the manager";
+      await expect(acquireSwarmSnapshotHold(quick, SECOND)).rejects.toMatchObject({
+        message: expect.stringContaining('currently holding "shop"'),
+        hint: expect.stringMatching(/minutes after it stopped\. One of its commands runs now/),
+      });
+      await expect(acquireSwarmSnapshotHold(quick, SECOND)).rejects.toMatchObject({
+        hint: expect.stringContaining(ending),
+      });
       silent(SWARM_HOLD_STALE_SECONDS + 5);
       await expect(acquireSwarmSnapshotHold(quick, SECOND)).rejects.toMatchObject({
         message: expect.stringMatching(/command of an earlier .* still runs.*Nothing was changed/),
-        hint: expect.stringContaining("Wait until it has ended"),
+        hint: expect.stringMatching(/^Wait until it has ended.*update --force opscrew-shop_</),
       });
       expect(held()).toBe(FIRST.holder);
 
@@ -214,6 +223,7 @@ describe("the hold of a snapshot or restore by hand", () => {
     const run = heldSwarmRemote(remote, FIRST);
     await expect(run.run("true", { timeoutMs: 15_000 })).rejects.toMatchObject({
       message: expect.stringContaining("still runs on your Docker Swarm"),
+      hint: expect.stringContaining("`docker service update --force opscrew-shop_<service>`"),
     });
     busy = false;
     await run.run("true");
@@ -493,14 +503,29 @@ describe("a volume's copy and restore", () => {
     }
   });
 
-  it("says when a load may still run in the container, and when it has ended", async () => {
-    for (const [status, mayRun] of [
-      [1, false],
-      [3, false],
-      [125, true],
-      [137, true],
+  it("ends a load whose client was killed with its database's container, before it lets go, and says when it can't", async () => {
+    const lost = { "ps -q": "echo abc", "exec -i": "exit 137" };
+    const byItself = { mayRun: false, restarts: false };
+    const restarts = { mayRun: false, restarts: true };
+    for (const [cases, ended, killed] of [
+      [{ ...lost, "exec -i": "exit 1" }, byItself, false],
+      [{ ...lost, "exec -i": "exit 3" }, byItself, false],
+      [{ ...lost, "exec -i": "exit 125" }, restarts, true],
+      [lost, restarts, true],
+      // It had stopped by then, as after `docker service update --force`.
+      [{ ...lost, "kill abc": "exit 1", "inspect --format": "echo false" }, restarts, true],
+      [
+        { ...lost, "kill abc": "exit 1", "inspect --format": "echo true" },
+        { mayRun: true, restarts: false },
+        true,
+      ],
+      [
+        { ...lost, "kill abc": "exit 1", "inspect --format": "exit 1" },
+        { mayRun: true, restarts: false },
+        true,
+      ],
     ] as const) {
-      const { remote, at } = manager({ "ps -q": "echo abc", "exec -i": `exit ${status}` });
+      const { remote, at, log } = manager(cases);
       mkdirSync(at("20261228T120000Z"));
       writeFileSync(at("20261228T120000Z/db.dump"), "rows");
       const failed = swarmOnlineRestore(remote, {
@@ -509,8 +534,38 @@ describe("a volume's copy and restore", () => {
         serviceName: "db",
         restoreCommand: "pg_restore",
       });
-      await expect(failed, String(status)).rejects.toMatchObject({ keepScaledDown: true, mayRun });
+      const what = JSON.stringify(cases);
+      await expect(failed, what).rejects.toMatchObject({ keepScaledDown: true, ...ended });
+      // It is over when the script is, which has the lock until then.
+      expect(log().includes("exec -i\nkill abc\n"), what).toBe(killed);
+      if (ended.restarts) await expect(failed).rejects.toThrow(/ended it by stopping the database/);
     }
+  });
+
+  it("sends nothing of a restore to a connection that may be lost", async () => {
+    const { remote, at } = manager({
+      "ps -q": "echo abc",
+      "exec -i": "echo out; echo err >&2",
+      "run --rm": "echo out; echo err >&2",
+    });
+    const said: string[] = [];
+    const heard: RemoteExec = {
+      host: remote.host,
+      run: async (command, options) => {
+        const result = await remote.run(command, options);
+        said.push(result.stdout + result.stderr);
+        return result;
+      },
+    };
+    mkdirSync(at("20261228T120000Z"));
+    writeFileSync(at("20261228T120000Z/db.dump"), "rows");
+    await swarmVolumeArchive(heard, archive("restore"));
+    await swarmOnlineRestore(heard, {
+      ...archive("restore"),
+      archivePath: "/srv/apps/shop/.snapshots/20261228T120000Z/db.dump",
+      ...{ serviceName: "db", restoreCommand: "pg_restore" },
+    });
+    expect(said).toEqual(["", ""]);
   });
 });
 

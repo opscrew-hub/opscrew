@@ -447,6 +447,29 @@ describe.skipIf(SKIP !== undefined)("a companion's database in a Swarm's snapsho
     expect(rows()).toBe("after,first");
   });
 
+  /**
+   * The manager with the installed `docker`, as a run sees it whose connection is lost at its first
+   * load, once that is noted in `file`: the load goes on there, and every later command arrives.
+   */
+  const outlived = (file: string) => {
+    let lost = false;
+    const remote: RemoteExec = {
+      host: OWN_IPV4,
+      run: async (command, options) => {
+        const watched = `export PATH=/tmp/watch:$PATH\n${command}`;
+        if (lost || !command.includes("docker exec -i")) return nodes.manager.run(watched, options);
+        lost = true;
+        const started = await nodes.manager.run(
+          `cat > /tmp/watch/load.sh && { nohup sh /tmp/watch/load.sh </dev/null >/dev/null 2>&1 & } && until [ -s /tmp/watch/${file} ]; do sleep 1; done`,
+          { input: watched },
+        );
+        expect(started.exitCode, started.stderr).toBe(0);
+        throw new Error("read ECONNRESET");
+      },
+    };
+    return { remote: () => remote, github: null };
+  };
+
   it("loads nothing beside a load that outlived its connection, and puts the copy back once it has ended", {
     timeout: 25 * MINUTES,
   }, async () => {
@@ -463,23 +486,7 @@ describe.skipIf(SKIP !== undefined)("a companion's database in a Swarm's snapsho
       "esac",
     ]);
     const loads = async () => (await nodes.manager.run("cat /tmp/watch/loads")).stdout;
-    let lost = false;
-    const remote: RemoteExec = {
-      host: OWN_IPV4,
-      run: async (command, options) => {
-        const watched = `export PATH=/tmp/watch:$PATH\n${command}`;
-        if (lost || !command.includes("docker exec -i")) return nodes.manager.run(watched, options);
-        // It goes on there, and only its client is gone: every later command arrives.
-        lost = true;
-        const started = await nodes.manager.run(
-          "cat > /tmp/watch/load.sh && { nohup sh /tmp/watch/load.sh </dev/null >/dev/null 2>&1 & } && until [ -s /tmp/watch/loads ]; do sleep 1; done",
-          { input: watched },
-        );
-        expect(started.exitCode, started.stderr).toBe(0);
-        throw new Error("read ECONNRESET");
-      },
-    };
-    const cut = { remote: () => remote, github: null };
+    const cut = outlived("loads");
     const failed = await restoreSnapshot(deps, id, { services: cut, only: "db" }).then(
       () => undefined,
       (error: unknown) => error as Error & { hint?: string },
@@ -509,6 +516,59 @@ describe.skipIf(SKIP !== undefined)("a companion's database in a Swarm's snapsho
     expect(await left()).toEqual([]);
     await back();
     expect(notes()).toBe(`${before},unsaved`);
+  });
+
+  it("ends a load that hangs with the command it names, and one whose client was killed by itself", {
+    timeout: 25 * MINUTES,
+  }, async () => {
+    const notes = () => nodes.query(STACK, "select string_agg(name, ',' order by name) from note");
+    const { id } = await takeSnapshot(deps, { services });
+    await back();
+    const before = notes();
+    // The first load hangs, and so does the second, whose client is killed; each notes its container.
+    await installSchedule([
+      'case "$*" in "exec -i "*)',
+      '  echo "$3" >> /tmp/watch/hung',
+      '  case "$(($(wc -l < /tmp/watch/hung)))" in',
+      '    1) exec /usr/local/bin/docker exec -i "$3" sleep 3600 ;;',
+      '    2) exec timeout -s KILL 5 /usr/local/bin/docker exec -i "$3" sleep 3600 ;;',
+      "  esac ;;",
+      "esac",
+    ]);
+    const hung = async () =>
+      (await nodes.manager.run("cat /tmp/watch/hung")).stdout.split("\n").filter(Boolean);
+    const failure = (error: unknown) => error as Error & { hint?: string };
+    const ended = () => nodes.manager.run("flock -w 120 /srv/apps/shop/.swarm-command.lock true");
+    const database = () => until("the database", () => nodes.query(STACK, "select 1"));
+
+    const cut = { services: outlived("hung"), only: "db" };
+    const first = await restoreSnapshot(deps, id, cut).catch(failure);
+    const hint = "hint" in first ? (first.hint ?? "") : "";
+    const command = /`(docker service update --force opscrew-shop_db)`/.exec(hint)?.[1] ?? "";
+    expect(command, hint).not.toBe("");
+    const saved = /opscrew restore (\d{8}T\d{6}Z)/.exec(hint)?.[1] ?? "";
+    const forced = await nodes.manager.run(command, { timeoutMs: 5 * MINUTES });
+    expect(forced.exitCode, forced.stderr).toBe(0);
+    expect((await ended()).exitCode).toBe(0);
+    await database();
+
+    await longAgo();
+    const second = await restoreSnapshot(deps, saved, cut).catch(failure);
+    expect("message" in second ? second.message : "").toMatch(
+      /ended it by stopping the database's container/,
+    );
+    expect([replicas("app"), replicas("pg"), replicas("writer")]).toEqual(["0", "0", "0"]);
+    const [, container = ""] = await hung();
+    const running = await nodes.manager.run(`docker ps --no-trunc -q | grep -c '^${container}'`);
+    expect(running.stdout.trim()).toBe("0");
+    expect((await ended()).exitCode).toBe(0);
+    await database();
+
+    await restoreSnapshot(deps, saved, cut);
+    expect(await hung()).toHaveLength(3);
+    expect(await left()).toEqual([]);
+    await back();
+    expect(notes()).toBe(before);
   });
 
   it("copies nothing beside a container outside the plan, nor while a release command runs", {

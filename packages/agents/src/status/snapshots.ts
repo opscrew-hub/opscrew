@@ -5,7 +5,7 @@
  * the snapshot's id once it was taken, then what the off-server copy said. Read-only.
  */
 import { swarmScheduleStackName } from "@opscrew/connector-portainer";
-import { readOwnSwarmScheduleStatus } from "@opscrew/connector-ssh-host";
+import { readOwnSwarmScheduleStatus, swarmRunGoesOn } from "@opscrew/connector-ssh-host";
 import { errorText, isUserFacingError, listText, redactOutput } from "@opscrew/core";
 import { DRILLS_LOG, SCHEDULED_LOG, scheduledFailed, scheduledLog } from "@opscrew/iac-templates";
 import { APP_SERVER, type DeployPlan, onOneServer, snapshotScheduleOf } from "@opscrew/plan-schema";
@@ -34,7 +34,12 @@ import {
 } from "../snapshot/portainer";
 import { type SnapshotRun, snapshotTarget } from "../snapshot/run";
 import { AboutSchema, SERVER_SNAPSHOTS } from "../snapshot/store";
-import { halfRestoredParts, leftStopped, swarmServicesText } from "../snapshot/swarm";
+import {
+  endCommandText,
+  halfRestoredParts,
+  leftStopped,
+  swarmServicesText,
+} from "../snapshot/swarm";
 import type { SnapshotEntry, SnapshotServices } from "../snapshot/types";
 
 /** A scheduled snapshot on a server that failed, or whose copy off the server failed. */
@@ -232,7 +237,12 @@ async function readSnapshotStatus(
     const stopped = await leftStopped(session.remote, run.plan.app.name);
     partly =
       half !== undefined
-        ? swarmPartlyText(half, entries, run.flags)
+        ? swarmPartlyText(
+            run,
+            half,
+            entries,
+            await swarmRunGoesOn(session.remote, run.plan.app.name),
+          )
         : stopped !== undefined
           ? swarmStoppedText(stopped, run.flags)
           : undefined;
@@ -296,12 +306,13 @@ async function readSnapshotStatus(
 /**
  * What an unfinished restore on the user's own Docker Swarm left half changed (`half`, none when its
  * record names no part), and the restore that finishes it: with the newest of `entries` that holds a
- * copy of all of it.
+ * copy of all of it. While that restore or a command of it still `runs`, how to end one that hangs.
  */
 function swarmPartlyText(
+  { plan, flags }: SnapshotRun,
   half: readonly string[],
   entries: readonly SnapshotEntry[],
-  flags: string,
+  runs: boolean,
 ): string {
   const whole = entries.find(({ services }) =>
     half.every((name) =>
@@ -309,7 +320,11 @@ function swarmPartlyText(
     ),
   );
   const what = half.length === 0 ? "the app's data" : listText(half);
-  return `A restore of ${what} hasn't finished, so that data may be half changed: the app stays stopped, and no deploy or snapshot starts it. If no restore runs now, run \`opscrew restore ${whole?.id ?? "<id>"}${flags}\` to finish it; the app starts again then.`;
+  const finish = `run \`opscrew restore ${whole?.id ?? "<id>"}${flags}\` to finish it; the app starts again then.`;
+  const unfinished = `A restore of ${what} hasn't finished, so that data may be half changed: the app stays stopped, and no deploy or snapshot starts it.`;
+  return runs
+    ? `${unfinished} The restore, or a command of it whose connection was lost, still runs, so wait until it has ended.${endCommandText(plan, half)} If \`opscrew status${flags}\` then still says that the restore hasn't finished, ${finish}`
+    : `${unfinished} No restore runs now, so ${finish}`;
 }
 
 /** What a run on the user's own Docker Swarm that was cut off left stopped, and what starts it. */

@@ -41,6 +41,19 @@ const [WAIT_SECONDS, SHORT_WAIT_SECONDS] = [60, 5];
 /** How long a command may take before it starts: its two locks, and some more. */
 const BEFORE_START_MS = 150_000;
 
+/** What a refused run reads when a command of the one that holds the app runs at that moment. */
+export const COMMAND_RUNS_MARK = "__OPSCREW_COMMAND_RUNS__";
+
+/**
+ * How the user ends a command that hangs, such as a load that waits for a lock in the database
+ * `service` of the app's stack; without it, whose name the user fills in.
+ */
+export function swarmEndCommandText(app: string, service?: string): string {
+  return service === undefined
+    ? `If it hangs on a database, \`docker service update --force opscrew-${app}_<service>\` on the manager, with that database's name, ends it by restarting the database.`
+    : `If it hangs, \`docker service update --force opscrew-${app}_${service}\` on the manager ends it by restarting that database.`;
+}
+
 /** The run's hold was taken over by another one, so it changed nothing more. */
 export class SwarmHoldLostError extends OpsCrewError {
   constructor(app: string) {
@@ -59,7 +72,9 @@ export class SwarmCommandBusyError extends OpsCrewError {
     super(
       "PHASE_PRECONDITION",
       `An earlier command of a snapshot or restore of "${app}" still runs on your Docker Swarm, though its connection was lost or it took too long. OpsCrew did nothing more beside it.`,
-      { hint: "Wait until it has ended, then look at the app and try again." },
+      {
+        hint: `Wait until it has ended, then look at the app and try again. ${swarmEndCommandText(app)}`,
+      },
     );
     this.name = "SwarmCommandBusyError";
   }
@@ -93,6 +108,9 @@ export function holdFreeLines(app: string, holder: string): string[] {
     '      _seen="$(stat -c %Y "$_hold_dir/.held-alive" 2>/dev/null || echo 0)"',
     `      if [ "$(($(date +%s) - _seen))" -lt ${SWARM_HOLD_STALE_SECONDS} ]; then`,
     '        echo "Another snapshot or restore of the app is running." >&2',
+    // One whose connection was lost keeps the hold fresh for as long as it runs.
+    `        _command="$_hold_dir/../${SWARM_COMMAND_LOCK}"`,
+    `        if [ -e "$_command" ] && ! ( flock -n 8 ) 8< "$_command"; then echo ${COMMAND_RUNS_MARK} >&2; fi`,
     "        exit 7",
     "      fi ;;",
     '    *) echo "Another operation already holds the app." >&2; exit 7 ;;',

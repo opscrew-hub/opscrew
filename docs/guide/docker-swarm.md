@@ -897,6 +897,11 @@ No new credential reaches GitHub Actions for this.
     another beside it: the next snapshot or restore waits up to 30 seconds for it, then stops and
     says so. When a restore's load may still be running, OpsCrew doesn't load the earlier copy over
     it either: the app stays stopped, and you finish the restore once that load has ended.
+    `npx opscrew status` says whether it still runs. If it hangs, for example on a lock in the
+    database, end it on the manager: `docker service update --force opscrew-<app>_<service>` restarts
+    that database, and Swarm keeps its data. Then restore again; a run that lost its connection gives
+    way within 2 minutes. When only Docker's client of a load was killed, OpsCrew ends the load the
+    same way itself and says so.
   - **One at a time.** Each snapshot or restore holds the app (`.snapshots/.held`) from its start to
     its end, so a deploy, a rotation, the autoscaler and another snapshot wait or stop. A run by hand
     that hasn't been heard of for 2 minutes gives way to the next one; a scheduled one that was

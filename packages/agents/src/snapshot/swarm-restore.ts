@@ -15,6 +15,7 @@ import {
   SwarmHoldLostError,
   SwarmVolumePartialRestoreError,
   swarmOnlineRestore,
+  swarmStackName,
   swarmVolumeArchive,
 } from "@opscrew/connector-ssh-host";
 import type { RemoteExec } from "@opscrew/contracts";
@@ -47,6 +48,7 @@ import {
   archiveSwarmVolume,
   connectOwnSwarm,
   dumpsOnline,
+  endCommandText,
   ownSwarmScaleTransport,
   parseAboutLine,
   type RestoreMarks,
@@ -285,16 +287,20 @@ async function replaceData(
       try {
         await putBack(held, place, part, id);
       } catch (error) {
-        if (error instanceof SwarmVolumePartialRestoreError || stillRuns(error)) changed.push(part);
+        if (error instanceof SwarmVolumePartialRestoreError || loadState(error) !== undefined) {
+          changed.push(part);
+        }
         throw error;
       }
       changed.push(part);
     }
   } catch (error) {
     if (error instanceof SwarmHoldLostError) throw error;
-    const { left, running } = stillRuns(error)
-      ? { left: changed, running: true }
-      : await undo(held, run, place, { changed, whole, saved });
+    const load = loadState(error);
+    const { left, after } =
+      load !== undefined
+        ? { left: changed, after: load }
+        : await undo(held, run, place, { changed, whole, saved });
     // What an earlier restore left half changed and this one didn't put back whole is still so.
     const still = work.filter(
       (part) => left.includes(part) || (!whole.includes(part) && !changed.includes(part)),
@@ -302,23 +308,26 @@ async function replaceData(
     // When it can't be recorded, all of it counts as half changed, and `marks.partial` says so.
     await marks.mark([...others, ...still.map(({ name }) => name)]).catch(() => undefined);
     const { partial } = marks;
-    throw afterFailure(error, run, { saved, partial, running, changed: changed.length > 0 });
+    throw afterFailure(error, run, { saved, partial, after, changed: changed.length > 0 });
   }
   await marks.mark(others);
   return saved;
 }
 
-/** True when what a restore started may still change the data, so that nothing may go over it. */
-function stillRuns(error: unknown): boolean {
-  return (
-    error instanceof SwarmCommandBusyError ||
-    (error instanceof SwarmVolumePartialRestoreError && error.mayRun)
-  );
+/**
+ * What became of a load that a restore can't put anything over: it may still `run`, or its database
+ * `restarts`, because that ended it. Undefined when it has ended by itself.
+ */
+type LoadState = "runs" | "restarts";
+function loadState(error: unknown): LoadState | undefined {
+  if (error instanceof SwarmCommandBusyError) return "runs";
+  if (!(error instanceof SwarmVolumePartialRestoreError)) return undefined;
+  return error.mayRun ? "runs" : error.restarts ? "restarts" : undefined;
 }
 
 /**
  * Puts `changed` back from the copy `saved`. `left`: those it could not, or holds no copy of.
- * `running`: it stopped because the restore's own load, or its, may still go on.
+ * `after`: why it stopped, when that is the restore's own load, or its.
  */
 async function undo(
   held: RemoteExec,
@@ -329,12 +338,12 @@ async function undo(
     whole: readonly SnapshotPart[];
     saved?: string | undefined;
   },
-): Promise<{ left: SnapshotPart[]; running: boolean }> {
+): Promise<{ left: SnapshotPart[]; after: LoadState | undefined }> {
   const { changed, whole, saved } = input;
   const left: SnapshotPart[] = [];
-  let running = false;
+  let after: LoadState | undefined;
   for (const part of changed) {
-    if (running || saved === undefined || !whole.includes(part)) {
+    if (after !== undefined || saved === undefined || !whole.includes(part)) {
       left.push(part);
       continue;
     }
@@ -344,10 +353,10 @@ async function undo(
     } catch (error) {
       if (error instanceof SwarmHoldLostError) throw error;
       left.push(part);
-      running = stillRuns(error);
+      after = loadState(error);
     }
   }
-  return { left, running };
+  return { left, after };
 }
 
 /** The restore's failure with what became of the data, and what to do next. */
@@ -357,25 +366,34 @@ function afterFailure(
   o: {
     saved?: string | undefined;
     partial: readonly string[];
-    running: boolean;
+    after: LoadState | undefined;
     changed: boolean;
   },
 ): OpsCrewError {
-  const { flags } = run;
-  const { saved, partial } = o;
+  const { flags, plan } = run;
+  const { saved, partial, after } = o;
   const why = error instanceof Error ? error.message : String(error);
   if (partial.length > 0) {
     const from =
       saved === undefined
         ? `\`opscrew restore <id>${flags}\` with a snapshot whose copy is whole`
         : `\`opscrew restore ${saved}${flags}\` puts back the copy from just before this restore, or take another snapshot's id`;
-    const over = !o.running
-      ? ""
-      : ` A command of this restore may still run on the Swarm's manager, so OpsCrew ${saved === undefined ? "changed nothing over it" : `did not put the copy from just before the restore (the snapshot ${saved}) back over it`}.`;
+    const notBack =
+      saved === undefined
+        ? "changed nothing more"
+        : `did not put the copy from just before the restore (the snapshot ${saved}) back over it`;
+    const over = {
+      runs: ` A command of this restore may still run on the Swarm's manager, so OpsCrew ${notBack}.`,
+      restarts: ` While that database starts, OpsCrew ${notBack}.`,
+    };
+    const first = {
+      runs: `Wait until that command has ended.${endCommandText(plan, partial)} Then finish the restore`,
+      restarts: `Wait until \`docker stack ps ${swarmStackName(plan.app.name)}\` on the manager shows that database running, then finish the restore`,
+    };
     return Object.assign(
       new SwarmVolumePartialRestoreError(
-        `${why}${over} ${listText(partial)} may be half changed, so the services that use the data stay stopped.`,
-        `${o.running ? "Wait until that command has ended" : "Fix the cause"}, then finish the restore: ${from}. The app starts once ${listText(partial)} ${partial.length === 1 ? "is" : "are"} whole again.`,
+        `${why}${after === undefined ? "" : over[after]} ${listText(partial)} may be half changed, so the services that use the data stay stopped.`,
+        `${after === undefined ? "Fix the cause, then finish the restore" : first[after]}: ${from}. The app starts once ${listText(partial)} ${partial.length === 1 ? "is" : "are"} whole again.`,
       ),
       { cause: error },
     );

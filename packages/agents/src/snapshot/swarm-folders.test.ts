@@ -114,7 +114,10 @@ function manager() {
         "---OPSCREW_SWARM_COMPOSE---",
       ].join("\n");
     }
-    if (cmd.includes("_free()")) return files.hold !== undefined && state.alive ? "running" : "";
+    if (cmd.includes("_free()")) {
+      const goesOn = state.loading === true || (files.hold !== undefined && state.alive);
+      return goesOn ? "running" : "";
+    }
     if (cmd.includes("date -u +'time ")) {
       return [`time ${state.time}`, ...state.generations.map((each) => `generation ${each}`)].join(
         "\n",
@@ -573,7 +576,9 @@ describe("a restore on the user's own Swarm beside services that OpsCrew runs", 
           ),
         ),
         hint: expect.stringMatching(
-          new RegExp(`^Wait until that command has ended.*opscrew restore ${saved?.id}`),
+          new RegExp(
+            `^Wait until that command has ended\\. If it hangs, .docker service update --force opscrew-shop_db. on the manager ends it.* Then finish the restore: .opscrew restore ${saved?.id}`,
+          ),
         ),
       });
       expect(host.live).toEqual({ ...RESTORING, companion_folders: 1 });
@@ -592,6 +597,47 @@ describe("a restore on the user's own Swarm beside services that OpsCrew runs", 
       expect(host.live).toEqual(COUNTS);
       expect(host.files.scale).toBeUndefined();
     }
+  });
+
+  it("puts nothing over a database whose container it stopped to end the load, and says when to go on", async () => {
+    const { deps, plan, host, services } = await world(withServices(service("db", "postgres")));
+    const taken = await takeSnapshot(deps, { services });
+    host.volumes.length = 0;
+    host.state.fail = { volume: "db", how: "restore", status: 15, times: 1 };
+    const failed = await restoreSnapshot(deps, taken.id, { services, only: "db" }).then(
+      () => undefined,
+      (error: unknown) => error as Error & { hint?: string },
+    );
+    const saved = host.volumes[0]?.id;
+    expect(host.volumes.map(({ how }) => how)).toEqual(["backup", "restore"]);
+    expect(failed?.message).toMatch(/ended it by stopping the database's container/);
+    expect(failed?.message).toMatch(/While that database starts, OpsCrew did not put the copy/);
+    expect(failed?.message).not.toContain("may still run");
+    expect(failed?.hint).toMatch(
+      new RegExp(`^Wait until .docker stack ps opscrew-shop. .* running, .*restore ${saved}`),
+    );
+    expect(host.live).toEqual({ ...RESTORING, companion_folders: 1 });
+    const { lines } = await snapshotStatusReport(deps, plan, services);
+    expect(lines.join("\n")).toContain("No restore runs now, so run `opscrew restore");
+    await restoreSnapshot(deps, saved ?? "", { services });
+    expect(host.live).toEqual(COUNTS);
+  });
+
+  it("says in opscrew status that a command of a restore still runs, and how to end it", async () => {
+    const { deps, plan, host, services } = await world(withServices(service("db", "postgres")));
+    const lines = async () => (await snapshotStatusReport(deps, plan, services)).lines.join("\n");
+    const taken = await takeSnapshot(deps, { services });
+    host.state.fail = { volume: "db", how: "restore", status: 255, times: 1 };
+    await expect(restoreSnapshot(deps, taken.id, { services, only: "db" })).rejects.toThrow(
+      /may still run/,
+    );
+    const running = await lines();
+    expect(running).toMatch(
+      /A restore of db hasn't finished.* still runs, so wait until it has ended\. If it hangs, `docker service update --force opscrew-shop_db` on the manager ends it.* If `opscrew status` then still says/,
+    );
+    expect(running).not.toContain("No restore runs now");
+    host.state.loading = false;
+    expect(await lines()).toContain("No restore runs now, so run `opscrew restore");
   });
 
   it("refuses while the stack runs a service the plan no longer has, also one that comes later", async () => {
@@ -776,7 +822,7 @@ describe("a restore on the user's own Swarm beside services that OpsCrew runs", 
     await expect(restoreSnapshot(deps, taken.id, { services })).rejects.toThrow(/after touching/);
     // Both snapshots, also the restore's own copy, hold all of it; the clock here stands still.
     expect(await lines()).toContain(
-      `A restore of vol_pgdata hasn't finished, so that data may be half changed: the app stays stopped, and no deploy or snapshot starts it. If no restore runs now, run \`opscrew restore ${taken.id}\``,
+      `A restore of vol_pgdata hasn't finished, so that data may be half changed: the app stays stopped, and no deploy or snapshot starts it. No restore runs now, so run \`opscrew restore ${taken.id}\``,
     );
   });
 });

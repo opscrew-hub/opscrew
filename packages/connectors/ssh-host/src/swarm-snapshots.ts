@@ -30,11 +30,13 @@ import { z } from "zod";
 import { APPS_DIR } from "./constants";
 import { shellQuote } from "./shell";
 import {
+  COMMAND_RUNS_MARK,
   commandsOverLines,
   holdFreeLines,
   releaseOverLines,
   SwarmCommandBusyError,
   SwarmHoldLostError,
+  swarmEndCommandText,
 } from "./swarm-hold";
 
 const SWARM_STACK_RE = /^opscrew-[a-z0-9][a-z0-9-]{0,62}$/;
@@ -82,10 +84,13 @@ export class SwarmVolumePartialRestoreError extends OpsCrewError {
   readonly keepScaledDown = true as const;
   /** True when what changed the data may still run, so nothing may be put back over it yet. */
   readonly mayRun: boolean;
-  constructor(message: string, hint: string, o: { mayRun?: boolean } = {}) {
+  /** True when it was ended with its database's container, which Swarm starts again. */
+  readonly restarts: boolean;
+  constructor(message: string, hint: string, o: { mayRun?: boolean; restarts?: boolean } = {}) {
     super("COMMAND_FAILED", message, { hint });
     this.name = "SwarmVolumePartialRestoreError";
     this.mayRun = o.mayRun === true;
+    this.restarts = o.restarts === true;
   }
 }
 
@@ -243,7 +248,9 @@ export async function acquireSwarmSnapshotHold(
     throw new OpsCrewError(
       "PHASE_PRECONDITION",
       `A command of an earlier snapshot or restore of "${input.app}" still runs on your Docker Swarm, though that one lost its connection or was stopped. Nothing was changed.`,
-      { hint: "Wait until it has ended, then try again: this check then passes." },
+      {
+        hint: `Wait until it has ended, then try again: this check then passes. ${swarmEndCommandText(input.app)}`,
+      },
     );
   }
   if (res.exitCode === 5) {
@@ -256,11 +263,14 @@ export async function acquireSwarmSnapshotHold(
     );
   }
   if (res.exitCode === 6 || res.exitCode === 7) {
+    const runs = res.stderr.includes(COMMAND_RUNS_MARK)
+      ? ` One of its commands runs now, also when its connection was lost. ${swarmEndCommandText(input.app)}`
+      : "";
     throw new OpsCrewError(
       "PHASE_PRECONDITION",
       `Another deploy, rotation, or snapshot is currently holding "${input.app}" on your Docker Swarm. Nothing was changed.`,
       {
-        hint: `Wait for the other operation to finish and try again. A snapshot or restore that was cut off gives way ${SWARM_HOLD_STALE_SECONDS / 60} minutes after it stopped.`,
+        hint: `Wait for the other operation to finish and try again. A snapshot or restore that was cut off gives way ${SWARM_HOLD_STALE_SECONDS / 60} minutes after it stopped.${runs}`,
       },
     );
   }
@@ -760,9 +770,11 @@ export async function swarmOnlineRestore(
     // Its output goes nowhere: written to a lost connection, it would end the client but not the load.
     `docker exec -i "$_cid" sh -c ${shellQuote(input.restoreCommand)} < ${shellQuote(input.archivePath)} >/dev/null 2>&1 || {`,
     "  _failed=$?",
-    // Docker's own failure, or a client that was killed: the load in the container may go on.
-    `  if [ "$_failed" -eq 125 ] || [ "$_failed" -gt 128 ]; then exit ${LOAD_MAY_RUN}; fi`,
-    "  exit 11",
+    '  if [ "$_failed" -ne 125 ] && [ "$_failed" -le 128 ]; then exit 11; fi',
+    // Docker's own failure, or a client that was killed: the load in the container may go on. It ends
+    // with the container, before this script lets the next command go.
+    `  docker kill "$_cid" >/dev/null 2>&1 || [ "$(docker inspect --format '{{.State.Running}}' "$_cid" 2>/dev/null)" = false ] || exit ${LOAD_MAY_RUN}`,
+    `  exit ${LOAD_KILLED}`,
     "}",
   ].join("\n");
   await runRestore(remote, script, input.timeoutMs, {
@@ -775,6 +787,8 @@ export async function swarmOnlineRestore(
 
 /** Exit status of a restore whose load may still run in the database's container. */
 const LOAD_MAY_RUN = 14;
+/** Exit status of a restore whose load was ended with the database's container. */
+const LOAD_KILLED = 15;
 
 /**
  * Runs the restore `script` of `what`. Unless it says itself that it changed nothing (a status in
@@ -787,12 +801,16 @@ async function runRestore(
   o: { what: string; file: string; untouched: readonly number[] },
 ): Promise<void> {
   const file = o.file.slice(o.file.lastIndexOf("/") + 1);
-  const partial = (why: string, cause?: unknown, mayRun = false) =>
+  const partial = (
+    why: string,
+    cause?: unknown,
+    load: { mayRun?: boolean; restarts?: boolean } = {},
+  ) =>
     Object.assign(
       new SwarmVolumePartialRestoreError(
         `Restoring ${o.what} from ${file} failed after touching its data (${why}), so it may be half restored.`,
         "Run `opscrew restore <id>` with a known-good snapshot to finish restoring and start the services again.",
-        { mayRun },
+        load,
       ),
       cause === undefined ? {} : { cause },
     );
@@ -805,8 +823,15 @@ async function runRestore(
   }
   if (res.timedOut === true) throw partial("it took too long");
   if (res.exitCode === 0) return;
-  if (res.exitCode === LOAD_MAY_RUN)
-    throw partial("Docker lost sight of the load", undefined, true);
+  if (res.exitCode === LOAD_MAY_RUN) {
+    const why = "Docker lost sight of the load, and OpsCrew could not end it";
+    throw partial(why, undefined, { mayRun: true });
+  }
+  if (res.exitCode === LOAD_KILLED) {
+    const why =
+      "Docker lost sight of the load, so OpsCrew ended it by stopping the database's container, which Swarm starts again";
+    throw partial(why, undefined, { restarts: true });
+  }
   if (!o.untouched.includes(res.exitCode)) throw partial(`exit code ${res.exitCode}`);
   if (res.exitCode === IN_USE) throw stillInUse(o.what, res.stderr);
   if (res.exitCode === NO_VOLUME) throw noVolume(res.stderr);
@@ -940,7 +965,9 @@ export async function swarmVolumeArchive(
     ...volumeLines([volume]),
     ...(input.live === true ? [] : aloneLines(volume)),
     `mkdir -p ${shellQuote(dir)}`,
-    `docker run --rm --network none -v ${shellQuote(`${volume}:/data${input.mode === "backup" ? ":ro" : ""}`)} -v ${shellQuote(`${dir}:/out${input.mode === "restore" ? ":ro" : ""}`)} ${shellQuote(input.busyboxImage)} sh -c ${shellQuote(inner)}`,
+    // A restore's output goes nowhere, as a database's load: a lost connection would end the client,
+    // but not the container.
+    `docker run --rm --network none -v ${shellQuote(`${volume}:/data${input.mode === "backup" ? ":ro" : ""}`)} -v ${shellQuote(`${dir}:/out${input.mode === "restore" ? ":ro" : ""}`)} ${shellQuote(input.busyboxImage)} sh -c ${shellQuote(inner)}${input.mode === "restore" ? " >/dev/null 2>&1" : ""}`,
     ...(input.mode === "backup" ? [`stat -c %s ${shellQuote(input.archivePath)}`] : []),
   ].join("\n");
 

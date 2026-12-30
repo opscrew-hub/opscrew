@@ -1108,7 +1108,12 @@ export {
   swarmAutoscaleServiceName,
   swarmAutoscaleTimerName,
 } from "./swarm-autoscale";
-export { heldSwarmRemote, SwarmCommandBusyError, SwarmHoldLostError } from "./swarm-hold";
+export {
+  heldSwarmRemote,
+  SwarmCommandBusyError,
+  SwarmHoldLostError,
+  swarmEndCommandText,
+} from "./swarm-hold";
 export {
   type ApplySwarmPreviewsOptions,
   applySwarmPreviewsPlan,
