@@ -290,6 +290,7 @@ export async function prepareSharedServer(
   const server = await shareableHost(deps, host, {
     preview: deps.paths.environment,
     again: input.again,
+    overSsh: true,
   });
   const network = await serverForNetwork(
     server.deps,

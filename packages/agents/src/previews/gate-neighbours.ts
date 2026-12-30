@@ -15,9 +15,11 @@ import {
   swarmScheduleStackName,
 } from "@opscrew/connector-portainer";
 import { listText, type ProjectPaths, plural, upperFirst } from "@opscrew/core";
+import { hasPreviewGate } from "@opscrew/iac-templates";
 import type { DeployPlan } from "@opscrew/plan-schema";
 import { appPaths } from "../apps/list";
-import { environmentText, repositoryEnvironments } from "../apps/names";
+import { type AppEnvironmentPlan, environmentText, repositoryEnvironments } from "../apps/names";
+import { commandFlags } from "../environments/choice";
 import { type PortainerConnection, readPortainerConnection } from "../shared";
 import { refusedBeforeChange, sharedPreviewsOn } from "./host";
 
@@ -36,6 +38,79 @@ export interface GateNeighbours {
 /** Where to put previews instead, as each refusal ends. */
 const ELSEWHERE =
   "Give the previews a Docker Swarm of their own in your Portainer, or let them share one that runs only a test environment (previews.server.environment)";
+
+/** Which Portainer environment is meant. */
+type PortainerPlace = Pick<PortainerConnection, "url" | "environmentId">;
+
+/**
+ * The repository's other environments that are set up in the Portainer environment `place`, by what
+ * this computer recorded: also those whose stack is stopped or not made yet.
+ */
+async function environmentsThere(
+  paths: ProjectPaths,
+  place: PortainerPlace,
+): Promise<AppEnvironmentPlan[]> {
+  const entries = await repositoryEnvironments(
+    paths,
+    {
+      ...(paths.app === undefined ? {} : { app: paths.app }),
+      environment: paths.environment,
+    },
+    { deployed: true },
+  );
+  const there: AppEnvironmentPlan[] = [];
+  for (const entry of entries) {
+    if (entry.plan?.target.provider !== "portainer") continue;
+    const recorded = await readPortainerConnection(appPaths(paths, entry.app, entry.environment));
+    if (recorded?.url === place.url && recorded.environmentId === place.environmentId) {
+      there.push(entry);
+    }
+  }
+  return there;
+}
+
+/**
+ * Refuses previews in the Portainer environment `place` when the production environment of an app
+ * of this repository is set up there; else returns the environments that are.
+ * @throws OpsCrewError `PHASE_PRECONDITION`, before any change.
+ */
+export async function requireNoProdBesidePreviews(
+  paths: ProjectPaths,
+  place: PortainerPlace,
+  again: string,
+): Promise<AppEnvironmentPlan[]> {
+  const there = await environmentsThere(paths, place);
+  const prod = there.find((entry) => entry.environment === "prod");
+  if (prod === undefined) return there;
+  throw refusedBeforeChange(
+    "PHASE_PRECONDITION",
+    `${upperFirst(environmentText(prod))} is set up on this Docker Swarm, and previews never run beside production: whoever broke into the preview gate would control the whole Swarm.`,
+    `${ELSEWHERE}, then run \`${again}\` again.`,
+  );
+}
+
+/**
+ * Refuses production (`opscrew env add prod`) in the Portainer environment `place` when an app of
+ * this repository has its previews there. Provision looks at the Swarm itself
+ * ({@link requireNoPreviewsOnSwarm}).
+ * @throws OpsCrewError `PHASE_PRECONDITION`, before any change.
+ */
+export async function requireNoPreviewsBesideProd(
+  paths: ProjectPaths,
+  place: PortainerPlace,
+  again: string,
+): Promise<void> {
+  const previews = (await environmentsThere(paths, place)).find(
+    (entry) => entry.plan !== undefined && hasPreviewGate(entry.plan),
+  );
+  if (previews === undefined) return;
+  const flags = await commandFlags(paths.root, previews.environment, previews.app);
+  throw refusedBeforeChange(
+    "PHASE_PRECONDITION",
+    `${upperFirst(environmentText(previews))} runs pull requests' previews on this Docker Swarm, and production never runs beside them.`,
+    `Give production another Docker Swarm, or remove the previews first with \`opscrew destroy${flags}\`, then run \`${again}\` again.`,
+  );
+}
 
 /**
  * Refuses the Swarm of `connection` for the previews of `plan` unless nothing runs there but
@@ -59,30 +134,9 @@ export async function requirePreviewSwarm(
     );
   }
   // Production by what this computer recorded, also while its stack is stopped or not made yet.
-  let hostApp: string | undefined;
-  const entries = await repositoryEnvironments(
-    paths,
-    {
-      ...(paths.app === undefined ? {} : { app: paths.app }),
-      environment: paths.environment,
-    },
-    { deployed: true },
-  );
-  for (const entry of entries) {
-    if (entry.plan?.target.provider !== "portainer") continue;
-    const recorded = await readPortainerConnection(appPaths(paths, entry.app, entry.environment));
-    const here =
-      recorded?.url === connection.url && recorded.environmentId === connection.environmentId;
-    if (!here) continue;
-    if (entry.environment === "prod") {
-      throw refusedBeforeChange(
-        "PHASE_PRECONDITION",
-        `${upperFirst(environmentText(entry))} is set up on this Docker Swarm, and previews never run beside production: whoever broke into the preview gate would control the whole Swarm.`,
-        `${ELSEWHERE}, ${then}`,
-      );
-    }
-    if (entry.app === paths.app && entry.environment === host) hostApp = entry.plan.app.name;
-  }
+  const there = await requireNoProdBesidePreviews(paths, connection, again);
+  const hostApp = there.find((entry) => entry.app === paths.app && entry.environment === host)?.plan
+    ?.app.name;
   if (host !== undefined && hostApp === undefined) {
     throw refusedBeforeChange(
       "PHASE_PRECONDITION",

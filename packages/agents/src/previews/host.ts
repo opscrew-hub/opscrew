@@ -7,12 +7,7 @@
  */
 import type { HostFacts } from "@opscrew/connector-ssh-host";
 import { listText, OpsCrewError, type ProjectPaths, readTextIfExists } from "@opscrew/core";
-import {
-  EDGE_PROXIES,
-  edgeProxy,
-  KAMAL_PROXY_MEMORY_MB,
-  PORTAINER_SWARM_PREVIEWS_REFUSAL,
-} from "@opscrew/iac-templates";
+import { EDGE_PROXIES, edgeProxy, KAMAL_PROXY_MEMORY_MB } from "@opscrew/iac-templates";
 import {
   APP_SERVER,
   type DeployPlan,
@@ -284,14 +279,18 @@ export interface HostCheck {
   preview: string;
   /** The command a refusal says to run again. */
   again: string;
+  /** The previews' own plan has them set up over SSH, so no Portainer can host them. */
+  overSsh?: true;
 }
 
 /**
  * The server of `host`, the environment whose server previews would share, as
  * {@link previewServer} reaches it, once its plan allows it (FR-2228): not prod, not the preview
- * environment itself or another one, not Portainer, this computer or a site; its server reached
- * over public SSH (no tunnel, public SSH not closed), with the Caddy edge; provisioned. What only
- * inspection shows is {@link requireHostApps}'s.
+ * environment itself or another one, not a single Docker host in Portainer, this computer or a
+ * site; its server reached over public SSH (no tunnel, public SSH not closed), with the Caddy edge,
+ * or a Docker Swarm in Portainer (its previews go through the preview gate); provisioned. What only
+ * inspection shows is {@link requireHostApps}'s, and for a Swarm in Portainer provision's
+ * (`requirePreviewSwarm`).
  * @throws OpsCrewError `INVALID_INPUT` or `PHASE_PRECONDITION`, each before any change.
  */
 export async function shareableHost<D extends Pick<PhaseDeps, "paths">>(
@@ -326,6 +325,13 @@ export async function shareableHost<D extends Pick<PhaseDeps, "paths">>(
   }
   const why = hostProblem(plan, host);
   if (why !== undefined) throw refusedBeforeChange("PHASE_PRECONDITION", why, instead);
+  if (check.overSsh === true && plan.target.provider === "portainer") {
+    throw refusedBeforeChange(
+      "PHASE_PRECONDITION",
+      `${host} runs in your Portainer now, and ${preview}'s previews are set up on a server over SSH.`,
+      `Remove ${preview} with \`opscrew env remove ${preview}${await appFlag(paths.root, paths.app)}\` and add it again with --share-server ${host}, or give the previews a server of their own.`,
+    );
+  }
   if (!hasDeployment(plan)) {
     const flags = await commandFlags(paths.root, host, paths.app);
     throw refusedBeforeChange(
@@ -368,10 +374,9 @@ function hostProblem(plan: DeployPlan, host: string): string | undefined {
     return `${host} is a preview environment, whose server runs pull requests' code already.`;
   }
   if (provider === "portainer") {
-    if (plan.target.swarm === true) {
-      return `${host} runs on a Portainer Swarm: ${PORTAINER_SWARM_PREVIEWS_REFUSAL.problem}.`;
-    }
-    return `${host} runs in your Portainer, which OpsCrew reaches only through its API, and GitHub's machines reach previews over SSH.`;
+    // A Docker Swarm: previews run there through the preview gate, whatever serves the host.
+    if (plan.target.swarm === true) return undefined;
+    return `${host} runs on a single Docker host in your Portainer, and previews in Portainer need a Docker Swarm, where OpsCrew's preview gate starts them.`;
   }
   if (provider === "localhost") {
     return `${host} runs on this computer, which GitHub's machines can't reach.`;

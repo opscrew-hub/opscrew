@@ -44,7 +44,6 @@ import {
 import {
   IMAGES,
   isOwnSwarmPlan,
-  PORTAINER_SWARM_PREVIEWS_REFUSAL,
   renderInfra,
   renderSwarmPreviewRecipe,
   renderSwarmPreviewWorkflow,
@@ -98,20 +97,11 @@ import {
 } from "./setup";
 
 /**
- * Validates that `plan` is an Own Swarm preview plan and refuses Portainer Swarm previews with a
- * plain explanation of why and what to use instead (FR-11314, ADR 0012 addendum, T11327).
- * @throws OpsCrewError `PHASE_PRECONDITION` on Portainer Swarm, `INVALID_INPUT` otherwise.
+ * The previews of `plan`, once they run on the user's own Swarm, reached over SSH (FR-11314). In
+ * Portainer, a Swarm's previews go through the preview gate (`provisionPortainerSwarmPreviews`).
+ * @throws OpsCrewError `INVALID_INPUT` otherwise.
  */
 export function requireOwnSwarmPreviewsTarget(plan: DeployPlan): Previews {
-  if (plan.target.provider === "portainer" && plan.target.swarm === true) {
-    throw new OpsCrewError(
-      "PHASE_PRECONDITION",
-      `OpsCrew refuses ${PORTAINER_SWARM_PREVIEWS_REFUSAL.problem}. Nothing was changed.`,
-      {
-        hint: `${PORTAINER_SWARM_PREVIEWS_REFUSAL.fix[0]?.toUpperCase() ?? ""}${PORTAINER_SWARM_PREVIEWS_REFUSAL.fix.slice(1)}.`,
-      },
-    );
-  }
   if (!isOwnSwarmPlan(plan)) {
     throw new OpsCrewError(
       "INVALID_INPUT",

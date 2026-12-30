@@ -22,7 +22,6 @@ import type { PreviewEnvTemplates } from "../previews";
 import { withBuild } from "../workflow/__fixtures__/plans";
 import { renderSwarmPreviewWorkflow } from "./preview-workflow";
 import {
-  portainerSwarmPreviewsRefusal,
   renderSwarmPreviewEdgeStack,
   renderSwarmPreviewHelperScript,
   renderSwarmPreviewRecipe,
@@ -579,15 +578,8 @@ describe("Own Swarm pull-request previews renderer (T11312, FR-11314)", () => {
     }
   });
 
-  it("refuses Portainer Swarm previews with why and what to use instead", () => {
+  it("renders no recipe over SSH for a Swarm in Portainer, whose previews go through the gate", () => {
     const plan = previewGateTestPlan();
-    const refusal = portainerSwarmPreviewsRefusal(plan);
-    expect(refusal).toBeDefined();
-    expect(refusal?.problem).toContain("Portainer Swarm");
-    expect(refusal?.problem).toContain("PORTAINER_API_KEY");
-    expect(refusal?.problem).toContain("ADR 0026");
-    expect(refusal?.fix).toContain("your own Docker Swarm over SSH");
-
     expect(() =>
       renderSwarmPreviewRecipe(plan, {
         repository: REPO,

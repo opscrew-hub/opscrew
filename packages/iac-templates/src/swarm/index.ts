@@ -60,8 +60,6 @@ export { PREVIEW_GATE_CLOSE, PREVIEW_GATE_RUNNER_PATH } from "./preview-gate-scr
 export { renderSwarmPreviewWorkflow } from "./preview-workflow";
 export {
   formatSwarmPreviewManifest,
-  PORTAINER_SWARM_PREVIEWS_REFUSAL,
-  portainerSwarmPreviewsRefusal,
   type RenderedSwarmPreviewEdgeStack,
   type RenderedSwarmPreviewRecipe,
   renderSwarmPreviewEdgeStack,

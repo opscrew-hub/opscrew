@@ -150,12 +150,10 @@ function makeFakeSwarmRemote(
 }
 
 describe("Own Swarm pull-request previews (Feature 113, T11312, FR-11314)", () => {
-  it("refuses Portainer Swarm previews with why and what to use instead", async () => {
+  it("sets nothing up over SSH for a Swarm in Portainer", async () => {
     const { deps, plan: base } = await previewProject();
     const portainerSwarm = portainerSwarmPreviewPlan(base);
-    expect(() => requireOwnSwarmPreviewsTarget(portainerSwarm)).toThrow(
-      /Portainer Swarm.*PORTAINER_API_KEY.*ADR 0026/s,
-    );
+    expect(() => requireOwnSwarmPreviewsTarget(portainerSwarm)).toThrow(/target\.provider: own/);
     await expect(
       provisionOwnSwarmPreviews(
         deps,
@@ -163,10 +161,7 @@ describe("Own Swarm pull-request previews (Feature 113, T11312, FR-11314)", () =
         {},
         { repository: { owner: "acme", repo: "shop" } },
       ),
-    ).rejects.toMatchObject({
-      code: "PHASE_PRECONDITION",
-      hint: expect.stringContaining("your own Docker Swarm over SSH"),
-    });
+    ).rejects.toMatchObject({ code: "INVALID_INPUT" });
   });
 
   it("enforces ADR 0026 production-stack isolation on the preview Swarm", () => {

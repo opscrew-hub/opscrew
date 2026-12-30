@@ -7,7 +7,6 @@ import { listText } from "@opscrew/core";
 import { type DeployPlan, linuxGsmOf } from "@opscrew/plan-schema";
 import { planFilePath } from "../workflow/shared";
 import { portainerSwarmPortainerAddonRefusal } from "./addons";
-import { portainerSwarmPreviewsRefusal } from "./previews";
 
 /** One thing the plan asks for that the stack doesn't do, and what to do about it. */
 export interface SwarmRefusal {
@@ -72,10 +71,6 @@ export function ignoredByStack(plan: DeployPlan): SwarmRefusal[] {
         "the game-server action agent (gameServer.agent.enabled: true), which is not supported on a Docker Swarm yet",
       fix: `set gameServer.agent.enabled to false (or remove gameServer.agent) in ${file} to run the containerized game on Swarm, or deploy to a standalone server`,
     });
-  }
-  const previewsRefusal = portainerSwarmPreviewsRefusal(plan);
-  if (previewsRefusal !== undefined) {
-    found.push(previewsRefusal);
   }
   return found;
 }

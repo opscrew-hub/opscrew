@@ -60,6 +60,7 @@ import {
 } from "../interview/portainer";
 import { buildQuestions, type InterviewAnswers } from "../interview/questions";
 import { portainerAnswers } from "../interview/run";
+import { requireNoPreviewsBesideProd } from "../previews/gate-neighbours";
 import { originTlsHostnames } from "../provision/origin-tls";
 import type { OwnServerServices } from "../provision/types";
 import { listRunnerHosts } from "../runners/machine";
@@ -894,6 +895,9 @@ export async function addEnvironment(
       cloudflareDomain,
       ...domain,
     });
+    if (name === "prod") {
+      await requireNoPreviewsBesideProd(paths, portainer, `opscrew env add prod${app}`);
+    }
   }
 
   await ensureStateDir(paths);

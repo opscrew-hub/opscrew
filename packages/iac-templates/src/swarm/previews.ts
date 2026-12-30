@@ -33,7 +33,6 @@ import { cloudflaredService, serviceLogging } from "../runtime/services";
 import { CONNECTOR_MEMORY_MB } from "../tunnel";
 import type { RenderedFile } from "../types";
 import { planFilePath } from "../workflow/shared";
-import type { SwarmRefusal } from "./ignored";
 import { SWARM_RELEASE_SERVICE, SWARM_RUN_VARIABLE, SWARM_SEED_SERVICE } from "./one-shot";
 import { isOwnSwarmPlan } from "./own";
 import { renderSwarmStack, swarmStackEnvKeys } from "./stack";
@@ -287,24 +286,6 @@ function requireOwnSwarm(plan: DeployPlan): void {
   if (!isOwnSwarmPlan(plan)) {
     throw wrongTarget(`${planFilePath(plan)} has no previews on a Docker Swarm of the user's own.`);
   }
-}
-
-/** Canonical plain-English refusal for pull-request previews on Portainer Swarm (FR-11314). */
-export const PORTAINER_SWARM_PREVIEWS_REFUSAL: SwarmRefusal = {
-  problem:
-    "previews of pull requests (environment.previews) on a Portainer Swarm: Portainer's stack webhook can only redeploy one pre-existing stack, and creating per-PR stacks from CI would need a PORTAINER_API_KEY in GitHub Actions (which cannot be scoped to preview bounds) or a Docker-socket preview gate outside ADR 0026",
-  fix: "run pull-request previews on your own Docker Swarm over SSH (target.provider: own, target.swarm: true) or on a standalone Docker Compose server instead",
-};
-
-/**
- * Plain-English refusal for `environment.previews` on Portainer Swarm (FR-11314, ADR 0012
- * addendum, gated by T11327 after 0.2.18). Returns `undefined` when `plan` is not a Portainer
- * Swarm plan with previews enabled.
- */
-export function portainerSwarmPreviewsRefusal(plan: DeployPlan): SwarmRefusal | undefined {
-  if (plan.environment?.previews === undefined) return undefined;
-  if (isOwnSwarmPlan(plan)) return undefined;
-  return PORTAINER_SWARM_PREVIEWS_REFUSAL;
 }
 
 /** What a Swarm's preview recipe needs besides the plan. */

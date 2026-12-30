@@ -184,7 +184,7 @@ const COMMANDS = [
   "storage.objectStorage.**",
   // Own Swarm creates annotated deploy tags via GitHub API after waitSwarmHealthy succeeds (FR-11317).
   ...under("cicd.deployTags", "enabled release"),
-  // Own Swarm supports pull-request previews via forced-command helper (FR-11314); stays refused on Portainer Swarm.
+  // Previews of pull requests: over SSH on your own Swarm, through the preview gate in Portainer (FR-11314, D7).
   "environment.previews.**",
   // Dedicated Swarm add-on stacks (`opscrew-<addon>`) with global agents & allowlist proxies (FR-11318); portainer stays refused on Portainer Swarm.
   "portainer.**",
@@ -468,7 +468,7 @@ describe("the fields of a plan on a Docker Swarm (#670)", () => {
     }
   });
 
-  it("allows environment.previews on Own Swarm and refuses it on Portainer Swarm explaining why and what to use instead (T11312)", () => {
+  it("allows environment.previews on both Swarms (T11312, T11331)", () => {
     const previews = {
       environment: {
         name: "preview",
@@ -476,13 +476,7 @@ describe("the fields of a plan on a Docker Swarm (#670)", () => {
       },
     };
     expect(refusal({ ...own(), ...previews } as DeployPlan)).toBe("");
-    const portainerRefusal = refusal({ ...portainer(), ...previews } as DeployPlan);
-    expect(portainerRefusal).toMatch(
-      /previews of pull requests \(environment\.previews\) on a Portainer Swarm/,
-    );
-    expect(portainerRefusal).toMatch(/PORTAINER_API_KEY/);
-    expect(portainerRefusal).toMatch(/ADR 0026/);
-    expect(portainerRefusal).toMatch(/your own Docker Swarm over SSH/);
+    expect(refusal({ ...portainer(), ...previews } as DeployPlan)).toBe("");
   });
 
   it("allows Swarm add-ons on both targets except portainer add-on on Portainer Swarm (T11313)", () => {
