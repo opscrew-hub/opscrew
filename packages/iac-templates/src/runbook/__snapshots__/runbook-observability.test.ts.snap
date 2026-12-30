@@ -3,7 +3,7 @@
 exports[`the runbook's self-hosted monitoring > renders the stack on its own server (snapshot) 1`] = `
 "## Self-hosted monitoring
 
-Prometheus 3.15.1, Loki 3.7.9 and Grafana 13.3.0 run on its own server \`monitoring\`. Grafana Alloy 1.21.3 on each of
+Prometheus 3.15.1, Loki 3.7.11 and Grafana 13.3.4 run on its own server \`monitoring\`. Grafana Alloy 1.21.3 on each of
 this environment's servers sends them the server's and its containers' figures, Caddy's and Postgres's where they run, and
 the app's log lines, masked on the server before they leave it. None of it is reachable from the internet.
 
@@ -24,7 +24,7 @@ the app's log lines, masked on the server before they leave it. None of it is re
 exports[`the runbook's self-hosted monitoring > renders the stack on the app's server (snapshot) 1`] = `
 "## Self-hosted monitoring
 
-Prometheus 3.15.1, Loki 3.7.9 and Grafana 13.3.0 run on the app's server. Grafana Alloy 1.21.3 on each of
+Prometheus 3.15.1, Loki 3.7.11 and Grafana 13.3.4 run on the app's server. Grafana Alloy 1.21.3 on each of
 this environment's servers sends them the server's and its containers' figures, Caddy's and Postgres's where they run, and
 the app's log lines, masked on the server before they leave it. None of it is reachable from the internet.
 
@@ -45,7 +45,7 @@ the app's log lines, masked on the server before they leave it. None of it is re
 exports[`the runbook's self-hosted monitoring > renders the stack on the repository's monitoring server (snapshot) 1`] = `
 "## Self-hosted monitoring
 
-Prometheus 3.15.1, Loki 3.7.9 and Grafana 13.3.0 run on the repository's monitoring server \`monitoring\`, which the environment of \`opscrew/plan.yaml\` owns. Grafana Alloy 1.21.3 on each of
+Prometheus 3.15.1, Loki 3.7.11 and Grafana 13.3.4 run on the repository's monitoring server \`monitoring\`, which the environment of \`opscrew/plan.yaml\` owns. Grafana Alloy 1.21.3 on each of
 this environment's servers sends them the server's and its containers' figures, Caddy's and Postgres's where they run, and
 the app's log lines, masked on the server before they leave it. None of it is reachable from the internet.
 

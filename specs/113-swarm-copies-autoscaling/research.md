@@ -405,7 +405,7 @@ Founder's 2026-12-27 direction: *"each as a stack or service of its own: ... a w
 
 ## R7. Summary of Unverified / Needs-Live-Verification Points
 
-Checked on 2026-12-30 (T11326) on Swarms of `docker:28-dind` nodes, with Portainer CE 2.45.2 where it applies. The tests run only with `OPSCREW_DOCKER_TESTS=1`; the paths below are under `packages/`. What is still **`UNVERIFIED`** says so.
+Checked on 2026-12-30 (T11326) on Swarms of `docker:28-dind` nodes, with Portainer CE 2.45.2 where it applies, and again with 2.45.6. The tests run only with `OPSCREW_DOCKER_TESTS=1`; the paths below are under `packages/`. What is still **`UNVERIFIED`** says so.
 
 1. **SwarmKit scale-in drain (R1.4): verified** (`iac-templates/src/swarm/drain.docker.test.ts`). After `docker service scale` from 3 to 1 under load, the removed copies got their last new connection 1.2 s later and `SIGTERM` 3.2 s later. No request failed: 17,012 through Caddy and 16,820 straight to the service. SwarmKit takes a copy out of the VIP, waits 2 seconds (`defaultGossipConvergeDelay` in `moby/moby` v28.5.2, `daemon/cluster/executor/container/controller.go`), then stops it. A request still open when the stop time ends is cut off: with `drainSeconds: 10`, 15 s after `SIGTERM`.
 2. **Portainer Git stack `Env` during a password rotation (R4.3): verified** (`connectors/portainer/src/proxy.docker.test.ts`). Saving the settings deploys nothing. The redeploy gives every copy the new password on the version that runs, and leaves the Git settings, the webhook and the other values as they were. The next deploy through the webhook brings the new version with the new password.

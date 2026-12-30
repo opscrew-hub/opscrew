@@ -3,6 +3,7 @@ import { type DeployPlan, DeployPlanSchema } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
 import { parse } from "yaml";
 import { testContext } from "../__fixtures__/plans";
+import { addonImage } from "../addons/compose";
 import { withServices } from "../catalog/__fixtures__/plans";
 import { IMAGES } from "../pins";
 import { portainerTestPlan } from "../portainer-target/__fixtures__/plans";
@@ -87,18 +88,54 @@ const HEADSCALE_ON = {
 const MONITORING_ON = {
   enabled: true,
   where: { kind: "app" as const },
-  versions: { prometheus: "3.15.1", loki: "3.7.9", grafana: "13.3.0", alloy: "1.21.3" },
+  versions: { prometheus: "3.15.1", loki: "3.7.11", grafana: "13.3.4", alloy: "1.21.3" },
   retention: { metricsDays: 15, logsDays: 7, metricsMaxGb: 5 },
 };
 
 describe("Swarm add-on dedicated stacks (Feature 113, T11313, FR-11318)", () => {
-  it("renders every add-on as a dedicated stack opscrew-<addon> with zero raw Docker socket mounts on add-on services", () => {
-    const plan = ownSwarmPlan({
+  it("runs each add-on at the version the plan recorded, as on a server", () => {
+    const recorded = ownSwarmPlan({
       portainer: { enabled: true, version: "2.45.2", access: "local" },
-      gitea: GITEA_ON,
+      gitea: { ...GITEA_ON, version: "28.3.0" },
       headscale: HEADSCALE_ON,
       observability: {
         beszel: { enabled: true, version: "0.21.1", mode: "hub", access: "local" },
+        monitoring: {
+          ...MONITORING_ON,
+          versions: { prometheus: "3.15.0", loki: "3.7.9", grafana: "13.3.0", alloy: "1.21.2" },
+        },
+      },
+    });
+    const images = (kind: SwarmAddonKind) => {
+      const { services } = parseAddon(recorded, kind).doc;
+      return Object.fromEntries(Object.entries(services).map(([name, { image }]) => [name, image]));
+    };
+    const at = (ref: string, tag: string) => addonImage(ref, tag).image;
+    expect(images("portainer").portainer).toBe(at(IMAGES.portainer.ref, "2.45.2"));
+    expect(images("gitea").gitea).toBe("gitea/gitea:28.3.0-rootless");
+    // One in full, since `addonImage` is what the others are built with.
+    expect(images("headscale").headscale).toBe(
+      "ghcr.io/juanfont/headscale:v0.29.8@sha256:f549a444481d7ab0ad8b506a7ee43cadb00001a20fbaec34b56f8ccb136735e0",
+    );
+    expect(images("beszel")).toMatchObject({
+      beszel: at(IMAGES.beszel.ref, "0.21.1"),
+      "beszel-agent": at(IMAGES.beszelAgent.ref, "0.21.1"),
+    });
+    expect(images("monitoring")).toMatchObject({
+      prometheus: "prom/prometheus:v3.15.0",
+      loki: at(IMAGES.loki.ref, "3.7.9"),
+      grafana: at(IMAGES.grafana.ref, "13.3.0"),
+      alloy: at(IMAGES.alloy.ref, "v1.21.2"),
+    });
+  });
+
+  it("renders every add-on as a dedicated stack opscrew-<addon> with zero raw Docker socket mounts on add-on services", () => {
+    const plan = ownSwarmPlan({
+      portainer: { enabled: true, version: "2.45.6", access: "local" },
+      gitea: GITEA_ON,
+      headscale: HEADSCALE_ON,
+      observability: {
+        beszel: { enabled: true, version: "0.21.2", mode: "hub", access: "local" },
         grafanaCloud: {
           enabled: true,
           version: "1.21.3",
@@ -142,7 +179,7 @@ describe("Swarm add-on dedicated stacks (Feature 113, T11313, FR-11318)", () => 
   it("renders Alloy and Beszel monitoring agents as global Linux services with /proc & /sys :ro and no replicas or network_mode: host", () => {
     const plan = ownSwarmPlan({
       observability: {
-        beszel: { enabled: true, version: "0.21.1", mode: "hub", access: "local" },
+        beszel: { enabled: true, version: "0.21.2", mode: "hub", access: "local" },
         grafanaCloud: {
           enabled: true,
           version: "1.21.3",
@@ -271,7 +308,7 @@ describe("Swarm add-on dedicated stacks (Feature 113, T11313, FR-11318)", () => 
 
     // Verify rendered Caddyfiles carry method GET HEAD and respond 403 fallback.
     const plan = ownSwarmPlan({
-      observability: { beszel: { enabled: true, version: "0.21.1", mode: "hub", access: "local" } },
+      observability: { beszel: { enabled: true, version: "0.21.2", mode: "hub", access: "local" } },
     });
     const beszelFile = renderSwarmAddonStack(plan, "beszel", {
       dataNodeId: NODE,
@@ -284,11 +321,11 @@ describe("Swarm add-on dedicated stacks (Feature 113, T11313, FR-11318)", () => 
 
   it("renders stateful hubs/UIs with replicas: 1, order: stop-first, pinned to dataNodeId", () => {
     const plan = ownSwarmPlan({
-      portainer: { enabled: true, version: "2.45.2", access: "local" },
+      portainer: { enabled: true, version: "2.45.6", access: "local" },
       gitea: GITEA_ON,
       headscale: HEADSCALE_ON,
       observability: {
-        beszel: { enabled: true, version: "0.21.1", mode: "hub", access: "local" },
+        beszel: { enabled: true, version: "0.21.2", mode: "hub", access: "local" },
         monitoring: MONITORING_ON,
       },
     });
@@ -319,7 +356,7 @@ describe("Swarm add-on dedicated stacks (Feature 113, T11313, FR-11318)", () => 
   it("stamps dev.opscrew.addon.<addon>=true labels onto services.app in renderSwarmStack", () => {
     const plan = ownSwarmPlan({
       observability: {
-        beszel: { enabled: true, version: "0.21.1", mode: "hub", access: "local" },
+        beszel: { enabled: true, version: "0.21.2", mode: "hub", access: "local" },
       },
       gitea: GITEA_ON,
     });
@@ -336,7 +373,7 @@ describe("Swarm add-on dedicated stacks (Feature 113, T11313, FR-11318)", () => 
     // The plan's schema refuses this one already; the stack refuses it by itself too.
     const ptWithPortainer = {
       ...portainerSwarmPlan(),
-      portainer: { enabled: true, version: "2.45.2", access: "local" },
+      portainer: { enabled: true, version: "2.45.6", access: "local" },
     } as DeployPlan;
     expect(portainerSwarmPortainerAddonRefusal(ptWithPortainer)?.problem).toContain(
       "Portainer add-on (portainer) on a Portainer target",
@@ -347,7 +384,7 @@ describe("Swarm add-on dedicated stacks (Feature 113, T11313, FR-11318)", () => 
 
     const ptWithBeszel = portainerSwarmPlan({
       observability: {
-        beszel: { enabled: true, version: "0.21.1", mode: "hub", access: "local" },
+        beszel: { enabled: true, version: "0.21.2", mode: "hub", access: "local" },
       },
     });
     const warning = portainerSwarmBindMountWarning(ptWithBeszel);
@@ -364,7 +401,7 @@ describe("Swarm add-on dedicated stacks (Feature 113, T11313, FR-11318)", () => 
       portainerSwarmBindMountWarning(
         ownSwarmPlan({
           observability: {
-            beszel: { enabled: true, version: "0.21.1", mode: "hub", access: "local" },
+            beszel: { enabled: true, version: "0.21.2", mode: "hub", access: "local" },
           },
         }),
       ),
@@ -374,9 +411,9 @@ describe("Swarm add-on dedicated stacks (Feature 113, T11313, FR-11318)", () => 
   it("uses top-level content-hashed Swarm configs instead of relative host bind mounts on Own Swarm (B4)", () => {
     const plan = ownSwarmPlan({
       headscale: HEADSCALE_ON,
-      portainer: { enabled: true, version: "2.45.2", access: "local" },
+      portainer: { enabled: true, version: "2.45.6", access: "local" },
       observability: {
-        beszel: { enabled: true, version: "0.21.1", mode: "hub", access: "local" },
+        beszel: { enabled: true, version: "0.21.2", mode: "hub", access: "local" },
         grafanaCloud: {
           enabled: true,
           version: "1.21.3",
@@ -409,13 +446,13 @@ describe("Swarm add-on dedicated stacks (Feature 113, T11313, FR-11318)", () => 
 
   it("binds every add-on UI to distinct 127.0.0.1 loopback ports with zero 0.0.0.0 ports, keeps Gitea DISABLE_REGISTRATION, and gives Portainer its own Swarm proxy allowlist (B2, B5, L1, L6)", () => {
     const plan = ownSwarmPlan({
-      portainer: { enabled: true, version: "2.45.2", access: "local" },
+      portainer: { enabled: true, version: "2.45.6", access: "local" },
       gitea: GITEA_ON,
       headscale: HEADSCALE_ON,
       observability: {
         beszel: {
           enabled: true,
-          version: "0.21.1",
+          version: "0.21.2",
           mode: "agent",
           hubUrl: "https://beszel.example.com",
           hubKey: `ssh-ed25519 AAAAC3NzaC1lZDI1NTE5${"A".repeat(48)}`,
@@ -456,7 +493,7 @@ describe("Swarm add-on dedicated stacks (Feature 113, T11313, FR-11318)", () => 
     // Beszel hub: ZERO 0.0.0.0 ports, internal overlay for global agents, loopback bridge on 127.0.0.1:8090.
     const beszelHubPlan = ownSwarmPlan({
       observability: {
-        beszel: { enabled: true, version: "0.21.1", mode: "hub", access: "local" },
+        beszel: { enabled: true, version: "0.21.2", mode: "hub", access: "local" },
       },
     });
     const bHub = parseAddon(beszelHubPlan, "beszel", "file");

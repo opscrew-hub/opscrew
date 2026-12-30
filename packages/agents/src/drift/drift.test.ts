@@ -1145,6 +1145,20 @@ describe.skipIf(!findExecutable("git"))("runDrift", () => {
     expect(text).toContain("asks per edited file with a diff");
     expect(text).toContain("--yes");
     expect(text).not.toContain("would overwrite the edits");
+    expect(text).toContain("a kept workflow keeps the scripts it runs with it");
+    expect(text).not.toContain("The deploys can fail as the repository is");
+  });
+
+  it("says when the workflow runs scripts of another OpsCrew version (#749)", async () => {
+    const { deps, services, root } = await setup();
+    const workflow = join(root, ".github", "workflows", "opscrew-deploy.yml");
+    const [, ...body] = (await readFile(workflow, "utf8")).split("\n");
+    const marker = `# opscrew: generator=0.2.14 template=gha-deploy@2 digest=sha256:${"0".repeat(64)}`;
+    await writeFile(workflow, [marker, ...body].join("\n"));
+    const text = renderDriftReport(await runDrift(deps, { services }));
+    expect(text).toContain("The deploys can fail as the repository is");
+    expect(text).toContain("runs scripts of another OpsCrew version than its own");
+    expect(text).toContain("--yes --confirm .github/workflows/opscrew-deploy.yml`");
   });
 
   it("refuses without the state file and explains where it lives", async () => {

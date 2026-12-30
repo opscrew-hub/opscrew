@@ -12,7 +12,7 @@ import { scanPhpImage } from "./image";
 
 /** The official `php:8.3-fpm-alpine`, by its multi-arch index digest. */
 const PHP_FPM_ALPINE =
-  "php:8.3-fpm-alpine@sha256:c8f8593595e14091f783372428a28841ec77a4604378ebcaaae5c0471af5fe7a";
+  "php:8.3-fpm-alpine@sha256:2034c02a428d1d63db405617ee61a5c2d8562fbecd4b05782c6324c87f2d2939";
 const TEN_MINUTES = 600_000;
 
 const SKIP =

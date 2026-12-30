@@ -5,6 +5,7 @@
  *
  * Gated: OPSCREW_DOCKER_TESTS=1 with a running Docker daemon that runs privileged containers.
  */
+import { IMAGES } from "@opscrew/iac-templates";
 import { DeployPlanSchema, writeArtifact } from "@opscrew/plan-schema";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { portainerEnable } from "../portainer";
@@ -133,6 +134,7 @@ describe.skipIf(SKIP !== undefined)("the add-ons on the user's own Swarm", () =>
         "wget -qO- -T 5 --no-check-certificate https://127.0.0.1:9443/api/system/status",
       ),
     );
-    expect(JSON.parse(status)).toMatchObject({ Version: "2.45.2" });
+    const [, Version] = /:([\d.]+)@/.exec(IMAGES.portainer.ref) ?? [];
+    expect(JSON.parse(status)).toMatchObject({ Version });
   });
 });

@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Usage: pnpm --filter @opscrew/iac-templates exec tsx scripts/update-pins.mjs [--offers]
+// Usage: pnpm --filter @opscrew/iac-templates exec tsx scripts/update-pins.mjs [--keep-packages] [--offers]
 //        node packages/iac-templates/scripts/update-pins.mjs --from-workflow [--workflow <path>] [--pins <path>]
 //
 // With --from-workflow it copies the GitHub Actions pins from
@@ -22,14 +22,15 @@
 // PHP_SOURCE_EXTENSIONS). Tags and versions stay as written in pins.ts: change one there first,
 // then run this. The Python packages (PYPI_PACKAGES), package
 // managers (PACKAGE_MANAGERS: pnpm, Yarn and Bun, npm's `bun` package) and Wrangler
-// (TOOLS.wrangler) move to their newest releases on PyPI and npm; check the Dockerfiles' Docker
-// pass after a major moves.
+// (TOOLS.wrangler) move to their newest releases on PyPI and npm, majors included; check the
+// Dockerfiles' Docker pass after a major moves. With --keep-packages they stay as written too, for a
+// refresh that takes patch releases only (scripts/outdated-pins.mjs lists what is newer).
 //
 // With --offers it refreshes only BUILDPACKS_OFFERS: it reads the pinned Paketo builder's metadata
 // label from the registry, then each dependency buildpack's buildpack.toml at the version the
 // builder lists, and writes the versions available on the builder's stack.
 //
-// Every request is anonymous. Tests never run this script; its helpers are in update-pins-lib.ts,
+// Every request is anonymous, except GitHub's API with GITHUB_TOKEN when it is set. Tests never run this script; its helpers are in update-pins-lib.ts,
 // and its registry requests in src/registry.ts (shared with `opscrew adapt`).
 
 import { spawnSync } from "node:child_process";
@@ -72,6 +73,7 @@ function formatWithBiome(filePath) {
 }
 
 const args = process.argv.slice(2);
+const keepPackages = args.includes("--keep-packages");
 const pinsFile = flagValue(args, "--pins") ?? defaultPinsFile;
 
 if (args.includes("--from-workflow")) {
@@ -150,7 +152,11 @@ const registry = (repo, path) => registryRequest(fetch, repo, path);
 
 async function github(path) {
   const response = await fetch(`https://api.github.com${path}`, {
-    headers: { Accept: "application/vnd.github+json", "X-GitHub-Api-Version": "2022-11-28" },
+    headers: {
+      Accept: "application/vnd.github+json",
+      "X-GitHub-Api-Version": "2022-11-28",
+      ...(process.env.GITHUB_TOKEN ? { Authorization: `Bearer ${process.env.GITHUB_TOKEN}` } : {}),
+    },
   });
   if (!response.ok) throw new Error(`GitHub answered ${response.status} for ${path}.`);
   return response.json();
@@ -243,13 +249,15 @@ async function updatePins(source) {
     source = setToolChecksum(source, "hugo", "sha256", hugoSha256);
     changes.push(`TOOLS.hugo.sha256: ${hugoSha256}`);
   }
-  const wranglerUrl = latestReleaseUrl("npm", "wrangler");
-  const wranglerAnswer = await fetch(wranglerUrl);
-  if (!wranglerAnswer.ok) throw new Error(`${wranglerUrl} answered ${wranglerAnswer.status}.`);
-  const wrangler = latestReleaseVersion("npm", await wranglerAnswer.json());
-  if (wrangler !== TOOLS.wrangler.version) {
-    source = setToolVersion(source, "wrangler", wrangler);
-    changes.push(`TOOLS.wrangler: ${TOOLS.wrangler.version} → ${wrangler}`);
+  if (!keepPackages) {
+    const wranglerUrl = latestReleaseUrl("npm", "wrangler");
+    const wranglerAnswer = await fetch(wranglerUrl);
+    if (!wranglerAnswer.ok) throw new Error(`${wranglerUrl} answered ${wranglerAnswer.status}.`);
+    const wrangler = latestReleaseVersion("npm", await wranglerAnswer.json());
+    if (wrangler !== TOOLS.wrangler.version) {
+      source = setToolVersion(source, "wrangler", wrangler);
+      changes.push(`TOOLS.wrangler: ${TOOLS.wrangler.version} → ${wrangler}`);
+    }
   }
   const runner = TOOLS.githubRunner;
   const runnerRelease = await github(
@@ -306,7 +314,7 @@ async function updatePins(source) {
     source = setPeclChecksum(source, name, sha256);
     changes.push(`PECL_EXTENSIONS.${name}.sha256: ${sha256}`);
   }
-  for (const { table, packages, registry } of PACKAGE_TABLES) {
+  for (const { table, packages, registry } of keepPackages ? [] : PACKAGE_TABLES) {
     for (const [name, version] of Object.entries(packages)) {
       const url = latestReleaseUrl(registry, name);
       const response = await fetch(url);

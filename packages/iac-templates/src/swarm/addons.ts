@@ -26,7 +26,7 @@ import {
   type HeadscaleSettings,
   MONITORING_GRAFANA_PORT,
 } from "@opscrew/plan-schema";
-import { goMemLimit } from "../addons/compose";
+import { addonImage, goMemLimit } from "../addons/compose";
 import {
   allowedPathPattern,
   PROXY_SOCKET,
@@ -35,6 +35,7 @@ import {
   renderProxyCaddyfile,
 } from "../addons/proxy";
 import { HEADSCALE_HTTP_PORT, renderHeadscaleAddonConfig } from "../headscale/compose";
+import { HEADSCALE_PINNED_VERSION } from "../mesh";
 import { IMAGES } from "../pins";
 import { portainerStackName } from "../portainer-target/stack";
 import { composeLiteral, serviceLogging } from "../runtime/services";
@@ -52,6 +53,10 @@ import {
 } from "./addon-parts";
 import type { SwarmRefusal } from "./ignored";
 import { swarmStackEnvKeys } from "./stack";
+
+/** The image of the add-on version the plan recorded, as on a server ({@link addonImage}). */
+const recordedImage = (ref: string, tag: string | undefined): string =>
+  tag === undefined ? ref : addonImage(ref, tag).image;
 
 /** Loopback HTTP port for Gitea on Docker Swarm (distinct from Grafana's 3000; L1, B2). */
 export const SWARM_GITEA_HTTP_PORT = 3001;
@@ -239,16 +244,6 @@ export interface RenderedSwarmAddonStack {
   secrets: SwarmAddonSecret[];
   /** Whether the stack includes host bind mounts (`/proc`, `/sys`, or proxy socket). */
   usesHostBindMounts: boolean;
-}
-
-/**
- * The add-on's image at the plan's `version`: OpsCrew's pin by digest when it is that version, else
- * the same repository at the tag of that version.
- */
-function imageAt(ref: string, version: string | undefined): string {
-  const pinned = /\d+\.\d+\.\d+/.exec(ref)?.[0];
-  if (version === undefined || pinned === undefined || version === pinned) return ref;
-  return ref.replace(/@.*$/, "").replace(pinned, version);
 }
 
 const base64 = (text: string) => Buffer.from(text, "utf8").toString("base64");
@@ -628,6 +623,7 @@ export function renderSwarmAddonStack(
     usesHostBindMounts = true;
     networks.internal = { driver: "overlay", internal: true };
     const monitoring = plan.observability?.monitoring;
+    const versions = monitoring?.versions;
     const mem = monitoring?.memoryMb ?? ADDON_MEMORY_DEFAULTS.monitoring;
     const retention = monitoring?.retention ?? { metricsDays: 15, logsDays: 7, metricsMaxGb: 5 };
     const logsKept = `${retention.logsDays * 24}h`;
@@ -640,7 +636,7 @@ export function renderSwarmAddonStack(
     addConfig("grafana_datasources", "grafana-datasources.yaml", datasources);
 
     services.prometheus = {
-      image: imageAt(IMAGES.prometheus.ref, monitoring?.versions.prometheus),
+      image: recordedImage(IMAGES.prometheus.ref, versions && `v${versions.prometheus}`),
       command: [
         "--config.file=/etc/prometheus/prometheus.yml",
         "--storage.tsdb.path=/prometheus",
@@ -655,7 +651,7 @@ export function renderSwarmAddonStack(
       deploy: pinnedStatefulDeploy(mem.prometheus, options.dataNodeId),
     };
     services.loki = {
-      image: imageAt(IMAGES.loki.ref, monitoring?.versions.loki),
+      image: recordedImage(IMAGES.loki.ref, versions?.loki),
       command: [
         "-config.file=/etc/loki/local-config.yaml",
         `-store.retention=${logsKept}`,
@@ -672,7 +668,7 @@ export function renderSwarmAddonStack(
       deploy: pinnedStatefulDeploy(mem.loki, options.dataNodeId),
     };
     services.grafana = {
-      image: imageAt(IMAGES.grafana.ref, monitoring?.versions.grafana),
+      image: recordedImage(IMAGES.grafana.ref, versions?.grafana),
       ...(options.configs === "file"
         ? { configs: [{ source: "grafana_datasources", target: `${datasourcesDir}/opscrew.yaml` }] }
         : {
@@ -700,7 +696,7 @@ export function renderSwarmAddonStack(
     addLoopbackForwarder("grafana", `grafana:${MONITORING_GRAFANA_PORT}`, MONITORING_GRAFANA_PORT);
     services["docker-proxy"] = swarmDockerProxyService(mem.proxy, options.configs, proxyCaddy);
     services.alloy = swarmAlloyAgentService(
-      imageAt(IMAGES.alloy.ref, monitoring?.versions.alloy),
+      recordedImage(IMAGES.alloy.ref, versions && `v${versions.alloy}`),
       mem.alloy,
       options.configs,
       alloyCfg,
@@ -722,7 +718,7 @@ export function renderSwarmAddonStack(
     const hubMode = beszel?.mode !== "agent";
     if (hubMode) {
       services.beszel = {
-        image: imageAt(IMAGES.beszel.ref, beszel?.version),
+        image: recordedImage(IMAGES.beszel.ref, beszel?.version),
         environment: {
           LISTEN: `0.0.0.0:${BESZEL_PORT}`,
           CONTAINER_DETAILS: "false",
@@ -765,7 +761,7 @@ export function renderSwarmAddonStack(
       },
     });
     services["beszel-agent"] = {
-      image: imageAt(IMAGES.beszelAgent.ref, beszel?.version),
+      image: recordedImage(IMAGES.beszelAgent.ref, beszel?.version),
       environment: {
         DOCKER_HOST: PROXY_SOCKET,
         HUB_URL: hubMode ? `http://beszel:${BESZEL_PORT}` : (beszel?.hubUrl ?? "${BESZEL_HUB_URL}"),
@@ -803,7 +799,7 @@ export function renderSwarmAddonStack(
     networks.egress = { driver: "overlay" };
     services["docker-proxy"] = swarmDockerProxyService(mem.proxy, options.configs, proxyCaddy);
     services.alloy = swarmAlloyAgentService(
-      imageAt(IMAGES.alloy.ref, gc?.version),
+      recordedImage(IMAGES.alloy.ref, gc && `v${gc.version}`),
       mem.alloy,
       options.configs,
       alloyCfg,
@@ -824,7 +820,7 @@ export function renderSwarmAddonStack(
     // B2 + L1: bind strictly to loopback 127.0.0.1:3001 on dataNodeId via Swarm host network
     // (distinct from Grafana's 3000; never publishes on 0.0.0.0).
     networks.host = { external: true, name: "host" };
-    const giteaImage = imageAt(IMAGES.gitea.ref, gitea?.version);
+    const giteaImage = recordedImage(IMAGES.gitea.ref, gitea && `${gitea.version}-rootless`);
     // Its settings, with the keys Gitea makes for itself, stay when the container is replaced.
     const giteaVolumes = ["gitea_data:/var/lib/gitea", "gitea_config:/etc/gitea"];
     services["gitea-setup"] = helperService(
@@ -875,7 +871,7 @@ export function renderSwarmAddonStack(
   } else if (kind === "headscale") {
     const hs: HeadscaleSettings = plan.headscale ?? {
       enabled: true,
-      version: "0.29.8",
+      version: HEADSCALE_PINNED_VERSION.replace(/^v/, ""),
       hostname: `mesh.${plan.dns.domain ?? "example.com"}`,
       baseDomain: "mesh.internal",
       adminUsers: [],
@@ -902,7 +898,7 @@ export function renderSwarmAddonStack(
     addConfig("headscale_policy", "headscale-policy.hujson", policy);
     networks.host = { external: true, name: "host" };
     services.headscale = {
-      image: imageAt(IMAGES.headscale.ref, hs.version),
+      image: recordedImage(IMAGES.headscale.ref, `v${hs.version.replace(/^v/, "")}`),
       command: ["serve", "-c", `${filesDir}/config.yaml`],
       environment: {
         GOMEMLIMIT: goMemLimit(hs.memoryMb),
@@ -984,7 +980,7 @@ export function renderSwarmAddonStack(
       },
     );
     services.portainer = {
-      image: imageAt(IMAGES.portainer.ref, plan.portainer?.version),
+      image: recordedImage(IMAGES.portainer.ref, plan.portainer?.version),
       command: [
         "--http-disabled",
         `--bind-https=127.0.0.1:${PORTAINER_PORT}`,

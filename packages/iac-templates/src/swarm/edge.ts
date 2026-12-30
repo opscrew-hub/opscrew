@@ -40,6 +40,7 @@ import {
   OPENLITESPEED_CAPABILITIES,
   OPENLITESPEED_ERROR_PAGE,
   OPENLITESPEED_HEALTHCHECK,
+  QUIC_SHM_DIR,
 } from "../edge/openlitespeed";
 import { IMAGES } from "../pins";
 import { PORTAINER_STACK_VARIABLES } from "../portainer-target/stack";
@@ -615,7 +616,7 @@ export function renderSwarmOpenLiteSpeedEdge(
     "  connTimeout             300",
     "  maxReqBodySize          2047M",
     "  quicEnable              1",
-    "  quicShmDir              /dev/shm/ols",
+    `  quicShmDir              ${QUIC_SHM_DIR}`,
     "}",
     "",
     "accessControl {",
@@ -823,6 +824,7 @@ export function renderSwarmOpenLiteSpeedEdge(
     ...(usesCertbot ? openLiteSpeedCertificate(plan.app.name) : []),
     "running() { pgrep -f '^openlitespeed \\(lshttpd - main\\)' > /dev/null; }",
     'check() { out="$(/usr/local/lsws/bin/openlitespeed -t 2>&1)"; st=$?; [ "$st" -le 1 ] || { printf \'%s\\n\' "$out" >&2; return "$st"; }; }',
+    `install -d -m 0755 -o nobody -g nogroup ${QUIC_SHM_DIR}`,
     ...openLiteSpeedVersionCopy(),
     "version",
     ...openLiteSpeedFirstCheck(),

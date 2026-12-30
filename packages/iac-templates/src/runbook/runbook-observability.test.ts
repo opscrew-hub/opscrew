@@ -149,7 +149,7 @@ describe("the runbook's logs", () => {
 });
 
 describe("the runbook's add-ons", () => {
-  const beszel = { enabled: true, version: "0.21.1" } as const;
+  const beszel = { enabled: true, version: "0.21.2" } as const;
   const grafana = {
     enabled: true,
     version: "1.21.3",
