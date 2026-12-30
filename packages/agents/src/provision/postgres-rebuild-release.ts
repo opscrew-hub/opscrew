@@ -58,6 +58,8 @@ export function postgresRelease(
     snapshot: { source: string; target: string };
   },
   generationId = rehearsal,
+  /** The verified source's image (`sourceImage`). */
+  sourceRef: string = IMAGES.postgres.ref,
 ): PostgresRelease {
   HASH.parse(rehearsal);
   HASH.parse(archive);
@@ -90,7 +92,7 @@ export function postgresRelease(
   if (
     doc.errors.length ||
     !spec ||
-    literalString(spec.get("image", true)) !== IMAGES.postgres.ref ||
+    literalString(spec.get("image", true)) !== sourceRef ||
     (generationId.startsWith("private-") && (spec.has("command") || spec.has("entrypoint"))) ||
     volumes?.length !== 1 ||
     volumes[0] !== `/srv/data/${plan.app.name}/${service}:${PG17_DATA_DIR}`

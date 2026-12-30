@@ -913,4 +913,38 @@ describe("Portainer Swarm cleanup and stack binding (T7514)", () => {
       /not a Swarm config name/,
     );
   });
+
+  it("makes, lists and removes the add-ons' Swarm secrets, and never shows a value", async () => {
+    const value = `${"v".repeat(24)}-${Date.now()}`;
+    const name = "opscrew-beszel-token-0123456789ab";
+    const base = "/api/endpoints/3/docker/secrets";
+    const w = swarmWorld({
+      override: (call) => {
+        if (call.method === "GET" && call.path === base) {
+          return {
+            status: 200,
+            body: [
+              { ID: "1", Spec: { Name: name, Labels: { "dev.opscrew.addon-secret": "beszel" } } },
+              { ID: "2", Spec: { Name: "somebody-elses", Labels: null } },
+            ],
+          };
+        }
+        if (call.method === "POST" && call.path === `${base}/create`) {
+          return { status: 500, body: { message: `cannot store ${value}` } };
+        }
+        if (call.method === "DELETE" && call.path === `${base}/${name}`) {
+          return { status: 400, body: { message: `secret '${name}' is in use by a service` } };
+        }
+        return undefined;
+      },
+    });
+    const client = w.client("admin");
+    expect(await client.listSwarmAddonSecrets(3)).toEqual([{ name, addon: "beszel" }]);
+    expect(await client.removeSwarmSecret(3, name)).toBe("in-use");
+    const failed = await client
+      .createSwarmAddonSecret(3, { name, value, addon: "beszel" })
+      .catch((error: unknown) => String(error));
+    expect(failed).toContain(name);
+    expect(failed).not.toContain(value);
+  });
 });

@@ -29,10 +29,10 @@ async function basePlan(edge: "caddy" | "nginx" | "openlitespeed" = "caddy") {
 }
 
 describe("self-hosted Headscale coordinator templates", () => {
-  it("renders hardened v0.29.8 config.yaml with SQLite WAL, loopback gRPC/metrics, and zero secrets", () => {
+  it("renders hardened v0.29.9 config.yaml with SQLite WAL, loopback gRPC/metrics, and zero secrets", () => {
     const settings = HeadscaleSchema.parse({
       enabled: true,
-      version: "0.29.8",
+      version: "0.29.9",
       hostname: "hs.example.com",
       baseDomain: "tail.internal",
     });
@@ -70,7 +70,7 @@ describe("self-hosted Headscale coordinator templates", () => {
     const plan = await basePlan();
     const settings = HeadscaleSchema.parse({
       enabled: true,
-      version: "0.29.8",
+      version: "0.29.9",
       hostname: "hs.example.com",
     });
     const compose = renderHeadscaleAddonCompose(plan, settings);
@@ -129,7 +129,7 @@ describe("self-hosted Headscale coordinator templates", () => {
   it("renders reverse proxy site files for Caddy, nginx, and OpenLiteSpeed", async () => {
     const settings = HeadscaleSchema.parse({
       enabled: true,
-      version: "0.29.8",
+      version: "0.29.9",
       hostname: "hs.example.com",
     });
     const caddyFiles = renderHeadscaleProxySite(await basePlan("caddy"), settings);

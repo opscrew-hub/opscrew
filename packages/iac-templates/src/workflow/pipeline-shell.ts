@@ -28,7 +28,11 @@ import { tunnelMode } from "../tunnel";
 import { agentConnectionLines, agentUploadLines, agentVariables, withRunId } from "./agent";
 import { composeTakeOver } from "./crypt-unlock";
 import { COMMIT_LABEL, pipelineDeployedLines, sayNotDeployed, saysDeployed } from "./deployed-line";
-import { decryptEncryptedEnvLines, encryptedEnvNamesWriteCommand } from "./encrypted-env";
+import {
+  decryptEncryptedEnvLines,
+  encryptedEnvNamesRemoval,
+  encryptedEnvNamesWriteCommand,
+} from "./encrypted-env";
 import {
   gameAgentConnectionLines,
   gameAgentUploadLines,
@@ -60,6 +64,7 @@ import {
   HELD_ROLLBACK,
   heldSaid,
   KEPT_START_SCRIPT,
+  lastDeployRemoval,
   pausedProbe,
   pausedRefusalLines,
   rollbackCommands,
@@ -553,12 +558,15 @@ export function serverSteps(
       return [`(${readVar(variable)}) | ${onTarget(`umask 077 && cat > ${targetDir}/${file}`)}`];
     }
     if (!hasEncryptedEnv) {
-      return [`(${readVar(variable)}) | ${onTarget(appEnvWrite(targetDir))}`];
+      return [
+        `(${readVar(variable)}) | ${onTarget(appEnvWrite(targetDir))}`,
+        ...encryptedEnvNamesRemoval(plan, targetDir).map(onTarget),
+      ];
     }
     const namesLine = encryptedEnvNamesWriteCommand(plan, targetDir, onTarget);
     return [
-      `printf '%s\\n' "$${joinedAppEnvVar}" | ${onTarget(appEnvWrite(targetDir))}`,
       ...(namesLine === undefined ? [] : [namesLine]),
+      `printf '%s\\n' "$${joinedAppEnvVar}" | ${onTarget(appEnvWrite(targetDir))}`,
     ];
   });
   const agent = gameAgentLines(plan, targetDir, onTarget);
@@ -682,6 +690,8 @@ export function serverSteps(
         "trap cleanup_logout EXIT",
         ...pulled,
         ...(isRollback ? decryptForRollback : []),
+        // Before the file that lets the rollback run: without this, it would act on the last deploy.
+        onTarget(lastDeployRemoval(plan, targetDir)),
         `printf 'IMAGE=%s\\nMODE=%s\\n' ${targetImage} ${isRollback ? "rollback" : "deploy"} > ${ROLLBACK_TARGET_FILE}`,
         ...upload,
         ...envWriteLines,

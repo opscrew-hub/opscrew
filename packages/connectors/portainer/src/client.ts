@@ -118,9 +118,14 @@ export interface SwarmServiceSummary {
   publishedPortSpecs?: { port: number; protocol: "tcp" | "udp" }[];
   /** The names of the Swarm configs its current spec uses (a failed update rolls back to them). */
   configs: string[];
+  /** The names of the Swarm secrets its current spec uses, when it uses any. */
+  secrets?: string[];
   /** Add-on names declared via `dev.opscrew.addon.<addon>` labels on this service (FR-11318). */
   addonLabels?: string[];
 }
+
+/** Docker label of an add-on's Swarm secrets, with the add-on's name. */
+export const SWARM_ADDON_SECRET_LABEL = "dev.opscrew.addon-secret";
 
 /** A Docker Swarm config, reduced to its name, the SHA-256 (hex) of its data and its app. */
 export interface SwarmConfigSummary {
@@ -317,6 +322,18 @@ export interface PortainerClient {
    * refuses because a service still uses it (left for a later run), `absent` when it is gone.
    */
   removeSwarmConfig(environmentId: number, name: string): Promise<"removed" | "absent" | "in-use">;
+  /**
+   * `GET /api/endpoints/{id}/docker/secrets` (Swarm manager only): the names of the add-ons' Swarm
+   * secrets, each with its add-on. Docker never gives a secret's value back.
+   */
+  listSwarmAddonSecrets(environmentId: number): Promise<{ name: string; addon: string }[]>;
+  /** `POST /api/endpoints/{id}/docker/secrets/create` (Swarm manager only), labelled with `addon`. */
+  createSwarmAddonSecret(
+    environmentId: number,
+    input: { name: string; value: string; addon: string },
+  ): Promise<void>;
+  /** `DELETE /api/endpoints/{id}/docker/secrets/{name}`: as {@link removeSwarmConfig}. */
+  removeSwarmSecret(environmentId: number, name: string): Promise<"removed" | "absent" | "in-use">;
   /** `GET /api/endpoints/{id}/docker/containers/json?all=1` (an administrator sees all). */
   listContainers(environmentId: number): Promise<ContainerSummary[]>;
   /**
@@ -413,11 +430,14 @@ export interface PortainerClient {
     swarmId: string,
     input: StringStackInput,
   ): Promise<StackDetails>;
-  /** `PUT /api/stacks/{id}?endpointId=N` with the full `Env` (asynchronous). */
+  /**
+   * `PUT /api/stacks/{id}?endpointId=N` with the full `Env` (asynchronous). `keepEnv` names the
+   * variables that keep the value the stack has: read again here, they never leave the client.
+   */
   updateStringStack(
     stackId: number,
     environmentId: number,
-    input: Omit<StringStackInput, "name"> & { prune?: boolean },
+    input: Omit<StringStackInput, "name"> & { prune?: boolean; keepEnv?: readonly string[] },
   ): Promise<StackDetails>;
   /** `POST /api/stacks/{id}/start?endpointId=N`: starts a stopped stack again. */
   startStack(stackId: number, environmentId: number): Promise<StackDetails>;
@@ -624,6 +644,38 @@ export function portainerClient(
     };
   }
 
+  /** Removes a Swarm config or secret by name; `in-use` while a service still has it. */
+  const removeSwarmObject = async (
+    what: "config" | "secret",
+    environmentId: number,
+    name: string,
+  ): Promise<"removed" | "absent" | "in-use"> => {
+    const valid = SwarmConfigNameSchema.safeParse(name);
+    if (!valid.success) {
+      throw new OpsCrewError("INVALID_INPUT", `That is not a Swarm ${what} name.`);
+    }
+    try {
+      const result = await call({
+        method: "DELETE",
+        path: `/api/endpoints/${id(environmentId)}/docker/${what}s/${encodeURIComponent(valid.data)}`,
+        action: `remove the Swarm ${what} ${valid.data}`,
+        access: `remove Swarm ${what}s on the environment`,
+        notFound: "absent",
+      });
+      return result === "absent" ? "absent" : "removed";
+    } catch (error) {
+      // Docker answers 400 (swarmkit's InvalidArgument) for one a service uses; 409 too.
+      if (
+        error instanceof PortainerApiError &&
+        (error.status === 400 || error.status === 409) &&
+        /\bin use\b/i.test(error.message)
+      ) {
+        return "in-use";
+      }
+      throw error;
+    }
+  };
+
   return {
     pinned: target.pin !== undefined,
     async systemStatus() {
@@ -731,6 +783,9 @@ export function portainerClient(
         const configs = (svc.Spec?.TaskTemplate?.ContainerSpec?.Configs ?? []).flatMap((config) =>
           config.ConfigName === undefined ? [] : [config.ConfigName],
         );
+        const secrets = (svc.Spec?.TaskTemplate?.ContainerSpec?.Secrets ?? []).flatMap((secret) =>
+          secret.SecretName === undefined ? [] : [secret.SecretName],
+        );
         const addonLabels = Object.keys(svc.Spec?.Labels ?? {})
           .filter((key) => key.startsWith("dev.opscrew.addon."))
           .map((key) => key.slice("dev.opscrew.addon.".length))
@@ -746,6 +801,7 @@ export function portainerClient(
           publishedPorts: [...ports].sort((a, b) => a - b),
           ...(sortedSpecs.length > 0 ? { publishedPortSpecs: sortedSpecs } : {}),
           configs: [...new Set(configs)].sort(),
+          ...(secrets.length > 0 ? { secrets: [...new Set(secrets)].sort() } : {}),
           ...(addonLabels.length > 0 ? { addonLabels } : {}),
         };
       });
@@ -821,32 +877,32 @@ export function portainerClient(
         access: "create Swarm configs on the environment",
       });
     },
-    async removeSwarmConfig(environmentId, name) {
-      const valid = SwarmConfigNameSchema.safeParse(name);
-      if (!valid.success) {
-        throw new OpsCrewError("INVALID_INPUT", "That is not a Swarm config name.");
-      }
-      try {
-        const result = await call({
-          method: "DELETE",
-          path: `/api/endpoints/${id(environmentId)}/docker/configs/${encodeURIComponent(valid.data)}`,
-          action: `remove the Swarm config ${valid.data}`,
-          access: "remove Swarm configs on the environment",
-          notFound: "absent",
-        });
-        return result === "absent" ? "absent" : "removed";
-      } catch (error) {
-        // Docker answers 400 (swarmkit's InvalidArgument) for a config a service uses; 409 too.
-        if (
-          error instanceof PortainerApiError &&
-          (error.status === 400 || error.status === 409) &&
-          /\bin use\b/i.test(error.message)
-        ) {
-          return "in-use";
-        }
-        throw error;
-      }
+    removeSwarmConfig: (environmentId, name) => removeSwarmObject("config", environmentId, name),
+    async listSwarmAddonSecrets(environmentId) {
+      const list = await get(
+        `/api/endpoints/${id(environmentId)}/docker/secrets`,
+        z.array(swarmConfigSchema),
+        "list the environment's Swarm secrets",
+        "list the environment's Swarm secrets",
+      );
+      return list.flatMap(({ Spec: { Name: name, Labels: labels } }) => {
+        const addon = labels?.[SWARM_ADDON_SECRET_LABEL];
+        return addon === undefined ? [] : [{ name, addon }];
+      });
     },
+    async createSwarmAddonSecret(environmentId, input) {
+      const data = Buffer.from(input.value, "utf8").toString("base64");
+      redactor.addLiteral(input.value, input.name);
+      redactor.addLiteral(data, input.name);
+      await call({
+        method: "POST",
+        path: `/api/endpoints/${id(environmentId)}/docker/secrets/create`,
+        body: { Name: input.name, Labels: { [SWARM_ADDON_SECRET_LABEL]: input.addon }, Data: data },
+        action: `create the Swarm secret ${input.name}`,
+        access: "create Swarm secrets on the environment",
+      });
+    },
+    removeSwarmSecret: (environmentId, name) => removeSwarmObject("secret", environmentId, name),
     async listContainers(environmentId) {
       const list = await get(
         `/api/endpoints/${id(environmentId)}/docker/containers/json?all=1`,
@@ -1135,18 +1191,15 @@ export function portainerClient(
       return result === "absent" ? "absent" : "removed";
     },
     async listStacks(environmentId) {
-      const filters = encodeURIComponent(JSON.stringify({ EndpointID: id(environmentId) }));
-      const list = await get(
-        `/api/stacks?filters=${filters}`,
-        z.array(z.unknown()),
-        "list its stacks",
-        STACK_ACCESS,
-      );
+      const wanted = id(environmentId);
+      // Without Portainer's own filter: asked for an environment, it leaves out each Swarm stack
+      // (`filterStacks` in its `stack_list.go`, 2.45.2), which it lists by its Swarm's ID only.
+      const list = await get("/api/stacks", z.array(z.unknown()), "list its stacks", STACK_ACCESS);
       const out: StackDetails[] = [];
       for (const item of list) {
         // Only the shape of stacks OpsCrew may touch matters; others are skipped, never failed on.
         const parsed = stackSchema.safeParse(item);
-        if (parsed.success && (parsed.data.environmentId ?? environmentId) === environmentId) {
+        if (parsed.success && (parsed.data.environmentId ?? wanted) === wanted) {
           out.push(parsed.data);
         }
       }
@@ -1278,13 +1331,36 @@ export function portainerClient(
         `create the Swarm stack ${input.name}`,
       );
     },
-    updateStringStack(stackId, environmentId, input) {
+    async updateStringStack(stackId, environmentId, input) {
+      const keep = input.keepEnv ?? [];
+      const kept =
+        keep.length === 0
+          ? []
+          : ((
+              await get(
+                `/api/stacks/${id(stackId)}`,
+                rawStackSchema,
+                "read the stack",
+                STACK_ACCESS,
+              )
+            ).Env ?? []);
+      const keptEnv = keep.map((name) => {
+        const value = kept.find((entry) => entry.name === name)?.value;
+        if (typeof value !== "string" || value === "") {
+          throw new OpsCrewError(
+            "PHASE_PRECONDITION",
+            `The stack in Portainer has no value for ${name} any more, so nothing was deployed.`,
+          );
+        }
+        redactor.addLiteral(value, name);
+        return { name, value };
+      });
       return stackBody(
         "PUT",
         `/api/stacks/${id(stackId)}?endpointId=${id(environmentId)}`,
         {
           StackFileContent: input.compose,
-          Env: input.env.map(pair),
+          Env: [...input.env, ...keptEnv].map(pair),
           Prune: input.prune === true,
           PullImage: false,
         },
@@ -1551,6 +1627,10 @@ const swarmServiceSchema = z.object({
             .object({
               Configs: z
                 .array(z.object({ ConfigName: z.string().optional() }))
+                .nullable()
+                .optional(),
+              Secrets: z
+                .array(z.object({ SecretName: z.string().optional() }))
                 .nullable()
                 .optional(),
             })

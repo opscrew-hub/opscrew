@@ -11,6 +11,7 @@ import { parseHostName } from "../domain/common";
 import { insideDomain, recordRequirements } from "../domain/project";
 import { commandFlags } from "../environments/choice";
 import { requireNoMoveInProgress } from "../provision/guard";
+import { requireOfferedRuntime } from "../provision/offered-runtime";
 import { runPhaseFlow } from "../provision/run";
 import type { ProvisionOptions, ProvisionResult } from "../provision/types";
 import { hasDeployment, hidesServerAddress, writePlan } from "../shared";
@@ -57,6 +58,10 @@ export async function runDns(given: PhaseDeps, options: DnsOptions = {}): Promis
     );
   }
   requireNoMoveInProgress(plan);
+  requireOfferedRuntime(plan, {
+    command: "opscrew dns",
+    flags: await commandFlags(deps.paths.root, deps.paths.environment, deps.paths.app),
+  });
   const previews = plan.environment?.previews;
   if (previews !== undefined) {
     const flags = await commandFlags(deps.paths.root, deps.paths.environment, deps.paths.app);

@@ -34,6 +34,7 @@ import {
   healthRouteFor,
   readScanReport,
 } from "./code-changes";
+import { keptStreamingLine } from "./kept-edits";
 import { managedSymfonyEnv } from "./managed-php";
 import { appPortFor, detectedAppEnv, unknownPortWarning } from "./plan";
 import { releaseCommandNote } from "./release";
@@ -173,6 +174,11 @@ export async function withManagedApp(
     );
   }
   const { single, lines: singleLines } = managedSingleWeb(input);
+  // The declared one is applied over the plan (`applyDeclared`).
+  const streams =
+    declared?.app?.streaming === undefined && input.previous?.app.streaming !== undefined
+      ? input.previous
+      : undefined;
   const release = managedRelease(input, earlier, await appFlag(root, deps.paths.app));
   warnings.push(...release.warnings);
 
@@ -231,6 +237,7 @@ export async function withManagedApp(
         healthPath:
           facts.healthEndpoint ?? running?.app.healthPath ?? healthRouteFor(facts, signals).path,
         ...(single ? { single: true as const } : {}),
+        ...(streams === undefined ? {} : { streaming: true as const }),
         ...(dockerfile === undefined ? {} : { dockerfile }),
         ...(release.command === undefined ? {} : { releaseCommand: release.command }),
         env: managedSymfonyEnv({
@@ -247,7 +254,11 @@ export async function withManagedApp(
       ),
     },
     warnings,
-    lines: [...singleLines, ...release.lines],
+    lines: [
+      ...singleLines,
+      ...(streams === undefined ? [] : [keptStreamingLine(planFile(streams))]),
+      ...release.lines,
+    ],
   };
 }
 

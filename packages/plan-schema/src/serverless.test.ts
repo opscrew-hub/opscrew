@@ -104,6 +104,21 @@ function issues(result: ReturnType<typeof DeployPlanSchema.safeParse>) {
   return result.error?.issues.map((i) => ({ path: i.path.join("."), message: i.message }));
 }
 
+describe("app.streaming on a site host", () => {
+  it.each([
+    ["Cloudflare hosting", cloudflare()],
+    ["GitHub Pages", pages()],
+  ])("is refused with %s: it needs a server", async (name, target) => {
+    const plan = await serverlessPlan(target);
+    expect(DeployPlanSchema.safeParse(plan).success).toBe(true);
+    const streams = { ...plan, app: { ...plan.app, streaming: true } };
+    const found = issues(DeployPlanSchema.safeParse(streams));
+    expect(found?.map((issue) => issue.path)).toEqual(["app.streaming"]);
+    expect(found?.[0]?.message).toContain(`is refused with ${name}`);
+    expect(found?.[0]?.message).toContain("choose a server, or remove app.streaming");
+  });
+});
+
 describe("the Cloudflare hosting target", () => {
   it("records the Worker, the rendering, the not-found handling and the site, with no server", async () => {
     const parsed = DeployPlanSchema.parse(await serverlessPlan(cloudflare()));

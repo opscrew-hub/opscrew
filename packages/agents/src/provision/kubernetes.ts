@@ -31,7 +31,6 @@ import {
   releaseRunIdFromImage,
   resolveK8sClient,
   resolveKubernetesImage,
-  resolveKubernetesRepoCoords,
   saveK8sPlan,
   writeKubernetesRecord,
 } from "./kubernetes-client";
@@ -56,7 +55,6 @@ export {
   releaseRunIdFromImage,
   resolveK8sClient,
   resolveKubernetesImage,
-  resolveKubernetesRepoCoords,
   saveK8sPlan,
   writeKubernetesRecord,
 } from "./kubernetes-client";
@@ -242,20 +240,15 @@ export async function provisionKubernetes(
     ...(options.image !== undefined && { image: options.image }),
     ...(k8sServices !== undefined && { services: k8sServices }),
   });
-  const repoCoords = await resolveKubernetesRepoCoords(deps, plan, k8sServices, resolvedImage);
   const releaseRunId = releaseRunIdFromImage(resolvedImage);
-  const bundle = renderKubernetesManifests(
-    plan,
-    { github: repoCoords },
-    {
-      image: resolvedImage,
-      releaseRunId,
-      ...(k8sServices?.releaseDbSecrets !== undefined &&
-        Object.keys(k8sServices.releaseDbSecrets).length > 0 && {
-          separateReleaseDbLogin: true,
-        }),
-    },
-  );
+  const bundle = renderKubernetesManifests(plan, {
+    image: resolvedImage,
+    releaseRunId,
+    ...(k8sServices?.releaseDbSecrets !== undefined &&
+      Object.keys(k8sServices.releaseDbSecrets).length > 0 && {
+        separateReleaseDbLogin: true,
+      }),
+  });
   const bootstrapFile = renderKubernetesBootstrapFile(plan);
   const committedFiles = [...bundle.files, bootstrapFile];
 

@@ -7,7 +7,7 @@
 import { readFileSync } from "node:fs";
 import { type DeployPlan, DeployPlanSchema } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
-import { testContext, testPlan } from "../__fixtures__/plans";
+import { testPlan } from "../__fixtures__/plans";
 import { renderKubernetesManifests, requireKubernetesSupport } from "./index";
 
 type Node = {
@@ -159,6 +159,8 @@ const COMMANDS = [
 /** Owned by the cluster's ingress controller / DNS provider or configured via `target.ingressAnnotations`. */
 const EXPLAINED = [
   "app.maxBodyMb",
+  // Read by the policy checks (`@opscrew/secops`), not the manifests.
+  "app.streaming",
   ...under("dns", "provider edge zone proxied"),
   ...under("dns.registration", "registrar registeredAt expiresAt autoRenew privacy dnssec"),
   ...under("security", "httpAllowedFrom wafCustomRules wordpressXmlrpc probeRule"),
@@ -247,7 +249,7 @@ describe("the fields of a plan on a Kubernetes cluster (T11107)", () => {
   it("reads every field listed in RENDERED", () => {
     const read = new Set<string>();
     const render = (plan: DeployPlan) =>
-      renderKubernetesManifests(watched(plan, read), testContext(), { image: IMAGE });
+      renderKubernetesManifests(watched(plan, read), { image: IMAGE });
 
     // Plan 1: fixed replicas, Ingress with class + annotations + TLS, workers, cron (cmd + route), releaseCommand, env, key.
     const base = k8s();

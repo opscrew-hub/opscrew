@@ -6,6 +6,7 @@ import {
   asksSharedSecretsConsent,
   giveUpExtraServer,
   isRemovalLiftRequest,
+  isSwarmAddonStack,
   knownRecipients,
   mailRecordWords,
   mailServerRest,
@@ -23,6 +24,7 @@ import {
   type RunProvisionOptions,
   readHostKeys,
   readSavedPlanChanges,
+  requireOfferedRuntime,
   requireSteamLogin,
   restText,
   runProvision,
@@ -57,7 +59,9 @@ import {
   checkConfirmName,
   FlagConfirmation,
   formatRequest,
+  namesFile,
   withAllowDowntime,
+  withReplacedFiles,
   withServerLost,
   withServerRepair,
   withSharedSecretsConsent,
@@ -405,7 +409,7 @@ function localhostHasNoDns(environment: ChosenEnvironment): OpsCrewError {
 
 /**
  * True for a `--confirm` value that is a repository's full name (`<workspace>/<repository>`), which
- * no app, server, bucket or DNS record name can be: it only answers the consent to store secrets
+ * no app, server, bucket or DNS record name can be ({@link namesFile} comes first): it only answers the consent to store secrets
  * everyone who can push can read (`withSharedSecretsConsent`).
  */
 const namesRepository = (value: string): boolean => value.includes("/");
@@ -455,7 +459,7 @@ export async function runInfraCommand(
     command === "provision" &&
     !ctx.isInteractive &&
     flags.planOnly !== true &&
-    (flags.confirm ?? []).some((value) => !namesRepository(value)) &&
+    (flags.confirm ?? []).some((value) => !namesRepository(value) && !namesFile(value.trim())) &&
     (flags.approve ?? []).length === 0;
   const planOnly = flags.planOnly === true || liftRun;
   // A wrong `--confirm` name is its own error, not a missing `--yes`.
@@ -470,7 +474,9 @@ export async function runInfraCommand(
       const recipients = checkRecipients(flags);
       const publicImage = imageChoice(flags);
       const hostKey = flags.hostKey?.trim();
-      const given = (flags.confirm ?? []).map((value) => value.trim());
+      const all = (flags.confirm ?? []).map((value) => value.trim());
+      const replaced = all.filter(namesFile);
+      const given = all.filter((value) => !namesFile(value));
       const repositories = given.filter(namesRepository);
       const confirms = given.filter((value) => !namesRepository(value));
       const environment = await chooseEnvironment(ctx, flags, command);
@@ -508,7 +514,8 @@ export async function runInfraCommand(
         const bucket =
           confirms.length === 0 ? undefined : await appBucketName(paths, planInfo.plan);
         const controllerPhrase = `${planInfo.app}-${planInfo.env}`;
-        // The app's name, an extra server name (`<app>-<server>`), or the controller standing-approval phrase (`<app>-<env>`).
+        // The app's name, an extra server name (`<app>-<server>`), the controller standing-approval
+        // phrase (`<app>-<env>`), or an add-on's stack on a Docker Swarm (`opscrew-<addon>`).
         // A repository's name answers only the consent for secrets, which other hosts don't ask.
         const names = asksSharedSecretsConsent(planInfo.plan)
           ? confirms
@@ -518,6 +525,7 @@ export async function runInfraCommand(
             value !== planInfo.app &&
             value !== controllerPhrase &&
             value !== bucket &&
+            !isSwarmAddonStack(planInfo.plan, value) &&
             planInfo.records?.has(value) !== true &&
             !extraServerName(planInfo.app, value),
         );
@@ -553,7 +561,8 @@ export async function runInfraCommand(
             : typedNames;
           const repair = withServerRepair(ctx, { names: confirms, hashes }, lift, clock);
           const consent = withSharedSecretsConsent(ctx, repositories, repair, clock);
-          return withAllowDowntime(ctx, flags.allowDowntime, consent, clock);
+          const files = withReplacedFiles(ctx, replaced, consent, clock);
+          return withAllowDowntime(ctx, flags.allowDowntime, files, clock);
         },
       });
       const result = await run(deps, {
@@ -1017,9 +1026,16 @@ async function serverLostCommand(ctx: CliContext, flags: InfraFlags): Promise<vo
     });
     const moves = (plan: DeployPlan) =>
       moveInProgress(plan) !== undefined || plan.cloudflareMove !== undefined;
-    // The run that follows in a terminal refuses without it (#636): so before the server is forgotten.
+    // What the run that follows in a terminal refuses, before the server is forgotten: no Steam login
+    // (#636), and a language version the Buildpacks builder dropped.
     const before = await readArtifact("plan", deps.paths.files.plan);
-    if (ctx.isInteractive && !moves(before)) await requireSteamLogin(deps, before);
+    if (ctx.isInteractive && !moves(before)) {
+      await requireSteamLogin(deps, before);
+      requireOfferedRuntime(before, {
+        command: `opscrew provision --server-lost ${name}`,
+        flags: environment.flag,
+      });
+    }
     const { provision, retarget } = servicesOf(ctx);
     await giveUpExtraServer(deps, {
       name,
@@ -1118,7 +1134,7 @@ export function register(program: Command, ctx: CliContext): void {
     .option("--yes", YES_DESCRIPTION)
     .option(
       "--confirm <name>",
-      "The app's name, to apply a plan that deletes or replaces resources without a prompt (for scripts; with --approve and that plan's hash); again for each extra server the plan deletes (<app>-<server>); for a plan that deletes the app's bucket on AWS or Google Cloud, the bucket's name instead; in a script without --approve, lifts the delete protection of the extra servers it names and only plans their deletion; with --approve, also approves restarting the app's new server when its first boot failed, or installing it again with --approve and the install's hash; with --finish-move, the moved service's name; on Bitbucket, <workspace>/<repository> alone agrees to store secrets everyone who can push can read",
+      "The app's name, to apply a plan that deletes or replaces resources without a prompt (for scripts; with --approve and that plan's hash); again for each extra server the plan deletes (<app>-<server>); for a plan that deletes the app's bucket on AWS or Google Cloud, the bucket's name instead; in a script without --approve, lifts the delete protection of the extra servers it names and only plans their deletion; with --approve, also approves restarting the app's new server when its first boot failed, or installing it again with --approve and the install's hash; with --finish-move, the moved service's name; on Bitbucket, <workspace>/<repository> alone agrees to store secrets everyone who can push can read; the path of a generated file you edited replaces it with OpsCrew's version, alone and again for each such file",
       collect,
     )
     .option(

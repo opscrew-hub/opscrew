@@ -559,6 +559,7 @@ export function applyDeclared(
           dependsOn,
           maxBodyMb: own.maxBodyMb,
           capAdd: own.capAdd,
+          streaming: own.streaming,
         }),
         ...(nextMigrations === undefined ? {} : { migrations: nextMigrations }),
         env,

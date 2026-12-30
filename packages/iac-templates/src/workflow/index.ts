@@ -73,7 +73,12 @@ import {
   CLOUDFLARE_DEPLOY_SECRETS_NEW,
   renderCloudflareWorkersWorkflow,
 } from "./cloudflare-workers";
-import { bringCreatedCommands, createdEnvFiles, createdServices } from "./created";
+import {
+  bringCreatedCommands,
+  createdAppEnvSecrets,
+  createdEnvFiles,
+  createdServices,
+} from "./created";
 import { composeTakeOver, cryptDataMovedStep, cryptUnlockStep } from "./crypt-unlock";
 import { deployJobName } from "./deploy-job";
 import {
@@ -88,6 +93,7 @@ import { edgeCheckStep } from "./edge-check";
 import {
   decryptEncryptedEnvLines,
   encryptedEnvCheckoutWith,
+  encryptedEnvNamesRemoval,
   encryptedEnvNamesWriteCommand,
   encryptedEnvStepEnv,
 } from "./encrypted-env";
@@ -300,6 +306,8 @@ export {
   hasWorkerDbEnv,
   healthPath,
   processServices,
+  promoteCommand,
+  promoted,
   RELEASE_DB_ENV,
   ROLLBACK_INPUTS,
   runnerLabel,
@@ -638,7 +646,10 @@ function envFileEnv(plan: DeployPlan, envFiles: readonly EnvFile[]): string[] {
  * folder (the edge's Compose file, the app's site and, with origin TLS, `tls/pull.pem`), which the
  * start step puts in place; with OpsCrew's agent (`serverAgent` `on`), its `agent` folder.
  */
-function runtimeUploads(plan: DeployPlan, serverAgent: RuntimeContext["serverAgent"]): string[] {
+export function runtimeUploads(
+  plan: DeployPlan,
+  serverAgent: RuntimeContext["serverAgent"],
+): string[] {
   const dir = runtimeDir(plan);
   const top = renderRuntimeFiles(plan, { serverAgent }).map(
     (file) => `${dir}/${file.path.slice(dir.length + 1).split("/")[0]}`,
@@ -830,7 +841,8 @@ function releaseDbEnvPreflightStep(plan: DeployPlan): string[] {
 /**
  * Each env file onto the machine on the stdin of a command `on` it, from its secret (the step's
  * variable of the same name), never in a command line or the log; `dir` is the app's folder.
- * `app.env` keeps the one it replaces for the rollback ({@link appEnvWrite}).
+ * `app.env` keeps the one it replaces for the rollback ({@link appEnvWrite}); the names of its
+ * decrypted values go right before it.
  */
 function envFileWrites(
   envFiles: readonly EnvFile[],
@@ -845,7 +857,11 @@ function envFileWrites(
     const line = `    printf '%s\\n' ${value} | ${on(write)}`;
     if (env.file !== APP_ENV_FILE.file || plan === undefined) return [line];
     const names = encryptedEnvNamesWriteCommand(plan, dir, on);
-    return names === undefined ? [line] : [line, `    ${names}`];
+    return [
+      ...(names === undefined ? [] : [`    ${names}`]),
+      line,
+      ...encryptedEnvNamesRemoval(plan, dir).map((removal) => `    ${on(removal)}`),
+    ];
   });
 }
 
@@ -1572,6 +1588,7 @@ function sshDeploy(plan: DeployPlan, ctx: RuntimeContext, upload: Upload): Deplo
     ...releaseDbEnvCheck(plan),
     ...decryptEncryptedEnvLines(plan, {
       baseVar: DEPLOY_SECRETS.appEnv,
+      alsoJoin: createdAppEnvSecrets(plan),
       rollback: { kind: "tag" },
     }).map((line) => `    ${line}`),
     sshOpts,
@@ -2570,6 +2587,7 @@ function localDeploy(plan: DeployPlan, upload: Upload): Deploy {
     ...releaseDbEnvCheck(plan),
     ...decryptEncryptedEnvLines(plan, {
       baseVar: DEPLOY_SECRETS.appEnv,
+      alsoJoin: createdAppEnvSecrets(plan),
       rollback: { kind: "tag" },
     }).map((line) => `    ${line}`),
     dir,

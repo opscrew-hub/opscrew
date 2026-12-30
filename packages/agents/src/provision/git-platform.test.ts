@@ -19,7 +19,7 @@ import {
 import { fakeFetch, fakeSecret } from "@opscrew/core/testing";
 import { EDGE_PROVIDERS } from "@opscrew/edge-providers";
 import { GIT_PLATFORMS, gitPlatform } from "@opscrew/git-platforms";
-import { gitlabEnvironmentName, usesSharedOriginHeader } from "@opscrew/iac-templates";
+import { gitlabEnvironmentName, stampMarker, usesSharedOriginHeader } from "@opscrew/iac-templates";
 import { CICD_PROVIDERS, DeployPlanSchema } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
 import { FAKE_SOPS, FakeSops } from "../secrets/__fixtures__/fake-sops";
@@ -656,6 +656,29 @@ describe("the GitHub workflow of a repository moved to another platform (102)", 
     expect(deps.reporter.text()).toContain(
       `The repository is on GitLab now, so the merge request removes ${own}. The old repository on GitHub keeps its workflow and deploy secrets, and can still deploy from there: delete the secrets in its Settings > Secrets and variables > Actions (and Settings > Environments), or turn Actions off in Settings > Actions.`,
     );
+  });
+
+  it("removes the scripts it ran with it, but not one the user edited (#749)", async () => {
+    const script = (name: string, content = "echo x\n") => {
+      const path = `opscrew/deploy-steps/${name}`;
+      const template = { id: "deploy-steps", revision: 1 };
+      return [path, stampMarker({ path, content, template }, "0.2.14").content] as const;
+    };
+    const [upload, start] = [script("deploy-upload.sh"), script("deploy-start.sh")];
+    const attributes = script(".gitattributes", "*.sh text eol=lf\n");
+    const runs = [upload, start].map(([path]) => `      - run: bash "$GITHUB_WORKSPACE/${path}"\n`);
+    const { root, deps } = await moved({
+      [PROD]: `${OWN}${runs.join("")}`,
+      [upload[0]]: upload[1],
+      [start[0]]: `${start[1]}# mine\n`,
+      [attributes[0]]: attributes[1],
+    });
+    expect((await removeGitHubWorkflow(deps, planOf())).sort()).toEqual(
+      [PROD, upload[0], attributes[0]].sort(),
+    );
+    expect(existsSync(join(root, upload[0]))).toBe(false);
+    expect(existsSync(join(root, start[0]))).toBe(true);
+    expect(deps.reporter.text()).toContain(`removes ${PROD} and the scripts it ran.`);
   });
 
   it("removes a preview environment's preview workflow", async () => {

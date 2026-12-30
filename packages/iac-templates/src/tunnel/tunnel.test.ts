@@ -48,7 +48,7 @@ describe("tunnel hostnames", () => {
     const beszel = observabilityPlan({ beszel: BESZEL_SUBDOMAIN }, domain);
     expect(beszelHostname(beszel)).toBe("beszel.example.com");
     expect(usesTunnel(beszel)).toBe(true);
-    const local = observabilityPlan({ beszel: { enabled: true, version: "0.21.1" } }, domain);
+    const local = observabilityPlan({ beszel: { enabled: true, version: "0.21.2" } }, domain);
     expect(beszelHostname(local)).toBeUndefined();
     expect(usesTunnel(local)).toBe(false);
     const off = observabilityPlan({ beszel: { ...BESZEL_SUBDOMAIN, enabled: false } }, domain);

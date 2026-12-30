@@ -1611,6 +1611,11 @@ for a model too weak for the Code-change agent.
 
 ## Later, not yet placed
 
+- **Database patches through provision's pull request** (lead proposal, 2026-12-30, from #744): the
+  image of an app's Postgres database carries its major version only, so a patch reaches an existing
+  app through Dependabot and not through `opscrew provision`. Pin it by full version, as the other
+  databases are.
+
 - **Other privilege tools, if requested.** Evaluate OpenDoas and systemd run0 when operators of
   supported hosts need them. Require narrowly scoped, non-interactive grants and leave existing
   account policies alone.

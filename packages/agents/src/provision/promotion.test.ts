@@ -8,13 +8,19 @@
 import { readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { findExecutable, OpsCrewError } from "@opscrew/core";
+import { sopsDotenv, sopsValue } from "@opscrew/core/testing";
 import {
   DEPLOY_PAUSED_VARIABLE,
   releaseVariables,
   renderServerCompose,
   workerVariables,
 } from "@opscrew/iac-templates";
-import { type DeployPlan, readArtifact, writeArtifact } from "@opscrew/plan-schema";
+import {
+  type DeployPlan,
+  DeployPlanSchema,
+  readArtifact,
+  writeArtifact,
+} from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
 import { appEnvOf } from "../replica/__fixtures__/switch";
 import { credentialsRecordFile, keepValueGenerations } from "../rotate/record";
@@ -116,6 +122,16 @@ describe.skipIf(!findExecutable("git"))("publishing a promotion during a Cloudfl
       expect(shown).not.toContain("kept-as-it-is");
     },
   );
+
+  it("puts the whole pipeline in the pull request when one file of it changes (#749)", async () => {
+    const w = await movingWorld();
+    await w.promote();
+    await w.provision({ planOnly: true });
+    const said = w.deps.reporter.text();
+    expect(said).toContain(`${w.plan.cicd.workflowPath} (written again)`);
+    // The promotion changes nothing in this one, which stands with the workflow's scripts.
+    expect(said).toMatch(/^ {2}opscrew\/deploy-steps\/\.gitattributes$/m);
+  });
 
   it("shows all of it with --plan-only and changes nothing", async () => {
     const w = await movingWorld();
@@ -445,6 +461,52 @@ describe.skipIf(!findExecutable("git"))("publishing a promotion during a Cloudfl
     expect(details).not.toContain("OPTIONAL_NAME");
     expect(details).not.toContain("NEXT_PUBLIC_NAME");
     expect(`${details}${w.deps.reporter.text()}`).not.toContain(made);
+  });
+
+  it("stores a value that left the encrypted file from this computer's record, and none still in it (116)", async () => {
+    const w = await movingWorld({
+      values: { STRIPE_SECRET_KEY: "decrypted-before", SENDGRID_KEY: "decrypted" },
+      env: [
+        { name: "STRIPE_SECRET_KEY", secret: true, source: "user" },
+        { name: "SENDGRID_KEY", secret: true, source: "user" },
+      ],
+      change: (plan) =>
+        DeployPlanSchema.parse({
+          ...plan,
+          environment: {
+            ...plan.environment,
+            deploySource: plan.environment?.deploySource ?? { from: "main" },
+            runner: "server",
+            encryptedEnvFile: ".env.production",
+          },
+        }),
+    });
+    await writeFile(
+      join(w.root, ".env.production"),
+      sopsDotenv({ SENDGRID_KEY: sopsValue("promotion") }),
+    );
+    w.state.app.files.set(".encrypted-env-names", "SENDGRID_KEY\nSTRIPE_SECRET_KEY\n");
+    await w.promote();
+    await writeAppValues(w.deps, w.plan, {
+      app: { SESSION_SECRET: "kept-as-it-is", STRIPE_SECRET_KEY: "set-in-opscrew" },
+      build: {},
+    });
+    await w.provision();
+    expect(stored(w)).toHaveProperty("STRIPE_SECRET_KEY", "set-in-opscrew");
+    expect(stored(w)).not.toHaveProperty("SENDGRID_KEY");
+    expect(stored(w).DATABASE_URL).toContain(w.standbyAddress);
+  });
+
+  it("asks for the encrypted file's setting back when it went during a promotion (116)", async () => {
+    const w = await movingWorld();
+    w.state.app.files.set(".encrypted-env-names", "SENDGRID_KEY\n");
+    await w.promote();
+    await expect(w.provision()).rejects.toMatchObject({
+      code: "PHASE_PRECONDITION",
+      hint: expect.stringMatching(
+        /put it and its file back until the promotion is published, and don't deploy before that/,
+      ),
+    });
   });
 
   it("names a value it keeps that the plan no longer has, and what it can't read on GitHub", async () => {

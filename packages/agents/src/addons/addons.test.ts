@@ -259,7 +259,7 @@ describe.skipIf(!hasGit)("Beszel on a cloud server (as the deploy user)", () => 
     const plan = await s.plan();
     expect(plan.observability?.beszel).toMatchObject({
       enabled: true,
-      version: "0.21.1",
+      version: "0.21.2",
       mode: "hub",
       access: "local",
     });

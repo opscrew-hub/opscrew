@@ -100,6 +100,64 @@ Dependabot cannot update the pins in the deploy workflow's own build steps: the 
 and run images, [Railpack](https://railpack.com/)'s frontend, the [pack](https://github.com/buildpacks/pack) and Railpack versions, and [Trivy](https://trivy.dev/). Those pins move with
 OpsCrew's releases: update OpsCrew and run `npx opscrew provision` to get the new ones.
 
+## When an image changes
+
+A new image reaches an app you already deployed only through your repository, so you see it before
+it runs:
+
+- **A new version in the tag** (for example `caddy:2.11.7-alpine` to `caddy:2.11.9-alpine`) comes with
+  Dependabot's pull request, or with the first `npx opscrew provision` after you update OpsCrew.
+  Provision asks before it writes the files and lists the Compose file as changed. The approval names the
+  file, not the image: the pull request it opens shows the old and the new image line.
+- **A newer build of the same tag** (for example `mysql:8.4`, `mariadb:12.3` or `postgres:17-alpine`,
+  whose tag names the release line and not the patch) comes with Dependabot only. `npx opscrew provision`
+  keeps the digest your repository has, since it cannot tell which of two digests is newer. Without
+  Dependabot, delete the `@sha256:…` part of that image's line in the Compose file and run
+  `npx opscrew provision`: it writes the digest your version of OpsCrew pins.
+
+Nothing changes on the server until you merge the pull request and the deploy runs. That deploy
+recreates the containers whose image changed, so **a database, cache or queue with a new image
+restarts once**, and your app cannot reach it until it is up again, usually for a few seconds. Its data
+stays where it is. Neither the approval nor the pull request warns about the restart, so merge a
+database's new image at a quiet hour.
+
+The web server in front of your apps (Caddy, nginx or OpenLiteSpeed, with kamal-proxy) is shared by
+every app on that server. When OpsCrew changes it, the next deploy of any of those apps recreates it,
+and all of them are unreachable for a moment.
+
+**Your own Caddy rules** (`opscrew/proxy/additions.caddy`): Caddy 2.11.8 and later refuse some lines they
+accepted before, such as two `expression` lines in one matcher, a TLS version written `TLS1.3` instead
+of `tls1.3`, and two `basic_auth` users with the same name. `request_body` with `max_size` now answers
+413 as soon as the announced size is over the limit. Compare your rules with Caddy's
+[list of breaking changes](https://github.com/caddyserver/caddy/releases/tag/v2.11.8) before you merge
+the new image.
+
+The versions of Portainer, Headscale, Beszel, Gitea, Prometheus, Loki, Grafana and Alloy are recorded in
+`opscrew/plan.yaml` when you turn them on. They stay there when you update OpsCrew, also on a Docker
+Swarm, and keep the digest they were installed with.
+
+**A language version Buildpacks no longer builds:** the Buildpacks builder has only the newest releases of
+[Go](https://go.dev/), [Java](https://dev.java/), [.NET](https://dotnet.microsoft.com/) and
+[Ruby](https://www.ruby-lang.org/), so a new builder can drop the version recorded in your plan. Then
+`npx opscrew provision`, `dns` and `workflows update`, and `secure` when it opens or closes public SSH, stop
+before they change anything and name the next version it has. Move the app to that version, or run `npx opscrew design` to keep yours and build
+it with [Railpack](https://railpack.com/). Until you do, the workflow in your repository goes on
+deploying with the builder it has.
+
+A database on its own machine in AWS (EC2) keeps the image it was created with. A new pin reaches
+only machines created later.
+
+**PostgreSQL 17.12:** the update needs no dump and restore. PostgreSQL's
+[release notes](https://www.postgresql.org/docs/release/17.12/) advise `REINDEX`
+afterwards for B-tree indexes on `bpchar` columns without a length (`CHAR(n)` is not affected) and for
+`pg_trgm` indexes that use `gist_trgm_ops`, and for a GIN index only if you suspect it returns wrong
+rows. If you ever ran `REINDEX CONCURRENTLY`, it may have damaged the index of a TOAST table (where
+large values are stored), which shows as "missing chunk number" errors: `REINDEX` of that table
+repairs it. If you make your own incremental backups (`pg_basebackup --incremental`), take a new full one.
+Its image also moves from Alpine 3.24 to 3.25, with ICU 78.3 instead of 78.1: if you use ICU collations,
+look for a "version mismatch" warning about a collation in the database's log after the restart, and if there is
+one, rebuild the indexes it affects and run `ALTER COLLATION … REFRESH VERSION`.
+
 ## Deploy tags
 
 OpsCrew can tag each deploy that passes its health check. The tag is named after the time of the

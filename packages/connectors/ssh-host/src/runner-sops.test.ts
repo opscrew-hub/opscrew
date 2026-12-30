@@ -107,7 +107,7 @@ describe("runner-sops host step (116, FR-11608, D5, D7)", () => {
       runner,
       sops,
       drillImage:
-        "busybox:1.38.0@sha256:a46257e06c82ad85242d0d38077d0a52d9896389ca60a1a59d3463db586e5fa4",
+        "busybox:1.38.0@sha256:850f8d5ddea5167d5818f023fbbf809d9dcffc9d3c844e597e26b27b401ab7d5",
     });
     expect(runnerPlan.steps.map((s) => s.id)).toEqual(["github-runner", "runner-sops"]);
     const applied = await applyApproved(cloud, runnerPlan, { runnerToken: tokenFetch });
@@ -119,7 +119,7 @@ describe("runner-sops host step (116, FR-11608, D5, D7)", () => {
     const removePlan = planRunner(await inspectRunners(cloud), {
       app: "shop",
       drillImage:
-        "busybox:1.38.0@sha256:a46257e06c82ad85242d0d38077d0a52d9896389ca60a1a59d3463db586e5fa4",
+        "busybox:1.38.0@sha256:850f8d5ddea5167d5818f023fbbf809d9dcffc9d3c844e597e26b27b401ab7d5",
     });
     expect(removePlan.steps.map((s) => s.id)).toEqual(["runner-sops", "github-runner"]);
     const removed = await applyApproved(cloud, removePlan, { runnerToken: tokenFetch });
@@ -323,6 +323,24 @@ cp "$(cat "$S/curl-src")" "$out"`,
         expect(parseRemovedRunnerAgeRecipient(removeRun.stdout)).toBe(recipient);
         expect(removeRun.stdout).not.toContain(identity);
         expect(h.run(removeScripts.verify).status).toBe(0);
+
+        // 5. A run cut off before the private key is in place leaves no key behind that has no public
+        //    half, so the next run makes a pair and finishes.
+        h.write("/state/curl-src", `${h.root}/state/fixture-sops`);
+        const realMv = execFileSync("sh", ["-c", "command -v mv"], { encoding: "utf8" }).trim();
+        h.stub(
+          "mv",
+          `for a do last="$a"; done
+'${realMv}' "$@" || exit
+case "$last" in */.sops/age.key | */.sops/age.pub) if [ -f "$S/cut" ]; then rm -f "$S/cut"; exit 1; fi ;; esac`,
+        );
+        h.write("/state/cut", "");
+        expect(h.run(scripts.apply).status).not.toBe(0);
+        expect(h.exists("/state/cut")).toBe(false);
+        const afterCut = h.run(scripts.apply);
+        expect(afterCut.status, afterCut.stderr).toBe(0);
+        const made = (h.read("/srv/runners/shop/.sops/age.key") ?? "").trim();
+        expect(ageRecipientOf(made)).toBe(parseRunnerAgeRecipient(afterCut.stdout));
       } finally {
         h.dispose();
       }

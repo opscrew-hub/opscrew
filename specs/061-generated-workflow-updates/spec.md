@@ -39,8 +39,9 @@ the file without that line, with its action and image pins normalized.
 A user edited a generated workflow by hand, or has a copy from before markers existed. They run
 `npx opscrew provision` with a newer OpsCrew. OpsCrew tells them which files are OpsCrew's own
 (unchanged since it wrote them), which they edited, and which it doesn't recognize. For an edited
-or unknown file it shows the diff and asks before replacing it. If they decline, their file stays
-and provision goes on.
+or unknown file it shows the diff and asks before replacing it. If they decline, their file stays,
+with every file of its set (the workflow and the scripts it runs), and provision goes on when that
+set can do what the plan needs.
 
 **Why this priority**: without it, a security fix to a template overwrites local changes silently,
 or users skip the fix to keep them.
@@ -54,9 +55,13 @@ unified diff; declining keeps the file byte for byte.
 1. **Given** a marked copy whose digest matches, **When** provision re-renders it, **Then** it is
    rewritten through the normal approval, with its newer pins kept.
 2. **Given** an edited copy, **When** provision re-renders it, **Then** a separate approval names
-   the file as edited and shows the diff; declining keeps the file.
+   the file as edited and shows the diff; declining keeps the file and its whole set.
 3. **Given** an unmarked copy equal to the current render after pin carry, **When** provision runs,
    **Then** it counts as OpsCrew's own and only the marker is added.
+4. **Given** an edited workflow and new scripts, **When** the user keeps the workflow, **Then** no
+   script of its set is written or committed, and provision names what it kept.
+5. **Given** a kept set that lacks something the plan needs, or still deploys something the plan no
+   longer has, **When** provision runs, **Then** it stops before it applies anything and says why.
 
 ### User Story 3 - The approval names exactly what was approved (Priority: P2)
 
@@ -104,6 +109,11 @@ commits with version comments, matching core's pins.
 - A marker line edited or removed by hand: the file is read as having no marker, so it counts as
   recognized only when the rest equals the current render exactly (overwriting it loses nothing),
   else as unknown. A marker that still parses but whose digest no longer matches counts as edited.
+- A repository that already mixes versions of one set (OpsCrew before 0.2.18 could commit that):
+  `provision`, `drift` and `workflows check` name the files with their revisions and give the two
+  ways out.
+- A script that no workflow runs any more: listed in the approval, then removed and committed. An
+  edited one stays and is named.
 - CRLF line endings: ignored when hashing, as the existing comparison does.
 - GitLab, Forgejo, Gitea and Azure DevOps: the marker, the classification and the check work the
   same; the after-merge check (User Story 4) says "not checked" there.
@@ -121,7 +131,16 @@ commits with version comments, matching core's pins.
   rendered output changes without its revision changing.
 - **FR-6103**: On re-render, an existing copy is classified as recognized, edited or unknown
   (research Q3). Recognized copies follow the normal write approval; edited and unknown copies
-  each get their own approval with the unified diff, and declining keeps the file.
+  need an approval that showed their unified diff, and declining keeps the file. Edited files are
+  asked about once, before anything is written and before the shared approval for the other files.
+- **FR-6110** (#749): A generated workflow and the scripts it runs are one set, taken from the
+  rendered workflow and not from a list per Git host. When any file of a set is kept, none of the set
+  is written or committed. OpsCrew never commits a kept file: the user's uncommitted edits stay
+  theirs, and provision says when a kept file has some.
+- **FR-6111** (#749): Before provision applies anything, it checks that a kept set does what the plan
+  needs and nothing the plan dropped, from the set's text and not from its revision. It covers apps
+  run with Docker Compose on a server the user has or one OpsCrew created at a cloud server provider;
+  other targets get only the check for mixed versions.
 - **FR-6104**: Approval requests and records for repository writes carry an optional `artifacts`
   list (path, digest, template, revision); the `git` commit audit entry carries the same list and
   the approval's id.

@@ -146,7 +146,11 @@ import {
   restoreCreatedSet,
 } from "./created";
 import { sayHeld, sayNotDeployed, saysDeployed } from "./deployed-line";
-import { ENCRYPTED_ENV_NAMES_FILE } from "./encrypted-env";
+import {
+  ENCRYPTED_ENV_NAMES_FILE,
+  RESTORE_ENCRYPTED_ENV_NAMES,
+  RETIRE_ENCRYPTED_ENV_NAMES,
+} from "./encrypted-env";
 import { maskFileScript } from "./env-files";
 import { gameAgentRemoval, gameAgentRestart } from "./game-agent";
 import { TARGET_TIMEOUT_SECONDS } from "./kamal-proxy";
@@ -353,10 +357,18 @@ export const VALUES_BEFORE = ".values.before";
 
 /**
  * `writeEnv`, then `mark`, the line that writes {@link START_SWITCHED}, then the values kept before
- * the start go ({@link VALUES_BEFORE}): from the switch on, the app runs this run's values.
+ * the start go ({@link VALUES_BEFORE}): from the switch on, the app runs this run's values. Without an
+ * encrypted env file, the names an earlier deploy decrypted then go too (116); a preview never had any.
  */
-function markSwitched(writeEnv: string, mark = `: > ${START_SWITCHED}`): string {
-  return `${writeEnv} && ${mark} && rm -rf ${VALUES_BEFORE}`;
+function markSwitched(
+  plan: Pick<DeployPlan, "environment">,
+  writeEnv: string,
+  { mark = `: > ${START_SWITCHED}`, preview = false } = {},
+): string {
+  const marked = `${writeEnv} && ${mark} && rm -rf ${VALUES_BEFORE}`;
+  return preview || plan.environment?.encryptedEnvFile !== undefined
+    ? marked
+    : `${marked} && ${RETIRE_ENCRYPTED_ENV_NAMES}`;
 }
 
 /**
@@ -369,6 +381,21 @@ function markSwitched(writeEnv: string, mark = `: > ${START_SWITCHED}`): string 
 export function appEnvWrite(dir: string): string {
   const path = `${dir}/app.env`;
   return `rm -f ${dir}/${START_SWITCHED} && umask 077 && { if [ -f ${path} ]; then cp -p ${path} ${path}.previous; else rm -f ${path}.previous; fi; } && cat > ${path}`;
+}
+
+/**
+ * The command a pipeline runs before it changes anything in the app's folder `dir`: the kept values
+ * of the last deploy ({@link appEnvWrite}, their names too) and its marker ({@link START_SWITCHED})
+ * go. A run that then fails before it writes `app.env` has no switch and no earlier values to its
+ * name, so its rollback leaves the running version and its values alone. GitHub's, Forgejo's and
+ * Gitea's jobs need none: there a step tells the rollback how far the run got ({@link keepValues}).
+ */
+export function lastDeployRemoval(plan: Pick<DeployPlan, "environment">, dir: string): string {
+  const names =
+    plan.environment?.encryptedEnvFile === undefined
+      ? ""
+      : ` ${dir}/${ENCRYPTED_ENV_NAMES_FILE}.previous`;
+  return `rm -f ${dir}/${START_SWITCHED} ${dir}/app.env.previous${names}`;
 }
 
 /** The files {@link VALUES_BEFORE} keeps: the app's values and Grafana Alloy's masking file. */
@@ -451,9 +478,10 @@ export function valuesBackCommands(plan: DeployPlan): string[] {
  * upload replaced `app.env` with other values (it kept the earlier ones as `app.env.previous`),
  * and `restore_values` puts those back, then, where Grafana Alloy masks the app's logs, writes its
  * masking file again from them ({@link maskFileScript}), so the values the app runs with again stay
- * masked. A masking file it can't write stops the rollback there.
+ * masked. A masking file it can't write stops the rollback there. The names of the decrypted values
+ * go back with them (116).
  */
-function valuesChanged(plan: DeployPlan, server: string): string[] {
+function valuesChanged(plan: DeployPlan, server: string, preview = false): string[] {
   const mask = maskFileScript(plan, server, ".");
   const encNames = plan.environment?.encryptedEnvFile !== undefined;
   return [
@@ -471,7 +499,10 @@ function valuesChanged(plan: DeployPlan, server: string): string[] {
           "    if [ -f app.env.previous ]; then cp -p app.env.previous app.env; fi",
           `    if [ -f ${ENCRYPTED_ENV_NAMES_FILE}.previous ]; then cp -p ${ENCRYPTED_ENV_NAMES_FILE}.previous ${ENCRYPTED_ENV_NAMES_FILE}; else rm -f ${ENCRYPTED_ENV_NAMES_FILE}; fi`,
         ]
-      : ["    cp -p app.env.previous app.env"]),
+      : [
+          "    cp -p app.env.previous app.env",
+          ...(preview ? [] : [`    [ ! -f ${START_SWITCHED} ] || ${RESTORE_ENCRYPTED_ENV_NAMES}`]),
+        ]),
     ...(mask === "" ? [] : [`    bash -c ${shellQuote(mask)} >&2`]),
     "  fi",
     "}",
@@ -1227,7 +1258,7 @@ function builderHint(plan: DeployPlan): string {
  * one-shot containers that set their host kernel settings (named here, since `--no-deps` starts no
  * dependency), then each PostgreSQL's pooler (050).
  */
-function steadyServices(plan: DeployPlan, server: string = APP_SERVER): string[] {
+export function steadyServices(plan: DeployPlan, server: string = APP_SERVER): string[] {
   const services =
     server === APP_SERVER ? servicesOn(plan, APP_SERVER) : servicesRunningOn(plan, server);
   return [
@@ -1319,7 +1350,7 @@ function processFailed(plan: DeployPlan, stays = false, hasPrevious = true): str
  * Where the start script records, before the switch, which of the workers and cron had a running
  * container (one service per line), so the rollback restarts only those.
  */
-const PREVIOUS_PROCESSES = ".processes.previous";
+export const PREVIOUS_PROCESSES = ".processes.previous";
 
 /** Beside {@link PREVIOUS_PROCESSES}: the workers the controller had stopped then (feature 100). */
 const IDLE_PROCESSES = ".processes.idle";
@@ -2882,7 +2913,9 @@ function cryptEdgeMountCommands(initializeEdgeFile: boolean): string[] {
  * Preserves the dedicated `opscrew-edge-host` network on the shared edge proxy service (never
  * `kamal-proxy` or `certbot`) when another app on the same server deploys without a native public
  * admin page (feature 120 wave 2, Round-2 L1). Triggers if `opscrew-edge-host` already exists on
- * Docker or the server's `/srv/edge/compose.yaml` already attaches it.
+ * Docker or the server's `/srv/edge/compose.yaml` already attaches it. The proxy then stays on it
+ * after the last such page is gone, on purpose: nothing but the proxy ever joins it, and closing a
+ * page removes its firewall rules, so the network alone reaches nothing.
  */
 function edgeHostNetworkCommands(proxy: EdgeProxy, initializeEdgeFile: boolean): string[] {
   const awkProgram = `/^  [a-z0-9-]+:$/ { s = ($1 == "${proxy}:") } /^[^ ]/ { s = 0; n = ($0 == "networks:") } s && /^      - ${EDGE_PROJECT}$/ { print; print "      - ${EDGE_HOST_NETWORK}"; next } n && /^    external: true$/ { print; print "  ${EDGE_HOST_NETWORK}:\\n    external: true"; n = 0; next } { print }`;
@@ -2890,7 +2923,8 @@ function edgeHostNetworkCommands(proxy: EdgeProxy, initializeEdgeFile: boolean):
     ...(initializeEdgeFile ? ["  _edge_file=edge/compose.yaml"] : []),
     `  if ! grep -Fq ${shellQuote(EDGE_HOST_NETWORK)} "$_edge_file" 2> /dev/null && { grep -Fq ${shellQuote(EDGE_HOST_NETWORK)} ${EDGE}/compose.yaml 2> /dev/null || [ "$(docker network inspect ${EDGE_HOST_NETWORK} --format '{{(index .IPAM.Config 0).Subnet}}' 2> /dev/null || true)" = ${shellQuote(EDGE_HOST_SUBNET)} ]; }; then`,
     `    awk ${shellQuote(awkProgram)} "$_edge_file" > ${RESOLVED_EDGE}.hostnet && mv -f ${RESOLVED_EDGE}.hostnet ${RESOLVED_EDGE}`,
-    `    if ! grep -Fq ${shellQuote(EDGE_HOST_NETWORK)} ${RESOLVED_EDGE} 2> /dev/null; then echo "::error::Could not preserve ${EDGE_HOST_NETWORK} in the shared edge Compose file." >&2; exit 1; fi`,
+    // Both places: with only the list at the end, Compose would take the proxy off the network.
+    `    if ! grep -Fxq ${shellQuote(`      - ${EDGE_HOST_NETWORK}`)} ${RESOLVED_EDGE} 2> /dev/null || ! grep -Fxq ${shellQuote(`  ${EDGE_HOST_NETWORK}:`)} ${RESOLVED_EDGE}; then echo "::error::Could not preserve ${EDGE_HOST_NETWORK} in the shared edge Compose file." >&2; exit 1; fi`,
     `    _edge_file=${RESOLVED_EDGE}`,
     "  fi",
   ];
@@ -4090,7 +4124,9 @@ export function switchCommands(
   const autoscaleCopies = o.preview !== true && hasWeb && tracksActiveCopies(plan);
   const hosts = hasWeb ? proxyHosts(plan, edgeFiles.localhost) : "";
   const writeEnv = markSwitched(
+    plan,
     writeEnvFor(plan, APP_SERVER, keepIds ? WRITE_ENV_WITH_IDS : WRITE_ENV),
+    { preview: o.preview === true },
   );
   const single = stopsProcessesFirst(plan);
   const stays = o.noRollbackStep === true;
@@ -4934,7 +4970,7 @@ export function rollbackCommands(
       EDGE_FUNCTION,
       ...takeoverFunctions(plan),
       ...takenBack(COMPANIONS_OLD),
-      ...valuesChanged(plan, APP_SERVER),
+      ...valuesChanged(plan, APP_SERVER, o.preview === true),
       ...(data
         ? databaseBack(
             plan,
@@ -5181,7 +5217,7 @@ export function copyServerSwitchCommands(plan: DeployPlan, server: string): stri
   const workers = processServices(plan, server);
   const scaled = scaledWorkers(plan, server).length > 0;
   const hosts = proxyHosts(plan, undefined);
-  const writeEnv = markSwitched(writeEnvFor(plan, server));
+  const writeEnv = markSwitched(plan, writeEnvFor(plan, server));
   const [primaryHost] = siteHosts(plan);
   const wgIp = privateAddress(plan, server);
   const copyUrl = isWebCopy ? `http://${wgIp}:${APP_COPY_PROXY_PORT}${healthPath(plan)}` : "";
@@ -5211,7 +5247,7 @@ export function copyServerSwitchCommands(plan: DeployPlan, server: string): stri
   const inactiveBranch = inactiveCopy
     ? [
         'if [ "$MODE" = inactive ]; then',
-        `  ${markSwitched(writeEnvFor(plan, server), `echo ${INACTIVE_SWITCH} > ${START_SWITCHED}`)}`,
+        `  ${markSwitched(plan, writeEnvFor(plan, server), { mark: `echo ${INACTIVE_SWITCH} > ${START_SWITCHED}` })}`,
         ...(usesProviderBalancerGate(plan)
           ? ensureCopyAppProxy(plan, server).map((line) => `  ${line}`)
           : []),

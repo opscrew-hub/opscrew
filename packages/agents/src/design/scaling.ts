@@ -491,7 +491,7 @@ export function crashLoopDesignLines(
   const created = createdCopies(plan);
   return [
     `Multi-server crash-loop rollback: watches web copies independently (after ${policy.restartThreshold} restarts within ${policy.observationWindowSeconds}s; worker restarts do not trigger it), pulls a crashing web copy out of ${lbMode} first (never the last healthy copy), and rolls back ${listText(allServers)} one by one once every server agrees on the current and previous releases, migration records, and unchanged settings. It runs on server "${APP_SERVER}", so if "${APP_SERVER}" itself is down nothing rolls back.${created.length > 0 ? ` Created servers (${listText(created.map((c) => c.server))}) follow server "${APP_SERVER}"'s release as today.` : ""}`,
-    "What crash-loop rollback never does: it never runs a migration or release command, never changes or restores a database or volume, never creates, resizes, or deletes a server, never picks any release other than the recorded previous one, and never retries automatically if a switch fails halfway (it leaves the failed server out of load, keeps deploys paused, and reports which server runs which release).",
+    "What crash-loop rollback never does: it never runs a migration or release command, never changes or restores a database or volume, never creates, resizes, or deletes a server, never picks any release other than the recorded previous one, and never retries automatically if a switch fails halfway (it leaves the failed server out of load if it could take it out, keeps deploys paused, and reports which server runs which release).",
     crashLoopCredentialDisclosure(copies),
   ];
 }

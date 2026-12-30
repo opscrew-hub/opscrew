@@ -1,5 +1,5 @@
 /**
- * Portainer's Docker proxy against a real, throwaway Portainer CE (the pinned `IMAGES.portainer`)
+ * A real Portainer, in two parts. First, Portainer's Docker proxy against a real, throwaway Portainer CE (the pinned `IMAGES.portainer`)
  * with this computer's Docker socket mounted, set up through its API: the administrator, the local
  * environment, a standard user with access to it, and both users' access tokens.
  *
@@ -10,17 +10,29 @@
  *   user's token; and a Compose-labelled container the administrator made, which the standard user
  *   may not stop (recorded), stopped and started with the administrator's token.
  *
+ * Then the same Portainer on a throwaway Docker Swarm (a Docker of its own in a container) with a
+ * stack from a Git branch, as an app's is (feature 113, T11326): a rotation's new password reaches
+ * every copy while the branch's webhook goes on working, a port open for TCP and UDP at once, and
+ * how the client reads an encrypted network. The branch is served by Git's own HTTP server here,
+ * with a login, so this part needs Docker on Linux.
+ *
  * Gated: OPSCREW_DOCKER_TESTS=1 with a running Docker daemon. Passwords and tokens are made at
  * runtime and never printed. Every container, volume, network and image the test made is removed
  * afterwards; images Docker had before are kept.
  */
-import { execFile } from "node:child_process";
-import { createCipheriv, createHash, randomBytes } from "node:crypto";
-import { readFileSync } from "node:fs";
+import { execFile, execFileSync, spawn } from "node:child_process";
+import { createCipheriv, createHash, randomBytes, randomUUID } from "node:crypto";
+import { createSocket } from "node:dgram";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import http from "node:http";
+import { connect } from "node:net";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { Readable } from "node:stream";
 import { setTimeout as sleep } from "node:timers/promises";
 import type { DockerTransport } from "@opscrew/contracts";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { deployBaseline, waitForDeploy } from "./apply";
 import { type PortainerClient, portainerClient } from "./client";
 import { inspectCertificate, type PortainerEndpoint, pinnedRequest } from "./pinned";
 
@@ -201,11 +213,120 @@ async function running(transport: DockerTransport, id: string): Promise<boolean>
   return (inspected.json as { State: { Running: boolean } }).State.Running;
 }
 
+/**
+ * Sets up a fresh Portainer whose port 9443 Docker `published` on this computer: the administrator,
+ * the environment of the Docker it runs on, a standard user with access to it, and both tokens.
+ */
+async function setUpPortainer(
+  published: string,
+  readLogs: () => Promise<{ stdout: string; stderr: string }>,
+): Promise<{
+  endpoint: PortainerEndpoint;
+  environmentId: number;
+  admin: PortainerClient;
+  standard: PortainerClient;
+}> {
+  const port = published.trim().split(":").pop();
+  const url = `https://127.0.0.1:${port}`;
+  const certificate = await until("Portainer's certificate", 2 * MINUTES, () =>
+    inspectCertificate(url),
+  );
+  const endpoint: PortainerEndpoint = { url, certFingerprint: certificate.fingerprint };
+  const request = pinnedRequest(endpoint);
+  /** One setup call; only the status is ever reported (answers may hold password hashes). */
+  const api = async (
+    method: "GET" | "POST" | "PUT",
+    path: string,
+    what: string,
+    init: { json?: unknown; form?: Record<string, string>; headers?: Record<string, string> },
+  ): Promise<Record<string, unknown>> => {
+    const headers: Record<string, string> = { Accept: "application/json", ...init.headers };
+    let body: string | undefined;
+    if (init.json !== undefined) {
+      headers["Content-Type"] = "application/json";
+      body = JSON.stringify(init.json);
+    } else if (init.form !== undefined) {
+      const boundary = `opscrew-${randomBytes(12).toString("hex")}`;
+      headers["Content-Type"] = `multipart/form-data; boundary=${boundary}`;
+      body = `${Object.entries(init.form)
+        .map(
+          ([name, value]) =>
+            `--${boundary}\r\nContent-Disposition: form-data; name="${name}"\r\n\r\n${value}\r\n`,
+        )
+        .join("")}--${boundary}--\r\n`;
+    }
+    const response = await request({
+      method,
+      path,
+      headers,
+      timeoutMs: MINUTES,
+      ...(body !== undefined && { body }),
+    });
+    if (response.status < 200 || response.status >= 300) {
+      throw new Error(`Portainer refused to ${what} (HTTP ${response.status}).`);
+    }
+    return response.body === "" ? {} : (JSON.parse(response.body) as Record<string, unknown>);
+  };
+  await until("Portainer's API", 2 * MINUTES, () =>
+    api("GET", "/api/system/status", "report its status", {}),
+  );
+
+  // A fresh Portainer: the administrator (with the setup token, when this version prints one).
+  const logs = await readLogs();
+  const setupToken = /^\s*setup_token=([0-9a-f]{16,})\b/m.exec(
+    `${logs.stdout}\n${logs.stderr}`,
+  )?.[1];
+  const adminPassword = randomBytes(24).toString("base64url");
+  await api("POST", "/api/users/admin/init", "initialise the administrator", {
+    json: { Username: "admin", Password: adminPassword },
+    ...(setupToken !== undefined && { headers: { "X-Setup-Token": setupToken } }),
+  });
+  const session = async (username: string, password: string) => {
+    const auth = await api("POST", "/api/auth", "log in", {
+      json: { Username: username, Password: password },
+    });
+    return { Authorization: `Bearer ${String(auth.jwt)}` };
+  };
+  const adminSession = await session("admin", adminPassword);
+  const environment = await api("POST", "/api/endpoints", "add the local environment", {
+    form: { Name: "local", EndpointCreationType: "1" },
+    headers: adminSession,
+  });
+  const environmentId = Number(environment.Id);
+  const adminToken = await api("POST", "/api/users/1/tokens", "create the admin's token", {
+    json: { description: RUN, password: adminPassword },
+    headers: adminSession,
+  });
+  const admin = portainerClient(endpoint, String(adminToken.rawAPIKey));
+
+  // A standard user (role 2) with access to the environment, and that user's own token.
+  const standardPassword = randomBytes(24).toString("base64url");
+  const adminKey = { "X-API-Key": String(adminToken.rawAPIKey) };
+  const user = await api("POST", "/api/users", "create the standard user", {
+    json: { Username: "standard", Password: standardPassword, Role: 2 },
+    headers: adminKey,
+  });
+  await api("PUT", `/api/endpoints/${environmentId}`, "give the standard user access", {
+    json: { UserAccessPolicies: { [String(user.Id)]: { RoleId: 0 } } },
+    headers: adminKey,
+  });
+  const standardToken = await api(
+    "POST",
+    `/api/users/${String(user.Id)}/tokens`,
+    "create the standard user's token",
+    {
+      json: { description: RUN, password: standardPassword },
+      headers: await session("standard", standardPassword),
+    },
+  );
+  const standard = portainerClient(endpoint, String(standardToken.rawAPIKey));
+  return { endpoint, environmentId, admin, standard };
+}
+
 describe.skipIf(SKIP !== undefined)("Portainer's Docker proxy on Docker", () => {
   const portainerImage = pinnedRef("portainer");
   const busybox = pinnedRef("busybox");
   let imagesBefore = new Set<string>();
-  let endpoint: PortainerEndpoint;
   let environmentId = 0;
   let admin: PortainerClient;
   let standard: PortainerClient;
@@ -230,100 +351,10 @@ describe.skipIf(SKIP !== undefined)("Portainer's Docker proxy on Docker", () => 
       `${RUN}-data:/data`,
       portainerImage,
     ]);
-    const port = (await dockerOut(["port", RUN, "9443/tcp"])).trim().split(":").pop();
-    const url = `https://127.0.0.1:${port}`;
-    const certificate = await until("Portainer's certificate", 2 * MINUTES, () =>
-      inspectCertificate(url),
-    );
-    endpoint = { url, certFingerprint: certificate.fingerprint };
-    const request = pinnedRequest(endpoint);
-    /** One setup call; only the status is ever reported (answers may hold password hashes). */
-    const api = async (
-      method: "GET" | "POST" | "PUT",
-      path: string,
-      what: string,
-      init: { json?: unknown; form?: Record<string, string>; headers?: Record<string, string> },
-    ): Promise<Record<string, unknown>> => {
-      const headers: Record<string, string> = { Accept: "application/json", ...init.headers };
-      let body: string | undefined;
-      if (init.json !== undefined) {
-        headers["Content-Type"] = "application/json";
-        body = JSON.stringify(init.json);
-      } else if (init.form !== undefined) {
-        const boundary = `opscrew-${randomBytes(12).toString("hex")}`;
-        headers["Content-Type"] = `multipart/form-data; boundary=${boundary}`;
-        body = `${Object.entries(init.form)
-          .map(
-            ([name, value]) =>
-              `--${boundary}\r\nContent-Disposition: form-data; name="${name}"\r\n\r\n${value}\r\n`,
-          )
-          .join("")}--${boundary}--\r\n`;
-      }
-      const response = await request({
-        method,
-        path,
-        headers,
-        timeoutMs: MINUTES,
-        ...(body !== undefined && { body }),
-      });
-      if (response.status < 200 || response.status >= 300) {
-        throw new Error(`Portainer refused to ${what} (HTTP ${response.status}).`);
-      }
-      return response.body === "" ? {} : (JSON.parse(response.body) as Record<string, unknown>);
-    };
-    await until("Portainer's API", 2 * MINUTES, () =>
-      api("GET", "/api/system/status", "report its status", {}),
-    );
-
-    // A fresh Portainer: the administrator (with the setup token, when this version prints one).
-    const logs = await docker(["logs", RUN]);
-    const setupToken = /^\s*setup_token=([0-9a-f]{16,})\b/m.exec(
-      `${logs.stdout}\n${logs.stderr}`,
-    )?.[1];
-    const adminPassword = randomBytes(24).toString("base64url");
-    await api("POST", "/api/users/admin/init", "initialise the administrator", {
-      json: { Username: "admin", Password: adminPassword },
-      ...(setupToken !== undefined && { headers: { "X-Setup-Token": setupToken } }),
-    });
-    const session = async (username: string, password: string) => {
-      const auth = await api("POST", "/api/auth", "log in", {
-        json: { Username: username, Password: password },
-      });
-      return { Authorization: `Bearer ${String(auth.jwt)}` };
-    };
-    const adminSession = await session("admin", adminPassword);
-    const environment = await api("POST", "/api/endpoints", "add the local environment", {
-      form: { Name: "local", EndpointCreationType: "1" },
-      headers: adminSession,
-    });
-    environmentId = Number(environment.Id);
-    const adminToken = await api("POST", "/api/users/1/tokens", "create the admin's token", {
-      json: { description: RUN, password: adminPassword },
-      headers: adminSession,
-    });
-    admin = portainerClient(endpoint, String(adminToken.rawAPIKey));
-
-    // A standard user (role 2) with access to the environment, and that user's own token.
-    const standardPassword = randomBytes(24).toString("base64url");
-    const adminKey = { "X-API-Key": String(adminToken.rawAPIKey) };
-    const user = await api("POST", "/api/users", "create the standard user", {
-      json: { Username: "standard", Password: standardPassword, Role: 2 },
-      headers: adminKey,
-    });
-    await api("PUT", `/api/endpoints/${environmentId}`, "give the standard user access", {
-      json: { UserAccessPolicies: { [String(user.Id)]: { RoleId: 0 } } },
-      headers: adminKey,
-    });
-    const standardToken = await api(
-      "POST",
-      `/api/users/${String(user.Id)}/tokens`,
-      "create the standard user's token",
-      {
-        json: { description: RUN, password: standardPassword },
-        headers: await session("standard", standardPassword),
-      },
-    );
-    standard = portainerClient(endpoint, String(standardToken.rawAPIKey));
+    ({ environmentId, admin, standard } = await setUpPortainer(
+      await dockerOut(["port", RUN, "9443/tcp"]),
+      () => docker(["logs", RUN]),
+    ));
   }, 15 * MINUTES);
 
   afterAll(async () => {
@@ -481,4 +512,379 @@ describe.skipIf(SKIP !== undefined)("Portainer's Docker proxy on Docker", () => 
     },
     5 * MINUTES,
   );
+});
+
+/** Asks `host:port` once over TCP or UDP and answers what it says. */
+function ask(protocol: "tcp" | "udp", host: string, port: number): Promise<string> {
+  return new Promise((resolve, reject) => {
+    if (protocol === "tcp") {
+      const socket = connect(port, host);
+      socket.setTimeout(5_000, () => socket.destroy(new Error("no answer")));
+      socket.on("error", reject);
+      socket.once("data", (text) => {
+        socket.destroy();
+        resolve(text.toString("utf8"));
+      });
+      return;
+    }
+    const socket = createSocket("udp4");
+    const timer = setTimeout(() => {
+      socket.close();
+      reject(new Error("no answer"));
+    }, 5_000);
+    socket.on("error", reject);
+    socket.once("message", (text) => {
+      clearTimeout(timer);
+      socket.close();
+      resolve(text.toString("utf8"));
+    });
+    socket.send("who", port, host);
+  });
+}
+
+/** Serves the bare repositories below `root` over HTTP with Git's own server, to one login only. */
+function gitServer(root: string, login: { username: string; password: string }): http.Server {
+  const expected = `Basic ${Buffer.from(`${login.username}:${login.password}`).toString("base64")}`;
+  return http.createServer((req, res) => {
+    if (req.headers.authorization !== expected) {
+      res.writeHead(401, { "WWW-Authenticate": 'Basic realm="git"' }).end();
+      return;
+    }
+    const url = new URL(req.url ?? "/", "http://git");
+    const git = spawn("git", ["http-backend"], {
+      env: {
+        ...process.env,
+        GIT_PROJECT_ROOT: root,
+        GIT_HTTP_EXPORT_ALL: "1",
+        REMOTE_USER: login.username,
+        REQUEST_METHOD: req.method,
+        PATH_INFO: url.pathname,
+        QUERY_STRING: url.search.slice(1),
+        CONTENT_TYPE: req.headers["content-type"] ?? "",
+        HTTP_CONTENT_ENCODING: req.headers["content-encoding"] ?? "",
+        GIT_PROTOCOL: String(req.headers["git-protocol"] ?? ""),
+      },
+    });
+    req.pipe(git.stdin);
+    const parts: Buffer[] = [];
+    git.stdout.on("data", (part: Buffer) => parts.push(part));
+    git.on("close", () => {
+      const answer = Buffer.concat(parts);
+      const split = answer.indexOf("\r\n\r\n");
+      const headers = Object.fromEntries(
+        answer
+          .subarray(0, split)
+          .toString("latin1")
+          .split("\r\n")
+          .map((line) => [
+            line.slice(0, line.indexOf(":")),
+            line.slice(line.indexOf(":") + 1).trim(),
+          ]),
+      );
+      const { Status: status = "200", ...rest } = headers;
+      res.writeHead(Number.parseInt(status, 10), rest).end(answer.subarray(split + 4));
+    });
+  });
+}
+
+describe.skipIf(SKIP !== undefined)("Portainer's stacks on a Docker Swarm", () => {
+  const NAME = `${RUN}-swarm`;
+  const STACK = "opscrew-shop";
+  const BRANCH = "refs/heads/opscrew-deploy";
+  const SECRET = "OPSCREW_SVC_DB_PASSWORD";
+  const login = { username: "opscrew", password: randomBytes(18).toString("hex") };
+  const webhookId = randomUUID();
+  const wait = { now: Date.now, sleep, intervalMs: 1_000, timeoutMs: 5 * MINUTES };
+  let work = "";
+  let server: http.Server;
+  let gateway = "";
+  let address = "";
+  let endpoint: PortainerEndpoint;
+  let environmentId = 0;
+  let admin: PortainerClient;
+
+  const inSwarm = (...args: string[]) =>
+    dockerOut(["exec", NAME, "docker", ...args], 10 * MINUTES).then((out) => out.trim());
+  const git = (args: string[], input = "") =>
+    execFileSync("git", args, {
+      cwd: join(work, "shop.git"),
+      encoding: "utf8",
+      input,
+      env: {
+        ...process.env,
+        GIT_AUTHOR_NAME: "OpsCrew Test",
+        GIT_AUTHOR_EMAIL: "test@example.invalid",
+        GIT_COMMITTER_NAME: "OpsCrew Test",
+        GIT_COMMITTER_EMAIL: "test@example.invalid",
+      },
+    }).trim();
+  /** Puts `compose` on the deploy branch, as a deploy does. */
+  function push(compose: string): void {
+    const blob = git(["hash-object", "-w", "--stdin"], compose);
+    const tree = git(["mktree"], `100644 blob ${blob}\tcompose.yaml\n`);
+    git(["update-ref", BRANCH, git(["commit-tree", tree, "-m", "deploy"])]);
+  }
+
+  /**
+   * Answers over TCP and UDP on one port, with the address the question came from. The ports are in
+   * the form `renderSwarmStack` gives `publicPorts`.
+   */
+  const ECHO = [
+    'const answer = (from) => "from " + from.replace("::ffff:", "");',
+    'require("net").createServer((s) => { s.on("error", () => {}); s.end(answer(s.remoteAddress)); }).listen(27015);',
+    'const udp = require("dgram").createSocket("udp4");',
+    'udp.on("message", (_, from) => udp.send(answer(from.address), from.port, from.address)).bind(27015);',
+    'process.on("SIGTERM", () => process.exit(0));',
+  ].join(" ");
+  const ports = (published: number, mode: "host" | "ingress") =>
+    ["tcp", "udp"].map((protocol) => ({ target: 27015, published, protocol, mode }));
+  const compose = (version: string) =>
+    // JSON is YAML too.
+    JSON.stringify({
+      version: "3.8",
+      services: {
+        app: {
+          image: pinnedRef("alpine"),
+          command: ["sleep", "3600"],
+          init: true,
+          environment: {
+            VERSION: version,
+            DATABASE_URL: `postgresql://app:\${${SECRET}}@db:5432/app`,
+            OTHER: "${OTHER}",
+          },
+          networks: ["edge"],
+          deploy: {
+            replicas: 2,
+            update_config: { parallelism: 1, delay: "2s", order: "start-first" },
+          },
+        },
+        ...Object.fromEntries(
+          (["host", "ingress"] as const).map((mode, n) => [
+            mode,
+            {
+              image: pinnedRef("nodeAlpine"),
+              command: ["node", "-e", ECHO],
+              ports: ports(27015 + n, mode),
+              networks: ["edge"],
+              deploy: { replicas: 1, update_config: { order: "stop-first" } },
+            },
+          ]),
+        ),
+      },
+      networks: { edge: { driver: "overlay", driver_opts: { encrypted: "true" } } },
+    });
+
+  beforeAll(async () => {
+    await docker(["network", "create", NAME]);
+    gateway = (
+      await dockerOut([
+        "network",
+        "inspect",
+        "--format",
+        "{{(index .IPAM.Config 0).Gateway}}",
+        NAME,
+      ])
+    ).trim();
+    await docker(
+      [
+        ...["run", "--detach", "--name", NAME, "--network", NAME, "--privileged"],
+        ...["--memory", "3g", "--env", "DOCKER_TLS_CERTDIR=", "--publish", "127.0.0.1::9443"],
+        pinnedRef("dockerDind"),
+      ],
+      10 * MINUTES,
+    );
+    await until("Docker in the container", 2 * MINUTES, () => inSwarm("info"));
+    address = (await dockerOut(["exec", NAME, "hostname", "-i"])).trim().split(/\s+/)[0] ?? "";
+    await inSwarm("swarm", "init", "--advertise-addr", address);
+    await inSwarm(
+      ...["run", "--detach", "--name", "portainer", "--publish", "9443:9443"],
+      ...["--volume", "/var/run/docker.sock:/var/run/docker.sock"],
+      pinnedRef("portainer"),
+    );
+    ({ endpoint, environmentId, admin } = await setUpPortainer(
+      await dockerOut(["port", NAME, "9443/tcp"]),
+      () => docker(["exec", NAME, "docker", "logs", "portainer"]),
+    ));
+
+    work = mkdtempSync(join(tmpdir(), "opscrew-portainer-git-"));
+    execFileSync("git", ["init", "-q", "--bare", join(work, "shop.git")]);
+    server = gitServer(work, login);
+    await new Promise<void>((resolve) => server.listen(0, gateway, resolve));
+  }, 15 * MINUTES);
+  afterAll(async () => {
+    server?.closeAllConnections();
+    server?.close();
+    if (work !== "") rmSync(work, { recursive: true, force: true });
+    await docker(["rm", "--force", "--volumes", NAME]).catch(() => undefined);
+    await docker(["network", "rm", NAME]).catch(() => undefined);
+  }, 5 * MINUTES);
+
+  const serverPort = () => (server.address() as { port: number }).port;
+  const settings = (password: string) => ({
+    repositoryUrl: `http://${gateway}:${serverPort()}/shop.git`,
+    referenceName: BRANCH,
+    composeFile: "compose.yaml",
+    authentication: login,
+    webhookId,
+    env: [
+      { name: SECRET, value: password },
+      { name: "OTHER", value: "kept" },
+    ],
+  });
+  /** The variables of the app's service, and of each of its running copies. */
+  async function variables(): Promise<{ service: string[]; copies: string[][] }> {
+    const list = async (...args: string[]) => JSON.parse(await inSwarm(...args)) as string[];
+    const format = "{{json .Spec.TaskTemplate.ContainerSpec.Env}}";
+    const ids = (
+      await inSwarm("ps", "--quiet", "--filter", `label=com.docker.swarm.service.name=${STACK}_app`)
+    ).split("\n");
+    return {
+      service: await list("service", "inspect", "--format", format, `${STACK}_app`),
+      copies: await Promise.all(
+        ids
+          .filter((id) => id !== "")
+          .map((id) => list("inspect", "--format", "{{json .Config.Env}}", id)),
+      ),
+    };
+  }
+  const has = (env: string[], version: string, password: string) =>
+    env.includes(`VERSION=${version}`) &&
+    env.includes(`DATABASE_URL=postgresql://app:${password}@db:5432/app`) &&
+    env.includes("OTHER=kept");
+  /** Waits until both copies run on `version` and `password`, and no other copy does. */
+  const running = (version: string, password: string) =>
+    until(`two copies of ${version}`, 4 * MINUTES, async () => {
+      const { service, copies } = await variables();
+      return (
+        (has(service, version, password) &&
+          copies.length === 2 &&
+          copies.every((env) => has(env, version, password))) ||
+        undefined
+      );
+    });
+  /** Asks Portainer to deploy the branch, as the deploy workflow does; the status it answers. */
+  const callWebhook = async () =>
+    (
+      await pinnedRequest(endpoint)({
+        method: "POST",
+        path: `/api/stacks/webhooks/${webhookId}`,
+        headers: {},
+        timeoutMs: MINUTES,
+      })
+    ).status;
+  const deploy = () =>
+    until("Portainer's webhook", 3 * MINUTES, async () =>
+      (await callWebhook()) === 204 ? true : undefined,
+    );
+
+  let stackId = 0;
+  it(
+    "gives every copy a rotation's new password from the same version, and the webhook goes on",
+    async () => {
+      const [first, second] = [randomBytes(16).toString("hex"), randomBytes(16).toString("hex")];
+      push(compose("v1"));
+      const swarmId = (await admin.swarmInfo(environmentId)).id;
+      const created = await admin.createSwarmGitStack(environmentId, swarmId, {
+        name: STACK,
+        ...settings(first),
+      });
+      stackId = created.id;
+      await waitForDeploy(
+        { client: admin, wait, again: "the test" },
+        created,
+        { kind: "new" },
+        STACK,
+      );
+      await running("v1", first);
+      expect((await admin.listStacks(environmentId)).map(({ name }) => name)).toContain(STACK);
+      push(compose("v2"));
+      await deploy();
+      await running("v2", first);
+      const before = await admin.getStack(stackId);
+
+      // The rotation, as `applyStackPlan` sends it: the settings with the new Env, then a redeploy.
+      const baseline = await deployBaseline(admin, stackId);
+      await admin.updateGitStack(stackId, environmentId, { ...settings(second), prune: true });
+      await sleep(10_000);
+      // Saving alone deploys nothing.
+      expect(has((await variables()).service, "v2", first)).toBe(true);
+      const { referenceName, authentication, env } = settings(second);
+      const started = await admin.redeployGitStack(stackId, environmentId, {
+        referenceName,
+        authentication,
+        env,
+        prune: true,
+      });
+      await waitForDeploy({ client: admin, wait, again: "the test" }, started, baseline, STACK);
+      await running("v2", second);
+      const states = await admin.swarmStackState(environmentId, STACK, { first, second });
+      expect(states.find(({ name }) => name === `${STACK}_app`)).toMatchObject({
+        replicas: 2,
+        holds: ["second"],
+      });
+
+      // Portainer still follows the branch, and a later deploy keeps the new password.
+      const after = await admin.getStack(stackId);
+      expect(after?.autoUpdate).toEqual(before?.autoUpdate);
+      expect(after?.autoUpdate).toMatchObject({ webhook: true });
+      expect(after?.gitConfig).toEqual(before?.gitConfig);
+      expect(after?.gitConfig).toMatchObject({ referenceName: BRANCH, authenticated: true });
+      expect(after?.envKeys).toEqual(before?.envKeys);
+      push(compose("v3"));
+      await deploy();
+      await running("v3", second);
+    },
+    20 * MINUTES,
+  );
+
+  it(
+    "opens one port for TCP and UDP at once, on the node itself or through the Swarm",
+    async () => {
+      const services = await admin.listSwarmServices(environmentId);
+      const from: Record<string, string> = {};
+      for (const [mode, port] of [
+        ["host", 27015],
+        ["ingress", 27016],
+      ] as const) {
+        const name = `${STACK}_${mode}`;
+        const spec = JSON.parse(
+          await inSwarm(
+            "service",
+            "inspect",
+            "--format",
+            "{{json .Spec.EndpointSpec.Ports}}",
+            name,
+          ),
+        ) as { Protocol: string; PublishedPort: number; PublishMode: string }[];
+        expect(spec.map((p) => `${p.PublishedPort}/${p.Protocol} ${p.PublishMode}`).sort()).toEqual(
+          [`${port}/tcp ${mode}`, `${port}/udp ${mode}`],
+        );
+        expect(services.find((service) => service.name === name)?.publishedPortSpecs).toEqual(
+          expect.arrayContaining([
+            { port, protocol: "tcp" },
+            { port, protocol: "udp" },
+          ]),
+        );
+        for (const protocol of ["tcp", "udp"] as const) {
+          from[`${mode}/${protocol}`] = await until(`${mode} ${protocol}`, 2 * MINUTES, () =>
+            ask(protocol, address, port),
+          );
+        }
+      }
+      console.log("Who a service sees behind each kind of port:", JSON.stringify(from), gateway);
+      // Published on the node, a service sees who asks; through the Swarm, the Swarm's own address.
+      expect(from["host/tcp"]).toBe(`from ${gateway}`);
+      expect(from["host/udp"]).toBe(`from ${gateway}`);
+      expect(from["ingress/tcp"]).not.toBe(`from ${gateway}`);
+      expect(from["ingress/udp"]).not.toBe(`from ${gateway}`);
+    },
+    10 * MINUTES,
+  );
+
+  it("reads that the stack's network is encrypted", { timeout: 2 * MINUTES }, async () => {
+    expect(await admin.networkInspect(environmentId, `${STACK}_edge`)).toMatchObject({
+      encrypted: true,
+    });
+    expect((await admin.networkInspect(environmentId, "ingress"))?.encrypted).toBeUndefined();
+  });
 });

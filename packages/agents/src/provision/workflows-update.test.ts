@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { FakeZone } from "@opscrew/connector-cloudflare/testing";
 import { findExecutable, NodeCommandRunner, OpsCrewError } from "@opscrew/core";
 import { fakeFetch, fakeSecret } from "@opscrew/core/testing";
+import { TEMPLATE_REVISIONS } from "@opscrew/iac-templates";
 import {
   AwsTargetSchema,
   type DeployPlan,
@@ -98,8 +99,10 @@ async function serverProject(plan: DeployPlan = testPlan()) {
   };
   const github = new FakeGitHub();
   const zone = new FakeZone();
-  const provisionDeps = async () => {
-    const handler = new ScriptedApprovalHandler(() => true);
+  const provisionDeps = async (
+    answer: ConstructorParameters<typeof ScriptedApprovalHandler>[0] = () => true,
+  ) => {
+    const handler = new ScriptedApprovalHandler(answer);
     const deps = await createTestPhaseDeps({
       root: project.root,
       env,
@@ -335,6 +338,63 @@ describe.skipIf(!findExecutable("git"))("updateWorkflows on a server with GitHub
     expect(await readFile(file, "utf8")).toBe(edited);
     // Provision's own pull request alone.
     expect(project.github.pulls).toHaveLength(1);
+  });
+
+  it("stops provision before it applies anything when an edited workflow has another version's scripts (#749)", async () => {
+    const project = await serverProject();
+    const first = await project.provisionDeps();
+    await runProvision(first.deps, { services: first.services });
+    await merge(project, "opscrew/deploy-setup");
+    const plan = await readArtifact("plan", first.deps.paths.files.plan);
+    const path = workflowPath(plan);
+    const file = join(project.root, path);
+    // The user's workflow from OpsCrew 0.2.14, beside the scripts of this version.
+    const [, ...body] = (await readFile(file, "utf8")).split("\n");
+    const mixed = [
+      `# opscrew: generator=0.2.14 template=gha-deploy@2 digest=sha256:${"0".repeat(64)}`,
+      ...body,
+    ].join("\n");
+    await writeFile(file, mixed);
+
+    const again = await project.provisionDeps((request) => request.confirmPhrase === undefined);
+    const engine = new FakeEngine();
+    const error = (await runProvision(again.deps, {
+      services: { ...again.services, engine: async () => engine },
+    }).catch((e: unknown) => e)) as OpsCrewError;
+    expect(error.code).toBe("PHASE_PRECONDITION");
+    expect(error.message).toContain(
+      `Nothing was changed. This run can't work with your copy of ${path}`,
+    );
+    expect(error.message).toContain("runs scripts of another OpsCrew version than its own");
+    expect(error.hint).toContain(`\`opscrew provision\``);
+    expect(error.hint).toContain(`--confirm ${path}`);
+    expect(again.handler.requests.map((r) => r.confirmPhrase)).toEqual([path]);
+    expect(engine.calls).not.toContain("apply");
+    expect(await readFile(file, "utf8")).toBe(mixed);
+
+    // Agreed, it asks again with the exact change, and the workflow is this version's.
+    const agreed = await project.provisionDeps();
+    await runProvision(agreed.deps, { services: agreed.services });
+    const asked = agreed.handler.requests.filter((r) => r.confirmPhrase === path);
+    expect(asked.map((r) => r.artifacts?.length)).toEqual([undefined, 1]);
+    expect(await readFile(file, "utf8")).toContain(
+      `template=gha-deploy@${TEMPLATE_REVISIONS["gha-deploy"]}`,
+    );
+  });
+
+  it("lets provision go on with an edited workflow that does all the plan needs (#749)", async () => {
+    const project = await serverProject();
+    const first = await project.provisionDeps();
+    await runProvision(first.deps, { services: first.services });
+    await merge(project, "opscrew/deploy-setup");
+    const plan = await readArtifact("plan", first.deps.paths.files.plan);
+    const file = join(project.root, workflowPath(plan));
+    const edited = `${await readFile(file, "utf8")}# my own line\n`;
+    await writeFile(file, edited);
+    const again = await project.provisionDeps((request) => request.confirmPhrase === undefined);
+    await runProvision(again.deps, { services: again.services });
+    expect(await readFile(file, "utf8")).toBe(edited);
+    expect(again.handler.requests.map((r) => r.kind)).toContain("iac-apply");
   });
 
   it("stops on another branch naming itself, and without the deploy key in its own words", async () => {

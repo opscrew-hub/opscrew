@@ -117,17 +117,23 @@ it.skipIf(
             approved,
             { ...config, digest: sha256Hex("changed") },
             "retire",
+            IMAGES.postgres.ref,
           ),
         ).status,
       ).not.toBe(0);
-      const renameCrash = privateConfigFence(original, approved, config, "retire").replace(
-        "elif state != (False, True):",
-        "    os._exit(27)\nelif state != (False, True):",
-      );
+      const renameCrash = privateConfigFence(
+        original,
+        approved,
+        config,
+        "retire",
+        IMAGES.postgres.ref,
+      ).replace("elif state != (False, True):", "    os._exit(27)\nelif state != (False, True):");
       const interrupted = shell(renameCrash);
       expect(interrupted.status, interrupted.stderr).toBe(27);
       for (let i = 0; i < 2; i++) {
-        const sealed = shell(privateConfigFence(original, approved, config, "retire"));
+        const sealed = shell(
+          privateConfigFence(original, approved, config, "retire", IMAGES.postgres.ref),
+        );
         expect(sealed.status, sealed.stderr).toBe(0);
       }
       docker(["start", id]);
@@ -138,11 +144,20 @@ it.skipIf(
         /could not access the server configuration file.*No such file/i,
       );
       expect(
-        shell(privateConfigFence(original, sha256Hex("different window"), config, "restore"))
-          .status,
+        shell(
+          privateConfigFence(
+            original,
+            sha256Hex("different window"),
+            config,
+            "restore",
+            IMAGES.postgres.ref,
+          ),
+        ).status,
       ).not.toBe(0);
       for (let i = 0; i < 2; i++) {
-        const back = shell(privateConfigFence(original, approved, config, "restore"));
+        const back = shell(
+          privateConfigFence(original, approved, config, "restore", IMAGES.postgres.ref),
+        );
         expect(back.status, back.stderr).toBe(0);
       }
       docker(["start", id]);

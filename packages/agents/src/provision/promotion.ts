@@ -25,6 +25,7 @@ import {
   DEPLOY_PAUSED_VARIABLE,
   DEPLOY_SECRETS,
   isBuildValue,
+  pipelineSets,
   previousValueVariables,
   providerBucket,
   RELEASE_DB_ENV,
@@ -80,6 +81,7 @@ import { linksServer, STORAGE_SERVER_NAMES } from "../storage-server/values";
 import { readAppValues, recordAppEnvText } from "../values/record";
 import { type GitHubSetup, setupGitHub } from "./credentials";
 import { cloudflareMoveNext } from "./guard";
+import { droppedRuntime } from "./offered-runtime";
 import {
   chooseDeployBranch,
   commitAndPropose,
@@ -186,7 +188,8 @@ function beforePromotion(plan: DeployPlan, since: string): { before: DeployPlan;
 
 /**
  * The files the promotion changes, as they are with it: those of the deploy that say where a
- * service runs, rendered from this computer's records alone, that differ from the ones before it.
+ * service runs, rendered from this computer's records alone, that differ from the ones before it,
+ * with every file of a pipeline's set when one of them does ({@link pipelineSets}).
  * The infrastructure's files stay: they go with the plan that applies them, at the provision after
  * the move. The proxy's stay too: a promotion changes nothing in them, and only Cloudflare says
  * which addresses they trust.
@@ -211,7 +214,14 @@ async function promotedFiles(run: Run): Promise<RenderedFile[]> {
     ...renderWorkflowFiles(one, context),
   ];
   const old = new Map(render(before).map((file) => [file.path, file.content]));
-  return render(plan).filter((file) => old.get(file.path) !== file.content);
+  const files = render(plan);
+  const differs = ({ path, content }: RenderedFile) => old.get(path) !== content;
+  const together = new Set(
+    pipelineSets(files)
+      .filter((set) => set.files.some(differs))
+      .flatMap((set) => set.files.map(({ path }) => path)),
+  );
+  return files.filter((file) => differs(file) || together.has(file.path));
 }
 
 /** The pull request of the promotion's files. */
@@ -292,6 +302,8 @@ async function serverAppEnv(
     remote,
     plan,
     "OpsCrew stopped before updating the Git host's deploy secrets so decrypted values are not stored there.",
+    // The promotion holds the deploys itself.
+    "the promotion is published",
   );
   return { text: result.stdout, encryptedNames };
 }
@@ -386,8 +398,11 @@ async function changedSecrets(run: Run): Promise<SecretChange> {
     if (unknown.length > 0) throw unknownSettings(run, unknown);
     const record = (await readAppValues(deps))?.app ?? {};
     const { mine, filled } = ownValues(plan);
+    // A value that left the encrypted file since the last deploy is the user's own again. The
+    // promotion holds the deploys, so none can run first.
+    const stillEncrypted = encrypted?.names;
     for (const name of mine) {
-      if (encryptedNames?.has(name)) continue;
+      if (stillEncrypted?.has(name)) continue;
       const value = record[name];
       if (value === undefined || changes.has(name) || values.get(name) === value) continue;
       (values.has(name) ? recorded : added).push(name);
@@ -401,7 +416,7 @@ async function changedSecrets(run: Run): Promise<SecretChange> {
         values.has(name) ||
         isBuildValue(variable) ||
         name === "PORT" ||
-        encryptedNames?.has(name)
+        stillEncrypted?.has(name)
       ) {
         continue;
       }
@@ -714,6 +729,15 @@ export async function publishPromotionDuringMove(
   if (options.planOnly === true) {
     await show(run, { files, published, change });
     return { applied: false, outputs: {}, promotion: { ...secretsHash, resumed: false } };
+  }
+  const dropped = files.some(({ path }) => path === plan.cicd.workflowPath)
+    ? droppedRuntime(plan)
+    : undefined;
+  if (dropped !== undefined && !published) {
+    // Not a stop: the app has to follow its new primary, and the plan can't change during the move.
+    deps.reporter.warn(
+      `The Buildpacks builder of this OpsCrew version doesn't offer ${dropped.name} ${dropped.version}, so the deploys after this promotion can't build ${plan.app.name} until it is on ${dropped.name} ${dropped.next} or built with Railpack. \`${rerun}\` says how once the move is finished.`,
+    );
   }
   const result = published ? undefined : await publish(run, files);
   const done = (resumed: boolean): ProvisionResult => ({

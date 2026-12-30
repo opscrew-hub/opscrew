@@ -80,6 +80,21 @@ export function isPoolRefusal(error: unknown): error is PoolRequestError {
   return error instanceof PoolRequestError && error.refused;
 }
 
+/**
+ * A create that made a server which can't stay: it was deleted again, or `message` says why not. The
+ * server is billed all the same, so where each started hour is billed whole, the next create waits for
+ * the end of that hour.
+ */
+export class UnusableServerError extends OpsCrewError {
+  /** When the provider made the server (ISO 8601), by its own clock. */
+  readonly madeAt: string;
+
+  constructor(message: string, options: { hint: string; madeAt: string; cause?: unknown }) {
+    super("PROVIDER_ERROR", message, options);
+    this.madeAt = options.madeAt;
+  }
+}
+
 /** What a provider says when it refuses a request. */
 export interface PoolRefusalWords {
   /** Its own code, such as `permissions_denied`. */
