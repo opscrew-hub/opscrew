@@ -167,6 +167,11 @@ export type K8sAuth =
       readonly token: string;
     }
   | {
+      /** A login that makes its token again while a command waits (`cloudClusterLogin`). */
+      readonly kind: "login";
+      readonly token: () => string;
+    }
+  | {
       readonly kind: "mtls";
       readonly clientCertPem: string;
       readonly clientKeyPem: string;

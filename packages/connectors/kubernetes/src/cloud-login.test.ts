@@ -1,6 +1,6 @@
 import { fakeSecret } from "@opscrew/core/testing";
 import { describe, expect, it } from "vitest";
-import { cloudClusterToken, type K8sCloudLogin, signedCallerIdentity } from "./cloud-login";
+import { cloudClusterLogin, type K8sCloudLogin, signedCallerIdentity } from "./cloud-login";
 
 const OIDC = fakeSecret("generic-password", "gitlab oidc token");
 const NOW = new Date("2026-12-30T12:00:00.000Z");
@@ -16,6 +16,16 @@ const ENV = {
   OPSCREW_AZURE_TENANT_ID: "66666666-7777-8888-9999-aaaaaaaaaaaa",
 };
 
+const VARIABLES = {
+  awsRoleArn: "OPSCREW_AWS_DEPLOY_ROLE_ARN",
+  awsRegion: "OPSCREW_AWS_REGION",
+  eksClusterName: "OPSCREW_EKS_CLUSTER_NAME",
+  gcpWifProvider: "OPSCREW_GCP_WIF_PROVIDER",
+  gcpDeploySa: "OPSCREW_GCP_DEPLOY_SA",
+  azureClientId: "OPSCREW_AZURE_CLIENT_ID",
+  azureTenantId: "OPSCREW_AZURE_TENANT_ID",
+};
+
 interface Call {
   url: string;
   headers: Record<string, string>;
@@ -29,11 +39,13 @@ function login(
 ) {
   const calls: Call[] = [];
   const registered: string[] = [];
-  const token = cloudClusterToken({
+  const clock = { now: NOW };
+  const source = cloudClusterLogin({
     login: kind,
     oidcToken: OIDC,
     env,
-    now: () => NOW,
+    variables: VARIABLES,
+    now: () => clock.now,
     registerSecret: (value) => registered.push(value),
     fetch: async (url, init) => {
       const answer = answers[calls.length];
@@ -45,10 +57,10 @@ function login(
       return Response.json(answer?.body ?? {}, { status: answer?.status ?? 200 });
     },
   });
-  return { token, calls, registered };
+  return { source, token: source.then((next) => next()), calls, registered, clock };
 }
 
-describe("cloudClusterToken", () => {
+describe("cloudClusterLogin", () => {
   it("assumes the deploy role on EKS and signs the cluster's token for a minute", async () => {
     const Credentials = {
       AccessKeyId: "ACCESS",
@@ -69,6 +81,8 @@ describe("cloudClusterToken", () => {
     expect(sent.get("Action")).toBe("AssumeRoleWithWebIdentity");
     expect(sent.get("RoleArn")).toBe(ENV.OPSCREW_AWS_DEPLOY_ROLE_ARN);
     expect(sent.get("WebIdentityToken")).toBe(OIDC);
+    // The longest every role allows.
+    expect(sent.get("DurationSeconds")).toBe("3600");
 
     expect(value).toMatch(/^k8s-aws-v1\.[A-Za-z0-9_-]+$/);
     const url = new URL(
@@ -83,6 +97,39 @@ describe("cloudClusterToken", () => {
       Credentials.SessionToken,
       value,
     ]);
+  });
+
+  it("signs EKS's token again during a long wait, with the session it has", async () => {
+    const session = {
+      AccessKeyId: "ACCESS",
+      SecretAccessKey: fakeSecret("generic-password", "sts secret"),
+      SessionToken: fakeSecret("generic-password", "sts session"),
+    };
+    const { source, calls, registered, clock } = login("eks", [
+      {
+        body: {
+          AssumeRoleWithWebIdentityResponse: {
+            AssumeRoleWithWebIdentityResult: { Credentials: session },
+          },
+        },
+      },
+    ]);
+    const next = await source;
+    const first = next();
+    const minutes = (n: number) => new Date(NOW.getTime() + n * 60_000);
+    clock.now = minutes(9);
+    expect(next()).toBe(first);
+    // EKS takes a token for 15 minutes after it was signed.
+    clock.now = minutes(10);
+    const second = next();
+    expect(second).not.toBe(first);
+    const signedAt = (token: string) =>
+      new URL(
+        Buffer.from(token.slice("k8s-aws-v1.".length), "base64url").toString("utf8"),
+      ).searchParams.get("X-Amz-Date");
+    expect([first, second].map(signedAt)).toEqual(["20261230T120000Z", "20261230T121000Z"]);
+    expect(registered).toContain(second);
+    expect(calls).toHaveLength(1);
   });
 
   it("signs GetCallerIdentity as AWS Signature Version 4 says", () => {
@@ -115,6 +162,7 @@ describe("cloudClusterToken", () => {
       `https://iamcredentials.googleapis.com/v1/projects/-/serviceAccounts/${ENV.OPSCREW_GCP_DEPLOY_SA}:generateAccessToken`,
     );
     expect(calls[1]?.headers.authorization).toBe(`Bearer ${federated}`);
+    expect(JSON.parse(calls[1]?.body ?? "")).toMatchObject({ lifetime: "3600s" });
     expect(registered).toEqual([OIDC, federated, access]);
   });
 

@@ -314,6 +314,11 @@ export function createK8sTransport(
     if (config.auth.kind === "bearer") {
       return { bearerToken: config.auth.token };
     }
+    if (config.auth.kind === "login") {
+      const token = config.auth.token();
+      redactor.addLiteral(token, "k8s-token");
+      return { bearerToken: token };
+    }
     if (config.auth.kind === "mtls") {
       return {
         clientCertPem: config.auth.clientCertPem,

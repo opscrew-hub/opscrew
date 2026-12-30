@@ -5,7 +5,9 @@ import {
   applyCiImageUpdate,
   assertNamespaceRbac,
   assertNoGitOps,
-  cloudClusterToken,
+  assertOwnResources,
+  type ClusterTokenSource,
+  cloudClusterLogin,
   createK8sClient,
   createK8sTransport,
   K8S_CLOUD_LOGINS,
@@ -19,11 +21,14 @@ import {
   runReleaseJob,
   startWaitingCronJobs,
 } from "@opscrew/connector-kubernetes";
-import { OpsCrewError, systemClock, writeFileAtomic } from "@opscrew/core";
+import type { FetchLike } from "@opscrew/contracts";
+import { fetchGitHubOidcToken, OpsCrewError, systemClock, writeFileAtomic } from "@opscrew/core";
 import {
   assertPinnedImageDigest,
   isPlaceholderImageDigest,
+  K8S_OIDC_AUDIENCE,
   K8S_OIDC_TOKEN,
+  K8S_OIDC_VARS,
 } from "@opscrew/iac-templates";
 import { type Command, Option } from "commander";
 import { parse as parseYaml } from "yaml";
@@ -140,45 +145,76 @@ async function loadReleaseJobManifest(
   return job;
 }
 
-/** The job's environment with the cluster's token in it, traded for the job's OIDC token. */
-async function loggedIn(
-  ctx: CliContext,
-  login: K8sCloudLogin | undefined,
-): Promise<Readonly<Record<string, string | undefined>>> {
-  if (login === undefined) return ctx.env;
-  const services = servicesOf(ctx);
-  const oidcToken = ctx.env[K8S_OIDC_TOKEN]?.trim();
-  if (!oidcToken) {
-    throw new OpsCrewError(
-      "CREDENTIALS_MISSING",
-      `${K8S_OIDC_TOKEN} is not set, so OpsCrew can't log in to the cluster.`,
-      { hint: "The generated pipeline asks GitLab for it with id_tokens; run it from there." },
-    );
+/**
+ * The CI job's OIDC token: the one GitLab put in the job, else one GitHub Actions gives for the
+ * audience the generated workflow names.
+ */
+async function jobOidcToken(ctx: CliContext, fetch: FetchLike): Promise<string> {
+  const given = ctx.env[K8S_OIDC_TOKEN]?.trim();
+  if (given) return given;
+  const audience = ctx.env[K8S_OIDC_AUDIENCE]?.trim();
+  if (audience) {
+    const { token } = await fetchGitHubOidcToken({
+      env: ctx.env,
+      audience,
+      fetch,
+      onSecret: (value, name) => ctx.redactor.addLiteral(value, name ?? K8S_OIDC_TOKEN),
+    });
+    return token;
   }
-  const token = await cloudClusterToken({
+  throw new OpsCrewError(
+    "CREDENTIALS_MISSING",
+    `Neither ${K8S_OIDC_TOKEN} nor ${K8S_OIDC_AUDIENCE} is set, so OpsCrew can't log in to the cluster.`,
+    { hint: "The generated pipeline sets one of them; run this from there." },
+  );
+}
+
+/** The login to a managed cluster, traded for the job's OIDC token: a token for each request. */
+async function cloudLogin(ctx: CliContext, login: K8sCloudLogin): Promise<ClusterTokenSource> {
+  const services = servicesOf(ctx);
+  const fetch = services.fetch ?? ((url, init) => globalThis.fetch(url, init));
+  return cloudClusterLogin({
     login,
-    oidcToken,
+    oidcToken: await jobOidcToken(ctx, fetch),
     env: ctx.env,
-    fetch: services.fetch ?? ((url, init) => globalThis.fetch(url, init)),
+    variables: K8S_OIDC_VARS,
+    fetch,
     now: () => (services.clock ?? systemClock).now(),
     registerSecret: (value, name) => ctx.redactor.addLiteral(value, name),
   });
-  return { ...ctx.env, [K8S_ENV_TOKEN]: token };
 }
 
 async function resolveCiK8sClient(ctx: CliContext, login?: K8sCloudLogin): Promise<K8sClient> {
   const k8sServices = servicesOf(ctx).provision?.kubernetes;
   if (k8sServices?.client !== undefined) return k8sServices.client;
-  const config = await loadK8sConnectionConfig({
-    env: await loggedIn(ctx, login),
+  const token = login === undefined ? undefined : await cloudLogin(ctx, login);
+  const loaded = await loadK8sConnectionConfig({
+    env: token === undefined ? ctx.env : { ...ctx.env, [K8S_ENV_TOKEN]: token() },
     ...(k8sServices?.config ?? {}),
   });
-  if (config.auth.kind === "bearer") {
-    ctx.redactor.addLiteral(config.auth.token, "OPSCREW_K8S_TOKEN");
+  if (loaded.auth.kind === "bearer") {
+    ctx.redactor.addLiteral(loaded.auth.token, "OPSCREW_K8S_TOKEN");
   }
+  // A release command may run longer than one token of EKS's lasts.
+  const config =
+    token === undefined ? loaded : { ...loaded, auth: { kind: "login" as const, token } };
   const transport = k8sServices?.transport ?? createK8sTransport(config);
   return createK8sClient(transport, { redactor: ctx.redactor });
 }
+
+interface CheckFlags {
+  namespace: string;
+  app: string;
+  env: string;
+  out?: string;
+  login?: K8sCloudLogin;
+}
+
+const loginOption = () =>
+  new Option(
+    "--login <cloud>",
+    "Log in to the managed cluster with the CI job's own OIDC token",
+  ).choices([...K8S_CLOUD_LOGINS]);
 
 /**
  * `opscrew k8s check`: what the scheduled check's job reads of an app in the user's cluster, only
@@ -194,8 +230,9 @@ function registerCheck(k8s: Command, ctx: CliContext): void {
     .requiredOption("--app <name>", "Application name")
     .requiredOption("--env <environment>", "Environment name")
     .option("--out <file>", "Write what was found to this file, as JSON")
-    .action(async (flags: { namespace: string; app: string; env: string; out?: string }) => {
-      const client = await resolveCiK8sClient(ctx);
+    .addOption(loginOption())
+    .action(async (flags: CheckFlags) => {
+      const client = await resolveCiK8sClient(ctx, flags.login);
       const health = await readKubernetesHealth(
         client,
         { namespace: flags.namespace, app: flags.app, environment: flags.env },
@@ -216,7 +253,8 @@ function registerCheck(k8s: Command, ctx: CliContext): void {
 /**
  * `opscrew k8s ci-deploy` (ADR 0046, FR-11110, B2):
  * Runs inside GitHub Actions / GitLab CI with namespace-scoped credentials (OIDC or SA token):
- * 1. Re-verifies single-namespace RBAC and absence of Argo CD / Flux markers.
+ * 1. Re-verifies single-namespace RBAC, absence of Argo CD / Flux markers and that OpsCrew made
+ *    the workloads for this app and environment.
  * 2. Reads the currently deployed image digest for `previous_image=...` output.
  * 3. In `deploy` mode with `--release-job`, runs the release `Job` to completion BEFORE touching
  *    any Deployment or CronJob (skipped in `rollback` mode).
@@ -258,12 +296,7 @@ export function register(program: Command, ctx: CliContext): void {
       "--release-job <path>",
       "Path to rendered release-job.yaml (executed in deploy mode only; skipped on rollback)",
     )
-    .addOption(
-      new Option(
-        "--login <cloud>",
-        "Trade the CI job's OIDC token (OPSCREW_OIDC_TOKEN) for the cluster's token",
-      ).choices([...K8S_CLOUD_LOGINS]),
-    )
+    .addOption(loginOption())
     .action(async (flags: CiDeployFlags) => {
       const image = assertPinnedImageDigest(flags.image.trim());
       if (flags.fieldManager !== OPSCREW_CI_FIELD_MANAGER) {
@@ -283,9 +316,13 @@ export function register(program: Command, ctx: CliContext): void {
       const client = await resolveCiK8sClient(ctx, flags.login);
       const wait = servicesOf(ctx).provision?.kubernetes?.wait;
 
-      // 1. Re-verify single-namespace RBAC and GitOps absence before any mutation.
+      const owner = { app: flags.app, environment: flags.env };
+
+      // 1. Re-verify single-namespace RBAC, GitOps absence and whose workloads these are before any
+      //    mutation, the release command's too.
       await assertNamespaceRbac(client, flags.namespace);
       await assertNoGitOps(client, flags.namespace);
+      await assertOwnResources(client, flags.namespace, owner, workloads);
 
       // 2. Capture the previously deployed image digest from the primary Deployment.
       const primary = workloads.find((w) => w.kind === "Deployment") ?? workloads[0];
@@ -325,6 +362,7 @@ export function register(program: Command, ctx: CliContext): void {
       for (const workload of workloads) {
         await applyCiImageUpdate(client, {
           namespace: flags.namespace,
+          owner,
           target: {
             apiVersion: workload.apiVersion,
             kind: workload.kind,
@@ -343,8 +381,7 @@ export function register(program: Command, ctx: CliContext): void {
       // 5. After the app's first image, start the cron jobs that call the app.
       const started = await startWaitingCronJobs(client, {
         namespace: flags.namespace,
-        app: flags.app,
-        environment: flags.env,
+        ...owner,
       });
       for (const name of started) ctx.stdout(`Started the schedule of CronJob/${name}.\n`);
 

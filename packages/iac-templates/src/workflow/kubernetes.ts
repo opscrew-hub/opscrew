@@ -4,10 +4,8 @@
  * "kubernetes"`, ADR 0046, Feature 111, FR-11110).
  *
  * - GitHub Actions (`renderKubernetesWorkflow`) and GitLab CI (`renderKubernetesGitLabPipeline`).
- * - OIDC authentication for EKS (`aws-actions/configure-aws-credentials` + `aws eks get-token`),
- *   GKE (`google-github-actions/auth` + `gke-gcloud-auth-plugin`), and AKS (`azure/login` +
- *   `az account get-access-token`) in GitHub Actions. In GitLab CI, OpsCrew's own adapter trades the
- *   job's `id_tokens` token for the cluster's (`--login`), so the job needs no cloud CLI.
+ * - OIDC authentication for EKS, GKE and AKS: OpsCrew's own adapter trades the job's OIDC token for
+ *   the cluster's (`--login`), on both hosts, so no job needs a cloud's CLI or action.
  * - Namespace-scoped ServiceAccount token authentication (`OPSCREW_K8S_TOKEN`,
  *   `OPSCREW_K8S_SERVER`, `OPSCREW_K8S_CA_DATA`) for DOKS, k3s, and other clusters.
  * - ZERO `kubectl` dependency and ZERO cluster-admin kubeconfig references.
@@ -33,13 +31,17 @@ import type { RenderContext, RenderedFile } from "../types";
 import { buildReads } from "./build";
 import { deployJobName } from "./deploy-job";
 import { imageScanLines, SCAN_FROM_DOCKER } from "./image-scan";
+import { deployJobMinutes } from "./job-limit";
 import { afterDeployJobs, deployJob, jobsBeforeDeploy } from "./jobs";
 import {
-  githubAuthSteps,
   githubClusterEnv,
   isOidcClusterKind,
   K8S_DEPLOY_SECRETS,
+  K8S_OIDC_TOKEN,
   K8S_OIDC_VARS,
+  loginFlag,
+  OIDC_LOGIN,
+  oidcAudience,
   opscrewCliPackageSpec,
 } from "./kubernetes-login";
 import { inFolder, pushPaths } from "./paths";
@@ -63,9 +65,6 @@ export * from "./kubernetes-login";
 
 /** Dedicated SSA field manager used exclusively by CI workflows for `containers[].image`. */
 export const K8S_CI_FIELD_MANAGER = "opscrew-ci";
-
-/** The variable a GitLab job's OIDC token is in, which `k8s ci-deploy --login` trades. */
-export const K8S_OIDC_TOKEN = "OPSCREW_OIDC_TOKEN";
 
 /** Minimal `containers[].image`-only SSA patch for a Kubernetes Deployment or CronJob. */
 export type K8sCiImagePatch =
@@ -100,17 +99,6 @@ export type K8sCiImagePatch =
         };
       };
     };
-
-/** What each cloud's OIDC login needs besides the cluster's address and certificate. */
-const OIDC_LOGIN: Readonly<Record<"eks" | "gke" | "aks", readonly string[]>> = {
-  eks: [K8S_OIDC_VARS.awsRoleArn, K8S_OIDC_VARS.awsRegion, K8S_OIDC_VARS.eksClusterName],
-  gke: [K8S_OIDC_VARS.gcpWifProvider, K8S_OIDC_VARS.gcpDeploySa],
-  aks: [
-    K8S_OIDC_VARS.azureClientId,
-    K8S_OIDC_VARS.azureTenantId,
-    K8S_OIDC_VARS.azureSubscriptionId,
-  ],
-};
 
 /**
  * The secrets the workflow of a Kubernetes target logs in to the cluster with: its address and
@@ -291,6 +279,7 @@ export function renderKubernetesWorkflow(
     `--field-manager ${K8S_CI_FIELD_MANAGER}`,
     "--force-image-only",
     `--workloads ${shellQuote(workloads)}`,
+    ...(oidc ? [loginFlag(target.clusterKind).trim()] : []),
   ];
 
   const deployScript = [
@@ -321,7 +310,6 @@ export function renderKubernetesWorkflow(
     `  uses: ${ACTIONS.setupNode}`,
     "  with:",
     '    node-version: "22"',
-    ...githubAuthSteps(plan, target.clusterKind),
     "- id: deploy",
     `  name: Update Kubernetes workloads in namespace ${target.namespace}`,
     "  env:",
@@ -453,7 +441,6 @@ function gitlabRegistrySetup(plan: DeployPlan): string[] {
 function gitlabAuthConfig(plan: DeployPlan): {
   readonly idTokens?: Record<string, { readonly aud: string }>;
   readonly authScript: readonly string[];
-  readonly loginFlag: string;
 } {
   const { clusterKind } = kubernetesTarget(plan);
   const names = kubernetesDeploySecretsFor(plan);
@@ -464,17 +451,12 @@ function gitlabAuthConfig(plan: DeployPlan): {
     }),
     `for name in ${names.join(" ")}; do if [ -z "$(printenv "$name")" ]; then echo "$name is empty: store the deploy secrets with opscrew provision, and check that this branch may read them." >&2; exit 1; fi; done`,
   ];
-  if (!isOidcClusterKind(clusterKind)) return { authScript, loginFlag: "" };
-  const audience = {
-    eks: "$CI_SERVER_URL",
-    gke: `https://iam.googleapis.com/$${deploySecretName(plan, K8S_OIDC_VARS.gcpWifProvider)}`,
-    aks: "api://AzureADTokenExchange",
-  }[clusterKind];
-  return {
-    idTokens: { [K8S_OIDC_TOKEN]: { aud: audience } },
-    authScript,
-    loginFlag: ` --login ${clusterKind}`,
-  };
+  if (!isOidcClusterKind(clusterKind)) return { authScript };
+  const aud = oidcAudience(clusterKind, {
+    aws: "$CI_SERVER_URL",
+    gcpProvider: `$${deploySecretName(plan, K8S_OIDC_VARS.gcpWifProvider)}`,
+  });
+  return { idTokens: { [K8S_OIDC_TOKEN]: { aud } }, authScript };
 }
 
 /**
@@ -499,6 +481,8 @@ export function renderKubernetesGitLabPipeline(
   const releaseManifest = `${dir}/release-job.yaml`;
   const workloads = workloadFlags(plan);
   const auth = gitlabAuthConfig(plan);
+  // A project's own limit is an hour by default, as the release command's.
+  const jobMinutes = deployJobMinutes(plan);
 
   const deployRules = [
     GITLAB_CLOUD_SKIP,
@@ -558,7 +542,7 @@ export function renderKubernetesGitLabPipeline(
   const k8sAdapterCmd = (mode: "deploy" | "rollback", imageVar: string) => {
     const releaseFlag =
       mode === "deploy" && hasRelease ? ` --release-job ${shellQuote(releaseManifest)}` : "";
-    return `npx --yes ${cliSpec} k8s ci-deploy --namespace ${shellQuote(target.namespace)} --app ${shellQuote(app)} --env ${shellQuote(environmentName(plan))} --image "${imageVar}" --mode ${mode} --field-manager ${K8S_CI_FIELD_MANAGER} --force-image-only --workloads ${shellQuote(workloads)}${releaseFlag}${auth.loginFlag}`;
+    return `npx --yes ${cliSpec} k8s ci-deploy --namespace ${shellQuote(target.namespace)} --app ${shellQuote(app)} --env ${shellQuote(environmentName(plan))} --image "${imageVar}" --mode ${mode} --field-manager ${K8S_CI_FIELD_MANAGER} --force-image-only --workloads ${shellQuote(workloads)}${releaseFlag}${loginFlag(target.clusterKind)}`;
   };
 
   const k8sDeployJob: Record<string, unknown> = {
@@ -566,6 +550,7 @@ export function renderKubernetesGitLabPipeline(
     image: IMAGES.nodeAlpine.ref,
     ...(auth.idTokens !== undefined ? { id_tokens: auth.idTokens } : {}),
     needs: [{ job: jobId("build"), artifacts: true }],
+    ...(jobMinutes === undefined ? {} : { timeout: `${jobMinutes / 60} hours` }),
     resource_group: `opscrew-${app}`,
     environment: {
       name: envName,

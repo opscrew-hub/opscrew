@@ -9,10 +9,18 @@ import {
   KubernetesHpaSchema,
   KubernetesTargetSchema,
   readArtifact,
+  releaseLimitMinutes,
   VpsProviderSchema,
 } from "./index";
 
 const PLAN_FIXTURE = path.resolve(import.meta.dirname, "__fixtures__/plan.yaml");
+
+const K8S_TARGET = {
+  provider: "kubernetes",
+  mode: "kubernetes",
+  namespace: "acme-prod",
+  clusterKind: "k3s",
+} as const;
 
 async function baseK8sPlan(overrides: Record<string, unknown> = {}) {
   const base = await readArtifact("plan", PLAN_FIXTURE);
@@ -138,6 +146,23 @@ describe("KubernetesTargetSchema and DeployPlanSchema Kubernetes rules (FR-11101
       expect(gitlabResult.data.cicd.provider).toBe("gitlab-ci");
       expect(gitlabResult.data.deploy.releaseTimeoutMinutes).toBe(45);
     }
+
+    // The pipeline's login to a managed cluster lasts an hour, so its release command gets less.
+    for (const clusterKind of ["eks", "gke", "aks"] as const) {
+      const managed = { ...withGitLabAndTimeout, target: { ...K8S_TARGET, clusterKind } };
+      expect(DeployPlanSchema.safeParse(managed).success).toBe(true);
+      const longer = DeployPlanSchema.safeParse({
+        ...managed,
+        deploy: { ...managed.deploy, releaseTimeoutMinutes: 46 },
+      });
+      expect(longer.error?.issues.map((i) => `${i.path.join(".")} ${i.message}`)).toEqual([
+        expect.stringMatching(
+          /^deploy\.releaseTimeoutMinutes can be at most 45 on Amazon EKS, .* login to the cluster lasts an hour/,
+        ),
+      ]);
+      expect(releaseLimitMinutes({ target: managed.target, deploy: {} })).toBe(45);
+    }
+    expect(releaseLimitMinutes({ target: K8S_TARGET, deploy: {} })).toBe(60);
 
     const withUnsupportedCi = await baseK8sPlan({
       cicd: {

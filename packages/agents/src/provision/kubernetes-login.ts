@@ -50,7 +50,6 @@ const OIDC_SOURCES: Readonly<Record<string, string>> = {
   [K8S_OIDC_VARS.azureClientId]:
     "the client ID of the app registration that has a federated credential for this repository",
   [K8S_OIDC_VARS.azureTenantId]: "your Microsoft Entra tenant's ID",
-  [K8S_OIDC_VARS.azureSubscriptionId]: "the subscription's ID",
 };
 
 /**

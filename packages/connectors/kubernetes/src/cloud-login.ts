@@ -17,42 +17,63 @@ export type K8sCloudLogin = (typeof K8S_CLOUD_LOGINS)[number];
 const AKS_SERVER_APP = "6dae42f8-4368-4678-94ff-3960e28e3630";
 const GOOGLE_SCOPE = "https://www.googleapis.com/auth/cloud-platform";
 
-/** Every token is asked for this long at most, where the cloud lets the caller choose. */
-const TOKEN_SECONDS = 900;
+/**
+ * How long each login is asked for: an hour, the longest AWS and Google give without a setting of
+ * the user's (the role's longest session, an organization policy). Entra ID decides by itself, an
+ * hour at least. A plan's release command gets less (`deploy.releaseTimeoutMinutes`).
+ */
+const LOGIN_SECONDS = 3600;
+
+/**
+ * How long one token of EKS's is used. EKS takes it for 15 minutes after it was signed, so a longer
+ * wait signs new ones with the role's session.
+ */
+const EKS_TOKEN_MS = 10 * 60_000;
 
 export interface CloudLoginInput {
   readonly login: K8sCloudLogin;
   /** The CI job's OIDC token. */
   readonly oidcToken: string;
-  /** What the login reads: the names in {@link CLOUD_LOGIN_VARIABLES}. */
   readonly env: Readonly<Record<string, string | undefined>>;
+  /** The variables in `env` that name the identity. */
+  readonly variables: CloudLoginVariables;
   readonly fetch: FetchLike;
   readonly now: () => Date;
   /** Told of each credential before anything else sees it. */
   readonly registerSecret: (value: string, name: string) => void;
 }
 
-/** The variables each cloud's login reads. */
-export const CLOUD_LOGIN_VARIABLES = {
-  eks: {
-    role: "OPSCREW_AWS_DEPLOY_ROLE_ARN",
-    region: "OPSCREW_AWS_REGION",
-    cluster: "OPSCREW_EKS_CLUSTER_NAME",
-  },
-  gke: { provider: "OPSCREW_GCP_WIF_PROVIDER", account: "OPSCREW_GCP_DEPLOY_SA" },
-  aks: { client: "OPSCREW_AZURE_CLIENT_ID", tenant: "OPSCREW_AZURE_TENANT_ID" },
-} as const;
+/** The variables each cloud's login reads: the caller's, which also writes them into the pipeline. */
+export interface CloudLoginVariables {
+  readonly awsRoleArn: string;
+  readonly awsRegion: string;
+  readonly eksClusterName: string;
+  readonly gcpWifProvider: string;
+  readonly gcpDeploySa: string;
+  readonly azureClientId: string;
+  readonly azureTenantId: string;
+}
 
-/** The bearer token of the cluster's API for the identity the job's OIDC token stands for. */
-export function cloudClusterToken(input: CloudLoginInput): Promise<string> {
+/** The bearer token for the next request to the cluster. */
+export type ClusterTokenSource = () => string;
+
+/**
+ * Logs in to the cluster as the identity the job's OIDC token stands for. The answer gives the
+ * bearer token of each request, for an hour: EKS's is signed again before it ends.
+ */
+export async function cloudClusterLogin(input: CloudLoginInput): Promise<ClusterTokenSource> {
   input.registerSecret(input.oidcToken, "OPSCREW_OIDC_TOKEN");
   switch (input.login) {
     case "eks":
-      return eksToken(input);
-    case "gke":
-      return gkeToken(input);
-    case "aks":
-      return aksToken(input);
+      return eksLogin(input);
+    case "gke": {
+      const token = await gkeToken(input);
+      return () => token;
+    }
+    case "aks": {
+      const token = await aksToken(input);
+      return () => token;
+    }
   }
 }
 
@@ -94,7 +115,7 @@ async function ask<T>(
     "CREDENTIALS_INVALID",
     `${cloud} refused to ${what} (HTTP ${response.status}).`,
     {
-      hint: "Check that the identity trusts this repository's branch or environment with the audience docs/guide/kubernetes.md names, then run the job again.",
+      hint: "Check that the identity trusts this repository's branch or environment, with the audience and the subject that the Kubernetes page of OpsCrew's guide names for your cluster and Git host. Then run the job again.",
     },
   );
 }
@@ -123,11 +144,11 @@ const AssumedRole = z.object({
  * EKS's token: the role assumed with the OIDC token, then a signed `GetCallerIdentity` address for
  * this cluster, which EKS calls to learn who asks (as `aws eks get-token` makes it).
  */
-async function eksToken(input: CloudLoginInput): Promise<string> {
-  const names = CLOUD_LOGIN_VARIABLES.eks;
-  const role = read(input, names.role, /^arn:aws[a-z-]*:iam::\d{12}:role\/[\w+=,.@/-]+$/);
-  const region = read(input, names.region, /^[a-z]{2}(-[a-z]+)+-\d$/);
-  const cluster = read(input, names.cluster, /^[A-Za-z0-9][A-Za-z0-9_-]{0,99}$/);
+async function eksLogin(input: CloudLoginInput): Promise<ClusterTokenSource> {
+  const names = input.variables;
+  const role = read(input, names.awsRoleArn, /^arn:aws[a-z-]*:iam::\d{12}:role\/[\w+=,.@/-]+$/);
+  const region = read(input, names.awsRegion, /^[a-z]{2}(-[a-z]+)+-\d$/);
+  const cluster = read(input, names.eksClusterName, /^[A-Za-z0-9][A-Za-z0-9_-]{0,99}$/);
   const host = `sts.${region}.amazonaws.com${region.startsWith("cn-") ? ".cn" : ""}`;
   const answer = await ask(
     input,
@@ -140,7 +161,7 @@ async function eksToken(input: CloudLoginInput): Promise<string> {
       RoleArn: role,
       RoleSessionName: "opscrew-deploy",
       WebIdentityToken: input.oidcToken,
-      DurationSeconds: String(TOKEN_SECONDS),
+      DurationSeconds: String(LOGIN_SECONDS),
     }),
     AssumedRole,
   );
@@ -148,10 +169,19 @@ async function eksToken(input: CloudLoginInput): Promise<string> {
     answer.AssumeRoleWithWebIdentityResponse.AssumeRoleWithWebIdentityResult.Credentials;
   input.registerSecret(credentials.SecretAccessKey, "AWS_SECRET_ACCESS_KEY");
   input.registerSecret(credentials.SessionToken, "AWS_SESSION_TOKEN");
-  const url = signedCallerIdentity({ host, region, cluster, credentials, now: input.now() });
-  const token = `k8s-aws-v1.${Buffer.from(url, "utf8").toString("base64url")}`;
-  input.registerSecret(token, "OPSCREW_K8S_TOKEN");
-  return token;
+  let signed: { token: string; at: number } | undefined;
+  const current = () => {
+    const now = input.now();
+    if (signed === undefined || now.getTime() - signed.at >= EKS_TOKEN_MS) {
+      const url = signedCallerIdentity({ host, region, cluster, credentials, now });
+      const token = `k8s-aws-v1.${Buffer.from(url, "utf8").toString("base64url")}`;
+      input.registerSecret(token, "OPSCREW_K8S_TOKEN");
+      signed = { token, at: now.getTime() };
+    }
+    return signed.token;
+  };
+  current();
+  return current;
 }
 
 const sha256 = (text: string) => createHash("sha256").update(text).digest("hex");
@@ -210,13 +240,13 @@ export function signedCallerIdentity(input: {
 
 /** GKE's token: Google's federated token for the job, then one of the deploy service account. */
 async function gkeToken(input: CloudLoginInput): Promise<string> {
-  const names = CLOUD_LOGIN_VARIABLES.gke;
+  const names = input.variables;
   const provider = read(
     input,
-    names.provider,
+    names.gcpWifProvider,
     /^projects\/\d+\/locations\/global\/workloadIdentityPools\/[a-z0-9-]+\/providers\/[a-z0-9-]+$/,
   );
-  const account = read(input, names.account, /^[a-z0-9-]+@[a-z0-9.-]+\.gserviceaccount\.com$/);
+  const account = read(input, names.gcpDeploySa, /^[a-z0-9-]+@[a-z0-9.-]+\.gserviceaccount\.com$/);
   const json = (body: unknown, token?: string): RequestInit => ({
     headers: {
       "content-type": "application/json",
@@ -245,7 +275,7 @@ async function gkeToken(input: CloudLoginInput): Promise<string> {
     "Google Cloud",
     "let this job act as the deploy service account",
     `https://iamcredentials.googleapis.com/v1/projects/-/serviceAccounts/${account}:generateAccessToken`,
-    json({ scope: [GOOGLE_SCOPE], lifetime: `${TOKEN_SECONDS}s` }, federated.access_token),
+    json({ scope: [GOOGLE_SCOPE], lifetime: `${LOGIN_SECONDS}s` }, federated.access_token),
     z.object({ accessToken: z.string().min(1) }),
   );
   input.registerSecret(answer.accessToken, "OPSCREW_K8S_TOKEN");
@@ -254,10 +284,10 @@ async function gkeToken(input: CloudLoginInput): Promise<string> {
 
 /** AKS's token: Entra ID's for the cluster's API, with the OIDC token as the client's proof. */
 async function aksToken(input: CloudLoginInput): Promise<string> {
-  const names = CLOUD_LOGIN_VARIABLES.aks;
+  const names = input.variables;
   const id = /^[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}$/;
-  const client = read(input, names.client, id);
-  const tenant = read(input, names.tenant, id);
+  const client = read(input, names.azureClientId, id);
+  const tenant = read(input, names.azureTenantId, id);
   const answer = await ask(
     input,
     "Microsoft Entra ID",

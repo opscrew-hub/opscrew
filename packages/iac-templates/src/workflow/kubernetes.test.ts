@@ -13,12 +13,10 @@ import {
   renderKubernetesManifests,
 } from "../kubernetes";
 import {
-  AKS_AAD_SERVER_APP_ID,
   buildKubernetesCiImagePatches,
   deploySecretNamesFor,
   K8S_CI_FIELD_MANAGER,
   K8S_DEPLOY_SECRETS,
-  KUBERNETES_WORKFLOW_ACTIONS,
   renderGitLabPipeline,
   renderWorkflow,
   renderWorkflowFiles,
@@ -196,11 +194,24 @@ describe("Kubernetes CI/CD workflows (T11108)", () => {
         expect(file.content).toContain(`secrets.${name}`);
       }
 
-      // Auth specifics per cluster kind.
-      if (clusterKind === "eks") {
+      // OpsCrew's own CLI trades GitHub's token: no cloud's action or program in the job.
+      const audience = {
+        eks: "sts.amazonaws.com",
+        gke: "https://iam.googleapis.com/${{ secrets.OPSCREW_GCP_WIF_PROVIDER }}",
+        aks: "api://AzureADTokenExchange",
+      }[clusterKind as string];
+      expect(file.content).not.toMatch(/aws-actions\/|google-github-actions\/|azure\/login/);
+      expect(deployStep?.run).not.toMatch(/\b(aws|gcloud|az|kubelogin|gke-gcloud-auth-plugin) /);
+      expect(deployStep?.env?.OPSCREW_OIDC_AUDIENCE).toBe(audience);
+      if (audience === undefined) {
+        expect(file.content).not.toContain("--login");
+      } else {
         expect(deploy?.permissions).toMatchObject({ "id-token": "write" });
-        expect(file.content).toContain(KUBERNETES_WORKFLOW_ACTIONS.configureAwsCredentials);
-        expect(file.content).toContain("aws eks get-token");
+        expect(deployStep?.run).toContain(`--login ${clusterKind}`);
+      }
+
+      // The identity's names per cluster kind.
+      if (clusterKind === "eks") {
         expect(deploySecretNamesFor(plan)).toEqual([
           "OPSCREW_BUILD_ENV",
           "OPSCREW_BUILD_SECRETS",
@@ -211,9 +222,6 @@ describe("Kubernetes CI/CD workflows (T11108)", () => {
           "OPSCREW_EKS_CLUSTER_NAME",
         ]);
       } else if (clusterKind === "gke") {
-        expect(deploy?.permissions).toMatchObject({ "id-token": "write" });
-        expect(file.content).toContain(KUBERNETES_WORKFLOW_ACTIONS.googleAuth);
-        expect(file.content).toContain("gke-gcloud-auth-plugin");
         expect(deploySecretNamesFor(plan).slice(2)).toEqual([
           "OPSCREW_K8S_SERVER",
           "OPSCREW_K8S_CA_DATA",
@@ -221,19 +229,11 @@ describe("Kubernetes CI/CD workflows (T11108)", () => {
           "OPSCREW_GCP_DEPLOY_SA",
         ]);
       } else if (clusterKind === "aks") {
-        expect(deploy?.permissions).toMatchObject({ "id-token": "write" });
-        expect(file.content).toContain(KUBERNETES_WORKFLOW_ACTIONS.azureLogin);
-        // GitHub's machines have az, and no kubelogin.
-        expect(file.content).toContain(
-          `az account get-access-token --resource ${AKS_AAD_SERVER_APP_ID}`,
-        );
-        expect(file.content).not.toContain("kubelogin");
         expect(deploySecretNamesFor(plan).slice(2)).toEqual([
           "OPSCREW_K8S_SERVER",
           "OPSCREW_K8S_CA_DATA",
           "OPSCREW_AZURE_CLIENT_ID",
           "OPSCREW_AZURE_TENANT_ID",
-          "OPSCREW_AZURE_SUBSCRIPTION_ID",
         ]);
       } else {
         // DOKS / k3s: namespace-scoped SA token auth, no id-token: write needed.
@@ -310,6 +310,8 @@ describe("Kubernetes CI/CD workflows (T11108)", () => {
         expect(deployScript).toContain(` --login ${clusterKind}`);
         expect(rollbackScript).toContain(` --login ${clusterKind}`);
       }
+      // GitLab ends a job after an hour unless it says otherwise.
+      expect(deploy.timeout).toBe("2 hours");
       for (const name of deploySecretNamesFor(plan).slice(2)) expect(deployScript).toContain(name);
     },
   );

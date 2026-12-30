@@ -402,6 +402,93 @@ describe("Kubernetes CLI commands (T11112)", () => {
     expect(suspended("shop-cron-tick")).toBe(true);
   });
 
+  it.each([
+    ["GitHub", "k8s", "ci-deploy"],
+    ["GitLab", "k8s", "ci-deploy"],
+    ["GitHub", "k8s", "check"],
+  ] as const)("logs in to EKS with %s's own token of the job: %s %s", async (host, ...command) => {
+    const { project: temp, env, cluster } = await setupKubernetesProject();
+    const job = fakeSecret("generic-password", "job token");
+    const session = fakeSecret("generic-password", "sts session");
+    const asked: { url: string; body: string }[] = [];
+    const ctx = projectContext({
+      ...temp,
+      env: {
+        ...env,
+        OPSCREW_K8S_SERVER: cluster.clusterServer,
+        OPSCREW_K8S_CA_DATA: Buffer.from("test ca").toString("base64"),
+        OPSCREW_AWS_DEPLOY_ROLE_ARN: "arn:aws:iam::123456789012:role/shop-deploy",
+        OPSCREW_AWS_REGION: "eu-central-1",
+        OPSCREW_EKS_CLUSTER_NAME: "shop",
+        ...(host === "GitLab"
+          ? { OPSCREW_OIDC_TOKEN: job }
+          : {
+              OPSCREW_OIDC_AUDIENCE: "sts.amazonaws.com",
+              ACTIONS_ID_TOKEN_REQUEST_URL: "https://actions.example.com/token?api-version=2",
+              ACTIONS_ID_TOKEN_REQUEST_TOKEN: fakeSecret("generic-password", "request"),
+            }),
+      },
+    });
+    withServices(ctx, {
+      provision: { kubernetes: { transport: cluster.createTransport() } },
+      fetch: async (url, init) => {
+        asked.push({ url: String(url), body: String(init?.body ?? "") });
+        if (!String(url).includes("amazonaws")) return Response.json({ value: job });
+        const Credentials = {
+          AccessKeyId: "ACCESS",
+          SecretAccessKey: fakeSecret("generic-password", "sts secret"),
+          SessionToken: session,
+        };
+        return Response.json({
+          AssumeRoleWithWebIdentityResponse: { AssumeRoleWithWebIdentityResult: { Credentials } },
+        });
+      },
+    });
+    const flags = ["--namespace", "shop-prod", "--app", "shop", "--env", "prod", "--login", "eks"];
+    const deploy = [
+      ...["--image", TEST_K8S_IMAGE_CI, "--force-image-only"],
+      ...["--workloads", "CronJob/shop-cron-report=report"],
+    ];
+    const code = await run(ctx, ...command, ...flags, ...(command[1] === "check" ? [] : deploy));
+    expect(code, ctx.errors).toBe(0);
+    if (host === "GitHub") {
+      expect(new URL(asked[0]?.url ?? "").searchParams.get("audience")).toBe("sts.amazonaws.com");
+    }
+    const sts = asked.at(-1);
+    expect(asked).toHaveLength(host === "GitHub" ? 2 : 1);
+    expect(sts?.url).toBe("https://sts.eu-central-1.amazonaws.com/");
+    expect(new URLSearchParams(sts?.body).get("WebIdentityToken")).toBe(job);
+    expect(ctx.output + ctx.errors).not.toContain(job);
+    expect(ctx.output + ctx.errors).not.toContain(session);
+  });
+
+  it("runs no release command and changes no image while a workload isn't the app's own", async () => {
+    const { project: temp, env, cluster } = await setupKubernetesProject();
+    const theirs = {
+      apiVersion: "apps/v1",
+      kind: "Deployment",
+      metadata: { name: "shop-web", namespace: "shop-prod" },
+      spec: { template: { spec: { containers: [{ name: "web", image: "nginx" }] } } },
+    };
+    cluster.put(theirs);
+    const ctx = makeCtx(temp, env, cluster);
+    const code = await run(
+      ctx,
+      ...["k8s", "ci-deploy", "--namespace", "shop-prod", "--app", "shop", "--env", "prod"],
+      ...["--image", TEST_K8S_IMAGE_CI, "--force-image-only"],
+      ...[
+        "--workloads",
+        "Deployment/shop-web=web",
+        "--release-job",
+        "opscrew/k8s/release-job.yaml",
+      ],
+    );
+    expect(code).toBe(1);
+    expect(ctx.errors).toContain('Deployment/shop-web in namespace "shop-prod" is there already');
+    expect(cluster.patchCalls).toEqual([]);
+    expect([...cluster.objects.values()]).toEqual([theirs]);
+  });
+
   it("reads the pods for the scheduled check with the workflow's own login", async () => {
     const { project: temp, env, cluster } = await setupKubernetesProject();
     const check = async () => {

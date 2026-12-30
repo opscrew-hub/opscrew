@@ -16,9 +16,10 @@ export {
   waitForDeploymentRollout,
 } from "./apply";
 export {
-  CLOUD_LOGIN_VARIABLES,
   type CloudLoginInput,
-  cloudClusterToken,
+  type CloudLoginVariables,
+  type ClusterTokenSource,
+  cloudClusterLogin,
   K8S_CLOUD_LOGINS,
   type K8sCloudLogin,
 } from "./cloud-login";
@@ -81,6 +82,11 @@ export {
   selectComponentPods,
   streamPodLogs,
 } from "./observe";
+export {
+  assertOwnResources,
+  isOwnResource,
+  type K8sResourceOwner,
+} from "./ownership";
 export {
   buildImageOnlyPatch,
   type K8sFieldConflict,

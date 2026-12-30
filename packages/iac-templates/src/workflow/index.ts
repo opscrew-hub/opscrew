@@ -267,15 +267,14 @@ export { renderGithubPagesWorkflow } from "./github-pages";
 export { gitlabEnvironmentName, renderGitLabPipeline } from "./gitlab";
 export { serverDeployCondition } from "./jobs";
 export {
-  AKS_AAD_SERVER_APP_ID,
   buildKubernetesCiImagePatches,
   isOidcClusterKind,
   K8S_CI_FIELD_MANAGER,
   K8S_DEPLOY_SECRETS,
+  K8S_OIDC_AUDIENCE,
   K8S_OIDC_TOKEN,
   K8S_OIDC_VARS,
   type K8sCiImagePatch,
-  KUBERNETES_WORKFLOW_ACTIONS,
   kubernetesCiWorkloadTargets,
   kubernetesDeploySecretsFor,
   renderKubernetesGitLabPipeline,

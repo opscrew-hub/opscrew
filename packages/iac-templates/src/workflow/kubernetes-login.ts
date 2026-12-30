@@ -1,27 +1,22 @@
 // biome-ignore-all lint/suspicious/noTemplateCurlyInString: these strings are bash and GitHub Actions syntax, not JavaScript templates.
 /**
- * How a GitHub Actions job logs in to the user's Kubernetes cluster: the deploy workflow's and the
- * scheduled check's. Apart from `./kubernetes`, which renders whole workflows, so that the check can
- * import it.
+ * How a pipeline logs in to the user's Kubernetes cluster: the deploy jobs on GitHub Actions and
+ * GitLab CI, and the scheduled check's. On EKS, GKE and AKS OpsCrew's own CLI trades the job's OIDC
+ * token for the cluster's (`--login`), so no job needs a cloud's CLI or action. Apart from
+ * `./kubernetes`, which renders whole workflows, so that the check can import it.
  */
-import type { DeployPlan, KubernetesClusterKind } from "@opscrew/plan-schema";
-import { run, secret } from "./shared";
+import {
+  type DeployPlan,
+  isCloudLoginCluster,
+  type KubernetesClusterKind,
+} from "@opscrew/plan-schema";
+import { secret } from "./shared";
 
-/**
- * Commit-pinned official cloud OIDC GitHub Actions (matching `packages/providers/{aws,gcp,azure}`
- * workflow pins, avoiding mutable tags).
- */
-export const KUBERNETES_WORKFLOW_ACTIONS = {
-  configureAwsCredentials:
-    "aws-actions/configure-aws-credentials@789683517d297d8e6dae7a179e3ab5483a61a739 # v6.3.3",
-  googleAuth: "google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3.0.0",
-  setupGcloud:
-    "google-github-actions/setup-gcloud@aa5489c8933f4cc7a4f7d45035b3b1440c9c10db # v3.0.1",
-  azureLogin: "azure/login@dd104cccd42cbd608de2c6d3d0c5822097a29b4e # v3.1.1",
-} as const;
+/** The variable a GitLab job's OIDC token is in, which `--login` trades. */
+export const K8S_OIDC_TOKEN = "OPSCREW_OIDC_TOKEN";
 
-/** Microsoft Entra ID's resource app ID of Azure Kubernetes Service. */
-export const AKS_AAD_SERVER_APP_ID = "6dae42f8-4368-4678-94ff-3960e28e3630";
+/** The audience a GitHub Actions job asks its OIDC token for, which `--login` then trades. */
+export const K8S_OIDC_AUDIENCE = "OPSCREW_OIDC_AUDIENCE";
 
 /** Fallback OpsCrew CLI package version when `ctx.opscrewVersion` is not supplied (L6, S2). */
 export const K8S_CLI_VERSION = "0.2.18";
@@ -55,81 +50,54 @@ export const K8S_OIDC_VARS = {
   gcpDeploySa: "OPSCREW_GCP_DEPLOY_SA",
   azureClientId: "OPSCREW_AZURE_CLIENT_ID",
   azureTenantId: "OPSCREW_AZURE_TENANT_ID",
-  azureSubscriptionId: "OPSCREW_AZURE_SUBSCRIPTION_ID",
 } as const;
 
 /** True when `clusterKind` authenticates via short-lived cloud OIDC tokens. */
-export function isOidcClusterKind(kind: KubernetesClusterKind): kind is "eks" | "gke" | "aks" {
-  return kind === "eks" || kind === "gke" || kind === "aks";
-}
-
-/** Auth steps for GitHub Actions by `target.clusterKind`. Zero admin kubeconfig, zero `kubectl`. */
-export function githubAuthSteps(plan: DeployPlan, clusterKind: KubernetesClusterKind): string[] {
-  if (clusterKind === "eks") {
-    return [
-      "- name: Authenticate to AWS via OIDC",
-      `  uses: ${KUBERNETES_WORKFLOW_ACTIONS.configureAwsCredentials}`,
-      "  with:",
-      `    role-to-assume: ${secret(plan, K8S_OIDC_VARS.awsRoleArn)}`,
-      `    aws-region: ${secret(plan, K8S_OIDC_VARS.awsRegion)}`,
-      "- name: Mint short-lived EKS bearer token",
-      "  env:",
-      `    EKS_CLUSTER_NAME: ${secret(plan, K8S_OIDC_VARS.eksClusterName)}`,
-      ...run([
-        "set -euo pipefail",
-        'token="$(aws eks get-token --cluster-name "$EKS_CLUSTER_NAME" --output json | jq -er \'.status.token\')"',
-        'echo "::add-mask::$token"',
-        'printf \'OPSCREW_K8S_TOKEN=%s\\n\' "$token" >> "$GITHUB_ENV"',
-      ]),
-    ];
-  }
-  if (clusterKind === "gke") {
-    return [
-      "- name: Authenticate to Google Cloud via Workload Identity Federation (OIDC)",
-      `  uses: ${KUBERNETES_WORKFLOW_ACTIONS.googleAuth}`,
-      "  with:",
-      `    workload_identity_provider: ${secret(plan, K8S_OIDC_VARS.gcpWifProvider)}`,
-      `    service_account: ${secret(plan, K8S_OIDC_VARS.gcpDeploySa)}`,
-      "- name: Install gke-gcloud-auth-plugin",
-      `  uses: ${KUBERNETES_WORKFLOW_ACTIONS.setupGcloud}`,
-      "  with:",
-      "    install_components: gke-gcloud-auth-plugin",
-      "- name: Mint short-lived GKE bearer token",
-      ...run([
-        "set -euo pipefail",
-        "token=\"$(gke-gcloud-auth-plugin | jq -er '.status.token')\"",
-        'echo "::add-mask::$token"',
-        'printf \'OPSCREW_K8S_TOKEN=%s\\n\' "$token" >> "$GITHUB_ENV"',
-      ]),
-    ];
-  }
-  if (clusterKind === "aks") {
-    return [
-      "- name: Authenticate to Microsoft Entra ID via OIDC",
-      `  uses: ${KUBERNETES_WORKFLOW_ACTIONS.azureLogin}`,
-      "  with:",
-      `    client-id: ${secret(plan, K8S_OIDC_VARS.azureClientId)}`,
-      `    tenant-id: ${secret(plan, K8S_OIDC_VARS.azureTenantId)}`,
-      `    subscription-id: ${secret(plan, K8S_OIDC_VARS.azureSubscriptionId)}`,
-      "- name: Mint short-lived AKS bearer token",
-      ...run([
-        "set -euo pipefail",
-        `token="$(az account get-access-token --resource ${AKS_AAD_SERVER_APP_ID} --query accessToken --output tsv)"`,
-        'echo "::add-mask::$token"',
-        'printf \'OPSCREW_K8S_TOKEN=%s\\n\' "$token" >> "$GITHUB_ENV"',
-      ]),
-    ];
-  }
-  return [];
-}
+export const isOidcClusterKind = isCloudLoginCluster;
 
 /**
- * Cluster connection env lines for the GitHub Actions deploy step; with OIDC, the step before it
- * puts the token in the job's environment.
+ * The audience of the OIDC token each cloud trades: Google's names the provider (`gcpProvider`, as
+ * the pipeline writes the variable's value). AWS's is the issuer's own choice: GitHub's action and
+ * AWS's guide use its STS, GitLab's guide the instance's address (`aws`).
+ */
+export function oidcAudience(
+  kind: "eks" | "gke" | "aks",
+  { aws, gcpProvider }: { aws: string; gcpProvider: string },
+): string {
+  return {
+    eks: aws,
+    gke: `https://iam.googleapis.com/${gcpProvider}`,
+    aks: "api://AzureADTokenExchange",
+  }[kind];
+}
+
+/** The option of OpsCrew's cluster commands that logs in to `kind`; empty with a stored token. */
+export const loginFlag = (kind: KubernetesClusterKind): string =>
+  isOidcClusterKind(kind) ? ` --login ${kind}` : "";
+
+/** What each cloud's OIDC login needs besides the cluster's address and certificate. */
+export const OIDC_LOGIN: Readonly<Record<"eks" | "gke" | "aks", readonly string[]>> = {
+  eks: [K8S_OIDC_VARS.awsRoleArn, K8S_OIDC_VARS.awsRegion, K8S_OIDC_VARS.eksClusterName],
+  gke: [K8S_OIDC_VARS.gcpWifProvider, K8S_OIDC_VARS.gcpDeploySa],
+  aks: [K8S_OIDC_VARS.azureClientId, K8S_OIDC_VARS.azureTenantId],
+};
+
+/**
+ * What a GitHub Actions step of OpsCrew's cluster commands reads: the cluster's address and
+ * certificate, and the namespace's token or, on EKS, GKE and AKS, the identity's names and the
+ * audience of the token GitHub gives the job.
  */
 export function githubClusterEnv(plan: DeployPlan, clusterKind: KubernetesClusterKind): string[] {
   const { token, server, caData } = K8S_DEPLOY_SECRETS;
-  return [...(isOidcClusterKind(clusterKind) ? [] : [token]), server, caData].map(
-    (name) => `    ${name}: ${secret(plan, name)}`,
-  );
+  const lines = (names: readonly string[]) =>
+    names.map((name) => `    ${name}: ${secret(plan, name)}`);
+  if (!isOidcClusterKind(clusterKind)) return lines([token, server, caData]);
+  const audience = oidcAudience(clusterKind, {
+    aws: "sts.amazonaws.com",
+    gcpProvider: secret(plan, K8S_OIDC_VARS.gcpWifProvider),
+  });
+  return [
+    ...lines([server, caData, ...OIDC_LOGIN[clusterKind]]),
+    `    ${K8S_OIDC_AUDIENCE}: ${audience}`,
+  ];
 }
