@@ -636,7 +636,10 @@ describe("a restore on the user's own Swarm beside services that OpsCrew runs", 
       /A restore of db hasn't finished.* still runs, so wait until it has ended\. If it hangs, `docker service update --force opscrew-shop_db` on the manager ends it.* If `opscrew status` then still says/,
     );
     expect(running).not.toContain("No restore runs now");
+    // Its hold counts as alive for two more minutes, so that is what the status says until then.
     host.state.loading = false;
+    expect(await lines()).toContain("still runs, so wait until it has ended");
+    host.state.alive = false;
     expect(await lines()).toContain("No restore runs now, so run `opscrew restore");
   });
 
