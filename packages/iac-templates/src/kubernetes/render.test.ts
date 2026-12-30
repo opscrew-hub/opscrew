@@ -10,6 +10,7 @@ import {
   K8S_SECRET_HASH_ANNOTATION,
   type K8sObject,
   k8sAppSecretName,
+  k8sDeploymentReplicas,
   k8sRegistrySecretName,
   k8sReleaseDbSecretName,
   k8sTunnelSecretName,
@@ -687,6 +688,27 @@ describe("Kubernetes manifest renderer (T11107)", () => {
     const plain = renderKubernetesManifests(own, testContext(), { image: IMAGE });
     const web = requireManifest(plain.manifests, "Deployment", "shop-web");
     expect(podTemplateOf(web).spec.securityContext).not.toHaveProperty("runAsUser");
+  });
+
+  it("knows how many pods each Deployment runs, the tunnel's and the autoscaler's too", () => {
+    const processes = { workers: [{ name: "mail", command: "node mail.js", source: "user", count: 3 }], cron: [] };
+    const target = { ...k8sPlan().target, tunnel: "cloudflare" };
+    const plan = k8sPlan({ target, processes, app: { ...k8sPlan().app, replicas: 2 } });
+    const deployed = renderKubernetesManifests(plan, testContext(), { image: IMAGE })
+      .manifests.filter(({ kind }) => kind === "Deployment")
+      .map(({ metadata, spec }) => ({
+        name: metadata.name,
+        replicas: (spec as { replicas: number }).replicas,
+      }));
+    expect(deployed.map(({ replicas }) => replicas)).toEqual([2, 2, 3]);
+    expect(
+      [...k8sDeploymentReplicas(plan)].sort((a, b) => a.name.localeCompare(b.name)),
+    ).toEqual([...deployed].sort((a, b) => a.name.localeCompare(b.name)));
+    const scaled = k8sPlan({
+      target: { ...target, hpa: { minReplicas: 2, maxReplicas: 5, targetCpuPercent: 70 } },
+      app: { ...k8sPlan().app, memoryMb: 512 },
+    });
+    expect(k8sDeploymentReplicas(scaled)[0]).toMatchObject({ replicas: 2 });
   });
 
   it("counts a worker's pod as started only once it stayed up for ten seconds", () => {

@@ -98,6 +98,26 @@ export interface KubernetesRefusal {
   readonly fix: string;
 }
 
+/**
+ * How many pods each Deployment of the plan runs, by its name in the cluster. One the autoscaler
+ * sizes has its smallest number.
+ */
+export function k8sDeploymentReplicas(
+  plan: DeployPlan,
+): readonly { readonly name: string; readonly replicas: number }[] {
+  const options = { image: firstDeployImage(plan.app.name), awaitingFirstImage: true };
+  const cloudflared = renderCloudflaredDeployment(plan);
+  const minimum = kubernetesTarget(plan).hpa?.minReplicas ?? 1;
+  return [
+    renderWebDeployment(plan, options),
+    ...renderWorkerDeployments(plan, options),
+    ...(cloudflared === undefined ? [] : [cloudflared]),
+  ].map(({ metadata, spec }) => ({
+    name: metadata.name,
+    replicas: (spec as { replicas?: number }).replicas ?? minimum,
+  }));
+}
+
 /** Checks for plan fields accepted by `DeployPlanSchema` that Kubernetes step 1 refuses. */
 export function unsupportedOnKubernetes(plan: DeployPlan): KubernetesRefusal[] {
   const file = planFilePath(plan);

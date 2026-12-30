@@ -23,6 +23,7 @@ import {
   GAME_AGENT_SERVICE,
   isOwnSwarmPlan,
   K8S_LABELS,
+  k8sDeploymentReplicas,
   processServices,
   serviceSpec,
 } from "@opscrew/iac-templates";
@@ -541,12 +542,15 @@ export function targetRefusal(plan: DeployPlan, verb: AppControlVerb): OpsCrewEr
     const environment = plan.environment?.name ?? "prod";
     const labels = `-l ${K8S_LABELS.app}=${plan.app.name},${K8S_LABELS.env}=${environment}`;
     const kubectl = (args: string) => `\`kubectl -n ${target.namespace} ${args}\``;
+    const starts = k8sDeploymentReplicas(plan).map(({ name, replicas }) =>
+      kubectl(`scale deployment ${name} --replicas=${replicas}`),
+    );
     return refusedBeforeChange(
       "PHASE_PRECONDITION",
       `${gerund} the app is not available in a Kubernetes cluster, nothing was changed.`,
       verb === "restart"
         ? `${kubectl(`rollout restart deployment ${labels}`)} restarts it.`
-        : `${kubectl(`scale deployment ${labels} --replicas=0`)} stops it, and the same with \`--replicas=1\` starts it again. Its cron jobs keep running.`,
+        : `${kubectl(`scale deployment ${labels} --replicas=0`)} stops it, and ${listText(starts)} ${starts.length === 1 ? "starts" : "start"} it again with as many pods as the plan names, which the next \`opscrew provision\` expects. Its cron jobs keep running.`,
     );
   }
 

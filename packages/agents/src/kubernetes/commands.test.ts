@@ -26,7 +26,7 @@ const COMMANDS: [string, (deps: PhaseDeps) => Promise<unknown>, RegExp, RegExp][
     "opscrew stop",
     (deps) => controlApp(deps, { verb: "stop" }),
     /^Stopping the app is not available in a Kubernetes cluster/,
-    /--replicas=0` stops it/,
+    /--replicas=0` stops it, and `kubectl -n shop-prod scale deployment shop-web --replicas=\d+`/,
   ],
   [
     "opscrew maintenance on",

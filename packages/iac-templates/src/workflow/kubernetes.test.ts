@@ -481,6 +481,19 @@ describe("Kubernetes CI/CD workflows (T11108)", () => {
     expect(cronAfter.spec?.concurrencyPolicy).toBe("Forbid");
   });
 
+  it("signs the image and tags the deploy on GitHub when the plan says so", () => {
+    const plan = k8sPlan("k3s", { cicd: { deployTags: { enabled: true, release: false } } });
+    const jobs = (each: DeployPlan) =>
+      Object.values((parse(renderWorkflow(each, testContext()).content) as GhaWorkflow).jobs)
+        .flatMap(({ steps }) => steps)
+        .map(({ run }) => run ?? "")
+        .join("\n");
+    const signed = jobs({ ...plan, supplyChain: { ...plan.supplyChain, sign: true } });
+    expect(signed).toContain('cosign sign --yes "$IMAGE"');
+    expect(signed).toContain("deploy-");
+    expect(jobs(k8sPlan("k3s"))).not.toContain("cosign sign");
+  });
+
   it("pins rendered CI workflows to ctx.opscrewVersion when supplied (S2)", () => {
     const customCtx = { ...testContext(), opscrewVersion: "0.2.19" };
     const gha = renderWorkflow(k8sPlan("k3s"), customCtx);
