@@ -991,6 +991,8 @@ export interface Job {
    */
   environment?: string | { name: string; url?: string; deployment?: false };
   runsOn?: string;
+  /** Ends the job after so many minutes; GitHub's own limit (6 hours) when absent. */
+  timeoutMinutes?: number;
   /** The shell of every `run:` step (`defaults.run.shell`); GitHub's default when absent. */
   shell?: string;
   steps: readonly string[];
@@ -1022,6 +1024,7 @@ export function job(j: Job): string[] {
     ...(needs === undefined ? [] : [`    needs: ${needs}`]),
     ...(j.if === undefined ? [] : [`    if: ${j.if}`]),
     `    runs-on: ${j.runsOn ?? "ubuntu-latest"}`,
+    ...(j.timeoutMinutes === undefined ? [] : [`    timeout-minutes: ${j.timeoutMinutes}`]),
     ...environmentLines(j.environment),
     ...(j.shell === undefined ? [] : ["    defaults:", "      run:", `        shell: ${j.shell}`]),
     ...(j.permissions.length === 0

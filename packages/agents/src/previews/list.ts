@@ -105,14 +105,14 @@ export async function listPreviews(
   const answer = await runPreviewCommand(deps, plan, remote, "list", 60_000);
   const count = CountSchema.safeParse(answer.reply.detail);
   if (answer.exitCode !== 0 || answer.reply.state !== "listed" || !count.success) {
-    throw await previewCommandFailed(deps, answer, "list the previews");
+    throw await previewCommandFailed(deps, plan, answer, "list the previews");
   }
   const found: Preview[] = [];
   const lineSchema = listLineSchema(previews.domain);
   for (const line of answer.lines) {
     const parsed = lineSchema.safeParse(line.trim().split(" "));
     if (!parsed.success)
-      throw await previewCommandFailed(deps, answer, "read the list of previews");
+      throw await previewCommandFailed(deps, plan, answer, "read the list of previews");
     const [number, state, commit, createdAt, updatedAt, digest, host] = parsed.data;
     found.push({
       number,
@@ -146,6 +146,7 @@ const STATE_WORDS: Record<Preview["state"], string> = {
   running: "running",
   "seed-failed": "running, its seed failed",
   failed: "failed",
+  removing: "being removed",
 };
 
 /**

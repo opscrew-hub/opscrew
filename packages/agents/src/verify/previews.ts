@@ -35,6 +35,14 @@ async function previewChecks(p: Preview, ctx: VerifyCheckContext): Promise<Check
       : {}),
   });
   const { address } = p;
+  if (p.state === "removing") {
+    const why = `pr-${p.number} is to be removed, but some of it is still there.`;
+    return [
+      checkResult("preview-state", `pr-${p.number} is removed`, "low", "warn", why, {
+        remediation: `OpsCrew's previews remove it within the hour; if it stays, run \`opscrew preview destroy ${p.number}${ctx.flag ?? ""}\`.`,
+      }),
+    ];
+  }
   if (p.state === "failed" || address === undefined) {
     const why =
       p.state === "failed"

@@ -32,14 +32,15 @@ import { previewServer } from "./host";
 /** The fakes `opscrew preview …` takes in tests: the deploy user's shell, and Portainer. */
 export type PreviewServices = Pick<ProvisionServices, "remote" | "portainer">;
 
-/** A preview's state in the command's `list`. */
-export const PreviewStateSchema = z.enum(["running", "seed-failed", "failed"]);
+/** A preview's state in the command's `list`; `removing` only on a Docker Swarm. */
+export const PreviewStateSchema = z.enum(["running", "seed-failed", "failed", "removing"]);
 
 /** The command's last line: its state and detail (the contract's table). */
 const ReplySchema = z.object({
   state: z.enum([
     "running",
     "removed",
+    "removing",
     "listed",
     "refused",
     "cap",
@@ -199,6 +200,7 @@ export async function runPreviewCommand(
  */
 export async function previewCommandFailed(
   deps: PhaseDeps,
+  plan: DeployPlan,
   answer: PreviewReply,
   what: string,
 ): Promise<OpsCrewError> {
@@ -208,6 +210,15 @@ export async function previewCommandFailed(
       "COMMAND_FAILED",
       `OpsCrew could not ${what}: the preview was busy for ${reply.detail} seconds (a pull request's deploy may be running).`,
       { hint: "Wait until its preview job in GitHub Actions ends, then try again." },
+    );
+  }
+  if (reply.state === "failed" && reply.detail === "remove") {
+    return new OpsCrewError(
+      "COMMAND_FAILED",
+      `OpsCrew could not ${what} completely: something of it is still in use there, such as a volume with its data.`,
+      {
+        hint: `The ${previewPlace(plan)} tries again every hour; \`opscrew preview list${await flagOf(deps)}\` shows whether it is gone.`,
+      },
     );
   }
   return new OpsCrewError(

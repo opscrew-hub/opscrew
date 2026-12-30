@@ -71,8 +71,15 @@ export async function destroyPreview(
   });
   // `down` waits up to 600 seconds for the preview's lock.
   const answer = await runPreviewCommand(deps, plan, remote, `down ${n}`, 15 * 60_000);
+  // Its deploy still runs, and removes it at its end.
+  if (answer.exitCode === 7 && answer.reply.state === "removing") {
+    deps.reporter.warn(
+      `Preview pr-${n} is still being deployed. It is removed with its data as soon as that ends; \`opscrew preview list${flag}\` shows whether it is gone.`,
+    );
+    return;
+  }
   if (answer.exitCode !== 0 || answer.reply.state !== "removed") {
-    throw await previewCommandFailed(deps, answer, `remove pr-${n}`);
+    throw await previewCommandFailed(deps, plan, answer, `remove pr-${n}`);
   }
   deps.reporter.success(`Removed preview pr-${n} with its data.`);
 }

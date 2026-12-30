@@ -10,6 +10,7 @@ import { parse } from "yaml";
 import { testContext } from "../__fixtures__/plans";
 import { previewGateTestPlan } from "../portainer-target/__fixtures__/plans";
 import { deploySecretName, deploySecretNamesFor } from "../workflow";
+import { previewGateMinutes } from "./preview-gate";
 import { renderSwarmPreviewWorkflow } from "./preview-workflow";
 
 const DIGEST = `sha256:${"a".repeat(64)}`;
@@ -28,7 +29,13 @@ interface Workflow {
   permissions: Record<string, string>;
   jobs: Record<
     string,
-    { if?: string; permissions: Record<string, string>; environment?: unknown; steps: Step[] }
+    {
+      if?: string;
+      permissions: Record<string, string>;
+      environment?: unknown;
+      "timeout-minutes"?: number;
+      steps: Step[];
+    }
   >;
 }
 
@@ -66,6 +73,23 @@ it("tells the pull request where its preview is, in words of its own, and when i
   );
 });
 
+it("says of a removal that isn't done that it is still to come, not that it failed", () => {
+  const { remove } = workflow.jobs;
+  const comment = remove?.steps.find(({ name }) => name === "Update the preview's comment");
+  expect(comment?.env?.STATE).toBe(
+    "${{ steps.down.outputs.state == 'removed' && 'removed' || steps.down.outputs.state == 'removing' && 'removing' || steps.down.outputs.state == 'failed' && 'failed' || 'remove-failed' }}",
+  );
+  expect(comment?.env?.DETAIL).toBe("${{ steps.down.outputs.detail }}");
+  expect(comments("remove")).toContain(
+    "Its preview is removed with its data as soon as the deploy that still runs for it ends.",
+  );
+  expect(comments("remove")).toContain("The preview gate tries again every hour");
+  const stop = remove?.steps.at(-1) as { if?: string } | undefined;
+  expect(stop?.if).toBe(
+    "steps.down.outputs.state != 'removed' && steps.down.outputs.state != 'removing'",
+  );
+});
+
 describe("the workflow of previews through the gate", () => {
   it("gives GitHub the gate's token alone: no SSH key, no Portainer key, no registry token", () => {
     expect(file.path).toBe(".github/workflows/opscrew-preview.yml");
@@ -92,6 +116,14 @@ describe("the workflow of previews through the gate", () => {
       expect(workflow.jobs[job]?.if, job).toContain("github.actor != 'dependabot[bot]'");
     }
     expect(JSON.stringify(workflow.jobs.skipped)).not.toMatch(/secrets\.[A-Z]/);
+  });
+
+  it("ends a job that waits longer than the gate does", () => {
+    for (const job of ["deploy", "remove"]) {
+      expect(workflow.jobs[job]?.["timeout-minutes"], job).toBe(
+        previewGateMinutes(previewGateTestPlan()) + 15,
+      );
+    }
   });
 
   it("sends the number and the digest, and nothing else of the pull request", () => {
@@ -262,6 +294,19 @@ describe.skipIf(process.platform === "win32")("asking the gate (real bash)", () 
     for (const [answer, code, state, url] of cases) {
       const { set } = ask("deploy", [["200", `${answer}\nexit ${code}\n`]]);
       expect([set.state, set.url], answer).toEqual([state, url]);
+    }
+    const downs: [string, string, string, string][] = [
+      ["removing 12", "7", "removing", "12"],
+      ["failed remove", "4", "failed", "remove"],
+      ["busy 0", "6", "busy", "0"],
+      // Another pull request's, another code, and what only a start fails at.
+      ["removing 13", "7", "error", ""],
+      ["removing 12", "0", "error", ""],
+      ["failed start", "4", "error", ""],
+    ];
+    for (const [answer, code, state, detail] of downs) {
+      const said = `opscrew-swarm-preview: ${answer}\nexit ${code}\n`;
+      expect(ask("remove", [["200", said]]).set, answer).toEqual({ state, detail });
     }
   });
 });

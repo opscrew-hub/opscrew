@@ -610,8 +610,11 @@ APPS_DIR="$ROOT_PREFIX/srv/apps"
 ETC_DIR="$ROOT_PREFIX${SWARM_PREVIEW_MANIFEST_DIR}"
 
 caller=local
+CMD=""
 log_as=""
 finished=""
+held=""
+leftover=""
 step=start
 docker_config=""
 n=""
@@ -629,11 +632,19 @@ record() {
 
 finish() {
   finished=1
+  # Closed while this worked on its preview: nobody else could remove it, so this does.
+  if [ "$CMD" = up ] && [ -n "$held" ] && [ -z "$leftover" ] && leaving "$n" && owned "$EXPECTED_PREFIX$n"; then
+    log_as=down
+    if remove_one "$n"; then record removed; else record "failed remove"; fi
+    log_as=up
+    case "$1" in running | seed-failed) set -- busy 0 6 ;; esac
+  fi
   if [ -n "$docker_config" ]; then rm -rf "\${docker_config:?}"; fi
   if [ -n "$ticket" ] && ! superseded; then rm -f "\${STATE_DIR:?}/.latest-\${n:?}"; fi
+  if [ -n "$held" ]; then unlock_preview; fi
   case "$1" in
     # A preview's address stays out: only who has it can open the preview.
-    running | seed-failed | removed) record "$1" ;;
+    running | seed-failed | removed | removing) record "$1" ;;
     *) record "$1 $2" ;;
   esac
   echo "opscrew-swarm-preview: $1 $2"
@@ -964,29 +975,48 @@ check_stack_name() {
   if ! number_ok "$_suffix"; then refuse prefix; fi
 }
 
-# Takes the lock of the open file $1, waiting at most 10 minutes. BusyBox's flock has no -w.
+# Takes the lock of the open file $1; fails when it is still held after $2 seconds. BusyBox's flock
+# has no -w.
 lock() {
-  if command -v flock >/dev/null 2>&1; then
-    _tries=0
-    until flock -n "$1"; do
-      _tries=$((_tries + 1))
-      if [ "$_tries" -ge 600 ]; then finish busy 600 6; fi
-      sleep 1
-    done
-  fi
+  if ! command -v flock >/dev/null 2>&1; then return 0; fi
+  _tries=0
+  until flock -n "$1"; do
+    if [ "$_tries" -ge "$2" ]; then return 1; fi
+    _tries=$((_tries + 1))
+    sleep 1
+  done
 }
-# Two requests for the pull request $1 run one after the other...
+# Two requests for the pull request $1 run one after the other; fails when the one before is still at
+# work after $2 seconds. The lock's file goes with the preview, and a lock on one that is gone is none.
 lock_preview() {
-  exec 9> "$STATE_DIR/.lock-$(($1 % 64))"
-  lock 9
+  while :; do
+    exec 9> "$STATE_DIR/.lock-$1"
+    if ! lock 9 "$2"; then
+      exec 9>&-
+      return 1
+    fi
+    if [ "$(stat -c %i "$STATE_DIR/.lock-$1" 2>/dev/null || true)" = "$(stat -L -c %i /proc/self/fd/9 2>/dev/null || true)" ]; then break; fi
+  done
+  held="$1"
 }
-# ...and those for all of them only while they count the previews or change what the edge serves.
+unlock_preview() {
+  if [ ! -d "$STATE_DIR/pr-$held" ]; then rm -f "\${STATE_DIR:?}/.lock-$held"; fi
+  held=""
+  exec 9>&-
+}
+# Those for all of them only while they count the previews or change what the edge serves.
 lock_all() {
   exec 8> "$STATE_DIR/.lock"
-  lock 8
+  lock 8 600 || finish busy 600 6
 }
 unlock_all() {
   exec 8>&-
+}
+
+# Whether the removal of the pull request $1's preview was asked for and isn't done. It is recorded
+# before anything waits, so that it is done by whoever works on the preview then, or by the cleanup.
+leaving() {
+  [ -e "$STATE_DIR/.remove-$1" ]
 }
 
 # A later request for the same pull request ends the wait of an earlier one.
@@ -1152,6 +1182,17 @@ active_numbers() {
   } | sort -nu
 }
 
+# Those, and every number that a removal or a lock was left for.
+known_numbers() {
+  {
+    active_numbers
+    for _f in "$STATE_DIR"/.remove-* "$STATE_DIR"/.lock-*; do
+      _k="\${_f##*-}"
+      if number_ok "$_k"; then echo "$_k"; fi
+    done
+  } | sort -nu
+}
+
 field() {
   _val="$(sed -n "s/^$2=//p" "$1/.preview" 2>/dev/null | head -n 1)"
   echo "\${_val:-$3}"
@@ -1200,31 +1241,54 @@ reload_edge() {
   docker service update --force "\${EDGE_STACK}_caddy" >/dev/null 2>&1
 }
 
-# Remove one preview stack by PR number, wait for tasks to stop, and prune its named volumes (B6).
-# Never touches stacks outside STACK_PREFIX; its callers check first that it is ours ("owned").
+volumes_of() {
+  docker volume ls -q --filter "label=com.docker.stack.namespace=$1" 2>/dev/null
+}
+stack_there() {
+  docker stack ls --format '{{.Name}}' 2>/dev/null | grep -Fxq "$1"
+}
+
+# How many seconds the containers of the preview $1 may take to stop: the longest stop grace in its
+# files (Docker's own is 10 seconds), and half a minute for Docker itself.
+stop_seconds() {
+  cat "$RECIPE/template"/*.yaml "$STATE_DIR/pr-$1"/*.yaml 2>/dev/null | awk -v most=10 '
+    /^[[:space:]]*stop_grace_period:/ { gsub(/[^0-9]/, "", $2); if ($2 + 0 > most) most = $2 + 0 }
+    END { print most + 30 }'
+}
+
+# Removes the preview of the pull request $1, whose lock is held: its address, its stack and, once
+# its containers are gone, its volumes. While a volume is left it fails and the preview keeps its
+# folder and the record that it is to go, so that the cleanup tries again. Never touches stacks
+# outside STACK_PREFIX; its callers check first that it is ours ("owned").
 remove_one() {
   _num="$1"
   _stack="\${EXPECTED_PREFIX}\${_num}"
   check_stack_name "$_stack"
+  : > "$STATE_DIR/.remove-$_num"
+  leftover=1
+  lock_all
   rm -f "\${SITES_DIR:?}/\${_stack:?}.caddy"
   reload_edge || true
-  if docker stack ls --format '{{.Name}}' 2>/dev/null | grep -Fxq "$_stack"; then
+  unlock_all
+  _until=$(($(date +%s) + $(stop_seconds "$_num")))
+  if stack_there "$_stack"; then
     docker stack rm "$_stack" >/dev/null || return 1
-    # Wait for containers of the stack to exit so Docker releases named volumes.
-    _wait=0
-    while [ "$_wait" -lt 30 ]; do
-      _left="$(docker ps -aq --filter "label=com.docker.stack.namespace=$_stack" 2>/dev/null || true)"
-      if [ -z "$_left" ]; then break; fi
-      sleep 1
-      _wait=$((_wait + 1))
-    done
   fi
-  _vols="$(docker volume ls -q --filter "label=com.docker.stack.namespace=$_stack" 2>/dev/null || true)"
-  if [ -n "$_vols" ]; then
-    # shellcheck disable=SC2086
-    docker volume rm $_vols >/dev/null 2>&1 || true
-  fi
+  while :; do
+    _left="$(docker ps -aq --filter "label=com.docker.stack.namespace=$_stack" 2>/dev/null)" || return 1
+    if [ -z "$_left" ]; then
+      _vols="$(volumes_of "$_stack")" || return 1
+      # shellcheck disable=SC2086
+      if [ -n "$_vols" ]; then docker volume rm $_vols >/dev/null 2>&1 || true; fi
+      _vols="$(volumes_of "$_stack")" || return 1
+      if [ -z "$_vols" ]; then break; fi
+    fi
+    if [ "$(date +%s)" -ge "$_until" ]; then return 1; fi
+    sleep 1
+  done
   rm -rf "\${STATE_DIR:?}/pr-\${_num:?}"
+  rm -f "\${STATE_DIR:?}/.remove-\${_num:?}"
+  leftover=""
 }
 
 if [ "$CMD" = list ]; then
@@ -1232,6 +1296,7 @@ if [ "$CMD" = list ]; then
   for _k in $(active_numbers); do
     _p="$STATE_DIR/pr-$_k"
     _st="$(field "$_p" state failed)"
+    if leaving "$_k"; then _st=removing; fi
     _cr="$(field "$_p" created -)"
     _up="$(field "$_p" updated -)"
     _dg="$(field "$_p" digest -)"
@@ -1261,26 +1326,29 @@ fi
 
 if [ "$CMD" = gc ]; then
   _err=0
-  for _k in $(active_numbers); do
-    _p="$STATE_DIR/pr-$_k"
-    # A preview whose folder is gone gets one, so that it ages from now on.
-    if [ ! -d "$_p" ]; then mkdir -p "$_p"; fi
-    if ! idle "$_p"; then continue; fi
+  for _k in $(known_numbers); do
     n="$_k"
-    lock_preview "$_k"
-    # It may have been updated while this waited.
-    if [ ! -d "$_p" ] || ! idle "$_p"; then continue; fi
-    lock_all
+    _p="$STATE_DIR/pr-$_k"
+    # One that someone works on waits for the next cleanup, and holds up no other.
+    if ! lock_preview "$_k" 0; then continue; fi
+    if ! leaving "$_k"; then
+      # A preview whose folder is gone gets one, so that it ages from now on.
+      if [ ! -d "$_p" ] && stack_there "$EXPECTED_PREFIX$_k"; then mkdir -p "$_p"; fi
+      if [ ! -d "$_p" ] || ! idle "$_p"; then
+        unlock_preview
+        continue
+      fi
+    fi
     if ! owned "\${EXPECTED_PREFIX}$_k"; then
       record "refused label"
       _err=4
     elif remove_one "$_k"; then
       record removed
     else
-      record "failed start"
+      record "failed remove"
       _err=4
     fi
-    unlock_all
+    unlock_preview
   done
   lock_all
   if [ -f "$STATE_DIR/previews.log" ]; then
@@ -1289,7 +1357,7 @@ if [ "$CMD" = gc ]; then
   fi
   finished=1
   if [ "$_err" -ne 0 ]; then
-    echo "opscrew-swarm-preview: failed start" >&2
+    echo "opscrew-swarm-preview: failed remove" >&2
     exit "$_err"
   fi
   exit 0
@@ -1298,12 +1366,13 @@ fi
 if [ "$CMD" = down ]; then
   STACK_NAME="\${EXPECTED_PREFIX}\${n}"
   check_stack_name "$STACK_NAME"
-  take_ticket
-  lock_preview "$n"
-  if superseded; then finish busy 0 6; fi
-  lock_all
   if ! owned "$STACK_NAME"; then refuse label; fi
-  remove_one "$n"
+  : > "$STATE_DIR/.remove-$n"
+  take_ticket
+  if ! lock_preview "$n" 600; then finish removing "$n" 7; fi
+  if superseded; then finish busy 0 6; fi
+  if ! owned "$STACK_NAME"; then refuse label; fi
+  remove_one "$n" || finish failed remove 4
   finish removed "$n" 0
 fi
 
@@ -1314,9 +1383,16 @@ check_stack_name "$STACK_NAME"
 IMAGE="\${IMAGE_NAME}@\${DIGEST}"
 yields=1
 take_ticket
-lock_preview "$n"
+lock_preview "$n" 600 || finish busy 600 6
 if superseded; then finish busy 0 6; fi
 if ! owned "$STACK_NAME"; then refuse label; fi
+# A removal that isn't done comes first: a pull request that was closed starts with nothing.
+if leaving "$n"; then
+  remove_one "$n" || finish failed remove 4
+  log_as=down
+  record removed
+  log_as=up
+fi
 
 P="$STATE_DIR/pr-$n"
 if [ ! -d "$P" ]; then
@@ -1400,6 +1476,7 @@ if [ -f "$P/release.yaml" ]; then
     finish failed "$step" 4
   fi
   yields=1
+  if leaving "$n"; then finish busy 0 6; fi
 fi
 
 # Then the version itself. Swarm puts the one before it back when it doesn't start.
@@ -1426,6 +1503,7 @@ fi
 unlock_all
 
 # The seed fills a new preview's data once; one that failed is tried again with the next version.
+if leaving "$n"; then finish busy 0 6; fi
 if [ -f "$P/seed.yaml" ] && [ ! -f "$P/.seeded" ]; then
   yields=""
   if ! send seed.yaml || ! await "$((RELEASE_MINUTES * 60))" ${SWARM_SEED_SERVICE}; then

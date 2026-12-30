@@ -23,6 +23,7 @@ import { IMAGES } from "../pins";
 import { PORTAINER_STACK_VARIABLES } from "../portainer-target/variables";
 import { previewRecipeDir } from "../previews";
 import { wrongTarget } from "../providers";
+import { appStopGraceSeconds } from "../python/server";
 import { releaseLimitMinutes } from "../release-task/limit";
 import { cloudflaredService, serviceLogging } from "../runtime/services";
 import { CONNECTOR_MEMORY_MB } from "../tunnel";
@@ -143,7 +144,9 @@ export interface RenderedPreviewGate {
 /** How long one request may take, in minutes: the waits of an `up` in the helper, one after the other. */
 export function previewGateMinutes(plan: DeployPlan): number {
   // The lock, the data services, the release command, the version, the seed.
-  return 10 + 15 + releaseLimitMinutes(plan) + 15 + releaseLimitMinutes(plan) + 5;
+  const waits = 10 + 15 + releaseLimitMinutes(plan) + 15 + releaseLimitMinutes(plan) + 5;
+  // It may remove the preview first, and again at its end: the stop grace and half a minute.
+  return waits + 2 * Math.ceil((appStopGraceSeconds(plan) + 30) / 60);
 }
 
 /**

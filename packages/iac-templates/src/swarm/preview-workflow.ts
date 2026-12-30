@@ -82,6 +82,7 @@ function overSsh(plan: DeployPlan, ctx: RenderContext, sshUser: string): Way {
     who: "Swarm manager",
     unreachable: `OpsCrew could not reach your Docker Swarm's manager over SSH, so nothing changed. Check that it runs (\`${opscrew(plan, "preview list")}\`), then re-run this workflow.`,
     refused: REFUSED,
+    removesAgain: "every hour",
     about: [
       `# Builds each pull request from a branch of this repository and asks your Docker Swarm manager`,
       `# to deploy an isolated stack (${swarmPreviewStackPrefix(plan.app.name)}<number>) via the forced command`,
@@ -144,6 +145,7 @@ function throughGate(plan: DeployPlan): Way {
     who: "preview gate",
     unreachable: `The preview gate gave no whole answer, so OpsCrew does not know whether the preview changed. Look at the stack ${previewGateStackName(plan.app.name)} in your Portainer, then re-run this workflow.`,
     refused: REFUSED,
+    removesAgain: "every hour",
     about: [
       "# Builds each pull request from a branch of this repository and asks the preview gate in your",
       `# Portainer to run it as a stack of its own (${swarmPreviewStackPrefix(plan.app.name)}<number>). The gate`,
@@ -202,14 +204,14 @@ export function renderSwarmPreviewWorkflow(
     const exact =
       request === "up"
         ? `[[ "$answer" =~ ^(0\\ running|5\\ seed-failed)\\ pr-${NUMBER}-[a-z0-9]{10}\\.${zoneEsc}$ ]]`
-        : `[[ "$answer" == "0 removed $NUMBER" ]]`;
+        : `[[ "$answer" == "0 removed $NUMBER" || "$answer" == "7 removing $NUMBER" ]]`;
     return [
       "state=error",
       "detail=",
       "last=\"${out##*$'\\n'}\"",
       request === "up"
-        ? `known='^(${refused}|3 cap [0-9]{1,2}/[0-9]{1,2}|4 failed (pull|release|start|edge))$'`
-        : `known='^(${refused})$'`,
+        ? `known='^(${refused}|3 cap [0-9]{1,2}/[0-9]{1,2}|4 failed (pull|release|start|edge|remove))$'`
+        : `known='^(${refused}|4 failed remove)$'`,
       'if [[ "$code" -eq 255 ]]; then',
       "  state=unreachable",
       "elif [[ \"$last\" == 'opscrew-swarm-preview: '* ]]; then",
@@ -225,9 +227,12 @@ export function renderSwarmPreviewWorkflow(
     ];
   };
 
+  // A little more than the longest request; the job's other steps take seconds.
+  const timeoutMinutes = previewGateMinutes(plan) + 15;
   const deployJobLines = job({
     id: "deploy",
     name: "Start or update the Swarm preview",
+    timeoutMinutes,
     needs: "build",
     if: `\${{ ${READY} }}`,
     ...(environment === undefined
@@ -298,6 +303,7 @@ export function renderSwarmPreviewWorkflow(
   const removeJobLines = job({
     id: "remove",
     name: "Remove the Swarm preview",
+    timeoutMinutes,
     if: `\${{ ${OWN_PULL} && github.event.action == 'closed' }}`,
     ...(environment === undefined ? {} : { environment: { name: environment, deployment: false } }),
     permissions: ["deployments: write", "packages: write", "pull-requests: write"],
@@ -310,12 +316,14 @@ export function renderSwarmPreviewWorkflow(
       `    NUMBER: ${NUMBER}`,
       ...run(["set -uo pipefail", ...way.askDown, ...readSwarmAnswer("down")]),
       ...afterRemovalSteps(plan, previews, way),
-      "- name: Stop unless the preview was removed",
-      "  if: steps.down.outputs.state != 'removed'",
+      // `removing`: the deploy that still runs for the pull request removes the preview at its end.
+      "- name: Stop unless the preview is removed",
+      "  if: steps.down.outputs.state != 'removed' && steps.down.outputs.state != 'removing'",
       "  env:",
       "    STATE: ${{ steps.down.outputs.state }}",
+      "    DETAIL: ${{ steps.down.outputs.detail }}",
       ...run([
-        `echo "::error::The ${way.who} did not confirm the preview removal ($STATE)."`,
+        `echo "::error::The ${way.who} did not confirm the preview removal ($STATE $DETAIL)."`,
         "exit 1",
       ]),
     ],

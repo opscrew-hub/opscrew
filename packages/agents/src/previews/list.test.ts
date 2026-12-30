@@ -78,6 +78,18 @@ describe("listPreviews", () => {
     ]);
   });
 
+  it("shows a preview that is still being removed", async () => {
+    const { deps, plan } = await previewProject();
+    const shell = fakeShell(() => ({
+      exitCode: 0,
+      stdout: `42 removing - - - - ${HOST_42}\nopscrew-swarm-preview: listed 1/3\n`,
+    }));
+    const list = await listPreviews(deps, plan, { services: { remote: shell.remote } });
+    expect(previewListLines(list, deps.clock.now())).toContain(
+      `  pr-42: https://${HOST_42}, being removed`,
+    );
+  });
+
   it.each([
     ["a time that is not one", `42 running ${COMMIT} soon 1791676800 ${DIGEST} ${HOST_42}`],
     ["no address field", `42 running ${COMMIT} 1791590400 1791676800 ${DIGEST}`],

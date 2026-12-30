@@ -5,6 +5,7 @@ import {
   existsSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
   rmSync,
   writeFileSync,
@@ -176,6 +177,7 @@ class SwarmPreviewHarness {
     // Fake `docker` tracking stacks, deploys, removals, volume cleanup, caddy reloads, and env vars.
     const dockerStub = `#!/bin/sh
 S="${statePosix}"
+STATES="${toPosix(this.recipeDir)}/state"
 echo "docker $*" >> "$S/docker.log"
 case "$1 $2" in
   "info --format")
@@ -211,6 +213,9 @@ case "$1 $2" in
       echo "$_last" >> "$S/stacks"
     fi
     echo "$_last" >> "$S/deployed.log"
+    echo "\${_last}_db_data" >> "$S/volumes"
+    # Its pull request is closed while this stage runs.
+    if [ "\${4##*/}" = "\${FAKE_CLOSED:-}.yaml" ]; then : > "$STATES/.remove-42"; fi
     if [ -n "\${LITERAL_TEST_VAL:-}" ]; then
       printf '%s\\n' "$LITERAL_TEST_VAL" > "$S/deploy-env-literal"
     fi
@@ -235,6 +240,7 @@ case "$1 $2" in
     exit 0
     ;;
   "ps -aq")
+    if [ "$(cat "$S/slept" 2>/dev/null || echo 0)" -lt "\${FAKE_STOPPED_AT:-0}" ]; then echo app-cid; fi
     exit 0
     ;;
   "exec edge-caddy-cid")
@@ -259,7 +265,7 @@ case "$1 $2" in
         _stack="\${5#label=com.docker.stack.namespace=}"
         # A volume of someone else's stack under a preview's name has none of its labels.
         case "$*" in *"${SWARM_PREVIEW_LABEL}="*) if [ -f "$S/foreign-volume" ]; then exit 0; fi ;; esac
-        if [ -f "$S/foreign-volume" ] || grep -Fxq "$_stack" "$S/stacks" "$S/removed.log" 2>/dev/null; then echo "\${_stack}_db_data"; fi
+        if [ -f "$S/foreign-volume" ] || grep -Fxq "\${_stack}_db_data" "$S/volumes" 2>/dev/null; then echo "\${_stack}_db_data"; fi
         ;;
     esac
     exit 0
@@ -283,7 +289,15 @@ case "$1 $2" in
     ;;
   "volume rm")
     shift 2
+    if [ -f "$S/volume-in-use" ]; then
+      echo "Error response from daemon: remove $1: volume is in use" >&2
+      exit 1
+    fi
     echo "$*" >> "$S/volumes-removed.log"
+    for _volume in "$@"; do
+      grep -Fxv "$_volume" "$S/volumes" > "$S/volumes.tmp" || true
+      mv "$S/volumes.tmp" "$S/volumes"
+    done
     exit 0
     ;;
   "login ghcr.io")
@@ -333,8 +347,14 @@ exit 0
 `;
     // Waiting takes no time: `sleep` moves the clock that `date` reads.
     const date = spawnSync("sh", ["-c", "command -v date"], { encoding: "utf8" }).stdout.trim();
+    const flock = spawnSync("sh", ["-c", "command -v flock"], { encoding: "utf8" }).stdout.trim();
     const stubs = {
       docker: dockerStub,
+      // Someone else has the lock of the pull request FAKE_HELD.
+      flock: `#!/bin/sh
+case "$(readlink "/proc/self/fd/$2")" in */.lock-"\${FAKE_HELD:-none}") exit 1 ;; esac
+${flock === "" ? "exit 0" : `exec ${flock} "$@"`}
+`,
       sleep: `#!/bin/sh
 echo $(($(cat "${statePosix}/slept" 2>/dev/null || echo 0) + $1)) > "${statePosix}/slept.new"
 mv "${statePosix}/slept.new" "${statePosix}/slept"
@@ -405,6 +425,28 @@ fi
   log(): string[] {
     const lines = readFileSync(join(this.recipeDir, "state", "previews.log"), "utf8").split("\n");
     return lines.filter(Boolean).map((line) => line.replace(/^\S+ /, ""));
+  }
+
+  /** What the server keeps of the previews beside that record. */
+  kept(): string[] {
+    return readdirSync(join(this.recipeDir, "state"))
+      .filter((name) => name !== "previews.log" && name !== ".lock")
+      .sort();
+  }
+
+  /** Dates the last update of pull request `n`'s preview 10 days back, past its lifetime. */
+  age(n: number): void {
+    const file = join(this.recipeDir, "state", `pr-${n}`, ".preview");
+    const old = Math.floor(Date.now() / 1000) - 10 * 86_400;
+    const text = readFileSync(file, "utf8").replace(/updated=\d+/, `updated=${old}`);
+    writeFileSync(file, text, "utf8");
+  }
+
+  /** Whether something still uses the previews' volumes, so that Docker removes none. */
+  volumesInUse(inUse: boolean): void {
+    const file = join(this.stateDir, "volume-in-use");
+    if (inUse) writeFileSync(file, "", "utf8");
+    else rmSync(file);
   }
 
   /** Makes everything under the previews' names someone else's. */
@@ -828,6 +870,136 @@ describe.skipIf(!SH_WORKS)("opscrew-swarm-preview forced-command helper (real sh
     expect(h.sent().filter((line) => line.startsWith("seed.yaml"))).toHaveLength(2);
   });
 
+  it("says a preview is removed only once its volumes are gone, and tries again until then", () => {
+    const h = createHarness();
+    const state = join(h.recipeDir, "state");
+    expect(h.run({ sshOriginalCommand: `up 42 ${DIGEST_A}` }).status).toBe(0);
+    h.volumesInUse(true);
+    expect(h.run({ sshOriginalCommand: "down 42" })).toMatchObject({
+      status: 4,
+      stdout: "opscrew-swarm-preview: failed remove\n",
+    });
+    // It is stopped, and the server keeps what the next try needs.
+    expect(h.readState("stacks")).not.toContain("opscrew-shop-preview-pr-42");
+    expect(existsSync(join(h.recipeDir, "sites", "opscrew-shop-preview-pr-42.caddy"))).toBe(false);
+    expect(h.kept()).toEqual([".lock-42", ".remove-42", "pr-42"]);
+    expect(h.run({ sshOriginalCommand: "list" }).stdout).toMatch(/^42 removing /);
+
+    // The cleanup doesn't wait for its lifetime, says that it failed again, and goes on trying.
+    const again = h.run({ args: [h.app, "gc"] });
+    expect(again).toMatchObject({ status: 4, stderr: "opscrew-swarm-preview: failed remove\n" });
+    h.volumesInUse(false);
+    expect(h.run({ args: [h.app, "gc"] }).status).toBe(0);
+    expect(h.readState("volumes-removed.log")).toBe("opscrew-shop-preview-pr-42_db_data\n");
+    expect(readdirSync(state).sort()).toEqual([".lock", "previews.log"]);
+    expect(h.log()).toEqual([
+      "up 42 key running",
+      "down 42 key failed remove",
+      "list - key listed 1/2",
+      "gc 42 local failed remove",
+      "gc 42 local removed",
+    ]);
+  });
+
+  it("gives the containers their stop grace before it calls a removal failed", () => {
+    const h = createHarness();
+    expect(h.run({ sshOriginalCommand: `up 42 ${DIGEST_A}` }).status).toBe(0);
+    const stack = readFileSync(join(h.recipeDir, "state", "pr-42", "swarm-stack.yaml"), "utf8");
+    const grace = Number(/stop_grace_period: "?(\d+)s/.exec(stack)?.[1]);
+    expect(grace).toBeGreaterThan(30);
+    const down = (seconds: number) =>
+      h.run({
+        sshOriginalCommand: "down 42",
+        env: { FAKE_STOPPED_AT: `${Number(h.readState("slept")) + seconds}` },
+      });
+    expect(down(grace + 60).stdout).toBe("opscrew-swarm-preview: failed remove\n");
+    expect(h.readState("volumes-removed.log")).toBe("");
+    expect(down(grace + 5).stdout).toBe("opscrew-swarm-preview: removed 42\n");
+  });
+
+  it("records a removal it can't do yet, for whoever works on the preview then", () => {
+    const h = createHarness();
+    expect(h.run({ sshOriginalCommand: `up 42 ${DIGEST_A}` }).status).toBe(0);
+    const waited = h.run({ sshOriginalCommand: "down 42", env: { FAKE_HELD: "42" } });
+    expect(waited).toMatchObject({ status: 7, stdout: "opscrew-swarm-preview: removing 42\n" });
+    expect(h.log().at(-1)).toBe("down 42 key removing");
+    expect(h.readState("removed.log")).toBe("");
+    // The cleanup leaves it while it is held, and removes it afterwards, however young it is.
+    expect(h.run({ args: [h.app, "gc"], env: { FAKE_HELD: "42" } }).status).toBe(0);
+    expect(h.readState("removed.log")).toBe("");
+    expect(h.run({ args: [h.app, "gc"] }).status).toBe(0);
+    expect(h.readState("removed.log")).toBe("opscrew-shop-preview-pr-42\n");
+    expect(h.kept()).toEqual([]);
+  });
+
+  it("removes a preview itself when its pull request is closed while it starts", () => {
+    // In the stage of the release command, of the version and of the seed, and when one fails.
+    const stages: [closed: string, sent: number, fails: string, answer: string][] = [
+      ["release", 2, "", "busy 0"],
+      ["release", 2, "release", "failed release"],
+      ["swarm-stack", 3, "", "busy 0"],
+      ["seed", 4, "", "busy 0"],
+      ["seed", 4, "seed", "busy 0"],
+    ];
+    for (const [closed, sent, fails, answer] of stages) {
+      const h = createHarness(stepsPlan(), STEPS_ENV);
+      const up = h.run({
+        sshOriginalCommand: `up 42 ${DIGEST_A}`,
+        env: { FAKE_CLOSED: closed, FAKE_ENDS: fails },
+      });
+      const what = `${closed} ${fails}`;
+      expect(up.stdout, what).toBe(`opscrew-swarm-preview: ${answer}\n`);
+      expect(h.sent(), what).toHaveLength(sent);
+      expect(h.readState("stacks"), what).toBe("");
+      expect(h.readState("volumes"), what).toBe("");
+      expect(existsSync(join(h.recipeDir, "sites", "opscrew-shop-preview-pr-42.caddy"))).toBe(
+        false,
+      );
+      expect(h.kept(), what).toEqual([]);
+      expect(h.log(), what).toEqual(["down 42 key removed", `up 42 key ${answer}`]);
+    }
+  });
+
+  it("starts a pull request that is opened again with nothing of what is still to be removed", () => {
+    const h = createHarness(stepsPlan(), STEPS_ENV);
+    const first = h.run({ sshOriginalCommand: `up 42 ${DIGEST_A}` });
+    h.run({ sshOriginalCommand: "down 42", env: { FAKE_HELD: "42" } });
+    const second = h.run({ sshOriginalCommand: `up 42 ${DIGEST_B}` });
+    expect(second.stdout).toMatch(/^opscrew-swarm-preview: running /);
+    expect(second.stdout).not.toBe(first.stdout);
+    expect(h.readState("volumes-removed.log")).toBe("opscrew-shop-preview-pr-42_db_data\n");
+    expect(h.sent().filter((line) => line.startsWith("seed.yaml"))).toHaveLength(2);
+    expect(h.log()).toEqual([
+      "up 42 key running",
+      "down 42 key removing",
+      "down 42 key removed",
+      "up 42 key running",
+    ]);
+
+    // While its old data can't go, it doesn't start on it.
+    h.run({ sshOriginalCommand: "down 42", env: { FAKE_HELD: "42" } });
+    h.volumesInUse(true);
+    const third = h.run({ sshOriginalCommand: `up 42 ${DIGEST_A}` });
+    expect(third).toMatchObject({ status: 4, stdout: "opscrew-swarm-preview: failed remove\n" });
+    expect(h.readState("stacks")).toBe("");
+  });
+
+  it("lets no pull request wait for another's, and cleans up beside a busy one", () => {
+    const h = createHarness();
+    const busy = { FAKE_HELD: "10" };
+    expect(h.run({ sshOriginalCommand: `up 10 ${DIGEST_A}` }).status).toBe(0);
+    // 10 and 74 are equal modulo 64.
+    expect(h.run({ sshOriginalCommand: `up 74 ${DIGEST_A}`, env: busy }).status).toBe(0);
+    h.age(10);
+    h.age(74);
+    const slept = h.readState("slept");
+    expect(h.run({ args: [h.app, "gc"], env: busy }).status).toBe(0);
+    expect(h.readState("removed.log")).toBe("opscrew-shop-preview-pr-74\n");
+    expect(h.readState("slept")).toBe(slept);
+    expect(h.run({ args: [h.app, "gc"] }).status).toBe(0);
+    expect(h.kept()).toEqual([]);
+  });
+
   it("changes and removes nothing under a preview's name that isn't its own", () => {
     for (const kind of ["service", "volume"] as const) {
       const h = createHarness();
@@ -1074,13 +1246,7 @@ describe.skipIf(!SH_WORKS)("opscrew-swarm-preview forced-command helper (real sh
     expect(logs.stdout).toContain("opscrew-swarm-preview: listed 42");
 
     // Backdate updated timestamp by 10 days (> LIFETIME_DAYS=7) and run local gc.
-    const previewMeta = join(h.recipeDir, "state", "pr-42", ".preview");
-    const oldTs = Math.floor(Date.now() / 1000) - 10 * 86_400;
-    writeFileSync(
-      previewMeta,
-      readFileSync(previewMeta, "utf8").replace(/updated=\d+/, `updated=${oldTs}`),
-      "utf8",
-    );
+    h.age(42);
     const gc = h.run({ args: [h.app, "gc"] });
     expect(gc.status).toBe(0);
     expect(gc.stdout).toBe("");

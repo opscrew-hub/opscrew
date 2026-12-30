@@ -61,7 +61,7 @@ export async function previewLogs(
     );
   }
   if (answer.exitCode !== 0 || answer.reply.state !== "listed") {
-    throw await previewCommandFailed(deps, answer, `read pr-${n}'s logs`);
+    throw await previewCommandFailed(deps, plan, answer, `read pr-${n}'s logs`);
   }
   return answer.lines.map((line) => deps.redactor.redact(line));
 }

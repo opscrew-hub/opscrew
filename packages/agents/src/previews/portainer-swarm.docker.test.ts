@@ -191,6 +191,10 @@ describe.skipIf(SKIP !== undefined)("the preview gate in a real Portainer", () =
         ...["--format", "{{.Name}} {{.Replicas}}"],
       ),
     );
+  const volumesOf = (pr: number) => {
+    const label = `label=com.docker.stack.namespace=${stackOf(pr)}`;
+    return lines(nodes.onManager("volume", "ls", "--quiet", "--filter", label));
+  };
   /** The running container of the gate's `service`. */
   const container = (service: string) =>
     until(`the gate's ${service}`, () => {
@@ -544,17 +548,29 @@ describe.skipIf(SKIP !== undefined)("the preview gate in a real Portainer", () =
     const runner = await container("runner");
     const idle = `sed -i "s/^updated=.*/updated=1/" ${STATE}/pr-8/.preview`;
     nodes.onManager("exec", runner, "sh", "-c", idle);
+    // Something still uses its data: it isn't said to be removed then, and is tried again.
+    const [volume = ""] = volumesOf(8);
+    expect(volume).not.toBe("");
+    const sleeper = [IMAGES.alpine.ref, "sleep", "3600"];
+    nodes.onManager("run", "--detach", "--name", "holder", "--volume", `${volume}:/d`, ...sleeper);
     // The runner cleans up when it starts, then every hour.
     nodes.onManager("kill", runner);
+    await until("the failed cleanup", () =>
+      /^\S+ gc 8 .*failed remove$/m.test(runnerLog()) ? true : undefined,
+    );
+    expect(servicesOf(stackOf(8))).toEqual([]);
+    expect(volumesOf(8)).toEqual([volume]);
+    expect((await ask("list")).all.find((line) => line.startsWith("8 "))).toMatch(/^8 removing /);
+    expect(await ask("down 8")).toMatchObject({
+      exitCode: 4,
+      answer: "opscrew-swarm-preview: failed remove",
+    });
+    nodes.onManager("rm", "--force", "holder");
+    nodes.onManager("kill", await container("runner"));
     await until("the idle preview's end", () =>
-      servicesOf(stackOf(8)).length === 0 && /^\S+ gc 8 .*removed$/m.test(runnerLog())
-        ? true
-        : undefined,
+      /^\S+ gc 8 .*removed$/m.test(runnerLog()) ? true : undefined,
     );
-    const label = `label=com.docker.stack.namespace=${stackOf(8)}`;
-    await until("the idle preview's data to go", () =>
-      nodes.onManager("volume", "ls", "--quiet", "--filter", label) === "" ? true : undefined,
-    );
+    expect(volumesOf(8)).toEqual([]);
     // The one that stays gets its next version, at the same address.
     const before = (await ask("list")).all
       .find((line) => line.startsWith("7 "))
@@ -565,6 +581,23 @@ describe.skipIf(SKIP !== undefined)("the preview gate in a real Portainer", () =
     expect(answer.split(" ").at(-1)).toBe(before);
     expect(await served(answer)).toEqual({ status: 200, text: "v2" });
     expect(starts(7).filter((line) => line.startsWith("seed|"))).toEqual(["seed|v1|app_runtime"]);
+  });
+
+  it("removes a preview whose pull request is closed while it starts", {
+    timeout: 15 * MINUTES,
+  }, async () => {
+    const up = ask(`up 8 ${v1}`);
+    await until("the preview's release command", () =>
+      servicesOf(stackOf(8)).some((line) => line.includes("_release ")) ? true : undefined,
+    );
+    expect(await ask("down 8")).toMatchObject({
+      exitCode: 0,
+      answer: "opscrew-swarm-preview: removed 8",
+    });
+    expect(await up).toMatchObject({ exitCode: 6, answer: "opscrew-swarm-preview: busy 0" });
+    expect(servicesOf(stackOf(8))).toEqual([]);
+    expect(volumesOf(8)).toEqual([]);
+    expect((await ask("list")).answer).toBe("opscrew-swarm-preview: listed 1/2");
   });
 
   it("answers the user through Portainer", {

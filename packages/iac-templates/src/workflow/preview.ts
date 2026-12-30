@@ -234,6 +234,11 @@ export interface PreviewWords {
   unreachable: string;
   /** Why it refused, by its answer's detail. */
   refused: Readonly<Record<string, string>>;
+  /**
+   * How often it tries again to remove a preview, when it keeps a record of the removals it couldn't
+   * end at once (its answers `removing` and `failed remove`).
+   */
+  removesAgain?: string;
 }
 
 /** {@link PreviewWords} of a preview server. */
@@ -259,7 +264,7 @@ const serverWords = (plan: DeployPlan): PreviewWords => ({
 function commentScript(
   plan: DeployPlan,
   previews: Previews,
-  { who, unreachable, refused }: PreviewWords,
+  { who, unreachable, refused, removesAgain }: PreviewWords,
   create: boolean,
 ): string[] {
   const marker = `<!-- opscrew-preview:${plan.app.name} -->`;
@@ -276,6 +281,9 @@ function commentScript(
     'if [[ -z "$site" && ( "$state" == running || "$state" == seed-failed || "$state" == unanswered ) ]]; then',
     "  state=unknown",
     "fi",
+    ...(removesAgain === undefined
+      ? []
+      : ['if [[ "$state $DETAIL" == "failed remove" ]]; then state=remove-again; fi']),
     'commit="${COMMIT:0:12}"',
     '[[ "$COMMIT" =~ ^[0-9a-f]{40}$ ]] || commit=unknown',
     'case "$state" in',
@@ -326,6 +334,18 @@ function commentScript(
     text("No preview: the image did not build. The workflow run says why: $RUN_URL"),
     "  removed)",
     text("The preview was removed with its data: the pull request was closed or merged."),
+    ...(removesAgain === undefined
+      ? []
+      : [
+          "  removing)",
+          text(
+            "The pull request was closed or merged. Its preview is removed with its data as soon as the deploy that still runs for it ends.",
+          ),
+          "  remove-again)",
+          text(
+            `OpsCrew could not remove all of this pull request's preview and its data yet. The ${who} tries again ${removesAgain}; a new preview of it can start only after that.`,
+          ),
+        ]),
     "  remove-failed)",
     text(
       `OpsCrew could not remove the preview: the ${who} did not confirm it. The ${who.split(" ").at(-1)} removes it after ${previews.lifetimeDays} days without a push.`,
@@ -416,9 +436,9 @@ export function reportJob(
 
 /**
  * What the `remove` job does once it asked for the removal (the step `down`, whose output `state`
- * is `removed`): marks the pull request's deployments `inactive` (so its "View deployment" goes),
- * deletes its images and those of pull requests no longer open, and updates the comment when there
- * is one. It needs `deployments: write`, `packages: write` and `pull-requests: write`.
+ * is `removed`, or `removing` or `failed` where it is tried again): marks the pull request's
+ * deployments `inactive` (so its "View deployment" goes), deletes its images and those of pull
+ * requests no longer open, and updates the comment when there is one. It needs `deployments: write`, `packages: write` and `pull-requests: write`.
  */
 export function afterRemovalSteps(
   plan: DeployPlan,
@@ -426,6 +446,8 @@ export function afterRemovalSteps(
   words: PreviewWords = serverWords(plan),
 ): string[] {
   const environment = githubEnvironment(plan);
+  const state = "steps.down.outputs.state";
+  const known = ["removed", ...(words.removesAgain === undefined ? [] : ["removing", "failed"])];
   return [
     ...(environment === undefined
       ? []
@@ -446,8 +468,8 @@ export function afterRemovalSteps(
     "- name: Update the preview's comment",
     "  if: ${{ !cancelled() }}",
     ...commentEnv(
-      "${{ steps.down.outputs.state == 'removed' && 'removed' || 'remove-failed' }}",
-      "''",
+      `\${{ ${known.map((one) => `${state} == '${one}' && '${one}'`).join(" || ")} || 'remove-failed' }}`,
+      words.removesAgain === undefined ? "''" : "${{ steps.down.outputs.detail }}",
     ),
     ...run(commentScript(plan, previews, words, false)),
   ];
