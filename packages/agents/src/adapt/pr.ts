@@ -1,6 +1,6 @@
 import { type Finding, SEVERITIES, type Severity } from "@opscrew/contracts";
 import { upperFirst } from "@opscrew/core";
-import type { CodeChangeKind, ImageBuilder } from "@opscrew/plan-schema";
+import type { CodeChangeKind, DeployPlan, ImageBuilder } from "@opscrew/plan-schema";
 import { BUILDER_NAMES } from "../design/builder";
 import type { CodeChange } from "../design/code-changes";
 import { reviewListLines, type SecretFinding, secretItems } from "../provision/checklist";
@@ -41,8 +41,8 @@ export interface PullRequestBodyInput {
    * without a web process has only its name.
    */
   app: { name: string; port?: number; healthPath?: string };
-  /** The app runs in the user's Kubernetes cluster, where a failed deploy never reaches visitors. */
-  cluster?: boolean;
+  /** How the user's Kubernetes cluster replaces the app's pods; absent on every other target. */
+  cluster?: ClusterRollout | undefined;
   /** Packages the Code-change agent added. */
   addedDependencies: readonly string[];
   /** Ids of the changes OpsCrew made itself (templates and deterministic edits). */
@@ -158,12 +158,28 @@ function buildChecks(input: PullRequestBodyInput): string[] {
   ];
 }
 
+/** How a cluster replaces the app's pods: one by one, or by stopping the old one first. */
+export type ClusterRollout = "rolling" | "recreate";
+
+/** {@link ClusterRollout} of `plan`'s app; undefined on every target but a cluster. */
+export function clusterRollout(
+  plan: Pick<DeployPlan, "target" | "app" | "deploy">,
+): ClusterRollout | undefined {
+  if (plan.target.provider !== "kubernetes") return undefined;
+  return plan.app.single === true ? "recreate" : plan.deploy.strategy;
+}
+
 /** What a missing health endpoint means for deploys, in one plain sentence. */
-export function healthCheckWarning(healthPath: string, cluster = false): string {
+export function healthCheckWarning(healthPath: string, cluster?: ClusterRollout): string {
   const start = `Until GET ${healthPath} answers 200, every deploy fails its health check`;
-  return cluster
-    ? `${start}: its new pods get no visitors, and the last healthy release keeps running.`
-    : `${start} and is rolled back.`;
+  switch (cluster) {
+    case "rolling":
+      return `${start}: its new pods get no visitors, and the last healthy release keeps running.`;
+    case "recreate":
+      return `${start}, and the app is down: its old pod stops before the new one starts.`;
+    case undefined:
+      return `${start} and is rolled back.`;
+  }
 }
 
 function link(path: string, input: PullRequestBodyInput): string {

@@ -264,7 +264,7 @@ export function buildKubernetesQuestions(
     {
       id: "kubernetes.clusterKind",
       prompt: "What kind of cluster is it?",
-      help: "Decides only how OpsCrew's instructions tell you to sign in to it.",
+      help: "Decides how the pipeline logs in to it, and what OpsCrew's instructions say about signing in.",
       kind: "single-select",
       options: KUBERNETES_CLUSTER_KINDS.map((kind) => ({
         value: kind,

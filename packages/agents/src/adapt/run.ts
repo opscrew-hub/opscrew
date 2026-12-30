@@ -76,6 +76,7 @@ import { isNextConfigPath, nextConfigEdit } from "./next-config";
 import { phpSettingsProposals } from "./php-image";
 import { CLOUDFLARE_PLAYBOOKS, playbookFor, serverlessStaticPlaybook } from "./playbooks";
 import {
+  clusterRollout,
   healthCheckWarning,
   PULL_REQUEST_TITLE,
   type PullRequestBuild,
@@ -836,7 +837,7 @@ async function adapt(deps: PhaseDeps, options: RunAdaptOptions): Promise<AdaptRe
   }
   if (manual.some((item) => item.change.kind === "health-endpoint")) {
     const { healthPath } = requireWebProcess(plan, "the health-route warning");
-    warn(healthCheckWarning(healthPath, plan.target.provider === "kubernetes"));
+    warn(healthCheckWarning(healthPath, clusterRollout(plan)));
   }
 
   // 7 (before the commit, so the committed plan carries the statuses). Update the plan.
@@ -1070,7 +1071,7 @@ async function pushAndOpen(ctx: PushContext): Promise<AdaptResult> {
         repo,
         branch,
         app: { name: plan.app.name, ...webProcessOf(plan) },
-        ...(plan.target.provider === "kubernetes" ? { cluster: true } : {}),
+        cluster: clusterRollout(plan),
         addedDependencies,
         byOpsCrew: ctx.byOpsCrew,
         paths: ctx.paths,

@@ -151,12 +151,22 @@ give OpsCrew its name:
 | | EKS | GKE | AKS |
 |---|---|---|---|
 | The identity | An IAM role that trusts this repository's OIDC tokens | A service account this repository uses through Workload Identity Federation | An app registration with a federated credential for this repository |
+| The token's audience | GitHub: `sts.amazonaws.com`. GitLab: your GitLab's address, such as `https://gitlab.com` | `https://iam.googleapis.com/<OPSCREW_GCP_WIF_PROVIDER>`, the provider's default | `api://AzureADTokenExchange` |
 | Known to the cluster as | The group you give its access entry: `aws eks create-access-entry --cluster-name <cluster> --principal-arn <role ARN> --kubernetes-groups opscrew-ci` | A user with the service account's e-mail | A user with the service principal's object ID |
 | Bound with | `kubectl -n <namespace> create rolebinding opscrew-ci --role=opscrew-deployer --group=opscrew-ci` | `kubectl -n <namespace> create rolebinding opscrew-ci --role=opscrew-deployer --user=<e-mail>` | `kubectl -n <namespace> create rolebinding opscrew-ci --role=opscrew-deployer --user=<object ID>` |
-| Set for `opscrew provision` | `OPSCREW_AWS_DEPLOY_ROLE_ARN`, `OPSCREW_AWS_REGION`, `OPSCREW_EKS_CLUSTER_NAME` | `OPSCREW_GCP_WIF_PROVIDER`, `OPSCREW_GCP_DEPLOY_SA` | `OPSCREW_AZURE_CLIENT_ID`, `OPSCREW_AZURE_TENANT_ID`, `OPSCREW_AZURE_SUBSCRIPTION_ID` |
+| Set for `opscrew provision` | `OPSCREW_AWS_DEPLOY_ROLE_ARN`, `OPSCREW_AWS_REGION`, `OPSCREW_EKS_CLUSTER_NAME` | `OPSCREW_GCP_WIF_PROVIDER`, `OPSCREW_GCP_DEPLOY_SA` | `OPSCREW_AZURE_CLIENT_ID`, `OPSCREW_AZURE_TENANT_ID` |
 
-On GitHub, prod's jobs run in the GitHub environment `production`, so trust that environment rather
-than a branch. The Role `opscrew-deployer` comes from `bootstrap-rbac.yaml`. When you remove
+Trust only this app's jobs, by the token's subject:
+
+- **GitHub:** `repo:<owner>/<repo>:environment:production`. Prod's jobs run in the GitHub environment
+  `production`, so the subject names that and no branch. A repository created since 15 July 2026 has the IDs
+  in it too: `repo:<owner>@<owner ID>/<repo>@<repo ID>:environment:production`.
+- **GitLab:** `project_path:<group>/<project>:ref_type:branch:ref:<deploy branch>`.
+
+The login lasts an hour, so on these clusters the release command may take 45 minutes at most, which is
+also its limit unless you set a shorter one ([`deploy.releaseTimeoutMinutes`](when-a-deploy-fails.md#a-release-command-that-needs-longer)).
+
+The Role `opscrew-deployer` comes from `bootstrap-rbac.yaml`. When you remove
 OpsCrew's login, delete the binding `opscrew-ci` too.
 
 ## Argo CD and Flux CD conflict protection
@@ -177,8 +187,8 @@ namespace that is not managed by Argo CD or Flux.
 When `target.hpa` is configured, OpsCrew renders an `autoscaling/v2` `HorizontalPodAutoscaler`
 and:
 
-1. Probes `metrics.k8s.io/v1beta1` during `plan` and stops before any change if `metrics-server`
-   is unavailable or unreachable in the cluster.
+1. Looks for `metrics-server` (`metrics.k8s.io/v1beta1`) and warns when it doesn't answer. Provision
+   goes on, but the autoscaler doesn't scale the app until `metrics-server` runs.
 2. Requires explicit CPU and memory `resources.requests` on every scaled Deployment.
 3. Omits `spec.replicas` from the Deployment manifest so Server-Side Apply never fights the HPA
    controller over replica counts.
@@ -200,9 +210,10 @@ and:
   domain's record after you approve that plan, and runs the tunnel's connector in the namespace. The
   connector's token goes from the infrastructure's state straight into a Secret there
   (`<app>-cloudflared-token`), never into a file in Git or a log.
-- **NetworkPolicy caveat**: OpsCrew renders a default-deny ingress `NetworkPolicy` by default
-  (`target.networkPolicy: true`), allowing traffic only from your Ingress controller or
-  in-namespace workloads. Enforcement depends on your cluster's CNI plugin (for example Cilium or
+- **NetworkPolicy**: by default (`target.networkPolicy: true`) OpsCrew limits what reaches the app's
+  pods. Any pod in the cluster can reach the web port, since your Ingress controller may run in any
+  namespace. The other ports are open only to pods of the app's own namespace, and with a Cloudflare
+  Tunnel the web port is too. An app without a web process gets no incoming traffic. Enforcement depends on your cluster's CNI plugin (for example Cilium or
   Calico); clusters running a CNI that does not implement `NetworkPolicy` accept the object
   without enforcing it.
 
@@ -250,6 +261,14 @@ command, and starts the pods and the cron jobs.
 **Each later push** to the deploy branch builds and scans the image, runs the release command, then
 replaces the pods one by one. If the release command fails, the pods aren't touched. If the new pods
 don't get ready, the run fails: they receive no visitors, and the last healthy version keeps running.
+With `app.single` or `deploy.strategy: recreate` the old pod stops first instead. If the new one doesn't
+get ready then, the app is down until you [roll back](#rollback) or deploy a fix.
+
+**One release command at a time.** While an earlier deploy's still runs, a new deploy stops before it
+changes anything. Run it again once that one has ended.
+
+**Names that are taken.** If the namespace has a resource of yours under a name OpsCrew needs, such as a
+Secret `<app>-registry`, `opscrew provision` stops before any change and names it.
 
 **Another computer.** The pull request also brings the encrypted
 [recovery copy](secrets-recovery.md) (in a public repository only if you agree), with the key and the
@@ -281,8 +300,9 @@ For a repository on GitHub, [the scheduled check](alerts.md) is on for prod. It 
   run of a cron job didn't succeed. A job of its own reads this, with the pipeline's login.
 
 It reads no disk: OpsCrew never reaches your nodes. In a named environment (such as `staging`) whose
-secrets are in its own GitHub environment, only that environment's branch may use the login, so the
-check asks its hostnames but can't read its pods. `opscrew status` reads them.
+secrets are in its own GitHub environment, only that environment's branch may use the login. The same
+goes for prod when it deploys from another branch than the repository's default, on which GitHub runs
+the check. There the check asks the hostnames but can't read the pods. `opscrew status` reads them.
 
 ### Apps without a web process
 
@@ -334,6 +354,9 @@ Builds a hash-approved `K8sPlan` (`action: "rollback"`) pinned to the chosen ima
 back from the deploy workflow (`opscrew-ci`) and stops first when another tool owns any other field it
 would write.
 
+If the cluster fails after the rollback began (a pod that doesn't get ready, a lost connection), OpsCrew
+says which image the app's Deployment has now and leaves the deploys paused.
+
 **On GitHub, a rollback pauses deploys**, so the next push doesn't undo it. Pushes then deploy nothing
 until you run `opscrew rollback --resume`. `status` and `rollback --list` say since when deploys are
 paused. **On GitLab** OpsCrew can't pause them: revert the change on the deploy branch before the next
@@ -371,7 +394,8 @@ RBAC, user-owned resources in the namespace, or external databases.
 
 - **Restart or stop the app**: with `kubectl`; `opscrew restart` and `opscrew stop` name the exact
   command for your app. OpsCrew never reboots your nodes.
-- **Change a setting**: edit it in your env file, then run `opscrew provision` again.
+- **Change a setting**: edit it in your env file, then run `opscrew provision` again. That runs your
+  release command again too, with the image the cluster runs: after a rollback, the old one's.
 - **Deploy the version another environment runs**: `opscrew provision --env <name> --image` with that
   image's digest before the workflow's first deploy there, and `opscrew rollback --env <name> --to`
   after it (on GitHub, this pauses its deploys until `--resume`). An environment in a cluster can't be set to take another one's releases, or give

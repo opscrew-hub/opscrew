@@ -87,8 +87,12 @@ describe("renderPullRequestBody", () => {
   });
 
   it("says what a failing deploy does in a cluster, whose workflow never rolls back", () => {
-    expect(render({ cluster: true })).toContain(
+    expect(render({ cluster: "rolling" })).toContain(
       "**Until GET /api/health answers 200, every deploy fails its health check: its new pods get no visitors, and the last healthy release keeps running.**",
+    );
+    // `app.single` or `deploy.strategy: recreate`: the old pod stops first.
+    expect(render({ cluster: "recreate" })).toContain(
+      "**Until GET /api/health answers 200, every deploy fails its health check, and the app is down: its old pod stops before the new one starts.**",
     );
   });
 
