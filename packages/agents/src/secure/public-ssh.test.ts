@@ -1,4 +1,4 @@
-import { readFile } from "node:fs/promises";
+import { readFile, writeFile } from "node:fs/promises";
 import {
   type ApplyOptions,
   type ApplyResult,
@@ -180,6 +180,9 @@ async function world(o: {
       events.push("provision");
       provisioned.push({ options, plan: await plan() });
       if (o.provisionError !== undefined) throw o.provisionError;
+      if (options.planOnly === true) {
+        return { planHash: "a".repeat(64), applied: false, outputs: {} } as ProvisionResult;
+      }
       return { planHash: "a".repeat(64), applied: true, outputs: {} } as ProvisionResult;
     },
   };
@@ -269,6 +272,62 @@ describe("opscrew secure --close-public-ssh", () => {
     expect(knownHosts).toContain(`${prefix}.1 ${HOST_KEY.type} ${HOST_KEY.key}`);
     expect(knownHosts).toContain(`${prefix}.2 ${HOST_KEY.type} ${HOST_KEY.key}`);
     expect((await serverRemote(w.deps, after, "data")).host).toBe(`${prefix}.2`);
+  });
+
+  it("--plan-only shows every plan, applies none and leaves opscrew/plan.yaml as it was (#750)", async () => {
+    const { plan } = networked();
+    const w = await world({ plan });
+    const file = w.deps.paths.files.plan;
+    // The user's own comment stays too: the file is put back byte for byte.
+    const before = `# ours\n${await readFile(file, "utf8")}`;
+    await writeFile(file, before);
+
+    const result = await closePublicSsh(w.deps, { planOnly: true, services: w.services });
+
+    expect(w.provisioned[0]?.options).toEqual({ planOnly: true });
+    expect(w.provisioned[0]?.plan.network?.publicSsh).toBe(false);
+    expect(w.applies).toEqual([]);
+    expect(w.handler.requests).toEqual([]);
+    expect(result).toMatchObject({ open: true, hostApplied: false });
+    expect(result.pendingHostPlans?.map(({ server }) => server)).toEqual(["app", "data"]);
+    expect(await readFile(file, "utf8")).toBe(before);
+    expect(w.deps.reporter.text()).not.toContain("Public SSH is closed:");
+
+    // The hashes it showed are the ones the real run applies.
+    await closePublicSsh(w.deps, { services: w.services });
+    expect(w.applies.map((a) => hostPlanHash(a.plan))).toEqual(
+      result.pendingHostPlans?.map(({ hash }) => hash),
+    );
+  });
+
+  it("--plan-only puts opscrew/plan.yaml back when it stops with an error (#750)", async () => {
+    const { plan } = networked();
+    const provisionError = new OpsCrewError("COMMAND_FAILED", "The provider did not answer.");
+    const w = await world({ plan, provisionError });
+    const before = await readFile(w.deps.paths.files.plan, "utf8");
+    await failure(closePublicSsh(w.deps, { planOnly: true, services: w.services }));
+    expect(w.events).toEqual(["provision"]);
+    expect(await readFile(w.deps.paths.files.plan, "utf8")).toBe(before);
+  });
+
+  it("--open-public-ssh --plan-only does the same the other way (#750)", async () => {
+    const { plan } = networked();
+    const w = await world({ plan });
+    await closePublicSsh(w.deps, { services: w.services });
+    const applied = w.applies.length;
+    w.handler.requests.length = 0;
+    const before = await readFile(w.deps.paths.files.plan, "utf8");
+
+    const result = await openPublicSsh(w.deps, { planOnly: true, services: w.services });
+
+    expect(w.provisioned.at(-1)?.options.planOnly).toBe(true);
+    expect(w.provisioned.at(-1)?.plan.network?.publicSsh).toBe(true);
+    expect(w.applies).toHaveLength(applied);
+    expect(w.handler.requests).toEqual([]);
+    expect(result.open).toBe(false);
+    expect(result.pendingHostPlans?.map(({ server }) => server)).toEqual(["app", "data"]);
+    expect(await readFile(w.deps.paths.files.plan, "utf8")).toBe(before);
+    expect(w.deps.reporter.text()).not.toContain("Public SSH is open again");
   });
 
   it("continues where it stopped: the allow-list it kept stays when it runs again", async () => {

@@ -55,7 +55,9 @@ npx opscrew secure --close-public-ssh
 
 Each plan is approved by its hash. In scripts, each stops with its hash and
 `npx opscrew secure --close-public-ssh --approve <hash>` continues; running it again after a stop
-continues where it stopped.
+continues where it stopped. With `--plan-only` it shows every plan and its hash and applies none:
+it writes the generated files to this checkout and leaves `opscrew/plan.yaml` as it was.
+`--open-public-ssh --plan-only` does the same.
 
 ## Afterwards
 

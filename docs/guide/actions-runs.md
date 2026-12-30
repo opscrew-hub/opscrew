@@ -20,9 +20,14 @@ change runs as two short dispatches:
    `More plans follow after this one: <which>.`, or `More plans may follow after this one: <which>.`
    when it needs an approval only in the case named, and the report lists them in `morePlans`.
    A plan it couldn't check, say because the server didn't answer, counts as one that may follow.
-   `provision`, `retarget`, and `portainer` and `addon` with a subdomain write the generated files
-   their plans are made from to the checkout first (`git status` shows them), because the plan's
-   hash covers them. The run that approves the hash needs the same files.
+   `provision`, `retarget`, `secure --close-public-ssh|--open-public-ssh`, and `portainer` and
+   `addon` with a subdomain write the generated files their plans are made from to the checkout first
+   (`git status` shows them), because the plan's hash covers them. The run that approves the hash
+   needs the same files. Two of them also touch `opscrew/plan.yaml`:
+   - A `retarget --plan-only` run that starts a move records the move there. `opscrew retarget --abort`
+     takes it back.
+   - `secure --close-public-ssh|--open-public-ssh --plan-only` puts the file back as it was, also when
+     it stops with an error. In a script, add `--yes` so it may write the generated files.
 2. **Apply run (`opscrew --report opscrew-report.json <command> --approve <hash>` [and `--confirm <name>`]):**
    applies only what was approved, and refuses with `PLAN_HASH_MISMATCH` otherwise.
    - **Infrastructure (OpenTofu or Terraform):** it applies the plan file that the plan run saved in

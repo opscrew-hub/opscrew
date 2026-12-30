@@ -371,7 +371,7 @@ export function checkApproveFlags(
 }
 
 /** What to do about a damaged saved host or stack plan in the terminal. */
-const DAMAGED_PLAN_HINT: Record<SavedPlanKind, string> = {
+export const DAMAGED_PLAN_HINT: Record<SavedPlanKind, string> = {
   host: "Run the command with --plan-only again to save a new host plan, then approve its hash.",
   stack:
     "Run `opscrew provision --plan-only` again to save a new stack plan, then approve its hash.",

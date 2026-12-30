@@ -12,7 +12,13 @@ import {
   type TailscaleStatus,
 } from "@opscrew/connector-ssh-host";
 import type { CommandResult } from "@opscrew/contracts";
-import { listText, OpsCrewError, upperFirst } from "@opscrew/core";
+import {
+  listText,
+  OpsCrewError,
+  readTextIfExists,
+  upperFirst,
+  writeFileAtomic,
+} from "@opscrew/core";
 import { gitPlatformByCicdProvider } from "@opscrew/git-platforms";
 import {
   APP_SERVER,
@@ -66,6 +72,11 @@ export interface PublicSshServices
 
 /** The options of {@link closePublicSsh} and {@link openPublicSsh}. */
 export interface PublicSshOptions {
+  /**
+   * `--plan-only`: the plans are shown and saved, none is applied, and `opscrew/plan.yaml` is put
+   * back as it was, so the next provision doesn't close or open SSH on its own.
+   */
+  planOnly?: boolean;
   /** Every hash given with `--approve`: the infrastructure plan's and each host plan's. */
   approveHashes?: readonly string[];
   /**
@@ -87,6 +98,8 @@ export interface PublicSshResult {
   hostPlanHashes: string[];
   /** True when this run changed a server's firewall. */
   hostApplied: boolean;
+  /** With `planOnly`: the servers' host plans that change something, to approve by their hashes. */
+  pendingHostPlans?: { server: string; hash: string }[];
 }
 
 /** A condition of closing public SSH that is not met, and how to meet it. */
@@ -291,6 +304,7 @@ async function provisionStep(
   try {
     return await provision(deps, {
       ...(options.approveHashes !== undefined ? { approveHashes: options.approveHashes } : {}),
+      ...(options.planOnly === true ? { planOnly: true } : {}),
       ...(privateSshUntilApply ? { privateSshUntilApply } : {}),
       ...(options.skipOtherAppsCheck === true ? { skipOtherAppsCheck: true } : {}),
     });
@@ -319,6 +333,8 @@ async function publicSshPlans(
     allowedCidrs: string[];
     command: string;
     services: PublicSshServices;
+    /** The plans are only shown and saved. */
+    planOnly?: boolean | undefined;
     /** The plan each server is reached through, when not `closed` ({@link openingReach}). */
     reach?: ReadonlyMap<string, DeployPlan>;
   },
@@ -359,6 +375,7 @@ async function publicSshPlans(
           : `Public SSH is closed on server ${name} already.`,
         command: input.command,
         phase: PHASE,
+        ...(input.planOnly === true ? { planOnly: true } : {}),
         secrets: async () => ({}),
       }),
     );
@@ -428,6 +445,38 @@ async function openingReach(
   );
 }
 
+/**
+ * Runs `change`; with `planOnly`, `opscrew/plan.yaml` is afterwards the file it was before, byte
+ * for byte, also when `change` stopped: the plans are made from the changed plan, which only a run
+ * that applies them may leave behind.
+ */
+async function keepingPlan<T>(
+  deps: Pick<PhaseDeps, "paths">,
+  options: Pick<PublicSshOptions, "planOnly">,
+  change: () => Promise<T>,
+): Promise<T> {
+  if (options.planOnly !== true) return change();
+  const file = deps.paths.files.plan;
+  const before = await readTextIfExists(file);
+  try {
+    return await change();
+  } finally {
+    if (before !== undefined && (await readTextIfExists(file)) !== before) {
+      await writeFileAtomic(file, before);
+    }
+  }
+}
+
+/** {@link PublicSshResult.pendingHostPlans} of `outcomes`, one per server of `plan` in order. */
+function pendingOf(plan: DeployPlan, outcomes: readonly HostPlanOutcome[]) {
+  return deviceServers(plan).flatMap((server, i) => {
+    const outcome = outcomes[i];
+    return outcome === undefined || outcome.changes.length === 0
+      ? []
+      : [{ server, hash: outcome.hash }];
+  });
+}
+
 /** True when the app has a server OpsCrew created, whose cloud firewall provision changes. */
 function hasCloudServer(plan: DeployPlan): boolean {
   return plan.target.provider !== "own" || extraCloudServers(plan).length > 0;
@@ -446,12 +495,17 @@ function hasCloudServer(plan: DeployPlan): boolean {
  *   and the check rendered for the private network, in the deploy-setup pull request.
  * - Then each server's `public-ssh` host plan, over the private network, approved by its hash.
  *
- * Running it again after a stop continues where it stopped.
+ * Running it again after a stop continues where it stopped. With `planOnly` every one of these
+ * plans is shown, none is applied, and `opscrew/plan.yaml` is put back as it was.
  */
 export async function closePublicSsh(
   deps: PhaseDeps,
   options: PublicSshOptions = {},
 ): Promise<PublicSshResult> {
+  return keepingPlan(deps, options, () => closeSsh(deps, options));
+}
+
+async function closeSsh(deps: PhaseDeps, options: PublicSshOptions): Promise<PublicSshResult> {
   const services = options.services ?? {};
   const plan = await readArtifact("plan", deps.paths.files.plan);
   requireServers(plan, "opscrew secure --close-public-ssh");
@@ -501,7 +555,17 @@ export async function closePublicSsh(
     allowedCidrs: [],
     command,
     services,
+    planOnly: options.planOnly,
   });
+  if (options.planOnly === true) {
+    return {
+      open: plan.network?.publicSsh !== false,
+      provision,
+      hostPlanHashes: outcomeSummary(outcomes).hostPlanHashes,
+      hostApplied: false,
+      pendingHostPlans: pendingOf(closed, outcomes),
+    };
+  }
   // Provision may have recorded its own approvals: the plan is read again before adding these.
   const current = await readArtifact("plan", deps.paths.files.plan);
   await writePlanIfChanged(deps, withApprovals(current, outcomes));
@@ -523,12 +587,17 @@ export async function closePublicSsh(
  * unless it answered only at its public address. While the plan says public SSH is open already,
  * only provision runs, for an app with a cloud server (an earlier run may have stopped before its
  * cloud firewalls opened), over the private network while this computer is a device on it and the
- * app's server answers there; nothing for one on the user's own servers.
+ * app's server answers there; nothing for one on the user's own servers. With `planOnly` every one
+ * of these plans is shown, none is applied, and `opscrew/plan.yaml` is put back as it was.
  */
 export async function openPublicSsh(
   deps: PhaseDeps,
   options: PublicSshOptions = {},
 ): Promise<PublicSshResult> {
+  return keepingPlan(deps, options, () => openSsh(deps, options));
+}
+
+async function openSsh(deps: PhaseDeps, options: PublicSshOptions): Promise<PublicSshResult> {
   const services = options.services ?? {};
   const plan = await readArtifact("plan", deps.paths.files.plan);
   requireServers(plan, "opscrew secure --open-public-ssh");
@@ -565,10 +634,20 @@ export async function openPublicSsh(
     allowedCidrs: open.security.sshAllowedCidrs,
     command,
     services,
+    planOnly: options.planOnly,
     reach,
   });
   await writePlanIfChanged(deps, withApprovals(open, outcomes));
   const provision = await provisionStep(deps, options, finish, reach.get(APP_SERVER) === plan);
+  if (options.planOnly === true) {
+    return {
+      open: false,
+      provision,
+      hostPlanHashes: outcomeSummary(outcomes).hostPlanHashes,
+      hostApplied: false,
+      pendingHostPlans: pendingOf(plan, outcomes),
+    };
+  }
   deps.reporter.success(
     `Public SSH is open again to ${listText(open.security.sshAllowedCidrs)}, as opscrew/plan.yaml says.`,
   );
