@@ -611,8 +611,9 @@ async function serverStatusReport(
     options.services,
     report.status?.components,
   );
+  // The add-ons run from provision on, before the app's first deploy.
   const addonLines =
-    onSwarm(plan) && report.status !== undefined
+    onSwarm(plan) && (report.status !== undefined || (hasDeployment(plan) && !appDeployed(plan)))
       ? await swarmAddonStatusLines(deps, plan, () =>
           readSwarmAddons(deps, plan, { services: options.services }),
         )

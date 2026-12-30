@@ -2346,6 +2346,7 @@ describe("own Swarm lifecycle: interview, design, provision, verify, drift, dest
         }),
       ),
     ).toEqual(["Add-on stack opscrew-beszel differs from the plan"]);
+    serviceLabelLines = [`opscrew-${base.app.name} dev.opscrew.addon.beszel=true`];
     expect(await addonDrift(withoutBeszel)).toEqual([
       "Add-on stack opscrew-beszel is still on the Swarm after it was turned off",
     ]);
@@ -2358,7 +2359,6 @@ describe("own Swarm lifecycle: interview, design, provision, verify, drift, dest
       ...withBeszel,
       app: { ...withBeszel.app, name: "shop2" },
     });
-    serviceLabelLines = [`opscrew-${base.app.name} dev.opscrew.addon.beszel=true`];
     await provisionOwnSwarm(deps2, app2Plan, {
       services: { own: { remote: makeAddonRemote } },
     });

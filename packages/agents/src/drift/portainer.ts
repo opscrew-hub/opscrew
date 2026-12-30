@@ -77,6 +77,7 @@ import {
   inspectRecordedPortainer,
   type PortainerConnection,
   pinnedPublicKey,
+  portainerClientFor,
   readValidJson,
   recordedStack,
   type StorageLogin,
@@ -98,6 +99,7 @@ import {
   inspectState,
   storageDrift,
 } from "./infra";
+import { portainerSwarmAddonDifferences } from "./swarm-addons";
 import type { DriftOptions, DriftReport, PortainerDifference } from "./types";
 import { workflowDrift } from "./workflow";
 

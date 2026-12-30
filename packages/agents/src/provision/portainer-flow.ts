@@ -49,6 +49,7 @@ import {
   portainerSwarmPortainerAddonRefusal,
   portainerTarget,
   portainerWebhookHostname,
+  type RenderedSwarmAddonStack,
   type RuntimeContext,
   releaseLimitMinutes,
   renderBackups,
