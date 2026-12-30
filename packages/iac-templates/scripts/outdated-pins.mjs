@@ -14,7 +14,8 @@
 // It says on stderr how far it is, gives up on a request after 30 seconds, and exits with 1 when a
 // check failed. src/addons/earlier-pins.ts is left out: those stay as they were installed.
 
-import { readdirSync, readFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import {
   ACTIONS,
@@ -113,14 +114,14 @@ const check = (name, current, read) => checks.push({ name, current, read });
 const version = (name, current, versions) =>
   check(name, current, async () => newerVersions(current, await versions()));
 
-const files = readdirSync(packages, { recursive: true })
-  .map((path) => path.replaceAll("\\", "/"))
+// Git's list: walking the folder would follow every package's node_modules, for minutes on Windows.
+const listed = ["ls-files", "--cached", "--others", "--exclude-standard", "*.ts"];
+const files = execFileSync("git", listed, { cwd: packages, encoding: "utf8", maxBuffer: 2 ** 26 })
+  .split("\n")
   .filter(
     (path) =>
       /\/src\/.*\.ts$/.test(path) &&
-      !/node_modules|\.test\.ts$|__fixtures__|\/testing\/|\/generated\/|\/earlier-pins\.ts$/.test(
-        path,
-      ),
+      !/\.test\.ts$|__fixtures__|\/testing\/|\/generated\/|\/earlier-pins\.ts$/.test(path),
   )
   .map((path) => ({ path, text: readFileSync(`${packages}${path}`, "utf8") }));
 
