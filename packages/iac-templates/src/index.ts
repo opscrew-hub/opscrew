@@ -374,8 +374,8 @@ export {
   rotateInput,
 } from "./workflow/rotate";
 export {
-  type DeployNeed,
-  deployNeeds,
+  type DeployState,
+  deployShortfalls,
   isPipelineFile,
   type PipelineSet,
   pipelineScripts,

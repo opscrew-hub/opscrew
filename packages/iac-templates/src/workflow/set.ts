@@ -4,22 +4,39 @@
  * which files those are, from what a pipeline runs, on every Git host, and what a deploy pipeline
  * must do for the server to be set up as the plan says.
  */
-import { appCopyServers, type DeployPlan, isCloudTarget, linuxGsmOf } from "@opscrew/plan-schema";
+import { listText } from "@opscrew/core";
+import {
+  APP_SERVER,
+  appCopyServers,
+  type DeployPlan,
+  isCloudTarget,
+  linuxGsmOf,
+  poolerName,
+  postgresPooler,
+} from "@opscrew/plan-schema";
 import { enabledServices } from "../catalog";
+import { additionsPath } from "../edge";
 import { usesSharedOriginHeader } from "../predicates";
+import { renderRuntimeFiles, serverComposePath } from "../runtime";
+import { companionsInOrder } from "../runtime/companions";
 import { UNLOCK_SCRIPT } from "../runtime/crypt-paths";
 import { servicesRunningOn, standbysOn } from "../runtime/move";
+import { releaseCompanions } from "../runtime/release-companions";
+import { runtimeDir } from "../runtime-dir";
 import { isOwnSwarmPlan } from "../swarm/own";
 import { tunnelMode } from "../tunnel";
 import type { RenderedFile } from "../types";
 import { appEnvFiles, serviceEnvFiles } from "./env-files";
-import { TUNNEL_DEPLOY_SECRETS } from "./index";
+import { PIPELINE_FACTS } from "./git-host-facts";
+import { runtimeUploads, TUNNEL_DEPLOY_SECRETS } from "./index";
 import { serverDeploySecrets } from "./servers";
-import { DEPLOY_SECRETS, deploySecretName, deploysInPlace } from "./shared";
+import { DEPLOY_SECRETS, deploySecretName, deploysInPlace, processServices } from "./shared";
 import {
   ACTIVE_COPIES_NOTICE_PREFIX,
   ACTIVE_WORKERS_NOTICE_PREFIX,
   KEPT_START_SCRIPT,
+  PREVIOUS_PROCESSES,
+  steadyServices,
 } from "./switch";
 
 /**
@@ -72,7 +89,7 @@ export function pipelineSets(files: readonly RenderedFile[]): PipelineSet[] {
 }
 
 /** Something a deploy must do for what the plan sets up on the server or at a provider. */
-export interface DeployNeed {
+interface DeployNeed {
   /** A text the pipeline or one of its scripts holds when it does it. */
   text: string;
   /** What it does, after "doesn't": `unlock the app's encrypted data before it starts`. */
@@ -81,19 +98,9 @@ export interface DeployNeed {
 
 /**
  * What `plan`'s deploy must do for the host plan, the infrastructure and `compose.yaml` to work with
- * it, on every Git host: a pipeline kept from before the plan had one of these would leave the app
- * down. Empty where the deploy only builds an image or OpsCrew's own run starts the app.
+ * it: a pipeline kept from before the plan had one of these would leave the app down.
  */
-export function deployNeeds(plan: DeployPlan, ctx: { originTls: boolean }): DeployNeed[] {
-  const onServer = isCloudTarget(plan.target) || plan.target.provider === "own";
-  if (
-    !onServer ||
-    isOwnSwarmPlan(plan) ||
-    linuxGsmOf(plan) !== undefined ||
-    plan.environment?.previews !== undefined
-  ) {
-    return [];
-  }
+function deployNeeds(plan: DeployPlan, ctx: Pick<DeployState, "originTls">): DeployNeed[] {
   const secret = (name: string) => deploySecretName(plan, name);
   const copies = appCopyServers(plan);
   const servers = (plan.servers ?? []).filter(
@@ -145,7 +152,7 @@ export function deployNeeds(plan: DeployPlan, ctx: { originTls: boolean }): Depl
           },
         ]
       : []),
-    ...(plan.dataEncryption !== undefined
+    ...(plan.dataEncryption !== undefined && PIPELINE_FACTS[plan.cicd.provider].unlocksData
       ? [{ text: UNLOCK_SCRIPT, does: "unlock the app's encrypted data before it starts" }]
       : []),
     ...(scaling?.crashLoopRollback !== undefined || scaling?.autoscale !== undefined
@@ -167,5 +174,149 @@ export function deployNeeds(plan: DeployPlan, ctx: { originTls: boolean }): Depl
           },
         ]
       : []),
+  ];
+}
+
+/** What else than the plan decides what a deploy must do. */
+export interface DeployState {
+  /** The server is to serve the app's origin certificate. */
+  originTls: boolean;
+  /** The app has additions for its site ({@link additionsPath}). */
+  additions: boolean;
+}
+
+/**
+ * How the deploy with `text` (its pipeline and the scripts it runs, joined) falls short of `plan`,
+ * each after "it": `doesn't start the worker mailer`, `still starts reports, which …`. Told by the
+ * exact lines that name what the scripts start and copy, whose form is the same since OpsCrew
+ * 0.2.14, on every Git host. Names are compared, not their order. Empty when it does all the plan
+ * needs, and where the deploy only builds an image or OpsCrew's own run starts the app.
+ */
+export function deployShortfalls(plan: DeployPlan, text: string, state: DeployState): string[] {
+  const onServer = isCloudTarget(plan.target) || plan.target.provider === "own";
+  if (
+    !onServer ||
+    isOwnSwarmPlan(plan) ||
+    linuxGsmOf(plan) !== undefined ||
+    plan.environment?.previews !== undefined
+  ) {
+    return [];
+  }
+  const lines = text.split(/\r?\n/).map((line) => line.trim());
+  return [
+    ...deployNeeds(plan, state)
+      .filter((need) => !text.includes(need.text))
+      .map(({ does }) => `doesn't ${does}`),
+    ...startShortfalls(plan, lines),
+    ...copyShortfalls(plan, lines, state),
+  ];
+}
+
+const NAMES = "([\\w.-]+(?: [\\w.-]+)*)";
+const PROCESS_LOOP = new RegExp(`^for service in ${NAMES}; do$`);
+const COMPANION_LOOP = new RegExp(`^for _companion in ${NAMES}; do$`);
+const SERVICES_START = new RegExp(`^docker compose up -d --no-deps --wait ${NAMES}$`);
+
+/** The names in each of `lines` that `pattern` matches and `is` one of the lines looked for. */
+function listsIn(
+  lines: readonly string[],
+  pattern: RegExp,
+  is: (after: readonly string[]) => boolean = () => true,
+): string[][] {
+  return lines.flatMap((line, at) => {
+    const names = pattern.exec(line)?.[1];
+    return names === undefined || !is(lines.slice(at + 1, at + 5)) ? [] : [names.split(" ")];
+  });
+}
+
+/** What the scripts start on each server against what the plan has there. */
+function startShortfalls(plan: DeployPlan, lines: readonly string[]): string[] {
+  const servers = [APP_SERVER, ...appCopyServers(plan)];
+  const standbys = [APP_SERVER, ...(plan.servers ?? []).map(({ name }) => name)].flatMap((server) =>
+    standbysOn(plan, server).map((standby) => [
+      standby.name,
+      ...(postgresPooler(standby) ? [poolerName(standby)] : []),
+    ]),
+  );
+  return [
+    // The loop that notes which workers ran before the switch: once in each start script with any.
+    ...listShortfalls(
+      servers.map((server) => processServices(plan, server)),
+      listsIn(lines, PROCESS_LOOP, (after) => after.includes(`done > ${PREVIOUS_PROCESSES}`)),
+    ),
+    ...listShortfalls(
+      servers.map((server) => steadyServices(plan, server)),
+      listsIn(lines, SERVICES_START),
+      standbys,
+    ),
+    ...listShortfalls(
+      [companionsInOrder(plan), releaseCompanions(plan)].map((all) => all.map(({ name }) => name)),
+      listsIn(lines, COMPANION_LOOP, ([first = ""]) =>
+        first.startsWith("if ! docker compose up -d "),
+      ),
+    ),
+  ];
+}
+
+/**
+ * How `found`, the lists of names the scripts start, differ from those the plan `wants`, one per
+ * script; `also` may be there too.
+ */
+function listShortfalls(
+  wants: readonly (readonly string[])[],
+  found: readonly (readonly string[])[],
+  also: readonly (readonly string[])[] = [],
+): string[] {
+  const key = (names: readonly string[]) => [...names].sort().join(" ");
+  const [wanted, there] = [wants.filter((names) => names.length > 0).map(key), found.map(key)];
+  const known = new Set([...wanted, ...also.map(key)]);
+  if (wanted.every((one) => there.includes(one)) && there.every((one) => known.has(one))) return [];
+  const [all, started] = [wants.flat(), found.flat()];
+  const missing = [...new Set(all)].filter((name) => !started.includes(name));
+  const gone = [...new Set(started)].filter((name) => ![...all, ...also.flat()].includes(name));
+  if (missing.length + gone.length === 0) {
+    return [`doesn't start ${listText([...new Set(all)])} on the servers the plan has them on`];
+  }
+  return [
+    ...(missing.length === 0 ? [] : [`doesn't start ${listText(missing)}`]),
+    ...(gone.length === 0 ? [] : [`still starts ${listText(gone)}, no longer in the plan`]),
+  ];
+}
+
+/**
+ * A line that copies runtime files to a server, over SSH or in place on the server itself: a script's,
+ * or an item of a pipeline's list of commands, which YAML may quote.
+ */
+const COPIES = /^(?:- )?['"]?(?:scp|cp -r) /;
+
+/** What the scripts copy to the servers against the runtime files the plan has. */
+function copyShortfalls(plan: DeployPlan, lines: readonly string[], state: DeployState): string[] {
+  const dir = `${runtimeDir(plan)}/`;
+  const additions = additionsPath(plan);
+  const copied = new Set(
+    lines
+      .filter((line) => COPIES.test(line))
+      .flatMap((line) => line.split(/\s+/).map((word) => word.replace(/['"]/g, "")))
+      .filter((word) => word.startsWith(dir) || word === additions),
+  );
+  const wanted = [
+    `${dir}compose.yaml`,
+    ...runtimeUploads(plan, undefined),
+    ...(state.additions ? [additions] : []),
+  ];
+  const known = [
+    ...wanted,
+    // OpsCrew's agent, which the dashboard turns on, not the plan.
+    `${dir}agent`,
+    ...renderRuntimeFiles(plan).map(({ path }) => path),
+    ...(plan.servers ?? []).map(({ name }) => serverComposePath(plan, name)),
+  ];
+  const missing = wanted.filter((path) => !copied.has(path));
+  const gone = [...copied].filter(
+    (path) => !known.some((file) => file === path || file.startsWith(`${path}/`)),
+  );
+  return [
+    ...(missing.length === 0 ? [] : [`doesn't copy ${listText(missing)} to the server`]),
+    ...(gone.length === 0 ? [] : [`still copies ${listText(gone)}, which the plan no longer has`]),
   ];
 }

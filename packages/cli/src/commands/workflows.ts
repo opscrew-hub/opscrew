@@ -84,10 +84,8 @@ async function runCheck(ctx: CliContext, flags: WorkflowsCheckFlags): Promise<vo
   const problems = result.problems ?? [];
   if (problems.length > 0) {
     ctx.stdout("\n");
-    for (const problem of problems) {
-      ctx.stdout(
-        `! ${problem}, so its runs can fail. Fix: run \`npx opscrew provision\` and take OpsCrew's version of these files, or put back the scripts it was written with.\n`,
-      );
+    for (const { problem, fix } of problems) {
+      ctx.stdout(`! ${problem}, so its runs can fail. ${fix}\n`);
     }
   }
 

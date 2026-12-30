@@ -10,6 +10,7 @@ import { join } from "node:path";
 import { findExecutable, OpsCrewError } from "@opscrew/core";
 import {
   DEPLOY_PAUSED_VARIABLE,
+  pipelineScripts,
   releaseVariables,
   renderServerCompose,
   workerVariables,
@@ -116,6 +117,17 @@ describe.skipIf(!findExecutable("git"))("publishing a promotion during a Cloudfl
       expect(shown).not.toContain("kept-as-it-is");
     },
   );
+
+  it("puts the whole pipeline in the pull request when one file of it changes (#749)", async () => {
+    const w = await movingWorld();
+    const workflow = await onDisk(w, w.plan.cicd.workflowPath);
+    const scripts = pipelineScripts(workflow);
+    expect(scripts.length).toBeGreaterThan(1);
+    await w.promote();
+    await w.provision({ planOnly: true });
+    const said = w.deps.reporter.text();
+    for (const path of [w.plan.cicd.workflowPath, ...scripts]) expect(said).toContain(path);
+  });
 
   it("shows all of it with --plan-only and changes nothing", async () => {
     const w = await movingWorld();

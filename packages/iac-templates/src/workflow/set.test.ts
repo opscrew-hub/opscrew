@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import {
   CICD_HOSTS,
   type CicdProvider,
@@ -5,11 +6,15 @@ import {
   DeployPlanSchema,
 } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
-import { testContext, testPlan } from "../__fixtures__/plans";
+import { noWebProcessPlan, testContext, testPlan, testServices } from "../__fixtures__/plans";
 import { renderCheck } from "../check";
-import { localhostPlan, serverPlan, splitPlan } from "./__fixtures__/plans";
+import { additionsPath } from "../edge";
+import type { RenderContext } from "../types";
+import { POSTGRES_COMPANION, withOwnDatabase } from "./__fixtures__/own-database";
+import { localhostPlan, NIGHTLY, serverPlan, splitPlan, withProcesses } from "./__fixtures__/plans";
+import { scalingPlan } from "./__fixtures__/scaling";
 import { renderWorkflowFiles } from "./index";
-import { deployNeeds, isPipelineFile, pipelineScripts, pipelineSets } from "./set";
+import { deployShortfalls, isPipelineFile, pipelineScripts, pipelineSets } from "./set";
 
 describe("pipelineScripts", () => {
   it("finds each script a pipeline runs once, however it is run", () => {
@@ -84,10 +89,26 @@ function onHost(plan: DeployPlan, provider: CicdProvider): DeployPlan {
 const edited = (plan: DeployPlan, more: Record<string, unknown>) =>
   DeployPlanSchema.parse({ ...plan, ...more });
 
-describe("deployNeeds", () => {
+/** The two workers of the plan the kept files were written for. */
+const WORKERS = [
+  { name: "mailer", command: "node mailer.js", memoryMb: 128 },
+  { name: "reports", command: "node reports.js", memoryMb: 128 },
+];
+const NOW = { originTls: false, additions: false };
+const textOf = (plan: DeployPlan, more: Partial<RenderContext> = {}) =>
+  renderWorkflowFiles(plan, testContext(more))
+    .map((file) => file.content)
+    .join("\n");
+
+describe("deployShortfalls", () => {
   const everywhere: [string, DeployPlan][] = [
     ["a server with a database", serverPlan()],
+    [
+      "workers and a scheduled job",
+      withProcesses(serverPlan(), { workers: WORKERS, cron: [NIGHTLY] }),
+    ],
     ["several servers", splitPlan()],
+    ["an app without a website", noWebProcessPlan({ postgres: true })],
     [
       "a login for the site",
       edited(serverPlan(), {
@@ -95,48 +116,143 @@ describe("deployNeeds", () => {
       }),
     ],
     ["encrypted data", edited(serverPlan(), { dataEncryption: { backing: "file", sizeGb: 20 } })],
+    [
+      "a companion the release command needs",
+      withOwnDatabase(noWebProcessPlan(), {
+        volumes: [{ name: "pgdata", dir: "pgdata" }],
+        companions: [
+          {
+            name: "pg",
+            image: POSTGRES_COMPANION,
+            memoryMb: 256,
+            volumes: [{ volume: "pgdata", target: "/data" }],
+          },
+        ],
+      }),
+    ],
   ];
   const hosts = Object.keys(CICD_HOSTS) as CicdProvider[];
+  // Azure Pipelines and Bitbucket name the server in the file.
+  const pinnedTarget = {
+    host: "198.51.100.10",
+    knownHosts: "198.51.100.10 ssh-ed25519 AAAATestKey",
+  };
 
-  it.each(everywhere.flatMap(([name, plan]) => hosts.map((host) => [name, host, plan] as const)))(
-    "is met by what OpsCrew renders: %s on %s",
-    (_, host, plan) => {
-      const moved = onHost(plan, host);
-      const ctx = {
-        ...testContext(),
-        originTls: { hostnames: ["shop.example.com"] },
-        // Azure Pipelines and Bitbucket name the server in the file.
-        pinnedTarget: {
-          host: "198.51.100.10",
-          knownHosts: "198.51.100.10 ssh-ed25519 AAAATestKey",
-        },
-      };
-      const text = renderWorkflowFiles(moved, ctx)
-        .map((file) => file.content)
-        .join("\n");
-      const needs = deployNeeds(moved, { originTls: true });
-      expect(needs.length).toBeGreaterThan(0);
-      for (const need of needs) expect(text, `${need.does} (${need.text})`).toContain(need.text);
+  // Without what a host's pipeline can't deploy, such as several servers on GitLab.
+  const cases = everywhere.flatMap(([name, plan]) =>
+    hosts.flatMap((host) => {
+      try {
+        return [[name, host, onHost(plan, host)] as const];
+      } catch {
+        return [];
+      }
+    }),
+  );
+
+  it("has each plan on GitHub, Forgejo and Gitea, and all but the several servers elsewhere", () => {
+    expect(cases).toHaveLength(everywhere.length * hosts.length - 3);
+  });
+
+  it.each(cases)(
+    "finds none in what OpsCrew renders: %s on %s",
+    (_name, _host, moved) => {
+      const originTls = { hostnames: ["shop.example.com"] };
+      const text = textOf(moved, { pinnedTarget, originTls });
+      expect(deployShortfalls(moved, text, { originTls: true, additions: false })).toEqual([]);
+      // And something in a pipeline that does nothing.
+      expect(deployShortfalls(moved, "", { originTls: true, additions: false })).not.toEqual([]);
     },
   );
 
-  it("names a server the deploy must reach, and not one of an earlier plan", () => {
-    const names = (plan: DeployPlan) =>
-      deployNeeds(plan, { originTls: false }).map(({ does }) => does);
-    const more = names(splitPlan()).filter((does) => does.startsWith("deploy to the server"));
-    expect(more.length).toBeGreaterThan(0);
-    expect(names(serverPlan()).filter((does) => does.startsWith("deploy to the server"))).toEqual(
-      [],
-    );
+  it("finds none with copies of the app on other servers and what scales them", () => {
+    for (const plan of [
+      scalingPlan(),
+      scalingPlan({ scaled: true }),
+      scalingPlan({ canary: true }),
+    ]) {
+      expect(deployShortfalls(plan, textOf(plan), NOW)).toEqual([]);
+    }
   });
 
   it("asks nothing of a deploy that only builds, or runs on this computer", () => {
-    expect(deployNeeds(localhostPlan(), { originTls: false })).toEqual([]);
+    expect(deployShortfalls(localhostPlan(), "", NOW)).toEqual([]);
   });
 
   it("knows a pipeline's own file on every Git host", () => {
     for (const host of Object.values(CICD_HOSTS)) {
       expect(isPipelineFile(host.workflowPath([]))).toBe(true);
     }
+  });
+
+  // The files OpsCrew 0.2.14 wrote for this plan, which a repository of the issue kept.
+  const kept = withProcesses(testPlan({ domain: "example.com" }), { workers: WORKERS });
+  const release = (name: string) =>
+    readFileSync(new URL(`./__fixtures__/release-0.2.14/${name}`, import.meta.url), "utf8");
+  const texts: [string, string][] = [
+    [
+      "0.2.14's",
+      [
+        release("opscrew-deploy.yml"),
+        release("deploy-upload-runtime-files-and-environment.sh"),
+        release("deploy-start.sh"),
+      ].join("\n"),
+    ],
+    ["today's", textOf(kept)],
+  ];
+
+  describe.each(texts)("with %s files of an earlier plan", (_, text) => {
+    const short = (plan: DeployPlan) => deployShortfalls(plan, `${text}\n# mine\n`, NOW);
+
+    it("finds none while the plan is the same, in whatever order", () => {
+      expect(short(kept)).toEqual([]);
+      expect(short(withProcesses(kept, { workers: [...WORKERS].reverse() }))).toEqual([]);
+    });
+
+    it("names a worker it doesn't start", () => {
+      const more = [...WORKERS, { name: "thumbs", command: "node thumbs.js" }];
+      expect(short(withProcesses(kept, { workers: more }))).toEqual(["doesn't start thumbs"]);
+    });
+
+    it("names a worker it still starts, the last ones too", () => {
+      expect(short(withProcesses(kept, { workers: WORKERS.slice(0, 1) }))).toEqual([
+        "still starts reports, no longer in the plan",
+      ]);
+      expect(short(withProcesses(kept, {}))).toEqual([
+        "still starts mailer and reports, no longer in the plan",
+      ]);
+    });
+
+    it("names the first scheduled job's container and file", () => {
+      expect(short(withProcesses(kept, { workers: WORKERS, cron: [NIGHTLY] }))).toEqual([
+        "doesn't start cron",
+        "doesn't copy opscrew/runtime/crontab to the server",
+      ]);
+    });
+
+    it("names a service the plan gained or no longer has", () => {
+      const more = edited(kept, { services: testServices({ postgres: true, redis: true }) });
+      expect(short(more)).toContain("doesn't start cache");
+      expect(short(edited(kept, { services: [] }))).toContain(
+        "still starts db, no longer in the plan",
+      );
+    });
+  });
+
+  it("names a server the deploy doesn't reach, and one it still deploys to", () => {
+    const [split, alone] = [splitPlan(), serverPlan()];
+    expect(deployShortfalls(split, textOf(alone), NOW)).toContain(
+      "doesn't deploy to the server data",
+    );
+    const gone = deployShortfalls(alone, textOf(split), NOW).join("; ");
+    expect(gone).toContain("still copies");
+    expect(gone).toContain("opscrew/runtime/servers/data/compose.yaml");
+    expect(gone).toContain("which the plan no longer has");
+  });
+
+  it("names the additions of the site it doesn't copy", () => {
+    const plan = serverPlan();
+    expect(deployShortfalls(plan, textOf(plan), { originTls: false, additions: true })).toEqual([
+      `doesn't copy ${additionsPath(plan)} to the server`,
+    ]);
   });
 });

@@ -4,9 +4,10 @@
  * that isn't so, and the way out of it.
  */
 import { readdir } from "node:fs/promises";
-import { join } from "node:path";
+import { join, posix } from "node:path";
 import { exists, listText, readTextIfExists } from "@opscrew/core";
 import {
+  classifyCopy,
   contentDigest,
   isPipelineFile,
   type Marker,
@@ -14,12 +15,53 @@ import {
   parseMarker,
   pipelineScripts,
   sameVersion,
+  stampMarker,
 } from "@opscrew/iac-templates";
 
 /** Reads a repository file at one state (the disk, a commit); undefined where it isn't there. */
 export type ReadRepoFile = (path: string) => Promise<string | undefined>;
 
-const folderOf = (path: string) => path.slice(0, path.lastIndexOf("/"));
+export const folderOf = (path: string) => path.slice(0, path.lastIndexOf("/"));
+/** A file of a pipeline's set as a repository has it. */
+export interface PipelineFile {
+  path: string;
+  text: string;
+  /** OpsCrew replaces it only when asked: edited by hand, without its marker or of a newer version. */
+  edited: boolean;
+}
+
+/** The pipeline `path`, the scripts it runs and their Git attributes, those `read` has. */
+export async function pipelineFiles(
+  path: string,
+  read: ReadRepoFile,
+  version: string,
+): Promise<PipelineFile[]> {
+  const scripts = pipelineScripts((await read(path)) ?? "");
+  const attributes = scripts.map((script) => `${posix.dirname(script)}/.gitattributes`);
+  const files: PipelineFile[] = [];
+  for (const each of new Set([path, ...scripts, ...attributes])) {
+    const text = await read(each);
+    if (text === undefined) continue;
+    const own = stampMarker(
+      { path: each, content: "", template: { id: "none", revision: 0 } },
+      version,
+    );
+    files.push({ path: each, text, edited: classifyCopy(text, own.content) !== "recognized" });
+  }
+  return files;
+}
+
+/** The paths of {@link pipelineFiles} that OpsCrew replaces only when asked, to name in a hint. */
+export async function editedPipelineFiles(
+  path: string,
+  read: ReadRepoFile,
+  version: string,
+): Promise<string[]> {
+  return (await pipelineFiles(path, read, version))
+    .filter(({ edited }) => edited)
+    .map((file) => file.path);
+}
+
 const versionText = ({ template, revision, generator }: Marker) =>
   `${template}@${revision}, OpsCrew ${generator}`;
 

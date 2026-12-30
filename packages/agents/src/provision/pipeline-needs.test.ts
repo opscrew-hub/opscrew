@@ -17,13 +17,13 @@ const withLogin = (plan: DeployPlan): DeployPlan =>
   });
 
 /** A project with OpsCrew's files of `testPlan()`, the workflow ending with `more`. */
-async function project(more = "", answer = false) {
+async function project(more = "", answer = false, plan = testPlan()) {
   const { root } = await createProject();
   const handler = new ScriptedApprovalHandler(() => answer);
   const deps = await createTestPhaseDeps({ root, approvalHandler: handler, version: VERSION });
   const files = await writeRenderedFiles(
     root,
-    renderWorkflowFiles(testPlan(), {
+    renderWorkflowFiles(plan, {
       opscrewVersion: VERSION,
       github: { owner: "acme", repo: "shop" },
       deploySshPublicKey: "ssh-ed25519 AAAA",
@@ -38,6 +38,9 @@ async function project(more = "", answer = false) {
 }
 
 const NOW = { originTls: false };
+const MAILER = { name: "mailer", command: "node mailer.js", source: "user" };
+const withProcesses = (workers: object[], cron: object[] = []): DeployPlan =>
+  DeployPlanSchema.parse({ ...testPlan(), processes: { workers, cron } });
 
 describe("pipelineShortfall", () => {
   it("has nothing against an edited pipeline that does all the plan needs", async () => {
@@ -53,6 +56,19 @@ describe("pipelineShortfall", () => {
       edited: [WORKFLOW],
       mixed: false,
     });
+  });
+
+  it("names a worker added or removed, and the first scheduled job", async () => {
+    const { deps } = await project("# mine\n", false, withProcesses([MAILER]));
+    const why = async (plan: DeployPlan) => (await pipelineShortfall(deps, plan, NOW))?.why;
+    expect(await why(withProcesses([MAILER]))).toBeUndefined();
+    const reports = { ...MAILER, name: "reports" };
+    expect(await why(withProcesses([MAILER, reports]))).toBe("it doesn't start reports");
+    expect(await why(withProcesses([]))).toBe("it still starts mailer, no longer in the plan");
+    const job = { name: "cleanup", schedule: "0 3 * * *", command: "node cleanup.js" };
+    expect(await why(withProcesses([MAILER], [job]))).toBe(
+      "it doesn't start cron and doesn't copy opscrew/runtime/crontab to the server",
+    );
   });
 
   it("goes by what the files hold, so a change made by hand counts", async () => {
@@ -73,7 +89,7 @@ describe("requireRunnablePipeline", () => {
     const { deps, handler } = await project("# mine\n");
     await expect(requireRunnablePipeline(deps, withLogin(testPlan()), ask)).rejects.toMatchObject({
       code: "PHASE_PRECONDITION",
-      hint: expect.stringContaining(`--confirm ${WORKFLOW}`),
+      hint: expect.stringContaining(`--yes --confirm ${WORKFLOW}`),
     });
     expect(handler.requests).toHaveLength(1);
     expect(handler.requests[0]).toMatchObject({ kind: "repo-write", confirmPhrase: WORKFLOW });

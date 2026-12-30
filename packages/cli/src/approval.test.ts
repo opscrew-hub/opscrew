@@ -977,8 +977,37 @@ describe("withReplacedFiles (--confirm <path>)", () => {
     expect((await handler([WORKFLOW]).handler.request(deletes)).approved).toBe(false);
   });
 
+  it("asks once in a terminal for the files a run needs, then shows each change", async () => {
+    const early = { ...replace, confirmPhrase: `${WORKFLOW} ${SCRIPT}` };
+    const change = {
+      ...replace,
+      artifacts: [
+        { path: WORKFLOW, digest: `sha256:${HASH}`, template: "gha-deploy", revision: 1 },
+      ],
+    };
+    const { handler: terminal, printed } = handler([], { interactive: true });
+    // Not agreed before: asked for this change.
+    expect((await terminal.request(change)).approver).toBe("base");
+    expect((await terminal.request(early)).approver).toBe("base");
+    expect(await terminal.request(change)).toMatchObject({
+      approved: true,
+      approver: "path typed earlier in this run",
+      confirmation: WORKFLOW,
+    });
+    expect(printed.join("")).toContain(replace.details);
+    const other = { ...change, confirmPhrase: "opscrew/deploy-steps/other.sh" };
+    expect((await terminal.request(other)).approver).toBe("base");
+  });
+
   it("tells a file's path from every other name --confirm takes", () => {
-    for (const path of [WORKFLOW, SCRIPT, ".gitlab-ci.yml", "bitbucket-pipelines.yml"]) {
+    for (const path of [
+      WORKFLOW,
+      SCRIPT,
+      ".gitlab-ci.yml",
+      "bitbucket-pipelines.yml",
+      "ci/deploy.yml",
+      "ci/deploy.yaml",
+    ]) {
       expect(namesFile(path), path).toBe(true);
     }
     for (const name of ["shop", "shop-db", "shop-prod", "acme/shop", "example.com", "MX"]) {

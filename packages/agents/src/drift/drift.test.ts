@@ -1158,7 +1158,7 @@ describe.skipIf(!findExecutable("git"))("runDrift", () => {
     const text = renderDriftReport(await runDrift(deps, { services }));
     expect(text).toContain("The deploys can fail as the repository is");
     expect(text).toContain("runs scripts of another OpsCrew version than its own");
-    expect(text).toContain("--confirm .github/workflows/opscrew-deploy.yml");
+    expect(text).toContain("--yes --confirm .github/workflows/opscrew-deploy.yml`");
   });
 
   it("refuses without the state file and explains where it lives", async () => {

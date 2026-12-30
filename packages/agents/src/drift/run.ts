@@ -28,7 +28,7 @@ import { hasDeployment, stringOutput } from "../shared";
 import { keptPipelineHint } from "../shared/files";
 import { withHostKey } from "../shared/host-keys";
 import { stateHoldsNothing } from "../shared/infra-state";
-import { pipelineProblem } from "../shared/pipeline-set";
+import { editedPipelineFiles, pipelineProblem } from "../shared/pipeline-set";
 import { leftPoolLine, unreadPoolLine } from "../shared/pool-record";
 import { appDeployed } from "../status/run";
 import { storageVolumeDrift } from "../storage-server/status";
@@ -372,14 +372,12 @@ async function driftOf(
   }
 
   // A pipeline and its scripts of two OpsCrew versions, or one it runs missing (issue #749).
-  const mix = await pipelineProblem(
-    plan.cicd.workflowPath,
-    (path) => readTextIfExists(join(deps.paths.root, path)),
-    deps.version,
-  );
+  const onDisk = (path: string) => readTextIfExists(join(deps.paths.root, path));
+  const mix = await pipelineProblem(plan.cicd.workflowPath, onDisk, deps.version);
   if (mix !== undefined) {
+    const edited = await editedPipelineFiles(plan.cicd.workflowPath, onDisk, deps.version);
     notes.push(
-      `The deploys can fail as the repository is: ${mix}. ${keptPipelineHint({ command: `opscrew provision${flag}`, paths: [plan.cicd.workflowPath], mixed: true })}`,
+      `The deploys can fail as the repository is: ${mix}. ${keptPipelineHint({ command: `opscrew provision${flag}`, paths: edited, mixed: true })}`,
     );
   }
 

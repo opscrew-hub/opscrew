@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { appendFile, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import {
@@ -340,13 +340,27 @@ describe("checkWorkflows (T6108 / FR-6106)", () => {
     await writeProjectFile(root, path, stampMarker({ path, content, template }, "0.2.14").content);
     const mixed = await check();
     expect(mixed).toMatchObject({ ok: false, affectedCount: 0 });
-    expect(mixed.problems).toEqual([expect.stringContaining("another OpsCrew version")]);
+    // Nobody edited one of these files, so the run alone updates them.
+    expect(mixed.problems).toEqual([
+      {
+        problem: expect.stringContaining("another OpsCrew version"),
+        fix: expect.stringMatching(/^Run `npx opscrew provision`: nobody edited these files/),
+      },
+    ]);
 
     await writeRenderedFiles(root, rendered, { version: "0.2.18" });
     const [script = ""] = workflowStepPaths(prod, content).filter((p) => p.endsWith(".sh"));
+    const [other = ""] = workflowStepPaths(prod, content).filter(
+      (p) => p.endsWith(".sh") && p !== script,
+    );
     await rm(join(root, script));
+    await appendFile(join(root, other), "# mine\n");
+    // The fix names the file that was edited, not the workflow.
     expect((await check()).problems).toEqual([
-      `${path} runs ${script}, which isn't in the repository`,
+      {
+        problem: `${path} runs ${script}, which isn't in the repository`,
+        fix: expect.stringContaining(`--yes --confirm ${other}\``),
+      },
     ]);
   });
 

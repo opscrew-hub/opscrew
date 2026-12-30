@@ -77,16 +77,21 @@ ones it runs, and treats them as one set:
 ### When your copy can't stay
 
 Sometimes a run needs something your edited workflow doesn't do. Examples are a new server to deploy
-to, encrypted data to unlock before the app starts, or a new deploy secret. `npx opscrew provision`
-then stops before it changes anything and says what your copy doesn't do. It looks for this in the
-files themselves, so if you add the missing part to your copy by hand, the run goes on. A run that
-needs nothing new goes on with your copy as it is.
+to, a new worker or the first scheduled job, encrypted data to unlock before the app starts, or a
+new deploy secret. It can also be the other way round: your copy still starts a worker or a service,
+or still deploys to a server, that you removed from the plan. `npx opscrew provision` then stops
+before it changes anything and says what doesn't fit. It looks for this in the files themselves, so
+if you make the change in your copy by hand, the run goes on. A run that needs nothing new goes on
+with your copy as it is.
 
-To take OpsCrew's version, type the path when it asks, or pass `--confirm <path>` in a script. Then
-make your own change again; Git still has your old copy once it was committed.
+To take OpsCrew's version, commit your copy first, so Git has it. Then type the paths when it asks,
+or pass `--yes --confirm <path>` in a script, with one `--confirm` for each file. In a terminal it
+asks once, before it changes anything, and shows each change when it writes the file. Then make your
+own change again.
 
-OpsCrew checks this for an app it runs with Docker Compose on a server. On every other target it
-doesn't look for what your copy is missing.
+OpsCrew checks this for an app it runs with Docker Compose on a server you own or one it created at
+a cloud server provider. On every other target it doesn't look for what your copy is missing. That
+includes the AWS design that runs Docker Compose on one EC2 server (`ec2-compose`).
 
 ### When a repository already has a mix
 
@@ -96,8 +101,10 @@ with such a mix can stop half way. OpsCrew now refuses to commit one. `npx opscr
 find one. There are two ways out:
 
 - take OpsCrew's version of the files you edited, as above, and make your change again; or
-- put back the scripts your workflow was written with, from the commit before they changed:
-  `git restore --source <commit> -- opscrew/deploy-steps`.
+- put back the scripts your workflow was written with, from the commit before they changed, with
+  `git restore --source <commit> -- opscrew/deploy-steps`, then commit them. If OpsCrew's pull
+  request is still open, commit them on its branch: OpsCrew doesn't commit files you keep, and stops
+  while that branch still has the mix.
 
 ## Checking your checkout offline (`opscrew workflows check`)
 
@@ -133,7 +140,8 @@ Path                                  State       Template      Generator
 - If a workflow runs a script that is missing, or one of
   [another OpsCrew version](#when-a-repository-already-has-a-mix), the command names both and exits
   with code **1**.
-- Pass `--json` for machine-readable output in scripts or CI (`problems` lists those workflows).
+- Pass `--json` for machine-readable output in scripts or CI (`problems` lists those workflows, each
+  with its `fix`).
 
 ## Writing the workflow again
 

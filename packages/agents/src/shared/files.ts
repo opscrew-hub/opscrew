@@ -372,9 +372,9 @@ function describeCopyState(state: Exclude<CopyState, "recognized">, current: str
     : "written by a newer OpsCrew";
 }
 
-/** A `--confirm` flag for each of `paths`, as a script accepts their replacement. */
+/** The flags with which a script accepts the replacement of `paths` and the run's other changes. */
 export function confirmPaths(paths: readonly string[]): string {
-  return paths.map((path) => `--confirm ${path}`).join(" ");
+  return ["--yes", ...paths.map((path) => `--confirm ${path}`)].join(" ");
 }
 
 /** One edited, unrecognized or newer file whose replacement was approved, not written yet. */
@@ -603,13 +603,19 @@ async function requireKeptSetsRun(
 }
 
 /**
- * The way out when a pipeline can't stay as it is: OpsCrew's version of `paths`, and for one with
- * another version's scripts (`mixed`), its own scripts back.
+ * The way out when a pipeline can't stay as it is: OpsCrew's version of `paths`, the files of its
+ * set the user edited (without any, the command alone updates them), and for one with another
+ * version's scripts (`mixed`), its own scripts back.
  */
 export function keptPipelineHint(o: {
   command: string;
   paths: readonly string[];
   mixed: boolean;
 }): string {
-  return `Take OpsCrew's version: run \`${o.command}\` in a terminal and type the path when it asks, or add \`${confirmPaths(o.paths)}\` in a script; then make your change again (Git still has it).${o.mixed ? " Or put back the scripts your copy was written with, from the commit before they changed: `git restore --source <commit> -- <the scripts>`." : ""}`;
+  if (o.paths.length === 0) {
+    return `Run \`${o.command}\`: nobody edited these files, so it writes OpsCrew's version of them.`;
+  }
+  const take = `Take OpsCrew's version: run \`${o.command}\` in a terminal and type ${o.paths.length === 1 ? "the path" : "each path"} when it asks, or add \`${confirmPaths(o.paths)}\` in a script; then make your change again (Git still has it).`;
+  if (!o.mixed) return take;
+  return `${take} Or put back the scripts your copy was written with, from the commit before they changed, then commit them: \`git restore --source <commit> -- <the scripts>\`, then \`git add\` and \`git commit\`.`;
 }

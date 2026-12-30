@@ -17,6 +17,7 @@ import {
 } from "@opscrew/iac-templates";
 import { readArtifact } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
+import { requireRunnableBranch } from "../provision/pipeline-needs";
 import { publishDeploySetup } from "../provision/publish";
 import {
   createProject,
@@ -122,7 +123,7 @@ describe("a pipeline and the scripts it runs", () => {
     const said = deps.reporter.text();
     expect(said).toContain(`Kept your copy of ${WORKFLOW} (edited by hand).`);
     expect(said).toContain("so OpsCrew left those files as they were too");
-    expect(said).toContain(`add \`--confirm ${WORKFLOW}\` in a script`);
+    expect(said).toContain(`add \`--yes --confirm ${WORKFLOW}\` in a script`);
   });
 
   it("stay together when an edited script is kept", async () => {
@@ -273,11 +274,11 @@ describe.skipIf(!findExecutable("git"))("the commit of a pipeline and its script
       (await deps.runner.run("git", ["-C", root, ...args])).stdout;
     await git("add", "-A");
     await git("commit", "-q", "-m", "the app");
-    const publish = async (paths: string[]) =>
-      publishDeploySetup(deps, {
-        git: gitClient(deps),
+    const publish = async (paths: string[], by = deps) =>
+      publishDeploySetup(by, {
+        git: gitClient(by),
         github: { api: new FakeGitHub(), owner: "acme", repo: "shop", defaultBranch: "main" },
-        plan: await readArtifact("plan", deps.paths.files.plan),
+        plan: await readArtifact("plan", by.paths.files.plan),
         paths,
         push: false,
       });
@@ -304,6 +305,77 @@ describe.skipIf(!findExecutable("git"))("the commit of a pipeline and its script
     expect(await git("show", "--name-status", "--format=", "HEAD")).toMatch(
       new RegExp(`^D\\s+${LEFTOVER}$`, "m"),
     );
+  });
+
+  it("removes it too when an earlier run deleted it and committed nothing", async () => {
+    const mine = `${STEPS}/mine.sh`;
+    const files = { ...oldFiles(), [mine]: "echo mine\n" };
+    const { root, deps, git, publish } = await repository(files, () => true);
+    // `--plan-only`, then a second process with `--approve`.
+    await approveAndWriteRenderedFiles(deps, root, rendered());
+    await rm(join(root, mine));
+    const next = await createTestPhaseDeps({
+      root,
+      approvalHandler: new ScriptedApprovalHandler(() => true),
+      version: VERSION,
+      runner: projectRunner(),
+    });
+    await publish(
+      paths().filter((path) => path !== COMPOSE.path),
+      next,
+    );
+    const committed = await git("show", "--name-status", "--format=", "HEAD");
+    expect(committed).toMatch(new RegExp(`^D\\s+${LEFTOVER}$`, "m"));
+    // The user's own script there is theirs to delete.
+    expect(committed).not.toContain(mine);
+  });
+
+  /** The issue's repository after OpsCrew 0.2.17 committed a mix, its scripts restored since. */
+  async function restored() {
+    const files = oldFiles();
+    editIn(files, WORKFLOW);
+    const made = await repository(files, keeps);
+    const { root, git } = made;
+    for (const file of rendered().filter(({ path }) => path !== WORKFLOW && path.endsWith(".sh"))) {
+      const template = file.template ?? { id: "deploy-steps", revision: 1 };
+      await writeFile(join(root, file.path), stampMarker({ ...file, template }, VERSION).content);
+    }
+    await git("add", "-A");
+    await git("commit", "-q", "-m", "the mix");
+    await git("restore", "--source", "HEAD~1", "--", STEPS);
+    return made;
+  }
+
+  it("stops before anything is applied while the branch still has the mix (#749)", async () => {
+    const { deps, git, handler } = await restored();
+    const plan = await readArtifact("plan", deps.paths.files.plan);
+    const check = () =>
+      requireRunnableBranch(deps, plan, {
+        command: "opscrew provision --env prod",
+        git: gitClient(deps),
+        branch: "opscrew/deploy-setup",
+      });
+    const error = (await check().catch((e: unknown) => e)) as OpsCrewError;
+    expect(error.code).toBe("PHASE_PRECONDITION");
+    expect(error.message).toContain("commit your restored scripts first");
+    expect(error.message).toContain("runs scripts of another OpsCrew version");
+    expect(error.hint).toContain("then commit them");
+    expect(handler.requests).toHaveLength(1);
+    await git("add", "-A");
+    await git("commit", "-q", "-m", "restored");
+    await check();
+    expect(handler.requests).toHaveLength(1);
+  });
+
+  it("isn't made beside a kept set the branch still has mixed", async () => {
+    const { root, deps, git, publish } = await restored();
+    await approveAndWriteRenderedFiles(deps, root, [...rendered(), COMPOSE]);
+    const head = await git("rev-parse", "HEAD");
+    await expect(publish(paths())).rejects.toMatchObject({
+      code: "PHASE_PRECONDITION",
+      hint: expect.stringContaining(`--yes --confirm ${WORKFLOW}`),
+    });
+    expect(await git("rev-parse", "HEAD")).toBe(head);
   });
 
   it("never holds a workflow whose script is missing from it", async () => {
