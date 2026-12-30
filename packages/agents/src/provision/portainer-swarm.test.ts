@@ -10,6 +10,7 @@ import { portainerSecretVariables } from "@opscrew/iac-templates";
 import {
   type Architecture,
   type DeployPlan,
+  DeployPlanSchema,
   type ProjectFacts,
   serviceOf,
   writeArtifact,

@@ -247,7 +247,7 @@ describe.skipIf(!findExecutable("git"))("an add-on's life on a Swarm in Portaine
     const stacks = () =>
       fake.stacks
         .map(({ Name }) => Name)
-        .filter((name) => name !== "opscrew-shop")
+        .filter((name) => !name.startsWith("opscrew-shop"))
         .sort();
     const differences = async () =>
       ((await runDrift(s.deps, { services: s.services })).portainer?.differences ?? [])

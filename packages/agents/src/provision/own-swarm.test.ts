@@ -2268,7 +2268,7 @@ describe("own Swarm lifecycle: interview, design, provision, verify, drift, dest
             secrets.set(name, Buffer.from(value, "base64").toString("utf8"));
             return { exitCode: 0, stdout: "", stderr: "", timedOut: false };
           }
-          if (command.includes("swarm-addon-write") && command.includes("opscrew-beszel")) {
+          if (command.includes("swarm-addon-write") && command.includes("_addons/beszel/")) {
             const m = /dev\.opscrew\.addon-spec-sha256:\s*"?([0-9a-f]{64})"?/.exec(
               options?.input ?? "",
             );
