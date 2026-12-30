@@ -1,5 +1,5 @@
 import { coldPostgresWriterCheck } from "@opscrew/connector-ssh-host";
-import { IMAGES, shellQuote } from "@opscrew/iac-templates";
+import { shellQuote } from "@opscrew/iac-templates";
 import type { StockConfig } from "./postgres-rebuild-config";
 import { PG17_DATA_DIR } from "./postgres-rebuild-host";
 
@@ -35,12 +35,14 @@ export function privateColdCopy(o: {
   window: string;
   config: StockConfig;
   freeze: string;
+  /** The source's own image. */
+  image: string;
 }) {
-  const { app, service, source, id, window, config, freeze } = o;
+  const { app, service, source, id, window, config, freeze, image } = o;
   const { volume, label, extractor } = privateWorkingCopy(window);
   const flags = `--rm --network none --read-only --cap-drop ALL --security-opt no-new-privileges --user ${config.uid}:${config.gid}`;
   const sourceMount = shellQuote(`type=bind,source=${source},target=${PG17_DATA_DIR},readonly`);
-  const stock = `docker run ${flags} --mount ${sourceMount} -w ${PG17_DATA_DIR} --entrypoint sh ${shellQuote(IMAGES.postgres.ref)} -ec`;
+  const stock = `docker run ${flags} --mount ${sourceMount} -w ${PG17_DATA_DIR} --entrypoint sh ${shellQuote(image)} -ec`;
   const noWriters = `python3 -I -c ${shellQuote(coldPostgresWriterCheck)} ${shellQuote(app)} ${shellQuote(service)} source-only`;
   const assertStopped = [
     `test "$(docker inspect -f '{{.Id}} {{.State.Running}} {{.HostConfig.RestartPolicy.Name}}' ${id})" = ${shellQuote(id + " false no")}`,
@@ -61,6 +63,6 @@ export function privateColdCopy(o: {
     `test "$(${stock} 'sha256sum global/pg_control')" = "$control" || { echo "The original cluster changed during the cold copy." >&2; exit 1; }`,
     `volumes="$(docker volume ls -q)"; if printf '%s\\n' "$volumes" | grep -Fxq ${volume}; then echo "The private working volume already exists." >&2; exit 1; fi`,
     `docker volume create --label ${shellQuote(label + "=" + window)} ${volume} >/dev/null`,
-    `docker run -i ${flags} --name ${extractor} --label ${shellQuote(label + "=" + window)} --mount ${shellQuote("type=volume,source=" + volume + ",target=" + PG17_DATA_DIR)} -w ${PG17_DATA_DIR} --entrypoint sh ${shellQuote(IMAGES.postgres.ref)} -ec 'test -z "$(ls -A)" && tar -xpf - && sync -f . && test "$(sha256sum postgresql.conf | cut -d " " -f 1)" = ${config.digest} && test "$(sha256sum global/pg_control)" = "$1"' sh "$control" < "$work/pristine.tar"`,
+    `docker run -i ${flags} --name ${extractor} --label ${shellQuote(label + "=" + window)} --mount ${shellQuote("type=volume,source=" + volume + ",target=" + PG17_DATA_DIR)} -w ${PG17_DATA_DIR} --entrypoint sh ${shellQuote(image)} -ec 'test -z "$(ls -A)" && tar -xpf - && sync -f . && test "$(sha256sum postgresql.conf | cut -d " " -f 1)" = ${config.digest} && test "$(sha256sum global/pg_control)" = "$1"' sh "$control" < "$work/pristine.tar"`,
   ];
 }

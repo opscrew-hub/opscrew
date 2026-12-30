@@ -182,6 +182,33 @@ describe("opscrew provision --server-lost in a script", () => {
     await expect(readFile(paths.files.approvals, "utf8")).rejects.toThrow("ENOENT");
   });
 
+  it("refuses in a terminal when the Buildpacks builder dropped the app's version, and forgets nothing", async () => {
+    const base = testPlan({ deployed: true, userSecret: false });
+    const { record } = await lost(
+      DeployPlanSchema.parse({
+        ...base,
+        app: {
+          ...base.app,
+          build: {
+            builder: "buildpacks",
+            chosen: "auto",
+            reason: "test",
+            runtime: { language: "go", version: "1.25" },
+            probe: "bash",
+          },
+        },
+      }),
+    );
+    if (project === undefined) throw new Error("No project.");
+    const terminal = projectContext(project, { interactive: true });
+    const before = await record();
+    expect(await run(terminal, "provision", "--server-lost", "old")).not.toBe(0);
+    expect(terminal.errors).toContain("Go 1.25");
+    expect(terminal.errors).toContain("Nothing was changed.");
+    expect(terminal.output).not.toContain("Server old is given up");
+    expect(await record()).toEqual(before);
+  });
+
   it("refuses flags that say something else", async () => {
     const { ctx, record } = await lost();
     expect(await run(ctx, "provision", "--server-lost", "old", "--plan-only")).toBe(2);

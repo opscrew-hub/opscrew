@@ -36,6 +36,8 @@ export interface GitHostFacts {
   supportsAddMask: boolean;
   /** Whether OpsCrew writes a pipeline there that deploys to the user's Kubernetes cluster. */
   deploysToCluster: boolean;
+  /** Whether the deploy unlocks the app's encrypted data itself (`plan.dataEncryption`). */
+  unlocksData: boolean;
   /** The variable of the run that holds its id, digits only (`.deploy-progress`'s first column). */
   runId: string;
   /** What a deploy that fails does there, in words. */
@@ -78,6 +80,7 @@ const PLAIN = {
   singleFile: false,
   supportsAddMask: true,
   deploysToCluster: false,
+  unlocksData: true,
   // GitHub's, which Forgejo's and Gitea's runners set too.
   runId: "GITHUB_RUN_ID",
   rollsBack: "rolling back when the health check fails",
@@ -121,6 +124,7 @@ export const PIPELINE_FACTS: Readonly<Record<CicdProvider, GitHostFacts>> = {
     ...PLAIN,
     deploysToCluster: true,
     supportsAddMask: false,
+    unlocksData: false,
     formerEnvironment: "production",
     runId: "CI_PIPELINE_ID",
     rollsBack: "rolling back to the previous version when the deploy fails or is cancelled",
@@ -138,6 +142,7 @@ export const PIPELINE_FACTS: Readonly<Record<CicdProvider, GitHostFacts>> = {
   "azure-pipelines": {
     ...PLAIN,
     supportsAddMask: false,
+    unlocksData: false,
     runId: "BUILD_BUILDID",
     rollsBack: "rolling back to the previous version when the deploy fails or is canceled",
     valuesPlace: ([variable, secret]) =>
@@ -149,6 +154,7 @@ export const PIPELINE_FACTS: Readonly<Record<CicdProvider, GitHostFacts>> = {
   "bitbucket-pipelines": {
     ...PLAIN,
     supportsAddMask: false,
+    unlocksData: false,
     pinsServerAddress: true,
     singleFile: true,
     runId: "BITBUCKET_BUILD_NUMBER",

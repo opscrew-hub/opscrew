@@ -77,7 +77,7 @@ const NEW_LANGUAGES: Record<string, ProjectFacts> = {
     languages: ["ruby"],
     frameworks: [{ name: "rails", path: "." }],
     appKind: "fullstack",
-    runtimeVersions: { ruby: "4.0.6" },
+    runtimeVersions: { ruby: "4.0.10" },
   }),
   "laravel-app": makeFacts({
     name: "laravel-app",
@@ -105,7 +105,7 @@ const NEW_LANGUAGES: Record<string, ProjectFacts> = {
 describe("chooseBuilder: the six new languages", () => {
   const cases: [string, BuilderChoice["builder"], BuilderChoice["probe"], AppBuild["runtime"]][] = [
     ["go-api", "buildpacks", "bash", { language: "go", version: "1.26" }],
-    ["rails-api", "buildpacks", "ruby", { language: "ruby", version: "4.0.6" }],
+    ["rails-api", "buildpacks", "ruby", { language: "ruby", version: "4.0.10" }],
     ["laravel-app", "railpack", "php", { language: "php", version: "8.4" }],
     ["spring-boot-api", "buildpacks", "bash", { language: "java", version: "21" }],
     ["dotnet-api", "buildpacks", "bash", { language: "dotnet", version: "10.0" }],
@@ -137,17 +137,17 @@ describe("chooseBuilder: the six new languages", () => {
 
   // go.mod's `go` and `toolchain` lines are minimums inside their release line.
   it.each([
-    ["1.25.0", "buildpacks", "1.25"],
-    ["1.25.3", "buildpacks", "1.25"],
+    ["1.26.0", "buildpacks", "1.26"],
+    ["1.27.3", "buildpacks", "1.27"],
     ["1.26", "buildpacks", "1.26"],
-    ["1.26.9", "railpack", "1.26.9"],
+    ["1.26.12", "railpack", "1.26.12"],
   ] as const)("Go %s → %s with Go %s", (declared, builder, version) => {
     const facts = makeFacts({ languages: ["go"], runtimeVersions: { go: declared } });
     const result = choice(chooseBuilder(facts, undefined, "amd64"));
     expect(result).toMatchObject({ builder, runtime: { language: "go", version } });
     if (builder === "railpack") {
       expect(result.reason).toBe(
-        "The pinned Buildpacks builder does not offer Go 1.26.9, so Railpack builds the image, running the app as a non-root user.",
+        "The pinned Buildpacks builder does not offer Go 1.26.12, so Railpack builds the image, running the app as a non-root user.",
       );
     }
   });
@@ -187,20 +187,20 @@ describe("chooseBuilder rules", () => {
     expect(choice(chooseBuilder(staticSpaFacts(), undefined, "amd64")).probe).toBe("wget");
   });
 
-  it("sends Ruby 4.0.7 to Railpack: the pinned Buildpacks builder offers 4.0.6", () => {
+  it("sends Ruby 4.0.11 to Railpack: the pinned Buildpacks builder offers 4.0.10", () => {
     const facts = makeFacts({
       languages: ["ruby"],
       frameworks: [{ name: "rails", path: "." }],
-      runtimeVersions: { ruby: "ruby-4.0.7" },
+      runtimeVersions: { ruby: "ruby-4.0.11" },
     });
     const result = choice(chooseBuilder(facts, undefined, "amd64"));
     expect(result).toMatchObject({
       builder: "railpack",
       probe: "ruby",
-      runtime: { language: "ruby", version: "4.0.7" },
+      runtime: { language: "ruby", version: "4.0.11" },
     });
     expect(result.reason).toBe(
-      "The pinned Buildpacks builder does not offer Ruby 4.0.7, so Railpack builds the image, running the app as a non-root user.",
+      "The pinned Buildpacks builder does not offer Ruby 4.0.11, so Railpack builds the image, running the app as a non-root user.",
     );
   });
 
@@ -303,12 +303,12 @@ describe("chooseBuilder rules", () => {
       builder: "buildpacks",
       chosen: "user",
       reason: "mine",
-      runtime: { language: "ruby", version: "4.0.7" },
+      runtime: { language: "ruby", version: "4.0.11" },
     });
-    const ruby = makeFacts({ languages: ["ruby"], runtimeVersions: { ruby: "4.0.7" } });
+    const ruby = makeFacts({ languages: ["ruby"], runtimeVersions: { ruby: "4.0.11" } });
     expect(chooseBuilder(ruby, buildpacks, "amd64")).toEqual({
       refused:
-        "opscrew/plan.yaml sets app.build.builder to buildpacks, but the pinned Buildpacks builder does not offer Ruby 4.0.7. Set it to railpack, or set app.build.chosen to auto to let OpsCrew choose; plan.yaml was not changed.",
+        "opscrew/plan.yaml sets app.build.builder to buildpacks, but the pinned Buildpacks builder does not offer Ruby 4.0.11. Set it to railpack, or set app.build.chosen to auto to let OpsCrew choose; plan.yaml was not changed.",
     });
   });
 
@@ -443,7 +443,7 @@ describe("chooseBuilder rules", () => {
         builder: "buildpacks",
         chosen: "user",
         reason: "mine",
-        runtime: { language: "ruby", version: "4.0.6" },
+        runtime: { language: "ruby", version: "4.0.10" },
       });
       expect(chooseBuilder(rails([secretValue("VITE_MAPS_KEY", false)]), plan, "amd64")).toEqual({
         refused:

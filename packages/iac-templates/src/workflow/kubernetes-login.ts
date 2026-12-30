@@ -13,11 +13,11 @@ import { run, secret } from "./shared";
  */
 export const KUBERNETES_WORKFLOW_ACTIONS = {
   configureAwsCredentials:
-    "aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e # v6.3.2",
+    "aws-actions/configure-aws-credentials@789683517d297d8e6dae7a179e3ab5483a61a739 # v6.3.3",
   googleAuth: "google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3.0.0",
   setupGcloud:
     "google-github-actions/setup-gcloud@aa5489c8933f4cc7a4f7d45035b3b1440c9c10db # v3.0.1",
-  azureLogin: "azure/login@a641126d1b8aa4d1fa005f4f92df94a3a4c4c906 # v3.1.0",
+  azureLogin: "azure/login@dd104cccd42cbd608de2c6d3d0c5822097a29b4e # v3.1.1",
 } as const;
 
 /** Microsoft Entra ID's resource app ID of Azure Kubernetes Service. */

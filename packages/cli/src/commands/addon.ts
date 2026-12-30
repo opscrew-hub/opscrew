@@ -400,7 +400,7 @@ export function register(program: Command, ctx: CliContext): void {
       )
       .option(
         "--headscale-version <semver>",
-        "Headscale: pinned release version (for example 0.29.8; sequential minor upgrades enforced)",
+        "Headscale: pinned release version (for example 0.29.9; sequential minor upgrades enforced)",
       )
       .option(
         "--base-domain <domain>",

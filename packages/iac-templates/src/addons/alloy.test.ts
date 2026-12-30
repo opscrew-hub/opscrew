@@ -554,12 +554,12 @@ describe("Alloy with monitoring", () => {
 
   it("runs another Alloy version by its tag, and says it is not pinned by digest", () => {
     const plan = monitoredPlan({
-      monitoring: { versions: { ...MONITORING.versions, alloy: "1.21.2" } },
+      monitoring: { versions: { ...MONITORING.versions, alloy: "1.21.0" } },
     });
     const text = renderAlloyCompose(plan, "app", { monitoring: STACK });
-    expect(parse(text).services.alloy.image).toBe("grafana/alloy:v1.21.2");
+    expect(parse(text).services.alloy.image).toBe("grafana/alloy:v1.21.0");
     expect(text).toContain(
-      "# Grafana Alloy 1.21.2 (observability.monitoring.versions.alloy in the plan) is pinned by tag only, not by digest.",
+      "# Grafana Alloy 1.21.0 (observability.monitoring.versions.alloy in the plan) is pinned by tag only, not by digest.",
     );
   });
 

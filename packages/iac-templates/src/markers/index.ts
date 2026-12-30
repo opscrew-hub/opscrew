@@ -52,6 +52,20 @@ export const TEMPLATE_REVISIONS = {
 /** A template id of {@link TEMPLATE_REVISIONS}. */
 export type TemplateId = keyof typeof TEMPLATE_REVISIONS;
 
+const REVISIONS_0215 = { "gha-deploy": 10, "deploy-steps": 14, "gha-check": 2, "check-script": 5 };
+
+/**
+ * The revisions of a pipeline and its scripts in releases whose OpsCrew could still write the one
+ * without the other (issue #749), which tell such a mix in a repository ({@link sameVersion}). From
+ * 0.2.18 on they change together, so no release is added here.
+ */
+const RELEASED_REVISIONS: Readonly<Record<string, Readonly<Record<string, number>>>> = {
+  "0.2.14": { "gha-deploy": 2, "deploy-steps": 2, "gha-check": 1, "check-script": 2 },
+  "0.2.15": REVISIONS_0215,
+  "0.2.16": REVISIONS_0215,
+  "0.2.17": REVISIONS_0215,
+};
+
 /** The one template whose file the dashboard adds to. */
 const BITBUCKET_TEMPLATE: TemplateId = "bitbucket-deploy";
 
@@ -185,4 +199,22 @@ export function classifyCopy(existing: string, rendered: string): CopyState {
   if (marker.digest !== contentDigest(existing)) return "edited";
   const running = parseMarker(rendered)?.generator;
   return running !== undefined && isHigher(marker.generator, running) ? "newer" : "recognized";
+}
+
+/**
+ * Whether the files of one pipeline with the markers `a` and `b` can be of one OpsCrew version,
+ * told by `running`, the version of this CLI. Two of the same template are when their revision is
+ * the same: a new revision writes each of them again. Of two templates, a version whose revisions
+ * are known (this one's, and {@link RELEASED_REVISIONS}) wrote either both or none. Without such a
+ * version nothing says they aren't, so the answer is yes. A file edited since keeps its marker, so
+ * it counts as the version it came from.
+ */
+export function sameVersion(a: Marker, b: Marker, running: string): boolean {
+  if (a.template === b.template) return a.revision === b.revision;
+  return [a, b].every(({ generator, template, revision }) => {
+    const written: Readonly<Record<string, number>> | undefined =
+      generator === running ? TEMPLATE_REVISIONS : RELEASED_REVISIONS[generator];
+    if (written?.[template] !== revision) return true;
+    return [a, b].every((m) => (written[m.template] ?? m.revision) === m.revision);
+  });
 }

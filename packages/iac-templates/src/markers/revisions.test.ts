@@ -25,6 +25,7 @@ import { renderWorkflowFiles } from "../workflow";
 import { localhostPlan, serverPlan, splitPlan } from "../workflow/__fixtures__/plans";
 import { renderOutsideCheckWorkflow } from "../workflow/outside-check";
 import { renderPreviewWorkflow } from "../workflow/preview";
+import { isPipelineFile, pipelineScripts, pipelineSets } from "../workflow/set";
 import { contentDigest, TEMPLATE_REVISIONS, type TemplateId } from "./index";
 
 const TABLE = "./__snapshots__/revisions.txt";
@@ -381,6 +382,26 @@ describe("the renderers' templates", () => {
     };
     expect(renderDependabot(facts, serverPlan()).template).toBeUndefined();
   });
+});
+
+describe("the scripts of the repository a pipeline runs", () => {
+  it.each(FIXTURES.map((f) => [f.name, f] as const))(
+    "are rendered with it, and each rendered script is run by one (%s)",
+    (_, { files }) => {
+      const rendered = files();
+      const pipelines = rendered.filter(
+        (file) => file.template !== undefined && isPipelineFile(file.path),
+      );
+      if (pipelines.length === 0) return;
+      const paths = rendered.map((file) => file.path);
+      const run = pipelines.flatMap((file) => pipelineScripts(file.content));
+      expect(paths).toEqual(expect.arrayContaining(run));
+      const scripts = rendered.filter((file) => /\.(?:sh|m?js)$/.test(file.path));
+      expect(run).toEqual(expect.arrayContaining(scripts.map((file) => file.path)));
+      const inSets = pipelineSets(rendered).flatMap((set) => set.files);
+      expect(inSets).toEqual(expect.arrayContaining(rendered.filter((file) => file.template)));
+    },
+  );
 });
 
 describe("the revision guard", () => {

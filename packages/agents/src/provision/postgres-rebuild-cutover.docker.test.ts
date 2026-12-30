@@ -5,6 +5,7 @@ import { sha256Hex } from "@opscrew/core";
 import { fakeSecret } from "@opscrew/core/testing";
 import {
   appDir,
+  EARLIER_POSTGRES_PINS,
   IMAGES,
   loginsSetup,
   migratedPostgresMounts,
@@ -119,7 +120,8 @@ it.skipIf(!enabled)(
       services: {
         db: {
           container_name: dbName,
-          image: IMAGES.postgres.ref,
+          // A database an earlier release set up: the plan, the cutover and the recovery take it.
+          image: EARLIER_POSTGRES_PINS[0],
           restart: "unless-stopped",
           env_file: ["db.env"],
           volumes: [`${root}/db:/var/lib/postgresql/data`],

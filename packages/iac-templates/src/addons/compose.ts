@@ -1,5 +1,6 @@
 // biome-ignore-all lint/suspicious/noTemplateCurlyInString: Compose interpolation, not JavaScript templates.
 import { stringify } from "yaml";
+import { EARLIER_ADDON_PINS } from "./earlier-pins";
 
 /**
  * The deploy user the add-ons run as, from the `.env` file the host step writes beside the
@@ -8,14 +9,15 @@ import { stringify } from "yaml";
 export const DEPLOY_USER = "${OPSCREW_DEPLOY_UID}:${OPSCREW_DEPLOY_GID}";
 
 /**
- * The image for an add-on's `version`: the pinned `ref` (by digest) when `tag` is its tag, else
- * `<repository>:<tag>`, pinned by tag only.
+ * The image for an add-on's `version`: the pinned `ref` (by digest) when `tag` is its tag, the one
+ * an earlier OpsCrew pinned at that tag ({@link EARLIER_ADDON_PINS}), else `<repository>:<tag>`,
+ * pinned by tag only.
  */
 export function addonImage(ref: string, tag: string): { image: string; pinned: boolean } {
   const repository = ref.slice(0, ref.indexOf(":"));
-  return ref.startsWith(`${repository}:${tag}@`)
-    ? { image: ref, pinned: true }
-    : { image: `${repository}:${tag}`, pinned: false };
+  const image = `${repository}:${tag}`;
+  const pinned = [ref, ...EARLIER_ADDON_PINS].find((pin) => pin.startsWith(`${image}@`));
+  return pinned === undefined ? { image, pinned: false } : { image: pinned, pinned: true };
 }
 
 /** The share of a memory limit Go's garbage collector aims to stay under (spike result 3). */
