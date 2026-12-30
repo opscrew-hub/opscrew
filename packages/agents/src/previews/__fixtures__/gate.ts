@@ -35,7 +35,14 @@ import {
 import { previewGateTokenFile } from "../gate-tokens";
 
 export const PORTAINER_TOKEN = fakeSecret("generic-password", "gate portainer token");
-export const TUNNEL_TOKEN = fakeSecret("generic-password", "gate tunnel token");
+/** In a tunnel token's form, which cloudflared checks before it starts; no such tunnel exists. */
+export const TUNNEL_TOKEN = Buffer.from(
+  JSON.stringify({
+    a: "0".repeat(32),
+    t: "00000000-0000-4000-8000-000000000000",
+    s: Buffer.from(fakeSecret("generic-password", "gate tunnel token")).toString("base64"),
+  }),
+).toString("base64");
 export const PACKAGE_TOKEN = fakeSecret("github-token", "gate package token");
 /** Prod's own value, which must never reach a preview. */
 export const PROD_STRIPE = fakeSecret("stripe-live-key", "gate prod");

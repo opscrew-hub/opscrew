@@ -259,6 +259,12 @@ describe.skipIf(SKIP !== undefined)("the preview gate in a real Portainer", () =
   };
   const runnerLog = () => nodes.onManager("service", "logs", "--raw", `${GATE}_runner`);
 
+  /** How the gate's tasks stand, for a failure's message. */
+  const gateTasks = () => {
+    const format = "{{.Name}} {{.CurrentState}} {{.Error}}";
+    return nodes.onManager("stack", "ps", "--no-trunc", "--format", format, GATE);
+  };
+
   beforeAll(async () => {
     nodes = await swarmNodes({
       publish: [PORTAINER_PORT],
@@ -286,8 +292,18 @@ describe.skipIf(SKIP !== undefined)("the preview gate in a real Portainer", () =
         : undefined,
     );
 
-    const { result, requests } = await w.run();
+    // The gate's connector starts, but reaches no Cloudflare from here: it only tries.
+    for (const protocol of ["tcp", "udp"]) {
+      const drop = `iptables -I DOCKER-USER -p ${protocol} --dport 7844 -j DROP`;
+      const { exitCode, stderr } = await nodes.manager.run(drop);
+      expect(exitCode, stderr).toBe(0);
+    }
+    const { result, requests } = await w.run().catch((error: Error) => {
+      throw new Error(`${error.message}\n${gateTasks()}`);
+    });
     expect(result).toMatchObject({ stackApplied: true });
+    // It would give up after some minutes, and Portainer calls the stack failed until it is back.
+    nodes.onManager("pause", await container("cloudflared"));
     const approval = requests.find(({ kind }) => kind === "stack-apply");
     expect(approval).toMatchObject({ allowDestroy: true, confirmPhrase: APP });
     expect(approval?.details).toContain("controls the whole Swarm, every other stack included");
@@ -303,17 +319,7 @@ describe.skipIf(SKIP !== undefined)("the preview gate in a real Portainer", () =
       },
       5,
     ).catch((error: Error) => {
-      const said = ["caddy", "gate", "runner"].map((name) =>
-        nodes.onManager(
-          "service",
-          "ps",
-          "--no-trunc",
-          "--format",
-          "{{.Name}} {{.CurrentState}} {{.Error}}",
-          `${GATE}_${name}`,
-        ),
-      );
-      throw new Error(`${error.message}\n${said.join("\n")}`);
+      throw new Error(`${error.message}\n${gateTasks()}`);
     });
   }, 25 * MINUTES);
   afterAll(async () => nodes?.remove(), 5 * MINUTES);
