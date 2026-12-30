@@ -2075,6 +2075,7 @@ describe("runDesign: the image builder and the deploy strategy", () => {
         build: { ...build, runtime: { language: "node", version: "22" } },
         maxBodyMb: 512,
         capAdd: ["CHOWN", "SETUID"],
+        streaming: true,
       },
       target: { ...withoutCaddyMemory(first.plan.target), edge: "nginx" },
       deploy: { strategy: "recreate", drainSeconds: 60 },
@@ -2090,6 +2091,7 @@ describe("runDesign: the image builder and the deploy strategy", () => {
     expect(plan.app.build?.runtime).toEqual({ language: "node", version: "22" });
     expect(plan.app.maxBodyMb).toBe(512);
     expect(plan.app.capAdd).toEqual(["CHOWN", "SETUID"]);
+    expect(plan.app.streaming).toBe(true);
     expect(plan.target).toMatchObject({ edge: "nginx" });
     expect(plan.deploy).toEqual({ strategy: "recreate", drainSeconds: 60 });
     expect(again.reporter.text()).toContain(

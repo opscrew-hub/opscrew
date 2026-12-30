@@ -92,6 +92,7 @@ export {
   evaluateGiteaPolicies,
   evaluateHeadscalePolicies,
   evaluatePlanPolicies,
+  evaluateStreamingPolicies,
   existingOwnFirewallServers,
   expectedTunnelIngress,
   type GiteaPolicyInput,

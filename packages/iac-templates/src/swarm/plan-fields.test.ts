@@ -165,6 +165,8 @@ const BUILD = [
 /** `opscrew provision` and the other commands read it, not the stack. */
 const COMMANDS = [
   "app.key",
+  // The policy checks refuse an edge in front of it.
+  "app.streaming",
   ...under("app.env[]", "secret source optional"),
   ...under("app.migrations", "tool status down"),
   ...under("target", "arch environmentId redeploy web.records"),
