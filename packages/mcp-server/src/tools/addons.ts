@@ -255,10 +255,13 @@ export function registerAddonTools(
         const given = Object.fromEntries(
           Object.entries(request).filter(([, value]) => value !== undefined),
         );
-        const written = await planOf(call, app, environment);
-        if (addonWaitsForProvision(written.plan, addon)) {
+        // A call's phase is built once: with the user's dialog from the start.
+        const handler = dialogHandler(deps, ctx);
+        const { phase, plan, terminal } = await planOf(call, app, environment, {
+          approvalHandler: handler,
+        });
+        if (addonWaitsForProvision(plan, addon)) {
           // Only the plan is written, as the CLI's: there is nothing to approve here.
-          const { phase, plan, terminal } = written;
           if (addon === "beszel" || addon === "grafana-cloud") {
             await requireToken(phase, addon, request.mode, terminal);
           }
@@ -270,10 +273,6 @@ export function registerAddonTools(
           };
         }
         requireDialogs(ctx, `npx opscrew addon enable ${addon}`);
-        const handler = dialogHandler(deps, ctx);
-        const { phase, plan, terminal } = await planOf(call, app, environment, {
-          approvalHandler: handler,
-        });
         if (addon === "beszel" || addon === "grafana-cloud") {
           await requireToken(phase, addon, request.mode, terminal);
         }
@@ -303,9 +302,12 @@ export function registerAddonTools(
     },
     ({ projectDir, app, environment, addon }, ctx: CallExtra) =>
       runTool(deps, ctx, "opscrew_addon_disable", projectDir, async (call) => {
-        const written = await planOf(call, app, environment);
-        if (addonWaitsForProvision(written.plan, addon)) {
-          const { phase, plan, terminal } = written;
+        // A call's phase is built once: with the user's dialog from the start.
+        const handler = dialogHandler(deps, ctx);
+        const { phase, plan, terminal } = await planOf(call, app, environment, {
+          approvalHandler: handler,
+        });
+        if (addonWaitsForProvision(plan, addon)) {
           const result = await addonDisable(phase, plan, addon, services);
           const now = phase.clock.now();
           return {
@@ -314,10 +316,6 @@ export function registerAddonTools(
           };
         }
         requireDialogs(ctx, `npx opscrew addon disable ${addon}`);
-        const handler = dialogHandler(deps, ctx);
-        const { phase, plan, terminal } = await planOf(call, app, environment, {
-          approvalHandler: handler,
-        });
         // Beszel's hub, self-hosted Gitea, and Headscale keep their data here; deleting data is terminal-only.
         const keepData =
           addon === "gitea" ||
