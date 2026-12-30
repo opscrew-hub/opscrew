@@ -269,7 +269,7 @@ describe("opscrew vpn on an environment that sends to another environment's moni
   it("vpn add says where Grafana is when that server is the user's own, with no firewall of OpsCrew's (#750)", async () => {
     const { plan, privateKeys } = staging();
     const owner = ownerPlan().plan;
-    const servers = owner.servers.map((server) =>
+    const servers = owner.servers?.map((server) =>
       server.name === "monitoring" ? { ...server, provider: "own" } : server,
     );
     const r = await repository({

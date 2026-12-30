@@ -471,9 +471,9 @@ async function keepingPlan<T>(
 function pendingOf(plan: DeployPlan, outcomes: readonly HostPlanOutcome[]) {
   return deviceServers(plan).flatMap((server, i) => {
     const outcome = outcomes[i];
-    return outcome === undefined || outcome.changes.length === 0
-      ? []
-      : [{ server, hash: outcome.hash }];
+    return outcome?.plan.steps.some((step) => step.state === "change") === true
+      ? [{ server, hash: outcome.hash }]
+      : [];
   });
 }
 
