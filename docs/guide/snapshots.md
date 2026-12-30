@@ -34,7 +34,7 @@ one for its kept folder:
 | [PostgreSQL](https://www.postgresql.org/), [MySQL](https://www.mysql.com/), [MariaDB](https://mariadb.org/), [MongoDB](https://www.mongodb.com/) | A dump with the database's own tool, while it runs |
 | [Valkey](https://valkey.io/), [Redis](https://redis.io/), [Dragonfly](https://www.dragonflydb.io/) | A copy of its data file, while it runs |
 | The app's SQLite volume | Every SQLite database in it through SQLite's backup API, and its other files as they are, while the app runs |
-| The app's kept folder (`storage.files.dir`: a plain PHP app's `storage/`, [Laravel](https://laravel.com/)'s `storage/app`) | Its files as they are, in one archive (`files.tar`), while the app runs |
+| The app's kept folder (`storage.files.dir`: a plain PHP app's `storage/`, [Laravel](https://laravel.com/)'s `storage/app`) | Its files as they are, in one archive (`files.tar`), while the app runs, or with the app stopped, or not at all, as its `snapshot` says: see [Folders a database writes to](#folders-a-database-writes-to) |
 | Named persistent volumes (`storage.volumes`: up to 16 extra app folders) | Each volume as its own gzip archive (`volumes/<name>.tar.gz`), copied live while the app runs, or with the app stopped, or not at all, as its `snapshot` says: see [Folders a database writes to](#folders-a-database-writes-to) |
 | The game's shared data folder (`game-data/<dataDir>`, whenever the [game-server agent](game-server-agent.md) runs) | The folder as it is, in one archive (`game-data.tar`), while the game runs; copied and put back by a container as root, so files the game wrote as its own user keep their owners |
 | The [game-server agent's](game-server-agent.md) world backups (`game-backups/<backupLimits.dir>`, when the agent keeps them) | The folder as it is, in one archive (`game-backups.tar`), while the game runs |
@@ -94,14 +94,24 @@ try again.
 
 ### Folders a database writes to
 
-For each folder in `storage.volumes`, `snapshot` in `opscrew/plan.yaml` (or
-[`opscrew/declared.yaml`](declared-app.md#storage)) says how it is copied:
+For the app's kept folder (`storage.files`) and each folder in `storage.volumes`, `snapshot` in
+`opscrew/plan.yaml` (or [`opscrew/declared.yaml`](declared-app.md#storage)) says how it is copied:
 
 | `snapshot` | What a snapshot does | What it means for you |
 |---|---|---|
 | `live` (the default) | Copies the files while the app runs | Right for uploads and other files written once. A database's files copied this way may not open again |
 | `stopped` | Stops every container that uses the folder, copies it, and starts them again | **The app isn't reachable meanwhile:** up to 120 seconds for each container to stop, then as long as copying the files takes |
 | `none` | Leaves the folder out, and out of the copies off the server too | You back it up yourself, or it can be made again. A restore leaves the folder as it is, a [drill](#restore-drills) starts with an empty one, and a [move](retarget.md) still copies it |
+
+```yaml
+storage:
+  files:
+    dir: data
+    snapshot: stopped   # live, stopped or none
+```
+
+Changing it moves nothing: the folder keeps its volume and its files. SQLite's own folder
+(`storage.sqlite`) has no such choice, as SQLite copies its databases safely while the app runs.
 
 `stopped` is for an app that [brings its own database](companions.md#an-app-that-brings-its-own-database).
 The app, its workers and its cron stop first, then the companions that use the folder, each after
@@ -119,14 +129,26 @@ by hand, before a release and on the schedule.
 - **Only when it fits.** OpsCrew first compares the folder's size with the free space. When less than
   1 GiB or 10% of the disk would stay free beside a copy of that size, it stops nothing and takes no
   snapshot.
-- **A database that doesn't stop cleanly** within 120 seconds is not copied: the snapshot fails and
-  everything starts again. A companion that only reads the folder doesn't matter here.
-- `--skip vol_<name>` (hyphens as underscores) leaves the folder out of one snapshot, and stops
-  nothing for it.
-- **Not everywhere:** OpsCrew can't stop containers for a scheduled copy in your
-  [Portainer](portainer-target.md), and takes no snapshots on a [Docker Swarm](docker-swarm.md), so
-  the plan refuses `stopped` there. Use one of OpsCrew's own databases, or `none` and a backup of
-  your own.
+- **What doesn't stop cleanly** within 120 seconds is not copied: when Docker has to kill the app,
+  one of its workers or a companion that can write to the folder, the snapshot fails and names it,
+  and everything starts again. One that only reads the folder doesn't matter here.
+  **On your own Docker Swarm OpsCrew can't tell:** Swarm kills such a container when its stop time is
+  over ([how long each gets](docker-swarm.md#backups)) and keeps no reliable record of it, so the copy
+  counts as good. It is then like one taken after a power cut, which most databases recover from at
+  their next start. A [drill](#restore-drills) shows whether one of OpsCrew's own databases restores;
+  try a copy of the app's own database yourself.
+- `--skip vol_<name>` (hyphens as underscores), or `--skip files` for the kept folder, leaves the
+  folder out of one snapshot, and stops nothing for it.
+- **On [your own Docker Swarm](docker-swarm.md#backups)** the same services stop, scaled to 0 and
+  back. A deploy takes no snapshot there. SQLite's folder, and the kept folder without a `snapshot`,
+  stop the app too; `snapshot: live` copies the kept folder while the app runs. Everything stops
+  once, together, for all the copies that need it. When the server restarts or the connection is
+  lost during the copy, the next snapshot starts them, not Docker.
+- **Not in your [Portainer](portainer-target.md):** OpsCrew can't stop containers for a scheduled
+  copy there, with or without a Swarm, so the plan refuses `stopped`. Use one of OpsCrew's own
+  databases, or `none` and a backup of your own.
+- **On a [hosting account](hosting-accounts.md#snapshots)** the kept folder is always copied while
+  the app runs, so the plan refuses the other two.
 
 ## Listing and deleting
 
@@ -154,6 +176,9 @@ npx opscrew snapshot delete 20261106T190000Z
 `delete` removes the snapshot for good: where it is, its copy off the server, and a
 whole-server snapshot at its provider. You type its id to approve it (in a script, see
 [In a script](#in-a-script)).
+
+On [your own Docker Swarm](docker-swarm.md#backups) neither works yet: OpsCrew refuses both and names
+the folder on the data node that holds the snapshots.
 
 ## On AWS, Azure and Google Cloud
 
@@ -446,6 +471,10 @@ Data is restored under the version it was taken with:
   its data (see [Rolling back a release](rollback.md#the-database)).
 - **`--allow-other-version`** puts back the data alone and keeps the version that runs. It also
   restores a snapshot that records no version (one taken before the first deploy).
+- **On your own Docker Swarm** there is no `opscrew rollback`. To go back to that version with its
+  data, put its code live first: undo the later commits on the deploy branch, push, and run
+  `npx opscrew provision` once the image is built. Then restore with `--allow-other-version`, because
+  the new build has an image of its own.
 - **A service that stops for its copy** (Meilisearch, for example) must run the same image as when
   it was copied: its files may not open in another version. Otherwise it is refused; restore the
   others one at a time with `--only`.
@@ -875,6 +904,9 @@ then uploaded: to a bucket of its own that OpsCrew creates, to
 [your own S3-compatible bucket](#your-own-s3-compatible-bucket), or to
 [a folder on your own machine](#your-own-machine-over-sftp) over SFTP. The server holds only your
 age key's public half, never the key itself, so only your key opens the copies.
+
+A [Docker Swarm](docker-swarm.md#backups) has no such copy yet: OpsCrew refuses these commands there,
+and you copy the snapshots off its data node yourself.
 
 ### Where the copies go
 

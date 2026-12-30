@@ -83,6 +83,7 @@ that names every feature it can't carry and what to change. For each one:
 | Extra servers (`servers`), and so a database's replica on one: a Swarm's nodes are its own | Remove `servers`, and what is placed on them, from `opscrew/plan.yaml`. |
 | Cloudflare origin TLS between Cloudflare and the stack's Caddy (`target.edge: caddy`) | Serve the app through the Cloudflare Tunnel (`npx opscrew interview`), or switch `target.edge` to `nginx` or `openlitespeed` (both support tmpfs Origin Certificates). |
 | Stop-requiring scheduled snapshots (`snapshots.schedule.stop`, `deploy.snapshotStop`, SQLite, `storage.files`, or `storage.volumes[].snapshot: "stopped"`) or manual `snapshot` / `restore` commands on a Portainer Swarm | Use scheduled online database/cache snapshots on Portainer Swarm (see [Backups](#backups)), or run stop-based and manual snapshots on your own Swarm over SSH or a standalone Docker host. |
+| A copy of the snapshots off the server (`snapshots.offsite`) | Turn it off with `npx opscrew snapshot offsite off` and copy the snapshots off the data node yourself (see [Backups](#backups)). |
 | An app variable named as one that OpsCrew sets itself in the same container: `OPSCREW_RUN`, `OPSCREW_RELEASE`, or one the app's image works with (such as `OPSCREW_PHP_WORKERS`) | Rename it in the app and in the plan's `app.env`. Any other name works, also one that starts with `OPSCREW_` or `COMPOSE_` ([how it is kept](#variables-named-like-opscrews-own)). |
 | An image that isn't a GitHub Container Registry image pinned by its digest (`ghcr.io/<owner>/<repo>@sha256:…`) | Use the digest the deploy workflow pushed; its build job reports it. |
 | `app.single: true` with a stop time above 55 seconds (`deploy.drainSeconds` above 50 for most runtimes, above 45 for Elixir) | Docker Swarm waits at most a minute for the old task to stop, and starts that timer before the node begins stopping the container; lower `deploy.drainSeconds` in `opscrew/plan.yaml` so the stop time stays at 55 seconds or less, or remove `app.single`. Note that the first deploy after lowering `deploy.drainSeconds` still stops the running container with its previous stop time. |
@@ -708,9 +709,9 @@ stops a release command of the other that is still running: OpsCrew says that it
 it when it hangs.
 
 **An app that is on a Swarm already** with one PostgreSQL login keeps it, and `npx opscrew provision`
-says how to [switch to two](databases.md#switching-an-existing-database). OpsCrew takes no snapshots
-on a Swarm, so back the database up yourself first. An app with neither a release command nor a setup
-is deployed as before.
+says how to [switch to two](databases.md#switching-an-existing-database). A deploy takes no snapshot
+on a Swarm, so take one first: `npx opscrew snapshot` on your own Swarm, or a backup of your own on
+one in your Portainer. An app with neither a release command nor a setup is deployed as before.
 
 ## Deploying to your own Swarm over SSH
 
@@ -998,19 +999,81 @@ No new credential reaches GitHub Actions for this.
   `npx opscrew restore --drill`, and scheduled snapshots & ADR 0034 restore drills
   (`snapshots.schedule` / `snapshots.drills.schedule` installed as systemd timers on the data node)
   are supported. Online databases and caches dump inside their running container on the data node;
-  stop-only volumes acquire `.swarm.lock` and `.snapshots/.held`, record replica counts in
-  `.snapshots/.swarm-scale`, scale affected services to `0` (never `docker stop`), archive/restore
-  with `--network none`, and scale back.
+  for a volume that needs its services stopped, OpsCrew records their replica counts in
+  `.snapshots/.swarm-scale`, scales them to `0` (never `docker stop`), archives or restores with
+  `--network none`, and scales them back.
+  - **What stops for a folder of the app** is what mounts it, as on a single server: the app, its
+    workers and its cron, then each [companion](companions.md) that uses it. A snapshot stops them for
+    SQLite, for a folder with
+    [`snapshot: stopped`](snapshots.md#folders-a-database-writes-to) and for `storage.files` without
+    a `snapshot`; one with `live` is copied while everything runs, and `none` is left out.
+  - **A restore stops the app and every companion,** also one that mounts no folder, because it may
+    write to a database that goes back. It is refused while the stack still runs a service the plan no
+    longer has: run `npx opscrew provision` first, which removes it. Caches and queues stay as they
+    are, and the approval names them. A snapshot of another version is refused
+    ([the version rule](snapshots.md#the-version-rule)). So is one with a service's own files, such as
+    RabbitMQ's, from before that service's password was [rotated](credential-rotation.md): they hold the old
+    password, which OpsCrew can't set again on a Swarm. Take a snapshot after each rotation, or
+    restore the other parts with `--only`.
+  - A companion that writes to a `stopped` folder gets 120 seconds to stop (Swarm's own limit is 10).
+    The next `npx opscrew provision` sets that, which restarts it once. The app, its workers and its
+    cron get the same time as in a deploy (for the app `deploy.drainSeconds` and a few seconds), also
+    when they write to such a folder.
+  - **OpsCrew can't tell when that time wasn't enough:** Swarm then kills the container and keeps no
+    reliable record of it, so the copy counts as good. It is like one taken after a power cut.
+  - **Everything stops once,** together, for all the copies of a snapshot that need it. What can be
+    copied while it runs is copied first.
+  - **A copy that is cut off,** because the connection is lost or the server restarts, leaves the
+    services at `0`: Swarm keeps them there. The next snapshot, by hand or on the schedule, starts
+    them first, whatever it copies itself. Until then `npx opscrew status` says what is stopped, and
+    that `npx opscrew snapshot` starts it.
+  - **A command that outlives its connection** goes on, on the data node, and OpsCrew never starts
+    another beside it: the next snapshot or restore waits up to 30 seconds for it, then stops and
+    says so. When a restore's load may still be running, OpsCrew doesn't load the earlier copy over
+    it either: the app stays stopped, and you finish the restore once that load has ended.
+    `npx opscrew status` says whether it still runs. If it hangs, for example on a lock in the
+    database, end it on the manager: `docker service update --force opscrew-<app>_<service>` restarts
+    that database, and Swarm keeps its data. Then restore again; a run that lost its connection gives
+    way within 2 minutes. When only Docker's client of a load was killed, OpsCrew ends the load the
+    same way itself and says so.
+  - **One at a time.** Each snapshot or restore holds the app (`.snapshots/.held`) from its start to
+    its end, so a deploy, a rotation, the autoscaler and another snapshot wait or stop. A run by hand
+    that hasn't been heard of for 2 minutes gives way to the next one; a scheduled one that was
+    killed does at once. When it had stopped nothing yet, deploys and the autoscaler go on then too.
+    While a deploy's release command runs, no snapshot or restore starts.
+  - **Nothing else may use the folder.** When a container still mounts it after those services
+    stopped, such as a service the plan no longer has or a container you started yourself, OpsCrew
+    names it, copies nothing and starts everything again.
+  - **Only when it fits:** when less than 1 GiB or 10% of the disk would stay free beside a copy of
+    the folders, OpsCrew stops nothing and takes no snapshot.
+  - **A restore copies the data as it is now first,** into a snapshot of its own that it names, with
+    everything that uses the data stopped, and puts that copy back when the restore fails. When that
+    fails too, or the restore is cut off, the app stays stopped, so it never starts on half-restored
+    data: `npx opscrew restore <id>` with the named snapshot, or any other, finishes it, and
+    `npx opscrew status` says so until then. OpsCrew makes
+    no copy of data an earlier restore left half changed.
+  - **The schedule deletes only its own snapshots** (`snapshots.schedule.keep`). Those taken by hand,
+    a restore's copies included, stay until you delete their folders on the data node,
+    `/srv/apps/<app>/.snapshots/<id>`: `npx opscrew snapshot list` and `delete` don't reach a Swarm
+    yet, so they refuse and name that folder. `npx opscrew status` shows only the last one.
 - **In your Portainer:** scheduled online database/cache snapshots and scheduled ADR 0034 restore
   drills (`snapshots.schedule` / `snapshots.drills.schedule`) are supported via a separate static
   stack (`opscrew-<app>-snapshots`) pinned to the data node with no Docker socket and no Portainer
-  API token. Schedules that require stopping a service (SQLite, `storage.files`,
-  `snapshots.schedule.stop`, `deploy.snapshotStop`, or `storage.volumes[].snapshot: "stopped"`) and
+  API token. They copy databases and caches, and **no folder of the app**: one with
+  `snapshot: live` (`storage.files` or `storage.volumes`) is not in them, so back it up yourself;
+  `npx opscrew design` names it. Schedules that require stopping a service (SQLite, `storage.files`
+  without a `snapshot`, `snapshots.schedule.stop`, or `deploy.snapshotStop`) and
   manual `opscrew snapshot`, `opscrew restore`, and `opscrew restore --drill` commands are refused
   on a Portainer Swarm because Portainer's Docker proxy cannot pin one-off containers to the data
   node, join the non-`attachable` `internal` overlay network, or lock out webhook deploys while
   scaling services to `0`. For those workflows, use your own Swarm over SSH or a standalone
   Portainer host.
+
+- **No copy off the server, on either:** OpsCrew makes none on a Swarm yet. Provision refuses a plan
+  with `snapshots.offsite`, and so do `npx opscrew snapshot offsite on` and
+  `npx opscrew restore <id> --from offsite`, before anything changes. Turn the setting off with
+  `npx opscrew snapshot offsite off`, and copy the snapshots off the data node yourself: the folder
+  `/srv/apps/<app>/.snapshots` on your own Swarm, the volume `opscrew-<app>_snapshots` in Portainer.
 
 ### Restoring a scheduled dump on a Portainer Swarm
 

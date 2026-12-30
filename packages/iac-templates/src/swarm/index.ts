@@ -113,10 +113,14 @@ export {
   swarmDrillContainerInitEnv,
   swarmDrillReadinessCommand,
   swarmDrillStackName,
+  swarmFolderPart,
+  swarmFolderServices,
   swarmOnlineExecCountCommand,
   swarmOnlineExecDumpCommand,
   swarmOnlineExecRestoreCommand,
   swarmPartVolumeKey,
+  swarmRestoreServices,
+  swarmStopWaitSeconds,
 } from "./snapshots";
 export {
   hasSwarmCaddyCapabilities,
@@ -139,6 +143,7 @@ export {
   swarmOneShots,
   swarmReleaseCompanions,
   swarmStackEnvKeys,
+  swarmStackServices,
   swarmWorkerReplicasVar,
 } from "./stack";
 export { swarmAppVariable } from "./variables";

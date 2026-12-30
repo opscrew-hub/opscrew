@@ -113,6 +113,8 @@ class Manager {
   /** Each stack file sent, with its values and the hold then. */
   readonly deploys: { file: string; values: Record<string, string>; held: string | undefined }[] =
     [];
+  /** The generation of each service's values, as the app's snapshots name it. */
+  readonly generations = new Map<string, number>();
   /** Every command line SSH got. */
   readonly commands: string[] = [];
   #stack: FakeSwarmStack | undefined;
@@ -176,6 +178,10 @@ class Manager {
           this.rotated = `${holder} ${this.deploys.length}`;
           this.held = undefined;
         }
+        return said("");
+      case "swarm-generation":
+        if (this.held !== holder) return said("", HELD);
+        this.generations.set(param("SERVICE") ?? "", Number(param("GENERATION")));
         return said("");
       case "swarm-rotated":
         return said(this.rotated === "" ? "" : `${this.rotated}\n`);
@@ -544,6 +550,18 @@ describe("rotateServices on the user's own Docker Swarm (#631)", () => {
     // The next deploy goes on with the new values.
     await w.provision();
     expectOn(w, now, w.old);
+  });
+
+  it("records each service's generation for its snapshots, and the one before after an undo", async () => {
+    const w = await world();
+    kill(w, 6);
+    await expect(w.rotate(NAMES)).rejects.toThrow("killed");
+    const all = (generation: number) => new Map(NAMES.map((name) => [name, generation]));
+    expect(w.manager.generations).toEqual(all(2));
+    await w.rotate(NAMES, { undo: true });
+    expect(w.manager.generations).toEqual(all(1));
+    await w.rotate(NAMES);
+    expect(w.manager.generations).toEqual(all(2));
   });
 
   it("goes on or goes back after a stop before any of its steps", async () => {

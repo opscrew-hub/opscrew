@@ -7,6 +7,7 @@
 import { listText } from "@opscrew/core";
 import {
   drillSlotText,
+  onSwarm,
   portainerSwarmScheduleStopReasons,
   serviceSpec,
   storageDrillName,
@@ -21,7 +22,6 @@ import {
   isServerlessTarget,
   type Requirements,
   snapshotStopOf,
-  snapshotsOn,
 } from "@opscrew/plan-schema";
 import { providerProfile } from "../providers";
 import { planFile } from "../runners/words";
@@ -31,11 +31,13 @@ import {
   liveDatabaseProblem,
   liveDatabases,
   notCopiedText,
+  releaseSnapshots,
   stoppedVolumes,
 } from "../snapshot/folders";
 import { dataServers } from "../snapshot/hosts";
 import { backupsBucketName, offsitePriceText, offsiteText } from "../snapshot/offsite";
 import { scheduleText } from "../snapshot/schedule";
+import { swarmCopyHint } from "../snapshot/settings";
 import { storageServerOf } from "../storage-server/provision";
 
 /**
@@ -65,10 +67,10 @@ function ownsData(plan: Pick<DeployPlan, "target">): boolean {
  * `plan` with its `snapshots`:
  * - none on a Docker Swarm in Portainer, with `deploy.snapshots: false` ({@link SWARM_SNAPSHOTS_LINE});
  * - on the same kind of target, the previous plan's (the user's, through `opscrew snapshot
- *   schedule|offsite`);
+ *   schedule|offsite`), on a Docker Swarm without its copy off the server ({@link droppedOffsiteLine});
  * - after a change of target, the previous plan's off-server copy, whose bucket does not depend on
- *   the target, wherever snapshots can be (not this computer, a site, a hosting account or a
- *   preview environment);
+ *   the target, wherever snapshots can be (not this computer, a site, a hosting account, a preview
+ *   environment or a Docker Swarm);
  * - and on an own server or a Portainer whose data matters (`dataCriticality` not `none`), with
  *   data to snapshot, design's proposal: weekly, the last 4 kept, and when the plan has no copy,
  *   one kept 90 days in the bucket `<app>-<env>-backups` on Cloudflare R2 when the domain is there
@@ -81,7 +83,8 @@ export function withDesignedSnapshots(
 ): DeployPlan {
   const { snapshots: _fresh, ...rest } = plan;
   if (previous !== undefined && previous.target.provider === plan.target.provider) {
-    return previous.snapshots === undefined ? rest : { ...rest, snapshots: previous.snapshots };
+    const kept = onSwarm(plan) ? withoutOffsite(previous.snapshots) : previous.snapshots;
+    return kept === undefined ? rest : { ...rest, snapshots: kept };
   }
   // A hosting account's snapshots are dumps the agent on the account takes (ADR 0030 D5).
   const allowed =
@@ -90,7 +93,9 @@ export function withDesignedSnapshots(
     !isServerlessTarget(plan.target) &&
     !isHostingTarget(plan.target) &&
     plan.environment?.previews === undefined;
-  const kept = allowed ? previous?.snapshots?.offsite : undefined;
+  // OpsCrew makes no copy of a Swarm's snapshots off the server.
+  const copies = allowed && !onSwarm(plan);
+  const kept = copies ? previous?.snapshots?.offsite : undefined;
   const proposed =
     allowed &&
     ownsData(plan) &&
@@ -109,7 +114,7 @@ export function withDesignedSnapshots(
   const r2 = plan.dns.provider === "cloudflare" && plan.dns.domain !== undefined;
   const offsite =
     kept ??
-    (proposed && r2
+    (proposed && copies && r2
       ? { provider: "r2" as const, bucket: backupsBucketName(plan), days: 90 }
       : undefined);
   const snapshots = {
@@ -119,24 +124,34 @@ export function withDesignedSnapshots(
   return Object.keys(snapshots).length === 0 ? rest : { ...rest, snapshots };
 }
 
+/** `snapshots` without its copy off the server; undefined when nothing else is set. */
+function withoutOffsite(snapshots: DeployPlan["snapshots"]): DeployPlan["snapshots"] {
+  const { offsite: _offsite, ...rest } = snapshots ?? {};
+  return Object.keys(rest).length === 0 ? undefined : rest;
+}
+
+/**
+ * What design says when it takes the previous plan's copy off the server out, because the app runs on
+ * a Docker Swarm now; the copies already made stay where they are.
+ */
+export function droppedOffsiteLine(
+  plan: DeployPlan,
+  previous: DeployPlan | undefined,
+): string | undefined {
+  if (!onSwarm(plan) || previous?.snapshots?.offsite === undefined) return undefined;
+  return `Took snapshots.offsite out of ${planFile(plan)}: OpsCrew makes no copy of a Docker Swarm's snapshots off the server yet (before: ${offsiteText(previous)}). OpsCrew deletes none of the copies made so far. ${swarmCopyHint(plan)}`;
+}
+
 /** Said on Portainer Swarm when stop-required data prevents scheduled snapshots (FR-11311). */
 export const SWARM_SNAPSHOTS_LINE =
-  "Scheduled snapshots are off on this Portainer Swarm because stopping services requires a Docker socket, which the scheduled stack never holds. Take snapshots by hand with `opscrew snapshot`.";
-
-/** True for a plan on a Docker Swarm (Portainer or own server, `target.swarm`). */
-function onSwarm(plan: Pick<DeployPlan, "target">): boolean {
-  return (
-    (plan.target.provider === "portainer" || plan.target.provider === "own") &&
-    plan.target.swarm === true
-  );
-}
+  "Scheduled snapshots are off on this Portainer Swarm because stopping services requires a Docker socket, which the scheduled stack never holds. `opscrew snapshot` can't take one by hand there either, so back the app's data up yourself, or run the app on your own Docker Swarm over SSH or in a Portainer without Swarm.";
 
 /**
  * The services the snapshot before each release stops while it copies them ({@link snapshotStopOf},
  * by default ClickHouse and Neo4j), and how to keep them running; undefined when there are none.
  */
 function stoppedForReleaseText(plan: DeployPlan): string | undefined {
-  if (!snapshotsOn(plan)) return undefined;
+  if (!releaseSnapshots(plan)) return undefined;
   const stop = snapshotStopOf(plan);
   const stopped = plan.services.filter((service) => stop.includes(service.name));
   if (stopped.length === 0) return undefined;
@@ -154,7 +169,7 @@ function stoppedForReleaseText(plan: DeployPlan): string | undefined {
  */
 function folderSnapshotLines(plan: DeployPlan): string[] {
   if (dataServers(plan).length === 0 && plan.storage?.volumes === undefined) return [];
-  const stopped = snapshotsOn(plan) ? stoppedVolumes(plan) : [];
+  const stopped = releaseSnapshots(plan) ? stoppedVolumes(plan) : [];
   const notCopied = notCopiedText(plan);
   return [
     ...(stopped.length === 0
@@ -217,6 +232,10 @@ export function snapshotDesignLines(plan: DeployPlan, flags: string): string[] {
   if (snapshots.offsite !== undefined) {
     lines.push(
       `An encrypted copy of each snapshot off ${where} (snapshots.offsite): ${offsiteText(plan)}. ${offsitePriceText(snapshots.offsite.provider)}`,
+    );
+  } else if (onSwarm(plan)) {
+    lines.push(
+      `The snapshots stay on ${where}, so losing it loses them too, and OpsCrew makes no copy of them off a Docker Swarm yet. ${swarmCopyHint(plan)}`,
     );
   } else if (ownsData(plan)) {
     lines.push(

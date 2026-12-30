@@ -378,7 +378,7 @@ interview says the data matters, design proposes both.
 
 Your NAS's own snapshot or backup feature, if it has one, still covers the rest of the host.
 
-On a Docker Swarm OpsCrew takes no snapshots; see
+On a Docker Swarm OpsCrew takes only scheduled snapshots, of databases and caches; see
 [Backups on a Swarm](docker-swarm.md#backups).
 
 ## Restore drills

@@ -1,20 +1,28 @@
-import { execFileSync } from "node:child_process";
+// biome-ignore-all lint/suspicious/noTemplateCurlyInString: these strings are shell syntax, not JavaScript templates.
+import { execFileSync, spawnSync } from "node:child_process";
 import {
   chmodSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
   rmSync,
+  statSync,
+  utimesSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { DeployPlanSchema } from "@opscrew/plan-schema";
+import { type DeployPlan, DeployPlanSchema } from "@opscrew/plan-schema";
 import { afterEach, describe, expect, it } from "vitest";
 import { parse } from "yaml";
 import { testContext } from "../__fixtures__/plans";
+import { serviceSpec } from "../catalog";
 import { portainerTestPlan } from "../portainer-target/__fixtures__/plans";
+import { withOwnDatabase } from "../workflow/__fixtures__/own-database";
+import { withBuild } from "../workflow/__fixtures__/plans";
+import { snapshotParts } from "../workflow/snapshots";
 import {
   formatSwarmScaleRecord,
   parseSwarmScaleRecord,
@@ -25,9 +33,12 @@ import {
   requireSwarmStackSupport,
   SWARM_SCALE_RECORD_FILE,
   SWARM_SCHEDULE_MANAGED_MARKER,
+  swarmFolderServices,
   swarmOnlineExecCountCommand,
   swarmOnlineExecDumpCommand,
   swarmOnlineExecRestoreCommand,
+  swarmRestoreServices,
+  swarmStackServices,
 } from "./index";
 
 const tempDirs: string[] = [];
@@ -77,6 +88,127 @@ function ownSwarmPostgres(overrides: Record<string, unknown> = {}) {
     },
     ...overrides,
   });
+}
+
+/**
+ * Runs the scheduled snapshot of `plan` against a stand-in Docker that keeps each service's copies:
+ * `log` has each scale and each copy with the services that ran meanwhile.
+ */
+function runScheduled(
+  plan: DeployPlan,
+  o: {
+    /** The volume whose copy fails. */
+    fail?: string;
+    /** The service whose tasks Docker can't tell. */
+    unknown?: string;
+    /** A volume that isn't there. */
+    missing?: string;
+    /** A container outside the plan's list that mounts the volumes. */
+    user?: string;
+    /** The task of the release command, as `docker service ps` prints it. */
+    release?: string;
+    /** The disk's free KiB, of 100 GiB. */
+    freeKb?: number;
+    /** The copies that a run which was cut off left running. */
+    live?: Record<string, number>;
+    /** A command of a run by hand still runs, though its connection was lost. */
+    command?: true;
+    /** Fills the app's `.snapshots` before the run. */
+    before?: (snapshots: string) => void;
+  } = {},
+) {
+  const dir = mkdtempSync(join(tmpdir(), "opscrew-swarm-folders-"));
+  tempDirs.push(dir);
+  const at = toPosixPath(dir);
+  const units = renderOwnSwarmSnapshotUnits(plan, { clusterId: CLUSTER, dataNodeId: NODE });
+  const names = [
+    "app",
+    ...plan.processes.workers.map(({ name }) => name),
+    ...(plan.companions ?? []).map(({ name }) => name),
+    ...(plan.companions?.some(({ user }) => user !== undefined) ? ["companion_folders"] : []),
+    ...(plan.snapshots?.schedule?.stop ?? []),
+  ];
+  mkdirSync(join(dir, "live"));
+  mkdirSync(join(dir, "bin"));
+  for (const name of names) writeFileSync(join(dir, "live", name), `${o.live?.[name] ?? 1}\n`);
+  const snapshots = join(dir, "app", ".snapshots");
+  mkdirSync(snapshots, { recursive: true });
+  o.before?.(snapshots);
+  const docker = [
+    "#!/bin/sh",
+    `cd "${at}"`,
+    'for last in "$@"; do :; done',
+    'service="${last#opscrew-shop_}"',
+    'case "$1 $2" in',
+    `  "info "*) echo "active true ${CLUSTER} ${NODE}" ;;`,
+    '  "service inspect")',
+    `    case "$*" in *ContainerSpec.Image*) echo "ghcr.io/acme/$service:1@sha256:${"a".repeat(64)}"; exit 0 ;; esac`,
+    '    cat "live/$service" ;;',
+    `  "volume inspect") [ "$last" != "opscrew-shop_${o.missing ?? ""}" ] ;;`,
+    '  "service scale") echo "scale $service" >> log; echo "${service#*=}" > "live/${service%%=*}" ;;',
+    `  "service ls") ${o.release === undefined ? ":" : "echo opscrew-shop_release"} ;;`,
+    `  "ps --filter") ${o.user === undefined ? ":" : `echo ${o.user}`} ;;`,
+    '  "service ps")',
+    `    [ "$service" != release ] || { echo "${o.release ?? ""}"; exit 0; }`,
+    `    [ "$service" != "${o.unknown ?? ""}" ] || exit 1`,
+    '    [ "$(cat "live/$service")" = 0 ] && echo "Shutdown 1s ago" || echo "Running 1h ago" ;;',
+    '  "run --rm")',
+    '    case "$*" in *" du -sk /size") echo "2048 /size"; exit 0 ;; esac',
+    '    for arg in "$@"; do case "$arg" in',
+    '      opscrew-shop_*:/data:ro) v="${arg#opscrew-shop_}"; v="${v%%:*}" ;;',
+    '      *:/out) out="${arg%:/out}" ;;',
+    "    esac; done",
+    '    ran=""; for one in live/*; do [ "$(cat "$one")" = 0 ] || ran="$ran ${one#live/}"; done',
+    '    echo "copy $v with$ran" >> log',
+    `    [ "$v" != "${o.fail ?? ""}" ] || exit 1`,
+    '    case "$v" in vol_*) file="volumes/${v#vol_}.tar.gz" ;; *_data) file="${v%_data}.tar" ;; *) file="$v.tar" ;; esac',
+    '    echo files > "$out/$file" ;;',
+    '  *) echo "7" ;;',
+    "esac",
+    "",
+  ].join("\n");
+  const flock = `#!/bin/sh\ncase "$*" in *" 7") exit ${o.command === true ? 1 : 0} ;; esac\nexit 0\n`;
+  const df = `#!/bin/sh\necho head\necho "disk 104857600 1 ${o.freeKb ?? 52_428_800} 1% /"\n`;
+  for (const [name, text] of Object.entries({ docker, flock, df })) {
+    writeFileSync(join(dir, "bin", name), text);
+    chmodSync(join(dir, "bin", name), 0o755);
+  }
+  const script = join(dir, "swarm-snapshot.sh");
+  writeFileSync(script, units.script.replaceAll("/srv/apps/shop", `${at}/app`));
+  const git = process.platform === "win32" ? "C:\\Program Files\\Git\\usr\\bin;" : "";
+  const separator = process.platform === "win32" ? ";" : ":";
+  const { status, stderr } = spawnSync(posixSh(), [toPosixPath(script)], {
+    env: { ...process.env, PATH: `${join(dir, "bin")}${separator}${git}${process.env.PATH ?? ""}` },
+    timeout: 60_000,
+    encoding: "utf8",
+  });
+  const ids = readdirSync(snapshots).filter((name) => /^\d{8}T/.test(name));
+  const id = ids.at(-1);
+  const volumes = id === undefined ? "" : join(snapshots, id, "volumes");
+  return {
+    status,
+    stderr,
+    ids,
+    /** The hold, the record and the sign of life still there after the run. */
+    left: readdirSync(snapshots).filter((name) => name.startsWith(".")),
+    log: existsSync(join(dir, "log"))
+      ? readFileSync(join(dir, "log"), "utf8").trimEnd().split("\n")
+      : [],
+    replicas: () =>
+      Object.fromEntries(
+        [...names]
+          .sort()
+          .map((name) => [name, readFileSync(join(dir, "live", name), "utf8").trim()]),
+      ),
+    about: (id === undefined || id.endsWith(".partial")
+      ? { services: [] }
+      : JSON.parse(readFileSync(join(snapshots, id, "about.json"), "utf8"))) as {
+      version?: string;
+      services: { name: string; image?: string; generation?: number }[];
+    },
+    snapshots,
+    archived: volumes !== "" && existsSync(volumes) ? readdirSync(volumes).sort() : [],
+  };
 }
 
 describe("Swarm snapshots, schedules, and drills templates (T11309, FR-11309..11311)", () => {
@@ -160,6 +292,14 @@ describe("Swarm snapshots, schedules, and drills templates (T11309, FR-11309..11
       snapshots: { schedule: { every: "daily" } },
     });
     expect(portainerSwarmScheduleRefusal(withFiles)?.problem).toContain("storage.files");
+    // `none` and `live` stop nothing: the schedule copies the databases and no folder.
+    for (const snapshot of ["none", "live"] as const) {
+      const running = { ...withFiles, storage: { files: { dir: "uploads", snapshot } } };
+      expect(portainerSwarmScheduleRefusal(running), snapshot).toBeUndefined();
+      expect(renderPortainerSwarmScheduleStack(running, { dataNodeId: NODE }).parts).toEqual([
+        "db",
+      ]);
+    }
 
     const withStoppedVol = {
       ...portainerSwarmPostgres(),
@@ -236,6 +376,362 @@ describe("Swarm snapshots, schedules, and drills templates (T11309, FR-11309..11
     expect(units.drill?.script).toContain("pg_restore");
     expect(units.drill?.script).toContain("information_schema.tables");
     expect(units.drill?.script).toContain("scheduled failed");
+  });
+
+  it("stops for a scheduled copy what a single server stops, and starts it the other way round", () => {
+    const plan = withOwnDatabase(
+      ownSwarmPostgres({
+        processes: { workers: [{ name: "mail", command: "node w.js", source: "user" }], cron: [] },
+        snapshots: { schedule: { every: "daily", keep: 3 } },
+      }),
+    );
+    const parts = snapshotParts(plan);
+    // indexer needs pg, so it stops before it; idle mounts nothing.
+    const stops = ["app", "mail", "indexer", "pg", "companion_folders"];
+    const one = (name: string) => parts.filter((part) => part.name === name);
+    expect(swarmFolderServices(plan, one("vol_pgdata"))).toEqual(stops);
+    expect(swarmFolderServices(plan, one("vol_uploads"))).toEqual(["app", "mail"]);
+    expect(swarmFolderServices(plan, [])).toEqual([]);
+
+    const { status, log, replicas, about, archived } = runScheduled(plan);
+    expect(status).toBe(0);
+    expect(log).toEqual([
+      // The live folder first, while everything runs; `scratch` (none) never.
+      "copy vol_uploads with app companion_folders idle indexer mail pg",
+      ...stops.map((name) => `scale ${name}=0`),
+      "copy vol_pgdata with idle",
+      ...[...stops].reverse().map((name) => `scale ${name}=1`),
+    ]);
+    expect(replicas()).toEqual({
+      ...{ app: "1", companion_folders: "1", idle: "1", indexer: "1", mail: "1", pg: "1" },
+    });
+    expect(about.services.map(({ name }) => name)).toEqual(["vol_uploads", "vol_pgdata"]);
+    expect(archived).toEqual(["pgdata.tar.gz", "uploads.tar.gz"]);
+  });
+
+  it("stops every companion for a restore, also one that mounts no folder", () => {
+    const plan = withOwnDatabase(ownSwarmPostgres({ processes: { workers: [], cron: [] } }));
+    const one = (name: string) => snapshotParts(plan).filter((part) => part.name === name);
+    const database = snapshotParts(ownSwarmPostgres()).filter((part) => part.name === "db");
+    expect(database).toHaveLength(1);
+    const companions = ["idle", "indexer", "pg"];
+    const [app, ...others] = swarmRestoreServices(plan, database);
+    expect(app).toBe("app");
+    expect([...others].sort()).toEqual(companions);
+    // indexer needs pg, so it stops before it.
+    expect(others.indexOf("indexer")).toBeLessThan(others.indexOf("pg"));
+    expect(swarmRestoreServices(plan, one("vol_pgdata"))).toEqual([
+      "app",
+      ...others,
+      "companion_folders",
+    ]);
+    expect(swarmRestoreServices(plan, [])).toEqual([]);
+  });
+
+  it("knows every service of a stack by its name", () => {
+    const plans = [
+      ownSwarmPostgres({
+        processes: {
+          workers: [{ name: "mail", command: "node w.js", source: "user" }],
+          cron: [{ name: "tidy", schedule: "0 3 * * *", command: "node t.js" }],
+        },
+      }),
+      withOwnDatabase(withBuild(ownSwarmPostgres(), "railpack")),
+      portainerSwarmPostgres(),
+    ];
+    for (const plan of plans) {
+      const { stack } = renderSwarmStack(plan, testContext(), {
+        configs: "file",
+        dataNodeId: NODE,
+      });
+      const { services } = parse(stack.content) as { services: Record<string, unknown> };
+      const known = swarmStackServices(plan);
+      expect(Object.keys(services).filter((name) => !known.has(name))).toEqual([]);
+      expect(known.has("removed")).toBe(false);
+    }
+  });
+
+  it("records the app's version and each service's image, and keeps every dump to root", () => {
+    const plan = ownSwarmPostgres({
+      storage: { files: { dir: "data" } },
+      snapshots: { schedule: { every: "daily", keep: 3 } },
+    });
+    const old = "20260101T000000Z";
+    const { status, stderr, about, ids, snapshots } = runScheduled(plan, {
+      before: (dir) => {
+        mkdirSync(join(dir, old));
+        writeFileSync(join(dir, old, "db.dump"), "old", { mode: 0o644 });
+      },
+    });
+    expect(status, stderr).toBe(0);
+    expect(about.version).toBe(`sha256:${"a".repeat(64)}`);
+    expect(about.services).toMatchObject([
+      { name: "db", image: `ghcr.io/acme/db:1@sha256:${"a".repeat(64)}` },
+      { name: "files" },
+    ]);
+    // A folder runs no image of its own.
+    expect(about.services[1]).not.toHaveProperty("image");
+    if (process.platform === "win32") return;
+    expect(ids).toHaveLength(2);
+    for (const id of ids) {
+      expect(statSync(join(snapshots, id)).mode & 0o077, id).toBe(0);
+      expect(statSync(join(snapshots, id, "db.dump")).mode & 0o077, id).toBe(0);
+    }
+  });
+
+  it("records the generation of the values that a service's own files hold, and of no others", () => {
+    const service = (name: string, kind: "rabbitmq" | "postgres") => {
+      const { defaultVersion: version, memory, licence } = serviceSpec(kind);
+      const rest = { enabled: true, reason: "test", options: {} };
+      return { name, kind, version, memoryMb: memory.defaultMb, licence: licence.id, ...rest };
+    };
+    const plan = ownSwarmPostgres({
+      services: [service("db", "postgres"), service("mq", "rabbitmq"), service("mq2", "rabbitmq")],
+      snapshots: { schedule: { every: "daily", keep: 3, stop: ["mq", "mq2"] } },
+    });
+    const { status, stderr, about } = runScheduled(plan, {
+      before: (dir) => writeFileSync(join(dir, "generations"), "db 5\nmq 2\nmq 3\nmq2 x\n"),
+    });
+    expect(status, stderr).toBe(0);
+    expect(about.services.map(({ name, generation }) => [name, generation])).toEqual([
+      ["db", undefined],
+      ["mq", 3],
+      ["mq2", undefined],
+    ]);
+  });
+
+  it("drills the schedule's own latest snapshot, not a newer one by hand", () => {
+    const plan = ownSwarmPostgres({
+      snapshots: { schedule: { every: "daily", keep: 3 }, drills: { schedule: "weekly" } },
+    });
+    const { drill } = renderOwnSwarmSnapshotUnits(plan, { clusterId: CLUSTER, dataNodeId: NODE });
+    const dir = mkdtempSync(join(tmpdir(), "opscrew-swarm-drill-"));
+    tempDirs.push(dir);
+    const snapshots = join(dir, "app", ".snapshots");
+    for (const [id, kind] of [
+      ["20261227T120000Z", "scheduled"],
+      ["20261228T120000Z", "scheduled"],
+      // Taken with `--skip db`: it has no database.
+      ["20261229T120000Z", "manual"],
+    ] as const) {
+      mkdirSync(join(snapshots, id), { recursive: true });
+      writeFileSync(join(snapshots, id, "about.json"), `${JSON.stringify({ id, kind })}\n`);
+      if (kind === "scheduled") writeFileSync(join(snapshots, id, "db.dump"), "rows\n");
+    }
+    mkdirSync(join(dir, "bin"));
+    const docker = `#!/bin/sh\ncase "$1" in info) echo "active true ${CLUSTER} ${NODE}" ;; exec) echo 7 ;; esac\n`;
+    writeFileSync(join(dir, "bin", "docker"), docker);
+    chmodSync(join(dir, "bin", "docker"), 0o755);
+    const script = join(dir, "swarm-drill.sh");
+    writeFileSync(
+      script,
+      (drill?.script ?? "").replaceAll("/srv/apps/shop", toPosixPath(join(dir, "app"))),
+    );
+    const windows = process.platform === "win32";
+    const path = [
+      join(dir, "bin"),
+      ...(windows ? ["C:\\Program Files\\Git\\usr\\bin"] : []),
+      process.env.PATH ?? "",
+    ].join(windows ? ";" : ":");
+    const { status, stderr } = spawnSync(posixSh(), [toPosixPath(script)], {
+      env: { ...process.env, PATH: path },
+      timeout: 30_000,
+      encoding: "utf8",
+    });
+    expect(status, stderr).toBe(0);
+    expect(readFileSync(join(snapshots, "drills.log"), "utf8")).toMatch(
+      /scheduled healthy id=20261228T120000Z /,
+    );
+  });
+
+  it("stops and copies nothing when a folder's volume isn't there", () => {
+    const { status, stderr, log, ids, left } = runScheduled(
+      withOwnDatabase(ownSwarmPostgres({ snapshots: { schedule: { every: "daily", keep: 3 } } })),
+      { missing: "vol_uploads" },
+    );
+    expect(status).toBe(15);
+    expect(stderr).toContain("The volume opscrew-shop_vol_uploads isn't on this node");
+    expect(log).toEqual([]);
+    expect([...ids, ...left]).toEqual([]);
+  });
+
+  it("starts them all again when the scheduled copy fails, and keeps no snapshot", () => {
+    const plan = withOwnDatabase(
+      ownSwarmPostgres({ snapshots: { schedule: { every: "daily", keep: 3 } } }),
+    );
+    const { status, log, replicas, archived } = runScheduled(plan, { fail: "vol_pgdata" });
+    expect(status).not.toBe(0);
+    expect(log).toContain("scale pg=0");
+    expect(replicas()).toEqual({
+      ...{ app: "1", companion_folders: "1", idle: "1", indexer: "1", pg: "1" },
+    });
+    expect(archived).toEqual([]);
+  });
+
+  it("copies storage.files as its snapshot says, and gives a stopped database time to stop", () => {
+    const files = (snapshot?: string) =>
+      ownSwarmPostgres({
+        services: [],
+        storage: { files: { dir: "data", ...(snapshot === undefined ? {} : { snapshot }) } },
+        snapshots: { schedule: { every: "daily", keep: 3 } },
+      });
+    expect(runScheduled(files("live")).log).toEqual(["copy files with app"]);
+    for (const how of [undefined, "stopped"]) {
+      expect(runScheduled(files(how)).log, how).toEqual([
+        "scale app=0",
+        "copy files with",
+        "scale app=1",
+      ]);
+    }
+    const stack = renderSwarmStack(
+      withOwnDatabase(withBuild(ownSwarmPostgres(), "railpack")),
+      testContext(),
+      { configs: "file", dataNodeId: NODE },
+    );
+    const { services } = parse(stack.stack.content) as {
+      services: Record<string, { stop_grace_period?: string }>;
+    };
+    expect(services.pg?.stop_grace_period).toBe("120s");
+    // It only reads the folder.
+    expect(services.indexer?.stop_grace_period).toBeUndefined();
+  });
+
+  describe("beside other runs", () => {
+    const files = (keep = 3) =>
+      ownSwarmPostgres({
+        services: [],
+        storage: { files: { dir: "data" } },
+        snapshots: { schedule: { every: "daily", keep } },
+      });
+    const HAND = "opscrew-swarm-scale-shop-0123456789ab";
+    const record = (lines: string[]) =>
+      [
+        "# version=1",
+        "# stack=opscrew-shop",
+        `# cluster=${CLUSTER}`,
+        `# node=${NODE}`,
+        "# reason=snapshot",
+        ...lines,
+        "# recorded=2026-12-28T12:00:00Z",
+        "app=2",
+        "",
+      ].join("\n");
+    /** The hold of `holder`, heard of `seconds` ago (or never), and what its run left. */
+    const heldBy = (holder: string, seconds?: number, lines: string[] = []) => ({
+      live: { app: 0 },
+      before: (snapshots: string) => {
+        writeFileSync(join(snapshots, ".held"), `${holder}\n`);
+        writeFileSync(join(snapshots, ".swarm-scale"), record(lines));
+        mkdirSync(join(snapshots, "20260101T000000Z.partial"));
+        if (seconds === undefined) return;
+        const at = new Date(Date.now() - seconds * 1000);
+        writeFileSync(join(snapshots, ".held-alive"), "");
+        utimesSync(join(snapshots, ".held-alive"), at, at);
+      },
+    });
+
+    it("takes over from a run that was cut off, by hand or on the schedule, and starts its services", () => {
+      for (const [holder, seconds] of [
+        ["scheduled-snapshot-1-2", undefined],
+        [HAND, undefined],
+        [HAND, 180],
+      ] as const) {
+        const { status, log, replicas, ids, left } = runScheduled(files(), heldBy(holder, seconds));
+        expect(status, holder).toBe(0);
+        expect(log).toEqual(["scale app=2", "scale app=0", "copy files with", "scale app=2"]);
+        expect(replicas()).toEqual({ app: "2" });
+        // Its unfinished copy, its hold and its record are gone.
+        expect(ids).toHaveLength(1);
+        expect(ids[0]).not.toContain("partial");
+        expect(left).toEqual([]);
+      }
+    });
+
+    it("leaves a run that goes on, and any other operation, alone", () => {
+      for (const [holder, seconds] of [
+        [HAND, 30],
+        ["rotate-db", undefined],
+      ] as const) {
+        const { status, log, ids, left } = runScheduled(files(), heldBy(holder, seconds));
+        expect(status, holder).toBe(7);
+        expect(log).toEqual([]);
+        expect(ids).toEqual(["20260101T000000Z.partial"]);
+        expect(left).toContain(".held");
+        expect(left).toContain(".swarm-scale");
+      }
+    });
+
+    it("waits for a command of a run by hand that outlived its connection", () => {
+      const cut = runScheduled(files(), { ...heldBy(HAND, 180), command: true });
+      expect(cut.status).toBe(7);
+      expect(cut.stderr).toContain("still runs; skipping");
+      expect(cut.log).toEqual([]);
+      expect(cut.left).toEqual(expect.arrayContaining([".held", ".swarm-scale"]));
+    });
+
+    it("starts nothing on data a restore left half changed, however long ago", () => {
+      const cut = heldBy(HAND, 100_000, ["# status=partial-restore", "# partial-volumes=files"]);
+      const { status, log, replicas, left } = runScheduled(files(), cut);
+      expect(status).toBe(12);
+      expect(log).toEqual([]);
+      expect(replicas()).toEqual({ app: "0" });
+      expect(left).toContain(".swarm-scale");
+    });
+
+    it("waits for a release command that still runs, and not for one that has ended", () => {
+      const running = runScheduled(files(), { release: "Running Running 5 seconds ago" });
+      expect(running.status).toBe(7);
+      expect(running.log).toEqual([]);
+      const over = runScheduled(files(), { release: "Shutdown Complete 5 seconds ago" });
+      expect(over.status).toBe(0);
+    });
+
+    it("copies nothing while a container outside the plan's list mounts the folder", () => {
+      const { status, stderr, log, ids } = runScheduled(files(), { user: "old_worker.1.x" });
+      expect(status).toBe(14);
+      expect(stderr).toContain("Still using opscrew-shop_files");
+      expect(stderr).toContain("old_worker.1.x");
+      expect(log).toEqual(["scale app=0", "scale app=1"]);
+      expect(ids).toEqual([]);
+    }, 30_000);
+
+    it("copies nothing when Docker can't say whether a service has stopped", () => {
+      const { status, log, ids } = runScheduled(files(), { unknown: "app" });
+      expect(status).not.toBe(0);
+      expect(log).toEqual(["scale app=0", "scale app=1"]);
+      expect(ids).toEqual([]);
+    });
+
+    it("stops nothing when the copy wouldn't leave 1 GiB and 10% of the disk", () => {
+      const { status, stderr, log, ids, left } = runScheduled(files(), { freeKb: 10_487_000 });
+      expect(status).toBe(13);
+      expect(stderr).toContain("Too little free disk space");
+      expect(log).toEqual([]);
+      expect([...ids, ...left]).toEqual([]);
+    });
+
+    it("deletes the oldest of its own snapshots, and never one taken by hand", () => {
+      const { status, ids } = runScheduled(files(2), {
+        before: (snapshots) => {
+          for (const [id, kind] of [
+            ["20260101T000000Z", "manual"],
+            ["20260102T000000Z", "scheduled"],
+            ["20260103T000000Z", "scheduled"],
+            ["20260104T000000Z", "manual"],
+          ] as const) {
+            mkdirSync(join(snapshots, id));
+            writeFileSync(join(snapshots, id, "about.json"), `${JSON.stringify({ id, kind })}\n`);
+          }
+        },
+      });
+      expect(status).toBe(0);
+      expect(ids.slice(0, -1)).toEqual([
+        "20260101T000000Z",
+        "20260103T000000Z",
+        "20260104T000000Z",
+      ]);
+      expect(ids).toHaveLength(4);
+    });
   });
 
   it("passes sh -n and executes scheduled snapshot & drill scripts cleanly against a stand-in docker for EVERY engine (R2)", () => {
@@ -317,7 +813,7 @@ describe("Swarm snapshots, schedules, and drills templates (T11309, FR-11309..11
       const binDir = join(dir, "bin");
       mkdirSync(snapDir, { recursive: true });
       mkdirSync(binDir, { recursive: true });
-      writeFileSync(join(snapDir, "about.json"), '{"id":"20261228T120000Z"}\n');
+      writeFileSync(join(snapDir, "about.json"), '{"id":"20261228T120000Z","kind":"scheduled"}\n');
       writeFileSync(join(snapDir, eng.file), "dummy-backup-bytes\n");
 
       const argsLog = join(dir, "docker-args.log");
@@ -467,7 +963,7 @@ describe("Swarm snapshots, schedules, and drills templates (T11309, FR-11309..11
       const binDir = join(dir, "bin");
       mkdirSync(snapDir, { recursive: true });
       mkdirSync(binDir, { recursive: true });
-      writeFileSync(join(snapDir, "about.json"), '{"id":"20261228T120000Z"}\n');
+      writeFileSync(join(snapDir, "about.json"), '{"id":"20261228T120000Z","kind":"scheduled"}\n');
       writeFileSync(join(snapDir, "db.dump"), "dummy\n");
       const stubDocker = [
         "#!/bin/sh",
@@ -553,7 +1049,8 @@ describe("Swarm snapshots, schedules, and drills templates (T11309, FR-11309..11
     expect(formatted).toContain("# version=1\n# stack=opscrew-shop\n");
     expect(formatted).toContain("# status=partial-restore\n");
     expect(formatted).toContain("# partial-volumes=files,sqlite\n");
-    expect(formatted).toContain("app=3\nworker=2\n");
+    // In the order they start again, not by name.
+    expect(formatted).toContain("worker=2\napp=3\n");
     expect(parseSwarmScaleRecord(formatted)).toEqual({
       version: 1,
       stack: "opscrew-shop",
