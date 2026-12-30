@@ -145,9 +145,7 @@ describe("opscrew snapshot schedule on", () => {
       "events is left out: in Portainer the scheduled snapshots copy only the services copied while they run, because stopping one needs Docker on the host, which the stack has no access to. Back it up yourself: `opscrew snapshot` can't take a snapshot by hand on a Docker Swarm in Portainer either.",
     );
     const drills = await snapshotDrillScheduleOn(deps);
-    expect(drills.lines).toContain(
-      "The scheduled restore drills test databases only, not cache.",
-    );
+    expect(drills.lines).toContain("The scheduled restore drills test databases only, not cache.");
   });
 
   it("refuses this computer, a preview environment, a site and an environment without data", async () => {

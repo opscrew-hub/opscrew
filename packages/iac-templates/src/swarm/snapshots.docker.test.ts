@@ -176,6 +176,12 @@ describe.skipIf(Boolean(reason))("scheduled snapshots on a real Swarm in Portain
         await until(`only one ${file}`, () => copies(file).length === 1);
       }
 
+      // No loop was ever restarted, by its image's health check or by a failure.
+      for (const part of rendered.parts) {
+        const tasks = swarm.manager.run(`docker service ps --quiet ${SCHEDULE}_snapshot-${part}`);
+        expect(tasks.split("\n"), part).toHaveLength(1);
+      }
+
       // One save stays in Dragonfly's volume however many were made, and it never loads that one.
       expect(inside("cache", "ls -A /data")).toBe(`${DRAGONFLY_SAVE}.rdb`);
       const labels = ["snapshots", "cache_data", "db_data"].map(

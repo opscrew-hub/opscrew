@@ -320,6 +320,8 @@ describe("Swarm snapshots, schedules, and drills templates (T11309, FR-11309..11
         cap_drop: ["ALL"],
         cap_add: ["DAC_READ_SEARCH"],
         environment: { DFLY_requirepass: expect.any(String) },
+        // Its image checks a Dragonfly server, which this container doesn't run.
+        healthcheck: { disable: true },
       });
       expect(services["snapshot-my-postgres"]).not.toHaveProperty("cap_add");
     });
@@ -393,9 +395,13 @@ describe("Swarm snapshots, schedules, and drills templates (T11309, FR-11309..11
       // The second of the two services writes in the odd seconds, so no two folders share a name.
       expect(Number(id.slice(13, 15)) % 2).toBe(1);
       expect(readFileSync(join(dir, "snapshots", id, "my-dragonfly.rdb"), "utf8")).toBe("REDIS");
-      expect(JSON.parse(readFileSync(join(dir, "snapshots", id, "about.json"), "utf8"))).toMatchObject(
-        { id, kind: "scheduled", services: [{ name: "my-dragonfly", kind: "dragonfly", size: 5 }] },
-      );
+      expect(
+        JSON.parse(readFileSync(join(dir, "snapshots", id, "about.json"), "utf8")),
+      ).toMatchObject({
+        id,
+        kind: "scheduled",
+        services: [{ name: "my-dragonfly", kind: "dragonfly", size: 5 }],
+      });
     }, 30_000);
 
     it("says that a copy failed, keeps the ones before, and tries again within the hour", () => {

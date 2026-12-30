@@ -464,6 +464,12 @@ export interface RenderedSwarmScheduleStack {
 }
 
 /**
+ * A schedule's loops run no server, so an image's own health check (Dragonfly's) would fail and have
+ * the Swarm restart the loop, which copies at each start, every two minutes.
+ */
+const NO_HEALTHCHECK = { disable: true };
+
+/**
  * How long a scheduled copy that failed waits for its next try: provision installs the schedule
  * before the app's first deploy, whose services it can't reach yet, and a slot may be a week long.
  */
@@ -586,6 +592,7 @@ export function renderPortainerSwarmScheduleStack(
         ...mounts.map(({ volume, target }) => `${volume}:${target}:ro`),
       ],
       networks: ["app_internal"],
+      healthcheck: NO_HEALTHCHECK,
       cap_drop: ["ALL"],
       // Dragonfly writes its save for its own user alone.
       ...(mounts.length === 0 ? {} : { cap_add: ["DAC_READ_SEARCH"] }),
@@ -632,6 +639,7 @@ export function renderPortainerSwarmScheduleStack(
         entrypoint: ["/bin/sh", "-c", composeLiteral(drillScript)],
         volumes: [`${SNAPSHOTS_VOLUME}:/snapshots:ro`, `${scratchVol}:/scratch`],
         networks: ["drill_isolated"],
+        healthcheck: NO_HEALTHCHECK,
         cap_drop: ["ALL"],
         // R2: ephemeral local DB init needs chown + su inside the isolated drill container.
         cap_add: ["CHOWN", "SETUID", "SETGID"],
