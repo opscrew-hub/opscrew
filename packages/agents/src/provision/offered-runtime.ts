@@ -1,6 +1,7 @@
 import { OpsCrewError } from "@opscrew/core";
 import { BUILDPACKS_OFFERS } from "@opscrew/iac-templates";
 import type { DeployPlan } from "@opscrew/plan-schema";
+import type { PhaseDeps } from "../context";
 import { nextOffered, offered, RUNTIME_NAMES } from "../design/runtime-version";
 import { planFile } from "../runners/words";
 
@@ -25,6 +26,20 @@ export function droppedRuntime(plan: DeployPlan): DroppedRuntime | undefined {
   const offers = BUILDPACKS_OFFERS[language as keyof typeof BUILDPACKS_OFFERS];
   if (offered(version, offers)) return undefined;
   return { name: RUNTIME_NAMES[language], version, next: nextOffered(version, offers) };
+}
+
+/** Says that the app can't be built with this release's workflow, for a run that writes none. */
+export function warnDroppedRuntime(
+  { reporter }: Pick<PhaseDeps, "reporter">,
+  plan: DeployPlan,
+  command: string,
+): void {
+  const dropped = droppedRuntime(plan);
+  if (dropped === undefined) return;
+  const { name, version, next } = dropped;
+  reporter.warn(
+    `The Buildpacks builder of this OpsCrew version doesn't offer ${name} ${version}. The deploy workflow in your repository goes on building ${plan.app.name}, but \`${command}\` can't write a new one until the app is on ${name} ${next} or built with Railpack.`,
+  );
 }
 
 /**

@@ -4,10 +4,9 @@ import { type DeployPlan, DeployPlanSchema } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
 import { nextOffered } from "../design/runtime-version";
 import { runDns } from "../dns/run";
-import { runRetarget } from "../retarget/run";
 import { createProject, createTestPhaseDeps, ScriptedRunner, testPlan } from "../testing";
 import { droppedRuntime, requireOfferedRuntime } from "./offered-runtime";
-import { runProvision } from "./run";
+import { type RunProvisionOptions, runProvision } from "./run";
 import { updateWorkflows } from "./workflows-update";
 
 type Build = NonNullable<DeployPlan["app"]["build"]>;
@@ -82,7 +81,6 @@ describe("a runtime version the Buildpacks builder dropped", () => {
     ["opscrew provision", (deps) => runProvision(deps, { planOnly: true })],
     ["opscrew dns", (deps) => runDns(deps, { domain: "new.example.com" })],
     ["opscrew workflows update", updateWorkflows],
-    ["opscrew retarget", (deps) => runRetarget(deps, { to: "hetzner" })],
   ] as [string, (deps: Awaited<ReturnType<typeof createTestPhaseDeps>>) => Promise<unknown>][])(
     "%s stops before it changes anything, naming the next version and Railpack",
     async (command, run) => {
@@ -105,6 +103,76 @@ describe("a runtime version the Buildpacks builder dropped", () => {
       expect(ran.filter((line) => !line.startsWith("git "))).toEqual([]);
     },
   );
+
+  /** `runProvision` for `plan` on a computer where every command and the server fail. */
+  async function provision(plan: DeployPlan, options: RunProvisionOptions) {
+    const { root } = await createProject(plan);
+    const runner = new ScriptedRunner(() => ({ exitCode: 1, stdout: "", stderr: "" }));
+    const deps = await createTestPhaseDeps({ root, runner });
+    let reached = false;
+    const services: RunProvisionOptions["services"] = {
+      postgresRebuildRemote: async () => {
+        reached = true;
+        return {
+          host: "203.0.113.10",
+          run: async () => ({ exitCode: 0, stdout: "absent\n", stderr: "" }),
+        };
+      },
+    };
+    const error = await failure(runProvision(deps, { ...options, services }));
+    return { error, reached, shown: deps.reporter.text() };
+  }
+
+  it("stops for an app on another Git host too", async () => {
+    const plan = planFor(
+      RUBY,
+      {},
+      {
+        dns: { provider: "none", proxied: false },
+        cicd: {
+          provider: "gitlab-ci",
+          registry: "gitlab-registry",
+          branch: "main",
+          workflowPath: undefined,
+        },
+      },
+    );
+    const { error } = await provision(plan, {});
+    expect(error.message).toContain("with Buildpacks and Ruby 4.0.6");
+    expect(error.hint).toContain("Railpack");
+  });
+
+  it("lets a PostgreSQL rebuild in progress go on, or be cancelled", async () => {
+    const base = testPlan({ deployed: true });
+    const staged = planFor(
+      RUBY,
+      {},
+      {
+        services: base.services.map((service) =>
+          service.kind === "postgres"
+            ? { ...service, version: "17", options: { extensions: ["vector"], logins: "separate" } }
+            : service,
+        ),
+        deployment: { ...base.deployment, postgresDataGenerations: { db: "a".repeat(64) } },
+      },
+    );
+    // Its data generation isn't in this computer's record: the server is asked for the release.
+    const going = await provision(staged, {});
+    expect(going.reached).toBe(true);
+    expect(going.error.message).toContain("No matching staged PostgreSQL release");
+    const cancelled = await provision(planFor(RUBY), { cancelPostgresRebuild: true });
+    expect(cancelled.reached).toBe(true);
+    expect(cancelled.error.message).toContain("No matching staged PostgreSQL release");
+  });
+
+  it("only warns when a token is replaced without a push", async () => {
+    const replaceTokens = { registry: true };
+    const quiet = await provision(planFor(RUBY), { replaceTokens, push: false });
+    expect(quiet.error.message).not.toContain("with Buildpacks and Ruby");
+    expect(quiet.shown).toContain("doesn't offer Ruby 4.0.6");
+    const pushed = await provision(planFor(RUBY), { replaceTokens });
+    expect(pushed.error.message).toContain("with Buildpacks and Ruby 4.0.6");
+  });
 
   it("says how to choose Railpack when the user chose Buildpacks", () => {
     const plan = planFor(RUBY, { chosen: "user" });

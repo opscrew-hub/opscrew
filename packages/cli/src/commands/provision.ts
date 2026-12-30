@@ -23,6 +23,7 @@ import {
   type RunProvisionOptions,
   readHostKeys,
   readSavedPlanChanges,
+  requireOfferedRuntime,
   requireSteamLogin,
   restText,
   runProvision,
@@ -1017,9 +1018,16 @@ async function serverLostCommand(ctx: CliContext, flags: InfraFlags): Promise<vo
     });
     const moves = (plan: DeployPlan) =>
       moveInProgress(plan) !== undefined || plan.cloudflareMove !== undefined;
-    // The run that follows in a terminal refuses without it (#636): so before the server is forgotten.
+    // What the run that follows in a terminal refuses, before the server is forgotten: no Steam login
+    // (#636), and a language version the Buildpacks builder dropped.
     const before = await readArtifact("plan", deps.paths.files.plan);
-    if (ctx.isInteractive && !moves(before)) await requireSteamLogin(deps, before);
+    if (ctx.isInteractive && !moves(before)) {
+      await requireSteamLogin(deps, before);
+      requireOfferedRuntime(before, {
+        command: `opscrew provision --server-lost ${name}`,
+        flags: environment.flag,
+      });
+    }
     const { provision, retarget } = servicesOf(ctx);
     await giveUpExtraServer(deps, {
       name,
