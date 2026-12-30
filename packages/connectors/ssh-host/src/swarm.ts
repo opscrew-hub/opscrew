@@ -1630,8 +1630,7 @@ function checkTurn(result: CommandResult, stackName: string, turn: SwarmTurn | u
     }
     if (
       heldBy.startsWith("opscrew-swarm-scale-") ||
-      heldBy === "scheduled-snapshot" ||
-      heldBy.startsWith("swarm-snapshot-")
+      heldBy.startsWith("scheduled-snapshot")
     ) {
       throw new OpsCrewError(
         "PHASE_PRECONDITION",

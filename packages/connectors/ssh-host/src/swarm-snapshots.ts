@@ -16,11 +16,17 @@
  * - Scheduled snapshot and ADR 0034 restore drill systemd units install/remove only through a
  *   SHA-256 hash-bound plan (`SwarmSnapshotSchedulePlan`).
  */
-import type { RemoteExec } from "@opscrew/contracts";
+import type { CommandResult, RemoteExec } from "@opscrew/contracts";
 import { canonicalJson, isPlanHash, OpsCrewError, sha256Hex, zodIssues } from "@opscrew/core";
 import { z } from "zod";
 import { APPS_DIR } from "./constants";
 import { shellQuote } from "./shell";
+import {
+  holdFreeLines,
+  releaseOverLines,
+  SWARM_HOLD_STALE_SECONDS,
+  SwarmHoldLostError,
+} from "./swarm-hold";
 
 const SWARM_STACK_RE = /^opscrew-[a-z0-9][a-z0-9-]{0,62}$/;
 const SWARM_APP_RE = /^[a-z0-9][a-z0-9-]{0,62}$/;
@@ -29,6 +35,9 @@ const SWARM_NODE_RE = /^[a-z0-9]{25}$/;
 const SWARM_UNIT_RE = /^opscrew-swarm-(snapshot|drill)-[a-z0-9][a-z0-9-]{0,62}\.(service|timer)$/;
 const SHA256_RE = /^[0-9a-f]{64}$/;
 const SNAPSHOT_ID_RE = /^[0-9]{8}T[0-9]{6}Z$/;
+
+/** How long a dump, a copy or a restore of one part may take. */
+const COPY_TIMEOUT_MS = 6 * 60 * 60_000;
 
 const NON_TERMINAL_TASK_STATE_RE =
   /^(New|Pending|Assigned|Accepted|Ready|Preparing|Starting|Running)(?:\s|$)/i;
@@ -80,10 +89,13 @@ export function swarmScaleRecordPath(app: string): string {
   return `${APPS_DIR}/${app}/.snapshots/.swarm-scale`;
 }
 
-/** Formats a {@link SwarmScaleRecord} in the canonical line format shared with `swarm-snapshot.sh`. */
+/**
+ * Formats a {@link SwarmScaleRecord} in the canonical line format shared with `swarm-snapshot.sh`: the
+ * services in the record's order, in which they start again, a database before what needs it.
+ */
 export function serializeSwarmScaleRecord(record: SwarmScaleRecord): string {
   const valid = SwarmScaleRecordSchema.parse(record);
-  const entries = Object.entries(valid.services).sort(([a], [b]) => a.localeCompare(b));
+  const entries = Object.entries(valid.services);
   if (entries.length === 0) {
     throw new OpsCrewError("INVALID_INPUT", "Swarm scale record must list at least one service.");
   }
@@ -179,9 +191,10 @@ export function parseSwarmScaleRecordText(
 }
 
 /**
- * Acquires `.swarm.lock` (`flock`) and atomically writes `.snapshots/.held` (B4), blocking
- * concurrent deploys (`applySwarmPlan`) and rotations (`holdSwarmApp`) while services are scaled
- * to `0`. Refuses if another holder already owns `.snapshots/.held`.
+ * Takes the app for the run `holder` under `.swarm.lock` (B4): writes `.snapshots/.held`, which blocks
+ * deploys (`applySwarmPlan`) and rotations (`holdSwarmApp`), and shows that the run goes on
+ * (`heldSwarmRemote`). A snapshot or a restore that was cut off gives way to it, and the unfinished
+ * snapshot it left goes; one that still runs, a rotation and a release command that runs don't.
  */
 export async function acquireSwarmSnapshotHold(
   remote: RemoteExec,
@@ -204,19 +217,30 @@ export async function acquireSwarmSnapshotHold(
     `mkdir -p ${shellQuote(`${appDir}/.snapshots`)}`,
     `exec 9>${shellQuote(lockFile)}`,
     "flock -w 60 9 || { echo 'Another deploy, rotation, or snapshot holds the Swarm lock.' >&2; exit 6; }",
-    `if [ -e ${shellQuote(holdFile)} ] && [ "$(cat ${shellQuote(holdFile)})" != ${shellQuote(input.holder)} ]; then`,
-    '  echo "Another operation already holds the app." >&2',
-    "  exit 7",
-    "fi",
+    ...holdFreeLines(input.app, input.holder),
+    ...releaseOverLines(input.app),
+    'touch "$_hold_dir/.held-alive"',
     `printf '%s\\n' ${shellQuote(input.holder)} > ${shellQuote(`${holdFile}.tmp.$$`)}`,
     `mv -f ${shellQuote(`${holdFile}.tmp.$$`)} ${shellQuote(holdFile)}`,
+    'rm -rf "$_hold_dir"/[0-9]*T*Z.partial',
   ].join("\n");
-  const res = await remote.run(script, { timeoutMs: 70_000 });
+  const res = await remote.run(script, { timeoutMs: 90_000 });
+  if (res.exitCode === 5) {
+    throw new OpsCrewError(
+      "PHASE_PRECONDITION",
+      `The release command of a deploy of "${input.app}" still runs on your Docker Swarm, and it may write to the app's data. Nothing was changed.`,
+      {
+        hint: `Wait until it has ended (\`docker service ps opscrew-${input.app}_release\` on the manager shows it), then try again.`,
+      },
+    );
+  }
   if (res.exitCode === 6 || res.exitCode === 7) {
     throw new OpsCrewError(
       "PHASE_PRECONDITION",
       `Another deploy, rotation, or snapshot is currently holding "${input.app}" on your Docker Swarm. Nothing was changed.`,
-      { hint: "Wait for the other operation to finish and try again." },
+      {
+        hint: `Wait for the other operation to finish and try again. A snapshot or restore that was cut off gives way ${SWARM_HOLD_STALE_SECONDS / 60} minutes after it stopped.`,
+      },
     );
   }
   if (res.exitCode !== 0) {
@@ -230,30 +254,47 @@ export async function acquireSwarmSnapshotHold(
 /** Releases `.snapshots/.held` under `.swarm.lock` ONLY if it still belongs to `holder` (B4). */
 export async function releaseSwarmSnapshotHold(
   remote: RemoteExec,
-  input: {
-    app: string;
-    clusterId: string;
-    dataNodeId: string;
-    holder: string;
-  },
+  input: SwarmHoldInput,
 ): Promise<void> {
+  await endHold(remote, input, 'rm -f "$_hold_dir/.held" "$_hold_dir/.held-alive"');
+}
+
+/**
+ * Ends the run `holder` but leaves the app held: its services could not start again, or a restore
+ * left half of the data. Deploys keep waiting, and the next snapshot or restore takes over at once.
+ */
+export async function leaveSwarmSnapshotHold(
+  remote: RemoteExec,
+  input: SwarmHoldInput,
+): Promise<void> {
+  await endHold(remote, input, 'rm -f "$_hold_dir/.held-alive"');
+}
+
+/** The run that ends its hold. */
+export interface SwarmHoldInput {
+  app: string;
+  clusterId: string;
+  dataNodeId: string;
+  holder: string;
+}
+
+async function endHold(remote: RemoteExec, input: SwarmHoldInput, end: string): Promise<void> {
   if (!SWARM_APP_RE.test(input.app)) {
     throw new OpsCrewError("INVALID_INPUT", `Invalid Swarm app name "${input.app}".`);
   }
   const appDir = `${APPS_DIR}/${input.app}`;
-  const lockFile = `${appDir}/.swarm.lock`;
-  const holdFile = `${appDir}/.snapshots/.held`;
   const script = [
     "set -eu",
     SWARM_GUARD_SCRIPT(input.clusterId, input.dataNodeId),
-    `mkdir -p ${shellQuote(`${appDir}/.snapshots`)}`,
-    `exec 9>${shellQuote(lockFile)}`,
+    `_hold_dir=${shellQuote(`${appDir}/.snapshots`)}`,
+    'mkdir -p "$_hold_dir"',
+    `exec 9>${shellQuote(`${appDir}/.swarm.lock`)}`,
     "flock -w 60 9 || exit 6",
-    `if [ -e ${shellQuote(holdFile)} ] && [ "$(cat ${shellQuote(holdFile)})" = ${shellQuote(input.holder)} ]; then`,
-    `  rm -f ${shellQuote(holdFile)}`,
+    `if [ -e "$_hold_dir/.held" ] && [ "$(cat "$_hold_dir/.held")" = ${shellQuote(input.holder)} ]; then`,
+    `  ${end}`,
     "fi",
   ].join("\n");
-  const res = await remote.run(script, { timeoutMs: 30_000 });
+  const res = await remote.run(script, { timeoutMs: 90_000 });
   if (res.exitCode !== 0) {
     throw new OpsCrewError(
       "COMMAND_FAILED",
@@ -327,32 +368,31 @@ export async function writeSwarmScaleRecord(
 }
 
 /**
- * Atomically marks the existing `.snapshots/.swarm-scale` record with `# status=partial-restore`
- * (R1), preserving its original recorded replica counts while blocking any snapshot or scheduled
- * timer from starting services on the partially modified volume until a completed `opscrew restore`
- * clears it.
+ * Atomically replaces the `.snapshots/.swarm-scale` record of this run, whose counts stay as they
+ * were recorded: with `status: "partial-restore"` no snapshot or schedule starts its services until
+ * a restore has put back all of its `partialVolumes` (R1).
  */
-export async function markSwarmScalePartialRestore(
+export async function rewriteSwarmScaleRecord(
   remote: RemoteExec,
   app: string,
   record: SwarmScaleRecord,
 ): Promise<void> {
-  const marked = SwarmScaleRecordSchema.parse({ ...record, status: "partial-restore" });
   const path = swarmScaleRecordPath(app);
-  const dir = path.slice(0, path.lastIndexOf("/"));
-  const body = serializeSwarmScaleRecord(marked);
   const script = [
     "set -eu",
-    SWARM_GUARD_SCRIPT(marked.clusterId, marked.dataNodeId),
-    `mkdir -p ${shellQuote(dir)}`,
+    SWARM_GUARD_SCRIPT(record.clusterId, record.dataNodeId),
+    `mkdir -p ${shellQuote(path.slice(0, path.lastIndexOf("/")))}`,
     `cat > ${shellQuote(`${path}.tmp`)}`,
     `mv -f ${shellQuote(`${path}.tmp`)} ${shellQuote(path)}`,
   ].join("\n");
-  const res = await remote.run(script, { input: body, timeoutMs: 15_000 });
+  const res = await remote.run(script, {
+    input: serializeSwarmScaleRecord(record),
+    timeoutMs: 15_000,
+  });
   if (res.exitCode !== 0) {
     throw new OpsCrewError(
       "COMMAND_FAILED",
-      `Failed to mark Swarm scale record as partial-restore on the manager (exit code ${res.exitCode}).`,
+      `Failed to update the Swarm scale record on the manager (exit code ${res.exitCode}).`,
     );
   }
 }
@@ -538,7 +578,7 @@ export async function swarmOnlineDump(
     `mv -f ${shellQuote(`${input.targetPath}.tmp`)} ${shellQuote(input.targetPath)}`,
     `stat -c %s ${shellQuote(input.targetPath)}`,
   ].join("\n");
-  const res = await remote.run(script, { timeoutMs: input.timeoutMs ?? 600_000 });
+  const res = await remote.run(script, { timeoutMs: input.timeoutMs ?? COPY_TIMEOUT_MS });
   if (res.exitCode !== 0) {
     throw new OpsCrewError(
       "COMMAND_FAILED",
@@ -578,15 +618,92 @@ export async function swarmOnlineRestore(
     `  echo ${shellQuote(`No running container found for ${full} on dataNodeId.`)} >&2`,
     "  exit 4",
     "fi",
-    `docker exec -i "$_cid" sh -c ${shellQuote(input.restoreCommand)} < ${shellQuote(input.archivePath)}`,
+    `docker exec -i "$_cid" sh -c ${shellQuote(input.restoreCommand)} < ${shellQuote(input.archivePath)} || exit 11`,
   ].join("\n");
-  const res = await remote.run(script, { timeoutMs: input.timeoutMs ?? 600_000 });
-  if (res.exitCode !== 0) {
-    throw new OpsCrewError(
-      "COMMAND_FAILED",
-      `Online Swarm restore of ${full} failed on dataNodeId (exit code ${res.exitCode}).`,
+  await runRestore(remote, script, input.timeoutMs, {
+    what: full,
+    // The guard, no container, or no dump: nothing was restored yet.
+    untouched: [3, 4, 5],
+    file: input.archivePath,
+  });
+}
+
+/**
+ * Runs the restore `script` of `what`. Unless it says itself that it changed nothing (a status in
+ * `untouched`), the data may be half changed: also after a lost connection and a time-out.
+ */
+async function runRestore(
+  remote: RemoteExec,
+  script: string,
+  timeoutMs: number | undefined,
+  o: { what: string; file: string; untouched: readonly number[] },
+): Promise<void> {
+  const file = o.file.slice(o.file.lastIndexOf("/") + 1);
+  const partial = (why: string, cause?: unknown) =>
+    Object.assign(
+      new SwarmVolumePartialRestoreError(
+        `Restoring ${o.what} from ${file} failed after touching its data (${why}), so it may be half restored.`,
+        "Run `opscrew restore <id>` with a known-good snapshot to finish restoring and start the services again.",
+      ),
+      cause === undefined ? {} : { cause },
     );
+  let res: CommandResult;
+  try {
+    res = await remote.run(script, { timeoutMs: timeoutMs ?? COPY_TIMEOUT_MS });
+  } catch (error) {
+    if (error instanceof SwarmHoldLostError) throw error;
+    throw partial("the connection to the server was lost", error);
   }
+  if (res.timedOut === true) throw partial("it took too long");
+  if (res.exitCode === 0) return;
+  if (!o.untouched.includes(res.exitCode)) throw partial(`exit code ${res.exitCode}`);
+  if (res.exitCode === IN_USE) throw stillInUse(o.what, res.stderr);
+  throw new OpsCrewError(
+    "PHASE_PRECONDITION",
+    res.exitCode === 10
+      ? `Snapshot archive ${file} for ${o.what} is missing or failed its integrity check; the live volume was not modified.`
+      : `Restoring ${o.what} from ${file} could not start (exit code ${res.exitCode}); its data was not modified.`,
+    {
+      hint: "Try again with another snapshot (each is a folder in the app's .snapshots on the manager), or check the archive there.",
+    },
+  );
+}
+
+/** Exit status of a script that found a container still using the folder it must have alone. */
+const IN_USE = 12;
+
+/** Shell lines that go on only when no container on this node mounts `volume` (exit {@link IN_USE}). */
+function aloneLines(volume: string): string[] {
+  // A plain assignment, so that a `docker ps` that fails ends the script.
+  const read = `_users="$(docker ps --filter ${shellQuote(`volume=${volume}`)} --format '{{.Names}}')"`;
+  return [
+    // Docker may take a moment to end the last container of a service that Swarm says has stopped.
+    "_tries=10",
+    read,
+    'while [ -n "$_users" ] && [ "$_tries" -gt 0 ]; do',
+    "  _tries=$((_tries - 1))",
+    "  sleep 1",
+    `  ${read}`,
+    "done",
+    'if [ -n "$_users" ]; then',
+    "  printf '__OPSCREW_IN_USE__=%s\\n' \"$(printf '%s' \"$_users\" | tr '\\n' ' ')\" >&2",
+    `  exit ${IN_USE}`,
+    "fi",
+  ];
+}
+
+/** The refusal of {@link aloneLines}, naming what still uses `volume`. */
+function stillInUse(volume: string, stderr: string): OpsCrewError {
+  const users = (/^__OPSCREW_IN_USE__=(.*)$/m.exec(stderr)?.[1] ?? "").split(" ").filter(Boolean);
+  // A task's container is `<service>.<copy>.<task>`.
+  const names = [...new Set(users.map((name) => name.replace(/\.\d+\.[a-z0-9]+$/, "")))];
+  return new OpsCrewError(
+    "PHASE_PRECONDITION",
+    `${names.join(", ")} still ${names.length === 1 ? "uses" : "use"} the volume ${volume} after OpsCrew stopped the services of the plan that mount it, so its files could change meanwhile. OpsCrew did not touch them.`,
+    {
+      hint: "A service that the plan no longer has goes with the next `opscrew provision`. A container that isn't the stack's must be stopped or end by itself first. Then try again.",
+    },
+  );
 }
 
 /**
@@ -598,8 +715,10 @@ export async function swarmOnlineRestore(
  *   atomically moves into place (`mv -f`).
  * - Restore verifies archive integrity BEFORE emptying `/data`, never hides deletion errors
  *   (`find /data -mindepth 1 -delete` under `set -eu`), and throws
- *   {@link SwarmVolumePartialRestoreError} (`keepScaledDown: true`) if extraction fails after
- *   emptying so services stay at `0` rather than starting a half-restored volume.
+ *   {@link SwarmVolumePartialRestoreError} (`keepScaledDown: true`) if it fails, is cut off or takes
+ *   too long after that, so services stay at `0` rather than starting a half-restored volume.
+ * - Both refuse while a container still mounts the volume, but for a copy made while everything runs
+ *   (`live`).
  */
 export async function swarmVolumeArchive(
   remote: RemoteExec,
@@ -611,6 +730,8 @@ export async function swarmVolumeArchive(
     mode: "backup" | "restore";
     archivePath: string;
     busyboxImage: string;
+    /** A copy made while the services that use the volume run (`snapshot: "live"`). */
+    live?: boolean;
     timeoutMs?: number;
   },
 ): Promise<{ size?: number }> {
@@ -644,38 +765,86 @@ export async function swarmVolumeArchive(
   const script = [
     "set -eu",
     SWARM_GUARD_SCRIPT(input.clusterId, input.dataNodeId),
+    ...(input.live === true ? [] : aloneLines(volume)),
     `mkdir -p ${shellQuote(dir)}`,
     `docker run --rm --network none -v ${shellQuote(`${volume}:/data${input.mode === "backup" ? ":ro" : ""}`)} -v ${shellQuote(`${dir}:/out${input.mode === "restore" ? ":ro" : ""}`)} ${shellQuote(input.busyboxImage)} sh -c ${shellQuote(inner)}`,
     ...(input.mode === "backup" ? [`stat -c %s ${shellQuote(input.archivePath)}`] : []),
   ].join("\n");
 
-  const res = await remote.run(script, { timeoutMs: input.timeoutMs ?? 600_000 });
-  if (res.exitCode === 10) {
-    throw new OpsCrewError(
-      "PHASE_PRECONDITION",
-      `Snapshot archive ${file} for ${volume} is missing or failed its integrity check; the live volume was not modified.`,
-      {
-        hint: "Pick another snapshot with `opscrew snapshot list` or verify the archive on the manager.",
-      },
-    );
+  if (input.mode === "restore") {
+    await runRestore(remote, script, input.timeoutMs, {
+      what: volume,
+      // The guard, a bad archive, or a container that still uses the volume.
+      untouched: [3, 10, IN_USE],
+      file,
+    });
+    return {};
   }
-  if (res.exitCode === 11) {
-    throw new SwarmVolumePartialRestoreError(
-      `Restoring ${volume} from ${file} failed after touching the volume, so OpsCrew kept its services scaled to 0 to avoid starting half-restored data.`,
-      `Inspect the archive and volume on node ${input.dataNodeId}, then run \`opscrew restore <id>\` with a known-good snapshot to finish restoring and scale the services back up.`,
-    );
-  }
+  const res = await remote.run(script, { timeoutMs: input.timeoutMs ?? COPY_TIMEOUT_MS });
+  if (res.exitCode === IN_USE) throw stillInUse(volume, res.stderr);
   if (res.exitCode !== 0) {
     throw new OpsCrewError(
       "COMMAND_FAILED",
-      `Swarm volume ${input.mode} for ${volume} failed (exit code ${res.exitCode}).`,
+      `Swarm volume backup for ${volume} failed (exit code ${res.exitCode}).`,
     );
   }
-  if (input.mode === "backup") {
-    const size = Number.parseInt(res.stdout.trim().split(/\r?\n/).at(-1) ?? "0", 10);
-    return { size: Number.isFinite(size) && size >= 0 ? size : 0 };
+  const size = Number.parseInt(res.stdout.trim().split(/\r?\n/).at(-1) ?? "0", 10);
+  return { size: Number.isFinite(size) && size >= 0 ? size : 0 };
+}
+
+/** Removes the unfinished snapshot `id`, whose copies would only fill the disk. */
+export async function discardOwnSwarmSnapshot(
+  remote: RemoteExec,
+  input: { app: string; id: string },
+): Promise<void> {
+  if (!SWARM_APP_RE.test(input.app) || !SNAPSHOT_ID_RE.test(input.id)) {
+    throw new OpsCrewError("INVALID_INPUT", "Invalid Swarm app name or snapshot id.");
   }
-  return {};
+  const partial = `${APPS_DIR}/${input.app}/.snapshots/${input.id}.partial`;
+  const res = await remote.run(`rm -rf ${shellQuote(partial)}`, { timeoutMs: 5 * 60_000 });
+  if (res.exitCode !== 0) {
+    throw new OpsCrewError("COMMAND_FAILED", `Could not remove ${partial} on the manager.`);
+  }
+}
+
+/**
+ * The disk that holds the app's snapshots on the data node, and how much the files of the stack's
+ * volumes `volumeKeys` take, in KiB, read without changing anything.
+ */
+export async function readSwarmSnapshotRoom(
+  remote: RemoteExec,
+  input: { app: string; stackName: string; volumeKeys: readonly string[]; busyboxImage: string },
+): Promise<{ totalKb: number; freeKb: number; dataKb: number }> {
+  if (
+    !SWARM_APP_RE.test(input.app) ||
+    !SWARM_STACK_RE.test(input.stackName) ||
+    !input.volumeKeys.every((key) => SWARM_SERVICE_RE.test(key))
+  ) {
+    throw new OpsCrewError("INVALID_INPUT", "Invalid Swarm app, stack or volume name.");
+  }
+  const mounts = input.volumeKeys.map((key) =>
+    ["-v", shellQuote(`${input.stackName}_${key}:/size/${key}:ro`)].join(" "),
+  );
+  const script = [
+    "set -eu",
+    // The app's folder may not hold a snapshot yet.
+    `df -Pk ${shellQuote(`${APPS_DIR}/${input.app}`)} | awk 'NR == 2 { print "disk", $2, $4 }'`,
+    ...(mounts.length === 0
+      ? []
+      : [
+          `docker run --rm --network none ${mounts.join(" ")} ${shellQuote(input.busyboxImage)} du -sk /size | awk '{ print "data", $1 }'`,
+        ]),
+  ].join("\n");
+  const res = await remote.run(script, { timeoutMs: 10 * 60_000 });
+  const disk = /^disk (\d+) (\d+)$/m.exec(res.stdout);
+  const data = mounts.length === 0 ? ["", "0"] : /^data (\d+)$/m.exec(res.stdout);
+  if (res.exitCode !== 0 || disk === null || data === null) {
+    throw new OpsCrewError(
+      "COMMAND_FAILED",
+      "Could not read the free disk on your Docker Swarm's data node. Nothing was changed.",
+    );
+  }
+  return { totalKb: Number(disk[1]), freeKb: Number(disk[2]), dataKb: Number(data[1]) };
 }
 
 /**
