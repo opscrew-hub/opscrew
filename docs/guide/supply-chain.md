@@ -125,8 +125,24 @@ The web server in front of your apps (Caddy, nginx or OpenLiteSpeed, with kamal-
 every app on that server. When OpsCrew changes it, the next deploy of any of those apps recreates it,
 and all of them are unreachable for a moment.
 
-The versions of Portainer, Headscale, Beszel, Loki and Grafana are recorded in `opscrew/plan.yaml` when you turn
-them on, and stay there when you update OpsCrew.
+**Your own Caddy rules** (`opscrew/proxy/additions.caddy`): Caddy 2.11.8 and later refuse some lines they
+accepted before, such as two `expression` lines in one matcher, a TLS version written `TLS1.3` instead
+of `tls1.3`, and two `basic_auth` users with the same name. `request_body` with `max_size` now answers
+413 as soon as the announced size is over the limit. Compare your rules with Caddy's
+[list of breaking changes](https://github.com/caddyserver/caddy/releases/tag/v2.11.8) before you merge
+the new image.
+
+The versions of Portainer, Headscale, Beszel, Gitea, Prometheus, Loki, Grafana and Alloy are recorded in
+`opscrew/plan.yaml` when you turn them on. They stay there when you update OpsCrew, also on a Docker
+Swarm, and keep the digest they were installed with.
+
+**A language version Buildpacks no longer builds:** the Buildpacks builder has only the newest releases of
+[Go](https://go.dev/), [Java](https://dev.java/), [.NET](https://dotnet.microsoft.com/) and
+[Ruby](https://www.ruby-lang.org/), so a new builder can drop the version recorded in your plan. Then
+`npx opscrew provision`, `dns`, `retarget` and `workflows update` stop before they change anything and name the
+next version it has. Move the app to that version, or run `npx opscrew design` to keep yours and build
+it with [Railpack](https://railpack.com/). Until you do, the workflow in your repository goes on
+deploying with the builder it has.
 
 A database on its own machine in AWS (EC2) keeps the image it was created with. A new pin reaches
 only machines created later.
@@ -135,7 +151,9 @@ only machines created later.
 [release notes](https://www.postgresql.org/docs/release/17.12/) advise `REINDEX`
 afterwards for B-tree indexes on `bpchar` columns without a length (`CHAR(n)` is not affected) and for
 `pg_trgm` indexes that use `gist_trgm_ops`, and for a GIN index only if you suspect it returns wrong
-rows. If you make your own incremental backups (`pg_basebackup --incremental`), take a new full one.
+rows. If you ever ran `REINDEX CONCURRENTLY`, it may have damaged the index of a TOAST table (where
+large values are stored), which shows as "missing chunk number" errors: `REINDEX` of that table
+repairs it. If you make your own incremental backups (`pg_basebackup --incremental`), take a new full one.
 
 ## Deploy tags
 

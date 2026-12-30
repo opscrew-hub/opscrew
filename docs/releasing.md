@@ -90,7 +90,11 @@ gets a security fix in an image only after the pin moves.
 
    Without `--keep-packages` it also moves the PyPI and npm packages to their newest release, major
    versions included. After a new `paketoBuilder`, run it again with `--offers` and read which
-   language versions the builder dropped: an app on one of them stops building with Buildpacks.
+   language versions the builder dropped: `provision` stops for an app on one of them, so name them in
+   the changelog.
+   When an add-on's image moves to another version (Portainer, Headscale, Beszel, Gitea, Prometheus,
+   Loki, Grafana or Alloy), add the one before it to
+   `packages/iac-templates/src/addons/earlier-pins.ts`: add-ons already installed stay on it.
 4. **Update the copies.** The first command names every file that repeats a pin: the packages under
    `packages/providers`, and tests that start an image themselves.
 5. **Bump the revisions** the guard test asks for (see "Before you start"). A new image digest or
