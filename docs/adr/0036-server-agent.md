@@ -192,3 +192,31 @@ their hash (constitution I); only reading needs to be fast.
 - **One more read-only mount,** only when a worker scales: `.controllers/active-workers`, which holds
   server names and nothing else. The rest of `.controllers`, with the copies' SSH key, stays out.
 - The protocol's version stays 1. A reader that doesn't know the fields ignores them.
+
+## Amendment: the last crash of a burst, network bytes and the server's memory (2026-12-30)
+
+- **The newest held `container_event` is sent.** The rate limit above let only a later event carry
+  the count of those held back, so a container that died five times in 15 seconds and then stayed
+  down was told of once. Now, when a service's 60 seconds end with events held, the agent sends the
+  newest held one.
+  - **`suppressed`** in it is the number held less one, since it stands for itself: `1 + suppressed`,
+    added up over the events, is the number of deaths. Those five make one event with `suppressed: 0`
+    and, 60 seconds after it, one with `suppressed: 3`.
+  - **Its fields** are the death's own: `at`, the exit code and stderr's last lines are from then, not
+    from when it's sent.
+  - **It counts** toward both limits. Past the hour's 30, it waits until one of them is an hour old.
+  - **Between connections** it's kept in the agent's memory, and goes out on the next one. A
+    restarted agent has lost it.
+- **`network` in each entry of `status`'s `services`,** optional: `{rxBytes, txBytes}`, what the
+  container received and sent since it started, over all its interfaces.
+  - It comes from the same Docker figures as the memory, so the proxy allows nothing new. No
+    connection and no address is in it.
+  - Absent means unknown, never zero: for a container on the server's own network, a stopped or
+    missing one, or an answer from Docker without the figure.
+  - Like the entry's other fields, it describes the service's newest container. A new `startedAt` or
+    a smaller figure starts a new count.
+- **`host` in `status`,** optional: `{memoryMb, memoryAvailableMb}`, the memory of the server the
+  agent runs on, and how much of it programs can still take (the kernel's `MemTotal` and
+  `MemAvailable`). It covers the whole server, other apps included, and names none of them.
+- The protocol's version stays 1, and the message shapes only gain optional fields. A reader that
+  doesn't know them ignores them.
