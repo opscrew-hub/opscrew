@@ -1229,7 +1229,7 @@ describe("apps without a web process (068 T6807)", () => {
     expect(ids(questions)).not.toContain("domain");
     expect(ids(questions)).not.toContain("dnsProvider");
     const provider = questions.find((q) => q.id === "provider");
-    expect(provider?.options?.map((o) => o.value)).toEqual(CLOUD_AND_OWN);
+    expect(provider?.options?.map((o) => o.value)).toEqual([...CLOUD_AND_OWN, "kubernetes"]);
     expect(provider?.help).toContain(REASON);
     expect(provider?.default).toBe("hetzner");
   });
