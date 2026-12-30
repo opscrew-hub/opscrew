@@ -146,6 +146,27 @@ describe("what may run beside the preview gate (113, D7, term 6)", () => {
     expect(await check(facts())).toEqual({ stacks: [], containers: [] });
   });
 
+  it("refuses the Swarm of a destroyed production while its data is kept there, and says how to remove it", async () => {
+    const { deps, check } = await world({ prod: 3 });
+    const prod = environmentPaths(deps.paths, "prod");
+    await writeArtifact("plan", prod.files.plan, { ...swarmPlan(), deployment: DESTROYED });
+    const connection = (await readPortainerConnection(prod)) as PortainerConnection;
+    const keep = (volumes: string[]) =>
+      recordPortainerConnection(prod, { ...connection, created: { stacks: [], volumes } });
+    await keep(["opscrew-shop-postgres"]);
+    const error = await failure(check(facts()));
+    expect(error.code).toBe("PHASE_PRECONDITION");
+    expect(error.message).toContain("was destroyed, but its data is still on this Docker Swarm");
+    expect(error.message).not.toContain("is set up");
+    expect(error.message).toContain("Nothing was changed.");
+    expect(error.hint).toContain("`opscrew destroy --env prod --delete-data`");
+    expect(error.hint).toContain("a Docker Swarm of their own");
+    expect(error.hint).toContain(`\`${AGAIN}\``);
+    // `--delete-data` empties the record, and nothing of production is left there.
+    await keep([]);
+    expect(await check(facts())).toEqual({ stacks: [], containers: [] });
+  });
+
   it("refuses the Swarm of a production whose first run stopped half-way", async () => {
     const { deps, check } = await world({ prod: 3 });
     const prod = environmentPaths(deps.paths, "prod");

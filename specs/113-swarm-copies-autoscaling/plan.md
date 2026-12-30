@@ -329,8 +329,10 @@ the front.
 - Provision reads every stack and service of the Swarm and refuses when any belongs to production or
   to something OpsCrew doesn't know. Allowed: the gate stack, this environment's previews, Portainer's
   own stack, and, with `previews.server.environment`, that named environment's stacks.
-- Only what is set up counts, on both sides: another environment that was only designed or was
-  destroyed holds up nothing, and neither does a gate that is gone.
+- Only what is set up counts, on both sides: another environment that was only designed, or was
+  destroyed with its data, holds up nothing, and neither does a gate that is gone. `opscrew destroy`
+  keeps the data by default, and production's data never lies beside the gate either: the refusal says
+  so and names `opscrew destroy --delete-data`, or another Swarm for the previews.
 - Provisioning **production** on a Swarm that has a preview gate is refused too: by what Portainer
   shows, and by what this computer recorded of the repository's previews. Portainer may hide a stack from
   a token that isn't an administrator's, so such a run warns that another repository's gate could be there.

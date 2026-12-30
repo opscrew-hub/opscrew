@@ -92,11 +92,19 @@ async function environmentsThere(
   return there;
 }
 
+/** Whether `plan`'s app is destroyed and only the data it kept (`paths`' record) is still there. */
+async function onlyDataLeft(paths: ProjectPaths, plan: DeployPlan): Promise<boolean> {
+  if (plan.deployment.destroyedAt === undefined) return false;
+  const created = (await readPortainerConnection(paths))?.created;
+  return (created?.volumes.length ?? 0) > 0 && created?.stacks.length === 0;
+}
+
 /**
  * Refuses previews in the Portainer environment `place` when the production environment of an app
  * of this repository is set up there, by what OpsCrew recorded: also while its stack is stopped or
- * its first run stopped half-way, and not once it is destroyed or while it is only designed. Else
- * returns the environments that are there.
+ * its first run stopped half-way, and once it is destroyed for as long as its data is kept there
+ * (`opscrew destroy` without `--delete-data`). One that is gone with its data, or only designed,
+ * holds up nothing. Else returns the environments that are there.
  * @throws OpsCrewError `PHASE_PRECONDITION`, before any change.
  */
 export async function requireNoProdBesidePreviews(
@@ -110,6 +118,14 @@ export async function requireNoProdBesidePreviews(
   for (const { own, plan, ...entry } of there) {
     if (entry.environment !== "prod" || plan === undefined) continue;
     if (!(await environmentDeployed(own, plan))) continue;
+    if (await onlyDataLeft(own, plan)) {
+      const flags = await commandFlags(paths.root, entry.environment, entry.app);
+      throw refusedBeforeChange(
+        "PHASE_PRECONDITION",
+        `${upperFirst(environmentText(entry))} was destroyed, but its data is still on this Docker Swarm, and previews never run beside production's data: whoever broke into the preview gate would control the whole Swarm.`,
+        `Give the previews a Docker Swarm of their own in your Portainer, or delete that data for good with \`opscrew destroy${flags} --delete-data\`, then run \`${again}\` again.`,
+      );
+    }
     throw refusedBeforeChange(
       "PHASE_PRECONDITION",
       `${upperFirst(environmentText(entry))} is set up on this Docker Swarm, and previews never run beside production: whoever broke into the preview gate would control the whole Swarm.`,
