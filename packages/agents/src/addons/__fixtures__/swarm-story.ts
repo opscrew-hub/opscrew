@@ -3,9 +3,12 @@
  * (feature 113, T11326; spec FR-11318): what each does for its user, with exactly what
  * `opscrew addon enable` and `opscrew provision` leave there. Tests only.
  */
+import { readFile, writeFile } from "node:fs/promises";
 import { type DeployPlan, DeployPlanSchema, writeArtifact } from "@opscrew/plan-schema";
 import { beforeEach, expect, it } from "vitest";
 import { MINUTES } from "../../provision/__fixtures__/swarm-nodes";
+import { monitoringValues } from "../../provision/secrets";
+import { generatedValuesFile } from "../../shared/app-secrets";
 import type { TestPhaseDeps } from "../../testing";
 import { addonDisable } from "../index";
 import type { SwarmWorld } from "./swarm-world";
@@ -104,6 +107,37 @@ export function addonStory(story: () => SwarmStory): void {
     const { secrets, stacks } = world.left();
     await provision();
     expect(world.left()).toMatchObject({ secrets, stacks });
+    expect(await world.statusAndDrift()).toEqual([]);
+  });
+
+  it("changes a setting with the password the running stack has, not with this computer's", {
+    timeout: 20 * MINUTES,
+  }, async () => {
+    const { world, deps, provision } = story();
+    const before = world.serviceEnv("opscrew-monitoring_grafana");
+    const plan = await world.saved();
+    const monitoring = plan.observability?.monitoring;
+    if (monitoring === undefined) throw new Error("The plan has no monitoring.");
+    const retention = { ...monitoring.retention, metricsDays: 16 };
+    await writeArtifact(
+      "plan",
+      deps.paths.files.plan,
+      DeployPlanSchema.parse({
+        ...plan,
+        observability: { ...plan.observability, monitoring: { ...monitoring, retention } },
+      }),
+    );
+    // As on a computer that never had it, or after another project took the add-on over.
+    const file = generatedValuesFile(deps);
+    const kept = await readFile(file, "utf8");
+    const password = (await monitoringValues(deps))?.grafanaAdminPassword ?? "";
+    expect(before).toContain(password);
+    await writeFile(file, kept.replace(password, [...password].reverse().join("")));
+    await provision();
+    await writeFile(file, kept);
+    await world.allUp("opscrew-monitoring");
+    expect(world.serviceArgs("opscrew-monitoring_prometheus")).toContain("16d");
+    expect(world.serviceEnv("opscrew-monitoring_grafana")).toBe(before);
     expect(await world.statusAndDrift()).toEqual([]);
   });
 

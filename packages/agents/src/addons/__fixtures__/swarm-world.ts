@@ -134,6 +134,11 @@ export async function swarmWorld(input: SwarmWorldInput) {
     const text = nodes.shell(manager, `wget -qO- -T 15 ${options.join(" ")} '${url}'`);
     return text === "" ? undefined : JSON.parse(text);
   };
+  const containerSpec = (service: string, field: "Args" | "Env") =>
+    nodes.onManager(
+      ...["service", "inspect", service, "--format"],
+      `{{json .Spec.TaskTemplate.ContainerSpec.${field}}}`,
+    );
   const basic = (user: string, password: string) => ({
     Authorization: `Basic ${Buffer.from(`${user}:${password}`).toString("base64")}`,
   });
@@ -544,6 +549,10 @@ export async function swarmWorld(input: SwarmWorldInput) {
         .map(({ title }) => title)
         .filter((title) => /add-on/i.test(title));
     },
+
+    /** A service's variables, and its command's arguments, as the Swarm has them. */
+    serviceEnv: (service: string) => containerSpec(service, "Env"),
+    serviceArgs: (service: string) => containerSpec(service, "Args"),
 
     /** The add-ons' stacks on the Swarm, their secrets and their volumes. */
     left() {

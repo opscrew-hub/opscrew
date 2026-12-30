@@ -517,8 +517,8 @@ describe("the app's stacks in a Swarm Portainer (FR-7513, FR-7514)", () => {
     expect(kept.actions).toEqual([{ addon: "beszel", action: "kept", usedBy: ["opscrew-shop2"] }]);
     expect(fake.stacks.some((s) => s.Name === "opscrew-beszel")).toBe(true);
 
-    // 4. Second app also turns Beszel off -> no remaining users -> removed cleanly.
-    fake.serviceAddonLabels.delete("opscrew-shop2");
+    // 4. The second app turns Beszel off too: its service has the label until its next deploy, and no
+    // other app's has -> removed cleanly.
     const removed = await reconcilePortainerSwarmAddons(deps, {
       plan: { ...withoutBeszel, app: { ...withoutBeszel.app, name: "shop2" } },
       client,

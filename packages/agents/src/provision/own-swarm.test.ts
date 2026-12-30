@@ -232,15 +232,19 @@ function addonSwarm() {
     stderr: "",
     timedOut: false,
   });
+  const fake = makeFakeRemote("");
   const remote = (): RemoteExec => {
-    const fake = makeFakeRemote(
-      swarmInspectStdout({
-        stacks: [...users.keys(), ...addons.keys()].map((Name) => ({ Name, Services: 1 })),
-      }),
-    );
     return {
       host: "203.0.113.10",
-      async run(command, options) {
+      async run(sent, options) {
+        // A script of a login that isn't root is one quoted argument.
+        const command = sent.replaceAll("'\\''", "'");
+        if (command.includes("swarm-inspect")) {
+          const stacks = [...users.keys(), ...addons.keys()];
+          return says(
+            swarmInspectStdout({ stacks: stacks.map((Name) => ({ Name, Services: 1 })) }),
+          );
+        }
         const input = String(options?.input ?? "");
         const param = (name: string) =>
           new RegExp(`^${name}='([^']*)'$`, "m").exec(command)?.[1] ?? "";
@@ -275,7 +279,7 @@ function addonSwarm() {
           ]);
         }
         if (command.includes("docker stack rm")) (isAddon(stack) ? addons : users).delete(stack);
-        return fake.remote.run(command, options);
+        return fake.remote.run(sent, options);
       },
     };
   };
