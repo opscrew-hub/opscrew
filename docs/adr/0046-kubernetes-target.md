@@ -79,7 +79,8 @@ declarative API objects where another controller (Argo CD, Flux, or Kubernetes's
     never prune or add resources. After running the release `Job`, CI patches **only**
     `containers[].image` using SSA with `fieldManager=opscrew-ci&force=true`, leaving all
     `fieldManager=opscrew`-owned fields (probes, `resources`, `securityContext`, `envFrom`,
-    `opscrew.dev/secret-hash`) intact.
+    `opscrew.dev/secret-hash`) intact. The first deploy also sets `suspend: false` on the CronJobs
+    OpsCrew created suspended because the app had no image; never on one the user suspended.
   - Routine `planK8s` and `drift` omit `containers[].image` from the `fieldManager=opscrew` patch
     whenever live `metadata.managedFields` shows `opscrew-ci` owns it, preventing 409 conflicts and
     false drift after CI deploys. Explicit `k8s-apply` image rollouts and `rollback` include the

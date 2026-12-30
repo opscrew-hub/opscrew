@@ -243,8 +243,9 @@ approval:
 3. the domain's record, if the domain is on Cloudflare and you use an Ingress;
 4. the pipeline's secrets, and the pull request with the pipeline and the manifests in `opscrew/k8s/`.
 
-**The first deploy.** No image exists yet, so the pods wait (`ImagePullBackOff`) and nothing serves.
-Merging the pull request builds the first image, runs the release command and starts the pods.
+**The first deploy.** No image exists yet, so the pods wait (`ImagePullBackOff`), the cron jobs are
+suspended and nothing serves. Merging the pull request builds the first image, runs the release
+command, and starts the pods and the cron jobs.
 
 **Each later push** to the deploy branch builds and scans the image, runs the release command, then
 replaces the pods one by one. If the release command fails, the pods aren't touched. If the new pods

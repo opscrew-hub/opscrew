@@ -17,7 +17,7 @@ import {
   renderKubernetesGitLabPipeline,
   renderKubernetesWorkflow,
 } from "@opscrew/iac-templates";
-import { readArtifact, writeArtifact } from "@opscrew/plan-schema";
+import { DeployPlanSchema, readArtifact, writeArtifact } from "@opscrew/plan-schema";
 import { afterEach, describe, expect, it } from "vitest";
 import { parseAllDocuments, parse as parseYaml } from "yaml";
 import { withServices } from "../deps";
@@ -334,6 +334,69 @@ describe("Kubernetes CLI commands (T11112)", () => {
     await step("destroy", "--confirm", name);
     expect(cluster.get("apps/v1", "Deployment", `${name}-web`)).toBeUndefined();
     await step("interview", "--answers", answers);
+  });
+
+  it("starts the cron jobs with the first image, never one the user suspended", async () => {
+    project = await tempProject();
+    const cluster = new FakeK8sCluster({ namespace: "shop-prod" });
+    const base = testKubernetesPlan({ namespace: "shop-prod" });
+    const cron = (name: string, run: { command: string } | { route: string }) => ({
+      name,
+      schedule: "0 3 * * *",
+      enabled: true,
+      ...run,
+    });
+    const plan = DeployPlanSchema.parse({
+      ...base,
+      app: {
+        ...base.app,
+        env: [{ name: "CRON_SECRET", secret: true, source: "generated" }],
+      },
+      processes: {
+        workers: [],
+        cron: [cron("report", { command: "node report.js" }), cron("tick", { route: "/tick" })],
+      },
+    });
+    const { env } = project;
+    await onGitHub(project);
+    await writeArtifact("plan", resolveProjectPaths(project.root, { env }).files.plan, plan);
+    const temp = project;
+    const provision = async (...args: string[]) => {
+      const ctx = makeCtx(temp, env, cluster, { image: null });
+      expect(await run(ctx, "provision", "--public-image", "--yes", ...args), ctx.errors).toBe(0);
+      return ctx.output;
+    };
+    const hash = (await provision("--plan-only")).match(/--approve ([0-9a-f]{64})/)?.[1] ?? "";
+    await provision("--approve", hash);
+    const suspended = (name: string) =>
+      (cluster.get("batch/v1", "CronJob", name)?.spec as { suspend?: boolean }).suspend;
+    expect([suspended("shop-cron-report"), suspended("shop-cron-tick")]).toEqual([true, true]);
+
+    const deploy = async () => {
+      const ctx = makeCtx(temp, env, cluster);
+      const flags = ["--namespace", "shop-prod", "--app", "shop", "--env", "prod"];
+      const workloads = "Deployment/shop-web=web,CronJob/shop-cron-report=report";
+      const image = ["--image", TEST_K8S_IMAGE_CI, "--force-image-only"];
+      const code = await run(ctx, "k8s", "ci-deploy", ...flags, ...image, "--workloads", workloads);
+      expect(code, ctx.errors).toBe(0);
+    };
+    await deploy();
+    expect([suspended("shop-cron-report"), suspended("shop-cron-tick")]).toEqual([false, false]);
+
+    // `kubectl patch` makes the suspension the user's.
+    const tick = cluster.get("batch/v1", "CronJob", "shop-cron-tick");
+    if (tick === undefined) throw new Error("no cron job");
+    const owned = { "f:spec": { "f:suspend": {} } };
+    cluster.put({
+      ...tick,
+      metadata: {
+        ...tick.metadata,
+        managedFields: [{ manager: "kubectl-patch", operation: "Update", fieldsV1: owned }],
+      },
+      spec: { ...(tick.spec as object), suspend: true },
+    });
+    await deploy();
+    expect(suspended("shop-cron-tick")).toBe(true);
   });
 
   it("reads the pods for the scheduled check with the workflow's own login", async () => {

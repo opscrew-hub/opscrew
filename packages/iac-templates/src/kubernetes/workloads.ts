@@ -142,6 +142,12 @@ export function workloadImage(opts: WorkloadRenderOptions): string {
 }
 
 /**
+ * The host a request from inside the cluster names: the app's own, not the pod's or the Service's.
+ * Many frameworks refuse a host they don't know.
+ */
+const ownHost = (plan: DeployPlan): string => plan.dns.domain ?? "localhost";
+
+/**
  * How long a new pod without a readiness probe must stay up before a rollout counts it: one that
  * stops at once would otherwise pass for a good release.
  */
@@ -371,8 +377,7 @@ export function renderWebDeployment(plan: DeployPlan, opts: WorkloadRenderOption
 
   if (web !== undefined) {
     const path = normalizeHealthPath(web.healthPath);
-    // The app's own name, not the pod's address: many frameworks refuse a host they don't know.
-    const httpHeaders = [{ name: "Host", value: plan.dns.domain ?? "localhost" }];
+    const httpHeaders = [{ name: "Host", value: ownHost(plan) }];
     container.ports = [{ name: "http", containerPort: web.port, protocol: "TCP" }];
     container.readinessProbe = {
       httpGet: { path, port: "http", httpHeaders },
@@ -570,6 +575,9 @@ export function renderCronJobs(plan: DeployPlan, opts: WorkloadRenderOptions): K
   const target = kubernetesTarget(plan);
   const image = workloadImage(opts);
   const webServiceName = k8sWorkloadName(plan.app.name, "web");
+  // Until the first image exists a run could only wait for it, and hold back every later one. The
+  // first deploy starts the schedule.
+  const waits = isPlaceholderImageDigest(image);
   const out: K8sObject[] = [];
 
   for (const cron of plan.processes.cron) {
@@ -585,7 +593,7 @@ export function renderCronJobs(plan: DeployPlan, opts: WorkloadRenderOptions): K
           command: [
             "/bin/sh",
             "-c",
-            `printf 'Authorization: Bearer %s' "$CRON_SECRET" | curl -fsS --max-time 300 -o /dev/null -H @- ${shellQuote(`http://${webServiceName}${cron.route?.startsWith("/") ? cron.route : `/${cron.route}`}`)}`,
+            `printf 'Authorization: Bearer %s' "$CRON_SECRET" | curl -fsS --max-time 300 -o /dev/null -H @- -H ${shellQuote(`Host: ${ownHost(plan)}`)} ${shellQuote(`http://${webServiceName}${cron.route?.startsWith("/") ? cron.route : `/${cron.route}`}`)}`,
           ],
           env: [
             {
@@ -617,6 +625,7 @@ export function renderCronJobs(plan: DeployPlan, opts: WorkloadRenderOptions): K
       spec: {
         schedule: cron.schedule,
         timeZone: "Etc/UTC",
+        ...(waits ? { suspend: true } : {}),
         concurrencyPolicy: "Forbid",
         startingDeadlineSeconds: 300,
         successfulJobsHistoryLimit: 3,

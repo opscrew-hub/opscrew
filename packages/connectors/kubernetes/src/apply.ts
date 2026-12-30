@@ -437,12 +437,61 @@ export async function applyK8s(
 }
 
 /**
+ * Whether OpsCrew created `cronJob` suspended, to wait for the app's first image: a job started
+ * before it never gets its image, and holds back every later run. One the user suspended is theirs.
+ */
+function waitsForImage(cronJob: K8sResource | undefined): boolean {
+  const spec = (cronJob?.spec ?? {}) as Record<string, unknown>;
+  return (
+    spec.suspend === true &&
+    (cronJob?.metadata.managedFields ?? []).some(({ manager, fieldsV1 }) => {
+      const owned = (fieldsV1 as Record<string, unknown> | undefined)?.["f:spec"];
+      return (
+        manager === OPSCREW_FIELD_MANAGER &&
+        (owned as Record<string, unknown> | undefined)?.["f:suspend"] !== undefined
+      );
+    })
+  );
+}
+
+/**
+ * Starts the schedule of the app's cron jobs that waited for its first image and that no image
+ * update started: those that call the app instead of running its image.
+ */
+export async function startWaitingCronJobs(
+  client: K8sClient,
+  input: { readonly namespace: string; readonly app: string; readonly environment: string },
+): Promise<string[]> {
+  const labelSelector = `${OPSCREW_APP_LABEL}=${input.app},${OPSCREW_ENV_LABEL}=${input.environment}`;
+  const cronJobs = await client.listResources(input.namespace, "batch/v1", "CronJob", {
+    labelSelector,
+  });
+  const started: string[] = [];
+  for (const cronJob of cronJobs.filter(waitsForImage)) {
+    const { name } = cronJob.metadata;
+    await client.applyManifest(
+      input.namespace,
+      {
+        apiVersion: "batch/v1",
+        kind: "CronJob",
+        metadata: { name, namespace: input.namespace },
+        spec: { suspend: false },
+      },
+      { fieldManager: OPSCREW_CI_FIELD_MANAGER, force: true },
+    );
+    started.push(name);
+  }
+  return started;
+}
+
+/**
  * CI-only image digest update: re-checks namespace RBAC and GitOps absence, then sends a minimal
  * SSA patch with `fieldManager=opscrew-ci&force=true` updating ONLY `containers[].image`.
  *
  * Cleanly takes ownership of `containers[].image` from `opscrew` with no 409 while leaving all
  * `opscrew`-owned fields (probes, `resources`, `securityContext`, `envFrom`,
- * `opscrew.dev/secret-hash`) untouched (ADR 0046, `FR-11110`).
+ * `opscrew.dev/secret-hash`) untouched (ADR 0046, `FR-11110`). A CronJob that waited for the app's
+ * first image also starts its schedule.
  */
 export async function applyCiImageUpdate(
   client: K8sClient,
@@ -460,7 +509,13 @@ export async function applyCiImageUpdate(
     input.containers,
   );
 
-  await client.applyManifest(input.namespace, patch as unknown as K8sResource, {
+  const waiting =
+    input.target.kind === "CronJob" &&
+    waitsForImage(await client.getResource(input.namespace, input.target));
+  const manifest = (
+    waiting ? { ...patch, spec: { ...patch.spec, suspend: false } } : patch
+  ) as unknown as K8sResource;
+  await client.applyManifest(input.namespace, manifest, {
     fieldManager: OPSCREW_CI_FIELD_MANAGER,
     force: true,
   });

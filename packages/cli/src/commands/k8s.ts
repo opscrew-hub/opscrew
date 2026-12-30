@@ -17,6 +17,7 @@ import {
   OPSCREW_CI_FIELD_MANAGER,
   readWorkloadContainers,
   runReleaseJob,
+  startWaitingCronJobs,
 } from "@opscrew/connector-kubernetes";
 import { OpsCrewError, systemClock, writeFileAtomic } from "@opscrew/core";
 import {
@@ -221,6 +222,7 @@ function registerCheck(k8s: Command, ctx: CliContext): void {
  *    any Deployment or CronJob (skipped in `rollback` mode).
  * 4. Updates ONLY `containers[].image` via SSA (`fieldManager=opscrew-ci&force=true`), never
  *    pruning resources and never overwriting `fieldManager=opscrew`-owned fields.
+ * 5. On the first deploy, starts the cron jobs OpsCrew created suspended until an image exists.
  */
 export function register(program: Command, ctx: CliContext): void {
   const k8s = program
@@ -337,6 +339,14 @@ export function register(program: Command, ctx: CliContext): void {
           ),
         );
       }
+
+      // 5. After the app's first image, start the cron jobs that call the app.
+      const started = await startWaitingCronJobs(client, {
+        namespace: flags.namespace,
+        app: flags.app,
+        environment: flags.env,
+      });
+      for (const name of started) ctx.stdout(`Started the schedule of CronJob/${name}.\n`);
 
       // Machine-readable line parsed by GitHub Actions / GitLab CI for rollback metadata.
       ctx.stdout(ctx.redactor.redact(`previous_image=${previousImage}\n`));

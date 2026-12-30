@@ -604,6 +604,14 @@ export class FakeK8sCluster {
       }
     }
 
+    // Who suspended a CronJob last: OpsCrew until the first image, or the pipeline that started it.
+    const suspend = (patch.spec as Record<string, unknown> | undefined)?.suspend;
+    if (base.kind === "CronJob" && suspend !== undefined) {
+      base.metadata.managedFields = [
+        { manager, operation: "Apply", fieldsV1: { "f:spec": { "f:suspend": {} } } },
+      ];
+    }
+
     if (base.kind === "Ingress" && this.ingressAddress !== undefined) {
       base.status = { loadBalancer: { ingress: [this.ingressAddress] } };
     }

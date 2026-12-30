@@ -506,7 +506,7 @@ describe("Kubernetes manifest renderer (T11107)", () => {
     expect(pingContainer[0]?.command).toEqual([
       "/bin/sh",
       "-c",
-      `printf 'Authorization: Bearer %s' "$CRON_SECRET" | curl -fsS --max-time 300 -o /dev/null -H @- 'http://shop-web/internal/tick'`,
+      `printf 'Authorization: Bearer %s' "$CRON_SECRET" | curl -fsS --max-time 300 -o /dev/null -H @- -H 'Host: shop.example.com' 'http://shop-web/internal/tick'`,
     ]);
     expect(pingContainer[0]?.env).toEqual([
       {
@@ -629,6 +629,13 @@ describe("Kubernetes manifest renderer (T11107)", () => {
       .filter((obj) => ["Deployment", "CronJob", "Job"].includes(obj.kind))
       .map((obj) => containersOf(obj)[0]?.image);
     expect(appObjects).toEqual([image, image, image, image]);
+    // A job started now would wait for the image and hold back every later run.
+    const suspended = (manifests: typeof bundle.manifests) =>
+      (requireManifest(manifests, "CronJob", "shop-cron-cleanup").spec as { suspend?: boolean })
+        .suspend;
+    expect(suspended(bundle.manifests)).toBe(true);
+    const released = renderKubernetesManifests(plan, testContext(), { image: IMAGE });
+    expect(suspended(released.manifests)).toBeUndefined();
     expect(() =>
       renderKubernetesManifests(plan, testContext(), {
         image: "ghcr.io/acme/shop:latest",

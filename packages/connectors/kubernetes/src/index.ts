@@ -8,6 +8,7 @@ export {
   type ApplyK8sOptions,
   type ApplyK8sResult,
   applyCiImageUpdate,
+  startWaitingCronJobs,
   applyK8s,
   type CiImageUpdateInput,
   type CiImageUpdateResult,
