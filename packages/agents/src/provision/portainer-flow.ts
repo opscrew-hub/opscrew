@@ -58,6 +58,7 @@ import {
   renderStorage,
   renderSwarmAddonStack,
   renderSwarmScalerStack,
+  type SwarmAddonRecord,
   siteHosts,
   snapshotParts,
   swarmAddonRecordIn,
@@ -2670,6 +2671,22 @@ export async function swarmAddonInstall(
   };
 }
 
+/** What the add-on's stack says about itself, when it is there and OpsCrew's. */
+export async function portainerSwarmAddonRecord(
+  client: PortainerClient,
+  facts: Pick<SwarmAddonFacts, "stacks">,
+  addon: PortainerSwarmAddonName,
+): Promise<SwarmAddonRecord | undefined> {
+  const { existingCompose } = await staticStackCompose(
+    client,
+    facts.stacks,
+    swarmAddonStackName(addon),
+  );
+  return existingCompose?.includes(SWARM_ADDON_MANAGED_MARKER) === true
+    ? swarmAddonRecordIn(existingCompose)
+    : undefined;
+}
+
 /**
  * Whether the add-on's stack is there, OpsCrew's, and this project's to remove once it is off: a
  * service of its app uses it, or the project owns it.
@@ -2680,15 +2697,8 @@ export async function isItsPortainerSwarmAddon(
   facts: SwarmAddonFacts,
   addon: PortainerSwarmAddonName,
 ): Promise<boolean> {
-  const { existingCompose } = await staticStackCompose(
-    client,
-    facts.stacks,
-    swarmAddonStackName(addon),
-  );
-  return (
-    existingCompose?.includes(SWARM_ADDON_MANAGED_MARKER) === true &&
-    isItsSwarmAddon(swarmAddonRecordIn(existingCompose), swarmAddonApps(plan, facts, addon))
-  );
+  const record = await portainerSwarmAddonRecord(client, facts, addon);
+  return record !== undefined && isItsSwarmAddon(record, swarmAddonApps(plan, facts, addon));
 }
 
 /** The plan that removes the add-on's stack, or keeps it while another app uses it. */

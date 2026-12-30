@@ -9,6 +9,7 @@ import { requireServerTarget } from "../addons/settings";
 import { runAdvise } from "../advise/run";
 import { targetRefusal } from "../app-control/plan";
 import { controlApp } from "../app-control/run";
+import { plansOnly } from "../destroy/__fixtures__/plan-only";
 import { runDestroy } from "../destroy/run";
 import type { DestroyOptions, DestroyPreview } from "../destroy/types";
 import { runDrift } from "../drift/run";
@@ -397,6 +398,77 @@ describe("provision onto the user's own Swarm, from the repository to the stack 
     expect(asked()).toEqual([shown[2]]);
     expect(s.manager.autoscale.hasTimer).toBe(false);
     expect(last.destroyed.map(({ name }) => name)).toContain("opscrew-swarm-autoscale@shop");
+  });
+
+  it("finishes a destroy that was cut off after the stack went, while a timer stays", async () => {
+    let refuse = "timers";
+    const s = await live(({ title }) => !title.includes(refuse));
+    s.manager.schedule = true;
+    s.manager.services.clear();
+    const { remaining } = await runDestroy(s.deps, { services: s.services });
+    expect(s.manager.schedule).toBe(true);
+    expect(remaining.join("\n")).toContain(
+      "On your server, the timers of the scheduled snapshots and restore drills (opscrew-swarm-snapshot-shop.timer",
+    );
+    expect((await s.plan()).deployment.destroyedAt).toBeDefined();
+    expect(await readOwnSwarmPin(s.deps.paths)).toBeUndefined();
+
+    // Nothing else is left to finish now, so a refusal changes nothing, and an approval ends it.
+    await expect(runDestroy(s.deps, { services: s.services })).rejects.toThrow(
+      "Nothing was changed",
+    );
+    expect(s.manager.schedule).toBe(true);
+    refuse = "nothing";
+    await runDestroy(s.deps, { services: s.services });
+    expect(s.manager.schedule).toBe(false);
+  });
+
+  it("destroy --plan-only changes and records nothing, whatever is left there", async () => {
+    // Each question is answered yes: the run stops by itself.
+    const s = await live();
+    s.manager.schedule = true;
+    const changes = () =>
+      s.manager.calls.filter(({ command }) =>
+        /swarm-(addon-)?remove|systemctl disable|rm -f '?\/srv/.test(command),
+      ).length;
+    const planned = async (options: DestroyOptions = {}) => {
+      const before = changes();
+      const said = s.deps.reporter.text().length;
+      await plansOnly(s.root, () =>
+        runDestroy(s.deps, {
+          services: s.services,
+          confirm: async () => true,
+          ...options,
+          planOnly: true,
+        }),
+      );
+      expect(changes()).toBe(before);
+      return s.deps.reporter.text().slice(said);
+    };
+    await planned();
+    await planned({ deleteData: true });
+    // The server's key is known only by what the user passes now: checked, and not pinned.
+    const file = join(s.root, ".opscrew", "server.json");
+    const pinned = await readFile(file, "utf8");
+    const { own, ...others } = JSON.parse(pinned);
+    const { hostKey: _hostKey, ...unpinned } = own;
+    await writeFile(file, JSON.stringify({ ...others, own: unpinned }));
+    expect(await planned({ hostKey: ED25519_FINGERPRINT })).not.toContain("Pinned");
+    await writeFile(file, pinned);
+
+    // Cut off after the stack went: the timers are left, then nothing is.
+    s.manager.services.clear();
+    expect(await planned()).not.toContain("Nothing is left to delete");
+    s.manager.schedule = false;
+    expect(await planned()).toContain(
+      "Nothing is left to delete. Without --plan-only, `opscrew destroy` only clears",
+    );
+    expect((await s.plan()).deployment.destroyedAt).toBeUndefined();
+    expect(await readOwnSwarmPin(s.deps.paths)).toBeDefined();
+
+    // Finished, and run once more.
+    await runDestroy(s.deps, { services: s.services });
+    expect(await planned()).toContain("Nothing is left to delete");
   });
 
   it("destroy stops before anything changes when it can't read what else it set up", async () => {

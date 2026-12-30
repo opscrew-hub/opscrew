@@ -8,6 +8,7 @@ import {
   poolConfirmName,
   providerBucket,
   runDestroy,
+  StoppedAfterPlanning,
   savedHostPlanPurpose,
   savedLocalPlanPurpose,
 } from "@opscrew/agents";
@@ -527,7 +528,8 @@ export async function runDestroyCommand(
         },
       });
     } catch (error) {
-      if (planOnlyStopped) {
+      if (planOnlyStopped || error instanceof StoppedAfterPlanning) {
+        ctx.report?.markPlanOnly();
         ctx.stdout("\nStopped after planning (--plan-only). Nothing was changed.\n");
         return undefined;
       }

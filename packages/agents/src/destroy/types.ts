@@ -159,7 +159,10 @@ export interface DestroyOptions {
   serverOff?: "silent" | "deleted";
   /** The command of a move that goes on after a refusal: it has no flags of `opscrew destroy`. */
   again?: string;
-  /** `--plan-only`: the plan of the servers on demand is shown too, before {@link confirm}. */
+  /**
+   * `--plan-only`: every plan a run asks for is shown, before {@link confirm}, and the run ends with
+   * `StoppedAfterPlanning`: it writes no record, and no file outside `.opscrew/plans`.
+   */
   planOnly?: boolean;
 }
 

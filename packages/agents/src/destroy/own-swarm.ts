@@ -1,4 +1,3 @@
-import { join } from "node:path";
 import {
   applySwarmAddonPlan,
   applySwarmAutoscalePlan,
@@ -27,6 +26,7 @@ import { DEPLOY_SECRETS, deploySecretName } from "@opscrew/iac-templates";
 import { type DeployPlan, snapshotScheduleOf } from "@opscrew/plan-schema";
 import {
   isItsSwarmAddon,
+  swarmAddonOfOthersText,
   swarmAddonRemovalNotes,
   swarmAddonSharing,
   swarmSecretsLeftText,
@@ -34,10 +34,12 @@ import {
 import type { PhaseDeps } from "../context";
 import { readOwnSwarmPin, removeOwnSwarmPin, resolveOwnSwarmNode } from "../own/swarm";
 import { providerBucket } from "../provision";
-import { existingStateEngine, hasDeployment, hasState, refusalReason } from "../shared";
+import { existingStateEngine, hasDeployment, refusalReason } from "../shared";
 import { connectOwnServer } from "../shared/own-server";
 import { halfRestoredParts } from "../snapshot/swarm";
-import { recordTeardown } from "./common";
+import { recordTeardown, teardownScope } from "./common";
+import { confirmDeletion } from "./deletion";
+import { StoppedAfterPlanning } from "./plan-only";
 import {
   type BucketDeleted,
   type BucketDeletion,
@@ -48,6 +50,8 @@ import {
   discardBucketDeletion,
   planBucketDeletion,
 } from "./storage";
+import { planCloudflarePartRemoval } from "./swarm-cloudflare";
+import { ASKS_FOR_EACH_PLAN } from "./texts";
 import type { DestroyOptions, DestroyResult } from "./types";
 
 const SWARM_SERVER_STAYS =
@@ -98,64 +102,6 @@ const onOwnServer = (type: string, name: string): ResourceChange => ({
 });
 
 /**
- * Destroys any existing Cloudflare Access IaC root of an Own Swarm app (FR-11313, L3) — even if
- * `security.cloudflareAccess` was subsequently removed from `plan.yaml`.
- */
-async function destroyOwnSwarmCloudflareAccess(
-  deps: PhaseDeps,
-  plan: DeployPlan,
-  options: DestroyOptions,
-): Promise<{ destroyed: ResourceChange[]; approvals: ApprovalRecord[] }> {
-  const infraDir = join(deps.paths.root, plan.infra.dir);
-  const statePresent =
-    (await hasState(deps.paths)) ||
-    (options.services?.engine !== undefined && (await exists(infraDir)));
-  if (!statePresent) return { destroyed: [], approvals: [] };
-  if (plan.dns.provider !== "cloudflare" && !(await exists(infraDir))) {
-    return { destroyed: [], approvals: [] };
-  }
-
-  const { engine, env } = await existingStateEngine(deps, plan, {
-    command: "opscrew destroy",
-    ...(options.engine === undefined ? {} : { engine: options.engine }),
-    ...(options.services === undefined ? {} : { services: options.services }),
-  });
-  await engine.init(infraDir, { env });
-  const planFile = join(deps.paths.stateDir, "plans", "own-swarm-cf-access-destroy.tfplan");
-  const summary = await engine.plan(infraDir, planFile, { destroy: true, env });
-  if (summary.changes.length === 0) return { destroyed: [], approvals: [] };
-  const decision = await deps.approvals.request({
-    kind: "iac-apply",
-    planHash: summary.planHash,
-    title: `Destroy Cloudflare Access for "${plan.app.name}" on your own Docker Swarm`,
-    details: summary.changes.map((c) => `${c.action}: ${c.address}`).join("\n"),
-    allowDestroy: true,
-    confirmPhrase: plan.app.name,
-  });
-  if (options.planOnly === true) return { destroyed: [], approvals: [] };
-  if (!decision.approved) {
-    throw new OpsCrewError(
-      "DESTROY_NOT_APPROVED",
-      `Destroying Cloudflare Access for "${plan.app.name}" was not approved with typed confirmation "${plan.app.name}". Nothing in Cloudflare was changed.`,
-    );
-  }
-  await engine.apply(
-    infraDir,
-    planFile,
-    { approvedPlanHash: summary.planHash, allowDestroy: true },
-    { env },
-  );
-  await deps.audit.append({
-    kind: "iac",
-    actor: "opscrew",
-    action: `destroy Cloudflare Access for Own Swarm "${plan.app.name}" (${summary.planHash.slice(0, 12)})`,
-    target: "cloudflare",
-    decision: "allow",
-  });
-  return { destroyed: summary.changes, approvals: [decision] };
-}
-
-/**
  * Removes an app's Docker Swarm stack from the user's own Swarm manager over SSH (ADR 0045, T7507):
  * - Read-only `inspectSwarmHost` (audited).
  * - Validates active manager, cluster ID, AND data-node ID against `.opscrew/own-swarm.json` via
@@ -163,7 +109,8 @@ async function destroyOwnSwarmCloudflareAccess(
  *   cluster/node can NEVER silently delete `.opscrew/own-swarm.json` (L1).
  * - Requires destroy-grade SHA-256 hash approval (`allowDestroy: true` + typed stack name `opscrew-<app>`).
  * - The scheduled snapshots' timers, the autoscaler and unused add-ons each have an approval of their
- *   own, all asked before anything changes; one refused stays. `--plan-only` shows them all and stops.
+ *   own, and so has Cloudflare Access, all asked before anything changes; a refused one of the first
+ *   three stays, and the run goes on. `--plan-only` shows them all and stops, changing nothing.
  * - Forgets what a snapshot or a restore left (its hold, the counts of what it stopped), so an app
  *   deployed there again isn't blocked by it, and names the data one left half restored.
  * - Records the teardown in `opscrew/plan.yaml`, and names what stays on GitHub.
@@ -179,6 +126,7 @@ export async function destroyOwnSwarm(
   const session = await connectOwnServer(deps, {
     hostKey: options.hostKey,
     services: options.services?.own,
+    planOnly: options.planOnly,
   });
 
   deps.reporter.step("Inspecting Docker Swarm state (read-only)");
@@ -307,6 +255,8 @@ export async function destroyOwnSwarm(
           secrets: {} as Record<string, string[]>,
         };
   const initialAddonUsers = initialAddonState.users;
+  /** What stays on the manager: a removal that wasn't approved, or another project's add-on. */
+  const left: string[] = [];
 
   const unusedAddonRemovals = (): BesideRemoval[] =>
     existingAddonStacks.flatMap((addon) => {
@@ -315,7 +265,15 @@ export async function destroyOwnSwarm(
       // nor one that this app didn't use and its project doesn't own: its app may not be deployed yet.
       const live = initialAddonState.managedStacks[swarmAddonStackName(addon)];
       if (live?.addon !== addon) return [];
-      if (!isItsSwarmAddon(live, { own: stackName, users })) return [];
+      if (!isItsSwarmAddon(live, { own: stackName, users })) {
+        const stack = swarmAddonStackName(addon);
+        if (users.length === 0) {
+          left.push(
+            swarmAddonOfOthersText(stack, live, `run \`docker stack rm ${stack}\` on the manager`),
+          );
+        }
+        return [];
+      }
       const addonPlan = planSwarmAddonRemove(facts, {
         addon,
         ownerStack: stackName,
@@ -369,8 +327,6 @@ export async function destroyOwnSwarm(
     ...(await autoscaleRemoval()),
     ...unusedAddonRemovals(),
   ];
-  /** What stays on the manager because its removal wasn't approved. */
-  const left: string[] = [];
   /** Asks for each removal beside the app's stack; the approved ones, with their approvals. */
   const approveBeside = async () => {
     const approved: { removal: BesideRemoval; approval: ApprovalRecord }[] = [];
@@ -407,12 +363,7 @@ export async function destroyOwnSwarm(
   let bucket: BucketDeletion | undefined;
   let bucketDeleted: BucketDeleted | undefined;
   const scope = {
-    deps,
-    provider: "own" as const,
-    app: plan.app.name,
-    command: "opscrew destroy",
-    what: "teardown",
-    phase: "provision" as const,
+    ...teardownScope(deps, plan, "own", options.planOnly),
     ...(options.services?.objectStorage === undefined
       ? {}
       : { objectStorage: options.services.objectStorage }),
@@ -446,64 +397,96 @@ export async function destroyOwnSwarm(
       summary: "app removed from your Docker Swarm",
       forgetAddress: false,
     });
+  // Also when `security.cloudflareAccess` has left the plan since: the state says what is there.
+  const access = await planCloudflarePartRemoval(deps, plan, options, {
+    what: "Cloudflare Access",
+    title: `Destroy Cloudflare Access for "${plan.app.name}" on your own Docker Swarm`,
+  }).catch(async (error: unknown) => {
+    if (bucket !== undefined) await discardBucketDeletion(bucket);
+    throw error;
+  });
+  /** What was only planned is never left behind for a later apply. */
+  const discardPlans = async () => {
+    if (bucket !== undefined) await discardBucketDeletion(bucket);
+    await access?.discard();
+  };
   /** `--plan-only`: shows every plan with the hash and the name that approve it, then stops. */
-  const showPlans = async (app: ApprovalRequest | undefined): Promise<never> => {
+  const showPlans = async (app?: ApprovalRequest): Promise<never> => {
+    const onServer = [...(app === undefined ? [] : [app]), ...beside.map((one) => one.request)];
     try {
-      const requests = [...(app === undefined ? [] : [app]), ...beside.map((one) => one.request)];
-      for (const request of requests) await deps.approvals.request(request);
-      await destroyOwnSwarmCloudflareAccess(deps, plan, options);
-      await options.confirm?.({
-        name: stackName,
-        confirmPrompt:
-          "`opscrew destroy` in a terminal asks for each plan above with the name that it shows.",
-        provider: "own",
-        deleteProtection: false,
-        resources: bucket?.summary.changes ?? [],
-        snapshot: false,
-        hostSteps: requests.map(({ title }) => title),
-      });
+      for (const request of [...onServer, ...(access === undefined ? [] : [access.request])]) {
+        await deps.approvals.request(request);
+      }
+      for (const item of left) deps.reporter.info(`Stays: ${item}`);
+      await confirmDeletion(
+        scope,
+        {
+          name: stackName,
+          confirmPrompt: ASKS_FOR_EACH_PLAN,
+          provider: "own",
+          deleteProtection: false,
+          resources: [...(access?.changes ?? []), ...(bucket?.summary.changes ?? [])],
+          snapshot: false,
+          hostSteps: onServer.map(({ title }) => title),
+        },
+        options.confirm,
+      );
+      throw new StoppedAfterPlanning();
     } finally {
-      if (bucket !== undefined) await discardBucketDeletion(bucket);
+      await discardPlans();
     }
+  };
+  /** The approval to remove Cloudflare Access, asked with the others before anything changes. */
+  const approveAccess = async (): Promise<ApprovalRecord[]> => {
+    if (access === undefined) return [];
+    const approval = await deps.approvals.request(access.request);
+    if (approval.approved) return [approval];
     throw new OpsCrewError(
       "DESTROY_NOT_APPROVED",
-      "Stopped after showing the plans (--plan-only). Nothing was changed.",
+      `Destroying Cloudflare Access for "${plan.app.name}" was not approved with typed confirmation "${plan.app.name}". Nothing was changed.`,
+      { hint: `Run \`opscrew destroy\` again and confirm by typing ${plan.app.name}.` },
     );
   };
   if (existing === undefined) {
-    if (options.planOnly === true) return showPlans(undefined);
+    if (options.planOnly === true) return showPlans();
     // S3: even when the Swarm stack is already gone, clean up any remaining snapshot/drill timers
     // and any unused Swarm add-on stacks that belonged only to this app.
-    const approvedBeside = await approveBeside();
-    if (beside.length > 0 && approvedBeside.length === 0) {
-      if (bucket !== undefined) await discardBucketDeletion(bucket);
-      throw new OpsCrewError(
-        "DESTROY_NOT_APPROVED",
-        `Swarm stack "${stackName}" is already absent, and removing what is left of it was not approved. Nothing was changed.`,
-        { hint: "Run `opscrew destroy` again and type the name that each plan shows." },
-      );
-    }
-    for (const { removal } of approvedBeside) await removeBeside(removal);
-    await forgetSwarmSnapshotRun(session.remote, plan.app.name);
+    // A run that was cut off after the stack went still has the rest to finish, whatever stays.
+    const unfinished =
+      access !== undefined || bucket !== undefined || pin !== undefined || hasDeployment(plan);
+    let approvedBeside: Awaited<ReturnType<typeof approveBeside>>;
+    let accessApprovals: ApprovalRecord[];
     try {
+      approvedBeside = await approveBeside();
+      if (beside.length > 0 && approvedBeside.length === 0 && !unfinished) {
+        throw new OpsCrewError(
+          "DESTROY_NOT_APPROVED",
+          `Swarm stack "${stackName}" is already absent, and removing what is left of it was not approved. Nothing was changed.`,
+          { hint: "Run `opscrew destroy` again and type the name that each plan shows." },
+        );
+      }
+      accessApprovals = await approveAccess();
+      for (const { removal } of approvedBeside) await removeBeside(removal);
+      await forgetSwarmSnapshotRun(session.remote, plan.app.name);
       if (bucket !== undefined) {
         bucketDeleted = await deleteBucket(bucket, {
           ...(options.services?.sleep === undefined ? {} : { sleep: options.services.sleep }),
         });
       }
+      await access?.apply();
     } finally {
-      if (bucket !== undefined) await discardBucketDeletion(bucket);
+      await discardPlans();
     }
-    const cf = await destroyOwnSwarmCloudflareAccess(deps, plan, options);
     const approvals = [
       ...approvedBeside.map(({ approval }) => approval),
-      ...cf.approvals,
+      ...accessApprovals,
       ...(bucketDeleted === undefined ? [] : [bucketDeleted.approval]),
     ];
     if (hasDeployment(plan)) await record(approvals);
     await removeOwnSwarmPin(deps.paths);
     deps.reporter.info(`Swarm stack "${stackName}" is already absent on the manager.`);
     const remaining = [...remainingWithBucket(bucketDeleted !== undefined), ...githubStays];
+    deps.reporter.info(["What remains:", ...remaining.map((item) => `  - ${item}`)].join("\n"));
     if (bucketDeleted?.stillListed !== undefined) throw bucketDeleted.stillListed.error;
     return {
       destroyed: [
@@ -520,7 +503,7 @@ export async function destroyOwnSwarm(
           : []),
         ...approvedBeside.flatMap(({ removal }) => removal.removes),
         ...(bucketDeleted !== undefined && bucket !== undefined ? bucket.summary.changes : []),
-        ...cf.destroyed,
+        ...(access?.changes ?? []),
       ],
       secretsRemoved: [],
       remaining,
@@ -532,7 +515,7 @@ export async function destroyOwnSwarm(
     ownedByOpsCrew: pin !== undefined,
   });
   if (removePlan.findings.length > 0) {
-    if (bucket !== undefined) await discardBucketDeletion(bucket);
+    await discardPlans();
     throw new OpsCrewError(
       "PHASE_PRECONDITION",
       `OpsCrew cannot remove Swarm stack "${stackName}": ${removePlan.findings.map((f) => f.message).join(" ")}`,
@@ -558,7 +541,7 @@ export async function destroyOwnSwarm(
   if (options.planOnly === true) return showPlans(request);
   const decision = await deps.approvals.request(request);
   if (!decision.approved) {
-    if (bucket !== undefined) await discardBucketDeletion(bucket);
+    await discardPlans();
     throw new OpsCrewError(
       "DESTROY_NOT_APPROVED",
       `Removing Swarm stack "${stackName}" was not approved with typed confirmation "${stackName}". Nothing was changed.`,
@@ -566,8 +549,11 @@ export async function destroyOwnSwarm(
     );
   }
 
-  const approvedBeside = await approveBeside();
+  let approvedBeside: Awaited<ReturnType<typeof approveBeside>>;
+  let accessApprovals: ApprovalRecord[];
   try {
+    approvedBeside = await approveBeside();
+    accessApprovals = await approveAccess();
     if (bucket?.bucket.provider === "r2") {
       bucketDeleted = await deleteBucket(bucket);
     }
@@ -592,15 +578,15 @@ export async function destroyOwnSwarm(
         ...(options.services?.sleep === undefined ? {} : { sleep: options.services.sleep }),
       });
     }
+    await access?.apply();
   } finally {
-    if (bucket !== undefined) await discardBucketDeletion(bucket);
+    await discardPlans();
   }
 
-  const cf = await destroyOwnSwarmCloudflareAccess(deps, plan, options);
   await record([
     decision,
     ...approvedBeside.map(({ approval }) => approval),
-    ...cf.approvals,
+    ...accessApprovals,
     ...(bucketDeleted === undefined ? [] : [bucketDeleted.approval]),
   ]);
   await removeOwnSwarmPin(deps.paths);
@@ -637,7 +623,7 @@ export async function destroyOwnSwarm(
       : []),
     ...(bucketDeleted !== undefined && bucket !== undefined ? bucket.summary.changes : []),
     ...approvedBeside.flatMap(({ removal }) => removal.removes),
-    ...cf.destroyed,
+    ...(access?.changes ?? []),
   ];
 
   return {

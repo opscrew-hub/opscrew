@@ -25,13 +25,11 @@ import {
   planSwarmPreviewsInstall,
   planSwarmPreviewsRemove,
   SWARM_PREVIEW_HELPER_PATH,
-  type SwarmPreviewsHostFacts,
-  type SwarmPreviewsHostPlan,
   swarmPreviewCommand,
   swarmPreviewsPlanHash,
   swarmStackName,
 } from "@opscrew/connector-ssh-host";
-import type { ResourceChange } from "@opscrew/contracts";
+import type { ApprovalRecord, ApprovalRequest, ResourceChange } from "@opscrew/contracts";
 import {
   exists,
   listText,
@@ -45,9 +43,6 @@ import {
 import {
   IMAGES,
   isOwnSwarmPlan,
-  renderInfra,
-  renderSwarmPreviewRecipe,
-  renderSwarmPreviewWorkflow,
   swarmAppVariable,
   swarmPreviewAppEnv,
   swarmPreviewEdgeStackName,
@@ -60,7 +55,11 @@ import {
   readOptionalArtifact,
 } from "@opscrew/plan-schema";
 import type { PhaseDeps } from "../context";
-import { recordTeardown } from "../destroy/common";
+import { recordTeardown, teardownScope } from "../destroy/common";
+import { confirmDeletion } from "../destroy/deletion";
+import { StoppedAfterPlanning } from "../destroy/plan-only";
+import { planCloudflarePartRemoval } from "../destroy/swarm-cloudflare";
+import { ASKS_FOR_EACH_PLAN } from "../destroy/texts";
 import type { DestroyOptions, DestroyResult } from "../destroy/types";
 import { commandFlags } from "../environments/choice";
 import { environmentPaths } from "../environments/paths";
@@ -70,6 +69,7 @@ import {
   requireOwnSwarmDeploys,
   resolveOwnSwarmNode,
 } from "../own/swarm";
+import { applySwarmRoot, initSwarmRoot } from "../own/swarm-cloudflare";
 import { setupCloudflare, setupGitHub } from "../provision/credentials";
 import { clearDestroyedAt } from "../provision/plan-apply";
 import { setDeploySecrets } from "../provision/secrets";
@@ -82,14 +82,12 @@ import {
   provisionEngine,
   publishDeployment,
 } from "../provision/steps";
-import type { ProvisionOptions, ProvisionResult } from "../provision/types";
+import type { ProvisionOptions, ProvisionResult, ProvisionServices } from "../provision/types";
 import {
   approvalEntry,
   approveAndWriteRenderedFiles,
   diffRenderedFiles,
-  existingStateEngine,
   hasDeployment,
-  hasState,
   type PlanApproval,
   type ServerAddress,
   serverAddress,
@@ -106,6 +104,12 @@ import {
   requireIgnoredValues,
   requirePreviewValues,
 } from "./setup";
+import {
+  ownSwarmPreviewDifferences,
+  ownSwarmPreviewInfra,
+  renderOwnSwarmPreviews,
+  setsPreviewRecord,
+} from "./swarm-setup";
 
 /**
  * The previews of `plan`, once they run on the user's own Swarm, reached over SSH (FR-11314). In
@@ -178,34 +182,30 @@ export function requireNoProdStackOnPreviewSwarm(
   }
 }
 
-function swarmPreviewsPlanFile(deps: Pick<PhaseDeps, "paths">, hash: string): string {
-  return join(deps.paths.stateDir, "plans", `swarm-previews-${hash}.json`);
+/**
+ * {@link requireNoProdStackOnPreviewSwarm} for the previews of `plan` beside `otherStacks`, by the
+ * names of the project's production app and of the environment whose Swarm they share.
+ */
+export async function requirePreviewsOwnSwarm(
+  deps: Pick<PhaseDeps, "paths">,
+  plan: DeployPlan,
+  otherStacks: readonly string[],
+  rerun: string,
+): Promise<void> {
+  const appOf = async (environment: string | undefined) =>
+    environment === undefined
+      ? undefined
+      : (await readOptionalArtifact("plan", environmentPaths(deps.paths, environment).files.plan))
+          ?.app.name;
+  requireNoProdStackOnPreviewSwarm(plan, otherStacks, {
+    prodApp: await appOf("prod"),
+    sharedApp: await appOf(plan.environment?.previews?.server?.environment),
+    rerun,
+  });
 }
 
-/**
- * True when the Own Swarm manager already has the exact helper, manifest, GC units, preview edge
- * stack + overlay network, forced-command key line, and `values.env` digest installed (L1, L2).
- */
-function swarmPreviewsHostInPlace(
-  facts: SwarmPreviewsHostFacts,
-  plan: Extract<SwarmPreviewsHostPlan, { action: "install" }>,
-  expectedValuesSha256: string,
-): boolean {
-  return (
-    facts.hasHelper &&
-    facts.helperSha256 === plan.helperSha256 &&
-    facts.hasManifest &&
-    facts.manifestSha256 === plan.manifestSha256 &&
-    facts.hasGcTimer &&
-    facts.gcServiceSha256 === plan.gcServiceSha256 &&
-    facts.gcTimerSha256 === plan.gcTimerSha256 &&
-    facts.hasEdgeStack &&
-    facts.hasEdgeNetwork &&
-    facts.edgeStackSha256 === plan.edgeStackSha256 &&
-    facts.edgeCaddyfileSha256 === plan.edgeCaddyfileSha256 &&
-    facts.hasKeyLine &&
-    facts.valuesSha256 === expectedValuesSha256
-  );
+function swarmPreviewsPlanFile(deps: Pick<PhaseDeps, "paths">, hash: string): string {
+  return join(deps.paths.stateDir, "plans", `swarm-previews-${hash}.json`);
 }
 
 /**
@@ -213,10 +213,10 @@ function swarmPreviewsHostInPlace(
  * prefers recorded `ServerAddress` via {@link serverAddress}, falling back to `ownHost` only when
  * it is already an IPv4 literal (never passing a raw hostname as `TF_VAR_server_ipv4`).
  */
-async function resolveOwnSwarmPreviewAddress(
+export async function resolveOwnSwarmPreviewAddress(
   deps: PhaseDeps,
   plan: DeployPlan,
-  options: ProvisionOptions,
+  options: { services?: Pick<ProvisionServices, "engine"> },
   ownHost: string | undefined,
   rerun: string,
 ): Promise<ServerAddress> {
@@ -251,9 +251,7 @@ async function applyOwnSwarmPreviewCloudflare(
 ): Promise<{ planHash?: string; applied: boolean; changed: boolean; files: string[] }> {
   const none = { applied: false, changed: false, files: [] };
   const onCloudflare = plan.dns.provider === "cloudflare";
-  const hasCf =
-    options.services?.cloudflare !== undefined || Boolean(deps.env.CLOUDFLARE_API_TOKEN?.trim());
-  if (!onCloudflare || !hasCf) {
+  if (!setsPreviewRecord(deps, plan, options.services ?? {})) {
     deps.reporter.warn(
       `${onCloudflare ? "CLOUDFLARE_API_TOKEN is not set: point" : "Point"} wildcard DNS *.${plan.environment?.previews?.domain} at your Swarm manager (${input.ownHost ?? "your server IP"}) yourself${onCloudflare ? ", or export CLOUDFLARE_API_TOKEN so OpsCrew manages it automatically" : ""}.`,
     );
@@ -269,15 +267,7 @@ async function applyOwnSwarmPreviewCloudflare(
   const services = options.services ?? {};
   const cloudflare = await setupCloudflare(deps, plan, services);
   if (cloudflare === undefined) return none;
-  const infraFiles = renderInfra(plan, {
-    opscrewVersion: deps.version,
-    github: { owner: "", repo: "" },
-    deploySshPublicKey: "",
-    cloudflare: {
-      zoneId: cloudflare.zoneId,
-      accountId: cloudflare.accountId,
-    },
-  });
+  const infraFiles = ownSwarmPreviewInfra(deps, plan, cloudflare);
   const files = infraFiles.map(({ path }) => path);
   const infraDir = join(deps.paths.root, plan.infra.dir);
   let planDir = infraDir;
@@ -298,12 +288,9 @@ async function applyOwnSwarmPreviewCloudflare(
     const { engine, env: baseEnv } = await provisionEngine(deps, plan, options);
     const env: Record<string, string | undefined> = { ...baseEnv };
     setAddressVariables(env, resolvedAddress);
-    const engineEnv = Object.fromEntries(
-      Object.entries(env).filter((entry): entry is [string, string] => entry[1] !== undefined),
-    );
-    await engine.init(planDir, { env: engineEnv });
+    await initSwarmRoot(deps, { engine, env }, planDir);
     const planFile = join(deps.paths.stateDir, "plans", "own-swarm-previews-cf.tfplan");
-    const summary = await engine.plan(planDir, planFile, { env: engineEnv });
+    const summary = await engine.plan(planDir, planFile, { env });
     if (summary.changes.length === 0) return { applied: true, changed: false, files };
     if (options.planOnly === true) {
       return { planHash: summary.planHash, applied: false, changed: true, files };
@@ -322,12 +309,9 @@ async function applyOwnSwarmPreviewCloudflare(
         { hint: `Run \`${input.rerun} --approve ${summary.planHash}\` when ready.` },
       );
     }
-    await engine.apply(
-      planDir,
-      planFile,
-      { approvedPlanHash: summary.planHash, allowDestroy: summary.hasDestroy },
-      { env: engineEnv },
-    );
+    const approval = { approvedPlanHash: summary.planHash, allowDestroy: summary.hasDestroy };
+    const { rerun: command } = input;
+    await applySwarmRoot(deps, { engine, env }, { dir: planDir, planFile, approval, command });
     await deps.audit.append({
       kind: "iac",
       actor: "opscrew",
@@ -379,7 +363,7 @@ export async function provisionOwnSwarmPreviews(
 
   deps.reporter.step("Inspecting Docker Swarm manager for previews (read-only)");
   const login = await requireOwnServerRecord(deps.paths);
-  const { port: sshPort, user: sshUser } = login;
+  const { user: sshUser } = login;
   const swarmFacts = await inspectSwarmHost(session.remote);
   const previewFacts = await inspectSwarmPreviewsHost(session.remote, plan.app.name, { sshUser });
   await deps.audit.append({
@@ -392,43 +376,18 @@ export async function provisionOwnSwarmPreviews(
   const knownHosts = await managerKnownHosts(deps, login, rerun);
 
   const resolved = await resolveOwnSwarmNode(deps.paths, plan, swarmFacts, rerun);
-  const prodPlan = await readOptionalArtifact(
-    "plan",
-    environmentPaths(deps.paths, "prod").files.plan,
-  );
-  const sharedEnv = previews.server?.environment;
-  const sharedPlan =
-    sharedEnv === undefined
-      ? undefined
-      : await readOptionalArtifact("plan", environmentPaths(deps.paths, sharedEnv).files.plan);
-  requireNoProdStackOnPreviewSwarm(plan, previewFacts.otherStacks, {
-    prodApp: prodPlan?.app.name,
-    sharedApp: sharedPlan?.app.name,
-    rerun,
-  });
+  await requirePreviewsOwnSwarm(deps, plan, previewFacts.otherStacks, rerun);
 
   const key = await ensurePreviewKey(deps.paths, deps.redactor);
   // The stack holds the app's variables under names of its own, so its values come under those.
   const valuesEnv = swarmPreviewAppEnv(previewEnv.values);
-  const renderedRecipe = renderSwarmPreviewRecipe(plan, {
-    repository,
-    imageName,
-    clusterId: resolved.clusterId,
-    dataNodeId: resolved.dataNodeId,
-    env: previewEnv.templates,
-    sshUser,
+  const { recipe: renderedRecipe, files: allRepoFiles } = renderOwnSwarmPreviews(deps, plan, {
+    github,
+    login,
+    pin: resolved,
+    env: previewEnv,
   });
   const { memoryCapMb } = renderedRecipe;
-  const workflowFile = renderSwarmPreviewWorkflow(
-    plan,
-    {
-      opscrewVersion: deps.version,
-      github: { owner: github.owner, repo: github.repo },
-      deploySshPublicKey: "",
-      sshPort,
-    },
-    { sshUser },
-  );
 
   const installPlan = planSwarmPreviewsInstall({
     app: plan.app.name,
@@ -510,14 +469,12 @@ export async function provisionOwnSwarmPreviews(
   }
 
   // L1 & L2: settle to in-place with zero approval prompts when host digests (including values.env) and repo files already match.
-  const allRepoFiles = [workflowFile, ...renderedRecipe.repoFiles];
   const repoDiff = await diffRenderedFiles(deps.paths.root, allRepoFiles, {
     version: deps.version,
   });
   const repoFilesMatch = repoDiff.created.length === 0 && repoDiff.changed.length === 0;
   const inPlace =
-    installPlan.action === "install" &&
-    swarmPreviewsHostInPlace(previewFacts, installPlan, sha256Hex(valuesEnv)) &&
+    ownSwarmPreviewDifferences(previewFacts, renderedRecipe, sha256Hex(valuesEnv)).length === 0 &&
     repoFilesMatch &&
     !cfResult.changed;
   let approvals: PlanApproval[] = [];
@@ -669,7 +626,9 @@ async function managerKnownHosts(
  * Tears down pull-request previews on the user's own Docker Swarm manager over SSH (FR-11314,
  * ADR 0026 & ADR 0045): revokes the forced-command key first, disables the GC timer, removes the
  * `opscrew-<app>-pr-<N>` stacks the helper started, and deletes the recipe & manifest without
- * touching production or other stacks. One that only has a preview's name stays and is named.
+ * touching production or other stacks. One that only has a preview's name stays and is named. Then
+ * the wildcard record goes; both are approved before anything changes. With `planOnly` both are
+ * shown, and nothing is changed or recorded.
  */
 export async function destroyOwnSwarmPreviews(
   deps: PhaseDeps,
@@ -683,10 +642,11 @@ export async function destroyOwnSwarmPreviews(
   const session = await connectOwnServer(deps, {
     hostKey: options.hostKey,
     services: options.services?.own,
+    planOnly: options.planOnly,
   });
 
   deps.reporter.step("Inspecting Docker Swarm previews before destroy (read-only)");
-  const { user: sshUser } = await requireOwnServerRecord(deps.paths);
+  const { user: sshUser, host: sshHost } = await requireOwnServerRecord(deps.paths);
   const swarmFacts = await inspectSwarmHost(session.remote);
   const previewFacts = await inspectSwarmPreviewsHost(session.remote, plan.app.name, { sshUser });
   await deps.audit.append({
@@ -708,7 +668,7 @@ export async function destroyOwnSwarmPreviews(
   const hash = swarmPreviewsPlanHash(removePlan);
   const namesakes = previewFacts.otherStacks.filter((stack) => stack.startsWith(prefix));
 
-  const decision = await deps.approvals.request({
+  const removal: ApprovalRequest = {
     kind: "host-apply",
     planHash: hash,
     title: `Remove Own Swarm PR previews for "${plan.app.name}" and their data`,
@@ -725,64 +685,66 @@ export async function destroyOwnSwarmPreviews(
     ].join("\n"),
     allowDestroy: true,
     confirmPhrase: plan.app.name,
+  };
+  const wildcard = await planCloudflarePartRemoval(deps, plan, options, {
+    what: "the previews' wildcard record",
+    title: `Destroy Cloudflare wildcard DNS for Own Swarm previews of "${plan.app.name}"`,
+    // The record's code needs the manager's address, also to delete it.
+    prepare: async (env) =>
+      setAddressVariables(
+        env,
+        await resolveOwnSwarmPreviewAddress(deps, plan, options, sshHost, "opscrew destroy"),
+      ),
   });
-  if (!decision.approved) {
-    throw new OpsCrewError(
-      "DESTROY_NOT_APPROVED",
-      `Removing Own Swarm previews for "${plan.app.name}" was not approved with typed confirmation "${plan.app.name}". Nothing was changed.`,
-    );
-  }
-
-  deps.reporter.step(`Removing Own Swarm PR previews (${prefix}*)`);
-  const { kept } = await applySwarmPreviewsPlan(session.remote, removePlan, {
-    approvedHash: hash,
-    allowDestroy: true,
-    confirmApp: plan.app.name,
-    rootImage: IMAGES.caddy.ref,
-  });
-  await deps.audit.append({
-    kind: "remote-exec",
-    actor: "opscrew",
-    action: `remove Own Swarm PR previews for "${plan.app.name}" (${hash.slice(0, 12)})`,
-    target: "own server",
-    decision: "allow",
-  });
-
-  const cfDestroyed: ResourceChange[] = [];
-  if (plan.dns.provider === "cloudflare" && (await hasState(deps.paths))) {
-    const infraDir = join(deps.paths.root, plan.infra.dir);
-    if (await exists(infraDir)) {
-      const { engine, env } = await existingStateEngine(deps, plan, {
-        command: "opscrew destroy",
-        ...(options.services === undefined ? {} : { services: options.services }),
-      });
-      await engine.init(infraDir, { env });
-      const planFile = join(deps.paths.stateDir, "plans", "own-swarm-previews-cf-destroy.tfplan");
-      const summary = await engine.plan(infraDir, planFile, { destroy: true, env });
-      if (summary.changes.length > 0) {
-        const cfDecision = await deps.approvals.request({
-          kind: "iac-apply",
-          planHash: summary.planHash,
-          title: `Destroy Cloudflare wildcard DNS for Own Swarm previews of "${plan.app.name}"`,
-          details: summary.changes.map((c) => `${c.action}: ${c.address}`).join("\n"),
-          allowDestroy: true,
-          confirmPhrase: plan.app.name,
-        });
-        if (!cfDecision.approved) {
-          throw new OpsCrewError(
-            "DESTROY_NOT_APPROVED",
-            `Destroying the Cloudflare DNS record for "${plan.app.name}" previews was not approved.`,
-          );
-        }
-        await engine.apply(
-          infraDir,
-          planFile,
-          { approvedPlanHash: summary.planHash, allowDestroy: true },
-          { env },
+  const requests = [removal, ...(wildcard === undefined ? [] : [wildcard.request])];
+  const approvals: ApprovalRecord[] = [];
+  let kept: string[];
+  try {
+    for (const request of requests) {
+      const approval = await deps.approvals.request(request);
+      if (options.planOnly === true) continue;
+      if (!approval.approved) {
+        throw new OpsCrewError(
+          "DESTROY_NOT_APPROVED",
+          `${request === removal ? "Removing Own Swarm previews" : "Destroying the Cloudflare DNS record"} for "${plan.app.name}" was not approved with typed confirmation "${plan.app.name}". Nothing was changed.`,
         );
-        cfDestroyed.push(...summary.changes);
       }
+      approvals.push(approval);
     }
+    if (options.planOnly === true) {
+      await confirmDeletion(
+        teardownScope(deps, plan, "own", true),
+        {
+          name: plan.app.name,
+          confirmPrompt: ASKS_FOR_EACH_PLAN,
+          provider: "own",
+          deleteProtection: false,
+          resources: wildcard?.changes ?? [],
+          snapshot: false,
+          hostSteps: [removal.title],
+        },
+        options.confirm,
+      );
+      throw new StoppedAfterPlanning();
+    }
+
+    deps.reporter.step(`Removing Own Swarm PR previews (${prefix}*)`);
+    ({ kept } = await applySwarmPreviewsPlan(session.remote, removePlan, {
+      approvedHash: hash,
+      allowDestroy: true,
+      confirmApp: plan.app.name,
+      rootImage: IMAGES.caddy.ref,
+    }));
+    await deps.audit.append({
+      kind: "remote-exec",
+      actor: "opscrew",
+      action: `remove Own Swarm PR previews for "${plan.app.name}" (${hash.slice(0, 12)})`,
+      target: "own server",
+      decision: "allow",
+    });
+    await wildcard?.apply();
+  } finally {
+    await wildcard?.discard();
   }
 
   if (plan.environment?.previews?.server === undefined) {
@@ -817,10 +779,10 @@ export async function destroyOwnSwarmPreviews(
       name: plan.app.name,
       provider: "own",
     },
-    ...cfDestroyed,
+    ...(wildcard?.changes ?? []),
   ];
 
-  await recordTeardown(deps, plan, [decision], {
+  await recordTeardown(deps, plan, approvals, {
     summary: `Own Swarm PR previews removed (${plural(removed.length, "stack")})`,
     forgetAddress: false,
   });

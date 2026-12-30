@@ -81,9 +81,9 @@ export async function destroyGatePreviews(
   const stateHere = await hasState(deps.paths);
   if (!hasDeployment(plan) && !(stateHere && plan.deployment.destroyedAt === undefined)) {
     // A run that only planned the gate made a token for it, which would count as a gate's.
-    await forgetPreviewGateToken(deps.paths);
+    if (options.planOnly !== true) await forgetPreviewGateToken(deps.paths);
     // Only what a stopped provision left in OpsCrew's shared Cloudflare rules, when any.
-    const removed = await removeSharedOnly(deps, plan, services);
+    const removed = await removeSharedOnly(deps, plan, services, options.planOnly);
     if (removed !== undefined) return removed;
     throw nothingDeployed(plan);
   }
@@ -120,7 +120,7 @@ export async function destroyGatePreviews(
   const work = gate.changes.filter(({ state }) => state === "change");
 
   // 3. What goes, shown and confirmed once.
-  const scope = teardownScope(deps, plan, "portainer");
+  const scope = teardownScope(deps, plan, "portainer", options.planOnly);
   const setup = await setupEngine(deps, plan, options);
   const session = deletionSession(scope, { ...setup, dir: join(deps.paths.root, plan.infra.dir) });
   const { resources, confirmed } = await previewCloudflareRemoval(session, WORDS);

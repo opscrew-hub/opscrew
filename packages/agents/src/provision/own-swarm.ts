@@ -101,6 +101,7 @@ import {
   swarmEncryptionWarnings,
   usedCompanions,
 } from "../own/swarm";
+import { applySwarmRoot, initSwarmRoot } from "../own/swarm-cloudflare";
 import {
   lastSwarmRun,
   runSwarmStages,
@@ -291,7 +292,7 @@ async function applyOwnSwarmCloudflareAccess(
   }
   try {
     const { engine, env } = await provisionEngine(deps, plan, options);
-    await engine.init(planDir, { env });
+    await initSwarmRoot(deps, { engine, env }, planDir);
     const planFile = join(deps.paths.stateDir, "plans", `own-swarm-cf-access.tfplan`);
     const summary = await engine.plan(planDir, planFile, { env });
     if (summary.changes.length === 0) {
@@ -326,11 +327,12 @@ async function applyOwnSwarmCloudflareAccess(
         { hint: `Run \`${rerun} ${flags}\` when ready.` },
       );
     }
-    await engine.apply(
-      planDir,
-      planFile,
-      { approvedPlanHash: summary.planHash, allowDestroy: summary.hasDestroy },
-      { env },
+    const approval = { approvedPlanHash: summary.planHash, allowDestroy: summary.hasDestroy };
+    // One that failed stops here: the app must not go up without its login.
+    await applySwarmRoot(
+      deps,
+      { engine, env },
+      { dir: planDir, planFile, approval, command: rerun },
     );
     await deps.audit.append({
       kind: "iac",
@@ -366,7 +368,7 @@ async function removeStaleAccess(
     command: rerun,
     ...(options.services === undefined ? {} : { services: options.services }),
   });
-  await engine.init(infraDir, { env });
+  await initSwarmRoot(deps, { engine, env }, infraDir);
   const planFile = join(deps.paths.stateDir, "plans", "own-swarm-cf-access-remove.tfplan");
   const summary = await engine.plan(infraDir, planFile, { destroy: true, env });
   if (summary.changes.length === 0) return undefined;
@@ -385,11 +387,11 @@ async function removeStaleAccess(
       `Removing stale Cloudflare Access for "${plan.app.name}" was not approved. Nothing on your Docker Swarm was changed.`,
     );
   }
-  await engine.apply(
-    infraDir,
-    planFile,
-    { approvedPlanHash: summary.planHash, allowDestroy: true },
-    { env },
+  const approval = { approvedPlanHash: summary.planHash, allowDestroy: true };
+  await applySwarmRoot(
+    deps,
+    { engine, env },
+    { dir: infraDir, planFile, approval, command: rerun },
   );
   await deps.audit.append({
     kind: "iac",

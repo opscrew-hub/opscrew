@@ -1,8 +1,10 @@
+import { existsSync } from "node:fs";
 import path from "node:path";
 import type { DestroyServices } from "@opscrew/agents";
 import {
   ED25519_FINGERPRINT,
   FakeHostServer,
+  FakeSwarmManager,
   ownPlan,
   ownSwarmPlan,
   preparedServerFacts,
@@ -116,6 +118,30 @@ describe.skipIf(!GIT)("opscrew destroy on a server the user owns", () => {
       "run `opscrew destroy` in a terminal: it asks for each plan with the name to type",
     );
     expect(ctx.errors).not.toContain("--confirm shop");
+  });
+
+  it("--plan-only ends well and keeps no answer, also when an own Swarm has nothing left", async () => {
+    const s = await setup();
+    const planned = s.context();
+    expect(await run(planned, "destroy", "--plan-only"), planned.errors).toBe(0);
+    expect(planned.output).toContain("Stopped after planning (--plan-only). Nothing was changed.");
+    expect(s.host.applies).toEqual([]);
+    expect(existsSync(s.paths.files.approvals)).toBe(false);
+    await project?.cleanup();
+
+    project = await deployProject(ownSwarmPlan());
+    await recordOwnLogin(project, { hostKey: ED25519_FINGERPRINT });
+    const paths = resolveProjectPaths(project.root, { env: project.env });
+    const manager = new FakeSwarmManager();
+    const own = { homeDir: await fakeHome(project), remote: () => manager.remote };
+    const swarm = projectContext(project, { services: { runner: new OwnRunner() } });
+    withServices(swarm, { destroy: { own } });
+    expect(await run(swarm, "destroy", "--plan-only"), swarm.errors).toBe(0);
+    expect(swarm.output).toContain("Nothing is left to delete.");
+    expect(swarm.output).toContain("Stopped after planning (--plan-only). Nothing was changed.");
+    expect(existsSync(paths.files.approvals)).toBe(false);
+    const plan = await readArtifact("plan", path.join(paths.root, "opscrew", "plan.yaml"));
+    expect(plan.deployment.destroyedAt).toBeUndefined();
   });
 
   it("changes nothing when the typed name is wrong or cancelled", async () => {

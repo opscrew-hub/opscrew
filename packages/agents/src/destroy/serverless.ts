@@ -192,13 +192,13 @@ export async function destroyCloudflareWorkers(
 ): Promise<DestroyResult> {
   const services = options.services ?? {};
   const name = plan.app.name;
-  const scope = teardownScope(deps, plan, "cloudflare-workers");
+  const scope = teardownScope(deps, plan, "cloudflare-workers", options.planOnly);
 
   // 1. Preconditions
   if (!(await exists(tfstateFile(deps.paths)))) {
     if (!hasDeployment(plan)) {
       // Only what a stopped provision left in OpsCrew's shared Cloudflare rules, when any.
-      const removed = await removeSharedOnly(deps, plan, services);
+      const removed = await removeSharedOnly(deps, plan, services, options.planOnly);
       if (removed !== undefined) return removed;
       throw nothingDeployed(plan);
     }
@@ -410,7 +410,7 @@ export async function destroyGithubPages(
   const name = plan.app.name;
   // The schema gives every plan on GitHub Pages a domain on Cloudflare.
   const domain = plan.dns.domain as string;
-  const scope = teardownScope(deps, plan, "github-pages");
+  const scope = teardownScope(deps, plan, "github-pages", options.planOnly);
 
   // 1. Preconditions: the state of the site's DNS records once it was deployed, and their code.
   const stateHere = await exists(tfstateFile(deps.paths));
@@ -461,7 +461,7 @@ export async function destroyGithubPages(
     !hasDeployment(plan)
   ) {
     // Only what a stopped provision left in OpsCrew's shared Cloudflare rules, when any.
-    const removed = await removeSharedOnly(deps, plan, services);
+    const removed = await removeSharedOnly(deps, plan, services, options.planOnly);
     if (removed !== undefined) return removed;
     throw nothingDeployed(plan);
   }

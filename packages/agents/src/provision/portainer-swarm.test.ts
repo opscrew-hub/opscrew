@@ -17,7 +17,12 @@ import {
 } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
 import { runDesign } from "../design/run";
-import { removeSwarmAddons } from "../destroy/portainer";
+import {
+  approveStacksBeside,
+  planAddonStacks,
+  removeStackBeside,
+  showStacksBeside,
+} from "../destroy/portainer-beside";
 import { portainerSwarmAddonDifferences } from "../drift/swarm-addons";
 import {
   NODE_ID,
@@ -969,46 +974,94 @@ describe("the app's stacks in a Swarm Portainer (FR-7513, FR-7514)", () => {
       const blog = await project(fake, "blog");
       await shop.run(grafana("1234567"));
       fake.serviceAddonLabels.set("opscrew-shop", ["grafana-cloud"]);
-      const services = await shop.client.listSwarmServices(3);
-      const destroy = (one: typeof shop, settings: object, client = one.client, planOnly = false) =>
-        removeSwarmAddons(one.deps, client, one.planOf(settings), {
+      const plan = async (one: typeof shop, settings: object, client = one.client) =>
+        planAddonStacks(one.deps, client, one.planOf(settings), {
+          stacks: await one.client.listStacks(3),
           environmentId: 3,
           swarmId: SWARM_ID,
-          services,
-          planOnly,
         });
-      // Another app's, whose services went meanwhile: neither its nor used by it.
+      const destroy = async (one: typeof shop, settings: object, client = one.client) => {
+        const beside = await plan(one, settings, client);
+        const approved = await approveStacksBeside(one.deps, beside);
+        for (const { removal } of approved) await removeStackBeside(one.deps, removal);
+        return { approvals: approved.map(({ approval }) => approval), left: beside.left };
+      };
+      // Another app uses it: nothing to say to one that doesn't.
+      expect(await destroy(blog, {})).toEqual({ approvals: [], left: [] });
+      // Its services went meanwhile: nobody uses it, and it is another project's, so it is named.
       fake.serviceAddonLabels.delete("opscrew-shop");
-      await destroy(blog, {});
+      expect(await destroy(blog, {})).toEqual({
+        approvals: [],
+        left: [
+          expect.stringMatching(
+            /^The add-on stack opscrew-grafana-cloud: no app on this Swarm uses it now, and the project of opscrew-shop set it up/,
+          ),
+        ],
+      });
       expect(stackOf(fake, name)).toBeDefined();
-      for (const failing of ["listSwarmServices", "listStacks", "getStackFile"] as const) {
+      // When Portainer doesn't answer, nobody knows who uses it: it stays, and nobody is said to.
+      for (const failing of ["listSwarmServices", "getStackFile"] as const) {
         const broken = {
           ...shop.client,
           [failing]: async () => {
             throw new Error("Portainer did not answer");
           },
         };
-        await destroy(shop, grafana("1234567"), broken);
+        const { approvals, left } = await destroy(shop, grafana("1234567"), broken);
+        expect(approvals, failing).toEqual([]);
+        expect(left, failing).toEqual([
+          expect.stringMatching(
+            /opscrew-grafana-cloud\): OpsCrew could not read which apps use them/,
+          ),
+        ]);
         expect(stackOf(fake, name), failing).toBeDefined();
       }
       expect(shop.deps.reporter.text()).toContain("so it leaves their stacks");
-      expect(shop.deps.reporter.text()).toContain(`This app used ${name}. Remove a stack`);
       // Still used by another app.
       fake.serviceAddonLabels.set("opscrew-blog", ["grafana-cloud"]);
-      await destroy(shop, grafana("1234567"));
+      expect(await destroy(shop, grafana("1234567"))).toEqual({ approvals: [], left: [] });
+      expect(shop.deps.reporter.text()).toContain(`"${name}" in Portainer because`);
       expect(stackOf(fake, name)).toBeDefined();
       fake.serviceAddonLabels.delete("opscrew-blog");
       // `--plan-only` only shows it.
-      expect(await destroy(shop, grafana("1234567"), shop.client, true)).toEqual([]);
+      await showStacksBeside(shop.deps, await plan(shop, grafana("1234567")), "shop");
+      expect(shop.deps.reporter.text()).toContain(
+        `Only a run in a terminal removes the stack ${name}, once you type its name`,
+      );
       expect(stackOf(fake, name)).toBeDefined();
       // The approval goes into the record of the teardown.
-      expect(await destroy(shop, grafana("1234567"))).toEqual([
-        expect.objectContaining({
-          approved: true,
-          planHash: expect.stringMatching(/^[0-9a-f]{64}$/),
-        }),
-      ]);
+      expect(await destroy(shop, grafana("1234567"))).toEqual({
+        approvals: [
+          expect.objectContaining({
+            approved: true,
+            planHash: expect.stringMatching(/^[0-9a-f]{64}$/),
+          }),
+        ],
+        left: [],
+      });
       expect(stackOf(fake, name)).toBeUndefined();
+    });
+
+    it("keeps an add-on whose removal isn't approved, and says that no later run asks again", async () => {
+      const name = "opscrew-grafana-cloud";
+      const fake = swarmPortainer({ token: TOKEN });
+      let approve = true;
+      const shop = await project(fake, "shop", () => approve);
+      await shop.run(grafana("1234567"));
+      approve = false;
+      const beside = await planAddonStacks(
+        shop.deps,
+        shop.client,
+        shop.planOf(grafana("1234567")),
+        { stacks: await shop.client.listStacks(3), environmentId: 3, swarmId: SWARM_ID },
+      );
+      expect(beside.removals.map((one) => one.name)).toEqual([name]);
+      expect(await approveStacksBeside(shop.deps, beside)).toEqual([]);
+      expect(beside.left).toEqual([
+        expect.stringMatching(/opscrew-grafana-cloud .*its removal was not approved/),
+      ]);
+      expect(shop.deps.reporter.text()).toContain("doesn't ask for it again");
+      expect(stackOf(fake, name)).toBeDefined();
     });
   });
 

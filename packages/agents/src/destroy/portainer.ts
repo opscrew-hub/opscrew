@@ -2,17 +2,13 @@ import { readdir, rm } from "node:fs/promises";
 import { join } from "node:path";
 import {
   type applyStackPlan,
-  applySwarmAddonStack,
-  PORTAINER_SWARM_ADDON_NAMES,
   type PortainerClient,
   planStackTeardown,
   type StackPlan,
   stackPlanHash,
-  swarmAddonStackName,
 } from "@opscrew/connector-portainer";
 import type { ApprovalRecord, PhaseName, ResourceChange } from "@opscrew/contracts";
 import {
-  errorText,
   isUserFacingError,
   listText,
   OpsCrewError,
@@ -27,7 +23,6 @@ import {
   portainerVersionVolume,
 } from "@opscrew/iac-templates";
 import type { DeployPlan } from "@opscrew/plan-schema";
-import { swarmSecretsLeftText } from "../addons/swarm-share";
 import { planUptimeTeardown } from "../check/uptime";
 import type { PhaseDeps } from "../context";
 import { portainerNotes } from "../design/portainer";
@@ -44,13 +39,6 @@ import {
   setPortainerOrigin,
   stackPlanFile,
 } from "../provision/portainer";
-import {
-  isItsPortainerSwarmAddon,
-  type SwarmAddonFacts,
-  swarmAddonDetails,
-  swarmAddonFacts,
-  swarmAddonRemoval,
-} from "../provision/portainer-flow";
 import { recordConnection } from "../provision/stack-plan";
 import {
   adapterBlocked,
@@ -430,91 +418,6 @@ function remainingInPortainer(input: {
 }
 
 /**
- * Removes the add-ons' stacks that were this app's alone (T11313, FR-11318), each after its own
- * approval: those a service of the app used, as `services` said before its stack went, or its
- * project owns, once no other app's service uses them. When Portainer doesn't answer, nobody knows
- * who uses them, and they stay. With `planOnly` each removal is only shown with its hash. Returns
- * the approvals given.
- */
-export async function removeSwarmAddons(
-  deps: PhaseDeps,
-  client: PortainerClient,
-  plan: DeployPlan,
-  at: {
-    environmentId: number;
-    swarmId: string;
-    services: Awaited<ReturnType<PortainerClient["listSwarmServices"]>>;
-    planOnly?: boolean | undefined;
-  },
-): Promise<ApprovalRecord[]> {
-  const { environmentId, swarmId } = at;
-  const own = portainerStackName(plan);
-  const ownUse = new Set(
-    PORTAINER_SWARM_ADDON_NAMES.filter((addon) =>
-      at.services.some(({ stack, addonLabels }) => stack === own && addonLabels?.includes(addon)),
-    ),
-  );
-  let facts: SwarmAddonFacts;
-  const its: (typeof PORTAINER_SWARM_ADDON_NAMES)[number][] = [];
-  try {
-    facts = {
-      ...(await swarmAddonFacts(client, plan, environmentId)),
-      ownUse,
-    };
-    for (const addon of PORTAINER_SWARM_ADDON_NAMES) {
-      if (await isItsPortainerSwarmAddon(client, plan, facts, addon)) its.push(addon);
-    }
-  } catch (error) {
-    const used = [...ownUse].map(swarmAddonStackName);
-    deps.reporter.warn(
-      `OpsCrew could not read which apps use the add-ons on your Swarm, so it leaves their stacks: ${errorText(error)}. ${used.length === 0 ? "" : `This app used ${listText(used)}. `}Remove a stack that no other app uses in Portainer (Stacks).`,
-    );
-    return [];
-  }
-  const approvals: ApprovalRecord[] = [];
-  for (const addon of its) {
-    const stack = swarmAddonStackName(addon);
-    const others = facts.otherUsers.get(addon) ?? [];
-    if (others.length > 0) {
-      deps.reporter.info(
-        `Keeping Swarm add-on stack "${stack}" in Portainer because ${others.join(", ")} still uses it.`,
-      );
-      continue;
-    }
-    const removal = await swarmAddonRemoval(client, { plan, addon, environmentId, swarmId, facts });
-    if (!removal.changes.some((change) => change.state === "change")) continue;
-    const planHash = stackPlanHash(removal);
-    const approval = await deps.approvals.request({
-      kind: "stack-apply",
-      planHash,
-      title: `Remove unused Swarm add-on stack "${stack}" from Portainer`,
-      details: swarmAddonDetails(removal),
-      allowDestroy: true,
-      confirmPhrase: stack,
-    });
-    if (at.planOnly === true) continue;
-    if (!approval.approved) {
-      deps.reporter.warn(`The removal of "${stack}" was not approved, so it stays in Portainer.`);
-      continue;
-    }
-    const { leftSecrets = [] } = await applySwarmAddonStack(client, removal, {
-      approvedHash: planHash,
-      allowDestroy: true,
-    });
-    await deps.audit.append({
-      kind: "provider-call",
-      actor: "opscrew",
-      action: `remove static Swarm add-on stack ${stack} (${planHash.slice(0, 12)})`,
-      target: "portainer",
-      decision: "allow",
-    });
-    if (leftSecrets.length > 0) deps.reporter.warn(swarmSecretsLeftText(stack, leftSecrets));
-    approvals.push(approval);
-  }
-  return approvals;
-}
-
-/**
  * `opscrew destroy` for the user's Portainer (FR-1014). It never touches Portainer itself, its
  * settings or anything OpsCrew's record does not list. In order, each step only after the one
  * before succeeded: preconditions (the record of what OpsCrew created; the state when the plan has
@@ -550,7 +453,7 @@ export async function destroyPortainer(
     (await stateContents(deps, tfstateFile(deps.paths), () =>
       chooseEngine(deps, options.engine ?? plan.infra.engine, services.engine),
     )) !== "nothing";
-  const scope = teardownScope(deps, plan, "portainer");
+  const scope = teardownScope(deps, plan, "portainer", options.planOnly);
 
   // 1. Preconditions: OpsCrew's record of what it created in Portainer, and the state of the
   // Cloudflare resources when the plan has any (without it they cannot be removed).
@@ -558,7 +461,7 @@ export async function destroyPortainer(
   if (recorded === undefined) {
     if (!hasDeployment(plan)) {
       // Only what a stopped provision left in OpsCrew's shared Cloudflare rules, when any.
-      const removed = await removeSharedOnly(deps, plan, services);
+      const removed = await removeSharedOnly(deps, plan, services, options.planOnly);
       if (removed !== undefined) return removed;
       throw nothingDeployed(plan);
     }
@@ -580,7 +483,7 @@ export async function destroyPortainer(
     (stateHere && plan.deployment.destroyedAt === undefined);
   const dataOnly = !removeApp && deleteData && record.volumes.length > 0;
   if (!removeApp && !dataOnly) {
-    const removed = await removeSharedOnly(deps, plan, services);
+    const removed = await removeSharedOnly(deps, plan, services, options.planOnly);
     if (removed !== undefined) return removed;
     throw nothingDeployed(plan);
   }
@@ -626,8 +529,6 @@ export async function destroyPortainer(
           environmentId: connection.environmentId,
           swarmId: facts.environment?.swarm?.id ?? "swarm",
           stacks: await client.listStacks(connection.environmentId),
-          // Read before the app's stack goes, with the labels on its services.
-          services: facts.swarmServices ?? [],
         }
       : undefined;
   if (swarm !== undefined) {
@@ -699,7 +600,8 @@ export async function destroyPortainer(
     removeApp && canDeleteBranch(github)
       ? `Once the app's stack is gone, OpsCrew also deletes the branch ${deployBranchOf(plan)} of ${github.owner}/${github.repo}, which holds the stack's file.`
       : undefined;
-  // The stacks of the scheduled snapshots and the autoscaler, each with an approval of its own.
+  // The stacks of the scheduled snapshots, the autoscaler and the add-ons no other app uses, each
+  // with an approval of its own: who uses an add-on is read while the app's services still say so.
   const beside: StacksBeside =
     removeApp && swarm !== undefined
       ? await planStacksBeside(deps, client, plan, swarm)
@@ -737,7 +639,6 @@ export async function destroyPortainer(
   if (removeApp) for (const note of checkPauseNote(plan, uptime)) deps.reporter.info(note);
   if (options.planOnly === true && removeApp && swarm !== undefined) {
     await showStacksBeside(deps, beside, name);
-    await removeSwarmAddons(deps, client, plan, { ...swarm, planOnly: true });
   }
   await confirmDeletion(
     scope,
@@ -844,9 +745,6 @@ export async function destroyPortainer(
     for (const { removal: stack, approval } of approvedBeside) {
       await removeStackBeside(deps, stack);
       besideApprovals.push(approval);
-    }
-    if (removeApp && swarm !== undefined) {
-      besideApprovals.push(...(await removeSwarmAddons(deps, client, plan, swarm)));
     }
     if (connection.created.stacks.length === 0) await forgetLocalStackFiles(deps);
     // The Swarm node the data was pinned to means nothing once the data is gone: a later

@@ -1,3 +1,4 @@
+import { rm } from "node:fs/promises";
 import { join } from "node:path";
 import type { ApprovalRecord, ResourceChange } from "@opscrew/contracts";
 import { exists, listText, lowerFirst, OpsCrewError, plural, tfstateFile } from "@opscrew/core";
@@ -64,6 +65,7 @@ import {
 import { removeFirewalls } from "../shared/firewalls";
 import { withHostKey } from "../shared/host-keys";
 import { placedEngine, requireOwnPlace } from "../shared/managed-place";
+import { plannedKnownHosts } from "../shared/own-server";
 import { readPoolRecord } from "../shared/pool-record";
 import { extraCloudProviders, extraCloudServers } from "../shared/servers";
 import {
@@ -699,7 +701,9 @@ export async function runDestroy(
     const flags = await commandFlags(deps.paths.root, deps.paths.environment, deps.paths.app);
     requireNoGameMigration(plan, `opscrew destroy${flags}`, { flags, forDestroy: true });
   }
-  const result = await destroyDeployment(deps, plan, options);
+  const result = await destroyDeployment(deps, plan, options).finally(async () => {
+    if (options.planOnly === true) await rm(plannedKnownHosts(deps.paths), { force: true });
+  });
   if (appZoneDomain(plan) === undefined) return result;
   const acm = acmStaysOn(plan.dns.zone as string);
   deps.reporter.info(acm);
@@ -790,7 +794,7 @@ async function destroyDeployment(
       appDeleted: plan.deployment.destroyedAt !== undefined && cancelTerm(provider) === undefined,
       planOnly: options.planOnly,
     });
-    const removed = await removeSharedOnly(deps, plan, services);
+    const removed = await removeSharedOnly(deps, plan, services, options.planOnly);
     if (removed !== undefined) return removed;
     if (pool !== undefined) return pool;
   }
@@ -824,7 +828,7 @@ async function destroyDeployment(
   const { engine, env } = setup;
   const session = deletionSession(
     {
-      ...teardownScope(deps, plan, provider),
+      ...teardownScope(deps, plan, provider, options.planOnly),
       firewalls: services.firewalls,
       servers: services.servers,
       objectStorage: services.objectStorage,

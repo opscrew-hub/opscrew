@@ -1,5 +1,5 @@
 import { existsSync } from "node:fs";
-import { readdir, rm } from "node:fs/promises";
+import { readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { previewGateNames } from "@opscrew/connector-portainer";
 import type { FetchLike } from "@opscrew/contracts";
 import { findExecutable, tfstateFile } from "@opscrew/core";
@@ -13,9 +13,11 @@ import {
 } from "@opscrew/iac-templates";
 import { type DeployPlan, readArtifact, writeArtifact } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
+import { plansOnly } from "../destroy/__fixtures__/plan-only";
 import type { ExtraService, GateExec } from "../portainer/__fixtures__/swarm";
 import { swarmPinFile } from "../portainer/swarm";
 import { portainerValueKeyFile, REGISTRY_TOKEN_VAR } from "../provision/portainer";
+import { tunnelDeletePlanJson } from "../shared/__fixtures__/tunnel";
 import { componentStatusReport } from "../status/run";
 import { gatePreviewTestPlan, PREVIEW_ZONE, previewTestPlan } from "../testing";
 import { verifyPreviews } from "../verify/previews";
@@ -354,8 +356,12 @@ describe.skipIf(!findExecutable("git"))("opscrew destroy for previews behind the
     expect((await failure(w.run())).message).toContain("OPSCREW_REPO_READ_TOKEN is not set");
     expect((await failure((await w.destroy()).promise)).message).toContain("Nothing is deployed");
 
-    // With them, destroy has nothing to remove but the token that planning made.
+    // With them, destroy has nothing to remove but the token that planning made, which
+    // --plan-only leaves too.
     await writeArtifact("plan", files.plan, whole);
+    const { promise } = await w.destroy({ planOnly: true });
+    expect((await failure(promise)).message).toContain("Nothing is deployed");
+    expect(existsSync(token)).toBe(true);
     expect((await failure((await w.destroy()).promise)).message).toContain("Nothing is deployed");
     expect(existsSync(token)).toBe(false);
   }, 180_000);
@@ -369,6 +375,43 @@ describe.skipIf(!findExecutable("git"))("opscrew destroy for previews behind the
     expect(w.github.environments.get("preview")?.has(GATE_SECRET)).toBe(true);
     expect(existsSync(previewGateTokenFile(w.deps.paths).file)).toBe(true);
   }, 120_000);
+
+  it("--plan-only changes nothing and records nothing, also when nothing is left to delete", async () => {
+    const w = await deployed();
+    const { plan: file } = w.deps.paths.files;
+    const token = previewGateTokenFile(w.deps.paths).file;
+    const texts: string[] = [];
+    const planned = () =>
+      plansOnly(w.root, async () => {
+        const { promise, deps } = await w.destroy({ planOnly: true });
+        await promise.finally(() => texts.push(deps.reporter.text()));
+      });
+    const [whole, kept] = [await readArtifact("plan", file), await readFile(token, "utf8")];
+    await planned();
+    expect(texts[0]).toContain("Every preview is removed with its data");
+    expect(w.events).toEqual([]);
+    expect(gateStack(w)).toBeDefined();
+
+    // A run that removed everything and was cut off before it recorded that.
+    await (await w.destroy()).promise;
+    await writeArtifact("plan", file, whole);
+    await writeFile(token, kept);
+    const plan = w.engine.plan.bind(w.engine);
+    w.engine.plan = async (...args) => ({
+      ...(await plan(...args)),
+      changes: [],
+      hasDestroy: false,
+      planJson: tunnelDeletePlanJson([]),
+    });
+    const changes = [w.fake.mutations().length, w.engine.applied.length];
+    await planned();
+    expect(texts[1]).toContain("Nothing is left to delete");
+    expect([w.fake.mutations().length, w.engine.applied.length]).toEqual(changes);
+    expect((await readArtifact("plan", file)).deployment.destroyedAt).toBeUndefined();
+    // Without the flag it clears what is left here.
+    await (await w.destroy()).promise;
+    expect(existsSync(token)).toBe(false);
+  }, 180_000);
 
   it("takes the package token along, and says where to delete it", async () => {
     const w = await deployed({

@@ -2,13 +2,18 @@ import { randomBytes } from "node:crypto";
 import { mkdir, readdir, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import {
+  SWARM_ADDON_MANAGED_MARKER,
   SWARM_SCALER_MANAGED_MARKER,
   SWARM_SCHEDULE_MANAGED_MARKER,
 } from "@opscrew/connector-portainer";
 import type { ApprovalRequest, IacEngine } from "@opscrew/contracts";
 import { findExecutable, OpsCrewError } from "@opscrew/core";
 import { fakeSecret } from "@opscrew/core/testing";
-import { CHECK_PAUSED_VARIABLE, serviceSpec } from "@opscrew/iac-templates";
+import {
+  CHECK_PAUSED_VARIABLE,
+  SWARM_ADDON_OWNER_LABEL,
+  serviceSpec,
+} from "@opscrew/iac-templates";
 import { DeployPlanSchema, readArtifact, writeArtifact } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
 import { fakeUptimeAccount, provisionedUptime, withUptimeAccount } from "../check/uptime.fakes";
@@ -34,9 +39,16 @@ import {
   tunnelDeletePlanJson,
   tunnelDeletes,
 } from "../shared/__fixtures__/tunnel";
-import { encryptedState, plainState, withStateList, writeFakeState } from "../testing";
+import {
+  encryptedState,
+  type PortainerPlanOptions,
+  plainState,
+  withStateList,
+  writeFakeState,
+} from "../testing";
 import { bucketChanges, bucketEngine, RootEngine, withBucket } from "../testing/storage";
 import { scriptedConfirm } from "./__fixtures__/confirm";
+import { plansOnly } from "./__fixtures__/plan-only";
 import { runDestroy } from "./run";
 import type { DestroyOptions, DestroyPreview, DestroyServices } from "./types";
 
@@ -114,8 +126,8 @@ async function deployed(o: PortainerProjectOptions = {}) {
  * {@link deployed} on a Docker Swarm: the app stack's volumes are labelled with its Swarm stack
  * (Docker made them at the first deploy), beside the decoy's volume and a config of the user's.
  */
-async function swarmDeployed() {
-  const s = await deployed({ plan: swarmPlan(), swarm: true });
+async function swarmDeployed(plan: PortainerPlanOptions = {}) {
+  const s = await deployed({ plan: swarmPlan(plan), swarm: true });
   const fake = s.fake as SwarmPortainer;
   const names = ["media_data", "opscrew-shop_db_data", "opscrew-shop_version"];
   s.fake.volumes.splice(
@@ -159,6 +171,26 @@ async function expectError(promise: Promise<unknown>, code: string): Promise<Ops
   expect(error).toBeInstanceOf(OpsCrewError);
   expect((error as OpsCrewError).code).toBe(code);
   return error as OpsCrewError;
+}
+
+/** {@link destroy} with `--plan-only`, which must change nothing here, in Portainer or anywhere else. */
+async function onlyPlans(
+  s: Awaited<ReturnType<typeof deployed>>,
+  options: DestroyOptions = {},
+): Promise<void> {
+  const before = {
+    portainer: s.fake.mutations().length,
+    applies: s.engine.applied.length,
+    github: s.github.deleted.length,
+  };
+  await plansOnly(s.deps.paths.root, () =>
+    destroy(s, { confirm: async () => true, ...options, planOnly: true }),
+  );
+  expect({
+    portainer: s.fake.mutations().length,
+    applies: s.engine.applied.length,
+    github: s.github.deleted.length,
+  }).toEqual(before);
 }
 
 const exists = async (dir: string, name: string) => (await readdir(dir)).includes(name);
@@ -416,10 +448,7 @@ describe.skipIf(!findExecutable("git"))("opscrew destroy for the user's Portaine
     it("--plan-only names each with the hash that approves it and changes nothing", async () => {
       const s = await withBeside();
       const before = s.names();
-      await expectError(
-        destroy(s, { planOnly: true, confirm: async () => false }),
-        "APPROVAL_REFUSED",
-      );
+      await onlyPlans(s, { confirm: async () => false });
       const [schedule, scaler] = s.removals();
       expect([schedule?.title, scaler?.title]).toEqual([
         expect.stringContaining(SCHEDULE),
@@ -429,8 +458,149 @@ describe.skipIf(!findExecutable("git"))("opscrew destroy for the user's Portaine
       expect(s.deps.reporter.text()).toContain(
         `\`--approve ${scaler?.planHash} --confirm shop-prod\` beside \`--confirm shop\``,
       );
+      // The hash is for the run that removes the app: a later one doesn't ask any more.
+      expect(s.deps.reporter.text()).toContain("`opscrew destroy` doesn't ask for it again");
       expect(s.names()).toEqual(before);
-      expect(s.events.filter((event) => event.startsWith("portainer:"))).toEqual([]);
+    });
+
+    describe("an add-on's", () => {
+      const ADDON = "opscrew-grafana-cloud";
+
+      /** {@link withBeside} with the add-on's stack, set up by the project of `owner`. */
+      async function withAddon(owner: string, usedBy?: string) {
+        const s = await withBeside();
+        s.fake.stacks.push({
+          ...structuredClone(DECOY),
+          Id: 81,
+          Name: ADDON,
+          Type: 1,
+          Env: [],
+          owner: "opscrew",
+          file: `${SWARM_ADDON_MANAGED_MARKER}\nservices:\n  alloy:\n    image: grafana/alloy\n    deploy:\n      labels:\n        ${SWARM_ADDON_OWNER_LABEL}: ${owner}\n`,
+        });
+        if (usedBy !== undefined) s.fake.serviceAddonLabels.set(usedBy, ["grafana-cloud"]);
+        return s;
+      }
+
+      it("is asked for with the others, before the first change", async () => {
+        const s = await withAddon("opscrew-shop", "opscrew-shop");
+        const previews: DestroyPreview[] = [];
+        const result = await destroy(s, {
+          confirm: async (preview) => {
+            previews.push(preview);
+            return true;
+          },
+        });
+        expect(s.removals().at(-1)).toMatchObject({ confirmPhrase: ADDON });
+        expect(previews[0]?.stackChanges?.at(-1)).toContain(ADDON);
+        const firstChange = s.events.findIndex((event) => event.startsWith("portainer:"));
+        expect(s.events.lastIndexOf("approve:stack-apply")).toBeLessThan(firstChange);
+        expect(s.names()).toEqual(["media"]);
+        expect(result.remaining.join("\n")).not.toContain(ADDON);
+      });
+
+      it("stays when its removal isn't approved, and is among what remains", async () => {
+        const s = await withAddon("opscrew-shop", "opscrew-shop");
+        s.answer((request) => !request.title.includes(ADDON));
+        const result = await destroy(s, { confirm: async () => true });
+        expect(s.names()).toEqual(["media", ADDON]);
+        expect(result.remaining.join("\n")).toContain(
+          `The stack ${ADDON} in your Portainer (the add-on grafana-cloud): its removal was not approved`,
+        );
+      });
+
+      it("is named when only this app used it but another project set it up and it is unused now", async () => {
+        // A first run removed the app's stack and stopped: no service of it says what it used.
+        const s = await withAddon("opscrew-blog");
+        const result = await destroy(s, { confirm: async () => true });
+        expect(s.removals().some(({ title }) => title.includes(ADDON))).toBe(false);
+        expect(s.names()).toEqual(["media", ADDON]);
+        expect(result.remaining.join("\n")).toContain(
+          `The add-on stack ${ADDON}: no app on this Swarm uses it now, and the project of opscrew-blog set it up`,
+        );
+      });
+
+      it("is never said to be unused when Portainer doesn't list the services", async () => {
+        const s = await withAddon("opscrew-shop");
+        const original = s.fake.request;
+        s.fake.request = async (init) =>
+          init.path.includes("/docker/services") ? { status: 500, body: "{}" } : original(init);
+        const result = await destroy(s, { confirm: async () => true });
+        expect(s.names()).toEqual(["media", ADDON]);
+        const left = result.remaining.join("\n");
+        expect(left).toContain(`(${ADDON}): OpsCrew could not read which apps use them`);
+        expect(left).not.toContain("no app on this Swarm uses it");
+      });
+
+      it("--plan-only shows it and what stays", async () => {
+        const its = await withAddon("opscrew-shop", "opscrew-shop");
+        await onlyPlans(its);
+        expect(its.removals().at(-1)?.title).toContain(ADDON);
+        const others = await withAddon("opscrew-blog");
+        await onlyPlans(others);
+        expect(others.deps.reporter.text()).toContain(`Stays: The add-on stack ${ADDON}`);
+      });
+    });
+  });
+
+  // Each question is answered yes here: the run stops by itself, not because nobody approved it.
+  describe("--plan-only", () => {
+    /** Portainer lost the app's stacks after a run that stopped before it recorded the teardown. */
+    const withoutStacks = (s: PortainerProject) =>
+      s.fake.stacks.splice(
+        0,
+        s.fake.stacks.length,
+        ...s.fake.stacks.filter(({ Name }) => Name === DECOY.Name),
+      );
+    const proxy = { web: { mode: "proxy", port: 8080 } } as const;
+    const kinds = [
+      ["Docker", () => deployed()],
+      ["a Docker Swarm", swarmDeployed],
+      ["Docker, without Cloudflare", () => deployed({ plan: portainerPlan(proxy) })],
+      ["a Docker Swarm, without Cloudflare", () => swarmDeployed(proxy)],
+    ] as const;
+
+    it.each(kinds)(
+      "on %s it plans the app's removal, with and without its data",
+      async (_, make) => {
+        const s = await make();
+        await onlyPlans(s);
+        await onlyPlans(s, { deleteData: true });
+        expect(s.deps.reporter.text()).toContain("also deletes its data in your Portainer");
+        expect((await readArtifact("plan", s.deps.paths.files.plan)).deployment).not.toHaveProperty(
+          "destroyedAt",
+        );
+      },
+    );
+
+    it.each(kinds)("on %s it stops when the stacks are gone already", async (_, make) => {
+      const s = await make();
+      withoutStacks(s);
+      await onlyPlans(s);
+      expect((await readPortainerConnection(s.deps.paths))?.created.stacks.length).toBe(2);
+    });
+
+    it("says that nothing is left to delete, and records nothing", async () => {
+      const s = await swarmDeployed(proxy);
+      withoutStacks(s);
+      await onlyPlans(s);
+      expect(s.deps.reporter.text()).toContain(
+        "Nothing is left to delete. Without --plan-only, `opscrew destroy` only clears what OpsCrew still keeps for this deployment and records that it is gone.",
+      );
+      // Without the flag, the same run records the teardown.
+      await destroy(s);
+      const { deployment } = await readArtifact("plan", s.deps.paths.files.plan);
+      expect(deployment.destroyedAt).toBeDefined();
+    });
+
+    it("plans the removal of the data that an earlier teardown kept", async () => {
+      const s = await swarmDeployed();
+      await destroy(s);
+      s.events.length = 0;
+      await onlyPlans(s, { deleteData: true });
+      expect(await readSwarmDataNode(s.deps.paths)).toBe(NODE_ID);
+      // Without --delete-data there is nothing to plan, as without the flag.
+      await expectError(destroy(s, { planOnly: true }), "PHASE_PRECONDITION");
     });
   });
 
@@ -747,6 +917,13 @@ describe.skipIf(!findExecutable("git"))("opscrew destroy for the user's Portaine
     expect(dataOnly.remaining.join("\n")).toContain(
       "The app's bucket shop-uploads on Cloudflare R2 (auto) with the app's files",
     );
+
+    // --plan-only plans both, deletes neither and leaves no copy of the bucket's root behind.
+    const planned = await withR2();
+    await plansOnly(planned.s.deps.paths.root, () =>
+      destroy(planned.s, { deleteData: true, planOnly: true, confirm: async () => true }),
+    );
+    expect(planned.storage.applied).toHaveLength(1);
 
     const deleted = await withR2();
     const order: string[] = [];

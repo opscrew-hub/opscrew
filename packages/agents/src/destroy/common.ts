@@ -143,11 +143,12 @@ export interface PlatformLeft {
   image: string;
 }
 
-/** The teardown's deletion scope (`opscrew destroy`) where the app runs. */
+/** The teardown's deletion scope (`opscrew destroy`) where the app runs; `planOnly` as its flag. */
 export function teardownScope<P extends DeletionProvider>(
   deps: PhaseDeps,
   plan: DeployPlan,
   provider: P,
+  planOnly: boolean | undefined,
 ): DeletionScope & { provider: P } {
   return {
     deps,
@@ -156,6 +157,7 @@ export function teardownScope<P extends DeletionProvider>(
     command: COMMAND,
     what: "teardown",
     phase: "provision",
+    planOnly,
   };
 }
 
