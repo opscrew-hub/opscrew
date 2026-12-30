@@ -1,3 +1,4 @@
+import { EventEmitter } from "node:events";
 import { readFile, writeFile } from "node:fs/promises";
 import {
   type ApplyOptions,
@@ -16,6 +17,7 @@ import { describe, expect, it } from "vitest";
 import { allocateNetwork } from "../network";
 import { splitPlan, withNetwork } from "../network/__fixtures__/plans";
 import type { ProvisionOptions, ProvisionResult } from "../provision/types";
+import type { StoppableProcess } from "../shared/run-end";
 import { reopenedPlan, serverRemote } from "../shared/server-address";
 import { type ServerAddresses, updateServerAddresses } from "../shared/server-record";
 import { writeKnownHost } from "../shared/wait";
@@ -328,6 +330,75 @@ describe("opscrew secure --close-public-ssh", () => {
     await failure(closePublicSsh(w.deps, { planOnly: true, services: w.services }));
     expect(w.events).toEqual(["provision"]);
     expect(await readFile(w.deps.paths.files.plan, "utf8")).toBe(before);
+  });
+
+  it("--plan-only that stops says nothing of finishing what it never started (#750)", async () => {
+    const { plan } = networked();
+    const hint = "Try again.";
+    const provisionError = new OpsCrewError("COMMAND_FAILED", "The provider did not answer.", {
+      hint,
+    });
+    const w = await world({ plan, provisionError });
+    const planOnly = await failure(
+      closePublicSsh(w.deps, { planOnly: true, services: w.services }),
+    );
+    expect(planOnly.hint).toBe(hint);
+    const real = await failure(closePublicSsh(w.deps, { services: w.services }));
+    expect(real.hint).toContain("again to finish closing.");
+  });
+
+  it.each(["SIGINT", "SIGTERM"] as const)(
+    "--plan-only puts opscrew/plan.yaml back when %s ends it (#750)",
+    async (signal) => {
+      const { plan } = networked();
+      const w = await world({ plan });
+      const file = w.deps.paths.files.plan;
+      const before = await readFile(file, "utf8");
+      const ended: unknown[] = [];
+      const proc = Object.assign(new EventEmitter(), {
+        platform: "linux",
+        pid: 7,
+        kill: (pid: number, sent: string) => ended.push([pid, sent]) > 0,
+        exit: (code: number) => ended.push(code),
+      });
+      let left = "";
+      const provision: typeof w.services.provision = async (deps, options) => {
+        expect(await readFile(file, "utf8")).not.toBe(before);
+        proc.emit(signal, signal);
+        // What the process leaves behind if it ends here.
+        left = await readFile(file, "utf8");
+        return w.services.provision(deps, options);
+      };
+      await closePublicSsh(w.deps, {
+        planOnly: true,
+        services: { ...w.services, provision, process: proc as unknown as StoppableProcess },
+      });
+      expect(left).toBe(before);
+      expect(ended).toEqual([[7, signal]]);
+      expect(proc.listenerCount("SIGINT") + proc.listenerCount("SIGTERM")).toBe(0);
+    },
+  );
+
+  it("--plan-only leaves an edit made to opscrew/plan.yaml during the run, and says so (#750)", async () => {
+    const { plan } = networked();
+    const w = await world({ plan });
+    const file = w.deps.paths.files.plan;
+    let edited = "";
+    const provision: typeof w.services.provision = async (deps, options) => {
+      const result = await w.services.provision(deps, options);
+      edited = `# mine\n${await readFile(file, "utf8")}`;
+      await writeFile(file, edited);
+      return result;
+    };
+    const result = await closePublicSsh(w.deps, {
+      planOnly: true,
+      services: { ...w.services, provision },
+    });
+    expect(await readFile(file, "utf8")).toBe(edited);
+    expect(result.planLeft).toBe(true);
+    const text = w.deps.reporter.text();
+    expect(text).toContain("opscrew/plan.yaml was changed while this run was going");
+    expect(text).toContain("`network.publicSsh`");
   });
 
   it("--open-public-ssh --plan-only does the same the other way (#750)", async () => {

@@ -1543,13 +1543,25 @@ describe.skipIf(!findExecutable("git"))("runProvision with extra servers", () =>
      * apply opens it (`openedByHand`: the user opened it in the provider's console already), and
      * the private addresses answer only while this computer's tunnel is up (`tunnel`, default on).
      * With `tunnelDeleted`, the plan also deletes a Cloudflare Tunnel, whose connector's removal
-     * goes first. Every SSH connection and wait is listed with its stage: before provision (`secure`), in
+     * goes first. With `data: "own"`, `data` is the user's own server (SSH on 2222), whose firewall
+     * drops public SSH until its host plan opens it. Every SSH connection and wait is listed with its
+     * stage: before provision (`secure`), in
      * provision before its infrastructure apply (`provision`), or after it (`applied`).
      */
     async function openingSetup(
-      o: { tunnel?: boolean; openedByHand?: boolean; tunnelDeleted?: boolean } = {},
+      o: {
+        tunnel?: boolean;
+        openedByHand?: boolean;
+        tunnelDeleted?: boolean;
+        data?: "cloud" | "own";
+      } = {},
     ) {
-      const { plan: open, privateKeys, prefix } = withLaptop(splitPlan(), []);
+      const own = o.data === "own";
+      const {
+        plan: open,
+        privateKeys,
+        prefix,
+      } = withLaptop(splitPlan({ data: o.data ?? "cloud" }), own ? ["data"] : []);
       const plan = DeployPlanSchema.parse({
         ...open,
         environment: { ...open.environment, runner: "server" },
@@ -1564,8 +1576,9 @@ describe.skipIf(!findExecutable("git"))("runProvision with extra servers", () =>
         const values = resource.values as { rule?: { port: string; source_ips: string[] }[] };
         for (const rule of values.rule ?? []) if (rule.port === "22") rule.source_ips = ALLOWED;
       }
+      const { extra_servers: _data, ...appOnly } = splitOutputs();
       const engine = new FakeEngine({
-        outputs: splitOutputs(),
+        outputs: own ? appOnly : splitOutputs(),
         changes: [
           {
             address: "module.server.hcloud_firewall.this",
@@ -1590,11 +1603,14 @@ describe.skipIf(!findExecutable("git"))("runProvision with extra servers", () =>
       });
       const applied = () => engine.calls.includes("apply");
       let provisioning = false;
+      /** The own server's `public-ssh` host plan was applied. */
+      let dataOpened = false;
       const reached: { host: string; stage: "secure" | "provision" | "applied" }[] = [];
       /** True when SSH answers at `host` now. */
       const answers = (host: string): boolean => {
         const stage = applied() ? "applied" : provisioning ? "provision" : "secure";
         reached.push({ host, stage });
+        if (host === OWN_IPV4) return o.openedByHand === true || dataOpened;
         if (host === SERVER_IPV4 || host === DATA_IPV4) return o.openedByHand === true || applied();
         return o.tunnel !== false;
       };
@@ -1630,29 +1646,60 @@ describe.skipIf(!findExecutable("git"))("runProvision with extra servers", () =>
         }),
         applyHost,
       };
-      const s = await setup({ plan, privateKeys, engine, runner, services });
+      // The user's own server, whose every inspection and apply says where it was reached.
+      const ownHost = new FakeHostServer(ownDataFacts());
+      const ownServices: ProvisionServices = {
+        own: {
+          host: {
+            inspect: async (remote) => {
+              if (!answers(remote.host)) throw new Error(timedOut(remote.host).stderr);
+              return ownHost.inspect(remote);
+            },
+            apply: (remote, p, options) => ownHost.apply(remote, p, options),
+          },
+        },
+      };
+      const s = await setup({
+        plan,
+        privateKeys,
+        engine,
+        runner,
+        services: { ...services, ...(own ? ownServices : {}) },
+      });
+      const ownLogin = {
+        host: OWN_IPV4,
+        port: 2222,
+        user: "root",
+        agent: true as const,
+        hostKey: ED25519_FINGERPRINT,
+      };
       await updateServerAddresses(s.deps.paths, (current) => ({
         ...current,
         deployment: { ipv4: SERVER_IPV4, ipv6: SERVER_IPV6 },
-        servers: { data: { ipv4: DATA_IPV4, ipv6: DATA_IPV6 } },
+        ...(own
+          ? { servers: { data: { ipv4: OWN_IPV4 } }, ownServers: { data: ownLogin } }
+          : { servers: { data: { ipv4: DATA_IPV4, ipv6: DATA_IPV6 } } }),
         thisDevice: "laptop",
       }));
-      for (const host of [SERVER_IPV4, DATA_IPV4]) {
+      for (const host of [SERVER_IPV4, own ? `[${OWN_IPV4}]:2222` : DATA_IPV4]) {
         await writeKnownHost(s.deps.paths.files.knownHosts, host, [
           { type: "ssh-ed25519", key: ED25519 },
         ]);
       }
       /** The `public-ssh` host plans' adapter: what each server's inspection read, by address. */
       const inspected: string[] = [];
+      const hostApplies: string[] = [];
       const secure = {
         host: {
           async inspect(remote: RemoteExec) {
             inspected.push(remote.host);
             return closedFacts();
           },
-          async apply(_remote: RemoteExec, p: HostPlan, options: ApplyOptions) {
+          async apply(remote: RemoteExec, p: HostPlan, options: ApplyOptions) {
             if (options.approvedHash !== hostPlanHash(p))
               throw new Error("host plan hash mismatch");
+            hostApplies.push(remote.host);
+            if (own && remote.host === `${prefix}.2`) dataOpened = true;
             return { applied: p.steps.map((step) => step.id), skipped: [] };
           },
         },
@@ -1664,7 +1711,7 @@ describe.skipIf(!findExecutable("git"))("runProvision with extra servers", () =>
       /** The addresses reached at `stage`, in order. */
       const at = (stage: (typeof reached)[number]["stage"]) =>
         reached.filter((r) => r.stage === stage).map((r) => r.host);
-      return { ...s, plan, prefix, secure, inspected, connector, at };
+      return { ...s, plan, prefix, secure, inspected, hostApplies, connector, at };
     }
 
     it("reaches the servers over the private network until the apply opens the cloud firewalls", async () => {
@@ -1721,6 +1768,62 @@ describe.skipIf(!findExecutable("git"))("runProvision with extra servers", () =>
       expect(result.provision?.applied).toBe(true);
       expect(s.inspected).toEqual([SERVER_IPV4, DATA_IPV4]);
       // Provision reaches the servers as a plain provision does.
+      expect(s.at("provision")).toContain(SERVER_IPV4);
+      expect(s.at("provision")).not.toContain(`${s.prefix}.1`);
+    });
+
+    // Nothing it shows is applied, so the public addresses stay closed for the whole run.
+    it.each([
+      ["servers OpsCrew created", "cloud"],
+      ["the app's cloud server and a server the user owns", "own"],
+    ] as const)(
+      "plans the opening of %s over the private network with --plan-only",
+      async (_what, data) => {
+        const s = await openingSetup({ data });
+        const before = await readFile(s.deps.paths.files.plan, "utf8");
+
+        const result = await openPublicSsh(s.deps, { planOnly: true, services: s.secure });
+
+        for (const stage of ["secure", "provision"] as const) {
+          expect(s.at(stage), stage).toContain(`${s.prefix}.1`);
+          for (const host of [SERVER_IPV4, DATA_IPV4, OWN_IPV4]) {
+            expect(s.at(stage), stage).not.toContain(host);
+          }
+        }
+        expect(s.at("provision")).toContain(`${s.prefix}.2`);
+        // Every plan, and none applied.
+        expect(result.provision).toMatchObject({ applied: false, planHash: expect.any(String) });
+        expect(result.pendingHostPlans?.map(({ server }) => server)).toEqual(["app", "data"]);
+        expect(s.engine.calls).not.toContain("apply");
+        expect(s.hostApplies).toEqual([]);
+        expect(await readFile(s.deps.paths.files.plan, "utf8")).toBe(before);
+
+        // The plans it showed are the ones the run that applies them asks for.
+        const real = await openPublicSsh(s.deps, { services: s.secure });
+        expect(real.provision?.applied).toBe(true);
+        expect(real.provision?.planHash).toBe(result.provision?.planHash);
+        expect(real.hostPlanHashes).toEqual(result.hostPlanHashes);
+      },
+    );
+
+    it("finishes nothing with --plan-only while the plan says open, over the private network too", async () => {
+      const s = await openingSetup();
+      await writeArtifact("plan", s.deps.paths.files.plan, reopenedPlan(s.plan));
+
+      const result = await openPublicSsh(s.deps, { planOnly: true, services: s.secure });
+
+      expect(result.provision?.applied).toBe(false);
+      expect(s.at("provision")).toContain(`${s.prefix}.1`);
+      expect(s.at("provision")).not.toContain(SERVER_IPV4);
+      expect(s.at("provision")).not.toContain(DATA_IPV4);
+    });
+
+    it("keeps the public addresses with --plan-only where the user opened port 22 by hand", async () => {
+      const s = await openingSetup({ tunnel: false, openedByHand: true });
+
+      const result = await openPublicSsh(s.deps, { planOnly: true, services: s.secure });
+
+      expect(result.provision?.applied).toBe(false);
       expect(s.at("provision")).toContain(SERVER_IPV4);
       expect(s.at("provision")).not.toContain(`${s.prefix}.1`);
     });

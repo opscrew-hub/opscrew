@@ -6,6 +6,7 @@
  * delivered in the deploy-setup pull request, as provision does), and a `public-ssh` host plan per
  * server, under the host adapter's automatic undo of SSH and firewall changes.
  */
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import {
   parseTailscaleStatus,
   readTailscaleStatus,
@@ -16,6 +17,7 @@ import {
   listText,
   OpsCrewError,
   readTextIfExists,
+  toPosixRelative,
   upperFirst,
   writeFileAtomic,
 } from "@opscrew/core";
@@ -46,10 +48,13 @@ import {
   serverLogin,
   serverRemote,
   TUNNEL_DOWN_HINT,
+  watchPlanWrites,
   withApprovals,
+  withPrivateReach,
   writePlanIfChanged,
 } from "../shared";
 import { approveAndApplyHostPlan } from "../shared/host-plan";
+import { beforeStopping, type StoppableProcess } from "../shared/run-end";
 import { extraCloudServers } from "../shared/servers";
 import { requireNoOtherApps } from "../shares/guard";
 import { handshakeText, notReadText } from "../status/network";
@@ -69,6 +74,8 @@ export interface PublicSshServices
    * request (default `runProvision`).
    */
   provision?: (deps: PhaseDeps, options: ProvisionOptions) => Promise<ProvisionResult>;
+  /** What a Ctrl-C goes to (default this process). */
+  process?: StoppableProcess;
 }
 
 /** The options of {@link closePublicSsh} and {@link openPublicSsh}. */
@@ -101,6 +108,11 @@ export interface PublicSshResult {
   hostApplied: boolean;
   /** With `planOnly`: the servers' host plans that change something, to approve by their hashes. */
   pendingHostPlans?: { server: string; hash: string }[];
+  /**
+   * With `planOnly`: `opscrew/plan.yaml` was changed by someone else during the run, so it was not
+   * put back.
+   */
+  planLeft?: true;
 }
 
 /** A condition of closing public SSH that is not met, and how to meet it. */
@@ -293,21 +305,30 @@ async function requireNetworkSsh(deps: PhaseDeps, closed: DeployPlan): Promise<v
  * Provision, for the cloud firewalls, the workflow, the check and the deploy-setup pull request.
  * When it stops, its hint says how to finish (`then`). With `privateSshUntilApply`, its
  * connections reach the servers over the private network until its infrastructure apply opens SSH
- * in the cloud firewalls.
+ * in the cloud firewalls. A `--plan-only` run opens nothing, so every connection it makes to one of
+ * `privately` stays on the private network. When it stops, nothing was started that has to be
+ * finished: its error says nothing more.
  */
 async function provisionStep(
   deps: PhaseDeps,
   options: PublicSshOptions,
   then: string,
-  privateSshUntilApply = false,
+  privately: ReadonlySet<string> = new Set(),
 ): Promise<ProvisionResult> {
   const provision = options.services?.provision ?? runProvision;
+  const given: ProvisionOptions = {
+    ...(options.approveHashes !== undefined ? { approveHashes: options.approveHashes } : {}),
+    ...(options.skipOtherAppsCheck === true ? { skipOtherAppsCheck: true } : {}),
+  };
+  if (options.planOnly === true) {
+    return provision(withPrivateReach(deps, privately), { ...given, planOnly: true });
+  }
+  // Until the apply, only the app's server is reached.
+  const privateSshUntilApply = privately.has(APP_SERVER);
   try {
     return await provision(deps, {
-      ...(options.approveHashes !== undefined ? { approveHashes: options.approveHashes } : {}),
-      ...(options.planOnly === true ? { planOnly: true } : {}),
+      ...given,
       ...(privateSshUntilApply ? { privateSshUntilApply } : {}),
-      ...(options.skipOtherAppsCheck === true ? { skipOtherAppsCheck: true } : {}),
     });
   } catch (error) {
     if (!(error instanceof OpsCrewError)) throw error;
@@ -459,26 +480,57 @@ async function openingReach(
   );
 }
 
+/** The servers `reach` ({@link openingReach}) reaches through `plan`. */
+function reachedAt(reach: ReadonlyMap<string, DeployPlan>, plan: DeployPlan): Set<string> {
+  return new Set([...reach].flatMap(([name, at]) => (at === plan ? [name] : [])));
+}
+
 /**
  * Runs `change`; with `planOnly`, `opscrew/plan.yaml` is afterwards the file it was before, byte
- * for byte, also when `change` stopped: the plans are made from the changed plan, which only a run
- * that applies them may leave behind.
+ * for byte, also when `change` stopped or a signal (Ctrl-C) ends the run: the plans are made from
+ * the changed plan, which only a run that applies them may leave behind. A file someone else
+ * changed meanwhile stays as it is, with a warning and `planLeft` in the result.
  */
-async function keepingPlan<T>(
-  deps: Pick<PhaseDeps, "paths">,
-  options: Pick<PublicSshOptions, "planOnly">,
-  change: () => Promise<T>,
-): Promise<T> {
-  if (options.planOnly !== true) return change();
+async function keepingPlan(
+  deps: Pick<PhaseDeps, "paths" | "reporter">,
+  options: Pick<PublicSshOptions, "planOnly" | "services">,
+  change: () => Promise<PublicSshResult>,
+): Promise<PublicSshResult> {
   const file = deps.paths.files.plan;
-  const before = await readTextIfExists(file);
+  const before = options.planOnly === true ? await readTextIfExists(file) : undefined;
+  if (before === undefined) return change();
+  const writes = watchPlanWrites(file);
+  const edited = (now: string | undefined) =>
+    now !== before && (now === undefined || !writes.wrote(now));
+  const warnEdited = () => {
+    const name = toPosixRelative(deps.paths.root, file);
+    deps.reporter.warn(
+      `${name} was changed while this run was going, so OpsCrew left it as it is now. It may hold what this run only planned: before the next \`opscrew provision\`, check \`network.publicSsh\` and \`security.sshAllowedCidrs\` in it (\`git diff\` shows what changed).`,
+    );
+  };
+  const stopListening = beforeStopping(() => {
+    const now = existsSync(file) ? readFileSync(file, "utf8") : undefined;
+    if (edited(now)) warnEdited();
+    else if (now !== before) writeFileSync(file, before);
+  }, options.services?.process);
+  let planLeft = false;
+  const putBack = async () => {
+    const now = await readTextIfExists(file);
+    planLeft = edited(now);
+    if (planLeft) warnEdited();
+    else if (now !== before) await writeFileAtomic(file, before);
+    stopListening();
+    writes.end();
+  };
+  let result: PublicSshResult;
   try {
-    return await change();
-  } finally {
-    if (before !== undefined && (await readTextIfExists(file)) !== before) {
-      await writeFileAtomic(file, before);
-    }
+    result = await change();
+  } catch (error) {
+    await putBack();
+    throw error;
   }
+  await putBack();
+  return planLeft ? { ...result, planLeft: true } : result;
 }
 
 /** {@link PublicSshResult.pendingHostPlans} of `outcomes`, one per server of `plan` in order. */
@@ -632,12 +684,10 @@ async function openSsh(deps: PhaseDeps, options: PublicSshOptions): Promise<Publ
     const hasPrivatePath =
       (await networkDevice(deps, plan)) !== undefined ||
       (plan.network?.mesh !== undefined && (await localMeshConnected(deps, services)));
-    const privately =
-      hasPrivatePath &&
-      (await openingReach(deps, closed, plan, await commandOf(deps, "--open-public-ssh"))).get(
-        APP_SERVER,
-      ) === closed;
-    const provision = await provisionStep(deps, options, finish, privately);
+    const reach = hasPrivatePath
+      ? await openingReach(deps, closed, plan, await commandOf(deps, "--open-public-ssh"))
+      : new Map<string, DeployPlan>();
+    const provision = await provisionStep(deps, options, finish, reachedAt(reach, closed));
     return { open: true, provision, hostPlanHashes: [], hostApplied: false };
   }
   // Provision runs after the servers' own plans, and stops without a native game's Steam login (#636).
@@ -655,7 +705,7 @@ async function openSsh(deps: PhaseDeps, options: PublicSshOptions): Promise<Publ
     reach,
   });
   await writePlanIfChanged(deps, withApprovals(open, outcomes));
-  const provision = await provisionStep(deps, options, finish, reach.get(APP_SERVER) === plan);
+  const provision = await provisionStep(deps, options, finish, reachedAt(reach, plan));
   if (options.planOnly === true) {
     return {
       open: false,
