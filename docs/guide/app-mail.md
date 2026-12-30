@@ -37,10 +37,10 @@ Only how far it came, and the mail server's three-digit code when it gave one:
 | Stage | When the test stops there |
 | --- | --- |
 | `dns` | The mail server's name has no address. |
-| `connect` | Nothing answers at that port, or the mail server turned the connection away. Many server providers block outgoing mail ports. |
+| `connect` | Nothing answers at that port, or the mail server turned the connection away or ended it. Many server providers block outgoing mail ports. |
 | `tls` | There is no safe connection: no TLS at that port, or a certificate that isn't valid for the name. |
 | `auth` | The mail server refused the login (often code 535), or offers no login by PLAIN or LOGIN. |
-| `send` | The mail server didn't take the message, for example because this login may not send from that address. |
+| `send` | The mail server didn't take the message, for example because it may not come from that address. Without a code, the connection ended before the mail server answered, so the email may have been delivered. |
 
 When the mail server took the email, the test ends at `send` with exit code 0. It can still land in
 the spam folder. When the test stops earlier, the exit code is 1.
@@ -73,6 +73,9 @@ refuses an app in a Docker Swarm, on a Portainer, a Kubernetes cluster, a manage
 account or your own computer, and mailcow. There, have the app send a message itself and read
 [its logs](logs-and-status.md).
 
+On a server of your own, OpsCrew's login must be able to read the app's env file: connect as `root`
+or with a user that has passwordless `sudo`.
+
 ## Setting DKIM and DMARC
 
 For an app of yours that is a mail server (its plan opens a [public mail port](public-ports.md)) and
@@ -84,7 +87,8 @@ npx opscrew mail dns --dmarc quarantine                      # none, quarantine 
 ```
 
 - **`--dkim <selector>=<record>`** is the selector and the whole public record your mail server
-  shows you. Never give the private key.
+  shows you, on one line or in the quoted parts it prints. OpsCrew takes it only with a whole public
+  key (RSA or Ed25519). Never give the private key.
 - **`--dmarc`** says what other servers do with mail that claims to be from your domain and fails its
   checks: `none` takes it, `quarantine` puts it in the spam folder, `reject` refuses it. Before
   `quarantine` or `reject`, make sure that everything that sends mail for the domain is in its SPF
@@ -114,6 +118,9 @@ npx opscrew mail dns --dmarc quarantine --approve <hash> --confirm DMARC --confi
 
 OpsCrew keeps the old value on your computer, in the project's folder under `~/.opscrew/projects`,
 in `mail_dns_replaced.json`.
+
+OpsCrew refuses to change a record while the domain or the app is being moved. A
+[move to another Cloudflare account](cloudflare-move.md) copies these records with your own.
 
 `opscrew destroy` leaves these records. Delete them at Cloudflare when the mail server is gone.
 
