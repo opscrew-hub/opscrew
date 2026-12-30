@@ -22,19 +22,20 @@
  * -f files=test/e2e/kubernetes.test.ts`. Its containers, network, volume and images are removed.
  */
 import { randomBytes } from "node:crypto";
-import { chmod, mkdir, readFile, writeFile } from "node:fs/promises";
+import { chmod, mkdir, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import http from "node:http";
 import { createRequire } from "node:module";
 import path from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { FakeGitHub, testKubernetesPlan } from "@opscrew/agents/testing";
-import type { FetchLike } from "@opscrew/contracts";
+import type { CommandRunner, FetchLike } from "@opscrew/contracts";
 import { NodeCommandRunner } from "@opscrew/core";
 import { DeployPlanSchema, writeArtifact } from "@opscrew/plan-schema";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { parse } from "yaml";
 import {
+  GitOnlyRunner,
   git,
   projectContext,
   run,
@@ -116,7 +117,7 @@ fastify.get("/api/tick", async (request, reply) => {
 await fastify.listen({ port: Number(PORT), host: "0.0.0.0" });
 `,
   "say.js": `export const say = (what) =>
-  console.log(what, JSON.stringify({ entry: process.env.ENTRY ?? null, uid: process.getuid(), key: Boolean(process.env.API_KEY) }));
+  console.log(what, JSON.stringify({ entry: Object.keys(process.env).includes("ENTRY"), uid: process.getuid(), key: Boolean(process.env.API_KEY) }));
 `,
   "worker.js": `import { say } from "./say.js";
 say("worker");
@@ -182,6 +183,7 @@ describe.skipIf(SKIP !== undefined)("an app in a real Kubernetes cluster", () =>
   let checkout: string;
   let name: string;
   const images: Record<string, string> = {};
+  const recoveryKey = () => path.join(project.dir, "recovery-key.txt");
   let failed = false;
 
   // Each step goes on from the one before.
@@ -192,13 +194,21 @@ describe.skipIf(SKIP !== undefined)("an app in a real Kubernetes cluster", () =>
     if (task.result?.state === "fail") failed = true;
   });
 
-  /** GitHub's answer on the registry token; nothing else is reached. */
-  const fetch: FetchLike = async (input) =>
-    String(input) === "https://api.github.com/user"
+  /** GitHub's answer on the registry token, and the real sops; nothing else is reached. */
+  const fetch: FetchLike = async (input, init) => {
+    const url = String(input);
+    if (url.startsWith("https://github.com/getsops/")) return globalThis.fetch(url, init);
+    return url === "https://api.github.com/user"
       ? new Response(JSON.stringify({ login: OWNER }), {
           headers: { "x-oauth-scopes": "read:packages" },
         })
       : new Response("unavailable in tests", { status: 503 });
+  };
+  const onlyGit = new GitOnlyRunner();
+  const withSops: CommandRunner = {
+    run: (command, args, options) =>
+      (path.basename(command).startsWith("sops") ? runner : onlyGit).run(command, args, options),
+  };
 
   async function opscrew(
     args: string[],
@@ -210,9 +220,11 @@ describe.skipIf(SKIP !== undefined)("an app in a real Kubernetes cluster", () =>
       {
         services: {
           fetch,
+          runner: withSops,
           clock: { now: () => new Date() },
           provision: { github },
           destroy: { github },
+          rollback: { github },
         },
       },
     );
@@ -511,7 +523,7 @@ describe.skipIf(SKIP !== undefined)("an app in a real Kubernetes cluster", () =>
       await git(gitEnv, root, "merge", "-q", "opscrew/prepare-deploy");
       await git(gitEnv, root, "push", "-q", "origin", "main");
 
-      const said = await approved(["provision", "--yes"]);
+      const said = await approved(["provision", "--yes", "--key-out", recoveryKey()]);
       expect(said).toContain("/pull/");
       const waiting = await kubectl("-n", NAMESPACE, "get", "cronjobs,jobs", "-o", "json");
       const made = JSON.parse(waiting) as { items: { kind: string; spec: { suspend?: boolean } }[] };
@@ -549,6 +561,28 @@ describe.skipIf(SKIP !== undefined)("an app in a real Kubernetes cluster", () =>
       expect(worker).toMatch(/worker .*"key":true/);
     },
     TEN_MINUTES * 2,
+  );
+
+  it(
+    "goes on from another computer, with the recovery copy of the pull request",
+    async () => {
+      await rm(path.join(project.root, ".opscrew"), { recursive: true });
+      await rm(path.join(project.env.OPSCREW_HOME ?? "", "projects"), { recursive: true });
+      // Without OpsCrew's records, a deploy of the workflow is still no drift.
+      await opscrew(["drift"]);
+      await opscrew(["secrets", "restore", "--key-file", recoveryKey()]);
+      expect(await readdir(path.join(project.root, ".opscrew"))).toContain("kubernetes.prod.json");
+      const home = await readdir(path.join(project.env.OPSCREW_HOME ?? "", "projects"), {
+        recursive: true,
+      });
+      expect(home.map((file) => path.basename(file))).toEqual(
+        expect.arrayContaining(["kubernetes-env.key", "generated_values.json"]),
+      );
+      // The same values, so nothing restarts.
+      const planned = await opscrew(["provision", "--yes", "--plan-only"]);
+      expect(planned).not.toContain("secret-hash");
+    },
+    TEN_MINUTES,
   );
 
   it(
@@ -590,8 +624,8 @@ describe.skipIf(SKIP !== undefined)("an app in a real Kubernetes cluster", () =>
       expect(output).toBe(`previous=${images.v1}\n`);
       expect((await answers("the new release")).version).toBe("v2");
       const worker = await kubectl("-n", NAMESPACE, "logs", `deploy/${name}-worker-mail`);
-      expect(worker).toContain('"entry":"yes"');
-      expect(await runCron("report")).toContain('"entry":"yes"');
+      expect(worker).toContain('"entry":true');
+      expect(await runCron("report")).toContain('"entry":true');
     },
     TEN_MINUTES * 2,
   );
@@ -618,7 +652,9 @@ describe.skipIf(SKIP !== undefined)("an app in a real Kubernetes cluster", () =>
     async () => {
       await approved(["rollback", "--to", images.v1 ?? ""]);
       expect((await answers("the release before")).version).toBe("v1");
-      expect(await opscrew(["status"])).toContain(`${name}-web: 1 of 1 pod ready`);
+      // The next push must not undo it.
+      expect(await opscrew(["rollback", "--list"])).toContain("are paused since");
+      expect(await opscrew(["status"])).toContain(`${name}-web: 1/1 ready`);
       // Exits 0 only when nothing differs.
       await opscrew(["drift"]);
     },
