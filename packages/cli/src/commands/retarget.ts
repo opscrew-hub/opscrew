@@ -623,6 +623,14 @@ async function runCommand(
   return abortRetarget(deps, { ...common, confirm });
 }
 
+/**
+ * What a `--plan-only` run of a move did change: `PLAN_ONLY_FILES_NOTE`'s files and, when it
+ * started the move, the plan, which names the move before its first plan can be made.
+ */
+function planOnlyNote(flag: string): string {
+  return `Any generated files these plans are made from are now in this checkout (\`git status\` shows what changed there). A move that this run started is recorded in opscrew/plan.yaml, and \`opscrew retarget${flag} --abort\` takes it back. Nothing else was changed.`;
+}
+
 /** The help's paragraph on how a move works, wrapped by {@link wrapHelp}. */
 const HOW_A_MOVE_WORKS = [
   "OpsCrew prepares the new side next to the old one (a new server on a cloud provider, the app set up",
@@ -736,7 +744,10 @@ export function register(program: Command, ctx: CliContext): void {
       "--pages-verification <value>",
       "A site moving to GitHub Pages: the value of GitHub's domain verification record, which GitHub shows in your account's Pages settings once you add the domain there (a terminal asks for it)",
     )
-    .option("--plan-only", "Show the move's next plan and its hash without changing anything")
+    .option(
+      "--plan-only",
+      "Show the move's next plan and its hash; writes the move's infrastructure files to this checkout. A run that starts a move also records it in opscrew/plan.yaml, which `opscrew retarget --abort` takes back; nothing else is changed",
+    )
     .option(
       "--approve <hash>",
       "Apply exactly the saved plan with this hash (printed by the previous run) and continue",
@@ -814,14 +825,18 @@ export function register(program: Command, ctx: CliContext): void {
         ctx,
         async () => {
           environment = await chooseEnvironment(ctx, flags, "retarget");
-          return runApprovalPlanOnly(ctx, flags.planOnly, () =>
-            runCommand(ctx, flags, environment),
+          return runApprovalPlanOnly(
+            ctx,
+            flags.planOnly,
+            () => runCommand(ctx, flags, environment),
+            planOnlyNote(environment.flag),
           );
         },
         scriptHint(ctx, flags),
       );
       if (result === undefined) return;
       if (result.pendingPlanHash !== undefined) {
+        if (flags.planOnly === true) ctx.stdout(`\n${planOnlyNote(environment.flag)}\n`);
         ctx.stdout(`\nPlan hash (SHA-256): ${result.pendingPlanHash}\n`);
         const planned = [{ label: "retarget plan", hash: result.pendingPlanHash }];
         const approve = `opscrew retarget${environment.flag} --approve ${result.pendingPlanHash}`;

@@ -644,6 +644,7 @@ PEERS_B64='W1BlZXJdCiMgZGIKUHVibGljS2V5ID0gSGZyemxLOXB5clhrRXNDTlBnOHlpemFGZzdNU
 PEER_KEYS='HfrzlK9pyrXkEsCNPg8yizaFg7MQ/I2vsQnKQzyD62s= nne1QoWm5hc7AzASymy3wHH5MiiiHg8rQcYWpJc/K04= '
 PSK_PEERS=''
 PSK_PEER_KEYS=''
+REMOVED_PEERS=''
 DROPIN_B64='IyBNYW5hZ2VkIGJ5IE9wc0NyZXc6IERvY2tlciBzdGFydHMgYWZ0ZXIgT3BzQ3JldydzIFdpcmVHdWFyZCBpbnRlcmZhY2VzLCBzbyB0aGUgc2VydmljZXMKIyBwdWJsaXNoZWQgb24gdGhlaXIgYWRkcmVzc2VzIGNvbWUgdXAgYWZ0ZXIgYSByZWJvb3QuIEl0IHdhbnRzIHRoZW0gd2l0aG91dCByZXF1aXJpbmcgdGhlbTogYW4KIyBpbnRlcmZhY2UgdGhhdCBmYWlscyBkb2VzIG5vdCBzdG9wIHRoZSBhcHAncyBvd24gY29udGFpbmVycy4gb3BzY3JldyBkZXN0cm95IHJlbW92ZXMgdGhpcyBmaWxlLgpbVW5pdF0KV2FudHM9d2ctcXVpY2tAd2ctb3BzY3JldzAuc2VydmljZQpBZnRlcj13Zy1xdWlja0B3Zy1vcHNjcmV3MC5zZXJ2aWNlCg=='
 DROPIN_SHA256='5eeeb750e941f8eb5f74305a77a1a27b6f937e27214c11d507c72c45c511db89'
 SSH_PORT='22'
@@ -774,9 +775,18 @@ if [ -n "$PSK_PEERS" ]; then
     esac
   done
 elif [ -d "$PSK_DIR" ]; then
+  # The keys of peers that left on purpose go. Any other key means the computer that made this
+  # plan lacks the keys: nothing is deleted then.
   for psk_file in "$PSK_DIR"/*.psk; do
-    [ -f "$psk_file" ] && fail "The server already has WireGuard preshared keys in $PSK_DIR, and this plan carries none. Refusing to remove them; restore your recovery copy (opscrew secrets restore) or run opscrew rotate network."
+    [ -f "$psk_file" ] || continue
+    base=\${psk_file##*/}
+    base=\${base%.psk}
+    case " $REMOVED_PEERS " in
+      *" $base "*) ;;
+      *) fail "The server already has WireGuard preshared keys in $PSK_DIR, and this plan carries none. Refusing to remove them; restore your recovery copy (opscrew secrets restore) or run opscrew rotate network." ;;
+    esac
   done
+  for peer_name in $REMOVED_PEERS; do rm -f "$PSK_DIR/$peer_name.psk"; done
 fi
 printf '%s' "$CONFIG_B64" | base64 -d | write_file "$CONFIG" 0600
 # Docker starts after every OpsCrew interface, and wants them without requiring them.
@@ -859,6 +869,7 @@ PEERS_B64='W1BlZXJdCiMgZGIKUHVibGljS2V5ID0gSGZyemxLOXB5clhrRXNDTlBnOHlpemFGZzdNU
 PEER_KEYS='HfrzlK9pyrXkEsCNPg8yizaFg7MQ/I2vsQnKQzyD62s= nne1QoWm5hc7AzASymy3wHH5MiiiHg8rQcYWpJc/K04= '
 PSK_PEERS=''
 PSK_PEER_KEYS=''
+REMOVED_PEERS=''
 DROPIN_B64='IyBNYW5hZ2VkIGJ5IE9wc0NyZXc6IERvY2tlciBzdGFydHMgYWZ0ZXIgT3BzQ3JldydzIFdpcmVHdWFyZCBpbnRlcmZhY2VzLCBzbyB0aGUgc2VydmljZXMKIyBwdWJsaXNoZWQgb24gdGhlaXIgYWRkcmVzc2VzIGNvbWUgdXAgYWZ0ZXIgYSByZWJvb3QuIEl0IHdhbnRzIHRoZW0gd2l0aG91dCByZXF1aXJpbmcgdGhlbTogYW4KIyBpbnRlcmZhY2UgdGhhdCBmYWlscyBkb2VzIG5vdCBzdG9wIHRoZSBhcHAncyBvd24gY29udGFpbmVycy4gb3BzY3JldyBkZXN0cm95IHJlbW92ZXMgdGhpcyBmaWxlLgpbVW5pdF0KV2FudHM9d2ctcXVpY2tAd2ctb3BzY3JldzAuc2VydmljZQpBZnRlcj13Zy1xdWlja0B3Zy1vcHNjcmV3MC5zZXJ2aWNlCg=='
 DROPIN_SHA256='5eeeb750e941f8eb5f74305a77a1a27b6f937e27214c11d507c72c45c511db89'
 SSH_PORT='22'
@@ -939,6 +950,9 @@ verify_state() {
     done
     [ "$(wg show "$IFACE" preshared-keys 2>/dev/null | awk '$2 != "(none)" && $2 != "" { print $1 }' | sort | tr '\\n' ' ')" = "$PSK_PEER_KEYS" ] || return 1
   fi
+  for peer_name in $REMOVED_PEERS; do
+    [ ! -e "$PSK_DIR/$peer_name.psk" ] || return 1
+  done
 }
 
 if verify_state >/dev/null 2>&1; then echo state=in-place; else echo state=change; fi
@@ -968,6 +982,7 @@ PEERS_B64='W1BlZXJdCiMgZGIKUHVibGljS2V5ID0gSGZyemxLOXB5clhrRXNDTlBnOHlpemFGZzdNU
 PEER_KEYS='HfrzlK9pyrXkEsCNPg8yizaFg7MQ/I2vsQnKQzyD62s= nne1QoWm5hc7AzASymy3wHH5MiiiHg8rQcYWpJc/K04= '
 PSK_PEERS=''
 PSK_PEER_KEYS=''
+REMOVED_PEERS=''
 DROPIN_B64='IyBNYW5hZ2VkIGJ5IE9wc0NyZXc6IERvY2tlciBzdGFydHMgYWZ0ZXIgT3BzQ3JldydzIFdpcmVHdWFyZCBpbnRlcmZhY2VzLCBzbyB0aGUgc2VydmljZXMKIyBwdWJsaXNoZWQgb24gdGhlaXIgYWRkcmVzc2VzIGNvbWUgdXAgYWZ0ZXIgYSByZWJvb3QuIEl0IHdhbnRzIHRoZW0gd2l0aG91dCByZXF1aXJpbmcgdGhlbTogYW4KIyBpbnRlcmZhY2UgdGhhdCBmYWlscyBkb2VzIG5vdCBzdG9wIHRoZSBhcHAncyBvd24gY29udGFpbmVycy4gb3BzY3JldyBkZXN0cm95IHJlbW92ZXMgdGhpcyBmaWxlLgpbVW5pdF0KV2FudHM9d2ctcXVpY2tAd2ctb3BzY3JldzAuc2VydmljZQpBZnRlcj13Zy1xdWlja0B3Zy1vcHNjcmV3MC5zZXJ2aWNlCg=='
 DROPIN_SHA256='5eeeb750e941f8eb5f74305a77a1a27b6f937e27214c11d507c72c45c511db89'
 SSH_PORT='22'
@@ -1049,6 +1064,9 @@ verify_state() {
     done
     [ "$(wg show "$IFACE" preshared-keys 2>/dev/null | awk '$2 != "(none)" && $2 != "" { print $1 }' | sort | tr '\\n' ' ')" = "$PSK_PEER_KEYS" ] || return 1
   fi
+  for peer_name in $REMOVED_PEERS; do
+    [ ! -e "$PSK_DIR/$peer_name.psk" ] || return 1
+  done
 }
 verify_state || fail "$VERIFY_FAILED" 5
 ",

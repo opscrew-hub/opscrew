@@ -8,7 +8,7 @@ import { appDir } from "@opscrew/iac-templates";
 import type { DeployPlan } from "@opscrew/plan-schema";
 import type { PhaseDeps } from "../context";
 import type { ProvisionServices } from "../provision/types";
-import { appServerShell, privateReach, serverLogin, serverWords } from "../shared";
+import { appServerShell, connectionReach, serverLogin, serverWords } from "../shared";
 import { hintOf } from "../shared/errors";
 
 /** One of the app's servers as a move reaches it. */
@@ -25,7 +25,7 @@ export interface MoveShell {
  * The deploy user's shell on the server `name` (`app` or an extra server), where the deploy logs
  * in, with the project's deploy key (`appServerShell`): at its login's address and port, or once
  * public SSH is closed at its private address and the port sshd listens on there
- * (`privateReach`), its host key pinned under it, saying when this computer's tunnel looks down.
+ * (`connectionReach`), its host key pinned under it, saying when this computer's tunnel looks down.
  * `services.remote` stands in for ssh in tests.
  * @throws OpsCrewError `PHASE_PRECONDITION` when the server's address or login is not on this
  * computer.
@@ -37,7 +37,7 @@ export async function moveShell(
   name: string,
 ): Promise<MoveShell> {
   const login = await serverLogin(deps, plan, name);
-  const { port } = (await privateReach(deps, plan, name, login)) ?? login;
+  const { port } = (await connectionReach(deps, plan, name, login)) ?? login;
   const remote = await appServerShell(deps, plan, login, services, name);
   return { name, remote, port };
 }

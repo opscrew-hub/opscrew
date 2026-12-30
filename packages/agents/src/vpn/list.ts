@@ -7,8 +7,11 @@ import { readArtifact } from "@opscrew/plan-schema";
 import type { PhaseDeps } from "../context";
 import { commandFlags } from "../environments/choice";
 import { type NetworkLink, readNetwork } from "../network";
+import { serverRemote } from "../shared/server-address";
 import { readServerAddresses } from "../shared/server-record";
 import { handshakeText, notReadText } from "../status/network";
+import { closedPortText, closedWireGuardPorts } from "./closed-ports";
+import { closedMonitoringServer } from "./monitoring";
 import { refuseMailNetwork, type VpnServices } from "./servers";
 
 /** A device's link with one server. */
@@ -52,7 +55,8 @@ function linkText(link: NetworkLink): string {
  * `opscrew vpn list`: each device on the app's private network with its address and its last
  * handshake on each server with a public address (`readNetwork`, read-only). A device connected to
  * some servers but not to others is listed with those it lacks, and how to get a configuration
- * with every server (`vpn add <name> --again`).
+ * with every server (`vpn add <name> --again`). It warns of each server whose firewall doesn't let
+ * the network's port in yet ({@link closedWireGuardPorts}).
  */
 export async function vpnList(
   deps: PhaseDeps,
@@ -86,12 +90,16 @@ export async function vpnList(
   deps.reporter.step("Reading the private network on each server (read-only)");
   const links = await readNetwork(deps, plan, services);
   const thisDevice = (await readServerAddresses(deps.paths)).thisDevice;
+  // No new configuration gets a device through another environment's firewall (#750).
+  const shut = await closedMonitoringServer(deps, plan);
   const lines = [`Devices on the app's private network (${network.range ?? "WireGuard"}):`];
   const devices = network.devices.map((device): VpnDevice => {
     const own = links.filter((link) => link.to === device.name);
     const connected = own.some((link) => link.up);
     const missing = connected
-      ? own.filter((link) => !link.up && link.reason === undefined).map((link) => link.from)
+      ? own
+          .filter((link) => !link.up && link.reason === undefined && link.from !== shut)
+          .map((link) => link.from)
       : [];
     const thisComputer = device.name === thisDevice;
     lines.push(
@@ -120,5 +128,10 @@ export async function vpnList(
     };
   });
   deps.reporter.info(lines.join("\n"));
+  const closed = await closedWireGuardPorts(deps, plan, {
+    links,
+    remote: services.remote ?? ((server) => serverRemote(deps, plan, server)),
+  });
+  if (closed.length > 0) deps.reporter.warn(closedPortText(closed, flag));
   return { devices };
 }

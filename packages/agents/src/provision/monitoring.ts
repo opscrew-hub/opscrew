@@ -66,6 +66,7 @@ import {
   networkPlanInputs,
   networkRemovalSteps,
   peerPresharedKeys,
+  removedPeers,
 } from "../network";
 import { currentOwner, joinedOn, otherServer } from "../network/owner";
 import { planFile } from "../runners/words";
@@ -81,6 +82,7 @@ import {
 import { generatedValuesFile } from "../shared/app-secrets";
 import { elsewhere } from "../shared/host-keys";
 import { appServers, extraCloudServers, targetOf } from "../shared/servers";
+import { closedMonitoringServer } from "../vpn/monitoring";
 import { applyNetworkPlans, type NetworkServer } from "./network";
 import { follows } from "./plan-steps";
 import {
@@ -353,6 +355,7 @@ async function applyChanges(run: Run, changes: readonly Change[]): Promise<HostP
             sshPort,
             alone,
             ...(hasPeerPsks ? { presharedPeers: new Set(Object.keys(peerPsks)) } : {}),
+            removedPeers: removedPeers(plan, name, inputs.presharedKeys),
           },
           input.command,
         );
@@ -1067,7 +1070,9 @@ async function summary(run: Run, monitoring: MonitoringSettings): Promise<void> 
   const owner = monitoringOwner(deps.paths, plan);
   const words = owner === undefined ? serverWords(stack) : otherServer(owner);
   const address = plan.network?.members.find((m) => m.name === stack)?.address;
-  const devices = (plan.network?.devices.length ?? 0) > 0;
+  const devices =
+    (plan.network?.devices.length ?? 0) > 0 &&
+    (await closedMonitoringServer(deps, plan)) === undefined;
   const file = generatedValuesFile({ paths: owner?.paths ?? deps.paths });
   deps.reporter.info(
     [

@@ -7,6 +7,32 @@ import {
 import type { PhaseDeps } from "../context";
 import { prunedPlan } from "./cost-times";
 
+/** What OpsCrew wrote to each plan file under {@link watchPlanWrites}. */
+const watched = new Map<string, Set<string>>();
+
+/** Which texts of a plan file are OpsCrew's own. */
+export interface PlanWrites {
+  /** True when OpsCrew wrote exactly `text` since the watch began. */
+  wrote(text: string): boolean;
+  end(): void;
+}
+
+/**
+ * Tells from here on what OpsCrew writes to the plan `file` from an edit someone else makes
+ * meanwhile, for a run that puts the file back afterwards.
+ */
+export function watchPlanWrites(file: string): PlanWrites {
+  const texts = new Set<string>();
+  watched.set(file, texts);
+  return { wrote: (text) => texts.has(text), end: () => void watched.delete(file) };
+}
+
+/** Every write of a plan: known to {@link watchPlanWrites} before the file has it. */
+async function write(file: string, plan: DeployPlan): Promise<void> {
+  watched.get(file)?.add(serializeArtifact("plan", plan));
+  await writeArtifact("plan", file, plan);
+}
+
 /**
  * Writes `plan` to `file` as it is, its cost's ended items and one-time fees older than the
  * previous calendar month left out (`prunedCost`). Every write of a plan goes through here or
@@ -17,7 +43,7 @@ export async function writePlan(
   file: string,
   plan: DeployPlan,
 ): Promise<void> {
-  await writeArtifact("plan", file, prunedPlan(plan, deps.clock.now()));
+  await write(file, prunedPlan(plan, deps.clock.now()));
 }
 
 /**
@@ -45,7 +71,7 @@ export async function writePlanIfChanged(
   ) {
     return;
   }
-  await writeArtifact("plan", file, { ...pruned, updatedAt: deps.clock.now().toISOString() });
+  await write(file, { ...pruned, updatedAt: deps.clock.now().toISOString() });
 }
 
 /**
@@ -59,7 +85,7 @@ export async function recordGeneratedBy(
   const file = deps.paths.files.plan;
   const plan = await readOptionalArtifact("plan", file);
   if (plan === undefined || plan.deployment.generatedBy === deps.version) return;
-  await writeArtifact("plan", file, {
+  await write(file, {
     ...plan,
     updatedAt: deps.clock.now().toISOString(),
     deployment: { ...plan.deployment, generatedBy: deps.version },

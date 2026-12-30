@@ -8,6 +8,7 @@ import {
   blockingPolicyFailures,
   evaluatePlanPolicies,
   existingOwnFirewallServers,
+  plannedWireGuardPort,
   serverFirewallUpdates,
 } from "./index";
 
@@ -212,6 +213,7 @@ describe("a provider whose firewall is the server's own", () => {
     expect(result(results, "ssh-not-public")?.passed).toBe(true);
     expect(result(results, "no-open-admin-ports")).toMatchObject({ passed: true });
     expect(result(results, "no-open-admin-ports")?.message).toContain("UDP 51820");
+    expect(result(results, "no-open-admin-ports")?.title).toContain("UDP 51820");
     expect(blockingPolicyFailures(results)).toEqual([]);
     // No cloud firewall is looked for: no finding says the plan creates a server without one.
     expect(results.filter((r) => r.policyId === "firewall-attached")).toHaveLength(1);
@@ -553,6 +555,14 @@ describe("a provider whose firewall is the server's own", () => {
     expect(blockingPolicyFailures(failed).map((r) => r.policyId)).toEqual([
       "server-firewall-as-planned",
     ]);
+  });
+
+  it("says which WireGuard port a server's module opens, and when the plan doesn't say (#750)", () => {
+    const json = planJson(startupScript({}), ["no-op"], { module: "server_db", wireguard: 51820 });
+    expect(plannedWireGuardPort(json, "server_db")).toBe("51820");
+    expect(plannedWireGuardPort(planJson(startupScript({}), ["no-op"]), "server")).toBe("");
+    expect(plannedWireGuardPort(json, "server_other")).toBeUndefined();
+    expect(plannedWireGuardPort(undefined, "server")).toBeUndefined();
   });
 
   it("lists existing own-firewall servers for app, extra servers, and retarget previous", () => {

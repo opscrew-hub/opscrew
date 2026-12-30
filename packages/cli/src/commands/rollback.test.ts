@@ -589,7 +589,7 @@ describe("opscrew rollback --resume", () => {
     const shown = await decisions("--plan-only");
     expect(shown.approved).toEqual([false, false, false]);
     expect(shown.output).toContain(`Resume hash: ${HASH}`);
-    expect(shown.output).toContain("nothing was changed");
+    expect(shown.output).toContain("Stopped after planning (--plan-only). Nothing was changed.");
 
     const granted = await decisions("--approve", HASH);
     expect(granted.approved).toEqual([true, true, false]);

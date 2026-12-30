@@ -2,7 +2,7 @@ import { EventEmitter } from "node:events";
 import { OpsCrewError, Redactor } from "@opscrew/core";
 import { describe, expect, it } from "vitest";
 import { MemoryReporter } from "../testing/deps";
-import { sayingAtTheEnd } from "./run-end";
+import { beforeStopping, sayingAtTheEnd } from "./run-end";
 
 const redactor = new Redactor();
 redactor.addLiteral("not-for-anyone", "a login");
@@ -20,6 +20,32 @@ function fakeProcess(platform: NodeJS.Platform = "linux") {
   });
   return { proc, ended, as: proc as unknown as NonNullable<Parameters<typeof sayingAtTheEnd>[2]> };
 }
+
+describe("beforeStopping", () => {
+  it("runs its last step once, then ends the process as the signal would", () => {
+    for (const [platform, end_] of [
+      ["linux", [7, "SIGTERM"]],
+      ["win32", 0xc000013a],
+    ] as const) {
+      const { proc, ended, as } = fakeProcess(platform);
+      let ran = 0;
+      beforeStopping(() => {
+        ran += 1;
+      }, as);
+      proc.emit("SIGTERM", "SIGTERM");
+      proc.emit("SIGTERM", "SIGTERM");
+      expect(ran).toBe(1);
+      expect(ended[0]).toEqual(end_);
+    }
+  });
+
+  it("runs nothing once it stopped listening", () => {
+    const { proc, ended, as } = fakeProcess();
+    beforeStopping(() => ended.push("last"), as)();
+    proc.emit("SIGINT", "SIGINT");
+    expect(ended).toEqual([]);
+  });
+});
 
 describe("109 what each end of a run says", () => {
   const deps = () => ({ redactor, reporter: new MemoryReporter() });

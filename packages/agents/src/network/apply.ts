@@ -46,6 +46,41 @@ export async function networkPlanInputs(
 }
 
 /**
+ * The names of `server`'s peers on `plan`'s WireGuard network: the other members, `previous` during
+ * a move, and the devices when `server` has a public address.
+ */
+function peerNames(plan: DeployPlan, server: string): string[] {
+  const network = plan.network;
+  if (network === undefined) return [];
+  return [
+    ...network.members.filter((m) => m.name !== server).map((m) => m.name),
+    ...(server !== APP_SERVER && plan.retarget?.from.member !== undefined ? [PREVIOUS_MEMBER] : []),
+    ...(hasPublicAddress(plan, server) ? network.devices.map((d) => d.name) : []),
+  ];
+}
+
+/**
+ * The peers that left `server` on purpose, whose preshared keys it may still hold: those the
+ * command takes off (`leaving`), and those this computer still has a preshared key for with
+ * `server` (`all`) that `plan` no longer links to it, such as a monitoring server that was turned
+ * off. Only a plan without any preshared key needs them: with one, the server drops every other.
+ */
+export function removedPeers(
+  plan: DeployPlan,
+  server: string,
+  all: Readonly<Record<string, string>> | undefined,
+  leaving: readonly string[] = [],
+): string[] {
+  if (Object.keys(peerPresharedKeys(plan, server, all)).length > 0) return [];
+  const recorded = Object.keys(all ?? {}).flatMap((pair) => {
+    const names = pair.split(":");
+    return names.includes(server) ? names.filter((name) => name !== server) : [];
+  });
+  const linked = new Set(peerNames(plan, server));
+  return [...new Set([...leaving, ...recorded])].filter((name) => !linked.has(name)).sort();
+}
+
+/**
  * The preshared keys recorded for `server`'s peers on `plan`'s WireGuard network (including
  * `previous` during a move and devices when `server` has a public address). Returns an empty map
  * when no preshared keys are recorded for any peer of `server`.
@@ -56,14 +91,7 @@ export function peerPresharedKeys(
   all: Readonly<Record<string, string>> | undefined,
 ): Record<string, string> {
   if (all === undefined) return {};
-  const network = plan.network;
-  if (network === undefined) return {};
-  const peers = [
-    ...network.members.filter((m) => m.name !== server).map((m) => m.name),
-    ...(server !== APP_SERVER && plan.retarget?.from.member !== undefined ? [PREVIOUS_MEMBER] : []),
-    ...(hasPublicAddress(plan, server) ? network.devices.map((d) => d.name) : []),
-  ];
-  return serverPeerPresharedKeys(server, peers, all);
+  return serverPeerPresharedKeys(server, peerNames(plan, server), all);
 }
 
 /**
@@ -129,6 +157,8 @@ export function networkPlanStep(
      * doesn't stop it, and no page is opened (`planNetwork`).
      */
     closing?: boolean | undefined;
+    /** The peers the command takes off the network ({@link removedPeers}). */
+    leaving?: readonly string[] | undefined;
   },
 ): HostPlanStep {
   const { name, facts } = server;
@@ -182,6 +212,7 @@ export function networkPlanStep(
       alone: server.alone,
       closing: run.closing,
       ...(hasPeerPsks ? { presharedPeers: new Set(Object.keys(peerPsks)) } : {}),
+      removedPeers: removedPeers(plan, name, inputs.presharedKeys, run.leaving),
     },
     run.command,
   );

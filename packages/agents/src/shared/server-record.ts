@@ -822,7 +822,10 @@ export async function setAsideServerAddresses(paths: ProjectPaths): Promise<stri
 }
 
 /** What reading `.opscrew/server.json` needs of the paths: the file, and the project's own folder. */
-export type ServerRecordPaths = Pick<ProjectPaths, "stateDir"> & ProjectHomePaths & UnmadeServers;
+export type ServerRecordPaths = Pick<ProjectPaths, "stateDir"> &
+  ProjectHomePaths &
+  UnmadeServers &
+  PrivatelyReached;
 
 /**
  * The servers OpsCrew created that a plan waiting for its approval makes anew (`app` or an extra
@@ -843,6 +846,32 @@ export function withUnmadeServers<T extends { paths: ProjectPaths }>(
   unmade: ReadonlySet<string>,
 ): T {
   return unmade.size === 0 ? deps : { ...deps, paths: { ...deps.paths, unmade } };
+}
+
+/**
+ * The servers (`app` or an extra server's name) that whoever holds these paths connects to over the
+ * private network, whatever the plan says of public SSH ({@link withPrivateReach}).
+ */
+export interface PrivatelyReached {
+  privately?: ReadonlySet<string>;
+}
+
+/**
+ * `deps` whose every connection to one of `servers` goes over the private network, as with public
+ * SSH closed (`connectionReach`). For a `--plan-only` run that opens public SSH: its plan says
+ * open, but nothing it shows is applied, so the public addresses stay closed. What the run writes
+ * or shows still follows the plan.
+ */
+export function withPrivateReach<T extends { paths: ProjectPaths }>(
+  deps: T,
+  servers: ReadonlySet<string>,
+): T {
+  return servers.size === 0 ? deps : { ...deps, paths: { ...deps.paths, privately: servers } };
+}
+
+/** True for a server that {@link withPrivateReach} says is reached over the private network. */
+export function reachedPrivately(paths: ServerRecordPaths, name: string): boolean {
+  return paths.privately?.has(name) === true;
 }
 
 /** True for a server that {@link withUnmadeServers} says is not made yet. */

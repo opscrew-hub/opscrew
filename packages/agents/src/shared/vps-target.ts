@@ -1,5 +1,5 @@
 import type { VpsProviderId } from "@opscrew/contracts";
-import { OpsCrewError } from "@opscrew/core";
+import { MANAGED_CLOUD_NAMES, OpsCrewError } from "@opscrew/core";
 import {
   type DeployTarget,
   isManagedCloudProvider,
@@ -56,6 +56,11 @@ const SERVERLESS_NAMES: Readonly<Record<ServerlessProvider, string>> = {
   "cloudflare-workers": "Cloudflare hosting",
   "github-pages": "GitHub Pages",
 };
+
+/** The cloud's name in prose; `undefined` for a target that isn't a managed cloud. */
+export function managedCloudName(provider: string): string | undefined {
+  return isManagedCloudProvider(provider) ? MANAGED_CLOUD_NAMES[provider].name : undefined;
+}
 
 /** A server-less target's name in a sentence: "Cloudflare hosting", "GitHub Pages". */
 export function serverlessName(provider: ServerlessProvider): string {
