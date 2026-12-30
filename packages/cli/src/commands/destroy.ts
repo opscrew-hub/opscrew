@@ -349,7 +349,7 @@ export async function runDestroyCommand(
     const poolName = pool !== undefined || hashes.length > 0 ? poolPhrase : undefined;
     const confirmFlags = [name, ...extras].map((value) => ` --confirm ${value}`).join("");
     // On the user's own Docker Swarm each plan asks for its own name, and only in a terminal.
-    const ownSwarm = own && plan.target.swarm === true;
+    const ownSwarm = plan.target.provider === "own" && plan.target.swarm === true;
     const howTo = ownSwarm
       ? `To remove the app from your Docker Swarm, run \`${again}\` in a terminal: it asks for each plan with the name to type.`
       : `To ${own ? "remove the app from your server" : portainer ? "remove the app from your Portainer" : local ? "remove the app from this computer" : site ? "remove the site" : hosting ? "remove the app from your hosting account" : kubernetes ? "remove the app from your Kubernetes cluster" : "delete the deployment"}, run \`${again}${confirmFlags}\`.${pool === undefined ? "" : ` Its servers on demand go first, with an approval of their own: \`${again} --plan-only\` prints its hash, and a script adds \`--approve <hash> --confirm ${pool}\`.`}`;

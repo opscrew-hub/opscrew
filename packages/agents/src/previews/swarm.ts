@@ -56,7 +56,6 @@ import {
 import {
   type DeployPlan,
   ghcrImageFor,
-  type PlanApproval,
   type Previews,
   readOptionalArtifact,
 } from "@opscrew/plan-schema";
@@ -91,6 +90,7 @@ import {
   existingStateEngine,
   hasDeployment,
   hasState,
+  type PlanApproval,
   type ServerAddress,
   serverAddress,
   setAddressVariables,

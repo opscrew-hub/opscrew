@@ -220,7 +220,6 @@ case "$1 $2" in
     exit 0
     ;;
   "stack ls")
-    if [ -n "\${FAKE_SLOW:-}" ]; then /bin/sleep 1; fi
     if [ -f "$S/stacks" ]; then cat "$S/stacks"; fi
     exit 0
     ;;
@@ -396,6 +395,11 @@ exit 0
 if [ -n "\${FAKE_FOREIGN_AT_LOCK:-}" ]; then : > "${statePosix}/foreign-service"; fi
 case "$(readlink "/proc/self/fd/$2")" in */.lock-"\${FAKE_HELD:-none}") exit 1 ;; esac
 ${flock === "" ? "exit 0" : `exec ${flock} "$@"`}
+`,
+      // Between counting the previews and taking a place, for two requests to meet.
+      mkdir: `#!/bin/sh
+case "\${FAKE_SLOW:-}$*" in 1*/pr-*) /bin/sleep 1 ;; esac
+exec /bin/mkdir "$@"
 `,
       sleep: `#!/bin/sh
 echo $(($(cat "${statePosix}/slept" 2>/dev/null || echo 0) + $1)) > "${statePosix}/slept.new"
@@ -939,7 +943,6 @@ describe.skipIf(!SH_WORKS)("opscrew-swarm-preview forced-command helper (real sh
 
   it("says a preview is removed only once its volumes are gone, and tries again until then", () => {
     const h = createHarness();
-    const state = join(h.recipeDir, "state");
     expect(h.run({ sshOriginalCommand: `up 42 ${DIGEST_A}` }).status).toBe(0);
     h.volumesInUse(true);
     expect(h.run({ sshOriginalCommand: "down 42" })).toMatchObject({
@@ -1178,7 +1181,7 @@ describe.skipIf(!SH_WORKS)("opscrew-swarm-preview forced-command helper (real sh
   it.skipIf(!FLOCK)("counts the previews once for two requests at the same time", async () => {
     const h = createHarness();
     expect(h.run({ sshOriginalCommand: `up 1 ${DIGEST_A}` }).status).toBe(0);
-    // One place is left, and both ask Docker for a second what runs.
+    // One place is left, and each takes a second from its count to taking the place.
     const both = await Promise.all(
       [2, 3].map((n) =>
         h.start({ sshOriginalCommand: `up ${n} ${DIGEST_A}`, env: { FAKE_SLOW: "1" } }),

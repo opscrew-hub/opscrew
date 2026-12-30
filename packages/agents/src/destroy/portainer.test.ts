@@ -333,6 +333,7 @@ describe.skipIf(!findExecutable("git"))("opscrew destroy for the user's Portaine
           Name,
           Type: 1,
           Env: [],
+          owner: "opscrew",
           file: `${marks[i]}\nservices:\n  one:\n    image: busybox\n`,
         });
       }
