@@ -2,7 +2,6 @@ import { canonicalJson, OpsCrewError } from "@opscrew/core";
 import { assertNoGitOps } from "./gitops";
 import {
   K8S_PLAN_SCHEMA_VERSION,
-  type K8sImageReclaimPatch,
   type K8sPlan,
   type K8sPlanAction,
   type K8sPlanSecret,
@@ -12,6 +11,7 @@ import {
   sortManifests,
   sortResourceRefs,
 } from "./hash";
+import { isOwnResource, notOwnError, ownerSelector } from "./ownership";
 import { assertNamespaceRbac, type RbacRuleRequirement, requiredRbacRules } from "./rbac";
 import {
   K8S_NAMESPACE_PATTERN,
@@ -19,12 +19,8 @@ import {
   type K8sClient,
   type K8sResource,
   type K8sResourceRef,
-  OPSCREW_APP_LABEL,
   OPSCREW_CI_FIELD_MANAGER,
-  OPSCREW_ENV_LABEL,
   OPSCREW_FIELD_MANAGER,
-  OPSCREW_MANAGED_BY_LABEL,
-  OPSCREW_MANAGED_BY_VALUE,
 } from "./types";
 
 /** Resource kinds tracked for OpsCrew-owned pruning inside the target namespace. */
@@ -66,6 +62,11 @@ export interface PlanK8sInput {
   readonly hpaEnabled?: boolean;
   /** Optional custom RBAC rule subset (defaults to full R1.2 rules). */
   readonly requiredRbacRules?: readonly RbacRuleRequirement[];
+  /**
+   * A resource of the plan that exists without OpsCrew's labels for this app stops the plan before
+   * any change. `report` lists it among the conflicts instead, for a command that only looks.
+   */
+  readonly notOwn?: "refuse" | "report";
 }
 
 /** Diff summary for one resource in {@link PlanK8sResult}. */
@@ -225,14 +226,15 @@ export function stripContainerImages(
 
 /**
  * Builds a minimal SSA patch containing ONLY `containers[].image` for a `Deployment` or `CronJob`
- * (used by `rollback` image reclaim and by `applyCiImageUpdate`).
+ * (used by `applyCiImageUpdate`). Only for a manager that owns nothing else: Server-Side Apply
+ * removes every field the manager owned before and doesn't send now.
  */
 export function buildImageOnlyPatch(
   resource: Pick<K8sResource, "apiVersion" | "kind"> & {
     metadata: { name: string; namespace: string };
   },
   containers: ReadonlyArray<{ readonly name: string; readonly image: string }>,
-): K8sImageReclaimPatch {
+): K8sResource {
   if (containers.length === 0) {
     throw new OpsCrewError(
       "INVALID_INPUT",
@@ -319,7 +321,7 @@ export async function listOpsCrewResources(
   environment: string,
   options?: { includeJobs?: boolean },
 ): Promise<K8sResource[]> {
-  const selector = `${OPSCREW_MANAGED_BY_LABEL}=${OPSCREW_MANAGED_BY_VALUE},${OPSCREW_APP_LABEL}=${app},${OPSCREW_ENV_LABEL}=${environment}`;
+  const selector = ownerSelector({ app, environment });
   const kinds = options?.includeJobs
     ? [...PRUNABLE_RESOURCE_KINDS, { apiVersion: "batch/v1", kind: "Job" }]
     : PRUNABLE_RESOURCE_KINDS;
@@ -458,12 +460,14 @@ export function referencedSecretNames(manifests: readonly K8sResource[]): Set<st
  * 3. Probes `metrics.k8s.io/v1beta1` when `hpaEnabled: true`.
  * 4. On routine `apply`/`rotate`, strips `opscrew-ci`-owned `containers[].image` before dry-run
  *    and binds the post-strip manifests into `K8sPlan`.
- * 5. On `rollback`, splits `containers[].image` reclaim into minimal `imageReclaimPatches[]`
- *    dry-run with `force=true`, while dry-running non-image fields with `force=false` so other
- *    managers' fields are never silently overridden.
- * 6. Lists OpsCrew-labeled resources in `namespace` to compute deterministic `prune[]` (never
+ * 5. On `rollback`, takes `containers[].image` back from `opscrew-ci`: a dry-run without that image
+ *    and with `force=false` first, so other managers' fields are never silently overridden, then
+ *    the whole manifest with `force=true`.
+ * 6. Refuses resources and Secrets that exist without OpsCrew's labels for this app: applying them
+ *    would take over someone else's, and a later destroy would delete them.
+ * 7. Lists OpsCrew-labeled resources in `namespace` to compute deterministic `prune[]` (never
  *    including `Namespace`).
- * 7. Returns the canonical `K8sPlan`, `k8sPlanHash`, diffs, conflicts, and warnings.
+ * 8. Returns the canonical `K8sPlan`, `k8sPlanHash`, diffs, conflicts, and warnings.
  */
 export async function planK8s(client: K8sClient, input: PlanK8sInput): Promise<PlanK8sResult> {
   if (!K8S_NAMESPACE_PATTERN.test(input.namespace)) {
@@ -519,7 +523,7 @@ export async function planK8s(client: K8sClient, input: PlanK8sInput): Promise<P
       };
     });
 
-  // 5. Validate, normalize namespace, strip CI-owned images (routine) or prepare reclaim patches (rollback), and SSA dry-run.
+  // 5. Validate, normalize namespace, strip CI-owned images (routine) or take them back (rollback), and SSA dry-run.
   const sortedInput = sortManifests(
     input.manifests.map((m) => ({
       ...structuredClone(m),
@@ -531,10 +535,15 @@ export async function planK8s(client: K8sClient, input: PlanK8sInput): Promise<P
   );
 
   const boundManifests: K8sResource[] = [];
-  const imageReclaimPatches: K8sImageReclaimPatch[] = [];
   const diffs: K8sResourceDiff[] = [];
   const conflicts: K8sFieldConflict[] = [];
   const preservedCiImages: PreservedCiImage[] = [];
+  const notOwn: K8sResourceRef[] = [];
+  for (const { name } of planSecrets) {
+    const ref: K8sResourceRef = { apiVersion: "v1", kind: "Secret", name };
+    const live = await client.getResource(input.namespace, ref);
+    if (live !== undefined && !isOwnResource(live, input)) notOwn.push(ref);
+  }
 
   for (const manifest of sortedInput) {
     if (manifest.metadata.namespace !== input.namespace) {
@@ -559,78 +568,53 @@ export async function planK8s(client: K8sClient, input: PlanK8sInput): Promise<P
       name: manifest.metadata.name,
     };
     const live = await client.getResource(input.namespace, ref);
+    if (live !== undefined && !isOwnResource(live, input)) {
+      notOwn.push(ref);
+      boundManifests.push(manifest);
+      continue;
+    }
     const ciOwned = managedContainerImageNames(live, OPSCREW_CI_FIELD_MANAGER);
 
     let effectiveManifest = manifest;
 
     if (input.action === "rollback") {
-      // Rollback is the SOLE reclaim path: split image reclaim into a minimal image-only
-      // force=true patch, while dry-running all other fields with force=false so non-image fields
-      // owned by other managers are never silently overridden.
-      const desiredContainers = readWorkloadContainers(manifest).filter(
-        (c): c is { name: string; image: string } => typeof c.image === "string",
-      );
-      if (
-        desiredContainers.length > 0 &&
-        ((manifest.apiVersion === "apps/v1" && manifest.kind === "Deployment") ||
-          (manifest.apiVersion === "batch/v1" && manifest.kind === "CronJob"))
-      ) {
-        const reclaimPatch = buildImageOnlyPatch(
-          {
-            apiVersion: manifest.apiVersion,
-            kind: manifest.kind,
-            metadata: { name: manifest.metadata.name, namespace: input.namespace },
-          },
-          desiredContainers,
-        );
-        imageReclaimPatches.push(reclaimPatch);
-        const reclaimedMerged = await client.applyManifest(
-          input.namespace,
-          reclaimPatch as unknown as K8sResource,
-          {
+      // Only a rollback takes the image back from the pipeline. The check without that image
+      // (force=false) finds what other managers own; `applyK8s` repeats it before it forces.
+      const release =
+        ciOwned.size > 0 ? stripContainerImages(manifest, ciOwned).manifest : manifest;
+      try {
+        let merged = await client.applyManifest(input.namespace, release, {
+          fieldManager: OPSCREW_FIELD_MANAGER,
+          force: false,
+          dryRun: true,
+        });
+        if (ciOwned.size > 0) {
+          // The whole manifest, never the image alone: Server-Side Apply removes every field a
+          // manager owned before and doesn't send now.
+          merged = await client.applyManifest(input.namespace, manifest, {
             fieldManager: OPSCREW_FIELD_MANAGER,
             force: true,
             dryRun: true,
-          },
-        );
-        const beforeNorm = normalizeForDiff(live);
-        const reclaimedNorm = normalizeForDiff(reclaimedMerged);
-        const reclaimChanged = diffPaths(beforeNorm, reclaimedNorm);
+          });
+        }
+        const changed =
+          live === undefined
+            ? ["(new)"]
+            : diffPaths(normalizeForDiff(live), normalizeForDiff(merged));
         diffs.push({
           ref,
           change:
             live === undefined
               ? "create"
-              : reclaimChanged.length > 0
-                ? "reclaim-image"
-                : "unchanged",
-          changedPaths: reclaimChanged,
+              : changed.length === 0
+                ? "unchanged"
+                : ciOwned.size > 0
+                  ? "reclaim-image"
+                  : "update",
+          changedPaths: changed,
           ...(live !== undefined && { before: live }),
-          after: reclaimedMerged,
+          after: merged,
         });
-      }
-
-      // Dry-run non-image fields with force=false to surface any non-image conflicts cleanly.
-      const nonImageDryRunManifest =
-        ciOwned.size > 0 ? stripContainerImages(manifest, ciOwned).manifest : manifest;
-      try {
-        const merged = await client.applyManifest(input.namespace, nonImageDryRunManifest, {
-          fieldManager: OPSCREW_FIELD_MANAGER,
-          force: false,
-          dryRun: true,
-        });
-        if (desiredContainers.length === 0) {
-          const beforeNorm = normalizeForDiff(live);
-          const afterNorm = normalizeForDiff(merged);
-          const changed = live === undefined ? ["(new)"] : diffPaths(beforeNorm, afterNorm);
-          diffs.push({
-            ref,
-            change: live === undefined ? "create" : changed.length > 0 ? "update" : "unchanged",
-            changedPaths: changed,
-            ...(live !== undefined && { before: live }),
-            after: merged,
-          });
-        }
       } catch (error) {
         if (error instanceof K8sApiError && error.status === 409) {
           conflicts.push({
@@ -644,7 +628,7 @@ export async function planK8s(client: K8sClient, input: PlanK8sInput): Promise<P
           throw error;
         }
       }
-      boundManifests.push(effectiveManifest);
+      boundManifests.push(manifest);
       continue;
     }
 
@@ -699,6 +683,13 @@ export async function planK8s(client: K8sClient, input: PlanK8sInput): Promise<P
     }
 
     boundManifests.push(effectiveManifest);
+  }
+
+  if (notOwn.length > 0 && input.notOwn !== "report") {
+    throw notOwnError(input.namespace, input, notOwn);
+  }
+  for (const ref of notOwn) {
+    conflicts.push({ ref, message: "OpsCrew didn't make it for this app", fields: [] });
   }
 
   // 6. Compute deterministic prune[] from live OpsCrew-labeled resources in namespace.
@@ -773,7 +764,6 @@ export async function planK8s(client: K8sClient, input: PlanK8sInput): Promise<P
     manifests: sortManifests(boundManifests),
     secrets: planSecrets,
     prune,
-    ...(imageReclaimPatches.length > 0 && { imageReclaimPatches }),
   });
 
   const hash = k8sPlanHash(plan);

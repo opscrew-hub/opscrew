@@ -46,7 +46,7 @@ import { sizeFor } from "./sizing";
 const EXAMPLES = fileURLToPath(new URL("../../../../examples/", import.meta.url));
 const NOW = new Date("2026-10-11T12:00:00.000Z");
 const EXPECTED_REASON =
-  "the app has no web process, which runs only on a server OpsCrew creates or your own server";
+  "the app has no web process, which runs only on a server OpsCrew creates, your own server or your Kubernetes cluster";
 const EXPECTED_RECREATE =
   "the app has no web process, so a new version starts once the old one stopped: two copies would both run its work";
 

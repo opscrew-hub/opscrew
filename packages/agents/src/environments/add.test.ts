@@ -14,6 +14,7 @@ import {
 import { describe, expect, it } from "vitest";
 import { runDesign } from "../design/run";
 import type { ServerQuestion } from "../interview/own-server";
+import { readKubernetesConnection, recordKubernetesConnection } from "../kubernetes/record";
 import type { OwnServerFacts } from "../providers";
 import {
   type OwnServerConnectionInput,
@@ -27,6 +28,7 @@ import {
   ED25519_FINGERPRINT,
   euCatalog,
   FakeHostServer,
+  FakeK8sCluster,
   freshFacts,
   makeRequirements,
   nextPostgresFacts,
@@ -36,6 +38,7 @@ import {
   readyRemote,
   ScriptedRunner,
   type TestPhaseDeps,
+  testKubernetesPlan,
 } from "../testing";
 import { remoteWith } from "./__fixtures__/remote";
 import {
@@ -512,6 +515,81 @@ describe("addEnvironment", () => {
     expect(await readFile(join(prod.paths.stateDir, "server.json"), "utf8")).toBe(prodRecord);
     expect(result.design.plan.target).toMatchObject({ provider: "portainer", environmentId: 3 });
     expect(result.design.plan.app.name).toBe("shop-staging");
+  });
+
+  it("puts staging in prod's Kubernetes cluster and namespace, under its own name", async () => {
+    const first = await createTestPhaseDeps();
+    const { root } = first.paths;
+    // Nothing contacts a cluster here: these only say that one is named.
+    const env = {
+      ...first.env,
+      OPSCREW_K8S_SERVER: "https://k8s.example.com:6443",
+      OPSCREW_K8S_CA_DATA: "Y2E=",
+      OPSCREW_K8S_TOKEN: fakeSecret("generic-password", "k8s-staging"),
+    };
+    const prod = await createTestPhaseDeps({ root, env });
+    const staging = await createTestPhaseDeps({ root, env, environment: "staging" });
+    await writeArtifact(
+      "architecture",
+      prod.paths.files.architecture,
+      architecture(nextPostgresFacts({ name: "shop" })),
+    );
+    const { region: _region, ...base } = makeRequirements({ domain: DOMAIN, dnsProvider: "other" });
+    await writeArtifact("requirements", prod.paths.files.requirements, {
+      ...base,
+      provider: "kubernetes",
+    });
+    await writeArtifact(
+      "plan",
+      prod.paths.files.plan,
+      testKubernetesPlan({ namespace: "shop", domain: DOMAIN }),
+    );
+    await recordKubernetesConnection(prod.paths, {
+      schemaVersion: 1,
+      namespace: "shop",
+      clusterKind: "k3s",
+    });
+    const cluster = new FakeK8sCluster({ namespace: "shop" });
+    const { design } = await addEnvironment(staging, {
+      answers: { provider: "kubernetes" },
+      design: { kubernetes: { client: cluster.createClient() } },
+    });
+    expect(design.plan.target).toMatchObject({ provider: "kubernetes", namespace: "shop" });
+    expect(design.plan.app.name).toBe("shop-staging");
+    expect(await readKubernetesConnection(staging.paths)).toMatchObject({ namespace: "shop" });
+    expect(await listEnvironments(staging.paths)).toMatchObject([
+      { name: "prod", target: "kubernetes", deployed: false },
+      { name: "staging", target: "kubernetes", deployed: false },
+    ]);
+  });
+
+  it("promotes nothing into the user's Kubernetes cluster, or from it, and writes nothing", async () => {
+    const { prod, staging } = await prodApp();
+    const into = await failure(
+      addEnvironment(staging, {
+        answers: { provider: "kubernetes", from: "prod" },
+        design: { catalog: euCatalog() },
+      }),
+    );
+    expect(into.code).toBe("INVALID_INPUT");
+    expect(into.message).toContain("staging is in your Kubernetes cluster");
+    expect(into.hint).toContain("--from main --branch <branch>");
+    expect(await exists(staging.paths.stateDir)).toBe(false);
+    expect(await exists(staging.paths.files.plan)).toBe(false);
+
+    await writeArtifact(
+      "plan",
+      prod.paths.files.plan,
+      testKubernetesPlan({ namespace: "shop", domain: DOMAIN }),
+    );
+    const from = await failure(
+      addEnvironment(staging, {
+        answers: { provider: "hetzner", from: "prod" },
+        design: { catalog: euCatalog() },
+      }),
+    );
+    expect(from.message).toContain("prod is in your Kubernetes cluster");
+    expect(await exists(staging.paths.files.plan)).toBe(false);
   });
 
   it("refuses a hostname another environment uses, before writing the plan", async () => {

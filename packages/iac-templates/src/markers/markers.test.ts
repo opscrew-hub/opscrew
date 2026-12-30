@@ -228,8 +228,10 @@ describe("TEMPLATE_REVISIONS", () => {
       "azure-pipelines-deploy": 26,
       "bitbucket-deploy": 25,
       "deploy-steps": 33,
-      "check-script": 11,
+      "check-script": 12,
       "linuxgsm-ports": 3,
+      "gha-kubernetes": 1,
+      "gitlab-kubernetes": 1,
     });
   });
 });

@@ -155,6 +155,8 @@ export interface BootstrapRbacInput {
   readonly roleName?: string;
   readonly roleBindingName?: string;
   readonly extraSubjects?: readonly BootstrapRbacSubject[];
+  /** The file's path in the repository, for the command its header names. */
+  readonly path?: string;
 }
 
 /** One detected cluster-wide over-privilege finding. */
@@ -328,7 +330,7 @@ export function renderBootstrapRbac(input: BootstrapRbacInput): string {
 
   const header = [
     "# OpsCrew single-namespace bootstrap RBAC (apply once with your admin context):",
-    `#   kubectl apply -f opscrew/k8s/bootstrap-rbac.yaml`,
+    `#   kubectl apply -f ${input.path ?? "opscrew/k8s/bootstrap-rbac.yaml"}`,
     "#",
     "# On DOKS / k3s (time-bounded scoped token; default kubectl create token lasts ~1h):",
     `#   kubectl create token ${saName} -n ${input.namespace} --duration=2160h`,
@@ -488,7 +490,7 @@ export async function checkNamespaceRbac(
     });
     if (allowed) {
       warnings.push(
-        `Kubernetes credential in namespace "${namespace}" has extra permission (${probe.label}) not needed by OpsCrew; consider tightening Role/${DEFAULT_DEPLOYER_ROLE} to match opscrew/k8s/bootstrap-rbac.yaml.`,
+        `Kubernetes credential in namespace "${namespace}" has extra permission (${probe.label}) not needed by OpsCrew; consider tightening Role/${DEFAULT_DEPLOYER_ROLE} to match the bootstrap-rbac.yaml file \`opscrew design\` wrote.`,
       );
     }
   }
@@ -526,7 +528,7 @@ export async function assertNamespaceRbac(
       "PHASE_PRECONDITION",
       `Refusing over-privileged Kubernetes credentials for namespace "${namespace}": caller has cluster-wide permissions (${findings}).`,
       {
-        hint: `OpsCrew refuses cluster-admin, system:masters, and cluster-wide credentials in every mode. Apply opscrew/k8s/bootstrap-rbac.yaml once with your admin context, then authenticate OpsCrew with the namespace-scoped "${DEFAULT_DEPLOYER_SERVICE_ACCOUNT}" identity (OIDC/IAM on EKS/GKE/AKS, or \`kubectl create token ${DEFAULT_DEPLOYER_SERVICE_ACCOUNT} -n ${namespace} --duration=2160h\` via OPSCREW_K8S_TOKEN on DOKS/k3s).`,
+        hint: `OpsCrew refuses cluster-admin, system:masters, and cluster-wide credentials in every mode. Apply the bootstrap-rbac.yaml file \`opscrew design\` wrote once with your admin context, then authenticate OpsCrew with the namespace-scoped "${DEFAULT_DEPLOYER_SERVICE_ACCOUNT}" identity (OIDC/IAM on EKS/GKE/AKS, or \`kubectl create token ${DEFAULT_DEPLOYER_SERVICE_ACCOUNT} -n ${namespace} --duration=2160h\` via OPSCREW_K8S_TOKEN on DOKS/k3s).`,
       },
     );
   }
@@ -537,7 +539,7 @@ export async function assertNamespaceRbac(
       "PHASE_PRECONDITION",
       `Kubernetes credential lacks required RBAC permissions in namespace "${namespace}": ${listed}.`,
       {
-        hint: `Apply opscrew/k8s/bootstrap-rbac.yaml (or add the missing rules to Role/${DEFAULT_DEPLOYER_ROLE} in namespace "${namespace}"):\n${result.roleSnippet}`,
+        hint: `Apply the bootstrap-rbac.yaml file \`opscrew design\` wrote (or add the missing rules to Role/${DEFAULT_DEPLOYER_ROLE} in namespace "${namespace}"):\n${result.roleSnippet}`,
       },
     );
   }

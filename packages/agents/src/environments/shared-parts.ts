@@ -9,6 +9,7 @@ import { type DeployPlan, type PlanService, readOptionalArtifact } from "@opscre
 import { singleWebDeploy } from "../design/strategy";
 import { requireNoUnmigratedRuntimeSwitch } from "../game-migrate/guard";
 import { imageSource } from "../localhost/image";
+import { requireNoClusterSource } from "./cluster-promotion";
 import { environmentPaths } from "./paths";
 
 /**
@@ -139,7 +140,8 @@ export interface SharedPartsSource {
  * (prod included, a localhost environment on the local runner that follows a branch, or before its
  * target is known), since it then takes them from its own design.
  * @throws OpsCrewError `PHASE_PRECONDITION` naming the source when it is promoted from an
- * environment that has no plan yet.
+ * environment that has no plan yet, `INVALID_INPUT` when that one is in the user's Kubernetes
+ * cluster.
  */
 export async function sharedPartsSource(
   paths: ProjectPaths,
@@ -154,8 +156,11 @@ export async function sharedPartsSource(
   const { source } = from;
   const file = environmentPaths(paths, source).files.plan;
   const sourcePlan = await readOptionalArtifact("plan", file);
-  if (sourcePlan !== undefined) return { name: source, plan: sourcePlan };
   const name = paths.environment;
+  if (sourcePlan !== undefined) {
+    requireNoClusterSource(sourcePlan, name, source);
+    return { name: source, plan: sourcePlan };
+  }
   throw new OpsCrewError(
     "PHASE_PRECONDITION",
     `The ${name} environment is promoted from ${source}, so it takes what every environment shares (the build, the components, the port) from ${source}'s plan, and ${toPosixRelative(paths.root, file)} does not exist yet. Nothing was changed.`,

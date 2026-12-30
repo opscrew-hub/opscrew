@@ -23,6 +23,7 @@ const TABLE = readFileSync(path.join(ROOT, "plugin/skills/opscrew-capabilities/S
 
 /** The commands no user asks for. */
 const COMMANDS_LEFT_OUT: Record<string, string> = {
+  "k8s check": "only the scheduled check OpsCrew writes for a Kubernetes cluster runs it",
   "k8s ci-deploy": "only the deploy workflow OpsCrew writes for a Kubernetes cluster runs it",
   mcp: "the AI app starts it; `mcp install` adds it to one",
 };

@@ -70,7 +70,7 @@ in OpsCrew's guides, not that it is impossible.
 | "Where can it run, and what does each need?" | `npx opscrew providers` | `index` |
 | "Use my own server, or the one at home" | the interview (`own`) | `own-server`, `home-hosting` |
 | "Use my NAS, my Portainer or a Docker Swarm" | the interview (`portainer`, `own`) | `portainer-target`, `docker-swarm` |
-| "Use my Kubernetes cluster" | `opscrew_design_options`, as the guide says | `kubernetes` |
+| "Use my Kubernetes cluster" | the interview (`kubernetes`) | `kubernetes` |
 | "Use the web hosting I already pay for" | the interview (`hosting`) | `hosting-accounts`, `cpanel`, `plesk`, `directadmin`, `sftp` |
 | "Host a static site for free" | the interview (`cloudflare-workers`, `github-pages`) | `cloudflare-hosting`, `github-pages` |
 | "Deploy to AWS, Azure or Google Cloud" | the interview; `opscrew_plugins`, `npx opscrew plugin list`, `npx opscrew plugin add <id>`, `npx opscrew plugin remove <id>` | `aws`, `azure`, `gcp` |

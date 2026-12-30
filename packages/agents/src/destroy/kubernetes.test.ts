@@ -1,0 +1,114 @@
+// `opscrew destroy` for an app in the user's cluster beyond its namespace (feature 111, T11116 and
+// T11117): what OpsCrew made at Cloudflare and the pipeline's secrets on GitHub. The cluster,
+// GitHub, Cloudflare and the engine are fakes; what goes in the namespace itself is in
+// `../kubernetes/mutations.test.ts`.
+import type { ResourceChange } from "@opscrew/contracts";
+import { findExecutable } from "@opscrew/core";
+import { fakeSecret } from "@opscrew/core/testing";
+import { DeployPlanSchema } from "@opscrew/plan-schema";
+import { describe, expect, it } from "vitest";
+import { runProvision } from "../provision/run";
+import { deleteTunnelIn, fakeTunnelApi } from "../shared/__fixtures__/tunnel";
+import {
+  clusterRecordPlanJson,
+  clusterTunnelPlanJson,
+  FakeK8sCluster,
+  kubernetesProject,
+  testKubernetesPlan,
+  writeFakeState,
+} from "../testing";
+import { runDestroy } from "./run";
+
+/** A public load balancer's address (documentation addresses count as private). */
+const INGRESS_IPV4 = "93.184.216.34";
+
+const change = (module: string, type: string, name: string): ResourceChange => ({
+  address: `module.${module}.${type}.${name}`,
+  type,
+  name,
+  provider: "registry.opentofu.org/cloudflare/cloudflare",
+  action: "create",
+});
+
+/** A deployed app with its domain on Cloudflare, and what a later teardown does, in order. */
+async function deployed(tunnel: boolean) {
+  const base = testKubernetesPlan({
+    domain: "shop.example.com",
+    dnsProvider: "cloudflare",
+    ...(tunnel && { tunnel: "cloudflare" }),
+  });
+  const plan = DeployPlanSchema.parse({ ...base, dns: { ...base.dns, proxied: tunnel } });
+  const project = await kubernetesProject({
+    plan,
+    env: { CLOUDFLARE_API_TOKEN: fakeSecret("cloudflare-token") },
+    cluster: new FakeK8sCluster({ namespace: "shop-prod", ingressAddress: { ip: INGRESS_IPV4 } }),
+    engine: tunnel
+      ? {
+          planJson: clusterTunnelPlanJson(plan),
+          changes: [change("tunnel", "cloudflare_zero_trust_tunnel_cloudflared", "this")],
+          outputs: {
+            url: "https://shop.example.com",
+            tunnel_id: "tunnel-app",
+            tunnel_token: fakeSecret("generic-password", "tunnel"),
+          },
+        }
+      : {
+          planJson: clusterRecordPlanJson(plan, INGRESS_IPV4),
+          changes: [change("dns", "cloudflare_dns_record", "app")],
+          outputs: { url: "https://shop.example.com" },
+        },
+  });
+  const { deps, services, cluster, handler } = project;
+  await runProvision(deps, { publicImage: true, services });
+  handler.requests.length = 0;
+  // What the engine keeps, and plans once the app goes.
+  await writeFakeState(deps.paths);
+  const { scenario } = project.engine;
+  scenario.changes = scenario.changes?.map((made) => ({ ...made, action: "delete" }));
+  const events: string[] = [];
+  const running = () => cluster.get("apps/v1", "Deployment", "shop-cloudflared") !== undefined;
+  deleteTunnelIn(project.engine, events, (options) => tunnel && options?.destroy === true);
+  deps.fetch = fakeTunnelApi({ events, connectorRunning: running, closeAfter: 1 }).fetch;
+  const apply = project.engine.apply.bind(project.engine);
+  project.engine.apply = async (...args) => {
+    events.push(cluster.get("apps/v1", "Deployment", "shop-web") ? "app runs" : "app gone");
+    return apply(...args);
+  };
+  // The fake has the calls a removal makes too.
+  return { ...project, services: { ...services, github: project.github }, events };
+}
+
+describe.skipIf(!findExecutable("git"))("destroy for a Kubernetes cluster", () => {
+  it("removes the record first, then the namespace's resources and GitHub's secrets", async () => {
+    const { deps, services, handler, events, github, cluster } = await deployed(false);
+    expect([...github.secrets.keys(), ...github.environments.keys()]).not.toEqual([]);
+    const result = await runDestroy(deps, { services, confirm: async () => true });
+
+    expect(handler.requests.map(({ kind }) => kind)).toEqual(
+      expect.arrayContaining(["iac-apply", "k8s-apply", "github-secrets"]),
+    );
+    expect(events).toEqual(["app runs", "iac-apply"]);
+    expect(cluster.get("apps/v1", "Deployment", "shop-web")).toBeUndefined();
+    expect(result.secretsRemoved).toEqual(expect.arrayContaining(["OPSCREW_K8S_TOKEN"]));
+    const left = [github.secrets, ...github.environments.values()].flatMap((s) => [...s.keys()]);
+    expect(left.filter((name) => name.startsWith("OPSCREW_K8S"))).toEqual([]);
+  });
+
+  it("removes a tunnel only after its connector in the namespace has stopped", async () => {
+    const { deps, services, events, cluster } = await deployed(true);
+    await runDestroy(deps, { services, confirm: async () => true });
+    expect(cluster.get("apps/v1", "Deployment", "shop-cloudflared")).toBeUndefined();
+    expect(events).toEqual(["poll", "poll", "app gone", "iac-apply"]);
+  });
+
+  it("changes nothing when the teardown isn't confirmed", async () => {
+    const { deps, services, events, cluster, github } = await deployed(false);
+    const before = [...github.secrets.keys()];
+    await expect(runDestroy(deps, { services, confirm: async () => false })).rejects.toThrow(
+      /not confirmed/,
+    );
+    expect(events).toEqual([]);
+    expect(cluster.get("apps/v1", "Deployment", "shop-web")).toBeDefined();
+    expect([...github.secrets.keys()]).toEqual(before);
+  });
+});

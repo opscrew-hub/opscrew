@@ -53,7 +53,7 @@ export function isOwnHardwareProvider(provider: string | undefined): boolean {
 
 /**
  * True when `provider` needs a `region` answer. Already-owned targets (`own`, own-hardware
- * providers such as Proxmox, `portainer`, `hosting`), `localhost`, and server-less targets
+ * providers such as Proxmox, `portainer`, `kubernetes`, `hosting`), `localhost`, and server-less targets
  * (`cloudflare-workers`, `github-pages`) need no region and record none.
  */
 export function targetNeedsRegion(provider: string | undefined): boolean {
@@ -61,6 +61,7 @@ export function targetNeedsRegion(provider: string | undefined): boolean {
     provider === "own" ||
     isOwnHardwareProvider(provider) ||
     provider === "portainer" ||
+    provider === "kubernetes" ||
     provider === "hosting" ||
     provider === "localhost" ||
     isServerlessProvider(provider)
@@ -69,7 +70,7 @@ export function targetNeedsRegion(provider: string | undefined): boolean {
 
 /**
  * True when `provider` needs a `budgetMonthly` answer. Already-owned / unpriced targets (`own`,
- * own-hardware providers such as Proxmox, `portainer`, `hosting`, `localhost`) default to 0 EUR
+ * own-hardware providers such as Proxmox, `portainer`, `kubernetes`, `hosting`, `localhost`) default to 0 EUR
  * when omitted; cloud VPS providers, location-ordered providers, managed clouds and server-less
  * targets still ask for and require a monthly budget.
  */
@@ -78,6 +79,7 @@ export function targetNeedsBudget(provider: string | undefined): boolean {
     provider === "own" ||
     isOwnHardwareProvider(provider) ||
     provider === "portainer" ||
+    provider === "kubernetes" ||
     provider === "hosting" ||
     provider === "localhost"
   );
@@ -257,6 +259,13 @@ function keepAnswers(
   return keep;
 }
 
+/** The earlier `keepExternalServices` answers that keep a service where it is hosted. */
+function keptWhereHosted(
+  previous: Requirements["keepExternalServices"] | undefined,
+): Requirements["keepExternalServices"] {
+  return Object.fromEntries(Object.entries(previous ?? {}).filter(([, kept]) => kept));
+}
+
 /**
  * Turns interview answers into validated requirements. Answers that were not given fall back to
  * the previous requirements, then to answers inferred from `facts`. The domain is normalised; without
@@ -265,8 +274,9 @@ function keepAnswers(
  * describe a chosen app folder, then from the previous requirements. For a server the user already
  * has (`provider: own`), a new one OpsCrew creates on the user's own hardware (a provider whose
  * servers are set up by host plans, but not one whose servers are ordered in its portal and
- * adopted, which the region places) or an existing Portainer (`provider: portainer`) no region is
- * needed and none is recorded; their follow-up answers (`server.*`, `portainer.*`) are not requirements (see
+ * adopted, which the region places) an existing Portainer (`provider: portainer`) or an existing
+ * Kubernetes cluster (`provider: kubernetes`) no region is needed and none is recorded; their
+ * follow-up answers (`server.*`, `portainer.*`, `kubernetes.*`) are not requirements (see
  * `splitFollowUps`). Cloudflare's hosting, GitHub Pages and a hosting account record no region
  * either, and a hosting account's follow-ups (`hosting.*`) are no requirements. Throws
  * `OpsCrewError("INVALID_INPUT")` listing unknown keys, missing required answers or invalid values.
@@ -360,7 +370,10 @@ export function answersToRequirements(
   };
   draft.keepExternalServices = keepAnswers(
     given("keepExternalServices") ? answers.keepExternalServices : undefined,
-    options.previous?.keepExternalServices,
+    // OpsCrew runs no service in a cluster: one it ran on an earlier target is hosted from now on.
+    chosenProvider === "kubernetes"
+      ? keptWhereHosted(options.previous?.keepExternalServices)
+      : options.previous?.keepExternalServices,
     options.facts === undefined ? [] : hostedKinds(options.facts),
   );
   for (const id of QUESTION_IDS) {
@@ -415,13 +428,14 @@ export function answersToRequirements(
   } else {
     // A Hetzner or DigitalOcean server is always served behind Cloudflare's proxy when its
     // domain is on Cloudflare; a server the user owns (also one OpsCrew creates on their own
-    // hardware) or a Portainer is checked with its serving answer. A Worker's custom domain,
+    // hardware), a Portainer or a Kubernetes cluster is checked with its serving answer. A Worker's custom domain,
     // GitHub Pages and a hosting account (DNS only) get certificates of their own.
     const { provider: chosen, dnsProvider, domain } = parsed.data;
     const deep =
       chosen !== "own" &&
       !createdServer &&
       chosen !== "portainer" &&
+      chosen !== "kubernetes" &&
       chosen !== "hosting" &&
       !isServerlessProvider(chosen) &&
       // A mail server's records are never proxied.

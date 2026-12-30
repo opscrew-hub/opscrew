@@ -239,6 +239,14 @@ export function isHostingProvider(provider: string | undefined): provider is "ho
   return provider === "hosting";
 }
 
+/**
+ * True where OpsCrew runs an app without a web process (`app.healthCheck`) besides a Docker Swarm:
+ * one server, or the user's Kubernetes cluster.
+ */
+export function runsWithoutWeb(provider: string): boolean {
+  return onOneServer(provider) || isKubernetesProvider(provider);
+}
+
 /** True for an existing Kubernetes cluster target (`kubernetes`, ADR 0046). */
 export function isKubernetesProvider(provider: string | undefined): provider is "kubernetes" {
   return provider === "kubernetes";

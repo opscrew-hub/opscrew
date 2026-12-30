@@ -9,6 +9,7 @@ import {
   K8S_ENV_NAMESPACE,
   K8S_ENV_SERVER,
   K8S_ENV_TOKEN,
+  listK8sContexts,
   loadK8sConnectionConfig,
   normalizeClusterServer,
 } from "./kubeconfig";
@@ -384,5 +385,87 @@ describe("inspectTokenExpiry", () => {
     expect(info.expiringSoon).toBe(true);
     expect(info.warning).toContain("expired at 2026-12-10T00:00:00.000Z");
     expect(info.warning).not.toContain(token);
+  });
+});
+
+describe("listK8sContexts", () => {
+  const files = (token: string): Record<string, string> => ({
+    "/a/config": `
+current-context: home
+clusters:
+  - name: home
+    cluster:
+      server: https://k3s.example.com:6443
+contexts:
+  - name: home
+    context:
+      cluster: home
+      user: home
+      namespace: shop
+users:
+  - name: home
+    user:
+      token: ${token}
+`,
+    "/b/config": `
+current-context: other
+clusters:
+  - name: cloud
+    cluster:
+      server: https://cloud.example.com
+contexts:
+  - name: home
+    context:
+      cluster: cloud
+      user: cloud
+  - name: cloud
+    context:
+      cluster: cloud
+      user: cloud
+users:
+  - name: cloud
+    user:
+      exec:
+        apiVersion: client.authentication.k8s.io/v1
+        command: gke-gcloud-auth-plugin
+`,
+  });
+
+  const load = (texts: Record<string, string>, paths: string) =>
+    listK8sContexts({
+      env: { KUBECONFIG: paths },
+      pathDelimiter: ":",
+      readFile: async (path) => {
+        const text = texts[path];
+        if (text === undefined) throw new Error(`ENOENT ${path}`);
+        return text;
+      },
+    });
+
+  it("lists every context with its cluster, namespace and plugin, never a credential", async () => {
+    const token = fakeSecret("generic-password", "listed-contexts");
+    const listed = await load(files(token), "/a/config:/b/config");
+    expect(listed).toEqual({
+      contexts: [
+        { name: "home", clusterServer: "https://k3s.example.com:6443", namespace: "shop" },
+        {
+          name: "cloud",
+          clusterServer: "https://cloud.example.com",
+          execCommand: "gke-gcloud-auth-plugin",
+        },
+      ],
+      current: "home",
+    });
+    expect(JSON.stringify(listed)).not.toContain(token);
+  });
+
+  it("finds none without a kubeconfig, and never selects a context that isn't there", async () => {
+    expect(await load({}, "/missing")).toEqual({ contexts: [] });
+    const listed = await load({ "/c": "current-context: gone\ncontexts: []\n" }, "/c");
+    expect(listed).toEqual({ contexts: [] });
+  });
+
+  it("stops at a kubeconfig that can't be parsed", async () => {
+    await expect(load({ "/c": "contexts: 3\n" }, "/c")).rejects.toThrow(/kubeconfig/i);
   });
 });

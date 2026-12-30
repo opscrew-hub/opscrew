@@ -189,6 +189,7 @@ steps.
 | A move to your Portainer, on the copied data | 20 minutes, whatever the size of the database |
 | A hosting account with a panel | 60 minutes. The run on GitHub waits 10 minutes for the release, and the account goes on after that |
 | Your Portainer | 20 minutes (see [How new versions reach Portainer](portainer-target.md#how-new-versions-reach-portainer)) |
+| Your Kubernetes cluster | 60 minutes, or 45 on Amazon EKS, Google GKE and Azure AKS |
 | AWS, Azure or Google Cloud | 30 minutes |
 
 At the limit OpsCrew stops the command, doesn't start the new version, and says that the command
@@ -211,9 +212,10 @@ the copied data and OpsCrew's own commands. It takes 5 minutes at least, and at 
 
 | Where | At most |
 |---|---|
-| A server, this computer or a hosting account, deployed from GitHub, Azure DevOps or Bitbucket | 300 minutes |
+| A server, this computer, a hosting account or a Kubernetes cluster, deployed from GitHub, Azure DevOps or Bitbucket | 300 minutes |
 | The same, deployed from GitLab, Forgejo or Gitea, whose jobs end after 3 hours by default | 120 minutes |
 | Your Portainer, which deploys none of its stacks while the command runs. Your visitors get errors for as long | 120 minutes |
+| A cluster on Amazon EKS, Google GKE or Azure AKS, where the deploy's login lasts an hour | 45 minutes |
 
 AWS, Azure and Google Cloud keep their 30 minutes, and the plan refuses the setting there.
 

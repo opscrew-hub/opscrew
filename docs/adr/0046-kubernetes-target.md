@@ -79,7 +79,8 @@ declarative API objects where another controller (Argo CD, Flux, or Kubernetes's
     never prune or add resources. After running the release `Job`, CI patches **only**
     `containers[].image` using SSA with `fieldManager=opscrew-ci&force=true`, leaving all
     `fieldManager=opscrew`-owned fields (probes, `resources`, `securityContext`, `envFrom`,
-    `opscrew.dev/secret-hash`) intact.
+    `opscrew.dev/secret-hash`) intact. The first deploy also sets `suspend: false` on the CronJobs
+    OpsCrew created suspended because the app had no image; never on one the user suspended.
   - Routine `planK8s` and `drift` omit `containers[].image` from the `fieldManager=opscrew` patch
     whenever live `metadata.managedFields` shows `opscrew-ci` owns it, preventing 409 conflicts and
     false drift after CI deploys. Explicit `k8s-apply` image rollouts and `rollback` include the
@@ -102,4 +103,5 @@ declarative API objects where another controller (Argo CD, Flux, or Kubernetes's
   yet cannot be detected until it creates one; `docs/guide/kubernetes.md` states this plainly.
 - Encryption of Kubernetes `Secret`s at rest in etcd is the cluster operator's responsibility;
   `design` and the guide disclose this plainly.
-- Hosted OpsCrew dashboard UI views for Kubernetes workloads are deferred to a follow-up release.
+- The hosted dashboard never reaches the cluster: it shows the project and its deploys, and rolls back or resumes them through the app's own workflow.
+- No image is promoted into a cluster or out of one: its deploy workflow builds the environment's own branch.

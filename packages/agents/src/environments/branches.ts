@@ -140,7 +140,8 @@ export async function requireBranchFree(paths: ProjectPaths, branch: string): Pr
         `The ${other} environment already follows ${branch}, so the ${name} environment cannot follow it too: each push to ${branch} would then build and deploy both.`,
         {
           hint:
-            promotesNothing(plan.cicd.provider, name, other) === undefined
+            promotesNothing(plan.cicd.provider, name, other) === undefined &&
+            plan.target.provider !== "kubernetes"
               ? `Name another branch for ${name}, or promote one of them from the other (\`opscrew env set ${name} --from ${other}\`).`
               : `Name another branch for ${name}.`,
         },

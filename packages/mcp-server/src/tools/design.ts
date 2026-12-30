@@ -6,6 +6,7 @@ import {
   designInspectsServer,
   inspectOwnServerForDesign,
   isUnpriced,
+  type KubernetesServices,
   managedCloudName,
   type OwnServerDesignInput,
   type OwnServerServices,
@@ -25,6 +26,7 @@ import { formatMoney, OpsCrewError, taxLabel, toPosixRelative } from "@opscrew/c
 import { detectProject } from "@opscrew/detect";
 import {
   costItemText,
+  type DeployProvider,
   type DesignOption,
   isCloudProvider,
   isServerlessProvider,
@@ -87,6 +89,8 @@ async function checkArchitecture(phase: PhaseDeps): Promise<boolean> {
 export interface DesignToolOptions {
   /** A server the user owns: its admin shell, the host adapter's inspection and home directory. */
   own?: OwnServerServices;
+  /** The user's Kubernetes cluster (a fake). */
+  kubernetes?: KubernetesServices;
 }
 
 /**
@@ -136,6 +140,7 @@ async function previewDesign(
   phase: PhaseDeps,
   hasArchitecture: boolean,
   ownServer: OwnServerDesignInput | undefined,
+  kubernetes: KubernetesServices | undefined,
 ): Promise<DesignPreview> {
   const quiet: PhaseDeps = { ...phase, reporter: new CollectingReporter(deps.redactor.redact) };
   const facts = hasArchitecture
@@ -144,6 +149,7 @@ async function previewDesign(
   return previewDesignOptions(quiet, {
     ...(facts ? { facts } : {}),
     ...(ownServer === undefined ? {} : { ownServer }),
+    ...(kubernetes === undefined ? {} : { kubernetes }),
   });
 }
 
@@ -154,6 +160,9 @@ async function previewDesign(
 function costText(option: DesignOption): string {
   if (option.target.provider === "portainer") {
     return "no server price (the user already runs this Portainer)";
+  }
+  if (option.target.provider === "kubernetes") {
+    return "no server price (the user already runs this Kubernetes cluster)";
   }
   if (option.target.provider === "hosting") {
     return "no price (the user already pays for this hosting account)";
@@ -191,9 +200,10 @@ function renderOption(option: DesignOption): string {
   return [
     `${option.title} (id: ${option.id}) — ${costText(option)}${marks.length > 0 ? `; ${marks.join(", ")}` : ""}`,
     `  ${option.summary}`,
-    // The user's Portainer (OpsCrew does not size the host) and a site with no server show no
-    // sizes at all.
+    // The user's Portainer or cluster (OpsCrew does not size the host) and a site with no server
+    // show no sizes at all.
     ...(t.provider === "portainer" ||
+    t.provider === "kubernetes" ||
     t.provider === "localhost" ||
     t.provider === "hosting" ||
     // AWS, Azure and Google Cloud: the summary names the services and the region.
@@ -244,12 +254,13 @@ function withoutCost(plan: DesignResult["plan"]): Record<string, unknown> {
 
 /**
  * An option for the result data: the user's own server carries no cost and no budget check; the
- * user's Portainer carries neither, nor the placeholder sizes of its target.
+ * user's Portainer or cluster carries neither, nor the placeholder sizes of its target.
  */
 function optionData(option: DesignOption): Record<string, unknown> {
   if (!isUnpriced(option)) return option;
   const { cost: _cost, fitsBudget: _fits, ...rest } = option;
-  if (option.target.provider === "portainer") {
+  const { provider } = option.target;
+  if (provider === "portainer" || provider === "kubernetes") {
     const {
       vcpus: _vcpus,
       memoryGb: _memory,
@@ -257,17 +268,27 @@ function optionData(option: DesignOption): Record<string, unknown> {
       cpuType: _cpu,
       ...target
     } = option.target;
-    return { ...rest, target, price: "none: the user already runs this Portainer" };
+    const what = provider === "portainer" ? "Portainer" : "Kubernetes cluster";
+    return { ...rest, target, price: `none: the user already runs this ${what}` };
   }
   return { ...rest, price: "none: the user already pays for this server" };
 }
 
-/** The heading of the one unpriced option: the user's own server or their Portainer. */
+/** The heading of the one unpriced option: the user's own server, Portainer or cluster. */
 const UNPRICED_HEADING = {
   own: "Deployment on the user's own server (no server price: they already pay for it; OpsCrew snapshots the app's data there, and backups of the server itself are the user's responsibility):",
   portainer:
     "Deployment in the user's existing Portainer (no server price: they already run it; OpsCrew does not change the host, snapshots the app's data there, and backups of the host itself are the user's responsibility):",
+  kubernetes:
+    "Deployment in the user's existing Kubernetes cluster (no server price: they already run it; OpsCrew works in one namespace and runs no database there):",
 } as const;
+
+/** True for a target with one unpriced option of its own heading ({@link UNPRICED_HEADING}). */
+function hasUnpricedHeading(
+  provider: DeployProvider | undefined,
+): provider is keyof typeof UNPRICED_HEADING {
+  return provider !== undefined && Object.hasOwn(UNPRICED_HEADING, provider);
+}
 
 /**
  * `opscrew_design_options` (read-only preview of 2–3 priced options on the chosen provider, or the
@@ -287,7 +308,7 @@ export function registerDesignTools(
     {
       title: "Deployment options",
       description:
-        "Offer 2–3 deployment options for the saved requirements, each with monthly cost, budget fit and trade-offs, one recommended; for an own server, Portainer, hosting account or static-site host, that one target or why it doesn't fit. Writes nothing. Next: opscrew_select_design.",
+        "Offer 2–3 deployment options for the saved requirements, each with monthly cost, budget fit and trade-offs, one recommended; for an own server, Portainer, Kubernetes cluster, hosting account or static-site host, that one target or why it doesn't fit. Writes nothing. Next: opscrew_select_design.",
       inputSchema: z.object({ ...projectDirInput, ...appInput, ...environmentInput }),
       annotations: { readOnlyHint: true, openWorldHint: true },
     },
@@ -304,14 +325,19 @@ export function registerDesignTools(
         await requireRequirements(phase);
         const hasArchitecture = await checkArchitecture(phase);
         const ownServer = await ownServerInput(ctx, phase, options);
-        const result = await previewDesign(deps, phase, hasArchitecture, ownServer);
+        const result = await previewDesign(
+          deps,
+          phase,
+          hasArchitecture,
+          ownServer,
+          options.kubernetes,
+        );
         for (const warning of result.warnings) call.reporter.warn(warning);
         const recommended = result.options.find((o) => o.recommended);
         const requirements = await readEnvironmentRequirements(phase.paths);
-        const unpriced =
-          requirements.provider === "own" || requirements.provider === "portainer"
-            ? requirements.provider
-            : undefined;
+        const unpriced = hasUnpricedHeading(requirements.provider)
+          ? requirements.provider
+          : undefined;
         if (unpriced !== undefined) {
           const text = [
             UNPRICED_HEADING[unpriced],
@@ -328,7 +354,7 @@ export function registerDesignTools(
               options: result.options.map(optionData),
               recommendedId: recommended?.id,
               currentId: result.currentId,
-              ...(unpriced === "own" ? { ownServer: true } : { portainer: true }),
+              ...(unpriced === "own" ? { ownServer: true } : { [unpriced]: true }),
               components: result.components,
               warnings: result.warnings,
             },
@@ -463,6 +489,7 @@ export function registerDesignTools(
             optionId,
             ...(set === undefined ? {} : { setFlags: set }),
             ...(ownServer === undefined ? {} : { ownServer }),
+            ...(options.kubernetes === undefined ? {} : { kubernetes: options.kubernetes }),
           });
         } catch (error) {
           if (error instanceof OpsCrewError && error.code === "INVALID_INPUT") {

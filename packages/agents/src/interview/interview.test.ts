@@ -392,6 +392,11 @@ describe("provider question", () => {
           hint: "a Portainer you already run, for example on a NAS or a home server; OpsCrew deploys the app as a stack through Portainer's API and changes nothing else on the host",
         },
         {
+          value: "kubernetes",
+          label: "A Kubernetes cluster you already run",
+          hint: "OpsCrew deploys the app into one namespace you name (EKS, GKE, AKS, DigitalOcean, k3s or another cluster) and never creates or changes the cluster; its database stays outside the cluster",
+        },
+        {
           value: "localhost",
           label: "This computer",
           hint: "the app's production stack in this computer's Docker, at a .localhost address only this computer reaches; no server, domain or price",
@@ -1174,7 +1179,7 @@ describe("choosing one app in a monorepo", () => {
 
 describe("apps without a web process (068 T6807)", () => {
   const REASON =
-    "the app has no web process, which runs only on a server OpsCrew creates or your own server";
+    "the app has no web process, which runs only on a server OpsCrew creates, your own server or your Kubernetes cluster";
   const CLOUD_AND_OWN = [...CLOUD_PROVIDERS.map(({ id }) => id), "own"];
 
   it("skips domain and dnsProvider and restricts targets for appKind: worker", () => {
@@ -1186,7 +1191,7 @@ describe("apps without a web process (068 T6807)", () => {
     expect(ids(questions)).not.toContain("domain");
     expect(ids(questions)).not.toContain("dnsProvider");
     const provider = questions.find((q) => q.id === "provider");
-    expect(provider?.options?.map((o) => o.value)).toEqual(CLOUD_AND_OWN);
+    expect(provider?.options?.map((o) => o.value)).toEqual([...CLOUD_AND_OWN, "kubernetes"]);
     expect(provider?.help).toContain(REASON);
     for (const forbidden of [
       "Portainer",
@@ -1224,7 +1229,7 @@ describe("apps without a web process (068 T6807)", () => {
     expect(ids(questions)).not.toContain("domain");
     expect(ids(questions)).not.toContain("dnsProvider");
     const provider = questions.find((q) => q.id === "provider");
-    expect(provider?.options?.map((o) => o.value)).toEqual(CLOUD_AND_OWN);
+    expect(provider?.options?.map((o) => o.value)).toEqual([...CLOUD_AND_OWN, "kubernetes"]);
     expect(provider?.help).toContain(REASON);
     expect(provider?.default).toBe("hetzner");
   });

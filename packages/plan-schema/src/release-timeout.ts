@@ -6,6 +6,7 @@ import { z } from "zod";
 import { CICD_HOSTS, type CicdProvider } from "./cicd-hosts";
 import { isManagedCloudProvider, onOneServer } from "./enums";
 import { LINUXGSM_INSTALL_SECONDS_DEFAULT } from "./health-check";
+import { isCloudLoginCluster } from "./kubernetes";
 import { targetName } from "./placement";
 
 /** `deploy.releaseTimeoutMinutes`, and `app.releaseTimeoutMinutes` of `opscrew/declared.yaml`. */
@@ -27,6 +28,12 @@ const PORTAINER_MOST_MINUTES = 120;
 export const RELEASE_LIMIT_MINUTES = 60;
 export const PORTAINER_RELEASE_MINUTES = 20;
 
+/**
+ * On Amazon EKS, Google GKE and Azure AKS, the most and without the setting too: the pipeline's
+ * login there lasts an hour, and what is left of it after the command starts the new version.
+ */
+const CLOUD_LOGIN_RELEASE_MINUTES = 45;
+
 /** What the rest of a deploy job may take: the image, the snapshot, the switch and the checks. */
 export const DEPLOY_REST_MINUTES = 30;
 
@@ -40,13 +47,20 @@ export function releaseLimitMinutes({
 }: Pick<ReleaseTimeoutPlanFields, "target" | "deploy">): number {
   return (
     deploy.releaseTimeoutMinutes ??
-    (target.provider === "portainer" ? PORTAINER_RELEASE_MINUTES : RELEASE_LIMIT_MINUTES)
+    (target.provider === "portainer"
+      ? PORTAINER_RELEASE_MINUTES
+      : hasCloudLogin(target)
+        ? CLOUD_LOGIN_RELEASE_MINUTES
+        : RELEASE_LIMIT_MINUTES)
   );
 }
 
+const hasCloudLogin = (target: ReleaseTimeoutPlanFields["target"]): boolean =>
+  target.provider === "kubernetes" && isCloudLoginCluster(target.clusterKind);
+
 /** What this file reads of a plan. */
 export interface ReleaseTimeoutPlanFields {
-  readonly target: { readonly provider: string };
+  readonly target: { readonly provider: string; readonly clusterKind?: string | undefined };
   readonly cicd: { readonly provider: CicdProvider };
   readonly deploy: { readonly releaseTimeoutMinutes?: number | undefined };
   readonly app: {
@@ -64,11 +78,18 @@ export interface ReleaseTimeoutPlanFields {
  * job for the rest of the deploy, and why. `undefined` where OpsCrew sets no limit of the user's.
  */
 export function mostReleaseMinutes({
-  target: { provider },
+  target,
   cicd,
 }: Pick<ReleaseTimeoutPlanFields, "target" | "cicd">):
   | { readonly minutes: number; readonly why: string }
   | undefined {
+  const { provider } = target;
+  if (hasCloudLogin(target)) {
+    return {
+      minutes: CLOUD_LOGIN_RELEASE_MINUTES,
+      why: "on Amazon EKS, Google GKE and Azure AKS, where the deploy's login to the cluster lasts an hour",
+    };
+  }
   const portainer = provider === "portainer";
   if (
     !portainer &&

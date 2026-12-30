@@ -184,6 +184,29 @@ describe("createK8sTransport — local HTTPS with CA pinning", () => {
     });
   });
 
+  it("asks a cloud's login for the token of each request", async () => {
+    const pki = makePki();
+    const seen: (string | undefined)[] = [];
+    const { url } = await startHttpsServer(
+      { cert: pki.leafPem, key: pki.leafKeyPem },
+      (req, res) => {
+        seen.push(req.headers.authorization);
+        res.writeHead(200);
+        res.end("{}");
+      },
+    );
+    const tokens = ["first", "second"].map((name) => fakeSecret("generic-password", name));
+    const transport = createK8sTransport({
+      clusterServer: url,
+      caPem: pki.caPem,
+      clusterCaSha256: computeCaSha256(pki.caPem),
+      auth: { kind: "login", token: () => tokens[seen.length] ?? "" },
+    });
+    await transport.request({ method: "GET", path: "/version" });
+    await transport.request({ method: "GET", path: "/version" });
+    expect(seen).toEqual(tokens.map((token) => `Bearer ${token}`));
+  });
+
   it("authenticates over TLS with mTLS client certificate and key", async () => {
     const pki = makePki();
     let clientAuthorized = false;
@@ -325,6 +348,32 @@ describe("createK8sTransport — local HTTPS with CA pinning", () => {
 });
 
 describe("createK8sClient — offline fake transport", () => {
+  it("asks for a log as a real API server takes it: JSON for an error, else anything", async () => {
+    const asked: (string | undefined)[] = [];
+    const answer = async (req: K8sTransportRequest) => {
+      asked.push(req.headers?.Accept);
+      return { status: 200, headers: {}, body: "line\n" };
+    };
+    const path = "/api/v1/namespaces/app/pods/p1/log";
+    const client = createK8sClient({
+      clusterServer: "https://fake.cluster.local:6443",
+      clusterCaSha256: "a".repeat(64),
+      request: answer,
+      stream: async (req) => ({
+        ...(await answer(req)),
+        chunks: (async function* () {
+          yield "line\n";
+        })(),
+      }),
+    });
+    expect(await client.requestText({ method: "GET", path })).toBe("line\n");
+    for await (const chunk of await client.streamText({ method: "GET", path })) {
+      expect(chunk).toBe("line\n");
+    }
+    // `text/plain` alone gets HTTP 406.
+    expect(asked).toEqual(["application/json, */*", "application/json, */*"]);
+  });
+
   it("sends SSA PATCH with application/apply-patch+yaml and redacts API errors", async () => {
     const requests: K8sTransportRequest[] = [];
     const secretVal = fakeSecret("generic-password", "api-error-leak");

@@ -55,9 +55,11 @@ export function requireServerTarget(plan: DeployPlan, kind: AddonKind, command: 
   const where =
     provider === "portainer"
       ? "in your Portainer (standalone Docker without Swarm), where OpsCrew does not add containers of its own in this version"
-      : provider === "localhost"
-        ? "on this computer, which needs no monitoring add-on"
-        : "on a host without a server of its own";
+      : provider === "kubernetes"
+        ? "in your Kubernetes cluster, whose own monitoring reads it"
+        : provider === "localhost"
+          ? "on this computer, which needs no monitoring add-on"
+          : "on a host without a server of its own";
   throw new OpsCrewError(
     "PHASE_PRECONDITION",
     `${ADDON_NAMES[kind]} runs only on a server OpsCrew deploys to (a cloud server, your own server/Swarm, or Portainer Swarm), and this app runs ${where}, so \`${command}\` changes nothing.`,

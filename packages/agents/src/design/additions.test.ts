@@ -12,7 +12,7 @@ import {
 import { type DeployPlan, DeployPlanSchema } from "@opscrew/plan-schema";
 import { scanProxyAdditions } from "@opscrew/secops";
 import { afterEach, describe, expect, it } from "vitest";
-import { portainerPlan, testPlan } from "../testing";
+import { portainerPlan, testKubernetesPlan, testPlan } from "../testing";
 import { vercelAdditions } from "./additions";
 
 /** detect's `vercel.json` fixtures (T1417a). */
@@ -137,12 +137,19 @@ describe.each(["caddy", "nginx"] as const)("vercelAdditions on %s", (proxy) => {
 });
 
 describe("vercelAdditions", () => {
-  it("writes nothing for a Portainer stack, which has no server edge", async () => {
+  it.each([
+    ["a Portainer", portainerPlan(), "in the proxy you run in front of it"],
+    ["a Kubernetes cluster", testKubernetesPlan(), "target.ingressAnnotations"],
+  ])("writes nothing for %s, and says that the rules don't apply there", async (_name, p, fix) => {
     const { root, facts } = await repo(await fixture("vite-spa.json"));
-    expect(await vercelAdditions(root, portainerPlan(), facts)).toEqual({
-      lines: [],
-      warnings: [],
-    });
+    const { lines, warnings } = await vercelAdditions(root, p, facts);
+    expect(lines).toEqual([]);
+    expect(warnings).toHaveLength(1);
+    expect(warnings[0]).toMatch(/^vercel\.json's routing \(\d+ .+\) doesn't apply in your /);
+    expect(warnings[0]).toContain(fix);
+    await expect(readFile(join(root, additionsPath(plan("caddy"))), "utf8")).rejects.toThrow();
+    const none = await repo("{}");
+    expect(await vercelAdditions(none.root, p, none.facts)).toEqual({ lines: [], warnings: [] });
   });
 
   it("writes nothing without routing rules", async () => {
