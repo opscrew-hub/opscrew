@@ -3,7 +3,9 @@
  * connector calls it. It holds to what Atlas documents and to what a mock forgets: users belong to
  * the project and open every cluster unless they have a scope, and can't sign in while a change is
  * pending; names and tags have rules; a copy gets its private address after it is ready; a snapshot
- * and a temporary user expire.
+ * and a temporary user expire. Two things Atlas's documentation leaves open are taken as the worse
+ * one here: a user's scope can't name a cluster that isn't there, and a region whose first cluster
+ * was made without a network container has Atlas's own from then on, so that no other can be made.
  *
  * Sources, read 2026-12-30: https://www.mongodb.com/docs/atlas/reference/atlas-limits/ (names),
  * .../docs/atlas/tags/ (tags), .../docs/atlas/reference/amazon-aws/ (disks), and the Admin API's
@@ -123,6 +125,10 @@ export function createFakeAtlas(options: FakeAtlasOptions = {}) {
   const requests: Request[] = [];
   /** Every cluster that was ever made here, as a bill would show it. */
   const made: string[] = [];
+  /** The clusters that Atlas changes just now, which go on working. */
+  const updating = new Set<string>();
+  /** The address block of each region's network container: a project has one for each. */
+  const containers = new Map<string, string>();
   /** The logins that a change is on its way for, with the polls left until the clusters have it. */
   const pending = new Map<string, number>();
   let count = 0;
@@ -152,7 +158,7 @@ export function createFakeAtlas(options: FakeAtlasOptions = {}) {
     const privately = `mongodb+srv://${at.private}`;
     return {
       name: one.name,
-      stateName: stateOf(one),
+      stateName: stateOf(one) === "IDLE" && updating.has(one.name) ? "UPDATING" : stateOf(one),
       mongoDBVersion: one.version,
       clusterType: "REPLICASET",
       backupEnabled: schedules.has(one.name),
@@ -228,11 +234,23 @@ export function createFakeAtlas(options: FakeAtlasOptions = {}) {
       data: input.data ?? "",
     };
     clusters.set(name, one);
+    if (!containers.has(one.region)) containers.set(one.region, "192.168.248.0/21");
     made.push(name);
     return one;
   };
 
+  /** Makes the network container of `region`, which peering connects. */
+  const addContainer = (region: string, block: string) => {
+    if (containers.has(region)) {
+      throw new Refused(409, "CONTAINER_ALREADY_EXISTS", `${region} has a container already.`);
+    }
+    containers.set(region, block);
+  };
+
   const userOf = (body: Record<string, unknown>, old?: FakeAtlasUser): FakeAtlasUser => {
+    for (const { name, type } of (body.scopes as FakeAtlasUser["scopes"] | undefined) ?? []) {
+      if (type === "CLUSTER") cluster(name);
+    }
     const until = body.deleteAfterDate as string | undefined;
     if (until !== undefined) {
       const left = Date.parse(until) - now().getTime();
@@ -539,7 +557,10 @@ export function createFakeAtlas(options: FakeAtlasOptions = {}) {
             ? "at=part app=in back=no free=yes"
             : at === "ready"
               ? "at=loaded app=in back=no free=no"
-              : "at=- app=in back=yes free=yes";
+              : // As the data task of another database says it: at Atlas nothing closes the app out.
+                at === "closed"
+                ? "at=- app=out back=yes free=yes"
+                : "at=- app=in back=yes free=yes";
         return say(`done job=look run=${who} ${found} bytes=${live.data.length} others=0`);
       }
       case "check":
@@ -562,13 +583,16 @@ export function createFakeAtlas(options: FakeAtlasOptions = {}) {
         delete live.state;
         return say("done job=finish");
       default:
-        return at === "" ? say("done job=undo back=no") : failed("undo", "no-way-back");
+        if (at === "closed") delete live.state;
+        return at === "" || at === "closed"
+          ? say("done job=undo back=no")
+          : failed("undo", "no-way-back");
     }
   };
 
   return {
     ...{ projectId, clusters, users, snapshots, schedules, requests, made, fetch },
-    ...{ add, addSnapshot, dataTask, hosts, signIn },
+    ...{ updating, containers, addContainer, add, addSnapshot, dataTask, hosts, signIn },
   };
 }
 

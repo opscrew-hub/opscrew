@@ -476,10 +476,14 @@ export function awsAtlasCopies(tools: AtlasCopiesTools) {
           `Refusing to delete MongoDB Atlas cluster "${name}": it does not carry OpsCrew's throwaway copy tags.`,
         );
       }
-      // The login goes first: with the cluster gone, nothing would look for it any more.
-      await client.deleteDatabaseUser(projectId, atlasCopyLogin(input.copyId));
-      if (existing === undefined || /^DELET/.test(existing.stateName)) return;
-      await client.deleteCluster(projectId, name);
+      // The login goes first, but never keeps the cluster, which costs money: it is listed alone too.
+      try {
+        await client.deleteDatabaseUser(projectId, atlasCopyLogin(input.copyId));
+      } finally {
+        if (existing !== undefined && !/^DELET/.test(existing.stateName)) {
+          await client.deleteCluster(projectId, name);
+        }
+      }
     },
 
     async prepareDatabaseDestroy(

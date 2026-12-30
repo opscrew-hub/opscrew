@@ -716,6 +716,43 @@ describe("114 Wave 4 — MongoDB HCL rendering, byte-identity & zero secrets (T1
       expect(resource(withSets("database.privateLink=true"), cluster)).not.toContain("depends_on");
     });
 
+    /** Makes `tf`'s container and cluster at the fake, as late as their references allow it. */
+    const applied = (tf: string) => {
+      const atlas = createFakeAtlas();
+      const parts = tf.split(/^(?=resource |data |locals )/m).flatMap((body) => {
+        const [, type, name] = /^resource "(\w+)" "(\w+)"/.exec(body) ?? [];
+        return type === undefined ? [] : [{ id: `${type}.${name}`, body }];
+      });
+      const made = new Set<string>();
+      const make = ({ id, body }: (typeof parts)[number]) => {
+        if (made.has(id)) return;
+        for (const other of parts) if (other.id !== id && body.includes(other.id)) make(other);
+        made.add(id);
+        const value = (key: string) => new RegExp(`\\b${key} += "([^"]+)"`).exec(body)?.[1] ?? "";
+        if (id === "mongodbatlas_network_container.app") {
+          atlas.addContainer(value("region_name"), value("atlas_cidr_block"));
+        }
+        if (id === "mongodbatlas_advanced_cluster.app") {
+          atlas.add({ name: "shop-prod", region: value("region_name") });
+        }
+      };
+      // The engine may take any order among those that don't wait for another: here the worst one.
+      for (const part of parts.filter(({ id }) => id.includes("cluster"))) make(part);
+      parts.forEach(make);
+      return atlas;
+    };
+
+    it("B-7: Atlas takes the container's range in the order that the HCL sets", () => {
+      const tf = databaseTf(target);
+      const range = /atlas_cidr_block += "([^"]+)"/.exec(tf)?.[1];
+      expect([...applied(tf).containers.values()]).toEqual([range]);
+      // Without it, Atlas gives the cluster's region a range of its own, and refuses the plan's.
+      const loose = tf.replace("depends_on = [mongodbatlas_network_container.app]", "");
+      expect(() => applied(loose)).toThrow(/has a container already/);
+      // A private endpoint needs no range of the plan's.
+      expect(applied(withSets("database.privateLink=true")).made).toEqual(["shop-prod"]);
+    });
+
     it("B-10: writes the plan's backup days into Atlas's schedule, the hourly ones no longer than those", () => {
       const schedule = 'resource "mongodbatlas_cloud_backup_schedule"';
       const kept = (tf: string) =>
