@@ -300,7 +300,7 @@ async function portainerSwarmAutoscaleLines(
   });
   const target = portainerTarget(plan.target);
   const scalerName = swarmScalerStackName(plan.app.name);
-  let state: "armed" | "paused" = "paused";
+  let state: SwarmAutoscaleStatusSnapshot["state"] = "paused";
   let pauseReason: string | undefined = `static stack ${scalerName} is not installed in Portainer`;
   let installedRecipeHash: string | undefined;
   let recipeUnread: string | undefined;
@@ -327,7 +327,9 @@ async function portainerSwarmAutoscaleLines(
       if (match?.[1]) installedRecipeHash = match[1];
     }
   } catch (error) {
+    // Nobody knows then whether it runs: it may well go on scaling.
     recipeUnread = errorText(error);
+    state = "unknown";
     pauseReason = `could not inspect ${scalerName} in Portainer (${recipeUnread})`;
   }
   const byService = new Map((components ?? []).map((c) => [c.service, c.running]));

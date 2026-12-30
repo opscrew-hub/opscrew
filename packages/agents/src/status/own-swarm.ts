@@ -126,7 +126,9 @@ export async function ingestSwarmActionsAudit(
 
 /** Snapshot rendered into `opscrew status` for a Swarm autoscaler (Own Swarm or Portainer Swarm). */
 export interface SwarmAutoscaleStatusSnapshot {
-  readonly state: "armed" | "paused";
+  /** `unknown` when nothing could be read of it, so it may be scaling. */
+  readonly state: "armed" | "paused" | "unknown";
+  /** Why it is paused, or why its state is unknown. */
   readonly pauseReason?: string;
   readonly approvedRecipeHash: string;
   readonly installedRecipeHash?: string;
@@ -144,15 +146,15 @@ export interface SwarmAutoscaleStatusSnapshot {
 
 /**
  * Formats the Swarm autoscaler section for `opscrew status` (Own Swarm & Portainer Swarm):
- * armed/paused state, installed recipe hash vs approved hash, current replicas, cooldown,
+ * its state, installed recipe hash vs approved hash, current replicas, cooldown,
  * last five actions, and open alerts (ADR 0042 D9, FR-11329).
  */
 export function formatSwarmAutoscaleStatusLines(snapshot: SwarmAutoscaleStatusSnapshot): string[] {
   const lines: string[] = [];
   const stateText =
-    snapshot.state === "paused"
-      ? `paused${snapshot.pauseReason ? ` (${snapshot.pauseReason})` : ""}`
-      : "armed";
+    snapshot.state === "armed"
+      ? "armed"
+      : `${snapshot.state}${snapshot.pauseReason ? ` (${snapshot.pauseReason})` : ""}`;
   lines.push(`Swarm autoscaler: ${stateText}`);
 
   const approvedShort = snapshot.approvedRecipeHash.slice(0, 12);

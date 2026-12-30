@@ -363,6 +363,7 @@ describe("readComponentStatus in the user's Portainer", () => {
     let scalerStatus = 1;
     let hasScaler = true;
     let fileFails = false;
+    let listFails = false;
     const client = () =>
       ({
         dockerInfo: async () => ({ cpus: 2, memoryBytes: 4 * 1024 ** 3 }),
@@ -377,8 +378,10 @@ describe("readComponentStatus in the user's Portainer", () => {
           { id: "c1", project: "opscrew-shop", service: "app", running: true, publishedPorts: [] },
           { id: "c2", project: "opscrew-shop", service: "app", running: true, publishedPorts: [] },
         ],
-        listStacks: async () =>
-          hasScaler ? [{ id: 88, name: "opscrew-shop-scaler", status: scalerStatus }] : [],
+        listStacks: async () => {
+          if (listFails) throw new Error("Portainer did not answer");
+          return hasScaler ? [{ id: 88, name: "opscrew-shop-scaler", status: scalerStatus }] : [];
+        },
         getStackFile: async () => {
           if (fileFails) throw new Error("Portainer did not answer");
           return `# OpsCrew-Managed: swarm-scaler\nservices:\n  scale-gate:\n    environment:\n      OPSCREW_RECIPE_SHA256: ${recipe.recipeSha256}\n`;
@@ -398,6 +401,18 @@ describe("readComponentStatus in the user's Portainer", () => {
     expect(unreadText).toContain("Recipe hash: unknown, it could not be read");
     expect(unreadText).not.toContain("not installed");
     fileFails = false;
+
+    // Not even whether it is there can be read: it may well go on scaling.
+    listFails = true;
+    const unlisted = await componentStatusReport(deps, plan, {
+      services: { portainer: { client } },
+    });
+    const unlistedText = unlisted.lines.join("\n");
+    expect(unlistedText).toContain(
+      "Swarm autoscaler: unknown (could not inspect opscrew-shop-scaler in Portainer",
+    );
+    expect(unlistedText).not.toContain("paused");
+    listFails = false;
 
     hasScaler = false;
     const paused = await componentStatusReport(deps, plan, { services: { portainer: { client } } });

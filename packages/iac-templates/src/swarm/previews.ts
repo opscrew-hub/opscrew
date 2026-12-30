@@ -25,6 +25,7 @@ import {
 } from "@opscrew/core";
 import { type DeployPlan, type Previews, webProcessOf } from "@opscrew/plan-schema";
 import { parse, stringify } from "yaml";
+import { isBuildValue } from "../docker";
 import { IMAGES } from "../pins";
 import { type PreviewEnvTemplates, previewRecipeDir, previewTemplatePlan } from "../previews";
 import {
@@ -440,8 +441,9 @@ function renderSwarmPreviewStackTemplate(
   );
   const appWeb = webProcessOf(plan);
   const labels = { [SWARM_PREVIEW_LABEL]: plan.app.name };
+  // Without the values only the image's build reads: no stack ever has one.
   const given = new Set([
-    ...plan.app.env.map(({ name }) => swarmAppVariable(name)),
+    ...plan.app.env.flatMap((one) => (isBuildValue(one) ? [] : [swarmAppVariable(one.name)])),
     ...envNames(swarmPreviewAppEnv(options.env.app)),
     ...envNames(options.env.stack ?? ""),
   ]);
@@ -1350,9 +1352,13 @@ if [ "$CMD" = gc ]; then
   if [ -f "$STATE_DIR/previews.log" ]; then
     {
       if command -v flock >/dev/null 2>&1; then flock 7; fi
-      tail -n 2000 "$STATE_DIR/previews.log" > "$STATE_DIR/.previews.log.new"
-      mv -f "$STATE_DIR/.previews.log.new" "$STATE_DIR/previews.log"
-    } 7> "$STATE_DIR/.record"
+      # A full disk can't take the shorter copy: the log stays as it is, and what was removed is removed.
+      if tail -n 2000 "$STATE_DIR/previews.log" > "$STATE_DIR/.previews.log.new"; then
+        mv -f "$STATE_DIR/.previews.log.new" "$STATE_DIR/previews.log"
+      else
+        rm -f "\${STATE_DIR:?}/.previews.log.new"
+      fi
+    } 7> "$STATE_DIR/.record" || true
   fi
   finished=1
   if [ "$_err" -ne 0 ]; then

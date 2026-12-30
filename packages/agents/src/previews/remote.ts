@@ -221,6 +221,15 @@ export async function previewCommandFailed(
       },
     );
   }
+  if (reply.state === "failed" && reply.detail === "docker") {
+    return new OpsCrewError(
+      "COMMAND_FAILED",
+      `OpsCrew could not ${what}: Docker on the Swarm didn't answer, so OpsCrew can't tell what is there now.`,
+      {
+        hint: "Check on the Swarm's manager that Docker runs and the Swarm has a leader (`docker node ls`), then try again.",
+      },
+    );
+  }
   return new OpsCrewError(
     "COMMAND_FAILED",
     `OpsCrew could not ${what}: the preview command answered "${reply.state} ${reply.detail}" (exit code ${exitCode}).`,

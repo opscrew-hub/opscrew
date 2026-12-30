@@ -17,8 +17,9 @@ import { fakeSecret } from "@opscrew/core/testing";
 import { type DeployPlan, DeployPlanSchema } from "@opscrew/plan-schema";
 import { afterEach, describe, expect, it } from "vitest";
 import { parse } from "yaml";
-import { testContext } from "../__fixtures__/plans";
+import { testCloudflare, testContext } from "../__fixtures__/plans";
 import { withServices } from "../catalog/__fixtures__/plans";
+import { renderInfra } from "../infra";
 import { portainerTestPlan, previewGateTestPlan } from "../portainer-target/__fixtures__/plans";
 import type { PreviewEnvTemplates } from "../previews";
 import { withBuild } from "../workflow/__fixtures__/plans";
@@ -693,6 +694,28 @@ describe("Own Swarm pull-request previews renderer (T11312, FR-11314)", () => {
     }
   });
 
+  it("takes any name for a value that only the image's build reads: no stack has it", () => {
+    for (const mark of [{ buildArg: true }, { buildSecret: true, secret: true }]) {
+      const base = ownSwarmPreviewPlan();
+      const variable = { name: "DOCKER_HOST", secret: false, ...mark };
+      const plan = {
+        ...base,
+        app: { ...base.app, env: [...base.app.env, variable] },
+      } as DeployPlan;
+      const { recipeFiles } = renderSwarmPreviewRecipe(plan, RECIPE);
+      expect(JSON.stringify(recipeFiles["template/swarm-stack.yaml"])).not.toContain("DOCKER_HOST");
+    }
+  });
+
+  it("says that each preview's address is in a public certificate, where the edge gets one for each", () => {
+    const files = renderInfra(ownSwarmPreviewPlan(), testContext({ cloudflare: testCloudflare() }));
+    const main = files.find(({ path }) => path.endsWith("/preview/main.tf"))?.content;
+    expect(main).toContain(
+      "# pr-<number>-<random>.<base>, with a public certificate of its own.\n",
+    );
+    expect(main).not.toContain("a name in no public certificate");
+  });
+
   it("refuses a login name that isn't one", () => {
     for (const sshUser of ["root;id", "-x", "a b", ""]) {
       expect(() =>
@@ -1248,6 +1271,18 @@ describe.skipIf(!SH_WORKS)("opscrew-swarm-preview forced-command helper (real sh
     expect(h.run({ args: [h.app, "gc"] }).status).toBe(0);
     expect(h.log()).toHaveLength(2_000);
     expect(h.log().at(-1)).toBe("up 2499 key running");
+  });
+
+  it("ends a cleanup well, with its whole record, when the disk can't take the shorter one", () => {
+    const h = createHarness();
+    const lines = Array.from({ length: 2_500 }, (_, i) => `t up ${i} key running\n`).join("");
+    mkdirSync(join(h.recipeDir, "state"), { recursive: true });
+    writeFileSync(join(h.recipeDir, "state", "previews.log"), lines, "utf8");
+    writeFileSync(join(h.binDir, "tail"), "#!/bin/sh\necho cut\nexit 1\n", { mode: 0o755 });
+    const { status, stdout } = h.run({ args: [h.app, "gc"] });
+    expect({ status, stdout }).toMatchObject({ status: 0 });
+    expect(h.log()).toHaveLength(2_500);
+    expect(existsSync(join(h.recipeDir, "state", ".previews.log.new"))).toBe(false);
   });
 
   it("enforces MEMORY_CAP_MB against the preview stack template memory limits (L4)", () => {

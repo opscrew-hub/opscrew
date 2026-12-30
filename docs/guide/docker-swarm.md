@@ -169,6 +169,12 @@ stateful preview services, isolated `edge`/`internal` overlay networks):
   accepts **only** a pull request number and a digest-pinned image reference. Stack files, flags,
   paths, tags, out-of-prefix stack names, tampered recipes, and requests exceeding the configured
   preview cap are refused on the target, and production stacks are never touched.
+- **Each preview's address is public:** the edge gets a certificate of its own for every preview, and
+  public certificate logs list each one within minutes, with its hostname. Anyone can read them, so the
+  random part of the name hides nothing. Previews on your own Swarm can't have [a password or Cloudflare
+  Access](previews.md#password-or-cloudflare-access-protection) in front of them yet, so put no real data
+  in a preview's seed. On a [preview server](previews.md), and on a Swarm in your Portainer, one wildcard
+  certificate covers every preview, so no public log names one.
 - **What a preview can reach:** its own services and the internet, and on a cloud server also the
   provider's metadata address, `169.254.169.254`. Whoever can push a branch to this repository can read
   what it answers. Keep secrets out of the server's user data, and give the server no cloud role.
@@ -192,8 +198,9 @@ other stack included, with their data and secrets. That is why:
   gate could reach them too. Later `npx opscrew drift` and `npx opscrew secure` tell you when something
   was added.
 - **Production never runs there.** Provisioning production on a Swarm with a preview gate is refused
-  too. Only what is set up counts: a production you have only designed, or destroyed, holds up no
-  previews, and the other way round. If your Portainer token isn't an administrator's, Portainer may
+  too. Only what is set up counts: a production you have only designed, or destroyed with its data, holds
+  up no previews, and the other way round. `npx opscrew destroy` keeps production's data, so its Swarm
+  stays closed to previews until `npx opscrew destroy --delete-data` deletes that too. If your Portainer token isn't an administrator's, Portainer may
   not show OpsCrew the gate of another repository, and provision warns you to check that yourself.
 - **A dev or staging environment may share it** only by your choice, `--share-server <env>`, after the
   same warning as [on a server](previews.md#on-another-environments-server).
@@ -268,7 +275,7 @@ only that makes it useless everywhere.
 |---|---|
 | See the previews, one's log, or remove one | `npx opscrew preview list`, `preview logs 42`, `preview destroy 42` |
 | See the gate and its previews | `npx opscrew status --env preview` |
-| Check that it answers, and only with its token | `npx opscrew verify --env preview` |
+| Check that it answers, and only with its token, and that each preview is served (or, with Cloudflare Access on, asks for a login) | `npx opscrew verify --env preview` |
 | See what changed, on the gate or beside it | `npx opscrew drift --env preview` |
 | Check how it is locked down | `npx opscrew secure --env preview` |
 | Give GitHub a new token | `npx opscrew rotate preview-token --env preview` |
@@ -286,8 +293,8 @@ gone already, the message says which file to delete instead.
 Delete them in a commit when you don't want previews any more.
 
 **It works only** with a Cloudflare Tunnel, Caddy and one manager. HTTP Basic Auth on previews isn't
-supported on a Swarm yet, your own over SSH included; [Cloudflare Access](previews.md#password-or-cloudflare-access-protection)
-is. The gate doesn't delete the images of removed previews from the Swarm's nodes: run
+supported on a Swarm yet, your own over SSH included. [Cloudflare Access](previews.md#password-or-cloudflare-access-protection)
+works here, but not for previews on your own Swarm. The gate doesn't delete the images of removed previews from the Swarm's nodes: run
 `docker image prune --all` there when they take too much room.
 
 ## Add-ons and monitoring on a Swarm
