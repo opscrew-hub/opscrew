@@ -1,7 +1,12 @@
 import { readFile } from "node:fs/promises";
 import { findExecutable, sha256Hex } from "@opscrew/core";
 import { fakeSecret } from "@opscrew/core/testing";
-import { type DeployPlan, readArtifact, serializeArtifact } from "@opscrew/plan-schema";
+import {
+  type DeployPlan,
+  readArtifact,
+  serializeArtifact,
+  writeArtifact,
+} from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
 import { runDrift } from "../drift";
 import {
@@ -9,8 +14,11 @@ import {
   portainerProject,
   provisionPortainerProject,
 } from "../drift/__fixtures__/portainer-project";
+import { portainerDisable, portainerEnable, portainerStatus } from "../portainer";
 import { type SwarmPortainer, swarmPlan } from "../portainer/__fixtures__/swarm";
 import { rotateBeszel } from "../rotate/addons-beszel";
+import { rotatePortainerPassword } from "../rotate/addons-portainer";
+import { credentialInventory } from "../rotate/inventory";
 import { componentStatusReport } from "../status";
 import {
   createTestPhaseDeps,
@@ -192,6 +200,35 @@ describe("opscrew addon on a Docker Swarm (113, FR-11318)", () => {
       deployment: { ...p.plan().deployment, lastApplyAt: "2026-12-30T00:00:00.000Z" },
     };
     await expect(rotateBeszel(p.deps, deployed)).rejects.toThrow(/does not rotate/);
+  });
+});
+
+describe("opscrew portainer on the user's own Docker Swarm (113, FR-11318)", () => {
+  it("only writes the plan, says how to open it, and has no password of it", async () => {
+    const p = await project(ownSwarmPlan());
+    await writeArtifact("plan", p.deps.paths.files.plan, ownSwarmPlan());
+    for (const options of [
+      { subdomain: "portainer", allowEmails: ["me@example.com"] },
+      { planOnly: true },
+      { approvePlanHashes: ["0".repeat(64)] },
+    ]) {
+      await expect(portainerEnable(p.deps, options)).rejects.toThrow(/only writes the plan/);
+    }
+    const on = await portainerEnable(p.deps);
+    expect(on).toMatchObject({ applied: false, hostApplied: false, files: ["opscrew/plan.yaml"] });
+    const plan = await p.saved();
+    expect(plan.portainer).toMatchObject({ enabled: true, access: "local" });
+    expect(p.deps.audit.entries.filter(({ kind }) => kind === "approval")).toEqual([]);
+    await portainerStatus(p.deps);
+    expect(p.deps.reporter.text()).toContain("ssh -N -L 9443:127.0.0.1:9443");
+    expect(p.deps.reporter.text()).not.toContain("admin password");
+    await expect(rotatePortainerPassword(p.deps, plan)).rejects.toThrow(/yourself/);
+    await addonEnable(p.deps, plan, "beszel");
+    const listed = await credentialInventory(p.deps, await p.saved());
+    expect(listed.filter(({ kind }) => kind === "add-on")).toEqual([]);
+    await expect(portainerDisable(p.deps, { deleteData: true })).rejects.toThrow(/--delete-data/);
+    await portainerDisable(p.deps);
+    expect((await p.saved()).portainer).toBeUndefined();
   });
 });
 

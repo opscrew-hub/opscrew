@@ -10,7 +10,6 @@ import {
   BESZEL_PORT,
   enabledSwarmAddons,
   HEADSCALE_HTTP_PORT,
-  PORTAINER_PORT,
   portainerTarget,
   SWARM_GITEA_HTTP_PORT,
   type SwarmAddonKind,
@@ -25,6 +24,7 @@ import {
 import type { PhaseDeps } from "../context";
 import { MONITORING_VERSIONS, monitoringDays, withMonitoring } from "../monitoring/settings";
 import { parseSwarmReplicas } from "../own/swarm";
+import { swarmPortainerLines } from "../portainer/status";
 import { requirePortainerConnection, requirePortainerToken } from "../provision/portainer";
 import type { ProvisionServices } from "../provision/types";
 import { generatedValuesFile } from "../shared/app-secrets";
@@ -160,10 +160,7 @@ function aboutAddon(
       ];
     }
     case "portainer":
-      return [
-        `Portainer ${plan.portainer?.version} runs on the data node.`,
-        throughNode(plan, PORTAINER_PORT, `https://localhost:${PORTAINER_PORT}`),
-      ];
+      return swarmPortainerLines(String(plan.portainer?.version));
   }
 }
 

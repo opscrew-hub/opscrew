@@ -1,5 +1,10 @@
 import { exists } from "@opscrew/core";
-import { PORTAINER_PORT, portainerHostname } from "@opscrew/iac-templates";
+import {
+  isOwnSwarmPlan,
+  PORTAINER_PORT,
+  portainerHostname,
+  swarmAddonStackName,
+} from "@opscrew/iac-templates";
 import { type DeployPlan, readArtifact } from "@opscrew/plan-schema";
 import type { PhaseDeps } from "../context";
 import { portainerPasswordFile } from "../provision/own";
@@ -37,6 +42,8 @@ export interface PortainerStatus {
   passwordFile: string;
   /** False when the password file is not on this computer (for example another machine enabled it). */
   passwordFileExists: boolean;
+  /** True on the user's own Docker Swarm, where Portainer runs as a stack of its own. */
+  swarm?: true;
 }
 
 /** Quotes a path for a copy-pasteable shell command. */
@@ -89,6 +96,17 @@ export async function portainerStatusOf(
       passwordFileExists,
     };
   }
+  if (isOwnSwarmPlan(plan)) {
+    return {
+      enabled: true,
+      version: portainer.version,
+      access: portainer.access,
+      localUrl: PORTAINER_LOCAL_URL,
+      passwordFile,
+      passwordFileExists,
+      swarm: true,
+    };
+  }
   const server = await serverEndpoint(deps, plan);
   const hostname = portainerHostname(plan);
   const onNetwork = await dashboardOnNetwork(deps, plan, "portainer");
@@ -110,6 +128,19 @@ export async function portainerStatusOf(
   };
 }
 
+/**
+ * How to open the Portainer on the user's own Docker Swarm. Its administrator is the user's to make,
+ * with the setup token Portainer prints on its first start.
+ */
+export function swarmPortainerLines(version: string): string[] {
+  const port = PORTAINER_PORT;
+  return [
+    `Portainer CE ${version} runs on the Swarm's data node, as the stack ${swarmAddonStackName("portainer")}, and listens only there, on 127.0.0.1:${port}.`,
+    `From a computer that can log in to that node, run \`ssh -N -L ${port}:127.0.0.1:${port} <user>@<data node>\` and keep it running, then open ${PORTAINER_LOCAL_URL} (Portainer uses a self-signed certificate).`,
+    `On the first visit you make its administrator. Portainer asks for the setup token in its log: \`docker service logs ${swarmAddonStackName("portainer")}_portainer\` on the Swarm's manager. When it says that it timed out, run \`docker service update --force ${swarmAddonStackName("portainer")}_portainer\` and start again.`,
+  ];
+}
+
 /** Plain-English lines for a {@link PortainerStatus}: how to open Portainer, never the password. */
 export function describePortainerStatus(status: PortainerStatus): string {
   if (status.notOn !== undefined) {
@@ -118,6 +149,7 @@ export function describePortainerStatus(status: PortainerStatus): string {
   if (!status.enabled) {
     return "Portainer is off for this project. Turn it on with `opscrew portainer enable`.";
   }
+  if (status.swarm) return swarmPortainerLines(String(status.version)).join("\n");
   const lines =
     status.privateUrl !== undefined
       ? [

@@ -172,8 +172,9 @@ stateful preview services, isolated `edge`/`internal` overlay networks):
 
 Self-hosted monitoring (`observability.monitoring`), Beszel (`observability.beszel`), Grafana Cloud
 (`observability.grafanaCloud`), Gitea (`gitea`) and Headscale (`headscale`) work on your own Swarm and
-on one in your Portainer. The Portainer add-on (`portainer`) works on your own Swarm only. Each runs
-as a stack of its own (`opscrew-<addon>`), so changing one never restarts your app.
+on one in your Portainer. The Portainer add-on (`portainer`) works on your own Swarm only, and
+`opscrew portainer enable` and `disable` turn it on and off the same way. Each runs as a stack of its
+own (`opscrew-<addon>`), so changing one never restarts your app.
 
 **Turning one on or off.** On a Swarm `opscrew addon enable` and `opscrew addon disable` change only
 the plan. `opscrew provision` then shows a plan for each stack it would deploy, change or remove, and
@@ -220,7 +221,7 @@ ssh -N -L 3000:127.0.0.1:3000 <user>@<data-node>    # then open http://localhost
 | Beszel (hub mode) | `127.0.0.1:8090` | `admin@opscrew.invalid`, and the password in the file it names |
 | Gitea | `127.0.0.1:3001` | `gitea.adminUser` (`gitea-admin` unless you changed it), and the password in the file it names |
 | Headscale | `127.0.0.1:8080` | no page: see [Headscale](#headscale-on-a-swarm) |
-| Portainer (your own Swarm) | `https://127.0.0.1:9443` | the administrator you make on the first visit |
+| Portainer (your own Swarm) | `https://127.0.0.1:9443` | the administrator you make on the first visit, with the setup token from `docker service logs opscrew-portainer_portainer` |
 
 Gitea and Headscale have a hostname of their own. To serve them there, put a reverse proxy with HTTPS on
 the data node in front of their port. OpsCrew sets up neither the proxy nor the DNS record on a Swarm.

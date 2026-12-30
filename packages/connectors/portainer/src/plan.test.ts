@@ -1,4 +1,5 @@
 import { createHash, randomBytes } from "node:crypto";
+import { sha256Hex } from "@opscrew/core";
 import { fakeSecret } from "@opscrew/core/testing";
 import { describe, expect, it } from "vitest";
 import {

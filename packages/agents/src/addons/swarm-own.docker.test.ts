@@ -7,6 +7,7 @@
  */
 import { DeployPlanSchema, writeArtifact } from "@opscrew/plan-schema";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { portainerEnable } from "../portainer";
 import {
   COMPANION,
   COMPANIONS,
@@ -123,15 +124,7 @@ describe.skipIf(SKIP !== undefined)("the add-ons on the user's own Swarm", () =>
   it("runs Portainer for the Swarm, on the data node alone", {
     timeout: 15 * MINUTES,
   }, async () => {
-    const saved = await world.saved();
-    await writeArtifact(
-      "plan",
-      deps.paths.files.plan,
-      DeployPlanSchema.parse({
-        ...saved,
-        portainer: { enabled: true, version: "2.45.2", access: "local" },
-      }),
-    );
+    await portainerEnable(deps);
     await provision();
     await world.allUp("opscrew-portainer");
     const status = await until("Portainer's API", () =>
