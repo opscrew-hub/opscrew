@@ -10,6 +10,7 @@ import {
   type RunReport,
   type RunReportFailure,
   type RunReportJoinRequest,
+  type RunReportMailTest,
   type RunReportMorePlan,
   type RunReportPlan,
   type RunReportPullRequest,
@@ -193,6 +194,7 @@ export class ReportCollector {
   private pullRequest: RunReportPullRequest | undefined;
   private verify: RunReportVerify | undefined;
   private joinRequest: RunReportJoinRequest | undefined;
+  private mailTest: RunReportMailTest | undefined;
   /** Secrets sealed outside {@link sealedSecrets}: another repository's (feature 095). */
   private readonly otherSecrets: RunReportSecret[] = [];
   private costsFile: string | undefined;
@@ -259,6 +261,11 @@ export class ReportCollector {
   /** The join request `opscrew shares request` made (feature 095), as `joinRequest`. */
   setJoinRequest(request: RunReportJoinRequest): void {
     this.joinRequest = request;
+  }
+
+  /** The answer of `opscrew mail test`, as `mailTest`: only when the test ran. */
+  setMailTest(result: RunReportMailTest): void {
+    this.mailTest = result;
   }
 
   /**
@@ -414,6 +421,7 @@ export class ReportCollector {
       ...(this.verify === undefined ? {} : { verify: this.verify }),
       ...(failure === undefined ? {} : { failure }),
       ...(this.joinRequest === undefined ? {} : { joinRequest: this.joinRequest }),
+      ...(this.mailTest === undefined ? {} : { mailTest: this.mailTest }),
       ...(this.morePlans.length === 0 ? {} : { morePlans: [...this.morePlans] }),
       nextSteps: this.nextSteps,
     };

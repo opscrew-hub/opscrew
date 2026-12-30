@@ -187,6 +187,14 @@ describe("applyDeclared", () => {
     });
   });
 
+  it("copies the declared app.streaming, and keeps plan.yaml's when none is declared", () => {
+    expect(apply({ app: { streaming: true } }).plan.app.streaming).toBe(true);
+    const base = designed();
+    const edited = DeployPlanSchema.parse({ ...base, app: { ...base.app, streaming: true } });
+    expect(apply({ app: { port: 3000 } }, edited).plan.app.streaming).toBe(true);
+    expect(apply({ app: { port: 3000 } }).plan.app.streaming).toBeUndefined();
+  });
+
   describe("the time a new version gets to answer (#617)", () => {
     const edited = () => {
       const base = designed();

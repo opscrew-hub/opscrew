@@ -10,6 +10,7 @@ import {
   type RunReportCosts,
   type RunReportFailure,
   type RunReportJoinRequest,
+  type RunReportMailTest,
   type RunReportModelCost,
   type RunReportPlan,
   type RunReportSecret,
@@ -122,6 +123,12 @@ const RunReportFailureSchema: z.ZodType<RunReportFailure> = z.object({
   hint: z.string().optional(),
 });
 
+const RunReportMailTestSchema: z.ZodType<RunReportMailTest> = z.object({
+  stage: z.enum(["dns", "connect", "tls", "auth", "send"]),
+  ok: z.boolean(),
+  code: z.number().int().min(100).max(999).optional(),
+});
+
 /** A second app's join request (feature 095): an `ssh-ed25519` key with no options or comment. */
 export const RunReportJoinRequestSchema: z.ZodType<RunReportJoinRequest> = z.strictObject({
   schemaVersion: z.literal(1),
@@ -159,6 +166,7 @@ export const RunReportSchema: z.ZodType<RunReport> = z.object({
   verify: z.object({ passed: z.boolean(), summary: z.string() }).optional(),
   failure: RunReportFailureSchema.optional(),
   joinRequest: RunReportJoinRequestSchema.optional(),
+  mailTest: RunReportMailTestSchema.optional(),
   morePlans: z
     .array(z.object({ plan: z.string().min(1), certain: z.boolean(), when: z.string().optional() }))
     .min(1)
@@ -349,6 +357,8 @@ export function redactRunReport(report: RunReport, redactor: Pick<Redactor, "red
     ...(report.joinRequest === undefined
       ? {}
       : { joinRequest: redactJoinRequest(report.joinRequest, r) }),
+    // A stage, a yes or no and a number: nothing to redact.
+    ...(report.mailTest === undefined ? {} : { mailTest: report.mailTest }),
     nextSteps: report.nextSteps.map(r),
   };
 }

@@ -104,7 +104,9 @@ describe("BUILTIN_RULE_IDS", () => {
     for (const name of await readdir(dir)) {
       if (!name.endsWith(".ts") || name.endsWith(".test.ts")) continue;
       const source = await readFile(path.join(dir, name), "utf8");
-      for (const match of source.matchAll(/"((?:config|firebase|secrets|supabase)\/[a-z-]+)"/g)) {
+      for (const match of source.matchAll(
+        /"((?:config|firebase|secrets|supabase)\/[a-z0-9-]+)"/g,
+      )) {
         found.add(match[1] ?? "");
       }
       if (name === "secrets.ts") {

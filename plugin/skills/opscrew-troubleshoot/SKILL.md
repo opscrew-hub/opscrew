@@ -60,6 +60,10 @@ user approves in OpsCrew's dialog. Secrets in log lines arrive masked; never try
      `redeploy: true`) or `npx opscrew values set --from-file <file> --redeploy`; for any
      `secret: true` variable, tell the user to run `npx opscrew values set <NAME>` in their own
      terminal so the secret never enters chat.
+   - **The app's email doesn't arrive:** the user runs `npx opscrew mail test` in their own terminal
+     (`--help` shows its flags). It sends one email with the app's own mail settings, after they
+     approve it, and says how far it came. For a mail server of their own, `npx opscrew mail dns`
+     sets its DKIM record or DMARC policy.
    - **It started with the latest release:** see "A release that deploys fine but is wrong" below.
 4. If the server does not answer, say so and suggest `npx opscrew verify` in a terminal; it checks
    the app from the outside.

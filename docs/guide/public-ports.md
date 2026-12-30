@@ -154,7 +154,8 @@ Whenever `app.publicPorts` includes a mail port (`25`, `110`, `143`, `465`, `587
    provider's control panel so it matches your mail server's hostname.
 2. **Confirm outbound TCP port 25 is open** on your server provider account (many cloud providers
    block outbound port 25 on new accounts until you request an unlock).
-3. **Publish MX, SPF, DKIM, and DMARC** DNS records for your mail domain.
+3. **Publish MX, SPF, DKIM, and DMARC** DNS records for your mail domain. On Cloudflare,
+   [`opscrew mail dns`](app-mail.md#setting-dkim-and-dmarc) sets the DKIM record and the DMARC policy.
 
 During `opscrew verify`, TCP reachability is probed for each declared TCP port. Because many home
 and office ISPs block outbound TCP port 25, a port 25 timeout from your computer is reported as a
