@@ -313,7 +313,7 @@ export function register(program: Command, ctx: CliContext): void {
         );
       }
       const workloads = parseWorkloads(flags.workloads);
-      const client = await resolveCiK8sClient(ctx, flags.login);
+      let client = await resolveCiK8sClient(ctx, flags.login);
       const wait = servicesOf(ctx).provision?.kubernetes?.wait;
 
       const owner = { app: flags.app, environment: flags.env };
@@ -356,6 +356,9 @@ export function register(program: Command, ctx: CliContext): void {
             `Release Job ${jobResult.jobName} completed in ${jobResult.durationMs}ms.\n`,
           ),
         );
+        // It may have used up most of the login's hour, and the rollouts wait for the new pods. The
+        // job can still log in: GitHub gives a new token, and GitLab's lasts as long as the job may.
+        if (flags.login !== undefined) client = await resolveCiK8sClient(ctx, flags.login);
       }
 
       // 4. Patch ONLY containers[].image for each listed workload via fieldManager=opscrew-ci.

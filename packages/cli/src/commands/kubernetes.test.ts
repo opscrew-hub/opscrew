@@ -486,6 +486,68 @@ describe("Kubernetes CLI commands (T11112)", () => {
     expect(ctx.output + ctx.errors).not.toContain(session);
   });
 
+  it("logs in again after the release command, before it changes an image", async () => {
+    const { project: temp, env, cluster, paths } = await setupKubernetesProject();
+    const plan = testKubernetesPlan({
+      namespace: "shop-prod",
+      releaseCommand: "npx prisma migrate deploy",
+      deployed: true,
+    });
+    await writeArtifact("plan", paths.files.plan, plan);
+    const provision = async (...args: string[]) => {
+      const ctx = makeCtx(temp, env, cluster, { image: TEST_K8S_IMAGE_PREV });
+      expect(await run(ctx, "provision", ...args, "--public-image", "--yes"), ctx.errors).toBe(0);
+      return ctx.output;
+    };
+    const hash = (await provision("--plan-only")).match(/--approve ([0-9a-f]{64})/)?.[1] ?? "";
+    await provision("--approve", hash);
+
+    const jobName = `shop-release-${TEST_K8S_IMAGE_CI.split("sha256:")[1]?.slice(0, 12)}`;
+    const patched = cluster.patchCalls.length;
+    /** Per login: whether the release command had run, and how many images had changed. */
+    const logins: { released: boolean; patches: number }[] = [];
+    const ctx = projectContext({
+      ...temp,
+      env: {
+        ...env,
+        OPSCREW_K8S_SERVER: cluster.clusterServer,
+        OPSCREW_K8S_CA_DATA: rootCertificates[0],
+        OPSCREW_AZURE_CLIENT_ID: "11111111-1111-4111-8111-111111111111",
+        OPSCREW_AZURE_TENANT_ID: "22222222-2222-4222-8222-222222222222",
+        OPSCREW_OIDC_TOKEN: fakeSecret("generic-password", "job token"),
+      },
+    });
+    withServices(ctx, {
+      provision: {
+        kubernetes: { transport: cluster.createTransport(), wait: { sleep: async () => {} } },
+      },
+      fetch: async () => {
+        logins.push({
+          released: cluster.get("batch/v1", "Job", jobName) !== undefined,
+          patches: cluster.patchCalls.length - patched,
+        });
+        return Response.json({ access_token: fakeSecret("generic-password", "aks token") });
+      },
+    });
+    const code = await run(
+      ctx,
+      ...["k8s", "ci-deploy", "--namespace", "shop-prod", "--app", "shop", "--env", "prod"],
+      ...["--image", TEST_K8S_IMAGE_CI, "--force-image-only", "--login", "aks"],
+      ...[
+        "--workloads",
+        "Deployment/shop-web=web",
+        "--release-job",
+        "opscrew/k8s/release-job.yaml",
+      ],
+    );
+    expect(code, ctx.errors).toBe(0);
+    expect(logins).toEqual([
+      { released: false, patches: 0 },
+      { released: true, patches: 0 },
+    ]);
+    expect(cluster.patchCalls.length).toBeGreaterThan(patched);
+  });
+
   it("runs no release command and changes no image while a workload isn't the app's own", async () => {
     const { project: temp, env, cluster } = await setupKubernetesProject();
     const theirs = {
