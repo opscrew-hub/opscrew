@@ -10,7 +10,13 @@ import { canonicalJson, listText, OpsCrewError, sha256Hex } from "@opscrew/core"
 import { type DeployPlan, readOptionalArtifact } from "@opscrew/plan-schema";
 import { cloudOfPlan } from "../clouds";
 import type { PhaseDeps } from "../context";
-import { type DualLogins, dualLogins, signedInAs, withLiveLogin } from "../provision/dual-login";
+import {
+  type DualLogins,
+  dualLogins,
+  requireNewestLogin,
+  signedInAs,
+  withLiveLogin,
+} from "../provision/dual-login";
 import {
   keepDatabasePassword,
   managedDatabaseValues,
@@ -29,6 +35,7 @@ import {
   requireSameAccount,
 } from "../shared/managed-cloud";
 import { managedAddresses, managedAppServices } from "../shared/managed-services";
+import type { DatedRepository } from "../shared/secret-dates";
 import { databaseAt } from "../snapshot/cloud";
 import { requireNoUnfinishedRestore } from "../snapshot/cloud-restore-record";
 import type { CloudRotation } from "./cloud";
@@ -217,6 +224,8 @@ async function removeOldLogin(
     logins: DualLogins;
     dualUsers: ManagedCloudDatabaseDualUsers;
     command: string;
+    /** Looks again whether `logins` says what the app uses, where the store alone can't. */
+    look?: (unchanged: string) => Promise<void>;
   },
 ): Promise<CloudRotation> {
   const { plugin, store, outputs, logins, dualUsers, command } = input;
@@ -249,6 +258,7 @@ async function removeOldLogin(
   await deps.approvals.assertApprovedRemoteExec(hash);
   await requireSameAccount(deps, plugin, store.connector, account);
   // Another computer may have rotated while the question was open.
+  await input.look?.("Nothing was removed.");
   if ((await dualLogins(plan, store, outputs))?.active !== active) {
     throw new OpsCrewError(
       "PHASE_PRECONDITION",
@@ -280,12 +290,13 @@ async function removeOldLogin(
  * its approved apply and gives it to the deploy workflow, so the app waits for one deploy alone. A
  * database with two logins gets it on the one the app doesn't use, and the old one goes in a run of
  * its own, as elsewhere.
- * @throws OpsCrewError `PHASE_PRECONDITION` where OpsCrew connects the app to no database.
+ * @throws OpsCrewError `PHASE_PRECONDITION` where OpsCrew connects the app to no database, and where
+ * the database has two logins and this computer doesn't know which one the app uses.
  */
 export async function rotateHostDatabase(
   deps: PhaseDeps,
   plan: DeployPlan,
-  options: { engine?: IacEngine; flags?: string } = {},
+  options: { engine?: IacEngine; flags?: string; github?: () => Promise<DatedRepository> } = {},
 ): Promise<CloudRotation> {
   const plugin = await cloudOfPlan(plan).plugin(deps);
   const { database } = managedAppServices(plugin, plan.target);
@@ -308,8 +319,12 @@ export async function rotateHostDatabase(
           instance: addresses.instance,
           databaseName: addresses.name,
         });
+  const look = (unchanged: string) =>
+    requireNewestLogin(deps, plan, options.github, { again: command, unchanged });
+  if (logins?.made === true) await look("Nothing was changed.");
   if (logins?.spare === true && dualUsers !== undefined) {
-    return removeOldLogin(deps, plan, { plugin, store, outputs, logins, dualUsers, command });
+    const removal = { plugin, store, outputs, logins, dualUsers, command, look };
+    return removeOldLogin(deps, plan, removal);
   }
   await keepDatabasePassword(deps, database.engine, await newCloudValue(deps, CLOUD_DATABASE));
   await forgetCloudCandidates(deps, [CLOUD_DATABASE]);

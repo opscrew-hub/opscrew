@@ -2280,6 +2280,10 @@ export function runAwsProvision(
   return sayingAtTheEnd(own, (end) => provision(own, options, end));
 }
 
+/** What is left to do at Atlas once the app signs in another way: `old` are the logins it used. */
+const otherSignIn = (old: readonly string[]): string =>
+  `The app signs in to its database in another way from its next deploy on. Once that deploy has finished, delete the login${old.length > 1 ? "s" : ""} ${old.join(" and ")} under Database Access in MongoDB Atlas: ${old.length > 1 ? "they still open" : "it still opens"} the database, and OpsCrew no longer uses ${old.length > 1 ? "them" : "it"}.`;
+
 async function provision(
   deps: PhaseDeps,
   options: RunAwsProvisionOptions,
@@ -2391,7 +2395,7 @@ async function provision(
       awsValueStore(deps, { plan, target, connector }),
       previous,
     );
-    if (found !== undefined) await requireKnownLogin(deps, found, again);
+    if (found !== undefined) await requireKnownLogin(deps, plan, found, again);
     return found;
   });
   // A host's next deploy moves the app to the other login; elsewhere a rotation does that itself.
@@ -3088,15 +3092,28 @@ async function provision(
     again,
   });
 
+  // Back from a role of the cloud's to a password: the role signed in, so nothing was swapped.
+  const { database_instance: instance, database_user: role } = previous;
+  const dual =
+    typeof instance === "string" && instance === applyResult.outputs.database_instance
+      ? connector.databaseDualUsers?.({ region: target.region, instance })
+      : undefined;
+  const signIns: readonly string[] = dual?.names ?? [];
+  if (
+    typeof role === "string" &&
+    role !== "" &&
+    !signIns.includes(role) &&
+    signIns.includes(String(effectiveOutputs.database_user))
+  ) {
+    deps.reporter.warn(otherSignIn([role]));
+  }
   if (logins !== undefined) {
     const { active, other, made, spare } = logins;
     const { root, environment, app } = deps.paths;
     const command = `\`opscrew rotate database${await commandFlags(root, environment, app)}\``;
     const signsIn = effectiveOutputs.database_user;
     if (made && signsIn !== active && signsIn !== other) {
-      deps.reporter.warn(
-        `The app signs in to its database in another way from its next deploy on. Once that deploy has finished, delete the login${spare ? `s ${active} and ${other}` : ` ${active}`} under Database Access in MongoDB Atlas: ${spare ? "they still open" : "it still opens"} the database, and OpsCrew no longer uses ${spare ? "them" : "it"}.`,
-      );
+      deps.reporter.warn(otherSignIn(spare ? [active, other] : [active]));
     } else if (login === other) {
       deps.reporter.info(
         `The next deploy moves the app from the database login ${active} to ${other}, and the running app works until then. Once that deploy has finished, ${command} removes ${active}.`,
