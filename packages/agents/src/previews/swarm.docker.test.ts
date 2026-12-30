@@ -191,6 +191,7 @@ describe.skipIf(SKIP !== undefined)("a pull-request preview's steps on a Swarm",
   let ask: PreviewSwarm["ask"];
   let starts: PreviewSwarm["starts"];
   let started: PreviewSwarm["started"];
+  let v1: string;
   beforeAll(async () => {
     swarm = await previewSwarm(previewPlan(true), "root");
     ({ nodes, ask, starts, started } = swarm);
@@ -200,7 +201,8 @@ describe.skipIf(SKIP !== undefined)("a pull-request preview's steps on a Swarm",
   it("starts a preview with its own database, releases before its first start and seeds it", {
     timeout: 25 * MINUTES,
   }, async () => {
-    const { exitCode, answer } = await ask(`up 7 ${digestOf(nodes.build("v1"))}`);
+    v1 = digestOf(nodes.build("v1"));
+    const { exitCode, answer } = await ask(`up 7 ${v1}`);
     expect(answer).toMatch(
       new RegExp(`^opscrew-swarm-preview: running pr-7-[a-z0-9]{10}\\.${PREVIEW_ZONE}$`),
     );
@@ -255,12 +257,15 @@ describe.skipIf(SKIP !== undefined)("a pull-request preview's steps on a Swarm",
   });
 
   it("removes a preview with its data", { timeout: 10 * MINUTES }, async () => {
+    // Swarm keeps a running preview's stopped tasks, and their images with them, until it goes: the
+    // first version's image can't be built anew here.
+    expect(nodes.containersOf(stackOf(8))).not.toEqual([]);
     // Someone else's stack under a preview's name stays, whatever GitHub asks.
     const foreign = stackOf(5);
     await nodes.manager.run(
       `printf 'services:\\n  web:\\n    image: ${IMAGES.alpine.ref}\\n    command: ["sleep", "600"]\\n' > /tmp/foreign.yaml && docker stack deploy -c /tmp/foreign.yaml ${foreign}`,
     );
-    for (const request of ["down 5", `up 5 ${digestOf(nodes.build("v1"))}`]) {
+    for (const request of ["down 5", `up 5 ${v1}`]) {
       expect(await ask(request)).toEqual({
         exitCode: 2,
         answer: "opscrew-swarm-preview: refused label",
@@ -273,6 +278,10 @@ describe.skipIf(SKIP !== undefined)("a pull-request preview's steps on a Swarm",
     const label = `label=com.docker.stack.namespace=${stackOf(8)}`;
     expect(nodes.onManager("service", "ls", "--quiet", "--filter", label)).toBe("");
     expect(nodes.onManager("volume", "ls", "--quiet", "--filter", label)).toBe("");
+    // The other node removes its containers on its own, a moment later.
+    await until(`nothing left of preview 8: ${nodes.containersOf(stackOf(8)).join(", ")}`, () =>
+      nodes.containersOf(stackOf(8)).length === 0 ? true : undefined,
+    );
     expect((await ask("list")).answer).toBe("opscrew-swarm-preview: listed 1/2");
     expect(starts(7)).toContain("web|v2|app_runtime");
   });

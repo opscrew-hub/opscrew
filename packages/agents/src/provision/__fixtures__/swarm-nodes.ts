@@ -103,6 +103,8 @@ export interface SwarmNodes {
   site(): string | undefined;
   /** The rows of the query `sql` in the app's database. */
   query(stack: string, sql: string): string;
+  /** The containers of `stack` on both nodes, stopped ones too: `<node> <name> <status>`. */
+  containersOf(stack: string): string[];
   /** The node each running task of `service` is on, by the node's name. */
   nodesOf(service: string): string[];
   remove(): Promise<void>;
@@ -255,6 +257,16 @@ export async function swarmNodes(): Promise<SwarmNodes> {
         const id = onManager("ps", "--quiet", "--filter", filter).split("\n")[0] ?? "";
         const psql = 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -Atc "$0"';
         return onManager("exec", id, "sh", "-c", psql, sql);
+      },
+      containersOf(stack) {
+        const filter = `label=com.docker.stack.namespace=${stack}`;
+        const list = ["ps", "--all", "--filter", filter, "--format", "{{.Names}} {{.Status}}"];
+        return [names.manager, names.worker].flatMap((node) =>
+          on(node, ["docker", ...list])
+            .split("\n")
+            .filter((line) => line !== "")
+            .map((line) => `${node.slice(run.length + 1)} ${line}`),
+        );
       },
       nodesOf(service) {
         const running = ["--filter", "desired-state=running", "--format", "{{.Node}}"];
