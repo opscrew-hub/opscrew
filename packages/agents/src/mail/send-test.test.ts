@@ -87,7 +87,7 @@ describe("opscrew mail test's run", () => {
   });
 
   it("never repeats what else the server prints", async () => {
-    const secret = fakeSecret("password");
+    const secret = fakeSecret("generic-password");
     for (const stdout of [
       `535 ${secret} is not the password of ${TO}`,
       `{"stage":"auth","ok":false,"code":535,"text":"${secret} ${TO}"}`,

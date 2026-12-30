@@ -41,7 +41,7 @@ const HOST = "smtp.shop.test";
 const TO = "ana@example.com";
 const FROM = "no-reply@shop.example.com";
 const USER = "shop-mailer";
-const PASS = fakeSecret("password");
+const PASS = fakeSecret("generic-password");
 
 function exec(
   command: string,
@@ -227,7 +227,7 @@ describe.skipIf(SKIP !== undefined)("opscrew mail test with a real SMTP server",
     "stops at the stage that fails, with the real server's code, and sends nothing",
     async () => {
       const before = (await messages("starttls")).length;
-      expect(await send({ env: { SMTP_PASS: fakeSecret("password", "wrong") } })).toEqual({
+      expect(await send({ env: { SMTP_PASS: fakeSecret("generic-password", "wrong") } })).toEqual({
         stage: "auth",
         ok: false,
         code: 535,

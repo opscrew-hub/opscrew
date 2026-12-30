@@ -16,7 +16,7 @@ import { mailTestScript } from "./smtp-script";
 const TO = "ana@example.com";
 const FROM = "no-reply@shop.example.com";
 const USER = "shop-mailer";
-const PASS = `${fakeSecret("password")} '"$\\ü`;
+const PASS = `${fakeSecret("generic-password")} '"$\\ü`;
 
 const trusted = testCertificates("localhost");
 let dir: string;

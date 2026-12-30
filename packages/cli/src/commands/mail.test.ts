@@ -124,7 +124,7 @@ describe("opscrew mail test", () => {
 
   it("doesn't repeat a value given to --vars by mistake", async () => {
     const run = await setup();
-    const secret = fakeSecret("password");
+    const secret = fakeSecret("generic-password");
     const wrong = args.map((arg) => (arg === VARS ? `${VARS}-${secret}` : arg));
     const { code, printed, text } = await run(server("").services, ...wrong);
     expect(code).toBe(2);
