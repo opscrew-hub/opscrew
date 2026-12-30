@@ -32,6 +32,7 @@ export * from "./init";
 export * from "./interview";
 export * from "./localhost";
 export * from "./logs";
+export * from "./mail";
 export * from "./monitoring";
 export * from "./network";
 export { isOwnSwarmPlan } from "./own/swarm";
