@@ -159,6 +159,11 @@ the audit log, and alerts."
   second app on the same Swarm reuses an add-on's stack, and the stack is never removed while another
   app uses it. On Portainer Swarm, design notes that host bind mounts require an Admin token or
   `AllowBindMountsForRegularUsers`, and `portainer` add-on stays refused on Portainer targets.
+  `opscrew addon enable|disable` write only the plan there, and `opscrew provision` deploys, changes or
+  removes each stack once its plan is approved by its hash. Refused on a Swarm: monitoring on a server
+  of its own, Beszel on a subdomain, Gitea on PostgreSQL or connected to the app, deleting an add-on's
+  data, and `rotate` of its passwords. Headscale's policy lets people on the VPN reach only the enabled
+  `services` of the plan, on their ports, and nothing when there is none.
 - **FR-11319 (non-Caddy web servers on Swarm):** `target.edge` values `nginx` and `openlitespeed`
   work on Own Swarm and Portainer Swarm as dedicated edge services/stacks in front of `app:<port>`
   on the `edge` overlay network. Nginx configures `resolver 127.0.0.11 valid=10s` for dynamic

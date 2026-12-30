@@ -572,5 +572,11 @@ The founder approved it on 2026-12-28, also for a Swarm that has other stacks. I
        it.
     Verified findings replace `UNVERIFIED` markers in `research.md`, and `docs/e2e-coverage.md` has a
     row for these tests in "At a glance".
-  - **Verify:** `OPSCREW_DOCKER_TESTS=1 pnpm turbo run test --filter=@opscrew/iac-templates --filter=@opscrew/connector-ssh-host --filter=@opscrew/connector-portainer`
+    Added by the lead on 2026-12-30, for the same pull request (`plan.md` D9, "After the live checks"):
+    8. Nginx starts with a login and with an Origin Certificate, whose file and key only its own user
+       reads; OpenLiteSpeed starts on a first deploy and serves the version once it is written.
+    9. Every add-on works through `addon enable` and `provision` on both kinds of Swarm: Beszel shows
+       each node with figures in both modes, and Headscale's policy opens the plan's services only.
+    10. The plan schema takes the add-ons on a Portainer Swarm; `status`, `drift` and `destroy` know them.
+  - **Verify:** `OPSCREW_DOCKER_TESTS=1 pnpm turbo run test --filter=@opscrew/iac-templates --filter=@opscrew/connector-ssh-host --filter=@opscrew/connector-portainer --filter=@opscrew/agents`
   - **Effort:** high. **Size:** M.
