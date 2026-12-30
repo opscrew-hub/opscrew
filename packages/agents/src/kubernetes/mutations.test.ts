@@ -562,7 +562,7 @@ describe("Kubernetes mutations: rollback, rotate, destroy (T11111)", () => {
 
       // B1-R2: A subsequent `provisionKubernetes` MUST preserve the rotated `SESSION_SECRET`
       // (and keep the same `opscrew.dev/secret-hash`) instead of reverting to the pre-rotation value!
-      const reprovisioned = await provisionKubernetes(deps, plan, {
+      const { result: reprovisioned } = await provisionKubernetes(deps, plan, {
         services: {
           kubernetes: {
             client: cluster.createClient(deps.redactor),

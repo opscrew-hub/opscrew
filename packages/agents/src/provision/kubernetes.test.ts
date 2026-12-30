@@ -1,4 +1,4 @@
-import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import {
   OPSCREW_APP_LABEL,
@@ -21,7 +21,6 @@ import {
 } from "../design/kubernetes";
 import {
   createTestPhaseDeps,
-  FakeEngine,
   FakeK8sCluster,
   makeRequirements,
   nextPostgresFacts,
@@ -35,7 +34,6 @@ import {
   provisionKubernetes,
   readKubernetesRecord,
 } from "./kubernetes";
-import { runProvision } from "./run";
 
 const TEST_VALUE_KEY = new Uint8Array(32).fill(0x33);
 
@@ -112,7 +110,7 @@ describe("provision/kubernetes", () => {
     await writeArtifact("plan", deps.paths.files.plan, plan);
 
     const cluster = new FakeK8sCluster({ namespace: "shop-prod" });
-    const result = await runProvision(deps, {
+    const { result } = await provisionKubernetes(deps, plan, {
       planOnly: true,
       services: {
         kubernetes: {
@@ -164,7 +162,7 @@ describe("provision/kubernetes", () => {
     await writeArtifact("plan", deps.paths.files.plan, plan);
 
     const cluster = new FakeK8sCluster({ namespace: "shop-prod" });
-    const result = await runProvision(deps, {
+    const { result } = await provisionKubernetes(deps, plan, {
       services: {
         kubernetes: {
           client: cluster.createClient(deps.redactor),
@@ -291,61 +289,6 @@ describe("provision/kubernetes", () => {
     expect(cluster.objects.size).toBe(0);
   });
 
-  it("orchestrates external Cloudflare Tunnel infra (iac-apply) alongside k8s-apply", async () => {
-    const tunnelToken = fakeSecret("cloudflare-token");
-    const plan = testKubernetesPlan({
-      namespace: "shop-prod",
-      domain: "shop.example.com",
-      dnsProvider: "cloudflare",
-      tunnel: "cloudflare",
-    });
-    const approvals = new ScriptedApprovalHandler(() => true);
-    const deps = await createTestPhaseDeps({ approvalHandler: approvals });
-    await writeArtifact("plan", deps.paths.files.plan, plan);
-    await mkdir(join(deps.paths.root, plan.infra.dir), { recursive: true });
-    await writeFile(join(deps.paths.root, plan.infra.dir, "main.tf"), "# test\n");
-
-    const engine = new FakeEngine({
-      changes: [
-        {
-          address: "cloudflare_zero_trust_tunnel_cloudflared.app",
-          type: "cloudflare_zero_trust_tunnel_cloudflared",
-          name: "app",
-          provider: "registry.opentofu.org/cloudflare/cloudflare",
-          action: "create",
-        },
-      ],
-      outputs: { tunnel_token: tunnelToken },
-    });
-    const cluster = new FakeK8sCluster({ namespace: "shop-prod" });
-
-    const result = await provisionKubernetes(deps, plan, {
-      services: {
-        engine: async () => engine,
-        kubernetes: {
-          client: cluster.createClient(deps.redactor),
-          image: TEST_K8S_IMAGE,
-          randomBytes: () => TEST_VALUE_KEY,
-          wait: { intervalMs: 1, timeoutMs: 5_000 },
-        },
-      },
-    });
-
-    expect(result.planHash).toMatch(/^[0-9a-f]{64}$/);
-    expect(result.k8sPlanHash).toMatch(/^[0-9a-f]{64}$/);
-    expect(result.k8sApplied).toBe(true);
-    // Two distinct approvals: external iac-apply + k8s-apply.
-    expect(approvals.requests.map((r) => r.kind)).toContain("iac-apply");
-    expect(approvals.requests.map((r) => r.kind)).toContain("k8s-apply");
-    // Tunnel Secret was created in cluster memory without leaking token to disk.
-    expect(cluster.get("v1", "Secret", "shop-cloudflared-token")).toBeDefined();
-    const cloudflaredYaml = await readFile(
-      join(deps.paths.root, "opscrew/k8s/cloudflared.yaml"),
-      "utf8",
-    );
-    expect(cloudflaredYaml).not.toContain(tunnelToken);
-  });
-
   it("requires allowDestroy + typed confirmation when pruning orphaned OpsCrew resources", async () => {
     const plan = testKubernetesPlan({ namespace: "shop-prod" });
     const approvals = new ScriptedApprovalHandler(() => true);
@@ -371,7 +314,7 @@ describe("provision/kubernetes", () => {
       ],
     });
 
-    const result = await provisionKubernetes(deps, plan, {
+    const { result } = await provisionKubernetes(deps, plan, {
       services: {
         kubernetes: {
           client: cluster.createClient(deps.redactor),
@@ -397,7 +340,7 @@ describe("provision/kubernetes", () => {
     await expect(runPhaseFlow(deps, "dns", {})).rejects.toBeInstanceOf(OpsCrewError);
   });
 
-  it("refuses provision when no pinned image digest is supplied or when an all-zero digest is passed (B1)", async () => {
+  it("refuses the all-zero digest as the user's own image (B1)", async () => {
     const plan = testKubernetesPlan({ namespace: "shop-prod" });
     const deps = await createTestPhaseDeps({
       approvalHandler: new ScriptedApprovalHandler(() => true),
@@ -407,48 +350,10 @@ describe("provision/kubernetes", () => {
 
     await expect(
       provisionKubernetes(deps, plan, {
-        services: { kubernetes: { client: cluster.createClient(deps.redactor) } },
-      }),
-    ).rejects.toMatchObject({ code: "PHASE_PRECONDITION" });
-
-    await expect(
-      provisionKubernetes(deps, plan, {
         image: `ghcr.io/acme/shop@sha256:${"0".repeat(64)}`,
         services: { kubernetes: { client: cluster.createClient(deps.redactor) } },
       }),
     ).rejects.toThrow(/placeholder/i);
-  });
-
-  it("never plans the infrastructure of the server the app had before", async () => {
-    const plan = testKubernetesPlan({
-      namespace: "shop-prod",
-      domain: "shop.example.com",
-      dnsProvider: "cloudflare",
-    });
-    const deps = await createTestPhaseDeps();
-    await writeArtifact("plan", deps.paths.files.plan, plan);
-    await mkdir(join(deps.paths.root, plan.infra.dir), { recursive: true });
-    await writeFile(
-      join(deps.paths.root, plan.infra.dir, "main.tf"),
-      '# Generated by OpsCrew from opscrew/plan.yaml. You own this code\nmodule "server" {}\n',
-    );
-    const cluster = new FakeK8sCluster({ namespace: "shop-prod" });
-    const result = await provisionKubernetes(deps, plan, {
-      planOnly: true,
-      services: {
-        engine: async () => {
-          throw new Error("the earlier server's infrastructure was planned");
-        },
-        kubernetes: {
-          client: cluster.createClient(deps.redactor),
-          image: TEST_K8S_IMAGE,
-          randomBytes: () => TEST_VALUE_KEY,
-        },
-      },
-    });
-    expect(result.planHash).toBeUndefined();
-    expect(result.k8sPlanHash).toMatch(/^[0-9a-f]{64}$/);
-    expect(deps.reporter.text()).toContain("describes the server this app had before");
   });
 
   it("produces deterministic k8sPlanHash across --plan-only and --approve with Cloudflare tunnel, refuses missing tunnel token, and never prunes tunnel Secret (B4)", async () => {
@@ -474,14 +379,14 @@ describe("provision/kubernetes", () => {
       wait: { intervalMs: 1, timeoutMs: 5_000 },
     };
 
-    const planOnly = await provisionKubernetes(deps, plan, {
+    const { result: planOnly } = await provisionKubernetes(deps, plan, {
       planOnly: true,
       services: { kubernetes: k8sSvc },
     });
     expect(planOnly.k8sPlanHash).toMatch(/^[0-9a-f]{64}$/);
     expect(cluster.get("v1", "Secret", "shop-cloudflared-token")).toBeUndefined();
 
-    const applied = await provisionKubernetes(deps, plan, {
+    const { result: applied } = await provisionKubernetes(deps, plan, {
       services: { kubernetes: k8sSvc },
     });
     expect(applied.k8sApplied).toBe(true);
@@ -499,39 +404,6 @@ describe("provision/kubernetes", () => {
         services: { kubernetes: k8sSvc },
       }),
     ).rejects.toMatchObject({ code: "PHASE_PRECONDITION" });
-
-    // S1: On a fresh first `--plan-only` with an external Cloudflare IaC engine (before the
-    // tunnel exists), return the external `planHash` + `later` cleanly instead of throwing.
-    const freshDeps = await createTestPhaseDeps({
-      approvalHandler: new ScriptedApprovalHandler(() => true),
-    });
-    await writeArtifact("plan", freshDeps.paths.files.plan, plan);
-    await mkdir(join(freshDeps.paths.root, plan.infra.dir), { recursive: true });
-    await writeFile(join(freshDeps.paths.root, plan.infra.dir, "main.tf"), "# test\n");
-    const freshEngine = new FakeEngine({
-      changes: [
-        {
-          address: "module.tunnel.cloudflare_zero_trust_tunnel_cloudflared.main",
-          type: "cloudflare_zero_trust_tunnel_cloudflared",
-          name: "main",
-          provider: "registry.opentofu.org/cloudflare/cloudflare",
-          action: "create",
-        },
-      ],
-      outputs: {},
-    });
-    const deferred = await provisionKubernetes(freshDeps, plan, {
-      planOnly: true,
-      services: {
-        engine: async () => freshEngine,
-        kubernetes: k8sSvc,
-      },
-    });
-    expect(deferred.planHash).toMatch(/^[0-9a-f]{64}$/);
-    expect(deferred.k8sPlanHash).toBeUndefined();
-    expect(deferred.k8sApplied).toBe(false);
-    expect(deferred.later).toHaveLength(1);
-    expect(deferred.later?.[0]?.why).toMatch(/tunnel token/i);
   });
 
   it("binds deterministic releaseRunId into the release Job name on provision (B3)", async () => {
@@ -545,7 +417,7 @@ describe("provision/kubernetes", () => {
     await writeArtifact("plan", deps.paths.files.plan, plan);
     const cluster = new FakeK8sCluster({ namespace: "shop-prod" });
 
-    const res = await provisionKubernetes(deps, plan, {
+    const { result: res } = await provisionKubernetes(deps, plan, {
       services: {
         kubernetes: {
           client: cluster.createClient(deps.redactor),

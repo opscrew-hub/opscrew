@@ -1,5 +1,9 @@
+import { createHash } from "node:crypto";
+import { writeFile } from "node:fs/promises";
+import { join } from "node:path";
 import {
   createK8sClient,
+  type K8sConnectionConfig,
   type K8sClient,
   type K8sResource,
   type K8sTransport,
@@ -7,7 +11,18 @@ import {
   OPSCREW_FIELD_MANAGER,
 } from "@opscrew/connector-kubernetes";
 import type { Redactor } from "@opscrew/core";
+import { fakeSecret } from "@opscrew/core/testing";
 import { type DeployPlan, DeployPlanSchema, type KubernetesTarget } from "@opscrew/plan-schema";
+import type { ProvisionServices } from "../provision/types";
+import {
+  createProject,
+  FakeEngine,
+  type FakeEngineScenario,
+  FakeGitHub,
+  fakeCloudflare,
+  projectRunner,
+} from "./deploy";
+import { createTestPhaseDeps, ScriptedApprovalHandler, type TestPhaseDepsOptions } from "./deps";
 
 /** Default pinned image digest for offline Kubernetes tests. */
 export const TEST_K8S_IMAGE =
@@ -140,6 +155,8 @@ export interface FakeK8sClusterOptions {
   podLogs?: Record<string, { current?: string; previous?: string; streamChunks?: string[] }>;
   releaseJobOutcome?: "Complete" | "Failed";
   releaseJobLogs?: string;
+  /** What the Ingress controller reports on every Ingress (default: no address yet). */
+  ingressAddress?: { ip?: string; hostname?: string };
 }
 
 /**
@@ -173,6 +190,7 @@ export class FakeK8sCluster {
   >;
   private readonly releaseJobOutcome: "Complete" | "Failed";
   private readonly releaseJobLogs: string;
+  private readonly ingressAddress: FakeK8sClusterOptions["ingressAddress"];
 
   constructor(options: FakeK8sClusterOptions = {}) {
     this.namespace = options.namespace ?? "shop-prod";
@@ -184,6 +202,7 @@ export class FakeK8sCluster {
     this.podLogs = options.podLogs ?? {};
     this.releaseJobOutcome = options.releaseJobOutcome ?? "Complete";
     this.releaseJobLogs = options.releaseJobLogs ?? "migration ok\n";
+    this.ingressAddress = options.ingressAddress;
 
     for (const obj of options.liveObjects ?? []) {
       this.put(obj);
@@ -585,6 +604,10 @@ export class FakeK8sCluster {
       }
     }
 
+    if (base.kind === "Ingress" && this.ingressAddress !== undefined) {
+      base.status = { loadBalancer: { ingress: [this.ingressAddress] } };
+    }
+
     // Mark Deployments as immediately ready for rollout waits
     if (base.kind === "Deployment") {
       const spec = (base.spec ?? {}) as Record<string, unknown>;
@@ -601,4 +624,179 @@ export class FakeK8sCluster {
 
     return base;
   }
+}
+
+/** The certificate authority of the {@link FakeK8sCluster}'s connection: no real certificate. */
+const TEST_CLUSTER_CA = "-----BEGIN CERTIFICATE-----\nb3BzY3Jldw==\n-----END CERTIFICATE-----\n";
+
+/** The connection of the user's own login to `cluster`, a token unless `auth` says otherwise. */
+export function testClusterConnection(
+  cluster: FakeK8sCluster,
+  auth: K8sConnectionConfig["auth"] = {
+    kind: "bearer",
+    token: fakeSecret("generic-password", "cluster login"),
+  },
+): K8sConnectionConfig {
+  return {
+    clusterServer: cluster.clusterServer,
+    clusterCaSha256: cluster.clusterCaSha256,
+    caPem: TEST_CLUSTER_CA,
+    auth,
+  };
+}
+
+/** `show -json` of the root with the app's tunnel to its Service in the namespace. */
+export function clusterTunnelPlanJson(plan: DeployPlan) {
+  const { domain, www } = plan.dns;
+  const hostnames = [domain, ...(www ? [`www.${domain}`] : [])];
+  const resource = (type: string, name: string, key: string, values: Record<string, unknown>) => ({
+    address: `module.tunnel.${type}.${name}${key}`,
+    mode: "managed",
+    type,
+    name,
+    values,
+    sensitive_values: {},
+  });
+  const route = (hostname: string | null, service: string) => ({
+    hostname,
+    path: null,
+    service,
+    origin_request: null,
+  });
+  return {
+    format_version: "1.2",
+    planned_values: {
+      root_module: {
+        child_modules: [
+          {
+            address: "module.tunnel",
+            resources: [
+              resource("cloudflare_zero_trust_tunnel_cloudflared", "this", "", {
+                id: "tunnel-app",
+                name: `opscrew-${plan.app.name}`,
+                config_src: "cloudflare",
+              }),
+              resource("cloudflare_zero_trust_tunnel_cloudflared_config", "this", "", {
+                tunnel_id: "tunnel-app",
+                config: {
+                  ingress: [
+                    ...hostnames.map((name) =>
+                      route(name ?? null, `http://${plan.app.name}-web:80`),
+                    ),
+                    route(null, "http_status:404"),
+                  ],
+                  origin_request: null,
+                },
+              }),
+              ...hostnames.map((name) =>
+                resource("cloudflare_dns_record", "route", `["${name}"]`, {
+                  name,
+                  type: "CNAME",
+                  content: "tunnel-app.cfargotunnel.com",
+                  proxied: true,
+                }),
+              ),
+            ],
+          },
+        ],
+      },
+    },
+    resource_changes: [],
+    variables: {},
+    configuration: { root_module: { variables: {} } },
+  };
+}
+
+/** `show -json` of the root with only the app's record at the Ingress controller. */
+export function clusterRecordPlanJson(plan: DeployPlan, address: string) {
+  return {
+    format_version: "1.2",
+    planned_values: {
+      root_module: {
+        child_modules: [
+          {
+            address: "module.dns",
+            resources: [
+              {
+                address: "module.dns.cloudflare_dns_record.app",
+                mode: "managed",
+                type: "cloudflare_dns_record",
+                name: "app",
+                values: {
+                  name: plan.dns.domain,
+                  type: "A",
+                  content: address,
+                  proxied: plan.dns.proxied,
+                },
+                sensitive_values: {},
+              },
+            ],
+          },
+        ],
+      },
+    },
+    resource_changes: [],
+    variables: {},
+    configuration: { root_module: { variables: {} } },
+  };
+}
+
+/**
+ * A project on GitHub whose app runs in `cluster`, with what a whole `opscrew provision` needs: a
+ * Git repository with a Dockerfile, GitHub, Cloudflare, the engine (`engine`: its scenario) and the
+ * user's own login to the cluster. Its image is public unless a test sets a login for it.
+ */
+export async function kubernetesProject(
+  options: {
+    plan?: DeployPlan;
+    cluster?: FakeK8sCluster;
+    dockerfile?: string;
+    env?: TestPhaseDepsOptions["env"];
+    fetch?: TestPhaseDepsOptions["fetch"];
+    approve?: ConstructorParameters<typeof ScriptedApprovalHandler>[0];
+    engine?: FakeEngineScenario;
+    auth?: K8sConnectionConfig["auth"];
+  } = {},
+) {
+  const plan = options.plan ?? testKubernetesPlan();
+  const project = await createProject(plan);
+  if (options.dockerfile !== undefined) {
+    await writeFile(join(project.root, "Dockerfile"), options.dockerfile);
+    await project.git(project.root, "commit", "-am", "Dockerfile");
+  }
+  const { target } = plan;
+  if (target.provider !== "kubernetes") throw new Error("expected a Kubernetes plan");
+  const cluster = options.cluster ?? new FakeK8sCluster({ namespace: target.namespace });
+  const handler = new ScriptedApprovalHandler(options.approve ?? (() => true));
+  const deps = await createTestPhaseDeps({
+    root: project.root,
+    // Git reads its own settings from the process's environment.
+    env: {
+      PATH: process.env.PATH,
+      OPSCREW_HOME: join(project.root, ".home-opscrew"),
+      ...options.env,
+    },
+    runner: projectRunner(),
+    approvalHandler: handler,
+    ...(options.fetch !== undefined && { fetch: options.fetch }),
+  });
+  const github = new FakeGitHub();
+  const cloudflare = fakeCloudflare();
+  const engine = new FakeEngine(options.engine);
+  const seed = createHash("sha256").update("kubernetes test key").digest();
+  const kubernetes = {
+    client: cluster.createClient(deps.redactor),
+    connection: testClusterConnection(cluster, options.auth),
+    transport: cluster.createTransport(),
+    randomBytes: (size: number) => new Uint8Array(seed.subarray(0, size)),
+    wait: { intervalMs: 1, timeoutMs: 50 },
+  };
+  const services: ProvisionServices = {
+    github,
+    cloudflare,
+    engine: async () => engine,
+    sleep: async () => undefined,
+    kubernetes,
+  };
+  return { ...project, plan, cluster, deps, handler, github, cloudflare, engine, services };
 }
