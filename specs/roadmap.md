@@ -16,8 +16,8 @@ Cloud and UpCloud, [052 Gemini and open models](052-gemini/), [066 a declared ap
 input](066-declared-app/) and [068 apps without a web process](068-apps-without-web/) as 0.2.14
 (2026-12-05). What these features still list in their `tasks.md` is only live passes waiting on
 the founder (they cost money or need his accounts), 032's website mention and 040's ADR status.
-[074 Proxmox VE](074-proxmox/) is being built for 0.2.15, followed by 077's wave 1, 078, the rest of 077, 076 and, last, 075
-Docker Swarm in Portainer.
+[074 Proxmox VE](074-proxmox/), 075 Docker Swarm in Portainer, 076, 077 and 078 are built; their
+live passes are left.
 **Next:**
 
 - **`102` Publish to a Git host, with your own runner**
@@ -75,8 +75,7 @@ Docker Swarm in Portainer.
   - **Later:** databases inside the cluster, with their snapshots and restores (a feature of their own);
     the hosted dashboard's views; and handing a user's existing Argo CD the manifests through Git, once
     it is clear how an approval by hash holds when Argo CD applies whatever is in Git.
-  - **Left:** the live test on a real cluster. `design` doesn't offer a cluster yet: nothing calls the
-    Kubernetes design option, so the target is written into `opscrew/plan.yaml` by hand.
+  - **Left:** the live test on a real cluster.
 - **`112` Load balancing that survives the front server** (the founder, 2026-12-26;
   [#702](https://github.com/opscrew-hub/opscrew/issues/702), built for 0.2.18).
   [specs/112-provider-load-balancing/](112-provider-load-balancing/).
@@ -93,7 +92,7 @@ Docker Swarm in Portainer.
     is down.
   - **Left:** the live test on real balancers.
 - **`113` Copies and autoscaling on a Docker Swarm** (the founder, 2026-12-26;
-  [#698](https://github.com/opscrew-hub/opscrew/issues/698), for 0.2.18).
+  [#698](https://github.com/opscrew-hub/opscrew/issues/698), built for 0.2.18).
   [specs/113-swarm-copies-autoscaling/](113-swarm-copies-autoscaling/).
   - **Built:** a fixed number of web copies for stateless apps (033's checks), and OpsCrew's autoscaler
     for web copies and workers within the recipe approved by hash, on the user's own Swarm and on one
@@ -101,10 +100,9 @@ Docker Swarm in Portainer.
     too (#670, #631).
   - **Built from the list the founder approved on 2026-12-27** (#670): snapshots with their schedule and
     restore (on a Portainer Swarm, the scheduled online ones only), HTTP Basic Auth, Cloudflare Access, a
-    companion's `tmpfs`, pull-request previews on the user's own Swarm, on an own Swarm also buckets that
-    OpsCrew creates, deploy tags, the add-ons (with a monitoring agent on every node) and a web server
-    other than Caddy.
-  - **Being built for 0.2.18:** pull-request previews on a Portainer Swarm.
+    companion's `tmpfs`, pull-request previews on the user's own Swarm and on a Portainer Swarm that
+    holds no production, on an own Swarm also buckets that OpsCrew creates, deploy tags, the add-ons
+    (with a monitoring agent on every node) and a web server other than Caddy.
   - **Stays refused, with the reason in the message:** extra servers, firewall rules and SSH addresses,
     which belong to the Swarm's own nodes; and `network`, OpsCrew's private network between servers it
     sets up: a Swarm's services already have a private network over all its nodes. Encrypting that one
@@ -115,7 +113,8 @@ Docker Swarm in Portainer.
 - **`114` More services for apps on AWS** (the founder, 2026-12-26;
   [#697](https://github.com/opscrew-hub/opscrew/issues/697), built for 0.2.18). They were in 034's plan
   and were taken out on 2026-12-24 (#564), because design priced them and nothing made or connected
-  them. Each came back with its connection, `rotate`, restore, drill, `destroy` and price.
+  them. Each came back with its connection, `rotate`, `destroy` and price, and each that keeps data
+  with restore and drill.
   [specs/114-aws-services/](114-aws-services/).
   - **Built:** a PostgreSQL, MySQL or MariaDB database in a container on EC2 with its own disk; Aurora
     Serverless v2 for PostgreSQL and MySQL; SES for the app's mail; and MongoDB, on EC2 or Atlas on AWS.
@@ -435,9 +434,7 @@ Docker Swarm in Portainer.
     nothing else. It needs an ADR and the constitution's Principle I text, as features 058 and
     #162 did.
   - **The plan shows it:** "after a reboot, the data stays locked until …".
-  - **Being built** (the founder, 2026-12-13): it ships in 0.2.15 if it's reviewed and merged
-    before the release is cut; the release doesn't wait for it, else it ships in 0.2.16. T8101 is
-    done (constitution 1.15.0).
+  - **Built** (the founder, 2026-12-13); the live test is left.
 
 
 ## 019 Rollback
@@ -1613,8 +1610,8 @@ for a model too weak for the Code-change agent.
 
 - **Database patches through provision's pull request** (lead proposal, 2026-12-30, from #744): the
   image of an app's Postgres database carries its major version only, so a patch reaches an existing
-  app through Dependabot and not through `opscrew provision`. Pin it by full version, as the other
-  databases are.
+  app through Dependabot and not through `opscrew provision`. Pin it, and the other databases
+  tagged by release line only (MySQL, MariaDB, MongoDB, Valkey), by full version.
 
 - **Other privilege tools, if requested.** Evaluate OpenDoas and systemd run0 when operators of
   supported hosts need them. Require narrowly scoped, non-interactive grants and leave existing

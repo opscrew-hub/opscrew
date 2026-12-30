@@ -1189,8 +1189,8 @@ No new credential reaches GitHub Actions for this.
     a restore's copies included, stay until you delete their folders on the data node,
     `/srv/apps/<app>/.snapshots/<id>`: `npx opscrew snapshot list` and `delete` don't reach a Swarm
     yet, so they refuse and name that folder. `npx opscrew status` shows only the last one.
-- **In your Portainer:** scheduled online database/cache snapshots and scheduled ADR 0034 restore
-  drills (`snapshots.schedule` / `snapshots.drills.schedule`) are supported via a separate static
+- **In your Portainer:** scheduled online database/cache snapshots and scheduled restore drills
+  (`snapshots.schedule` / `snapshots.drills.schedule`) are supported via a separate static
   stack (`opscrew-<app>-snapshots`) pinned to the data node with no Docker socket and no Portainer
   API token. They copy databases and caches, and **no folder of the app**: one with
   `snapshot: live` (`storage.files` or `storage.volumes`) is not in them, so back it up yourself;

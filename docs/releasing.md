@@ -9,8 +9,8 @@ which pin the same version. Follow these steps in order for every release.
   succeeded.
 - Two workflows are green on the candidate, the commit you are about to release. Start each by
   hand, check that the run's commit is the candidate, and watch it to its end:
-  - `gh workflow run localhost.yml --ref main`. Its macOS and Windows passes otherwise run only
-    weekly or by hand, to save Actions minutes.
+  - `gh workflow run localhost.yml --ref main`. Its Intel macOS pass otherwise runs only
+    weekly or by hand, and a push to `main` skips the Windows and Apple silicon tests.
   - `gh workflow run php-runtimes.yml --ref main`. Both legs (amd64 and arm64) must pass, above all
     when the release enables `swoole` or `roadrunner` in `ENABLED_PHP_RUNTIMES`.
 - The Claude Desktop extension packs and starts on its own. The Release run does the same before it

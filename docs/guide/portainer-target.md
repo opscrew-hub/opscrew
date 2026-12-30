@@ -335,10 +335,10 @@ with these differences, each explained in [Deploy to a Docker Swarm in your Port
   on purpose.
 - **Settings files are Swarm configs,** named by their content and labelled with the app; OpsCrew
   removes the old ones after an update.
-- **Only scheduled snapshots and restore drills,** of the databases and caches OpsCrew can copy
-  while they run. Snapshots, restores and drills by hand are refused, and so is a schedule that has
-  to stop a service first. See [Backups](docker-swarm.md#backups) for the steps to restore a
-  scheduled dump yourself.
+- **Only scheduled snapshots,** of databases and caches (Valkey, Redis and Dragonfly), **and restore
+  drills of the databases.** Snapshots, restores and drills by hand are refused, and so is a
+  schedule that has to stop a service first. See [Backups](docker-swarm.md#backups) for the steps to
+  restore a scheduled dump yourself.
 - **No Cloudflare account move** for an app on a Swarm yet.
 - **[Previews of pull requests](docker-swarm.md#pull-request-previews-on-a-swarm-in-your-portainer)**
   run only on a Swarm, and only on one without production.
