@@ -49,7 +49,9 @@ import { codeOf, hintOf } from "../shared/errors";
 import { readEncryptedEnvNames } from "../shared/values-file";
 import {
   reloadAgent,
+  type StorableEnv,
   type SwitchedEnv,
+  storableEnv,
   storeAppEnv,
   switchedEnv,
   writeAppEnv,
@@ -213,13 +215,17 @@ export async function moveWindow(run: MoveRun): Promise<DeployPlan> {
   let { plan } = run;
   const setup = await windowSetup(run);
   const { ops, github, target } = setup;
-  const env = await switchedEnv(deps, app, plan, move);
-  if (env.switched) return rollForward(run, setup, env);
+  const read = await switchedEnv(deps, app, plan, move);
+  if (read.switched) return rollForward(run, setup, read);
+  const changes = read.after !== read.before;
+  // Only changed settings go to the Git host.
+  const env: StorableEnv = changes
+    ? await storableEnv(app, plan, read)
+    : { ...read, encryptedNames: undefined };
   requireDeployedEncryptedNames(plan, await readEncryptedEnvNames(deps, plan), {
     names: env.encryptedNames,
     appEnv: env.before,
   });
-  const changes = env.after !== env.before;
   if (!changes && move.copy === "dump") {
     throw new OpsCrewError(
       "PHASE_PRECONDITION",
@@ -325,6 +331,11 @@ async function rollForward(
 ): Promise<DeployPlan> {
   const { deps, plan, move, app, to } = run;
   const { ops, github, target } = setup;
+  // Undefined when nothing goes to the Git host. A deploy now could write the old copy's address.
+  const changed =
+    env.after === env.before
+      ? undefined
+      : await storableEnv(app, plan, env, `the move of ${move.service} is finished`);
   deps.reporter.warn(
     `An earlier run stopped during the maintenance window after it switched the app's settings to ${move.service} on ${serverWords(to.name)}, where its data was copied. OpsCrew finishes the switch.`,
   );
@@ -333,7 +344,7 @@ async function rollForward(
     await requireOpenApp(run);
     await changeCheckPause(deps, target, plan, "retarget", "provision", approval);
     try {
-      if (env.after !== env.before) await storeAppEnv(deps, github, plan, env, "after");
+      if (changed !== undefined) await storeAppEnv(deps, github, plan, changed, "after");
       await writeMask(app, plan, deps.redactor);
       await reloadAgent(deps, app, plan);
       await startOnNewCopy(run, ops, { appStarted: false });
@@ -416,7 +427,8 @@ async function switched(
     // The secret follows the server, so a deploy writes what the app runs on now.
     let secret = "";
     try {
-      await storeAppEnv(deps, setup.github, run.plan, reread, "before");
+      const now = await storableEnv(app, run.plan, reread);
+      await storeAppEnv(deps, setup.github, run.plan, now, "before");
     } catch (error) {
       secret = ` OpsCrew could not store them in the GitHub secret ${deploySecretName(run.plan, DEPLOY_SECRETS.appEnv)} either (${failureReason(error)}), so the secret and the server may disagree.`;
     }
@@ -602,7 +614,7 @@ async function copyDatabase(run: MoveRun, ops: ServerOpOptions, size: number): P
 
 /** What the window changed before it failed, and what undoing it needs. */
 interface WindowDone extends WindowSetup {
-  env: SwitchedEnv;
+  env: StorableEnv;
   approval: ApprovalRecord;
   envWritten: boolean;
   secretSet: boolean;

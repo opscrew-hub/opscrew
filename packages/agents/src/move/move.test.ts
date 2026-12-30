@@ -16,7 +16,7 @@ import { writePoolRecord } from "../shared/pool-record";
 import { POOL_RECORD } from "../testing/created-servers";
 import { readAppValues, writeAppValues } from "../values/record";
 import { moveWorld, READ_ENCRYPTED_NAMES } from "./__fixtures__/world";
-import { requireMovable, runMove } from "./index";
+import { recordSwitchedMove, requireMovable, runMove } from "./index";
 
 type World = Awaited<ReturnType<typeof moveWorld>>;
 
@@ -166,7 +166,6 @@ describe("runMove", () => {
       "if [ -f .maintenance ]; then exit 79; fi && docker compose up -d app",
       expect.stringContaining("wget"),
       "cat /srv/apps/shop/app.env",
-      READ_ENCRYPTED_NAMES,
       "docker compose stop db",
     ]);
     expect(w.deps.reporter.text()).toContain(
@@ -436,7 +435,7 @@ describe("runMove", () => {
         "db moved to server data, but the app's settings (app.env) on the app's server use its old copy on the app's server again: both copies may now hold writes the other lacks, so OpsCrew changes nothing.",
       hint: "To keep db on server data, put the app's settings back on it (a deploy writes them from the GitHub secret OPSCREW_APP_ENV, which holds its address), then run `opscrew provision` again.",
     });
-    expect(w.servers.app.calls).toEqual(["cat /srv/apps/shop/app.env", READ_ENCRYPTED_NAMES]);
+    expect(w.servers.app.calls).toEqual(["cat /srv/apps/shop/app.env"]);
     expect(w.servers.data.calls).toEqual([]);
     expect(w.handler.requests).toEqual([]);
     expect((await planOnDisk(w)).move?.step).toBe("switched");
@@ -671,7 +670,6 @@ describe("runMove", () => {
     expect(w.servers.app.calls).toEqual([
       expect.stringContaining(".maintenance"),
       "cat /srv/apps/shop/app.env",
-      READ_ENCRYPTED_NAMES,
     ]);
     expect(w.servers.data.calls).toEqual([]);
   });
@@ -1042,6 +1040,50 @@ describe("runMove", () => {
     expect(w.servers.app.env).toBe(env);
   });
 
+  it("lets provision go on when the encrypted file's setting changed during a move (116)", async () => {
+    // Taken away: the server still has the names, the plan no setting.
+    const gone = await moveWorld({ step: "deployed" });
+    gone.servers.app.encryptedNames = "STRIPE_SECRET_KEY\n";
+    expect(await recordSwitchedMove(gone.deps, gone.plan, gone.services)).toEqual(gone.plan);
+    gone.servers.app.env = gone.env.after;
+    const recorded = await recordSwitchedMove(gone.deps, gone.plan, gone.services);
+    expect(recorded.move?.step).toBe("switched");
+
+    // Turned on: no deploy wrote the names yet.
+    const on = await moveWorld({ step: "deployed" });
+    const plan = DeployPlanSchema.parse({
+      ...on.plan,
+      environment: {
+        ...on.plan.environment,
+        runner: "server",
+        encryptedEnvFile: ".env.production",
+      },
+    });
+    expect(await recordSwitchedMove(on.deps, plan, on.services)).toEqual(plan);
+
+    // Once switched, with the app up, nothing goes to the Git host, so the names don't matter.
+    const switched = await moveWorld({ step: "switched" });
+    switched.servers.app.env = switched.env.after;
+    switched.servers.app.encryptedNames = "STRIPE_SECRET_KEY\n";
+    const { plan: same, services } = switched;
+    expect(await runMove(switched.deps, { plan: same, services })).toEqual(same);
+  });
+
+  it("asks for the setting back, never for a deploy, when it finishes a switch (116)", async () => {
+    const w = await moveWorld({ step: "deployed" });
+    w.servers.data.data.set("db", "rows of the shop");
+    w.servers.app.env = w.env.after;
+    w.servers.app.running.delete("app");
+    w.servers.app.encryptedNames = "STRIPE_SECRET_KEY\n";
+    const before = new Map(w.github.secrets);
+    await expect(runMove(w.deps, { plan: w.plan, services: w.services })).rejects.toMatchObject({
+      code: "PHASE_PRECONDITION",
+      hint: expect.stringContaining("put it back until the move of db is finished"),
+    });
+    expect(w.handler.requests).toEqual([]);
+    expect(w.github.secrets).toEqual(before);
+  });
+
   it("only says what is left once switched", async () => {
     const w = await moveWorld({ step: "switched" });
     w.servers.app.env = w.env.after;
@@ -1050,7 +1092,6 @@ describe("runMove", () => {
     // Only the app's settings and the health check, to see that it answers on the new copy.
     expect(w.servers.app.calls).toEqual([
       "cat /srv/apps/shop/app.env",
-      READ_ENCRYPTED_NAMES,
       expect.stringContaining("wget"),
     ]);
     expect(w.handler.requests).toEqual([]);
@@ -1110,7 +1151,6 @@ describe("runMove", () => {
     expect(done).toEqual(plan);
     expect(w.servers.app.calls).toEqual([
       "cat /srv/apps/shop/app.env",
-      READ_ENCRYPTED_NAMES,
       expect.stringContaining("docker inspect"),
     ]);
   });

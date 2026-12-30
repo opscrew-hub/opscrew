@@ -2,7 +2,7 @@ import { DeployPlanSchema, readArtifact, writeArtifact } from "@opscrew/plan-sch
 import { describe, expect, it } from "vitest";
 import { nativeServersPlan } from "../provision/__fixtures__/native-servers";
 import { runProvision } from "../provision/run";
-import { moveWorld, READ_ENCRYPTED_NAMES } from "./__fixtures__/world";
+import { moveWorld } from "./__fixtures__/world";
 
 type World = Awaited<ReturnType<typeof moveWorld>>;
 
@@ -37,9 +37,8 @@ describe("opscrew provision --finish-move", () => {
     });
     // The app's settings read first; then a fixed command: the container if any, then the folder
     // as root in the pinned Caddy image.
-    const [read, names, deleted] = w.servers.app.calls;
+    const [read, deleted] = w.servers.app.calls;
     expect(read).toBe("cat /srv/apps/shop/app.env");
-    expect(names).toBe(READ_ENCRYPTED_NAMES);
     expect(deleted).toMatch(
       /^ids=\$\(docker ps -aq --filter label=com\.docker\.compose\.project=shop --filter label=com\.docker\.compose\.service=db\) && \{ \[ -z "\$ids" \] \|\| docker rm -f \$ids > \/dev\/null; \} && docker run --rm --network none --user 0:0 --entrypoint rm -v \/srv\/data\/shop:\/d caddy:\S+ -rf \/d\/db$/,
     );
@@ -103,7 +102,7 @@ describe("opscrew provision --finish-move", () => {
       message: expect.stringMatching(/^The old copy of db on the app's server was not deleted/),
       hint: "Run `opscrew provision --finish-move` again and type db to confirm.",
     });
-    expect(w.servers.app.calls).toEqual(["cat /srv/apps/shop/app.env", READ_ENCRYPTED_NAMES]);
+    expect(w.servers.app.calls).toEqual(["cat /srv/apps/shop/app.env"]);
     expect(w.servers.app.data.get("db")).toBe("rows of the shop");
     const plan = await readArtifact("plan", w.deps.paths.files.plan);
     expect(plan.move?.step).toBe("switched");
