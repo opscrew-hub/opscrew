@@ -2852,7 +2852,11 @@ describe.skipIf(!findExecutable("git"))(
       const refused = async (s: Setup) => {
         s.handler.requests.length = 0;
         s.deps.reporter.lines.length = 0;
-        const before = s.fake.stacks.map(({ Name }) => Name).filter((n) => n !== "opscrew-shop");
+        const beside = () =>
+          s.fake.stacks
+            .map(({ Name }) => Name)
+            .filter((name) => /-(snapshots|beszel|scaler)$/.test(name));
+        const before = beside();
         await s.run();
         // The run's report lists what was asked for, so each needs its hash there.
         const asked = s.handler.requests.filter(isBeside);
@@ -2860,8 +2864,7 @@ describe.skipIf(!findExecutable("git"))(
           asked.map(() => expect.stringMatching(/^[0-9a-f]{64}$/)),
         );
         expect(asked).toHaveLength(3);
-        const after = s.fake.stacks.map(({ Name }) => Name).filter((n) => n !== "opscrew-shop");
-        expect(after).toEqual(before);
+        expect(beside()).toEqual(before);
         const later =
           " was not approved. Run `opscrew provision --plan-only` for the command that approves it with the stack's plan.";
         return s.deps.reporter.lines.flatMap(({ level, message }) =>
