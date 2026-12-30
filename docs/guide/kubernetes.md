@@ -159,12 +159,13 @@ give OpsCrew its name:
 Trust only this app's jobs, by the token's subject:
 
 - **GitHub:** `repo:<owner>/<repo>:environment:production`. Prod's jobs run in the GitHub environment
-  `production`, so the subject names that and no branch. A repository created since 15 July 2026 has the IDs
-  in it too: `repo:<owner>@<owner ID>/<repo>@<repo ID>:environment:production`.
+  `production`, so the subject names that and no branch. A repository created, renamed or transferred since
+  15 July 2026 has the IDs in it too: `repo:<owner>@<owner ID>/<repo>@<repo ID>:environment:production`.
 - **GitLab:** `project_path:<group>/<project>:ref_type:branch:ref:<deploy branch>`.
 
-The login lasts an hour, so on these clusters the release command may take 45 minutes at most, which is
+One login lasts an hour, so on these clusters the release command may take 45 minutes at most, which is
 also its limit unless you set a shorter one ([`deploy.releaseTimeoutMinutes`](when-a-deploy-fails.md#a-release-command-that-needs-longer)).
+The deploy logs in again after it, before it replaces the pods.
 
 The Role `opscrew-deployer` comes from `bootstrap-rbac.yaml`. When you remove
 OpsCrew's login, delete the binding `opscrew-ci` too.
@@ -266,6 +267,10 @@ get ready then, the app is down until you [roll back](#rollback) or deploy a fix
 
 **One release command at a time.** While an earlier deploy's still runs, a new deploy stops before it
 changes anything. Run it again once that one has ended.
+
+**A release command that can't start,** for example because the registry's login has ended, fails the
+deploy after about five minutes. The run says why, and OpsCrew removes the Job, so the next deploy can
+start.
 
 **Names that are taken.** If the namespace has a resource of yours under a name OpsCrew needs, such as a
 Secret `<app>-registry`, `opscrew provision` stops before any change and names it.
