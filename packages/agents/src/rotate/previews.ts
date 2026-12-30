@@ -105,8 +105,9 @@ export function previewGateConnectors(
   const provision = provisionOf(deps, input);
   return {
     check: async () => {
-      const { stackPlanHash } = await provision({ planOnly: true, push: false, secrets: false });
-      if (stackPlanHash === undefined) return;
+      // The gate's plan has a name to type only when it changes something.
+      const { typedNames } = await provision({ planOnly: true, push: false, secrets: false });
+      if (typedNames === undefined) return;
       const { root, environment, app } = deps.paths;
       throw new OpsCrewError(
         "PHASE_PRECONDITION",

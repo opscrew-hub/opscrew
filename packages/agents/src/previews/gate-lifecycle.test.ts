@@ -17,7 +17,7 @@ import type { ExtraService, GateExec } from "../portainer/__fixtures__/swarm";
 import { swarmPinFile } from "../portainer/swarm";
 import { portainerValueKeyFile, REGISTRY_TOKEN_VAR } from "../provision/portainer";
 import { componentStatusReport } from "../status/run";
-import { gatePreviewTestPlan, PREVIEW_ZONE } from "../testing";
+import { gatePreviewTestPlan, PREVIEW_ZONE, previewTestPlan } from "../testing";
 import { verifyPreviews } from "../verify/previews";
 import {
   failure,
@@ -271,19 +271,17 @@ describe.skipIf(!findExecutable("git"))("opscrew destroy for previews behind the
   it.each<[string, boolean, (plan: DeployPlan) => DeployPlan]>([
     ["by the token kept here", true, (plan) => plan],
     ["by its stack, set up from another computer", false, (plan) => plan],
-    [
-      "by the token kept here, with another target too",
-      true,
-      (plan) => ({ ...plan, target: { ...plan.target, swarm: false } as DeployPlan["target"] }),
-    ],
+    ["by the token kept here, with another target too", true, () => previewTestPlan()],
   ])(
     "stops when the previews were taken out of the plan by hand, %s",
     async (_, keepToken, changed) => {
       const w = await deployed();
       const { plan: file } = w.deps.paths.files;
       const whole = await readArtifact("plan", file);
-      const { previews: _previews, ...environment } = whole.environment ?? {};
-      await writeArtifact("plan", file, changed({ ...whole, environment } as DeployPlan));
+      const plan = changed(whole);
+      const { previews: _previews, ...environment } = plan.environment ?? {};
+      const dns = { ...plan.dns, domain: `preview.${PREVIEW_ZONE}` };
+      await writeArtifact("plan", file, { ...plan, environment, dns } as DeployPlan);
       const token = previewGateTokenFile(w.deps.paths).file;
       if (!keepToken) await rm(token);
       const before = w.fake.mutations().length;

@@ -125,7 +125,8 @@ describe.skipIf(!findExecutable("git"))("opscrew rotate for the preview gate", (
       if (entry.action === "stack change preview-gate-stack") throw new Error("the power went out");
       await append(entry);
     };
-    await failure(rotatePreviewToken(cut.deps, cut.plan, { services: cut.services }));
+    const stopped = rotatePreviewToken(cut.deps, cut.plan, { services: cut.services });
+    await expect(stopped).rejects.toThrow("the power went out");
     expect(await gateToken(w)).toBe(old);
     expect(gateStack(w)?.file).not.toContain(sha256Hex(old));
     const { file } = previewGateTokenFile(cut.deps.paths);
@@ -221,7 +222,7 @@ describe.skipIf(!findExecutable("git"))("opscrew rotate for the preview gate", (
       scopes: "read:packages",
     });
     const { plan, deps } = await w.rotating();
-    const previews = { ...plan.environment?.previews, privateImage: false };
+    const { privateImage: _off, ...previews } = plan.environment?.previews ?? {};
     await writeArtifact("plan", deps.paths.files.plan, {
       ...plan,
       environment: { ...plan.environment, previews },

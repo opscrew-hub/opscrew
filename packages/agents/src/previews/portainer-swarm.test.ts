@@ -354,7 +354,7 @@ describe.skipIf(!findExecutable("git"))("previews on a Docker Swarm in Portainer
     const plan = swarmPlan();
     await writeArtifact("plan", prod.files.plan, plan);
     await recordPortainerConnection(prod, CONNECTION);
-    await w.git(w.root, "checkout", "-q", "main");
+    await mergeSetup(w);
     const { deps } = await w.deps("prod");
     return { w, plan, deps };
   };
@@ -382,7 +382,8 @@ describe.skipIf(!findExecutable("git"))("previews on a Docker Swarm in Portainer
     // With the previews on another Swarm it goes on, and says what the token can't tell.
     await recordPortainerConnection(w.first.deps.paths, { ...CONNECTION, environmentId: 4 });
     const { deps: next } = await w.deps("prod");
-    await runProvision(next, { services, planOnly: true });
+    const further = await failure(runProvision(next, { services, planOnly: true }));
+    expect(further.message).toContain("OPSCREW_REPO_READ_TOKEN is not set");
     expect(next.reporter.text()).toContain("Your Portainer token isn't an administrator's");
     expect(next.reporter.text()).toContain("If another repository's previews run there");
   }, 120_000);
