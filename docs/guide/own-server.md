@@ -101,6 +101,8 @@ npx opscrew provision --approve <Cloudflare plan hash> --approve <infrastructure
 
 Each `--approve` names exactly one plan you reviewed. `--yes` only approves writing the files,
 storing the GitHub secrets, pushing and opening the pull request; it never approves a plan.
+The `--plan-only` run already writes those files to your checkout, because the plans are made from
+them, and changes nothing else.
 
 With the Cloudflare Tunnel, the host plan needs the tunnel's id, so its hash appears only after the
 infrastructure plan is applied. The first `--plan-only` prints only the Cloudflare plan's and the

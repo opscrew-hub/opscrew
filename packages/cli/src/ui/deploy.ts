@@ -66,14 +66,23 @@ export function refusePlanOnlyWithApprove(
 }
 
 /**
+ * What a `--plan-only` run did change, of a command that writes the generated files its plans are
+ * made from: a plan's hash covers them, so the run that approves the hash needs them as they are.
+ */
+export const PLAN_ONLY_FILES_NOTE =
+  "The generated files these plans are made from are in this checkout (`git status` shows what changed there); nothing else was changed.";
+
+/**
  * Runs a mutating command under `--plan-only` (Feature 041): when `planOnly` is true, stopping at
  * the approval gate exits cleanly (returning `undefined`) with `report.json` marked
- * `"needs-approval"` and nothing changed.
+ * `"needs-approval"` and nothing changed. `unchanged` says so in other words, for a command that
+ * writes files first.
  */
 export async function runApprovalPlanOnly<T>(
   ctx: CliContext,
   planOnly: boolean | undefined,
   run: () => Promise<T>,
+  unchanged = "nothing was changed.",
 ): Promise<T | undefined> {
   if (planOnly !== true) return run();
   ctx.report?.markPlanOnly();
@@ -81,7 +90,7 @@ export async function runApprovalPlanOnly<T>(
     return await run();
   } catch (error) {
     if (isUserFacingError(error) && PLAN_ONLY_STOP_CODES.has(error.code)) {
-      ctx.stdout("\nStopped after planning (--plan-only); nothing was changed.\n");
+      ctx.stdout(`\nStopped after planning (--plan-only); ${unchanged}\n`);
       return undefined;
     }
     throw error;
@@ -113,7 +122,7 @@ export async function runPlanOnlyCommand<T>(
         }
         ctx.reporter.warn((error as Error).message);
         ctx.stdout(
-          "\nThis --plan-only run stopped there: outside a terminal that step needs --yes, and nothing was changed. Run the same command with --yes to see every plan and its hash; it prints the `--approve <hash>` command that applies them.\n",
+          "\nThis --plan-only run stopped there: outside a terminal that step needs --yes, and nothing was changed. Run the same command with --yes to see every plan and its hash: it writes the generated files to this checkout, changes nothing else, and prints the `--approve <hash>` command that applies the plans.\n",
         );
         return undefined;
       }

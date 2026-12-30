@@ -68,6 +68,7 @@ import {
   assumeYesHint,
   collect,
   keepMorePlans,
+  PLAN_ONLY_FILES_NOTE,
   type PlannedHash,
   printMorePlans,
   printPlanHashes,
@@ -272,7 +273,7 @@ export const APPROVE_DESCRIPTION =
 /** Adds `--plan-only` and the repeatable `--approve <hash>` to `command`. */
 export function addPlanApproveOptions(command: Command): Command {
   return command
-    .option("--plan-only", "Plan, run the policy checks and print the plan hash; change nothing")
+    .option("--plan-only", "Plan, run the policy checks and print the plan hash; writes the generated files to this checkout and changes nothing else")
     .option("--approve <hash>", APPROVE_DESCRIPTION, collect);
 }
 
@@ -704,6 +705,7 @@ export async function runInfraCommand(
     return;
   }
   if (planOnly) {
+    if (flags.planOnly === true) ctx.stdout(`\n${PLAN_ONLY_FILES_NOTE}\n`);
     if (result.planned.length > 0) {
       if (result.dnsDeletes !== undefined) {
         // `opscrew dns` has no --confirm, so no command of it applies this plan in a script.

@@ -26,6 +26,7 @@ import {
   ownServices,
   recordOwnLogin,
 } from "../ui/__fixtures__/own";
+import { PLAN_ONLY_FILES_NOTE } from "../ui/deploy";
 
 let project: DeployProject | undefined;
 afterEach(async () => {
@@ -87,6 +88,7 @@ describe.skipIf(GIT === undefined)("opscrew provision on a server the user owns"
     const first = await context(project);
     const planOnly = ["provision", "--plan-only", "--host-key", ED25519_FINGERPRINT, "--yes"];
     expect(await run(first.ctx, ...planOnly), first.ctx.errors).toBe(0);
+    expect(first.ctx.output).toContain(PLAN_ONLY_FILES_NOTE);
     expect(first.engine.calls).not.toContain("apply");
     expect(first.host.applies).toEqual([]);
     const { cloudflare, infra, host } = printedHashes(first.ctx.output);

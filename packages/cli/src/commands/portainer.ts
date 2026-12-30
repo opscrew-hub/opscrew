@@ -18,6 +18,7 @@ import { quietReporter } from "../reporter";
 import {
   assumeYesHint,
   collect,
+  PLAN_ONLY_FILES_NOTE,
   type PlannedHash,
   printPlanHashes,
   runPhaseCommand,
@@ -59,7 +60,7 @@ interface DisableFlags extends ChangeFlags {
 /** Adds the options `enable` and `disable` share: plan only, approvals by hash, host key, engine. */
 function addChangeOptions(command: Command): Command {
   command
-    .option("--plan-only", "Show the plans and their hashes; change nothing")
+    .option("--plan-only", "Show the plans and their hashes; writes the generated files they are made from to this checkout and changes nothing else")
     .option("--approve <hash>", APPROVE_DESCRIPTION, collect);
   return addHostKeyOption(command).addOption(engineOption()).option("--yes", YES_DESCRIPTION);
 }
@@ -159,6 +160,7 @@ async function runChange(
   );
   if (planOnly) {
     const { planned } = outcome;
+    if (outcome.result.files.length > 0) ctx.stdout(`\n${PLAN_ONLY_FILES_NOTE}\n`);
     if (planned.length === 0) {
       ctx.stdout("\nNothing to apply: the server and Cloudflare already match.\n");
       return;
