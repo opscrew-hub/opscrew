@@ -66,6 +66,7 @@ writing issues.
 | Check | Fails when | The issue says | Where it runs |
 |---|---|---|---|
 | Each hostname (and `www` when the app serves it) at its health path over HTTPS | No answer within 10 seconds, or a status of 400 or more, on three tries 30 seconds apart. One slow answer opens nothing | The hostname, the status code or the error (such as `ECONNREFUSED`), and when it started | `actions`: GitHub's runner. `cloudflare`: the Worker, with its own rules ([What counts as down](#what-counts-as-down)) |
+| With [Cloudflare Access](previews.md#what-opscrew-checks-behind-cloudflare-access) in the plan, that its login page answers on each hostname at a health path it covers. The page says nothing about the app, so that check can't see the app down; with a health path other than `/`, which OpsCrew leaves open, the check above asks the app | The hostname answers a visitor without a login, or not at all | That the app is open without a login, and to run `npx opscrew provision`, which puts Access back | As the check above |
 | Each hostname's certificate | Fewer than 14 days left. Certificates are renewed 30 days before they expire, so this means the renewal is failing | The days left, and the command to see why | `actions`: GitHub's runner. `cloudflare`: the [server itself](#the-servers-own-checks) |
 | Each server's disk | 85% full, and again at 95% | The server, its free space and what usually fills it (old images and logs) | `actions`: where the deploy job runs ([Where it runs](#where-it-runs)). `cloudflare`: the server itself |
 | With [scheduled snapshots](snapshots.md#the-schedule) on, the last one of each app on each server with its data | The last scheduled snapshot failed, or its [copy off the server](snapshots.md#an-encrypted-copy-off-the-server) did. A snapshot being taken is checked at the next run | The server, when it failed, the snapshot's id for a failed copy, and to run `npx opscrew status` to see why | `actions`: where the deploy job runs. `cloudflare`: the server itself |
@@ -313,6 +314,10 @@ The reason in a down message is one of:
 - **not reachable:** no answer, a network error, or Cloudflare saying it couldn't reach the server;
 - **an invalid certificate:** Cloudflare couldn't verify the server's certificate;
 - **answered with status N,** for any other failing status.
+
+A hostname that belongs behind [Cloudflare Access](previews.md#what-opscrew-checks-behind-cloudflare-access)
+and answers without a login gets a message of its own, "open without a login", and another once it
+asks for a login again.
 
 The messages are fixed text: the app, the environment, the hostname, the reason, the times and the
 command `npx opscrew status`. They never hold what your app answered, its headers or an address.

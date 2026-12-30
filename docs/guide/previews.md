@@ -358,6 +358,27 @@ npx opscrew provision --env preview
   or mobile clients. Turn protection off (`--no-basic-auth` or `--no-access`) on environments that
   must receive external callbacks.
 
+### What OpsCrew checks behind Cloudflare Access
+
+With Access on, a visitor without a login gets Access's login page instead of your app, whether or
+not the app runs. OpsCrew never takes that page for your app's answer:
+
+- **`npx opscrew verify`** passes when each of the app's hostnames sends a visitor to the login page,
+  and fails when one answers without a login: then the app is open to whoever knows the address, and
+  `npx opscrew provision` puts Access back. What only the app can answer (its security headers, or
+  that `/.env` isn't served) is skipped, saying so. The deploy, a move to another server, and
+  `npx opscrew reboot` or `restore --server` say the same.
+- **The health path tells whether the app runs.** Give the app one of its own, such as `/up`
+  (`app.healthPath` in `plan.yaml`): OpsCrew leaves it open in Access, so its checks can ask the app
+  there. With `/`, on a preview, and for a Cloudflare-hosted site (OpsCrew asks for its front page),
+  the login page is all it gets: it then says that it couldn't ask the app from outside, and
+  `npx opscrew status` shows whether the app runs.
+- **[The scheduled check](alerts.md)** reports a hostname that answers without a login as an alert of
+  its own, "open without a login".
+
+An Access application you made yourself, which isn't in `plan.yaml`, is recognised by its login page
+too. OpsCrew then says that it couldn't ask the app, and doesn't check that the login stays on.
+
 ## Fewer servers or one domain
 
 A server and a domain of their own keep previews fully apart from everything else, which is why
