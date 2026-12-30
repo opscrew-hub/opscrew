@@ -835,11 +835,21 @@ describe("encrypted values with the app's other settings (116, review of #712)",
           ]),
         ),
       ),
-      gitlab: renderGitLabPipeline(
-        runnerPlan({ cicdProvider: "gitlab-ci", encryptedEnvFile: FILE }),
-        testContext(),
-      ).content,
+      ...Object.fromEntries(
+        Object.entries(PIPELINES).map(([host, render]) => [
+          host,
+          render(
+            runnerPlan({
+              cicdProvider: host as keyof typeof PIPELINES,
+              runner: "host",
+              encryptedEnvFile: FILE,
+            }),
+            testContext(),
+          ).content,
+        ]),
+      ),
     };
+    expect(Object.keys(texts)).toHaveLength(2 * ACTIONS.length + 3);
     for (const [host, text] of Object.entries(texts)) {
       const names = text.search(/cat > \S*\/\.encrypted-env-names/);
       const values = text.search(/cat > \S*\/app\.env\b/);
