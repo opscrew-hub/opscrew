@@ -565,7 +565,8 @@ export async function planK8s(client: K8sClient, input: PlanK8sInput): Promise<P
     if (input.action === "rollback") {
       // Only a rollback takes the image back from the pipeline. The check without that image
       // (force=false) finds what other managers own; `applyK8s` repeats it before it forces.
-      const release = ciOwned.size > 0 ? stripContainerImages(manifest, ciOwned).manifest : manifest;
+      const release =
+        ciOwned.size > 0 ? stripContainerImages(manifest, ciOwned).manifest : manifest;
       try {
         let merged = await client.applyManifest(input.namespace, release, {
           fieldManager: OPSCREW_FIELD_MANAGER,

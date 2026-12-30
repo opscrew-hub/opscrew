@@ -159,6 +159,37 @@ export interface FakeK8sClusterOptions {
   ingressAddress?: { ip?: string; hostname?: string };
 }
 
+/** A pod template with a patch over it: annotations by key, containers by name. */
+function mergePodTemplate(live: unknown, patch: unknown): Record<string, unknown> {
+  type Template = {
+    metadata?: Record<string, unknown> & { annotations?: Record<string, string> };
+    spec?: Record<string, unknown> & { containers?: Record<string, unknown>[] };
+  };
+  const base = (live ?? {}) as Template;
+  const next = (patch ?? {}) as Template;
+  const annotations = { ...base.metadata?.annotations, ...next.metadata?.annotations };
+  const before = base.spec?.containers ?? [];
+  const given = next.spec?.containers ?? [];
+  const metadata = {
+    ...base.metadata,
+    ...next.metadata,
+    ...(Object.keys(annotations).length > 0 && { annotations }),
+  };
+  return {
+    ...base,
+    ...next,
+    ...(Object.keys(metadata).length > 0 && { metadata }),
+    spec: {
+      ...base.spec,
+      ...next.spec,
+      containers: [
+        ...before.map((item) => ({ ...item, ...given.find(({ name }) => name === item.name) })),
+        ...given.filter(({ name }) => !before.some((item) => item.name === name)),
+      ],
+    },
+  };
+}
+
 /**
  * In-memory fake Kubernetes API server supporting RBAC `SelfSubjectAccessReview`, GitOps marker
  * inspection, SSA `dryRun=All` & live apply with `opscrew` / `opscrew-ci` field-ownership
@@ -518,51 +549,23 @@ export class FakeK8sCluster {
           : {}),
         generation: (base.metadata.generation ?? 1) + 1,
       };
+      const spec = (base.spec ?? {}) as Record<string, unknown>;
+      const next = (patch.spec ?? {}) as Record<string, unknown>;
       if (patch.kind === "Deployment") {
-        const bSpec = (base.spec ?? {}) as Record<string, unknown>;
-        const pSpec = (patch.spec ?? {}) as Record<string, unknown>;
-        const bTpl = (bSpec.template ?? {}) as Record<string, unknown>;
-        const pTpl = (pSpec.template ?? {}) as Record<string, unknown>;
-        const bMeta = (bTpl.metadata ?? {}) as Record<string, unknown>;
-        const pMeta = (pTpl.metadata ?? {}) as Record<string, unknown>;
-        const bPodSpec = (bTpl.spec ?? {}) as Record<string, unknown>;
-        const pPodSpec = (pTpl.spec ?? {}) as Record<string, unknown>;
-        const bContainers =
-          (bPodSpec.containers as Array<Record<string, unknown>> | undefined) ?? [];
-        const pContainers =
-          (pPodSpec.containers as Array<Record<string, unknown>> | undefined) ?? [];
-
-        const mergedContainers = bContainers.map((bc) => {
-          const pc = pContainers.find((item) => item.name === bc.name);
-          if (!pc) return bc;
-          return { ...bc, ...pc };
-        });
-        for (const pc of pContainers) {
-          if (!mergedContainers.some((c) => c.name === pc.name)) mergedContainers.push(pc);
-        }
-
+        base.spec = { ...spec, ...next, template: mergePodTemplate(spec.template, next.template) };
+      } else if (patch.kind === "CronJob" && next.jobTemplate !== undefined) {
+        const job = (spec.jobTemplate ?? {}) as { spec?: Record<string, unknown> };
+        const nextJob = next.jobTemplate as { spec?: Record<string, unknown> };
         base.spec = {
-          ...bSpec,
-          ...pSpec,
-          template: {
-            ...bTpl,
-            ...pTpl,
-            metadata: {
-              ...bMeta,
-              ...pMeta,
-              ...(bMeta.annotations || pMeta.annotations
-                ? {
-                    annotations: {
-                      ...((bMeta.annotations as Record<string, string> | undefined) ?? {}),
-                      ...((pMeta.annotations as Record<string, string> | undefined) ?? {}),
-                    },
-                  }
-                : {}),
-            },
+          ...spec,
+          ...next,
+          jobTemplate: {
+            ...job,
+            ...nextJob,
             spec: {
-              ...bPodSpec,
-              ...pPodSpec,
-              containers: mergedContainers,
+              ...job.spec,
+              ...nextJob.spec,
+              template: mergePodTemplate(job.spec?.template, nextJob.spec?.template),
             },
           },
         };

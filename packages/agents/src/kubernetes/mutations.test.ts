@@ -142,8 +142,7 @@ describe("Kubernetes mutations: rollback, rotate, destroy (T11111)", () => {
       );
       expect(cluster.get("v1", "Secret", "shop-env")).toBeDefined();
 
-      // Verify rollback used an image-only force=true patch with fieldManager=opscrew,
-      // and force=false for the full Deployment manifest.
+      // The whole manifest: an apply with only the image would remove OpsCrew's other fields.
       const rollbackPatches = cluster.patchCalls.slice(patchCountBefore);
       const liveForcePatch = rollbackPatches.find(
         (p) =>
@@ -152,9 +151,10 @@ describe("Kubernetes mutations: rollback, rotate, destroy (T11111)", () => {
           p.query?.fieldManager === OPSCREW_FIELD_MANAGER,
       );
       expect(liveForcePatch).toBeDefined();
-      expect(Object.keys((liveForcePatch?.body.spec as Record<string, unknown>) ?? {})).toEqual([
-        "template",
-      ]);
+      expect(liveForcePatch?.body.spec).toMatchObject({
+        selector: { matchLabels: expect.any(Object) },
+        template: { spec: { containers: [{ name: "web", image: TEST_K8S_IMAGE_PREV }] } },
+      });
 
       // Approval request was k8s-apply and carried the external DB migration warning.
       const rollbackApproval = approvals.requests.findLast(({ kind }) => kind === "k8s-apply");
@@ -444,7 +444,11 @@ describe("Kubernetes mutations: rollback, rotate, destroy (T11111)", () => {
 
     it("keeps OpsCrew's login and the namespace while another environment or app uses them", async () => {
       const cases: { name: string; staging?: boolean; live?: string; users: string }[] = [
-        { name: "staging of this app", staging: true, users: "shop-staging (staging) still uses them" },
+        {
+          name: "staging of this app",
+          staging: true,
+          users: "shop-staging (staging) still uses them",
+        },
         {
           name: "an app of another repository",
           live: "blog",

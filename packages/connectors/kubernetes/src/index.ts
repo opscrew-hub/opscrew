@@ -8,11 +8,11 @@ export {
   type ApplyK8sOptions,
   type ApplyK8sResult,
   applyCiImageUpdate,
-  startWaitingCronJobs,
   applyK8s,
   type CiImageUpdateInput,
   type CiImageUpdateResult,
   type K8sWaitOptions,
+  startWaitingCronJobs,
   waitForDeploymentRollout,
 } from "./apply";
 export {
