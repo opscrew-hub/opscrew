@@ -182,6 +182,9 @@ export function renderEc2DbContainerStartScript(input: {
             `chmod 644 "${mountPath}/init/01-opscrew-socket.sql"`,
           ].join("\n");
 
+  // The servers of MySQL, MariaDB and MongoDB read their certificates as the images' own user.
+  const ownCertificates = `chown -R 999:999 "${mountPath}/tls"`;
+
   const runContainer =
     spec.engine === "mongodb"
       ? [
@@ -205,8 +208,8 @@ export function renderEc2DbContainerStartScript(input: {
           "});",
           "EOJS",
           `chmod 644 "${mountPath}/init/01-local-admin.js"`,
-          // MongoDB's own user has to read its certificates: it isn't root when it starts.
-          `chown -R 999:999 "${mountPath}/data" "${mountPath}/tls"`,
+          ownCertificates,
+          `chown -R 999:999 "${mountPath}/data"`,
           `if ! docker inspect "${containerName}" >/dev/null 2>&1; then`,
           `  docker run -d --name "${containerName}" --restart unless-stopped \\`,
           `    -p "${portBind}" \\`,
@@ -256,6 +259,7 @@ export function renderEc2DbContainerStartScript(input: {
         : spec.isMariaDb
           ? [
               `mkdir -p "${mountPath}/data/mysql"`,
+              ownCertificates,
               `if ! docker inspect "${containerName}" >/dev/null 2>&1; then`,
               `  docker run -d --name "${containerName}" --restart unless-stopped \\`,
               `    -p "${portBind}" \\`,
@@ -280,6 +284,7 @@ export function renderEc2DbContainerStartScript(input: {
             ].join("\n")
           : [
               `mkdir -p "${mountPath}/data/mysql"`,
+              ownCertificates,
               `if ! docker inspect "${containerName}" >/dev/null 2>&1; then`,
               `  docker run -d --name "${containerName}" --restart unless-stopped \\`,
               `    -p "${portBind}" \\`,

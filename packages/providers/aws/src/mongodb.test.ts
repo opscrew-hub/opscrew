@@ -263,9 +263,9 @@ describe("114 Wave 4 — MongoDB on AWS design, pricing & refusals (T11414)", ()
 });
 
 /**
- * L2: Exact SHA-256 golden digests captured from `origin/main` (`b5280ff7e`) before Wave 4
- * for RDS PostgreSQL, RDS MySQL, EC2+EBS PostgreSQL/MySQL/MariaDB, Aurora Serverless v2,
- * and SES SMTP. Any unintentional drift in non-MongoDB HCL breaks this test immediately.
+ * L2: SHA-256 digests of what `main` (`5b6fe05b5`) renders, before Wave 4, for RDS PostgreSQL and
+ * MySQL, EC2+EBS PostgreSQL/MySQL/MariaDB, Aurora Serverless v2 and SES. They were computed with
+ * main's own sources: after a change that is meant, compute them anew and say why in the commit.
  */
 const MAIN_NON_MONGODB_DIGESTS: Record<string, Record<string, string>> = {
   "rds-postgres": {
@@ -353,6 +353,12 @@ const MAIN_NON_MONGODB_DIGESTS: Record<string, Record<string, string>> = {
     "ses.tf": "72ee573ae3345a902443cb7a22a1eaa51d2b2ae7c4e8135222cbc1e39d6c42fc",
   },
 };
+
+/**
+ * The one line that MySQL and MariaDB on EC2 have beyond main's: without it their servers, which
+ * don't run as root, can't read their own TLS key.
+ */
+const OWN_CERTIFICATES = /^ *chown -R 999:999 "[^"]+\/tls"\n/gm;
 
 function digestMap(files: readonly { path: string; content: string }[]): Record<string, string> {
   const out: Record<string, string> = {};
@@ -502,7 +508,12 @@ describe("114 Wave 4 — MongoDB HCL rendering, byte-identity & zero secrets (T1
     ];
 
     for (const [name, input] of cases) {
-      const files = renderAwsHcl(input);
+      const own = /-(?:mysql|mariadb)$/.test(name) && name.startsWith("ec2-");
+      const files = renderAwsHcl(input).map((file) => {
+        const lines = file.content.match(OWN_CERTIFICATES) ?? [];
+        expect(lines).toHaveLength(own && file.path.endsWith("database.tf") ? 1 : 0);
+        return { ...file, content: file.content.replace(OWN_CERTIFICATES, "") };
+      });
       expect(digestMap(files), `Golden HCL digest mismatch for ${name}`).toEqual(
         MAIN_NON_MONGODB_DIGESTS[name],
       );
@@ -648,7 +659,9 @@ describe("114 Wave 4 — MongoDB HCL rendering, byte-identity & zero secrets (T1
     expect(dbTf.indexOf("/proc/version_signature")).toBeLessThan(dbTf.indexOf("openssl req"));
     expect(dbTf).not.toContain("mongodbatlas");
     // MongoDB's own user has to read its certificates, so this may not fail unseen.
-    expect(dbTf).toMatch(/chown -R 999:999 "[^"]+" "[^"]+"\n/);
+    for (const folder of ["data", "tls"]) {
+      expect(dbTf).toMatch(new RegExp(`chown -R 999:999 "[^"]+/${folder}"\\n`));
+    }
     // EC2 takes 16 KiB of user data, before base64.
     const userData = renderEc2DbUserData({
       service: "ec2-ebs-mongodb",
@@ -1186,7 +1199,10 @@ describe("114 Wave 4 — Stateful MongoDB Atlas connector fake (T11414–T11416)
       instance: h.instance,
       databaseName: "app",
     });
-    expect(dual).toBeDefined();
+    expect(dual?.names).toEqual([ATLAS_DUAL_USER_A, ATLAS_DUAL_USER_B]);
+    for (const instance of ["ec2-ebs:i-0123456789abcdef0:vol-0123456789abcdef0", "shop-prod"]) {
+      expect(h.connector.databaseDualUsers?.({ region: "us-east-1", instance })).toBeUndefined();
+    }
     expect((await dual?.list())?.map((u) => u.username)).toEqual([ATLAS_DUAL_USER_A]);
     const rotPw = synth("generic-password", "atlas-rot-b");
     await dual?.upsert({
@@ -1225,6 +1241,8 @@ describe("114 Wave 4 — Stateful MongoDB Atlas connector fake (T11414–T11416)
     expect(facts?.atlasTier).toBe("M10");
     expect(facts?.copyHourlyUsd).toBe(ATLAS_DRILL_M10_HOURLY_USD);
     expect(facts?.deletionProtection).toBe(true);
+    // No command closes it to the app, which a restore's approval has to say.
+    expect(facts?.staysOpen).toBe(true);
 
     // List, take, delete Cloud Backup snapshots
     const initialSnaps = await h.connector.listSnapshots?.({

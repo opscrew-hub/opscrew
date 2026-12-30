@@ -18,12 +18,11 @@
  * 7. Mutate live DB -> restore (`copy`) from copy container into live container -> verifies exact
  *    rows restored AND PostgreSQL table ownership remains `app_owner` with `app_runtime` DML (B8).
  *
- * Wave 4's MongoDB has a lifecycle of its own below, on Linux as root, as on the database machine: its
- * certificates have to belong to the container's own user.
+ * Wave 4's MongoDB has a lifecycle of its own below. All of them run on Linux as root, as on the
+ * database machine: the certificates have to belong to the container's own user.
  */
 import { execFile } from "node:child_process";
-import { existsSync } from "node:fs";
-import { cp, mkdtemp, rm, stat, writeFile } from "node:fs/promises";
+import { mkdtemp, rm, stat, writeFile } from "node:fs/promises";
 import net from "node:net";
 import os from "node:os";
 import path from "node:path";
@@ -39,18 +38,6 @@ import {
 
 const execFileAsync = promisify(execFile);
 const DOCKER_TESTS = process.env.OPSCREW_DOCKER_TESTS === "1";
-
-function resolveBashBin(): string {
-  if (process.platform === "win32") {
-    for (const candidate of [
-      "C:\\Program Files\\Git\\bin\\bash.exe",
-      "C:\\Program Files\\Git\\usr\\bin\\bash.exe",
-    ]) {
-      if (existsSync(candidate)) return candidate;
-    }
-  }
-  return "bash";
-}
 
 function toPosix(p: string): string {
   return p.replace(/\\/g, "/");
@@ -69,15 +56,11 @@ async function freePort(): Promise<number> {
   });
 }
 
-async function runBash(script: string, extraEnv: Record<string, string> = {}) {
-  return await execFileAsync(resolveBashBin(), ["-c", script], {
-    env: {
-      ...process.env,
-      MSYS_NO_PATHCONV: "1",
-      MSYS2_ARG_CONV_EXCL: "*",
-      ...extraEnv,
-    },
-    timeout: 240_000,
+/** Runs a script as the database machine does: bash, as root. */
+async function asRoot(script: string) {
+  return await execFileAsync("sudo", ["-n", "bash", "-c", script], {
+    env: { ...process.env },
+    timeout: 300_000,
     maxBuffer: 10 * 1024 * 1024,
   });
 }
@@ -90,7 +73,7 @@ async function dockerCmd(args: readonly string[], extraEnv: Record<string, strin
   });
 }
 
-describe.skipIf(!DOCKER_TESTS)(
+describe.skipIf(!DOCKER_TESTS || process.platform !== "linux")(
   "114 Wave 1 — real Docker container lifecycle for PostgreSQL, MySQL, and MariaDB (B10)",
   () => {
     const containersToClean: string[] = [];
@@ -101,7 +84,7 @@ describe.skipIf(!DOCKER_TESTS)(
         await dockerCmd(["rm", "-f", name]).catch(() => undefined);
       }
       for (const dir of dirsToClean) {
-        await rm(dir, { recursive: true, force: true }).catch(() => undefined);
+        await execFileAsync("sudo", ["-n", "rm", "-rf", dir]).catch(() => undefined);
       }
     }, 120_000);
 
@@ -129,7 +112,7 @@ describe.skipIf(!DOCKER_TESTS)(
         hostPort: port,
         bindHost: "127.0.0.1",
       })}`;
-      await runBash(startScript);
+      await asRoot(startScript);
 
       // B5: .bootstrap exists and is truncated to 0 bytes (zero secrets on disk)
       const bootStat = await stat(path.join(root, ".bootstrap"));
@@ -153,7 +136,7 @@ describe.skipIf(!DOCKER_TESTS)(
           containerName: liveCtr,
           passwordFetchCmd: `cat '${toPosix(pwFile)}'`,
         });
-        await runBash(script);
+        await asRoot(script);
       };
       await runSetPw("app_runtime", runtimePw1);
       await runSetPw("app_owner", ownerPw1);
@@ -210,7 +193,7 @@ describe.skipIf(!DOCKER_TESTS)(
 
       // 5. Real docker restart (B5): container survives with 0-byte .bootstrap and rotated password
       await dockerCmd(["restart", liveCtr]);
-      await runBash(
+      await asRoot(
         `for _i in $(seq 1 60); do docker exec '${liveCtr}' psql -U opscrew -d app -tAc "SELECT 1" >/dev/null 2>&1 && exit 0; sleep 1; done; exit 1`,
       );
       expect((await stat(path.join(root, ".bootstrap"))).size).toBe(0);
@@ -220,8 +203,9 @@ describe.skipIf(!DOCKER_TESTS)(
 
       // 6. Snapshot data dir -> start isolated --network none copy container -> drill (`check`, L9)
       await dockerCmd(["exec", liveCtr, "psql", "-U", "opscrew", "-d", "app", "-c", "CHECKPOINT;"]);
-      await cp(path.join(root, "data"), path.join(copyRoot, "data"), { recursive: true });
-      await rm(path.join(copyRoot, "data", "pgdata", "postmaster.pid"), { force: true });
+      await asRoot(
+        `cp -a '${root}/data' '${copyRoot}/data' && rm -f '${copyRoot}/data/pgdata/postmaster.pid'`,
+      );
 
       const copyStart = `set -euo pipefail\n${buildEc2DbCopyStartScript({
         service: "ec2-ebs-postgres",
@@ -229,7 +213,7 @@ describe.skipIf(!DOCKER_TESTS)(
         mountDir: toPosix(copyRoot),
         marks: { "opscrew-copy": copyId, "opscrew-copy-for": "drill" },
       })}`;
-      await runBash(copyStart);
+      await asRoot(copyStart);
 
       const drillScript = buildEc2DbDataTaskScript({
         engine: "postgres",
@@ -240,7 +224,7 @@ describe.skipIf(!DOCKER_TESTS)(
         copyId,
         targetIsCopy: true,
       });
-      const drillOut = await runBash(drillScript);
+      const drillOut = await asRoot(drillScript);
       expect(drillOut.stdout).toContain("opscrew-data count database=app tables=1 rows=3");
       expect(drillOut.stdout).toContain("opscrew-data done databases=1 tables=1 rows=3");
 
@@ -254,7 +238,7 @@ describe.skipIf(!DOCKER_TESTS)(
         copyId: "does-not-exist",
         targetIsCopy: true,
       });
-      await expect(runBash(missingCopyScript)).rejects.toThrow();
+      await expect(asRoot(missingCopyScript)).rejects.toThrow();
 
       // 7. Mutate live DB -> restore (`copy`) -> exact rows restored AND owner stays app_owner (B8)
       await pgTcpQuery("app_owner", ownerPw1, "DELETE FROM items;");
@@ -270,7 +254,7 @@ describe.skipIf(!DOCKER_TESTS)(
         liveContainer: liveCtr,
         copyId,
       });
-      const restoreOut = await runBash(restoreScript);
+      const restoreOut = await asRoot(restoreScript);
       expect(restoreOut.stdout).toContain("opscrew-data count of=source tables=1 rows=3");
       expect(restoreOut.stdout).toContain("opscrew-data done tables=1 rows=3");
 
@@ -322,7 +306,7 @@ describe.skipIf(!DOCKER_TESTS)(
           hostPort: port,
           bindHost: "127.0.0.1",
         })}`;
-        await runBash(startScript);
+        await asRoot(startScript);
         expect((await stat(path.join(root, ".bootstrap"))).size).toBe(0);
 
         // 2. Set password WITH a single quote to prove B3 quote escaping works!
@@ -342,7 +326,7 @@ describe.skipIf(!DOCKER_TESTS)(
             containerName: liveCtr,
             passwordFetchCmd: `cat '${toPosix(pwFile)}'`,
           });
-          await runBash(script);
+          await asRoot(script);
         };
         await runSetPw(pw1);
         await rm(pwFile, { force: true });
@@ -392,7 +376,7 @@ describe.skipIf(!DOCKER_TESTS)(
 
         // 5. Real docker restart (B5)
         await dockerCmd(["restart", liveCtr]);
-        await runBash(
+        await asRoot(
           `for _i in $(seq 1 60); do docker exec '${liveCtr}' ${cliBin} --protocol=socket -u root -Nse "SELECT 1" >/dev/null 2>&1 && exit 0; sleep 1; done; exit 1`,
         );
         expect((await stat(path.join(root, ".bootstrap"))).size).toBe(0);
@@ -409,10 +393,9 @@ describe.skipIf(!DOCKER_TESTS)(
           "-e",
           "FLUSH TABLES WITH READ LOCK; FLUSH LOGS;",
         ]);
-        await cp(path.join(root, "data"), path.join(copyRoot, "data"), {
-          recursive: true,
-          filter: (src) => !src.endsWith(".sock"),
-        });
+        await asRoot(
+          `cp -a '${root}/data' '${copyRoot}/data' && find '${copyRoot}/data' -name '*.sock' -delete`,
+        );
         await dockerCmd([
           "exec",
           liveCtr,
@@ -430,7 +413,7 @@ describe.skipIf(!DOCKER_TESTS)(
           mountDir: toPosix(copyRoot),
           marks: { "opscrew-copy": copyId, "opscrew-copy-for": "drill" },
         })}`;
-        await runBash(copyStart);
+        await asRoot(copyStart);
 
         const drillScript = buildEc2DbDataTaskScript({
           engine: "mysql",
@@ -441,7 +424,7 @@ describe.skipIf(!DOCKER_TESTS)(
           copyId,
           targetIsCopy: true,
         });
-        const drillOut = await runBash(drillScript);
+        const drillOut = await asRoot(drillScript);
         expect(drillOut.stdout).toContain("opscrew-data count database=app tables=1 rows=3");
         expect(drillOut.stdout).toContain("opscrew-data done databases=1 tables=1 rows=3");
 
@@ -457,7 +440,7 @@ describe.skipIf(!DOCKER_TESTS)(
           liveContainer: liveCtr,
           copyId,
         });
-        const restoreOut = await runBash(restoreScript);
+        const restoreOut = await asRoot(restoreScript);
         expect(restoreOut.stdout).toContain("opscrew-data count of=source tables=1 rows=3");
         expect(restoreOut.stdout).toContain("opscrew-data done tables=1 rows=3");
         expect((await tcpQuery(pw2, "SELECT COUNT(*) FROM items;")).stdout.trim()).toBe("3");
@@ -465,15 +448,6 @@ describe.skipIf(!DOCKER_TESTS)(
     }
   },
 );
-
-/** Runs a script as the database machine does: bash, as root. */
-async function asRoot(script: string) {
-  return await execFileAsync("sudo", ["-n", "bash", "-c", script], {
-    env: { ...process.env },
-    timeout: 300_000,
-    maxBuffer: 10 * 1024 * 1024,
-  });
-}
 
 /** What a script that has to fail printed. */
 async function failed(run: Promise<unknown>): Promise<{ stdout: string; stderr: string }> {
