@@ -98,7 +98,7 @@ function zoneUse(s: Shape): ZoneUse {
 }
 
 /** The gate's address in HCL. */
-const GATE_HOSTNAME = `"${PREVIEW_GATE_SUBDOMAIN}.\${var.preview_domain}"`;
+const gateHostname = () => `"${PREVIEW_GATE_SUBDOMAIN}.\${var.preview_domain}"`;
 
 function portainerAppHealthPath(plan: DeployPlan): string | undefined {
   // Each preview's workflow asks the gate, never a preview.
@@ -177,7 +177,7 @@ function mainTf(plan: DeployPlan, s: Shape): string {
           : "Caddy";
     const routes = s.previews
       ? [
-          `    { hostname = ${GATE_HOSTNAME}, service = ${origin} },`,
+          `    { hostname = ${gateHostname()}, service = ${origin} },`,
           `    { hostname = "*.\${var.preview_domain}", service = ${origin}${protect} },`,
         ]
       : [
@@ -269,7 +269,7 @@ function mainTf(plan: DeployPlan, s: Shape): string {
       ...(s.appAccess
         ? ([
             ["app_hostnames", hostnamesExpr],
-            ...(s.previews ? [["app_bypass_hostname", GATE_HOSTNAME]] : []),
+            ...(s.previews ? [["app_bypass_hostname", gateHostname()]] : []),
             ["app_allowed_emails", "var.app_allowed_emails"],
             ...(healthPath === undefined ? [] : [["app_health_path", "var.app_health_path"]]),
             ...(s.previews ? [] : [["app_version_path", "var.app_version_path"]]),

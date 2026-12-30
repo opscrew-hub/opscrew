@@ -539,10 +539,10 @@ export function stackGeneratedVariables(
   {
     db,
     services,
-  }: { db?: { user: string; name: string } | undefined } & Pick<
-    AppEnvironment["values"],
-    "services"
-  >,
+  }: {
+    db?: { user: string; name: string } | undefined;
+    services: AppEnvironment["values"]["services"];
+  },
 ): Record<string, string | undefined> {
   return {
     ...(db === undefined

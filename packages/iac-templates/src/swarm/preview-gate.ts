@@ -19,7 +19,7 @@ import { OpsCrewError, sha256Hex } from "@opscrew/core";
 import type { DeployPlan, PortainerDeployTarget } from "@opscrew/plan-schema";
 import { stringify } from "yaml";
 import { IMAGES } from "../pins";
-import { PORTAINER_STACK_VARIABLES } from "../portainer-target/stack";
+import { PORTAINER_STACK_VARIABLES } from "../portainer-target/variables";
 import { previewRecipeDir } from "../previews";
 import { wrongTarget } from "../providers";
 import { releaseLimitMinutes } from "../release-task/limit";
