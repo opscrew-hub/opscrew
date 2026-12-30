@@ -228,6 +228,8 @@ describe("TEMPLATE_REVISIONS", () => {
       "deploy-steps": 30,
       "check-script": 11,
       "linuxgsm-ports": 3,
+      "gha-kubernetes": 1,
+      "gitlab-kubernetes": 1,
     });
   });
 });

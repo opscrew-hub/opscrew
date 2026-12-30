@@ -158,7 +158,7 @@ export function unsupportedOnKubernetes(plan: DeployPlan): KubernetesRefusal[] {
       fix: `remove environment.previews from ${file}`,
     });
   }
-  if (plan.environment?.deploySource.from === "promote") {
+  if (plan.environment?.deploySource?.from === "promote") {
     const { name = "prod", deploySource } = plan.environment;
     const flags = plan.app.key === undefined ? "" : ` --app ${plan.app.key}`;
     found.push({
