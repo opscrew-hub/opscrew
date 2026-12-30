@@ -69,6 +69,62 @@ describe("secure --close-public-ssh|--open-public-ssh --plan-only (#750)", () =>
     expect(ctx.output).not.toContain("--approve");
   });
 
+  it("names the plans that still follow when none waits now", async () => {
+    const why = "The host plan for the game server's limits follows once the server answers.";
+    fake.result = {
+      open: true,
+      hostPlanHashes: [],
+      hostApplied: false,
+      pendingHostPlans: [],
+      provision: { applied: false, later: [{ plan: "the host plan for the limits", why }] },
+    } as unknown as PublicSshResult;
+    const ctx = await setup();
+    expect(await run(ctx, "secure", "--close-public-ssh", "--env", "staging", "--plan-only")).toBe(
+      0,
+    );
+    expect(ctx.output).toContain("No plan waits for approval now, but something is left.");
+    expect(ctx.output).toContain(why);
+    expect(ctx.output).toContain("`opscrew secure --close-public-ssh --env staging` goes on");
+    expect(ctx.output).not.toContain("Nothing to apply");
+  });
+
+  it("sends a plan that needs a typed name to a terminal, with no --approve command", async () => {
+    const hash = "c".repeat(64);
+    fake.result = {
+      ...(fake.result as PublicSshResult),
+      provision: {
+        applied: false,
+        cloudflarePlanHash: hash,
+        cloudflarePlanDeletes: true,
+        typedNames: { [hash]: { phrase: "shop", deletes: true } },
+        notChecked: [{ text: "the server's runner" }],
+      } as unknown as NonNullable<PublicSshResult["provision"]>,
+    };
+    const ctx = await setup();
+    expect(
+      await run(ctx, "secure", "--open-public-ssh", "--env", "staging", "--plan-only"),
+      ctx.errors,
+    ).toBe(0);
+    expect(ctx.output).toContain(hash);
+    expect(ctx.output).toContain(APP);
+    expect(ctx.output).toContain('("shop")');
+    expect(ctx.output).toMatch(
+      /run this in a terminal[^\n]*:\n\n {4}opscrew secure --open-public-ssh --env staging\n/,
+    );
+    expect(ctx.output).not.toMatch(/--approve [0-9a-f]/);
+    expect(ctx.output).toContain("Not checked here: the server's runner.");
+  });
+
+  it("doesn't say the plan is as it was when someone changed it meanwhile", async () => {
+    fake.result = { ...(fake.result as PublicSshResult), planLeft: true };
+    const ctx = await setup();
+    expect(await run(ctx, "secure", "--close-public-ssh", "--env", "staging", "--plan-only")).toBe(
+      0,
+    );
+    expect(ctx.output).toContain("was not put back");
+    expect(ctx.output).not.toContain("as it was before");
+  });
+
   it("gives the phase no planOnly without the flag", async () => {
     const ctx = await setup();
     await run(ctx, "secure", "--close-public-ssh", "--env", "staging");

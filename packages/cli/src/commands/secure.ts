@@ -1,15 +1,17 @@
 import {
   applyCommand,
   closePublicSsh,
+  notCheckedText,
   openPublicSsh,
   type PhaseDeps,
   type PublicSshOptions,
   type PublicSshResult,
   pendingPlans,
+  restText,
   runProvision,
   runSecure,
 } from "@opscrew/agents";
-import { OpsCrewError, toPosixRelative } from "@opscrew/core";
+import { listText, OpsCrewError, toPosixRelative } from "@opscrew/core";
 import { readArtifact } from "@opscrew/plan-schema";
 import type { Command } from "commander";
 import type { CliContext } from "../context";
@@ -26,6 +28,7 @@ import {
   runPlanOnlyCommand,
 } from "../ui/deploy";
 import { type AppEnvFlags, addEnvOption, chooseEnvironment } from "../ui/environment";
+import { recordPlans } from "../ui/events/result";
 import { printNextSteps } from "../ui/output";
 import {
   checkApproveFlags,
@@ -84,42 +87,85 @@ async function publicSsh(ctx: CliContext, flags: SecureFlags): Promise<void> {
         },
       };
       const result = await (close ? closePublicSsh(deps, options) : openPublicSsh(deps, options));
-      return { result, flag, planned: planOnly ? await plannedHashes(deps, result, flag) : [] };
+      return { result, flag, planned: planOnly ? await plannedPlans(deps, result, flag) : [] };
     },
     assumeYesHint(ctx, flags.yes),
   );
   if (!planOnly || outcome === undefined) return;
   const { result, flag, planned } = outcome;
-  ctx.stdout(`\n${PLAN_ONLY_NOTE}\n`);
+  ctx.stdout(`\n${planOnlyNote(result)}\n`);
+  if (result.provision !== undefined) keepMorePlans(ctx, result.provision);
   if (planned.length === 0) {
-    ctx.stdout("\nNothing to apply: the firewalls already match.\n");
+    const rest =
+      result.provision === undefined
+        ? undefined
+        : restText(result.provision, `opscrew ${command}${flag}`, `\`opscrew secure${flag}\``);
+    ctx.stdout(`\n${rest ?? "Nothing to apply: the firewalls already match."}\n`);
     return;
   }
-  printPlanHashes(
-    ctx,
-    planned,
-    applyCommand(
-      `${command}${flag}`,
-      planned.map(({ hash }) => hash),
-      flags.yes === true ? { yes: true } : {},
-    ) + skipOtherAppsFlag(flags),
-  );
-  if (result.provision !== undefined) {
-    keepMorePlans(ctx, result.provision);
-    printMorePlans(ctx, result.provision);
+  if (planned.some(({ confirm }) => confirm.length > 0)) {
+    printTypedPlans(ctx, planned, `opscrew ${command}${flag}${skipOtherAppsFlag(flags)}`);
+  } else {
+    printPlanHashes(
+      ctx,
+      planned,
+      applyCommand(
+        `${command}${flag}`,
+        planned.map(({ hash }) => hash),
+        flags.yes === true ? { yes: true } : {},
+      ) + skipOtherAppsFlag(flags),
+    );
   }
+  if (result.provision === undefined) return;
+  const unchecked = notCheckedText(result.provision);
+  if (unchecked !== undefined) ctx.stdout(`${unchecked}\n`);
+  printMorePlans(ctx, result.provision);
+}
+
+/** A plan of a `--plan-only` run, with the names typed to approve it (none: its hash is enough). */
+interface PlannedPlan extends PlannedHash {
+  confirm: readonly string[];
+}
+
+/**
+ * The hashes of plans that `secure` can't apply with `--approve`, because it has no `--confirm` for
+ * the names one of them needs typed: `command` asks for those in a terminal.
+ */
+function printTypedPlans(ctx: CliContext, planned: readonly PlannedPlan[], command: string): void {
+  ctx.report?.recordPlannedHashes(planned, command);
+  recordPlans(ctx, planned);
+  const typed = planned.filter(({ confirm }) => confirm.length > 0);
+  const names = typed.map(({ label, confirm }) => `${label} ("${confirm.join(" ")}")`);
+  ctx.stdout(
+    [
+      "",
+      "Plan hashes (SHA-256), one approval each:",
+      "",
+      ...planned.map(({ label, hash }) => `    ${label}: ${hash}`),
+      "",
+      `Approving these also needs a name typed, which OpsCrew asks for only in a terminal: ${listText(names)}. So no --approve command applies them. Review the plans above, then run this in a terminal; it shows each plan again and asks before applying it:`,
+      "",
+      `    ${command}`,
+      "",
+    ].join("\n"),
+  );
 }
 
 /** What `secure --close-public-ssh|--open-public-ssh --plan-only` did change. */
-const PLAN_ONLY_NOTE =
-  "Any generated files these plans are made from are now in this checkout (`git status` shows what changed there), and opscrew/plan.yaml is as it was before. Nothing else was changed.";
+function planOnlyNote(result: Pick<PublicSshResult, "planLeft">): string {
+  const files =
+    "Any generated files these plans are made from are now in this checkout (`git status` shows what changed there)";
+  return result.planLeft === true
+    ? `${files}. opscrew/plan.yaml was changed meanwhile and was not put back, as the warning above says. Nothing else was changed.`
+    : `${files}, and opscrew/plan.yaml is as it was before. Nothing else was changed.`;
+}
 
 /** The plans a `--plan-only` run left to approve: provision's, then each server's host plan. */
-async function plannedHashes(
+async function plannedPlans(
   deps: PhaseDeps,
   result: PublicSshResult,
   flag: string,
-): Promise<PlannedHash[]> {
+): Promise<PlannedPlan[]> {
   const plan = await readArtifact("plan", deps.paths.files.plan);
   const pending =
     result.provision === undefined
@@ -129,10 +175,11 @@ async function plannedHashes(
           local: `Run \`opscrew provision${flag} --plan-only\` again to save a new local plan, then approve its hash.`,
         });
   return [
-    ...pending.map(({ label, hash }) => ({ label, hash })),
+    ...pending.map(({ label, hash, confirm }) => ({ label, hash, confirm })),
     ...(result.pendingHostPlans ?? []).map(({ server, hash }) => ({
       label: `public SSH on server ${server}`,
       hash,
+      confirm: [],
     })),
   ];
 }
