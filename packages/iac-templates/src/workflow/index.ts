@@ -154,6 +154,7 @@ import {
   modeEnv,
   onRunnerMachine,
   opscrew,
+  PREVIEW_GATE_SECRET,
   planFilePath,
   promoted,
   promotedAbout,
@@ -299,6 +300,7 @@ export {
   hasReleaseDbEnv,
   hasWorkerDbEnv,
   healthPath,
+  PREVIEW_GATE_SECRET,
   processServices,
   RELEASE_DB_ENV,
   ROLLBACK_INPUTS,
@@ -2645,7 +2647,9 @@ function localDeploy(plan: DeployPlan, upload: Upload): Deploy {
  * tunnel), plus, when the deploy runs over SSH (on GitHub's machines or
  * a runner machine), the connection: the host, the SSH key, the known hosts and in tunnel mode the
  * Access service token. The server's and the local runner deploy on their own machine, so they
- * need no connection secret. With extra servers, each one's {@link serverDeploySecrets} (only its
+ * need no connection secret. A preview environment on a Docker Swarm: the preview key and its
+ * server's reach on the user's own, the preview gate's token ({@link PREVIEW_GATE_SECRET}) in
+ * their Portainer. With extra servers, each one's {@link serverDeploySecrets} (only its
  * known hosts once public SSH is closed), and the SSH key also for a deploy in place. With copies on
  * servers created on demand, their env files ({@link createdEnvFiles}).
  *
@@ -2684,14 +2688,25 @@ export function deploySecretNamesFor(plan: DeployPlan): string[] {
   const build: string[] = promoted(plan)
     ? []
     : [DEPLOY_SECRETS.buildEnv, DEPLOY_SECRETS.buildSecrets];
+  const previews = plan.environment?.previews !== undefined;
   if (plan.target.provider === "portainer") {
     const cloudflare = plan.target.redeploy === "cloudflare";
-    return [...build, ...(cloudflare ? Object.values(PORTAINER_DEPLOY_SECRETS) : [])];
+    return [
+      ...build,
+      ...(cloudflare ? Object.values(PORTAINER_DEPLOY_SECRETS) : []),
+      ...(previews ? [PREVIEW_GATE_SECRET] : []),
+    ];
   }
   if (plan.target.provider === "kubernetes") {
     return [...build, ...kubernetesDeploySecretsFor(plan)];
   }
-  if (isOwnSwarmPlan(plan)) return build;
+  if (isOwnSwarmPlan(plan)) {
+    // The computer deploys the app itself; a preview is GitHub's, with a key that runs only the
+    // preview helper.
+    return previews
+      ? [...build, DEPLOY_SECRETS.host, DEPLOY_SECRETS.sshKey, DEPLOY_SECRETS.knownHosts]
+      : build;
+  }
   const tunnel = tunnelMode(plan);
   const connection = deploysInPlace(plan)
     ? []

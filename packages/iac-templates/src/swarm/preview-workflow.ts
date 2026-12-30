@@ -24,6 +24,7 @@ import {
   githubEnvironment,
   job,
   opscrew,
+  PREVIEW_GATE_SECRET,
   planFilePath,
   provisionCommand,
   run,
@@ -38,9 +39,6 @@ const OWN_PULL =
 const READY = `${OWN_PULL} && github.event.action != 'closed' && !github.event.pull_request.draft`;
 const NUMBER = "${{ github.event.pull_request.number }}";
 const HEAD_COMMIT = "${{ github.event.pull_request.head.sha }}";
-
-/** The GitHub secret that holds the preview gate's token, before the environment's prefix. */
-export const PREVIEW_GATE_SECRET = "OPSCREW_PREVIEW_GATE_TOKEN";
 
 /** How the workflow asks for a preview. Its scripts leave the answer in `out`, its code in `code`. */
 interface Way {

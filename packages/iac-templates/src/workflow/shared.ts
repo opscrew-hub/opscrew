@@ -391,6 +391,9 @@ export function healthPath(plan: DeployPlan, what = "the health route"): string 
   return path.startsWith("/") ? path : `/${path}`;
 }
 
+/** The GitHub secret that holds the preview gate's token, before the environment's prefix. */
+export const PREVIEW_GATE_SECRET = "OPSCREW_PREVIEW_GATE_TOKEN";
+
 /**
  * The name of the GitHub Actions secret that holds `name` (one of {@link DEPLOY_SECRETS}' names,
  * {@link serviceEnvSecret}'s, or the tunnel's and Portainer's, each `OPSCREW_…`) for the plan's app

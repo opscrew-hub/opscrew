@@ -57,7 +57,7 @@ export {
   renderPreviewGate,
 } from "./preview-gate";
 export { PREVIEW_GATE_CLOSE, PREVIEW_GATE_RUNNER_PATH } from "./preview-gate-scripts";
-export { PREVIEW_GATE_SECRET, renderSwarmPreviewWorkflow } from "./preview-workflow";
+export { renderSwarmPreviewWorkflow } from "./preview-workflow";
 export {
   formatSwarmPreviewManifest,
   PORTAINER_SWARM_PREVIEWS_REFUSAL,

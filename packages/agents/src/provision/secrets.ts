@@ -26,6 +26,7 @@ import {
   GAME_RCON_PASSWORD_SECRET,
   githubEnvironment,
   grantHashSecret,
+  hasPreviewGate,
   hasReleaseDbEnv,
   hasWorkerDbEnv,
   isOwnSwarmPlan,
@@ -33,6 +34,7 @@ import {
   OFFSITE_ENV_SECRET,
   PORTAINER_DEPLOY_SECRETS,
   PORTAINER_STACK_VARIABLES,
+  PREVIEW_GATE_SECRET,
   portainerSecretVariables,
   processServices,
   RELEASE_DB_ENV,
@@ -623,7 +625,7 @@ function dbEnvText(
  * a native game's RCON password (`GAME_RCON_PASSWORD_SECRET`) while its agent has RCON,
  * the env files of the copies on other servers ({@link copyEnvSecrets}), each extra server's
  * address and known hosts and, on a server the user owns, the tunnel's service token. In the user's
- * Portainer: the build values and the webhook's.
+ * Portainer: the build values, the webhook's and the preview gate's token.
  * On a server-less target: those its workflow reads (`deploySecretNamesFor`: on Cloudflare the
  * deploy token and the account id, and the app's values). On a hosting account: the release
  * signing key (`deploySecretNamesFor`). Destroy deletes them all.
@@ -637,6 +639,7 @@ export function deploySecretNames(plan: DeployPlan): string[] {
             DEPLOY_SECRETS.buildEnv,
             DEPLOY_SECRETS.buildSecrets,
             ...Object.values(PORTAINER_DEPLOY_SECRETS),
+            ...(hasPreviewGate(plan) ? [PREVIEW_GATE_SECRET] : []),
           ]
         : [
             ...Object.values(DEPLOY_SECRETS),

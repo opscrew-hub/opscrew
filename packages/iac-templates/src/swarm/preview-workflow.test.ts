@@ -4,10 +4,12 @@ import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { sha256Hex } from "@opscrew/core";
+import { DeployPlanSchema } from "@opscrew/plan-schema";
 import { afterEach, describe, expect, it } from "vitest";
 import { parse } from "yaml";
 import { testContext } from "../__fixtures__/plans";
 import { previewGateTestPlan } from "../portainer-target/__fixtures__/plans";
+import { deploySecretName, deploySecretNamesFor } from "../workflow";
 import { renderSwarmPreviewWorkflow } from "./preview-workflow";
 
 const DIGEST = `sha256:${"a".repeat(64)}`;
@@ -75,6 +77,29 @@ describe("the workflow of previews through the gate", () => {
     // The branch's name and the title are the author's text.
     expect(file.content).not.toMatch(/head\.ref|head_ref|pull_request\.title/);
   });
+});
+
+it("reads no secret that provision doesn't store, on either kind of Swarm", () => {
+  const gate = previewGateTestPlan();
+  const own = DeployPlanSchema.parse({
+    ...gate,
+    target: {
+      provider: "own",
+      mode: "vps-compose",
+      arch: "amd64",
+      access: "public",
+      swarm: true,
+    },
+  });
+  for (const plan of [gate, own]) {
+    const { content } = renderSwarmPreviewWorkflow(plan, testContext());
+    const read = [...content.matchAll(/secrets\.([A-Z0-9_]+)/g)].map(([, name]) => name);
+    expect([...new Set(read)].filter((name) => name !== "GITHUB_TOKEN").sort()).toEqual(
+      deploySecretNamesFor(plan)
+        .map((name) => deploySecretName(plan, name))
+        .sort(),
+    );
+  }
 });
 
 const temps: string[] = [];
