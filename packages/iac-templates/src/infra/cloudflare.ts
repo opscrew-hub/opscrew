@@ -130,7 +130,8 @@ export function caaIssuers(plan: DeployPlan): string[] {
  * `module "dns"` pointing the records of `use` at `ipv4` and `ipv6` (HCL expressions; none when
  * the module makes no A and AAAA record): the app's domain with its proxy, `www.` and CAA
  * settings, or a preview environment's wildcard `*.<base>` through Cloudflare's proxy, without
- * `www.` or CAA (the preview server serves Cloudflare's Origin CA certificate for `*.<base>`).
+ * `www.` or CAA (the preview server serves Cloudflare's Origin CA certificate for `*.<base>`; on the
+ * user's own Swarm each preview gets a public one, `publicCertificates`).
  * `ipv6Record` and `ipv4Record` (HCL booleans) say whether it makes the AAAA and the A record.
  */
 export function dnsModule(
@@ -139,7 +140,7 @@ export function dnsModule(
   ipv6: string | undefined,
   ipv6Record?: string,
   ipv4Record?: string,
-  options: { dependsOnAccess?: boolean } = {},
+  options: { dependsOnAccess?: boolean; publicCertificates?: boolean } = {},
 ): string[] {
   const previews = use === "previews";
   const optional = (name: string, value: string | undefined) =>
@@ -148,7 +149,9 @@ export function dnsModule(
     comment: previews
       ? [
           "# The previews' wildcard record, through Cloudflare's proxy: each preview is",
-          "# pr-<number>-<random>.<base>, a name in no public certificate.",
+          options.publicCertificates === true
+            ? "# pr-<number>-<random>.<base>, with a public certificate of its own."
+            : "# pr-<number>-<random>.<base>, a name in no public certificate.",
         ]
       : [],
     name: "dns",

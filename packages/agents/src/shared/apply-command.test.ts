@@ -1,6 +1,13 @@
 import { describe, expect, it } from "vitest";
 import { exactBuyCommand } from "../domain/purchase";
-import { applyCommand, pathWord, shellWord, stackFollowsReason } from "./apply-command";
+import { gatePreviewTestPlan, portainerPlan, previewTestPlan } from "../testing";
+import {
+  applyCommand,
+  pathWord,
+  shellWord,
+  stackFollowsReason,
+  stackPlanName,
+} from "./apply-command";
 
 describe("stackFollowsReason", () => {
   const hash = "a".repeat(64);
@@ -41,6 +48,15 @@ describe("stackFollowsReason", () => {
       undefined,
     );
     expect(stackFollowsReason({}, false)).toBeUndefined();
+  });
+});
+
+describe("stackPlanName", () => {
+  it("is the app's for a preview gate only, whose approval stands for removing previews", () => {
+    expect(stackPlanName(gatePreviewTestPlan())).toBe("shop-preview");
+    for (const plan of [portainerPlan(), previewTestPlan(), undefined]) {
+      expect(stackPlanName(plan)).toBeUndefined();
+    }
   });
 });
 

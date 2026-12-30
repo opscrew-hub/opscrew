@@ -58,6 +58,7 @@ import {
   renderStorage,
   renderSwarmAddonStack,
   renderSwarmScalerStack,
+  type SwarmAddonRecord,
   siteHosts,
   snapshotParts,
   swarmAddonRecordIn,
@@ -106,6 +107,7 @@ import {
   withSwarmStack,
   withSwarmTemplate,
 } from "../portainer/swarm";
+import { isPreviewsStack, requireNoPreviewsInPortainer } from "../previews/gate-neighbours";
 import { readPendingRotation, unfinishedRotation } from "../rotate/values-pending";
 import { planFile } from "../runners/words";
 import { knownRecipients } from "../secrets/store";
@@ -191,6 +193,7 @@ import {
   PORTAINER_SECRETS_RECORD,
   portainerDeploySecrets,
   setDeploySecrets,
+  stackGeneratedVariables,
 } from "./secrets";
 import { applySharedCloudflare, planSharedCloudflare } from "./shared-cloudflare";
 import {
@@ -601,17 +604,12 @@ export function preparePortainerStacks(
     });
     const basicAuthEntry = await requireBasicAuthSecret(deps, plan);
     const opscrew: Record<string, string | undefined> = {
-      [PORTAINER_STACK_VARIABLES.dbUser]: env.values.db?.user,
-      [PORTAINER_STACK_VARIABLES.dbName]: env.values.db?.name,
+      ...stackGeneratedVariables(plan, env.values),
       [PORTAINER_STACK_VARIABLES.tunnelToken]:
         target.web.mode === "tunnel" ? requiredOutput(deps, outputs, "tunnel_token") : undefined,
       [PORTAINER_STACK_VARIABLES.originTls]: origin.bundle,
       [PORTAINER_STACK_VARIABLES.basicAuth]: basicAuthEntry,
     };
-    // Each service's generated secrets (Postgres's password among them), as the stack's variables.
-    for (const { service, secret, variable } of portainerSecretVariables(plan)) {
-      opscrew[variable] = env.values.services[service]?.[secret];
-    }
     // The off-server copy's bucket, key and age recipient, which its `offsite` service reads.
     Object.assign(opscrew, await input.offsite?.());
     const out: Record<string, string> = {};
@@ -1440,10 +1438,19 @@ export async function provisionPortainer(
   });
   // B5-R2 / B1-R3: enforce Constitution I / ADR 0042 Swarm autoscaler preconditions BEFORE
   // `--plan-only` returns and BEFORE any Cloudflare, GitHub, or Portainer mutation, using the
-  // unfiltered stack list so `opscrew-preview-*` and `opscrew-runner-<other>` stacks are caught.
-  if (plan.scaling?.swarmAutoscale !== undefined) {
+  // unfiltered stack list so previews' stacks and `opscrew-runner-<other>` stacks are caught.
+  if (target.swarm === true) {
     const allStacks = await client.listStacks(target.environmentId);
     requireValidPortainerSwarmAutoscale(plan, allStacks);
+    // Previews of an own Swarm that Portainer manages too are no stacks of Portainer's: their
+    // services tell.
+    const services = (facts.swarmServices ?? []).flatMap(({ stack }) => stack ?? []);
+    await requireNoPreviewsInPortainer(deps, plan, {
+      stacks: [...allStacks.map(({ name }) => name), ...services],
+      place: connection,
+      admin: facts.user?.role === "admin",
+      again: `${command}${await commandFlags(root, deps.paths.environment, deps.paths.app)}`,
+    });
   }
   // The values the app's stack runs with, by their fingerprints: none is replaced unseen (#580).
   const running = (
@@ -2447,15 +2454,11 @@ export async function reconcilePortainerSwarmScheduleStack(
     });
   } else {
     const env = await input.appEnvironment();
-    const secretsMap: Record<string, string> = {};
-    if (env.values.db !== undefined) {
-      secretsMap[PORTAINER_STACK_VARIABLES.dbUser] = env.values.db.user;
-      secretsMap[PORTAINER_STACK_VARIABLES.dbName] = env.values.db.name;
-    }
-    for (const { service, secret, variable } of portainerSecretVariables(plan)) {
-      const val = env.values.services[service]?.[secret];
-      if (val !== undefined) secretsMap[variable] = val;
-    }
+    const secretsMap = Object.fromEntries(
+      Object.entries(stackGeneratedVariables(plan, env.values)).filter(
+        (entry): entry is [string, string] => entry[1] !== undefined,
+      ),
+    );
     await applySwarmScheduleStack(client, schedulePlan, {
       approvedHash: scheduleHash,
       compose: renderedSchedule.compose,
@@ -2668,6 +2671,22 @@ export async function swarmAddonInstall(
   };
 }
 
+/** What the add-on's stack says about itself, when it is there and OpsCrew's. */
+export async function portainerSwarmAddonRecord(
+  client: PortainerClient,
+  facts: Pick<SwarmAddonFacts, "stacks">,
+  addon: PortainerSwarmAddonName,
+): Promise<SwarmAddonRecord | undefined> {
+  const { existingCompose } = await staticStackCompose(
+    client,
+    facts.stacks,
+    swarmAddonStackName(addon),
+  );
+  return existingCompose?.includes(SWARM_ADDON_MANAGED_MARKER) === true
+    ? swarmAddonRecordIn(existingCompose)
+    : undefined;
+}
+
 /**
  * Whether the add-on's stack is there, OpsCrew's, and this project's to remove once it is off: a
  * service of its app uses it, or the project owns it.
@@ -2678,15 +2697,8 @@ export async function isItsPortainerSwarmAddon(
   facts: SwarmAddonFacts,
   addon: PortainerSwarmAddonName,
 ): Promise<boolean> {
-  const { existingCompose } = await staticStackCompose(
-    client,
-    facts.stacks,
-    swarmAddonStackName(addon),
-  );
-  return (
-    existingCompose?.includes(SWARM_ADDON_MANAGED_MARKER) === true &&
-    isItsSwarmAddon(swarmAddonRecordIn(existingCompose), swarmAddonApps(plan, facts, addon))
-  );
+  const record = await portainerSwarmAddonRecord(client, facts, addon);
+  return record !== undefined && isItsSwarmAddon(record, swarmAddonApps(plan, facts, addon));
 }
 
 /** The plan that removes the add-on's stack, or keeps it while another app uses it. */
@@ -2719,7 +2731,7 @@ export async function swarmAddonRemoval(
  * The Compose file of a stack in Portainer, when there is one and it isn't from Git.
  * @throws OpsCrewError when Portainer doesn't give it: whose stack it is isn't known then.
  */
-async function staticStackCompose(
+export async function staticStackCompose(
   client: Pick<PortainerClient, "getStackFile">,
   stacks: Awaited<ReturnType<PortainerClient["listStacks"]>>,
   name: string,
@@ -2744,7 +2756,7 @@ function refuseBlockedStack(stackPlan: StackPlan, name: string): void {
  * that name isn't OpsCrew's (the user's own, or the stack of an app with an add-on's name), so it
  * stays as it is.
  */
-function leavesForeignStack(
+export function leavesForeignStack(
   deps: Pick<PhaseDeps, "reporter">,
   removal: StackPlan,
   name: string,
@@ -3022,10 +3034,7 @@ export function requireValidPortainerSwarmAutoscale(
   const stackName = swarmScalerStackName(plan.app.name);
   const ownStackName = portainerStackName(plan);
   const sharedWithPreviews =
-    plan.environment?.previews !== undefined ||
-    allStacks.some(
-      (s) => s.name === "opscrew-preview-edge" || s.name.startsWith("opscrew-preview-"),
-    );
+    plan.environment?.previews !== undefined || allStacks.some(({ name }) => isPreviewsStack(name));
   const otherAppRunner = allStacks.some(
     (s) => s.name.startsWith("opscrew-runner-") && s.name !== `opscrew-runner-${plan.app.name}`,
   );

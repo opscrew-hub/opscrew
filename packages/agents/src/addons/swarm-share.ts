@@ -133,6 +133,18 @@ export function isItsSwarmAddon(
   return users.includes(own) || live.owner === own;
 }
 
+/**
+ * What a teardown says of an add-on's `stack` that stays although no app uses it: another project
+ * set it up, so whether it is still needed is that project's to say. `remove`: how the user removes it.
+ */
+export function swarmAddonOfOthersText(
+  stack: string,
+  { owner }: Pick<SwarmAddonRecord, "owner">,
+  remove: string,
+): string {
+  return `The add-on stack ${stack}: no app on this Swarm uses it now, and ${owner === undefined ? "OpsCrew can't tell whose project" : `the project of ${owner}`} set it up, so OpsCrew left it. Once nobody needs it, ${remove}.`;
+}
+
 /** What a removal means for the project that set the stack up, when that is another one. */
 export function swarmAddonRemovalNotes(
   live: Pick<SwarmAddonRecord, "owner">,

@@ -91,6 +91,40 @@ describe("TypedConfirmationHandler for the user's Portainer", () => {
     }
   });
 
+  it("gives the autoscaler's stack an approval of its own, by its name and hash in a script", async () => {
+    const hash = "ab".repeat(32);
+    const scaler = teardown({ planHash: hash, confirmPhrase: "shop-prod" });
+    const decide = async (scripted: boolean, hashes: string[], confirms: string[]) => {
+      const base = new BaseApprovals();
+      const decision = await new TypedConfirmationHandler(
+        base,
+        "shop",
+        () => "shop",
+        scripted,
+        () => {},
+        "the app's name",
+        { purposeOf: async () => undefined, scripted, hashes },
+        undefined,
+        { phrase: "shop-prod", confirms },
+      ).request(scaler);
+      return { decision, base };
+    };
+    expect((await decide(true, [hash], ["shop", "shop-prod"])).decision.approved).toBe(true);
+    for (const [hashes, confirms] of [
+      [[], ["shop", "shop-prod"]],
+      [[TEARDOWN], ["shop", "shop-prod"]],
+      [[hash], ["shop"]],
+    ]) {
+      const { decision } = await decide(true, hashes ?? [], confirms ?? []);
+      expect(decision.approved).toBe(false);
+      expect(decision.reason).toContain(`--confirm shop-prod together with --approve ${hash}`);
+    }
+    // In a terminal the person is asked: the app's name, typed before, doesn't cover it.
+    const { decision, base } = await decide(false, [], []);
+    expect(decision.approved).toBe(false);
+    expect(base.requests).toEqual([scaler]);
+  });
+
   it("covers the Cloudflare plan of OpsCrew's shared rules only when it deletes and asks for the name", async () => {
     const shared = teardown({
       kind: "cloudflare-apply",

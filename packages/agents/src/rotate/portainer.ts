@@ -52,6 +52,7 @@ import {
   type DockerUndo,
   rotateThroughDocker,
 } from "./portainer-localhost";
+import { refusePreviewServices } from "./previews";
 import {
   type HeldServiceState,
   leavingValues,
@@ -160,6 +161,8 @@ export async function rotatePortainerServices(
   options: DockerRotationOptions & { services?: PortainerRotationServices } = {},
 ): Promise<DockerRotation | DockerUndo> {
   requireNoCloudflareMove(plan);
+  const { root, environment, app } = deps.paths;
+  refusePreviewServices(plan, environment, await commandFlags(root, environment, app));
   const { environmentId, swarm } = portainerTarget(plan.target);
   const stack = portainerStackName(plan);
   // The rotation never asks for the app's values: one missing shows as a change of the stack.

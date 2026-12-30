@@ -90,7 +90,13 @@ export interface ConnectOwnServerOptions {
    * key this connection pins is recorded with the same login.
    */
   login?: "own" | "fromOwn";
+  /** `--plan-only`: connects as ever and pins nothing ({@link plannedKnownHosts}). */
+  planOnly?: boolean | undefined;
 }
+
+/** Where a run that only plans keeps the host key it checked, away from the pinned ones. */
+export const plannedKnownHosts = (paths: Pick<PhaseDeps["paths"], "files">): string =>
+  join(paths.files.plansDir, "known_hosts");
 
 /** A connection to the user's own server whose host key is confirmed and pinned. */
 export interface OwnServerSession {
@@ -343,7 +349,7 @@ export async function connectOwnServer(
         : {}),
       ...(reach !== undefined ? { reach } : {}),
     },
-    { given: given.get(APP_SERVER), services: options.services },
+    { given: given.get(APP_SERVER), services: options.services, planOnly: options.planOnly },
   );
 }
 
@@ -481,7 +487,8 @@ export interface PinnedLogin {
  * key, a refused login names the user and key (and `ssh-add` for a key with a passphrase), and an
  * unreachable machine says so; in each case the earlier known_hosts comes back and nothing is
  * recorded. A key this connection pinned is said. Returns the admin login's shell, which only ever
- * talks to the pinned key.
+ * talks to the pinned key. With `planOnly` nothing is pinned or recorded: the shell reads the key
+ * from {@link plannedKnownHosts}.
  */
 export async function connectPinnedLogin(
   deps: OwnServerDeps,
@@ -489,10 +496,13 @@ export async function connectPinnedLogin(
   options: {
     given?: GivenHostKey | undefined;
     services?: ConnectOwnServerOptions["services"];
+    planOnly?: boolean | undefined;
   } = {},
 ): Promise<OwnServerSession> {
   const homeDir = options.services?.homeDir;
-  const { connection, knownHostsFile, words } = login;
+  const { connection, words } = login;
+  const knownHostsFile =
+    options.planOnly === true ? plannedKnownHosts(deps.paths) : login.knownHostsFile;
   const { noun, fix } = words;
   await requireOwnServerKey(connection, deps.env, homeDir, words, deps.paths);
 
@@ -502,7 +512,9 @@ export async function connectPinnedLogin(
   const { given } = options;
   if (given?.origin === "variable") {
     const held =
-      pinned === undefined ? await pinnedFingerprints(knownHostsFile, [at, connection]) : [pinned];
+      pinned === undefined
+        ? await pinnedFingerprints(login.knownHostsFile, [at, connection])
+        : [pinned];
     if (held.length > 0 && !held.includes(given.fingerprint)) {
       throw new HostKeyStop(
         "PHASE_PRECONDITION",
@@ -621,7 +633,7 @@ export async function connectPinnedLogin(
     else await writeFile(knownHostsFile, before, { mode: 0o644 });
     throw error;
   }
-  const changed = chosen.fingerprint !== pinned;
+  const changed = chosen.fingerprint !== pinned && options.planOnly !== true;
   if (changed) {
     await login.pin(chosen.fingerprint);
     deps.reporter.success(`Pinned ${noun}'s SSH host key ${chosen.fingerprint}.`);

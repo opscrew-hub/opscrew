@@ -3,31 +3,44 @@
  * (specs/022-preview-environments/contracts/opscrew-preview.md), as `opscrew preview …` runs it:
  * as `deploy` with the environment's deploy key and the pinned host key, the request as its
  * arguments. Its last line, `opscrew-preview: <state> <detail>`, is checked with zod.
+ *
+ * On a Docker Swarm in the user's Portainer (feature 113) the same command runs in the preview
+ * gate's runner, through Portainer with the user's own token: no SSH, and not the token GitHub has.
  */
+import { runInPreviewGate } from "@opscrew/connector-portainer";
 import { previewCommand, swarmPreviewCommand } from "@opscrew/connector-ssh-host";
 import type { RemoteExec } from "@opscrew/contracts";
 import { OpsCrewError } from "@opscrew/core";
+import {
+  hasPreviewGate,
+  PREVIEW_GATE_RUNNER_SERVICE,
+  previewGateStackName,
+  SWARM_PREVIEW_HELPER_PATH,
+} from "@opscrew/iac-templates";
 import type { DeployPlan, Previews } from "@opscrew/plan-schema";
 import { z } from "zod";
 import type { PhaseDeps } from "../context";
 import { commandFlags } from "../environments/choice";
 import { isOwnSwarmPlan } from "../own/swarm";
+import { requirePortainerConnection, requirePortainerToken } from "../provision/portainer";
 import type { ProvisionServices } from "../provision/types";
+import { portainerClientFor } from "../shared";
 import { connectOwnServer } from "../shared/own-server";
 import { deployShell } from "../status/certificates";
 import { previewServer } from "./host";
 
-/** The fakes `opscrew preview …` takes in tests: the deploy user's shell. */
-export type PreviewServices = Pick<ProvisionServices, "remote">;
+/** The fakes `opscrew preview …` takes in tests: the deploy user's shell, and Portainer. */
+export type PreviewServices = Pick<ProvisionServices, "remote" | "portainer">;
 
-/** A preview's state in the command's `list`. */
-export const PreviewStateSchema = z.enum(["running", "seed-failed", "failed"]);
+/** A preview's state in the command's `list`; `removing` only on a Docker Swarm. */
+export const PreviewStateSchema = z.enum(["running", "seed-failed", "failed", "removing"]);
 
 /** The command's last line: its state and detail (the contract's table). */
 const ReplySchema = z.object({
   state: z.enum([
     "running",
     "removed",
+    "removing",
     "listed",
     "refused",
     "cap",
@@ -77,7 +90,7 @@ export function previewNumber(text: string): number {
 /**
  * The deploy user's shell on the preview server, with the environment's deploy key; on another
  * environment's server, with that environment's address, deploy key and pinned host key
- * (`previewServer`).
+ * (`previewServer`). On a Docker Swarm in the user's Portainer, the preview gate's runner.
  * @throws OpsCrewError `PHASE_PRECONDITION` when this computer has no address or deploy key.
  */
 export async function previewShell(
@@ -85,6 +98,7 @@ export async function previewShell(
   plan: DeployPlan,
   services: PreviewServices = {},
 ): Promise<RemoteExec> {
+  if (hasPreviewGate(plan)) return gateShell(deps, plan, services);
   const server = await previewServer(deps, plan);
   if (isOwnSwarmPlan(server.plan) && services.remote === undefined) {
     const session = await connectOwnServer(server.deps);
@@ -101,6 +115,51 @@ export async function previewShell(
   );
 }
 
+/** The runner of `plan`'s preview gate, reached through Portainer with the user's own token. */
+async function gateShell(
+  deps: PhaseDeps,
+  plan: DeployPlan,
+  services: PreviewServices,
+): Promise<RemoteExec> {
+  const connection = await requirePortainerConnection(deps, plan);
+  const client = portainerClientFor(deps, {
+    connection,
+    token: requirePortainerToken(deps),
+    client: services.portainer?.client,
+  });
+  return {
+    host: "preview gate",
+    run: async (command, options) => {
+      const ran = await runInPreviewGate(client, connection.environmentId, plan.app.name, {
+        // Fixed words and a checked number (`runPreviewCommand`): no shell reads them.
+        command: command.split(" "),
+        ...(options?.timeoutMs === undefined ? {} : { timeoutMs: options.timeoutMs }),
+      });
+      if (ran !== undefined) return { exitCode: ran.exitCode, stdout: ran.output, stderr: "" };
+      const stack = previewGateStackName(plan.app.name);
+      throw new OpsCrewError(
+        "COMMAND_FAILED",
+        `The preview gate isn't running in your Portainer (service ${PREVIEW_GATE_RUNNER_SERVICE} of the stack ${stack}), so OpsCrew could not reach the previews.`,
+        {
+          hint: `Look at the stack ${stack} in Portainer, or run \`opscrew provision${await flagOf(deps)}\`: it sets the gate up again.`,
+        },
+      );
+    },
+  };
+}
+
+/** The preview command of `plan` where {@link previewShell} runs it, with its app's name. */
+export function previewCommandOf(plan: DeployPlan): string {
+  const app = plan.app.name;
+  if (hasPreviewGate(plan)) return `${SWARM_PREVIEW_HELPER_PATH} ${app}`;
+  return isOwnSwarmPlan(plan) ? swarmPreviewCommand(app) : previewCommand(app);
+}
+
+/** Where `plan`'s previews are kept, as the preview commands say it. */
+export function previewPlace(plan: DeployPlan): string {
+  return hasPreviewGate(plan) ? "preview gate" : "preview server";
+}
+
 /**
  * Runs the preview command with `request` (`list`, `logs <n>` or `down <n>`, fixed words and a
  * checked number) over `remote`, and reads its last line. `timeoutMs` bounds the run.
@@ -114,12 +173,7 @@ export async function runPreviewCommand(
   request: string,
   timeoutMs: number,
 ): Promise<PreviewReply> {
-  const cmd = isOwnSwarmPlan(plan)
-    ? swarmPreviewCommand(plan.app.name)
-    : previewCommand(plan.app.name);
-  const result = await remote.run(`${cmd} ${request}`, {
-    timeoutMs,
-  });
+  const result = await remote.run(`${previewCommandOf(plan)} ${request}`, { timeoutMs });
   if (result.exitCode === 255 || result.timedOut === true) {
     throw new OpsCrewError(
       "COMMAND_FAILED",
@@ -133,7 +187,7 @@ export async function runPreviewCommand(
   if (!reply.success) {
     throw new OpsCrewError(
       "COMMAND_FAILED",
-      `The preview command on the server did not answer as OpsCrew expects (exit code ${result.exitCode}), so the previews' recipe there is missing or not the one OpsCrew installs.`,
+      `The preview command on the ${hasPreviewGate(plan) ? "preview gate" : "server"} did not answer as OpsCrew expects (exit code ${result.exitCode}), so the previews' recipe there is missing or not the one OpsCrew installs.`,
       { hint: `Run \`opscrew provision${await flagOf(deps)}\`: it installs the recipe again.` },
     );
   }
@@ -146,6 +200,7 @@ export async function runPreviewCommand(
  */
 export async function previewCommandFailed(
   deps: PhaseDeps,
+  plan: DeployPlan,
   answer: PreviewReply,
   what: string,
 ): Promise<OpsCrewError> {
@@ -155,6 +210,24 @@ export async function previewCommandFailed(
       "COMMAND_FAILED",
       `OpsCrew could not ${what}: the preview was busy for ${reply.detail} seconds (a pull request's deploy may be running).`,
       { hint: "Wait until its preview job in GitHub Actions ends, then try again." },
+    );
+  }
+  if (reply.state === "failed" && reply.detail === "remove") {
+    return new OpsCrewError(
+      "COMMAND_FAILED",
+      `OpsCrew could not ${what} completely: something of it is still in use there, such as a volume with its data.`,
+      {
+        hint: `The ${previewPlace(plan)} tries again every hour; \`opscrew preview list${await flagOf(deps)}\` shows whether it is gone.`,
+      },
+    );
+  }
+  if (reply.state === "failed" && reply.detail === "docker") {
+    return new OpsCrewError(
+      "COMMAND_FAILED",
+      `OpsCrew could not ${what}: Docker on the Swarm didn't answer, so OpsCrew can't tell what is there now.`,
+      {
+        hint: "Check on the Swarm's manager that Docker runs and the Swarm has a leader (`docker node ls`), then try again.",
+      },
     );
   }
   return new OpsCrewError(
@@ -175,5 +248,6 @@ function flagOf(deps: PhaseDeps): Promise<string> {
 export function previewServerTarget(plan: DeployPlan): string {
   const host = plan.environment?.previews?.server?.environment;
   if (host !== undefined) return `${host}'s server`;
+  if (hasPreviewGate(plan)) return "preview gate";
   return plan.target.provider === "own" ? "own server" : "server";
 }

@@ -917,7 +917,7 @@ export async function destroyOwnServer(
       appDeleted: plan.deployment.destroyedAt !== undefined && vm?.released === false,
       planOnly: options.planOnly,
     });
-    const removed = await removeSharedOnly(deps, plan, services);
+    const removed = await removeSharedOnly(deps, plan, services, options.planOnly);
     if (removed !== undefined) return removed;
     if (pool !== undefined) return pool;
     throw nothingDeployed(plan);
@@ -925,7 +925,7 @@ export async function destroyOwnServer(
   // An extra server its provider's connector removes is cancelled through `services.servers`.
   // A created server's firewall goes after the plan that deletes it (`removeFirewalls`).
   const scope = {
-    ...teardownScope(deps, plan, "own"),
+    ...teardownScope(deps, plan, "own", options.planOnly),
     servers: services.servers,
     adoption: services.adoption,
     firewalls: services.firewalls,

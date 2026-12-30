@@ -48,6 +48,7 @@ import {
   rotateNetwork,
   rotatePortainerPassword,
   rotatePortainerServices,
+  rotatePreviewToken,
   rotateServices,
   rotateSiteAppSecrets,
   rotateSshKey,
@@ -121,6 +122,7 @@ const SINGLES = [
   "access-token",
   "tunnel-token",
   "edge-origin-token",
+  "preview-token",
   "state-passphrase",
   "recovery-key",
   "data-key",
@@ -199,6 +201,14 @@ function requestFor(names: readonly string[], given: string): Request {
   return { kind: "services", names: [...names] };
 }
 
+/** The preview gate's token has no rotation in a script: said before anything is read or made. */
+const previewTokenInScript = (command: string) =>
+  new OpsCrewError(
+    "INVALID_INPUT",
+    "The preview gate's token rotates only in a terminal: the gate's plan has the hash of a token that this run makes, and GitHub's secret follows with an approval of its own, so nothing can be approved ahead.",
+    { hint: `Run \`${command}\` in a terminal, without --approve and --confirm.` },
+  );
+
 /**
  * Refuses the flags that do not go with `request` (or with the listing when it is undefined),
  * before anything is read (exit code 2), and returns the trimmed `--approve` hashes. `command` is
@@ -272,14 +282,19 @@ function checkFlags(
       `Run \`${command}\` in a terminal, without --approve.`,
     );
   }
+  if (kind === "preview-token" && (hashes.length > 0 || flags.confirm !== undefined)) {
+    throw previewTokenInScript(command);
+  }
   const asksName =
     kind === "access-token" ||
+    // The preview gate's stack plan asks for it.
+    (request.kind === "token" && request.name === "ghcr") ||
     kind === "services" ||
     kind === "controller-token" ||
     (request.kind === "key" && request.which === "deploy-key");
   if (flags.confirm !== undefined && !asksName) {
     throw refuse(
-      "--confirm goes only with the app's secrets, access-token and deploy-key, whose rotations can ask for the app's name.",
+      "--confirm goes only with the app's secrets, access-token, deploy-key and ghcr, whose rotations can ask for the app's name.",
       `Run \`${command}\` without --confirm.`,
     );
   }
@@ -613,6 +628,9 @@ async function rotate(
   hashes: readonly string[],
 ): Promise<void> {
   let request = requested;
+  if (request.kind === "preview-token" && !ctx.isInteractive && flags.planOnly !== true) {
+    throw previewTokenInScript(`opscrew rotate preview-token${givenFlags(flags)}`);
+  }
   const { app, name, flag } = await chooseEnvironment(ctx, flags, "rotate");
   const confirm = flags.confirm?.trim();
   const deps = createPhaseDeps(ctx, {
@@ -903,6 +921,9 @@ async function rotate(
           command: `opscrew rotate edge-origin-token${givenFlags(flags)}`,
         })
       ).copy;
+      break;
+    case "preview-token":
+      copy = (await rotatePreviewToken(deps, plan, { services: provision })).copy;
       break;
     case "state-passphrase":
       copy = (

@@ -116,6 +116,10 @@ export interface FakeContainer {
   /** Its Compose service, and whether it is a one-off container (`docker compose run`). */
   service?: string;
   oneOff?: boolean;
+  /** A Swarm stack's task: its stack and its service (`<stack>_<service>`). */
+  swarm?: { stack: string; service: string };
+  /** The image Docker shows for it. */
+  image?: string;
   running: boolean;
   ports: number[];
   /**
@@ -139,6 +143,9 @@ export interface FakeSwarmService {
   name: string;
   /** Its stack (`com.docker.stack.namespace`), for a `docker stack deploy` stack's service. */
   stack?: string;
+  /** Its other labels, and its image. */
+  labels?: Record<string, string>;
+  image?: string;
   ports: number[];
   /** What `…/services/{id}/logs` answers: Docker's framing ({@link dockerFrames}) or raw TTY. */
   logs?: Uint8Array;
@@ -192,6 +199,8 @@ export interface FakeVolume {
   project?: string;
   /** A Swarm stack's volume: `project` is its `com.docker.stack.namespace` label, not Compose's. */
   swarm?: true;
+  /** Its other labels. */
+  labels?: Record<string, string>;
   /**
    * No container mounts it, even while its project's stack has containers (a scheduled drill's
    * scratch volume once its loop is gone). By default every container of the stack uses it.
@@ -632,9 +641,14 @@ export function fakePortainer(options: FakePortainerOptions = {}) {
         ID: service.id ?? `svc-ext-${i}`,
         Spec: {
           Name: service.name,
-          Labels:
-            service.stack === undefined ? {} : { "com.docker.stack.namespace": service.stack },
+          Labels: {
+            ...service.labels,
+            ...(service.stack === undefined ? {} : { "com.docker.stack.namespace": service.stack }),
+          },
           Mode: { Replicated: { Replicas: 1 } },
+          ...(service.image === undefined
+            ? {}
+            : { TaskTemplate: { ContainerSpec: { Image: service.image } } }),
         },
         Endpoint: {
           Ports: service.ports.map((port) => ({ PublishedPort: port, TargetPort: port })),
@@ -743,7 +757,13 @@ export function fakePortainer(options: FakePortainerOptions = {}) {
         Id: container.id ?? `c${index}`,
         Names: [`/container-${index}`],
         State: container.running ? "running" : "exited",
+        ...(container.image !== undefined && { Image: container.image }),
         Labels: {
+          ...(container.swarm !== undefined && {
+            "com.docker.stack.namespace": container.swarm.stack,
+            "com.docker.swarm.service.name": container.swarm.service,
+            "com.docker.swarm.node.id": "node-1",
+          }),
           ...(container.project !== undefined && {
             "com.docker.compose.project": container.project,
           }),
@@ -836,10 +856,11 @@ export function fakePortainer(options: FakePortainerOptions = {}) {
           Driver: "local",
           Labels:
             volume.project === undefined
-              ? null
+              ? (volume.labels ?? null)
               : {
                   [volume.swarm ? "com.docker.stack.namespace" : "com.docker.compose.project"]:
                     volume.project,
+                  ...volume.labels,
                 },
         })),
       Warnings: null,

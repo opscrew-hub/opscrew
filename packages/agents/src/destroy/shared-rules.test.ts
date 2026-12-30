@@ -13,8 +13,11 @@ import { fakeSecret } from "@opscrew/core/testing";
 import { readArtifact } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
 import { type OwnProject, ownProject, provisionOwn } from "../drift/__fixtures__/own-project";
+import { portainerProject } from "../drift/__fixtures__/portainer-project";
+import { swarmPlan } from "../portainer/__fixtures__/swarm";
 import { readCloudflareRecord } from "../provision/shared-cloudflare";
-import { fakeSharedCloudflare, ownPlan } from "../testing";
+import { fakeSharedCloudflare, ownPlan, portainerPlan } from "../testing";
+import { plansOnly } from "./__fixtures__/plan-only";
 import { runDestroy } from "./run";
 import type { DestroyPreview, DestroyServices } from "./types";
 
@@ -28,6 +31,28 @@ async function deployed(zone: FakeZone, domain = "shop.example.com"): Promise<Ow
   s.services.sharedCloudflare = fakeSharedCloudflare(zone);
   await provisionOwn(s);
   return s;
+}
+
+/** What a provision that stopped before the app's infrastructure applied and recorded in `zone`. */
+async function stoppedAfterSharedRules(
+  s: Pick<OwnProject, "deps" | "services">,
+  zone: FakeZone,
+): Promise<void> {
+  const client = fakeSharedCloudflare(zone);
+  s.services.sharedCloudflare = client;
+  const facts = await inspectShared(client, {
+    zoneId: FAKE_ZONE_ID,
+    accountId: FAKE_ACCOUNT_ID,
+    access: false,
+  });
+  const added = planShared(
+    facts,
+    { hostnames: { "opscrew-block-probes": ["shop.example.com"] } },
+    undefined,
+  );
+  const { record } = await applyShared(client, added, { approvedHash: added.hash });
+  await mkdir(dirname(s.deps.paths.files.cloudflareRecord), { recursive: true });
+  await writeFile(s.deps.paths.files.cloudflareRecord, JSON.stringify(record));
 }
 
 function services(s: OwnProject): DestroyServices {
@@ -65,23 +90,16 @@ describe.skipIf(!findExecutable("git"))(
       const zone = new FakeZone();
       await deployed(zone, "api.example.com");
       const s = await ownProject({ plan: ownPlan({ domain: "shop.example.com" }) });
-      const client = fakeSharedCloudflare(zone);
-      s.services.sharedCloudflare = client;
-      // What the stopped provision applied and recorded, and nothing else.
-      const facts = await inspectShared(client, {
-        zoneId: FAKE_ZONE_ID,
-        accountId: FAKE_ACCOUNT_ID,
-        access: false,
-      });
-      const added = planShared(
-        facts,
-        { hostnames: { "opscrew-block-probes": ["shop.example.com"] } },
-        undefined,
-      );
-      const { record } = await applyShared(client, added, { approvedHash: added.hash });
-      await mkdir(dirname(s.deps.paths.files.cloudflareRecord), { recursive: true });
-      await writeFile(s.deps.paths.files.cloudflareRecord, JSON.stringify(record));
+      await stoppedAfterSharedRules(s, zone);
       expect(listed(zone, WAF)).toEqual(["api.example.com", "shop.example.com"]);
+
+      // --plan-only shows the same plan and stops, and the entry stays.
+      await plansOnly(s.deps.paths.root, () =>
+        runDestroy(s.deps, { services: services(s), planOnly: true, confirm: async () => true }),
+      );
+      expect(s.deps.reporter.text()).toContain("remove shop.example.com");
+      expect(listed(zone, WAF)).toEqual(["api.example.com", "shop.example.com"]);
+      s.handler.requests.length = 0;
 
       const result = await runDestroy(s.deps, { services: services(s) });
 
@@ -89,6 +107,30 @@ describe.skipIf(!findExecutable("git"))(
       expect(s.handler.requests.map((r) => r.kind)).toEqual(["cloudflare-apply"]);
       expect(listed(zone, WAF)).toEqual(["api.example.com"]);
       expect(s.deps.reporter.text()).toContain("That was all there was to remove");
+    });
+
+    it("in the user's Portainer, --plan-only of such a stopped provision only shows it", async () => {
+      const zone = new FakeZone();
+      for (const plan of [portainerPlan(), swarmPlan()]) {
+        const swarm = plan.target.provider === "portainer" && plan.target.swarm === true;
+        const s = await portainerProject({ plan, ...(swarm ? { swarm } : {}) });
+        await stoppedAfterSharedRules(s, zone);
+        const destroy = (planOnly: boolean) =>
+          runDestroy(s.deps, {
+            services: {
+              engine: s.services.engine,
+              github: s.github,
+              cloudflare: { verifyToken: async () => ({ ok: true, message: "ok" }) },
+              sharedCloudflare: fakeSharedCloudflare(zone),
+            },
+            planOnly,
+          });
+        await plansOnly(s.deps.paths.root, () => destroy(true));
+        expect(listed(zone, WAF)).toEqual(["shop.example.com"]);
+        expect(s.fake.mutations()).toEqual([]);
+        await destroy(false);
+        expect(listed(zone, WAF)).toEqual([]);
+      }
     });
 
     it("two apps in one zone: the first destroy keeps the other's hostnames, the last deletes OpsCrew's rules and leaves the user's rule as it was", async () => {

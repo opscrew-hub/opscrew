@@ -9,7 +9,13 @@ import type {
   IacEngine,
   RemoteExec,
 } from "@opscrew/contracts";
-import { type OpsCrewError, ProjectStateStore, Redactor, resolveProjectPaths } from "@opscrew/core";
+import {
+  type OpsCrewError,
+  ProjectStateStore,
+  Redactor,
+  resolveProjectPaths,
+  tfstateFile,
+} from "@opscrew/core";
 import { dotenvxFile, dotenvxValue, fakeSecret } from "@opscrew/core/testing";
 import { serviceSpec } from "@opscrew/iac-templates";
 import {
@@ -23,6 +29,7 @@ import { parse } from "yaml";
 import type { PhaseDeps } from "../context";
 import { requireDataEncryptionSupported } from "../design/data-encryption";
 import { withDesignedSnapshots } from "../design/snapshots";
+import { plansOnly } from "../destroy/__fixtures__/plan-only";
 import { destroyOwnSwarm } from "../destroy/own-swarm";
 import { ownSwarmDrift } from "../drift/own-swarm";
 import { answersToOwnServer } from "../interview/own-server";
@@ -1573,10 +1580,15 @@ describe("own Swarm lifecycle: interview, design, provision, verify, drift, dest
 
     const engineCalls: string[] = [];
     const cfPlanHash = "c".repeat(64);
+    // The engine keeps the state where init is told, else beside the code, and only reports a failure.
+    let statePath = "";
+    let fails = false;
+    let holdsServer = false;
     const fakeEngine = {
       info: { name: "tofu" as const, version: "1.8.0", binary: "tofu" },
-      async init(d: string) {
+      async init(d: string, options?: { backendConfig?: Record<string, string> }) {
         engineCalls.push(`init:${d}`);
+        statePath = options?.backendConfig?.path ?? join(d, "terraform.tfstate");
       },
       async validate() {
         return { valid: true, diagnostics: [] };
@@ -1597,6 +1609,17 @@ describe("own Swarm lifecycle: interview, design, provision, verify, drift, dest
               provider: "cloudflare",
               action: opts?.destroy ? ("delete" as const) : ("create" as const),
             },
+            ...(holdsServer
+              ? [
+                  {
+                    address: "module.server.hcloud_server.this",
+                    type: "hcloud_server",
+                    name: "this",
+                    provider: "hcloud",
+                    action: "delete" as const,
+                  },
+                ]
+              : []),
           ],
           counts: {
             create: opts?.destroy ? 0 : 1,
@@ -1610,7 +1633,10 @@ describe("own Swarm lifecycle: interview, design, provision, verify, drift, dest
         };
       },
       async apply(_d: string, _pf: string, approval: { approvedPlanHash: string }) {
+        if (fails) return { ok: false, outputs: {}, log: "Error: Access is not enabled" };
         engineCalls.push(`apply:${approval.approvedPlanHash}`);
+        await mkdir(dirname(statePath), { recursive: true });
+        await writeFile(statePath, JSON.stringify({ version: 4 }));
         return { ok: true, outputs: {}, log: "" };
       },
       async output() {
@@ -1626,7 +1652,7 @@ describe("own Swarm lifecycle: interview, design, provision, verify, drift, dest
       async importResource() {},
     } as unknown as IacEngine;
 
-    const { remote } = makeFakeRemote(swarmInspectStdout({}));
+    const { remote, calls } = makeFakeRemote(swarmInspectStdout({}));
     const sharedCloudflare = fakeSharedCloudflare();
     const cfApi = fakeCloudflare();
 
@@ -1647,6 +1673,24 @@ describe("own Swarm lifecycle: interview, design, provision, verify, drift, dest
     if (planned.planHash === undefined) expect(planned.later).toHaveLength(1);
     expect(engineCalls.some((c) => c.startsWith("apply:"))).toBe(false);
 
+    // Without its login the app doesn't go up.
+    fails = true;
+    await expect(
+      provisionOwnSwarm(deps, plan, {
+        services: {
+          own: { remote: () => remote },
+          cloudflare: cfApi,
+          sharedCloudflare,
+          engine: async () => fakeEngine,
+        },
+      }),
+    ).rejects.toMatchObject({
+      code: "ENGINE_FAILED",
+      message: expect.stringContaining("Access is not enabled"),
+    });
+    expect(calls.some(({ cmd }) => cmd.includes("swarm-deploy"))).toBe(false);
+    fails = false;
+
     const res = await provisionOwnSwarm(deps, plan, {
       services: {
         own: { remote: () => remote },
@@ -1659,6 +1703,8 @@ describe("own Swarm lifecycle: interview, design, provision, verify, drift, dest
     expect(warnings.some((w) => /ports 80 and 443.*Cloudflare IP/i.test(w))).toBe(true);
     expect(engineCalls).toContain("plan:apply");
     expect(engineCalls).toContain(`apply:${cfPlanHash}`);
+    // Where destroy looks for it, outside the repository.
+    expect(statePath).toBe(tfstateFile(deps.paths));
 
     // Without the probe rule the shared Cloudflare plan deletes it: approving that needs the name.
     const fewer = await provisionOwnSwarm(
@@ -1678,9 +1724,41 @@ describe("own Swarm lifecycle: interview, design, provision, verify, drift, dest
     expect(fewer.cloudflarePlanDeletes).toBe(true);
 
     // Now destroyOwnSwarm also tears down the optional Cloudflare Access IaC root.
-    const { remote: destroyRemote } = makeFakeRemote(
+    const { remote: destroyRemote, calls: destroyCalls } = makeFakeRemote(
       swarmInspectStdout({ stacks: [{ Name: "opscrew-example-app", Services: 2 }] }),
     );
+    const applies = () => engineCalls.filter((call) => call.startsWith("apply:")).length;
+    const applied = applies();
+    // --plan-only shows it, applies nothing and keeps no plan of it.
+    await plansOnly(dir, () =>
+      destroyOwnSwarm(deps, plan, {
+        planOnly: true,
+        confirm: async () => true,
+        services: { own: { remote: () => destroyRemote }, engine: async () => fakeEngine },
+      }),
+    );
+    // A state with anything outside Cloudflare in it stops the run before it asks.
+    holdsServer = true;
+    await expect(
+      destroyOwnSwarm(deps, plan, {
+        services: { own: { remote: () => destroyRemote }, engine: async () => fakeEngine },
+      }),
+    ).rejects.toThrow(/other than the app's Cloudflare .*Nothing was changed\./);
+    holdsServer = false;
+    // It is asked for before the stack goes: a refusal changes nothing.
+    const { request } = deps.approvals;
+    deps.approvals.request = async (one) => ({
+      ...(await request(one)),
+      approved: !one.title.includes("Cloudflare Access"),
+    });
+    await expect(
+      destroyOwnSwarm(deps, plan, {
+        services: { own: { remote: () => destroyRemote }, engine: async () => fakeEngine },
+      }),
+    ).rejects.toThrow("Nothing was changed");
+    deps.approvals.request = request;
+    expect(applies()).toBe(applied);
+    expect(destroyCalls.some(({ cmd }) => cmd.includes("swarm-remove"))).toBe(false);
     const destroyed = await destroyOwnSwarm(deps, plan, {
       services: {
         own: { remote: () => destroyRemote },
@@ -1836,6 +1914,16 @@ describe("own Swarm lifecycle: interview, design, provision, verify, drift, dest
     const { remote: deleteRemote } = makeFakeRemote(
       swarmInspectStdout({ stacks: [{ Name: "opscrew-example-app", Services: 2 }] }),
     );
+    engineCalls.length = 0;
+    await plansOnly(dir, () =>
+      destroyOwnSwarm(deps, plan, {
+        planOnly: true,
+        deleteData: true,
+        confirm: async () => true,
+        services: { own: { remote: () => deleteRemote }, engine: async () => fakeEngine },
+      }),
+    );
+    expect(engineCalls.some((call) => call.startsWith("apply:"))).toBe(false);
     const deletedDestroy = await destroyOwnSwarm(deps, plan, {
       deleteData: true,
       services: {
@@ -2821,7 +2909,12 @@ describe("own Swarm lifecycle: interview, design, provision, verify, drift, dest
       // An app that never used it, while the one it is for has no running service.
       expect((await docs.provision({}, stack)).asked).toEqual([]);
       expect(await docs.drift({})).toEqual([]);
-      await docs.destroy({});
+      // Nor does its removal take the add-on along: it says whose it is, and that nobody uses it.
+      expect((await docs.destroy({})).remaining).toContainEqual(
+        expect.stringMatching(
+          /^The add-on stack opscrew-grafana-cloud: no app on this Swarm uses it now, and the project of opscrew-shop set it up/,
+        ),
+      );
       expect(swarm.addons.has(stack)).toBe(true);
       // Both hashes, since the app's stack is asked for first.
       const shown = await shop.provision({}, stack, true);

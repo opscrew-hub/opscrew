@@ -143,11 +143,12 @@ export interface PlatformLeft {
   image: string;
 }
 
-/** The teardown's deletion scope (`opscrew destroy`) where the app runs. */
+/** The teardown's deletion scope (`opscrew destroy`) where the app runs; `planOnly` as its flag. */
 export function teardownScope<P extends DeletionProvider>(
   deps: PhaseDeps,
   plan: DeployPlan,
   provider: P,
+  planOnly: boolean | undefined,
 ): DeletionScope & { provider: P } {
   return {
     deps,
@@ -156,6 +157,7 @@ export function teardownScope<P extends DeletionProvider>(
     command: COMMAND,
     what: "teardown",
     phase: "provision",
+    planOnly,
   };
 }
 
@@ -491,7 +493,7 @@ export interface CloudflareRemoval {
  * The Cloudflare resources are the only ones in such a root module, besides the modules of the
  * app's extra cloud servers (`servers`, `module.server_<name>.`): anything else stops.
  */
-function cloudflareOnly(
+export function cloudflareOnly(
   changes: readonly ResourceChange[],
   note: string,
   servers: readonly string[] = [],

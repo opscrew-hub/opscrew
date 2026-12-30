@@ -136,6 +136,10 @@
                   "type": "null"
                 }
               ]
+            },
+            "privateImage": {
+              "type": "boolean",
+              "const": true
             }
           },
           "required": ["domain"],

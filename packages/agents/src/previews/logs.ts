@@ -13,6 +13,7 @@ import {
   type PreviewServices,
   previewCommandFailed,
   previewNumber,
+  previewPlace,
   previewServerTarget,
   previewShell,
   requirePreviews,
@@ -55,12 +56,12 @@ export async function previewLogs(
     const flag = await commandFlags(deps.paths.root, deps.paths.environment, deps.paths.app);
     throw new OpsCrewError(
       "PHASE_PRECONDITION",
-      `There is no preview pr-${n} on the preview server, so it has no lines.`,
+      `There is no preview pr-${n} on the ${previewPlace(plan)}, so it has no lines.`,
       { hint: `\`opscrew preview list${flag}\` shows the previews there.` },
     );
   }
   if (answer.exitCode !== 0 || answer.reply.state !== "listed") {
-    throw await previewCommandFailed(deps, answer, `read pr-${n}'s logs`);
+    throw await previewCommandFailed(deps, plan, answer, `read pr-${n}'s logs`);
   }
   return answer.lines.map((line) => deps.redactor.redact(line));
 }

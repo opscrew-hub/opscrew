@@ -114,3 +114,45 @@ workflow would be no bound at all.
     `dnssrv` previews publish the preview server's IP address in DNS and accept direct HTTP/HTTPS
     traffic (`httpAllowedFrom: "any"`). Without `dns.provider: "dnssrv"`, Cloudflare previews stay
     unchanged.
+- **2026-12-30, a preview gate on a Docker Swarm in Portainer (#698, feature 113; approved by the
+  founder, 2026-12-30).** A Portainer has no SSH forced command, and its access tokens can't be
+  limited to previews. So D2's program, which holds the recipe and enforces it on the target, runs
+  there as a **preview gate**: a static stack OpsCrew creates in the user's Portainer. Everything
+  else in this ADR stays as it is. The approval covers these terms and nothing wider:
+  1. **What it is.** The gate runs in a static stack of its own (created from a string, not from
+     Git, with no webhook), pinned to the Swarm's manager, with a read-only root filesystem and
+     every capability dropped. It needs the manager's Docker socket, because a Swarm has no rights
+     per service.
+  2. **What GitHub holds.** One token per preview environment, which works only at this gate. Never
+     a Portainer access token, never Docker access. The gate keeps only the token's SHA-256,
+     compares it in constant time, and limits the size and the rate of requests.
+  3. **What it accepts.** `up` with a pull request number and an image digest, `down` with a pull
+     request number, and `list`. It builds the stack itself from the recipe the user approved by
+     hash. A stack file, an option, a path or an image name from outside is refused. It touches only
+     stacks named `opscrew-<app>-pr-<n>` that carry its own label.
+  4. **The bounds hold at the gate:** how many previews at once, their memory, their lifetime and
+     the one allowed image. It removes idle previews itself and records every request, the refused
+     ones too, without secrets. The one exception: requests with a wrong token beyond 60 a minute get
+     `429` and no line each, so that guessing can't fill the record.
+  5. **The approval** is bound to the plan's hash, needs `allowDestroy` and the typed `<app>-<env>`,
+     and says plainly that whoever breaks into the gate controls the whole Swarm, every other stack
+     included.
+  6. **Where it may run.** Only on a Swarm with no production environment. A Swarm shared with
+     another named environment needs the opt-in of 2026-11-05 (`previews.server`), and one that runs
+     production is refused even then. Provision checks this and refuses.
+  7. **Whose code.** Pull requests from branches of the same repository only, and previews get only
+     the preview environment's own values.
+  8. **Private images, only when the user turns it on** (`previews.privateImage`; off by default).
+     The gate then keeps a read-only GitHub package token, a classic one with `read:packages`, in
+     the half GitHub has no network path to. The setup and the approval warn that a break-in would
+     expose every package that token's account can read. The token never reaches GitHub Actions, a
+     plan, a log or the repository, and `opscrew rotate` and removal cover it. Docker Swarm also keeps
+     it with each running preview, until that one is updated or removed, so an old token has to be
+     revoked at GitHub, and OpsCrew says so. OpsCrew refuses a token with any wider scope. GitHub
+     doesn't say which packages a token can read, so OpsCrew can't check or narrow that.
+
+  The stack also holds the token of its own Cloudflare Tunnel, in the tunnel's connector, as every
+  app served through a tunnel does. Its reverse proxy, Caddy, keeps the one capability its program
+  doesn't start without (`NET_BIND_SERVICE`), as in every stack of OpsCrew's; it has no Docker access.
+
+  How it is built, how GitHub reaches it and the threats are in feature 113's `plan.md`, D7.

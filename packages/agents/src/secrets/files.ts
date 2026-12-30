@@ -48,6 +48,8 @@ const HOME_FILES = [
   "check_key",
   "preview_key",
   "preview_key.pub",
+  // What GitHub sends the preview gate (feature 113), of which the gate has only the hash.
+  "preview-gate-token",
   "beszel_secrets.json",
   "gitea_secrets.json",
   // mailcow's database, Redis and API secrets and its admin password (feature 103).

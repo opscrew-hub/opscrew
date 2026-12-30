@@ -31,7 +31,7 @@ OpsCrew rotates it without losing data or taking my app down."
 **US3 (P1): Everyday features on a Swarm (`#670`).** "On my Swarm I can take and restore
 snapshots (including schedules and drills), turn on HTTP Basic Auth or Cloudflare Access, give
 companions `tmpfs` folders, run add-ons (with a monitoring agent on every node) and Nginx or
-OpenLiteSpeed in front of my app, and on my own Swarm have OpsCrew deploy pull-request previews and
+OpenLiteSpeed in front of my app, have OpsCrew deploy pull-request previews, and on my own Swarm
 create storage buckets and deploy tags. Features that belong to Swarm's nodes themselves (extra
 servers, host firewall/SSH CIDRs, and `network`) stay refused with clear reasons."
 
@@ -137,9 +137,20 @@ the audit log, and alerts."
   stateful services) enforcing ADR 0026 recipe bounds on the target through a forced-command SSH
   helper (`opscrew-swarm-preview`). The helper renders the stack itself from the approved recipe and
   accepts only a pull request number and an image digest, never a stack file, an option or a path.
-  On Portainer Swarm previews stay refused, and the message says why: a preview gate there would hold
-  the manager's Docker socket behind one token, a new standing right ADR 0026 doesn't cover (held
-  for after 0.2.18, T11327).
+- **FR-11331 (pull-request previews on a Portainer Swarm):** `environment.previews` works on a Docker
+  Swarm in the user's Portainer through a preview gate, a static stack OpsCrew creates there (ADR 0026,
+  the amendment of 2026-12-30, approved by the founder). It enforces the same recipe with the same
+  program as FR-11314, behind a token that works only at the gate:
+  - GitHub holds no Portainer access token and no Docker access. The gate keeps only the token's hash.
+  - It accepts `up` with a pull request number and an image digest, `down` with a number, and `list`,
+    and refuses everything else.
+  - It runs only on a Swarm without a production environment, and only with an approval that says that
+    whoever breaks into the gate controls the whole Swarm.
+  - It needs `target.web.mode: "tunnel"`. Previews on a standalone Docker environment in Portainer
+    stay refused.
+  - A private image needs `environment.previews.privateImage: true`, off by default. The gate then
+    keeps a classic GitHub token with only `read:packages`, never reachable from GitHub; the setup and
+    the approval warn that a break-in would expose every package that token's account can read.
 - **FR-11315 (companion `tmpfs`):** `companions[].tmpfs` renders each declared path as a
   long-syntax Swarm mount `{ type: "tmpfs", target: path }`, with design warning that tmpfs usage
   counts against `deploy.resources.limits.memory`.
@@ -276,7 +287,6 @@ The founder approved ADR 0042's amendment and the constitution's wording on 2026
 
 ## Not in this feature
 
-- **Pull-request previews on a Portainer Swarm:** after 0.2.18 (T11327), see FR-11314.
 - **Adding or removing Swarm worker nodes on demand:** covered in research only
   ([research.md R1.6](research.md)); out of scope for v1.
 - **Portainer multi-manager Swarms (`managers > 1`):** stays single-manager until Portainer Swarm

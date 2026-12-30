@@ -22,6 +22,8 @@ describe("the recovery copy's files", () => {
     const deps = await createTestPhaseDeps({ environment: "preview" });
     expect(isCopyPath("home/preview_key")).toBe(true);
     expect(isCopyPath("home/preview_key.pub")).toBe(true);
+    expect(isCopyPath("home/preview-gate-token")).toBe(true);
+    expect(fileMode("home/preview-gate-token")).toBe(0o600);
     expect(localPath(deps.paths, "home/preview_key")).toBe(deps.paths.files.previewKey);
     expect(localPath(deps.paths, "home/preview_key.pub")).toBe(deps.paths.files.previewKeyPub);
     expect(fileMode("home/preview_key")).toBe(0o600);

@@ -184,6 +184,19 @@ function sshHostname(plan: DeployPlan): string | undefined {
   return zone === undefined ? undefined : `ssh-${plan.app.name}.${zone}`;
 }
 
+/**
+ * The hostnames of pull requests' previews in a Portainer (feature 113, D7), all through one tunnel
+ * to the previews' own Caddy: the preview gate's, which GitHub asks with its token, then every
+ * preview's by the wildcard. None for previews elsewhere, which no tunnel serves.
+ */
+function previewHostnames(plan: DeployPlan): { gate: string; previews: string } | undefined {
+  const { target, dns, environment } = plan;
+  const domain = environment?.previews?.domain;
+  return domain !== undefined && target.provider === "portainer" && dns.provider === "cloudflare"
+    ? { gate: `gate.${domain}`, previews: `*.${domain}` }
+    : undefined;
+}
+
 /** Portainer webhook's hostname when Cloudflare redeploys: `portainer-<app>.<zone>`. */
 function webhookHostname(plan: DeployPlan): string | undefined {
   const { target } = plan;
@@ -197,7 +210,8 @@ function webhookHostname(plan: DeployPlan): string | undefined {
  * address. It mirrors iac-templates' renderers, whose test checks every root kind against it:
  * - a Portainer target: `module.tunnel`, the app's domain and its `www.` to Caddy in the app's
  *   stack (web mode `tunnel`), and `module.portainer_tunnel`, only the webhook's paths of
- *   `portainer-<app>.<zone>` to Portainer (redeploy mode `cloudflare`);
+ *   `portainer-<app>.<zone>` to Portainer (redeploy mode `cloudflare`); with previews,
+ *   `module.tunnel` alone, the preview gate's hostname and the previews' wildcard to their Caddy;
  * - an app in the user's Kubernetes cluster with a tunnel: `module.tunnel`, the app's domain and its
  *   `www.` to the app's Service in its namespace;
  * - any other target: `module.tunnel` on the server, with the app's domain, its `www.` and SSH on a
@@ -220,6 +234,14 @@ export function expectedTunnelIngress(
       ? []
       : [route(dns.domain, service), ...(dns.www ? [route(`www.${dns.domain}`, service)] : [])];
   if (target.provider === "portainer") {
+    const hostnames = previewHostnames(plan);
+    if (hostnames !== undefined) {
+      add("tunnel", [
+        route(hostnames.gate, "http://caddy:80"),
+        route(hostnames.previews, "http://caddy:80"),
+      ]);
+      return tunnels;
+    }
     const cloudflare = dns.provider === "cloudflare" && dns.domain !== undefined;
     if (cloudflare && target.web.mode === "tunnel") add("tunnel", app("http://caddy:80"));
     const webhook = webhookHostname(plan);
@@ -1039,6 +1061,11 @@ function tunnelHosts(plan: DeployPlan): TunnelHost[] {
         );
       }
     }
+  }
+  const hostnames = previewHostnames(plan);
+  if (hostnames !== undefined) {
+    other(hostnames.gate, "the preview gate");
+    other(hostnames.previews, "the previews");
   }
   if (target.provider === "portainer") return hosts;
   if (portainer?.enabled && portainer.access === "subdomain" && portainer.hostname !== undefined) {
