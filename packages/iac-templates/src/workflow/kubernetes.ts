@@ -318,7 +318,7 @@ function kubernetesDispatch(promotion: boolean): string[] {
 }
 
 /** Auth steps for GitHub Actions by `target.clusterKind`. Zero admin kubeconfig, zero `kubectl`. */
-function githubAuthSteps(plan: DeployPlan, clusterKind: KubernetesClusterKind): string[] {
+export function githubAuthSteps(plan: DeployPlan, clusterKind: KubernetesClusterKind): string[] {
   if (clusterKind === "eks") {
     return [
       "- name: Authenticate to AWS via OIDC",
@@ -381,7 +381,7 @@ function githubAuthSteps(plan: DeployPlan, clusterKind: KubernetesClusterKind): 
  * Cluster connection env lines for the GitHub Actions deploy step; with OIDC, the step before it
  * puts the token in the job's environment.
  */
-function githubClusterEnv(plan: DeployPlan, clusterKind: KubernetesClusterKind): string[] {
+export function githubClusterEnv(plan: DeployPlan, clusterKind: KubernetesClusterKind): string[] {
   const { token, server, caData } = K8S_DEPLOY_SECRETS;
   return [...(isOidcClusterKind(clusterKind) ? [] : [token]), server, caData].map(
     (name) => `    ${name}: ${secret(plan, name)}`,

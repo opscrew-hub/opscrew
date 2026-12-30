@@ -76,7 +76,11 @@ function makeCtx(
     connection: testClusterConnection(cluster),
     ...(extra?.image === null ? {} : { image: extra?.image ?? TEST_K8S_IMAGE }),
     randomBytes: () => TEST_VALUE_KEY,
-    wait: { intervalMs: 1, timeoutMs: 5_000 },
+    wait: {
+      intervalMs: 1,
+      timeoutMs: 5_000,
+      sleep: () => new Promise<void>((resolve) => setImmediate(resolve)),
+    },
   };
   const github = extra?.github ?? new FakeGitHub();
   withServices(ctx, {
@@ -321,6 +325,34 @@ describe("Kubernetes CLI commands (T11112)", () => {
     await step("destroy", "--confirm", name);
     expect(cluster.get("apps/v1", "Deployment", `${name}-web`)).toBeUndefined();
     await step("interview", "--answers", answers);
+  });
+
+  it("reads the pods for the scheduled check with the workflow's own login", async () => {
+    const { project: temp, env, cluster } = await setupKubernetesProject();
+    const check = async () => {
+      const ctx = makeCtx(temp, env, cluster);
+      const flags = ["--namespace", "shop-prod", "--app", "shop", "--env", "prod"];
+      expect(await run(ctx, "k8s", "check", ...flags, "--out", "pods.json"), ctx.errors).toBe(0);
+      return JSON.parse(await readFile(path.join(temp.root, "pods.json"), "utf8"));
+    };
+    // Nothing of the app is there.
+    expect((await check()).problems).toHaveLength(1);
+    cluster.put({
+      apiVersion: "apps/v1",
+      kind: "Deployment",
+      metadata: {
+        name: "shop-web",
+        namespace: "shop-prod",
+        generation: 1,
+        labels: { "opscrew.dev/app": "shop", "opscrew.dev/env": "prod" },
+      },
+      spec: {
+        replicas: 1,
+        template: { spec: { containers: [{ name: "web", image: TEST_K8S_IMAGE }] } },
+      },
+      status: { observedGeneration: 1, updatedReplicas: 1, readyReplicas: 1 },
+    });
+    expect(await check()).toEqual({ version: 1, problems: [] });
   });
 
   it("takes an image of the user's own with --image, and never the placeholder's digest (B1)", async () => {

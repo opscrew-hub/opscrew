@@ -1,6 +1,6 @@
 import { readFile } from "node:fs/promises";
 import path from "node:path";
-import { releaseRunIdFromImage } from "@opscrew/agents";
+import { readKubernetesHealth, releaseRunIdFromImage } from "@opscrew/agents";
 import {
   applyCiImageUpdate,
   assertNamespaceRbac,
@@ -18,7 +18,7 @@ import {
   readWorkloadContainers,
   runReleaseJob,
 } from "@opscrew/connector-kubernetes";
-import { OpsCrewError, systemClock } from "@opscrew/core";
+import { OpsCrewError, systemClock, writeFileAtomic } from "@opscrew/core";
 import {
   assertPinnedImageDigest,
   isPlaceholderImageDigest,
@@ -180,6 +180,39 @@ async function resolveCiK8sClient(ctx: CliContext, login?: K8sCloudLogin): Promi
 }
 
 /**
+ * `opscrew k8s check`: what the scheduled check's job reads of an app in the user's cluster, only
+ * reading. It writes the problems to `--out` for check.mjs, which reports them, and prints them.
+ */
+function registerCheck(k8s: Command, ctx: CliContext): void {
+  k8s
+    .command("check")
+    .description(
+      "Read whether an app's pods are ready and its scheduled jobs' last runs succeeded (used by OpsCrew's scheduled check)",
+    )
+    .requiredOption("--namespace <namespace>", "The app's namespace")
+    .requiredOption("--app <name>", "Application name")
+    .requiredOption("--env <environment>", "Environment name")
+    .option("--out <file>", "Write what was found to this file, as JSON")
+    .action(async (flags: { namespace: string; app: string; env: string; out?: string }) => {
+      const client = await resolveCiK8sClient(ctx);
+      const health = await readKubernetesHealth(
+        client,
+        { namespace: flags.namespace, app: flags.app, environment: flags.env },
+        servicesOf(ctx).provision?.kubernetes?.wait,
+      );
+      const lines = [...health.problems, ...health.facts].map((l) => ctx.redactor.redact(l));
+      for (const line of lines) ctx.stdout(`${line}\n`);
+      if (flags.out !== undefined) {
+        const problems = health.problems.map((line) => ctx.redactor.redact(line));
+        await writeFileAtomic(
+          path.resolve(ctx.cwd, flags.out),
+          `${JSON.stringify({ version: 1, problems })}\n`,
+        );
+      }
+    });
+}
+
+/**
  * `opscrew k8s ci-deploy` (ADR 0046, FR-11110, B2):
  * Runs inside GitHub Actions / GitLab CI with namespace-scoped credentials (OIDC or SA token):
  * 1. Re-verifies single-namespace RBAC and absence of Argo CD / Flux markers.
@@ -193,6 +226,7 @@ export function register(program: Command, ctx: CliContext): void {
   const k8s = program
     .command("k8s")
     .description("Kubernetes cluster deployment helpers (used by OpsCrew CI workflows)");
+  registerCheck(k8s, ctx);
 
   k8s
     .command("ci-deploy")

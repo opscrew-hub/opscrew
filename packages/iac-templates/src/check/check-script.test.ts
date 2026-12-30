@@ -122,6 +122,8 @@ class World {
   certDays = new Map<string, number | Error>();
   disks = new Map<string, string | Error>();
   localDisk = "";
+  /** What the pods job's step before wrote. */
+  pods: string | undefined;
   /** For each read on the server's own runner, whether it asked for the standby too. */
   localStandby: boolean[] = [];
   posts: { headers: Record<string, string>; body: string }[] = [];
@@ -191,6 +193,7 @@ class World {
         return this.localDisk;
       },
       repoFile: async (path) => this.files.get(path),
+      pods: async () => this.pods,
       sleep: async (ms) => {
         this.sleeps.push(ms);
         this.clock = new Date(this.clock.getTime() + ms);
@@ -711,6 +714,55 @@ describe("check.mjs", () => {
     for (const line of SECRETS.sshKey.split("\n").filter((l) => l.trim() !== "")) {
       expect(masks).toContain(`::add-mask::${line.trim()}`);
     }
+  });
+
+  describe("--only pods:<app>/<env>", () => {
+    const JOBS: CheckEnvironment = { key: "jobs/prod", app: "jobs", hosts: [], pods: true };
+    const only = ["--only", "pods:jobs/prod"];
+
+    it("leaves the pods to their own job", async () => {
+      const world = new World();
+      world.config = config({ environments: [PROD, JOBS] });
+      expect(await run(env(), world.io())).toBe(0);
+      expect(world.open()).toEqual([]);
+    });
+
+    it("opens an issue with what is wrong, and closes it once the pods are ready", async () => {
+      const world = new World();
+      world.config = config({ environments: [PROD, JOBS] });
+      const problem = "jobs-web: 0 of 1 pod ready (CrashLoopBackOff).";
+      world.pods = JSON.stringify({ version: 1, problems: [problem, "@someone `x` <b>"] });
+      await run(env(), world.io(only));
+      expect(world.hostRequests).toEqual([]);
+      expect(world.sshCalls).toEqual([]);
+      const [issue] = world.open();
+      expect(issue?.title).toBe("OpsCrew check: jobs (prod) isn't healthy in the cluster");
+      expect(issue?.body).toContain(problem);
+      expect(issue?.body).not.toContain("@someone");
+      expect(issue?.body).toContain("npx opscrew status");
+
+      // The main job never closes it.
+      await run(env(), world.io());
+      expect(world.open()).toHaveLength(1);
+      world.pods = JSON.stringify({ version: 1, problems: [] });
+      await run(env(), world.io(only));
+      expect(world.open()).toEqual([]);
+    });
+
+    it.each([undefined, "", "not json", "{}"])("says the pods can't be read: %j", async (pods) => {
+      const world = new World();
+      world.config = config({ environments: [JOBS] });
+      world.pods = pods;
+      await run(env(), world.io(only));
+      expect(world.open().map((issue) => issue.title)).toEqual([
+        "OpsCrew check: the pods of jobs (prod) can't be read",
+      ]);
+    });
+
+    it("fails for an environment whose pods aren't checked", async () => {
+      const world = new World();
+      expect(await run(env(), world.io(["--only", "pods:example-app/prod"]))).toBe(1);
+    });
   });
 
   describe("--only disk:<server id>", () => {

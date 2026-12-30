@@ -1,4 +1,9 @@
-import type { NamespaceStatusSnapshot } from "@opscrew/connector-kubernetes";
+import {
+  type K8sClient,
+  type K8sWaitOptions,
+  type NamespaceStatusSnapshot,
+  observeNamespaceStatus,
+} from "@opscrew/connector-kubernetes";
 import { isPlaceholderImageDigest } from "@opscrew/iac-templates";
 
 /** What an app's pods and scheduled jobs say about its health, without asking its address. */
@@ -47,7 +52,8 @@ export function kubernetesHealth(
       const waiting = snapshot.pods
         .filter((pod) => !pod.ready && pod.name.startsWith(`${name}-`))
         .flatMap((pod) => [...pod.waitingReasons, ...pod.terminatedReasons.map((t) => t.reason)]);
-      const reasons = [...new Set(waiting)];
+      // Kubernetes' own reason words (`CrashLoopBackOff`), never a message of the app's.
+      const reasons = [...new Set(waiting)].filter((word) => /^[A-Za-z]{1,60}$/.test(word));
       problems.push(`${count}${reasons.length === 0 ? "" : ` (${reasons.join(", ")})`}.`);
     }
   }
@@ -68,4 +74,29 @@ export function kubernetesHealth(
     }
   }
   return { facts, problems, awaitingFirstDeploy: false };
+}
+
+/** How often {@link readKubernetesHealth} looks again, and how long it waits in between. */
+const HEALTH_TRIES = 5;
+const HEALTH_PAUSE_MS = 30_000;
+
+/**
+ * An app's health in the cluster for the scheduled check: it looks again while something is wrong
+ * or the cluster doesn't answer, for two minutes, so a rollout under way opens no issue.
+ */
+export async function readKubernetesHealth(
+  client: K8sClient,
+  app: { readonly namespace: string; readonly app: string; readonly environment: string },
+  wait: Pick<K8sWaitOptions, "sleep"> = {},
+): Promise<KubernetesHealth> {
+  const sleep = wait.sleep ?? ((ms: number) => new Promise((resolve) => setTimeout(resolve, ms)));
+  for (let left = HEALTH_TRIES - 1; ; left -= 1) {
+    try {
+      const health = kubernetesHealth(await observeNamespaceStatus(client, app.namespace, app));
+      if (health.problems.length === 0 || left === 0) return health;
+    } catch (error) {
+      if (left === 0) throw error;
+    }
+    await sleep(HEALTH_PAUSE_MS);
+  }
 }

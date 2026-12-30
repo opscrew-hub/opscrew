@@ -37,7 +37,7 @@ const CHECK_FILE_PATHS = [
  * files stay only while another app's or environment's plan still has the check there.
  */
 export async function deploySetupCheck(
-  deps: Pick<PhaseDeps, "paths" | "env" | "clock" | "runner" | "reporter">,
+  deps: Pick<PhaseDeps, "paths" | "env" | "clock" | "runner" | "reporter" | "version">,
   plan: DeployPlan,
   github: Pick<GitHubSetup, "api" | "owner" | "repo"> | undefined,
 ): Promise<{ files: RenderedFile[]; removed: string[] }> {

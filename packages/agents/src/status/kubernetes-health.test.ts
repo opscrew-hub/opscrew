@@ -1,7 +1,8 @@
 import type { NamespaceStatusSnapshot } from "@opscrew/connector-kubernetes";
 import { firstDeployImage } from "@opscrew/iac-templates";
 import { describe, expect, it } from "vitest";
-import { kubernetesHealth } from "./kubernetes-health";
+import { FakeK8sCluster } from "../testing";
+import { kubernetesHealth, readKubernetesHealth } from "./kubernetes-health";
 
 const IMAGE = `ghcr.io/acme/jobs@sha256:${"a".repeat(64)}`;
 
@@ -109,5 +110,76 @@ describe("the health of an app in a cluster", () => {
       snapshot({ ready: 0, image: firstDeployImage("ghcr.io/acme/jobs") }),
     );
     expect(health).toMatchObject({ awaitingFirstDeploy: true, problems: [] });
+  });
+});
+
+describe("what the scheduled check reads", () => {
+  const app = { namespace: "jobs-prod", app: "jobs", environment: "prod" };
+  const deployment = (readyReplicas: number) => ({
+    apiVersion: "apps/v1",
+    kind: "Deployment",
+    metadata: {
+      name: "jobs-web",
+      namespace: "jobs-prod",
+      generation: 1,
+      labels: { "opscrew.dev/app": "jobs", "opscrew.dev/env": "prod" },
+    },
+    spec: {
+      replicas: 1,
+      template: { spec: { containers: [{ name: "web", image: IMAGE }] } },
+    },
+    status: { observedGeneration: 1, updatedReplicas: 1, readyReplicas },
+  });
+
+  it("looks again while a rollout is under way", async () => {
+    const cluster = new FakeK8sCluster({ namespace: "jobs-prod", liveObjects: [deployment(0)] });
+    const waits: number[] = [];
+    const health = await readKubernetesHealth(cluster.createClient(), app, {
+      sleep: async (ms) => {
+        waits.push(ms);
+        if (waits.length === 2) cluster.put(deployment(1));
+      },
+    });
+    expect(health.problems).toEqual([]);
+    expect(waits).toEqual([30_000, 30_000]);
+  });
+
+  it("says what is wrong after two minutes, and passes on a cluster that never answers", async () => {
+    const cluster = new FakeK8sCluster({ namespace: "jobs-prod", liveObjects: [deployment(0)] });
+    let waited = 0;
+    const wait = {
+      sleep: async (ms: number) => {
+        waited += ms;
+      },
+    };
+    const { problems } = await readKubernetesHealth(cluster.createClient(), app, wait);
+    expect(problems).toEqual([expect.stringMatching(/^jobs-web: 0 of 1 pod ready/)]);
+    expect(waited).toBe(120_000);
+    const client = {
+      ...cluster.createClient(),
+      listResources: async () => {
+        throw new Error("no answer");
+      },
+    };
+    await expect(readKubernetesHealth(client, app, wait)).rejects.toThrow("no answer");
+  });
+
+  it("repeats only Kubernetes' own reason words", () => {
+    const { problems } = kubernetesHealth(
+      snapshot({
+        ready: 0,
+        pods: [
+          {
+            name: "jobs-web-5d9-x",
+            phase: "Pending",
+            ready: false,
+            restarts: 0,
+            waitingReasons: ["ImagePullBackOff", "a text of the app's"],
+            terminatedReasons: [],
+          },
+        ],
+      }),
+    );
+    expect(problems).toEqual(["jobs-web: 0 of 1 pod ready (ImagePullBackOff)."]);
   });
 });

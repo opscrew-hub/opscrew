@@ -173,8 +173,6 @@ export async function repositoryCheckSettings(
  */
 export function withDesignedCheck(plan: DeployPlan, environment: string): DeployPlan {
   if (plan.observability?.check !== undefined || plan.target.provider === "localhost") return plan;
-  // OpsCrew writes no workflow for an app in the user's cluster yet, so nothing would run it.
-  if (plan.target.provider === "kubernetes") return plan;
   // The check reads an app's health path, which a mail server has none of (feature 103).
   if (plan.mailServer !== undefined) return plan;
   return {

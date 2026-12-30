@@ -167,7 +167,7 @@ describe("a design for the user's Kubernetes cluster", () => {
     expect(plan.services).toEqual([]);
     expect(plan.deploy.strategy).toBe("rolling");
     expect(plan.dns).toMatchObject({ domain: "app.example.com", proxied: false });
-    expect(plan.observability?.check).toBeUndefined();
+    expect(plan.observability?.check).toEqual({ enabled: true });
     expect(plan.app.env.find(({ name }) => name === "DATABASE_URL")).toMatchObject({
       source: "user",
       secret: true,
@@ -178,6 +178,7 @@ describe("a design for the user's Kubernetes cluster", () => {
     expect(said).toContain("kubectl apply -f opscrew/k8s/bootstrap-rbac.yaml");
     expect(said).toContain("until you merge it no image exists");
     expect(said).toContain("Image signing: off (the default)");
+    expect(said).toContain("Scheduled check: every 60 minutes");
     // No server: no memory split or server price.
     expect(said).not.toMatch(/Memory on/);
     expect(deps.reporter.text()).toContain(

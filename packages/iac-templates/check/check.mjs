@@ -10,6 +10,8 @@
 // - with scheduled snapshots on, whether the last one of each app on each server with its data
 //   failed, or its copy off the server did, which the same command reads with the disk;
 // - with a PostgreSQL standby, whether it is connected to its primary and can still catch up;
+// - in a Kubernetes cluster, whether the app's pods are ready and its scheduled jobs' last runs
+//   succeeded, which OpsCrew's CLI reads in a job of its own (`--only pods:<app>/<env>`);
 // - with the credentials' ages on, each credential the committed rotation record
 //   (opscrew/credentials.yaml, names and dates only) dates more than the plan's age ago.
 //
@@ -332,6 +334,12 @@ export const CERTIFICATE_HINT =
 export const SNAPSHOT_HINT =
   "To see why, run `npx opscrew status` in this repository, with `--app <key>` and `--env <name>` for an app or environment other than the first app's prod. The snapshot's output stays on the server, in .snapshots/scheduled.log in the app's folder.";
 
+export const PODS_HINT =
+  "To see more, run `npx opscrew status` and `npx opscrew logs` in this repository, with `--app <key>` and `--env <name>` for an app or environment other than the first app's prod.";
+
+/** The most problems of an app's pods an issue lists. */
+const MAX_POD_PROBLEMS = 10;
+
 export const CRYPT_HINT =
   "To unlock the data now, run `npx opscrew unlock` in this repository (with `--app <key>` and `--env <name>` for an app or environment other than the first app's prod). Check the workflow's unlock job and `npx opscrew status` to see why the automatic unlock did not open it; this issue closes once the check sees the data unlocked.";
 
@@ -348,7 +356,7 @@ export async function run(env, io) {
   if (unlockFailed !== undefined) {
     return reportUnlockFailed(unlockFailed, env, io);
   }
-  const only = onlyServer(io.argv);
+  const only = onlyTarget(io.argv);
   maskSecrets(env, config, io.log);
 
   const servers = new Map(
@@ -358,12 +366,14 @@ export async function run(env, io) {
   const all = config.environments.flatMap((environment) => checksOf(environment, servers, records));
   const checks = all.filter((check) =>
     only === undefined
-      ? check.server === undefined || check.server.via === "github"
-      : check.server?.id === only,
+      ? check.kind !== "pods" && (check.server === undefined || check.server.via === "github")
+      : only.kind === "pods"
+        ? check.kind === "pods" && check.environment.key === only.id
+        : check.server?.id === only.id,
   );
   if (only !== undefined && checks.length === 0) {
     io.log(
-      "::error::--only takes disk:<server id>, with the id of a server opscrew/check/check.json lists. Run `npx opscrew provision` to render the workflow again.",
+      "::error::--only takes disk:<server id> or pods:<app>/<env>, with the id of a server or an environment opscrew/check/check.json lists. Run `npx opscrew provision` to render the workflow again.",
     );
     return 1;
   }
@@ -596,12 +606,15 @@ function unlockFailedTitle(key, server) {
  *   stays while the unlock job goes on failing
  */
 
-/** The server id of `--only disk:<server id>` (empty for another value), undefined without it. */
-function onlyServer(argv) {
+/**
+ * What `--only disk:<server id>` or `--only pods:<app>/<env>` names (an empty id for another
+ * value), undefined without it.
+ */
+function onlyTarget(argv) {
   const at = argv.indexOf("--only");
   if (at < 0) return undefined;
-  const value = argv[at + 1] ?? "";
-  return value.startsWith("disk:") ? value.slice("disk:".length) : "";
+  const [, kind, id] = /^(disk|pods):(.+)$/.exec(argv[at + 1] ?? "") ?? [];
+  return kind === undefined ? { kind: "disk", id: "" } : { kind, id };
 }
 
 /**
@@ -676,6 +689,9 @@ function checksOf(environment, servers, records) {
       host,
     },
   ]);
+  if (environment.pods === true) {
+    checks.push({ key: `${environment.key}/pods/cluster`, kind: "pods", environment });
+  }
   for (const server of serversOf(environment)) {
     checks.push({ key: `${environment.key}/disk/${server.id}`, kind: "disk", environment, server });
   }
@@ -779,6 +795,7 @@ function describe(key) {
   // A credential's name can hold a slash (`grant:laptop/cache`).
   const target = rest.join("/");
   if (kind === "credential") return `${appLabel(key)}, the age of the credential ${target}`;
+  if (kind === "pods") return `${appLabel(key)}, the app's pods in the cluster`;
   if (kind === "standby") return `${appLabel(key)}, the standby of PostgreSQL ${target}`;
   const what =
     {
@@ -808,7 +825,44 @@ function runCheck(check, config, read, io, lockedEnvs, lockedSnapshots, readAgai
   }
   if (check.kind === "standby") return checkStandby(check, thresholds, read, readAgain, io);
   if (check.kind === "credential") return checkCredential(check, io);
+  if (check.kind === "pods") return checkPods(check, io);
   return checkDisk(check, thresholds, read, io);
+}
+
+/**
+ * The app's pods and scheduled jobs in the user's cluster, from what `opscrew k8s check` wrote in
+ * the job's step before: its problems, in OpsCrew's own sentences of names, counts, times and
+ * Kubernetes' reason words. Without that file the cluster could not be read, which nobody would
+ * notice otherwise.
+ */
+async function checkPods(check, io) {
+  const label = appLabel(check.environment.key);
+  let problems;
+  try {
+    ({ problems } = JSON.parse((await io.pods?.()) ?? ""));
+  } catch {
+    // Reported below.
+  }
+  if (!Array.isArray(problems)) {
+    return {
+      title: `OpsCrew check: the pods of ${label} can't be read`,
+      what: "The check couldn't read the app's pods: the cluster didn't answer, or it refused the login the deploys use, which may have ended. Then the next deploy fails too. The run's log says which.",
+      hint: `Each deploy uses the same login: \`npx opscrew provision\` stores a new one. ${PODS_HINT}`,
+    };
+  }
+  if (problems.length === 0) {
+    io.log(`${label}: the app's pods and scheduled jobs are fine.`);
+    return null;
+  }
+  const listed = problems
+    .slice(0, MAX_POD_PROBLEMS)
+    .map((problem) => cut(String(problem).replace(/[^\x20-\x7e]|[@`<>]/g, " "), 300));
+  const more = problems.length - listed.length;
+  return {
+    title: `OpsCrew check: ${label} isn't healthy in the cluster`,
+    what: `${listed.join(" ")}${more > 0 ? ` And ${more} more.` : ""}`,
+    hint: PODS_HINT,
+  };
 }
 
 /**
@@ -2017,6 +2071,7 @@ if (
         if (error?.code === "ENOENT") return undefined;
         throw error;
       }),
+    pods: () => readFile(join(process.env.RUNNER_TEMP || tmpdir(), "opscrew-pods.json"), "utf8"),
     sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
     now: () => new Date(),
     log: (line) => console.log(line),

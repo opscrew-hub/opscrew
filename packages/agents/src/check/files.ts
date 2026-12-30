@@ -84,7 +84,7 @@ export async function checkedCredentialNames(
  * refused: without its `scaling.autoscale`, the check would stop watching an installed controller.
  */
 export async function checkFiles(
-  deps: Pick<PhaseDeps, "paths" | "env" | "clock">,
+  deps: Pick<PhaseDeps, "paths" | "env" | "clock" | "version">,
   plan: DeployPlan,
   repo: CheckRepo,
 ): Promise<RenderedFile[]> {
@@ -116,5 +116,6 @@ export async function checkFiles(
     repo: { owner: repo.owner, name: repo.name, public: await repo.isPublic() },
     serverIds,
     credentials,
+    opscrewVersion: deps.version,
   });
 }
