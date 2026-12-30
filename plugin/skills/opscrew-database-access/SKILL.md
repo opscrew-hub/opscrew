@@ -49,8 +49,10 @@ from `services` in `opscrew/plan.yaml`, and give the user commands with the real
    needs. Tell the user before they merge: that deploy restarts the database or cache, and the app
    can't reach it for a moment. They say it for these reasons:
    - `vpn add`, for the first device on a server OpsCrew created: the provider's firewall has to let the
-     tunnel in. On a server the user already had, OpsCrew doesn't change the provider's firewall: when
-     there is one in front, the user opens the network's UDP port there themselves (`port` under
+     tunnel in. That includes a server OpsCrew created at netcup, OVHcloud VPS or Proxmox, where
+     `opscrew/plan.yaml` says `provider: own` with `created` under `target`. On a server the user
+     already had (`provider: own` without `created`), OpsCrew doesn't change the provider's firewall:
+     when there is one in front, the user opens the network's UDP port there themselves (`port` under
      `network.members` in `opscrew/plan.yaml`);
    - `vpn grant`, while that port is still closed, for a service that didn't answer on the private
      network before (usual when it runs on the app's own server), and for every Valkey, Redis and

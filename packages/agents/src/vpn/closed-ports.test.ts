@@ -8,7 +8,7 @@ import { allocateNetwork, type NetworkLink } from "../network";
 import { splitPlan, withNetwork } from "../network/__fixtures__/plans";
 import { writePlanSidecar } from "../provision/plan-apply";
 import { createTestPhaseDeps, ownPlan, testKeyMaker } from "../testing";
-import { closedPortText, closedWireGuardPorts } from "./closed-ports";
+import { closedPortText, closedWireGuardPorts, monitoringClosedTo } from "./closed-ports";
 
 const HASH = "ab".repeat(32);
 const PORT = 51820;
@@ -130,6 +130,22 @@ describe("closedWireGuardPorts (#750)", () => {
     expect(await closedWireGuardPorts(deps, plan, { remote: unasked, created: true })).toEqual([]);
   });
 
+  it("names a server OpsCrew created and set up as the user's own, by its creator's firewall", async () => {
+    const base = ownPlan({ access: "public", deployed: true });
+    const facts = { app: { udpPortsInUse: [], wireguardInterfaces: [] } };
+    for (const provider of ["netcup", "ovhcloudvps"]) {
+      const own = {
+        ...base,
+        target: { ...base.target, created: { provider, serverType: "any" } },
+      } as unknown as DeployPlan;
+      const plan = withNetwork(own, allocateNetwork(own, facts, testKeyMaker()).network);
+      const closed = await checkout(plan, []);
+      expect(await closedWireGuardPorts(closed, plan, { remote: unasked })).toEqual([APP]);
+      const open = await checkout(plan, ["server"]);
+      expect(await closedWireGuardPorts(open, plan, { remote: unasked })).toEqual([]);
+    }
+  });
+
   it("reads the firewall's own record where the firewall runs on the server", async () => {
     const base = networkedPlan({ lastPlanHash: HASH });
     // Kamatera has no cloud firewall, and opening the port there is no infrastructure change: the
@@ -171,6 +187,17 @@ describe("closedWireGuardPorts (#750)", () => {
     // A server that can't be read proves nothing.
     expect(await read(server({ exitCode: 255 }))).toEqual([]);
     expect(await read(unasked)).toEqual([]);
+  });
+
+  it("a monitoring server OpsCrew created lets in only its owner's network", () => {
+    const owner = networkedPlan();
+    const at = (port: number) =>
+      ({ network: { members: [{ name: "app", port }] } }) as unknown as DeployPlan;
+    expect(monitoringClosedTo(at(PORT + 1), owner, "app")).toBe(true);
+    expect(monitoringClosedTo(at(PORT), owner, "app")).toBe(false);
+    // The user's own server has no firewall of OpsCrew's in front of it.
+    const own = ownPlan({ access: "public", deployed: true });
+    expect(monitoringClosedTo(at(PORT + 1), own, "app")).toBe(false);
   });
 
   it("names each server with its port and the exact command", () => {

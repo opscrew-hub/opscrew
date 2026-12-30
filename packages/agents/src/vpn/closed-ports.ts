@@ -12,12 +12,13 @@ import {
 import type { RemoteExec } from "@opscrew/contracts";
 import { listText, readTextIfExists } from "@opscrew/core";
 import { IMAGES, rootMainFile, serverResourceAddress } from "@opscrew/iac-templates";
-import { type DeployPlan, isMeshOnlyNetwork } from "@opscrew/plan-schema";
+import { APP_SERVER, type DeployPlan, isMeshOnlyNetwork } from "@opscrew/plan-schema";
 import { cloudProvider } from "@opscrew/providers";
 import { plannedWireGuardPort } from "@opscrew/secops";
 import type { PhaseDeps } from "../context";
 import type { NetworkLink } from "../network";
 import { hasPublicAddress } from "../network/endpoints";
+import { createdTarget } from "../provision/created";
 import { findSavedPlan } from "../provision/plan-apply";
 import { targetOf } from "../shared/servers";
 
@@ -35,6 +36,22 @@ function moduleBlock(main: string, name: string): string | undefined {
   if (start === -1) return undefined;
   const length = lines.slice(start).indexOf("}");
   return length === -1 ? undefined : lines.slice(start, start + length).join("\n");
+}
+
+/**
+ * The provider whose firewall OpsCrew made for the server `name`, and the server's module in the
+ * root module; undefined for a server the user already had. The app's server that OpsCrew created
+ * and then set up as the user's own (`target.created`) has its creator's firewall.
+ */
+export function createdFirewall(
+  plan: DeployPlan,
+  name: string,
+): { provider: string; module: string } | undefined {
+  const created = name === APP_SERVER ? createdTarget(plan) : undefined;
+  if (created !== undefined) return { provider: created.provider, module: "server" };
+  const provider = targetOf(plan, name)?.provider;
+  const module = /^module\.([^.]+)\./.exec(serverResourceAddress(plan, name) ?? "")?.[1];
+  return provider === undefined || module === undefined ? undefined : { provider, module };
 }
 
 /** The port `module` opens in `main.tf`, `""` for none; undefined when the file doesn't say. */
@@ -91,9 +108,9 @@ export async function closedWireGuardPorts(
   const main = await readTextIfExists(join(deps.paths.root, rootMainFile(plan)));
   const closed: ClosedPort[] = [];
   for (const { name, port } of network.members) {
-    const provider = targetOf(plan, name)?.provider;
-    const module = /^module\.([^.]+)\./.exec(serverResourceAddress(plan, name) ?? "")?.[1];
-    if (provider === undefined || module === undefined || !hasPublicAddress(plan, name)) continue;
+    const firewall = createdFirewall(plan, name);
+    if (firewall === undefined || !hasPublicAddress(plan, name)) continue;
+    const { provider, module } = firewall;
     if (from.created !== true) {
       const met = from.links?.some(
         (link) =>
@@ -114,6 +131,23 @@ export async function closedWireGuardPorts(
     closed.push({ server: name, port });
   }
   return closed;
+}
+
+/**
+ * Whether the firewall OpsCrew made for the monitoring server `server` of `ownerPlan` keeps out
+ * the devices of the network of `plan`, another environment that sends to it: the owner's
+ * infrastructure opens only the port of its own network there, and each network has its own.
+ * Servers still talk, since the monitoring server opens those tunnels itself; a device can't.
+ */
+export function monitoringClosedTo(
+  plan: Pick<DeployPlan, "network">,
+  ownerPlan: DeployPlan,
+  server: string,
+): boolean {
+  if (createdFirewall(ownerPlan, server) === undefined) return false;
+  const portIn = (of: Pick<DeployPlan, "network">) =>
+    of.network?.members.find((m) => m.name === server)?.port;
+  return portIn(plan) !== portIn(ownerPlan);
 }
 
 /** What to do about `closed`, in one sentence; `flag` is the command's ` --env <name>`. */
