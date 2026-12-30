@@ -436,6 +436,44 @@ describe("opscrew_status: the app's components (FR-1331)", () => {
     });
   });
 
+  it("says how this computer gets a read-only database login while no device has one (#736)", async () => {
+    const dir = await mkdtemp(path.join(tmpdir(), "opscrew-mcp-status-"));
+    cleanups.push(() => rm(dir, { recursive: true, force: true }));
+    const status = async (deployed: boolean) => {
+      await writeArtifact(
+        "plan",
+        path.join(dir, "opscrew", "plan.yaml"),
+        testPlan({ deployed, userSecret: false }),
+      );
+      const server = createOpscrewMcpServer({
+        version: "0.0.0-test",
+        env: { OPSCREW_HOME: path.join(dir, "home") },
+        fetch: forbiddenFetch,
+        runner: new ScriptedRunner(),
+        cwd: dir,
+      });
+      const client = new Client({ name: "opscrew-test", version: "0.0.0" });
+      const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+      await Promise.all([client.connect(clientTransport), server.connect(serverTransport)]);
+      cleanups.push(async () => {
+        await client.close();
+        await server.close();
+      });
+      const result = (await client.callTool({
+        name: "opscrew_status",
+        arguments: {},
+      })) as CallToolResult;
+      expect(result.isError).toBeFalsy();
+      return (result.content as Array<{ type: string; text: string }>)[0]?.text ?? "";
+    };
+    // Nothing runs before the first provision.
+    expect(await status(false)).not.toContain("vpn grant");
+    const text = await status(true);
+    expect(text).toContain("Reading the data in db (PostgreSQL): no device has a login yet.");
+    expect(text).toContain("`npx opscrew vpn add laptop --this-computer`");
+    expect(text).toContain("`npx opscrew vpn grant laptop db --login-file`");
+  });
+
   it("names the last snapshot, as text and data (024 US8)", async () => {
     const id = "20261107T030000Z";
     const about = {
@@ -930,6 +968,8 @@ describe("opscrew_status: the private network (FR-1821)", () => {
     });
     const text = (result.content as Array<{ type: string; text: string }>)[0]?.text ?? "";
     expect(text).toContain(`Private network (${network.range}):`);
+    // A device has a login already: nothing to suggest.
+    expect(text).not.toContain("no device has a login yet");
     const everything = JSON.stringify(result);
     for (const key of [laptop.privateKey, ...keys.made.map((pair) => pair.privateKey)]) {
       expect(everything).not.toContain(key);

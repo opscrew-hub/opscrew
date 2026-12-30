@@ -136,6 +136,7 @@ describe("the runbook of a Docker app with services on extra servers (#431)", ()
       "You can also dump the database by hand on the server `data`, in `/srv/apps/shop`:",
     );
     expect(section).not.toContain("\nHetzner takes a backup of the whole server");
+    expect(section).toContain("https://docs.opscrew.dev/database-access/");
     expect(part(runbook(appBackupsOff(splitPlan())), "## Database backups")).toContain(
       "Automated backups of the app's server are off.",
     );

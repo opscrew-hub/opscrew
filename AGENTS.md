@@ -43,6 +43,8 @@ before changing anything; it overrides this file.
     with signed links, scheduled snapshots and restore drills (feature 076).
   - `src/app-control`: start, stop and restart an app's containers without changing infrastructure
     or losing data (feature 079).
+  - `src/mail`: one test email through an app's own mail settings (`mail test`), and a mail server's
+    DKIM and DMARC records on Cloudflare (`mail dns`).
   - `src/crypt`: encryption at rest for an app's data on a server target (LUKS2 backing, unlock,
     rotation, drift, status, guards; ADR 0044, feature 081).
 - `packages/iac-engine` — `tofu`/`terraform` abstraction (plan JSON, plan-hash-bound apply).

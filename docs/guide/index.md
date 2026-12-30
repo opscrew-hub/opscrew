@@ -81,6 +81,8 @@ catalogue. Its schema is
 ## How your app is built and shipped
 
 - [Publishing your project to a Git host](publish.md)
+- Repositories on [GitLab](gitlab.md), [Forgejo](forgejo.md), [Gitea](gitea.md), [Azure DevOps](azure-devops.md) and [Bitbucket](bitbucket.md)
+- [Running OpsCrew in GitHub Actions](actions-runs.md)
 - [Declaring your app: `opscrew/declared.yaml`](declared-app.md)
 - [Apps without a web process](apps-without-web.md)
 - [Public ports outside the web edge](public-ports.md)
@@ -103,9 +105,10 @@ catalogue. Its schema is
 - [What runs next to your app: components](components.md)
 - [Companion services (multi-container apps)](companions.md)
 - [A mail server on a server of its own: mailcow](mail-server.md)
+- [Your app's email: a test, and DKIM and DMARC](app-mail.md)
 - [Workers and cron jobs](workers-and-cron.md)
 - [Databases](databases.md)
-- [Object storage](object-storage.md)
+- [Object storage](object-storage.md), and [private download links](signed-links.md)
 - [Message brokers and queues](brokers.md)
 - [Search and analytics engines](search-and-analytics.md)
 
