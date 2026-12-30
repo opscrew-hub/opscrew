@@ -21,7 +21,14 @@
  *   with no external network, verify database counts / archive integrity, and remove the throwaway
  *   copy on exit.
  */
-import { listText, OpsCrewError, SWARM_HOLD_STALE_SECONDS, sha256Hex } from "@opscrew/core";
+import {
+  listText,
+  OpsCrewError,
+  SWARM_COMMAND_LOCK,
+  SWARM_COMMAND_WAIT_SECONDS,
+  SWARM_HOLD_STALE_SECONDS,
+  sha256Hex,
+} from "@opscrew/core";
 import {
   type DeployPlan,
   snapshotScheduleOf,
@@ -48,6 +55,7 @@ import {
   databaseRestore,
   onlineCopy,
   REDIS_CLIENTS,
+  SNAPSHOT_GENERATIONS,
   type SnapshotPart,
   scheduleHours,
   snapshotParts,
@@ -706,8 +714,9 @@ export function swarmStopWaitSeconds(plan: DeployPlan): number {
 /**
  * The scheduled script's lines, under the lock, that take the app: from an earlier scheduled snapshot
  * that was cut off (this one has the lock that one would keep), or one by hand, or a restore, that was
- * cut off; never from a rotation or a run that goes on, nor while a release command writes. The
- * unfinished snapshot of a run that was cut off goes.
+ * cut off; never from a rotation or a run that goes on, nor while a release command writes or a
+ * command of a run by hand still runs, whose connection was lost. The unfinished snapshot of a run
+ * that was cut off goes.
  */
 function takeHoldLines(stack: string): string[] {
   return [
@@ -736,6 +745,9 @@ function takeHoldLines(stack: string): string[] {
     "    exit 7",
     "  fi",
     "fi",
+    `exec 7>"$(dirname "$LOCK_FILE")/${SWARM_COMMAND_LOCK}"`,
+    `flock -w ${SWARM_COMMAND_WAIT_SECONDS} 7 || { echo "A command of a snapshot or a restore by hand still runs; skipping scheduled snapshot" >&2; exit 7; }`,
+    "exec 7>&-",
     'printf "%s\\n" "$HOLDER" > "$HOLD_FILE.tmp.$$" && mv -f "$HOLD_FILE.tmp.$$" "$HOLD_FILE"',
     'rm -rf "$(dirname "$HOLD_FILE")"/[0-9]*T*Z.partial',
   ];
@@ -878,6 +890,12 @@ export function renderOwnSwarmSnapshotUnits(
       ? ['  _image=""']
       : [
           `  _image=",\\"image\\":\\"$(docker service inspect --format '{{.Spec.TaskTemplate.ContainerSpec.Image}}' "${stack}_${part.name}")\\""`,
+          // Only a service's own files hold its logins, of the rotation this file names (T2514).
+          ...(part.online
+            ? []
+            : [
+                `  _image="$_image$(awk -v s="${part.name}" '$1 == s && $2 ~ /^[1-9][0-9]*$/ { g = $2 } END { if (g != "") print ",\\"generation\\":" g }' "${appRoot}/${SNAPSHOT_GENERATIONS}" 2>/dev/null || true)"`,
+              ]),
         ];
 
   // Fail closed when any expected online container is absent (B2).
@@ -1164,7 +1182,7 @@ export function renderOwnSwarmSnapshotUnits(
       "trap cleanup EXIT INT TERM",
       `latest=""`,
       `for _d in ${appRoot}/.snapshots/[0-9]*; do`,
-      '  if [ -f "$_d/about.json" ]; then latest="$_d"; fi',
+      '  if grep -qsF \'"kind":"scheduled"\' "$_d/about.json"; then latest="$_d"; fi',
       "done",
       '[ -n "$latest" ] || exit 0',
       '_start="$(date -u +%Y-%m-%dT%H:%M:%SZ)"',
