@@ -79,6 +79,12 @@ export type DmarcPolicy = (typeof DMARC_POLICIES)[number];
 export type MailDnsSetting = { dkim: MailDkim } | { dmarc: DmarcPolicy };
 
 /**
+ * The comment of the records `opscrew mail dns` sets. No provision makes them again, so they don't
+ * carry `OPSCREW_MANAGED_COMMENT`: a move of the zone to another account copies them.
+ */
+export const MAIL_SETTING_COMMENT = "Set with opscrew mail dns";
+
+/**
  * A new SPF record: `-all` for a domain only its mail server sends for. While something else may
  * send for it (as with {@link NewDmarc} `none`), `~all`, with which its mail is still accepted.
  */
@@ -236,17 +242,20 @@ interface SpfContext {
 /**
  * The change `record` calls for with `found` at its name, or what to say when there is none. At
  * the zone's `apex` Cloudflare flattens an alias (CNAME) and takes MX and TXT records beside it.
- * A DMARC record that is there changes only to the policy `dmarc`, which the user chose.
+ * With `setting`, the record is the one the user asked for: a DMARC record that is there changes
+ * only to its policy, and the records `opscrew mail dns` set before are OpsCrew's own.
  */
 function changeFor(
   record: MailDnsRecord,
   found: readonly CloudflareDnsRecord[],
   apex: boolean,
   spfContext: SpfContext,
-  dmarc?: DmarcPolicy,
+  setting?: MailDnsSetting,
 ): { change?: MailDnsChange; managed: boolean; note?: string } {
   const { role, ...wanted } = record;
   const { type, name, content } = wanted;
+  const ours = (r: CloudflareDnsRecord) =>
+    isManaged(r) || (setting !== undefined && r.comment === MAIL_SETTING_COMMENT);
   const cname = found.filter((r) => r.type === "CNAME");
   const relevant =
     role === "MX"
@@ -263,11 +272,15 @@ function changeFor(
   if (type !== "CNAME" && cname.length > 0 && !apex) {
     return {
       managed: false,
-      note: `${name} is an alias (CNAME) of ${cname[0]?.content}, so it can't have the ${role} record the mail server needs. To keep what runs there, put A and AAAA records with its addresses in the alias's place, or set the ${role} record where the alias leads.`,
+      note: `${name} is an alias (CNAME) of ${cname[0]?.content}, so it can't have the ${role} record the mail server needs. ${
+        role === "DKIM" || role === "DMARC"
+          ? `Set the ${role} record where the alias leads, or delete the alias.`
+          : `To keep what runs there, put A and AAAA records with its addresses in the alias's place, or set the ${role} record where the alias leads.`
+      }`,
     };
   }
   if (relevant.length === 0) return { change: { role, name, current: [], wanted }, managed: true };
-  if (role === "DMARC" && dmarc !== undefined) {
+  if (role === "DMARC" && setting !== undefined && "dmarc" in setting) {
     const [only] = relevant;
     if (relevant.length > 1 || only === undefined) {
       return {
@@ -276,8 +289,8 @@ function changeFor(
       };
     }
     const text = comparable("TXT", only.content);
-    const merged = dmarcWithPolicy(text, dmarc);
-    const managed = isManaged(only);
+    const merged = dmarcWithPolicy(text, setting.dmarc);
+    const managed = ours(only);
     if (merged === text) return { managed };
     return {
       change: {
@@ -299,7 +312,7 @@ function changeFor(
         : { note: `The DMARC record at ${name} stays as it is: ${text}` }),
     };
   }
-  const managed = relevant.every(isManaged);
+  const managed = relevant.every(ours);
   if (role === "SPF") {
     const [spf] = relevant;
     if (relevant.length > 1 || spf === undefined) {
@@ -348,7 +361,7 @@ function changeFor(
       wanted,
       ...(others.length < relevant.length ? { kept: true as const } : {}),
     },
-    managed: others.every(isManaged),
+    managed: others.every(ours),
   };
 }
 
@@ -374,8 +387,8 @@ export interface MailDnsRequest {
   records: readonly MailDnsRecord[];
   /** The records OpsCrew replaced or edited for the mail server before. */
   replaced: readonly ReplacedRecord[];
-  /** The DMARC policy the user chose, which also changes a record that is there. */
-  dmarc?: DmarcPolicy;
+  /** The one record the user asked for (`opscrew mail dns`), which `records` then is. */
+  setting?: MailDnsSetting;
 }
 
 /** The parts of SPF records that OpsCrew added for the mail server, by what it kept of them. */
@@ -412,7 +425,7 @@ export async function planMailDns(
     before ||= mailBefore(wanted, found);
     const policy: NewDmarc = before ? "none" : "quarantine";
     const record =
-      wanted.role === "DMARC" && input.dmarc === undefined
+      wanted.role === "DMARC" && input.setting === undefined
         ? { ...wanted, content: `v=DMARC1; p=${policy}` }
         : wanted.role === "SPF"
           ? { ...wanted, content: NEW_SPF[policy] }
@@ -422,7 +435,7 @@ export async function planMailDns(
       found,
       sameHost(record.name, input.zoneName),
       { server, own: ownSpfParts(replaced, record.name) },
-      input.dmarc,
+      input.setting,
     );
     if (note !== undefined) notes.push(note);
     if (record.role === "MX") {
@@ -444,7 +457,7 @@ export async function planMailDns(
       }
     }
     if (change === undefined) continue;
-    if (record.role === "DMARC" && input.dmarc === undefined) dmarc = policy;
+    if (record.role === "DMARC" && input.setting === undefined) dmarc = policy;
     if (record.role === "SPF" && change.current.length === 0) softSpf = before;
     if (managed) fresh.push(change);
     else existing.push(planOf(app, zoneId, [change]));
@@ -608,12 +621,25 @@ function settingText(setting: MailDnsSetting): string {
   return `${what} \`opscrew destroy\` leaves this record.`;
 }
 
-async function writeChange(client: MailDnsClient, zoneId: string, change: MailDnsChange) {
+/**
+ * Writes `change`; a new record gets `comment`, and so does one of OpsCrew's own changed in place
+ * (`own`) when the comment is `opscrew mail dns`'s. A record of the user's keeps its comment.
+ */
+async function writeChange(
+  client: MailDnsClient,
+  zoneId: string,
+  change: MailDnsChange,
+  own: boolean,
+  comment: string,
+) {
   const { wanted } = change;
   const content = wanted.type === "TXT" ? quoteTxt(wanted.content) : wanted.content;
   const [first] = change.current;
   if (change.edits === true && first !== undefined) {
-    await client.updateRecord(zoneId, first.id, { content });
+    await client.updateRecord(zoneId, first.id, {
+      content,
+      ...(own && comment === MAIL_SETTING_COMMENT ? { comment } : {}),
+    });
     return;
   }
   const create = () =>
@@ -625,7 +651,7 @@ async function writeChange(client: MailDnsClient, zoneId: string, change: MailDn
         ...(wanted.priority === undefined ? {} : { priority: wanted.priority }),
         ttl: 1,
         proxied: false,
-        comment: OPSCREW_MANAGED_COMMENT,
+        comment,
       },
     ]);
   // MX and TXT may stand beside the old ones, so mail never meets a gap; an alias stands alone.
@@ -684,8 +710,9 @@ export async function syncMailDns(
         ? mailDnsRecords(mail, input.dkim)
         : [mailSettingRecord(setting, mail.domain)],
     replaced: await readReplacedRecords(deps.paths),
-    ...(setting !== undefined && "dmarc" in setting ? { dmarc: setting.dmarc } : {}),
+    ...(setting === undefined ? {} : { setting }),
   };
+  const comment = setting === undefined ? OPSCREW_MANAGED_COMMENT : MAIL_SETTING_COMMENT;
   const plans = await planMailDns(client, request);
   // Of one record, a note says why it can't be set.
   if (setting !== undefined && plans.notes.length > 0) {
@@ -796,7 +823,7 @@ export async function syncMailDns(
     try {
       for (const item of plan.changes) {
         if (!own || (item.edits === true && item.role === "SPF")) await keepReplaced(deps, item);
-        await writeChange(client, zoneId, item);
+        await writeChange(client, zoneId, item, own, comment);
         written.push(mailRecordPhrase(item));
       }
     } catch (error) {
