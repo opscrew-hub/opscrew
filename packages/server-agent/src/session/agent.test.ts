@@ -134,6 +134,7 @@ async function harness(
       h.sockets.push(socketPath);
       return engine;
     },
+    hostMemory: () => ({ total: 4096 * 1024 * 1024, available: 1024 * 1024 * 1024 }),
     open: async (_url, headers): Promise<Upgrade> => {
       h.opened += 1;
       const answer = answers.shift();

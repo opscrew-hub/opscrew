@@ -27,6 +27,13 @@ export interface AgentFiles {
   readFile(path: string): Promise<string>;
 }
 
+/** The memory of the server the agent runs on, in bytes. */
+export interface HostMemory {
+  total: number;
+  /** What programs can still take, the page cache the kernel would give up included. */
+  available: number;
+}
+
 /** Stops a timer {@link Clock} started. */
 export type StopTimer = () => void;
 
