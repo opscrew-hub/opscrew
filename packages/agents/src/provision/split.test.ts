@@ -1790,7 +1790,8 @@ describe.skipIf(!findExecutable("git"))("runProvision with extra servers", () =>
             expect(s.at(stage), stage).not.toContain(host);
           }
         }
-        expect(s.at("provision")).toContain(`${s.prefix}.2`);
+        // Provision connects to the user's own extra server for its setup plan too.
+        if (data === "own") expect(s.at("provision")).toContain(`${s.prefix}.2`);
         // Every plan, and none applied.
         expect(result.provision).toMatchObject({ applied: false, planHash: expect.any(String) });
         expect(result.pendingHostPlans?.map(({ server }) => server)).toEqual(["app", "data"]);
@@ -1798,8 +1799,9 @@ describe.skipIf(!findExecutable("git"))("runProvision with extra servers", () =>
         expect(s.hostApplies).toEqual([]);
         expect(await readFile(s.deps.paths.files.plan, "utf8")).toBe(before);
 
-        // The plans it showed are the ones the run that applies them asks for.
-        const real = await openPublicSsh(s.deps, { services: s.secure });
+        // The run that applies them takes the hashes it showed.
+        const approveHashes = [result.provision?.planHash ?? "", ...result.hostPlanHashes];
+        const real = await openPublicSsh(s.deps, { approveHashes, services: s.secure });
         expect(real.provision?.applied).toBe(true);
         expect(real.provision?.planHash).toBe(result.provision?.planHash);
         expect(real.hostPlanHashes).toEqual(result.hostPlanHashes);

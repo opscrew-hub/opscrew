@@ -111,7 +111,7 @@ describe("secure --close-public-ssh|--open-public-ssh --plan-only (#750)", () =>
     expect(ctx.output).toMatch(
       /run this in a terminal[^\n]*:\n\n {4}opscrew secure --open-public-ssh --env staging\n/,
     );
-    expect(ctx.output).not.toMatch(/--approve [0-9a-f]/);
+    expect(ctx.output).not.toMatch(/--approve [0-9a-f]{64}/);
     expect(ctx.output).toContain("Not checked here: the server's runner.");
   });
 

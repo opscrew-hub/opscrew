@@ -27,7 +27,7 @@ change runs as two short dispatches:
    - A `retarget --plan-only` run that starts a move records the move there. `opscrew retarget --abort`
      takes it back.
    - `secure --close-public-ssh|--open-public-ssh --plan-only` puts the file back as it was, also when
-     it stops with an error. In a script, add `--yes` so it may write the generated files.
+     it stops with an error or with Ctrl-C. In a script, add `--yes` so it may write the generated files.
 2. **Apply run (`opscrew --report opscrew-report.json <command> --approve <hash>` [and `--confirm <name>`]):**
    applies only what was approved, and refuses with `PLAN_HASH_MISMATCH` otherwise.
    - **Infrastructure (OpenTofu or Terraform):** it applies the plan file that the plan run saved in
