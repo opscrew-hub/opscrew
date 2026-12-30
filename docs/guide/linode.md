@@ -99,7 +99,9 @@ an app that runs somewhere else: see
   3. In that account's settings, leave automatic backups for new Linodes off. They cost extra, and
      Akamai then adds them to every Linode whatever OpsCrew asks for. The pool's token can't read
      that setting, so OpsCrew sees it only in a new Linode: it deletes that one, which is billed for
-     one hour, and says so.
+     one hour, and says so. If your app's server restarts while the Linode is being created, OpsCrew
+     no longer knows that it is new: it keeps it and gives it a copy, and Akamai bills its backups
+     until OpsCrew deletes it.
   4. Set `OPSCREW_CONTROLLER_LINODE_TOKEN` to it.
 
   The token stays on your app's server, so your main `LINODE_TOKEN` can't be used, nor a restricted
