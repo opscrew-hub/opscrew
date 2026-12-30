@@ -1,7 +1,8 @@
 /**
  * What a teardown on the user's own Docker Swarm removes at Cloudflare: the app's Cloudflare Access
  * (FR-11313) or its previews' wildcard record (FR-11314). Everything of the environment's
- * infrastructure state goes, planned and approved before anything changes.
+ * infrastructure state goes, planned and approved before anything changes; a state that holds
+ * anything outside Cloudflare stops the run.
  */
 import { join } from "node:path";
 import type { ApprovalRequest, ResourceChange } from "@opscrew/contracts";
@@ -10,7 +11,7 @@ import type { DeployPlan } from "@opscrew/plan-schema";
 import type { PhaseDeps } from "../context";
 import { applySwarmRoot } from "../own/swarm-cloudflare";
 import { chooseEngine, stateContents } from "../shared";
-import { COMMAND, requireInfraCode, setupEngine } from "./common";
+import { COMMAND, cloudflareOnly, requireInfraCode, setupEngine } from "./common";
 import { discardPlan } from "./deletion";
 import type { DestroyOptions } from "./types";
 
@@ -50,6 +51,12 @@ export async function planCloudflarePartRemoval(
   const summary = await engine.plan(dir, planFile, { destroy: true, env });
   const { planHash, changes } = summary;
   const discard = () => discardPlan(summary);
+  try {
+    cloudflareOnly(changes, "Nothing was changed.");
+  } catch (error) {
+    await discard();
+    throw error;
+  }
   if (changes.length === 0) {
     await discard();
     return undefined;

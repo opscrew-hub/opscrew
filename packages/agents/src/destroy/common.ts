@@ -493,7 +493,7 @@ export interface CloudflareRemoval {
  * The Cloudflare resources are the only ones in such a root module, besides the modules of the
  * app's extra cloud servers (`servers`, `module.server_<name>.`): anything else stops.
  */
-function cloudflareOnly(
+export function cloudflareOnly(
   changes: readonly ResourceChange[],
   note: string,
   servers: readonly string[] = [],

@@ -1583,6 +1583,7 @@ describe("own Swarm lifecycle: interview, design, provision, verify, drift, dest
     // The engine keeps the state where init is told, else beside the code, and only reports a failure.
     let statePath = "";
     let fails = false;
+    let holdsServer = false;
     const fakeEngine = {
       info: { name: "tofu" as const, version: "1.8.0", binary: "tofu" },
       async init(d: string, options?: { backendConfig?: Record<string, string> }) {
@@ -1608,6 +1609,17 @@ describe("own Swarm lifecycle: interview, design, provision, verify, drift, dest
               provider: "cloudflare",
               action: opts?.destroy ? ("delete" as const) : ("create" as const),
             },
+            ...(holdsServer
+              ? [
+                  {
+                    address: "module.server.hcloud_server.this",
+                    type: "hcloud_server",
+                    name: "this",
+                    provider: "hcloud",
+                    action: "delete" as const,
+                  },
+                ]
+              : []),
           ],
           counts: {
             create: opts?.destroy ? 0 : 1,
@@ -1725,6 +1737,14 @@ describe("own Swarm lifecycle: interview, design, provision, verify, drift, dest
         services: { own: { remote: () => destroyRemote }, engine: async () => fakeEngine },
       }),
     );
+    // A state with anything outside Cloudflare in it stops the run before it asks.
+    holdsServer = true;
+    await expect(
+      destroyOwnSwarm(deps, plan, {
+        services: { own: { remote: () => destroyRemote }, engine: async () => fakeEngine },
+      }),
+    ).rejects.toThrow(/other than the app's Cloudflare .*Nothing was changed\./);
+    holdsServer = false;
     // It is asked for before the stack goes: a refusal changes nothing.
     const { request } = deps.approvals;
     deps.approvals.request = async (one) => ({
