@@ -1,3 +1,4 @@
+import { generateKeyPairSync } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import path from "node:path";
 import { firstAppLook, testPlan } from "@opscrew/agents/testing";
@@ -13,7 +14,9 @@ import { projectContext, type TempProject } from "../ui/__fixtures__/harness";
 
 const TO = "ana@example.com";
 const VARS = "host=SMTP_HOST,port=SMTP_PORT,from=MAIL_FROM,username=SMTP_USER,password=SMTP_PASS";
-const DKIM_VALUE = "v=DKIM1; k=rsa; p=MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA";
+const DKIM_VALUE = `v=DKIM1; k=rsa; p=${generateKeyPairSync("rsa", { modulusLength: 2048 })
+  .publicKey.export({ type: "spki", format: "der" })
+  .toString("base64")}`;
 const DKIM_NAME = "mail._domainkey.example.com";
 
 let project: TempProject | undefined;
@@ -29,6 +32,7 @@ function mailServerPlan(): DeployPlan {
     DeployPlanSchema.parse({
       ...base,
       app: { ...base.app, publicPorts: [{ port: 25, protocol: "tcp", purpose: "SMTP" }] },
+      deploy: { ...base.deploy, strategy: "recreate" },
       dns: {
         provider: "cloudflare",
         domain: "mail.example.com",
@@ -90,7 +94,7 @@ describe("opscrew mail test", () => {
     const sent = await run(services, ...args, "--approve", hash);
     expect(sent.code).toBe(0);
     expect(inputs).toHaveLength(1);
-    expect(sent.report.status).toBe("succeeded");
+    expect(sent.report.status).toBe("ok");
     expect(JSON.parse(sent.report.summary ?? "")).toEqual({ stage: "send", ok: true, code: 250 });
     for (const { printed, text } of [plan, sent]) {
       expect(printed).not.toContain(TO);
@@ -140,7 +144,7 @@ function zone(records: { type: string; name: string; content: string }[] = []) {
     ...r,
   }));
   const sharedCloudflare = {
-    findZone: async () => ({ id: "z1", name: "example.com" }),
+    findZone: async () => ({ id: "z1", name: "example.com", status: "active" }),
     listDnsRecords: async (_zone: string, filter: { name?: string } = {}) =>
       all.filter((r) => filter.name === undefined || r.name === filter.name),
     createZoneRecords: async (_zone: string, posts: Record<string, unknown>[]) => {
@@ -189,7 +193,7 @@ describe("opscrew mail dns", () => {
     const confirmed = ["--confirm", "DKIM", "--confirm", DKIM_NAME];
     expect((await run(services, ...args, ...approve, ...confirmed)).code).toBe(0);
     expect(all).toHaveLength(1);
-    expect(all[0]?.content).toContain("MIIB");
+    expect(all[0]?.content).toContain(DKIM_VALUE.slice(0, 60));
   });
 
   it("takes one record at a time and only a real policy, and refuses another plan's hash", async () => {

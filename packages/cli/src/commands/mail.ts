@@ -1,4 +1,6 @@
 import {
+  DMARC_POLICIES,
+  type DmarcPolicy,
   mailTestText,
   parseDkim,
   parseMailVariables,
@@ -11,12 +13,7 @@ import { FlagConfirmation } from "../approval";
 import type { CliContext } from "../context";
 import { createPhaseDeps, servicesOf } from "../deps";
 import { CliExit, REFUSED_EXIT_CODE } from "../exit";
-import {
-  collect,
-  refusePlanOnlyWithApprove,
-  runApprovalPlanOnly,
-  runPhaseCommand,
-} from "../ui/deploy";
+import { collect, runApprovalPlanOnly, runPhaseCommand } from "../ui/deploy";
 import { type AppEnvFlags, addEnvOption, chooseEnvironment } from "../ui/environment";
 import { checkApproveFlags } from "./provision";
 
@@ -33,11 +30,9 @@ interface MailTestFlags extends ApprovalFlags {
 
 interface MailDnsFlags extends ApprovalFlags {
   dkim?: string;
-  dmarc?: "none" | "quarantine" | "reject";
+  dmarc?: DmarcPolicy;
   confirm?: string[];
 }
-
-const POLICIES = ["none", "quarantine", "reject"] as const;
 
 function addPlanOptions(command: Command, what: string): Command {
   return command
@@ -80,7 +75,6 @@ function registerTest(mail: Command, ctx: CliContext): void {
   addEnvOption(addPlanOptions(command, "the test")).action(async (flags: MailTestFlags) => {
     await runPhaseCommand(ctx, async () => {
       const hashes = checkApproveFlags("mail test", flags);
-      refusePlanOnlyWithApprove(flags.planOnly, hashes, "opscrew mail test");
       const variables = parseMailVariables(flags.vars);
       const { app, name } = await chooseEnvironment(ctx, flags, "mail test");
       const deps = createPhaseDeps(ctx, {
@@ -137,7 +131,7 @@ function registerDns(mail: Command, ctx: CliContext): void {
       new Option(
         "--dmarc <policy>",
         "What other servers do with mail that fails the domain's checks",
-      ).choices(POLICIES),
+      ).choices(DMARC_POLICIES),
     );
   addPlanOptions(command, "the plan").option(
     "--confirm <word>",
@@ -147,7 +141,6 @@ function registerDns(mail: Command, ctx: CliContext): void {
   addEnvOption(command).action(async (flags: MailDnsFlags) => {
     await runPhaseCommand(ctx, async () => {
       const hashes = checkApproveFlags("mail dns", flags);
-      refusePlanOnlyWithApprove(flags.planOnly, hashes, "opscrew mail dns");
       const { dkim, dmarc } = flags;
       if ((dkim === undefined) === (dmarc === undefined)) {
         throw new OpsCrewError("INVALID_INPUT", "Give either --dkim or --dmarc.", {
@@ -155,9 +148,7 @@ function registerDns(mail: Command, ctx: CliContext): void {
         });
       }
       const setting =
-        dkim === undefined
-          ? { dmarc: dmarc as (typeof POLICIES)[number] }
-          : { dkim: parseDkim(dkim) };
+        dkim === undefined ? { dmarc: dmarc as DmarcPolicy } : { dkim: parseDkim(dkim) };
       const { app, name } = await chooseEnvironment(ctx, flags, "mail dns");
       const deps = createPhaseDeps(ctx, {
         ai: false,
