@@ -466,7 +466,7 @@ describe.skipIf(SKIP !== undefined)("an app in a real Kubernetes cluster", () =>
       ).clusters[0]?.cluster;
       env = {
         OPSCREW_APP_ENV_FILE: values,
-        OPSCREW_REGISTRY_TOKEN: PULL_TOKEN,
+        OPSCREW_GHCR_READ_TOKEN: PULL_TOKEN,
         OPSCREW_K8S_SERVER: cluster?.server,
         OPSCREW_K8S_CA_DATA: cluster?.["certificate-authority-data"],
         OPSCREW_K8S_TOKEN: await kubectl(
