@@ -129,6 +129,20 @@ function openLiteSpeedVersionCopy(): string[] {
 }
 
 /**
+ * Shell lines that check OpenLiteSpeed's configuration before it starts, again for up to a minute: it
+ * refuses one whose `app` has no address yet, and Swarm starts a stack's services in no order.
+ */
+function openLiteSpeedFirstCheck(): string[] {
+  return [
+    "tries=0",
+    "until check; do",
+    '  tries=$((tries + 1)); if [ "$tries" -ge 30 ]; then exit 1; fi',
+    "  sleep 2",
+    "done",
+  ];
+}
+
+/**
  * Shell snippet (after Compose turns `$$` into `$`) that decodes base64 `OPSCREW_ORIGIN_TLS`
  * into `${SWARM_EDGE_TLS_DIR}/{origin.pem,origin.key,pull.pem}` with `umask 077` and unsets it.
  */
@@ -811,7 +825,7 @@ export function renderSwarmOpenLiteSpeedEdge(
     'check() { out="$(/usr/local/lsws/bin/openlitespeed -t 2>&1)"; st=$?; [ "$st" -le 1 ] || { printf \'%s\\n\' "$out" >&2; return "$st"; }; }',
     ...openLiteSpeedVersionCopy(),
     "version",
-    "check || exit 1",
+    ...openLiteSpeedFirstCheck(),
     "rm -f /tmp/lshttpd/lshttpd.pid",
     "/usr/local/lsws/bin/openlitespeed",
     "for i in $(seq 1 30); do if running; then break; fi; sleep 1; done",

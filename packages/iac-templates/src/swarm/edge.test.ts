@@ -186,7 +186,7 @@ describe("Non-Caddy web servers on Swarm (Feature 113, T11314, FR-11319)", () =>
       expect(entrypoint).toContain(`cat ${SWARM_EDGE_VERSION_DIR}/version`);
       expect(entrypoint.indexOf("\nversion\n")).toBeGreaterThan(0);
       expect(entrypoint.indexOf("\nversion\n")).toBeLessThan(
-        entrypoint.indexOf("\ncheck || exit 1"),
+        entrypoint.indexOf("\nuntil check; do"),
       );
       expect(entrypoint).toContain("  wait $$!\n  version\n");
       expect(vhconf).toContain("realm opscrew_basic_auth {");

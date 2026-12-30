@@ -79,6 +79,7 @@ describe.skipIf(Boolean(reason)).each(["nginx", "openlitespeed"] as const)(
         swarm.manager
           .run(`docker service ps --format '{{.CurrentState}} {{.Error}}' ${service}`)
           .split("\n"),
+        swarm.manager.run(`docker service logs --raw --tail 60 ${service} 2>&1 || true`),
       ).toEqual([expect.stringMatching(/^Running /)]);
 
     it(
@@ -119,6 +120,13 @@ describe.skipIf(Boolean(reason)).each(["nginx", "openlitespeed"] as const)(
         const line = pem.split("PRIVATE KEY-----")[1]?.split("\n")[1] ?? "";
         expect(line).toMatch(/^[\w+/]{64}$/);
         expect(leaks(swarm, service, line, value)).toEqual([]);
+        if (edge === "openlitespeed") {
+          // Why its first check is tried again: `app` may have no address yet when it starts.
+          const checked = inside(
+            "cp /usr/local/lsws/conf/app.vhconf /tmp/v && sed -i s/app:/no-such-host:/ /usr/local/lsws/conf/app.vhconf && { /usr/local/lsws/bin/openlitespeed -t 2>&1; echo said=$?; cp /tmp/v /usr/local/lsws/conf/app.vhconf; }",
+          );
+          expect(Number(/said=(\d+)$/.exec(checked)?.[1]), checked).toBeGreaterThan(1);
+        }
         await swarm.removeStack(STACK);
       },
       15 * MINUTES,
