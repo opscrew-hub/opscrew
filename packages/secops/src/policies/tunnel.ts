@@ -198,6 +198,8 @@ function webhookHostname(plan: DeployPlan): string | undefined {
  * - a Portainer target: `module.tunnel`, the app's domain and its `www.` to Caddy in the app's
  *   stack (web mode `tunnel`), and `module.portainer_tunnel`, only the webhook's paths of
  *   `portainer-<app>.<zone>` to Portainer (redeploy mode `cloudflare`);
+ * - an app in the user's Kubernetes cluster with a tunnel: `module.tunnel`, the app's domain and its
+ *   `www.` to the app's Service in its namespace;
  * - any other target: `module.tunnel` on the server, with the app's domain, its `www.` and SSH on a
  *   server the user owns in tunnel mode, then Portainer's UI and Beszel's hub on their subdomains.
  *
@@ -230,6 +232,13 @@ export function expectedTunnelIngress(
           path: WEBHOOK_PATH,
         }),
       ]);
+    }
+    return tunnels;
+  }
+  if (target.provider === "kubernetes") {
+    // The connector runs in the app's namespace and reaches the app's Service there.
+    if (target.tunnel === "cloudflare" && dns.provider === "cloudflare") {
+      add("tunnel", app(`http://${plan.app.name.replace(/-+$/, "")}-web:80`));
     }
     return tunnels;
   }
