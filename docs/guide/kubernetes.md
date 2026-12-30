@@ -303,6 +303,8 @@ RBAC, user-owned resources in the namespace, or external databases.
 - **Restart or stop the app**: with `kubectl`; `opscrew restart` and `opscrew stop` name the exact
   command for your app. OpsCrew never reboots your nodes.
 - **Change a setting**: edit it in your env file, then run `opscrew provision` again.
+- **Deploy the version another environment runs**: `opscrew provision --env <name> --image` with that
+  image's digest. `opscrew promote` needs a deploy workflow, which a cluster doesn't have yet.
 - **Not available for a cluster**: `opscrew maintenance`, `advise`, `verify`, `secure`, `snapshot`,
   `retarget` and the monitoring add-ons. Each says so and changes nothing. Back up your database
   where it runs.

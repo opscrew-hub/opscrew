@@ -7,6 +7,8 @@ import { adviseWithFlags } from "../advise/run";
 import { maintainApp } from "../app-control/maintenance";
 import { controlApp } from "../app-control/run";
 import type { PhaseDeps } from "../context";
+import { promote } from "../promote/run";
+import { previewDeploymentFiles } from "../provision/render";
 import { rebootServer } from "../reboot/run";
 import { createTestPhaseDeps, testKubernetesPlan } from "../testing";
 import { checkValueChange } from "../values";
@@ -37,6 +39,18 @@ const COMMANDS: [string, (deps: PhaseDeps) => Promise<unknown>, RegExp, RegExp][
     (deps) => rebootServer(deps),
     /runs in your Kubernetes cluster, whose nodes OpsCrew never manages/,
     /kubectl drain/,
+  ],
+  [
+    "opscrew promote",
+    (deps) => promote(deps, { target: "prod" }),
+    /runs in your Kubernetes cluster, where no deploy workflow promotes an image yet/,
+    /`opscrew provision --image <repository>/,
+  ],
+  [
+    "opscrew_render",
+    (deps) => previewDeploymentFiles(deps),
+    /those of an app in your Kubernetes cluster are written with its plan/,
+    /--plan-only --image/,
   ],
   [
     "opscrew advise",

@@ -667,6 +667,15 @@ export async function previewDeploymentFiles(
     await requireNoUnmigratedRuntimeSwitch(deps, plan, `opscrew render${flags}`, { flags });
   }
   if (plan.target.provider === "localhost") return previewLocalStack(deps, plan);
+  if (plan.target.provider === "kubernetes") {
+    throw new OpsCrewError(
+      "PHASE_PRECONDITION",
+      "OpsCrew previews the deployment files of an app on a server; those of an app in your Kubernetes cluster are written with its plan.",
+      {
+        hint: `Run \`opscrew provision${await commandFlags(deps.paths.root, deps.paths.environment, deps.paths.app)} --plan-only --image <repository>@sha256:<digest>\`: it writes opscrew/k8s/ and changes nothing in the cluster.`,
+      },
+    );
+  }
   if (isServerlessProvider(plan.target.provider)) {
     const files = [plan.cicd.workflowPath];
     if (plan.target.provider === "cloudflare-workers") {
