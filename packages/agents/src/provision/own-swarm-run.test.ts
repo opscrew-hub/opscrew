@@ -1,5 +1,6 @@
 import { readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
+import type { ApprovalRequest } from "@opscrew/contracts";
 import { OpsCrewError } from "@opscrew/core";
 import { type DeployPlan, DeployPlanSchema, readArtifact } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
@@ -49,9 +50,12 @@ function built(github: FakeGitHub, branch = "main") {
 }
 
 /** A repository on GitHub whose app `plan` runs on the user's own Swarm, and every approval asked. */
-async function project(plan: DeployPlan = ownSwarmPlan()) {
+async function project(
+  plan: DeployPlan = ownSwarmPlan(),
+  answer: (request: ApprovalRequest) => boolean = () => true,
+) {
   const created = await createProject(plan);
-  const handler = new ScriptedApprovalHandler(() => true);
+  const handler = new ScriptedApprovalHandler(answer);
   const deps = await createTestPhaseDeps({
     root: created.root,
     env: { ...process.env, OPSCREW_HOME: join(created.root, ".home-opscrew") },
@@ -963,10 +967,15 @@ describe("provision onto the user's own Swarm, from the repository to the stack 
     ]);
 
     // Now all of it is on the Swarm, and the plan has none of it any more.
-    const gone = await project(base);
+    let refuses = false;
+    const gone = await project(base, ({ confirmPhrase }) => !refuses || confirmPhrase === undefined);
     built(gone.github);
-    await runProvision(gone.deps, { services: gone.services });
+    const { branch } = await runProvision(gone.deps, { services: gone.services });
     await gone.git(gone.root, "checkout", "main");
+    if (branch !== undefined) {
+      await gone.git(gone.root, "merge", branch);
+      await gone.git(gone.root, "push", "origin", "main");
+    }
     gone.manager.autoscale = { hasTimer: true, hasDropIn: true, hasHelper: true };
     gone.manager.extraStacks.push({ name: "opscrew-beszel", services: 2 });
     const { remote } = gone.manager;
@@ -986,9 +995,19 @@ describe("provision onto the user's own Swarm, from the repository to the stack 
           : { exitCode: 0, stdout, stderr: "", timedOut: false };
       },
     });
+    // A refused removal says how to approve it, with the name it asks for.
+    refuses = true;
+    await runProvision(gone.deps, { services: gone.services });
+    refuses = false;
+    const refused = gone.deps.reporter.text();
+    for (const name of ["shop", "opscrew-beszel", "shop-prod"]) {
+      expect(refused).toMatch(
+        new RegExp(`was not approved; run .* --approve [0-9a-f]{64} --confirm ${name}\\\``),
+      );
+    }
     expect(await named(gone, base)).toEqual([
       ["plan for your Docker Swarm", false],
-      ["removal of the scheduled snapshots from your Docker Swarm", false],
+      ["removal of the scheduled snapshots from your Docker Swarm", true],
       ["removal of the add-on stack opscrew-beszel", true],
       ["removal of the autoscaler from your Docker Swarm", true],
     ]);

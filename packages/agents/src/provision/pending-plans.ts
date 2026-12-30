@@ -239,7 +239,10 @@ export async function pendingPlans(
     for (const hash of typeof value === "string" ? [value] : value) {
       let saved: SavedPlan | undefined;
       if (kind === "host" || kind === "stack") {
-        if ((await readSavedPlanChanges(paths, kind, hash, hints[kind])) !== true) continue;
+        const changes = await readSavedPlanChanges(paths, kind, hash, hints[kind]);
+        // One approved by a typed name waits too when nothing in Portainer itself changes: the
+        // scheduled drills reach it with the deploy branch.
+        if (changes !== true && result.typedNames?.[hash] === undefined) continue;
       } else if (kind === "local") {
         if (!(await savedLocalPlanChanges(paths, hash, hints.local))) continue;
       } else {

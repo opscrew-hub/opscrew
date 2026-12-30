@@ -186,6 +186,17 @@ function ownSwarmNeedsCloudflareAccess(plan: DeployPlan): boolean {
   return plan.dns.provider === "cloudflare" && plan.security.cloudflareAccess !== undefined;
 }
 
+/** A change of an add-on's stack, as a run names it. */
+function addonStep({ action, stackName }: SwarmAddonPlan, hash: string): SwarmStepPlan {
+  return action === "remove"
+    ? {
+        hash,
+        label: `removal of the add-on stack ${stackName}`,
+        typed: { phrase: stackName, deletes: true },
+      }
+    : { hash, label: `add-on stack ${stackName}` };
+}
+
 /**
  * Applies (or plans in `--plan-only`) the optional Cloudflare Access IaC root for an Own Swarm app
  * when `dns.provider === "cloudflare"` and `security.cloudflareAccess` is enabled (FR-11313).
@@ -1161,6 +1172,16 @@ export async function provisionOwnSwarm(
         : undefined;
   const scheduleHash =
     schedulePlan === undefined ? undefined : swarmSnapshotScheduleHash(schedulePlan);
+  const scheduleStep: SwarmStepPlan | undefined =
+    scheduleHash === undefined || schedulePlan === undefined
+      ? undefined
+      : {
+          hash: scheduleHash,
+          label: `${schedulePlan.action === "remove" ? "removal of the scheduled snapshots from" : "scheduled snapshots on"} your Docker Swarm`,
+          ...(schedulePlan.action === "remove"
+            ? { typed: { phrase: plan.app.name, deletes: true } }
+            : {}),
+        };
 
   // T11313 (FR-11318): dedicated Swarm add-on stacks (`opscrew-<addon>`). Reuses any existing
   // add-on stack deployed by another app, and when turning an add-on off keeps it whenever
@@ -1224,11 +1245,8 @@ export async function provisionOwnSwarm(
   if (options.planOnly === true) {
     // Every other plan the run that applies asks for, those it can't make now in `unplanned`.
     const unplanned: Unplanned = { later: [...(cfAccess?.later ?? [])], notChecked: [] };
-    const staleAccess = await planStep(
-      deps,
-      unplanned,
-      "The removal of Cloudflare Access",
-      () => removeStaleAccess(deps, plan, options, rerun),
+    const staleAccess = await planStep(deps, unplanned, "The removal of Cloudflare Access", () =>
+      removeStaleAccess(deps, plan, options, rerun),
     );
     const accessHash = cfAccess?.planHash ?? staleAccess;
     const access: SwarmStepPlan | undefined =
@@ -1257,24 +1275,9 @@ export async function provisionOwnSwarm(
             label: `${autoscale.removes ? "removal of the autoscaler from" : "autoscaler on"} your Docker Swarm`,
             typed: { phrase: autoscale.plan.confirmPhrase, deletes: autoscale.removes },
           };
-    const scheduleStep: SwarmStepPlan | undefined =
-      scheduleHash === undefined || schedulePlan === undefined
-        ? undefined
-        : {
-            hash: scheduleHash,
-            label: `${schedulePlan.action === "remove" ? "removal of the scheduled snapshots from" : "scheduled snapshots on"} your Docker Swarm`,
-          };
-    const addonSteps = addonPlans.flatMap(({ plan: ap, hash: ah }): SwarmStepPlan[] => {
-      if (ap.action === "reuse" || ap.action === "keep") return [];
-      const removes = ap.action === "remove";
-      return [
-        {
-          hash: ah,
-          label: `${removes ? "removal of the add-on stack" : "add-on stack"} ${ap.stackName}`,
-          ...(removes ? { typed: { phrase: ap.stackName, deletes: true } } : {}),
-        },
-      ];
-    });
+    const addonSteps = addonPlans.flatMap(({ plan: ap, hash: ah }) =>
+      ap.action === "reuse" || ap.action === "keep" ? [] : [addonStep(ap, ah)],
+    );
     deps.reporter.info(
       [
         details,
@@ -1284,12 +1287,12 @@ export async function provisionOwnSwarm(
               `Planned ${access.label} at Cloudflare, before the stack. Approve it with \`${rerun} ${approveStepFlags(access)}\`.`,
             ]),
         `Saved Swarm host plan (${toPosixRelative(deps.paths.root, savedFile)}). Approve it with \`${rerun} --approve ${hash}\`.`,
-        ...(scheduleHash === undefined || schedulePlan === undefined
+        ...(schedulePlan === undefined || scheduleStep === undefined
           ? []
           : [
               schedulePlan.action === "remove"
-                ? `Planned removal of stale Swarm snapshot & drill systemd timers (${schedulePlan.timerName}, ${drillMetaAll.timerName}). Approve with \`${rerun} --approve ${scheduleHash}\`.`
-                : `Planned Swarm snapshot schedule systemd units (${schedulePlan.timerName}). Approve with \`${rerun} --approve ${scheduleHash}\`.`,
+                ? `Planned removal of stale Swarm snapshot & drill systemd timers (${schedulePlan.timerName}, ${drillMetaAll.timerName}). Approve with \`${rerun} ${approveStepFlags(scheduleStep)}\`.`
+                : `Planned Swarm snapshot schedule systemd units (${schedulePlan.timerName}). Approve with \`${rerun} ${approveStepFlags(scheduleStep)}\`.`,
             ]),
         ...addonPlans.map(({ plan: ap, hash: ah }) =>
           ap.action === "reuse"
@@ -1297,7 +1300,7 @@ export async function provisionOwnSwarm(
             : ap.action === "keep"
               ? `Planned Swarm add-on stack "${ap.stackName}": keep (still used by ${ap.usedBy.join(", ")}).`
               : ap.action === "remove"
-                ? `Planned removal of unused Swarm add-on stack "${ap.stackName}". Approve with \`${rerun} --approve ${ah} --confirm ${ap.stackName}\`.`
+                ? `Planned removal of unused Swarm add-on stack "${ap.stackName}". Approve with \`${rerun} ${approveStepFlags(addonStep(ap, ah))}\`.`
                 : `Planned Swarm add-on stack "${ap.stackName}". Approve with \`${rerun} --approve ${ah}\`.`,
         ),
         ...(autoscale === undefined || autoscaleStep === undefined
@@ -1510,7 +1513,7 @@ export async function provisionOwnSwarm(
   }
   // B1 & R3: install or remove hash-approved Own Swarm snapshot & ADR 0034 restore drill systemd
   // timers once the stack is deployed and healthy.
-  if (schedulePlan !== undefined && scheduleHash !== undefined) {
+  if (schedulePlan !== undefined && scheduleHash !== undefined && scheduleStep !== undefined) {
     const isRemoval = schedulePlan.action === "remove";
     const scheduleDecision = await deps.approvals.request({
       kind: "host-apply",
@@ -1540,7 +1543,7 @@ export async function provisionOwnSwarm(
                   `Remove stale restore drill timer: ${schedulePlan.removeDrill.timerName} (${schedulePlan.removeDrill.scriptPath})`,
                 ]),
           ].join("\n"),
-      ...(isRemoval ? { allowDestroy: true, confirmPhrase: stackName } : {}),
+      ...(isRemoval ? { allowDestroy: true, confirmPhrase: plan.app.name } : {}),
     });
     if (scheduleDecision.approved) {
       if (isRemoval) {
@@ -1577,7 +1580,7 @@ export async function provisionOwnSwarm(
       });
     } else {
       deps.reporter.warn(
-        `Swarm snapshot schedule ${isRemoval ? "removal" : "installation"} (${schedulePlan.timerName}) was not approved; run \`${rerun} --approve ${scheduleHash}\` to apply it.`,
+        `Swarm snapshot schedule ${isRemoval ? "removal" : "installation"} (${schedulePlan.timerName}) was not approved; run \`${rerun} ${approveStepFlags(scheduleStep)}\` to apply it.`,
       );
     }
   }
@@ -1640,7 +1643,7 @@ export async function provisionOwnSwarm(
       });
     } else {
       deps.reporter.warn(
-        `Swarm add-on stack ${isRemoval ? "removal" : "deployment"} ("${addonPlan.stackName}") was not approved; run \`${rerun} --approve ${addonHash}\` to apply it.`,
+        `Swarm add-on stack ${isRemoval ? "removal" : "deployment"} ("${addonPlan.stackName}") was not approved; run \`${rerun} ${approveStepFlags(addonStep(addonPlan, addonHash))}\` to apply it.`,
       );
     }
   }

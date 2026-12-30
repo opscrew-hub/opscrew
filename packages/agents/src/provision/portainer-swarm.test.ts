@@ -602,6 +602,11 @@ describe("the app's stacks in a Swarm Portainer (FR-7513, FR-7514)", () => {
       preResolvedEnv: new Map(),
     });
     expect(again.actions).toEqual([{ addon: "grafana-cloud", action: "reused" }]);
+
+    // One that the user made is refused here as well, before anything changes.
+    if (gcStack === undefined) throw new Error("no add-on stack");
+    gcStack.file = "services: {}\n";
+    await expect(preResolve()).rejects.toMatchObject({ code: "PHASE_PRECONDITION" });
   });
 
   it("prepares Portainer Swarm stacks with target.edge: nginx and openlitespeed (T11314)", async () => {
