@@ -1,3 +1,4 @@
+import { UnusableServerError } from "@opscrew/core";
 import { describe, expect, it } from "vitest";
 import {
   newPoolSlots,
@@ -7,7 +8,7 @@ import {
   poolSlotsText,
   poolWantedText,
 } from "./pool";
-import { BOOT, NOON, RECIPE, refusal, World } from "./pool.test-world";
+import { BOOT, iso, NOON, RECIPE, refusal, World } from "./pool.test-world";
 
 const NEW = (name: string) => ({ name, word: "new" }) as const;
 
@@ -312,6 +313,31 @@ describe("a create that fails", () => {
     await world.minutes(1);
     expect(world.troubles).toEqual([]);
   });
+
+  it.each([
+    [true, 61],
+    [false, 2],
+  ])(
+    "waits for the end of the hour paid for a server it made and deleted again (whole hours: %s)",
+    async (startedHours, minutes) => {
+      const world = new World({ startedHours }).want(NEW("web-2"));
+      world.failing.create = () =>
+        Promise.reject(
+          new UnusableServerError("It had no firewall, so the server was deleted.", {
+            hint: "Try again.",
+            madeAt: iso(world.now),
+          }),
+        );
+      await world.minutes(1);
+      expect(world.took()).toEqual(["create web-2"]);
+      expect(world.last?.troubles[0]?.reason).toContain(`tries again in ${minutes} minutes`);
+      world.failing = {};
+      await world.minutes(minutes - 1);
+      expect(world.took()).toEqual([]);
+      await world.minutes(2);
+      expect(world.took()).toEqual(["create web-2"]);
+    },
+  );
 
   it("says why, and lets the other slots go on", async () => {
     const world = new World().want(NEW("web-2"), NEW("web-3"));

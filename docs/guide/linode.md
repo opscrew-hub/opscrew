@@ -96,7 +96,11 @@ an app that runs somewhere else: see
   2. In [Cloud Manager](https://cloud.linode.com/profile/tokens) for that account, create a Personal
      Access Token with **Linodes: Read/Write** and **Firewalls: Read/Write**, every other scope set
      to **No Access**, and an expiry you will renew.
-  3. Set `OPSCREW_CONTROLLER_LINODE_TOKEN` to it.
+  3. In that account's settings, leave automatic backups for new Linodes off. They cost extra, and
+     Akamai then adds them to every Linode whatever OpsCrew asks for. The pool's token can't read
+     that setting, so OpsCrew sees it only in a new Linode: it deletes that one, which is billed for
+     one hour, and says so.
+  4. Set `OPSCREW_CONTROLLER_LINODE_TOKEN` to it.
 
   The token stays on your app's server, so your main `LINODE_TOKEN` can't be used, nor a restricted
   sub-user inside your main account. Even when your app runs on another provider or a server you own,
@@ -126,17 +130,22 @@ an app that runs somewhere else: see
     carries `opscrew-pool-id:<id>`.
   - **A per-copy deny-all Cloud Firewall** (`op-<id>-<copy>`, `inbound_policy: DROP`,
     `outbound_policy: ACCEPT`, `inbound: []`) is created first and attached at instance creation
-    with `interface_generation: "legacy_config"` and `firewall_id`. Immediately after create,
-    OpsCrew verifies attachment via `GET /v4/linode/instances/{id}/firewalls`; if attachment cannot
-    be confirmed, OpsCrew deletes the new Linode immediately and stops so no unprotected server
-    stays up. Accounts configured with `interfaces_for_new_linodes: linode_only` receive a clean
+    with `interface_generation: "legacy_config"` and `firewall_id`. After create, OpsCrew verifies
+    attachment via `GET /v4/linode/instances/{id}/firewalls` and looks again a few times. If it
+    can't confirm the firewall, it deletes the new Linode and makes the next one only once the hour
+    billed for it is over. If Akamai refuses the delete, OpsCrew says that the server still exists
+    and costs money. A Linode of the pool without one of its firewalls never gets a copy of your
+    app, and OpsCrew tries to delete it again after 15 minutes. Accounts configured with `interfaces_for_new_linodes: linode_only` receive a clean
     refusal and release the firewall lock immediately.
   - **Lost-answer create lock:** Because Akamai enforces unique firewall labels per account, the
     copy's firewall doubles as an atomic create lock. If Akamai's answer to a create is lost and
     the Linode is not yet visible, OpsCrew holds the slot for 15 minutes (measured against Akamai's
-    HTTP `Date` header) before deleting the stale firewall so you never pay for two Linodes. Once
-    you turn servers on demand off, any stale free firewall still carrying the pool's id can be
-    deleted in Cloud Manager.
+    HTTP `Date` header) before deleting the stale firewall so you never pay for two Linodes. The
+    firewall goes as soon as Akamai accepts its Linode's delete.
+  - **Firewalls left over:** with the pool's last Linode, OpsCrew also deletes every firewall of a
+    create that brought no Linode, except one from the last 15 minutes. So after you turn servers on
+    demand off or run `npx opscrew destroy`, such a firewall may stay. It is free: delete the one
+    that carries the pool's id in Cloud Manager.
 
 ## Rotating the token
 
