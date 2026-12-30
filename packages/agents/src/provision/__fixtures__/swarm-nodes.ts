@@ -7,6 +7,7 @@
  */
 import { spawn, spawnSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
+import { lookup } from "node:dns/promises";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -113,6 +114,8 @@ export interface SwarmNodes {
   shell(name: string, command: string, input?: string): string;
   /** Pulls the registry's `image` on both nodes, for a deploy without the registry's login. */
   pull(image: string): void;
+  /** Pulls the public `image` of the real `ghcr.io`, whose name is the registry's here, on both nodes. */
+  pullPublic(image: string): Promise<void>;
   /** The manager's container on this computer. */
   managerName: string;
   /** The manager's shell, as OpsCrew's SSH login gets it. */
@@ -255,6 +258,20 @@ export async function swarmNodes(): Promise<SwarmNodes> {
           signIn(node, builder);
           on(node, [...builder, "pull", "--quiet", image]);
         }
+      },
+      async pullPublic(image) {
+        const { address } = await lookup("ghcr.io", { family: 4 });
+        for (const node of [names.manager, names.worker]) {
+          on(node, ["sh", "-c", `cp /etc/hosts /hosts && echo '${address} ghcr.io' >> /etc/hosts`]);
+          // Docker reads the file again after 5 seconds.
+          await sleep(6_000);
+          try {
+            on(node, ["docker", "--config", "/srv/none", "pull", "--quiet", image]);
+          } finally {
+            on(node, ["sh", "-c", "cat /hosts > /etc/hosts"]);
+          }
+        }
+        await sleep(6_000);
       },
       managerName: names.manager,
       manager: {

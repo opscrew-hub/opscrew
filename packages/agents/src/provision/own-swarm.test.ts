@@ -2422,7 +2422,7 @@ describe("own Swarm lifecycle: interview, design, provision, verify, drift, dest
       },
     };
     await provisionOwnSwarm(deps, plan, { services: { own: { remote: () => remote } } });
-    expect(deployed.sort()).toEqual(["opscrew-monitoring", `opscrew-${plan.app.name}`].sort());
+    expect(deployed).toEqual(["opscrew-monitoring"]);
     expect((await monitoringValues(deps))?.grafanaAdminPassword).toMatch(/^[A-Za-z0-9]{32}$/);
   });
 

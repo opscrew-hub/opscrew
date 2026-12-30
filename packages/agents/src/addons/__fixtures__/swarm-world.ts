@@ -83,6 +83,7 @@ export async function swarmWorld(input: SwarmWorldInput) {
   const env = deps.env as Record<string, string | undefined>;
   const saved = () => readArtifact("plan", deps.paths.files.plan);
 
+  await nodes.pullPublic(IMAGES.headscale.ref);
   // The nodes trust the test's certificate; what runs beside them takes the same file.
   const trust = join(files, "trust.crt");
   await writeFile(trust, nodes.shell(manager, `cat ${TRUST}`));

@@ -274,7 +274,7 @@ export function registerAddonTools(
         const { phase, plan, terminal } = await planOf(call, app, environment, {
           approvalHandler: handler,
         });
-        if (addon !== "gitea" && addon !== "headscale") {
+        if (addon === "beszel" || addon === "grafana-cloud") {
           await requireToken(phase, addon, request.mode, terminal);
         }
         const result = await addonEnable(phase, plan, addon, { ...given, ...services });
