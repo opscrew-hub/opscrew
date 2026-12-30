@@ -708,8 +708,9 @@ describe("Own Swarm pull-request previews renderer (T11312, FR-11314)", () => {
   });
 
   it("says that each preview's address is in a public certificate, where the edge gets one for each", () => {
-    const files = renderInfra(ownSwarmPreviewPlan(), testContext({ cloudflare: testCloudflare() }));
-    const main = files.find(({ path }) => path.endsWith("/preview/main.tf"))?.content;
+    const plan = ownSwarmPreviewPlan();
+    const files = renderInfra(plan, testContext({ cloudflare: testCloudflare() }));
+    const main = files.find(({ path }) => path === `${plan.infra.dir}/main.tf`)?.content;
     expect(main).toContain(
       "# pr-<number>-<random>.<base>, with a public certificate of its own.\n",
     );

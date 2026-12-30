@@ -523,8 +523,15 @@ describe.skipIf(!findExecutable("git"))("opscrew destroy for the user's Portaine
       it("is never said to be unused when Portainer doesn't list the services", async () => {
         const s = await withAddon("opscrew-shop");
         const original = s.fake.request;
-        s.fake.request = async (init) =>
-          init.path.includes("/docker/services") ? { status: 500, body: "{}" } : original(init);
+        // The first list is the inspection's, without which nothing goes on; the second says who
+        // uses the add-ons.
+        let lists = 0;
+        s.fake.request = async (init) => {
+          if (init.path.includes("/docker/services")) lists += 1;
+          return init.path.includes("/docker/services") && lists === 2
+            ? { status: 500, body: "{}" }
+            : original(init);
+        };
         const result = await destroy(s, { confirm: async () => true });
         expect(s.names()).toEqual(["media", ADDON]);
         const left = result.remaining.join("\n");
@@ -583,6 +590,10 @@ describe.skipIf(!findExecutable("git"))("opscrew destroy for the user's Portaine
     it("says that nothing is left to delete, and records nothing", async () => {
       const s = await swarmDeployed(proxy);
       withoutStacks(s);
+      s.fake.registries.splice(0);
+      for (const name of [...s.fake.configs.keys()]) {
+        if (name.startsWith("opscrew-shop")) s.fake.configs.delete(name);
+      }
       await onlyPlans(s);
       expect(s.deps.reporter.text()).toContain(
         "Nothing is left to delete. Without --plan-only, `opscrew destroy` only clears what OpsCrew still keeps for this deployment and records that it is gone.",

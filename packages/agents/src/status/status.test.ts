@@ -411,7 +411,7 @@ describe("readComponentStatus in the user's Portainer", () => {
     expect(unlistedText).toContain(
       "Swarm autoscaler: unknown (could not inspect opscrew-shop-scaler in Portainer",
     );
-    expect(unlistedText).not.toContain("paused");
+    expect(unlistedText).not.toContain("Swarm autoscaler: paused");
     listFails = false;
 
     hasScaler = false;
