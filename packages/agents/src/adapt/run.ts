@@ -30,6 +30,7 @@ import {
   type ProjectFacts,
   readArtifact,
   requireWebProcess,
+  webProcessOf,
 } from "@opscrew/plan-schema";
 import { scanDockerfile } from "@opscrew/secops";
 import { phaseBudget, type RunPricing, runPricing, warnOnRuntimeWarning } from "../analyze/run";
@@ -834,7 +835,8 @@ async function adapt(deps: PhaseDeps, options: RunAdaptOptions): Promise<AdaptRe
     for (const item of manual) reporter.info(`- ${item.instructions}`);
   }
   if (manual.some((item) => item.change.kind === "health-endpoint")) {
-    warn(healthCheckWarning(requireWebProcess(plan, "the health-route warning").healthPath));
+    const { healthPath } = requireWebProcess(plan, "the health-route warning");
+    warn(healthCheckWarning(healthPath, plan.target.provider === "kubernetes"));
   }
 
   // 7 (before the commit, so the committed plan carries the statuses). Update the plan.
@@ -1067,10 +1069,8 @@ async function pushAndOpen(ctx: PushContext): Promise<AdaptResult> {
         reports: await existingFiles(paths.root, artefactPaths(deps)),
         repo,
         branch,
-        app: {
-          name: plan.app.name,
-          ...requireWebProcess(plan, "the adapt pull request"),
-        },
+        app: { name: plan.app.name, ...webProcessOf(plan) },
+        ...(plan.target.provider === "kubernetes" ? { cluster: true } : {}),
         addedDependencies,
         byOpsCrew: ctx.byOpsCrew,
         paths: ctx.paths,

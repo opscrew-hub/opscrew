@@ -36,8 +36,13 @@ export interface PullRequestBodyInput {
   /** GitHub repository and branch, used to link the reports. */
   repo: { owner: string; repo: string };
   branch: string;
-  /** App name, container port and health path from the plan, for the review checklist. */
-  app: { name: string; port: number; healthPath: string };
+  /**
+   * App name, container port and health path from the plan, for the review checklist; an app
+   * without a web process has only its name.
+   */
+  app: { name: string; port?: number; healthPath?: string };
+  /** The app runs in the user's Kubernetes cluster, where a failed deploy never reaches visitors. */
+  cluster?: boolean;
   /** Packages the Code-change agent added. */
   addedDependencies: readonly string[];
   /** Ids of the changes OpsCrew made itself (templates and deterministic edits). */
@@ -133,10 +138,11 @@ function buildChecks(input: PullRequestBodyInput): string[] {
       `The site builds: \`${site.command}\`${where} writes \`${site.outputDir}\`, which ${site.target} publishes.`,
     ];
   }
+  const web = port === undefined || healthPath === undefined ? undefined : { port, healthPath };
   const named = codeBuilder(build?.builder);
   if (named !== undefined) {
     return [
-      `The image is built with ${named} in the deploy workflow: after the merge, its build job succeeds and the deploy's health check of \`${healthPath}\` passes.`,
+      `The image is built with ${named} in the deploy workflow: after the merge, its build job succeeds and the deploy's health check${web === undefined ? "" : ` of \`${web.healthPath}\``} passes.`,
     ];
   }
   const custom =
@@ -146,13 +152,18 @@ function buildChecks(input: PullRequestBodyInput): string[] {
     : `docker build -t ${name} .`;
   return [
     `The image builds: \`${command}\``,
-    `The container starts and \`http://localhost:${port}${healthPath}\` answers 200: \`docker run --rm -p ${port}:${port} --env-file .env ${name}\``,
+    web === undefined
+      ? `The container starts and keeps running: \`docker run --rm --env-file .env ${name}\``
+      : `The container starts and \`http://localhost:${web.port}${web.healthPath}\` answers 200: \`docker run --rm -p ${web.port}:${web.port} --env-file .env ${name}\``,
   ];
 }
 
 /** What a missing health endpoint means for deploys, in one plain sentence. */
-export function healthCheckWarning(healthPath: string): string {
-  return `Until GET ${healthPath} answers 200, every deploy fails its health check and is rolled back.`;
+export function healthCheckWarning(healthPath: string, cluster = false): string {
+  const start = `Until GET ${healthPath} answers 200, every deploy fails its health check`;
+  return cluster
+    ? `${start}: its new pods get no visitors, and the last healthy release keeps running.`
+    : `${start} and is rolled back.`;
 }
 
 function link(path: string, input: PullRequestBodyInput): string {
@@ -208,8 +219,11 @@ export function renderPullRequestBody(input: PullRequestBodyInput): string {
     );
   }
   const health = input.app.healthPath;
-  if (input.changes.some((c) => c.kind === "health-endpoint" && c.status === "pending")) {
-    lines.push("", `**${healthCheckWarning(health)}**`);
+  if (
+    health !== undefined &&
+    input.changes.some((c) => c.kind === "health-endpoint" && c.status === "pending")
+  ) {
+    lines.push("", `**${healthCheckWarning(health, input.cluster)}**`);
   }
   if (input.addedDependencies.length > 0) {
     lines.push("", "New dependencies added by the Code-change agent:");
