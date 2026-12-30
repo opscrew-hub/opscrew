@@ -95,7 +95,7 @@ async function makeWorkspace(approve = true): Promise<{
 }
 
 describe("self-hosted Headscale agent lifecycle", () => {
-  it("enables Headscale v0.29.8 behind Caddy under hash approval and writes plan.yaml", async () => {
+  it("enables Headscale v0.29.9 behind Caddy under hash approval and writes plan.yaml", async () => {
     const { deps, approvals, remote, warnings } = await makeWorkspace(true);
     const plan = await readArtifact("plan", deps.paths.files.plan);
 

@@ -66,7 +66,7 @@ describe("planHeadscale and headscaleStepScripts", () => {
     expect(first.purpose).toBe("setup");
     expect(first.deleteData).toBeUndefined();
     expect(first.steps[0]?.id).toBe("headscale");
-    expect(first.steps[0]?.title).toContain("v0.29.8");
+    expect(first.steps[0]?.title).toContain("v0.29.9");
     expect(first.steps[0]?.title).toContain("https://hs.example.com");
   });
 
