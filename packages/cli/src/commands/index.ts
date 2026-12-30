@@ -24,6 +24,7 @@ import * as interview from "./interview";
 import * as k8s from "./k8s";
 import * as localhost from "./localhost";
 import * as logs from "./logs";
+import * as mail from "./mail";
 import * as maintenance from "./maintenance";
 import * as mcp from "./mcp";
 import * as plugin from "./plugin";
@@ -77,6 +78,7 @@ export const ALL_COMMANDS: readonly CommandModule[] = [
   restore,
   db,
   dns,
+  mail,
   domain,
   secure,
   reboot,

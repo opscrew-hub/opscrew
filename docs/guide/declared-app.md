@@ -81,6 +81,7 @@ validation rules as `opscrew/plan.yaml`.
 | `app.healthTimeoutSeconds` | The longest a new version may take to pass its health check, 60 to 900 seconds, for an [app that starts slowly](zero-downtime.md#an-app-that-starts-slowly) (default: `60`, or `120` for a PHP app and with `healthCheck: { kind: linuxgsm }`, where it is how long the game may be down while LinuxGSM does nothing). Design copies it into `deploy.healthTimeoutSeconds` in `plan.yaml`; a value set there by hand stays while `declared.yaml` sets none. |
 | `app.releaseTimeoutMinutes` | The longest `app.releaseCommand` may take, 5 to 300 minutes, for a [migration that needs longer](when-a-deploy-fails.md#a-release-command-that-needs-longer) (default: `60`, or `20` in your Portainer; at most `120` there and with GitLab, Forgejo or Gitea). Design copies it into `deploy.releaseTimeoutMinutes` in `plan.yaml`; a value set there by hand stays while `declared.yaml` sets none. |
 | `app.single` | Set `true` when the web process must never run twice at once (for example an exclusive file lock or an in-process scheduler). Forces `deploy.strategy: recreate` (old container stopped before the new one starts), refuses extra web servers, load balancers, canaries, autoscaling, managed cloud computes that can overlap copies, hosting accounts and site hosts, and cannot be combined with `app.healthCheck`. See [An app whose web process must never run twice](zero-downtime.md#an-app-whose-web-process-must-never-run-twice-appsingle). |
+| `app.streaming` | Set `true` when the app's answers never end, such as a radio stream. The policy checks then refuse a proxy, CDN or tunnel in front of the app. See [An app that streams](security.md#an-app-that-streams). |
 | `app.buildContext` | Repository-relative folder the image is built from. |
 | `app.dockerfile` | Repository-relative path to your own Dockerfile. |
 | `app.releaseCommand` | Command run before each new version takes traffic (for example database migrations). |
@@ -404,15 +405,17 @@ targets that cannot run every part:
   [game-server action agent](game-server-agent.md), which runs on a server).
 - **Server-less targets** ([Cloudflare hosting](cloudflare-hosting.md),
   [GitHub Pages](github-pages.md)): `processes`, `services`, `storage`, `companions`, `game` and
-  image-only `app` fields (`dockerfile`, `releaseCommand`, `memoryMb`, `maxBodyMb`, `capAdd`,
-  `build`) are reported as not used there instead of being refused. On static sites (GitHub Pages
-  and static Cloudflare hosting), `app.port` and `app.healthPath` are also reported as not used.
+  server-only `app` fields (`dockerfile`, `releaseCommand`, `memoryMb`, `maxBodyMb`, `capAdd`,
+  `streaming`, `build`) are reported as not used there instead of being refused. On static sites
+  (GitHub Pages and static Cloudflare hosting), `app.port` and `app.healthPath` are also reported as
+  not used.
 - **Hosting accounts** ([cPanel, Plesk, DirectAdmin or SFTP](hosting-accounts.md)): `processes`,
   `services`, `companions`, `game` and image-only `app` fields (`capAdd` among them) are
   reported as not used; `storage` and `releaseCommand` still apply.
 - **Managed clouds** ([AWS](aws.md), [Azure](azure.md), [Google Cloud](gcp.md)): `app.port`,
-  `app.healthPath`, `app.releaseCommand`, `app.env` and the PHP fields of `app.build` apply (`design`
-  refuses a release command where the chosen compute can't run one). So do `processes.workers` on AWS
+  `app.healthPath`, `app.streaming`, `app.releaseCommand`, `app.env` and the PHP fields of
+  `app.build` apply (`design` refuses a release command where the chosen compute can't run one). So do
+  `processes.workers` on AWS
   and the PostgreSQL extensions of `services` on Azure. All other fields are reported as not used
   there.
 
