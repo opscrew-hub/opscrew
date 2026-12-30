@@ -239,6 +239,27 @@ export interface RepoInfo {
    * only `false` means they are off.
    */
   hasIssues?: boolean;
+  /** Its name as GitHub writes it now (also after a rename), its numeric ids and its age. */
+  identity?: RepoIdentity;
+}
+
+/** What tells a repository from another one that later has its name. */
+export interface RepoIdentity {
+  /** `owner/repo`. */
+  fullName: string;
+  id: number;
+  ownerId: number;
+  createdAt: string;
+}
+
+/** The subject GitHub writes into the OIDC tokens of a repository's workflows. */
+export interface OidcSubject {
+  /** The claims the subject is made of, when the repository doesn't use GitHub's default. */
+  claimKeys?: string[];
+  /** Whether it has the owner's and the repository's numeric ids. */
+  immutable: boolean;
+  /** What each subject begins with, as GitHub says it: `repo:acme/shop`, `repo:acme@12/shop@34`. */
+  prefix?: string;
 }
 
 /** The state of a workflow as GitHub reports it, `missing` when the repository has no such file. */
@@ -320,6 +341,16 @@ const RepoSchema = z.looseObject({
   private: z.boolean(),
   has_issues: z.boolean().optional(),
   permissions: z.looseObject({ push: z.boolean().optional() }).optional(),
+  full_name: z.string().optional(),
+  id: z.int().positive().optional(),
+  owner: z.looseObject({ id: z.int().positive().optional() }).optional(),
+  created_at: z.string().optional(),
+});
+const OidcSubjectSchema = z.looseObject({
+  use_default: z.boolean(),
+  include_claim_keys: z.array(z.string().regex(/^\w+$/)).optional(),
+  use_immutable_subject: z.boolean().optional(),
+  sub_claim_prefix: z.string().optional(),
 });
 const CreatedRepoSchema = z.looseObject({
   full_name: z.string(),
@@ -889,11 +920,40 @@ export class GitHubClient {
     const what = `read ${owner}/${repo}`;
     const { json } = await this.#request("GET", `/repos/${owner}/${repo}`, what);
     const data = this.#parse(RepoSchema, json, what);
+    const { full_name: fullName, id, created_at: createdAt } = data;
+    const ownerId = data.owner?.id;
+    const known =
+      fullName !== undefined &&
+      id !== undefined &&
+      ownerId !== undefined &&
+      createdAt !== undefined;
     return {
       defaultBranch: data.default_branch,
       private: data.private,
       canPush: data.permissions?.push ?? false,
       ...(data.has_issues === undefined ? {} : { hasIssues: data.has_issues }),
+      ...(known ? { identity: { fullName, id, ownerId, createdAt } } : {}),
+    };
+  }
+
+  /**
+   * The subject of the OIDC tokens the repository's workflows get; `undefined` when GitHub doesn't
+   * show it to this token (403 or 404). Needs Actions: Read.
+   */
+  async oidcSubject(owner: string, repo: string): Promise<OidcSubject | undefined> {
+    const what = `read the token subject of ${owner}/${repo}`;
+    const { status, json } = await this.#request(
+      "GET",
+      `/repos/${owner}/${repo}/actions/oidc/customization/sub`,
+      what,
+      { ok: [403, 404] },
+    );
+    if (status !== 200) return undefined;
+    const data = this.#parse(OidcSubjectSchema, json, what);
+    return {
+      ...(data.use_default ? {} : { claimKeys: data.include_claim_keys ?? [] }),
+      immutable: data.use_immutable_subject ?? false,
+      ...(data.sub_claim_prefix ? { prefix: data.sub_claim_prefix } : {}),
     };
   }
 
