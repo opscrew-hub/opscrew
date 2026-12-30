@@ -568,7 +568,9 @@ describe("a restore on the user's own Swarm beside services that OpsCrew runs", 
       expect(loads.map(({ how, id }) => [how, id])).toEqual([["restore", taken.id]]);
       expect(failed, String(status)).toMatchObject({
         message: expect.stringMatching(
-          new RegExp(`may still run .*\\(the snapshot ${saved?.id}\\) back over it.* db may be half`),
+          new RegExp(
+            `may still run .*\\(the snapshot ${saved?.id}\\) back over it.* db may be half`,
+          ),
         ),
         hint: expect.stringMatching(
           new RegExp(`^Wait until that command has ended.*opscrew restore ${saved?.id}`),
