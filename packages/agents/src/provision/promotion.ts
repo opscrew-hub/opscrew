@@ -80,6 +80,7 @@ import { linksServer, STORAGE_SERVER_NAMES } from "../storage-server/values";
 import { readAppValues, recordAppEnvText } from "../values/record";
 import { type GitHubSetup, setupGitHub } from "./credentials";
 import { cloudflareMoveNext } from "./guard";
+import { droppedRuntime } from "./offered-runtime";
 import {
   chooseDeployBranch,
   commitAndPropose,
@@ -714,6 +715,15 @@ export async function publishPromotionDuringMove(
   if (options.planOnly === true) {
     await show(run, { files, published, change });
     return { applied: false, outputs: {}, promotion: { ...secretsHash, resumed: false } };
+  }
+  const dropped = files.some(({ path }) => path === plan.cicd.workflowPath)
+    ? droppedRuntime(plan)
+    : undefined;
+  if (dropped !== undefined && !published) {
+    // Not a stop: the app has to follow its new primary, and the plan can't change during the move.
+    deps.reporter.warn(
+      `The Buildpacks builder of this OpsCrew version doesn't offer ${dropped.name} ${dropped.version}, so the deploys after this promotion can't build ${plan.app.name} until it is on ${dropped.name} ${dropped.next} or built with Railpack. \`${rerun}\` says how once the move is finished.`,
+    );
   }
   const result = published ? undefined : await publish(run, files);
   const done = (resumed: boolean): ProvisionResult => ({

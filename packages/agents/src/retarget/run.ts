@@ -22,6 +22,7 @@ import {
 import { lostWritesNote, requireNoCopiesElsewhere, requireNoRemovedServers } from "../move/copies";
 import { requireNoSharedPreviews } from "../previews/host";
 import { requireNoCloudflareMove } from "../provision/guard";
+import { requireOfferedRuntime } from "../provision/offered-runtime";
 import { platformBesideGitHub } from "../shared/git-platform";
 import { withMoveHostKeys } from "../shared/host-keys";
 import { refuseMailServer } from "../shared/mail-server";
@@ -320,7 +321,11 @@ export async function runRetarget(
     "OpsCrew can't move the mailboxes to another server yet",
     "Keep the mail server where it is. To move by hand, follow mailcow's guide for a migration to another server.",
   );
-  if (plan.retarget === undefined) await requireOnGitHub(deps, plan);
+  if (plan.retarget === undefined) {
+    // Only a new move: one in progress can still be finished or aborted.
+    requireOfferedRuntime(plan, { command: RUN_COMMAND, flags: retargetFlags });
+    await requireOnGitHub(deps, plan);
+  }
   // Before any phase, connection or file (093, D7).
   if (linuxGsmOf(plan) !== undefined && hasExtraServers(plan)) throw nativeServersNoMove(plan);
   if (gameServerAgentOf(plan) !== undefined && linuxGsmOf(plan) === undefined) {

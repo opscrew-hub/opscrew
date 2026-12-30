@@ -433,6 +433,7 @@ import { MANAGED_PLAN_SUFFIXES } from "./managed-plan";
 import { managedCacheConnected } from "./managed-values";
 import { monitoringHostPlans } from "./monitoring";
 import { markMeshNodesFiltered } from "./network";
+import { requireOfferedRuntime } from "./offered-runtime";
 import { checkOffsiteWriteOnServers } from "./offsite-check";
 import { askApp, leftOnServer, type OnServer } from "./on-server";
 import { orderedServerFollows, ordersServer, rebuildOrdered, resolveEarlierOrder } from "./ordered";
@@ -4992,6 +4993,7 @@ export async function runProvision(
       requireNoGameMigration(plan, `opscrew provision${flags}`, { flags });
     }
     await requireNoUnmigratedRuntimeSwitch(deps, plan, `opscrew provision${flags}`, { flags });
+    requireOfferedRuntime(plan, { command: "opscrew provision", flags });
   }
   const pendingStorageRotation = await readPendingStorageRotation(deps);
   if (pendingStorageRotation !== undefined) {
