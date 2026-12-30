@@ -40,8 +40,9 @@ such as `10.200.4.100`, in `opscrew/plan.yaml`.
 - **A device's name** is up to 32 lower-case letters, digits or hyphens, such as `laptop` or
   `phone`.
 - **The first device of an app on a server OpsCrew created:** the provider's firewall doesn't let
-  the network's UDP port in yet. OpsCrew says so: run `npx opscrew provision`, which shows the
-  infrastructure plan that opens it, before you turn the tunnel on.
+  the network's UDP port in yet. Run `npx opscrew provision`, which shows the plan that opens it,
+  before you turn the tunnel on. Until then, `vpn add`, `vpn grant`, `vpn list` and `status` name
+  each server whose port is still closed, with that command.
 
 Each app and each [environment](environments.md) has its own network, so a device on staging can't
 reach prod. A device that should reach several apps is added to each, with one tunnel per app.
@@ -79,7 +80,9 @@ open instead of starting an SSH tunnel, when this computer is on the network and
 is one OpsCrew created.
 
 With [self-hosted monitoring](monitoring.md) on, `npx opscrew addon open monitoring` likewise gives
-you [Grafana](https://grafana.com/oss/grafana/)'s private address on the monitoring server.
+you [Grafana](https://grafana.com/oss/grafana/)'s private address on the monitoring server. When that
+server belongs to another environment and OpsCrew created it, the command opens an SSH tunnel instead:
+its firewall lets in only [that environment's devices](monitoring.md#several-apps-and-environments-one-monitoring-server).
 
 A device reaches the servers' SSH and these dashboards, nothing else: the app's databases and
 caches answer a device only when you [grant it access](database-access.md), and an app's own admin
@@ -223,6 +226,10 @@ takes the device off every server through a host plan you approve. Its tunnel ca
 server afterwards. Remove a lost or stolen device this way at once. A device that still has a
 [database login](database-access.md) or an [admin page](#an-apps-own-admin-page) is refused until you
 revoke it.
+
+While `opscrew retarget` moves the app to another server, no device can be added, removed or given a
+login or a page: finish the move (`npx opscrew retarget --finish`) or call it off
+(`npx opscrew retarget --abort`) first.
 
 ## When a server is added
 

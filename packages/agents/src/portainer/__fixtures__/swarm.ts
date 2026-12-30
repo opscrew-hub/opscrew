@@ -1,7 +1,12 @@
 import type { PinnedRequest } from "@opscrew/connector-portainer";
 import { sha256Hex } from "@opscrew/core";
-import { swarmAddonRecordIn, swarmAddonServices } from "@opscrew/iac-templates";
+import {
+  PREVIEW_GATE_MANAGED_MARKER,
+  swarmAddonRecordIn,
+  swarmAddonServices,
+} from "@opscrew/iac-templates";
 import { type DeployPlan, DeployPlanSchema } from "@opscrew/plan-schema";
+import { parse } from "yaml";
 import {
   type FakePortainer,
   type FakePortainerOptions,
@@ -12,6 +17,8 @@ import {
 
 const COMPOSE_PROJECT_LABEL = "com.docker.compose.project";
 const STACK_NAMESPACE_LABEL = "com.docker.stack.namespace";
+const SERVICE_LABEL = "com.docker.swarm.service.name";
+const NODE_LABEL = "com.docker.swarm.node.id";
 /** The label OpsCrew puts on each Swarm config it creates (connector-portainer's). */
 const APP_LABEL = "opscrew.app";
 /** The label OpsCrew puts on each Swarm secret of an add-on (connector-portainer's). */
@@ -37,6 +44,17 @@ export function swarmPlan(options: PortainerPlanOptions = {}): DeployPlan {
   });
 }
 
+/** A service on the Swarm that no stack of the fake's accounts for: another stack's, or a preview's. */
+export interface ExtraService {
+  name: string;
+  stack?: string;
+  image?: string;
+  labels?: Record<string, string>;
+}
+
+/** What a command run in the preview gate's runner answers. */
+export type GateExec = (command: readonly string[]) => { exitCode: number; output?: string };
+
 /** The services of the fake's stack `Name`: an add-on's by its file, and one for any other. */
 const servicesOf = ({ Name, file }: { Name: string; file: string }): string[] => {
   const services = swarmAddonRecordIn(file).specSha256 === undefined ? [] : swarmAddonServices(file);
@@ -52,6 +70,10 @@ function stackAsked(path: string): string | undefined {
 }
 
 export interface SwarmPortainerOptions extends FakePortainerOptions {
+  /** Services beside those of the stacks (the array is read on each request). */
+  services?: ExtraService[];
+  /** Answers what is run in the preview gate's runner (default: exit code 0, no output). */
+  gateExec?: GateExec;
   /** The node Portainer reaches (default {@link NODE_ID}). */
   nodeId?: string;
   /** How many managers the Swarm has (default 1). */
@@ -80,6 +102,8 @@ export interface SwarmPortainer extends FakePortainer {
   readonly swarmIds: Map<string, string>;
   /** The Swarm stacks whose services someone removed by hand, by name. */
   readonly emptied: Set<string>;
+  /** Each command run in the preview gate's runner, in order. */
+  readonly gateCommands: string[][];
   /** The Swarm stacks whose service waits for a node that takes it, by name. */
   readonly waiting: Set<string>;
   /** Mutable map of stack name -> enabled add-on names emitted as `dev.opscrew.addon.<addon>` service labels. */
@@ -119,11 +143,76 @@ export function swarmPortainer(options: SwarmPortainerOptions): SwarmPortainer {
     status,
     body: body === undefined ? "" : JSON.stringify(body),
   });
+  const gateCommands: string[][] = [];
+  const execs = new Map<string, { exitCode: number; output: string }>();
+  /** The services of a preview gate's stack `name`, as its file has them; none for another stack. */
+  const gateServices = (name: string, file: string): ExtraService[] => {
+    if (!file.startsWith(PREVIEW_GATE_MANAGED_MARKER)) return [];
+    const { services } = parse(file) as { services: Record<string, { image: string }> };
+    return Object.entries(services).map(([service, { image }]) => ({
+      name: `${name}_${service}`,
+      stack: name,
+      image,
+    }));
+  };
+  /** The volumes Docker makes for a preview gate's stack. */
+  const gateVolumes = (name: string, file: string) => {
+    if (!file.startsWith(PREVIEW_GATE_MANAGED_MARKER)) return;
+    const { volumes } = parse(file) as { volumes?: Record<string, unknown> };
+    for (const volume of Object.keys(volumes ?? {})) {
+      const Name = `${name}_${volume}`;
+      if (fake.volumes.some((other) => other.Name === Name)) continue;
+      fake.volumes.push({ Name, Labels: { [STACK_NAMESPACE_LABEL]: name } });
+    }
+  };
+  const gates = () => fake.stacks.flatMap(({ Name, file }) => gateServices(Name, file));
+  /** The containers of the gates' services on the node Portainer reaches. */
+  const gateContainers = () =>
+    gates().map(({ name, stack, image }) => ({
+      Id: sha256Hex(name),
+      Image: image,
+      State: "running",
+      Labels: {
+        [STACK_NAMESPACE_LABEL]: stack,
+        [SERVICE_LABEL]: name,
+        [NODE_LABEL]: options.nodeId ?? NODE_ID,
+      },
+      Ports: [],
+    }));
+  /** What `docker/<path>` answers for the containers and commands of the gates; else `undefined`. */
+  const gateDocker = async (init: Parameters<PinnedRequest>[0], path: string) => {
+    if (init.method === "GET" && path === "/containers/json") {
+      const response = await fake.request(init);
+      if (response.status !== 200) return response;
+      return json(200, [...(JSON.parse(response.body) as unknown[]), ...gateContainers()]);
+    }
+    const [, container] = /^\/containers\/([0-9a-f]{64})\/exec$/.exec(path) ?? [];
+    if (init.method === "POST" && gateContainers().some(({ Id }) => Id === container)) {
+      const { Cmd } = JSON.parse(init.body ?? "{}") as { Cmd: string[] };
+      gateCommands.push(Cmd);
+      const id = sha256Hex(`exec ${gateCommands.length}`);
+      execs.set(id, { output: "", ...(options.gateExec?.(Cmd) ?? { exitCode: 0 }) });
+      return json(201, { Id: id });
+    }
+    const [, id = "", what] = /^\/exec\/([0-9a-f]{64})\/(start|json)$/.exec(path) ?? [];
+    const ran = execs.get(id);
+    if (ran === undefined) return undefined;
+    if (what === "json") return json(200, { Running: false, ExitCode: ran.exitCode });
+    const text = Buffer.from(ran.output);
+    const head = Buffer.alloc(8);
+    head.writeUInt8(1, 0);
+    head.writeUInt32BE(text.length, 4);
+    return { status: 200, body: "", bytes: Buffer.concat([head, text]) };
+  };
   const request: PinnedRequest = async (init) => {
     swarmCalls.push(`${init.method} ${init.path}`);
     const path = new URL(`http://portainer${init.path}`).pathname;
     const authorized = init.headers["X-API-Key"] === options.token;
     const docker = `/api/endpoints/${envId}/docker`;
+    if (authorized && path.startsWith(`${docker}/`)) {
+      const answered = await gateDocker(init, path.slice(docker.length));
+      if (answered !== undefined) return answered;
+    }
     if (authorized && init.method === "GET" && path === `${docker}/info`) {
       return json(200, {
         Architecture: options.architecture ?? "x86_64",
@@ -138,6 +227,9 @@ export function swarmPortainer(options: SwarmPortainerOptions): SwarmPortainer {
           Cluster: { ID: SWARM_ID },
         },
       });
+    }
+    if (authorized && init.method === "GET" && path === `${docker}/swarm`) {
+      return json(200, { ID: SWARM_ID });
     }
     if (authorized && init.method === "GET" && path === `${docker}/configs`) {
       return json(
@@ -213,7 +305,10 @@ export function swarmPortainer(options: SwarmPortainerOptions): SwarmPortainer {
     }
     if (authorized && init.method === "GET" && path === `${docker}/services`) {
       const asked = stackAsked(init.path);
-      const running = fake.stacks.filter(({ Name }) => swarmIds.has(Name) && !emptied.has(Name));
+      const running = fake.stacks.filter(
+        ({ Name, file }) =>
+          swarmIds.has(Name) && !emptied.has(Name) && !file.startsWith(PREVIEW_GATE_MANAGED_MARKER),
+      );
       if (asked !== undefined) {
         return json(
           200,
@@ -231,9 +326,21 @@ export function swarmPortainer(options: SwarmPortainerOptions): SwarmPortainer {
             ),
         );
       }
+      const extra = [...gates(), ...(options.services ?? [])];
       const knownNames = new Set(running.map((s) => s.Name));
       const extraStacks = [...serviceAddonLabels.keys()].filter((name) => !knownNames.has(name));
       return json(200, [
+        ...extra.map(({ name, stack, image, labels }) => ({
+          ID: sha256Hex(name).slice(0, 25),
+          Spec: {
+            Name: name,
+            Labels: {
+              ...(stack === undefined ? {} : { [STACK_NAMESPACE_LABEL]: stack }),
+              ...labels,
+            },
+            ...(image === undefined ? {} : { TaskTemplate: { ContainerSpec: { Image: image } } }),
+          },
+        })),
         ...running.map(({ Name, Env }) => ({
           ID: sha256Hex(Name).slice(0, 25),
           Spec: {
@@ -304,6 +411,7 @@ export function swarmPortainer(options: SwarmPortainerOptions): SwarmPortainer {
         path: init.path.replace("/create/swarm/", "/create/standalone/"),
         body: JSON.stringify(body),
       });
+      gateVolumes(String(body.Name), String(body.StackFileContent));
       relabel();
       return response;
     }
@@ -320,6 +428,7 @@ export function swarmPortainer(options: SwarmPortainerOptions): SwarmPortainer {
     swarmCalls,
     swarmIds,
     emptied,
+    gateCommands,
     waiting,
     serviceAddonLabels,
   };

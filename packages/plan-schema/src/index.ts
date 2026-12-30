@@ -387,16 +387,21 @@ export {
 export { type SingleWebRefusal, SingleWebSchema, singleWebRefusal } from "./single-web";
 export { type StorageServer, StorageServerSchema } from "./storage-server";
 export {
+  appFolderSnapshotOf,
   hasLocalStorage,
   MAX_STORAGE_VOLUMES,
   RESERVED_STORAGE_VOLUME_NAMES,
+  type SnapshotFolder,
   STORAGE_VOLUME_SNAPSHOTS,
+  StorageFilesSchema,
   type StorageVolume,
   StorageVolumeNameSchema,
   StorageVolumeSchema,
   type StorageVolumeSnapshot,
   StorageVolumesSchema,
+  snapshotFolders,
   storageDirsOverlap,
+  storageFilesSnapshotOf,
   storageVolumeKey,
   storageVolumeSnapshotOf,
   storageVolumesCopied,

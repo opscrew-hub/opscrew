@@ -6,6 +6,13 @@ import { fakeSecret } from "@opscrew/core/testing";
 import { DeployPlanSchema, writeArtifact } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
 import { hostingRecordFile, updateHostingRecord } from "../hosting/record";
+import { kubernetesConnectionFile } from "../kubernetes/record";
+import {
+  ensureK8sValueKey,
+  k8sValueKeyFile,
+  kubernetesRecordFile,
+  writeKubernetesRecord,
+} from "../provision/kubernetes-client";
 import { createTestPhaseDeps, testPlan } from "../testing";
 import { appValuesFile, writeAppValues } from "../values/record";
 import { fileMode, isCopyPath, localPath, readLocalFiles, registerGeneratedValues } from "./files";
@@ -15,6 +22,8 @@ describe("the recovery copy's files", () => {
     const deps = await createTestPhaseDeps({ environment: "preview" });
     expect(isCopyPath("home/preview_key")).toBe(true);
     expect(isCopyPath("home/preview_key.pub")).toBe(true);
+    expect(isCopyPath("home/preview-gate-token")).toBe(true);
+    expect(fileMode("home/preview-gate-token")).toBe(0o600);
     expect(localPath(deps.paths, "home/preview_key")).toBe(deps.paths.files.previewKey);
     expect(localPath(deps.paths, "home/preview_key.pub")).toBe(deps.paths.files.previewKeyPub);
     expect(fileMode("home/preview_key")).toBe(0o600);
@@ -50,6 +59,39 @@ describe("the recovery copy's files", () => {
     }));
     const files = await readLocalFiles(deps.paths, deps.redactor);
     expect(Object.keys(files)).toEqual(["state/hosting.json"]);
+  });
+
+  it("hold what a cluster's app is operated with: the key of its fingerprints and its records (111)", async () => {
+    const deps = await createTestPhaseDeps();
+    const paths = [
+      "home/kubernetes-env.key",
+      "state/kubernetes.json",
+      "state/kubernetes.prod.json",
+    ];
+    for (const path of paths) {
+      expect([path, isCopyPath(path), fileMode(path)]).toEqual([path, true, 0o600]);
+    }
+    expect(localPath(deps.paths, "home/kubernetes-env.key")).toBe(k8sValueKeyFile(deps.paths));
+    expect(localPath(deps.paths, "state/kubernetes.json")).toBe(
+      kubernetesConnectionFile(deps.paths),
+    );
+    expect(localPath(deps.paths, "state/kubernetes.prod.json")).toBe(
+      kubernetesRecordFile(deps.paths),
+    );
+    expect(isCopyPath("state/kubernetes.PROD/x.json")).toBe(false);
+    await ensureK8sValueKey(deps);
+    const record = {
+      clusterServer: "https://cluster.example.com:6443",
+      clusterCaSha256: "a".repeat(64),
+      namespace: "shop",
+      updatedAt: "2026-10-11T12:00:00.000Z",
+    };
+    await writeKubernetesRecord(deps.paths, record);
+    const files = await readLocalFiles(deps.paths, deps.redactor);
+    expect(Object.keys(files)).toEqual([paths[0], paths[2]]);
+    // A later run that learned nothing new leaves the copy as it is.
+    await writeKubernetesRecord(deps.paths, { ...record, updatedAt: "2026-10-12T12:00:00.000Z" });
+    expect(await readLocalFiles(deps.paths, deps.redactor)).toEqual(files);
   });
 
   it("register each value a previous-value variable holds on its own, beside the whole", async () => {

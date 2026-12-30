@@ -314,6 +314,11 @@ export function createK8sTransport(
     if (config.auth.kind === "bearer") {
       return { bearerToken: config.auth.token };
     }
+    if (config.auth.kind === "login") {
+      const token = config.auth.token();
+      redactor.addLiteral(token, "k8s-token");
+      return { bearerToken: token };
+    }
     if (config.auth.kind === "mtls") {
       return {
         clientCertPem: config.auth.clientCertPem,
@@ -544,7 +549,7 @@ function parseApiError(
     status === 401
       ? "Your Kubernetes credential was rejected or expired. Refresh your token or cloud CLI login and retry."
       : status === 403
-        ? "Your Kubernetes credential lacks permission for this namespace action. Apply opscrew/k8s/bootstrap-rbac.yaml and retry."
+        ? "Your Kubernetes credential lacks permission for this namespace action. Apply the bootstrap-rbac.yaml file `opscrew design` wrote and retry."
         : status === 409
           ? "Another field manager owns one or more fields on this resource. Run a fresh plan to inspect the conflict."
           : undefined;
@@ -595,10 +600,16 @@ export function createK8sClient(
     }
   }
 
+  /**
+   * What a request for a pod's log accepts, as `kubectl logs` sends it: the API server answers a
+   * plain `text/plain` with 406, since it must be able to answer an error as JSON.
+   */
+  const LOG_ACCEPT = "application/json, */*";
+
   async function requestText(req: K8sTransportRequest): Promise<string> {
     const res = await transport.request({
       ...req,
-      headers: { Accept: "text/plain", ...req.headers },
+      headers: { Accept: LOG_ACCEPT, ...req.headers },
     });
     if (res.status < 200 || res.status >= 300) {
       throw parseApiError(res.status, res.body, req.method, req.path, redact);
@@ -610,7 +621,7 @@ export function createK8sClient(
     if (transport.stream !== undefined) {
       const res = await transport.stream({
         ...req,
-        headers: { Accept: "text/plain", ...req.headers },
+        headers: { Accept: LOG_ACCEPT, ...req.headers },
       });
       if (res.status < 200 || res.status >= 300) {
         let body = "";
@@ -706,9 +717,23 @@ export function createK8sClient(
     namespace: string,
     ref: K8sResourceRef,
     query?: Readonly<Record<string, string | number | boolean | undefined>>,
+    preconditions?: { readonly uid?: string; readonly resourceVersion?: string },
   ): Promise<"deleted" | "not-found"> {
     const path = resourceItemPath(namespace, ref);
-    const res = await transport.request({ method: "DELETE", path, ...(query && { query }) });
+    // The API takes the options from the query or from a body, and preconditions only from a body.
+    const options =
+      preconditions === undefined
+        ? query && { query }
+        : {
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              apiVersion: "v1",
+              kind: "DeleteOptions",
+              ...query,
+              preconditions,
+            }),
+          };
+    const res = await transport.request({ method: "DELETE", path, ...options });
     if (res.status === 404) return "not-found";
     if (res.status < 200 || res.status >= 300) {
       throw parseApiError(res.status, res.body, "DELETE", path, redact);

@@ -109,9 +109,14 @@ storage:
 - **The app's own user owns it**, as with SQLite's folder (see
   [Who owns the database folder](databases.md#who-owns-the-database-folder)).
 - **Two versions may use it at once.** Unlike SQLite, files are safe for two web containers, so
-  deploys still switch [without downtime](zero-downtime.md).
-- **It is in every [snapshot](snapshots.md)**, moves with [`npx opscrew retarget`](retarget.md),
-  and `npx opscrew destroy` keeps it unless you add `--delete-data`.
+  deploys still switch [without downtime](zero-downtime.md). A database the app keeps in that folder
+  is not: set
+  [`app.single: true`](zero-downtime.md#an-app-whose-web-process-must-never-run-twice-appsingle)
+  too, so two versions never write to it.
+- **It is in every [snapshot](snapshots.md)**, copied while the app runs unless
+  [`storage.files.snapshot`](snapshots.md#folders-a-database-writes-to) says otherwise, moves with
+  [`npx opscrew retarget`](retarget.md), and `npx opscrew destroy` keeps it unless you add
+  `--delete-data`.
 - **In the repository, the folder holds only Git's placeholders** (`.gitignore`, `.gitkeep`,
   `.keep`) and `.htaccess` files: the volume hides the folder's files in the image, so design
   refuses a folder with your own files in it. It cannot be the app's whole folder, nor SQLite's

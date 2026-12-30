@@ -439,7 +439,7 @@ describe.skipIf(GIT === undefined)("opscrew provision", () => {
     expect(await run(ctx, "provision", "--plan-only"), ctx.errors).toBe(0);
     expect(ctx.errors).toContain("Nothing was written and nothing was created.");
     expect(ctx.output).toContain(
-      "This --plan-only run stopped there: outside a terminal that step needs --yes, and nothing was changed. Run the same command with --yes to see every plan and its hash; it prints the `--approve <hash>` command that applies them.",
+      "This --plan-only run stopped there: outside a terminal that step needs --yes, and nothing was changed. Run the same command with --yes to see every plan and its hash: it writes the generated files to this checkout, changes nothing else, and prints the `--approve <hash>` command that applies the plans.",
     );
     expect(engine.calls).toEqual([]);
   });

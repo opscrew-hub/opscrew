@@ -724,7 +724,7 @@ export function createAtlasClient(
         "MISSING_CREDENTIALS",
         `MongoDB Atlas OAuth 2.0 Service Account credentials are not set (${ATLAS_ENV_VARS.clientId} and ${ATLAS_ENV_VARS.clientSecret}).`,
         {
-          hint: `Create an OAuth 2.0 Service Account in MongoDB Atlas (Organization Access Manager -> Applications -> Service Accounts) and export ${ATLAS_ENV_VARS.clientId}, ${ATLAS_ENV_VARS.clientSecret}, and ${ATLAS_ENV_VARS.orgId}.`,
+          hint: `Create an OAuth 2.0 Service Account in MongoDB Atlas (Organization Access Manager -> Applications -> Service Accounts) with the role Organization Project Creator and export ${ATLAS_ENV_VARS.clientId}, ${ATLAS_ENV_VARS.clientSecret}, and ${ATLAS_ENV_VARS.orgId}.`,
         },
       );
     }

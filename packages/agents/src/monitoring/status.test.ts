@@ -450,6 +450,22 @@ describe("addon open monitoring", () => {
     expectNoLeak(r.staging);
   });
 
+  it("a sender's device gets the tunnel too: the server's firewall lets in only its owner's devices (#750)", async () => {
+    const r = await repository({ devices: true });
+    await updateServerAddresses(r.staging.paths, (now) => ({ ...now, thisDevice: "desk" }));
+    await addonOpen(r.staging, r.sender, "monitoring", { port: 3300 });
+    expect((r.staging.runner as ScriptedRunner).calls).toHaveLength(1);
+    expect(r.staging.reporter.text()).toContain("Grafana is at http://localhost:3300");
+
+    // This computer is also a device of the network that server's firewall has open.
+    await updateServerAddresses(r.prod.paths, (now) => ({ ...now, thisDevice: "laptop" }));
+    await addonOpen(r.staging, r.sender, "monitoring");
+    expect((r.staging.runner as ScriptedRunner).calls).toHaveLength(1);
+    expect(r.staging.reporter.text()).toContain(
+      `This computer is device laptop on the private network of opscrew/plan.yaml: with its WireGuard tunnel on, Grafana is at http://${address(r.owner, "monitoring")}:${MONITORING_GRAFANA_PORT}`,
+    );
+  });
+
   it("keeps a converted PuTTY key only while the tunnel runs, also when it is stopped (099)", async () => {
     const r = await repository();
     // The tunnel converts whatever key file the server's login names.

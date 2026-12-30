@@ -22,7 +22,8 @@ export interface RunEnd {
   says(note: EndNote): void;
 }
 
-type Process = Pick<
+/** What ending a run needs of `process`; a fake in tests. */
+export type StoppableProcess = Pick<
   NodeJS.Process,
   "exit" | "kill" | "listenerCount" | "off" | "pid" | "platform" | "prependListener"
 > & { emit(signal: NodeJS.Signals, sent: NodeJS.Signals): boolean };
@@ -46,21 +47,20 @@ function told(error: unknown, note: EndNote, redactor: Pick<Redactor, "redact">)
   );
 }
 
-/** Runs `run`, whose every end says what it noted last. */
-export async function sayingAtTheEnd<T>(
-  deps: Pick<PhaseDeps, "redactor" | "reporter">,
-  run: (end: RunEnd) => Promise<T>,
-  proc: Process = process as Process,
-): Promise<T> {
-  let note: EndNote | undefined;
+/**
+ * Runs `last` when a Ctrl-C or a termination signal stops the process, then lets it end as it would
+ * have. `last` can't wait for anything. Returns what stops listening, also before a second signal.
+ */
+export function beforeStopping(
+  last: () => void,
+  proc: StoppableProcess = process as StoppableProcess,
+): () => void {
   const stop = () => {
     for (const signal of SIGNALS) proc.off(signal, onSignal);
   };
   function onSignal(signal: NodeJS.Signals): void {
     stop();
-    if (note !== undefined) {
-      deps.reporter.warn(`Stopped. ${note.stopped ?? note.said} ${note.next ?? ""}`.trim());
-    }
+    last();
     // Another listener may have left the end to this one, as one of several.
     if (proc.listenerCount(signal) > 0) {
       proc.emit(signal, signal);
@@ -70,17 +70,33 @@ export async function sayingAtTheEnd<T>(
     if (proc.platform === "win32") proc.exit(0xc000013a);
     proc.kill(proc.pid, signal);
   }
+  for (const signal of SIGNALS) proc.prependListener(signal, onSignal);
+  return stop;
+}
+
+/** Runs `run`, whose every end says what it noted last. */
+export async function sayingAtTheEnd<T>(
+  deps: Pick<PhaseDeps, "redactor" | "reporter">,
+  run: (end: RunEnd) => Promise<T>,
+  proc: StoppableProcess = process as StoppableProcess,
+): Promise<T> {
+  let note: EndNote | undefined;
+  let stop: (() => void) | undefined;
+  const sayStopped = () => {
+    if (note === undefined) return;
+    deps.reporter.warn(`Stopped. ${note.stopped ?? note.said} ${note.next ?? ""}`.trim());
+  };
   try {
     return await run({
       says: (next) => {
-        if (note === undefined) for (const one of SIGNALS) proc.prependListener(one, onSignal);
         note = next;
+        stop ??= beforeStopping(sayStopped, proc);
       },
     });
   } catch (error) {
     if (note === undefined || (await note.holds?.()) === false) throw error;
     throw told(error, note, deps.redactor);
   } finally {
-    stop();
+    stop?.();
   }
 }

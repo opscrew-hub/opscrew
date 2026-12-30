@@ -14,7 +14,7 @@ import { testTarget } from "../__fixtures__/layouts";
 import { CF_RANGES, testCloudflareAccount, testContext, testPlan } from "../__fixtures__/plans";
 import { BESZEL_SUBDOMAIN, observabilityPlan } from "../addons/__fixtures__/plans";
 import { MODULE_FILES } from "../generated/modules";
-import { portainerTestPlan } from "../portainer-target/__fixtures__/plans";
+import { portainerTestPlan, previewGateTestPlan } from "../portainer-target/__fixtures__/plans";
 import { previewPlan } from "../previews/__fixtures__/plans";
 import type { RenderContext, RenderedFile } from "../types";
 import { accountVariables } from "./cloudflare-move";
@@ -40,6 +40,25 @@ const ctxA = (sshPort?: number, extra: Partial<RenderContext> = {}): RenderConte
     ...(sshPort === undefined ? {} : { sshPort }),
     ...extra,
   });
+
+/** An app in the user's cluster, its domain on Cloudflare. */
+function clusterPlan(tunnel?: "cloudflare"): DeployPlan {
+  const base = testPlan({ postgres: false, domain: "example.com", www: true });
+  const { snapshots: _snapshots, ...deploy } = base.deploy;
+  return DeployPlanSchema.parse({
+    ...base,
+    deploy,
+    services: [],
+    security: { ...base.security, httpAllowedFrom: "any" },
+    target: {
+      provider: "kubernetes",
+      mode: "kubernetes",
+      namespace: "shop",
+      clusterKind: "k3s",
+      ...(tunnel === undefined ? {} : { tunnel }),
+    },
+  });
+}
 
 /** Account B, the other side of a Cloudflare move (its zone not active yet). */
 const ctxB = (extra: Partial<RenderContext> = {}): RenderContext =>
@@ -155,7 +174,22 @@ const CASES: {
       portainerTestPlan({ web: { mode: "caddy", records: true }, redeploy: "cloudflare" }),
     tunnels: ["portainer_tunnel"],
   },
+  {
+    name: "a Kubernetes cluster with a tunnel in the namespace",
+    plan: () => clusterPlan("cloudflare"),
+    tunnels: ["tunnel"],
+  },
+  {
+    name: "a Kubernetes cluster with a record at its Ingress controller",
+    plan: () => clusterPlan(),
+    tunnels: [],
+  },
   { name: "previews", plan: () => previewPlan(), tunnels: [] },
+  {
+    name: "previews behind the preview gate in Portainer",
+    plan: () => previewGateTestPlan(),
+    tunnels: ["tunnel"],
+  },
 ];
 
 function rootFile(files: readonly RenderedFile[], name: string): string | undefined {

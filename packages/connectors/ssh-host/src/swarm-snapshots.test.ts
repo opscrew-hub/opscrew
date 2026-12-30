@@ -7,11 +7,11 @@ import {
   clearSwarmScaleRecord,
   inspectOwnSwarmSnapshotSchedule,
   inspectSwarmServiceReplicas,
-  markSwarmScalePartialRestore,
   planSwarmSnapshotSchedule,
   readOwnSwarmScheduleStatus,
   readSwarmScaleRecord,
   releaseSwarmSnapshotHold,
+  rewriteSwarmScaleRecord,
   SwarmVolumePartialRestoreError,
   scaleSwarmService,
   swarmOnlineDump,
@@ -70,12 +70,13 @@ describe("Own Swarm snapshots SSH connector (T11309, FR-11309..11311)", () => {
       dataNodeId: NODE,
       recordedAt: "2026-12-28T12:00:00.000Z",
       reason: "snapshot" as const,
-      services: { app: 3, mq: 1 },
+      services: { mq: 1, app: 3 },
     };
     await writeSwarmScaleRecord(remote, "shop", record);
     // Canonical line format shared with swarm-snapshot.sh (B3).
     expect(onDisk).toContain("# version=1\n# stack=opscrew-shop\n");
-    expect(onDisk).toContain("app=3\nmq=1\n");
+    // In the order they start again, not by name.
+    expect(onDisk).toContain("mq=1\napp=3\n");
     expect(await readSwarmScaleRecord(remote, "shop")).toEqual(record);
 
     // Refuses to overwrite an existing unfinished scale record.
@@ -276,13 +277,14 @@ describe("Own Swarm snapshots SSH connector (T11309, FR-11309..11311)", () => {
       return { exitCode: 0, stdout: onDisk };
     });
 
-    await markSwarmScalePartialRestore(remote, "shop", {
+    await rewriteSwarmScaleRecord(remote, "shop", {
       version: 1,
       stack: "opscrew-shop",
       clusterId: CLUSTER,
       dataNodeId: NODE,
       recordedAt: "2026-12-28T12:00:00.000Z",
       reason: "restore",
+      status: "partial-restore",
       partialVolumes: ["sqlite", "files"],
       services: { app: 2 },
     });
@@ -388,7 +390,7 @@ describe("Own Swarm snapshots SSH connector (T11309, FR-11309..11311)", () => {
     const { remote: partialRemote } = fakeRemote(() => ({
       exitCode: 7,
       stderr:
-        "__OPSCREW_HELD_BY__=opscrew-swarm-scale-shop\n__OPSCREW_PARTIAL_RESTORE__=files,sqlite\n",
+        "__OPSCREW_HELD_BY__=opscrew-swarm-scale-shop-0123456789ab\n__OPSCREW_PARTIAL_RESTORE__=files,sqlite\n",
     }));
     await expect(requireSwarmTurn(partialRemote, "opscrew-shop", turn)).rejects.toSatisfy(
       (err: unknown) => {
@@ -406,7 +408,7 @@ describe("Own Swarm snapshots SSH connector (T11309, FR-11309..11311)", () => {
     // 2. Active snapshot/restore hold -> reports snapshot/restore (never rotation / deleting .held).
     const { remote: snapRemote } = fakeRemote(() => ({
       exitCode: 7,
-      stderr: "__OPSCREW_HELD_BY__=scheduled-snapshot\n",
+      stderr: "__OPSCREW_HELD_BY__=scheduled-snapshot-1767052800-42\n",
     }));
     await expect(requireSwarmTurn(snapRemote, "opscrew-shop", turn)).rejects.toSatisfy(
       (err: unknown) => {

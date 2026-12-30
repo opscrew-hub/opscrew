@@ -33,6 +33,7 @@ import {
   type PublicPort,
   snapshotOffsiteOf,
   snapshotsOn,
+  storageVolumesCopied,
   webProcessOf,
 } from "@opscrew/plan-schema";
 import { stringify } from "yaml";
@@ -101,7 +102,7 @@ import {
 import { runtimeDir } from "../runtime-dir";
 import { CONNECTOR_MEMORY_MB } from "../tunnel";
 import type { RenderedFile } from "../types";
-import { DIGEST_REF_PATTERN, hasCronJobs, planFilePath } from "../workflow/shared";
+import { DIGEST_REF_PATTERN, hasCronJobs, planFilePath, processServices } from "../workflow/shared";
 import { snapshotParts } from "../workflow/snapshots";
 import type { ServiceInitStep } from "../workflow/switch";
 import { swarmAddonAppLabels } from "./addons";
@@ -110,13 +111,15 @@ import { ignoredByStack, type SwarmRefusal } from "./ignored";
 import {
   SWARM_NEW_COMPANION,
   SWARM_RELEASE_SERVICE,
+  SWARM_SEED_SERVICE,
   swarmInit,
   swarmInitService,
   swarmRelease,
   swarmReleaseIdle,
+  swarmSeed,
 } from "./one-shot";
 import { isOwnSwarmPlan, swarmOverlayEncrypted } from "./own";
-import { portainerSwarmScheduleRefusal } from "./snapshots";
+import { portainerSwarmScheduleRefusal, SWARM_FOLDER_STOP_SECONDS } from "./snapshots";
 import {
   type StageServices,
   stageFunctions,
@@ -167,6 +170,8 @@ export interface SwarmStackOptions {
    * start before it.
    */
   keptCompanions?: readonly string[];
+  /** Also renders {@link SwarmPreviewStages}, with the preview's seed command when it has one. */
+  preview?: { seed?: string };
 }
 
 /**
@@ -179,6 +184,17 @@ export interface SwarmStackOptions {
 export interface SwarmStages {
   before: string;
   release?: string;
+}
+
+/**
+ * The stages of a pull request's preview, which its server sends as {@link SwarmStages}' are:
+ * `before` is also there for data services with no setup and no release command, so they are up
+ * before the app's first start, and `seed` is the seed command alone, which runs once, after it.
+ */
+export interface SwarmPreviewStages {
+  before?: string;
+  release?: string;
+  seed?: string;
 }
 
 /** One settings file of the stack, as a Swarm config. */
@@ -205,6 +221,8 @@ export interface RenderedSwarmStack {
    * Portainer the deploy workflow makes the stages (`workflow/portainer-stages.ts`).
    */
   stages?: SwarmStages;
+  /** With {@link SwarmStackOptions.preview}. */
+  previewStages?: SwarmPreviewStages;
 }
 
 /**
@@ -325,6 +343,21 @@ export function swarmOneShots(plan: DeployPlan): string[] {
   ];
 }
 
+/** What serves the site or tells its version in a stack, by any of its web modes: it writes no data. */
+const EDGE_SERVICES = ["caddy", "nginx", "openlitespeed", "certbot", "cloudflared", "stamp"];
+
+/**
+ * The names of every service `plan`'s stack may have. One that runs under another name is left from an
+ * earlier plan, such as a worker taken out of it since the last deploy.
+ */
+export function swarmStackServices(plan: DeployPlan): Set<string> {
+  return new Set([
+    ...["app", ...processServices(plan), ...companionsOf(plan).map(({ name }) => name)],
+    ...[COMPANION_FOLDERS_SERVICE, ...swarmDataServices(plan), ...swarmOneShots(plan)],
+    ...[SWARM_RELEASE_SERVICE, ...EDGE_SERVICES, SWARM_STATUS_SERVICE],
+  ]);
+}
+
 /** The services of `plan`'s stack that keep the app's data, with what stands in front of one. */
 export function swarmDataServices(plan: DeployPlan): string[] {
   return Object.keys(
@@ -375,12 +408,15 @@ function unsupported(
   ctx: Pick<RuntimeContext, "originTls">,
   web: PortainerWeb | { mode: "none" },
   image: string | undefined,
+  preview: boolean,
 ): SwarmRefusal[] {
   const file = planFilePath(plan);
   const found: SwarmRefusal[] = [];
   if (
     plan.app.releaseCommand !== undefined &&
     !isOwnSwarmPlan(plan) &&
+    // What starts a preview waits for its release command on the Swarm itself.
+    !preview &&
     (web.mode === "none" || plan.dns.domain === undefined)
   ) {
     found.push({
@@ -460,9 +496,15 @@ function unsupported(
 export function requireSwarmStackSupport(
   plan: DeployPlan,
   ctx: Pick<RuntimeContext, "originTls">,
-  options: Pick<SwarmStackOptions, "image" | "web"> = {},
+  options: Pick<SwarmStackOptions, "image" | "web" | "preview"> = {},
 ): void {
-  const refused = unsupported(plan, ctx, resolveSwarmWeb(plan, options.web), options.image);
+  const refused = unsupported(
+    plan,
+    ctx,
+    resolveSwarmWeb(plan, options.web),
+    options.image,
+    options.preview !== undefined || plan.environment?.previews !== undefined,
+  );
   if (refused.length === 0) return;
   throw new OpsCrewError(
     "PHASE_PRECONDITION",
@@ -1029,6 +1071,7 @@ export function renderSwarmStack(
   requireSwarmStackSupport(plan, ctx, {
     web,
     ...(options.image === undefined ? {} : { image: options.image }),
+    ...(options.preview === undefined ? {} : { preview: options.preview }),
   });
 
   const singleWeb = plan.app.single === true;
@@ -1180,6 +1223,7 @@ export function renderSwarmStack(
     ready: {},
     stackVariable: swarmAppVariable,
   });
+  const stoppedFolders = storageVolumesCopied(plan, "stopped").map((volume) => volume.name);
   for (const [name, raw] of Object.entries(companions.services)) {
     const { shm_size: _shm, tmpfs: _tmpfs, ports: _ports, ...rec } = raw as Record<string, unknown>;
     const hasVolumes = Array.isArray(rec.volumes) && rec.volumes.length > 0;
@@ -1205,6 +1249,12 @@ export function renderSwarmStack(
     ];
     if (extraMounts.length > 0) {
       rec.volumes = [...(hasVolumes ? (rec.volumes as unknown[]) : []), ...extraMounts];
+    }
+    // Swarm's own 10 seconds would kill a database before a snapshot copies its files.
+    if (
+      companion?.volumes?.some((mount) => !mount.readOnly && stoppedFolders.includes(mount.volume))
+    ) {
+      rec.stop_grace_period = `${SWARM_FOLDER_STOP_SECONDS}s`;
     }
     services[name] = toSwarmService(rec, {
       fallbackMemoryMb: 256,
@@ -1467,31 +1517,32 @@ export function renderSwarmStack(
     ].join("\n");
   const text = (body: Record<string, unknown>) =>
     stringify(body, { lineWidth: 0, aliasDuplicateObjects: false });
+  const appContainer = {
+    image,
+    environment: appEnv,
+    ...appVolumes(plan),
+    cap_drop: ["ALL"],
+    ...appCapAdd(plan),
+  };
+  const once = {
+    run,
+    memoryMb: plan.app.memoryMb,
+    dataNodeId: appHasLocalVolumes ? dataNodeId : undefined,
+  };
   const release =
     releaseCommand === undefined
       ? undefined
-      : swarmRelease(
-          {
-            image,
-            environment: appEnv,
-            ...appVolumes(plan),
-            cap_drop: ["ALL"],
-            ...appCapAdd(plan),
-          },
-          {
-            // On the user's own Swarm, `opscrew provision` waits beside it and stops it.
-            start: oneOffStart(
-              plan,
-              isOwnSwarmPlan(plan)
-                ? releaseCommand
-                : limitedRelease(releaseCommand, releaseLimitMinutes(plan)),
-            ),
-            owner: releaseVariables(plan, swarmStackRef),
-            run,
-            memoryMb: plan.app.memoryMb,
-            dataNodeId: appHasLocalVolumes ? dataNodeId : undefined,
-          },
-        );
+      : swarmRelease(appContainer, {
+          ...once,
+          // On the user's own Swarm, `opscrew provision` waits beside it and stops it.
+          start: oneOffStart(
+            plan,
+            isOwnSwarmPlan(plan)
+              ? releaseCommand
+              : limitedRelease(releaseCommand, releaseLimitMinutes(plan)),
+          ),
+          owner: releaseVariables(plan, swarmStackRef),
+        });
   const content = [
     `${header(" --prune")}\n${text(doc)}`,
     release === undefined || isOwnSwarmPlan(plan)
@@ -1541,17 +1592,33 @@ export function renderSwarmStack(
       return [name, { ...service, deploy }];
     }),
   );
+  const before = () =>
+    partial({
+      ...Object.fromEntries(Object.entries(services).filter(([name]) => first.has(name))),
+      ...started,
+    });
+  const releaseStage =
+    release === undefined ? {} : { release: partial({ [SWARM_RELEASE_SERVICE]: release }) };
+  const inStages = setups.length > 0 || releaseCommand !== undefined;
   const stages: SwarmStages | undefined =
-    !isOwnSwarmPlan(plan) || (setups.length === 0 && releaseCommand === undefined)
+    isOwnSwarmPlan(plan) && inStages ? { before: before(), ...releaseStage } : undefined;
+  const { preview } = options;
+  const previewStages: SwarmPreviewStages | undefined =
+    preview === undefined
       ? undefined
       : {
-          before: partial({
-            ...Object.fromEntries(Object.entries(services).filter(([name]) => first.has(name))),
-            ...started,
-          }),
-          ...(release === undefined
+          ...(inStages || Object.keys(backing.services).length > 0 ? { before: before() } : {}),
+          ...releaseStage,
+          ...(preview.seed === undefined
             ? {}
-            : { release: partial({ [SWARM_RELEASE_SERVICE]: release }) }),
+            : {
+                seed: partial({
+                  [SWARM_SEED_SERVICE]: swarmSeed(appContainer, {
+                    ...once,
+                    start: oneOffStart(plan, preview.seed),
+                  }),
+                }),
+              }),
         };
   return {
     stack: {
@@ -1561,6 +1628,7 @@ export function renderSwarmStack(
     },
     configs: configs.map(({ config }) => config),
     ...(stages === undefined ? {} : { stages }),
+    ...(previewStages === undefined ? {} : { previewStages }),
   };
 }
 

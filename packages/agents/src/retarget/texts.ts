@@ -1,12 +1,13 @@
-import type { ApprovalRequest, Currency, VpsProviderId } from "@opscrew/contracts";
+import type { ApprovalRequest, Currency } from "@opscrew/contracts";
 import { OpsCrewError } from "@opscrew/core";
 import { edgeProvider } from "@opscrew/edge-providers";
 import { thirdPartyEdgeId } from "@opscrew/iac-templates";
 import type { CostEstimate, DeployPlan } from "@opscrew/plan-schema";
 import { noServerCost, sharedServerCostItem } from "../design/own";
-import { providerProfile } from "../providers";
 import { HUNDRED_MB } from "./server-ops";
 import type { RetargetSummary } from "./types";
+
+export { providerWords } from "../providers/place-words";
 
 /** Continues a move. */
 export const RUN_COMMAND = "opscrew retarget";
@@ -56,12 +57,6 @@ export function isMaintenanceWindowRequest(
 /** `opscrew retarget … --approve <hash>` with the flags a scripted run needs. */
 export function approveCommand(base: string, planHash: string, flags: readonly string[] = []) {
   return [base, ...flags, "--approve", planHash].join(" ");
-}
-
-/** The provider's name and what it calls a server, e.g. `DigitalOcean` and `Droplet`. */
-export function providerWords(provider: VpsProviderId): { name: string; noun: string } {
-  const profile = providerProfile(provider);
-  return { name: profile.displayName, noun: profile.serverNoun };
 }
 
 /** The app's AAAA record in the DNS module. */

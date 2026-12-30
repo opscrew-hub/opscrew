@@ -11,9 +11,9 @@ A change can then be tried somewhere first, and the live site is never the first
 it works in staging, you promote exactly that image to prod: nothing is rebuilt.
 
 A preview environment goes one step earlier: every pull request gets its own copy of the app at
-its own address, before anything is merged. See [Previews](previews.md). Previews get a server and a
-domain of their own, unless you choose to run them on your dev or staging server or below your
-app's domain: see [Fewer servers or one domain](previews.md#fewer-servers-or-one-domain).
+its own address, before anything is merged. See [Previews](previews.md). Previews get a server (or a
+Docker Swarm) and a domain of their own, unless you choose to run them on your dev or staging server
+or below your app's domain: see [Fewer servers or one domain](previews.md#fewer-servers-or-one-domain).
 
 ## Prod is the default environment (or start with another first)
 
@@ -48,7 +48,8 @@ before anything is created:
 
 - **Where it runs.** By default the same kind of target as prod: at
   [the cloud providers OpsCrew creates servers on](index.md#where-your-app-runs), its own server, the smallest size by default; on [a server you already have](own-server.md), the
-  same server, beside prod (no extra cost); in [your Portainer](portainer-target.md), another stack.
+  same server, beside prod (no extra cost); in [your Portainer](portainer-target.md), another stack; in [your Kubernetes cluster](kubernetes.md),
+  the same namespace under names of its own.
   `dev` defaults to [this computer](localhost.md), which costs nothing.
 - **Its size**, from the number of people who will use it each month.
 - **Its hostname.** Every environment needs its own. When prod's DNS goes through [Cloudflare](https://www.cloudflare.com/)'s
@@ -370,7 +371,7 @@ npx opscrew values list --env staging                             # names, secre
   - a new build-time value, because the Dockerfile names each one;
   - a new value of a site on [Cloudflare](cloudflare-hosting.md) or
     [GitHub Pages](github-pages.md), because its workflow names each one;
-  - any value on [Portainer](portainer-target.md), a [hosting account](hosting-accounts.md),
+  - any value on [Portainer](portainer-target.md), [Kubernetes](kubernetes.md), a [hosting account](hosting-accounts.md),
     [this computer](localhost.md) or a [preview](previews.md), where the values don't live in
     GitHub's secrets;
   - an environment provisioned on another computer, or before OpsCrew kept its values. Run
@@ -549,7 +550,8 @@ the environment. Its server, data and domain stay as they are.
 [Forgejo](forgejo.md#roll-back-or-promote) and [Gitea](gitea.md#roll-back-or-promote) it stops
 before anything happens and names the workflow to start by hand, with its inputs. The pipelines of
 GitLab, Azure DevOps and Bitbucket promote no image, so an environment there follows a branch of its
-own.
+own. So does one in a [Kubernetes cluster](kubernetes.md#what-works-differently-here): OpsCrew refuses
+to promote into a cluster or out of one.
 
 An environment gets new versions in one of two ways:
 

@@ -103,6 +103,7 @@ export {
   type PlanKind,
   type PlannedServerFirewallUpdate,
   PORTAINER_ORIGIN_VALUE,
+  plannedWireGuardPort,
   SENSITIVE_VALUE,
   type ServerFirewallNetworks,
   serverFirewallUpdates,

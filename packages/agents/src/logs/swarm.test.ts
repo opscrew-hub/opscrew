@@ -11,6 +11,7 @@ import {
 import type { CommandResult, RemoteExec, RemoteRunOptions } from "@opscrew/contracts";
 import { OpsCrewError } from "@opscrew/core";
 import { fakeSecret } from "@opscrew/core/testing";
+import { PREVIEW_GATE_RUNNER_SERVICE } from "@opscrew/iac-templates";
 import { type DeployPlan, DeployPlanSchema } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
 import { ownSwarmPinFile, recordOwnSwarmPin } from "../own/swarm";
@@ -21,6 +22,7 @@ import {
   createTestPhaseDeps,
   ED25519_FINGERPRINT,
   fakeCertificate,
+  gatePreviewTestPlan,
   OWN_IPV4,
   ownPlan,
   ownRunner,
@@ -1110,6 +1112,38 @@ describe("readLogs on a Docker Swarm in the user's Portainer (#619)", () => {
     await expect(
       readLogs(hidden.deps, plan, { services: { portainer: { client: hidden.client } } }),
     ).rejects.toThrow(/standard user's token sees only that user's own stacks/);
+  });
+
+  it("reads the services of a preview gate, whose environment runs no app (113, D7)", async () => {
+    const stack = "opscrew-shop-preview-preview-gate";
+    const { deps, client } = await setupPortainerSwarm([
+      {
+        id: "svc-gate",
+        name: `${stack}_gate`,
+        stack,
+        lines: [at(10, "asked up 42")],
+      },
+      {
+        id: "svc-runner",
+        name: `${stack}_${PREVIEW_GATE_RUNNER_SERVICE}`,
+        stack,
+        lines: [at(11, "done up 42")],
+      },
+    ]);
+    const plan = gatePreviewTestPlan();
+    const read = (service?: string) =>
+      readLogs(deps, plan, {
+        services: { portainer: { client } },
+        ...(service === undefined ? {} : { service }),
+      });
+    const gate = await read();
+    expect(gate.first).toContain("`opscrew preview logs <n>` shows the lines of a preview.");
+    expect((await collect(gate)).map((line) => line.text)).toEqual(["asked up 42"]);
+    const runner = await collect(await read(PREVIEW_GATE_RUNNER_SERVICE));
+    expect(runner.map((line) => line.text)).toEqual(["done up 42"]);
+    const error = await read("app").catch((thrown: unknown) => thrown);
+    expect((error as OpsCrewError).message).toContain("--service takes gate, ");
+    expect((error as OpsCrewError).hint).toContain("opscrew preview logs <n>");
   });
 
   it("checks Swarm manager state and recorded node pin in Portainer", async () => {

@@ -190,6 +190,7 @@ async function add(ctx: CliContext, named: string | undefined, flags: AddFlags):
   const optionId = flags.option?.trim() || undefined;
   const shareServer = flags.shareServer?.trim();
   const setFlags = flags.set?.map((each) => each.trim()).filter((each) => each.length > 0) ?? [];
+  const kubernetes = servicesOf(ctx).provision?.kubernetes;
   await addEnvironment(deps, {
     ...(previews ? { previews: true } : {}),
     // The opt-ins (spec.md US9, US10): the agent prints their warnings; without them a terminal
@@ -204,11 +205,14 @@ async function add(ctx: CliContext, named: string | undefined, flags: AddFlags):
           }),
           askServer: ask,
           askPortainer: ask,
+          askKubernetes: ask,
         }
       : { answers: given }),
     portainer: portainerInterviewOptions(ctx, prompts, undefined),
     ...ownServerOptions(ctx, flags.hostKey),
+    ...(kubernetes?.config === undefined ? {} : { kubeconfig: kubernetes.config }),
     design: {
+      ...(kubernetes === undefined ? {} : { kubernetes }),
       ...(optionId === undefined ? {} : { optionId }),
       ...(setFlags.length === 0 ? {} : { setFlags }),
       ...(ctx.isInteractive && optionId === undefined
@@ -575,7 +579,7 @@ export function register(program: Command, ctx: CliContext): void {
     )
     .option(
       "--previews",
-      `A preview environment: one preview of the app per pull request, built and deployed by GitHub Actions on a server of its own (--target ${CLOUD_TARGET_PROVIDERS.map((provider) => provider.id).join(", ")} or own; default prod's provider) or, with --share-server, another environment's`,
+      `A preview environment: one preview of the app per pull request, built and deployed by GitHub Actions on a server of its own (--target ${CLOUD_TARGET_PROVIDERS.map((provider) => provider.id).join(", ")} or own; default prod's provider), on a Docker Swarm in your Portainer that runs no production (--target portainer) or, with --share-server, on another environment's`,
     )
     .option("--cap <n>", "With --previews: how many previews run at once, 1 to 20 (default 3)")
     .option(
@@ -592,7 +596,7 @@ export function register(program: Command, ctx: CliContext): void {
     )
     .option(
       "--share-server <env>",
-      "With --previews: run the previews on that environment's server, beside it, instead of a server of their own (never prod's); anyone who can push a branch then runs code beside its data and secrets, so only for an environment with test data and test keys",
+      "With --previews: run the previews on that environment's server or Docker Swarm, beside it, instead of one of their own (never prod's); anyone who can push a branch then runs code beside its data and secrets, so only for an environment with test data and test keys",
     )
     .option(
       "--app-zone",

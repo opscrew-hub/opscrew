@@ -6,11 +6,20 @@ import { K8sReleaseJobError, runReleaseJob } from "./release-job";
 import { createK8sClient } from "./transport";
 import type { K8sResource, K8sTransport } from "./types";
 
-function makeReleaseJob(name = "shop-release-1"): K8sResource {
+function makeReleaseJob(name = "shop-release-1", app = "shop"): K8sResource {
   return {
     apiVersion: "batch/v1",
     kind: "Job",
-    metadata: { name, namespace: "shop-prod" },
+    metadata: {
+      name,
+      namespace: "shop-prod",
+      labels: {
+        "app.kubernetes.io/managed-by": "opscrew",
+        "opscrew.dev/app": app,
+        "opscrew.dev/env": "prod",
+        "opscrew.dev/component": "release",
+      },
+    },
     spec: {
       backoffLimit: 0,
       activeDeadlineSeconds: 300,
@@ -21,6 +30,23 @@ function makeReleaseJob(name = "shop-release-1"): K8sResource {
           containers: [{ name: "release", image: "ghcr.io/org/app@sha256:v2" }],
         },
       },
+    },
+  };
+}
+
+/** `transport`'s cluster, whose Jobs are `jobs` when they are listed. */
+function listing(transport: K8sTransport, jobs: readonly K8sResource[] = []): K8sTransport {
+  return {
+    ...transport,
+    async request(req) {
+      if (req.method !== "GET" || !req.path.endsWith("/jobs")) return transport.request(req);
+      const wanted = String(req.query?.labelSelector ?? "")
+        .split(",")
+        .map((pair) => pair.split("="));
+      const items = jobs.filter(({ metadata }) =>
+        wanted.every(([label = "", value]) => metadata.labels?.[label] === value),
+      );
+      return { status: 200, headers: {}, body: JSON.stringify({ items }) };
     },
   };
 }
@@ -55,7 +81,7 @@ describe("runReleaseJob & applyK8s release Job gating (SC-11104)", () => {
         return { status: 404, headers: {}, body: "{}" };
       },
     };
-    const client = createK8sClient(transport);
+    const client = createK8sClient(listing(transport));
     let clock = 1_000;
     const res = await runReleaseJob(client, "shop-prod", makeReleaseJob(), {
       now: () => clock,
@@ -142,6 +168,10 @@ describe("runReleaseJob & applyK8s release Job gating (SC-11104)", () => {
           patchedResources.push(req.path);
           return { status: 200, headers: {}, body: req.body ?? "{}" };
         }
+        // The workloads aren't there yet.
+        if (/\/(deployments|cronjobs)\/[^/]+$/.test(req.path)) {
+          return { status: 404, headers: {}, body: "{}" };
+        }
         // Empty lists for GitOps inspection
         if (req.method === "GET") {
           return { status: 200, headers: {}, body: JSON.stringify({ items: [] }) };
@@ -150,7 +180,7 @@ describe("runReleaseJob & applyK8s release Job gating (SC-11104)", () => {
       },
     };
 
-    const client = createK8sClient(transport);
+    const client = createK8sClient(listing(transport));
     client.registerSecret(dbSecret, "DB_OWNER_PASSWORD");
 
     const plan: K8sPlan = {
@@ -195,6 +225,8 @@ describe("runReleaseJob & applyK8s release Job gating (SC-11104)", () => {
       expect(err.jobName).toBe("shop-release-fail");
       expect(err.reason).toContain("BackoffLimitExceeded");
       expect(err.redactedLogs).toContain("Running migration");
+      // Every command prints the hint, so the user reads why it failed.
+      expect(err.hint).toContain(err.redactedLogs);
       expect(err.redactedLogs).not.toContain(dbSecret);
       return true;
     });
@@ -203,7 +235,7 @@ describe("runReleaseJob & applyK8s release Job gating (SC-11104)", () => {
     expect(patchedResources).toEqual([]);
   });
 
-  it("throws K8sReleaseJobError on timeout", async () => {
+  it("gives up on a Job that says nothing two minutes after its own deadline", async () => {
     const transport: K8sTransport = {
       clusterServer: "https://k8s.example.com:6443",
       clusterCaSha256: "a".repeat(64),
@@ -223,7 +255,7 @@ describe("runReleaseJob & applyK8s release Job gating (SC-11104)", () => {
         };
       },
     };
-    const client = createK8sClient(transport);
+    const client = createK8sClient(listing(transport));
     let now = 0;
     await expect(
       runReleaseJob(client, "shop-prod", makeReleaseJob(), {
@@ -234,7 +266,7 @@ describe("runReleaseJob & applyK8s release Job gating (SC-11104)", () => {
         intervalMs: 1_000,
         timeoutMs: 2_000,
       }),
-    ).rejects.toThrow(/timed out/i);
+    ).rejects.toThrow(/timed out after 7 minutes/);
   });
 
   it("handles 409 AlreadyExists by deleting a finished Job with propagationPolicy=Background and recreating it (B3)", async () => {
@@ -268,13 +300,13 @@ describe("runReleaseJob & applyK8s release Job gating (SC-11104)", () => {
           body: JSON.stringify({
             apiVersion: "batch/v1",
             kind: "Job",
-            metadata: { name: "shop-release-1", namespace: "shop-prod" },
+            metadata: { ...makeReleaseJob().metadata, namespace: "shop-prod" },
             status: { conditions: [{ type: "Complete", status: "True" }] },
           }),
         };
       },
     };
-    const client = createK8sClient(transport);
+    const client = createK8sClient(listing(transport));
     const res = await runReleaseJob(client, "shop-prod", makeReleaseJob(), {
       intervalMs: 1,
       timeoutMs: 5_000,
@@ -308,13 +340,13 @@ describe("runReleaseJob & applyK8s release Job gating (SC-11104)", () => {
           body: JSON.stringify({
             apiVersion: "batch/v1",
             kind: "Job",
-            metadata: { name: "shop-release-1", namespace: "shop-prod" },
+            metadata: { ...makeReleaseJob().metadata, namespace: "shop-prod" },
             status: { active: 1 },
           }),
         };
       },
     };
-    const client = createK8sClient(transport);
+    const client = createK8sClient(listing(transport));
     await expect(
       runReleaseJob(client, "shop-prod", makeReleaseJob(), {
         intervalMs: 1,
@@ -369,23 +401,10 @@ describe("runReleaseJob & applyK8s release Job gating (SC-11104)", () => {
           : { status: 200, headers: {}, body: JSON.stringify(job) };
       },
     };
-    return { client: createK8sClient(transport), deletes, job: () => job };
+    return { client: createK8sClient(listing(transport)), deletes, job: () => job };
   }
 
-  const owned = (app: string): K8sResource => {
-    const job = makeReleaseJob();
-    return {
-      ...job,
-      metadata: {
-        ...job.metadata,
-        labels: {
-          "app.kubernetes.io/managed-by": "opscrew",
-          "opscrew.dev/app": app,
-          "opscrew.dev/env": "prod",
-        },
-      },
-    };
-  };
+  const owned = (app: string): K8sResource => makeReleaseJob("shop-release-1", app);
   const finished = { conditions: [{ type: "Complete", status: "True" }] };
   const timing = () => {
     let now = 0;
@@ -415,12 +434,256 @@ describe("runReleaseJob & applyK8s release Job gating (SC-11104)", () => {
   });
 
   it("never deletes a Job of the same name that is not this app's", async () => {
-    for (const other of [makeReleaseJob(), owned("blog")]) {
+    const bare = makeReleaseJob();
+    const someones = { ...bare, metadata: { ...bare.metadata, labels: {} } };
+    for (const other of [someones, owned("blog")]) {
       const cluster = clusterWithJob({ ...other, status: finished });
       await expect(
         runReleaseJob(cluster.client, "shop-prod", owned("shop"), timing()),
       ).rejects.toThrow(/did not make for this app/);
       expect(cluster.deletes).toEqual([]);
     }
+  });
+
+  /** A cluster whose release Job runs until `minutes` on `clock`; `away` answers for its API. */
+  function longRelease(minutes: number, away: (now: number) => boolean = () => false) {
+    const clock = timing();
+    const writes: string[] = [];
+    let job: K8sResource | undefined;
+    const transport: K8sTransport = {
+      clusterServer: "https://k8s.example.com:6443",
+      clusterCaSha256: "a".repeat(64),
+      async request(req) {
+        if (req.method !== "GET") writes.push(`${req.method} ${req.path}`);
+        if (req.method === "POST") {
+          job = JSON.parse(req.body ?? "{}") as K8sResource;
+          return { status: 201, headers: {}, body: JSON.stringify(job) };
+        }
+        if (away(clock.now())) return { status: 503, headers: {}, body: "{}" };
+        const status = clock.now() >= minutes * 60_000 ? finished : { active: 1 };
+        return { status: 200, headers: {}, body: JSON.stringify({ ...job, status }) };
+      },
+    };
+    return { transport, clock, writes };
+  }
+
+  /** A release Job that may run for an hour, as a plan without a limit of its own gives it. */
+  const hourLong = (name: string): K8sResource => {
+    const job = makeReleaseJob(name);
+    return { ...job, spec: { ...(job.spec as object), activeDeadlineSeconds: 3600 } };
+  };
+
+  it("waits as long as the Job may run: one that completes after 11 minutes has succeeded", async () => {
+    const { transport, clock } = longRelease(11);
+    const done = await runReleaseJob(
+      createK8sClient(listing(transport)),
+      "shop-prod",
+      hourLong("shop-release-2"),
+      clock,
+    );
+    expect(done).toEqual({
+      jobName: "shop-release-2",
+      status: "complete",
+      durationMs: 11 * 60_000,
+    });
+  });
+
+  it("goes on waiting while the cluster's API doesn't answer for a minute, not for longer than two", async () => {
+    const minute = 60_000;
+    const short = longRelease(5, (now) => now >= 2 * minute && now < 3 * minute);
+    const client = createK8sClient(listing(short.transport));
+    const done = await runReleaseJob(client, "shop-prod", hourLong("shop-release-2"), short.clock);
+    expect(done.status).toBe("complete");
+
+    const long = longRelease(5, (now) => now >= 2 * minute);
+    await expect(
+      runReleaseJob(
+        createK8sClient(listing(long.transport)),
+        "shop-prod",
+        hourLong("shop-release-2"),
+        long.clock,
+      ),
+    ).rejects.toMatchObject({ status: 503 });
+    expect(long.clock.now()).toBe(4 * minute);
+  });
+
+  it("starts no second image's command while the first image's still runs, in either way to deploy", async () => {
+    const running = { ...hourLong("shop-release-1"), status: { active: 1 } };
+    const { transport, clock, writes } = longRelease(1);
+    const client = createK8sClient(listing(transport, [running]));
+    const refusal = {
+      code: "PHASE_PRECONDITION",
+      message: expect.stringContaining('(Job "shop-release-1")'),
+      hint: expect.stringContaining("It ends after 60 minutes at the latest."),
+    };
+    await expect(
+      runReleaseJob(client, "shop-prod", hourLong("shop-release-2"), clock),
+    ).rejects.toMatchObject(refusal);
+    expect(writes).toEqual([]);
+
+    // Once it has ended, and beside another app's, the new one starts.
+    for (const other of [
+      { ...running, status: finished },
+      { ...makeReleaseJob("blog-release-1", "blog"), status: { active: 1 } },
+    ]) {
+      const next = createK8sClient(listing(longRelease(0).transport, [other]));
+      const done = await runReleaseJob(next, "shop-prod", hourLong("shop-release-2"), clock);
+      expect(done.status).toBe("complete");
+    }
+  });
+
+  it("runs no release command whose Job doesn't say whose it is", async () => {
+    const { transport, clock, writes } = longRelease(1);
+    const job = hourLong("shop-release-2");
+    await expect(
+      runReleaseJob(
+        createK8sClient(listing(transport)),
+        "shop-prod",
+        { ...job, metadata: { ...job.metadata, labels: {} } },
+        clock,
+      ),
+    ).rejects.toThrow(/lacks OpsCrew's labels/);
+    expect(writes).toEqual([]);
+  });
+
+  /**
+   * A cluster whose release Job has the pods that `pods` gives for the time on the clock. A delete is
+   * refused while `changes` says that the Job changed since it was read.
+   */
+  function clusterWithPods(
+    pods: (now: number) => Record<string, unknown>[],
+    { completes = 60, changes = () => false, goneAt = Number.POSITIVE_INFINITY } = {} as {
+      completes?: number;
+      changes?: (now: number) => boolean;
+      goneAt?: number;
+    },
+  ) {
+    const clock = timing();
+    const deletes: { path: string; body: unknown }[] = [];
+    let job: K8sResource | undefined;
+    const json = (status: number, body: unknown) => ({
+      status,
+      headers: {},
+      body: JSON.stringify(body),
+    });
+    const transport: K8sTransport = {
+      clusterServer: "https://k8s.example.com:6443",
+      clusterCaSha256: "a".repeat(64),
+      async request(req) {
+        const now = clock.now();
+        if (req.method === "POST") {
+          const made = JSON.parse(req.body ?? "{}") as K8sResource;
+          job = { ...made, metadata: { ...made.metadata, uid: "job-1", resourceVersion: "7" } };
+          return json(201, job);
+        }
+        if (req.method === "DELETE") {
+          if (changes(now)) return json(409, { reason: "Conflict", message: "it changed" });
+          deletes.push({ path: req.path, body: JSON.parse(req.body ?? "null") });
+          return json(200, {});
+        }
+        if (req.path.endsWith("/log")) return { status: 200, headers: {}, body: "half of it\n" };
+        if (req.path.endsWith("/pods")) {
+          return json(200, {
+            items: pods(now).map(({ owner = "job-1", ...status }) => ({
+              apiVersion: "v1",
+              kind: "Pod",
+              metadata: { name: "shop-release-2-x", ownerReferences: [{ uid: owner }] },
+              status,
+            })),
+          });
+        }
+        if (now >= goneAt) return json(404, {});
+        const status = now >= completes * 60_000 ? finished : { active: 1 };
+        return json(200, { ...job, status });
+      },
+    };
+    const run = () =>
+      runReleaseJob(
+        createK8sClient(listing(transport)),
+        "shop-prod",
+        hourLong("shop-release-2"),
+        clock,
+      );
+    return { run, clock, deletes };
+  }
+
+  const waiting = (reason: string, message = "") => ({
+    phase: "Pending",
+    containerStatuses: [{ restartCount: 0, state: { waiting: { reason, message } } }],
+  });
+  const minute = 60_000;
+
+  it.each([
+    ["ErrImagePull", "opscrew provision"],
+    ["ImagePullBackOff", "opscrew provision"],
+    ["InvalidImageName", "Check the image's name"],
+    ["CreateContainerConfigError", "opscrew provision"],
+  ])("removes a Job whose pod can't start for five minutes: %s", async (reason, next) => {
+    // Kubernetes tries again in between.
+    const { run, clock, deletes } = clusterWithPods((now) => [
+      now === 3 * minute ? waiting("ContainerCreating") : waiting(reason, "what the node said"),
+    ]);
+    await expect(run()).rejects.toMatchObject({
+      name: "K8sReleaseJobError",
+      reason: `its command never started: ${reason}: what the node said`,
+      message: expect.stringContaining("were NOT changed"),
+      hint: expect.stringContaining(next),
+    });
+    expect(clock.now()).toBe(5 * minute);
+    // Only this Job, and only while it is as it was read.
+    expect(deletes).toEqual([
+      {
+        path: "/apis/batch/v1/namespaces/shop-prod/jobs/shop-release-2",
+        body: {
+          apiVersion: "v1",
+          kind: "DeleteOptions",
+          propagationPolicy: "Background",
+          preconditions: { uid: "job-1", resourceVersion: "7" },
+        },
+      },
+    ]);
+  });
+
+  it("never removes a Job whose command started, or may have just now", async () => {
+    const running = { phase: "Running", containerStatuses: [{ state: { running: {} } }] };
+    const restarted = {
+      phase: "Pending",
+      containerStatuses: [{ restartCount: 1, state: { waiting: { reason: "ImagePullBackOff" } } }],
+    };
+    for (const pods of [
+      // It ran once, and a pod after it can't start.
+      (now: number) => [now < minute ? running : waiting("ImagePullBackOff")],
+      () => [restarted],
+      () => [running, waiting("ImagePullBackOff")],
+      // The pull took four minutes.
+      (now: number) => [now < 4 * minute ? waiting("ErrImagePull") : running],
+      // A pod of an earlier Job of the same name.
+      () => [{ ...waiting("ImagePullBackOff"), owner: "job-0" }],
+      () => [],
+    ]) {
+      const { run, deletes } = clusterWithPods(pods, { completes: 20 });
+      expect((await run()).status).toBe("complete");
+      expect(deletes).toEqual([]);
+    }
+
+    // The container starts between the last look and the delete.
+    const late = clusterWithPods(
+      (now) => [now <= 5 * minute ? waiting("ImagePullBackOff") : running],
+      { completes: 20, changes: () => true },
+    );
+    expect((await late.run()).status).toBe("complete");
+    expect(late.deletes).toEqual([]);
+  });
+
+  it("fails at once when someone deletes the Job while its command runs", async () => {
+    const { run, clock } = clusterWithPods(
+      () => [{ phase: "Running", containerStatuses: [{ state: { running: {} } }] }],
+      { goneAt: 2 * minute },
+    );
+    await expect(run()).rejects.toMatchObject({
+      reason: "someone deleted it before it ended",
+      hint: expect.stringMatching(/check the database[\s\S]*half of it/),
+    });
+    expect(clock.now()).toBe(2 * minute);
   });
 });

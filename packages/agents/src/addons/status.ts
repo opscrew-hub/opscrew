@@ -29,12 +29,14 @@ import {
 import { readOwnSwarmPin } from "../own/swarm";
 import type { TunnelledChangeServices } from "../portainer/change";
 import { serverEndpoint } from "../portainer/status";
+import { planFile } from "../runners/words";
 import { generatedValuesFile } from "../shared/app-secrets";
 import { managedCloudName, refuseOnCloud, seeOnCloud } from "../shared/managed-cloud";
 import { appMemoryLimits } from "../shared/memory";
 import { confirmHostKey, type OwnServerDeps } from "../shared/own-server";
 import { appServerShell, hasDeployment, serverLogin } from "../shared/server-address";
 import { readServerAddresses } from "../shared/server-record";
+import { monitoringClosedTo } from "../vpn/closed-ports";
 import { dashboardOnNetwork } from "../vpn/dashboards";
 import { BESZEL_EMAIL } from "./secrets";
 import { ADDON_NAMES, ADDON_PHASE } from "./settings";
@@ -615,7 +617,9 @@ export async function addonOpen(
  * private network, Grafana's address there (the stack's server's private address); otherwise the
  * SSH tunnel to Grafana on the stack's server's loopback (`127.0.0.1:3000`), with that server's
  * login (a sender's: its owner's), until it is stopped. With public SSH closed and no device, it
- * refuses before anything, with the command that adds this computer as a device (US3 #5). It
+ * refuses before anything, with the command that adds this computer as a device (US3 #5). A
+ * sender's device that the server's firewall keeps out ({@link monitoringClosedTo}) counts as none:
+ * the owner's network is the one that reaches Grafana. It
  * always says where Grafana's password is, never the password itself.
  */
 async function monitoringOpen(
@@ -626,12 +630,17 @@ async function monitoringOpen(
   const stack = await monitoringStack(deps, plan);
   const values = generatedValuesFile(stack.deps);
   const password = `Log in as admin; the password is monitoring.grafanaAdminPassword in ${values}, on the computer that set the stack up, and in its recovery copy (\`opscrew secrets restore\` puts it on another computer).`;
-  const device = (await readServerAddresses(deps.paths).catch(() => undefined))?.thisDevice;
-  const member = plan.network?.members.find((m) => m.name === monitoringServerName(plan));
+  // Another environment's monitoring server that OpsCrew created lets in only its own network's
+  // devices (#750): this computer is then asked about as a device of that one.
+  const closed = stack.plan !== plan && monitoringClosedTo(plan, stack.plan, stack.server);
+  const via = closed ? stack : { plan, deps };
+  const network = closed ? `private network of ${planFile(stack.plan)}` : "app's private network";
+  const device = (await readServerAddresses(via.deps.paths).catch(() => undefined))?.thisDevice;
+  const member = via.plan.network?.members.find((m) => m.name === monitoringServerName(via.plan));
   if (device !== undefined && member !== undefined) {
     deps.reporter.info(
       [
-        `This computer is device ${device} on the app's private network: with its WireGuard tunnel on, Grafana is at http://${member.address}:${MONITORING_GRAFANA_PORT}, with no SSH tunnel.`,
+        `This computer is device ${device} on the ${network}: with its WireGuard tunnel on, Grafana is at http://${member.address}:${MONITORING_GRAFANA_PORT}, with no SSH tunnel.`,
         password,
       ].join("\n"),
     );
@@ -641,9 +650,9 @@ async function monitoringOpen(
   if (stack.plan.network?.publicSsh === false) {
     throw new OpsCrewError(
       "PHASE_PRECONDITION",
-      `Public SSH to server ${stack.server} is closed and this computer is not a device on the app's private network, so OpsCrew can't reach Grafana from here. Nothing was changed.`,
+      `Public SSH to server ${stack.server} is closed and this computer is not a device on the ${network}, so OpsCrew can't reach Grafana from here. Nothing was changed.`,
       {
-        hint: `Add this computer as a device with \`opscrew vpn add <name>${flag} --this-computer\`, turn its WireGuard tunnel on, then run \`opscrew addon open monitoring${flag}\` again.`,
+        hint: `Add this computer as a device with \`opscrew vpn add <name>${await commandFlags(via.deps.paths.root, via.deps.paths.environment, via.deps.paths.app)} --this-computer\`, turn its WireGuard tunnel on, then run \`opscrew addon open monitoring${flag}\` again.`,
       },
     );
   }

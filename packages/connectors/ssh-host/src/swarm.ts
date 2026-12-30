@@ -25,12 +25,15 @@ import {
   HOLD_FILE,
   isPlanHash,
   OpsCrewError,
+  requireSwarmVariableNames,
   sha256Hex,
   zodIssues,
 } from "@opscrew/core";
 import { z } from "zod";
 import { APPS_DIR } from "./constants";
 import { buildScript, shellQuote } from "./shell";
+import { DEAD_HOLD } from "./swarm-hold";
+import { swarmScaleRecordPath } from "./swarm-snapshots";
 
 /** Schema version of {@link SwarmHostPlan}. */
 export const SWARM_HOST_PLAN_VERSION = 1;
@@ -109,12 +112,15 @@ _digest() {
 /**
  * Goes on only while no credential rotation, snapshot, or restore holds the app (`HOLD_FILE`), or
  * the one `HOLDER` names does (#631, S4): a deploy between its steps would give the app values
- * being replaced or race with scaled-down services / a partial restore.
+ * being replaced or race with scaled-down services / a partial restore. The hold of a snapshot that was
+ * cut off before it stopped anything stops no deploy, and goes when this one has the lock.
  * Emits non-secret marker lines on stderr (`__OPSCREW_HELD_BY__=` and `__OPSCREW_PARTIAL_RESTORE__=`)
  * so `checkTurn` reports the exact reason (never blaming a rotation for a snapshot/restore hold).
  */
-const HOLD_GUARD = `
-if [ -e "$HOLD_FILE" ]; then
+const HOLD_GUARD = `${DEAD_HOLD}
+if _dead_hold "$HOLD_FILE"; then
+  [ "\${_locked:-}" != 1 ] || rm -f "$HOLD_FILE" "$HOLD_FILE-alive"
+elif [ -e "$HOLD_FILE" ]; then
   _held_by="$(cat "$HOLD_FILE" 2>/dev/null || true)"
   if [ -z "$HOLDER" ] || [ "$_held_by" != "$HOLDER" ]; then
     printf '__OPSCREW_HELD_BY__=%s\\n' "$_held_by" >&2
@@ -195,6 +201,7 @@ if command -v flock > /dev/null 2>&1; then
     _tries=$((_tries - 1))
     sleep 1
   done
+  _locked=1
 fi
 `;
 
@@ -206,42 +213,6 @@ while [ $# -gt 1 ]; do
   shift 2
 done
 `;
-
-/**
- * Names a stack's value may not have over SSH, compared whatever their case: what the deploy's
- * shell, the Docker CLI or its Go runtime read (another Docker daemon, other programs or libraries,
- * another way to split the input, a proxy or certificate authorities for the registry), and every
- * variable the deploy script itself uses from its first value on, which a test compares.
- */
-const HIJACKING_NAMES = new Set([
-  "PATH",
-  "IFS",
-  "ENV",
-  "BASH_ENV",
-  "CDPATH",
-  "HOME",
-  "SHELL",
-  "PS4",
-  "TMPDIR",
-  "HTTP_PROXY",
-  "HTTPS_PROXY",
-  "ALL_PROXY",
-  "NO_PROXY",
-  "SSL_CERT_FILE",
-  "SSL_CERT_DIR",
-  "GODEBUG",
-  "STACK_NAME",
-  "STACK_FILE",
-  "CLUSTER_ID",
-  "_SWARM",
-  "_K",
-  "_B64",
-  "_V",
-  "_WHOLE",
-  "_TRY",
-  "_OUT",
-]);
-const HIJACKING_PREFIXES = ["DOCKER_", "LD_"];
 
 /** Blocking finding from inspecting or planning a user's own Docker Swarm manager. */
 export const SwarmFindingCodeSchema = z.enum([
@@ -1297,26 +1268,6 @@ function bareVariables(stack: string, interpolated: readonly string[]): string[]
   return [...found].sort();
 }
 
-/**
- * Refuses variable names that would change how the deploy runs rather than what the stack gets
- * ({@link HIJACKING_NAMES}, `DOCKER_*`, `LD_*`).
- */
-function checkEnvNames(keys: readonly string[]): void {
-  const refused = keys.filter((key) => {
-    const upper = key.toUpperCase();
-    return HIJACKING_NAMES.has(upper) || HIJACKING_PREFIXES.some((p) => upper.startsWith(p));
-  });
-  if (refused.length > 0) {
-    throw new OpsCrewError(
-      "INVALID_INPUT",
-      `The Swarm stack uses ${refused.length === 1 ? "the variable" : "the variables"} ${refused.join(", ")}, which the deploy's shell or the Docker CLI would read as ${refused.length === 1 ? "its" : "their"} own setting, so OpsCrew refuses to set ${refused.length === 1 ? "it" : "them"} on the Swarm manager.`,
-      {
-        hint: `Rename ${refused.join(", ")} in the app and in its plan, then run the command again.`,
-      },
-    );
-  }
-}
-
 /** Builds a hash-bound Swarm deploy plan from read-only {@link SwarmHostFacts}. */
 export function planSwarmDeploy(facts: SwarmHostFacts, input: PlanSwarmDeployInput): SwarmHostPlan {
   const stackName = swarmStackName(input.app);
@@ -1339,7 +1290,7 @@ export function planSwarmDeploy(facts: SwarmHostFacts, input: PlanSwarmDeployInp
   const all = files.join("\n");
   const envKeys = stackVariables(all);
   const optionalEnvKeys = bareVariables(all, envKeys);
-  checkEnvNames([...envKeys, ...optionalEnvKeys]);
+  requireSwarmVariableNames([...envKeys, ...optionalEnvKeys]);
   const configFiles = (input.configFiles ?? []).map((file) => {
     if (!CONFIG_PATH_RE.test(file.path)) {
       throw new OpsCrewError("INVALID_INPUT", `Invalid Swarm settings file path "${file.path}".`, {
@@ -1628,11 +1579,7 @@ function checkTurn(result: CommandResult, stackName: string, turn: SwarmTurn | u
         },
       );
     }
-    if (
-      heldBy.startsWith("opscrew-swarm-scale-") ||
-      heldBy === "scheduled-snapshot" ||
-      heldBy.startsWith("swarm-snapshot-")
-    ) {
+    if (heldBy.startsWith("opscrew-swarm-scale-") || heldBy.startsWith("scheduled-snapshot")) {
       throw new OpsCrewError(
         "PHASE_PRECONDITION",
         "A Docker Swarm snapshot or restore is currently holding this app's stack on your Docker Swarm, so OpsCrew stopped before its next change.",
@@ -1975,6 +1922,36 @@ echo "exit $_code"
 }
 
 /**
+ * Writes down in `file`, relative to the app's folder on the manager, which `generation` of its values
+ * `service` logs in with now, so that a copy of its files says so: `<service> <generation>`, one a
+ * line. Only while the rotation `hold` names holds the app.
+ */
+export async function recordSwarmGeneration(
+  remote: RemoteExec,
+  hold: SwarmHold,
+  o: { file: string; service: string; generation: number },
+): Promise<void> {
+  const script = buildScript(
+    "swarm-generation",
+    {
+      CLUSTER_ID: hold.clusterId,
+      HOLD_FILE: holdFile(hold.stackName),
+      HOLDER: hold.holder,
+      GENERATIONS: `${appFolder(hold.stackName)}/${o.file}`,
+      SERVICE: o.service,
+      GENERATION: String(o.generation),
+    },
+    `${SWARM_GUARD}
+[ "$(cat "$HOLD_FILE")" = "$HOLDER" ] || exit ${HELD}
+umask 077
+{ grep -v "^$SERVICE " "$GENERATIONS" 2> /dev/null || true; printf '%s %s\\n' "$SERVICE" "$GENERATION"; } > "$GENERATIONS.tmp.$$"
+mv "$GENERATIONS.tmp.$$" "$GENERATIONS"
+`,
+  );
+  await runChange(remote, hold, script, "", `record that ${o.service} was rotated`);
+}
+
+/**
  * Applies an approved {@link SwarmHostPlan} on the Swarm manager over SSH.
  * Enforces SHA-256 `approvedHash`, blocks on any finding, verifies the stack YAML's and settings
  * files' digests and the exact env keys before any change, stops unless the server is still an
@@ -2025,12 +2002,14 @@ export async function applySwarmPlan(
         RELEASE_FILE: swarmStageFilePath(valid.app, "release"),
         LOCK_FILE: `${APPS_DIR}/${valid.app}/${LOCK_NAME}`,
         HOLD_FILE: holdFile(valid.stackName),
+        SCALE_FILE: swarmScaleRecordPath(valid.app),
         ROTATED_FILE: rotatedFile(valid.stackName),
         CONFIGS_DIR: `${APPS_DIR}/${valid.app}/configs`,
       },
       `${SWARM_GUARD}
 docker stack rm "$STACK_NAME"
-rm -f "$STACK_FILE" "$BEFORE_FILE" "$RELEASE_FILE" "$LOCK_FILE" "$HOLD_FILE" "$ROTATED_FILE"
+rm -f "$STACK_FILE" "$BEFORE_FILE" "$RELEASE_FILE" "$LOCK_FILE" "$ROTATED_FILE"
+rm -f "$HOLD_FILE" "$HOLD_FILE-alive" "$SCALE_FILE"
 rm -rf "$CONFIGS_DIR"
 `,
     );
@@ -2060,7 +2039,7 @@ rm -rf "$CONFIGS_DIR"
       { hint: "Create and approve a fresh Swarm plan for the updated stack file." },
     );
   }
-  checkEnvNames([...valid.envKeys, ...valid.optionalEnvKeys]);
+  requireSwarmVariableNames([...valid.envKeys, ...valid.optionalEnvKeys]);
   const envStdin = encodeEnvStdin(deployOpts.env, valid);
 
   // 1. Write the non-secret stack YAML and its settings files atomically (mode 0640), each only

@@ -120,6 +120,7 @@ const REFUSED = [
   "network.**",
   "gameServer.linuxgsm.**",
   "gameServer.agent.**",
+  "snapshots.offsite.**",
 ];
 
 /** Refused by the plan's schema on a Swarm, or without a meaning once {@link REFUSED} is out. */
@@ -175,8 +176,9 @@ const COMMANDS = [
   // Provision waits that long on the user's own Swarm; in a Portainer the release command has it.
   "deploy.releaseTimeoutMinutes",
   ...under("deploy", "keepSnapshots snapshotStop"),
+  "storage.files.snapshot",
   "storage.volumes[].snapshot",
-  "snapshots.**",
+  ...under("snapshots", "schedule.** drills.**"),
   "externalServices",
   // Checked against the local OPSCREW_BASIC_AUTH secret at provision time.
   "security.basicAuth.username",
@@ -186,7 +188,7 @@ const COMMANDS = [
   "storage.objectStorage.**",
   // Own Swarm creates annotated deploy tags via GitHub API after waitSwarmHealthy succeeds (FR-11317).
   ...under("cicd.deployTags", "enabled release"),
-  // Own Swarm supports pull-request previews via forced-command helper (FR-11314); stays refused on Portainer Swarm.
+  // Previews of pull requests: over SSH on your own Swarm, through the preview gate in Portainer (FR-11314, D7).
   "environment.previews.**",
   // Dedicated Swarm add-on stacks (`opscrew-<addon>`) with global agents & allowlist proxies (FR-11318); portainer stays refused on Portainer Swarm.
   "portainer.**",
@@ -434,6 +436,10 @@ describe("the fields of a plan on a Docker Swarm (#670)", () => {
         { gameServer: { runtime: "linuxgsm", linuxgsm: {} } },
         /bare-metal LinuxGSM game server \(gameServer\.runtime: "linuxgsm"\)/,
       ],
+      [
+        { snapshots: { offsite: { provider: "r2", bucket: "shop-prod-backups" } } },
+        /copy of its snapshots off the server \(snapshots\.offsite\)[\s\S]*opscrew snapshot offsite off/,
+      ],
     ];
     const security: [Record<string, unknown>, RegExp][] = [
       [{ sshAllowedCidrs: ["203.0.113.4/32"] }, /\(security\.sshAllowedCidrs\)/],
@@ -485,7 +491,7 @@ describe("the fields of a plan on a Docker Swarm (#670)", () => {
     }
   });
 
-  it("allows environment.previews on Own Swarm and refuses it on Portainer Swarm explaining why and what to use instead (T11312)", () => {
+  it("allows environment.previews on both Swarms (T11312, T11331)", () => {
     const previews = {
       environment: {
         name: "preview",
@@ -493,13 +499,7 @@ describe("the fields of a plan on a Docker Swarm (#670)", () => {
       },
     };
     expect(refusal({ ...own(), ...previews } as DeployPlan)).toBe("");
-    const portainerRefusal = refusal({ ...portainer(), ...previews } as DeployPlan);
-    expect(portainerRefusal).toMatch(
-      /previews of pull requests \(environment\.previews\) on a Portainer Swarm/,
-    );
-    expect(portainerRefusal).toMatch(/PORTAINER_API_KEY/);
-    expect(portainerRefusal).toMatch(/ADR 0026/);
-    expect(portainerRefusal).toMatch(/your own Docker Swarm over SSH/);
+    expect(refusal({ ...portainer(), ...previews } as DeployPlan)).toBe("");
   });
 
   it("allows Swarm add-ons on both targets except portainer add-on on Portainer Swarm (T11313)", () => {

@@ -27,6 +27,7 @@ import {
 import {
   requireNoDeployOrMove,
   requireNoRetarget,
+  requireNotOwnSwarm,
   type SnapshotRun,
   snapshotRun,
   snapshotTarget,
@@ -156,6 +157,7 @@ export async function deleteSnapshot(
   options: DeleteSnapshotOptions = {},
 ): Promise<DeletedSnapshot> {
   const run = await snapshotRun(deps, options.services);
+  requireNotOwnSwarm(run, "delete");
   requireNoRetarget(run, "delete a snapshot");
   if (snapshotsAtCloud(run)) return deleteCloudSnapshot(run, id);
   requireSnapshotId(id, { server: true });

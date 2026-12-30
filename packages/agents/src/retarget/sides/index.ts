@@ -7,6 +7,7 @@ import {
   isCloudProvider,
   isServerlessProvider,
 } from "@opscrew/plan-schema";
+import { providerWords } from "../../providers/place-words";
 import {
   readPortainerConnection,
   readServerAddresses,
@@ -18,11 +19,12 @@ import { managedCloudName } from "../../shared/managed-cloud";
 import { oldSideTarget } from "../layouts";
 import type { MoveServer } from "../removal";
 import { type MoveBase, moveOf } from "../session";
-import { providerWords } from "../texts";
 import { type CloudSideOptions, cloudSide } from "./cloud";
 import { type OwnSideOptions, ownSide } from "./own";
 import { type PortainerRecord, type PortainerSideInput, portainerSide } from "./portainer";
 import type { MoveSide } from "./types";
+
+export { placeWords } from "../../providers/place-words";
 
 /**
  * What {@link moveSide} gives the side it picks, beyond `session.services` (the own side's `own`
@@ -121,19 +123,6 @@ export function cloudProviders(session: Pick<MoveBase, "plan">) {
     const { provider } = sideTarget(session, which);
     return isCloudProvider(provider) ? [provider] : [];
   });
-}
-
-/**
- * Where a side runs the app, in words: the provider's name (`Hetzner Cloud`) for a cloud server,
- * `your own server`, or `your Portainer`.
- */
-export function placeWords(target: Pick<DeployTarget, "provider">): string {
-  const { provider } = target;
-  if (isCloudProvider(provider)) return providerWords(provider).name;
-  if (isServerlessProvider(provider)) return serverlessName(provider);
-  const cloud = managedCloudName(provider);
-  if (cloud !== undefined) return cloud;
-  return provider === "own" ? "your own server" : "your Portainer";
 }
 
 /**

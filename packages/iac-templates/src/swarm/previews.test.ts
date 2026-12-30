@@ -1,31 +1,36 @@
 // biome-ignore-all lint/suspicious/noTemplateCurlyInString: Swarm stack YAML and shell assertions, not JS templates.
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import {
   chmodSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
   rmSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
+import { setTimeout as sleep } from "node:timers/promises";
 import { fakeSecret } from "@opscrew/core/testing";
 import { type DeployPlan, DeployPlanSchema } from "@opscrew/plan-schema";
 import { afterEach, describe, expect, it } from "vitest";
 import { parse } from "yaml";
-import { testContext } from "../__fixtures__/plans";
+import { testCloudflare, testContext } from "../__fixtures__/plans";
 import { withServices } from "../catalog/__fixtures__/plans";
-import { portainerTestPlan } from "../portainer-target/__fixtures__/plans";
+import { renderInfra } from "../infra";
+import { portainerTestPlan, previewGateTestPlan } from "../portainer-target/__fixtures__/plans";
+import type { PreviewEnvTemplates } from "../previews";
 import { withBuild } from "../workflow/__fixtures__/plans";
+import { renderPreviewGate } from "./preview-gate";
+import { renderSwarmPreviewWorkflow } from "./preview-workflow";
 import {
-  portainerSwarmPreviewsRefusal,
   renderSwarmPreviewEdgeStack,
   renderSwarmPreviewHelperScript,
   renderSwarmPreviewRecipe,
-  renderSwarmPreviewWorkflow,
   SWARM_PREVIEW_HELPER_PATH,
+  SWARM_PREVIEW_LABEL,
   SWARM_PREVIEW_MANIFEST_DIR,
   swarmPreviewEdgeNetwork,
   swarmPreviewEdgeStackName,
@@ -41,6 +46,18 @@ const IMAGE_NAME = "ghcr.io/acme/shop";
 const DIGEST_A = `sha256:${"a".repeat(64)}`;
 const DIGEST_B = `sha256:${"b".repeat(64)}`;
 const PREVIEW_DOMAIN = "preview.example.com";
+/** The env templates of a preview with a plain PostgreSQL, as provision makes them. */
+const ENV = {
+  app: "APP_SECRET=@SECRET:app-secret:hex32@\nDATABASE_URL=postgres://app:@SECRET:db-password:hex32@@db:5432/app\n",
+  services: {},
+  stack:
+    "OPSCREW_DB_USER=app\nOPSCREW_DB_NAME=app\nOPSCREW_DB_PASSWORD=@SECRET:db-password:hex32@\n",
+};
+/** The same with a login for the app and one for the release command. */
+const STEPS_ENV = {
+  ...ENV,
+  stack: `${ENV.stack}OPSCREW_SVC_DB_OWNER_PASSWORD=@SECRET:db-owner:hex32@\nOPSCREW_SVC_DB_RUNTIME_PASSWORD=@SECRET:db-runtime:hex32@\n`,
+};
 
 function ownSwarmPreviewPlan(overrides: Record<string, unknown> = {}): DeployPlan {
   const base = portainerTestPlan({ web: { mode: "caddy" }, proxied: false, postgres: true });
@@ -74,30 +91,31 @@ function ownSwarmPreviewPlan(overrides: Record<string, unknown> = {}): DeployPla
   });
 }
 
-function portainerSwarmPreviewPlan(): DeployPlan {
-  const base = portainerTestPlan({ web: { mode: "proxy", port: 8080 }, postgres: true });
-  const parsed = DeployPlanSchema.parse({
-    ...base,
-    app: { ...base.app, name: "shop-preview" },
-    deploy: { ...base.deploy, snapshots: false },
-    target: { ...base.target, swarm: true },
-  });
-  // Past the schema (which already refuses previews on Portainer) to test runtime refusal.
-  return {
-    ...parsed,
+/** With a release command, a PostgreSQL with two logins, and the seed `seed`. */
+function stepsPlan(seed: string | null = "echo seeded"): DeployPlan {
+  const plan = ownSwarmPreviewPlan();
+  return DeployPlanSchema.parse({
+    ...plan,
+    app: { ...plan.app, releaseCommand: "node migrate.js" },
+    services: plan.services.map((service) =>
+      service.kind === "postgres"
+        ? { ...service, options: { ...service.options, logins: "separate" } }
+        : service,
+    ),
     environment: {
-      name: "preview",
-      deploySource: { from: "main" },
-      runner: "github",
-      previews: {
-        cap: 2,
-        lifetimeDays: 7,
-        domain: PREVIEW_DOMAIN,
-        seed: null,
-      },
+      ...plan.environment,
+      previews: { ...plan.environment?.previews, seed },
     },
-  } as DeployPlan;
+  });
 }
+
+const RECIPE = {
+  repository: REPO,
+  imageName: IMAGE_NAME,
+  clusterId: CLUSTER,
+  dataNodeId: NODE,
+  env: ENV,
+};
 
 function shAvailable(): boolean {
   if (process.platform === "win32") {
@@ -111,6 +129,8 @@ function shAvailable(): boolean {
 }
 
 const SH_WORKS = shAvailable();
+/** Two requests at once need the real lock, which Git Bash doesn't have. */
+const FLOCK = spawnSync("sh", ["-c", "command -v flock"], { encoding: "utf8" }).stdout?.trim();
 
 const toPosix = (p: string) =>
   process.platform === "win32"
@@ -123,6 +143,21 @@ interface HarnessResult {
   stderr: string;
 }
 
+interface HarnessRequest {
+  sshOriginalCommand?: string;
+  args?: string[];
+  stdin?: string;
+  env?: Record<string, string>;
+}
+
+/** Waits until `check` holds. */
+async function until(check: () => boolean): Promise<void> {
+  for (let i = 0; !check(); i += 1) {
+    if (i > 200) throw new Error("It did not happen within 10 seconds.");
+    await sleep(50);
+  }
+}
+
 class SwarmPreviewHarness {
   readonly work: string;
   readonly binDir: string;
@@ -133,7 +168,7 @@ class SwarmPreviewHarness {
   readonly app: string;
   readonly secretVal: string;
 
-  constructor(plan: DeployPlan = ownSwarmPreviewPlan()) {
+  constructor(plan: DeployPlan = ownSwarmPreviewPlan(), env: PreviewEnvTemplates = ENV) {
     this.work = mkdtempSync(join(tmpdir(), "opscrew-swarm-preview-test-"));
     this.binDir = join(this.work, "bin");
     this.stateDir = join(this.work, "state");
@@ -154,11 +189,7 @@ class SwarmPreviewHarness {
       imageName: IMAGE_NAME,
       clusterId: CLUSTER,
       dataNodeId: NODE,
-      memoryCapMb: 2048,
-      env: {
-        app: "APP_SECRET=@SECRET:app-secret:hex32@\n",
-        services: { db: "OPSCREW_DB_PASSWORD=@SECRET:db-password:hex32@\n" },
-      },
+      env,
     });
     for (const [rel, content] of Object.entries(rendered.recipeFiles)) {
       const dest = join(this.recipeDir, rel);
@@ -174,7 +205,12 @@ class SwarmPreviewHarness {
     // Fake `docker` tracking stacks, deploys, removals, volume cleanup, caddy reloads, and env vars.
     const dockerStub = `#!/bin/sh
 S="${statePosix}"
+STATES="${toPosix(this.recipeDir)}/state"
 echo "docker $*" >> "$S/docker.log"
+if [ "$1 $2" = "\${FAKE_FAILS:-}" ]; then
+  echo "Cannot connect to the Docker daemon" >&2
+  exit 1
+fi
 case "$1 $2" in
   "info --format")
     if [ -n "\${FAKE_SWARM_INFO:-}" ]; then
@@ -191,10 +227,31 @@ case "$1 $2" in
   "stack deploy")
     # Last argument is stack name
     for _arg in "$@"; do _last="$_arg"; done
+    _services="$(awk '/^services:/ { on = 1; next } /^[^ ]/ { on = 0 } on && /^  [a-z]/ { sub(/^  /, ""); sub(/:.*/, ""); print }' "$4")"
+    echo "\${4##*/} $(echo $_services)$(case " $* " in *" --prune "*) echo " --prune" ;; esac)" >> "$S/sent.log"
+    mkdir -p "$S/services"
+    # A service that exists is updated, which Swarm ends as "paused" when it runs once.
+    mkdir -p "$S/updated"
+    for _one in $_services; do
+      if [ -f "$S/services/\${_last}_$_one" ]; then touch "$S/updated/\${_last}_$_one"; fi
+    done
+    case " $* " in *" --prune "*) rm -f "$S/services/$_last"_* ;; esac
+    for _one in $_services; do
+      # Which services run once, by the restart policy the file gives them.
+      awk -v name="  $_one:" '/^  [a-z]/ { on = ($0 == name) } on && /condition: none/ { print "once" }' "$4" > "$S/services/\${_last}_$_one"
+    done
+    env | grep -E '^OPSCREW_|^DATABASE_URL=|^APP_SECRET=' | sort > "$S/deploy-env"
+    env | grep -E '^(DOCKER_|LD_|STACK_NAME=|P=|https_proxy=)' | sort > "$S/deploy-names"
     if [ ! -f "$S/stacks" ] || ! grep -Fxq "$_last" "$S/stacks"; then
       echo "$_last" >> "$S/stacks"
     fi
     echo "$_last" >> "$S/deployed.log"
+    echo "\${_last}_db_data" >> "$S/volumes"
+    # Its pull request is closed while this stage runs.
+    if [ "\${4##*/}" = "\${FAKE_CLOSED:-}.yaml" ]; then
+      : > "$STATES/.remove-42"
+      if [ -n "\${FAKE_FOREIGN_THEN:-}" ]; then : > "$S/foreign-service"; fi
+    fi
     if [ -n "\${LITERAL_TEST_VAL:-}" ]; then
       printf '%s\\n' "$LITERAL_TEST_VAL" > "$S/deploy-env-literal"
     fi
@@ -205,6 +262,10 @@ case "$1 $2" in
     ;;
   "stack rm")
     _target="$3"
+    if [ -n "\${FAKE_PAUSE:-}" ]; then
+      : > "$S/paused"
+      while [ ! -f "$S/go" ]; do /bin/sleep 0.1; done
+    fi
     echo "$_target" >> "$S/removed.log"
     if [ -f "$S/stacks" ]; then
       grep -Fxv "$_target" "$S/stacks" > "$S/stacks.tmp" || true
@@ -219,6 +280,7 @@ case "$1 $2" in
     exit 0
     ;;
   "ps -aq")
+    if [ "$(cat "$S/slept" 2>/dev/null || echo 0)" -lt "\${FAKE_STOPPED_AT:-0}" ]; then echo app-cid; fi
     exit 0
     ;;
   "exec edge-caddy-cid")
@@ -228,6 +290,11 @@ case "$1 $2" in
     exit 0
     ;;
   "service update")
+    case "$*" in *"--replicas 0"*)
+      echo "$*" >> "$S/stopped.log"
+      exit 0
+      ;;
+    esac
     echo "$*" >> "$S/reloads.log"
     if [ "\${FAKE_RELOAD_FAIL:-}" = "1" ]; then exit 1; fi
     exit 0
@@ -235,14 +302,42 @@ case "$1 $2" in
   "volume ls")
     case "$*" in
       *"com.docker.stack.namespace=opscrew-${this.app}-pr-"*)
-        echo "\${5#label=com.docker.stack.namespace=}_db_data"
+        _stack="\${5#label=com.docker.stack.namespace=}"
+        # A volume of someone else's stack under a preview's name has none of its labels.
+        case "$*" in *"${SWARM_PREVIEW_LABEL}="*) if [ -f "$S/foreign-volume" ]; then exit 0; fi ;; esac
+        if [ -f "$S/foreign-volume" ] || grep -Fxq "\${_stack}_db_data" "$S/volumes" 2>/dev/null; then echo "\${_stack}_db_data"; fi
         ;;
     esac
     exit 0
     ;;
+  "inspect --type")
+    # inspect --type task --format <format> <task>...
+    shift 5
+    for _task in "$@"; do
+      _name="\${_task#task-}"
+      _once="$(cat "$S/services/$_name" 2>/dev/null)"
+      # The first stage has an idle service of the release command's name, which always ends well.
+      case "$_name $(tail -n 1 "$S/sent.log")" in *"_release before.yaml "*) FAKE_ENDS="" ;; esac
+      case ",\${FAKE_ENDS:-}," in
+        *",\${_name##*_},"*) echo "shutdown|failed|{"$_name"}" ;;
+        *) if [ -n "$_once" ]; then echo "shutdown|complete|{"$_name"}"; else echo "running|running|{"$_name"}"; fi ;;
+      esac
+      # A task of the version before says nothing about this one.
+      echo "shutdown|failed|{"older"}"
+    done
+    exit 0
+    ;;
   "volume rm")
     shift 2
+    if [ -f "$S/volume-in-use" ]; then
+      echo "Error response from daemon: remove $1: volume is in use" >&2
+      exit 1
+    fi
     echo "$*" >> "$S/volumes-removed.log"
+    for _volume in "$@"; do
+      grep -Fxv "$_volume" "$S/volumes" > "$S/volumes.tmp" || true
+      mv "$S/volumes.tmp" "$S/volumes"
+    done
     exit 0
     ;;
   "login ghcr.io")
@@ -251,11 +346,36 @@ case "$1 $2" in
     exit 0
     ;;
   "service ls")
-    echo "svc1"
+    case "$*" in *"${SWARM_PREVIEW_LABEL}="*) if [ -f "$S/foreign-service" ]; then exit 0; fi ;; esac
+    if [ -f "$S/foreign-service" ] || [ -f "$S/stacks" ]; then echo "svc1"; fi
     exit 0
     ;;
   "service inspect")
-    echo "opscrew-${this.app}-pr-42_app"
+    for _name in "$@"; do :; done
+    case "$*" in
+      *ContainerSpec*)
+        if [ ! -f "$S/services/$_name" ]; then exit 1; fi
+        _update="\${FAKE_UPDATE:-}"
+        _policy=any
+        if [ -n "$(cat "$S/services/$_name")" ]; then
+          _policy=none
+          if [ -f "$S/updated/$_name" ]; then _update=paused; fi
+        fi
+        # The whole settings come with Docker's defaults, which a task's don't have.
+        case "$*" in *"json .Spec.TaskTemplate.ContainerSpec}"*) _name="$_name, defaults" ;; esac
+        echo "$_update|$_policy|1|{"$_name"}"
+        ;;
+      *) echo "opscrew-${this.app}-pr-42_app" ;;
+    esac
+    exit 0
+    ;;
+  "service ps")
+    for _name in "$@"; do :; done
+    if [ "\${FAKE_LATER:-}" = "1" ]; then echo later > "${toPosix(this.recipeDir)}/state/.latest-42"; fi
+    case "$*" in
+      *Error*) echo ""; echo "\${FAKE_ERROR:-task: non-zero exit (1)}" ;;
+      *) for _i in 1 2 3; do echo "task-$_name"; done ;;
+    esac
     exit 0
     ;;
   "service logs")
@@ -265,20 +385,46 @@ case "$1 $2" in
 esac
 exit 0
 `;
-    const dockerPath = join(this.binDir, "docker");
-    writeFileSync(dockerPath, dockerStub, "utf8");
-    chmodSync(dockerPath, 0o755);
+    // Waiting takes no time: `sleep` moves the clock that `date` reads.
+    const date = spawnSync("sh", ["-c", "command -v date"], { encoding: "utf8" }).stdout.trim();
+    const flock = spawnSync("sh", ["-c", "command -v flock"], { encoding: "utf8" }).stdout.trim();
+    const stubs = {
+      docker: dockerStub,
+      // Someone else has the lock of the pull request FAKE_HELD.
+      flock: `#!/bin/sh
+# While a request waits for the lock, someone else's stack takes the preview's name.
+if [ -n "\${FAKE_FOREIGN_AT_LOCK:-}" ]; then : > "${statePosix}/foreign-service"; fi
+case "$(readlink "/proc/self/fd/$2")" in */.lock-"\${FAKE_HELD:-none}") exit 1 ;; esac
+${flock === "" ? "exit 0" : `exec ${flock} "$@"`}
+`,
+      // Between counting the previews and taking a place, for two requests to meet.
+      mkdir: `#!/bin/sh
+case "\${FAKE_SLOW:-}$*" in 1*/pr-*) /bin/sleep 1 ;; esac
+exec /bin/mkdir "$@"
+`,
+      sleep: `#!/bin/sh
+echo $(($(cat "${statePosix}/slept" 2>/dev/null || echo 0) + $1)) > "${statePosix}/slept.new"
+mv "${statePosix}/slept.new" "${statePosix}/slept"
+`,
+      date: `#!/bin/sh
+if [ "$*" = +%s ]; then
+  echo $(($(${date} +%s) + $(cat "${statePosix}/slept" 2>/dev/null || echo 0)))
+else
+  exec ${date} "$@"
+fi
+`,
+    };
+    for (const [name, text] of Object.entries(stubs)) {
+      const path = join(this.binDir, name);
+      writeFileSync(path, text, "utf8");
+      chmodSync(path, 0o755);
+    }
   }
 
-  run(opts: {
-    sshOriginalCommand?: string;
-    args?: string[];
-    stdin?: string;
-    env?: Record<string, string>;
-  }): HarnessResult {
-    const helperPosix = toPosix(this.helperPath);
+  /** The helper's command line and environment for a request. */
+  private request(opts: HarnessRequest): { argv: string[]; env: Record<string, string> } {
     const binPosix = toPosix(this.binDir);
-    const argv = opts.args ?? [this.app];
+    const argv = [toPosix(this.helperPath), ...(opts.args ?? [this.app])];
     const env: Record<string, string> = {
       ...process.env,
       PATH:
@@ -292,11 +438,40 @@ exit 0
     } else {
       delete env.SSH_ORIGINAL_COMMAND;
     }
-    const res = spawnSync("sh", [helperPosix, ...argv], {
-      encoding: "utf8",
-      input: opts.stdin ?? "",
-      env,
+    return { argv, env };
+  }
+
+  /** Starts a request, for one beside another. */
+  start(opts: HarnessRequest): Promise<HarnessResult> {
+    const { argv, env } = this.request(opts);
+    const child = spawn("sh", argv, { env, stdio: ["pipe", "pipe", "pipe"] });
+    let stdout = "";
+    let stderr = "";
+    child.stdout.on("data", (chunk) => {
+      stdout += chunk;
     });
+    child.stderr.on("data", (chunk) => {
+      stderr += chunk;
+    });
+    child.stdin.end(opts.stdin ?? "");
+    return new Promise((resolve) => {
+      child.on("close", (status) => resolve({ status: status ?? 1, stdout, stderr }));
+    });
+  }
+
+  /** Takes the lock `file` of the state folder; the function it gives does `then` and lets go. */
+  async hold(file: string, then = ":"): Promise<() => void> {
+    const path = `${toPosix(this.recipeDir)}/state/${file}`;
+    mkdirSync(join(this.recipeDir, "state"), { recursive: true });
+    const script = `exec 9> "${path}"; flock 9; echo held; read -r _; ${then.replaceAll("@", path)}`;
+    const child = spawn("sh", ["-c", script], { stdio: ["pipe", "pipe", "inherit"] });
+    await new Promise((resolve) => child.stdout.once("data", resolve));
+    return () => child.stdin.end("\n");
+  }
+
+  run(opts: HarnessRequest): HarnessResult {
+    const { argv, env } = this.request(opts);
+    const res = spawnSync("sh", argv, { encoding: "utf8", input: opts.stdin ?? "", env });
     return {
       status: res.status ?? 1,
       stdout: res.stdout ?? "",
@@ -310,6 +485,44 @@ exit 0
     } catch {
       return "";
     }
+  }
+
+  /** The stack files sent so far, each with its services. */
+  sent(): string[] {
+    return this.readState("sent.log").split("\n").filter(Boolean);
+  }
+
+  /** What the server recorded of the requests, without the times. */
+  log(): string[] {
+    const lines = readFileSync(join(this.recipeDir, "state", "previews.log"), "utf8").split("\n");
+    return lines.filter(Boolean).map((line) => line.replace(/^\S+ /, ""));
+  }
+
+  /** What the server keeps of the previews beside that record. */
+  kept(): string[] {
+    return readdirSync(join(this.recipeDir, "state"))
+      .filter((name) => !["previews.log", ".record", ".lock"].includes(name))
+      .sort();
+  }
+
+  /** Dates the last update of pull request `n`'s preview 10 days back, past its lifetime. */
+  age(n: number): void {
+    const file = join(this.recipeDir, "state", `pr-${n}`, ".preview");
+    const old = Math.floor(Date.now() / 1000) - 10 * 86_400;
+    const text = readFileSync(file, "utf8").replace(/updated=\d+/, `updated=${old}`);
+    writeFileSync(file, text, "utf8");
+  }
+
+  /** Whether something still uses the previews' volumes, so that Docker removes none. */
+  volumesInUse(inUse: boolean): void {
+    const file = join(this.stateDir, "volume-in-use");
+    if (inUse) writeFileSync(file, "", "utf8");
+    else rmSync(file);
+  }
+
+  /** Makes everything under the previews' names someone else's. */
+  foreign(kind: "service" | "volume"): void {
+    writeFileSync(join(this.stateDir, `foreign-${kind}`), "", "utf8");
   }
 
   addStack(name: string): void {
@@ -328,8 +541,8 @@ afterEach(() => {
   harnesses.length = 0;
 });
 
-function createHarness(plan?: DeployPlan): SwarmPreviewHarness {
-  const h = new SwarmPreviewHarness(plan);
+function createHarness(plan?: DeployPlan, env?: PreviewEnvTemplates): SwarmPreviewHarness {
+  const h = new SwarmPreviewHarness(plan, env);
   harnesses.push(h);
   return h;
 }
@@ -343,10 +556,7 @@ describe("Own Swarm pull-request previews renderer (T11312, FR-11314)", () => {
       clusterId: CLUSTER,
       dataNodeId: NODE,
       memoryCapMb: 2048,
-      env: {
-        app: "APP_SECRET=@SECRET:app-secret:hex32@\n",
-        services: { db: "OPSCREW_DB_PASSWORD=@SECRET:db-password:hex32@\n" },
-      },
+      env: ENV,
     });
 
     const stackDoc = parse(rendered.recipeFiles["template/swarm-stack.yaml"] ?? "") as {
@@ -405,15 +615,125 @@ describe("Own Swarm pull-request previews renderer (T11312, FR-11314)", () => {
     expect(swarmPreviewStackName("shop-preview", 42)).toBe("opscrew-shop-preview-pr-42");
   });
 
-  it("refuses Portainer Swarm previews with why and what to use instead", () => {
-    const plan = portainerSwarmPreviewPlan();
-    const refusal = portainerSwarmPreviewsRefusal(plan);
-    expect(refusal).toBeDefined();
-    expect(refusal?.problem).toContain("Portainer Swarm");
-    expect(refusal?.problem).toContain("PORTAINER_API_KEY");
-    expect(refusal?.problem).toContain("ADR 0026");
-    expect(refusal?.fix).toContain("your own Docker Swarm over SSH");
+  const render = (plan: DeployPlan, env: PreviewEnvTemplates) =>
+    renderSwarmPreviewRecipe(plan, {
+      repository: REPO,
+      imageName: IMAGE_NAME,
+      clusterId: CLUSTER,
+      dataNodeId: NODE,
+      sshUser: "ubuntu",
+      env,
+    });
+  type Services = Record<
+    string,
+    { deploy: { labels?: unknown; resources: { limits: { memory: string } } } }
+  >;
+  const servicesOf = (text: string | undefined) =>
+    (parse(text ?? "services: {}") as { services: Services }).services;
 
+  it("renders what runs before and after the stack, all of it labelled and within one memory cap", () => {
+    const rendered = render(stepsPlan(), STEPS_ENV);
+    const files = rendered.recipeFiles;
+    const stages = ["before", "release", "swarm-stack", "seed"].map((name) =>
+      servicesOf(files[`template/${name}.yaml`]),
+    );
+    const [before = {}, release = {}, stack = {}, seed = {}] = stages;
+    expect(Object.keys(release)).toEqual(["release"]);
+    expect(Object.keys(seed)).toEqual(["seed"]);
+    expect(Object.keys(before)).toContain("db");
+    expect(Object.keys(before)).not.toContain("app");
+    expect(Object.keys(stack)).toContain("app");
+    for (const service of stages.flatMap((one) => Object.values(one))) {
+      expect(service.deploy.labels).toEqual({ [SWARM_PREVIEW_LABEL]: "shop-preview" });
+    }
+    const { volumes } = parse(files["template/swarm-stack.yaml"] ?? "") as {
+      volumes: Record<string, unknown>;
+    };
+    expect(Object.values(volumes)).toEqual(
+      Object.keys(volumes).map(() => ({ labels: { [SWARM_PREVIEW_LABEL]: "shop-preview" } })),
+    );
+    // The release command and the seed run beside the stack, so the cap counts them.
+    const limits = [stack, release, seed]
+      .flatMap((one) => Object.values(one))
+      .map(({ deploy }) => Number.parseInt(deploy.resources.limits.memory, 10));
+    const sum = limits.reduce((a, b) => a + b, 0);
+    expect(rendered.memoryCapMb).toBe(sum);
+    expect(files["settings.env"]).toContain(`MEMORY_CAP_MB=${sum}\n`);
+    // Each start of the release command is told apart from the one before it.
+    expect(files["template/release.yaml"]).toContain('"@RUN@"');
+    expect(rendered.gcServiceUnit).toContain("User=ubuntu\n");
+
+    const plain = render(ownSwarmPreviewPlan(), ENV).recipeFiles;
+    expect(Object.keys(plain).filter((path) => /release|seed/.test(path))).toEqual([]);
+  });
+
+  it("renders no recipe whose stack names a variable nothing gives a value", () => {
+    expect(() => render(ownSwarmPreviewPlan(), { app: "", services: {} })).toThrow(
+      /no value for .*OPSCREW_DB_PASSWORD/,
+    );
+    expect(() =>
+      render(ownSwarmPreviewPlan(), { ...ENV, app: "KEY=@SECRET:db-password:base64@\n" }),
+    ).toThrow();
+  });
+
+  it("renders no recipe with a variable that the deploy's shell or Docker would take for its own", () => {
+    for (const name of ["STACK_NAME", "PATH", "DOCKER_HOST", "LD_PRELOAD", "https_proxy"]) {
+      for (const base of [ownSwarmPreviewPlan(), previewGateTestPlan()]) {
+        const plan = {
+          ...base,
+          app: { ...base.app, env: [...base.app.env, { name, secret: false }] },
+        } as DeployPlan;
+        const render = () =>
+          base.target.provider === "own"
+            ? renderSwarmPreviewRecipe(plan, RECIPE)
+            : renderPreviewGate(plan, { ...RECIPE, tokenSha256: "a".repeat(64) });
+        expect(render, `${name} on ${base.target.provider}`).toThrow(
+          new RegExp(`uses the variable ${name}, which the deploy's shell or the Docker CLI`),
+        );
+      }
+    }
+  });
+
+  it("takes any name for a value that only the image's build reads: no stack has it", () => {
+    for (const mark of [{ buildArg: true }, { buildSecret: true, secret: true }]) {
+      const base = ownSwarmPreviewPlan();
+      const variable = { name: "DOCKER_HOST", secret: false, ...mark };
+      const plan = {
+        ...base,
+        app: { ...base.app, env: [...base.app.env, variable] },
+      } as DeployPlan;
+      const { recipeFiles } = renderSwarmPreviewRecipe(plan, RECIPE);
+      expect(JSON.stringify(recipeFiles["template/swarm-stack.yaml"])).not.toContain("DOCKER_HOST");
+    }
+  });
+
+  it("says that each preview's address is in a public certificate, where the edge gets one for each", () => {
+    const plan = ownSwarmPreviewPlan();
+    const files = renderInfra(plan, testContext({ cloudflare: testCloudflare() }));
+    const main = files.find(({ path }) => path === `${plan.infra.dir}/main.tf`)?.content;
+    expect(main).toContain(
+      "# pr-<number>-<random>.<base>, with a public certificate of its own.\n",
+    );
+    expect(main).not.toContain("a name in no public certificate");
+  });
+
+  it("refuses a login name that isn't one", () => {
+    for (const sshUser of ["root;id", "-x", "a b", ""]) {
+      expect(() =>
+        renderSwarmPreviewRecipe(ownSwarmPreviewPlan(), {
+          repository: REPO,
+          imageName: IMAGE_NAME,
+          clusterId: CLUSTER,
+          dataNodeId: NODE,
+          sshUser,
+          env: ENV,
+        }),
+      ).toThrow(/Invalid SSH login user/);
+    }
+  });
+
+  it("renders no recipe over SSH for a Swarm in Portainer, whose previews go through the gate", () => {
+    const plan = previewGateTestPlan();
     expect(() =>
       renderSwarmPreviewRecipe(plan, {
         repository: REPO,
@@ -423,8 +743,7 @@ describe("Own Swarm pull-request previews renderer (T11312, FR-11314)", () => {
         memoryCapMb: 512,
         env: { app: "", services: {} },
       }),
-    ).toThrow(/Portainer Swarm/);
-    expect(() => renderSwarmPreviewWorkflow(plan, testContext())).toThrow(/Portainer Swarm/);
+    ).toThrow(/no previews on a Docker Swarm of the user's own/);
   });
 
   it("renders Own Swarm preview workflow sending only PR number and sha256 digest, matching configured sshUser (B2)", () => {
@@ -437,11 +756,14 @@ describe("Own Swarm pull-request previews renderer (T11312, FR-11314)", () => {
     expect(wf.content).toContain('"ubuntu@${HOST}" "down $NUMBER"');
     expect(wf.content).not.toContain("pull_request_target");
     expect(wf.content).toContain("opscrew-swarm-preview: ");
+    // A failed release command and a failed seed are answers of their own.
+    expect(wf.content).toContain("4 failed (pull|release|start|edge|remove|docker)");
+    expect(wf.content).toContain("5\\ seed-failed");
   });
 
-  it("renders per-app preview edge stack pinned to dataNodeId with admin localhost:2019, sites mount, origin-ca TLS, and tunnel mode (B1)", () => {
+  it("renders per-app preview edge stack pinned to dataNodeId with admin localhost:2019 and sites mount (B1)", () => {
     const plan = ownSwarmPreviewPlan();
-    const edge = renderSwarmPreviewEdgeStack(plan, { dataNodeId: NODE, tlsMode: "origin-ca" });
+    const edge = renderSwarmPreviewEdgeStack(plan, { dataNodeId: NODE });
     expect(edge.stackName).toBe(swarmPreviewEdgeStackName("shop-preview"));
     expect(edge.caddyfile).toContain("admin localhost:2019");
     expect(edge.caddyfile).not.toContain("admin off");
@@ -455,9 +777,7 @@ describe("Own Swarm pull-request previews renderer (T11312, FR-11314)", () => {
     expect(doc.services.caddy?.volumes).toContain(
       "/srv/apps/shop-preview/previews/sites:/etc/caddy/sites:ro",
     );
-    expect(doc.services.caddy?.volumes).toContain(
-      "/srv/apps/shop-preview/previews/edge/tls:/etc/caddy/tls/shop-preview:ro",
-    );
+    expect(Object.keys(doc.services)).toEqual(["caddy"]);
     expect(
       (doc.services.caddy?.deploy as { placement?: { constraints?: string[] } } | undefined)
         ?.placement?.constraints,
@@ -469,21 +789,6 @@ describe("Own Swarm pull-request previews renderer (T11312, FR-11314)", () => {
     expect(doc.configs.caddyfile?.name).toMatch(
       /^opscrew-shop-preview-preview-caddy-[0-9a-f]{12}$/,
     );
-
-    // Tunnel mode disables auto_https and adds cloudflared on preview_edge.
-    const tunnelPlan = {
-      ...plan,
-      target: { ...plan.target, access: "tunnel" },
-    } as DeployPlan;
-    const tunnelEdge = renderSwarmPreviewEdgeStack(tunnelPlan, { dataNodeId: NODE });
-    expect(tunnelEdge.tunnelMode).toBe(true);
-    expect(tunnelEdge.caddyfile).toContain("auto_https off");
-    const tDoc = parse(tunnelEdge.stackYaml) as {
-      services: Record<string, Record<string, unknown>>;
-    };
-    expect(tDoc.services.caddy?.ports).toBeUndefined();
-    expect(tDoc.services.cloudflared).toBeDefined();
-    expect(tDoc.services.cloudflared?.networks).toEqual(["preview_edge"]);
   });
 
   it("pins stateful companions/SQLite to dataNodeId in preview stack template", () => {
@@ -500,7 +805,11 @@ describe("Own Swarm pull-request previews renderer (T11312, FR-11314)", () => {
       clusterId: CLUSTER,
       dataNodeId: NODE,
       memoryCapMb: 2048,
-      env: { app: "", services: { cache: "OPSCREW_SVC_CACHE_PASSWORD=@SECRET:c:hex32@\n" } },
+      env: {
+        app: "REDIS_URL=redis://:@SECRET:c:hex32@@cache:6379\n",
+        services: {},
+        stack: "OPSCREW_SVC_CACHE_PASSWORD=@SECRET:c:hex32@\n",
+      },
     });
     const doc = parse(rendered.recipeFiles["template/swarm-stack.yaml"] ?? "") as {
       services: Record<
@@ -527,7 +836,11 @@ describe.skipIf(!SH_WORKS)("opscrew-swarm-preview forced-command helper (real sh
         `^opscrew-swarm-preview: running pr-42-[a-z0-9]{10}\\.${PREVIEW_DOMAIN.replaceAll(".", "\\.")}\\n$`,
       ),
     );
-    expect(h.readState("deployed.log").trim()).toBe("opscrew-shop-preview-pr-42");
+    // Its database first, then all of it, and nothing under another name.
+    expect(h.sent().map((line) => line.split(" ")[0])).toEqual(["before.yaml", "swarm-stack.yaml"]);
+    expect(new Set(h.readState("deployed.log").trim().split("\n"))).toEqual(
+      new Set(["opscrew-shop-preview-pr-42"]),
+    );
 
     // Rendered stack substitutes @IMAGE@, @N@, @R@ and keeps replicas: 1 and dataNodeId pin.
     const deployedStack = readFileSync(
@@ -540,10 +853,11 @@ describe.skipIf(!SH_WORKS)("opscrew-swarm-preview forced-command helper (real sh
     expect(deployedStack).not.toContain(h.secretVal);
 
     // No secret leaked in stdout, stderr, previews.log, or docker.log.
-    const auditLog = readFileSync(join(h.recipeDir, "previews.log"), "utf8");
+    const auditLog = h.log().join("\n");
     const combined = `${res.stdout}${res.stderr}${auditLog}${h.readState("docker.log")}`;
     expect(combined).not.toContain(h.secretVal);
-    expect(auditLog).toMatch(/up 42 key running/);
+    // The address is the preview's only secret from strangers, so the log leaves it out.
+    expect(auditLog).toBe("up 42 key running");
 
     // list works through the key and reports 1/2.
     const listed = h.run({ sshOriginalCommand: "list" });
@@ -560,7 +874,416 @@ describe.skipIf(!SH_WORKS)("opscrew-swarm-preview forced-command helper (real sh
     expect(h.readState("stacks")).not.toContain("opscrew-shop-preview-pr-42");
     expect(h.readState("reloads.log").trim().split("\n")).toHaveLength(2);
     expect(h.readState("reloads.log")).toContain("caddy reload");
+    expect(h.log()).toEqual(["up 42 key running", "list - key listed 1/2", "down 42 key removed"]);
     expect(h.readState("volumes-removed.log")).toContain("opscrew-shop-preview-pr-42_db_data");
+  });
+
+  it("starts the data services, then the release command, then the version, then the seed once", () => {
+    const h = createHarness(stepsPlan(), STEPS_ENV);
+    expect(h.run({ sshOriginalCommand: `up 42 ${DIGEST_A}` }).status).toBe(0);
+    const names = h.sent().map((line) => line.split(" ")[0]);
+    expect(names).toEqual(["before.yaml", "release.yaml", "swarm-stack.yaml", "seed.yaml"]);
+    // Only the version itself takes away what it lacks.
+    expect(h.sent().filter((line) => line.endsWith(" --prune"))).toHaveLength(1);
+    // Every value reaches the stack, the generated ones too, and the app has the database's own.
+    const env = Object.fromEntries(
+      h
+        .readState("deploy-env")
+        .trim()
+        .split("\n")
+        .map((line) => [line.slice(0, line.indexOf("=")), line.slice(line.indexOf("=") + 1)]),
+    );
+    expect(env.OPSCREW_DB_USER).toBe("app");
+    expect(env.OPSCREW_DB_PASSWORD).toMatch(/^[0-9a-f]{64}$/);
+    expect(env.OPSCREW_SVC_DB_RUNTIME_PASSWORD).toMatch(/^[0-9a-f]{64}$/);
+    expect(env.OPSCREW_SVC_DB_RUNTIME_PASSWORD).not.toBe(env.OPSCREW_DB_PASSWORD);
+    expect(env.DATABASE_URL).toContain(`:${env.OPSCREW_DB_PASSWORD}@`);
+
+    // The next version is released before it starts; the data has its seed already.
+    expect(h.run({ sshOriginalCommand: `up 42 ${DIGEST_B}` }).status).toBe(0);
+    expect(
+      h
+        .sent()
+        .slice(4)
+        .map((line) => line.split(" ")[0]),
+    ).toEqual(["before.yaml", "release.yaml", "swarm-stack.yaml"]);
+  });
+
+  it("leaves the running version alone when the release command fails", () => {
+    const h = createHarness(stepsPlan(), STEPS_ENV);
+    expect(h.run({ sshOriginalCommand: `up 42 ${DIGEST_A}` }).status).toBe(0);
+    const failed = h.run({
+      sshOriginalCommand: `up 42 ${DIGEST_B}`,
+      env: { FAKE_ENDS: "release" },
+    });
+    expect(failed).toMatchObject({
+      status: 4,
+      stdout: "opscrew-swarm-preview: failed release\n",
+    });
+    expect(h.sent().at(-1)).toMatch(/^release\.yaml /);
+    expect(h.readState("stopped.log")).toContain("opscrew-shop-preview-pr-42_release");
+    const listed = h.run({ sshOriginalCommand: "list" }).stdout;
+    expect(listed).toContain(`42 running `);
+    expect(listed).toContain(DIGEST_A);
+    expect(listed).not.toContain(DIGEST_B);
+  });
+
+  it("gives a preview its address only once it runs", () => {
+    const h = createHarness();
+    const site = join(h.recipeDir, "sites", "opscrew-shop-preview-pr-42.caddy");
+    const failed = h.run({ sshOriginalCommand: `up 42 ${DIGEST_A}`, env: { FAKE_ENDS: "app" } });
+    expect(failed).toMatchObject({ status: 4, stdout: "opscrew-swarm-preview: failed start\n" });
+    expect(existsSync(site)).toBe(false);
+    expect(h.readState("reloads.log")).toBe("");
+    // A failed one still counts, so that it is removed like the rest.
+    expect(h.run({ sshOriginalCommand: "list" }).stdout).toContain("42 failed ");
+
+    const paused = h.run({
+      sshOriginalCommand: `up 42 ${DIGEST_A}`,
+      env: { FAKE_UPDATE: "paused" },
+    });
+    expect(paused.stdout).toBe("opscrew-swarm-preview: failed start\n");
+    const missing = h.run({
+      sshOriginalCommand: `up 42 ${DIGEST_A}`,
+      env: { FAKE_ENDS: "app", FAKE_ERROR: "No such image: ghcr.io/acme/shop@sha256:aaaa" },
+    });
+    expect(missing).toMatchObject({ status: 4, stdout: "opscrew-swarm-preview: failed pull\n" });
+
+    expect(h.run({ sshOriginalCommand: `up 42 ${DIGEST_A}` }).status).toBe(0);
+    expect(readFileSync(site, "utf8")).toMatch(/^pr-42-[a-z0-9]{10}\.preview\.example\.com \{/);
+  });
+
+  it("says that a seed failed and tries it again with the next version", () => {
+    const h = createHarness(stepsPlan(), STEPS_ENV);
+    const first = h.run({ sshOriginalCommand: `up 42 ${DIGEST_A}`, env: { FAKE_ENDS: "seed" } });
+    expect(first.status).toBe(5);
+    expect(first.stdout).toMatch(/^opscrew-swarm-preview: seed-failed pr-42-[a-z0-9]{10}\./);
+    expect(h.log()).toEqual(["up 42 key seed-failed"]);
+    expect(h.run({ sshOriginalCommand: "list" }).stdout).toContain("42 seed-failed ");
+    const second = h.run({ sshOriginalCommand: `up 42 ${DIGEST_B}` });
+    expect(second.stdout).toMatch(/^opscrew-swarm-preview: running /);
+    expect(h.sent().filter((line) => line.startsWith("seed.yaml"))).toHaveLength(2);
+  });
+
+  it("says a preview is removed only once its volumes are gone, and tries again until then", () => {
+    const h = createHarness();
+    expect(h.run({ sshOriginalCommand: `up 42 ${DIGEST_A}` }).status).toBe(0);
+    h.volumesInUse(true);
+    expect(h.run({ sshOriginalCommand: "down 42" })).toMatchObject({
+      status: 4,
+      stdout: "opscrew-swarm-preview: failed remove\n",
+    });
+    // It is stopped, and the server keeps what the next try needs.
+    expect(h.readState("stacks")).not.toContain("opscrew-shop-preview-pr-42");
+    expect(existsSync(join(h.recipeDir, "sites", "opscrew-shop-preview-pr-42.caddy"))).toBe(false);
+    expect(h.kept()).toEqual([".lock-42", ".remove-42", "pr-42"]);
+    expect(h.run({ sshOriginalCommand: "list" }).stdout).toMatch(/^42 removing /);
+
+    // The cleanup doesn't wait for its lifetime, says that it failed again, and goes on trying.
+    const again = h.run({ args: [h.app, "gc"] });
+    expect(again).toMatchObject({ status: 4, stderr: "opscrew-swarm-preview: failed remove\n" });
+    h.volumesInUse(false);
+    expect(h.run({ args: [h.app, "gc"] }).status).toBe(0);
+    expect(h.readState("volumes-removed.log")).toBe("opscrew-shop-preview-pr-42_db_data\n");
+    expect(h.kept()).toEqual([]);
+    expect(h.log()).toEqual([
+      "up 42 key running",
+      "down 42 key failed remove",
+      "list - key listed 1/2",
+      "gc 42 local failed remove",
+      "gc 42 local removed",
+    ]);
+  });
+
+  it("gives the containers their stop grace before it calls a removal failed", () => {
+    const h = createHarness();
+    expect(h.run({ sshOriginalCommand: `up 42 ${DIGEST_A}` }).status).toBe(0);
+    const stack = readFileSync(join(h.recipeDir, "state", "pr-42", "swarm-stack.yaml"), "utf8");
+    const grace = Number(/stop_grace_period: "?(\d+)s/.exec(stack)?.[1]);
+    expect(grace).toBeGreaterThan(30);
+    const down = (seconds: number) =>
+      h.run({
+        sshOriginalCommand: "down 42",
+        env: { FAKE_STOPPED_AT: `${Number(h.readState("slept")) + seconds}` },
+      });
+    expect(down(grace + 60).stdout).toBe("opscrew-swarm-preview: failed remove\n");
+    expect(h.readState("volumes-removed.log")).toBe("");
+    expect(down(grace + 5).stdout).toBe("opscrew-swarm-preview: removed 42\n");
+  });
+
+  it("records a removal it can't do yet, for whoever works on the preview then", () => {
+    const h = createHarness();
+    expect(h.run({ sshOriginalCommand: `up 42 ${DIGEST_A}` }).status).toBe(0);
+    const waited = h.run({ sshOriginalCommand: "down 42", env: { FAKE_HELD: "42" } });
+    expect(waited).toMatchObject({ status: 7, stdout: "opscrew-swarm-preview: removing 42\n" });
+    expect(h.log().at(-1)).toBe("down 42 key removing");
+    expect(h.readState("removed.log")).toBe("");
+    // The cleanup leaves it while it is held, and removes it afterwards, however young it is.
+    expect(h.run({ args: [h.app, "gc"], env: { FAKE_HELD: "42" } }).status).toBe(0);
+    expect(h.readState("removed.log")).toBe("");
+    expect(h.run({ args: [h.app, "gc"] }).status).toBe(0);
+    expect(h.readState("removed.log")).toBe("opscrew-shop-preview-pr-42\n");
+    expect(h.kept()).toEqual([]);
+  });
+
+  it("removes a preview itself when its pull request is closed while it starts", () => {
+    // In the stage of the release command, of the version and of the seed, and when one fails.
+    const stages: [closed: string, sent: number, fails: string, answer: string][] = [
+      ["release", 2, "", "busy 0"],
+      ["release", 2, "release", "failed release"],
+      ["swarm-stack", 3, "", "busy 0"],
+      ["seed", 4, "", "busy 0"],
+      ["seed", 4, "seed", "busy 0"],
+    ];
+    for (const [closed, sent, fails, answer] of stages) {
+      const h = createHarness(stepsPlan(), STEPS_ENV);
+      const up = h.run({
+        sshOriginalCommand: `up 42 ${DIGEST_A}`,
+        env: { FAKE_CLOSED: closed, FAKE_ENDS: fails },
+      });
+      const what = `${closed} ${fails}`;
+      expect(up.stdout, what).toBe(`opscrew-swarm-preview: ${answer}\n`);
+      expect(h.sent(), what).toHaveLength(sent);
+      expect(h.readState("stacks"), what).toBe("");
+      expect(h.readState("volumes"), what).toBe("");
+      expect(existsSync(join(h.recipeDir, "sites", "opscrew-shop-preview-pr-42.caddy"))).toBe(
+        false,
+      );
+      expect(h.kept(), what).toEqual([]);
+      expect(h.log(), what).toEqual(["down 42 key removed", `up 42 key ${answer}`]);
+    }
+  });
+
+  it("starts a pull request that is opened again with nothing of what is still to be removed", () => {
+    const h = createHarness(stepsPlan(), STEPS_ENV);
+    const first = h.run({ sshOriginalCommand: `up 42 ${DIGEST_A}` });
+    h.run({ sshOriginalCommand: "down 42", env: { FAKE_HELD: "42" } });
+    const second = h.run({ sshOriginalCommand: `up 42 ${DIGEST_B}` });
+    expect(second.stdout).toMatch(/^opscrew-swarm-preview: running /);
+    expect(second.stdout).not.toBe(first.stdout);
+    expect(h.readState("volumes-removed.log")).toBe("opscrew-shop-preview-pr-42_db_data\n");
+    expect(h.sent().filter((line) => line.startsWith("seed.yaml"))).toHaveLength(2);
+    expect(h.log()).toEqual([
+      "up 42 key running",
+      "down 42 key removing",
+      "down 42 key removed",
+      "up 42 key running",
+    ]);
+
+    // While its old data can't go, it doesn't start on it.
+    h.run({ sshOriginalCommand: "down 42", env: { FAKE_HELD: "42" } });
+    h.volumesInUse(true);
+    const third = h.run({ sshOriginalCommand: `up 42 ${DIGEST_A}` });
+    expect(third).toMatchObject({ status: 4, stdout: "opscrew-swarm-preview: failed remove\n" });
+    expect(h.readState("stacks")).toBe("");
+  });
+
+  it("lets no pull request wait for another's, and cleans up beside a busy one", () => {
+    const h = createHarness();
+    const busy = { FAKE_HELD: "10" };
+    expect(h.run({ sshOriginalCommand: `up 10 ${DIGEST_A}` }).status).toBe(0);
+    // 10 and 74 are equal modulo 64.
+    expect(h.run({ sshOriginalCommand: `up 74 ${DIGEST_A}`, env: busy }).status).toBe(0);
+    h.age(10);
+    h.age(74);
+    const slept = h.readState("slept");
+    expect(h.run({ args: [h.app, "gc"], env: busy }).status).toBe(0);
+    expect(h.readState("removed.log")).toBe("opscrew-shop-preview-pr-74\n");
+    expect(h.readState("slept")).toBe(slept);
+    expect(h.run({ args: [h.app, "gc"] }).status).toBe(0);
+    expect(h.kept()).toEqual([]);
+  });
+
+  it("changes and removes nothing under a preview's name that isn't its own", () => {
+    for (const kind of ["service", "volume"] as const) {
+      const h = createHarness();
+      h.addStack("opscrew-shop-preview-pr-42");
+      h.foreign(kind);
+      for (const request of [`up 42 ${DIGEST_A}`, "down 42"]) {
+        expect(h.run({ sshOriginalCommand: request }), request).toMatchObject({
+          status: 2,
+          stdout: "opscrew-swarm-preview: refused label\n",
+        });
+      }
+      // The cleanup keeps no record of it, which would still take a preview's place once it is gone.
+      expect(h.run({ args: [h.app, "gc"] }).status).toBe(0);
+      expect(h.kept().filter((name) => !name.startsWith(".latest-"))).toEqual([]);
+      // Nor does it remove the stack when a preview's old record has its number.
+      const old = Math.floor(Date.now() / 1000) - 10 * 86_400;
+      const folder = join(h.recipeDir, "state", "pr-42");
+      mkdirSync(folder);
+      writeFileSync(join(folder, ".preview"), `updated=${old}\n`, "utf8");
+      expect(h.run({ args: [h.app, "gc"] }).status).toBe(4);
+      expect(h.log().at(-1)).toBe("gc 42 local refused label");
+      expect(h.sent()).toEqual([]);
+      expect(h.readState("removed.log")).toBe("");
+      expect(h.readState("volumes-removed.log")).toBe("");
+    }
+  });
+
+  it("sends an app's values to its own stack alone, whatever their names are", () => {
+    const h = createHarness();
+    h.addStack("opscrew-shop");
+    writeFileSync(
+      join(h.recipeDir, "values.env"),
+      [
+        `STRIPE_KEY=${h.secretVal}`,
+        "STACK_NAME=opscrew-shop",
+        "P=/nowhere",
+        "RECIPE=/nowhere",
+        "PATH=/nowhere",
+        "DOCKER_HOST=tcp://192.0.2.7:2375",
+        "DOCKER_CONFIG=/nowhere",
+        "LD_PRELOAD=/nowhere.so",
+        "https_proxy=http://192.0.2.7:3128",
+        "",
+      ].join("\n"),
+      "utf8",
+    );
+    const res = h.run({ sshOriginalCommand: `up 42 ${DIGEST_A}` });
+    expect(res.status, res.stderr).toBe(0);
+    expect(new Set(h.readState("deployed.log").trim().split("\n"))).toEqual(
+      new Set(["opscrew-shop-preview-pr-42"]),
+    );
+    // Docker's own command has none of what would change it; the app's own names stay the app's.
+    const names = h.readState("deploy-names").trim().split("\n");
+    expect(names.filter((line) => /nowhere|192\.0\.2\.7/.test(line))).toEqual(["P=/nowhere"]);
+    expect(names).toContain("STACK_NAME=opscrew-shop");
+  });
+
+  it("takes no answer from Docker for none: it removes and starts nothing then", () => {
+    const h = createHarness();
+    expect(h.run({ sshOriginalCommand: `up 42 ${DIGEST_A}` }).status).toBe(0);
+    const failed = { status: 4, stdout: "opscrew-swarm-preview: failed docker\n" };
+    const sent = h.sent().length;
+    for (const [request, fails] of [
+      [`up 42 ${DIGEST_B}`, "service ls"],
+      [`up 42 ${DIGEST_B}`, "volume ls"],
+      [`up 43 ${DIGEST_A}`, "stack ls"],
+      ["list", "stack ls"],
+      ["down 42", "service ls"],
+    ] as const) {
+      const res = h.run({ sshOriginalCommand: request, env: { FAKE_FAILS: fails } });
+      expect(res, `${request}, ${fails}`).toMatchObject(failed);
+    }
+    expect(h.run({ args: [h.app, "gc"], env: { FAKE_FAILS: "stack ls" } })).toMatchObject(failed);
+    expect(h.run({ args: [h.app, "logs", "42"], env: { FAKE_FAILS: "service ls" } })).toMatchObject(
+      failed,
+    );
+    expect(h.sent()).toHaveLength(sent);
+    expect(h.kept()).not.toContain("pr-43");
+    // The stack may be there although Docker doesn't list it, so its removal isn't done.
+    expect(h.run({ sshOriginalCommand: "down 42", env: { FAKE_FAILS: "stack ls" } })).toMatchObject(
+      { status: 4, stdout: "opscrew-swarm-preview: failed remove\n" },
+    );
+    expect(h.readState("removed.log")).toBe("");
+    expect(h.kept()).toContain("pr-42");
+    // The cleanup does what was asked for meanwhile.
+    expect(h.run({ args: [h.app, "gc"] }).status).toBe(0);
+    expect(h.readState("removed.log")).toBe("opscrew-shop-preview-pr-42\n");
+    expect(h.kept()).toEqual([]);
+  });
+
+  it("looks again whose a stack is before it removes it, after each wait", () => {
+    // Someone else's takes the name while the removal waits for its turn.
+    const waited = createHarness();
+    expect(waited.run({ sshOriginalCommand: `up 42 ${DIGEST_A}` }).status).toBe(0);
+    expect(
+      waited.run({ sshOriginalCommand: "down 42", env: { FAKE_FOREIGN_AT_LOCK: "1" } }),
+    ).toMatchObject({ status: 2, stdout: "opscrew-swarm-preview: refused label\n" });
+    expect(waited.readState("removed.log")).toBe("");
+    // And while a preview starts whose pull request is closed meanwhile.
+    const started = createHarness();
+    const closed = started.run({
+      sshOriginalCommand: `up 42 ${DIGEST_A}`,
+      env: { FAKE_CLOSED: "swarm-stack", FAKE_FOREIGN_THEN: "1" },
+    });
+    expect(closed).toMatchObject({ status: 6, stdout: "opscrew-swarm-preview: busy 0\n" });
+    expect(started.readState("removed.log")).toBe("");
+  });
+
+  it.skipIf(!FLOCK)("counts the previews once for two requests at the same time", async () => {
+    const h = createHarness();
+    expect(h.run({ sshOriginalCommand: `up 1 ${DIGEST_A}` }).status).toBe(0);
+    // One place is left, and each takes a second from its count to taking the place.
+    const both = await Promise.all(
+      [2, 3].map((n) =>
+        h.start({ sshOriginalCommand: `up ${n} ${DIGEST_A}`, env: { FAKE_SLOW: "1" } }),
+      ),
+    );
+    expect(both.map(({ status }) => status).sort()).toEqual([0, 3]);
+    expect(both.map(({ stdout }) => stdout)).toContain("opscrew-swarm-preview: cap 2/2\n");
+    expect(new Set(h.readState("deployed.log").trim().split("\n")).size).toBe(2);
+  });
+
+  it.skipIf(!FLOCK)("holds the lock that is there, not one that went with a preview", async () => {
+    const h = createHarness();
+    expect(h.run({ sshOriginalCommand: `up 42 ${DIGEST_A}` }).status).toBe(0);
+    // The request before this one removes the lock's file as it ends.
+    const release = await h.hold(".lock-42", 'rm -f "@"');
+    const down = h.start({ sshOriginalCommand: "down 42", env: { FAKE_PAUSE: "1" } });
+    await until(() => h.kept().includes(".latest-42"));
+    await sleep(500);
+    release();
+    await until(() => existsSync(join(h.stateDir, "paused")));
+    const other = spawnSync("flock", ["-n", join(h.recipeDir, "state", ".lock-42"), "true"]);
+    expect(other.status).toBe(1);
+    writeFileSync(join(h.stateDir, "go"), "", "utf8");
+    expect(await down).toMatchObject({ status: 0, stdout: "opscrew-swarm-preview: removed 42\n" });
+  });
+
+  it.skipIf(!FLOCK)("writes and shortens its record one after the other", async () => {
+    for (const args of [["list"], ["gc"]]) {
+      const h = createHarness();
+      expect(h.run({ args: [h.app, "list"] }).status).toBe(0);
+      const release = await h.hold(".record");
+      const request = h.start({ args: [h.app, ...args] });
+      const first = await Promise.race([request.then(() => "ended"), sleep(1_500, "waits")]);
+      expect(first, args[0]).toBe("waits");
+      release();
+      expect((await request).status).toBe(0);
+    }
+  });
+
+  it("dates a preview whose record is lost from its next cleanup on", () => {
+    const h = createHarness();
+    h.addStack("opscrew-shop-preview-pr-42");
+    expect(h.run({ args: [h.app, "gc"] }).status).toBe(0);
+    expect(h.kept()).toContain("pr-42");
+    expect(h.readState("removed.log")).toBe("");
+  });
+
+  it("ends the wait of a request that a later one for the same pull request replaced", () => {
+    const h = createHarness();
+    const replaced = h.run({
+      sshOriginalCommand: `up 42 ${DIGEST_A}`,
+      env: { FAKE_LATER: "1", FAKE_ENDS: "app" },
+    });
+    expect(replaced).toMatchObject({ status: 6, stdout: "opscrew-swarm-preview: busy 0\n" });
+    // The later one's ticket stays for it.
+    expect(readFileSync(join(h.recipeDir, "state", ".latest-42"), "utf8")).toBe("later\n");
+  });
+
+  it("keeps the last 2000 lines of what it recorded", () => {
+    const h = createHarness();
+    const lines = Array.from({ length: 2_500 }, (_, i) => `t up ${i} key running\n`).join("");
+    mkdirSync(join(h.recipeDir, "state"), { recursive: true });
+    writeFileSync(join(h.recipeDir, "state", "previews.log"), lines, "utf8");
+    expect(h.run({ args: [h.app, "gc"] }).status).toBe(0);
+    expect(h.log()).toHaveLength(2_000);
+    expect(h.log().at(-1)).toBe("up 2499 key running");
+  });
+
+  it("ends a cleanup well, with its whole record, when the disk can't take the shorter one", () => {
+    const h = createHarness();
+    const lines = Array.from({ length: 2_500 }, (_, i) => `t up ${i} key running\n`).join("");
+    mkdirSync(join(h.recipeDir, "state"), { recursive: true });
+    writeFileSync(join(h.recipeDir, "state", "previews.log"), lines, "utf8");
+    writeFileSync(join(h.binDir, "tail"), "#!/bin/sh\necho cut\nexit 1\n", { mode: 0o755 });
+    const { status, stdout } = h.run({ args: [h.app, "gc"] });
+    expect({ status, stdout }).toMatchObject({ status: 0 });
+    expect(h.log()).toHaveLength(2_500);
+    expect(existsSync(join(h.recipeDir, "state", ".previews.log.new"))).toBe(false);
   });
 
   it("enforces MEMORY_CAP_MB against the preview stack template memory limits (L4)", () => {
@@ -764,13 +1487,7 @@ describe.skipIf(!SH_WORKS)("opscrew-swarm-preview forced-command helper (real sh
     expect(logs.stdout).toContain("opscrew-swarm-preview: listed 42");
 
     // Backdate updated timestamp by 10 days (> LIFETIME_DAYS=7) and run local gc.
-    const previewMeta = join(h.recipeDir, "state", "pr-42", ".preview");
-    const oldTs = Math.floor(Date.now() / 1000) - 10 * 86_400;
-    writeFileSync(
-      previewMeta,
-      readFileSync(previewMeta, "utf8").replace(/updated=\d+/, `updated=${oldTs}`),
-      "utf8",
-    );
+    h.age(42);
     const gc = h.run({ args: [h.app, "gc"] });
     expect(gc.status).toBe(0);
     expect(gc.stdout).toBe("");

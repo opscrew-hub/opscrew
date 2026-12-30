@@ -21,7 +21,10 @@ import { canonicalJson, isPlanHash, listText, OpsCrewError, sha256Hex } from "@o
 import {
   GAME_AGENT_PROXY_SERVICE,
   GAME_AGENT_SERVICE,
+  hasPreviewGate,
   isOwnSwarmPlan,
+  K8S_LABELS,
+  k8sDeploymentReplicas,
   processServices,
   serviceSpec,
 } from "@opscrew/iac-templates";
@@ -499,11 +502,24 @@ export function verbTitle(verb: AppControlVerb): "Start" | "Stop" | "Restart" {
 
 /**
  * Returns a plain-English refusal for targets that do not support `start`, `stop` or `restart`,
- * or `undefined` when the target is supported (FR-7907, design 5).
+ * or `undefined` when the target is supported (FR-7907, design 5). `flags` name the environment.
  */
-export function targetRefusal(plan: DeployPlan, verb: AppControlVerb): OpsCrewError | undefined {
+export function targetRefusal(
+  plan: DeployPlan,
+  verb: AppControlVerb,
+  flags = "",
+): OpsCrewError | undefined {
   const gerund = verbGerund(verb);
   const { target } = plan;
+
+  // Previews on a Docker Swarm (113): this environment has no stack of its own to stop there.
+  if (plan.environment?.previews !== undefined && (hasPreviewGate(plan) || isOwnSwarmPlan(plan))) {
+    return refusedBeforeChange(
+      "PHASE_PRECONDITION",
+      `${gerund} pull requests' previews is not available on Docker Swarm, nothing was changed.`,
+      `To remove one preview, run \`opscrew preview destroy <number>${flags}\`. To remove them all with ${hasPreviewGate(plan) ? "the preview gate" : "what starts them"}, run \`opscrew destroy${flags}\`; \`opscrew provision${flags}\` sets them up again.`,
+    );
+  }
 
   if (target.provider === "portainer") {
     if ("swarm" in target && target.swarm === true) {
@@ -533,6 +549,22 @@ export function targetRefusal(plan: DeployPlan, verb: AppControlVerb): OpsCrewEr
       verb === "restart"
         ? `On the Swarm manager, \`${services.map(({ name }) => `docker service update --force ${name}`).join(" && ")}\` restarts ${all}.`
         : `On the Swarm manager, \`${scale(() => 0)}\` stops ${all}, and \`${scale(({ copies }) => copies)}\` starts ${services.length === 1 ? "it" : "them"} again. (\`opscrew provision\` does more than start: it deploys the newest image, and its release command runs again.)`,
+    );
+  }
+
+  if (target.provider === "kubernetes") {
+    const environment = plan.environment?.name ?? "prod";
+    const labels = `-l ${K8S_LABELS.app}=${plan.app.name},${K8S_LABELS.env}=${environment}`;
+    const kubectl = (args: string) => `\`kubectl -n ${target.namespace} ${args}\``;
+    const starts = k8sDeploymentReplicas(plan).map(({ name, replicas }) =>
+      kubectl(`scale deployment ${name} --replicas=${replicas}`),
+    );
+    return refusedBeforeChange(
+      "PHASE_PRECONDITION",
+      `${gerund} the app is not available in a Kubernetes cluster, nothing was changed.`,
+      verb === "restart"
+        ? `${kubectl(`rollout restart deployment ${labels}`)} restarts it.`
+        : `${kubectl(`scale deployment ${labels} --replicas=0`)} stops it, and ${listText(starts)} ${starts.length === 1 ? "starts" : "start"} it again with as many pods as the plan names, which the next \`opscrew provision\` expects. Its cron jobs keep running.`,
     );
   }
 

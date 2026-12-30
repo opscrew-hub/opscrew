@@ -70,7 +70,8 @@ function inFrontOf(plan: StreamingPlan): InFront[] {
   }
   const tunnel =
     (target.provider === "own" && target.access === "tunnel") ||
-    (target.provider === "portainer" && target.web?.mode === "tunnel");
+    (target.provider === "portainer" && target.web?.mode === "tunnel") ||
+    (target.provider === "kubernetes" && target.tunnel !== undefined);
   const active = activeEdgeProvider(plan);
   if (!tunnel && !dns.proxied && active === undefined) return found;
   const what = tunnel
@@ -103,6 +104,8 @@ function inFrontOf(plan: StreamingPlan): InFront[] {
     });
   } else if (target.provider === "portainer") {
     found.push({ what, fix: answer("portainer.web", "caddy") });
+  } else if (target.provider === "kubernetes" && tunnel) {
+    found.push({ what, fix: answer("kubernetes.web", "ingress") });
   } else {
     found.push({ what, fix: set() });
   }

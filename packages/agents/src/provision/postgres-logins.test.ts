@@ -151,15 +151,30 @@ describe("provision's texts for PostgreSQL's two logins (047)", () => {
     expect(loginsSwitch(planWith(SEPARATE), WITH_LOGINS, "prod")).toBeUndefined();
   });
 
-  it("on a Docker Swarm, says that OpsCrew takes no snapshot, and takes none (#619)", async () => {
+  it("on a Docker Swarm, says that the run takes no snapshot and how to take one, and takes none (#619)", async () => {
     const onSwarm = (over: object) => ({ ...planWith(over), target: ownSwarmPlan().target });
+    const inPortainer: DeployPlan = {
+      ...planWith(SEPARATE),
+      target: {
+        provider: "portainer",
+        mode: "portainer-stack",
+        environmentId: 2,
+        arch: "amd64",
+        redeploy: "updater",
+        web: { mode: "caddy" },
+        swarm: true,
+      },
+    };
+    expect(loginsSwitch(inPortainer, BEFORE_047, "prod")?.lines[0]).toBe(
+      "This run takes no snapshot of db on a Docker Swarm: back db up yourself before you approve this.",
+    );
     expect(loginsNotices(onSwarm(SINGLE), BEFORE_047, COMMAND)[0]).toMatch(
-      /OpsCrew takes no snapshots on a Docker Swarm, so back db up yourself first\.$/,
+      /That run takes no snapshot on a Docker Swarm, so take a snapshot of db with `opscrew snapshot` first\.$/,
     );
     const plan = onSwarm(SEPARATE);
     const change = loginsSwitch(plan, BEFORE_047, "prod");
     expect(change?.lines[0]).toBe(
-      "OpsCrew takes no snapshot of db on a Docker Swarm: back it up yourself before you approve this.",
+      "This run takes no snapshot of db on a Docker Swarm: take a snapshot of db with `opscrew snapshot` before you approve this.",
     );
     if (change === undefined) throw new Error("no switch");
     const never = () => Promise.reject(new Error("no snapshot on a Swarm"));

@@ -47,6 +47,7 @@ import {
   variablesTf,
   versionsTf,
 } from "./hcl";
+import { kubernetesRoot } from "./kubernetes";
 import { ownRoot } from "./own";
 import { managesPortainerRecords, portainerRoot } from "./portainer";
 import { siteRootModule } from "./serverless";
@@ -92,6 +93,11 @@ export {
   renderCreatedServerBoot,
 } from "./created-server";
 export { FIRST_BOOT_LOG } from "./first-boot";
+export {
+  INGRESS_ADDRESS_VARIABLE,
+  kubernetesCloudflare,
+  kubernetesWebAddress,
+} from "./kubernetes";
 export {
   arrivalLayout,
   lostLayout,
@@ -845,7 +851,8 @@ function cloudRoot(plan: DeployPlan, ctx: RenderContext): RootFiles {
 
 /**
  * The root module for the plan: a Portainer target's (none when it needs neither a Cloudflare
- * Tunnel nor its records), a server the user owns, Cloudflare's hosting, GitHub Pages, or servers
+ * Tunnel nor its records), a server the user owns, the user's Kubernetes cluster (its record or
+ * tunnel at Cloudflare, none without either), Cloudflare's hosting, GitHub Pages, or servers
  * OpsCrew creates (with a move layout, always this one).
  */
 function rootModule(plan: DeployPlan, ctx: RenderContext): RootFiles | undefined {
@@ -853,6 +860,7 @@ function rootModule(plan: DeployPlan, ctx: RenderContext): RootFiles | undefined
     const { target } = plan;
     if (target.provider === "portainer") return portainerRoot(plan, ctx);
     if (target.provider === "own") return ownRoot(plan, ctx);
+    if (target.provider === "kubernetes") return kubernetesRoot(plan, ctx);
     const site = siteRootModule(plan, ctx);
     if (site !== undefined) return site;
   }

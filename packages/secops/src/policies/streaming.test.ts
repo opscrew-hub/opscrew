@@ -92,6 +92,16 @@ describe("evaluateStreamingPolicies", () => {
     expect(failed?.message).not.toContain("server.serve");
   });
 
+  it("fails behind a cluster's tunnel, and says how to use its Ingress controller", () => {
+    const failed = check({
+      target: { provider: "kubernetes", tunnel: "cloudflare" },
+      ...dns({ proxied: true }),
+    });
+    expect(failed?.message).toContain("a tunnel is in front of it");
+    expect(failed?.message).toContain("answer kubernetes.web with ingress in `opscrew interview`");
+    expect(check({ target: { provider: "kubernetes" } })?.passed).toBe(true);
+  });
+
   it("names the plan's own file and flags for a further app's environment", () => {
     const app = { ...PLAN.app, key: "radio" };
     const environment = { name: "staging" };

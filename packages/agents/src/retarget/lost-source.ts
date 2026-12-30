@@ -18,14 +18,15 @@ import {
   appCopyServers,
   type DeployPlan,
   giteaOf,
+  snapshotFolders,
   snapshotOffsiteOf,
-  storageVolumesCopied,
 } from "@opscrew/plan-schema";
 import { formatUtc } from "@opscrew/secops";
 import { z } from "zod";
 import type { PhaseDeps } from "../context";
 import { readValidJson } from "../shared";
 import { serverWords } from "../shared/server-address";
+import { snapshotFields } from "../snapshot/folders";
 import { type Relogin, reloginLines, restoreRelogins } from "../snapshot/generations";
 import { digestOf, type Holder } from "../snapshot/restore-checks";
 import {
@@ -515,12 +516,13 @@ export function dataLines(plan: DeployPlan, data: LostData, flags: string): stri
       ? []
       : ["Your self-hosted Gitea was on that server too, and this move doesn't bring it back."];
   if (parts.length === 0) return [`Data: ${name} kept none on that server.`, ...gitea];
-  const uncopied = storageVolumesCopied(plan, "none").map((volume) => volume.name);
+  const uncopiedFolders = snapshotFolders(plan, "none");
+  const uncopied = uncopiedFolders.map(({ name }) => name);
   const none =
     uncopied.length === 0
       ? []
       : [
-          `In no copy, as the plan says (storage.volumes[].snapshot: "none"), so ${uncopied.length === 1 ? "its files are lost for good and it starts" : "their files are lost for good and they start"} empty: ${listText(uncopied)}.`,
+          `In no copy, as the plan says (${snapshotFields(uncopiedFolders)}: "none"), so ${uncopied.length === 1 ? "its files are lost for good and it starts" : "their files are lost for good and they start"} empty: ${listText(uncopied)}.`,
         ];
   const loses = (part: string) => `  - ${upperFirst(partWords(part))}: ${partLoses(plan, part)}`;
   if (copy === undefined) {

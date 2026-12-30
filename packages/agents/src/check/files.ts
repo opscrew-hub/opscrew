@@ -19,6 +19,8 @@ export interface CheckRepo {
   owner: string;
   name: string;
   isPublic: () => Promise<boolean>;
+  /** The branch GitHub runs the check's schedule on. */
+  defaultBranch: string;
 }
 
 /**
@@ -84,7 +86,7 @@ export async function checkedCredentialNames(
  * refused: without its `scaling.autoscale`, the check would stop watching an installed controller.
  */
 export async function checkFiles(
-  deps: Pick<PhaseDeps, "paths" | "env" | "clock">,
+  deps: Pick<PhaseDeps, "paths" | "env" | "clock" | "version">,
   plan: DeployPlan,
   repo: CheckRepo,
 ): Promise<RenderedFile[]> {
@@ -113,8 +115,14 @@ export async function checkFiles(
   }
   return renderCheck({
     plans: entries.map((entry) => entry.plan),
-    repo: { owner: repo.owner, name: repo.name, public: await repo.isPublic() },
+    repo: {
+      owner: repo.owner,
+      name: repo.name,
+      public: await repo.isPublic(),
+      defaultBranch: repo.defaultBranch,
+    },
     serverIds,
     credentials,
+    opscrewVersion: deps.version,
   });
 }

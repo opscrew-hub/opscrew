@@ -111,6 +111,16 @@ export function requireLogins(plan: DeployPlan, kept: KeptLogins, command: strin
 }
 
 /**
+ * How the user keeps a copy of `name` before its switch on a Docker Swarm, where provision takes none
+ * itself: by hand with OpsCrew on their own, and themselves in a Portainer.
+ */
+function copyFirst(plan: DeployPlan, name: string): string {
+  return isOwnSwarmPlan(plan)
+    ? `take a snapshot of ${name} with \`opscrew snapshot\``
+    : `back ${name} up yourself`;
+}
+
+/**
  * Provision's notice for each existing PostgreSQL without its own logins (data-model.md), one whose
  * superuser's password this environment keeps (`kept`, {@link keptLogins}): how to switch it, or
  * below 15 that separate logins come with an upgrade. None for a new database.
@@ -121,7 +131,7 @@ export function loginsNotices(plan: DeployPlan, kept: KeptLogins, command: strin
     .filter((service) => !postgresLogins(service))
     .map((service) =>
       loginsVersion(service.version)
-        ? `Your app logs in to PostgreSQL (${service.name}) as its superuser. To give it a login that can only read and write data, add \`logins: separate\` under ${service.name}'s options in ${planFile(plan)} and run \`npx ${command}\`: it shows the switch before anything changes.${onSwarm(plan) ? ` OpsCrew takes no snapshots on a Docker Swarm, so back ${service.name} up yourself first.` : ""}`
+        ? `Your app logs in to PostgreSQL (${service.name}) as its superuser. To give it a login that can only read and write data, add \`logins: separate\` under ${service.name}'s options in ${planFile(plan)} and run \`npx ${command}\`: it shows the switch before anything changes.${onSwarm(plan) ? ` That run takes no snapshot on a Docker Swarm, so ${copyFirst(plan, service.name)} first.` : ""}`
         : loginsUpgradeNotice(service),
     );
 }
@@ -166,7 +176,7 @@ export function loginsSwitch(
   if (services.length === 0) return undefined;
   const lines = services.flatMap((name) => [
     onSwarm(plan)
-      ? `OpsCrew takes no snapshot of ${name} on a Docker Swarm: back it up yourself before you approve this.`
+      ? `This run takes no snapshot of ${name} on a Docker Swarm: ${copyFirst(plan, name)} before you approve this.`
       : `Take a snapshot of ${name} now.`,
     `${name} restarts once (a few seconds) with two new passwords.`,
     "The next deploy creates app_owner and app_runtime and gives app_owner the app's tables, in one transaction. If it fails, nothing changes and the app keeps its current login.",

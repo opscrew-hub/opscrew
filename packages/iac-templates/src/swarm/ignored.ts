@@ -4,10 +4,9 @@
  * has to be rendered, refused or explained there.
  */
 import { listText } from "@opscrew/core";
-import { type DeployPlan, linuxGsmOf } from "@opscrew/plan-schema";
+import { type DeployPlan, linuxGsmOf, snapshotOffsiteOf } from "@opscrew/plan-schema";
 import { planFilePath } from "../workflow/shared";
 import { portainerSwarmPortainerAddonRefusal } from "./addons";
-import { portainerSwarmPreviewsRefusal } from "./previews";
 
 /** One thing the plan asks for that the stack doesn't do, and what to do about it. */
 export interface SwarmRefusal {
@@ -112,9 +111,12 @@ export function ignoredByStack(plan: DeployPlan): SwarmRefusal[] {
       fix: `set gameServer.agent.enabled to false (or remove gameServer.agent) in ${file} to run the containerized game on Swarm, or deploy to a standalone server`,
     });
   }
-  const previewsRefusal = portainerSwarmPreviewsRefusal(plan);
-  if (previewsRefusal !== undefined) {
-    found.push(previewsRefusal);
+  if (snapshotOffsiteOf(plan) !== undefined) {
+    found.push({
+      problem:
+        "a copy of its snapshots off the server (snapshots.offsite), which OpsCrew makes on no Docker Swarm yet",
+      fix: `turn the copy off with \`opscrew snapshot offsite off\` (snapshots.offsite in ${file}) and copy the snapshots off the Swarm's data node yourself`,
+    });
   }
   return found;
 }

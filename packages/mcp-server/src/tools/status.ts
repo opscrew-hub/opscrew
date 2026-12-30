@@ -45,7 +45,12 @@ import {
  */
 function nextStep(
   have: Record<string, boolean>,
-  input: { appKey: string | undefined; planFile: string; flag: string; mailServer: boolean },
+  input: {
+    appKey: string | undefined;
+    planFile: string;
+    flag: string;
+    mailServer: boolean;
+  },
 ): string {
   const app = andApp(input.appKey, "with");
   if (!have.scanReport) return "Call opscrew_scan to check the repository for security problems.";

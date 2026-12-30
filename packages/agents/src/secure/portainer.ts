@@ -1,19 +1,28 @@
+import { isDeepStrictEqual } from "node:util";
 import {
+  inspectPreviewGate,
   opscrewNames,
+  type PortainerClient,
   type PortainerFacts,
   type PortainerStackFacts,
   snapshotStepHint,
   valueFingerprint,
 } from "@opscrew/connector-portainer";
 import type { CheckResult, Severity } from "@opscrew/contracts";
-import { exists, listText, toPosixRelative } from "@opscrew/core";
+import { exists, isUserFacingError, listText, toPosixRelative } from "@opscrew/core";
 import {
   hasLogin,
+  hasPreviewGate,
   hasSwarmCaddyCapabilities,
   isSwarmStatusService,
+  PREVIEW_GATE_RUNNER_NETWORK,
+  PREVIEW_GATE_RUNNER_SERVICE,
+  type PreviewGatePlan,
   portainerDeployBranch,
   portainerSecretVariables,
   portainerTarget,
+  previewGateDisclosure,
+  previewGateStackName,
   SWARM_SCALER_MANAGED_MARKER,
   SWARM_STATUS_SERVICE,
   serviceSpec,
@@ -28,6 +37,7 @@ import {
 import { parse } from "yaml";
 import type { PhaseDeps } from "../context";
 import { PORTAINER_HOST_NOTE, portainerBackupsNote, portainerHasData } from "../design/portainer";
+import { requirePreviewSwarm } from "../previews/gate-neighbours";
 import { PORTAINER_TOKEN_VAR } from "../providers";
 import {
   ensurePortainerValueKey,
@@ -51,6 +61,7 @@ import {
 
 /** Said in the report and the terminal for `plan`'s app in the user's Portainer (FR-1015). */
 export function portainerSecureNotes(plan: DeployPlan): string[] {
+  if (hasPreviewGate(plan)) return [PORTAINER_HOST_NOTE, ...previewGateDisclosure(plan)];
   return [PORTAINER_HOST_NOTE, portainerBackupsNote(portainerHasData(plan))];
 }
 
@@ -62,12 +73,13 @@ const ROLE_LABEL = {
   app: "app stack",
   updater: "updater stack",
   "tunnel-connector": "Cloudflare connector stack",
+  "preview-gate": "preview gate's stack",
 } as const;
 
 type Role = keyof typeof ROLE_LABEL;
 
 /** The stacks the plan's redeploy mode needs. */
-function rolesFor(target: PortainerDeployTarget): Role[] {
+function rolesFor(target: PortainerDeployTarget): Exclude<Role, "preview-gate">[] {
   return ["app", target.redeploy === "updater" ? "updater" : "tunnel-connector"];
 }
 
@@ -164,6 +176,21 @@ const SWARM_NO_NEW_PRIVILEGES =
 /** Said of a Swarm stack's hardening: why `swarm-status` may reach Docker's socket. */
 const SWARM_STATUS_SOCKET = `${SWARM_STATUS_SERVICE} reads the app's service through a GET-only proxy of Docker's socket (ADR 0036's pattern).`;
 
+/** Whether a preview gate's runner is alone on its network, which leads nowhere. */
+function runnerIsAlone(services: Record<string, Service>, networks: unknown): boolean {
+  const all = (networks ?? {}) as Record<string, Record<string, unknown> | null>;
+  const own = all[PREVIEW_GATE_RUNNER_NETWORK];
+  if (own?.internal !== true || own.external !== undefined || own.attachable === true) return false;
+  return Object.entries(services).every(([service, spec]) => {
+    const on = (spec as { networks?: unknown } | null)?.networks ?? [];
+    if (service === PREVIEW_GATE_RUNNER_SERVICE) {
+      return isDeepStrictEqual(on, [PREVIEW_GATE_RUNNER_NETWORK]);
+    }
+    const names = Array.isArray(on) ? on : Object.keys(on);
+    return !names.includes(PREVIEW_GATE_RUNNER_NETWORK);
+  });
+}
+
 /**
  * The hardening of a stack file, service by service: every service runs with
  * `no-new-privileges` (not on a Docker Swarm, `swarm`, whose services have no such setting), none
@@ -171,6 +198,8 @@ const SWARM_STATUS_SOCKET = `${SWARM_STATUS_SERVICE} reads the app's service thr
  * Docker socket, each rotates its logs, and the stack publishes only the host ports the plan's web
  * mode needs. On a Swarm, `caddy` may keep Caddy's one capability and `swarm-status` its socket
  * proxy, each only as OpsCrew renders it (`hasSwarmCaddyCapabilities`, `isSwarmStatusService`).
+ * A preview gate's runner reaches Docker (ADR 0026), so no network leads to it or from it, and each of
+ * the gate's services has a read-only root filesystem and no capability.
  * `where` names the environment's ` --env <name>` and deploy branch for the remediations.
  */
 function fileChecks(
@@ -195,8 +224,10 @@ function fileChecks(
     ];
   }
   let services: Record<string, Service>;
+  let networks: unknown;
   try {
-    const document = parse(file) as { services?: unknown } | null;
+    const document = parse(file) as { services?: unknown; networks?: unknown } | null;
+    networks = document?.networks;
     const parsed = document?.services;
     if (typeof parsed !== "object" || parsed === null) throw new Error("no services");
     services = parsed as Record<string, Service>;
@@ -217,6 +248,7 @@ function fileChecks(
   const problems: { severity: Severity; text: string }[] = [];
   const published: number[] = [];
   let statusProxy = false;
+  const gate = role === "preview-gate";
   for (const [service, spec] of Object.entries(services).sort(([a], [b]) => a.localeCompare(b))) {
     if (typeof spec !== "object" || spec === null) continue;
     const fields = spec as Record<string, unknown>;
@@ -225,6 +257,22 @@ function fileChecks(
     const caddyCapability =
       isStatus || (where.swarm && service === "caddy" && hasSwarmCaddyCapabilities(fields));
     if (isStatus) statusProxy = true;
+    const isRunner = gate && service === PREVIEW_GATE_RUNNER_SERVICE;
+    if (isRunner && !runnerIsAlone(services, networks)) {
+      problems.push({
+        severity: "critical",
+        text: `${service}, which reaches the Docker socket, is on a network with a way in or out`,
+      });
+    }
+    if (gate && fields.read_only !== true) {
+      problems.push({
+        severity: "medium",
+        text: `${service} can write to its own root filesystem`,
+      });
+    }
+    if (gate && !isDeepStrictEqual(fields.cap_drop, ["ALL"])) {
+      problems.push({ severity: "medium", text: `${service} keeps Docker's default capabilities` });
+    }
     const options = Array.isArray(spec.security_opt) ? spec.security_opt.map(String) : [];
     if (!where.swarm && !options.some((option) => /^no-new-privileges(:true)?$/.test(option))) {
       problems.push({ severity: "medium", text: `${service} runs without no-new-privileges` });
@@ -246,7 +294,7 @@ function fileChecks(
         text: `${service} adds capabilities (${spec.cap_add.map(String).join(", ")})`,
       });
     }
-    if (mountsDockerSocket(spec.volumes) && !isStatus) {
+    if (mountsDockerSocket(spec.volumes) && !isStatus && !isRunner) {
       problems.push({ severity: "critical", text: `${service} mounts the Docker socket` });
     }
     if (spec.logging === undefined) {
@@ -278,7 +326,7 @@ function fileChecks(
         title,
         "medium",
         "pass",
-        `Every service runs with ${where.swarm ? "" : "no-new-privileges and "}rotated logs, ${statusProxy ? `none is privileged, none but ${SWARM_STATUS_SERVICE} reaches the Docker socket` : "none is privileged or reaches the Docker socket"}, and ${ports.length === 0 ? "the stack publishes no host port" : `the stack publishes only host port${ports.length === 1 ? "" : "s"} ${ports.join(", ")}`}.${statusProxy ? ` ${SWARM_STATUS_SOCKET}` : ""}${where.swarm ? ` ${SWARM_NO_NEW_PRIVILEGES}` : ""}`,
+        `Every service runs with ${where.swarm ? "" : "no-new-privileges and "}rotated logs, ${statusProxy ? `none is privileged, none but ${SWARM_STATUS_SERVICE} reaches the Docker socket` : gate ? `none is privileged, none but ${PREVIEW_GATE_RUNNER_SERVICE} reaches the Docker socket, which has no network,` : "none is privileged or reaches the Docker socket"}, and ${ports.length === 0 ? "the stack publishes no host port" : `the stack publishes only host port${ports.length === 1 ? "" : "s"} ${ports.join(", ")}`}.${statusProxy ? ` ${SWARM_STATUS_SOCKET}` : ""}${where.swarm ? ` ${SWARM_NO_NEW_PRIVILEGES}` : ""}`,
       ),
     ];
   }
@@ -419,6 +467,81 @@ function serviceLoginChecks(
 }
 
 /**
+ * The checks of a preview gate (ADR 0026, its amendment of 2026-12-30): that its stack runs, is
+ * hardened, changes only through OpsCrew and shares the Swarm with nothing its terms rule out.
+ */
+async function previewGateChecks(
+  deps: Pick<PhaseDeps, "paths">,
+  plan: PreviewGatePlan,
+  input: {
+    client: PortainerClient;
+    connection: PortainerConnection;
+    flag: string;
+  },
+): Promise<CheckResult[]> {
+  const { client, connection, flag } = input;
+  const name = previewGateStackName(plan.app.name);
+  const swarm = await inspectPreviewGate(client, connection.environmentId, plan.app.name);
+  const { stack } = swarm;
+  const checks = [stackState("preview-gate", name, stack, flag)];
+  if (stack !== undefined) {
+    checks.push(
+      ...fileChecks("preview-gate", name, swarm.compose, [], { flag, branch: "", swarm: true }),
+    );
+    const outside = stack.gitConfig !== undefined || stack.autoUpdate !== undefined;
+    checks.push(
+      checkResult(
+        "stack-preview-gate-static",
+        "The preview gate changes only through OpsCrew",
+        "high",
+        outside ? "fail" : "pass",
+        outside
+          ? `Portainer's stack ${name} comes from Git or has a webhook, so it can change without your approval.`
+          : `${name} is a static stack: no repository and no webhook changes it.`,
+        outside
+          ? {
+              remediation: `Remove the stack in Portainer, then run \`opscrew provision${flag}\`: it creates the gate again (you approve it as usual).`,
+            }
+          : {},
+      ),
+    );
+  }
+  const title = "Nothing the preview gate may not reach runs on its Swarm";
+  try {
+    const { stacks, containers } = await requirePreviewSwarm(deps.paths, plan, {
+      facts: swarm,
+      connection,
+      again: `opscrew secure${flag}`,
+    });
+    const beside = [...stacks, ...containers];
+    checks.push(
+      checkResult(
+        "preview-gate-neighbours",
+        title,
+        "critical",
+        "pass",
+        beside.length === 0
+          ? "The Swarm runs the gate and its previews only."
+          : `Beside the gate and its previews the Swarm runs ${listText(beside)}, as you approved it.`,
+      ),
+    );
+  } catch (error) {
+    if (!isUserFacingError(error)) throw error;
+    checks.push(
+      checkResult(
+        "preview-gate-neighbours",
+        title,
+        "critical",
+        "fail",
+        error.message.replace(/ Nothing was changed\.$/, ""),
+        error.hint === undefined ? {} : { remediation: error.hint },
+      ),
+    );
+  }
+  return checks;
+}
+
+/**
  * `opscrew secure` for the user's Portainer (FR-1015): read-only checks of how OpsCrew reaches
  * Portainer (HTTPS with the confirmed certificate), of Portainer itself as far as the app needs it,
  * and of the app and its stacks: that they run, are hardened (no-new-privileges, no privileged
@@ -494,6 +617,10 @@ export async function portainerSecurityChecks(
         ),
       );
     }
+    return { checks: checks.map(redacted) };
+  }
+  if (hasPreviewGate(plan)) {
+    checks.push(...(await previewGateChecks(deps, plan, { client, connection, flag })));
     return { checks: checks.map(redacted) };
   }
   const names = opscrewNames(plan.app.name);

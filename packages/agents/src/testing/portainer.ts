@@ -520,10 +520,20 @@ export function portainerPlanJson(plan: DeployPlan, origin = PORTAINER_URL) {
   const { domain } = dns;
   const cloudflare =
     target.provider === "portainer" && dns.provider === "cloudflare" && domain !== undefined;
+  // Pull requests' previews and their gate instead of an app (feature 113).
+  const previews = plan.environment?.previews?.domain;
   const webhookTunnel = cloudflare && target.redeploy === "cloudflare";
   const webhook = `portainer-${plan.app.name}.example.com`;
   const app = `opscrew-${plan.app.name}`;
   const modules = [
+    ...(previews !== undefined && target.provider === "portainer"
+      ? [
+          tunnel("tunnel", { id: "tunnel-previews", name: app }, [
+            route(`gate.${previews}`, "http://caddy:80"),
+            route(`*.${previews}`, "http://caddy:80"),
+          ]),
+        ]
+      : []),
     ...(cloudflare && target.web.mode === "tunnel"
       ? [
           tunnel(

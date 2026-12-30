@@ -89,7 +89,7 @@
           "maximum": 900
         },
         "releaseTimeoutMinutes": {
-          "description": "The longest releaseCommand may take, in minutes, 5 to 300 (the plan's deploy.releaseTimeoutMinutes); at most 120 in a Portainer and on GitLab, Forgejo and Gitea. Left out: 60, or 20 in a Portainer.",
+          "description": "The longest releaseCommand may take, in minutes, 5 to 300 (the plan's deploy.releaseTimeoutMinutes); at most 120 in a Portainer and on GitLab, Forgejo and Gitea, and 45 on Amazon EKS, Google GKE and Azure AKS. Left out: 60, 20 in a Portainer, or 45 on EKS, GKE and AKS.",
           "type": "integer",
           "minimum": 5,
           "maximum": 300
@@ -1541,6 +1541,11 @@
                   "pattern": "^\\/[A-Za-z0-9._/-]*$"
                 }
               ]
+            },
+            "snapshot": {
+              "description": "How a snapshot copies the folder. \"live\": while the app runs, the default everywhere but on your own Docker Swarm, where the app stops for the copy unless this says \"live\". \"stopped\": the app, its workers and its cron stop for the copy and start again, as a database's files need; the app isn't reachable meanwhile. \"none\": never copied, so a restore leaves it as it is and a restore drill starts with an empty one.",
+              "type": "string",
+              "enum": ["live", "stopped", "none"]
             }
           },
           "required": ["dir"],

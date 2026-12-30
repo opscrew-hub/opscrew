@@ -16,6 +16,7 @@ import {
   DEPLOY_SECRETS,
   deploySecretNamesFor,
   githubEnvironment,
+  hasPreviewGate,
   usesTunnel,
 } from "@opscrew/iac-templates";
 import { APP_SERVER, type DeployPlan } from "@opscrew/plan-schema";
@@ -200,6 +201,12 @@ function requireKey(deps: PhaseDeps, plan: DeployPlan, which: SshKeyName, again:
     throw refuse(
       "The scheduled check's key is the repository's one key, kept with the first app's prod environment.",
       "Run `opscrew rotate check-key` without --app and --env.",
+    );
+  }
+  if (hasPreviewGate(plan) && (which === "preview-key" || which === "deploy-key")) {
+    throw refuse(
+      `GitHub asks for the previews of ${deps.paths.environment} with the preview gate's token, not with an SSH key, so there is no ${NAMES[which]} to rotate.`,
+      `Rotate that token with \`${again.replace(which, "preview-token")}\`.`,
     );
   }
   if (which === "preview-key" && !preview) {

@@ -1,39 +1,16 @@
 import { join } from "node:path";
-import {
-  detectGitOps,
-  type K8sResource,
-  OPSCREW_SECRET_HASH_ANNOTATION,
-  planK8s,
-} from "@opscrew/connector-kubernetes";
+import { detectGitOps, type K8sResource, planK8s } from "@opscrew/connector-kubernetes";
 import { readTextIfExists } from "@opscrew/core";
-import {
-  injectSecretHashAnnotation,
-  kubernetesTarget,
-  renderKubernetesManifests,
-} from "@opscrew/iac-templates";
+import { injectSecretHashAnnotation, kubernetesTarget } from "@opscrew/iac-templates";
 import type { DeployPlan } from "@opscrew/plan-schema";
 import type { PhaseDeps } from "../context";
-import { renderKubernetesBootstrapFile } from "../design/kubernetes";
+import { resolveK8sClient } from "../provision/kubernetes-client";
 import {
-  releaseRunIdFromImage,
-  resolveK8sClient,
-  resolveKubernetesImage,
-} from "../provision/kubernetes-client";
+  dockerfileUid,
+  liveSecretHash,
+  renderAppManifests,
+} from "../provision/kubernetes-manifests";
 import type { DriftOptions, DriftReport, KubernetesDrift } from "./types";
-
-/**
- * Extracts `opscrew.dev/secret-hash` from a live Deployment's pod template so read-only drift
- * does not falsely flag a missing secret-hash annotation (since drift never reads plaintext
- * `Secret.data` or computes live secret hashes).
- */
-function liveSecretHashOf(live: K8sResource | undefined): string | undefined {
-  if (live === undefined) return undefined;
-  const spec = live.spec as Record<string, unknown> | undefined;
-  const template = spec?.template as Record<string, unknown> | undefined;
-  const meta = template?.metadata as Record<string, unknown> | undefined;
-  const annotations = meta?.annotations as Record<string, string> | undefined;
-  return annotations?.[OPSCREW_SECRET_HASH_ANNOTATION];
-}
 
 /**
  * Read-only SSA `dryRun=All` drift check for Kubernetes targets (`FR-11109`, ADR 0046):
@@ -58,19 +35,20 @@ export async function kubernetesDrift(
   const { client } = await resolveK8sClient(deps, plan, k8sServices);
 
   // 1. Compare committed YAML files under opscrew/k8s/ against freshly rendered files.
-  const resolvedImage = await resolveKubernetesImage(deps, plan, {
-    ...(k8sServices !== undefined && { services: k8sServices }),
-    allowLiveFallback: true,
+  //    A committed file that differs only in the app's image is as it should be: the deploy workflow
+  //    puts each new image into the cluster, never into Git.
+  const user = await dockerfileUid(deps, plan).then(
+    () => "dockerfile" as const,
+    () => "running" as const,
+  );
+  const { bundle, files, live, awaitingFirstImage } = await renderAppManifests(deps, plan, {
     client,
+    services: k8sServices,
+    user,
   });
-  const bundle = renderKubernetesManifests(plan, {
-    image: resolvedImage,
-    releaseRunId: releaseRunIdFromImage(resolvedImage),
-  });
-  const expectedFiles = [...bundle.files, renderKubernetesBootstrapFile(plan)];
   const changedFiles: string[] = [];
   const createdFiles: string[] = [];
-  for (const file of expectedFiles) {
+  for (const file of files) {
     const onDisk = await readTextIfExists(join(deps.paths.root, file.path));
     if (onDisk === undefined) {
       createdFiles.push(file.path);
@@ -123,21 +101,11 @@ export async function kubernetesDrift(
 
   // 3. Preserve live `opscrew.dev/secret-hash` annotation on Deployments so read-only drift does
   //    not falsely report secret-hash removal while ignoring plaintext Secret.data.
-  const webDepManifest = bundle.manifests.find(
-    (m) => m.apiVersion === "apps/v1" && m.kind === "Deployment",
-  );
-  let manifestsForDrift = bundle.manifests;
-  if (webDepManifest !== undefined) {
-    const liveWeb = await client.getResource(target.namespace, {
-      apiVersion: "apps/v1",
-      kind: "Deployment",
-      name: webDepManifest.metadata.name,
-    });
-    const liveHash = liveSecretHashOf(liveWeb);
-    if (liveHash !== undefined) {
-      manifestsForDrift = injectSecretHashAnnotation(bundle.manifests, liveHash);
-    }
-  }
+  const liveHash = liveSecretHash(live);
+  const manifestsForDrift =
+    liveHash === undefined
+      ? bundle.manifests
+      : injectSecretHashAnnotation(bundle.manifests, liveHash);
 
   // 4. Run SSA dryRun=All (`force=false`) via planK8s with `secrets: []` (ignoring Secret.data).
   const planResult = await planK8s(client, {
@@ -148,6 +116,7 @@ export async function kubernetesDrift(
     manifests: manifestsForDrift as unknown as readonly K8sResource[],
     secrets: [],
     hpaEnabled: target.hpa !== undefined,
+    notOwn: "report",
   });
 
   const managedSecretNames = new Set(bundle.secretNames);
@@ -225,6 +194,14 @@ export async function kubernetesDrift(
     changedFiles.length === 0 &&
     createdFiles.length === 0;
 
+  const notes = [
+    ...k8sDrift.warnings,
+    ...(awaitingFirstImage && live !== undefined
+      ? [
+          "The app's pods still wait for its first image: merge OpsCrew's pull request, and the deploy workflow builds it.",
+        ]
+      : []),
+  ];
   return {
     drift: [],
     pending: [],
@@ -234,6 +211,6 @@ export async function kubernetesDrift(
     clean,
     checkedAt,
     provider: "kubernetes",
-    ...(k8sDrift.warnings.length > 0 && { notes: k8sDrift.warnings }),
+    ...(notes.length > 0 && { notes }),
   };
 }

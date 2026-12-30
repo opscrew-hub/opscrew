@@ -38,6 +38,11 @@ export interface CheckEnvironment {
    * same host, so HTTPS checks can still look up the server in `servers` to read `.stopped` (079).
    */
   appServerId?: string;
+  /**
+   * An app in the user's Kubernetes cluster whose pods and scheduled jobs a job of its own reads:
+   * one with workers or cron jobs, or without an address. Absent where the hostnames say it all.
+   */
+  pods?: true;
   /** The app's extra servers (`plan.servers`), each with its `name`; absent without them. */
   extraServers?: CheckServer[];
   /**
@@ -140,7 +145,7 @@ export interface ServerReach {
 /** Everything the check reads and does outside itself. */
 export interface CheckIo {
   config: CheckConfig;
-  /** The command line's arguments: `--only disk:<server id>` or none. */
+  /** The command line's arguments: `--only disk:<server id>`, `--only pods:<app>/<env>` or none. */
   argv: readonly string[];
   fetch: typeof fetch;
   /** The days the hostname's certificate has left, negative once expired. */
@@ -149,6 +154,8 @@ export interface CheckIo {
   ssh(server: ServerReach, key: string): Promise<string>;
   /** {@link CHECK_COMMAND}'s output on this machine, or {@link STANDBY_CHECK_COMMAND}'s. */
   local(standby?: boolean): Promise<string>;
+  /** What `opscrew k8s check` wrote in the job's step before (JSON, `problems`). */
+  pods?(): Promise<string | undefined>;
   /** A file of the checkout, by its path from the repository's root; `undefined` when absent. */
   repoFile(path: string): Promise<string | undefined>;
   sleep(ms: number): Promise<void>;
@@ -222,6 +229,7 @@ export const DRILL_HINT: string;
 export const CERTIFICATE_HINT: string;
 export const CONTROLLER_HINT: string;
 export const CRYPT_HINT: string;
+export const PODS_HINT: string;
 export const STANDBY_HINT: string;
 
 /** Parsed `scheduled <app> crypt ...` state from {@link CHECK_COMMAND}'s output. */

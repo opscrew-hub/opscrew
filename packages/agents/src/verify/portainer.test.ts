@@ -737,8 +737,8 @@ describe("renderPortainerRunbook", () => {
     expect(swarm).toContain(PORTAINER_SWARM_RUNBOOK_LINE);
     expect(swarm).toContain(PORTAINER_SWARM_NOTE);
     expect(swarm).toContain("`.opscrew/portainer-swarm.json`");
-    // No snapshots on a Swarm: the runbook does not offer them.
-    expect(swarm).not.toContain("opscrew snapshot");
+    // Only scheduled snapshots on a Swarm: the runbook offers none by hand.
+    expect(swarm).not.toMatch(/`opscrew snapshot`|opscrew restore/);
     const standalone = render(portainerPlan());
     expect(standalone).not.toContain("Docker Swarm");
     expect(standalone).not.toContain(PORTAINER_SWARM_RUNBOOK_LINE);

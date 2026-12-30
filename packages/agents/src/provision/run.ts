@@ -28,6 +28,7 @@ import {
   checkEnvironmentKey,
   checkGameServerAgent,
   DEPLOY_SECRETS,
+  hasPreviewGate,
   homeMode,
   KAMAL_PROXY_MEMORY_MB,
   loadBalancerCertificateName,
@@ -38,6 +39,7 @@ import {
   renderInfra,
   renderStorage,
   renderWorkflowFiles,
+  requireKubernetesSupport,
   rootMainFile,
   thirdPartyEdgeId,
   tunnelMode,
@@ -159,6 +161,7 @@ import {
 } from "../own/swarm";
 import { cloudConnectorRemoval } from "../portainer/run";
 import { appZoneDomain, requireAppZonePreviews, waitForPreviewsPack } from "../previews/app-zone";
+import { requireNoStrandedGate } from "../previews/gate-neighbours";
 import {
   refusedBeforeChange,
   requireNoForeignPreviews,
@@ -166,6 +169,7 @@ import {
   requireNoSharedPreviews,
 } from "../previews/host";
 import { ensurePreviewKey } from "../previews/keys";
+import { provisionPortainerSwarmPreviews } from "../previews/portainer-swarm";
 import { previewShell } from "../previews/remote";
 import {
   applyPreviewsHostPlan,
@@ -402,7 +406,8 @@ import {
   requireNewestValues,
   storedAppValues,
 } from "./known-values";
-import { k8sPlanFile, provisionKubernetes } from "./kubernetes";
+import { k8sPlanFile } from "./kubernetes";
+import { provisionKubernetesApp } from "./kubernetes-flow";
 import {
   applyCloudLinuxGsm,
   applyOwnLinuxGsm,
@@ -950,7 +955,8 @@ async function provisionFlow(
         { hint: "Run `opscrew provision` instead." },
       );
     }
-    return provisionKubernetes(deps, plan, options);
+    // What a cluster can't have (another Git host among it), before anything is read.
+    requireKubernetesSupport(plan);
   }
   // `opscrew dns` stays refused for the server-less targets: provision manages their DNS.
   if (isServerlessProvider(plan.target.provider) && phase !== "provision") {
@@ -1034,7 +1040,7 @@ async function provisionFlow(
   if (isOwnSwarmPlan(plan)) {
     await requireDockerfile(deps, git, plan);
     if (plan.environment?.previews !== undefined) {
-      return provisionOwnSwarmPreviews(deps, plan, options, { git, phase, requirements });
+      return provisionOwnSwarmPreviews(deps, plan, options, { git, phase });
     }
     const noCheck = checkLeftOut(plan);
     if (noCheck !== undefined) deps.reporter.warn(noCheck);
@@ -1091,6 +1097,11 @@ async function provisionFlow(
     await warnUnavailableServerAgent(deps, plan, git, services);
     return provisionHosting(deps, options, { plan, requirements, git });
   }
+  // The user's Kubernetes cluster (ADR 0046): the namespace's resources through its API, no server.
+  if (plan.target.provider === "kubernetes") {
+    await requireDockerfile(deps, git, plan);
+    return provisionKubernetesApp(deps, options, { plan, requirements, git, uptime });
+  }
   // A mail server (feature 103): mailcow's own installer sets it up, with no image, workflow,
   // deploy secrets or pull request.
   if (plan.mailServer !== undefined) {
@@ -1129,15 +1140,11 @@ async function provisionFlow(
     }
     // The user's Portainer: no server, SSH or deploy key; stacks through Portainer's API.
     const saved = await savedInfrastructureHashes(deps, options, plan, uptimeHashes);
-    return provisionPortainer(deps, options, {
-      plan,
-      requirements,
-      git,
-      phase,
-      saved,
-      extras,
-      uptime,
-    });
+    const input = { plan, requirements, git, phase, saved, extras, uptime };
+    // Previews on a Docker Swarm there (113): a gate starts them, and the app has no stack.
+    return hasPreviewGate(plan)
+      ? provisionPortainerSwarmPreviews(deps, options, input)
+      : provisionPortainer(deps, options, input);
   }
   // A live service placed on another server moves only as design plans it, with its data.
   requireDesignedPlacement(plan, command);
@@ -5019,6 +5026,8 @@ export async function runProvision(
     if (promotion !== undefined) return promotion;
     requireNoMoveInProgress(plan);
     const flags = await commandFlags(deps.paths.root, deps.paths.environment, deps.paths.app);
+    // Previews taken out of the plan by hand leave a gate behind, with full access to the Swarm.
+    await requireNoStrandedGate(deps.paths, plan, { again: `opscrew provision${flags}` });
     if (hasGameMigration(plan)) {
       requireNoGameMigration(plan, `opscrew provision${flags}`, { flags });
     }

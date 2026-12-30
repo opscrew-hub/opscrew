@@ -7,6 +7,7 @@ import { allocateNetwork } from "../network";
 import { testPlan } from "./deploy";
 import { testKeyMaker, testKeyPair } from "./network";
 import { ownPlan } from "./own";
+import { portainerPlan } from "./portainer";
 
 /**
  * The preview zone of {@link previewTestPlan}, a Cloudflare zone of its own: previews are
@@ -39,6 +40,30 @@ export function previewTestPlan(options: { own?: boolean } = {}): DeployPlan {
       ...base.cicd,
       workflowPath: ".github/workflows/opscrew-deploy-preview.yml",
       deployTags: { enabled: false, release: false },
+    },
+  });
+}
+
+/**
+ * {@link previewTestPlan} on a Docker Swarm in the user's Portainer, where the preview gate starts
+ * previews (feature 113): served through its Cloudflare Tunnel, nothing deployed with it.
+ * `previews` changes its settings, `environmentId` the Portainer environment.
+ */
+export function gatePreviewTestPlan(
+  options: { previews?: Record<string, unknown>; environmentId?: number; deployed?: boolean } = {},
+): DeployPlan {
+  const base = previewTestPlan();
+  const { environmentId } = options;
+  const target = portainerPlan(environmentId === undefined ? {} : { environmentId });
+  return DeployPlanSchema.parse({
+    ...base,
+    ...(options.deployed === false ? { deployment: undefined } : {}),
+    target: { ...target.target, swarm: true },
+    cost: target.cost,
+    deploy: { ...base.deploy, snapshots: false },
+    environment: {
+      ...base.environment,
+      previews: { ...base.environment?.previews, ...options.previews },
     },
   });
 }

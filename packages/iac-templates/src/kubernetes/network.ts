@@ -18,6 +18,7 @@ export const NETWORK_POLICY_CNI_WARNING =
  *
  * - Ingress: allows intra-namespace pod traffic plus TCP to the web container port when served
  *   through an Ingress controller (omitted when serving exclusively via outbound `cloudflared`).
+ *   Nothing comes in to an app without a web process.
  * - Egress: allows cluster DNS (UDP/TCP 53), intra-namespace pods, and outbound traffic to
  *   external databases/APIs while blocking cloud metadata IP `169.254.169.254/32`.
  */
@@ -26,7 +27,8 @@ export function renderNetworkPolicy(plan: DeployPlan): K8sObject | undefined {
   if (target.networkPolicy === false) return undefined;
 
   const web = webProcessOf(plan);
-  const ingress: Record<string, unknown>[] = [{ from: [{ podSelector: {} }] }];
+  const ingress: Record<string, unknown>[] =
+    web === undefined ? [] : [{ from: [{ podSelector: {} }] }];
   if (web !== undefined && target.tunnel !== "cloudflare") {
     ingress.push({
       ports: [{ protocol: "TCP", port: web.port }],

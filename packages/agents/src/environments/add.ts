@@ -41,6 +41,14 @@ import { requireNoUnmigratedRuntimeSwitch } from "../game-migrate/guard";
 import { answersToRequirements } from "../interview/answers";
 import { hasFollowUps, splitFollowUps } from "../interview/follow-ups";
 import {
+  KUBERNETES_FIELDS,
+  type KubernetesAnswers,
+  type KubernetesInterviewOptions,
+  type KubernetesQuestion,
+  kubernetesAnswers,
+  recordKubernetesAnswers,
+} from "../interview/kubernetes";
+import {
   answersToOwnServer,
   answersToSharedServer,
   askServerQuestions,
@@ -60,6 +68,8 @@ import {
 } from "../interview/portainer";
 import { buildQuestions, type InterviewAnswers } from "../interview/questions";
 import { portainerAnswers } from "../interview/run";
+import { readKubernetesConnection } from "../kubernetes/record";
+import { requireNoPreviewsBesideProd } from "../previews/gate-neighbours";
 import { originTlsHostnames } from "../provision/origin-tls";
 import type { OwnServerServices } from "../provision/types";
 import { listRunnerHosts } from "../runners/machine";
@@ -85,6 +95,7 @@ import {
   remoteEnvironmentBranches,
   requireBranch,
 } from "./branches";
+import { refuseClusterPromotion } from "./cluster-promotion";
 import { baseAppNameFrom, environmentPaths } from "./paths";
 import { addPreviewEnvironment } from "./previews";
 import { readEnvironmentRequirements, writeEnvironmentRequirements } from "./requirements";
@@ -122,8 +133,8 @@ export interface AddEnvironmentOptions {
    * Answers given up front (the CLI's flags, the MCP tool's input) by question id (`provider`,
    * `region`, `expectedMonthlyUsers`, `domain`, `from`, `runner`, `runnerHost`, `build`), and
    * `branch`, the branch it follows with `from: main` (default: design's, the repository's default
-   * branch), with a server's `server.*` or a Portainer's `portainer.*` follow-ups. A question left
-   * out takes its default; `ask` is then not called, and no setup is guessed.
+   * branch), with a server's `server.*`, a Portainer's `portainer.*` or a Kubernetes cluster's
+   * `kubernetes.*` follow-ups. A question left out takes its default; `ask` is then not called, and no setup is guessed.
    */
   answers?: InterviewAnswers;
   /**
@@ -138,6 +149,10 @@ export interface AddEnvironmentOptions {
   askServer?: (questions: ServerQuestion[]) => Promise<InterviewAnswers>;
   /** Asks the follow-ups for a Portainer, with prod's as the defaults. */
   askPortainer?: (questions: PortainerQuestion[]) => Promise<InterviewAnswers>;
+  /** Asks the follow-ups for a Kubernetes cluster, with prod's as the defaults. */
+  askKubernetes?: (questions: KubernetesQuestion[]) => Promise<InterviewAnswers>;
+  /** How OpsCrew finds the user's kubeconfig (tests). */
+  kubeconfig?: KubernetesInterviewOptions["config"];
   /** How OpsCrew reaches a Portainer (as for `opscrew interview`). */
   portainer?: PortainerInterviewOptions;
   /**
@@ -706,7 +721,9 @@ export async function addEnvironment(
   const ask = options.answers === undefined ? options.ask : undefined;
   const proposal = await branchProposal(deps, name, environments);
   const onHost = (await readOrigin(deps)).found?.platform.cicdProvider ?? prodPlan.cicd.provider;
-  const promotes = promotesNothing(onHost, name, "prod") === undefined;
+  const promotes =
+    promotesNothing(onHost, name, "prod") === undefined &&
+    prodPlan.target.provider !== "kubernetes";
   // Interactive: the setup first, whose answer gives the deploy source's default and the branch.
   // Where nothing is promoted, each environment follows its own branch.
   const chosen =
@@ -747,6 +764,7 @@ export async function addEnvironment(
 
   let server = splitFollowUps(answers, "server", SERVER_FIELDS);
   const portainerSplit = splitFollowUps(server.rest, "portainer", PORTAINER_FIELDS);
+  const kubernetesSplit = splitFollowUps(portainerSplit.rest, "kubernetes", KUBERNETES_FIELDS);
   const {
     from: _from,
     branch: _branch,
@@ -754,7 +772,7 @@ export async function addEnvironment(
     runnerHost: _runnerHost,
     build: _build,
     ...rest
-  } = portainerSplit.rest;
+  } = kubernetesSplit.rest;
   const target = typeof rest.provider === "string" ? rest.provider.trim().toLowerCase() : undefined;
   requireSiteTarget(name, prodPlan, target, app);
   const requirements = answersToRequirements(rest, {
@@ -773,6 +791,7 @@ export async function addEnvironment(
         { hint: "Deploy it from a branch of its own (--from main --branch <branch>)." },
       );
     }
+    if (requirements.provider === "kubernetes") refuseClusterPromotion(name, source);
     const { plan } = environmentPaths(paths, source).files;
     requireServerReleases(await readArtifact("plan", plan), name, source);
   }
@@ -894,6 +913,20 @@ export async function addEnvironment(
       cloudflareDomain,
       ...domain,
     });
+    if (name === "prod") {
+      await requireNoPreviewsBesideProd(paths, portainer, `opscrew env add prod${app}`);
+    }
+  }
+  let kubernetes: KubernetesAnswers | undefined;
+  if (requirements.provider === "kubernetes") {
+    const previous = await readKubernetesConnection(prodPaths);
+    kubernetes = await kubernetesAnswers(deps, kubernetesSplit, {
+      ...(options.askKubernetes === undefined ? {} : { askKubernetes: options.askKubernetes }),
+      ...(options.kubeconfig === undefined ? {} : { config: options.kubeconfig }),
+      ...(previous === undefined ? {} : { previous }),
+      cloudflareDomain,
+      ...domain,
+    });
   }
 
   await ensureStateDir(paths);
@@ -910,6 +943,7 @@ export async function addEnvironment(
     );
   }
   if (portainer !== undefined) await recordPortainerAnswers(paths, portainer);
+  if (kubernetes !== undefined) await recordKubernetesAnswers(paths, kubernetes);
   // When adding prod beside existing environments, snapshot each existing environment's effective
   // answers before rewriting opscrew/requirements.yaml, then re-write their overrides against the
   // new base so their effective requirements stay unchanged.

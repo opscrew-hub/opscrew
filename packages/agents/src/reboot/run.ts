@@ -23,6 +23,7 @@ import {
   APP_SERVER,
   type CloudProvider,
   isServerlessProvider,
+  readArtifact,
   webProcessOf,
 } from "@opscrew/plan-schema";
 import { formatUtc } from "@opscrew/secops";
@@ -322,6 +323,14 @@ export async function rebootServer(
   options: RebootOptions = {},
 ): Promise<RebootResult> {
   const services = options.services ?? {};
+  const planned = await readArtifact("plan", deps.paths.files.plan);
+  if (planned.target.provider === "kubernetes") {
+    throw refusedBeforeChange(
+      "PHASE_PRECONDITION",
+      `${deps.paths.environment} runs in your Kubernetes cluster, whose nodes OpsCrew never manages.`,
+      "Reboot a node yourself after `kubectl drain`; the cluster moves the app to another one.",
+    );
+  }
   const run = await snapshotRun(deps, services);
   const { plan, environment, flags } = run;
   const which = options.serverName?.trim() || APP_SERVER;

@@ -23,6 +23,7 @@ import {
 } from "../provision/shared-cloudflare";
 import { listsRedirect } from "../serverless/cloudflare/rules";
 import { COMMAND } from "./common";
+import { StoppedAfterPlanning } from "./plan-only";
 import type { DestroyResult, DestroyServices } from "./types";
 
 /** The removal of this app's hostnames from OpsCrew's shared Cloudflare rules, planned. */
@@ -139,11 +140,13 @@ export async function applySharedRemoval(
  * removes only those, through {@link planSharedRemoval} and {@link applySharedRemoval}, approved
  * as in a full destroy, and says that was all there was to remove. `undefined` when the removal
  * changes nothing in Cloudflare: the caller then refuses with "Nothing is deployed", as before.
+ * With `planOnly` it shows the plan and stops ({@link StoppedAfterPlanning}).
  */
 export async function removeSharedOnly(
   deps: PhaseDeps,
   plan: DeployPlan,
   services: Pick<DestroyServices, "sharedCloudflare">,
+  planOnly: boolean | undefined,
 ): Promise<DestroyResult | undefined> {
   const shared = await planSharedRemoval(deps, plan, services);
   const details = removalDetails(shared);
@@ -153,6 +156,7 @@ export async function removeSharedOnly(
     `Nothing is deployed for ${name}, but OpsCrew's record (.opscrew/cloudflare.json) still lists its entries in OpsCrew's shared Cloudflare rules: a provision stopped before it created the infrastructure. OpsCrew removes only those.`,
   );
   deps.reporter.info(details);
+  if (planOnly === true) throw new StoppedAfterPlanning();
   await applySharedRemoval(deps, plan, shared);
   await deps.audit.append({
     kind: "phase",

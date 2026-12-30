@@ -26,7 +26,7 @@ function checked(base: DeployPlan, environment?: string, domain?: string): Deplo
   });
 }
 
-const REPO = { owner: "acme", name: "shop", isPublic: async () => false };
+const REPO = { owner: "acme", name: "shop", defaultBranch: "main", isPublic: async () => false };
 
 async function project() {
   const deps = await createTestPhaseDeps();

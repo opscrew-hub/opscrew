@@ -44,14 +44,16 @@ export async function serverShell(
 ): Promise<ServerShell> {
   const { remote, login } = await loginShell(deps, plan, name, services, options);
   const sudo = login.own && (await probePrivilege(remote)) === "sudo";
-  const docker: RemoteExec = !sudo
-    ? remote
-    : {
-        host: remote.host,
-        run: (command, runOptions) =>
-          remote.run(`sudo -n sh -c ${shellQuote(command)}`, runOptions),
-      };
-  return { remote, login, sudo, docker };
+  return { remote, login, sudo, docker: dockerShell(remote, sudo) };
+}
+
+/** The shell that reaches Docker: `remote`, each command run through `sudo -n` when `sudo`. */
+export function dockerShell(remote: RemoteExec, sudo: boolean): RemoteExec {
+  if (!sudo) return remote;
+  return {
+    host: remote.host,
+    run: (command, options) => remote.run(`sudo -n sh -c ${shellQuote(command)}`, options),
+  };
 }
 
 /** A host port one of the app's running containers publishes. */

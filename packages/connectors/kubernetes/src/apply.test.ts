@@ -1,6 +1,6 @@
 import { fakeSecret } from "@opscrew/core/testing";
 import { describe, expect, it } from "vitest";
-import { applyCiImageUpdate, applyK8s } from "./apply";
+import { applyCiImageUpdate, applyK8s, startWaitingCronJobs } from "./apply";
 import { k8sPlanHash, k8sSecretAggregateHash } from "./hash";
 import { observeNamespaceStatus, readPodLogs, selectComponentPods, streamPodLogs } from "./observe";
 import { planK8s } from "./plan";
@@ -20,6 +20,7 @@ import {
 } from "./types";
 
 const VALUE_KEY = new Uint8Array(32).fill(0x55);
+const OWNER = { app: "shop", environment: "prod" };
 const INSTANT_WAIT = {
   timeoutMs: 5_000,
   intervalMs: 1,
@@ -183,6 +184,22 @@ class FakeSsaCluster {
           message: `Apply failed with ${conflicts.length} conflict(s): ${conflicts.map((c) => `${c.field} (${c.message})`).join(", ")}`,
           details: { causes: conflicts },
         },
+      };
+    }
+
+    // A manager's apply drops what it owned before and doesn't send now: without its required
+    // fields, the object is invalid.
+    const required =
+      { Deployment: "spec.selector", CronJob: "spec.schedule" }[manifest.kind] ?? undefined;
+    const isRequired = (field: string) =>
+      required !== undefined && (field === required || field.startsWith(`${required}.`));
+    if (
+      [...currentOwners].some(([field, owner]) => owner === manager && isRequired(field)) &&
+      ![...incomingFields.keys()].some(isRequired)
+    ) {
+      return {
+        status: 422,
+        body: { reason: "Invalid", message: `${manifest.kind} is invalid: ${required}: Required` },
       };
     }
 
@@ -373,8 +390,10 @@ function makeRichDeployment(image: string, secretHash: string, graceSeconds = 30
     },
     spec: {
       replicas: 2,
+      selector: { matchLabels: { [OPSCREW_COMPONENT_LABEL]: "web" } },
       template: {
         metadata: {
+          labels: { [OPSCREW_COMPONENT_LABEL]: "web" },
           annotations: {
             [OPSCREW_SECRET_HASH_ANNOTATION]: secretHash,
           },
@@ -433,6 +452,7 @@ describe("applyK8s & applyCiImageUpdate — full SSA handoff lifecycle (Reviewer
     // takes `containers[].image` from `opscrew` with NO 409 and preserves ALL `opscrew`-owned fields!
     const ciRes = await applyCiImageUpdate(client, {
       namespace: "shop-prod",
+      owner: OWNER,
       target: { apiVersion: "apps/v1", kind: "Deployment", name: "web" },
       containers: [{ name: "web", image: "ghcr.io/org/app@sha256:v2-ci" }],
       wait: INSTANT_WAIT,
@@ -500,7 +520,7 @@ describe("applyK8s & applyCiImageUpdate — full SSA handoff lifecycle (Reviewer
       hashV2,
     );
 
-    // Step 4 (Reviewer Note 1 & 3c): `rollback` reclaims `containers[].image` cleanly with image-only `force=true`.
+    // Step 4 (Reviewer Note 1 & 3c): `rollback` reclaims `containers[].image` with the whole manifest.
     const rollbackPlan = await planK8s(client, {
       action: "rollback",
       app: "shop",
@@ -511,7 +531,6 @@ describe("applyK8s & applyCiImageUpdate — full SSA handoff lifecycle (Reviewer
       valueKey: VALUE_KEY,
     });
     expect(rollbackPlan.conflicts).toEqual([]);
-    expect(rollbackPlan.plan.imageReclaimPatches).toHaveLength(1);
 
     const rollbackResult = await applyK8s(client, rollbackPlan.plan, {
       approvedHash: rollbackPlan.hash,
@@ -573,6 +592,7 @@ describe("applyK8s & applyCiImageUpdate — full SSA handoff lifecycle (Reviewer
     // Now CI deploys BEFORE p2 is applied!
     await applyCiImageUpdate(client, {
       namespace: "shop-prod",
+      owner: OWNER,
       target: { apiVersion: "apps/v1", kind: "Deployment", name: "web" },
       containers: [{ name: "web", image: "ghcr.io/org/app@sha256:v2-ci" }],
       wait: INSTANT_WAIT,
@@ -610,6 +630,7 @@ describe("applyK8s & applyCiImageUpdate — full SSA handoff lifecycle (Reviewer
     await applyK8s(client, p1.plan, { approvedHash: p1.hash, wait: INSTANT_WAIT });
     await applyCiImageUpdate(client, {
       namespace: "shop-prod",
+      owner: OWNER,
       target: { apiVersion: "apps/v1", kind: "Deployment", name: "web" },
       containers: [{ name: "web", image: "ghcr.io/org/app@sha256:v2-ci" }],
       wait: INSTANT_WAIT,
@@ -761,6 +782,134 @@ describe("applyK8s — safety gates (SC-11101, SC-11105)", () => {
     ]);
     expect(cluster.deletedKeys.some((k) => k.includes("|Namespace|"))).toBe(false);
     expect(k8sPlanHash(destroyPlan.plan)).toBe(destroyPlan.hash);
+  });
+});
+
+describe("resources that OpsCrew didn't make for the app", () => {
+  const secret = (name: string, labels?: Record<string, string>): K8sResource => ({
+    apiVersion: "v1",
+    kind: "Secret",
+    metadata: { name, namespace: "shop-prod", ...(labels === undefined ? {} : { labels }) },
+    data: { mine: "dmFsdWU=" },
+  });
+  const ownLabels = {
+    [OPSCREW_MANAGED_BY_LABEL]: OPSCREW_MANAGED_BY_VALUE,
+    [OPSCREW_APP_LABEL]: "shop",
+    [OPSCREW_ENV_LABEL]: "prod",
+  };
+
+  function setup() {
+    const cluster = new FakeSsaCluster();
+    const value = fakeSecret("generic-password", "registry login");
+    const input = {
+      action: "apply" as const,
+      ...OWNER,
+      namespace: "shop-prod",
+      manifests: [makeRichDeployment("ghcr.io/org/app@sha256:v1", "1".repeat(64))],
+      secrets: [{ name: "shop-registry", values: { TOKEN: value } }],
+      valueKey: VALUE_KEY,
+    };
+    const apply = {
+      secrets: { "shop-registry": { TOKEN: value } },
+      valueKey: VALUE_KEY,
+      wait: INSTANT_WAIT,
+    };
+    return { cluster, client: createK8sClient(cluster.makeTransport()), input, apply };
+  }
+
+  it("stop the plan, all named at once, and are only reported to a command that looks", async () => {
+    const { cluster, client, input } = setup();
+    const someones = makeRichDeployment("nginx@sha256:theirs", "2".repeat(64));
+    cluster.resources.set("apps/v1|Deployment|web", {
+      ...someones,
+      metadata: { name: "web", namespace: "shop-prod" },
+    });
+    cluster.resources.set("v1|Secret|shop-registry", secret("shop-registry"));
+    await expect(planK8s(client, input)).rejects.toMatchObject({
+      code: "PHASE_PRECONDITION",
+      message: expect.stringMatching(
+        /Secret\/shop-registry and Deployment\/web .*Nothing was changed/,
+      ),
+    });
+
+    const looked = await planK8s(client, { ...input, notOwn: "report" });
+    expect(looked.conflicts.map(({ ref }) => `${ref.kind}/${ref.name}`)).toEqual([
+      "Secret/shop-registry",
+      "Deployment/web",
+    ]);
+  });
+
+  it.each([
+    ["no labels", undefined],
+    ["another app's labels", { ...ownLabels, [OPSCREW_APP_LABEL]: "blog" }],
+    ["another environment's labels", { ...ownLabels, [OPSCREW_ENV_LABEL]: "staging" }],
+    ["the app's labels, and not OpsCrew's", { ...ownLabels, [OPSCREW_MANAGED_BY_LABEL]: "helm" }],
+  ])("stop an approved plan before its first change: %s", async (_what, labels) => {
+    const { cluster, client, input, apply } = setup();
+    const { plan, hash } = await planK8s(client, input);
+    cluster.resources.set("v1|Secret|shop-registry", secret("shop-registry", labels));
+    let changed = false;
+    await expect(
+      applyK8s(client, plan, {
+        ...apply,
+        approvedHash: hash,
+        onFirstChange: () => {
+          changed = true;
+        },
+      }),
+    ).rejects.toThrow(/Secret\/shop-registry in namespace "shop-prod" is there already/);
+    expect(changed).toBe(false);
+    expect([...cluster.resources.keys()]).toEqual(["v1|Secret|shop-registry"]);
+    expect(cluster.resources.get("v1|Secret|shop-registry")?.data).toEqual({ mine: "dmFsdWU=" });
+  });
+
+  it("don't stop the app's own, and say when the first change comes", async () => {
+    const { cluster, client, input, apply } = setup();
+    cluster.resources.set("v1|Secret|shop-registry", secret("shop-registry", ownLabels));
+    const { plan, hash } = await planK8s(client, input);
+    let changes = 0;
+    await applyK8s(client, plan, {
+      ...apply,
+      approvedHash: hash,
+      onFirstChange: () => {
+        changes += 1;
+      },
+    });
+    expect(changes).toBe(1);
+    expect(cluster.resources.has("apps/v1|Deployment|web")).toBe(true);
+  });
+
+  it("are left alone by the pipeline: no image, no schedule started", async () => {
+    const { cluster, client } = setup();
+    const labels = { [OPSCREW_APP_LABEL]: "shop", [OPSCREW_ENV_LABEL]: "prod" };
+    cluster.resources.set("apps/v1|Deployment|web", {
+      ...makeRichDeployment("nginx@sha256:theirs", "2".repeat(64)),
+      metadata: { name: "web", namespace: "shop-prod", labels },
+    });
+    cluster.resources.set("batch/v1|CronJob|theirs", {
+      apiVersion: "batch/v1",
+      kind: "CronJob",
+      metadata: {
+        name: "theirs",
+        namespace: "shop-prod",
+        labels,
+        managedFields: [
+          { manager: OPSCREW_FIELD_MANAGER, fieldsV1: { "f:spec": { "f:suspend": {} } } },
+        ],
+      },
+      spec: { suspend: true },
+    });
+    await expect(
+      applyCiImageUpdate(client, {
+        namespace: "shop-prod",
+        owner: OWNER,
+        target: { apiVersion: "apps/v1", kind: "Deployment", name: "web" },
+        containers: [{ name: "web", image: "ghcr.io/org/app@sha256:v2-ci" }],
+        wait: INSTANT_WAIT,
+      }),
+    ).rejects.toThrow(/Deployment\/web .* is there already/);
+    expect(await startWaitingCronJobs(client, { namespace: "shop-prod", ...OWNER })).toEqual([]);
+    expect(cluster.owners.size).toBe(0);
   });
 });
 

@@ -7,6 +7,7 @@ import {
   normalizeHostName,
   OpsCrewError,
   orText,
+  type ProjectPaths,
   toPosixRelative,
 } from "@opscrew/core";
 import { siteHosts } from "@opscrew/iac-templates";
@@ -37,8 +38,17 @@ import {
   recordOwnServerAnswers,
   SERVER_FIELDS,
 } from "../interview/own-server";
+import {
+  PORTAINER_FIELDS,
+  type PortainerAnswers,
+  type PortainerAnswersGiven,
+  type PortainerQuestion,
+  recordPortainerAnswers,
+} from "../interview/portainer";
 import { buildQuestions, type InterviewAnswers } from "../interview/questions";
+import { portainerAnswers } from "../interview/run";
 import { appZoneWarning, requireAppZonePreviews } from "../previews/app-zone";
+import { requireNoProdBesidePreviews } from "../previews/gate-neighbours";
 import {
   refusedBeforeChange,
   requireHostApps,
@@ -49,6 +59,7 @@ import {
 import { DEFAULT_CLOUD_PROVIDER, VPS_PROVIDERS } from "../providers";
 import { missing } from "../provision/credentials";
 import { requireNoCloudflareMove } from "../provision/guard";
+import { readPortainerConnection } from "../shared";
 import { inspectOwnServerForDesign, sharedServerDesign } from "../shared/own-server-design";
 import {
   type AddContext,
@@ -59,8 +70,11 @@ import {
 } from "./add";
 import { writeEnvironmentRequirements } from "./requirements";
 
-/** Where previews run: a server OpsCrew creates, or one the user has (FR-2201). */
-const PREVIEW_TARGETS: ReadonlySet<string> = new Set([...VPS_PROVIDERS, "own"]);
+/**
+ * Where previews run: a server OpsCrew creates, one the user has (FR-2201), or a Docker Swarm in
+ * the user's Portainer (feature 113, D7).
+ */
+const PREVIEW_TARGETS: ReadonlySet<string> = new Set([...VPS_PROVIDERS, "own", "portainer"]);
 
 /** The flag for a new server of the previews, in refusals: `--target hetzner or digitalocean`. */
 const NEW_SERVER = `--target ${orText(VPS_PROVIDERS)}`;
@@ -105,7 +119,7 @@ export function previewQuestions(
       ...provider,
       id: "provider",
       prompt: `Where should the ${name} environment's previews run?`,
-      help: `On a small server of their own: a new one, or a server you already have with a public address and nothing else on it.${hosts.length > 0 ? " Or on another environment's server, beside it, after a warning." : ""}`,
+      help: `On a small server of their own: a new one, or a server you already have with a public address and nothing else on it. In your Portainer, on a Docker Swarm with no production on it.${hosts.length > 0 ? " Or on another environment's server, beside it, after a warning." : ""}`,
       options: [
         ...(provider.options ?? []).filter((option) => PREVIEW_TARGETS.has(option.value)),
         ...hosts.map((host) => ({
@@ -160,11 +174,11 @@ export function previewQuestions(
   ];
 }
 
-/** The confirmation of previews on `host`'s server, which defaults to no. */
-function shareQuestion(host: string, warning: string): EnvironmentQuestion {
+/** The confirmation of previews on `host`'s server or Docker Swarm (`place`), which defaults to no. */
+function shareQuestion(host: string, warning: string, place: string): EnvironmentQuestion {
   return {
     id: "share",
-    prompt: `Run the previews on ${host}'s server?`,
+    prompt: `Run the previews on ${host}'s ${place}?`,
     help: warning,
     kind: "confirm",
     default: false,
@@ -190,6 +204,93 @@ function appZoneQuestion(zone: string, warning: string): EnvironmentQuestion {
  */
 export function previewRunnerRefusal(flag: "runner" | "build", value: string): string {
   return `Previews are built and deployed on GitHub's machines only, never on a runner of yours: a pull request's code runs in the job, so --${flag} ${value} is not available with --previews.`;
+}
+
+/** What previews in the user's Portainer never have, whatever is answered: their own way in. */
+const FIXED_IN_PORTAINER: Readonly<Record<string, { value: string; why: string }>> = {
+  web: { value: "tunnel", why: "visitors and GitHub reach them only through a Cloudflare Tunnel" },
+  redeploy: { value: "updater", why: "OpsCrew's preview gate starts them, not Portainer" },
+};
+
+/**
+ * The Docker Swarm in the user's Portainer that previews run on (feature 113, D7): the answers
+ * `given`, or asked with the address and the environment only, since previews are always served
+ * through a Cloudflare Tunnel. Nothing is written here.
+ * @throws OpsCrewError `INVALID_INPUT` for a single Docker host or another way in.
+ */
+async function previewPortainer(
+  deps: PhaseDeps,
+  options: AddEnvironmentOptions,
+  given: PortainerAnswersGiven,
+  command: string,
+): Promise<PortainerAnswers> {
+  for (const [field, { value, why }] of Object.entries(FIXED_IN_PORTAINER)) {
+    const answer = given.values[field as keyof typeof given.values];
+    if (answer === undefined || String(answer).trim() === value) continue;
+    throw refusedBeforeChange(
+      "INVALID_INPUT",
+      `portainer.${field} is ${value} for previews: ${why}.`,
+      `Leave portainer.${field} out, then run \`${command}\` again.`,
+    );
+  }
+  const { askPortainer } = options;
+  const answers = await portainerAnswers(
+    deps,
+    {
+      ...(options.portainer === undefined ? {} : { portainer: options.portainer }),
+      ...(askPortainer === undefined
+        ? {}
+        : {
+            askPortainer: (questions: PortainerQuestion[]) =>
+              askPortainer(
+                questions.filter(
+                  ({ id }) => id === "portainer.url" || id === "portainer.environment",
+                ),
+              ),
+          }),
+    },
+    given,
+    { cloudflareDomain: true },
+  );
+  if (answers.swarm !== true) {
+    throw refusedBeforeChange(
+      "INVALID_INPUT",
+      `${JSON.stringify(answers.environmentName)} is a single Docker host in your Portainer, and previews in Portainer need a Docker Swarm, where OpsCrew's preview gate starts them.`,
+      `Choose a Docker Swarm environment (portainer.environment), or run the previews on a server (--target ${orText([...VPS_PROVIDERS, "own"])}), then run \`${command}\` again.`,
+    );
+  }
+  return { ...answers, web: { mode: "tunnel" }, redeploy: "updater" };
+}
+
+/**
+ * The Docker Swarm in the user's Portainer that `host` runs on, for the previews that share it:
+ * the same Portainer environment, reached the previews' way.
+ * @throws OpsCrewError `PHASE_PRECONDITION` when this computer has no record of it.
+ */
+async function sharedPortainer(
+  paths: ProjectPaths,
+  host: string,
+  command: string,
+): Promise<PortainerAnswers> {
+  const recorded = await readPortainerConnection(paths);
+  if (recorded?.arch === undefined || recorded.swarm !== true) {
+    throw refusedBeforeChange(
+      "PHASE_PRECONDITION",
+      `This computer has no record of the Portainer ${host} runs in, so it can't put the previews beside it.`,
+      `Run this on the computer ${host} was set up from, then run \`${command}\` again.`,
+    );
+  }
+  const { url, certFingerprint, environmentId, environmentName, arch } = recorded;
+  return {
+    url,
+    ...(certFingerprint === undefined ? {} : { certFingerprint }),
+    environmentId,
+    environmentName,
+    arch,
+    swarm: true,
+    redeploy: "updater",
+    web: { mode: "tunnel" },
+  };
 }
 
 /** The answer `id` as trimmed text, `undefined` when absent or blank. */
@@ -385,7 +486,7 @@ async function previewZone(
 /**
  * `opscrew env add <name> --previews` (FR-2201, spec.md US1): asks only what previews need
  * ({@link previewQuestions}, defaults filling what `answers` leaves out), refuses before any change
- * what previews cannot have (FR-2202: a site, Portainer, this computer, a runner or build other
+ * what previews cannot have (FR-2202: a site, this computer, a runner or build other
  * than GitHub's, a second preview environment, no preview domain or one that is not a Cloudflare
  * zone of its own ({@link previewZone}), a server of the user's that is not public or runs an
  * app), records a server of the user's as served behind Cloudflare's proxy, writes the
@@ -400,6 +501,11 @@ async function previewZone(
  * inspection) and, in design, a cap that doesn't fit what the host leaves; the warning is printed,
  * picked interactively a confirmation that defaults to no follows, and the plan is an own target's
  * with `previews.server`, with nothing of the host's address or logins recorded here.
+ *
+ * Previews in the user's Portainer (feature 113, D7) run on a Docker Swarm there: its address and
+ * environment are asked ({@link previewPortainer}) or, on another environment's Swarm, taken from
+ * that one's record, and refused beside production of this repository's apps; provision looks at the
+ * Swarm itself.
  *
  * Previews below the app's zone (FR-2231, `appZone` or the confirmation): see
  * {@link previewZone}.
@@ -478,6 +584,7 @@ export async function addPreviewEnvironment(
     );
   }
   const server = splitFollowUps(answers, "server", SERVER_FIELDS);
+  const inPortainer = splitFollowUps(server.rest, "portainer", PORTAINER_FIELDS);
   const {
     cap: _cap,
     size: _size,
@@ -487,7 +594,7 @@ export async function addPreviewEnvironment(
     runner: _runner,
     build: _build,
     ...rest
-  } = server.rest;
+  } = inPortainer.rest;
   // Another environment's server: `--share-server <env>`, or picked in the question.
   const picked = textOf(rest, "provider");
   const chosenHost = picked?.startsWith(SHARE) ? picked.slice(SHARE.length) : undefined;
@@ -499,24 +606,39 @@ export async function addPreviewEnvironment(
     );
   }
   const host = options.shareServer?.trim() ?? chosenHost;
-  const target = host === undefined ? picked?.toLowerCase() : "own";
-  if (target === undefined || !PREVIEW_TARGETS.has(target)) {
-    throw refusedBeforeChange(
-      "INVALID_INPUT",
-      `Previews run on a server of their own that GitHub's machines reach over SSH: a new server at ${orText(CLOUD_TARGET_PROVIDERS.map((provider) => provider.name))}, or a server you already have, not ${target ?? "no target"}.`,
-      `Run \`${command}\` with --target ${orText([...PREVIEW_TARGETS])}.`,
-    );
-  }
   // The server previews share, once its plan allows it (FR-2228).
   const shared =
     host === undefined
       ? undefined
       : await shareableHost(deps, host, { preview: name, again: command });
-  const size = textOf(answers, "size");
-  if (size !== undefined && target === "own") {
+  const target =
+    shared === undefined
+      ? picked?.toLowerCase()
+      : shared.plan.target.provider === "portainer"
+        ? "portainer"
+        : "own";
+  if (target === undefined || !PREVIEW_TARGETS.has(target)) {
     throw refusedBeforeChange(
       "INVALID_INPUT",
-      `--size picks a new server's type, and ${host === undefined ? "your own server" : `${host}'s server`} has its own size.`,
+      `Previews run on a server of their own that GitHub's machines reach over SSH (a new server at ${orText(CLOUD_TARGET_PROVIDERS.map((provider) => provider.name))}, or a server you already have) or on a Docker Swarm in your Portainer, not ${target ?? "no target"}.`,
+      `Run \`${command}\` with --target ${orText([...PREVIEW_TARGETS])}.`,
+    );
+  }
+  if (hasFollowUps(inPortainer) && (target !== "portainer" || shared !== undefined)) {
+    throw refusedBeforeChange(
+      "INVALID_INPUT",
+      shared === undefined
+        ? `The answers about your Portainer (portainer.*) go only with --target portainer, and these previews run elsewhere.`
+        : `The previews share ${shared.host}'s server, so no answer about your Portainer (portainer.*) is needed.`,
+      `Leave them out, then run \`${command}\` again.`,
+    );
+  }
+  const size = textOf(answers, "size");
+  if (size !== undefined && (target === "own" || target === "portainer")) {
+    const there = target === "portainer" ? "Docker Swarm" : "server";
+    throw refusedBeforeChange(
+      "INVALID_INPUT",
+      `--size picks a new server's type, and ${host === undefined ? `your own ${there}` : `${host}'s ${there}`} has its own size.`,
       `Give --cap instead (how many previews run at once), then run \`${command}\` again.`,
     );
   }
@@ -550,10 +672,19 @@ export async function addPreviewEnvironment(
     ...(options.appZone !== undefined ? { appZone: options.appZone } : {}),
     ...(ask !== undefined ? { ask } : {}),
   });
+  if (target === "portainer" && dnsProvider === "dnssrv") {
+    throw refusedBeforeChange(
+      "INVALID_INPUT",
+      `${previews.domain} is in OpsCrew Managed DNS, and previews in your Portainer are reached only through a Cloudflare Tunnel, so your Swarm opens no port for them.`,
+      `Run the previews on a server instead (--target ${orText([...VPS_PROVIDERS, "own"])}), then run \`${command}\` again.`,
+    );
+  }
   const requirements = answersToRequirements(
     {
       ...rest,
       provider: target,
+      // Behind the tunnel, the zone is Cloudflare's whatever serves prod's domain.
+      ...(target === "portainer" ? { domain: previews.domain, dnsProvider: "cloudflare" } : {}),
       expectedMonthlyUsers: "<1k",
       uptime: "best-effort",
       dataCriticality: "none",
@@ -562,22 +693,32 @@ export async function addPreviewEnvironment(
   );
 
   let inspected: OwnServerDesignInput | undefined;
+  const place = target === "portainer" ? "Docker Swarm" : "server";
   if (shared !== undefined) {
     // The opt-in (FR-2228): the warning both ways; picked interactively, a confirmation too.
-    const warning = sharedServerWarning(shared.host);
+    const warning = sharedServerWarning(shared.host, place);
     reporter.warn(warning);
     if (chosenHost !== undefined && ask !== undefined) {
-      const confirmed = await ask([shareQuestion(shared.host, warning)]);
+      const confirmed = await ask([shareQuestion(shared.host, warning, place)]);
       if (confirmed.share !== true) {
         throw new OpsCrewError(
           "APPROVAL_REFUSED",
-          `The previews were not set up on ${shared.host}'s server. Nothing was changed.`,
+          `The previews were not set up on ${shared.host}'s ${place}. Nothing was changed.`,
           {
             hint: `Run \`${command}\` again and choose a server of the previews' own, or confirm.`,
           },
         );
       }
     }
+  }
+  let portainer: PortainerAnswers | undefined;
+  if (target === "portainer") {
+    portainer =
+      shared === undefined
+        ? await previewPortainer(deps, options, inPortainer, command)
+        : await sharedPortainer(shared.deps.paths, shared.host, command);
+    await requireNoProdBesidePreviews(paths, portainer, command);
+  } else if (shared !== undefined) {
     // Inspected now, before anything is written; nothing of its login is copied here.
     inspected = options.design?.ownServer ?? (await sharedServerDesign(shared, options.ownServer));
     requireHostApps(
@@ -596,6 +737,7 @@ export async function addPreviewEnvironment(
     };
   }
   await ensureStateDir(paths);
+  if (portainer !== undefined) await recordPortainerAnswers(paths, portainer);
   if (shared === undefined && requirements.provider === "own") {
     // Served directly (dnssrv) or behind Cloudflare's proxy with OpsCrew's web filter; GitHub's
     // machines reach it over SSH.

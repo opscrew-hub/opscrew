@@ -88,6 +88,7 @@ describe("every sentence that says a plan comes later", () => {
   /** Not a `provision --plan-only` run's: a part of each sentence, and why it is no such case. */
   const OTHERS: readonly [file: string, words: string, why: string][] = [
     ["azure/provision.ts", "now that its records are in DNS", "that plan's own title"],
+    ["destroy/kubernetes.ts", "the approved Cloudflare plan follows", "destroy, approved already"],
     ["destroy/own.ts", "the approved Cloudflare plan follows", "destroy, approved already"],
     ["destroy/portainer.ts", "the approved Cloudflare plan follows", "destroy, approved already"],
     ["dnssrv/records.ts", "comes later in this run", "an approval's note, in a run that applies"],

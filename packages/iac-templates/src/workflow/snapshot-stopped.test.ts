@@ -51,11 +51,13 @@ const FAKE_DOCKER = [
   'echo "$*" >> "$WORK/docker.log"',
   'c="$WORK/c"; for last in "$@"; do :; done',
   'runs() { [ "$(cat "$1/state")" = running ]; }',
+  // `vol_<name>` or `files`, of the volume with or without its project before it.
+  'part() { case "$1" in *vol_*) echo "vol_${1##*vol_}" ;; *) echo "${1##*_}" ;; esac; }',
   'case "$1 $2" in',
   '  "ps -q")',
   '    if [ -n "${PS_FAILS:-}" ]; then echo "Cannot connect to the Docker daemon" >&2; exit 1; fi',
   '    for arg in "$@"; do case "$arg" in volume=*) v="${arg#volume=}" ;; esac; done',
-  '    for d in "$c"/*; do if runs "$d" && cut -d " " -f 1 "$d/mounts" | grep -qx "vol_${v##*vol_}"; then basename "$d"; fi; done ;;',
+  '    for d in "$c"/*; do if runs "$d" && cut -d " " -f 1 "$d/mounts" | grep -qx "$(part "$v")"; then basename "$d"; fi; done ;;',
   '  "inspect --format")',
   '    case "$3" in',
   '      *compose.service*) cat "$c/$last/service" ;;',
@@ -84,7 +86,7 @@ const FAKE_DOCKER = [
   '    ls -d "$OPSCREW_APPS_DIR"/shop/.snapshots/*.taking >> "$WORK/partial-at-start" 2> /dev/null',
   '    echo running > "$c/$last/state" ;;',
   '  "run --rm")',
-  '    for arg in "$@"; do case "$arg" in shop_*vol_*:/data*) v="${arg%%:*}"; v="vol_${v##*vol_}" ;; esac; done',
+  '    for arg in "$@"; do case "$arg" in shop_*:/data*) v="$(part "${arg%%:*}")" ;; esac; done',
   '    case "$*" in *"du -sk"*) printf "%s\\t/data\\n" "${FOLDER_KB:-1000}"; exit 0 ;; esac',
   '    if [ "$v" = "${LOCK_AT:-}" ]; then rm -f "$OPSCREW_UNLOCKED_DIR/shop"; fi',
   '    if [ "$v" = "${SIGNAL_AT:-}" ]; then kill -s "$SIGNAL" "$PPID" "$SNAP_PID"; fi',
@@ -179,6 +181,55 @@ describe("the plan's parts", () => {
   });
 });
 
+describe("the kept folder's own choice (storage.files.snapshot)", () => {
+  const withFiles = (snapshot?: string) =>
+    DeployPlanSchema.parse({
+      ...BASE,
+      storage: { files: { dir: "data", ...(snapshot === undefined ? {} : { snapshot }) } },
+    });
+  const kept = (plan: DeployPlan) => snapshotParts(plan).find(({ name }) => name === "files");
+
+  it("is live by default on a server, whose script stays as it was, and keeps its part's name", () => {
+    expect(kept(withFiles())).toEqual({
+      name: "files",
+      kind: "files",
+      file: "files.tar",
+      online: true,
+    });
+    const script = snapshotScript(withFiles()).join("\n");
+    expect(snapshotScript(withFiles("live")).join("\n")).toBe(script);
+    expect(script).not.toContain("snapshot_stopped");
+    expect(kept(withFiles("stopped"))).toEqual({
+      name: "files",
+      kind: "files",
+      file: "files.tar",
+      online: false,
+      stopsApp: true,
+    });
+    expect(kept(withFiles("none"))).toBeUndefined();
+  });
+
+  it("stops the app by default on the user's own Swarm, SQLite's folder too", () => {
+    const own = (storage: object) =>
+      snapshotParts({
+        ...BASE,
+        target: {
+          provider: "own",
+          mode: "vps-compose",
+          arch: "amd64",
+          access: "public",
+          swarm: true,
+        },
+        storage,
+      } as DeployPlan).filter(({ name }) => name === "files" || name === "sqlite");
+    expect(own({ files: { dir: "data" }, sqlite: { dir: "db" } })).toMatchObject([
+      { name: "sqlite", online: false, stopsApp: true },
+      { name: "files", online: false, stopsApp: true },
+    ]);
+    expect(own({ files: { dir: "data", snapshot: "live" } })).toMatchObject([{ online: true }]);
+  });
+});
+
 describe.skipIf(!shWorks())("snapshot.sh take with a stopped folder", { timeout: 120_000 }, () => {
   beforeEach(() => {
     work = mkdtempSync(join(tmpdir(), "opscrew-snapshot-stopped-")).replaceAll("\\", "/");
@@ -221,6 +272,34 @@ describe.skipIf(!shWorks())("snapshot.sh take with a stopped folder", { timeout:
     expect(existsSync(`${dir()}/${STOPPED_CONTAINERS}`)).toBe(false);
   });
 
+  it("stops the app and its worker for the kept folder, in its own volume and archive", () => {
+    const plan = DeployPlanSchema.parse({
+      ...BASE,
+      services: [],
+      externalServices: [],
+      storage: { files: { dir: "data", snapshot: "stopped" } },
+    });
+    write(`${dir()}/snapshot.sh`, `${snapshotScript(plan).join("\n")}\n`);
+    write(`${dir()}/.env`, `APP_IMAGE=ghcr.io/acme/shop@sha256:${"a".repeat(64)}\n`);
+    for (const service of ["app", "worker", "idle"]) {
+      const container = `${work}/c/c-${service}`;
+      write(`${container}/service`, `${service}\n`);
+      write(`${container}/policy`, "unless-stopped\n");
+      write(`${container}/exit`, "0\n");
+      write(`${container}/mounts`, service === "idle" ? "other\n" : "files\n");
+      write(`${container}/state`, "running\n");
+    }
+    const taken = take();
+    expect(taken.status, taken.output).toBe(0);
+    // Copied while only the container that doesn't mount it ran.
+    expect(read(`${dir()}/.snapshots/${taken.id}/files.tar`)).toBe("files with idle\n");
+    expect(calls().filter((call) => /^(stop|start) /.test(call))).toEqual([
+      "stop -t 120 c-app c-worker",
+      "start c-app",
+      "start c-worker",
+    ]);
+  });
+
   it("starts them again after a copy that failed, and leaves no snapshot", () => {
     server();
     const taken = take({ COPY_FAIL: PG });
@@ -232,16 +311,53 @@ describe.skipIf(!shWorks())("snapshot.sh take with a stopped folder", { timeout:
     expect(existsSync(`${dir()}/${STOPPED_CONTAINERS}`)).toBe(false);
   });
 
-  it("copies nothing of a companion Docker had to kill, and starts it again", () => {
+  it.each(["app", "worker", "pg"])(
+    "copies nothing when Docker had to kill %s, which writes there, and starts all again",
+    (service) => {
+      server();
+      const taken = take({ KILLED: `c-${service}` });
+      expect(taken.status).not.toBe(0);
+      expect(taken.output).toContain(
+        `${service} did not stop cleanly within 120 seconds: Docker killed it. Its program may ignore the stop signal, or need more time or memory. OpsCrew did not copy its files.`,
+      );
+      expect(copied()).toBe(false);
+      expect(running()).toEqual(ALL);
+      expect(policies()).toEqual(POLICIES);
+      expect(snapshots()).toEqual([]);
+    },
+  );
+
+  it("copies nothing of an app with its database in its kept folder when Docker had to kill it", () => {
     server();
-    const taken = take({ KILLED: "c-pg" });
+    const kept = (snapshot: string) =>
+      DeployPlanSchema.parse({
+        ...BASE,
+        ...{ services: [], externalServices: [], storage: { files: { dir: "data", snapshot } } },
+      });
+    write(`${dir()}/snapshot.sh`, `${snapshotScript(kept("stopped")).join("\n")}\n`);
+    for (const service of ["app", "worker"]) write(`${work}/c/c-${service}/mounts`, "files\n");
+    const taken = take({ KILLED: "c-app" });
     expect(taken.status).not.toBe(0);
-    expect(taken.output).toContain(
-      "pg did not stop cleanly within 120 seconds: Docker killed it. Its program may ignore the stop signal, or need more time or memory. OpsCrew did not copy its files.",
-    );
-    expect(copied()).toBe(false);
+    expect(taken.output).toContain("app did not stop cleanly within 120 seconds");
     expect(running()).toEqual(ALL);
     expect(snapshots()).toEqual([]);
+
+    // Copied while it runs, nothing stops, so nothing is killed.
+    write(`${dir()}/snapshot.sh`, `${snapshotScript(kept("live")).join("\n")}\n`);
+    write(`${work}/docker.log`, "");
+    const live = take({ KILLED: "c-app" });
+    expect(live.status, live.output).toBe(0);
+    expect(calls().some((call) => call.startsWith("stop "))).toBe(false);
+  });
+
+  it("copies all the same when Docker had to kill what can't write to the stopped folder", () => {
+    server();
+    // The script asks which mounts are writable: this app's own `stopped` one isn't.
+    write(`${work}/c/c-app/mounts`, `${PG} ro\nvol_uploads\nvol_scratch\n`);
+    const taken = take({ KILLED: "c-app" });
+    expect(taken.status, taken.output).toBe(0);
+    expect(copied()).toBe(true);
+    expect(running()).toEqual(ALL);
   });
 
   it.each(["HUP", "INT", "TERM"])(

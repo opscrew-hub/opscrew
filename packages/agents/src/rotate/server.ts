@@ -104,6 +104,7 @@ import {
   startsMatch,
   stepValues,
 } from "./plan";
+import { refusePreviewServices } from "./previews";
 import { assertValuesCurrent } from "./record";
 import {
   completePendingRotation,
@@ -1211,13 +1212,7 @@ async function runRotation(
   if (!onOneServer(plan.target.provider)) {
     throw new Error(`rotateServices rotates on servers, not on ${plan.target.provider}.`);
   }
-  if (plan.environment?.previews !== undefined) {
-    throw new OpsCrewError(
-      "INVALID_INPUT",
-      `${environment} is a preview environment: each preview makes its own values on the preview server, so OpsCrew keeps none to rotate. Nothing was changed.`,
-      { hint: `Only its preview key is OpsCrew's: \`opscrew rotate preview-key${flags}\`.` },
-    );
-  }
+  refusePreviewServices(plan, environment, flags);
   await assertValuesCurrent(deps);
   await registerAppSecrets(deps, plan);
   const existing = await readPendingRotation(deps);

@@ -9,9 +9,11 @@ import {
   DeployPlanSchema,
   mostReleaseMinutes,
   parseArtifact,
+  snapshotFolders,
   snapshotOffsiteOf,
   snapshotScheduleOf,
   snapshotsOn,
+  storageFilesSnapshotOf,
 } from "./index";
 
 const FIXTURES = new URL("./__fixtures__/", import.meta.url);
@@ -178,6 +180,63 @@ describe("storage.volumes[].snapshot (#617)", () => {
       storage: volume("stopped"),
     };
     expect(DeployPlanSchema.safeParse(ownSwarm).success).toBe(true);
+  });
+
+  it("is there for storage.files too, with today's behaviour as the default of each target", async () => {
+    const files = (snapshot?: string) => ({
+      files: { dir: "data", ...(snapshot === undefined ? {} : { snapshot }) },
+    });
+    const server = await prodPlan();
+    const own = await targetPlan("own");
+    const ownSwarm = { ...own, target: { ...(own.target as Loose), swarm: true } };
+    for (const plan of [server, own, ownSwarm]) {
+      for (const how of ["live", "stopped", "none"]) {
+        expect(storageFilesSnapshotOf(parse({ ...plan, storage: files(how) }))).toBe(how);
+      }
+      expect(DeployPlanSchema.safeParse({ ...plan, storage: files("dump") }).success).toBe(false);
+      expect(parse({ ...plan, storage: files() }).storage?.files).toEqual({ dir: "data" });
+    }
+    expect(storageFilesSnapshotOf(parse({ ...server, storage: files() }))).toBe("live");
+    // A Swarm has always stopped the app for this folder (FR-11310).
+    expect(storageFilesSnapshotOf(parse({ ...ownSwarm, storage: files() }))).toBe("stopped");
+
+    const portainer = await targetPlan("portainer");
+    for (const target of [portainer.target, { ...(portainer.target as Loose), swarm: true }]) {
+      const plan = { ...portainer, target };
+      expect(issues({ ...plan, storage: files("stopped") })).toEqual([
+        {
+          path: "storage.files.snapshot",
+          message: expect.stringContaining('can\'t be "stopped" on a Portainer target'),
+        },
+      ]);
+      expect(DeployPlanSchema.safeParse({ ...plan, storage: files("none") }).success).toBe(true);
+    }
+  });
+
+  it("lists the folders by how they are copied, with the field that says so", async () => {
+    const plan = await prodPlan();
+    const storage = {
+      files: { dir: "data", snapshot: "stopped" },
+      volumes: [
+        { name: "pg-data", dir: "pg", snapshot: "stopped" },
+        { name: "cache", dir: "cache", snapshot: "none" },
+      ],
+    };
+    const parsed = parse({ ...plan, storage });
+    expect(snapshotFolders(parsed, "stopped")).toEqual([
+      { name: "files", part: "files", field: "storage.files.snapshot" },
+      { name: "pg-data", part: "vol_pg_data", field: "storage.volumes[].snapshot" },
+    ]);
+    expect(snapshotFolders(parsed, "none").map(({ name }) => name)).toEqual(["cache"]);
+    expect(snapshotFolders(parsed, "live")).toEqual([]);
+  });
+
+  it("leaves nothing to copy when the only folder is none", async () => {
+    const plan = { ...(await prodPlan()), services: [] };
+    const files = (snapshot: string) =>
+      parse({ ...plan, storage: { files: { dir: "data", snapshot } } });
+    expect(snapshotsOn(files("live"))).toBe(true);
+    expect(snapshotsOn(files("none"))).toBe(false);
   });
 
   it("accepts deploy.snapshots and snapshots.* on Own Swarm and Portainer Swarm, while refusing stop-only snapshotStop and schedule.stop on Portainer Swarm (S5)", async () => {

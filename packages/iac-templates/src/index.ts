@@ -187,6 +187,7 @@ export {
 export {
   companionEnvFile,
   companionsInOrder,
+  companionsMounting,
   filterCompanionEnv,
   writeCompanionEnvFilesScript,
 } from "./runtime/companions";
@@ -317,7 +318,14 @@ export {
   gameAgentUploadLines,
   nativeRconVariable,
 } from "./workflow/game-agent";
-export { type GitHostFacts, PIPELINE_FACTS } from "./workflow/git-host-facts";
+export {
+  type ClusterPullFacts,
+  GHCR_READ_TOKEN_VAR,
+  type GitHostFacts,
+  PIPELINE_FACTS,
+  PULL_TOKEN_VAR,
+  PULL_USER_VAR,
+} from "./workflow/git-host-facts";
 export {
   type GitHostPipeline,
   type GitHubRenderers,
@@ -326,11 +334,15 @@ export {
 } from "./workflow/git-hosts";
 export { dockerIgnoreRules } from "./workflow/ignore";
 export {
+  isOidcClusterKind,
   K8S_CI_FIELD_MANAGER,
   K8S_CLI_PACKAGE_SPEC,
   K8S_CLI_VERSION,
   K8S_DEPLOY_SECRETS,
+  K8S_OIDC_AUDIENCE,
+  K8S_OIDC_TOKEN,
   K8S_OIDC_VARS,
+  kubernetesDeploySecretsFor,
   opscrewCliPackageSpec,
   renderKubernetesGitLabPipeline,
   renderKubernetesWorkflow,

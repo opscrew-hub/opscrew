@@ -37,6 +37,7 @@ import { type OwnServerServices, readOwnServerRecord } from "../provision";
 import { committedTfvars, ownRenderFromTfvars } from "../provision/render";
 import { withPlacement } from "../provision/servers";
 import { readCloudflareRecord } from "../provision/shared-cloudflare";
+import type { PortainerServices } from "../provision/types";
 import {
   appServerShell,
   checkResult,
@@ -137,6 +138,8 @@ export interface RunVerifyOptions {
    * certbot's last renewal when a DNS-only certificate is not renewed in time.
    */
   remote?: (host: string) => RemoteExec;
+  /** The user's Portainer, for the previews their preview gate lists (fakes in tests). */
+  portainer?: PortainerServices;
   /** The private network's WireGuard read (default the host adapter's). */
   network?: ReadNetworkServices;
   /** The localhost target: this computer's requests and Docker (fakes in tests). */

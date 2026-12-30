@@ -2,6 +2,7 @@ import {
   inspectSwarmAutoscaleHost,
   inspectSwarmHost,
   planSwarmDeploy,
+  type SwarmHostFacts,
   swarmServiceVersions,
   swarmStackName,
 } from "@opscrew/connector-ssh-host";
@@ -12,6 +13,7 @@ import type { DeployPlan } from "@opscrew/plan-schema";
 import type { PhaseDeps } from "../context";
 import {
   longRunning,
+  type OwnSwarmPin,
   ownSwarmStack,
   parseSwarmReplicas,
   readOwnSwarmPin,
@@ -22,6 +24,37 @@ import { connectOwnServer } from "../shared/own-server";
 import type { HostDifference } from "./host";
 import { ownSwarmAddonDifferences } from "./swarm-addons";
 import type { DriftOptions, DriftReport } from "./types";
+
+/** What is wrong with the Swarm itself, and where it is another than the one in `pin`. */
+export function swarmPlaceDifferences(
+  facts: SwarmHostFacts,
+  pin: OwnSwarmPin | undefined,
+): HostDifference[] {
+  const differences: HostDifference[] = facts.findings.map((finding) => ({
+    area: "server",
+    title: "Docker Swarm manager state",
+    detail: `${finding.message} ${finding.hint}`,
+    restoredByProvision: false,
+  }));
+  if (pin === undefined || !facts.active || !facts.controlAvailable) return differences;
+  if (facts.clusterId !== undefined && facts.clusterId !== pin.clusterId) {
+    differences.push({
+      area: "record",
+      title: "Swarm cluster ID",
+      detail: `Recorded cluster ID is ${pin.clusterId}, but SSH now reaches cluster ${facts.clusterId}.`,
+      restoredByProvision: false,
+    });
+  }
+  if (facts.nodeId !== undefined && facts.nodeId !== pin.dataNodeId) {
+    differences.push({
+      area: "record",
+      title: "Swarm data-node pin",
+      detail: `App data is pinned to node ${pin.dataNodeId}, but SSH now reaches node ${facts.nodeId}. OpsCrew never moves data silently.`,
+      restoredByProvision: false,
+    });
+  }
+  return differences;
+}
 
 /**
  * Read-only drift detection for an app deployed to the user's own Docker Swarm manager over SSH
@@ -49,17 +82,9 @@ export async function ownSwarmDrift(
     decision: "allow",
   });
 
-  const differences: HostDifference[] = [];
+  const pin = await readOwnSwarmPin(deps.paths);
+  const differences = swarmPlaceDifferences(facts, pin);
   const notes: string[] = [];
-
-  for (const finding of facts.findings) {
-    differences.push({
-      area: "server",
-      title: "Docker Swarm manager state",
-      detail: `${finding.message} ${finding.hint}`,
-      restoredByProvision: false,
-    });
-  }
 
   const stackName = swarmStackName(plan.app.name);
   const existingStack =
@@ -67,7 +92,6 @@ export async function ownSwarmDrift(
       ? facts.stacks.find((s) => s.name === stackName)
       : undefined;
 
-  const pin = await readOwnSwarmPin(deps.paths);
   if (pin === undefined) {
     if (existingStack !== undefined) {
       differences.push({
@@ -80,23 +104,6 @@ export async function ownSwarmDrift(
       notes.push(
         "OpsCrew's local record of the Swarm cluster and data node (.opscrew/own-swarm.json) is missing; run `opscrew provision` to record it.",
       );
-    }
-  } else if (facts.active && facts.controlAvailable) {
-    if (facts.clusterId !== undefined && facts.clusterId !== pin.clusterId) {
-      differences.push({
-        area: "record",
-        title: "Swarm cluster ID",
-        detail: `Recorded cluster ID is ${pin.clusterId}, but SSH now reaches cluster ${facts.clusterId}.`,
-        restoredByProvision: false,
-      });
-    }
-    if (facts.nodeId !== undefined && facts.nodeId !== pin.dataNodeId) {
-      differences.push({
-        area: "record",
-        title: "Swarm data-node pin",
-        detail: `App data is pinned to node ${pin.dataNodeId}, but SSH now reaches node ${facts.nodeId}. OpsCrew never moves data silently.`,
-        restoredByProvision: false,
-      });
     }
   }
 

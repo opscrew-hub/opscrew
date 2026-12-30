@@ -2,7 +2,7 @@ import { type DeployPlan, DeployPlanSchema } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
 import { ownPlan, testPlan } from "../testing";
 import { previewTestPlan } from "../testing/previews";
-import { snapshotDesignLines, withDesignedSnapshots } from "./snapshots";
+import { droppedOffsiteLine, snapshotDesignLines, withDesignedSnapshots } from "./snapshots";
 
 const important = { dataCriticality: "important" as const };
 const SCHEDULE = { every: "weekly", keep: 4 };
@@ -188,8 +188,38 @@ describe("snapshotDesignLines: the services stopped for the snapshot before each
     });
     const designedSqlite = withDesignedSnapshots(portainerSwarmSqlite, undefined, important);
     expect(designedSqlite.snapshots?.schedule).toBeUndefined();
-    expect(snapshotDesignLines(designedSqlite, "").join("\n")).toContain(
-      "Take snapshots by hand with `opscrew snapshot`",
+    // `opscrew snapshot` is refused there too, so it isn't what to do instead.
+    const said = snapshotDesignLines(designedSqlite, "").join("\n");
+    expect(said).toContain("`opscrew snapshot` can't take one by hand there either");
+    expect(said).toContain("back the app's data up yourself");
+  });
+
+  it("offers no copy off the server on a Swarm, keeps none, and says how to make one (113)", () => {
+    const own = ownPlan();
+    const plan = DeployPlanSchema.parse({ ...own, target: { ...own.target, swarm: true } });
+    const before = {
+      ...plan,
+      snapshots: { offsite: { provider: "sftp", host: "b.example.com", user: "b", path: "/b" } },
+    } as unknown as DeployPlan;
+    for (const previous of [undefined, before]) {
+      const designed = withDesignedSnapshots(plan, previous, important);
+      expect(designed.snapshots?.offsite).toBeUndefined();
+      const said = snapshotDesignLines(designed, "").join("\n");
+      expect(said).not.toContain("offsite on");
+      // The schedule stays off when the plan had none, so nothing is said of its snapshots then.
+      if (previous === undefined) {
+        expect(said).toContain("/srv/apps/shop/.snapshots off the Swarm's data node yourself");
+      }
+    }
+    // The copy an app had before it moved to a Swarm goes with a word, and nothing else of it.
+    expect(droppedOffsiteLine(plan, before)).toMatch(
+      /^Took snapshots\.offsite out of opscrew\/plan\.yaml: .*\(before: the folder .* on b\.example\.com/,
     );
+    expect(droppedOffsiteLine(plan, undefined)).toBeUndefined();
+    expect(droppedOffsiteLine(own, before)).toBeUndefined();
+    const both = { ...before, snapshots: { ...before.snapshots, schedule: { every: "daily" } } };
+    expect(withDesignedSnapshots(plan, both, important).snapshots).toEqual({
+      schedule: { every: "daily" },
+    });
   });
 });

@@ -92,7 +92,7 @@
 
 ### D9. Documentation & E2E Coverage
 - New user guide `docs/guide/kubernetes.md` covering minimum Kubernetes version (`>= 1.27`), EKS/GKE/AKS/DOKS/k3s setup, one-time `bootstrap-rbac.yaml` and post-`destroy` cleanup commands for the bootstrap `Namespace`/`ServiceAccount`/`Role`/`RoleBinding`, Argo CD / Flux conflict rule (including the empty-namespace caveat), HPA + `metrics-server`, Ingress/TLS (noting Ingress NGINX retirement), etcd encryption disclosure, and `status`/`logs`/`drift`/`rollback`/`rotate`/`destroy`.
-- Hosted dashboard UI for Kubernetes is explicitly deferred to a post-`0.2.18` follow-up.
+- The hosted dashboard shows apps in a cluster from 0.2.18 on, and rolls back and resumes their deploys through the app's own workflow (spec.md, "Explicitly Out of Scope", changed 2026-12-30).
 - Update `docs/e2e-coverage.md` with offline + live k3s/cluster verification status.
 
 ---

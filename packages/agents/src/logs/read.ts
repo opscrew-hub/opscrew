@@ -28,7 +28,7 @@ import { parseSince } from "./commands";
 import { readFailedLogs } from "./failed";
 import { kubernetesLogs } from "./kubernetes";
 import { type LogLine, type LogRead, lineMasker, logRead, maskedLines } from "./lines";
-import { logPart } from "./parts";
+import { defaultPart, logPart } from "./parts";
 import { siteDeployRuns } from "./sites";
 import { byTime, dockerLogs, journalLogs, type LogServices } from "./targets";
 
@@ -166,7 +166,7 @@ export async function readLogs(
     return logRead(deps.redactor.redact(site.first), maskedLines(site.lines, deps.redactor.redact));
   }
 
-  const part = logPart(plan, options.service ?? "app");
+  const part = logPart(plan, options.service ?? defaultPart(plan));
   const since =
     seconds === undefined
       ? undefined

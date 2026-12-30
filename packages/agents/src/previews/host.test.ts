@@ -6,6 +6,7 @@ import { describe, expect, it } from "vitest";
 import { environmentPaths } from "../environments/paths";
 import { localPlan } from "../localhost/__fixtures__/computer";
 import { networked, splitPlan } from "../network/__fixtures__/plans";
+import { swarmPlan } from "../portainer/__fixtures__/swarm";
 import { readServerAddresses, serverAddress, updateServerAddresses } from "../shared";
 import { appMemoryMb } from "../shared/memory";
 import {
@@ -17,6 +18,7 @@ import {
   portainerPlan,
   previewTestPlan,
   sharedPreviewTestPlan,
+  testKubernetesPlan,
   withLaptop,
 } from "../testing";
 import { addOnDemandCopies } from "../testing/on-demand";
@@ -207,6 +209,11 @@ describe("shareableHost", () => {
     expect(server.plan.app.name).toBe("shop-dev");
   });
 
+  it("refuses an environment in a Kubernetes cluster (111)", async () => {
+    const refused = await hostRefusal(testKubernetesPlan());
+    expect(refused.message).toContain("runs in your Kubernetes cluster");
+  });
+
   it("allows a non-prod public Own Swarm host while refusing Own Swarm tunnel hosts (T11312)", async () => {
     const { deps, host } = await sharedPreviewProject({ own: true });
     const ownSwarmDev = DeployPlanSchema.parse({
@@ -224,6 +231,16 @@ describe("shareableHost", () => {
     });
     const refused = await hostRefusal(tunnelSwarmDev);
     expect(refused.message).toContain("served through a Cloudflare Tunnel and takes no public SSH");
+  });
+
+  it("allows a non-prod Docker Swarm in Portainer, for previews that go through the gate (T11331)", async () => {
+    const { deps, host } = await sharedPreviewProject();
+    await writeArtifact("plan", host.files.plan, swarmPlan({ deployed: true }));
+    expect((await shareableHost(deps, HOST_ENV, check)).host).toBe(HOST_ENV);
+    // Previews whose plan is another server's are set up over SSH, which reaches no Portainer.
+    const refused = await failure(shareableHost(deps, HOST_ENV, { ...check, overSsh: true }));
+    expect(refused.message).toContain("dev runs in your Portainer now");
+    expect(refused.hint).toContain("--share-server dev");
   });
 
   it.each([
@@ -245,16 +262,11 @@ describe("shareableHost", () => {
       HOST_ENV,
       "dev is a preview environment",
     ],
-    ["Portainer", portainerPlan({ deployed: true }), HOST_ENV, "dev runs in your Portainer"],
     [
-      "Portainer Swarm",
-      DeployPlanSchema.parse({
-        ...portainerPlan({ deployed: true }),
-        deploy: { ...portainerPlan({ deployed: true }).deploy, snapshots: false },
-        target: { ...portainerPlan({ deployed: true }).target, swarm: true },
-      }),
+      "a single Docker host in Portainer",
+      portainerPlan({ deployed: true }),
       HOST_ENV,
-      "dev runs on a Portainer Swarm: previews of pull requests (environment.previews) on a Portainer Swarm",
+      "dev runs on a single Docker host in your Portainer, and previews in Portainer need a Docker Swarm",
     ],
     ["this computer", localPlan(), HOST_ENV, "dev runs on this computer"],
     ["a site", sitePlan(), HOST_ENV, "dev is a site without a server of its own"],

@@ -83,6 +83,7 @@ that names every feature it can't carry and what to change. For each one:
 | Extra servers (`servers`), and so a database's replica on one: a Swarm's nodes are its own | Remove `servers`, and what is placed on them, from `opscrew/plan.yaml`. |
 | Cloudflare origin TLS between Cloudflare and the stack's Caddy (`target.edge: caddy`) | Serve the app through the Cloudflare Tunnel (`npx opscrew interview`), or switch `target.edge` to `nginx` or `openlitespeed` (both support tmpfs Origin Certificates). |
 | Stop-requiring scheduled snapshots (`snapshots.schedule.stop`, `deploy.snapshotStop`, SQLite, `storage.files`, or `storage.volumes[].snapshot: "stopped"`) or manual `snapshot` / `restore` commands on a Portainer Swarm | Use scheduled online database/cache snapshots on Portainer Swarm (see [Backups](#backups)), or run stop-based and manual snapshots on your own Swarm over SSH or a standalone Docker host. |
+| A copy of the snapshots off the server (`snapshots.offsite`) | Turn it off with `npx opscrew snapshot offsite off` and copy the snapshots off the data node yourself (see [Backups](#backups)). |
 | An app variable named as one that OpsCrew sets itself in the same container: `OPSCREW_RUN`, `OPSCREW_RELEASE`, or one the app's image works with (such as `OPSCREW_PHP_WORKERS`) | Rename it in the app and in the plan's `app.env`. Any other name works, also one that starts with `OPSCREW_` or `COMPOSE_` ([how it is kept](#variables-named-like-opscrews-own)). |
 | An image that isn't a GitHub Container Registry image pinned by its digest (`ghcr.io/<owner>/<repo>@sha256:…`) | Use the digest the deploy workflow pushed; its build job reports it. |
 | `app.single: true` with a stop time above 55 seconds (`deploy.drainSeconds` above 50 for most runtimes, above 45 for Elixir) | Docker Swarm waits at most a minute for the old task to stop, and starts that timer before the node begins stopping the container; lower `deploy.drainSeconds` in `opscrew/plan.yaml` so the stop time stays at 55 seconds or less, or remove `app.single`. Note that the first deploy after lowering `deploy.drainSeconds` still stops the running container with its previous stop time. |
@@ -91,7 +92,6 @@ that names every feature it can't carry and what to change. For each one:
 | A canary release or another part of `scaling` except `scaling.swarmAutoscale` | Remove it from `opscrew/plan.yaml`. For automatic scaling on a Swarm, use [`scaling.swarmAutoscale`](#bounded-autoscaling-on-a-docker-swarm-scalingswarmautoscale). |
 | Bare-metal LinuxGSM (`gameServer.runtime: "linuxgsm"`) or the game-server action agent (`gameServer.agent.enabled: true`) | LinuxGSM installs host OS packages and systemd units on a standalone server, and `gameServer.agent` is not supported on Swarm yet. Use `gameServer.runtime: "docker"` without `gameServer.agent` for a [containerized game server on Swarm](#public-ports-and-containerized-game-servers), or deploy to a standalone Linux server. |
 | The Portainer add-on (`portainer`) on a Portainer Swarm (`target.provider: portainer`) | Turn `portainer.enabled: false` in the plan: the app already runs inside your existing Portainer. On your own Swarm over SSH, the Portainer add-on works as its own `opscrew-portainer` stack. |
-| Previews of pull requests (`environment.previews`) on a Portainer Swarm | Portainer's stack webhook can only redeploy one pre-existing stack, and creating per-PR stacks from CI would put `PORTAINER_API_KEY` in GitHub Actions, which OpsCrew's safety rules forbid. Run pull-request previews on **your own Docker Swarm over SSH** ([below](#pull-request-previews-on-your-own-swarm)) or on a server outside Portainer. |
 
 Then run the command again. If the app needs one of these as it is, deploy it to a server or a
 Docker host without Swarm.
@@ -148,25 +148,154 @@ stateful preview services, isolated `edge`/`internal` overlay networks):
   and a SHA-256 hashed preview recipe on the preview Swarm manager through a hash-bound host plan
   (installed as root using `sudo -n` / root login, with `authorized_keys` installed for the
   recorded SSH login user via `getent` + symlink checks).
+- **GitHub's side:** `opscrew provision` stores that key, the manager's address and its confirmed SSH
+  host key in GitHub Actions, and opens the pull request with the preview workflow. Once you merge it,
+  each pull request from a branch of this repository gets a preview. On a computer that never confirmed
+  the manager's host key, provision stops before it changes anything.
 - **Per-app preview edge stack and routing:** `opscrew provision` deploys a dedicated
   `opscrew-<app>-preview-edge` stack (Caddy pinned to `dataNodeId` with `admin localhost:2019`,
-  joined to the `opscrew-<app>-preview-edge` overlay network, mounting the preview `sites/` folder
-  and optional Cloudflare Origin CA cert or `cloudflared` tunnel connector) and manages wildcard DNS
-  (`*.<preview-domain>`) or the Cloudflare Tunnel route when Cloudflare credentials are configured.
+  joined to the `opscrew-<app>-preview-edge` overlay network, mounting the preview `sites/` folder)
+  and manages the wildcard DNS record (`*.<preview-domain>`) when Cloudflare credentials are
+  configured. Without them, or with another DNS provider, it tells you to set that record yourself.
+  Previews on your own server can't use a Cloudflare Tunnel.
   The forced command reloads the preview edge Caddy via `http://127.0.0.1:2019/load` (with
   `docker service update --force` fallback) on every `up` and `down` — failing `up` if the edge
   cannot reload — cleans up preview named volumes when stacks are removed, and `opscrew destroy`
-  tears down both the preview edge stack and its overlay network.
+  tears down both the preview edge stack and its overlay network. A stack that only has the name of a
+  preview, without OpsCrew's label for this app, stays: the approval and the end of `destroy` name it.
 - **Strict input validation and bounds:** the forced command renders the preview stack itself from
   the approved recipe, parses env files safely without shell sourcing (unescaping double-quoted
   dotenv escapes losslessly), enforces `MEMORY_CAP_MB` against the stack's service limits, and
   accepts **only** a pull request number and a digest-pinned image reference. Stack files, flags,
   paths, tags, out-of-prefix stack names, tampered recipes, and requests exceeding the configured
   preview cap are refused on the target, and production stacks are never touched.
-- **Why Portainer Swarm stays refused for now:** Portainer's stack webhook only redeploys one
-  pre-existing stack, and creating per-PR stacks from GitHub Actions would require exposing
-  `PORTAINER_API_KEY` to CI, which OpsCrew's safety rules forbid. Previews on a Portainer Swarm
-  aren't available yet.
+- **Each preview's address is public:** the edge gets a certificate of its own for every preview, and
+  public certificate logs list each one within minutes, with its hostname. Anyone can read them, so the
+  random part of the name hides nothing. Previews on your own Swarm can't have [a password or Cloudflare
+  Access](previews.md#password-or-cloudflare-access-protection) in front of them yet, so put no real data
+  in a preview's seed. On a [preview server](previews.md), and on a Swarm in your Portainer, one wildcard
+  certificate covers every preview, so no public log names one.
+- **What a preview can reach:** its own services and the internet, and on a cloud server also the
+  provider's metadata address, `169.254.169.254`. Whoever can push a branch to this repository can read
+  what it answers. Keep secrets out of the server's user data, and give the server no cloud role.
+
+On a Swarm in your Portainer, previews work [another way](#pull-request-previews-on-a-swarm-in-your-portainer).
+
+## Pull-request previews on a Swarm in your Portainer
+
+Portainer has no key that may start only previews: whoever has your API key controls every stack. So
+GitHub never gets one. OpsCrew puts a small stack on the Swarm, `opscrew-<app>-preview-gate`, and
+GitHub gets a token that works only there. For each pull request the **preview gate** starts a stack
+of its own, `opscrew-<app>-pr-<number>`, the same as on your own Swarm.
+
+**Before you turn it on:** the gate has full access to Docker on your Swarm's manager, because Docker
+Swarm has no rights for single stacks. Whoever breaks into the gate controls the whole Swarm, every
+other stack included, with their data and secrets. That is why:
+
+- **No other stack or service may run on that Swarm** when you set the gate up, but Portainer itself.
+  OpsCrew reads the Swarm first, and refuses with the names of what it found. Plain containers outside
+  any stack don't stop it, since OpsCrew can't tell whose they are: the approval names them, because the
+  gate could reach them too. Later `npx opscrew drift` and `npx opscrew secure` tell you when something
+  was added.
+- **Production never runs there.** Provisioning production on a Swarm with a preview gate is refused
+  too. Only what is set up counts: a production you have only designed, or destroyed with its data, holds
+  up no previews, and the other way round. `npx opscrew destroy` keeps production's data, so its Swarm
+  stays closed to previews until `npx opscrew destroy --delete-data` deletes that too. If your Portainer token isn't an administrator's, Portainer may
+  not show OpsCrew the gate of another repository, and provision warns you to check that yourself.
+- **A dev or staging environment may share it** only by your choice, `--share-server <env>`, after the
+  same warning as [on a server](previews.md#on-another-environments-server).
+- **You approve it once**, by the plan's hash and by typing `<app>-<env>`, for example `shop-preview`.
+  The approval says all of this and lists the previews' bounds.
+
+### Setting it up
+
+You need a Swarm with one manager in your Portainer, an administrator's `PORTAINER_API_KEY`, a
+repository on GitHub, and a domain on Cloudflare used only for previews. Then, in a terminal:
+
+```bash
+npx opscrew env add preview --previews --domain example.net --target portainer
+npx opscrew provision --env preview
+```
+
+The first command asks for Portainer's address and which of its environments is the Swarm. The second
+sets up a Cloudflare Tunnel, so that your Swarm opens no port, then the gate, then puts the token in
+GitHub and opens the pull request with the preview workflow. Previews answer at
+`pr-<number>-<random>.example.net` and the gate at `gate.example.net`.
+
+**Your app's image.** By default the gate pulls it without a login, so the image must be public on
+GitHub Container Registry; say so with `npx opscrew provision --env preview --public-image`. To keep
+it private, the gate needs a token of its own, which is off until you turn it on:
+
+1. Make a [classic token with only `read:packages`](https://github.com/settings/tokens/new?scopes=read:packages).
+   OpsCrew refuses one with any other scope.
+2. Set `environment.previews.privateImage: true` in `opscrew/environments/preview/plan.yaml`.
+3. Set the token as `OPSCREW_GHCR_READ_TOKEN` and run `npx opscrew provision --env preview`.
+
+The token is kept in the gate's stack in Portainer, never in GitHub, in a file or in a plan. Whoever
+breaks into the gate can read every package that token's account can read, and GitHub offers no way
+to narrow or list those. A separate GitHub account that can read only this app's package keeps that
+small.
+
+Docker Swarm also keeps the token with each preview that runs, to pull its image, until that preview is
+updated or removed. That stays so after you [replace the token](credential-rotation.md#the-preview-gates-token)
+or turn `privateImage` off. So [revoke the old token on GitHub](https://github.com/settings/tokens) then:
+only that makes it useless everywhere.
+
+### What the gate does and doesn't do
+
+- **It accepts three requests:** `up <number> <image digest>`, `down <number>` and `list`, of at most
+  128 bytes, 30 a minute. There is no way to send it a stack file, an option, a path or an image's
+  name. It builds each stack itself from the recipe you approved.
+- **It is two halves.** The one that reads requests from the internet has no access to Docker. The
+  one with access to Docker is on no network that leads anywhere, and checks each request again. Both
+  are read-only and without privileges.
+- **It keeps the bounds:** how many previews run at once, their memory, how long an idle one lives, and
+  your app's image as the only one. It removes idle previews itself, every hour.
+- **It calls a preview removed only when its data is gone.** When something still holds a volume, the pull
+  request's comment says so, and the gate tries again every hour. When you close a pull request
+  whose preview is still starting, the comment says that the preview will be removed, and the gate does
+  that as soon as the start ends.
+- **When it is busy,** as when you close many pull requests at once, the workflow waits and asks again
+  for about ten minutes before it fails.
+- **It touches only its own previews:** stacks named `opscrew-<app>-pr-<number>` that carry its label.
+  One with that name and without the label stays as it is.
+- **It stores only the token's SHA-256.** The token itself is in GitHub, in the preview environment,
+  and in OpsCrew's secrets on your computer.
+- **It records every request**, without values or addresses:
+  `npx opscrew logs --env preview --service runner`. Only wrong tokens beyond 60 a minute get no line of
+  their own.
+- **It doesn't wall a preview off from the node it runs on.** A preview's code can reach the ports the
+  node publishes, such as Portainer's, and on a cloud server the provider's metadata address,
+  `169.254.169.254`. Whoever can push a branch to this repository can read what that answers. Keep
+  secrets out of the nodes' user data, and give the nodes no cloud role.
+
+### Looking after it
+
+| To | Run |
+|---|---|
+| See the previews, one's log, or remove one | `npx opscrew preview list`, `preview logs 42`, `preview destroy 42` |
+| See the gate and its previews | `npx opscrew status --env preview` |
+| Check that it answers, and only with its token, and that each preview is served (or, with Cloudflare Access on, asks for a login) | `npx opscrew verify --env preview` |
+| See what changed, on the gate or beside it | `npx opscrew drift --env preview` |
+| Check how it is locked down | `npx opscrew secure --env preview` |
+| Give GitHub a new token | `npx opscrew rotate preview-token --env preview` |
+| Remove the gate with every preview and its data | `npx opscrew destroy --env preview` |
+
+For these, OpsCrew uses your Portainer key on your computer.
+
+**Remove the gate before you take `environment.previews` out of the plan.** Without that block OpsCrew
+doesn't know the gate, which would stay on your Swarm with its full access. `provision` and `destroy` notice
+and stop: put the block back, run `npx opscrew destroy --env preview`, then change the plan. Do that on
+the computer that set the gate up, since the gate's token and the tunnel's state are there. If the gate is
+gone already, the message says which file to delete instead.
+
+`destroy` leaves the preview workflow and the recipe's folder in your repository, and names them at the end.
+Delete them in a commit when you don't want previews any more.
+
+**It works only** with a Cloudflare Tunnel, Caddy and one manager. HTTP Basic Auth on previews isn't
+supported on a Swarm yet, your own over SSH included. [Cloudflare Access](previews.md#password-or-cloudflare-access-protection)
+works here, but not for previews on your own Swarm. The gate doesn't delete the images of removed previews from the Swarm's nodes: run
+`docker image prune --all` there when they take too much room.
 
 ## Add-ons and monitoring on a Swarm
 
@@ -709,9 +838,9 @@ stops a release command of the other that is still running: OpsCrew says that it
 it when it hangs.
 
 **An app that is on a Swarm already** with one PostgreSQL login keeps it, and `npx opscrew provision`
-says how to [switch to two](databases.md#switching-an-existing-database). OpsCrew takes no snapshots
-on a Swarm, so back the database up yourself first. An app with neither a release command nor a setup
-is deployed as before.
+says how to [switch to two](databases.md#switching-an-existing-database). A deploy takes no snapshot
+on a Swarm, so take one first: `npx opscrew snapshot` on your own Swarm, or a backup of your own on
+one in your Portainer. An app with neither a release command nor a setup is deployed as before.
 
 ## Deploying to your own Swarm over SSH
 
@@ -834,7 +963,11 @@ managers), **your own Swarm over SSH supports multi-manager clusters (`managers 
   recorded cluster/data-node pin read-only.
 - `npx opscrew destroy` builds a hash-bound removal plan requiring `allowDestroy` and typing
   `opscrew-<app>`, runs `docker stack rm`, cleans up the stack files and `.opscrew/own-swarm.json`,
-  and leaves your server, Swarm cluster, and named data volumes intact.
+  and leaves your server, Swarm cluster, and named data volumes intact. The timers of the scheduled
+  snapshots, the autoscaler and each add-on that no other app uses have an approval of their own, asked
+  before anything changes. One you don't approve stays, and `npx opscrew destroy` asks for it again.
+  `--plan-only` shows every plan with its hash and changes nothing. A script can't approve these
+  removals: run it in a terminal.
 - `npx opscrew stop`, `start` and `restart` don't work on your own Swarm yet. They stop before they
   change anything and name the command to run on the manager: `docker service scale` or
   `docker service update --force`, with the app's services, its workers' and `cron`'s.
@@ -999,19 +1132,81 @@ No new credential reaches GitHub Actions for this.
   `npx opscrew restore --drill`, and scheduled snapshots and restore drills
   (`snapshots.schedule` / `snapshots.drills.schedule` installed as systemd timers on the data node)
   are supported. Online databases and caches dump inside their running container on the data node;
-  stop-only volumes acquire `.swarm.lock` and `.snapshots/.held`, record replica counts in
-  `.snapshots/.swarm-scale`, scale affected services to `0` (never `docker stop`), archive/restore
-  with `--network none`, and scale back.
-- **In your Portainer:** scheduled online database/cache snapshots and scheduled restore
+  for a volume that needs its services stopped, OpsCrew records their replica counts in
+  `.snapshots/.swarm-scale`, scales them to `0` (never `docker stop`), archives or restores with
+  `--network none`, and scales them back.
+  - **What stops for a folder of the app** is what mounts it, as on a single server: the app, its
+    workers and its cron, then each [companion](companions.md) that uses it. A snapshot stops them for
+    SQLite, for a folder with
+    [`snapshot: stopped`](snapshots.md#folders-a-database-writes-to) and for `storage.files` without
+    a `snapshot`; one with `live` is copied while everything runs, and `none` is left out.
+  - **A restore stops the app and every companion,** also one that mounts no folder, because it may
+    write to a database that goes back. It is refused while the stack still runs a service the plan no
+    longer has: run `npx opscrew provision` first, which removes it. Caches and queues stay as they
+    are, and the approval names them. A snapshot of another version is refused
+    ([the version rule](snapshots.md#the-version-rule)). So is one with a service's own files, such as
+    RabbitMQ's, from before that service's password was [rotated](credential-rotation.md): they hold the old
+    password, which OpsCrew can't set again on a Swarm. Take a snapshot after each rotation, or
+    restore the other parts with `--only`.
+  - A companion that writes to a `stopped` folder gets 120 seconds to stop (Swarm's own limit is 10).
+    The next `npx opscrew provision` sets that, which restarts it once. The app, its workers and its
+    cron get the same time as in a deploy (for the app `deploy.drainSeconds` and a few seconds), also
+    when they write to such a folder.
+  - **OpsCrew can't tell when that time wasn't enough:** Swarm then kills the container and keeps no
+    reliable record of it, so the copy counts as good. It is like one taken after a power cut.
+  - **Everything stops once,** together, for all the copies of a snapshot that need it. What can be
+    copied while it runs is copied first.
+  - **A copy that is cut off,** because the connection is lost or the server restarts, leaves the
+    services at `0`: Swarm keeps them there. The next snapshot, by hand or on the schedule, starts
+    them first, whatever it copies itself. Until then `npx opscrew status` says what is stopped, and
+    that `npx opscrew snapshot` starts it.
+  - **A command that outlives its connection** goes on, on the data node, and OpsCrew never starts
+    another beside it: the next snapshot or restore waits up to 30 seconds for it, then stops and
+    says so. When a restore's load may still be running, OpsCrew doesn't load the earlier copy over
+    it either: the app stays stopped, and you finish the restore once that load has ended.
+    `npx opscrew status` says whether it still runs. If it hangs, for example on a lock in the
+    database, end it on the manager: `docker service update --force opscrew-<app>_<service>` restarts
+    that database, and Swarm keeps its data. Then restore again; a run that lost its connection gives
+    way within 2 minutes. When only Docker's client of a load was killed, OpsCrew ends the load the
+    same way itself and says so.
+  - **One at a time.** Each snapshot or restore holds the app (`.snapshots/.held`) from its start to
+    its end, so a deploy, a rotation, the autoscaler and another snapshot wait or stop. A run by hand
+    that hasn't been heard of for 2 minutes gives way to the next one; a scheduled one that was
+    killed does at once. When it had stopped nothing yet, deploys and the autoscaler go on then too.
+    While a deploy's release command runs, no snapshot or restore starts.
+  - **Nothing else may use the folder.** When a container still mounts it after those services
+    stopped, such as a service the plan no longer has or a container you started yourself, OpsCrew
+    names it, copies nothing and starts everything again.
+  - **Only when it fits:** when less than 1 GiB or 10% of the disk would stay free beside a copy of
+    the folders, OpsCrew stops nothing and takes no snapshot.
+  - **A restore copies the data as it is now first,** into a snapshot of its own that it names, with
+    everything that uses the data stopped, and puts that copy back when the restore fails. When that
+    fails too, or the restore is cut off, the app stays stopped, so it never starts on half-restored
+    data: `npx opscrew restore <id>` with the named snapshot, or any other, finishes it, and
+    `npx opscrew status` says so until then. OpsCrew makes
+    no copy of data an earlier restore left half changed.
+  - **The schedule deletes only its own snapshots** (`snapshots.schedule.keep`). Those taken by hand,
+    a restore's copies included, stay until you delete their folders on the data node,
+    `/srv/apps/<app>/.snapshots/<id>`: `npx opscrew snapshot list` and `delete` don't reach a Swarm
+    yet, so they refuse and name that folder. `npx opscrew status` shows only the last one.
+- **In your Portainer:** scheduled online database/cache snapshots and scheduled ADR 0034 restore
   drills (`snapshots.schedule` / `snapshots.drills.schedule`) are supported via a separate static
   stack (`opscrew-<app>-snapshots`) pinned to the data node with no Docker socket and no Portainer
-  API token. Schedules that require stopping a service (SQLite, `storage.files`,
-  `snapshots.schedule.stop`, `deploy.snapshotStop`, or `storage.volumes[].snapshot: "stopped"`) and
+  API token. They copy databases and caches, and **no folder of the app**: one with
+  `snapshot: live` (`storage.files` or `storage.volumes`) is not in them, so back it up yourself;
+  `npx opscrew design` names it. Schedules that require stopping a service (SQLite, `storage.files`
+  without a `snapshot`, `snapshots.schedule.stop`, or `deploy.snapshotStop`) and
   manual `opscrew snapshot`, `opscrew restore`, and `opscrew restore --drill` commands are refused
   on a Portainer Swarm because Portainer's Docker proxy cannot pin one-off containers to the data
   node, join the non-`attachable` `internal` overlay network, or lock out webhook deploys while
   scaling services to `0`. For those workflows, use your own Swarm over SSH or a standalone
   Portainer host.
+
+- **No copy off the server, on either:** OpsCrew makes none on a Swarm yet. Provision refuses a plan
+  with `snapshots.offsite`, and so do `npx opscrew snapshot offsite on` and
+  `npx opscrew restore <id> --from offsite`, before anything changes. Turn the setting off with
+  `npx opscrew snapshot offsite off`, and copy the snapshots off the data node yourself: the folder
+  `/srv/apps/<app>/.snapshots` on your own Swarm, the volume `opscrew-<app>_snapshots` in Portainer.
 
 ### Restoring a scheduled dump on a Portainer Swarm
 
@@ -1087,3 +1282,15 @@ Move it while the app runs on a standalone Docker environment, or move its DNS r
 type the app's name, and it removes the app's stacks, then its Swarm configs, the registry entry
 and what OpsCrew created on Cloudflare and GitHub. The app's data volumes stay unless you add
 `--delete-data`.
+
+Three kinds of stacks beside the app's own have an approval of their own, by the hash of their removal:
+
+| Stack | Name you type | In a script |
+|---|---|---|
+| Scheduled snapshots, `opscrew-<app>-snapshots` | The app's name, typed once for it and the app | `--confirm <app>` |
+| Autoscaler, `opscrew-<app>-scaler` | `<app>-<env>`, for example `shop-prod` | `--confirm <app>-<env>` with `--approve <hash>`, beside `--confirm <app>` |
+| An [add-on](#add-ons-and-monitoring-on-a-swarm) that no other app uses | The stack's name | Not possible: remove it in Portainer (**Stacks**) |
+
+`npx opscrew destroy --plan-only` shows each with its hash and changes nothing. A stack whose removal you
+don't approve, or whose file Portainer doesn't give, stays. `destroy` says so and lists it at the end: remove
+it in Portainer yourself, because the app's record is closed by then.

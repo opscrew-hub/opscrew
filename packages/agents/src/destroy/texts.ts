@@ -141,6 +141,10 @@ export function destroyConfirmPrompt(
   return `Type ${name} to delete everything listed above (anything else cancels)`;
 }
 
+/** Where every plan has a name of its own to type, `--plan-only` ends with this instead of a prompt. */
+export const ASKS_FOR_EACH_PLAN =
+  "`opscrew destroy` in a terminal asks for each plan above with the name that it shows.";
+
 /** The teardown wording for `provider`, including a server the user owns. */
 export function destroyTexts(provider: VpsProviderId): DestroyTexts {
   return provider === "own" ? ownTexts() : cloudTexts(provider);

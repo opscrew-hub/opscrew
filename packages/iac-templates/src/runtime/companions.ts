@@ -178,6 +178,16 @@ export function companionsInOrder(plan: Pick<DeployPlan, "companions">): Compani
   return ordered;
 }
 
+/** The enabled companions that mount one of `volumes` (names of `storage.volumes`), as they start. */
+export function companionsMounting(
+  plan: Pick<DeployPlan, "companions">,
+  volumes: readonly string[],
+): CompanionService[] {
+  return companionsInOrder(plan).filter((companion) =>
+    companion.volumes?.some((mount) => volumes.includes(mount.volume)),
+  );
+}
+
 /**
  * Renders every enabled companion in `plan.companions` with non-negotiable container hardening
  * (`no-new-privileges:true`, `cap_drop: [ALL]`, strictly allowlisted `cap_add`, isolated `internal`

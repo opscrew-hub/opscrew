@@ -5,7 +5,7 @@
  * the snapshot's id once it was taken, then what the off-server copy said. Read-only.
  */
 import { swarmScheduleStackName } from "@opscrew/connector-portainer";
-import { readOwnSwarmScheduleStatus } from "@opscrew/connector-ssh-host";
+import { readOwnSwarmScheduleStatus, swarmRunGoesOn } from "@opscrew/connector-ssh-host";
 import { errorText, isUserFacingError, listText, redactOutput } from "@opscrew/core";
 import { DRILLS_LOG, SCHEDULED_LOG, scheduledFailed, scheduledLog } from "@opscrew/iac-templates";
 import { APP_SERVER, type DeployPlan, onOneServer, snapshotScheduleOf } from "@opscrew/plan-schema";
@@ -34,6 +34,12 @@ import {
 } from "../snapshot/portainer";
 import { type SnapshotRun, snapshotTarget } from "../snapshot/run";
 import { AboutSchema, SERVER_SNAPSHOTS } from "../snapshot/store";
+import {
+  endCommandText,
+  halfRestoredParts,
+  leftStopped,
+  swarmServicesText,
+} from "../snapshot/swarm";
 import type { SnapshotEntry, SnapshotServices } from "../snapshot/types";
 
 /** A scheduled snapshot on a server that failed, or whose copy off the server failed. */
@@ -59,7 +65,10 @@ export interface SnapshotStatus {
    * the copy is off.
    */
   offsite?: string;
-  /** In the user's Portainer: what a restore left partly changed, and the way back (#571). */
+  /**
+   * In the user's Portainer and on their own Docker Swarm: what a restore left partly changed, and the
+   * way back (#571); on the Swarm also what a snapshot that was cut off left stopped.
+   */
   partly?: string;
 }
 
@@ -224,10 +233,24 @@ async function readSnapshotStatus(
         });
       }
     }
+    const half = await halfRestoredParts(session.remote, run.plan.app.name);
+    const stopped = await leftStopped(session.remote, run.plan.app.name);
+    partly =
+      half !== undefined
+        ? swarmPartlyText(
+            run,
+            half,
+            entries,
+            await swarmRunGoesOn(session.remote, run.plan.app.name),
+          )
+        : stopped !== undefined
+          ? swarmStoppedText(stopped, run.flags)
+          : undefined;
     const status: SnapshotStatus = {
       ...(last === undefined ? {} : { last }),
       scheduledFailures,
       ...(offsite === "off" ? {} : { offsite }),
+      ...(partly === undefined ? {} : { partly }),
     };
     return { status, drillLog: read.drillLog };
   }
@@ -278,6 +301,36 @@ async function readSnapshotStatus(
     ...(partly === undefined ? {} : { partly }),
   };
   return { status, ...(drillLog === undefined ? {} : { drillLog }) };
+}
+
+/**
+ * What an unfinished restore on the user's own Docker Swarm left half changed (`half`, none when its
+ * record names no part), and the restore that finishes it: with the newest of `entries` that holds a
+ * copy of all of it. While that restore or a command of it still `runs`, how to end one that hangs.
+ */
+function swarmPartlyText(
+  { plan, flags }: SnapshotRun,
+  half: readonly string[],
+  entries: readonly SnapshotEntry[],
+  runs: boolean,
+): string {
+  const whole = entries.find(({ services }) =>
+    half.every((name) =>
+      services.some((service) => service.name === name && service.state === "copied"),
+    ),
+  );
+  const what = half.length === 0 ? "the app's data" : listText(half);
+  const finish = `run \`opscrew restore ${whole?.id ?? "<id>"}${flags}\` to finish it; the app starts again then.`;
+  const unfinished = `A restore of ${what} hasn't finished, so that data may be half changed: the app stays stopped, and no deploy or snapshot starts it.`;
+  return runs
+    ? `${unfinished} The restore, or a command of it whose connection was lost, still runs, so wait until it has ended.${endCommandText(plan, half)} If \`opscrew status${flags}\` then still says that the restore hasn't finished, ${finish}`
+    : `${unfinished} No restore runs now, so ${finish}`;
+}
+
+/** What a run on the user's own Docker Swarm that was cut off left stopped, and what starts it. */
+function swarmStoppedText(services: readonly string[], flags: string): string {
+  const one = services.length === 1;
+  return `A snapshot or a restore was cut off, so ${swarmServicesText(services)} ${one ? "is" : "are"} still stopped, with ${one ? "its" : "their"} data whole. Run \`opscrew snapshot${flags}\`: it starts ${one ? "it" : "them"} again first, then takes a snapshot.`;
 }
 
 /**

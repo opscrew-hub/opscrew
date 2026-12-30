@@ -394,8 +394,16 @@ export async function setPlatformDeploySecrets(
     protected?: boolean;
     phase?: Extract<PhaseName, "provision" | "dns" | "retarget">;
     about?: string;
+    /** What the record names as the deploy target when the secrets hold no `OPSCREW_HOST`. */
+    record?: string;
+    /** What is set up already, said when nothing is stored (default: the server's). */
+    state?: string;
+    /** Secrets (unprefixed names) that are no secret, so one the platform can't mask is no news. */
+    plain?: readonly string[];
   },
 ): Promise<{ capability: GitPlatformEnvironmentCapability; created: string[]; updated: string[] }> {
+  const state = input.state ?? "The server is running.";
+  const plain = new Set((input.plain ?? []).map((name) => deploySecretName(plan, name)));
   const allowed = new Set(deploySecretNamesFor(plan));
   const placed = new Map<string, string>();
   for (const [rawName, value] of Object.entries(input.secrets)) {
@@ -415,7 +423,7 @@ export async function setPlatformDeploySecrets(
       ...(envScope === undefined ? {} : { environment: envScope }),
     })),
     placeOf: (other) => (envScope === undefined ? undefined : platformEnvironmentName(other)),
-    state: "The server is running.",
+    state,
   });
   const wording = gitPlatformWording(setup.platform);
   // Where pushing the file runs nothing (Azure DevOps): the pipeline and what only it may use.
@@ -499,7 +507,7 @@ export async function setPlatformDeploySecrets(
   if (!approval.approved) {
     throw new OpsCrewError(
       "APPROVAL_REFUSED",
-      `The deploy secrets were not stored, so ${setup.platform.displayName} cannot deploy yet. The server is running.`,
+      `The deploy secrets were not stored, so ${setup.platform.displayName} cannot deploy yet. ${state}`,
       { hint: "Run `opscrew provision` again when you are ready; it continues from here." },
     );
   }
@@ -532,7 +540,9 @@ export async function setPlatformDeploySecrets(
       ...(envScope !== undefined ? { environment: envScope } : {}),
       ...(branchProtected !== undefined || protect ? { protected: protect } : {}),
     });
-    warnIfUnmaskedSecret(deps.reporter, setup.platform.displayName, name, setResult);
+    if (!plain.has(name)) {
+      warnIfUnmaskedSecret(deps.reporter, setup.platform.displayName, name, setResult);
+    }
     if (exists) updated.push(name);
     else created.push(name);
   }
@@ -557,7 +567,7 @@ export async function setPlatformDeploySecrets(
   await writeFileAtomic(
     deps.paths.files.deploySecrets,
     `${JSON.stringify({
-      host: input.secrets[DEPLOY_SECRETS.host],
+      host: input.secrets[DEPLOY_SECRETS.host] ?? input.record,
       repo: setup.remote.fullPath,
       names,
       ...(envScope !== undefined ? { environment: envScope } : {}),

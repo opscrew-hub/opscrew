@@ -26,12 +26,16 @@ import {
   GAME_RCON_PASSWORD_SECRET,
   githubEnvironment,
   grantHashSecret,
+  hasPreviewGate,
   hasReleaseDbEnv,
   hasWorkerDbEnv,
   isOwnSwarmPlan,
   nativeRconVariable,
   OFFSITE_ENV_SECRET,
   PORTAINER_DEPLOY_SECRETS,
+  PORTAINER_STACK_VARIABLES,
+  PREVIEW_GATE_SECRET,
+  portainerSecretVariables,
   processServices,
   RELEASE_DB_ENV,
   releaseVariables,
@@ -49,6 +53,7 @@ import {
   EnvironmentSchema,
   environmentsOf,
   isHostingTarget,
+  isKubernetesTarget,
   isServerlessProvider,
   linuxGsmRconToken,
   poolServers,
@@ -259,6 +264,21 @@ export async function requireReadableValues(
 }
 
 /**
+ * Records when this computer first saw each of the user's tokens that `plan`'s environment uses
+ * (`tokenFirstSeen`, by fingerprint).
+ */
+export async function seeUserTokens(
+  deps: Pick<PhaseDeps, "paths" | "env" | "clock">,
+  plan: DeployPlan,
+): Promise<void> {
+  for (const token of USER_TOKENS) {
+    if (!token.uses(plan)) continue;
+    const found = userTokenValue(deps.env, token);
+    if ("value" in found) await tokenFirstSeen(deps, token.name, found.value);
+  }
+}
+
+/**
  * Production environment for the deploy secrets. Interactive runs offer each value from the
  * environment's own local file (only after the user confirms it), `.env` for prod and
  * `.env.<env>` for another environment (FR-1538: never prod's), or let them type it;
@@ -273,8 +293,7 @@ export async function requireReadableValues(
  * generated and stored secret is registered with the redactor. Before anything is written, it
  * stops when another computer rotated a value this computer keeps an older one of
  * (`assertValuesCurrent`) and while a rotation of the environment is unfinished (naming how to
- * finish or undo it), then records when this computer first saw each of the user's tokens the
- * environment uses (`tokenFirstSeen`, by fingerprint). A value OpsCrew recorded when it last stored
+ * finish or undo it), then records the user's tokens ({@link seeUserTokens}). A value OpsCrew recorded when it last stored
  * the app's settings (`app_values.json`, 048: {@link setDeploySecrets}) is offered to keep in a
  * terminal (unless the local file has one) and fills one the values file of a script lacks.
  * Ciphertext is never a value: an encrypted values file stops it, and so does one encrypted value
@@ -314,11 +333,7 @@ export async function buildAppEnvironment(
       `and provision would give the app values the rotation is replacing. ${stopped}`,
     );
   }
-  for (const token of USER_TOKENS) {
-    if (!token.uses(plan)) continue;
-    const found = userTokenValue(deps.env, token);
-    if ("value" in found) await tokenFirstSeen(deps, token.name, found.value);
-  }
+  await seeUserTokens(deps, plan);
   const ask = deps.interactive ? services.askEnv : undefined;
   const askBatch = deps.interactive ? services.askEnvBatch : undefined;
   const name = deps.paths.environment;
@@ -526,6 +541,37 @@ export function serviceEnvFiles(
 }
 
 /**
+ * OpsCrew's own variables of the app's stack in Portainer or on a Docker Swarm that hold generated
+ * values: the database's login and name, and each service's secrets (a preview environment's
+ * placeholders for its env templates).
+ */
+export function stackGeneratedVariables(
+  plan: DeployPlan,
+  {
+    db,
+    services,
+  }: {
+    db?: { user: string; name: string } | undefined;
+    services: AppEnvironment["values"]["services"];
+  },
+): Record<string, string | undefined> {
+  return {
+    ...(db === undefined
+      ? {}
+      : {
+          [PORTAINER_STACK_VARIABLES.dbUser]: db.user,
+          [PORTAINER_STACK_VARIABLES.dbName]: db.name,
+        }),
+    ...Object.fromEntries(
+      portainerSecretVariables(plan).map(({ service, secret, variable }) => [
+        variable,
+        services[service]?.[secret],
+      ]),
+    ),
+  };
+}
+
+/**
  * The release command's own env file, `release.db.env`, with a PostgreSQL's `logins: separate`
  * (047): the database's variables (`releaseVariables`) with the owner's login and the services'
  * secrets `services` (by service, then secret name; a preview environment's placeholders for its
@@ -596,20 +642,24 @@ function dbEnvText(
  * a native game's RCON password (`GAME_RCON_PASSWORD_SECRET`) while its agent has RCON,
  * the env files of the copies on other servers ({@link copyEnvSecrets}), each extra server's
  * address and known hosts and, on a server the user owns, the tunnel's service token. In the user's
- * Portainer: the build values and the webhook's.
+ * Portainer: the build values, the webhook's and the preview gate's token.
  * On a server-less target: those its workflow reads (`deploySecretNamesFor`: on Cloudflare the
  * deploy token and the account id, and the app's values). On a hosting account: the release
- * signing key (`deploySecretNamesFor`). Destroy deletes them all.
+ * signing key (`deploySecretNamesFor`). In a cluster: its address, certificate and login, and the
+ * build values (`deploySecretNamesFor`). Destroy deletes them all.
  */
 export function deploySecretNames(plan: DeployPlan): string[] {
   const names =
-    isServerlessProvider(plan.target.provider) || isHostingTarget(plan.target)
+    isServerlessProvider(plan.target.provider) ||
+    isHostingTarget(plan.target) ||
+    isKubernetesTarget(plan.target)
       ? deploySecretNamesFor(plan)
       : plan.target.provider === "portainer"
         ? [
             DEPLOY_SECRETS.buildEnv,
             DEPLOY_SECRETS.buildSecrets,
             ...Object.values(PORTAINER_DEPLOY_SECRETS),
+            ...(hasPreviewGate(plan) ? [PREVIEW_GATE_SECRET] : []),
           ]
         : [
             ...Object.values(DEPLOY_SECRETS),

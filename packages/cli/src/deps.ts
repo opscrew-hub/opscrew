@@ -53,6 +53,7 @@ import {
   hasAnthropicOidcConfig,
   hasOpenAIOidcConfig,
   lineRedactor,
+  MemoryApprovalStore,
   NodeCommandRunner,
   nodeRealpath,
   orText,
@@ -366,6 +367,8 @@ export function createPhaseDeps(ctx: CliContext, options: PhaseDepsOptions = {})
     reporter: options.reporter ?? ctx.reporter,
     redactor: ctx.redactor,
     approvalHandler,
+    // A run that only plans refuses every request itself: nothing the user answered to keep.
+    ...(options.planOnly === true ? { approvalStore: new MemoryApprovalStore() } : {}),
     runner: extra.runner ?? new NodeCommandRunner(),
     fetch: extra.fetch ?? ((input, init) => globalThis.fetch(input, init)),
     clock,

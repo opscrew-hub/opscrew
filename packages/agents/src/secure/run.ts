@@ -16,7 +16,7 @@ import {
   toPosixRelative,
   writeFileAtomic,
 } from "@opscrew/core";
-import { edgeProxy, IMAGES, TOOLS } from "@opscrew/iac-templates";
+import { edgeProxy, hasPreviewGate, IMAGES, TOOLS } from "@opscrew/iac-templates";
 import {
   APP_SERVER,
   type DeployPlan,
@@ -552,7 +552,8 @@ async function secure(deps: PhaseDeps, options: RunSecureOptions): Promise<Secur
   }
   // Previews on another environment's server: that server's checks are its environment's.
   const sharedHost = plan.environment?.previews?.server?.environment;
-  if (sharedHost !== undefined) {
+  // A gate on its Swarm is the previews' own, whoever they share the Swarm with.
+  if (sharedHost !== undefined && !hasPreviewGate(plan)) {
     throw new OpsCrewError(
       "PHASE_PRECONDITION",
       `The previews of ${paths.environment} run on ${sharedHost}'s server, whose hardening \`opscrew secure\` checks for ${sharedHost}. Nothing was changed.`,

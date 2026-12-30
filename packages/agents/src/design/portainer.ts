@@ -1,4 +1,4 @@
-import { OpsCrewError } from "@opscrew/core";
+import { OpsCrewError, plural } from "@opscrew/core";
 import { snapshotParts } from "@opscrew/iac-templates";
 import {
   type DeployPlan,
@@ -63,10 +63,24 @@ export function portainerNotes(plan: DeployPlan): string {
 
 /**
  * Said of an app on a Docker Swarm in Portainer instead of {@link portainerBackupsNote}: where its
- * data stays, and that OpsCrew's snapshots don't run there (the Swarm stack refuses them).
+ * data stays, and that OpsCrew copies only databases and caches there, on a schedule.
  */
 export const PORTAINER_SWARM_NOTE =
-  "On a Docker Swarm, each service that keeps data runs once, on the node OpsCrew first deploys it to, and stays there; OpsCrew takes no snapshots there, so back the app's data and the Portainer host up yourself.";
+  "On a Docker Swarm, each service that keeps data runs once, on the node OpsCrew first deploys it to, and stays there; OpsCrew's snapshots there copy databases and caches, on a schedule only (`opscrew snapshot schedule on`), and none of the app's folders: back those and the Portainer host up yourself.";
+
+/** What design says about the app's data in the user's Portainer. */
+export function portainerDataNote(
+  choice: Pick<PortainerDesignChoice, "swarm">,
+  components: Components,
+  previewCap?: number,
+): string {
+  if (previewCap !== undefined) {
+    return "Each preview has databases of its own, removed with it, and nothing of them is backed up.";
+  }
+  return choice.swarm === true
+    ? PORTAINER_SWARM_NOTE
+    : portainerBackupsNote(componentsKeepData(components));
+}
 
 /** Why a Portainer option has no price. */
 export const PORTAINER_PRICE_NOTE = "No server price: you already run this Portainer.";
@@ -174,9 +188,15 @@ export interface PortainerOptionInput {
   choice: PortainerDesignChoice;
   /** Designed components (including edits carried from a previous plan such as `extensions`). */
   components?: ReturnType<typeof designComponents>["components"];
+  /** The previews' cap, for a preview environment: they run through OpsCrew's preview gate. */
+  previewCap?: number;
   /** When the option was made (the cost's `asOf`). */
   now: Date;
 }
+
+/** Whose Swarm previews run on and how GitHub asks for them, as a sentence. */
+export const PORTAINER_PREVIEWS_NOTE =
+  "GitHub asks a small preview gate on your Swarm for each preview, with a token that works only there; the gate has full access to that Swarm's Docker, so OpsCrew sets it up only where no production environment runs, and asks you first.";
 
 /**
  * The single design option in the user's existing Portainer: the app (and the Postgres or Redis
@@ -189,24 +209,26 @@ export function buildPortainerOption(input: PortainerOptionInput): DesignOption 
   const components = input.components ?? designComponents({ facts, requirements }).components;
   const sizing = sizeFor(facts, requirements, components);
   requirePostgisArch(sizing.services, choice.arch, "your Portainer host");
-  const backups =
-    choice.swarm === true
-      ? PORTAINER_SWARM_NOTE
-      : portainerBackupsNote(componentsKeepData(components));
+  const backups = portainerDataNote(choice, components, input.previewCap);
   const cost = noServerCost(
     "Your Portainer (you already run it)",
     requirements.budgetMonthly.currency,
     input.now.toISOString(),
   );
+  const { previewCap } = input;
   const summary = [
-    `Your existing Portainer, running ${containersText(sizing)} as a ${choice.swarm === true ? "Docker Swarm" : "Docker Compose"} stack in the environment you picked (${choice.arch}).`,
+    previewCap === undefined
+      ? `Your existing Portainer, running ${containersText(sizing)} as a ${choice.swarm === true ? "Docker Swarm" : "Docker Compose"} stack in the environment you picked (${choice.arch}).`
+      : `Your existing Portainer, running up to ${plural(previewCap, "preview")} at once on its Docker Swarm (${choice.arch}), each with ${containersText(sizing)} of its own.`,
     webText(choice.web),
     PORTAINER_PRICE_NOTE,
     PORTAINER_HOST_NOTE,
     backups,
   ].join(" ");
 
-  const tradeoffs: string[] = [redeployText(choice.redeploy)];
+  const tradeoffs: string[] = [
+    previewCap === undefined ? redeployText(choice.redeploy) : PORTAINER_PREVIEWS_NOTE,
+  ];
   if (choice.web.mode === "proxy") {
     tradeoffs.push(
       "OpsCrew does not manage the certificate or the route on your reverse proxy: you point your domain at the port yourself.",
@@ -227,7 +249,7 @@ export function buildPortainerOption(input: PortainerOptionInput): DesignOption 
   tradeoffs.push(
     "OpsCrew does not check the host's memory or disk: make sure it has room for the app next to your other stacks.",
   );
-  // On a Swarm, PORTAINER_SWARM_NOTE says where the data stays and that no snapshot is taken.
+  // On a Swarm, PORTAINER_SWARM_NOTE says where the data stays and what no snapshot copies.
   if (serviceOf(sizing, "postgres") && choice.swarm !== true) {
     tradeoffs.push(
       "Postgres runs in the app's stack with a named volume on the same host, so its data is only as safe as that host: keep the snapshots' encrypted copy off it.",

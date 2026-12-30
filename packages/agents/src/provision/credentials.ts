@@ -10,9 +10,12 @@ import type { CredentialRequirement, VpsProviderId } from "@opscrew/contracts";
 import { OpsCrewError } from "@opscrew/core";
 import {
   addressUpdaterName,
+  hasPreviewGate,
+  kubernetesCloudflare,
   managesPortainerRecords,
   portainerHostname,
   portainerWebhookHostname,
+  previewGateHostname,
   tunnelMode,
   usesTunnel,
 } from "@opscrew/iac-templates";
@@ -20,6 +23,7 @@ import {
   cloudflareAccessAdminPortsOf,
   type DeployPlan,
   hasPublicAdminPorts,
+  isKubernetesTarget,
   publicAdminPortsOf,
   snapshotOffsiteOf,
 } from "@opscrew/plan-schema";
@@ -315,13 +319,14 @@ export function cloudflareTokenMissing(
 /**
  * What the Cloudflare root of the user's Portainer holds: the app's tunnel (web mode `tunnel`)
  * and the tunnel and Access in front of Portainer's webhook (redeploy mode `cloudflare`), each
- * only with a domain on Cloudflare. `undefined` for any other target. Without either, a Portainer
+ * only with a domain on Cloudflare (a preview environment's is `previews.domain`, which the tunnel
+ * serves with the preview gate's address). `undefined` for any other target. Without either, a Portainer
  * plan has no Cloudflare resources: OpsCrew creates no DNS record for web modes `proxy` and
  * `caddy` (the user does). `originTls`: the stack's Caddy serves the domain behind Cloudflare's
  * proxy (web mode `caddy`), so the app's origin TLS is set up at Cloudflare.
  */
 export function portainerCloudflare(
-  plan: Pick<DeployPlan, "target" | "dns"> & Partial<Pick<DeployPlan, "security">>,
+  plan: Pick<DeployPlan, "target" | "dns"> & Partial<Pick<DeployPlan, "security" | "environment">>,
 ):
   | {
       appTunnel: boolean;
@@ -333,7 +338,9 @@ export function portainerCloudflare(
   | undefined {
   const { target, dns } = plan;
   if (target.provider !== "portainer") return undefined;
-  const cloudflare = dns.provider === "cloudflare" && dns.domain !== undefined;
+  const cloudflare =
+    dns.provider === "cloudflare" &&
+    (dns.domain !== undefined || plan.environment?.previews !== undefined);
   return {
     appTunnel: cloudflare && target.web.mode === "tunnel",
     webhook: cloudflare && target.redeploy === "cloudflare",
@@ -379,7 +386,7 @@ async function zoneAccount(
  * (`portainer-<app>.<zone>`) in redeploy mode `cloudflare`.
  *
  * A preview environment (`environment.previews`, its zone and no domain) checks its wildcard
- * `*.<zone>` in its preview zone.
+ * `*.<zone>` in its preview zone, and in the user's Portainer the preview gate's own name there.
  *
  * With `accountId` the zone is looked up in that account only (a move's other account, through
  * its client in `services.cloudflare`). A zone Cloudflare shows as moved to another account stops
@@ -412,8 +419,11 @@ export async function setupCloudflare(
     return undefined;
   }
   /** A Cloudflare Tunnel is part of the plan, so the token needs the tunnel permissions. */
+  const cluster = isKubernetesTarget(plan.target);
   const tunnels =
-    usesTunnel(plan) || (portainer !== undefined && (portainer.appTunnel || portainer.webhook));
+    usesTunnel(plan) ||
+    kubernetesCloudflare(plan) === "tunnel" ||
+    (portainer !== undefined && (portainer.appTunnel || portainer.webhook));
   const appAccess =
     plan.security.cloudflareAccess !== undefined || cloudflareAccessAdminPortsOf(plan).length > 0;
   const connector = cloudflareConnector(deps);
@@ -446,7 +456,7 @@ export async function setupCloudflare(
     }
     const appHosts =
       previews !== undefined
-        ? [`*.${domain}`]
+        ? [`*.${domain}`, ...(hasPreviewGate(plan) ? [previewGateHostname(plan)] : [])]
         : plan.dns.domain === undefined
           ? []
           : plan.dns.www
@@ -462,8 +472,8 @@ export async function setupCloudflare(
               ? [portainerWebhookHostname({ ...plan, dns: { ...plan.dns, zone: zone.name } })]
               : []),
           ].filter((host): host is string => host !== undefined);
-    // The user's Portainer has no server whose records OpsCrew could have made.
-    const servers = portainer === undefined ? await knownServers(deps, plan) : [];
+    // The user's Portainer or cluster has no server whose records OpsCrew could have made.
+    const servers = portainer === undefined && !cluster ? await knownServers(deps, plan) : [];
     // The address updater's own records at the domain: at home, and while the server leaves home
     // (`own.home` still recorded), where the plan names no updater yet the server's still keeps
     // them until the switch removes it and then its records.
@@ -490,9 +500,11 @@ export async function setupCloudflare(
           [
             `Cloudflare already has DNS records for ${hosts.join(" and ")} that OpsCrew did not create:`,
             ...lines,
-            portainer === undefined
-              ? "Adding the app's records next to them would fail after the server is created, or split visitors between the old host and the new one. Nothing was created."
-              : "The Cloudflare Tunnel's records there would fail next to them, or split visitors between the old host and the new one. Nothing was created.",
+            cluster
+              ? "Adding the app's records next to them would fail, or split visitors between the old host and your cluster. Nothing was changed."
+              : portainer === undefined
+                ? "Adding the app's records next to them would fail after the server is created, or split visitors between the old host and the new one. Nothing was created."
+                : "The Cloudflare Tunnel's records there would fail next to them, or split visitors between the old host and the new one. Nothing was created.",
           ].join("\n"),
         ),
         {
@@ -525,8 +537,9 @@ export async function setupCloudflare(
         : {}),
     };
     // Cloudflare's ranges fill a server's web filter and the edge's real-IP settings, which every
-    // app on the server shares, so each app on a server reads them; a Portainer stack has neither.
-    if (portainer === undefined) setup.ipRanges = await api.getIpRanges();
+    // app on the server shares, so each app on a server reads them; a Portainer stack and a cluster
+    // have neither.
+    if (portainer === undefined && !cluster) setup.ipRanges = await api.getIpRanges();
     return setup;
   } catch (error) {
     if (error instanceof OpsCrewError && error.code === "CREDENTIALS_INVALID") {

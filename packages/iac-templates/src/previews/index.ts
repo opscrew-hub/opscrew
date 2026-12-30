@@ -79,6 +79,11 @@ export interface PreviewEnvTemplates {
   workers?: string;
   /** Each service's env file, `<service>.env`, by the service's name: one per enabled service. */
   services: Readonly<Record<string, string>>;
+  /**
+   * For a preview on a Docker Swarm, whose stack has no env files: OpsCrew's own variables of the
+   * stack (`OPSCREW_DB_PASSWORD` and each service's secrets), `stack.env`.
+   */
+  stack?: string;
 }
 
 /** What a preview recipe needs besides the preview environment's plan. */

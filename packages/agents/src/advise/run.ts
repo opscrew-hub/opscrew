@@ -4,6 +4,7 @@
  */
 
 import { OpsCrewError } from "@opscrew/core";
+import { hasPreviewGate } from "@opscrew/iac-templates";
 import {
   type DeployPlan,
   isCloudProvider,
@@ -216,6 +217,15 @@ export async function adviseWithFlags(
     "Use `opscrew status` for the containers' health and `opscrew verify` for the mail checks.",
   );
   refuseOnOwnSwarm(plan, "read the figures its advice needs", SWARM_SHOWS);
+  if (plan.target.provider === "kubernetes") {
+    throw new OpsCrewError(
+      "PHASE_PRECONDITION",
+      `${plan.app.name} runs in your Kubernetes cluster, where OpsCrew can't read the figures its advice needs yet. Nothing was changed.`,
+      {
+        hint: "`opscrew status` shows its Deployments, Pods and warnings, and `opscrew drift` what differs from the plan.",
+      },
+    );
+  }
   const flags = await commandFlags(deps.paths.root, deps.paths.environment, deps.paths.app);
   // A cloud's deployment is in its engine's state; the plan records no apply of it.
   const atCloud = isManagedCloudTarget(plan.target);
@@ -227,6 +237,16 @@ export async function adviseWithFlags(
       "PHASE_PRECONDITION",
       `The ${deps.paths.environment} environment is not provisioned, so advise has nothing to read. Nothing was changed.`,
       { hint: `Run \`opscrew provision${flags}\` first, then \`opscrew advise${flags}\` again.` },
+    );
+  }
+  // The figures and rules read a server's or a stack's app, and a preview gate's Swarm has neither.
+  if (hasPreviewGate(plan)) {
+    throw new OpsCrewError(
+      "PHASE_PRECONDITION",
+      `The ${deps.paths.environment} environment runs pull requests' previews on your Docker Swarm in Portainer, and advise looks at an app's own servers and stacks. Nothing was changed.`,
+      {
+        hint: `\`opscrew status${flags}\` shows the preview gate and its previews, \`opscrew secure${flags}\` checks them, and each preview's memory and lifetime are in environment.previews of its plan.`,
+      },
     );
   }
   // Previews on another environment's server: that environment's advice reads the server, the

@@ -391,6 +391,9 @@ export function healthPath(plan: DeployPlan, what = "the health route"): string 
   return path.startsWith("/") ? path : `/${path}`;
 }
 
+/** The GitHub secret that holds the preview gate's token, before the environment's prefix. */
+export const PREVIEW_GATE_SECRET = "OPSCREW_PREVIEW_GATE_TOKEN";
+
 /**
  * The name of the GitHub Actions secret that holds `name` (one of {@link DEPLOY_SECRETS}' names,
  * {@link serviceEnvSecret}'s, or the tunnel's and Portainer's, each `OPSCREW_…`) for the plan's app
@@ -988,6 +991,8 @@ export interface Job {
    */
   environment?: string | { name: string; url?: string; deployment?: false };
   runsOn?: string;
+  /** Ends the job after so many minutes; GitHub's own limit (6 hours) when absent. */
+  timeoutMinutes?: number;
   /** The shell of every `run:` step (`defaults.run.shell`); GitHub's default when absent. */
   shell?: string;
   steps: readonly string[];
@@ -1019,6 +1024,7 @@ export function job(j: Job): string[] {
     ...(needs === undefined ? [] : [`    needs: ${needs}`]),
     ...(j.if === undefined ? [] : [`    if: ${j.if}`]),
     `    runs-on: ${j.runsOn ?? "ubuntu-latest"}`,
+    ...(j.timeoutMinutes === undefined ? [] : [`    timeout-minutes: ${j.timeoutMinutes}`]),
     ...environmentLines(j.environment),
     ...(j.shell === undefined ? [] : ["    defaults:", "      run:", `        shell: ${j.shell}`]),
     ...(j.permissions.length === 0

@@ -1420,8 +1420,13 @@ export function designComponents(input: {
     if (storage.warning !== undefined) warnings.push(storage.warning);
     if (bucketLine !== undefined) lines.push(bucketLine);
     else if (requirements.keepExternalServices.s3 !== false) {
+      // OpsCrew creates no bucket for an app in the user's cluster, so none is offered.
+      const other =
+        requirements.provider === "kubernetes"
+          ? ""
+          : " To let OpsCrew create one, answer keepExternalServices.s3: false in `opscrew interview`, which lists the options and their prices.";
       lines.push(
-        `The app keeps its files where it stores them now (S3 through ${client}), so OpsCrew plans no bucket. To let OpsCrew create one, answer keepExternalServices.s3: false in \`opscrew interview\`, which lists the options and their prices.`,
+        `The app keeps its files where it stores them now (S3 through ${client}), so OpsCrew plans no bucket.${other}`,
       );
     } else {
       warnings.push(
@@ -1502,8 +1507,9 @@ function componentLines(components: Components, facts: ProjectFacts): string[] {
   const files = components.storage?.files;
   if (files !== undefined) {
     const dirLabel = files.dir.startsWith("/") ? files.dir : `${files.dir}/`;
+    // What a snapshot copies depends on the plan and on where the app runs: design's snapshot lines say it.
     lines.push(
-      `The app keeps the files it writes in ${dirLabel} on a persistent volume: every deploy keeps them, and \`opscrew snapshot\` copies them.`,
+      `The app keeps the files it writes in ${dirLabel} on a persistent volume: every deploy keeps them.`,
     );
     if (facts.files?.extraDirs !== undefined && facts.files.extraDirs.length > 0) {
       lines.push(
@@ -1520,7 +1526,7 @@ function componentLines(components: Components, facts: ProjectFacts): string[] {
         : `${volume.name} (${dirLabel} — ${volume.purpose})`;
     });
     lines.push(
-      `The app keeps ${volumes.length === 1 ? "the persistent volume" : "persistent volumes"} ${listText(list)}: every deploy keeps them, and \`opscrew snapshot\` copies them.`,
+      `The app keeps ${volumes.length === 1 ? "the persistent volume" : "persistent volumes"} ${listText(list)}: every deploy keeps them.`,
     );
   }
   // With two SQL databases, the one whose settings an app reading DB_HOST gets, and why.

@@ -119,6 +119,7 @@ describe("runDesign with opscrew/declared.yaml (066 T6604)", () => {
         "storage:",
         "  files:",
         "    dir: uploads",
+        "    snapshot: stopped",
         "",
       ].join("\n"),
     );
@@ -167,7 +168,7 @@ describe("runDesign with opscrew/declared.yaml (066 T6604)", () => {
       memoryMb: 512,
     });
     expect(first.plan.services.find((s) => s.name === "cache")?.kind).toBe("valkey");
-    expect(first.plan.storage?.files).toEqual({ dir: "uploads" });
+    expect(first.plan.storage?.files).toEqual({ dir: "uploads", snapshot: "stopped" });
 
     // Declared healthPath and port suppress health-endpoint and port-config code changes.
     expect(first.plan.codeChanges.some((c) => c.kind === "health-endpoint")).toBe(false);

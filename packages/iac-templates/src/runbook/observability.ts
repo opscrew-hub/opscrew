@@ -177,7 +177,7 @@ function monitoringSection(
     "the app's log lines, masked on the server before they leave it. None of it is reachable from the internet.",
     "",
     `- **Open Grafana** with ${command("addon open monitoring")}: it gives Grafana's private address when this computer is a device`,
-    `  on the private network, or else keeps an SSH tunnel open to http://localhost:${MONITORING_GRAFANA_PORT}. Log in as \`admin\` with`,
+    `  that reaches Grafana, or else keeps an SSH tunnel open to http://localhost:${MONITORING_GRAFANA_PORT}. Log in as \`admin\` with`,
     `  \`monitoring.grafanaAdminPassword\` ${password} (never in this repository), or in its recovery copy.`,
     "- **The dashboards** are in Grafana's folder OpsCrew: servers, containers, HTTP traffic, Caddy, Postgres and logs, each with",
     "  the app, the environment and the server to choose. They are read-only: save a changed one as a copy.",

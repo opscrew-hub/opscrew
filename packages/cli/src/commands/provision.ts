@@ -30,6 +30,7 @@ import {
   runProvision,
   type SavedPlanKind,
   stackFollowsReason,
+  stackPlanName,
   stringOutput,
   UPDATE_NODE,
 } from "@opscrew/agents";
@@ -72,6 +73,7 @@ import {
   assumeYesHint,
   collect,
   keepMorePlans,
+  PLAN_ONLY_FILES_NOTE,
   type PlannedHash,
   printMorePlans,
   printPlanHashes,
@@ -105,7 +107,7 @@ export interface InfraFlags {
    * `--finish-move`, the moved service's name.
    */
   confirm?: string[];
-  /** `--public-image` (`provision` only): the user's Portainer pulls a public image, no registry entry. */
+  /** `--public-image` (`provision` only): the user's Portainer or cluster pulls a public image, with no credential. */
   publicImage?: boolean;
   /** `--private-image` (`provision` only): switch a remembered public image back to private. */
   privateImage?: boolean;
@@ -187,7 +189,7 @@ function collectToken(value: string, previous: ReplaceableToken[] | undefined): 
 function imageChoice(flags: Pick<InfraFlags, "publicImage" | "privateImage">): boolean | undefined {
   if (flags.publicImage === true && flags.privateImage === true) {
     throw new OpsCrewError("INVALID_INPUT", "Use either --public-image or --private-image.", {
-      hint: "--public-image says the app's image on GitHub Container Registry is public (Portainer pulls it without a registry entry); --private-image switches back to a registry entry with a read-only token.",
+      hint: "--public-image says the app's image on GitHub Container Registry is public (your Portainer or cluster pulls it without a credential); --private-image switches back to one that can only read it.",
     });
   }
   if (flags.publicImage === true) return true;
@@ -276,7 +278,10 @@ export const APPROVE_DESCRIPTION =
 /** Adds `--plan-only` and the repeatable `--approve <hash>` to `command`. */
 export function addPlanApproveOptions(command: Command): Command {
   return command
-    .option("--plan-only", "Plan, run the policy checks and print the plan hash; change nothing")
+    .option(
+      "--plan-only",
+      "Plan, run the policy checks and print the plan hash; writes the generated files to this checkout and changes nothing else",
+    )
     .option("--approve <hash>", APPROVE_DESCRIPTION, collect);
 }
 
@@ -371,7 +376,7 @@ export function checkApproveFlags(
 }
 
 /** What to do about a damaged saved host or stack plan in the terminal. */
-const DAMAGED_PLAN_HINT: Record<SavedPlanKind, string> = {
+export const DAMAGED_PLAN_HINT: Record<SavedPlanKind, string> = {
   host: "Run the command with --plan-only again to save a new host plan, then approve its hash.",
   stack:
     "Run `opscrew provision --plan-only` again to save a new stack plan, then approve its hash.",
@@ -713,6 +718,7 @@ export async function runInfraCommand(
     return;
   }
   if (planOnly) {
+    if (flags.planOnly === true) ctx.stdout(`\n${PLAN_ONLY_FILES_NOTE}\n`);
     if (result.planned.length > 0) {
       if (result.dnsDeletes !== undefined) {
         // `opscrew dns` has no --confirm, so no command of it applies this plan in a script.
@@ -766,8 +772,9 @@ export async function runInfraCommand(
           );
         }
         if (result.stackFollows !== undefined) {
+          const name = stackPlanName(result.plan);
           ctx.stdout(
-            `The stack plan for your Portainer follows once ${result.stackFollows}. In a script that takes three runs: this one, the command above (it applies these plans and stops at the stack plan, printing its hash), then \`opscrew ${command}${flag} --approve <stack plan hash>\`.\n`,
+            `The stack plan for your Portainer follows once ${result.stackFollows}. In a script that takes three runs: this one, the command above (it applies these plans and stops at the stack plan, printing its hash), then \`opscrew ${command}${flag} --approve <stack plan hash>${name === undefined ? "" : ` --confirm ${name}`}\`.\n`,
           );
         }
       }
@@ -879,8 +886,8 @@ export async function runInfraCommand(
     }
     printNextSteps(ctx, [
       ...push,
-      `run \`opscrew status${flag}\` to inspect Deployments, Pods, HPA, CronJobs and events.`,
-      `run \`opscrew drift${flag}\` to verify cluster state with Server-Side Apply dry-run.`,
+      `run \`opscrew status${flag}\` to see whether the pods are ready and what the cluster says of them.`,
+      `run \`opscrew drift${flag}\` to compare the cluster with the manifests in opscrew/; it changes nothing.`,
     ]);
     return;
   }
@@ -1159,11 +1166,11 @@ export function register(program: Command, ctx: CliContext): void {
     )
     .option(
       "--public-image",
-      "Your existing Portainer: the app's image on GitHub Container Registry is public, so Portainer pulls it without a registry entry (remembered)",
+      "Your existing Portainer or Kubernetes cluster: the app's image on GitHub Container Registry is public, so it is pulled without a credential (remembered)",
     )
     .option(
       "--private-image",
-      "Your existing Portainer: switch a remembered public image back to private (a registry entry with a read-only token)",
+      "Your existing Portainer or Kubernetes cluster: switch a remembered public image back to private (pulled with a read-only token)",
     )
     .option(
       "--replace-token <which>",

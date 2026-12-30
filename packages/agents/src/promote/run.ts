@@ -16,10 +16,12 @@ import {
   resolveEnvironmentPaths,
   targetArch,
 } from "@opscrew/plan-schema";
+import { appFlag } from "../apps/choice";
 import type { PhaseDeps } from "../context";
 import { environmentPaths, sharedPartsDiffer } from "../environments";
 import { builderBranch, followsBranch } from "../environments/branches";
 import { commandFlags } from "../environments/choice";
+import { requireNoClusterSource } from "../environments/cluster-promotion";
 import { requireNoUnmigratedRuntimeSwitch } from "../game-migrate/guard";
 import { isOwnSwarmPlan, requireOwnSwarmDeploys } from "../own/swarm";
 import { hasDeployment, PlanRefusedError } from "../shared";
@@ -339,6 +341,21 @@ export async function promote(deps: PhaseDeps, options: PromoteOptions): Promise
     "promote a release to an environment",
     `Merge or push to ${plan.cicd.branch}: the deploy workflow builds that commit and deploys it to ${target}.`,
   );
+  if (plan.target.provider === "kubernetes") {
+    const image = "<repository>@sha256:<digest>";
+    // Set to be promoted, it follows no branch, and provision refuses it until it does.
+    const promoted = plan.environment?.deploySource.from === "promote";
+    const app = await appFlag(targetPaths.root, targetPaths.app);
+    throw new OpsCrewError(
+      "PHASE_PRECONDITION",
+      `${target} runs in your Kubernetes cluster, whose deploy workflow doesn't promote another environment's image yet. ${NOTHING_CHANGED}`,
+      {
+        hint: promoted
+          ? `Give ${target} a branch of its own first: \`opscrew env set ${target}${app} --from main --branch <branch>\`. Then run \`opscrew provision${targetFlags}\`, with \`--image ${image}\` for a version that is already built.`
+          : `Merge or push to ${plan.cicd.branch}: the deploy workflow builds that commit and deploys it. To run an image that is already built, such as another environment's, use \`opscrew provision${targetFlags} --image ${image}\` before the workflow's first deploy to ${target}, and \`opscrew rollback${targetFlags} --to ${image}\` after it.`,
+      },
+    );
+  }
   if (plan.environment?.previews !== undefined) {
     throw new OpsCrewError(
       "PHASE_PRECONDITION",
@@ -413,6 +430,7 @@ export async function promote(deps: PhaseDeps, options: PromoteOptions): Promise
     `promote ${source}'s releases: ${source} runs`,
     `Deploy ${target} from its branch: \`opscrew env set ${target} --from main\`, then \`opscrew provision --env ${target}\`.`,
   );
+  requireNoClusterSource(sourcePlan, target, source);
   requireOwnSwarmDeploys(plan);
   if (isOwnSwarmPlan(sourcePlan)) {
     throw new OpsCrewError(
