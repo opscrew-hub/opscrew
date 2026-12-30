@@ -8,8 +8,11 @@ import {
   applyPreviewGate,
   inspectPreviewGate,
   type PortainerClient,
+  type PortainerFacts,
   type PreviewGateFacts,
   planPreviewGate,
+  removePreviewGate,
+  type StackPlan,
   stackPlanHash,
   valueFingerprints,
 } from "@opscrew/connector-portainer";
@@ -17,6 +20,8 @@ import type { ApprovalRecord, PhaseName } from "@opscrew/contracts";
 import { errorText, listText, OpsCrewError, writeFileAtomic } from "@opscrew/core";
 import {
   hasPreviewGate,
+  PREVIEW_GATE_CLOSE,
+  PREVIEW_GATE_RUNNER_PATH,
   PREVIEW_GATE_VARIABLES,
   type PreviewGatePlan,
   previewGateDisclosure,
@@ -36,7 +41,7 @@ import { planFile } from "../runners/words";
 import type { PortainerConnection } from "../shared";
 import { requestApproval } from "../shared/approvals";
 import { type GateNeighbours, requirePreviewSwarm } from "./gate-neighbours";
-import { sharedServerWarning } from "./host";
+import { refusedBeforeChange, sharedServerWarning } from "./host";
 import {
   type PreviewEnvironment,
   type PreviewsHostInput,
@@ -51,6 +56,20 @@ export function requireGatePlan(plan: DeployPlan): PreviewGatePlan {
   throw new OpsCrewError(
     "INVALID_INPUT",
     `${planFile(plan)} has no previews on a Docker Swarm in Portainer. Nothing was changed.`,
+  );
+}
+
+/**
+ * Refuses the token of a Portainer user who isn't an administrator: Portainer shows such a user
+ * only some stacks, and the gate has full access to all of them.
+ * @throws OpsCrewError `PHASE_PRECONDITION`, before any change.
+ */
+export function requireAdminToken(facts: Pick<PortainerFacts, "user">, again: string): void {
+  if (facts.user?.role === "admin") return;
+  throw refusedBeforeChange(
+    "PHASE_PRECONDITION",
+    "Your Portainer token belongs to a user who doesn't see every stack, so OpsCrew can't tell what runs beside the preview gate.",
+    `Make the token as an administrator of Portainer, then run \`${again}\` again.`,
   );
 }
 
@@ -164,6 +183,37 @@ function gateApprovalLines(
   ];
 }
 
+/**
+ * Runs `work` on the gate's stack under the approval the caller holds, audited by the plan's hash
+ * only: its start, then `done`, or that it failed.
+ */
+async function audited<T>(
+  deps: Pick<PhaseDeps, "audit" | "redactor">,
+  input: { what: "stack apply" | "stack teardown"; hash: string; phase: PhaseName; done: string },
+  work: () => Promise<T>,
+): Promise<T> {
+  const { what, hash, phase } = input;
+  const audit = (action: string, decision: "approved" | "refused", detail?: string) =>
+    deps.audit.append({
+      kind: "provider-call",
+      actor: "opscrew",
+      action,
+      phase,
+      target: hash,
+      decision,
+      ...(detail === undefined ? {} : { detail }),
+    });
+  await audit(`${what} started`, "approved", "changes: preview-gate-stack");
+  try {
+    const result = await work();
+    await audit(input.done, "approved");
+    return result;
+  } catch (error) {
+    await audit(`${what} failed`, "refused", deps.redactor.redact(errorText(error)));
+    throw error;
+  }
+}
+
 /** What {@link previewGateStep} did. */
 export interface PreviewGateResult {
   /** The stack plan's hash. */
@@ -244,36 +294,59 @@ export async function previewGateStep(
   });
   await deps.approvals.assertApprovedStackPlan(hash, { allowDestroy: true });
   deps.reporter.step("Setting up the preview gate in your Portainer (this can take a few minutes)");
-  const audit = (action: string, decision: "approved" | "refused", detail?: string) =>
-    deps.audit.append({
-      kind: "provider-call",
-      actor: "opscrew",
-      action,
-      phase,
-      target: hash,
-      decision,
-      ...(detail === undefined ? {} : { detail }),
-    });
-  await audit("stack apply started", "approved", "changes: preview-gate-stack");
-  let applied: boolean;
-  try {
-    ({ applied } = await applyPreviewGate(client, stackPlan, {
-      approvedHash: hash,
-      confirmPhrase: app,
-      allowDestroy: true,
-      compose: rendered.stackYaml,
-      configs: Object.fromEntries(rendered.configs.map(({ name, content }) => [name, content])),
-      env: values,
-      valueKey,
-      again,
-      ...(input.services.wait === undefined ? {} : { wait: input.services.wait }),
-    }));
-  } catch (error) {
-    await audit("stack apply failed", "refused", deps.redactor.redact(errorText(error)));
-    throw error;
-  }
+  const { applied } = await audited(
+    deps,
+    { what: "stack apply", hash, phase, done: "stack change preview-gate-stack" },
+    () =>
+      applyPreviewGate(client, stackPlan, {
+        approvedHash: hash,
+        confirmPhrase: app,
+        allowDestroy: true,
+        compose: rendered.stackYaml,
+        configs: Object.fromEntries(rendered.configs.map(({ name, content }) => [name, content])),
+        env: values,
+        valueKey,
+        again,
+        ...(input.services.wait === undefined ? {} : { wait: input.services.wait }),
+      }),
+  );
   await recordSwarmDataNode(deps.paths, gate.dataNodeId);
-  await audit("stack change preview-gate-stack", "approved", stackPlan.changes[0]?.title);
   deps.reporter.success("The preview gate runs in your Portainer.");
   return { hash, changes: true, applied, approval };
+}
+
+/**
+ * Removes the gate of an approved removal plan (`planPreviewGateRemoval`): the gate takes no more
+ * requests and removes every preview with its data, then its stack, volumes and configs go. Returns
+ * the names of stacks that only look like a preview, which stay.
+ */
+export async function removeGate(
+  deps: PhaseDeps,
+  input: {
+    client: PortainerClient;
+    /** The plan the user approved, by its hash, with the typed `<app>-<env>`. */
+    approved: { plan: StackPlan; hash: string };
+    phase: PhaseName;
+    services: Pick<PortainerServices, "wait">;
+    again: string;
+  },
+): Promise<string[]> {
+  const { client, approved, phase, services, again } = input;
+  const { plan, hash } = approved;
+  await deps.approvals.assertApprovedStackPlan(hash, { allowDestroy: true });
+  deps.reporter.step("Removing the previews and their gate (this can take a few minutes)");
+  const { kept } = await audited(
+    deps,
+    { what: "stack teardown", hash, phase, done: "stack teardown preview-gate-stack" },
+    () =>
+      removePreviewGate(client, plan, {
+        approvedHash: hash,
+        confirmPhrase: plan.app,
+        allowDestroy: true,
+        close: [PREVIEW_GATE_RUNNER_PATH, PREVIEW_GATE_CLOSE],
+        again,
+        ...(services.wait === undefined ? {} : { wait: services.wait }),
+      }),
+  );
+  return kept;
 }

@@ -13,6 +13,7 @@ import {
   type PreviewServices,
   previewCommandFailed,
   previewNumber,
+  previewPlace,
   previewServerTarget,
   previewShell,
   requirePreviews,
@@ -55,7 +56,7 @@ export async function previewLogs(
     const flag = await commandFlags(deps.paths.root, deps.paths.environment, deps.paths.app);
     throw new OpsCrewError(
       "PHASE_PRECONDITION",
-      `There is no preview pr-${n} on the preview server, so it has no lines.`,
+      `There is no preview pr-${n} on the ${previewPlace(plan)}, so it has no lines.`,
       { hint: `\`opscrew preview list${flag}\` shows the previews there.` },
     );
   }

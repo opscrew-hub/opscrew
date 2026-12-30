@@ -2,16 +2,16 @@
  * `opscrew preview destroy <n>` (FR-2219, spec.md US6): removes one preview as if its pull
  * request closed, through the preview command's `down <n>`, after the typed `pr-<n>`.
  */
-import { previewCommand, swarmPreviewCommand } from "@opscrew/connector-ssh-host";
 import { OpsCrewError } from "@opscrew/core";
+import { hasPreviewGate } from "@opscrew/iac-templates";
 import type { DeployPlan } from "@opscrew/plan-schema";
 import type { PhaseDeps } from "../context";
 import { commandFlags } from "../environments/choice";
-import { isOwnSwarmPlan } from "../own/swarm";
 import { refusalReason } from "../shared";
 import {
   type PreviewServices,
   previewCommandFailed,
+  previewCommandOf,
   previewNumber,
   previewServerTarget,
   previewShell,
@@ -43,8 +43,10 @@ export async function destroyPreview(
     details: [
       `Preview pr-${n} is removed as if its pull request closed: its containers, its databases and files, its site and its route. This cannot be undone.`,
       "A new push to the pull request creates it again, empty (seeded when the recipe has a seed).",
-      "On the preview server, as deploy:",
-      `  ${isOwnSwarmPlan(plan) ? swarmPreviewCommand(plan.app.name) : previewCommand(plan.app.name)} down ${n}`,
+      hasPreviewGate(plan)
+        ? "In the preview gate on your Docker Swarm, through your Portainer:"
+        : "On the preview server, as deploy:",
+      `  ${previewCommandOf(plan)} down ${n}`,
     ].join("\n"),
     allowDestroy: true,
     confirmPhrase: `pr-${n}`,

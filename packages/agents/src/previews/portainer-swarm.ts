@@ -67,6 +67,7 @@ import {
   type PreviewGate,
   previewGateStep,
   renderGate,
+  requireAdminToken,
   requireGatePlan,
 } from "./gate-stack";
 import { ensurePreviewGateToken, PACKAGE_TOKEN_WARNING, requirePackageToken } from "./gate-tokens";
@@ -127,13 +128,7 @@ export async function provisionPortainerSwarmPreviews(
     command,
   });
   const { client, valueKey, facts } = connected;
-  if (facts.user?.role !== "admin") {
-    throw refusedBeforeChange(
-      "PHASE_PRECONDITION",
-      "Your Portainer token belongs to a user who doesn't see every stack, so OpsCrew can't tell what the preview gate would run beside.",
-      `Make the token as an administrator of Portainer, then run \`${command}\` again.`,
-    );
-  }
+  requireAdminToken(facts, command);
   const dataNodeId = await swarmDataNode(deps.paths, plan, facts, command);
   const { facts: swarm } = await inspectGateSwarm(
     deps,

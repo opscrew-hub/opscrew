@@ -1,0 +1,164 @@
+import { appendFile, readFile, writeFile } from "node:fs/promises";
+import { join } from "node:path";
+import { FakeZone } from "@opscrew/connector-cloudflare/testing";
+import { portainerClient } from "@opscrew/connector-portainer";
+import type { ApprovalRequest, ResourceChange } from "@opscrew/contracts";
+import { OpsCrewError } from "@opscrew/core";
+import { fakeSecret } from "@opscrew/core/testing";
+import { type DeployPlan, writeArtifact } from "@opscrew/plan-schema";
+import { expect } from "vitest";
+import { type SwarmPortainerOptions, swarmPortainer } from "../../portainer/__fixtures__/swarm";
+import { REGISTRY_TOKEN_VAR } from "../../provision/portainer";
+import { runProvision } from "../../provision/run";
+import type { ProvisionOptions, ProvisionServices } from "../../provision/types";
+import { recordPortainerConnection } from "../../shared";
+import {
+  createProject,
+  createTestPhaseDeps,
+  FakeDestroyGitHub,
+  FakeEngine,
+  fakeCertificate,
+  fakeCloudflare,
+  fakeSharedCloudflare,
+  gatePreviewTestPlan,
+  PORTAINER_URL,
+  portainerPlanJson,
+  projectRunner,
+  ScriptedApprovalHandler,
+  testPlan,
+  writeArchitecture,
+} from "../../testing";
+import { previewGateTokenFile } from "../gate-tokens";
+
+export const PORTAINER_TOKEN = fakeSecret("generic-password", "gate portainer token");
+export const TUNNEL_TOKEN = fakeSecret("generic-password", "gate tunnel token");
+export const PACKAGE_TOKEN = fakeSecret("github-pat", "gate package token");
+/** Prod's own value, which must never reach a preview. */
+export const PROD_STRIPE = fakeSecret("stripe-live-key", "gate prod");
+export const STRIPE = fakeSecret("stripe-live-key", "gate preview");
+export const CERT = fakeCertificate();
+export const GATE = "opscrew-shop-preview-preview-gate";
+export const RECIPE = "opscrew/environments/preview/previews";
+export const WORKFLOW = ".github/workflows/opscrew-preview.yml";
+export const AGAIN = "opscrew provision --env preview";
+
+const change = (type: string, name: string): ResourceChange => ({
+  address: `module.tunnel.${type}.${name}`,
+  type,
+  name,
+  provider: "registry.opentofu.org/cloudflare/cloudflare",
+  action: "create",
+});
+const TUNNEL: ResourceChange[] = [
+  change("cloudflare_zero_trust_tunnel_cloudflared", "this"),
+  change("cloudflare_dns_record", "route"),
+];
+
+/** The error `promise` rejects with: OpsCrew's own. */
+export async function failure(promise: Promise<unknown>): Promise<OpsCrewError> {
+  const error = await promise.then(
+    () => undefined,
+    (thrown: unknown) => thrown,
+  );
+  expect(error).toBeInstanceOf(OpsCrewError);
+  return error as OpsCrewError;
+}
+
+export interface GateWorldOptions {
+  plan?: DeployPlan;
+  portainer?: Partial<SwarmPortainerOptions>;
+  answer?: (request: ApprovalRequest) => boolean;
+  env?: Record<string, string | undefined>;
+  /** Whether the user said that the app's image is public (default true). */
+  publicImage?: boolean;
+  /** What GitHub says that a token may do. */
+  scopes?: string;
+}
+
+/**
+ * An app whose prod isn't provisioned, with previews on a Docker Swarm in the user's Portainer:
+ * their plan, `.env.preview`, which git ignores, and the recorded connection.
+ */
+export async function gateWorld(options: GateWorldOptions = {}) {
+  const plan = options.plan ?? gatePreviewTestPlan({ deployed: false });
+  const project = await createProject(testPlan());
+  const { root, git } = project;
+  await writeArchitecture(join(root, "opscrew", "architecture.json"), "shop");
+  await writeFile(join(root, "production.env"), `STRIPE_SECRET_KEY=${PROD_STRIPE}\n`);
+  await appendFile(join(root, ".gitignore"), ".env.*\n");
+  await git(root, "commit", "-q", "-m", "Ignore the environments' values", "--", ".gitignore");
+  await git(root, "push", "-q", "origin", "HEAD:main");
+  await writeFile(join(root, ".env.preview"), `STRIPE_SECRET_KEY=${STRIPE}\n`);
+  const fake = swarmPortainer({ token: PORTAINER_TOKEN, ...options.portainer });
+  /** What happened, in order: the fake GitHub's deletions, and what a test adds. */
+  const events: string[] = [];
+  const github = new FakeDestroyGitHub(events);
+  const zone = new FakeZone();
+  const engine = new FakeEngine({
+    changes: TUNNEL,
+    planJson: portainerPlanJson(plan),
+    outputs: { tunnel_id: "tunnel-previews", tunnel_token: TUNNEL_TOKEN },
+  });
+  const asked: string[] = [];
+  const services: ProvisionServices = {
+    engine: async () => engine,
+    github,
+    cloudflare: { ...fakeCloudflare(), listAccounts: async () => [{ id: "acc-1", name: "acc" }] },
+    sleep: async () => undefined,
+    portainer: {
+      client: (endpoint, token, clientDeps) =>
+        portainerClient(endpoint, token, { ...clientDeps, request: fake.request }),
+      inspectCertificate: async () => CERT,
+      wait: { now: () => 0, sleep: async () => undefined },
+    },
+    sharedCloudflare: fakeSharedCloudflare(zone),
+  };
+  const deps = async (environment = "preview", answer = options.answer) => {
+    const handler = new ScriptedApprovalHandler(answer ?? (() => true));
+    const phaseDeps = await createTestPhaseDeps({
+      root,
+      environment,
+      env: {
+        ...process.env,
+        OPSCREW_HOME: join(root, ".home-opscrew"),
+        OPSCREW_APP_ENV_FILE: "production.env",
+        PORTAINER_API_KEY: PORTAINER_TOKEN,
+        [REGISTRY_TOKEN_VAR]: undefined,
+        ...options.env,
+      },
+      runner: projectRunner(),
+      approvalHandler: handler,
+    });
+    const { fetch } = phaseDeps;
+    phaseDeps.fetch = async (url, init) => {
+      if (String(url) !== "https://api.github.com/user") return fetch(url, init);
+      asked.push(new Headers(init?.headers).get("authorization") ?? "");
+      return new Response("{}", { headers: { "x-oauth-scopes": options.scopes ?? "" } });
+    };
+    return { deps: phaseDeps, handler };
+  };
+  const first = await deps();
+  await writeArtifact("plan", first.deps.paths.files.plan, plan);
+  await recordPortainerConnection(first.deps.paths, {
+    url: PORTAINER_URL,
+    certFingerprint: CERT.fingerprint,
+    environmentId: 3,
+    environmentName: "local",
+    arch: "amd64",
+    publicImage: options.publicImage ?? true,
+  });
+  const run = async (extra: ProvisionOptions = {}, answer = options.answer) => {
+    const { deps: phaseDeps, handler } = await deps("preview", answer);
+    const result = await runProvision(phaseDeps, { services, ...extra });
+    return { result, deps: phaseDeps, requests: handler.requests };
+  };
+  return { ...project, plan, fake, github, zone, engine, services, deps, run, asked, first, events };
+}
+
+export type GateWorld = Awaited<ReturnType<typeof gateWorld>>;
+
+/** The gate's stack in the fake Portainer. */
+export const gateStack = (w: GateWorld) => w.fake.stacks.find(({ Name }) => Name === GATE);
+/** The gate's token, as this computer keeps it. */
+export const gateToken = async (w: GateWorld) =>
+  (await readFile(previewGateTokenFile(w.first.deps.paths).file, "utf8")).trim();

@@ -12,6 +12,7 @@ import {
   type PreviewServices,
   PreviewStateSchema,
   previewCommandFailed,
+  previewPlace,
   previewServerTarget,
   previewShell,
   requirePreviews,
@@ -93,7 +94,7 @@ export async function listPreviews(
 ): Promise<PreviewList> {
   const previews = requirePreviews(plan, deps.paths.environment, "opscrew preview list");
   const remote = options.remote ?? (await previewShell(deps, plan, options.services));
-  deps.reporter.step("Reading the previews on the preview server (read-only)");
+  deps.reporter.step(`Reading the previews on the ${previewPlace(plan)} (read-only)`);
   await deps.audit.append({
     kind: "remote-exec",
     actor: "opscrew",

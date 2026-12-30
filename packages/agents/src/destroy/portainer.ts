@@ -137,7 +137,7 @@ function removalWords(plan: DeployPlan): CloudflareRemovalWords {
 }
 
 /** Stops (`PHASE_PRECONDITION`, nothing changed) when the teardown plan cannot run. */
-function requireNoStackBlockers(plan: StackPlan, name: string): void {
+export function requireNoStackBlockers(plan: StackPlan, name: string): void {
   const blocked = plan.changes.filter((change) => change.state === "blocked");
   if (plan.findings.length === 0 && blocked.length === 0) return;
   throw adapterBlocked({
@@ -153,7 +153,7 @@ function requireNoStackBlockers(plan: StackPlan, name: string): void {
  * Once OpsCrew's stacks are gone: the app stack's webhook, the value key and the saved stack plans
  * (`.opscrew/plans/stack-*.json`) are of no use any more, so they leave this computer.
  */
-async function forgetLocalStackFiles(deps: PhaseDeps): Promise<void> {
+export async function forgetLocalStackFiles(deps: Pick<PhaseDeps, "paths">): Promise<void> {
   await rm(portainerWebhookFile(deps.paths), { force: true });
   await rm(portainerValueKeyFile(deps.paths), { force: true });
   const plans = await readdir(deps.paths.files.plansDir).catch(() => [] as string[]);

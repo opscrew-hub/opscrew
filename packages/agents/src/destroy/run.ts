@@ -3,7 +3,12 @@ import type { ApprovalRecord, ResourceChange } from "@opscrew/contracts";
 import { exists, listText, lowerFirst, OpsCrewError, plural, tfstateFile } from "@opscrew/core";
 import { edgeProvider } from "@opscrew/edge-providers";
 import { engineLabel } from "@opscrew/iac-engine";
-import { cloudTarget, runnerLabel, usesDns01OriginCertificate } from "@opscrew/iac-templates";
+import {
+  cloudTarget,
+  hasPreviewGate,
+  runnerLabel,
+  usesDns01OriginCertificate,
+} from "@opscrew/iac-templates";
 import {
   APP_SERVER,
   type DeployPlan,
@@ -136,6 +141,7 @@ import { destroyOwnServer, offsiteCopiesStay } from "./own";
 import { destroyOwnSwarm } from "./own-swarm";
 import { destroyCommands, poolScriptLine, removePoolOnly } from "./pool";
 import { destroyPortainer } from "./portainer";
+import { destroyGatePreviews } from "./portainer-previews";
 import { destroySharedPreviews } from "./previews";
 import { destroyCloudflareWorkers, destroyGithubPages } from "./serverless";
 import {
@@ -746,6 +752,8 @@ async function destroyDeployment(
   const where = await planWhere(deps.paths.root, plan);
   const here = `opscrew destroy${where.flag}`;
   await requireNoSharedPreviews(deps.paths, `destroying ${deps.paths.environment}`, here);
+  // Those behind a preview gate in the user's Portainer (113): the gate goes with every preview.
+  if (hasPreviewGate(plan)) return destroyGatePreviews(deps, plan, options);
   // Own Swarm pull-request previews (ADR 0026 & ADR 0045): remove key, GC timer, preview stacks & recipe.
   if (isOwnSwarmPlan(plan) && plan.environment?.previews !== undefined) {
     return destroyOwnSwarmPreviews(deps, plan, options);

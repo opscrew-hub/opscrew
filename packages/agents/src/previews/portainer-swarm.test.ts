@@ -1,171 +1,42 @@
 import { existsSync } from "node:fs";
-import { appendFile, readdir, readFile, writeFile } from "node:fs/promises";
+import { readdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { FakeZone } from "@opscrew/connector-cloudflare/testing";
-import { portainerClient } from "@opscrew/connector-portainer";
-import type { ApprovalRequest, ResourceChange } from "@opscrew/contracts";
-import { findExecutable, OpsCrewError, sha256Hex } from "@opscrew/core";
+import type { ApprovalRequest } from "@opscrew/contracts";
+import { findExecutable, sha256Hex } from "@opscrew/core";
 import { fakeSecret } from "@opscrew/core/testing";
-import { type DeployPlan, readArtifact, writeArtifact } from "@opscrew/plan-schema";
+import { readArtifact, writeArtifact } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
 import { environmentPaths } from "../environments/paths";
-import {
-  NODE_ID,
-  type SwarmPortainerOptions,
-  swarmPlan,
-  swarmPortainer,
-} from "../portainer/__fixtures__/swarm";
+import { NODE_ID, swarmPlan } from "../portainer/__fixtures__/swarm";
 import { REGISTRY_TOKEN_VAR } from "../provision/portainer";
 import { runProvision } from "../provision/run";
-import type { ProvisionOptions, ProvisionServices } from "../provision/types";
 import { readPortainerConnection, recordPortainerConnection } from "../shared";
 import {
-  createProject,
-  createTestPhaseDeps,
   FakeEngine,
-  FakeGitHub,
-  fakeCertificate,
-  fakeCloudflare,
-  fakeSharedCloudflare,
   gatePreviewTestPlan,
   PORTAINER_HOST,
   PORTAINER_URL,
   PREVIEW_ZONE,
   portainerPlanJson,
-  projectRunner,
-  ScriptedApprovalHandler,
-  testPlan,
-  writeArchitecture,
 } from "../testing";
-import { previewGateTokenFile } from "./gate-tokens";
-
-const PORTAINER_TOKEN = fakeSecret("generic-password", "gate portainer token");
-const TUNNEL_TOKEN = fakeSecret("generic-password", "gate tunnel token");
-const PACKAGE_TOKEN = fakeSecret("github-pat", "gate package token");
-/** Prod's own value, which must never reach a preview. */
-const PROD_STRIPE = fakeSecret("stripe-live-key", "gate prod");
-const STRIPE = fakeSecret("stripe-live-key", "gate preview");
-const CERT = fakeCertificate();
-const GATE = "opscrew-shop-preview-preview-gate";
-const RECIPE = "opscrew/environments/preview/previews";
-const WORKFLOW = ".github/workflows/opscrew-preview.yml";
-const AGAIN = "opscrew provision --env preview";
-
-const change = (type: string, name: string): ResourceChange => ({
-  address: `module.tunnel.${type}.${name}`,
-  type,
-  name,
-  provider: "registry.opentofu.org/cloudflare/cloudflare",
-  action: "create",
-});
-const TUNNEL: ResourceChange[] = [
-  change("cloudflare_zero_trust_tunnel_cloudflared", "this"),
-  change("cloudflare_dns_record", "route"),
-];
-
-async function failure(promise: Promise<unknown>): Promise<OpsCrewError> {
-  const error = await promise.then(
-    () => undefined,
-    (thrown: unknown) => thrown,
-  );
-  expect(error).toBeInstanceOf(OpsCrewError);
-  return error as OpsCrewError;
-}
-
-interface World {
-  plan?: DeployPlan;
-  portainer?: Partial<SwarmPortainerOptions>;
-  answer?: (request: ApprovalRequest) => boolean;
-  env?: Record<string, string | undefined>;
-  /** Whether the user said that the app's image is public (default true). */
-  publicImage?: boolean;
-  /** What GitHub says that a token may do. */
-  scopes?: string;
-}
-
-/**
- * An app whose prod isn't provisioned, with previews on a Docker Swarm in the user's Portainer:
- * their plan, `.env.preview`, which git ignores, and the recorded connection.
- */
-async function world(options: World = {}) {
-  const plan = options.plan ?? gatePreviewTestPlan({ deployed: false });
-  const project = await createProject(testPlan());
-  const { root, git } = project;
-  await writeArchitecture(join(root, "opscrew", "architecture.json"), "shop");
-  await writeFile(join(root, "production.env"), `STRIPE_SECRET_KEY=${PROD_STRIPE}\n`);
-  await appendFile(join(root, ".gitignore"), ".env.*\n");
-  await git(root, "commit", "-q", "-m", "Ignore the environments' values", "--", ".gitignore");
-  await git(root, "push", "-q", "origin", "HEAD:main");
-  await writeFile(join(root, ".env.preview"), `STRIPE_SECRET_KEY=${STRIPE}\n`);
-  const fake = swarmPortainer({ token: PORTAINER_TOKEN, ...options.portainer });
-  const github = new FakeGitHub();
-  const zone = new FakeZone();
-  const engine = new FakeEngine({
-    changes: TUNNEL,
-    planJson: portainerPlanJson(plan),
-    outputs: { tunnel_id: "tunnel-previews", tunnel_token: TUNNEL_TOKEN },
-  });
-  const asked: string[] = [];
-  const services: ProvisionServices = {
-    engine: async () => engine,
-    github,
-    cloudflare: { ...fakeCloudflare(), listAccounts: async () => [{ id: "acc-1", name: "acc" }] },
-    sleep: async () => undefined,
-    portainer: {
-      client: (endpoint, token, clientDeps) =>
-        portainerClient(endpoint, token, { ...clientDeps, request: fake.request }),
-      inspectCertificate: async () => CERT,
-      wait: { now: () => 0, sleep: async () => undefined },
-    },
-    sharedCloudflare: fakeSharedCloudflare(zone),
-  };
-  const deps = async (environment = "preview", answer = options.answer) => {
-    const handler = new ScriptedApprovalHandler(answer ?? (() => true));
-    const phaseDeps = await createTestPhaseDeps({
-      root,
-      environment,
-      env: {
-        ...process.env,
-        OPSCREW_HOME: join(root, ".home-opscrew"),
-        OPSCREW_APP_ENV_FILE: "production.env",
-        PORTAINER_API_KEY: PORTAINER_TOKEN,
-        [REGISTRY_TOKEN_VAR]: undefined,
-        ...options.env,
-      },
-      runner: projectRunner(),
-      approvalHandler: handler,
-    });
-    const { fetch } = phaseDeps;
-    phaseDeps.fetch = async (url, init) => {
-      if (String(url) !== "https://api.github.com/user") return fetch(url, init);
-      asked.push(new Headers(init?.headers).get("authorization") ?? "");
-      return new Response("{}", { headers: { "x-oauth-scopes": options.scopes ?? "" } });
-    };
-    return { deps: phaseDeps, handler };
-  };
-  const first = await deps();
-  await writeArtifact("plan", first.deps.paths.files.plan, plan);
-  await recordPortainerConnection(first.deps.paths, {
-    url: PORTAINER_URL,
-    certFingerprint: CERT.fingerprint,
-    environmentId: 3,
-    environmentName: "local",
-    arch: "amd64",
-    publicImage: options.publicImage ?? true,
-  });
-  const run = async (extra: ProvisionOptions = {}, answer = options.answer) => {
-    const { deps: phaseDeps, handler } = await deps("preview", answer);
-    const result = await runProvision(phaseDeps, { services, ...extra });
-    return { result, deps: phaseDeps, requests: handler.requests };
-  };
-  return { ...project, plan, fake, github, zone, engine, services, deps, run, asked, first };
-}
-
-type TestWorld = Awaited<ReturnType<typeof world>>;
-
-const gateStack = (w: TestWorld) => w.fake.stacks.find(({ Name }) => Name === GATE);
-const gateToken = async (w: TestWorld) =>
-  (await readFile(previewGateTokenFile(w.first.deps.paths).file, "utf8")).trim();
+import {
+  AGAIN,
+  CERT,
+  failure,
+  GATE,
+  type GateWorld,
+  type GateWorldOptions,
+  gateStack,
+  gateToken,
+  gateWorld,
+  PACKAGE_TOKEN,
+  PORTAINER_TOKEN,
+  PROD_STRIPE,
+  RECIPE,
+  STRIPE,
+  TUNNEL_TOKEN,
+  WORKFLOW,
+} from "./__fixtures__/gate";
 
 /** Every file under `dir`, with its text. */
 async function filesUnder(dir: string): Promise<string[]> {
@@ -179,7 +50,7 @@ async function filesUnder(dir: string): Promise<string[]> {
 
 describe.skipIf(!findExecutable("git"))("previews on a Docker Swarm in Portainer (113, D7)", () => {
   it("sets the gate up as a standing approval: a static stack in Portainer, one token in GitHub", async () => {
-    const w = await world();
+    const w = await gateWorld();
     const { result, deps, requests } = await w.run();
     expect(requests.map(({ kind }) => kind)).toEqual([
       "github-settings",
@@ -262,9 +133,10 @@ describe.skipIf(!findExecutable("git"))("previews on a Docker Swarm in Portainer
   }, 120_000);
 
   it("asks for nothing in Portainer again while the gate is as approved, and again for a new value", async () => {
-    const w = await world();
+    const w = await gateWorld();
     await w.run();
     const before = w.fake.mutations().length;
+    w.engine.scenario.changes = [];
     const second = await w.run();
     expect(second.requests.map(({ kind }) => kind)).not.toContain("stack-apply");
     expect(second.deps.reporter.text()).toContain("The preview gate in your Portainer is as you");
@@ -280,7 +152,7 @@ describe.skipIf(!findExecutable("git"))("previews on a Docker Swarm in Portainer
   }, 180_000);
 
   it("sends GitHub no token when the gate is refused", async () => {
-    const w = await world();
+    const w = await gateWorld();
     const error = await failure(w.run({}, ({ kind }) => kind !== "stack-apply"));
     expect(error.message).toContain("Nothing in Portainer was changed.");
     expect(gateStack(w)).toBeUndefined();
@@ -290,7 +162,7 @@ describe.skipIf(!findExecutable("git"))("previews on a Docker Swarm in Portainer
   }, 120_000);
 
   it("only plans with --plan-only: first the tunnel, then the gate with what to type", async () => {
-    const w = await world();
+    const w = await gateWorld();
     const first = await w.run({ planOnly: true });
     expect(first.result).toMatchObject({ applied: false });
     expect(first.result.stackPlanHash).toBeUndefined();
@@ -316,7 +188,7 @@ describe.skipIf(!findExecutable("git"))("previews on a Docker Swarm in Portainer
   }, 180_000);
 
   describe("stops before any change", () => {
-    const untouched = (w: TestWorld, requests: readonly ApprovalRequest[] = []) => {
+    const untouched = (w: GateWorld, requests: readonly ApprovalRequest[] = []) => {
       expect(requests).toEqual([]);
       expect(w.fake.mutations()).toEqual([]);
       expect(w.engine.calls).toEqual([]);
@@ -325,7 +197,7 @@ describe.skipIf(!findExecutable("git"))("previews on a Docker Swarm in Portainer
       expect(existsSync(join(w.root, WORKFLOW))).toBe(false);
     };
 
-    it.each<[string, World["portainer"], string]>([
+    it.each<[string, GateWorldOptions["portainer"], string]>([
       [
         "beside another stack",
         { services: [{ name: "shop_db", stack: "shop", image: "postgres:17" }] },
@@ -345,7 +217,7 @@ describe.skipIf(!findExecutable("git"))("previews on a Docker Swarm in Portainer
       ],
       ["with a token that doesn't see every stack", { admin: false }, "doesn't see every stack"],
     ])("%s", async (_, portainer, says) => {
-      const w = await world({ portainer });
+      const w = await gateWorld({ portainer });
       const { deps, handler } = await w.deps();
       const error = await failure(runProvision(deps, { services: w.services }));
       expect(`${error.message} ${error.hint}`).toContain(says);
@@ -354,7 +226,7 @@ describe.skipIf(!findExecutable("git"))("previews on a Docker Swarm in Portainer
     });
 
     it("on the Swarm prod is set up on", async () => {
-      const w = await world();
+      const w = await gateWorld();
       const prod = environmentPaths(w.first.deps.paths, "prod");
       await writeArtifact("plan", prod.files.plan, swarmPlan({ deployed: true }));
       await recordPortainerConnection(prod, {
@@ -370,7 +242,7 @@ describe.skipIf(!findExecutable("git"))("previews on a Docker Swarm in Portainer
     });
 
     it("without the previews' own values, or with a file git would take", async () => {
-      const w = await world();
+      const w = await gateWorld();
       await writeFile(join(w.root, ".env.preview"), "# none\n");
       const { deps, handler } = await w.deps();
       const error = await failure(runProvision(deps, { services: w.services }));
@@ -382,7 +254,10 @@ describe.skipIf(!findExecutable("git"))("previews on a Docker Swarm in Portainer
     });
 
     it("for a private image without the opt-in, naming both ways out", async () => {
-      const w = await world({ publicImage: false, env: { [REGISTRY_TOKEN_VAR]: PACKAGE_TOKEN } });
+      const w = await gateWorld({
+        publicImage: false,
+        env: { [REGISTRY_TOKEN_VAR]: PACKAGE_TOKEN },
+      });
       const { deps, handler } = await w.deps();
       const error = await failure(runProvision(deps, { services: w.services }));
       expect(error.hint).toContain(`${AGAIN} --public-image`);
@@ -393,7 +268,7 @@ describe.skipIf(!findExecutable("git"))("previews on a Docker Swarm in Portainer
     });
 
     it("for a package token that may do more than read packages", async () => {
-      const w = await world({
+      const w = await gateWorld({
         plan: gatePreviewTestPlan({ deployed: false, previews: { privateImage: true } }),
         publicImage: false,
         env: { [REGISTRY_TOKEN_VAR]: PACKAGE_TOKEN },
@@ -408,7 +283,7 @@ describe.skipIf(!findExecutable("git"))("previews on a Docker Swarm in Portainer
   });
 
   it("gives the gate the package token the user opted in to, and nobody else", async () => {
-    const w = await world({
+    const w = await gateWorld({
       plan: gatePreviewTestPlan({ deployed: false, previews: { privateImage: true } }),
       publicImage: false,
       env: { [REGISTRY_TOKEN_VAR]: PACKAGE_TOKEN },
@@ -438,7 +313,7 @@ describe.skipIf(!findExecutable("git"))("previews on a Docker Swarm in Portainer
   }, 120_000);
 
   it("keeps production off the Swarm afterwards", async () => {
-    const w = await world();
+    const w = await gateWorld();
     await w.run();
     const prod = environmentPaths(w.first.deps.paths, "prod");
     const plan = swarmPlan();
