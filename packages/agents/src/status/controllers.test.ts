@@ -645,7 +645,8 @@ describe("controller alert action consistency across packages", () => {
       ...CONTROLLER_ALERT_ACTIONS,
     ]);
     expect(extractAwkActions(CHECK_COMMAND)).toEqual([...CONTROLLER_ALERT_ACTIONS]);
-    expect(Object.keys(CONTROLLER_ALERTS)).toEqual([...CONTROLLER_ALERT_ACTIONS]);
+    // The reads know `rollback-failed` by its `alertOwner: true`, so it is not in their lists.
+    expect(Object.keys(CONTROLLER_ALERTS)).toEqual([...CONTROLLER_ALERT_ACTIONS, "rollback-failed"]);
   });
 
   it("reads every result a controller's script writes, and has words for each that waits", () => {

@@ -43,7 +43,7 @@ export const TEMPLATE_REVISIONS = {
   "azure-pipelines-deploy": 24,
   "bitbucket-deploy": 23,
   "deploy-steps": 31,
-  "check-script": 10,
+  "check-script": 11,
   "linuxgsm-ports": 3,
 } as const satisfies Record<string, number>;
 
