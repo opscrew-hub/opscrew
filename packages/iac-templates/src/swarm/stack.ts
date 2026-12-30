@@ -33,6 +33,7 @@ import {
   type PublicPort,
   snapshotOffsiteOf,
   snapshotsOn,
+  storageVolumesCopied,
   webProcessOf,
 } from "@opscrew/plan-schema";
 import { stringify } from "yaml";
@@ -101,7 +102,7 @@ import {
 import { runtimeDir } from "../runtime-dir";
 import { CONNECTOR_MEMORY_MB } from "../tunnel";
 import type { RenderedFile } from "../types";
-import { DIGEST_REF_PATTERN, hasCronJobs, planFilePath } from "../workflow/shared";
+import { DIGEST_REF_PATTERN, hasCronJobs, planFilePath, processServices } from "../workflow/shared";
 import { snapshotParts } from "../workflow/snapshots";
 import type { ServiceInitStep } from "../workflow/switch";
 import { swarmAddonAppLabels } from "./addons";
@@ -118,7 +119,7 @@ import {
   swarmSeed,
 } from "./one-shot";
 import { isOwnSwarmPlan, swarmOverlayEncrypted } from "./own";
-import { portainerSwarmScheduleRefusal } from "./snapshots";
+import { portainerSwarmScheduleRefusal, SWARM_FOLDER_STOP_SECONDS } from "./snapshots";
 import {
   type StageServices,
   stageFunctions,
@@ -340,6 +341,21 @@ export function swarmOneShots(plan: DeployPlan): string[] {
     ...swarmSetups(plan).map(({ service }) => swarmInitService(service.name)),
     ...(plan.app.releaseCommand === undefined ? [] : [SWARM_RELEASE_SERVICE]),
   ];
+}
+
+/** What serves the site or tells its version in a stack, by any of its web modes: it writes no data. */
+const EDGE_SERVICES = ["caddy", "nginx", "openlitespeed", "certbot", "cloudflared", "stamp"];
+
+/**
+ * The names of every service `plan`'s stack may have. One that runs under another name is left from an
+ * earlier plan, such as a worker taken out of it since the last deploy.
+ */
+export function swarmStackServices(plan: DeployPlan): Set<string> {
+  return new Set([
+    ...["app", ...processServices(plan), ...companionsOf(plan).map(({ name }) => name)],
+    ...[COMPANION_FOLDERS_SERVICE, ...swarmDataServices(plan), ...swarmOneShots(plan)],
+    ...[SWARM_RELEASE_SERVICE, ...EDGE_SERVICES, SWARM_STATUS_SERVICE],
+  ]);
 }
 
 /** The services of `plan`'s stack that keep the app's data, with what stands in front of one. */
@@ -1207,6 +1223,7 @@ export function renderSwarmStack(
     ready: {},
     stackVariable: swarmAppVariable,
   });
+  const stoppedFolders = storageVolumesCopied(plan, "stopped").map((volume) => volume.name);
   for (const [name, raw] of Object.entries(companions.services)) {
     const { shm_size: _shm, tmpfs: _tmpfs, ports: _ports, ...rec } = raw as Record<string, unknown>;
     const hasVolumes = Array.isArray(rec.volumes) && rec.volumes.length > 0;
@@ -1232,6 +1249,12 @@ export function renderSwarmStack(
     ];
     if (extraMounts.length > 0) {
       rec.volumes = [...(hasVolumes ? (rec.volumes as unknown[]) : []), ...extraMounts];
+    }
+    // Swarm's own 10 seconds would kill a database before a snapshot copies its files.
+    if (
+      companion?.volumes?.some((mount) => !mount.readOnly && stoppedFolders.includes(mount.volume))
+    ) {
+      rec.stop_grace_period = `${SWARM_FOLDER_STOP_SECONDS}s`;
     }
     services[name] = toSwarmService(rec, {
       fallbackMemoryMb: 256,

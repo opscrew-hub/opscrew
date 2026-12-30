@@ -4,7 +4,7 @@
  * has to be rendered, refused or explained there.
  */
 import { listText } from "@opscrew/core";
-import { type DeployPlan, linuxGsmOf } from "@opscrew/plan-schema";
+import { type DeployPlan, linuxGsmOf, snapshotOffsiteOf } from "@opscrew/plan-schema";
 import { planFilePath } from "../workflow/shared";
 import { portainerSwarmPortainerAddonRefusal } from "./addons";
 
@@ -109,6 +109,13 @@ export function ignoredByStack(plan: DeployPlan): SwarmRefusal[] {
       problem:
         "the game-server action agent (gameServer.agent.enabled: true), which is not supported on a Docker Swarm yet",
       fix: `set gameServer.agent.enabled to false (or remove gameServer.agent) in ${file} to run the containerized game on Swarm, or deploy to a standalone server`,
+    });
+  }
+  if (snapshotOffsiteOf(plan) !== undefined) {
+    found.push({
+      problem:
+        "a copy of its snapshots off the server (snapshots.offsite), which OpsCrew makes on no Docker Swarm yet",
+      fix: `turn the copy off with \`opscrew snapshot offsite off\` (snapshots.offsite in ${file}) and copy the snapshots off the Swarm's data node yourself`,
     });
   }
   return found;

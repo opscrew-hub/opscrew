@@ -3,6 +3,7 @@ import {
   companionsOf,
   type DeployPlan,
   linuxGsmOf,
+  storageFilesSnapshotOf,
   storageVolumeKey,
   storageVolumeSnapshotOf,
   storageVolumesOf,
@@ -23,7 +24,7 @@ import { tunnelMode } from "../tunnel";
 import { planFilePath } from "../workflow/shared";
 import { appServerLabel, cell, opscrew, runbookFolders, servicesOnExtraServers } from "./shared";
 
-/** What the runbook adds to a folder whose `storage.volumes[].snapshot` isn't the default. */
+/** What the runbook adds to a folder whose `snapshot` isn't the default. */
 const SNAPSHOT_WORDS = {
   live: "",
   stopped: "; a snapshot stops the containers that use it for the copy",
@@ -258,7 +259,7 @@ export function componentsSection(plan: DeployPlan, environments?: readonly stri
   if (files !== undefined) {
     lines.push(
       `The app's kept folder \`${files.dir}/\` is on the Docker volume \`${project}_${FILES_VOLUME}\`, which every deploy keeps: the web process,`,
-      "its workers and its cron all see the same files.",
+      `its workers and its cron all see the same files${SNAPSHOT_WORDS[storageFilesSnapshotOf(plan)]}.`,
       "",
     );
   }

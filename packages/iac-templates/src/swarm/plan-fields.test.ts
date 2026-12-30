@@ -120,6 +120,7 @@ const REFUSED = [
   "network.**",
   "gameServer.linuxgsm.**",
   "gameServer.agent.**",
+  "snapshots.offsite.**",
 ];
 
 /** Refused by the plan's schema on a Swarm, or without a meaning once {@link REFUSED} is out. */
@@ -175,8 +176,9 @@ const COMMANDS = [
   // Provision waits that long on the user's own Swarm; in a Portainer the release command has it.
   "deploy.releaseTimeoutMinutes",
   ...under("deploy", "keepSnapshots snapshotStop"),
+  "storage.files.snapshot",
   "storage.volumes[].snapshot",
-  "snapshots.**",
+  ...under("snapshots", "schedule.** drills.**"),
   "externalServices",
   // Checked against the local OPSCREW_BASIC_AUTH secret at provision time.
   "security.basicAuth.username",
@@ -433,6 +435,10 @@ describe("the fields of a plan on a Docker Swarm (#670)", () => {
       [
         { gameServer: { runtime: "linuxgsm", linuxgsm: {} } },
         /bare-metal LinuxGSM game server \(gameServer\.runtime: "linuxgsm"\)/,
+      ],
+      [
+        { snapshots: { offsite: { provider: "r2", bucket: "shop-prod-backups" } } },
+        /copy of its snapshots off the server \(snapshots\.offsite\)[\s\S]*opscrew snapshot offsite off/,
       ],
     ];
     const security: [Record<string, unknown>, RegExp][] = [

@@ -446,7 +446,12 @@ import {
   type ServerApp,
   sizeFor,
 } from "./sizing";
-import { noProviderBackupsText, snapshotDesignLines, withDesignedSnapshots } from "./snapshots";
+import {
+  droppedOffsiteLine,
+  noProviderBackupsText,
+  snapshotDesignLines,
+  withDesignedSnapshots,
+} from "./snapshots";
 import { checkKeptFolder, checkSqliteFolder, volumeOwnerWarning } from "./storage";
 import { s3StorageServer, withStoragePlacement } from "./storage-server";
 import {
@@ -3344,10 +3349,11 @@ async function design(
       : [previewNeedsText(plan, cap)]),
   ].map(say);
   for (const line of componentLines) reporter.info(line);
-  const snapshotLines = snapshotDesignLines(
-    plan,
-    await commandFlags(paths.root, name, paths.app),
-  ).map(say);
+  const droppedOffsite = droppedOffsiteLine(plan, previous);
+  const snapshotLines = [
+    ...(droppedOffsite === undefined ? [] : [droppedOffsite]),
+    ...snapshotDesignLines(plan, await commandFlags(paths.root, name, paths.app)),
+  ].map(say);
   for (const line of snapshotLines) reporter.info(line);
   const bindMountWarning = portainerSwarmBindMountWarning(plan);
   for (const warning of [

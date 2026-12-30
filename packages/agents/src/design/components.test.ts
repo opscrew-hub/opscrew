@@ -692,7 +692,7 @@ describe("designComponents: storage", () => {
     const { components, lines } = designed({ files: { dir: "storage" } });
     expect(components.storage).toEqual({ files: { dir: "storage" } });
     expect(lines).toContain(
-      "The app keeps the files it writes in storage/ on a persistent volume: every deploy keeps them, and `opscrew snapshot` copies them.",
+      "The app keeps the files it writes in storage/ on a persistent volume: every deploy keeps them.",
     );
     const laravel = designed({
       frameworks: [{ name: "laravel", path: "." }],

@@ -1,6 +1,7 @@
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
+import { serializeSwarmScaleRecord } from "@opscrew/connector-ssh-host";
 import type {
   ApprovalRecord,
   ApprovalRequest,
@@ -1167,6 +1168,53 @@ describe("own Swarm lifecycle: interview, design, provision, verify, drift, dest
     expect(calls.some((c) => c.cmd.includes("swarm-remove"))).toBe(true);
     expect(await readOwnSwarmPin(deps.paths)).toBeUndefined();
   });
+
+  it.each([
+    ["its stack", 2],
+    ["no stack any more", undefined],
+  ])(
+    "forgets a restore that didn't finish when it destroys an app with %s, and says so",
+    async (_what, count) => {
+      const dir = await mkdtemp(join(tmpdir(), "opscrew-own-swarm-rm-half-"));
+      dirs.push(dir);
+      const deps = await makeDeps(dir);
+      const plan = await makeOwnSwarmPlan();
+      await recordOwnSwarmPin(deps.paths, { clusterId: CLUSTER_1, dataNodeId: NODE_A });
+      const { app } = plan;
+      const stack = `opscrew-${app.name}`;
+      const { remote, calls } = makeFakeRemote(
+        swarmInspectStdout({
+          stacks: count === undefined ? [] : [{ Name: stack, Services: count }],
+        }),
+      );
+      const record = serializeSwarmScaleRecord({
+        version: 1,
+        stack,
+        clusterId: CLUSTER_1,
+        dataNodeId: NODE_A,
+        recordedAt: "2026-12-28T12:00:00.000Z",
+        reason: "restore",
+        status: "partial-restore",
+        partialVolumes: ["vol_pgdata"],
+        services: { app: 2 },
+      });
+      const half: RemoteExec = {
+        ...remote,
+        run: async (command, options) => {
+          const answer = await remote.run(command, options);
+          return command.startsWith("if [ -f") && command.includes(".swarm-scale")
+            ? { ...answer, stdout: record }
+            : answer;
+        },
+      };
+      const { remaining } = await destroyOwnSwarm(deps, plan, {
+        services: { own: { remote: () => half } },
+      });
+      expect(remaining.join("\n")).toContain("The data of vol_pgdata is only half restored");
+      const removed = calls.filter(({ cmd }) => /^rm -f .*/m.test(cmd)).map(({ cmd }) => cmd);
+      expect(removed.some((cmd) => /\.swarm-scale/.test(cmd) && /-alive/.test(cmd))).toBe(true);
+    },
+  );
 
   it("refuses destroy when approval is declined", async () => {
     const dir = await mkdtemp(join(tmpdir(), "opscrew-own-swarm-deny-"));

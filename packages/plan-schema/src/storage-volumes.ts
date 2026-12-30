@@ -31,6 +31,17 @@ export const StorageVolumeNameSchema = z
 export const STORAGE_VOLUME_SNAPSHOTS = ["live", "stopped", "none"] as const;
 export type StorageVolumeSnapshot = (typeof STORAGE_VOLUME_SNAPSHOTS)[number];
 
+/** The app's one kept folder (`storage.files`): its volume is always `files`, whatever `snapshot` says. */
+export const StorageFilesSchema = z.strictObject({
+  dir: StorageDirSchema,
+  snapshot: z
+    .enum(STORAGE_VOLUME_SNAPSHOTS)
+    .optional()
+    .describe(
+      'How a snapshot copies the folder. "live": while the app runs, the default everywhere but on your own Docker Swarm, where the app stops for the copy unless this says "live". "stopped": the app, its workers and its cron stop for the copy and start again, as a database\'s files need; the app isn\'t reachable meanwhile. "none": never copied, so a restore leaves it as it is and a restore drill starts with an empty one.',
+    ),
+});
+
 /**
  * One named persistent storage volume (`storage.volumes[]`, FR-6901).
  */
@@ -168,6 +179,68 @@ export function storageVolumesCopied(
   how: StorageVolumeSnapshot,
 ): readonly StorageVolume[] {
   return storageVolumesOf(plan).filter((volume) => storageVolumeSnapshotOf(volume) === how);
+}
+
+/** One of the app's own folders, as a snapshot copies it. */
+export interface SnapshotFolder {
+  /** What the plan and the messages call it: `sqlite`, `files`, or the volume's name. */
+  readonly name: string;
+  /** Its part of a snapshot, as `--only` and `--skip` name it: `files`, `vol_<name>`. */
+  readonly part: string;
+  /** The plan's field that says how it is copied; absent where the target's default decides. */
+  readonly field?: "storage.files.snapshot" | "storage.volumes[].snapshot";
+}
+
+/** What {@link snapshotFolders} reads of a plan. */
+interface FoldersPlan {
+  readonly target: { readonly provider: string; readonly swarm?: boolean | undefined };
+  readonly storage?:
+    | {
+        readonly sqlite?: unknown;
+        readonly files?: z.output<typeof StorageFilesSchema> | undefined;
+        readonly volumes?: readonly StorageVolume[] | undefined;
+      }
+    | undefined;
+}
+
+/**
+ * How a snapshot copies the app's SQLite folder, and its kept folder without `storage.files.snapshot`:
+ * while the app runs, except on the user's own Docker Swarm, which stops the app (FR-11310).
+ */
+export function appFolderSnapshotOf(plan: Pick<FoldersPlan, "target">): StorageVolumeSnapshot {
+  return plan.target.provider === "own" && plan.target.swarm === true ? "stopped" : "live";
+}
+
+/** How a snapshot copies the app's kept folder: `storage.files.snapshot`, or the target's default. */
+export function storageFilesSnapshotOf(plan: FoldersPlan): StorageVolumeSnapshot {
+  return plan.storage?.files?.snapshot ?? appFolderSnapshotOf(plan);
+}
+
+/**
+ * The app's folders that a snapshot copies in the way `how`: SQLite's, the kept folder
+ * (`storage.files`) and those of `storage.volumes`, in this order.
+ */
+export function snapshotFolders(plan: FoldersPlan, how: StorageVolumeSnapshot): SnapshotFolder[] {
+  const { sqlite, files } = plan.storage ?? {};
+  return [
+    ...(sqlite !== undefined && appFolderSnapshotOf(plan) === how
+      ? [{ name: "sqlite", part: "sqlite" }]
+      : []),
+    ...(files !== undefined && storageFilesSnapshotOf(plan) === how
+      ? [
+          {
+            name: "files",
+            part: "files",
+            ...(files.snapshot === undefined ? {} : { field: "storage.files.snapshot" as const }),
+          },
+        ]
+      : []),
+    ...storageVolumesCopied(plan, how).map(({ name }) => ({
+      name,
+      part: storageVolumeKey(name),
+      field: "storage.volumes[].snapshot" as const,
+    })),
+  ];
 }
 
 /**

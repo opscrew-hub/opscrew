@@ -4,6 +4,7 @@ import {
   applySwarmAutoscalePlan,
   applySwarmPlan,
   applySwarmSnapshotSchedule,
+  forgetSwarmSnapshotRun,
   inspectOwnSwarmSnapshotSchedule,
   inspectSwarmAddonState,
   inspectSwarmAutoscaleHost,
@@ -21,7 +22,7 @@ import {
   swarmStackName,
 } from "@opscrew/connector-ssh-host";
 import type { ApprovalRecord, ApprovalRequest, ResourceChange } from "@opscrew/contracts";
-import { exists, OpsCrewError } from "@opscrew/core";
+import { exists, listText, OpsCrewError } from "@opscrew/core";
 import { DEPLOY_SECRETS, deploySecretName } from "@opscrew/iac-templates";
 import { type DeployPlan, snapshotScheduleOf } from "@opscrew/plan-schema";
 import {
@@ -35,6 +36,7 @@ import { readOwnSwarmPin, removeOwnSwarmPin, resolveOwnSwarmNode } from "../own/
 import { providerBucket } from "../provision";
 import { existingStateEngine, hasDeployment, hasState, refusalReason } from "../shared";
 import { connectOwnServer } from "../shared/own-server";
+import { halfRestoredParts } from "../snapshot/swarm";
 import { recordTeardown } from "./common";
 import {
   type BucketDeleted,
@@ -50,6 +52,11 @@ import type { DestroyOptions, DestroyResult } from "./types";
 
 const SWARM_SERVER_STAYS =
   "Your server, Docker Swarm cluster, named data volumes, and any external DNS records or Cloudflare Tunnel stay intact: OpsCrew never leaves the Swarm, removes other stacks, deletes Swarm volumes, or changes external DNS automatically.";
+
+/** Of the data that stays, what an unfinished restore left half changed (`half`). */
+function halfRestoredStays(app: string, half: readonly string[]): string {
+  return `The data of ${half.length === 0 ? "the app" : listText(half)} is only half restored, because a restore didn't finish: don't use its volume as it is. The snapshots in /srv/apps/${app}/.snapshots stay too, to take that data from.`;
+}
 
 /** What stays on GitHub, where destroy changes nothing for an app on the user's own Swarm. */
 async function staysOnGitHub(deps: Pick<PhaseDeps, "paths">, plan: DeployPlan): Promise<string[]> {
@@ -157,6 +164,8 @@ async function destroyOwnSwarmCloudflareAccess(
  * - Requires destroy-grade SHA-256 hash approval (`allowDestroy: true` + typed stack name `opscrew-<app>`).
  * - The scheduled snapshots' timers, the autoscaler and unused add-ons each have an approval of their
  *   own, all asked before anything changes; one refused stays. `--plan-only` shows them all and stops.
+ * - Forgets what a snapshot or a restore left (its hold, the counts of what it stopped), so an app
+ *   deployed there again isn't blocked by it, and names the data one left half restored.
  * - Records the teardown in `opscrew/plan.yaml`, and names what stays on GitHub.
  * - Reports removed stack/files/pin in `destroyed` and cleans up `.opscrew/own-swarm.json`.
  */
@@ -419,11 +428,14 @@ export async function destroyOwnSwarm(
   } else if (!deleteData && bucketAt !== undefined) {
     deps.reporter.info(bucketStays(bucketAt));
   }
+  // What can't be read says nothing, and stops no teardown.
+  const half = await halfRestoredParts(session.remote, plan.app.name).catch(() => undefined);
   const remainingWithBucket = (deleted: boolean) => {
     const kept = deleted ? undefined : bucketKept(plan);
     return [
       SWARM_SERVER_STAYS,
       ...left,
+      ...(half === undefined ? [] : [halfRestoredStays(plan.app.name, half)]),
       ...(kept === undefined ? [] : [kept]),
       ...(bucketDeleted?.stillListed === undefined ? [] : [bucketDeleted.stillListed.remaining]),
     ];
@@ -472,6 +484,7 @@ export async function destroyOwnSwarm(
       );
     }
     for (const { removal } of approvedBeside) await removeBeside(removal);
+    await forgetSwarmSnapshotRun(session.remote, plan.app.name);
     try {
       if (bucket !== undefined) {
         bucketDeleted = await deleteBucket(bucket, {
