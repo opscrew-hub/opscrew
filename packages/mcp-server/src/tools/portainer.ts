@@ -1,6 +1,7 @@
 import type { McpServer } from "@modelcontextprotocol/server";
 import {
   describePortainerStatus,
+  isOwnSwarmPlan,
   type PortainerResult,
   type PortainerServices,
   portainerDisable,
@@ -8,7 +9,7 @@ import {
   portainerStatus,
 } from "@opscrew/agents";
 import { OpsCrewError } from "@opscrew/core";
-import { readArtifact } from "@opscrew/plan-schema";
+import { type DeployPlan, readArtifact } from "@opscrew/plan-schema";
 import { z } from "zod";
 import { CollectingReporter, type ResolvedMcpDeps } from "../deps";
 import { type CallExtra, registerDialogTool } from "./dialog-tool";
@@ -38,7 +39,22 @@ export interface PortainerToolOptions {
 }
 
 /** What a change did, in plain text: the hashes approved and how to open Portainer now. */
-function changeText(command: "enable" | "disable", result: PortainerResult): string {
+function changeText(
+  command: "enable" | "disable",
+  result: PortainerResult,
+  plan: DeployPlan,
+): string {
+  if (isOwnSwarmPlan(plan)) {
+    return [
+      `Portainer is ${command === "enable" ? "on" : "off"} in opscrew/plan.yaml. Nothing on the Swarm changed yet.`,
+      `Ask the user to run \`npx opscrew provision\` in a terminal: it shows the plan to ${command === "enable" ? "deploy" : "remove"} Portainer's stack, for their approval by its hash. Then they commit opscrew/plan.yaml.`,
+      ...(command === "enable"
+        ? [
+            "OpsCrew makes no password for it: the user makes its administrator on the first visit. Once it is deployed, `npx opscrew portainer status` says how to open it.",
+          ]
+        : []),
+    ].join("\n");
+  }
   return [
     ...(result.cloudflarePlanHash !== undefined
       ? [appliedCloudflarePlan(result.cloudflarePlanHash)]
@@ -95,13 +111,13 @@ export function registerPortainerTools(
         const own = plan.target.provider === "own";
         const text = [
           describePortainerStatus(status),
-          ...(status.enabled && own
+          ...(status.enabled && own && status.swarm !== true
             ? [
                 "",
                 "The tunnel command needs the server's address, which OpsCrew keeps out of this chat: ask the user to run `npx opscrew portainer status` in a terminal to see the exact command.",
               ]
             : []),
-          ...(status.enabled
+          ...(status.enabled && status.swarm !== true
             ? ["Never read the password file into this chat; the user opens it themselves."]
             : []),
         ].join("\n");
@@ -145,7 +161,7 @@ export function registerPortainerTools(
           ...services,
         });
         return {
-          text: changeText("enable", result),
+          text: changeText("enable", result, await readArtifact("plan", phase.paths.files.plan)),
           data: {
             cloudflarePlanHash: result.cloudflarePlanHash,
             planHash: result.planHash,
@@ -200,7 +216,7 @@ export function registerPortainerTools(
         requireDialogs(ctx, "npx opscrew portainer disable");
         const result = await portainerDisable(phase, { ...services });
         return {
-          text: changeText("disable", result),
+          text: changeText("disable", result, await readArtifact("plan", phase.paths.files.plan)),
           data: {
             cloudflarePlanHash: result.cloudflarePlanHash,
             planHash: result.planHash,

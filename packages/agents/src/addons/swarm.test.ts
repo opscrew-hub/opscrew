@@ -35,6 +35,13 @@ import {
   addonStatusTexts,
 } from "./index";
 import { readBeszelSecrets, readGrafanaToken } from "./secrets";
+import {
+  describeSwarmAddon,
+  swarmAddonStatusLines,
+  swarmAddonsOf,
+  withSwarmOwners,
+  withSwarmServices,
+} from "./swarm";
 
 type Kind = Parameters<typeof addonEnable>[2];
 
@@ -181,6 +188,38 @@ describe("opscrew addon on a Docker Swarm (113, FR-11318)", () => {
     });
   });
 
+  it("says that a new token needs every app that uses the add-on to turn it off first", async () => {
+    const p = await project(ownSwarmPlan(), {
+      OPSCREW_GRAFANA_CLOUD_TOKEN: fakeSecret("generic-password", "token"),
+    });
+    await p.enable("grafana-cloud", GRAFANA);
+    p.deps.reporter.lines.length = 0;
+    await p.enable("grafana-cloud", GRAFANA);
+    expect(p.deps.reporter.text()).toContain("in the project of every app that uses it");
+  });
+
+  it("says whose settings a stack has when they are another project's", async () => {
+    const p = await project(ownSwarmPlan());
+    await p.enable("gitea", GITEA);
+    const [state] = withSwarmServices(swarmAddonsOf(p.deps, p.plan()), [
+      { stack: "opscrew-gitea", name: "opscrew-gitea_gitea", replicas: "1/1" },
+    ]);
+    if (state === undefined) throw new Error("Gitea is off.");
+    const of = (owner?: string) =>
+      withSwarmOwners([state], "opscrew-shop", {
+        "opscrew-gitea": owner === undefined ? {} : { owner },
+      })[0] as typeof state;
+    for (const mine of [of(), of("opscrew-shop")]) {
+      expect(mine).toEqual(state);
+      expect(describeSwarmAddon(mine)).not.toContain("has the settings of");
+    }
+    const text = describeSwarmAddon(of("opscrew-blog"));
+    expect(text).toContain("The stack opscrew-gitea has the settings of opscrew-blog");
+    expect(text).toContain("a password for it is in that project's files");
+    const lines = await swarmAddonStatusLines(p.deps, p.plan(), async () => [of("opscrew-blog")]);
+    expect(lines.at(-1)).toMatch(/runs\. It has the settings of opscrew-blog\.$/);
+  });
+
   it("says how to reach each add-on, and rotates none", async () => {
     const p = await project(ownSwarmPlan());
     await p.enable("gitea", GITEA);
@@ -289,6 +328,17 @@ describe.skipIf(!findExecutable("git"))("an add-on's life on a Swarm in Portaine
       { name: "app", running: 0, wanted: 1 },
     ]);
     fake.waiting.clear();
+    expect(status.swarm?.some(({ owner }) => owner !== undefined)).toBe(false);
+    const gitea = fake.stacks.find(({ Name }) => Name === "opscrew-gitea");
+    const file = gitea?.file ?? "";
+    expect(file).toContain("dev.opscrew.addon-owner: opscrew-shop");
+    if (gitea !== undefined)
+      gitea.file = file.replaceAll("owner: opscrew-shop", "owner: opscrew-blog");
+    const other = await addonStatus(s.deps, await saved(), { services: s.services });
+    expect(other.swarm?.flatMap(({ addon, owner }) => (owner ? [[addon, owner]] : []))).toEqual([
+      ["gitea", "opscrew-blog"],
+    ]);
+    if (gitea !== undefined) gitea.file = file;
 
     // Changed in the plan, then turned off.
     await addonEnable(s.deps, await saved(), "monitoring", { metricsDays: 3 });

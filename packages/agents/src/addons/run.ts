@@ -1055,7 +1055,7 @@ async function enableOnSwarm(
   );
   if (wasOn && input?.tokenVariable !== undefined) {
     deps.reporter.info(
-      `A stack that already runs keeps the token it was deployed with. To give it this one, turn it off with \`opscrew addon disable ${kind}${flag}\`, run \`opscrew provision${flag}\`, then turn it on again.`,
+      `A stack that already runs keeps the token it was deployed with. To give it this one, turn it off with \`opscrew addon disable ${kind}${flag}\` and run \`opscrew provision${flag}\`, in the project of every app that uses it, then turn it on again: the stack goes only when no app uses it.`,
     );
   }
   const bindMounts = portainerSwarmBindMountWarning(after);

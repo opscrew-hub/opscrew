@@ -1,5 +1,6 @@
 import { join } from "node:path";
 import {
+  inspectSwarmAddonState,
   inspectSwarmAutoscaleHost,
   inspectSwarmHost,
   swarmServiceVersions,
@@ -11,7 +12,12 @@ import { errorText, isUserFacingError, writeFileAtomic } from "@opscrew/core";
 import { appDir, renderSwarmScalerRecipe, swarmOneShots } from "@opscrew/iac-templates";
 import type { DeployPlan } from "@opscrew/plan-schema";
 import { z } from "zod";
-import { swarmAddonStatusLines, swarmAddonsOf, withSwarmServices } from "../addons/swarm";
+import {
+  swarmAddonStatusLines,
+  swarmAddonsOf,
+  withSwarmOwners,
+  withSwarmServices,
+} from "../addons/swarm";
 import { checkLeftOut } from "../check/settings";
 import type { PhaseDeps } from "../context";
 import {
@@ -322,7 +328,11 @@ export async function ownSwarmStatusReport(
       ];
     }
     const addonLines = await swarmAddonStatusLines(deps, plan, async () =>
-      withSwarmServices(swarmAddonsOf(deps, plan), facts.services),
+      withSwarmOwners(
+        withSwarmServices(swarmAddonsOf(deps, plan), facts.services),
+        stack,
+        (await inspectSwarmAddonState(remote)).managedStacks,
+      ),
     );
     return {
       lines: [

@@ -4,15 +4,21 @@
  * each `opscrew-<addon>` stack after its own plan is approved by its hash. Status reads the stacks'
  * services and says how to reach each add-on, which listens only on the data node's own 127.0.0.1.
  */
-import { inspectSwarmHost } from "@opscrew/connector-ssh-host";
+import {
+  inspectSwarmAddonState,
+  inspectSwarmHost,
+  swarmStackName,
+} from "@opscrew/connector-ssh-host";
 import { errorText, isUserFacingError, listText, OpsCrewError } from "@opscrew/core";
 import {
   BESZEL_PORT,
   enabledSwarmAddons,
   HEADSCALE_HTTP_PORT,
+  portainerStackName,
   portainerTarget,
   SWARM_GITEA_HTTP_PORT,
   type SwarmAddonKind,
+  swarmAddonRecordIn,
   swarmAddonStackName,
   swarmPrivateServices,
 } from "@opscrew/iac-templates";
@@ -49,6 +55,8 @@ export interface SwarmAddonState {
   about: string[];
   /** Read from the Swarm; empty when the stack isn't there, absent when not read. */
   services?: SwarmAddonService[];
+  /** The other app's stack whose project's settings the stack has, instead of this project's. */
+  owner?: string;
 }
 
 /** The add-ons' names in messages. */
@@ -193,6 +201,18 @@ export function withSwarmServices(
   }));
 }
 
+/** `states` with whose settings each stack has, when that is another project's than `own`'s. */
+export function withSwarmOwners(
+  states: readonly SwarmAddonState[],
+  own: string,
+  owners: Readonly<Record<string, { owner?: string } | undefined>>,
+): SwarmAddonState[] {
+  return states.map((state) => {
+    const owner = owners[state.stack]?.owner;
+    return owner === undefined || owner === own ? state : { ...state, owner };
+  });
+}
+
 /** States of a Swarm task that is on its way to running. */
 const STARTING = new Set([
   "new",
@@ -220,6 +240,7 @@ export async function readSwarmAddons(
     });
     deps.reporter.step("Reading the add-ons' services on your Docker Swarm (read-only)");
     const facts = await inspectSwarmHost(remote);
+    const { managedStacks } = await inspectSwarmAddonState(remote);
     await deps.audit.append({
       kind: "remote-exec",
       actor: "opscrew",
@@ -228,7 +249,11 @@ export async function readSwarmAddons(
       target: "own server",
       decision: "allow",
     });
-    return withSwarmServices(states, facts.services);
+    return withSwarmOwners(
+      withSwarmServices(states, facts.services),
+      swarmStackName(plan.app.name),
+      managedStacks,
+    );
   }
   const client = portainerClientFor(deps, {
     connection: await requirePortainerConnection(deps, plan),
@@ -238,7 +263,13 @@ export async function readSwarmAddons(
   const { environmentId } = portainerTarget(plan.target);
   deps.reporter.step("Reading the add-ons' services in your Portainer (read-only)");
   const read: SwarmAddonState[] = [];
+  const stacks = await client.listStacks(environmentId);
+  const owners: Record<string, { owner?: string }> = {};
   for (const state of states) {
+    const stack = stacks.find(({ name }) => name.toLowerCase() === state.stack);
+    if (stack !== undefined) {
+      owners[state.stack] = swarmAddonRecordIn(await client.getStackFile(stack.id));
+    }
     const found = await client.swarmStackState(environmentId, state.stack, {});
     read.push({
       ...state,
@@ -263,7 +294,7 @@ export async function readSwarmAddons(
     target: "portainer",
     decision: "allow",
   });
-  return read;
+  return withSwarmOwners(read, portainerStackName(plan), owners);
 }
 
 /** How the services of an add-on's stack are; nothing when they were not read. */
@@ -281,7 +312,15 @@ export function swarmAddonHealth(state: SwarmAddonState): string | undefined {
 /** An add-on's text for `opscrew addon status`: what runs, how to reach it and how it is. */
 export function describeSwarmAddon(state: SwarmAddonState): string {
   const health = swarmAddonHealth(state);
-  return [...state.about, ...(health === undefined ? [] : [`  Now ${health}`])].join("\n");
+  return [
+    ...state.about,
+    ...(state.owner === undefined
+      ? []
+      : [
+          `  The stack ${state.stack} has the settings of ${state.owner}, whose project set it up. The lines above are this project's plan: what runs may differ, and a password for it is in that project's files.`,
+        ]),
+    ...(health === undefined ? [] : [`  Now ${health}`]),
+  ].join("\n");
 }
 
 /** `opscrew status`'s lines of the add-ons on a Swarm: one each, or why they were not read. */
@@ -295,7 +334,10 @@ export async function swarmAddonStatusLines(
     const states = await read();
     return [
       "Add-ons (`opscrew addon status` says how to open them):",
-      ...states.map((state) => `  ${SWARM_ADDON_NAMES[state.addon]}: ${swarmAddonHealth(state)}`),
+      ...states.map(
+        (state) =>
+          `  ${SWARM_ADDON_NAMES[state.addon]}: ${swarmAddonHealth(state)}${state.owner === undefined ? "" : ` It has the settings of ${state.owner}.`}`,
+      ),
     ].map((line) => deps.redactor.redact(line));
   } catch (error) {
     if (!isUserFacingError(error)) throw error;

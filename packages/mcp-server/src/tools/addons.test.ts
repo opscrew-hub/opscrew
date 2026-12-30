@@ -28,6 +28,7 @@ import { monitoringOf, readArtifact, writeArtifact } from "@opscrew/plan-schema"
 import { afterEach, describe, expect, it } from "vitest";
 import { resolveMcpDeps } from "../deps";
 import { registerAddonTools } from "./addons";
+import { registerPortainerTools } from "./portainer";
 
 const cleanups: Array<() => Promise<void>> = [];
 afterEach(async () => {
@@ -137,6 +138,7 @@ async function connect(
   // 30 GiB free; the network's keys from `keys`.
   const keys = testKeyMaker("mcp-monitoring");
   const figures = [2, 3_900_000, 40_000_000, 5, 30 * GIB].join("\n");
+  registerPortainerTools(server, deps);
   registerAddonTools(server, deps, {
     services: {
       deployRemote: options.deployRemote ?? host.shell,
@@ -336,6 +338,23 @@ describe("the add-on tools on a Docker Swarm", () => {
     const disabled = await h.call("opscrew_addon_disable", { addon: "beszel" });
     expect(textOf(disabled)).toContain("to remove what beszel installed");
     expect((await h.plan()).observability).toBeUndefined();
+    expect(h.host.applies).toEqual([]);
+  });
+
+  it("say that Portainer isn't there before provision, and name no password file", async () => {
+    const h = await connect({ swarm: true });
+    const enabled = await h.call("opscrew_portainer_enable");
+    expect(enabled.isError, textOf(enabled)).toBeFalsy();
+    expect((await h.plan()).portainer?.enabled).toBe(true);
+    const status = await h.call("opscrew_portainer_status");
+    const disabled = await h.call("opscrew_portainer_disable");
+    for (const changed of [enabled, disabled]) {
+      expect(textOf(changed)).toContain("Nothing on the Swarm changed yet");
+      expect(textOf(changed)).toContain("`npx opscrew provision`");
+      expect(textOf(changed)).not.toMatch(/ runs on |only in the file|The server needed/);
+    }
+    expect(textOf(status)).not.toContain("password file");
+    expect((await h.plan()).portainer).toBeUndefined();
     expect(h.host.applies).toEqual([]);
   });
 
