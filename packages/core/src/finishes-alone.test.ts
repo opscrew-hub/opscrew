@@ -45,8 +45,8 @@ function run(shell: string, lines: readonly string[], code: number, lost: boolea
     [
       "-c",
       lost
-        ? // The reader has gone before the script writes anything.
-          `mkfifo pipe; (exec < pipe; touch gone) & LOST=1 ${command} > pipe 2>&1; exit $?`
+        ? // The reader has gone, its end of the pipe closed first, before the script writes anything.
+          `mkfifo pipe; (exec < pipe; exec < /dev/null; touch gone) & LOST=1 ${command} > pipe 2>&1; exit $?`
         : command,
     ],
     { cwd: work, env: { ...process.env, WORK: work }, encoding: "utf8", timeout: 20_000 },
