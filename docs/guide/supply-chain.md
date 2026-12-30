@@ -125,9 +125,10 @@ A database on its own machine in AWS (EC2) keeps the image it was created with. 
 only machines created later.
 
 **PostgreSQL 17.12:** the update needs no dump and restore. PostgreSQL's
-[release notes](https://www.postgresql.org/docs/release/17.12/) advise `REINDEX` for some indexes:
-B-tree indexes on `bpchar` columns without a length, and `pg_trgm` indexes that use `gist_trgm_ops`.
-Most apps have neither.
+[release notes](https://www.postgresql.org/docs/release/17.12/) advise `REINDEX`
+afterwards for B-tree indexes on `bpchar` columns without a length (`CHAR(n)` is not affected) and for
+`pg_trgm` indexes that use `gist_trgm_ops`, and for a GIN index only if you suspect it returns wrong
+rows. If you make your own incremental backups (`pg_basebackup --incremental`), take a new full one.
 
 ## Deploy tags
 
