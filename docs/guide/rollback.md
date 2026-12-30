@@ -542,8 +542,8 @@ your approval again; until then the old one keeps running.
 
 Installing the crash-loop controller requires an active alert path: either OpsCrew's scheduled
 check (with its check key on the server) or Cloudflare uptime server reports. Both alert on
-automatic rollbacks, also one that couldn't finish, stops for unknown schema compatibility or an invalid target, a changed recipe
-file, or a disarmed controller seeing another crash loop.
+automatic rollbacks, also one that couldn't finish, stops for unknown schema compatibility or an
+invalid target, a changed recipe file, or a disarmed controller seeing another crash loop.
 
 The alert closes at the check or report after one of these:
 

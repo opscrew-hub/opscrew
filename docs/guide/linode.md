@@ -135,8 +135,9 @@ an app that runs somewhere else: see
     can't confirm the firewall, it deletes the new Linode and makes the next one only once the hour
     billed for it is over. If Akamai refuses the delete, OpsCrew says that the server still exists
     and costs money. A Linode of the pool without one of its firewalls never gets a copy of your
-    app, and OpsCrew tries to delete it again after 15 minutes. Accounts configured with `interfaces_for_new_linodes: linode_only` receive a clean
-    refusal and release the firewall lock immediately.
+    app, and OpsCrew tries to delete it again after 15 minutes. Accounts configured with
+    `interfaces_for_new_linodes: linode_only` receive a clean refusal and release the firewall lock
+    immediately.
   - **Lost-answer create lock:** Because Akamai enforces unique firewall labels per account, the
     copy's firewall doubles as an atomic create lock. If Akamai's answer to a create is lost and
     the Linode is not yet visible, OpsCrew holds the slot for 15 minutes (measured against Akamai's
