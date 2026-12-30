@@ -56,7 +56,13 @@ import { JS_BUILD_FIELDS, jsBuildIssues } from "./js-runtime";
 import { linuxGsmRconGame, linuxGsmRconRefusal } from "./linuxgsm-rcon";
 import { MailServerSchema } from "./mail-server";
 import { PHP_BUILD_FIELDS, phpBuildIssues } from "./php-runtime";
-import { AppBuildSchema, AppVariableSchema, MaxBodyMbSchema, ProbeRuleSchema } from "./plan";
+import {
+  AppBuildSchema,
+  AppVariableSchema,
+  MaxBodyMbSchema,
+  ProbeRuleSchema,
+  StreamingSchema,
+} from "./plan";
 import { PublicPortsSchema } from "./public-ports";
 import { PYTHON_BUILD_FIELDS, pythonBuildIssues } from "./python-runtime";
 import { ReleaseTimeoutMinutesSchema } from "./release-timeout";
@@ -274,6 +280,9 @@ const DeclaredWebSchema = z
     ),
     single: SingleWebSchema.optional().describe(
       "true when the web process must never run twice: each deploy stops the old version before the new one starts; never with healthCheck.",
+    ),
+    streaming: StreamingSchema.optional().describe(
+      "true when the app's answers never end, such as a radio stream: the policy checks refuse a proxy, CDN or tunnel in front of it.",
     ),
     publicPorts: PublicPortsSchema.optional().describe(
       "Extra public TCP/UDP ports exposed on the server outside the web edge (such as mail or game ports).",

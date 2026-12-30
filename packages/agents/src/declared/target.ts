@@ -13,6 +13,7 @@ const MANAGED_CLOUD_APP_FIELDS = new Set<keyof DeclaredWeb>([
   "healthPath",
   "healthCheck",
   "single",
+  "streaming",
   "releaseCommand",
   "env",
 ]);
@@ -35,6 +36,7 @@ const HOSTING_APP_FIELDS = new Set<keyof DeclaredWeb>([
   "healthPath",
   "healthCheck",
   "single",
+  "streaming",
   "buildContext",
   "releaseCommand",
   "releaseTimeoutMinutes",
@@ -48,6 +50,7 @@ const APP_FIELD_ORDER: readonly (keyof DeclaredWeb)[] = [
   "healthTimeoutSeconds",
   "releaseTimeoutMinutes",
   "single",
+  "streaming",
   "buildContext",
   "dockerfile",
   "releaseCommand",
@@ -65,12 +68,12 @@ const APP_FIELD_ORDER: readonly (keyof DeclaredWeb)[] = [
  * `app.healthCheck` is kept on every target (never stripped or reported as "not used") so design
  * refuses unsupported targets plainly with the no-web reason (FR-6803), and `app.single` likewise.
  * - `managed-cloud` (AWS, Azure, Google Cloud): keeps only `app.port`, `app.healthPath`,
- *   `app.healthCheck`, `app.releaseCommand`, `app.env` and the PHP fields of `app.build` (083: the
- *   managed design builds the PHP runtime's image from them); the rest of `app.build` is reported per field.
+ *   `app.healthCheck`, `app.streaming`, `app.releaseCommand`, `app.env` and the PHP fields of
+ *   `app.build` (083: the managed design builds the PHP runtime's image from them); the rest of `app.build` is reported per field.
  * - Every kind strips `app.capAdd`: none runs a container of the app to add capabilities to.
  * - `serverless` (server-rendered Cloudflare hosting): strips `processes`, `services`, `storage`,
- *   and image/server-only `app` fields (`healthTimeoutSeconds`, `releaseTimeoutMinutes`,
- *   `dockerfile`, `releaseCommand`, `memoryMb`, `maxBodyMb`, `build`).
+ *   and image/server-only `app` fields (`streaming`, `healthTimeoutSeconds`,
+ *   `releaseTimeoutMinutes`, `dockerfile`, `releaseCommand`, `memoryMb`, `maxBodyMb`, `build`).
  * - `serverless-static` (static Cloudflare hosting, GitHub Pages): also strips `app.port` and `app.healthPath`.
  * - `hosting` (a hosting account): strips `processes`, `services`, and image-only `app` fields
  *   (`healthTimeoutSeconds`, `dockerfile`, `memoryMb`, `maxBodyMb`, `build`).
