@@ -33,12 +33,16 @@ const stackOf = (pr: number) => `opscrew-${APP}-pr-${pr}`;
 const SEED = `test "$VERSION" != bad-seed && psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -qc "insert into starts(kind, version, login) values ('seed', '$VERSION', current_user)"`;
 
 /**
- * The preview environment's plan with a PostgreSQL: with `steps` one with two logins, a release
- * command and a seed.
+ * The preview environment's plan with a PostgreSQL and a seed: with `steps` one with two logins and
+ * a release command too.
  */
 function previewPlan(steps: boolean): DeployPlan {
   const preview = previewTestPlan();
   const own = ownSwarmPlan();
+  const environment = {
+    ...preview.environment,
+    previews: { ...preview.environment?.previews, cap: 2, seed: SEED },
+  };
   if (!steps) {
     return DeployPlanSchema.parse({
       ...preview,
@@ -46,6 +50,7 @@ function previewPlan(steps: boolean): DeployPlan {
       deploy: own.deploy,
       app: { ...own.app, name: APP },
       services: own.services,
+      environment,
     });
   }
   return DeployPlanSchema.parse({
@@ -58,10 +63,7 @@ function previewPlan(steps: boolean): DeployPlan {
         ? { ...service, options: { logins: "separate", extensions: ["pgcrypto"] } }
         : service,
     ),
-    environment: {
-      ...preview.environment,
-      previews: { ...preview.environment?.previews, cap: 2, seed: SEED },
-    },
+    environment,
   });
 }
 
@@ -146,10 +148,11 @@ describe.skipIf(SKIP !== undefined)("a pull-request preview with a database on a
   }, 20 * MINUTES);
   afterAll(async () => swarm?.nodes.remove(), 5 * MINUTES);
 
-  it("starts with a password of its own", { timeout: 25 * MINUTES }, async () => {
+  it("starts with a password of its own and is seeded", { timeout: 25 * MINUTES }, async () => {
     const { nodes, ask, started } = swarm;
     expect(await ask(`up 7 ${digestOf(nodes.build("v1"))}`)).toMatchObject({ exitCode: 0 });
     await started(7, "web|v1|app");
+    await started(7, "seed|v1|app");
     expect(await ask("down 7")).toMatchObject({ exitCode: 0 });
   });
 });
