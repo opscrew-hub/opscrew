@@ -24,6 +24,7 @@ const SHARED_PARTS = {
   "app.healthPath": (plan) => plan.app.healthPath,
   "app.healthCheck": (plan) => plan.app.healthCheck,
   "app.single": (plan) => plan.app.single,
+  "app.streaming": (plan) => plan.app.streaming,
   "app.publicPorts": (plan) => plan.app.publicPorts,
   "app.releaseCommand": (plan) => plan.app.releaseCommand,
   "app.dependsOn": (plan) => plan.app.dependsOn,
@@ -90,6 +91,7 @@ export function withSharedParts(
     healthPath: _healthPath,
     healthCheck: _healthCheck,
     single: _single,
+    streaming: _streaming,
     publicPorts: _publicPorts,
     ...app
   } = plan.app;
@@ -103,6 +105,7 @@ export function withSharedParts(
       ...(source.app.healthPath === undefined ? {} : { healthPath: source.app.healthPath }),
       ...(source.app.healthCheck === undefined ? {} : { healthCheck: source.app.healthCheck }),
       ...(source.app.single === undefined ? {} : { single: source.app.single }),
+      ...(source.app.streaming === undefined ? {} : { streaming: source.app.streaming }),
       ...(source.app.publicPorts === undefined ? {} : { publicPorts: source.app.publicPorts }),
       ...(source.app.build === undefined ? {} : { build: source.app.build }),
       ...(source.app.releaseCommand === undefined

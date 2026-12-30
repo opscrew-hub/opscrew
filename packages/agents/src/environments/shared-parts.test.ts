@@ -422,6 +422,14 @@ describe("sharedPartsDiffer", () => {
     expect(sharedPartsDiffer(source, merged)).toEqual([]);
   });
 
+  it("shares app.streaming, which says how the image's app answers", () => {
+    const target = ownPlan();
+    const source = { ...target, app: { ...target.app, streaming: true as const } };
+    expect(sharedPartsDiffer(source, target)).toEqual(["app.streaming"]);
+    expect(withSharedParts(target, source).app.streaming).toBe(true);
+    expect(withSharedParts(source, target).app.streaming).toBeUndefined();
+  });
+
   it("designs a promoted environment from a source with app.single even when the target had rolling (#623)", async () => {
     const { world, design, planOf } = await promotionFirst({
       dev: DB_ONLY,

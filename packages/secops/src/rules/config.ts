@@ -15,6 +15,12 @@ import {
   readText,
   splitLines,
 } from "../scan/text";
+import {
+  arm64Dockerfiles,
+  companionServerFindings,
+  plansOf,
+  streamingServerFindings,
+} from "./streaming-servers";
 
 const SOURCE = "opscrew-config";
 const READ_CONCURRENCY = 16;
@@ -522,7 +528,30 @@ async function scanEnvIgnored(context: ScanContext): Promise<Finding[]> {
 
 // ---------------------------------------------------------------------------------------------
 
-async function scanFile(context: ScanContext, file: string): Promise<Finding[]> {
+/** The streaming servers a Dockerfile builds from ({@link streamingServerFindings}). */
+function scanStreamingServers(
+  file: string,
+  text: string,
+  arm64Plan: string | undefined,
+): Finding[] {
+  const stages = new Set<string | undefined>();
+  return parseDockerfile(text).flatMap(({ keyword, args, line }) => {
+    if (keyword !== "FROM") return [];
+    const [image, , stage] = shellWords(args).filter((word) => !word.startsWith("--"));
+    // A stage of this file, named as its image may be, was checked at its own FROM.
+    const own = stages.has(image?.toLowerCase());
+    stages.add(stage?.toLowerCase());
+    return image === undefined || own
+      ? []
+      : streamingServerFindings({ file, line, image, evidence: `FROM ${image}` }, arm64Plan);
+  });
+}
+
+async function scanFile(
+  context: ScanContext,
+  file: string,
+  arm64: ReadonlyMap<string, string>,
+): Promise<Finding[]> {
   const dockerfile = isDockerfile(file);
   if (!dockerfile && !CODE_EXTENSION.test(file) && !isClientNameFile(file)) return [];
   const text = await readText(context, file);
@@ -531,6 +560,7 @@ async function scanFile(context: ScanContext, file: string): Promise<Finding[]> 
     ...(dockerfile
       ? [
           ...scanDockerfile(file, text),
+          ...scanStreamingServers(file, text, arm64.get(file)),
           ...checkJsRuntimeConfig({ files: [{ path: file, content: text }] }),
         ]
       : []),
@@ -545,7 +575,8 @@ async function scanFile(context: ScanContext, file: string): Promise<Finding[]> 
  * Built-in configuration scanner (`opscrew-config`): Dockerfiles running as root (medium),
  * `latest` or untagged base images (low), base images without a digest (low), literal secrets
  * in `ENV`/`ARG` (high) and build arguments with a secret name (medium); how a Dockerfile installs
- * and starts Bun or Deno (`checkJsRuntimeConfig`); Django
+ * and starts Bun or Deno (`checkJsRuntimeConfig`); SHOUTcast on an ARM64 server and Icecast 2.4,
+ * also as a companion (medium); Django
  * `DEBUG = True` and Flask debug mode (high); CORS `*` combined with credentials (medium);
  * client-exposed env names containing `SECRET`, `SERVICE_ROLE`, `PRIVATE` or `PASSWORD`
  * (critical); and `.env` files that `.gitignore` does not exclude, unless they are encrypted (medium).
@@ -556,10 +587,16 @@ export function createConfigScanner(): Scanner {
     kind: "builtin",
     isAvailable: async () => true,
     async scan(context) {
+      const plans = await plansOf(context);
+      const arm64 = arm64Dockerfiles(plans);
       const results = await mapConcurrent(context.files, READ_CONCURRENCY, (file) =>
-        scanFile(context, file),
+        scanFile(context, file, arm64),
       );
-      return [...results.flat(), ...(await scanEnvIgnored(context))];
+      return [
+        ...results.flat(),
+        ...companionServerFindings(plans),
+        ...(await scanEnvIgnored(context)),
+      ];
     },
   };
 }
