@@ -148,13 +148,11 @@ export async function renderAppManifests(
   });
   const awaitingFirstImage = isPlaceholderImageDigest(image);
   const runAsUser = own === undefined ? liveUser(live) : own.uid;
-  const separateLogin = Object.keys(services?.releaseDbSecrets ?? {}).length > 0;
   const bundle = renderKubernetesManifests(plan, {
     image,
     releaseRunId: releaseRunIdFromImage(image),
     ...(awaitingFirstImage && { awaitingFirstImage: true }),
     ...(runAsUser !== undefined && { runAsUser }),
-    ...(separateLogin && { separateReleaseDbLogin: true }),
   });
   const files = await asCommitted(
     deps,

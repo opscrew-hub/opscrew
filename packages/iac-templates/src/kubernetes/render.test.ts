@@ -12,7 +12,6 @@ import {
   k8sAppSecretName,
   k8sDeploymentReplicas,
   k8sRegistrySecretName,
-  k8sReleaseDbSecretName,
   k8sTunnelSecretName,
   NETWORK_POLICY_CNI_WARNING,
   renderHpa,
@@ -542,17 +541,6 @@ describe("Kubernetes manifest renderer (T11107)", () => {
     });
     const stdContainer = containersOf(standard.releaseJob as K8sObject)[0];
     expect(stdContainer?.envFrom).toEqual([{ secretRef: { name: k8sAppSecretName(plan) } }]);
-
-    const separated = renderKubernetesManifests(plan, {
-      image: IMAGE,
-      separateReleaseDbLogin: true,
-    });
-    const sepContainer = containersOf(separated.releaseJob as K8sObject)[0];
-    expect(sepContainer?.envFrom).toEqual([
-      { secretRef: { name: k8sAppSecretName(plan) } },
-      { secretRef: { name: k8sReleaseDbSecretName(plan) } },
-    ]);
-    expect(separated.secretNames).toContain(k8sReleaseDbSecretName(plan));
   });
 
   it("NEVER emits plaintext Secrets or opscrew.dev/secret-hash into committed YAML files, while allowing in-memory injection", () => {

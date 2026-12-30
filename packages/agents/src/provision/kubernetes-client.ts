@@ -58,8 +58,6 @@ export interface KubernetesServices {
   wait?: K8sWaitOptions;
   /** Pinned image digest (`<repo>@sha256:<64-hex>`) override. */
   image?: string;
-  /** Optional separate DB-owner env values (ADR 0037 `logins: separate`) for the release Job Secret. */
-  releaseDbSecrets?: Readonly<Record<string, string>>;
   /** Optional Cloudflare Tunnel token override (when not supplied by external IaC outputs). */
   tunnelToken?: string;
 }

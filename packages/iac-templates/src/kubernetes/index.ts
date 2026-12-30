@@ -4,7 +4,7 @@ import type { DeployPlan } from "@opscrew/plan-schema";
 import { stringify } from "yaml";
 import type { RenderedFile } from "../types";
 import { PIPELINE_FACTS } from "../workflow/git-host-facts";
-import { hasReleaseDbEnv, planFilePath } from "../workflow/shared";
+import { planFilePath } from "../workflow/shared";
 import { assertHpaContainerRequests, renderHpa } from "./hpa";
 import { renderCloudflaredDeployment, renderIngress } from "./ingress";
 import { NETWORK_POLICY_CNI_WARNING, renderNetworkPolicy } from "./network";
@@ -27,7 +27,6 @@ import {
   k8sAppSecretName,
   k8sManifestDir,
   k8sRegistrySecretName,
-  k8sReleaseDbSecretName,
   k8sTunnelSecretName,
   k8sWorkloadName,
   kubernetesTarget,
@@ -63,7 +62,6 @@ export {
   k8sAppSecretName,
   k8sManifestDir,
   k8sRegistrySecretName,
-  k8sReleaseDbSecretName,
   k8sReleaseJobName,
   k8sTunnelSecretName,
   k8sWorkloadName,
@@ -211,11 +209,6 @@ export interface RenderKubernetesOptions {
    * Committed YAML files in `files` ALWAYS omit `opscrew.dev/secret-hash` (`FR-11104`, `FR-11108`).
    */
   readonly secretHash?: string;
-  /**
-   * Mounts the separate DB-owner `Secret` (`<app>-release-db-env`) on the release `Job`
-   * (ADR 0037 `logins: "separate"`).
-   */
-  readonly separateReleaseDbLogin?: boolean;
   /** Optional deterministic run suffix appended to the release `Job` name. */
   readonly releaseRunId?: string;
 }
@@ -397,16 +390,10 @@ export function renderKubernetesManifests(
   // 6. Optional Release Job (gated before rollout; committed as template YAML too).
   const releaseJob = renderReleaseJob(plan, {
     ...workloadOpts,
-    ...(options.separateReleaseDbLogin !== undefined && {
-      separateReleaseDbLogin: options.separateReleaseDbLogin,
-    }),
     ...(options.releaseRunId !== undefined && { releaseRunId: options.releaseRunId }),
   });
   if (releaseJob !== undefined) {
     files.push(toYamlFile(`${dir}/release-job.yaml`, releaseJob));
-    if (options.separateReleaseDbLogin === true || hasReleaseDbEnv(plan)) {
-      secretNames.add(k8sReleaseDbSecretName(plan));
-    }
   }
 
   // Sort manifests and files deterministically; inject secret-hash ONLY into in-memory manifests.

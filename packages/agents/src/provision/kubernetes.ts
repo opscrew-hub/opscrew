@@ -12,7 +12,6 @@ import {
   injectSecretHashAnnotation,
   isPlaceholderImageDigest,
   k8sAppSecretName,
-  k8sReleaseDbSecretName,
   k8sTunnelSecretName,
   kubernetesTarget,
   kubernetesWebAddress,
@@ -89,18 +88,6 @@ export async function buildK8sSecrets(
   }
   planSecrets.push({ name: appSecretName, type: "Opaque", values: appValues });
   secretValues[appSecretName] = appValues;
-
-  const releaseDbSecrets = services.kubernetes?.releaseDbSecrets;
-  if (releaseDbSecrets !== undefined && Object.keys(releaseDbSecrets).length > 0) {
-    const releaseSecretName = k8sReleaseDbSecretName(plan);
-    const copy: Record<string, string> = {};
-    for (const [k, v] of Object.entries(releaseDbSecrets)) {
-      deps.redactor.addLiteral(v, `${releaseSecretName}.${k}`);
-      copy[k] = v;
-    }
-    planSecrets.push({ name: releaseSecretName, type: "Opaque", values: copy });
-    secretValues[releaseSecretName] = copy;
-  }
 
   if (target.tunnel === "cloudflare") {
     const token =

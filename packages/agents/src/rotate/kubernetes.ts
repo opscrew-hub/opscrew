@@ -20,7 +20,6 @@ import {
   injectSecretHashAnnotation,
   K8S_LABELS,
   k8sAppSecretName,
-  k8sReleaseDbSecretName,
   k8sTunnelSecretName,
   kubernetesTarget,
 } from "@opscrew/iac-templates";
@@ -50,8 +49,6 @@ export interface RotateKubernetesOptions {
    * `source: "generated"` secrets with staged random values.
    */
   appSecrets?: Readonly<Record<string, string>>;
-  /** Optional updated release DB-owner secret values (`<app>-release-db-env`). */
-  releaseDbSecrets?: Readonly<Record<string, string>>;
   /** Optional Cloudflare Tunnel token override (falls back to IaC output, live Secret, or env). */
   tunnelToken?: string;
   /** Optional pre-approved plan hash (`--approve <hash>`). */
@@ -221,35 +218,18 @@ export async function rotateKubernetesSecrets(
   let secretValues: Record<string, Record<string, string>>;
   let aggregateHash: string;
 
-  if (options.appSecrets !== undefined || options.releaseDbSecrets !== undefined) {
-    planSecrets = [];
-    secretValues = {};
-    if (options.appSecrets !== undefined) {
-      const name = k8sAppSecretName(plan);
-      const copy: Record<string, string> = {};
-      for (const [k, v] of Object.entries(options.appSecrets)) {
-        deps.redactor.addLiteral(v, k);
-        copy[k] = v;
-        if (generatedNames.includes(k)) {
-          rotatedGeneratedEnv[k] = v;
-        }
+  if (options.appSecrets !== undefined) {
+    const name = k8sAppSecretName(plan);
+    const copy: Record<string, string> = {};
+    for (const [k, v] of Object.entries(options.appSecrets)) {
+      deps.redactor.addLiteral(v, k);
+      copy[k] = v;
+      if (generatedNames.includes(k)) {
+        rotatedGeneratedEnv[k] = v;
       }
-      planSecrets.push({ name, type: "Opaque", values: copy });
-      secretValues[name] = copy;
     }
-    if (
-      options.releaseDbSecrets !== undefined &&
-      Object.keys(options.releaseDbSecrets).length > 0
-    ) {
-      const name = k8sReleaseDbSecretName(plan);
-      const copy: Record<string, string> = {};
-      for (const [k, v] of Object.entries(options.releaseDbSecrets)) {
-        deps.redactor.addLiteral(v, `${name}.${k}`);
-        copy[k] = v;
-      }
-      planSecrets.push({ name, type: "Opaque", values: copy });
-      secretValues[name] = copy;
-    }
+    planSecrets = [{ name, type: "Opaque", values: copy }];
+    secretValues = { [name]: copy };
     if (resolvedTunnelToken !== undefined) {
       const tunnelName = k8sTunnelSecretName(plan);
       planSecrets.push({

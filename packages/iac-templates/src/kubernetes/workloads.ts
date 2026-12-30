@@ -182,11 +182,6 @@ export function k8sAppSecretName(plan: DeployPlan): string {
   return k8sWorkloadName(plan.app.name, "env");
 }
 
-/** Name of the separate DB-owner `Secret` mounted ONLY by the release `Job` (ADR 0037). */
-export function k8sReleaseDbSecretName(plan: DeployPlan): string {
-  return k8sWorkloadName(plan.app.name, "release-db-env");
-}
-
 /** Name of the `Secret` the cluster pulls the app's image from its registry with. */
 export function k8sRegistrySecretName(plan: DeployPlan): string {
   return k8sWorkloadName(plan.app.name, "registry");
