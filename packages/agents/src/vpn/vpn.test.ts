@@ -16,7 +16,7 @@ import { OpsCrewError } from "@opscrew/core";
 import { IMAGES, rootMainFile } from "@opscrew/iac-templates";
 import { type DeployPlan, type Network, readArtifact, writeArtifact } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
-import { allocateNetwork } from "../network";
+import { allocateNetwork, moveAppMember } from "../network";
 import { splitPlan, withNetwork } from "../network/__fixtures__/plans";
 import {
   GeneratedValuesSchema,
@@ -44,6 +44,7 @@ import {
 } from "../testing";
 import { dashboardOnNetwork } from "./dashboards";
 import { deviceConfigFile, vpnAdd, vpnRemove } from "./devices";
+import { vpnGrant } from "./grants";
 import { vpnList } from "./list";
 import type { VpnServices } from "./servers";
 
@@ -197,6 +198,42 @@ async function failure(promise: Promise<unknown>): Promise<OpsCrewError> {
   expect(error).toBeInstanceOf(OpsCrewError);
   return error as OpsCrewError;
 }
+
+describe("opscrew vpn while the app moves (#750)", () => {
+  // The plan has the new side's network then, and the recorded address is still the old server's.
+  it.each([
+    ["add", (w: World) => vpnAdd(w.deps, "phone", { services: w.services })],
+    ["remove", (w: World) => vpnRemove(w.deps, "laptop", { services: w.services })],
+    ["grant", (w: World) => vpnGrant(w.deps, "laptop", "db", { services: w.services })],
+  ])("refuses %s before any change and names how the move ends", async (_what, change) => {
+    const { plan, privateKeys } = networked([laptop(100)]);
+    const network = plan.network as Network;
+    const old = network.members.find((m) => m.name === "app");
+    const { member } = moveAppMember(network, undefined, testKeyMaker("moved"));
+    const moving = {
+      ...plan,
+      network: { ...network, members: network.members.map((m) => (m.name === "app" ? member : m)) },
+      retarget: {
+        from: { target: plan.target, deploy: plan.deploy, member: old },
+        step: "created",
+        empty: [],
+        startedAt: "2026-11-06T10:00:00.000Z",
+      },
+    } as DeployPlan;
+    const w = await world({ plan: moving, privateKeys });
+    const before = await readFile(w.deps.paths.files.plan, "utf8");
+
+    const error = await failure(change(w));
+
+    expect(error.code).toBe("PHASE_PRECONDITION");
+    expect(error.message).toMatch(/^A move to .+ is in progress\.$/);
+    expect(error.hint).toContain("`opscrew retarget --finish`");
+    expect(error.hint).toContain("`opscrew retarget --abort`");
+    expect(w.inspected).toEqual([]);
+    expect(w.handler.requests).toEqual([]);
+    expect(await readFile(w.deps.paths.files.plan, "utf8")).toBe(before);
+  });
+});
 
 describe("opscrew vpn add", () => {
   it("adds the device to every server by its own host plan, writes its configuration (0600) and sets this computer", async () => {

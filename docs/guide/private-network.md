@@ -227,6 +227,10 @@ server afterwards. Remove a lost or stolen device this way at once. A device tha
 [database login](database-access.md) or an [admin page](#an-apps-own-admin-page) is refused until you
 revoke it.
 
+While `opscrew retarget` moves the app to another server, no device can be added, removed or given a
+login or a page: finish the move (`npx opscrew retarget --finish`) or call it off
+(`npx opscrew retarget --abort`) first.
+
 ## When a server is added
 
 A device's configuration lists the servers the app had when it was written. After a new server
