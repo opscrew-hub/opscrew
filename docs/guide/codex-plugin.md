@@ -48,6 +48,8 @@ a new session.
 | `opscrew-troubleshoot` | Finds out why the app is failing or slow, and what it uses: its status, figures, alerts and logs, and [advice](advise.md) on what to change, read-only |
 | `opscrew-snapshots` | Which snapshots of the app's data exist, read-only; taking, restoring and deleting them stay in your terminal |
 | `opscrew-rotate` | Which credentials OpsCrew made and how old each is, read-only; rotating one stays in your terminal |
+| `opscrew-capabilities` | Everything OpsCrew can do, by what you ask, with the tool or command and the guide for each; also what your AI app looks up before it says that OpsCrew can't do something |
+| `opscrew-database-access` | Looks at your production database or cache through a [read-only login](database-access.md) you give this computer in your terminal |
 
 Pick one with `/skills`, or just ask, for example "deploy my app" or "is my app secure?": Codex
 picks the skill that fits.

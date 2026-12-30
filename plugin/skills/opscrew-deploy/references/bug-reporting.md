@@ -6,7 +6,8 @@ repository's `.github/ISSUE_TEMPLATE/bug-report.yml` fields and the `bug` label)
 
 ## In your app
 
-Run every `npx opscrew bug-report` and `gh` command the way your app runs any command:
+Run every `bug-report` command of `npx opscrew` and every `gh` command the way your app runs any
+command:
 
 - **Claude Code:** through the normal command prompt. If the sandbox refuses the network, treat it
   as `blocked`.

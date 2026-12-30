@@ -83,6 +83,7 @@ const APPROVALS: Record<string, Partial<Record<Shown, number>>> = {
   "localhost/destroy.ts": { elsewhere: 1 },
   "localhost/provision.ts": { planned: 1 },
   "localhost/trust.ts": { elsewhere: 1 },
+  "mail/send-test.ts": { elsewhere: 1 },
   "move/finish.ts": { elsewhere: 1 },
   "move/window.ts": { named: 1 },
   "network/apply.ts": { planned: 1 },

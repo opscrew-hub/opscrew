@@ -46,6 +46,8 @@ import {
   cloudExtraServers,
   cloudServerLines,
   DATABASE_DUMP,
+  dataAccessSection,
+  databaseAccess,
   deployAgain,
   deployKeyStored,
   deployRows,
@@ -242,7 +244,10 @@ export function renderOwnRunbook(
         : `You can also dump the database by hand on the server \`${db.server}\`, in \`${appDir(plan)}\`, for example:`,
       "",
       ...DATABASE_DUMP,
+      ...databaseAccess(plan, serviceOf(plan, "postgres")?.name ?? "db", environments),
     );
+  } else {
+    lines.push(...dataAccessSection(plan, environments));
   }
 
   if (portainer !== undefined) {

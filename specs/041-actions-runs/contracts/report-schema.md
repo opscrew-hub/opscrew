@@ -124,6 +124,10 @@ The workflow sets `OPSCREW_ACTIONS_RUN=1`, hydrates `~/.opscrew` when `secrets.O
   - `step`: phase or command name where failure occurred.
   - `firstLine`: single-line redacted error message (never multi-line stack traces).
   - `hint`: optional redacted plain-English recovery instruction.
+- `mailTest` (optional): the answer of `opscrew mail test`, present only when the test ran, so never with `--plan-only`, or when the test was refused or gave no answer. `summary` says the same in words. It never has an address, a login or the mail server's text.
+  - `stage`: where it ended: `"dns"`, `"connect"`, `"tls"`, `"auth"` or `"send"`.
+  - `ok`: `true` only with `"send"`, when the mail server took the email. Otherwise `status` is `"failed"`.
+  - `code`: optional, the mail server's three-digit answer.
 - `nextSteps[]`: plain-English, redacted next-action lines for the user/dashboard.
 
 ### Known limit: staged rotation values across ephemeral runners
