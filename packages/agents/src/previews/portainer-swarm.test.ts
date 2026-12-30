@@ -24,6 +24,7 @@ import {
   CERT,
   failure,
   GATE,
+  GATE_SECRET,
   type GateWorld,
   type GateWorldOptions,
   gateStack,
@@ -106,8 +107,8 @@ describe.skipIf(!findExecutable("git"))("previews on a Docker Swarm in Portainer
       ["OPSCREW_PREVIEW_BUILD_SECRETS", ""],
     ]);
     const secrets = w.github.environments.get("preview");
-    expect([...(secrets ?? [])].map(([name]) => name)).toEqual(["OPSCREW_PREVIEW_GATE_TOKEN"]);
-    expect(secrets?.get("OPSCREW_PREVIEW_GATE_TOKEN")).toBe(token);
+    expect([...(secrets ?? [])].map(([name]) => name)).toEqual([GATE_SECRET]);
+    expect(secrets?.get(GATE_SECRET)).toBe(token);
 
     // What is committed and said holds no value, no token and no address of Portainer's.
     const workflow = await readFile(join(w.root, WORKFLOW), "utf8");

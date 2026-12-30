@@ -48,6 +48,7 @@ import {
   rotateNetwork,
   rotatePortainerPassword,
   rotatePortainerServices,
+  rotatePreviewToken,
   rotateServices,
   rotateSiteAppSecrets,
   rotateSshKey,
@@ -121,6 +122,7 @@ const SINGLES = [
   "access-token",
   "tunnel-token",
   "edge-origin-token",
+  "preview-token",
   "state-passphrase",
   "recovery-key",
   "data-key",
@@ -274,12 +276,15 @@ function checkFlags(
   }
   const asksName =
     kind === "access-token" ||
+    kind === "preview-token" ||
+    // The preview gate's stack plan asks for it.
+    (request.kind === "token" && request.name === "ghcr") ||
     kind === "services" ||
     kind === "controller-token" ||
     (request.kind === "key" && request.which === "deploy-key");
   if (flags.confirm !== undefined && !asksName) {
     throw refuse(
-      "--confirm goes only with the app's secrets, access-token and deploy-key, whose rotations can ask for the app's name.",
+      "--confirm goes only with the app's secrets, access-token, deploy-key, preview-token and ghcr, whose rotations can ask for the app's name.",
       `Run \`${command}\` without --confirm.`,
     );
   }
@@ -903,6 +908,9 @@ async function rotate(
           command: `opscrew rotate edge-origin-token${givenFlags(flags)}`,
         })
       ).copy;
+      break;
+    case "preview-token":
+      copy = (await rotatePreviewToken(deps, plan, { services: provision })).copy;
       break;
     case "state-passphrase":
       copy = (

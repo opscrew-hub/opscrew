@@ -4,6 +4,7 @@
  * at the gate and which GitHub never gets (`previews.privateImage`).
  */
 import { randomBytes } from "node:crypto";
+import { rename, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { OpsCrewError, type ProjectPaths, sha256Hex } from "@opscrew/core";
 import type { PhaseDeps } from "../context";
@@ -23,19 +24,65 @@ export function previewGateTokenFile(paths: Pick<ProjectPaths, "projectHomeDir">
   };
 }
 
-/**
- * The gate's token, 32 random bytes made once for each preview environment, and its SHA-256, the
- * only trace of it at the gate.
- */
-export async function ensurePreviewGateToken(
-  deps: Pick<PhaseDeps, "paths" | "redactor">,
+/** The new token of a rotation that isn't done (`opscrew rotate preview-token`), beside the current one. */
+function nextPreviewGateTokenFile(paths: Pick<ProjectPaths, "projectHomeDir">): SecretFile {
+  const { file, valid } = previewGateTokenFile(paths);
+  return {
+    file: `${file}.next`,
+    valid,
+    damaged: {
+      message: `The preview gate's new token (${file}.next), from a rotation that isn't done, is damaged, so OpsCrew stopped. Nothing was changed.`,
+      hint: "Delete that file, then run the command again: OpsCrew makes another one.",
+    },
+  };
+}
+
+/** A token of the gate's, with its SHA-256, the only trace of it at the gate. */
+export interface PreviewGateToken {
+  token: string;
+  sha256: string;
+}
+
+async function gateToken(
+  deps: Pick<PhaseDeps, "redactor">,
+  secret: SecretFile,
   random: (size: number) => Uint8Array = randomBytes,
-): Promise<{ token: string; sha256: string }> {
-  const token = await ensureSecretFile(previewGateTokenFile(deps.paths), () =>
-    Buffer.from(random(32)).toString("base64url"),
-  );
+): Promise<PreviewGateToken> {
+  const token = await ensureSecretFile(secret, () => Buffer.from(random(32)).toString("base64url"));
   deps.redactor.addLiteral(token, "preview-gate-token");
   return { token, sha256: sha256Hex(token) };
+}
+
+/** The gate's token, 32 random bytes made once for each preview environment. */
+export function ensurePreviewGateToken(
+  deps: Pick<PhaseDeps, "paths" | "redactor">,
+  random?: (size: number) => Uint8Array,
+): Promise<PreviewGateToken> {
+  return gateToken(deps, previewGateTokenFile(deps.paths), random);
+}
+
+/**
+ * The token that replaces the gate's. It is kept beside the current one until `keep`, once the gate
+ * has its hash: a run again after a refusal or a failure, or a script's with the hash of the plan an
+ * earlier run showed, goes on with the same one.
+ */
+export async function nextPreviewGateToken(
+  deps: Pick<PhaseDeps, "paths" | "redactor">,
+  random?: (size: number) => Uint8Array,
+): Promise<PreviewGateToken & { keep: () => Promise<void> }> {
+  const next = nextPreviewGateTokenFile(deps.paths);
+  return {
+    ...(await gateToken(deps, next, random)),
+    keep: () => rename(next.file, previewGateTokenFile(deps.paths).file),
+  };
+}
+
+/** Deletes what this computer keeps of the gate's token. */
+export async function forgetPreviewGateToken(
+  paths: Pick<ProjectPaths, "projectHomeDir">,
+): Promise<void> {
+  await rm(previewGateTokenFile(paths).file, { force: true });
+  await rm(nextPreviewGateTokenFile(paths).file, { force: true });
 }
 
 /** The SHA-256 of the gate's token, when this computer has it. */

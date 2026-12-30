@@ -26,6 +26,7 @@ import { verifyPreviews } from "../verify/previews";
 import {
   failure,
   GATE,
+  GATE_SECRET,
   type GateWorldOptions,
   gateStack,
   gateToken,
@@ -278,7 +279,7 @@ describe.skipIf(!findExecutable("git"))("opscrew destroy for previews behind the
     expect(requests.map(({ kind }) => kind).slice(0, 2)).toEqual(["iac-apply", "stack-apply"]);
 
     // Nothing of the gate stays in GitHub, or on this computer.
-    expect(result.secretsRemoved).toContain("OPSCREW_PREVIEW_GATE_TOKEN");
+    expect(result.secretsRemoved).toContain(GATE_SECRET);
     const left = [...w.github.environments].flatMap(([, secrets]) => [...secrets.keys()]);
     expect([...left, ...w.github.secrets.keys()]).toEqual([]);
     expect(existsSync(previewGateTokenFile(deps.paths).file)).toBe(false);
@@ -306,7 +307,7 @@ describe.skipIf(!findExecutable("git"))("opscrew destroy for previews behind the
     expect((await failure(promise)).code).toBe("APPROVAL_REFUSED");
     expect(w.events).toEqual([]);
     expect(gateStack(w)).toBeDefined();
-    expect(w.github.environments.get("preview")?.has("OPSCREW_PREVIEW_GATE_TOKEN")).toBe(true);
+    expect(w.github.environments.get("preview")?.has(GATE_SECRET)).toBe(true);
     expect(existsSync(previewGateTokenFile(w.deps.paths).file)).toBe(true);
   }, 120_000);
 

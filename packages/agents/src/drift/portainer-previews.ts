@@ -12,14 +12,7 @@ import {
   previewGateDifferences,
   valueFingerprint,
 } from "@opscrew/connector-portainer";
-import {
-  errorText,
-  exists,
-  isUserFacingError,
-  listText,
-  sha256Hex,
-  tfstateFile,
-} from "@opscrew/core";
+import { exists, isUserFacingError, listText, sha256Hex, tfstateFile } from "@opscrew/core";
 import {
   PREVIEW_GATE_VARIABLES,
   type PreviewGatePlan,
@@ -208,7 +201,7 @@ async function neighbourDifferences(
     return [
       {
         area: "portainer",
-        title: errorText(error).replace(/ Nothing was changed\.$/, ""),
+        title: error.message.replace(/ Nothing was changed\.$/, ""),
         ...(error.hint === undefined ? {} : { detail: error.hint }),
       },
     ];

@@ -263,6 +263,21 @@ export async function requireReadableValues(
 }
 
 /**
+ * Records when this computer first saw each of the user's tokens that `plan`'s environment uses
+ * (`tokenFirstSeen`, by fingerprint).
+ */
+export async function seeUserTokens(
+  deps: Pick<PhaseDeps, "paths" | "env" | "clock">,
+  plan: DeployPlan,
+): Promise<void> {
+  for (const token of USER_TOKENS) {
+    if (!token.uses(plan)) continue;
+    const found = userTokenValue(deps.env, token);
+    if ("value" in found) await tokenFirstSeen(deps, token.name, found.value);
+  }
+}
+
+/**
  * Production environment for the deploy secrets. Interactive runs offer each value from the
  * environment's own local file (only after the user confirms it), `.env` for prod and
  * `.env.<env>` for another environment (FR-1538: never prod's), or let them type it;
@@ -277,8 +292,7 @@ export async function requireReadableValues(
  * generated and stored secret is registered with the redactor. Before anything is written, it
  * stops when another computer rotated a value this computer keeps an older one of
  * (`assertValuesCurrent`) and while a rotation of the environment is unfinished (naming how to
- * finish or undo it), then records when this computer first saw each of the user's tokens the
- * environment uses (`tokenFirstSeen`, by fingerprint). A value OpsCrew recorded when it last stored
+ * finish or undo it), then records the user's tokens ({@link seeUserTokens}). A value OpsCrew recorded when it last stored
  * the app's settings (`app_values.json`, 048: {@link setDeploySecrets}) is offered to keep in a
  * terminal (unless the local file has one) and fills one the values file of a script lacks.
  * Ciphertext is never a value: an encrypted values file stops it, and so does one encrypted value
@@ -318,11 +332,7 @@ export async function buildAppEnvironment(
       `and provision would give the app values the rotation is replacing. ${stopped}`,
     );
   }
-  for (const token of USER_TOKENS) {
-    if (!token.uses(plan)) continue;
-    const found = userTokenValue(deps.env, token);
-    if ("value" in found) await tokenFirstSeen(deps, token.name, found.value);
-  }
+  await seeUserTokens(deps, plan);
   const ask = deps.interactive ? services.askEnv : undefined;
   const askBatch = deps.interactive ? services.askEnvBatch : undefined;
   const name = deps.paths.environment;

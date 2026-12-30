@@ -55,7 +55,7 @@ describe.skipIf(!findExecutable("git"))("opscrew drift for previews behind the g
     const report = await w.drift();
     expect(report.portainer?.differences).toEqual([]);
     expect(report.files).toEqual({ changed: [], created: [] });
-    expect(report.notes ?? []).toEqual([]);
+    expect(report.notes).toEqual(["The generated files were last written by OpsCrew 0.0.0-test."]);
     expect(report).toMatchObject({ drift: [], pending: [], provider: "portainer" });
   }, 60_000);
 

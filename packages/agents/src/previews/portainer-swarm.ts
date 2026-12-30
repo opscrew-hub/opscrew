@@ -24,6 +24,7 @@ import { connectPortainer, type PortainerFlowInput } from "../provision/portaine
 import {
   PORTAINER_SECRETS_RECORD,
   placeDeploySecrets,
+  seeUserTokens,
   setDeploySecrets,
 } from "../provision/secrets";
 import {
@@ -44,6 +45,7 @@ import {
   withLearnedZone,
 } from "../provision/steps";
 import type { LaterPlan, ProvisionOptions, ProvisionResult } from "../provision/types";
+import { assertValuesCurrent } from "../rotate/record";
 import { planFile } from "../runners/words";
 import {
   approvalEntry,
@@ -64,7 +66,13 @@ import {
   requireAdminToken,
   requireGatePlan,
 } from "./gate-stack";
-import { ensurePreviewGateToken, PACKAGE_TOKEN_WARNING, requirePackageToken } from "./gate-tokens";
+import {
+  ensurePreviewGateToken,
+  nextPreviewGateToken,
+  PACKAGE_TOKEN_WARNING,
+  type PreviewGateToken,
+  requirePackageToken,
+} from "./gate-tokens";
 import { refusedBeforeChange } from "./host";
 import { previewEnvironment, requireIgnoredValues, requirePreviewValues } from "./setup";
 
@@ -91,7 +99,9 @@ export async function provisionPortainerSwarmPreviews(
     );
   }
 
-  // 1. What is on this computer: the previews' own values, never prod's, and none git could take.
+  // 1. What is on this computer: the newest token, and the previews' own values, never prod's, and
+  // none git could take.
+  await assertValuesCurrent(deps);
   await requireIgnoredValues(deps, command);
   const env = await previewEnvironment(deps, plan);
   requirePreviewValues(deps, env, command);
@@ -138,10 +148,11 @@ export async function provisionPortainerSwarmPreviews(
       again: command,
     });
   }
-  const { token: gateToken, sha256: tokenSha256 } = await ensurePreviewGateToken(
-    deps,
-    services.portainer?.randomBytes,
-  );
+  await seeUserTokens(deps, plan);
+  const gateToken: PreviewGateToken & { keep?: () => Promise<void> } =
+    options.replaceTokens?.previewGate === true
+      ? await nextPreviewGateToken(deps, services.portainer?.randomBytes)
+      : await ensurePreviewGateToken(deps, services.portainer?.randomBytes);
 
   // 3. Where the secrets go, the branch the files go on, and the zone.
   const shared = await planSharedCloudflare(deps, {
@@ -176,7 +187,7 @@ export async function provisionPortainerSwarmPreviews(
     dataNodeId,
     repository,
     env,
-    tokenSha256,
+    tokenSha256: gateToken.sha256,
     packageToken,
     again: command,
   });
@@ -282,6 +293,7 @@ export async function provisionPortainerSwarmPreviews(
 
   // 5. The gate: the standing approval.
   const stack = await step(false, tunnelToken);
+  await gateToken.keep?.();
   if (stack.approval !== undefined) approvals.push(approvalEntry(stack.approval));
   await recordConnection(deps, connection, { publicImage });
   plan = requireGatePlan(record(stack.applied));
@@ -298,7 +310,7 @@ export async function provisionPortainerSwarmPreviews(
         github,
         plan,
         {
-          [PREVIEW_GATE_SECRET]: gateToken,
+          [PREVIEW_GATE_SECRET]: gateToken.token,
           [DEPLOY_SECRETS.buildEnv]: env.build.env,
           [DEPLOY_SECRETS.buildSecrets]: env.build.secrets,
         },

@@ -45,6 +45,7 @@ import {
 import {
   backupsRootDir,
   DEPLOY_PAUSED_VARIABLE,
+  hasPreviewGate,
   PORTAINER_DEPLOY_SECRETS,
   pagesVerificationRootDir,
   providerBucket,
@@ -116,6 +117,7 @@ import {
   type TunnelConnectors,
   type TunnelModule,
 } from "./infra-connectors";
+import { previewGateConnectors } from "./previews";
 import { assertValuesCurrent, credentialsRecordFile, recordRotation } from "./record";
 
 /** The engine a rotation plans with. */
@@ -668,7 +670,7 @@ export async function rotateAccessToken(
 export interface TunnelTokenServices extends RotationEngineOptions {
   /**
    * Tests: the connectors (default: the user's Portainer's stacks, `portainerTunnelConnectors`, or
-   * the app's server's, `serverTunnelConnectors`).
+   * the preview gate's there, `previewGateConnectors`, or the app's server's, `serverTunnelConnectors`).
    */
   connectors?: TunnelConnectors;
   /** Tests: the app's server's shell and host adapter for its connector's host plan. */
@@ -693,7 +695,7 @@ const AccountTfvarsSchema = z.looseObject({ cloudflare_account_id: z.string().mi
  * connectors); and the connectors restart with it (on a server, its connector's host plan; in the
  * user's Portainer, one stack plan; each approved by its own hash, whose setup must hold no other
  * changes, checked before anything changes: `serverTunnelConnectors`,
- * `portainerTunnelConnectors`). Then the
+ * `portainerTunnelConnectors`, `previewGateConnectors`). Then the
  * rotation is recorded and the recovery copy refreshed. A run after a failure starts over with
  * new secrets under the same rotation hash (it binds the tunnels, never a secret), the running
  * connectors keeping the tunnels up meanwhile; in the user's Portainer, once the state holds the
@@ -731,17 +733,20 @@ export async function rotateTunnelToken(
     );
   }
   await assertValuesCurrent(deps);
+  const portainer = {
+    command: again,
+    ...(services.provision !== undefined ? { services: services.provision } : {}),
+  };
   const connectors =
     services.connectors ??
-    (plan.target.provider === "portainer"
-      ? portainerTunnelConnectors(deps, plan, {
-          command: again,
-          ...(services.provision !== undefined ? { services: services.provision } : {}),
-        })
-      : serverTunnelConnectors(deps, plan, {
-          command: again,
-          ...(services.server !== undefined ? { services: services.server } : {}),
-        }));
+    (hasPreviewGate(plan)
+      ? previewGateConnectors(deps, portainer)
+      : plan.target.provider === "portainer"
+        ? portainerTunnelConnectors(deps, plan, portainer)
+        : serverTunnelConnectors(deps, plan, {
+            command: again,
+            ...(services.server !== undefined ? { services: services.server } : {}),
+          }));
   const provision = `opscrew provision${flags}`;
   const notHere = (what: string) =>
     new OpsCrewError(
@@ -798,8 +803,9 @@ export async function rotateTunnelToken(
   await discardSaved((await planRotation(deps, plan, refresh)).planFile);
   const record = toPosixRelative(root, credentialsRecordFile(deps.paths));
   const which = listText(tunnels.map((t) => TUNNEL_WORDS[t.module]));
-  const restarts =
-    plan.target.provider === "portainer"
+  const restarts = hasPreviewGate(plan)
+    ? `3. The preview gate's stack in your Portainer gets the new token through a stack plan, approved by its own hash and ${plan.app.name} typed. Its connector restarts, so the previews and the gate pause for a few seconds.`
+    : plan.target.provider === "portainer"
       ? "3. The connectors' stacks in your Portainer get the new token through one stack plan, approved by its own hash. Portainer recreates each connector, so what each tunnel serves pauses for that restart, a few seconds."
       : "3. The connector restarts with the new token through its host plan, approved by its own hash. With one connector, what the tunnel serves pauses for that restart, a few seconds; with two, not at all.";
   await requestApproval(deps, {

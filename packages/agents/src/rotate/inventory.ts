@@ -8,6 +8,7 @@ import { exists, listText } from "@opscrew/core";
 import {
   addressUpdaterName,
   hasLogin,
+  hasPreviewGate,
   type RotationMode,
   serviceRotation,
   serviceSecrets,
@@ -27,6 +28,7 @@ import {
 } from "@opscrew/plan-schema";
 import type { PhaseDeps } from "../context";
 import { UPDATER_TOKEN_VAR } from "../home/token";
+import { previewGateTokenFile } from "../previews/gate-tokens";
 import { credentialVars, providerProfile, VPS_PROVIDERS } from "../providers";
 import { poolTokenVariables } from "../provision/autoscale-pool";
 import { DATA_KEY_SECRET_NAME, UNLOCK_SSH_KEY_SECRET_NAME } from "../provision/data-encryption";
@@ -52,6 +54,7 @@ export type CredentialKind =
   | "device-login"
   | "cloudflare-token"
   | "edge-origin-token"
+  | "preview-token"
   | "state-passphrase"
   | "add-on"
   | "data-key"
@@ -249,7 +252,11 @@ export const USER_TOKENS: readonly UserTokenEntry[] = [
   {
     name: "ghcr",
     vars: ["OPSCREW_GHCR_READ_TOKEN"],
-    uses: (plan) => plan.target.provider === "portainer" || plan.target.provider === "localhost",
+    // The preview gate holds one only for a private image (environment.previews.privateImage).
+    uses: (plan) =>
+      hasPreviewGate(plan)
+        ? plan.environment?.previews?.privateImage === true
+        : plan.target.provider === "portainer" || plan.target.provider === "localhost",
     optional: true,
   },
   {
@@ -321,7 +328,7 @@ function portainerWebhook(plan: DeployPlan): boolean {
  * its login with nothing to rotate), `app` and each `app:<NAME>` whose generated value this
  * computer keeps (a value the user set is theirs; a preview environment's server makes its own),
  * the SSH keys on this computer (`check-key` with the first app's prod, which holds the
- * repository's one), `network`, each `device:<name>` and `grant:<device>/<service>`, the Access
+ * repository's one), `preview-token` (the preview gate's), `network`, each `device:<name>` and `grant:<device>/<service>`, the Access
  * and Tunnel tokens, `state-passphrase` with state encryption, `monitoring`, `portainer` and
  * `beszel` (hub mode) when on, `recovery-key` with a recovery copy; then the user's tokens the
  * environment uses (an optional one only when set). A date comes from the record, else the first
@@ -469,6 +476,15 @@ export async function credentialInventory(
     }
   }
 
+  if (hasPreviewGate(plan) && (await exists(previewGateTokenFile(paths).file))) {
+    made.push({
+      name: "preview-token",
+      kind: "preview-token",
+      rotation: { mode: "replace" },
+      changes:
+        "The preview gate gets the new token's hash, then GitHub the token; a pull request's run between the two (about a minute) is refused, and passes when you start it again.",
+    });
+  }
   if (tunnelMode(plan) || portainerWebhook(plan)) {
     made.push({
       name: "access-token",

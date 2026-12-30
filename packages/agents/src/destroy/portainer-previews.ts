@@ -14,7 +14,7 @@ import type { DeployPlan } from "@opscrew/plan-schema";
 import type { PhaseDeps } from "../context";
 import { swarmPinFile } from "../portainer/swarm";
 import { removeGate, requireAdminToken } from "../previews/gate-stack";
-import { previewGateTokenFile } from "../previews/gate-tokens";
+import { forgetPreviewGateToken } from "../previews/gate-tokens";
 import { requirePortainerConnection, requirePortainerToken } from "../provision/portainer";
 import { hasDeployment, hasState, inspectRecordedPortainer } from "../shared";
 import {
@@ -197,7 +197,7 @@ export async function destroyGatePreviews(
     done: "The previews are removed from your Portainer and Cloudflare.",
     reach: "your Portainer",
   });
-  await rm(previewGateTokenFile(deps.paths).file, { force: true });
+  await forgetPreviewGateToken(deps.paths);
   await rm(swarmPinFile(deps.paths), { force: true });
   await forgetLocalStackFiles(deps);
   await recordTeardown(deps, plan, [removal?.approval, gateApproval, sharedApproval], {

@@ -38,6 +38,8 @@ export const PROD_STRIPE = fakeSecret("stripe-live-key", "gate prod");
 export const STRIPE = fakeSecret("stripe-live-key", "gate preview");
 export const CERT = fakeCertificate();
 export const GATE = "opscrew-shop-preview-preview-gate";
+/** The gate's token in GitHub, in the environment `preview` and named after it. */
+export const GATE_SECRET = "OPSCREW_PREVIEW_PREVIEW_GATE_TOKEN";
 export const RECIPE = "opscrew/environments/preview/previews";
 export const WORKFLOW = ".github/workflows/opscrew-preview.yml";
 export const AGAIN = "opscrew provision --env preview";
