@@ -1,5 +1,5 @@
 import { generateKeyPairSync } from "node:crypto";
-import { mkdirSync } from "node:fs";
+import { mkdirSync, rmSync } from "node:fs";
 import { canonicalJson, sha256Hex } from "@opscrew/core";
 import { describe, expect, it } from "vitest";
 import { FakeHost, wgPublicKey } from "./__fixtures__/fake-host";
@@ -187,6 +187,18 @@ describe("the network step's parameters", () => {
     expect(issues(appNetwork({ port: 51821 }))).toEqual(["port"]);
     expect(issues(appNetwork({ interface: "wg-opscrew1", port: 51821 }))).toEqual([]);
     expect(issues({ ...appNetwork(), privateKey: APP_KEY })).toEqual([""]);
+  });
+
+  it("name the peers that left in the plan and its hash, only when there are any", async () => {
+    const plain = await setupPlan();
+    const none = await setupPlan(appNetwork({ removedPeers: [] }));
+    expect(hostPlanHash(none)).toBe(hostPlanHash(plain));
+    expect(only(plain).step.params).not.toHaveProperty("removedPeers");
+    const removed = await setupPlan(appNetwork({ removedPeers: ["tablet", "phone"] }));
+    expect(only(removed).step.params.removedPeers).toBe("phone tablet");
+    expect(hostPlanHash(removed)).not.toBe(hostPlanHash(plain));
+    const still = NetworkStepParamsSchema.safeParse(appNetwork({ removedPeers: ["laptop"] }));
+    expect(still.error?.issues.map((i) => i.path.join("."))).toEqual(["removedPeers.0"]);
   });
 
   it("are refused by planNetwork with the field that is wrong", async () => {
@@ -625,6 +637,111 @@ esac`,
       } finally {
         h.dispose();
       }
+    });
+
+    describe("a device removed on purpose (#750)", () => {
+      const PSK_DIR = "/etc/wireguard/wg-opscrew0.psk";
+      const [db, laptop] = appNetwork().peers as [Peer, Peer];
+      const laptopPsk = wireguardKeys("psk-app-laptop").privateKey;
+      const bundle = (keys: Record<string, string>) =>
+        Buffer.from(
+          Object.entries(keys)
+            .map(([name, key]) => `${name}:${key}`)
+            .join("\n"),
+          "utf8",
+        ).toString("base64");
+
+      /** The server with the laptop's preshared key, and `others` linked without one. */
+      async function withLaptop(h: ShellHarness, others: Peer[] = []): Promise<void> {
+        const network = appNetwork({ peers: [...others, { ...laptop, presharedKey: true }] });
+        const run = h.run(
+          only(await setupPlan(network)).scripts.apply,
+          `${APP_KEY}\n${bundle({ laptop: laptopPsk })}\n`,
+        );
+        expect(run.stderr).toBe("");
+        expect(run.status).toBe(0);
+        expect(h.exists(`${PSK_DIR}/laptop.psk`)).toBe(true);
+      }
+
+      it("goes with its preshared key when it was the only one, and again after the removal was cut off", async () => {
+        const h = harness();
+        try {
+          await withLaptop(h);
+          const { scripts } = only(
+            await setupPlan(appNetwork({ peers: [], removedPeers: ["laptop"] })),
+          );
+          expect(h.run(scripts.check).stdout).toContain("state=change");
+
+          // Cut off once its key was deleted: the configuration still names it.
+          const conf = h.read("/etc/wireguard/wg-opscrew0.conf") ?? "";
+          expect(conf).toContain("laptop.psk");
+          rmSync(h.native(`${PSK_DIR}/laptop.psk`));
+          expect(h.run(scripts.check).stdout).toContain("state=change");
+          const again = h.run(scripts.apply);
+          expect(again.stderr).toBe("");
+          expect(again.status).toBe(0);
+          expect(h.read("/etc/wireguard/wg-opscrew0.conf")).not.toContain("laptop");
+          expect(h.read("/state/peers")).toBe("");
+          expect(h.run(scripts.verify).status).toBe(0);
+
+          // From the start, on a server that has everything.
+          await withLaptop(h);
+          const run = h.run(scripts.apply);
+          expect(run.stderr).toBe("");
+          expect(run.status).toBe(0);
+          expect(h.exists(`${PSK_DIR}/laptop.psk`)).toBe(false);
+          expect(h.read("/state/peers")).toBe("");
+          expect(h.read("/etc/wireguard/wg-opscrew0.key")).toBe(`${APP_KEY}\n`);
+          expect(h.run(scripts.check).stdout).toContain("state=in-place");
+
+          // The next plan no longer names the device: nothing is left to refuse over.
+          const next = only(await setupPlan(appNetwork({ peers: [], localPorts: [] }))).scripts;
+          expect(h.run(next.apply).status).toBe(0);
+        } finally {
+          h.dispose();
+        }
+      });
+
+      it("goes while the app's other servers stay linked without preshared keys", async () => {
+        const h = harness();
+        try {
+          await withLaptop(h, [db]);
+          const plan = await setupPlan(appNetwork({ peers: [db], removedPeers: ["laptop"] }));
+          const { scripts, step } = only(plan);
+          expect(step.reason).toContain("Preshared keys left on the server for laptop");
+          const run = h.run(scripts.apply);
+          expect(run.stderr).toBe("");
+          expect(run.status).toBe(0);
+          expect(h.exists(`${PSK_DIR}/laptop.psk`)).toBe(false);
+          expect(h.read("/state/peers")).toBe(`${db.publicKey}\n`);
+          expect(h.run(scripts.verify).status).toBe(0);
+        } finally {
+          h.dispose();
+        }
+      });
+
+      it("stops before deleting anything when the server holds a key of someone else, which this computer lacks", async () => {
+        const h = harness();
+        try {
+          const dbPsk = wireguardKeys("psk-app-db").privateKey;
+          const both = appNetwork({ peers: [db, laptop].map((p) => ({ ...p, presharedKey: true })) });
+          const set = h.run(
+            only(await setupPlan(both)).scripts.apply,
+            `${APP_KEY}\n${bundle({ db: dbPsk, laptop: laptopPsk })}\n`,
+          );
+          expect(set.status).toBe(0);
+          const conf = h.read("/etc/wireguard/wg-opscrew0.conf");
+          const lost = appNetwork({ peers: [db], removedPeers: ["laptop"] });
+          const run = h.run(only(await setupPlan(lost)).scripts.apply);
+          expect(run.status).not.toBe(0);
+          expect(run.stderr).toContain("already has WireGuard preshared keys");
+          expect(h.read(`${PSK_DIR}/db.psk`)).toBe(`${dbPsk}\n`);
+          expect(h.read(`${PSK_DIR}/laptop.psk`)).toBe(`${laptopPsk}\n`);
+          expect(h.read("/etc/wireguard/wg-opscrew0.conf")).toBe(conf);
+        } finally {
+          h.dispose();
+        }
+      });
     });
 
     it("opens SSH on the interface on the login's port, and its removal takes OpsCrew's rules only", async () => {

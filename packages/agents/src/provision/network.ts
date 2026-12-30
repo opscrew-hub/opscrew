@@ -37,6 +37,8 @@ export interface NetworkPlansInput {
   planOnly?: boolean;
   /** The command only takes access away (`networkPlanStep`). */
   closing?: boolean;
+  /** The devices the command takes off the network (`networkPlanStep`). */
+  leaving?: readonly string[];
   command: string;
   phase: PhaseName;
 }
@@ -65,6 +67,7 @@ export async function applyNetworkPlans(
       command,
       phase: input.phase,
       closing: input.closing,
+      leaving: input.leaving,
       ...(input.planOnly === true ? { planOnly: true } : {}),
     });
     outcomes.set(server.name, await approveAndApplyHostPlan(deps, step));

@@ -19,6 +19,7 @@ export {
   networkPlanInputs,
   networkPlanStep,
   peerPresharedKeys,
+  removedPeers,
 } from "./apply";
 export { deviceConfig } from "./device";
 export { hasPublicAddress, PREVIOUS_MEMBER, publicEndpoints } from "./endpoints";

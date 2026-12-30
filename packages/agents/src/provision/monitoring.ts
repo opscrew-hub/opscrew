@@ -66,6 +66,7 @@ import {
   networkPlanInputs,
   networkRemovalSteps,
   peerPresharedKeys,
+  removedPeers,
 } from "../network";
 import { currentOwner, joinedOn, otherServer } from "../network/owner";
 import { planFile } from "../runners/words";
@@ -353,6 +354,7 @@ async function applyChanges(run: Run, changes: readonly Change[]): Promise<HostP
             sshPort,
             alone,
             ...(hasPeerPsks ? { presharedPeers: new Set(Object.keys(peerPsks)) } : {}),
+            removedPeers: removedPeers(plan, name, inputs.presharedKeys),
           },
           input.command,
         );

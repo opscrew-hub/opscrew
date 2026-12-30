@@ -128,12 +128,14 @@ function isEndpoint(text: string): boolean {
   return isIpv4(host) || HostnameSchema.safeParse(host).success;
 }
 
+/** `app`, an extra server's name or a device's name. */
+const PeerNameSchema = z.string().regex(/^[a-z][a-z0-9-]{0,31}$/, {
+  message: "must be a server's or a device's name",
+});
+
 /** One peer of the interface: another server of the app, or a device. */
 const PeerSchema = z.strictObject({
-  /** `app`, an extra server's name or a device's name. */
-  name: z.string().regex(/^[a-z][a-z0-9-]{0,31}$/, {
-    message: "must be a server's or a device's name",
-  }),
+  name: PeerNameSchema,
   publicKey: WireGuardKeySchema,
   /** Where the peer listens, when it has a public address (devices roam: they have none). */
   endpoint: z
@@ -177,8 +179,23 @@ export const NetworkStepParamsSchema = z
     sshPort: z.int().min(1).max(65535),
     /** The TCP ports of the services published on the private address (`publishedOnNetwork`). */
     localPorts: z.array(z.int().min(1).max(65535)),
+    /**
+     * Peers that left the network on purpose, whose preshared keys the server may still hold. A
+     * plan without any preshared key deletes theirs only: a key of anyone else means that this
+     * computer lacks the keys, and the step refuses.
+     */
+    removedPeers: z.array(PeerNameSchema).optional(),
   })
   .superRefine((params, ctx) => {
+    for (const [i, name] of (params.removedPeers ?? []).entries()) {
+      if (params.peers.some((peer) => peer.name === name)) {
+        ctx.addIssue({
+          code: "custom",
+          path: ["removedPeers", i],
+          message: `must not hold ${name}, which is still a peer`,
+        });
+      }
+    }
     if (params.port !== networkPort(params.interface)) {
       ctx.addIssue({
         code: "custom",
@@ -214,8 +231,8 @@ function sortedPeers(peers: NetworkStepParams["peers"]): NetworkStepParams["peer
 
 /**
  * The step's parameters as a host plan keeps them (a step's parameters are flat): the peers as
- * JSON, by name, and the other interfaces and the local ports space-separated and sorted, so the
- * same network always gives the same plan hash.
+ * JSON, by name, and the other interfaces, the local ports and the removed peers space-separated
+ * and sorted, so the same network always gives the same plan hash.
  */
 export function networkStepFields(params: NetworkStepParams): HostStep["params"] {
   const peers = sortedPeers(params.peers).map((peer) => ({
@@ -235,6 +252,9 @@ export function networkStepFields(params: NetworkStepParams): HostStep["params"]
     otherInterfaces: [...params.otherInterfaces].sort().join(" "),
     sshPort: params.sshPort,
     localPorts: [...new Set(params.localPorts)].sort((a, b) => a - b).join(" "),
+    ...((params.removedPeers ?? []).length === 0
+      ? {}
+      : { removedPeers: [...new Set(params.removedPeers)].sort().join(" ") }),
   };
 }
 
@@ -256,6 +276,7 @@ export const NetworkStepFieldsSchema = z
     otherInterfaces: spaceList,
     sshPort: z.number(),
     localPorts: spaceList.transform((ports) => ports.map(Number)),
+    removedPeers: spaceList.optional(),
   })
   .pipe(NetworkStepParamsSchema);
 
