@@ -1,11 +1,16 @@
 import { readFile } from "node:fs/promises";
+import { join } from "node:path";
 import {
   createK8sClient,
+  OPSCREW_APP_LABEL,
   OPSCREW_CI_FIELD_MANAGER,
+  OPSCREW_ENV_LABEL,
   OPSCREW_FIELD_MANAGER,
+  OPSCREW_MANAGED_BY_LABEL,
+  OPSCREW_MANAGED_BY_VALUE,
   OPSCREW_SECRET_HASH_ANNOTATION,
 } from "@opscrew/connector-kubernetes";
-import { exists } from "@opscrew/core";
+import { exists, resolveProjectPaths } from "@opscrew/core";
 import { fakeSecret } from "@opscrew/core/testing";
 import { writeArtifact } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
@@ -338,7 +343,7 @@ describe("Kubernetes mutations: rollback, rotate, destroy (T11111)", () => {
       expect(confirmCalled).toBe(true);
       expect(result.k8sPlan).toMatch(/^[0-9a-f]{64}$/);
       expect(result.destroyed.length).toBeGreaterThan(0);
-      expect(result.secretsRemoved).toContain("shop-env");
+      expect(result.destroyed.map(({ address }) => address)).toContain("Secret/shop-env");
 
       // Every OpsCrew-labeled resource is deleted.
       expect(cluster.get("apps/v1", "Deployment", "shop-web")).toBeUndefined();
@@ -360,9 +365,76 @@ describe("Kubernetes mutations: rollback, rotate, destroy (T11111)", () => {
       expect(destroyApproval?.kind).toBe("k8s-apply");
       expect(destroyApproval?.allowDestroy).toBe(true);
       expect(destroyApproval?.confirmPhrase).toBe("shop");
-      expect(result.remaining.join("\n")).toContain(
-        "kubectl delete -f opscrew/k8s/bootstrap-rbac.yaml",
+      // The login goes by name; the namespace is named apart, with what goes with it.
+      const left = result.remaining.join("\n");
+      expect(left).toContain(
+        "kubectl -n shop-prod delete rolebinding,role,serviceaccount opscrew-deployer",
       );
+      expect(left).toContain("kubectl delete namespace shop-prod");
+      expect(left).toContain("also deletes all of that, stored data included");
+      // The bootstrap file has the Namespace in it, so nothing may delete from a file.
+      expect(await readFile(join(deps.paths.root, "opscrew/k8s/bootstrap-rbac.yaml"), "utf8")).toMatch(
+        /^kind: Namespace$/m,
+      );
+      expect(`${left}\n${deps.reporter.text()}`).not.toMatch(/kubectl[^`]*delete[^`]*(-f|bootstrap)/);
+    });
+
+    it("keeps OpsCrew's login and the namespace while another environment or app uses them", async () => {
+      const cases: { name: string; staging?: boolean; live?: string; users: string }[] = [
+        { name: "staging of this app", staging: true, users: "shop (staging) still uses them" },
+        { name: "an app of another repository", live: "blog", users: "blog (prod) still uses them" },
+        { name: "both", staging: true, live: "blog", users: "blog (prod), shop (staging) still use" },
+      ];
+      for (const { name, staging, live, users } of cases) {
+        const plan = testKubernetesPlan({ namespace: "shop-prod" });
+        const deps = await createTestPhaseDeps({
+          approvalHandler: new ScriptedApprovalHandler(() => true),
+        });
+        await writeArtifact("plan", deps.paths.files.plan, plan);
+        if (staging === true) {
+          await writeArtifact(
+            "plan",
+            resolveProjectPaths(deps.paths.root, { env: deps.env, environment: "staging" }).files.plan,
+            {
+              ...plan,
+              environment: { name: "staging" },
+              cicd: { ...plan.cicd, workflowPath: ".github/workflows/opscrew-deploy-staging.yml" },
+              infra: { ...plan.infra, dir: "opscrew/infra/staging" },
+            },
+          );
+        }
+        const cluster = new FakeK8sCluster({ namespace: "shop-prod" });
+        for (const [app, apiVersion, kind] of [
+          ["shop", "apps/v1", "Deployment"],
+          ...(live === undefined ? [] : [[live, "batch/v1", "CronJob"]]),
+        ] as const) {
+          cluster.put({
+            apiVersion: apiVersion as string,
+            kind: kind as string,
+            metadata: {
+              name: `${app}-web`,
+              namespace: "shop-prod",
+              labels: {
+                [OPSCREW_MANAGED_BY_LABEL]: OPSCREW_MANAGED_BY_VALUE,
+                [OPSCREW_APP_LABEL]: app as string,
+                [OPSCREW_ENV_LABEL]: "prod",
+              },
+            },
+          });
+        }
+        const result = await runDestroy(deps, {
+          confirm: async () => true,
+          services: {
+            kubernetes: {
+              client: cluster.createClient(deps.redactor),
+              wait: { intervalMs: 1, timeoutMs: 5_000 },
+            },
+          },
+        });
+        const left = result.remaining.join("\n");
+        expect(left, name).toContain(users);
+        expect(left, name).not.toContain("kubectl");
+      }
     });
 
     it("deletes nothing when confirmation is declined", async () => {

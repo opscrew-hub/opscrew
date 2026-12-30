@@ -65,8 +65,8 @@ async function project(kubeconfig: string | null = KUBECONFIG, env = {}) {
 }
 
 const refusal = async (promise: Promise<unknown>): Promise<OpsCrewError> => {
-  const error = await promise.catch((e) => e);
-  expect(error).toBeInstanceOf(OpsCrewError);
+  const error: unknown = await promise.catch((e: unknown) => e);
+  if (!(error instanceof OpsCrewError)) throw new Error(`expected a refusal, got ${String(error)}`);
   return error;
 };
 

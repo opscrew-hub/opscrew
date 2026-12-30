@@ -43,6 +43,7 @@ import {
   typeNameHint,
 } from "./common";
 import { type DeletionSession, deletionSession, discardPlan } from "./deletion";
+import { namespaceLeft } from "./kubernetes-namespace";
 import type { DestroyOptions, DestroyPreview, DestroyResult } from "./types";
 
 /** An address for the engine's required variable when this computer has none: a removal uses none. */
@@ -185,7 +186,7 @@ export async function destroyKubernetes(
     );
   }
   const files = await deploymentFiles(deps, plan);
-  const bootstrapCleanup = `The Namespace "${namespace}", its bootstrap RBAC (ServiceAccount/Role/RoleBinding "opscrew-deployer"), and any non-OpsCrew resources stay untouched. To remove the bootstrap RBAC afterwards with your admin context: \`kubectl delete -f ${files.folder}/k8s/bootstrap-rbac.yaml\`.`;
+  const left = await namespaceLeft(deps, plan, client);
   const edge = await edgeRemoval(deps, plan, options, words);
 
   if (prune.length === 0 && edge === undefined && !hasDeployment(plan)) {
@@ -194,7 +195,7 @@ export async function destroyKubernetes(
     return {
       destroyed: [],
       secretsRemoved: [],
-      remaining: [bootstrapCleanup],
+      remaining: left,
       k8sPlan: planned.hash,
     };
   }
@@ -295,7 +296,7 @@ export async function destroyKubernetes(
     destroyed: [...clusterChanges(deleted), ...deletedAtCloudflare],
     secretsRemoved,
     remaining: [
-      bootstrapCleanup,
+      ...left,
       "External databases are untouched.",
       ...deploySecretsLeft(github, { plan, removed: secretsRemoved }),
       containerImagesLeft(github, plan),

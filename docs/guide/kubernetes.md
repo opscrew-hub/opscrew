@@ -90,7 +90,7 @@ others, and gets its own names in the namespace.
   `system:masters`, or cluster-wide wildcard permissions) are refused in every command.
 - **No `kubectl` required at runtime**: OpsCrew talks directly to the Kubernetes API server over
   HTTPS with pinned CA verification. You only need `kubectl` once as a cluster administrator to
-  apply `opscrew/k8s/bootstrap-rbac.yaml` (and later to remove it after `opscrew destroy`).
+  apply `opscrew/k8s/bootstrap-rbac.yaml`, and to remove OpsCrew's login when no app is left.
 - **No local database containers inside the cluster**: point your app at a managed or external
   database via `DATABASE_URL` or your app's environment variables.
 
@@ -112,12 +112,16 @@ Apply it once with your cluster-admin context before your first `opscrew provisi
 kubectl apply -f opscrew/k8s/bootstrap-rbac.yaml
 ```
 
-After `opscrew destroy`, OpsCrew leaves the `Namespace` and bootstrap RBAC untouched. To remove
-the bootstrap RBAC with your admin context:
+`opscrew destroy` leaves the namespace and this login in place. Every environment and app you deploy
+to the namespace uses the same login, so remove it only when none of them is left. `destroy` prints
+the command then, and names who still uses it otherwise:
 
 ```bash
-kubectl delete -f opscrew/k8s/bootstrap-rbac.yaml
+kubectl -n <namespace> delete rolebinding,role,serviceaccount opscrew-deployer
 ```
+
+Never run `kubectl delete -f` with `bootstrap-rbac.yaml`: the namespace is in that file, so this
+deletes the namespace with every app, Secret and volume in it.
 
 ### Cluster-specific authentication
 

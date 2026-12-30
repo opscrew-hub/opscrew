@@ -205,7 +205,9 @@ describe("Kubernetes CLI commands (T11112)", () => {
     const destroyCtx = makeCtx(temp, env, cluster);
     expect(await run(destroyCtx, "destroy", "--confirm", "shop"), destroyCtx.errors).toBe(0);
     expect(destroyCtx.output).toContain("Applied Kubernetes teardown plan");
-    expect(destroyCtx.output).toContain("kubectl delete -f opscrew/k8s/bootstrap-rbac.yaml");
+    expect(destroyCtx.output).toContain(
+      "kubectl -n shop-prod delete rolebinding,role,serviceaccount opscrew-deployer",
+    );
     expect(cluster.get("apps/v1", "Deployment", "shop-web")).toBeUndefined();
   });
 

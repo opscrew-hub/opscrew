@@ -176,7 +176,7 @@ describe("a design for the user's Kubernetes cluster", () => {
     expect(said).toContain("opscrew provision --image");
     // No server: no memory split, image signing or server price.
     expect(said).not.toMatch(/Memory on|signs? (each|the) image/i);
-    expect(deps.reporter.messages("success").join("\n")).toContain(
+    expect(deps.reporter.text()).toContain(
       "no server cost (you already run this Kubernetes cluster)",
     );
     // The context stays on this computer.
