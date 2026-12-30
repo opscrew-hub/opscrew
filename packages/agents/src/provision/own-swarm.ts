@@ -100,6 +100,7 @@ import {
   swarmHealthyMinutes,
   waitSwarmHealthy,
 } from "../own/swarm-stages";
+import { isPreviewsStack, requireNoPreviewsOnSwarm } from "../previews/gate-neighbours";
 import { readPendingRotation, unfinishedRotation } from "../rotate/values-pending";
 import {
   assembleAppEnv,
@@ -677,6 +678,12 @@ export async function provisionOwnSwarm(
     command: rerun,
   });
 
+  await requireNoPreviewsOnSwarm(
+    deps.paths,
+    plan,
+    facts.stacks.map(({ name }) => name),
+    rerun,
+  );
   const resolved = await resolveOwnSwarmNode(deps.paths, plan, facts, rerun);
   if (resolved.multiManagerNote !== undefined) {
     deps.reporter.info(resolved.multiManagerNote);
@@ -847,9 +854,7 @@ export async function provisionOwnSwarm(
   if (plan.scaling?.swarmAutoscale !== undefined) {
     const sharedWithPreviews =
       plan.environment?.previews !== undefined ||
-      facts.stacks.some(
-        (s) => s.name === "opscrew-preview-edge" || s.name.startsWith("opscrew-preview-"),
-      );
+      facts.stacks.some(({ name }) => isPreviewsStack(name));
     const otherAppRunner =
       facts.stacks.some(
         (s) => s.name.startsWith("opscrew-runner-") && s.name !== `opscrew-runner-${plan.app.name}`,

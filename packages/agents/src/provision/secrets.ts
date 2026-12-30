@@ -536,7 +536,13 @@ export function serviceEnvFiles(
  */
 export function stackGeneratedVariables(
   plan: DeployPlan,
-  { db, services }: Pick<AppEnvironment["values"], "db" | "services">,
+  {
+    db,
+    services,
+  }: { db?: { user: string; name: string } | undefined } & Pick<
+    AppEnvironment["values"],
+    "services"
+  >,
 ): Record<string, string | undefined> {
   return {
     ...(db === undefined

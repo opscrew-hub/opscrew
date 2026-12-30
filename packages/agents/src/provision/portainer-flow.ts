@@ -94,6 +94,7 @@ import {
   withSwarmStack,
   withSwarmTemplate,
 } from "../portainer/swarm";
+import { isPreviewsStack, requireNoPreviewsOnSwarm } from "../previews/gate-neighbours";
 import { readPendingRotation, unfinishedRotation } from "../rotate/values-pending";
 import { planFile } from "../runners/words";
 import { knownRecipients } from "../secrets/store";
@@ -1411,10 +1412,19 @@ export async function provisionPortainer(
   });
   // B5-R2 / B1-R3: enforce Constitution I / ADR 0042 Swarm autoscaler preconditions BEFORE
   // `--plan-only` returns and BEFORE any Cloudflare, GitHub, or Portainer mutation, using the
-  // unfiltered stack list so `opscrew-preview-*` and `opscrew-runner-<other>` stacks are caught.
-  if (plan.scaling?.swarmAutoscale !== undefined) {
+  // unfiltered stack list so previews' stacks and `opscrew-runner-<other>` stacks are caught.
+  if (target.swarm === true) {
     const allStacks = await client.listStacks(target.environmentId);
     requireValidPortainerSwarmAutoscale(plan, allStacks);
+    // Previews of an own Swarm that Portainer manages too are no stacks of Portainer's: their
+    // services tell.
+    const services = (facts.swarmServices ?? []).flatMap(({ stack }) => stack ?? []);
+    await requireNoPreviewsOnSwarm(
+      deps.paths,
+      plan,
+      [...allStacks.map(({ name }) => name), ...services],
+      `${command}${await commandFlags(root, deps.paths.environment, deps.paths.app)}`,
+    );
   }
   // The values the app's stack runs with, by their fingerprints: none is replaced unseen (#580).
   const running = (
@@ -2518,10 +2528,7 @@ export function requireValidPortainerSwarmAutoscale(
   const stackName = swarmScalerStackName(plan.app.name);
   const ownStackName = portainerStackName(plan);
   const sharedWithPreviews =
-    plan.environment?.previews !== undefined ||
-    allStacks.some(
-      (s) => s.name === "opscrew-preview-edge" || s.name.startsWith("opscrew-preview-"),
-    );
+    plan.environment?.previews !== undefined || allStacks.some(({ name }) => isPreviewsStack(name));
   const otherAppRunner = allStacks.some(
     (s) => s.name.startsWith("opscrew-runner-") && s.name !== `opscrew-runner-${plan.app.name}`,
   );

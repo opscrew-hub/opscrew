@@ -36,10 +36,10 @@ import { keysFor, knownHostsName } from "../shared/wait";
 
 /**
  * The warning said at `env add` and again in the previews host plan's approval when previews run
- * on `host`'s server (research R7.3 (1)).
+ * on `host`'s server (research R7.3 (1)), or its Docker Swarm (`place`).
  */
-export function sharedServerWarning(host: string): string {
-  return `Anyone who can push a branch to this repository then runs code on ${host}'s server, beside its data and secrets. If that code escaped its container, it could reach them. Without escaping, it reaches whatever ${host}'s server serves to the internet (its web ports), as any visitor can. Use it only when ${host} holds test data and test keys.`;
+export function sharedServerWarning(host: string, place = "server"): string {
+  return `Anyone who can push a branch to this repository then runs code on ${host}'s ${place}, beside its data and secrets. If that code escaped its container, it could reach them. Without escaping, it reaches whatever ${host}'s ${place} serves to the internet (its web ports), as any visitor can. Use it only when ${host} holds test data and test keys.`;
 }
 
 /** The server previews run on, as every reach of it sees it ({@link previewServer}). */

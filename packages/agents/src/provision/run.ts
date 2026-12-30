@@ -28,6 +28,7 @@ import {
   checkEnvironmentKey,
   checkGameServerAgent,
   DEPLOY_SECRETS,
+  hasPreviewGate,
   homeMode,
   KAMAL_PROXY_MEMORY_MB,
   loadBalancerCertificateName,
@@ -166,6 +167,7 @@ import {
   requireNoSharedPreviews,
 } from "../previews/host";
 import { ensurePreviewKey } from "../previews/keys";
+import { provisionPortainerSwarmPreviews } from "../previews/portainer-swarm";
 import { previewShell } from "../previews/remote";
 import {
   applyPreviewsHostPlan,
@@ -1107,15 +1109,11 @@ async function provisionFlow(
     }
     // The user's Portainer: no server, SSH or deploy key; stacks through Portainer's API.
     const saved = await savedInfrastructureHashes(deps, options, plan, uptimeHashes);
-    return provisionPortainer(deps, options, {
-      plan,
-      requirements,
-      git,
-      phase,
-      saved,
-      extras,
-      uptime,
-    });
+    const input = { plan, requirements, git, phase, saved, extras, uptime };
+    // Previews on a Docker Swarm there (113): a gate starts them, and the app has no stack.
+    return hasPreviewGate(plan)
+      ? provisionPortainerSwarmPreviews(deps, options, input)
+      : provisionPortainer(deps, options, input);
   }
   // A live service placed on another server moves only as design plans it, with its data.
   requireDesignedPlacement(plan, command);

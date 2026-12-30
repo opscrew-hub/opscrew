@@ -100,7 +100,7 @@ export interface PreviewEnvironment {
 }
 
 /** The file a preview environment's own values come from: `.env.<env>`, never prod's `.env`. */
-function valuesFile(deps: Pick<PhaseDeps, "paths">): string {
+export function valuesFile(deps: Pick<PhaseDeps, "paths">): string {
   return `.env.${deps.paths.environment}`;
 }
 
@@ -368,22 +368,65 @@ export interface PreviewsHostInput {
   shared?: { environment: string; app: string; own: boolean; cloudflareOnly: boolean };
 }
 
-/**
- * The previews' bounds in words (FR-2206), for the host plan's approval; `file` is the values'
- * file.
- */
+/** What {@link previewBoundLines} says of where the previews run. */
+export interface PreviewBounds {
+  /** How a preview is reached, after "Addresses: ". */
+  addresses: string;
+  /** The rendered recipe, whose `template/` holds each preview's files. */
+  recipe: readonly RenderedFile[];
+  /** The image previews may run. */
+  imageName: string;
+  /** The names of the previews' own values. */
+  valueNames: readonly string[];
+  /** The values' file. */
+  file: string;
+  /** Where a preview's passwords are made, and what they never leave. */
+  secrets: string;
+  /** The memory one preview may take in all, when that is enforced as well. */
+  memoryCapMb?: number;
+}
+
+/** The previews' bounds in words (FR-2206), for the approval of what enforces them. */
+export function previewBoundLines(plan: DeployPlan, input: PreviewBounds): string[] {
+  const previews = plan.environment?.previews as Previews;
+  const { valueNames, memoryCapMb } = input;
+  const prefix = `${previewRecipeDir(plan)}/template/`;
+  const files = input.recipe.flatMap((file) =>
+    file.path.startsWith(prefix) ? [file.path.slice(prefix.length)] : [],
+  );
+  const limits = appMemoryLimits(plan).map((limit) => `${limit.name} ${limit.memoryMb} MB`);
+  return [
+    `  At most ${plural(previews.cap, "preview")} at once; a preview with no push for ${plural(previews.lifetimeDays, "day")} is removed.`,
+    `  Addresses: ${input.addresses}`,
+    `  Image: only ${input.imageName}, pinned by digest.`,
+    `  Each preview runs ${listText(limits)} (their memory limits${memoryCapMb === undefined ? "" : `, at most ${memoryCapMb} MB together`}), on its own network with its own volumes; ${input.secrets}`,
+    typeof previews.seed === "string"
+      ? `  Seed: \`${previews.seed}\`, once for each new preview (tried again at its next update until it succeeds).`
+      : "  Seed: none; each preview starts with empty databases.",
+    `  Each preview's files, from template/ in ${appDir(plan)}: ${listText(files)}.`,
+    `  Preview values from ${input.file} (names only): ${valueNames.length === 0 ? "none" : listText(valueNames)}.`,
+  ];
+}
+
+/** What the approval says of the secrets pull requests' workflows can read (`placeDeploySecrets`). */
+export function readableSecretLines(
+  repository: string,
+  input: Pick<PreviewsHostInput, "branchRules" | "readable" | "planOnly">,
+): readonly string[] {
+  if (input.branchRules === true) return input.readable;
+  if (input.planOnly === true) return [];
+  return [
+    `GitHub enforces no branch rules on the environments of ${repository} (GitHub Free has none in private repositories), so any workflow, a pull request's included, can read every secret of the repository.`,
+  ];
+}
+
+/** {@link previewBoundLines} for previews on a server; `file` is the values' file. */
 function bounds(
   plan: DeployPlan,
   previews: Previews,
   input: PreviewsHostInput,
   file: string,
 ): string[] {
-  const prefix = `${previewRecipeDir(plan)}/template/`;
-  const files = input.recipe.flatMap((file) =>
-    file.path.startsWith(prefix) ? [file.path.slice(prefix.length)] : [],
-  );
-  const limits = appMemoryLimits(plan).map((limit) => `${limit.name} ${limit.memoryMb} MB`);
-  const names = input.env.valueNames;
   const { shared } = input;
   const dnssrv = plan.dns.provider === "dnssrv";
   const ports = dnssrv
@@ -391,20 +434,16 @@ function bounds(
     : shared === undefined || shared.cloudflareOnly
       ? "the server's web ports accept only Cloudflare"
       : `the server's web ports are open to everyone, as ${shared.environment}'s plan sets them`;
-  const addresses = dnssrv
-    ? `  Addresses: pr-<number>-<random>.${previews.domain}, a random part nobody can guess, served DNS-only via OpsCrew Managed DNS (*.${previews.domain}) with a wildcard Let's Encrypt certificate renewed as root via ACME DNS-01, and marked noindex; ${ports}.`
-    : `  Addresses: pr-<number>-<random>.${previews.domain}, a random part nobody can guess, behind Cloudflare's proxy with the previews' Cloudflare Origin CA certificate, and marked noindex; ${ports}.`;
-  return [
-    `  At most ${plural(previews.cap, "preview")} at once; a preview with no push for ${plural(previews.lifetimeDays, "day")} is removed.`,
-    addresses,
-    `  Image: only ${input.imageName}, pinned by digest.`,
-    `  Each preview runs ${listText(limits)} (their memory limits), on its own network with its own volumes; its passwords and keys are made on the server for it and never leave it.`,
-    typeof previews.seed === "string"
-      ? `  Seed: \`${previews.seed}\`, once for each new preview (tried again at its next update until it succeeds).`
-      : "  Seed: none; each preview starts with empty databases.",
-    `  Each preview's files, from template/ in ${appDir(plan)}: ${listText(files)}.`,
-    `  Preview values from ${file} (names only): ${names.length === 0 ? "none" : listText(names)}.`,
-  ];
+  return previewBoundLines(plan, {
+    addresses: dnssrv
+      ? `pr-<number>-<random>.${previews.domain}, a random part nobody can guess, served DNS-only via OpsCrew Managed DNS (*.${previews.domain}) with a wildcard Let's Encrypt certificate renewed as root via ACME DNS-01, and marked noindex; ${ports}.`
+      : `pr-<number>-<random>.${previews.domain}, a random part nobody can guess, behind Cloudflare's proxy with the previews' Cloudflare Origin CA certificate, and marked noindex; ${ports}.`,
+    recipe: input.recipe,
+    imageName: input.imageName,
+    valueNames: input.env.valueNames,
+    file,
+    secrets: "its passwords and keys are made on the server for it and never leave it.",
+  });
 }
 
 /**
@@ -531,13 +570,7 @@ export async function applyPreviewsHostPlan(
       `Its bounds, which ${previewCommand(plan.app.name)} enforces on the server whatever a pull request's workflow asks:`,
       ...bounds(plan, previews, input, valuesFile(deps)),
       `Only runs of pull requests from branches of ${repository} get the preview key: forks' and Dependabot's runs get no secrets. Changing a bound or a value is a new plan to approve.`,
-      ...(input.branchRules === true
-        ? input.readable
-        : input.planOnly === true
-          ? []
-          : [
-              `GitHub enforces no branch rules on the environments of ${repository} (GitHub Free has none in private repositories), so any workflow, a pull request's included, can read every secret of the repository.`,
-            ]),
+      ...readableSecretLines(repository, input),
     ],
     secrets: async () => ({
       previewValues: input.env.values,

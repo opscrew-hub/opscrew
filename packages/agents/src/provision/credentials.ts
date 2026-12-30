@@ -10,9 +10,11 @@ import type { CredentialRequirement, VpsProviderId } from "@opscrew/contracts";
 import { OpsCrewError } from "@opscrew/core";
 import {
   addressUpdaterName,
+  hasPreviewGate,
   managesPortainerRecords,
   portainerHostname,
   portainerWebhookHostname,
+  previewGateHostname,
   tunnelMode,
   usesTunnel,
 } from "@opscrew/iac-templates";
@@ -315,13 +317,14 @@ export function cloudflareTokenMissing(
 /**
  * What the Cloudflare root of the user's Portainer holds: the app's tunnel (web mode `tunnel`)
  * and the tunnel and Access in front of Portainer's webhook (redeploy mode `cloudflare`), each
- * only with a domain on Cloudflare. `undefined` for any other target. Without either, a Portainer
+ * only with a domain on Cloudflare (a preview environment's is `previews.domain`, which the tunnel
+ * serves with the preview gate's address). `undefined` for any other target. Without either, a Portainer
  * plan has no Cloudflare resources: OpsCrew creates no DNS record for web modes `proxy` and
  * `caddy` (the user does). `originTls`: the stack's Caddy serves the domain behind Cloudflare's
  * proxy (web mode `caddy`), so the app's origin TLS is set up at Cloudflare.
  */
 export function portainerCloudflare(
-  plan: Pick<DeployPlan, "target" | "dns"> & Partial<Pick<DeployPlan, "security">>,
+  plan: Pick<DeployPlan, "target" | "dns"> & Partial<Pick<DeployPlan, "security" | "environment">>,
 ):
   | {
       appTunnel: boolean;
@@ -333,7 +336,9 @@ export function portainerCloudflare(
   | undefined {
   const { target, dns } = plan;
   if (target.provider !== "portainer") return undefined;
-  const cloudflare = dns.provider === "cloudflare" && dns.domain !== undefined;
+  const cloudflare =
+    dns.provider === "cloudflare" &&
+    (dns.domain !== undefined || plan.environment?.previews !== undefined);
   return {
     appTunnel: cloudflare && target.web.mode === "tunnel",
     webhook: cloudflare && target.redeploy === "cloudflare",
@@ -379,7 +384,7 @@ async function zoneAccount(
  * (`portainer-<app>.<zone>`) in redeploy mode `cloudflare`.
  *
  * A preview environment (`environment.previews`, its zone and no domain) checks its wildcard
- * `*.<zone>` in its preview zone.
+ * `*.<zone>` in its preview zone, and in the user's Portainer the preview gate's own name there.
  *
  * With `accountId` the zone is looked up in that account only (a move's other account, through
  * its client in `services.cloudflare`). A zone Cloudflare shows as moved to another account stops
@@ -446,7 +451,7 @@ export async function setupCloudflare(
     }
     const appHosts =
       previews !== undefined
-        ? [`*.${domain}`]
+        ? [`*.${domain}`, ...(hasPreviewGate(plan) ? [previewGateHostname(plan)] : [])]
         : plan.dns.domain === undefined
           ? []
           : plan.dns.www

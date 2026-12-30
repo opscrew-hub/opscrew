@@ -1,3 +1,4 @@
+import { join } from "node:path";
 import type { PreviewGateFacts } from "@opscrew/connector-portainer";
 import { OpsCrewError } from "@opscrew/core";
 import { type DeployPlan, DeployPlanSchema, writeArtifact } from "@opscrew/plan-schema";
@@ -197,6 +198,10 @@ describe("what may run beside the preview gate (113, D7, term 6)", () => {
   it("finds prod of the repository's other apps too", async () => {
     const { deps, check } = await world();
     const paths = appPaths(deps.paths, "api", "prod");
+    await writeArtifact("app", join(paths.artefactsDir, "app.yaml"), {
+      schemaVersion: 1,
+      dir: "api",
+    });
     await writeArtifact("plan", paths.files.plan, swarmPlan({ deployed: true }));
     await recordPortainerConnection(paths, {
       url: PORTAINER_URL,

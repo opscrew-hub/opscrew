@@ -126,6 +126,11 @@ export async function requirePreviewSwarm(
 /** The stacks that are always there where a Swarm runs previews, whichever way GitHub asks for them. */
 const PREVIEWS_STACK = /^opscrew-([a-z0-9][a-z0-9-]*)-preview-(?:gate|edge)$/;
 
+/** Whether the stack `name` says that its Swarm runs pull requests' previews. */
+export function isPreviewsStack(name: string): boolean {
+  return PREVIEWS_STACK.test(name) || name.startsWith("opscrew-preview-");
+}
+
 /**
  * Refuses the environment `paths` belong to on a Swarm that runs previews (`stacks`: the names of
  * what runs there): prod always, another one unless the app's previews chose its Swarm.
