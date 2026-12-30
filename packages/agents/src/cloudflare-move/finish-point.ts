@@ -56,10 +56,12 @@ import {
   parseDotenv,
   readServerEncryptedEnvNames,
   registerAppValues,
+  requireDeployedEncryptedNames,
   storageLoginValue,
   stripEncryptedEnvText,
 } from "../shared/app-env";
 import { reasonOf } from "../shared/errors";
+import { readEncryptedEnvNames } from "../shared/values-file";
 import { readAppValues, recordAppEnvText } from "../values/record";
 import { bucketKey, lastBackupsCopy, moveBuckets, type PointAtB } from "./buckets";
 import { serverWords } from "./connector";
@@ -233,10 +235,17 @@ async function serverAppEnv(
     throw failed(result.stderr.trim() || `exit code ${result.exitCode}`);
   }
   registerAppValues(deps, plan, parseDotenv(result.stdout));
-  const encryptedNames = await readServerEncryptedEnvNames(
-    remote,
+  const stopped =
+    "OpsCrew stopped before updating the Git host's deploy secrets so decrypted values are not stored there.";
+  // `provision` is refused during the move, so the deploy's workflow stays as it was: a deploy would
+  // leave the names as they are.
+  const held = "the Cloudflare move is finished or aborted";
+  const encryptedNames = await readServerEncryptedEnvNames(remote, plan, stopped, held);
+  requireDeployedEncryptedNames(
     plan,
-    "OpsCrew stopped before updating the Git host's deploy secrets so decrypted values are not stored there.",
+    await readEncryptedEnvNames(deps, plan, stopped),
+    { names: encryptedNames, appEnv: result.stdout },
+    stopped,
   );
   return { text: result.stdout, encryptedNames };
 }

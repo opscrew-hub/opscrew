@@ -323,6 +323,24 @@ cp "$(cat "$S/curl-src")" "$out"`,
         expect(parseRemovedRunnerAgeRecipient(removeRun.stdout)).toBe(recipient);
         expect(removeRun.stdout).not.toContain(identity);
         expect(h.run(removeScripts.verify).status).toBe(0);
+
+        // 5. A run cut off before the private key is in place leaves no key behind that has no public
+        //    half, so the next run makes a pair and finishes.
+        h.write("/state/curl-src", `${h.root}/state/fixture-sops`);
+        const realMv = execFileSync("sh", ["-c", "command -v mv"], { encoding: "utf8" }).trim();
+        h.stub(
+          "mv",
+          `for a do last="$a"; done
+'${realMv}' "$@" || exit
+case "$last" in */.sops/age.key | */.sops/age.pub) if [ -f "$S/cut" ]; then rm -f "$S/cut"; exit 1; fi ;; esac`,
+        );
+        h.write("/state/cut", "");
+        expect(h.run(scripts.apply).status).not.toBe(0);
+        expect(h.exists("/state/cut")).toBe(false);
+        const afterCut = h.run(scripts.apply);
+        expect(afterCut.status, afterCut.stderr).toBe(0);
+        const made = (h.read("/srv/runners/shop/.sops/age.key") ?? "").trim();
+        expect(ageRecipientOf(made)).toBe(parseRunnerAgeRecipient(afterCut.stdout));
       } finally {
         h.dispose();
       }

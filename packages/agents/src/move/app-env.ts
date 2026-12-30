@@ -86,8 +86,12 @@ export interface SwitchedEnv {
    * service is a PostgreSQL with two logins (047) or a pooler (050); none otherwise.
    */
   dbFiles: SwitchedDbEnv[];
-  /** Deployed encrypted variable names read from the server when `encryptedEnvFile` is set (M1). */
-  encryptedNames?: ReadonlySet<string>;
+}
+
+/** {@link SwitchedEnv} that may go to the Git host ({@link storeAppEnv}). */
+export interface StorableEnv extends SwitchedEnv {
+  /** The names the last deploy decrypted (116), whose values never go there; none without any. */
+  encryptedNames: ReadonlySet<string> | undefined;
 }
 
 /** One side of a switch: the settings before it, or after it. */
@@ -179,11 +183,6 @@ export async function switchedEnv(
     };
 
   const text = await readSettings(app, appEnvFile(plan), "the app's settings (app.env)");
-  const encryptedNames = await readServerEncryptedEnvNames(
-    app.remote,
-    plan,
-    "OpsCrew stopped before updating the Git host's deploy secrets so decrypted values are not stored there.",
-  );
   const [old, moved] = [named("deployed"), named("switched")];
   const now = swapped(text, () => undefined);
   const before = swapped(
@@ -214,8 +213,27 @@ export async function switchedEnv(
     after,
     switched: now === after && now !== before,
     dbFiles,
-    ...(encryptedNames === undefined ? {} : { encryptedNames }),
   };
+}
+
+/**
+ * `env` with the names the last deploy decrypted (116), read right before its settings go to the Git
+ * host: whatever only asks where the app is needs none. `held`: until when no deploy may run.
+ * @throws OpsCrewError as `readServerEncryptedEnvNames` does, changing nothing.
+ */
+export async function storableEnv(
+  app: MoveShell,
+  plan: DeployPlan,
+  env: SwitchedEnv,
+  held?: string,
+): Promise<StorableEnv> {
+  const encryptedNames = await readServerEncryptedEnvNames(
+    app.remote,
+    plan,
+    "OpsCrew stopped before updating the Git host's deploy secrets so decrypted values are not stored there.",
+    held,
+  );
+  return { ...env, encryptedNames };
 }
 
 /**
@@ -315,7 +333,7 @@ export async function storeAppEnv(
   deps: Pick<PhaseDeps, "audit" | "paths">,
   github: Pick<GitHubSetup, "api" | "owner" | "repo">,
   plan: DeployPlan,
-  env: SwitchedEnv,
+  env: StorableEnv,
   side: EnvSide,
 ): Promise<void> {
   const storedAppEnv = await stripEncryptedEnvText(

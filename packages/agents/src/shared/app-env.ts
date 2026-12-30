@@ -13,6 +13,8 @@ import {
   type PreviewSecretFormat,
   previewSecret,
   previousValueVariables,
+  promoteCommand,
+  promoted,
   providerStorage,
   type ServiceUrlKind,
   serviceSecrets,
@@ -116,10 +118,13 @@ const NO_ENCRYPTED_NAMES_EXIT = 44;
 
 /**
  * Reads the deployed encrypted variable names file (`${appRoot(plan)}/.encrypted-env-names`) from
- * the app's server when `plan.environment.encryptedEnvFile` is set (feature 116, M1). Returns
- * `undefined` when `encryptedEnvFile` is absent so non-encrypted plans run no extra command.
+ * the app's server (feature 116, M1). `undefined` when the plan has no `encryptedEnvFile` and the
+ * server no names: nothing in its `app.env` was decrypted.
  * @throws OpsCrewError `PHASE_PRECONDITION` when `encryptedEnvFile` is set but the server has no
- * names file yet (stops before changing anything and asks for a deploy first).
+ * names file yet, and when the server has names but the plan no `encryptedEnvFile` (an older copy of
+ * the repository, or the setting went and no deploy ran since): it stops before changing anything.
+ * Both ask for a deploy first, except where `held` says until when one can't help or would do harm
+ * ("the promotion is published"): there the setting goes back to what it was until then.
  * @throws OpsCrewError `INVALID_INPUT` or `COMMAND_FAILED` if the file cannot be read or is invalid.
  */
 export async function readServerEncryptedEnvNames(
@@ -131,21 +136,24 @@ export async function readServerEncryptedEnvNames(
   },
   plan: DeployPlan,
   stopped = "Nothing was changed.",
+  held?: string,
 ): Promise<ReadonlySet<string> | undefined> {
   const file = plan.environment?.encryptedEnvFile;
-  if (file === undefined) return undefined;
   const path = `${appDir(plan)}/${ENCRYPTED_ENV_NAMES_FILE}`;
   const result = await remote.run(
     `if [ -f ${path} ] && [ ! -L ${path} ]; then cat ${path}; else exit ${NO_ENCRYPTED_NAMES_EXIT}; fi`,
     { timeoutMs: 60_000 },
   );
   if (result.exitCode === NO_ENCRYPTED_NAMES_EXIT) {
+    if (file === undefined) return undefined;
+    const next =
+      held === undefined
+        ? "Deploy the app first so OpsCrew writes the encrypted variable names beside app.env on the server, then try again."
+        : `Take environment.encryptedEnvFile out of opscrew/plan.yaml until ${held}, and try again. Don't deploy before that. Afterwards set it again and deploy the app.`;
     throw new OpsCrewError(
       "PHASE_PRECONDITION",
-      `The app's server does not have ${path} yet, so OpsCrew cannot tell which variables in app.env came from ${file}. Deploy the app first so OpsCrew writes the encrypted variable names beside app.env on the server, then try again. ${stopped}`,
-      {
-        hint: "Deploy the app first so OpsCrew writes the encrypted variable names beside app.env on the server, then try again.",
-      },
+      `The app's server does not have ${path} yet, so OpsCrew cannot tell which variables in app.env came from ${file}. ${next} ${stopped}`,
+      { hint: next },
     );
   }
   if (result.exitCode !== 0) {
@@ -154,6 +162,16 @@ export async function readServerEncryptedEnvNames(
       `OpsCrew could not read ${path} on the app's server (exit code ${result.exitCode}). ${stopped}`,
       {
         hint: "Check that the app's server is reachable (`opscrew status`), then try again.",
+      },
+    );
+  }
+  if (file === undefined) {
+    if (result.stdout.trim() === "") return undefined;
+    throw new OpsCrewError(
+      "PHASE_PRECONDITION",
+      `The last deploy decrypted values from an encrypted file of the repository (${path} on the app's server lists their names), but this copy of opscrew/plan.yaml has no environment.encryptedEnvFile, so OpsCrew could take a decrypted value for one of its own. ${stopped}`,
+      {
+        hint: `Pull the latest version of the repository, then try again. If you removed environment.encryptedEnvFile on purpose, ${held === undefined ? "deploy the app first" : `put it and its file back until ${held}, and don't deploy before that. Then remove them again and deploy the app`}.`,
       },
     );
   }
@@ -173,6 +191,40 @@ export async function readServerEncryptedEnvNames(
     names.add(line);
   }
   return names;
+}
+
+/**
+ * Stops when the encrypted file on this computer (`local`) has other names than the last deploy
+ * decrypted (`server.names`, from {@link readServerEncryptedEnvNames}): a value that moved out of the
+ * file and into OpsCrew's since then would be taken for a decrypted one and lost, or the other way
+ * round. A name that is only new in the file, with no value in the server's `app.env`
+ * (`server.appEnv`), loses nothing, so it doesn't stop. Only for a command that may still ask for a
+ * deploy first.
+ * @throws OpsCrewError `PHASE_PRECONDITION` naming the variables.
+ */
+export function requireDeployedEncryptedNames(
+  plan: DeployPlan,
+  local: { file: string; names: ReadonlySet<string> } | undefined,
+  server: { names: ReadonlySet<string> | undefined; appEnv: string },
+  stopped = "Nothing was changed.",
+): void {
+  const { names } = server;
+  if (local === undefined || names === undefined) return;
+  const values = readAppEnvText(server.appEnv);
+  const added = [...local.names].filter((name) => !names.has(name) && values.has(name)).sort();
+  const gone = [...names].filter((name) => !local.names.has(name)).sort();
+  if (added.length + gone.length === 0) return;
+  const said = [
+    ...(added.length > 0 ? [`${listText(added)} ${added.length === 1 ? "is" : "are"} new`] : []),
+    ...(gone.length > 0 ? [`${listText(gone)} ${gone.length === 1 ? "is" : "are"} gone`] : []),
+  ].join(", and ");
+  throw new OpsCrewError(
+    "PHASE_PRECONDITION",
+    `${local.file} has other variables than the last deploy decrypted (${said}), so OpsCrew can't tell which values on the app's server are its own. ${stopped}`,
+    {
+      hint: `Push ${local.file} and ${promoted(plan) ? `bring it here with \`${promoteCommand(plan)}\`` : "let its deploy finish"}, or pull the latest version of the repository if this copy is behind, then try again.`,
+    },
+  );
 }
 
 /**
