@@ -283,19 +283,27 @@
 - **After the live checks (T11326, the lead's decisions of 2026-12-30):**
   - **Whose settings.** The project that turned an add-on on owns its settings. Its stack records it in
     two labels: `dev.opscrew.addon-owner` (the app's stack name) and `dev.opscrew.addon-settings-sha256`
-    (a hash of the stack without its versions), so no address or account. `swarmAddonChange` decides:
+    (a hash of the plan's settings for the add-on without its versions), so no address or account.
+    `swarmAddonChange` decides, in this order:
     - the same stack: reused;
+    - any image older than the one that runs, in anybody's run, the owner's and a takeover included: the
+      stack stays, with the version that runs and what to set. The data may be of that version;
+    - a Headscale version that `checkHeadscaleUpgrade` doesn't allow from the one that runs: it stays;
     - the owner's run: changes the settings;
     - another project's run: swaps newer images into the stack file that is there and keeps the owner,
-      its settings and its values. A stack with other settings, or newer versions, stays as it is, with
-      whose it is and what to do;
+      its settings and its values. A stack with other settings stays as it is, with whose it is and what
+      to do;
     - the owner's app no longer has the label on a running service: the next user's run takes it over.
 
     The plan names every other app that uses the add-on, and says when it is a version update or a
     takeover, so its hash binds that. A password the add-on's data was made with keeps the value the
     running stack has: on the own Swarm the manager reads it from the service and it never leaves it, in
-    a Portainer the client reads the stack's variables again as it saves them. A removal needs this
+    a Portainer the client reads the stack's variables again as it saves them. When one isn't found (the
+    add-on is stopped), the stack stays as it is: never this project's own value instead. A removal needs this
     app's own label on a running service, or this project as the owner, and never follows a failed read.
+  - **A deployed add-on is watched for up to 3 minutes** (`warnOfDownSwarmAddons`), until each service runs
+    its new settings with the same tasks for 30 seconds. One that doesn't is a warning, not an error: the
+    app doesn't need it, and Headscale restarts in its first seconds.
   - **The plan takes them on a Portainer Swarm.** The schema refused every add-on on
     `target.provider: portainer`. `runsAddons(target)` now allows them on a server, the user's own
     Swarm and a Swarm in Portainer. A Portainer without a Swarm stays refused, and `portainer` on

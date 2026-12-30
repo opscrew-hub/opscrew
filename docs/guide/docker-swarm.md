@@ -197,13 +197,16 @@ npx opscrew addon status        # what runs, how to open it, where its password 
   their read-only proxy mounts Docker's socket. Portainer allows that only with an administrator's
   access token, or with **Allow bind mounts for regular users** (`AllowBindMountsForRegularUsers`) on
   in the environment's settings. OpsCrew warns about it in `design`, `addon enable` and `provision`.
-- **A deployment that Portainer shows as failed:** Portainer deploys a stack after `provision` has gone
-  on. It can show Headscale's as failed, because Headscale stops and starts again until its settings are
-  written, a few seconds later. `opscrew status` says whether an add-on runs.
+- **After a deploy**, `provision` waits up to 3 minutes until every service of the add-on runs. When one
+  doesn't, it warns, names the service and says where to look, and goes on: your app doesn't depend on it.
+- **A deployment that Portainer shows as failed:** Portainer can show Headscale's that way, because
+  Headscale stops and starts again until its settings are written, a few seconds later. Without a warning
+  from `provision`, it runs.
 - **Several apps on one Swarm** share an add-on's stack: see
   [Apps that share an add-on](#apps-that-share-an-add-on).
 
-`opscrew status` says whether each add-on's services run. `opscrew drift` says when a stack is missing,
+`opscrew status` says whether each add-on's services run, and whose settings a stack has when they are
+another project's. `opscrew drift` says when a stack is missing,
 differs from the plan and whose settings it has, or is still there after you turned it off.
 
 ### Apps that share an add-on
@@ -214,14 +217,25 @@ instead of the settings themselves. When another project has the same add-on in 
 
 - **Same settings:** its `provision` leaves the stack as it is.
 - **Other settings** (another Grafana Cloud account, other people in Headscale, another number of days):
-  the stack stays as it is. `provision` and `drift` say whose settings it has. Change them in that app's
-  project, or set the same ones in this one.
+  the stack stays as it is. `provision`, `drift` and `addon status` say whose settings it has. Change them
+  in that app's project, or set the same ones in this one. Headscale's policy is for one app, so there
+  the settings are never the same. To use this project's settings, turn the add-on off in the other
+  project and run `provision` there, then here.
 - **Newer versions:** any of the projects can bring them, once its plan is approved. Only the images
-  change; the owner's settings and passwords stay. A project with older versions never takes them back.
+  change; the owner's settings and passwords stay.
+- **Older versions** never replace newer ones, whichever project has them, the owner's included.
+  `provision` names the version that runs and what to set: `gitea.version` or `headscale.version` in the
+  plan, or for the others a newer OpsCrew and `opscrew addon enable <addon>`. Headscale goes up one minor
+  version at a time, also when another project brings it.
 - **The owner's app no longer uses it:** the next `provision` of a project that does takes the stack
   over, with its own settings. The plan says so. Monitoring, Beszel's hub and Gitea keep their data and
   the passwords they have, so those stay in the earlier project's files. `opscrew addon status` in the
   new project names a file of its own, which doesn't open them.
+- **The add-on is stopped** (for example in Portainer), so its passwords can't be read: `provision` changes
+  nothing. Start it again first.
+- **The owner is gone, and your app was deployed without the add-on:** nobody's `provision` offers to
+  remove the stack. Turn the add-on on, run `provision`, turn it off, run `provision` again and approve
+  the removal.
 
 Whenever other apps use the add-on, the plan you approve names them. The stack goes only when no app
 uses it any more, and only from the project of an app that used it or that owns it.
@@ -271,8 +285,9 @@ password, the Grafana Cloud token and Gitea's `SECRET_KEY` are in the settings o
 so whoever can run `docker service inspect` on a manager, or edit the stack in Portainer, can read them.
 
 `opscrew rotate` doesn't change an add-on's passwords on a Swarm. To give Grafana Cloud or Beszel's
-agent **another token**, turn the add-on off and run `provision`, then turn it on with the new token and
-run `provision` again. A stack that is already there keeps the token it was deployed with.
+agent **another token**, turn the add-on off and run `provision`, in the project of every app that uses
+it, then turn it on with the new token and run `provision` again. The stack goes only when no app uses it,
+and one that is still there keeps the token it was deployed with.
 
 **Beszel with a hub of your own** (`--mode agent`): take the hub's key and a universal token from its
 **Add system** window, and set `OPSCREW_BESZEL_TOKEN` in your terminal. The hub must take that token from
