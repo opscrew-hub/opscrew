@@ -4,7 +4,7 @@ import {
   observeNamespaceStatus,
   planK8s,
 } from "@opscrew/connector-kubernetes";
-import { OpsCrewError } from "@opscrew/core";
+import { errorMessage, OpsCrewError } from "@opscrew/core";
 import { gitPlatformByCicdProvider } from "@opscrew/git-platforms";
 import {
   assertPinnedImageDigest,
@@ -16,7 +16,9 @@ import {
 import { appImageOf } from "../promote/image";
 import { followsRuns } from "../promote/platforms";
 import {
+  deployedImage,
   describeK8sPlan,
+  liveAppDeployment,
   readKubernetesRecord,
   resolveK8sClient,
   saveK8sPlan,
@@ -25,6 +27,7 @@ import {
 import { liveSecretHash, renderAppManifests } from "../provision/kubernetes-manifests";
 import { PlanRefusedError } from "../shared/approvals";
 import { deployPauseOf } from "../shared/deploy-pause";
+import { codeOf } from "../shared/errors";
 import type { RollbackResult } from "./index";
 import { type RollbackRepository, type RollbackRun, rollbackRepository } from "./run";
 import {
@@ -243,12 +246,31 @@ export async function rollbackKubernetes(run: RollbackRun): Promise<RollbackResu
   }
   await deps.approvals.assertApprovedK8sPlan(planResult.hash);
 
+  const again = `\`opscrew status${run.flags}\` shows the app's pods. To finish the rollback, run \`${command} --to ${targetImage}\` again.`;
+  let changed = false;
   const apply = async () => {
     deps.reporter.step(`Applying Kubernetes rollback to namespace "${target.namespace}"`);
-    await applyK8s(client, planResult.plan, {
-      approvedHash: planResult.hash,
-      ...(k8sServices?.wait !== undefined && { wait: k8sServices.wait }),
-    });
+    try {
+      await applyK8s(client, planResult.plan, {
+        approvedHash: planResult.hash,
+        ...(k8sServices?.wait !== undefined && { wait: k8sServices.wait }),
+        onFirstChange: () => {
+          changed = true;
+        },
+      });
+    } catch (error) {
+      if (!changed) throw error;
+      const image = await liveAppDeployment(client, plan).then(deployedImage, () => undefined);
+      throw new OpsCrewError(
+        codeOf(error),
+        `${errorMessage(error).replace(/\.?$/, ".")} The rollback had begun: ${
+          image === undefined
+            ? "OpsCrew couldn't read which image the app's Deployment has now."
+            : `the app's Deployment now has the image ${image}.`
+        }`,
+        { hint: again, cause: error },
+      );
+    }
   };
   if (github === undefined) await apply();
   else {
@@ -260,6 +282,7 @@ export async function rollbackKubernetes(run: RollbackRun): Promise<RollbackResu
         await beforeChange();
         await apply();
       },
+      { mayRun: () => changed, hint: again },
     );
   }
 

@@ -239,7 +239,14 @@ describe("Kubernetes mutations: rollback, rotate, destroy (T11111)", () => {
       expect(github.variables.size).toBe(0);
     });
 
-    it("puts the pause back when the cluster refuses the rollback", async () => {
+    /** A rollback to the previous image whose cluster answers with `answer` where it gives one. */
+    async function failingRollback(
+      answer: (
+        req: Parameters<ReturnType<FakeK8sCluster["createTransport"]>["request"]>[0],
+        state: { paused: boolean; image: string | undefined },
+      ) => object | undefined,
+      status = 500,
+    ) {
       const plan = testKubernetesPlan({ namespace: "shop-prod", deployed: true });
       const { deps, cluster, github: fake, services } = await kubernetesProject({ plan });
       const github = rollbackGitHub(fake);
@@ -249,23 +256,84 @@ describe("Kubernetes mutations: rollback, rotate, destroy (T11111)", () => {
       const working = cluster.createTransport();
       const failing: typeof working = {
         ...working,
-        request: async (req) =>
-          req.method === "PATCH" && req.query?.dryRun === undefined
-            ? { status: 500, headers: {}, body: JSON.stringify({ message: "etcd is down" }) }
-            : working.request(req),
+        request: async (req) => {
+          const body = answer(req, {
+            paused: github.variables.size > 0,
+            image: webImageOf(cluster, "shop-web"),
+          });
+          return body === undefined
+            ? working.request(req)
+            : { status, headers: {}, body: JSON.stringify(body) };
+        },
       };
-      await expect(
-        rollback(deps, {
-          to: TEST_K8S_IMAGE_PREV,
-          services: {
-            github,
-            sleep: async () => undefined,
-            kubernetes: { client: createK8sClient(failing, { redactor: deps.redactor }) },
-          },
-        }),
-      ).rejects.toThrow(/deploy pause back as it was/);
+      const error = await rollback(deps, {
+        to: TEST_K8S_IMAGE_PREV,
+        services: {
+          github,
+          sleep: async () => undefined,
+          kubernetes: { client: createK8sClient(failing, { redactor: deps.redactor }) },
+        },
+      }).then(
+        () => undefined,
+        (cause: unknown) => cause as Error & { hint?: string },
+      );
+      return { error, github, image: webImageOf(cluster, "shop-web") };
+    }
+
+    it("puts the pause back when the cluster refuses the rollback before its first change", async () => {
+      const { error, github, image } = await failingRollback((req, { paused }) =>
+        paused && req.path.endsWith("/selfsubjectaccessreviews")
+          ? { message: "etcd is down" }
+          : undefined,
+      );
+      expect(error?.message).toContain("deploy pause back as it was");
       expect(github.variables.size).toBe(0);
-      expect(webImageOf(cluster, "shop-web")).toBe(TEST_K8S_IMAGE);
+      expect(image).toBe(TEST_K8S_IMAGE);
+    });
+
+    it("keeps deploys paused once a rollback began, and says which image the app has", async () => {
+      // The first write gets an error: the cluster may have taken it or not.
+      const early = await failingRollback((req) =>
+        req.method === "PATCH" && req.query?.dryRun === undefined
+          ? { message: "etcd is down" }
+          : undefined,
+      );
+      expect(early.error?.message).toContain(
+        `The rollback had begun: the app's Deployment now has the image ${TEST_K8S_IMAGE}.`,
+      );
+      expect(early.github.variables.size).toBe(1);
+
+      // The image is set, and its pod doesn't get ready.
+      const late = await failingRollback(
+        (req, { image }) =>
+          image === TEST_K8S_IMAGE_PREV &&
+          req.method === "GET" &&
+          req.path.endsWith("/deployments/shop-web")
+            ? {
+                apiVersion: "apps/v1",
+                kind: "Deployment",
+                metadata: { name: "shop-web", namespace: "shop-prod", generation: 2 },
+                spec: { template: { spec: { containers: [{ name: "web", image }] } } },
+                status: {
+                  observedGeneration: 2,
+                  conditions: [
+                    {
+                      type: "Progressing",
+                      status: "False",
+                      reason: "ProgressDeadlineExceeded",
+                    },
+                  ],
+                },
+              }
+            : undefined,
+        200,
+      );
+      expect(late.error?.message).toContain("exceeded its progress deadline");
+      expect(late.error?.message).toContain(`now has the image ${TEST_K8S_IMAGE_PREV}.`);
+      expect(late.error?.message).toContain("deploys stay paused");
+      expect(late.error?.hint).toContain("`opscrew status");
+      expect(late.error?.hint).toContain(`--to ${TEST_K8S_IMAGE_PREV}`);
+      expect(late.github.variables.size).toBe(1);
     });
 
     it("says that it can't pause GitLab's deploys", async () => {
