@@ -153,9 +153,17 @@ describe("provision's texts for PostgreSQL's two logins (047)", () => {
 
   it("on a Docker Swarm, says that the run takes no snapshot and how to take one, and takes none (#619)", async () => {
     const onSwarm = (over: object) => ({ ...planWith(over), target: ownSwarmPlan().target });
-    const inPortainer = {
+    const inPortainer: DeployPlan = {
       ...planWith(SEPARATE),
-      target: { ...ownSwarmPlan().target, provider: "portainer" as const },
+      target: {
+        provider: "portainer",
+        mode: "portainer-stack",
+        environmentId: 2,
+        arch: "amd64",
+        redeploy: "updater",
+        web: { mode: "caddy" },
+        swarm: true,
+      },
     };
     expect(loginsSwitch(inPortainer, BEFORE_047, "prod")?.lines[0]).toBe(
       "This run takes no snapshot of db on a Docker Swarm: back db up yourself before you approve this.",
