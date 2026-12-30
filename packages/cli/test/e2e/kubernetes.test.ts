@@ -657,6 +657,7 @@ describe.skipIf(SKIP !== undefined)("an app in a real Kubernetes cluster", () =>
       // The next push must not undo it.
       expect(await opscrew(["rollback", "--list"])).toContain("are paused since");
       expect(await opscrew(["status"])).toContain(`${name}-web: 1/1 ready`);
+      expect(await opscrew(["logs", "--service", "mail"])).toContain("worker {");
       // Exits 0 only when nothing differs.
       await opscrew(["drift"]);
     },
