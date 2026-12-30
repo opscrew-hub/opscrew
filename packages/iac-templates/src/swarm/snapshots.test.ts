@@ -18,6 +18,7 @@ import { parse } from "yaml";
 import { testContext } from "../__fixtures__/plans";
 import { portainerTestPlan } from "../portainer-target/__fixtures__/plans";
 import { withOwnDatabase } from "../workflow/__fixtures__/own-database";
+import { withBuild } from "../workflow/__fixtures__/plans";
 import { snapshotParts } from "../workflow/snapshots";
 import {
   formatSwarmScaleRecord,
@@ -374,10 +375,11 @@ describe("Swarm snapshots, schedules, and drills templates (T11309, FR-11309..11
         "scale app=1",
       ]);
     }
-    const stack = renderSwarmStack(withOwnDatabase(ownSwarmPostgres()), testContext(), {
-      configs: "file",
-      dataNodeId: NODE,
-    });
+    const stack = renderSwarmStack(
+      withOwnDatabase(withBuild(ownSwarmPostgres(), "railpack")),
+      testContext(),
+      { configs: "file", dataNodeId: NODE },
+    );
     const { services } = parse(stack.stack.content) as {
       services: Record<string, { stop_grace_period?: string }>;
     };

@@ -52,6 +52,18 @@ describe.skipIf(SKIP !== undefined)("a companion's database in a Swarm's snapsho
   const base = ownSwarmPlan();
   const plan = DeployPlanSchema.parse({
     ...base,
+    app: {
+      ...base.app,
+      // The image's own folder, which the volumes are mounted in.
+      build: {
+        builder: "own-dockerfile",
+        chosen: "auto",
+        reason: "test",
+        runtime: { language: "node", version: "24" },
+        probe: "node",
+        workdir: "/app",
+      },
+    },
     deploy: { ...base.deploy, strategy: "recreate" },
     storage: {
       volumes: [
