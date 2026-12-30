@@ -26,7 +26,7 @@ import {
 } from "../provision/__fixtures__/swarm-nodes";
 import { runProvision } from "../provision/run";
 import { addonStory } from "./__fixtures__/swarm-story";
-import { type SwarmWorld, swarmWorld, withoutDatabase } from "./__fixtures__/swarm-world";
+import { type SwarmWorld, swarmWorld, waitFor, withoutDatabase } from "./__fixtures__/swarm-world";
 
 const SKIP =
   process.env.OPSCREW_DOCKER_TESTS !== "1"
@@ -45,8 +45,24 @@ describe.skipIf(SKIP !== undefined)("the add-ons on a Swarm in the user's Portai
   let world: SwarmWorld;
   let plan: PortainerProject["plan"];
 
+  const stacks = () =>
+    portainer.client(portainer.endpoint, portainer.token, {}).listStacks(portainer.environmentId);
+  /** Portainer answers before it deploys an add-on: waits for each (3 is deploying, 4 an error). */
+  const deployed = async () => {
+    const failed = await waitFor("Portainer's deploys", async () => {
+      const found = (await stacks()).filter(({ name }) => name !== STACK);
+      if (found.some(({ status }) => status === 3)) return undefined;
+      return found.filter(({ status }) => status === 4);
+    });
+    const [first] = failed;
+    if (first === undefined) return;
+    throw new Error(
+      `Portainer didn't deploy ${first.name}: ${first.deploymentStatus.at(-1)?.message}`,
+    );
+  };
   const provision = async () => {
     await runProvision(s.deps, { services: s.services });
+    await deployed();
     s.github.openPull = { number: 7, url: "https://github.com/acme/shop/pull/7" };
   };
 
@@ -84,9 +100,7 @@ describe.skipIf(SKIP !== undefined)("the add-ons on a Swarm in the user's Portai
       services: s.services,
       stackFile: async (name) => {
         const client = portainer.client(portainer.endpoint, portainer.token, {});
-        const found = (await client.listStacks(portainer.environmentId)).find(
-          (stack) => stack.name === name,
-        );
+        const found = (await stacks()).find((stack) => stack.name === name);
         if (found === undefined) throw new Error(`Portainer has no stack ${name}.`);
         return client.getStackFile(found.id);
       },
