@@ -270,7 +270,9 @@ describe("opscrew vpn on an environment that sends to another environment's moni
     const { plan, privateKeys } = staging();
     const owner = ownerPlan().plan;
     const servers = owner.servers?.map((server) =>
-      server.name === "monitoring" ? { ...server, provider: "own" } : server,
+      server.name === "monitoring"
+        ? { ...server, target: { provider: "own", mode: "vps-compose", arch: "amd64" } }
+        : server,
     );
     const r = await repository({
       plan,
