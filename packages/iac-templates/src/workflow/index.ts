@@ -306,6 +306,8 @@ export {
   hasWorkerDbEnv,
   healthPath,
   processServices,
+  promoteCommand,
+  promoted,
   RELEASE_DB_ENV,
   ROLLBACK_INPUTS,
   runnerLabel,

@@ -272,7 +272,8 @@ describe("provision, values, and status with environment.encryptedEnvFile (T1161
 describe("the encrypted file against the names of the last deploy (116, review of #712)", () => {
   const local = (...names: string[]) => ({ file: ".env.production", names: new Set(names) });
   type Args = Parameters<typeof requireDeployedEncryptedNames>;
-  const PUSHED: Args[0] = {};
+  const planWith = (environment?: object) => ({ app: {}, environment }) as unknown as Args[0];
+  const PUSHED = planWith();
   /** `deployed`: the names the last deploy decrypted; `appEnv`: the server's settings. */
   const stop = (
     local: Args[1],
@@ -299,8 +300,7 @@ describe("the encrypted file against the names of the last deploy (116, review o
   });
 
   it("asks for a promotion where pushes don't deploy the environment", () => {
-    const environment = { name: "staging", deploySource: { from: "promote", source: "dev" } };
-    const plan = { environment } as unknown as Args[0];
+    const plan = planWith({ name: "staging", deploySource: { from: "promote", source: "dev" } });
     const error = stop(local("A"), ["A", "OLD_KEY"], { plan });
     expect(error?.hint).toContain("bring it here with `opscrew promote --to staging`");
     expect(error?.hint).not.toContain("let its deploy finish");

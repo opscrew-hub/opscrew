@@ -13,6 +13,8 @@ import {
   type PreviewSecretFormat,
   previewSecret,
   previousValueVariables,
+  promoteCommand,
+  promoted,
   providerStorage,
   type ServiceUrlKind,
   serviceSecrets,
@@ -37,7 +39,6 @@ import {
   serviceVariableNames,
 } from "@opscrew/plan-schema";
 import type { PhaseDeps } from "../context";
-import { followsBranch } from "../environments/branches";
 import { connectedBucketValue } from "./cloud-bucket";
 import { randomPassword } from "./ssh-keys";
 import { readEncryptedEnvNames } from "./values-file";
@@ -202,7 +203,7 @@ export async function readServerEncryptedEnvNames(
  * @throws OpsCrewError `PHASE_PRECONDITION` naming the variables.
  */
 export function requireDeployedEncryptedNames(
-  plan: Pick<DeployPlan, "environment">,
+  plan: DeployPlan,
   local: { file: string; names: ReadonlySet<string> } | undefined,
   server: { names: ReadonlySet<string> | undefined; appEnv: string },
   stopped = "Nothing was changed.",
@@ -221,7 +222,7 @@ export function requireDeployedEncryptedNames(
     "PHASE_PRECONDITION",
     `${local.file} has other variables than the last deploy decrypted (${said}), so OpsCrew can't tell which values on the app's server are its own. ${stopped}`,
     {
-      hint: `Push ${local.file} and ${followsBranch(plan) ? "let its deploy finish" : `bring it here with \`opscrew promote --to ${plan.environment?.name ?? "prod"}\``}, or pull the latest version of the repository if this copy is behind, then try again.`,
+      hint: `Push ${local.file} and ${promoted(plan) ? `bring it here with \`${promoteCommand(plan)}\`` : "let its deploy finish"}, or pull the latest version of the repository if this copy is behind, then try again.`,
     },
   );
 }
