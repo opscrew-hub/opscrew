@@ -291,7 +291,7 @@ gcloud iam workload-identity-pools providers create-oidc github \
   --location="global" \
   --workload-identity-pool="github-actions" \
   --issuer-uri="https://token.actions.githubusercontent.com" \
-  --attribute-mapping="google.subject=assertion.sub,attribute.repository_id=assertion.repository_id,attribute.ref=assertion.ref" \
+  --attribute-mapping="google.subject=assertion.repository_id + ':' + assertion.ref,attribute.repository_id=assertion.repository_id,attribute.ref=assertion.ref" \
   --attribute-condition="assertion.repository_id == '<numeric-github-repo-id>' && assertion.ref == 'refs/heads/main'"
 ```
 
