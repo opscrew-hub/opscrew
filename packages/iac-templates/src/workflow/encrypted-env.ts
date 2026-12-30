@@ -360,7 +360,7 @@ export function decryptEncryptedEnvLines(
     `${indent}case "$_opscrew_tree" in`,
     `${indent}  100644\\ blob\\ * | 100755\\ blob\\ *) ;;`,
     `${indent}  *)`,
-    `${indent}    echo "Commit $_opscrew_commit has no regular encrypted file $_opscrew_enc_file, so nothing changed." >&2`,
+    `${indent}    echo "Commit $_opscrew_commit has no regular encrypted file $_opscrew_enc_file, so OpsCrew has no values for that version and nothing changed. Roll back to a version built after $_opscrew_enc_file was added, or put the older code back in a new commit that keeps $_opscrew_enc_file, and deploy that." >&2`,
     `${indent}    exit 1`,
     `${indent}    ;;`,
     `${indent}esac`,

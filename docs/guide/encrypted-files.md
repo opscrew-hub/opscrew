@@ -95,7 +95,10 @@ secrets store.
 - **Changing a value:** `opscrew provision` and `opscrew values` do not ask for or overwrite variables
   that live in `environment.encryptedEnvFile`. Edit them with `sops edit <file>` and push.
 - **Rollbacks:** a rollback reads `<file>` from the commit that built the version you are going back
-  to (`git show <commit>:<file>`), so the app gets the values of that version.
+  to (`git show <commit>:<file>`), so the app gets the values of that version. A version from before
+  `<file>` was in the repository has none, so OpsCrew refuses that rollback and changes nothing. Roll
+  back to a version built after the file was added, or put the older code back in a new commit that
+  keeps the file (`git revert`), and deploy that.
 - **Removing a runner:** removing the runner deletes `/srv/runners/<app>/.sops/` and prints the
   removed public key. Take that public key out of `.sops.yaml`, run `sops updatekeys <file>`, and
   rotate every value the old runner could open (old commits remain readable by any key that could

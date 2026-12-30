@@ -771,4 +771,41 @@ describe("encrypted values with the app's other settings (116, review of #712)",
       expect(readFileSync(join(work, "app.env"), "utf8")).toContain("SMTP_PASSWORD=abc\n");
     },
   );
+
+  it.skipIf(!shWorks())(
+    "says what to do when a rollback goes to a version from before the file",
+    () => {
+      const work = makeTmp("opscrew-enc-before-");
+      mkdirSync(join(work, "bin"), { recursive: true });
+      const git = (...args: string[]) =>
+        execFileSync("git", ["-c", "user.name=T", "-c", "user.email=t@example.com", ...args], {
+          cwd: work,
+          encoding: "utf8",
+        }).trim();
+      git("init", "-q");
+      write(join(work, "README.md"), "first\n");
+      git("add", "README.md");
+      git("commit", "-q", "-m", "before the file");
+      const before = git("rev-parse", "HEAD");
+      const sopsDir = join(work, "sops");
+      installStubSops(sopsDir);
+      const res = runSh(
+        [
+          "set -eu",
+          `cd ${JSON.stringify(toPosix(work))}`,
+          ...decryptEncryptedEnvLines(runnerPlan({ encryptedEnvFile: FILE }), {
+            baseVar: DEPLOY_SECRETS.appEnv,
+            rollback: { kind: "tag" },
+            sopsDir: toPosix(sopsDir),
+          }),
+        ],
+        [],
+        { WORK: work, MODE: "rollback", TAG: `ghcr.io/acme/shop:${before}`, OPSCREW_APP_ENV: "" },
+        "sh",
+      );
+      expect(res.status).toBe(1);
+      expect(res.output).toContain("nothing changed");
+      expect(res.output).toContain(`Roll back to a version built after ${FILE} was added`);
+    },
+  );
 });
