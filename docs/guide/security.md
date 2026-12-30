@@ -97,21 +97,34 @@ OpsCrew then checks the plan before you approve it, and `secure` checks it again
 
 | Rule | When it fails | What to change |
 |---|---|---|
-| `streaming-no-edge` (high, stops `provision`) | `app.streaming` is `true` and something is in front of the app: `dns.proxied`, `dns.edge`, a tunnel, or a managed cloud's own edge (Amazon CloudFront, Azure Front Door, Google Cloud CDN) | Set `dns.proxied: false` and `security.httpAllowedFrom: any`, and remove `dns.edge`. The message names the setting for a tunnel, a preview environment or a managed cloud. |
+| `streaming-no-edge` (high, stops `provision`) | `app.streaming` is `true` and `dns.proxied` is on, or `dns.edge`, a tunnel or a managed cloud's own edge (Amazon CloudFront, Azure Front Door, Google Cloud CDN) is in front of the app | See the next table. The message says it too, with your plan's file and flags. |
+
+| Where the app runs | How to take the edge away |
+|---|---|
+| A server OpsCrew creates | In the plan, set `dns.proxied: false` and `security.httpAllowedFrom: any`, and remove `dns.edge`. |
+| [Your own server](own-server.md) | Answer `server.serve` with `dns-only` in `opscrew interview`, then run `opscrew design`. The internet must be able to reach the server. |
+| [Your Portainer](portainer-target.md) | Answer `portainer.web` with `caddy` in `opscrew interview`, then run `opscrew design`. |
+| AWS | `opscrew design --set pins.cloudFront=false` |
+| Azure | `opscrew design --set edge.service=built-in-tls` |
+| Google Cloud | `opscrew design --set compute=compute-engine`: one server, which serves your domain itself. Cloud Run without the load balancer answers only on its `run.app` address. |
+
+A site host ([Cloudflare hosting](cloudflare-hosting.md) or [GitHub Pages](github-pages.md)) can't run
+such an app: a plan with `app.streaming` there is refused.
 
 Without an edge, visitors see the server's address and its web ports are open to everyone. Removing the
 app is never stopped by this rule.
 
-`opscrew scan` also checks the streaming server each Dockerfile is built `FROM`:
+`opscrew scan` also checks the streaming server each Dockerfile is built `FROM`, and the images of the
+plan's [companions](companions.md):
 
 | Rule | When it fails | What to change |
 |---|---|---|
-| `config/dockerfile-shoutcast-arm64` (medium) | the image is SHOUTcast, and a plan in `opscrew/` deploys that Dockerfile to an ARM64 server. SHOUTcast publishes [its Linux server](https://download.nullsoft.com/shoutcast/tools/) for 32-bit and 64-bit PCs, and for ARM only a 32-bit version for the Raspberry Pi | Choose a server with an x86 processor, or stream with Icecast 2.5. |
+| `config/dockerfile-shoutcast-arm64` (medium) | the image is SHOUTcast, and a plan in `opscrew/` runs it on an ARM64 server. SHOUTcast publishes [its Linux server](https://download.nullsoft.com/shoutcast/tools/) for 32-bit and 64-bit PCs, and for ARM only a 32-bit version for the Raspberry Pi | Choose a server with an x86 processor, or stream with Icecast 2.5. |
 | `config/dockerfile-icecast-2-4` (medium) | the image is Icecast with a 2.4 tag. [Its support ends on 2026-12-31](https://icecast.org/news/end-of-support-2_4_4/) | Move to Icecast 2.5, which reads a 2.4 configuration file. |
 
-Both go by the image's name and tag, such as `icecast:2.4.4`. They don't see a server that a `RUN` line
-installs, or a tag that comes from a build argument. Icecast-KH, which AzuraCast uses, is another
-project and isn't reported.
+Both go by the image's name and tag, such as `icecast:2.4.4`. They don't see the images in a Compose file
+of your own, a server that a `RUN` line installs, or a tag that comes from a build argument.
+Icecast-KH, which AzuraCast uses, is another project and isn't reported.
 
 ### Trivy, Gitleaks and OSV-Scanner
 
