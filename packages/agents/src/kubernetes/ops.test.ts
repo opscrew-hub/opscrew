@@ -345,9 +345,7 @@ describe("Kubernetes day-to-day operations: status, logs, drift (T11110)", () =>
       // As provision left it before the first image: the cron job waits, suspended.
       const plan = testKubernetesPlan({
         deployed: true,
-        cron: [
-          { name: "report", schedule: "0 4 * * *", command: "node report.js", enabled: true },
-        ],
+        cron: [{ name: "report", schedule: "0 4 * * *", command: "node report.js", enabled: true }],
       });
       const { deps, cluster, services } = await kubernetesProject({ plan });
       await provisionKubernetes(deps, plan, { services });
