@@ -220,7 +220,7 @@ export async function readyToDestroy(
 }
 
 /** The gate's stack in the fake Portainer. */
-export const gateStack = (w: GateWorld) => w.fake.stacks.find(({ Name }) => Name === GATE);
+export const gateStack = (w: Pick<GateWorld, "fake">) => w.fake.stacks.find(({ Name }) => Name === GATE);
 /** The gate's token, as this computer keeps it. */
-export const gateToken = async (w: GateWorld) =>
+export const gateToken = async (w: Pick<GateWorld, "first">) =>
   (await readFile(previewGateTokenFile(w.first.deps.paths).file, "utf8")).trim();

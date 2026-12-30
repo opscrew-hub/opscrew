@@ -26,7 +26,7 @@ describe("advise --env <preview>", () => {
 
   it("says where to look for previews behind a gate, asking their Swarm nothing", async () => {
     const plan = gatePreviewTestPlan();
-    const s = await scenario({ plan, init: { environment: "preview" } });
+    const s = await scenario({ plan, host: {}, init: { environment: "preview" } });
     const error = await runAdvise(s.deps, plan, s.options).catch((thrown: unknown) => thrown);
     expect(error).toMatchObject({
       code: "PHASE_PRECONDITION",

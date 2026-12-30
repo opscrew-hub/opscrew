@@ -1266,11 +1266,12 @@ describe("previews on a Docker Swarm in the user's Portainer (feature 113, D7, T
     for (const [name, environmentId] of Object.entries(others)) {
       const paths = environmentPaths(prod.paths, name);
       const plan = swarmPlan({ deployed: true });
-      await writeArtifact("plan", paths.files.plan, {
+      const named = {
         ...plan,
         app: { ...plan.app, name: name === "prod" ? "shop" : `shop-${name}` },
         ...(name === "prod" ? {} : { environment: { name } }),
-      });
+      };
+      await writeArtifact("plan", paths.files.plan, DeployPlanSchema.parse(named));
       await recordPortainerConnection(paths, {
         url: PORTAINER_URL,
         certFingerprint: CERTIFICATE,
@@ -1345,16 +1346,17 @@ describe("previews on a Docker Swarm in the user's Portainer (feature 113, D7, T
   });
 
   it("asks only for the address and the environment", async () => {
-    const { add } = await world();
+    const { preview } = await world();
     const asked: string[] = [];
-    await add({}, {
-      answers: undefined,
+    await addEnvironment(preview, {
+      previews: true,
+      portainer,
       ask: async () => ({ ...PREVIEWS, provider: "portainer" }),
       askPortainer: async (questions) => {
         asked.push(...questions.map(({ id }) => id));
         return Object.fromEntries(questions.map(({ id }) => [id, SWARM[id as keyof typeof SWARM]]));
       },
-    } as never);
+    });
     expect(asked).toEqual(["portainer.url", "portainer.environment"]);
   });
 

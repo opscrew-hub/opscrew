@@ -79,7 +79,7 @@ const ROLE_LABEL = {
 type Role = keyof typeof ROLE_LABEL;
 
 /** The stacks the plan's redeploy mode needs. */
-function rolesFor(target: PortainerDeployTarget): Role[] {
+function rolesFor(target: PortainerDeployTarget): Exclude<Role, "preview-gate">[] {
   return ["app", target.redeploy === "updater" ? "updater" : "tunnel-connector"];
 }
 

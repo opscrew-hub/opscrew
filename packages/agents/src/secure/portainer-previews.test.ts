@@ -146,7 +146,11 @@ describe.skipIf(!findExecutable("git"))("opscrew secure for previews behind the 
     const w = await provisioned();
     const stack = gateStack(w);
     if (stack === undefined) throw new Error("no gate");
-    stack.AutoUpdate = { Webhook: "0f0f0f0f-0000-4000-8000-000000000000" };
+    stack.AutoUpdate = {
+      Webhook: "0f0f0f0f-0000-4000-8000-000000000000",
+      ForcePullImage: false,
+      ForceUpdate: false,
+    };
     const { failed } = await w.secure();
     expect(failed.map(({ id }) => id)).toEqual(["stack-preview-gate-static"]);
   }, 120_000);
