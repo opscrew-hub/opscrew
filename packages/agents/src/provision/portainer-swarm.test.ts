@@ -574,6 +574,20 @@ describe("the app's stacks in a Swarm Portainer (FR-7513, FR-7514)", () => {
     }
     expect(fake.stacks.map(({ Name }) => Name)).toEqual(stacks);
 
+    // Without its file from Portainer nothing says whose a stack is: the run stops.
+    const unread = Object.assign(Object.create(client) as typeof client, {
+      getStackFile: async () => {
+        throw new Error("Portainer gave no stack file.");
+      },
+    });
+    const blind = { ...step, client: unread };
+    await expect(reconcilePortainerSwarmAddons(deps, { plan: base, ...blind })).rejects.toThrow(
+      "Portainer gave no stack file.",
+    );
+    await expect(
+      reconcilePortainerSwarmScheduleStack(deps, { plan: base, ...blind }),
+    ).rejects.toThrow("Portainer gave no stack file.");
+
     const scheduled = DeployPlanSchema.parse({
       ...base,
       snapshots: { schedule: { every: "daily", keep: 4 } },

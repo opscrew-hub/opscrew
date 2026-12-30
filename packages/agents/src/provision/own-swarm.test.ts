@@ -1521,6 +1521,23 @@ describe("own Swarm lifecycle: interview, design, provision, verify, drift, dest
     expect(engineCalls).toContain("plan:apply");
     expect(engineCalls).toContain(`apply:${cfPlanHash}`);
 
+    // Without the probe rule the shared Cloudflare plan deletes it: approving that needs the name.
+    const fewer = await provisionOwnSwarm(
+      deps,
+      { ...plan, security: { ...plan.security, wafCustomRules: false } },
+      {
+        planOnly: true,
+        services: {
+          own: { remote: () => remote },
+          cloudflare: cfApi,
+          sharedCloudflare,
+          engine: async () => fakeEngine,
+        },
+      },
+    );
+    expect(fewer.cloudflarePlanHash).toBeTruthy();
+    expect(fewer.cloudflarePlanDeletes).toBe(true);
+
     // Now destroyOwnSwarm also tears down the optional Cloudflare Access IaC root.
     const { remote: destroyRemote } = makeFakeRemote(
       swarmInspectStdout({ stacks: [{ Name: "opscrew-example-app", Services: 2 }] }),

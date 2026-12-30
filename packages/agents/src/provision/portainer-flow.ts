@@ -2481,7 +2481,10 @@ async function swarmAddonInstall(
   return { rendered, addonPlan };
 }
 
-/** The Compose file of a stack in Portainer, when there is one and it isn't from Git. */
+/**
+ * The Compose file of a stack in Portainer, when there is one and it isn't from Git.
+ * @throws OpsCrewError when Portainer doesn't give it: whose stack it is isn't known then.
+ */
 async function staticStackCompose(
   client: Pick<PortainerClient, "getStackFile">,
   stacks: Awaited<ReturnType<PortainerClient["listStacks"]>>,
@@ -2489,7 +2492,7 @@ async function staticStackCompose(
 ): Promise<{ existingCompose?: string }> {
   const existing = stacks.find((s) => s.name.toLowerCase() === name);
   if (existing === undefined || existing.gitConfig !== undefined) return {};
-  return { existingCompose: await client.getStackFile(existing.id).catch(() => "") };
+  return { existingCompose: await client.getStackFile(existing.id) };
 }
 
 /** Stops at a stack beside the app's that OpsCrew may not change, such as one the user made. */

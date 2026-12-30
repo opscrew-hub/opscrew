@@ -214,6 +214,8 @@ async function applyOwnSwarmCloudflareAccess(
 ): Promise<{
   planHash?: string;
   cloudflarePlanHash?: string;
+  /** With `--plan-only`: the plan of `cloudflarePlanHash` deletes something, as `deletes` below. */
+  cloudflarePlanDeletes?: true;
   /** With `--plan-only`: the plan deletes something, so approving it needs the app's name typed. */
   deletes?: true;
   /** With `--plan-only`: the plans that wait for the Cloudflare plan. */
@@ -238,10 +240,10 @@ async function applyOwnSwarmCloudflareAccess(
           phase: "provision",
           planOnly: options.planOnly === true,
         });
-  const cloudflarePlanHash = sharedResult?.fields.cloudflarePlanHash;
+  const shared = sharedResult?.fields ?? {};
   if (sharedResult?.infrastructureWaits) {
     return {
-      ...(cloudflarePlanHash === undefined ? {} : { cloudflarePlanHash }),
+      ...shared,
       later: sharedResult.later,
       applied: false,
     };
@@ -282,14 +284,14 @@ async function applyOwnSwarmCloudflareAccess(
     const summary = await engine.plan(planDir, planFile, { env });
     if (summary.changes.length === 0) {
       return {
-        ...(cloudflarePlanHash === undefined ? {} : { cloudflarePlanHash }),
+        ...shared,
         applied: true,
       };
     }
     if (options.planOnly === true) {
       return {
         planHash: summary.planHash,
-        ...(cloudflarePlanHash === undefined ? {} : { cloudflarePlanHash }),
+        ...shared,
         ...(summary.hasDestroy ? { deletes: true as const } : {}),
         applied: false,
       };
@@ -327,7 +329,7 @@ async function applyOwnSwarmCloudflareAccess(
     });
     return {
       planHash: summary.planHash,
-      ...(cloudflarePlanHash === undefined ? {} : { cloudflarePlanHash }),
+      ...shared,
       applied: true,
     };
   } finally {
@@ -1293,7 +1295,14 @@ export async function provisionOwnSwarm(
       ...(storagePlanHash === undefined ? [] : [{ hash: storagePlanHash }]),
       ...(cfAccess?.cloudflarePlanHash === undefined
         ? []
-        : [{ hash: cfAccess.cloudflarePlanHash }]),
+        : [
+            {
+              hash: cfAccess.cloudflarePlanHash,
+              ...(cfAccess.cloudflarePlanDeletes === true
+                ? { typed: { phrase: plan.app.name, deletes: true } }
+                : {}),
+            },
+          ]),
       ...(access === undefined ? [] : [access]),
       { hash },
     ];
@@ -1336,6 +1345,7 @@ export async function provisionOwnSwarm(
       ...(cfAccess?.cloudflarePlanHash === undefined
         ? {}
         : { cloudflarePlanHash: cfAccess.cloudflarePlanHash }),
+      ...(cfAccess?.cloudflarePlanDeletes === true ? { cloudflarePlanDeletes: true } : {}),
       ...(storagePlanHash === undefined ? {} : { storagePlanHash }),
       ...swarmStepFields(access, [
         ...(scheduleStep === undefined ? [] : [scheduleStep]),
