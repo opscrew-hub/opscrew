@@ -199,6 +199,8 @@ export interface FakeVolume {
   project?: string;
   /** A Swarm stack's volume: `project` is its `com.docker.stack.namespace` label, not Compose's. */
   swarm?: true;
+  /** Its other labels. */
+  labels?: Record<string, string>;
   /**
    * No container mounts it, even while its project's stack has containers (a scheduled drill's
    * scratch volume once its loop is gone). By default every container of the stack uses it.
@@ -854,10 +856,11 @@ export function fakePortainer(options: FakePortainerOptions = {}) {
           Driver: "local",
           Labels:
             volume.project === undefined
-              ? null
+              ? (volume.labels ?? null)
               : {
                   [volume.swarm ? "com.docker.stack.namespace" : "com.docker.compose.project"]:
                     volume.project,
+                  ...volume.labels,
                 },
         })),
       Warnings: null,

@@ -28,6 +28,7 @@ import {
 import {
   AppNameSchema,
   PREVIEW_GATE_MARKER,
+  PREVIEW_LABEL,
   previewGateNames,
   SwarmConfigNameSchema,
 } from "./names";
@@ -67,6 +68,8 @@ export interface PreviewGateFacts {
   containers: Record<string, number>;
   /** The stacks of this app's previews. */
   previews: string[];
+  /** The volumes of this app's previews, those whose stack is gone too. */
+  previewVolumes: string[];
   /** The Swarm configs of the gate's names. */
   configs: SwarmConfigSummary[];
   /** The volumes of the gate's stack. */
@@ -132,6 +135,13 @@ export async function inspectPreviewGate(
       .sort((a, b) => (a.name < b.name ? -1 : 1)),
     containers: Object.fromEntries([...loose].sort(([a], [b]) => (a < b ? -1 : 1))),
     previews: [...previews].sort(),
+    previewVolumes: volumes
+      .filter(
+        ({ project, previewOf }) =>
+          previewOf === app && project !== undefined && isPreviewStack(names.previews, project),
+      )
+      .map(({ name }) => name)
+      .sort(),
     configs: configs.filter(({ name }) => name.startsWith(names.configs)),
     volumes: volumes
       .filter(({ project }) => project === names.stack)
@@ -300,7 +310,7 @@ export function planPreviewGateRemoval(
     .filter(({ app }) => app === target.app)
     .map(({ name }) => name)
     .sort();
-  const { stack, previews, volumes } = facts;
+  const { stack, previews, previewVolumes, volumes } = facts;
   const plan = (change: Omit<StackChange, "id">): StackPlan => ({
     schemaVersion: STACK_PLAN_SCHEMA_VERSION,
     purpose: "preview-gate",
@@ -314,9 +324,13 @@ export function planPreviewGateRemoval(
   const title = `Remove the preview gate ${names.stack} and every preview with its data`;
   const blocked =
     blockedBy(facts, target.app) ??
-    (stack === undefined && previews.length > 0
-      ? `The previews ${listText(previews)} run, and the gate that removes them is gone from Portainer. Run \`opscrew provision\` for this environment, which puts the gate back, then run the command again.`
-      : undefined);
+    (stack !== undefined
+      ? undefined
+      : previews.length > 0
+        ? `The previews ${listText(previews)} run, and the gate that removes them is gone from Portainer. Run \`opscrew provision\` for this environment, which puts the gate back, then run the command again. If it refuses because of what else runs on the Swarm now, remove the previews by hand on its manager, then run the command again: ${byHand(facts, target.app)}.`
+        : previewVolumes.length > 0
+          ? `The gate is gone from Portainer, and data of previews is left in ${listText(previewVolumes)}. Remove it by hand on the Swarm's manager, then run the command again: ${byHand(facts, target.app)}.`
+          : undefined);
   if (blocked !== undefined) {
     return plan({
       title,
@@ -346,6 +360,15 @@ export function planPreviewGateRemoval(
       requiresAllowDestroy: true,
     },
   });
+}
+
+/** How to remove what is left of `app`'s previews on the Swarm's manager. */
+function byHand(facts: Pick<PreviewGateFacts, "previews">, app: string): string {
+  const { previews } = facts;
+  const volumes = `\`docker volume rm $(docker volume ls --quiet --filter label=${PREVIEW_LABEL}=${app})\``;
+  return previews.length === 0
+    ? volumes
+    : `\`docker stack rm ${previews.join(" ")}\`, and once their containers are gone, ${volumes}`;
 }
 
 /** Why OpsCrew may not touch what has the gate's name; `undefined` when it may. */
@@ -618,6 +641,17 @@ export async function removePreviewGate(
 
   if (facts.stack !== undefined) {
     await closeGate(client, facts, { environmentId, app, close: options.close, wait, again });
+    // The gate says what it removed; the Swarm itself says that nothing is left.
+    const left = await inspectPreviewGate(client, environmentId, app);
+    if (left.previews.length > 0 || left.previewVolumes.length > 0) {
+      throw new OpsCrewError(
+        "PROVIDER_ERROR",
+        `The preview gate takes no more requests, but ${listText([...left.previews, ...left.previewVolumes])} ${left.previews.length + left.previewVolumes.length === 1 ? "is" : "are"} still on the Swarm. The gate and its stack are still there.`,
+        {
+          hint: `Run \`${again}\` again in a few minutes. If the same is left then, remove it by hand on the Swarm's manager first: ${byHand(left, app)}.`,
+        },
+      );
+    }
     await client.removeStack(facts.stack.id, environmentId);
   }
   // Docker gives volumes and configs free only once the stack's last task is gone.

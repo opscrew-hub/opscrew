@@ -548,7 +548,9 @@ describe("the gate's front", () => {
 
   it("gives up on a runner that never answers", async () => {
     const front = await startFront({ OPSCREW_GATE_MINUTES: "0.01" });
-    expect(await front.send("list")).toMatchObject({ status: 200, body: "exit 124\n" });
+    expect(await front.send("down 12")).toMatchObject({ status: 200, body: "exit 124\n" });
+    // And doesn't leave the request for it to start when nobody waits for it any more.
+    expect(front.waiting()).toEqual([]);
   });
 
   it("doesn't start without its token's SHA-256", () => {
@@ -738,6 +740,25 @@ while [ ! -e "${root}/go" ]; do sleep 0.1; done
     expect(runner.asked().sort()).toEqual(["down 1", "down 2", "down 3", "down 4"]);
     writeFileSync(join(runner.root, "go"), "");
     for (const name of names) expect(await runner.answerTo(name)).toBe("\nexit 0\n");
+  });
+
+  it("starts two requests for one pull request in their order", async () => {
+    const helper = (root: string) => `#!/bin/sh
+case "\${SSH_ORIGINAL_COMMAND-}" in
+  "down 12") sleep 0.5; : > "${root}/taken" ;;
+  "up 12 "*) if [ -e "${root}/taken" ]; then echo second; else echo first; fi ;;
+  "up 13 "*) if [ -e "${root}/taken" ]; then echo late; else echo beside; fi ;;
+esac
+`;
+    const runner = startRunner({ helper });
+    const [down, up, other] = ["down 12", `up 12 ${DIGEST}`, `up 13 ${DIGEST}`].map((text) =>
+      runner.request(text),
+    );
+    runner.start();
+    expect(await runner.answerTo(down ?? "")).toBe("\nexit 0\n");
+    expect(await runner.answerTo(up ?? "")).toBe("second\nexit 0\n");
+    // Another pull request's doesn't wait for them.
+    expect(await runner.answerTo(other ?? "")).toBe("beside\nexit 0\n");
   });
 
   it("prints each line the helper records, once, and nothing the helper answers", async () => {

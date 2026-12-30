@@ -108,19 +108,25 @@ function overSsh(plan: DeployPlan, ctx: RenderContext, sshUser: string): Way {
 }
 
 /**
+ * How often a request asks again, about 30 seconds apart, while the gate says it is busy (its 503 and
+ * 429): 10 minutes at most, which the job's time limit has room for beside the longest request.
+ */
+const BUSY_TRIES = 20;
+
+/**
  * A Swarm in the user's Portainer: one HTTPS request to the preview gate, whose token is all GitHub
  * has. The gate answers with the helper's words and `exit <code>`, after an empty line every few
  * seconds while it works. A request without a whole answer is sent again: the gate ends the same
- * way for the same request, and the later one ends the wait of the one before.
+ * way for the same request, and the later one ends the wait of the one before. One the gate has no
+ * place for, as when many pull requests are closed at once, waits its turn ({@link BUSY_TRIES}).
  */
 function throughGate(plan: DeployPlan): Way {
   const url = previewGateUrl(plan);
   const token = [`    GATE_TOKEN: ${secret(plan, PREVIEW_GATE_SECRET)}`, `    GATE: ${url}`];
   const ask = [
     "ask() {",
-    "  local try status last",
-    "  for try in 1 2 3; do",
-    '    if [[ "$try" -gt 1 ]]; then sleep 10; fi',
+    "  local try=1 busy=0 status last",
+    "  while :; do",
     '    : > "$RUNNER_TEMP/gate"',
     "    # The token is in a file only this shell has, never on a command line.",
     `    status="$(printf '%s\\n' "$1" | curl -sS --proto '=https' --connect-timeout 20 --max-time ${previewGateMinutes(plan) * 60 + 120} --max-filesize 1048576 -H @<(printf 'Authorization: Bearer %s\\n' "$GATE_TOKEN") -H 'Content-Type: text/plain' --data-binary @- -o "$RUNNER_TEMP/gate" -w '%{http_code}' "$GATE")" || true`,
@@ -131,8 +137,16 @@ function throughGate(plan: DeployPlan): Way {
     "      out=\"${out%$'\\n'*}\"",
     "      return 0",
     "    fi",
+    `    if [[ ( "$status" == 503 || "$status" == 429 ) && "$busy" -lt ${BUSY_TRIES} ]]; then`,
+    "      busy=$((busy + 1))",
+    '      echo "The preview gate is busy with other pull requests (HTTP $status). Asking again in half a minute."',
+    "      sleep $((25 + RANDOM % 11))",
+    "      continue",
+    "    fi",
     '    echo "The preview gate gave no whole answer (HTTP $status)."',
-    '    if [[ "$status" == 4?? && "$status" != 429 ]]; then break; fi',
+    '    if [[ "$status" == 4?? || "$try" -eq 3 ]]; then break; fi',
+    "    try=$((try + 1))",
+    "    sleep 10",
     "  done",
     "  code=255",
     "  out=",
@@ -210,8 +224,8 @@ export function renderSwarmPreviewWorkflow(
       "detail=",
       "last=\"${out##*$'\\n'}\"",
       request === "up"
-        ? `known='^(${refused}|3 cap [0-9]{1,2}/[0-9]{1,2}|4 failed (pull|release|start|edge|remove))$'`
-        : `known='^(${refused}|4 failed remove)$'`,
+        ? `known='^(${refused}|3 cap [0-9]{1,2}/[0-9]{1,2}|4 failed (pull|release|start|edge|remove|docker))$'`
+        : `known='^(${refused}|4 failed (remove|docker))$'`,
       'if [[ "$code" -eq 255 ]]; then',
       "  state=unreachable",
       "elif [[ \"$last\" == 'opscrew-swarm-preview: '* ]]; then",

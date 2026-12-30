@@ -56,6 +56,7 @@ export * from "./report";
 export * from "./repository-address";
 export * from "./ssh-key-file";
 export * from "./state";
+export * from "./swarm-variables";
 export * from "./tar";
 export * from "./text";
 export * from "./time";

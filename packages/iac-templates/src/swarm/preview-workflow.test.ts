@@ -1,6 +1,6 @@
 // biome-ignore-all lint/suspicious/noTemplateCurlyInString: GitHub Actions and shell syntax, not JS templates.
 import { spawnSync } from "node:child_process";
-import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { sha256Hex } from "@opscrew/core";
@@ -77,7 +77,7 @@ it("says of a removal that isn't done that it is still to come, not that it fail
   const { remove } = workflow.jobs;
   const comment = remove?.steps.find(({ name }) => name === "Update the preview's comment");
   expect(comment?.env?.STATE).toBe(
-    "${{ steps.down.outputs.state == 'removed' && 'removed' || steps.down.outputs.state == 'removing' && 'removing' || steps.down.outputs.state == 'failed' && 'failed' || 'remove-failed' }}",
+    "${{ steps.down.outputs.state == 'removed' && 'removed' || steps.down.outputs.state == 'removing' && 'removing' || steps.down.outputs.state == 'failed' && 'remove-again' || steps.down.outputs.state == 'refused' && 'remove-refused' || 'remove-failed' }}",
   );
   expect(comment?.env?.DETAIL).toBe("${{ steps.down.outputs.detail }}");
   expect(comments("remove")).toContain(
@@ -189,7 +189,7 @@ status="$(cat "${dir}/status-$n")"
 printf '%s' "$status"
 [ "$status" != 000 ]
 `,
-    sleep: "#!/bin/sh\n",
+    sleep: `#!/bin/sh\necho "$1" >> "${dir}/slept"\n`,
   };
   for (const [name, text] of Object.entries(stubs)) {
     writeFileSync(join(dir, name), text);
@@ -224,11 +224,70 @@ printf '%s' "$status"
         .map((line) => [line.slice(0, line.indexOf("=")), line.slice(line.indexOf("=") + 1)]),
     ),
     tries: Number(read("tries")),
+    slept: existsSync(join(dir, "slept"))
+      ? read("slept").split("\n").filter(Boolean).map(Number)
+      : [],
     sent: read("sent"),
     args: read("args"),
     header: read("header"),
   };
 }
+
+/** The pull request's comment that `job` writes for the answer `state` and `detail`. */
+function comment(job: "report" | "remove", state: string, detail: string): string {
+  const dir = mkdtempSync(join(tmpdir(), "opscrew-gate-comment-"));
+  temps.push(dir);
+  const step = workflow.jobs[job]?.steps.find(
+    ({ name }) => name === "Update the preview's comment",
+  );
+  // The expression has GitHub's `==`, `&&` and `||` alone, which JavaScript reads alike.
+  const shown =
+    job === "report"
+      ? state
+      : new Function(
+          "answer",
+          `return ${(step?.env?.STATE ?? "").slice(3, -2).replaceAll("steps.down.outputs.state", "answer")}`,
+        )(state);
+  writeFileSync(
+    join(dir, "gh"),
+    `#!/usr/bin/env bash
+case "$*" in *--paginate*) echo 17 ;; *) for one in "$@"; do case "$one" in body=*) printf '%s' "\${one#body=}" > "${dir}/body" ;; esac; done ;; esac
+`,
+  );
+  chmodSync(join(dir, "gh"), 0o755);
+  const result = spawnSync("bash", ["-c", step?.run ?? "exit 1"], {
+    encoding: "utf8",
+    env: {
+      PATH: `${dir}:${process.env.PATH ?? ""}`,
+      GITHUB_REPOSITORY: "acme/shop",
+      NUMBER: "12",
+      COMMIT: "c".repeat(40),
+      STATE: shown,
+      DETAIL: detail,
+    },
+  });
+  expect(result.status, result.stderr).toBe(0);
+  return readFileSync(join(dir, "body"), "utf8");
+}
+
+describe.skipIf(process.platform === "win32")("the pull request's comment (real bash)", () => {
+  it("promises another try only for a removal that is tried again", () => {
+    for (const detail of ["remove", "docker"]) {
+      expect(comment("remove", "failed", detail)).toContain("tries again every hour");
+    }
+    expect(comment("remove", "removing", "12")).toContain("as soon as the deploy");
+    const refused = comment("remove", "refused", "label");
+    expect(refused).toContain("a stack of that name there is not one of OpsCrew's previews");
+    expect(refused).toContain("it isn't tried again");
+    expect(refused).not.toMatch(/tries again|removes it after/);
+    expect(comment("remove", "unreachable", "")).toContain("removes it after 7 days");
+    expect(comment("remove", "removed", "12")).toContain("was removed with its data");
+  });
+
+  it("says so when Docker gave no answer", () => {
+    expect(comment("report", "failed", "docker")).toContain("failed at asking Docker what runs");
+  });
+});
 
 describe.skipIf(process.platform === "win32")("asking the gate (real bash)", () => {
   it("reads the helper's answer after the empty lines, and gives the preview's address", () => {
@@ -251,7 +310,7 @@ describe.skipIf(process.platform === "win32")("asking the gate (real bash)", () 
   it("asks again when no whole answer came, at most three times", () => {
     const cut = ask("deploy", [
       ["200", "\n\n"],
-      ["503", "busy\n"],
+      ["524", "<html>"],
       ["200", `opscrew-swarm-preview: running ${HOST}\nexit 0\n`],
     ]);
     expect(cut.set.state).toBe("running");
@@ -263,6 +322,25 @@ describe.skipIf(process.platform === "win32")("asking the gate (real bash)", () 
     ]);
     expect(never.set).toEqual({ state: "unreachable", detail: "", url: "" });
     expect(never.tries).toBe(3);
+  });
+
+  it("waits its turn while the gate is busy with other pull requests, but not for ever", () => {
+    // Many pull requests are closed at once: the gate has no place, then too many requests came.
+    const turns = Array.from({ length: 12 }, (_, i): [string, string] =>
+      i % 3 === 0 ? ["429", "too many requests\n"] : ["503", "busy\n"],
+    );
+    const late = ask("remove", [...turns, ["200", "opscrew-swarm-preview: removed 12\nexit 0\n"]]);
+    expect(late.set).toEqual({ state: "removed", detail: "12" });
+    expect(late.tries).toBe(13);
+    // About half a minute each time, within what the job has beside its longest request.
+    expect(late.slept.every((seconds) => seconds >= 25 && seconds <= 35)).toBe(true);
+    const never = ask(
+      "remove",
+      Array.from({ length: 30 }, (): [string, string] => ["503", "busy\n"]),
+    );
+    expect(never.set.state).toBe("unreachable");
+    expect(never.tries).toBe(23);
+    expect(never.slept.reduce((sum, seconds) => sum + seconds, 0)).toBeLessThan(13 * 60);
   });
 
   it("says when the gate refuses the token, without asking again", () => {
@@ -298,6 +376,8 @@ describe.skipIf(process.platform === "win32")("asking the gate (real bash)", () 
     const downs: [string, string, string, string][] = [
       ["removing 12", "7", "removing", "12"],
       ["failed remove", "4", "failed", "remove"],
+      ["failed docker", "4", "failed", "docker"],
+      ["refused label", "2", "refused", "label"],
       ["busy 0", "6", "busy", "0"],
       // Another pull request's, another code, and what only a start fails at.
       ["removing 13", "7", "error", ""],

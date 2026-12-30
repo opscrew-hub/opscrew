@@ -60,7 +60,7 @@ export function renderPreviewGateFront(): string {
   return `// OpsCrew's preview gate, the half GitHub reaches. It has no Docker access: it checks each request
 // and hands it to the runner as a file of at most ${bodyBytes} bytes.
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
-import { readFileSync, renameSync, writeFileSync } from "node:fs";
+import { readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import http from "node:http";
 import { setTimeout as sleep } from "node:timers/promises";
 
@@ -114,7 +114,11 @@ async function answerTo(name, res) {
       if (error.code !== "ENOENT") throw error;
     }
     const now = performance.now();
-    if (now > end) return "exit 124\\n";
+    if (now > end) {
+      // Nobody waits for it any more, so it doesn't start later.
+      rmSync(REQUESTS + "/" + name, { force: true });
+      return "exit 124\\n";
+    }
     if (now - quiet >= QUIET_MS && !res.destroyed) {
       quiet = now;
       res.write("\\n");
@@ -309,6 +313,7 @@ shown="$(recorded)"
 echo "Ready for the previews of $APP."
 while :; do
   : > "$WORK/alive"
+  begun=" "
   for file in "$REQUESTS"/*; do
     name="\${file##*/}"
     if [ "$name" = "*" ] || [ -d "$file" ] || [ -e "$WORK/jobs/$name" ]; then continue; fi
@@ -321,6 +326,11 @@ while :; do
     if [ "$(ls "$WORK/jobs" | wc -l)" -ge ${running} ]; then break; fi
     # One byte more than a request may have: the helper refuses what is too long like the rest.
     request="$(timeout 2 head -c ${bodyBytes + 1} "$file" 2>/dev/null || true)"
+    # Two for one pull request start in their order: the later one with the next look.
+    number="\${request#* }"
+    number="\${number%% *}"
+    case "$begun" in *" $number "*) continue ;; esac
+    begun="$begun$number "
     : > "$WORK/jobs/$name"
     if [ -e "$WORK/closed" ]; then
       rm -f "\${WORK:?}/jobs/\${name:?}"

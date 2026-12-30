@@ -25,6 +25,7 @@ import {
   HOLD_FILE,
   isPlanHash,
   OpsCrewError,
+  requireSwarmVariableNames,
   sha256Hex,
   zodIssues,
 } from "@opscrew/core";
@@ -206,42 +207,6 @@ while [ $# -gt 1 ]; do
   shift 2
 done
 `;
-
-/**
- * Names a stack's value may not have over SSH, compared whatever their case: what the deploy's
- * shell, the Docker CLI or its Go runtime read (another Docker daemon, other programs or libraries,
- * another way to split the input, a proxy or certificate authorities for the registry), and every
- * variable the deploy script itself uses from its first value on, which a test compares.
- */
-const HIJACKING_NAMES = new Set([
-  "PATH",
-  "IFS",
-  "ENV",
-  "BASH_ENV",
-  "CDPATH",
-  "HOME",
-  "SHELL",
-  "PS4",
-  "TMPDIR",
-  "HTTP_PROXY",
-  "HTTPS_PROXY",
-  "ALL_PROXY",
-  "NO_PROXY",
-  "SSL_CERT_FILE",
-  "SSL_CERT_DIR",
-  "GODEBUG",
-  "STACK_NAME",
-  "STACK_FILE",
-  "CLUSTER_ID",
-  "_SWARM",
-  "_K",
-  "_B64",
-  "_V",
-  "_WHOLE",
-  "_TRY",
-  "_OUT",
-]);
-const HIJACKING_PREFIXES = ["DOCKER_", "LD_"];
 
 /** Blocking finding from inspecting or planning a user's own Docker Swarm manager. */
 export const SwarmFindingCodeSchema = z.enum([
@@ -1297,26 +1262,6 @@ function bareVariables(stack: string, interpolated: readonly string[]): string[]
   return [...found].sort();
 }
 
-/**
- * Refuses variable names that would change how the deploy runs rather than what the stack gets
- * ({@link HIJACKING_NAMES}, `DOCKER_*`, `LD_*`).
- */
-function checkEnvNames(keys: readonly string[]): void {
-  const refused = keys.filter((key) => {
-    const upper = key.toUpperCase();
-    return HIJACKING_NAMES.has(upper) || HIJACKING_PREFIXES.some((p) => upper.startsWith(p));
-  });
-  if (refused.length > 0) {
-    throw new OpsCrewError(
-      "INVALID_INPUT",
-      `The Swarm stack uses ${refused.length === 1 ? "the variable" : "the variables"} ${refused.join(", ")}, which the deploy's shell or the Docker CLI would read as ${refused.length === 1 ? "its" : "their"} own setting, so OpsCrew refuses to set ${refused.length === 1 ? "it" : "them"} on the Swarm manager.`,
-      {
-        hint: `Rename ${refused.join(", ")} in the app and in its plan, then run the command again.`,
-      },
-    );
-  }
-}
-
 /** Builds a hash-bound Swarm deploy plan from read-only {@link SwarmHostFacts}. */
 export function planSwarmDeploy(facts: SwarmHostFacts, input: PlanSwarmDeployInput): SwarmHostPlan {
   const stackName = swarmStackName(input.app);
@@ -1339,7 +1284,7 @@ export function planSwarmDeploy(facts: SwarmHostFacts, input: PlanSwarmDeployInp
   const all = files.join("\n");
   const envKeys = stackVariables(all);
   const optionalEnvKeys = bareVariables(all, envKeys);
-  checkEnvNames([...envKeys, ...optionalEnvKeys]);
+  requireSwarmVariableNames([...envKeys, ...optionalEnvKeys]);
   const configFiles = (input.configFiles ?? []).map((file) => {
     if (!CONFIG_PATH_RE.test(file.path)) {
       throw new OpsCrewError("INVALID_INPUT", `Invalid Swarm settings file path "${file.path}".`, {
@@ -2060,7 +2005,7 @@ rm -rf "$CONFIGS_DIR"
       { hint: "Create and approve a fresh Swarm plan for the updated stack file." },
     );
   }
-  checkEnvNames([...valid.envKeys, ...valid.optionalEnvKeys]);
+  requireSwarmVariableNames([...valid.envKeys, ...valid.optionalEnvKeys]);
   const envStdin = encodeEnvStdin(deployOpts.env, valid);
 
   // 1. Write the non-secret stack YAML and its settings files atomically (mode 0640), each only

@@ -43,6 +43,7 @@ const facts = (more: Partial<PreviewGateFacts> = {}): PreviewGateFacts => ({
   others: [],
   containers: {},
   previews: [],
+  previewVolumes: [],
   configs: [],
   volumes: [],
   ...more,

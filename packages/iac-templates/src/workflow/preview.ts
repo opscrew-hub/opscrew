@@ -236,7 +236,8 @@ export interface PreviewWords {
   refused: Readonly<Record<string, string>>;
   /**
    * How often it tries again to remove a preview, when it keeps a record of the removals it couldn't
-   * end at once (its answers `removing` and `failed remove`).
+   * end at once (its answers `removing`, `failed remove` and, while Docker gives it no answer,
+   * `failed docker`). One it refused it doesn't try again.
    */
   removesAgain?: string;
 }
@@ -272,6 +273,12 @@ function commentScript(
   const list = `\`${opscrew(plan, "preview list")}\``;
   const unknown = `OpsCrew could not tell what happened to this pull request's preview: the ${who} gave an answer it does not know. ${list} shows the previews; re-run this workflow to try again.`;
   const text = (line: string) => `    text=${quoted(line)} ;;`;
+  const whyRefused = [
+    '    case "$DETAIL" in',
+    ...Object.entries(refused).map(([detail, why]) => `      ${detail}) why=${quoted(why)} ;;`),
+    '      *) why="the request did not have the form the recipe accepts" ;;',
+    "    esac",
+  ];
   return [
     "set -euo pipefail",
     addressRegex("address", "", previews),
@@ -294,10 +301,7 @@ function commentScript(
       `The preview of this pull request runs at $site (commit \`$commit\`), but its seed command failed, so its data may be missing. The next push tries the seed again; ${logs} shows why it failed.`,
     ),
     "  refused)",
-    '    case "$DETAIL" in',
-    ...Object.entries(refused).map(([detail, why]) => `      ${detail}) why=${quoted(why)} ;;`),
-    '      *) why="the request did not have the form the recipe accepts" ;;',
-    "    esac",
+    ...whyRefused,
     text(
       `No preview: the ${who} refused the request ($why), and nothing changed there. If this workflow file was changed, \`${provisionCommand(plan)}\` writes it again.`,
     ),
@@ -315,6 +319,9 @@ function commentScript(
     '      start) step="starting the app" ;;',
     '      health) step="the app\'s health check" ;;',
     '      edge) step="routing the address to the app" ;;',
+    ...(removesAgain === undefined
+      ? []
+      : ['      docker) step="asking Docker what runs there" ;;']),
     '      *) step="one of its steps" ;;',
     "    esac",
     text(
@@ -344,6 +351,11 @@ function commentScript(
           "  remove-again)",
           text(
             `OpsCrew could not remove all of this pull request's preview and its data yet. The ${who} tries again ${removesAgain}; a new preview of it can start only after that.`,
+          ),
+          "  remove-refused)",
+          ...whyRefused,
+          text(
+            `The ${who} refused to remove this pull request's preview ($why). Nothing was removed, and it isn't tried again: ${list} shows what is there.`,
           ),
         ]),
     "  remove-failed)",
@@ -436,7 +448,7 @@ export function reportJob(
 
 /**
  * What the `remove` job does once it asked for the removal (the step `down`, whose output `state`
- * is `removed`, or `removing` or `failed` where it is tried again): marks the pull request's
+ * is `removed`, or `removing`, `failed` or `refused` where one that failed is tried again): marks the pull request's
  * deployments `inactive` (so its "View deployment" goes), deletes its images and those of pull
  * requests no longer open, and updates the comment when there is one. It needs `deployments: write`, `packages: write` and `pull-requests: write`.
  */
@@ -447,7 +459,17 @@ export function afterRemovalSteps(
 ): string[] {
   const environment = githubEnvironment(plan);
   const state = "steps.down.outputs.state";
-  const known = ["removed", ...(words.removesAgain === undefined ? [] : ["removing", "failed"])];
+  /** What the step answered, and the comment's state for it. */
+  const known = [
+    ["removed", "removed"],
+    ...(words.removesAgain === undefined
+      ? []
+      : [
+          ["removing", "removing"],
+          ["failed", "remove-again"],
+          ["refused", "remove-refused"],
+        ]),
+  ];
   return [
     ...(environment === undefined
       ? []
@@ -468,7 +490,7 @@ export function afterRemovalSteps(
     "- name: Update the preview's comment",
     "  if: ${{ !cancelled() }}",
     ...commentEnv(
-      `\${{ ${known.map((one) => `${state} == '${one}' && '${one}'`).join(" || ")} || 'remove-failed' }}`,
+      `\${{ ${known.map(([one, shown]) => `${state} == '${one}' && '${shown}'`).join(" || ")} || 'remove-failed' }}`,
       words.removesAgain === undefined ? "''" : "${{ steps.down.outputs.detail }}",
     ),
     ...run(commentScript(plan, previews, words, false)),

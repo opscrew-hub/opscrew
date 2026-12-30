@@ -193,6 +193,8 @@ export interface VolumeSummary {
   name: string;
   /** Its Compose project, or its Swarm stack (`com.docker.stack.namespace`). */
   project?: string;
+  /** Its `dev.opscrew.preview` label: the app whose pull request's preview it is of. */
+  previewOf?: string;
 }
 
 /** A registry entry (its password is never returned by Portainer, nor kept). */
@@ -1132,7 +1134,12 @@ export function portainerClient(
         // A Swarm stack's volume carries its stack's name instead of a Compose project.
         const project =
           volume.Labels?.[COMPOSE_PROJECT_LABEL] ?? volume.Labels?.[SWARM_STACK_LABEL];
-        return { name: volume.Name, ...(project !== undefined && { project }) };
+        const previewOf = volume.Labels?.[PREVIEW_LABEL];
+        return {
+          name: volume.Name,
+          ...(project !== undefined && { project }),
+          ...(previewOf !== undefined && previewOf !== "" && { previewOf }),
+        };
       });
     },
     async removeVolume(environmentId, name) {

@@ -16,7 +16,13 @@
  * - On a Swarm in the user's Portainer the preview gate (`preview-gate.ts`) runs the same helper with
  *   the same recipe, and `preview-workflow.ts` asks either of them from GitHub.
  */
-import { OpsCrewError, sha256Hex } from "@opscrew/core";
+import {
+  COMMAND_SETTING_PREFIXES,
+  COMMAND_SETTINGS,
+  OpsCrewError,
+  requireSwarmVariableNames,
+  sha256Hex,
+} from "@opscrew/core";
 import { type DeployPlan, type Previews, webProcessOf } from "@opscrew/plan-schema";
 import { parse, stringify } from "yaml";
 import { IMAGES } from "../pins";
@@ -488,6 +494,7 @@ function renderSwarmPreviewStackTemplate(
     ...envNames(swarmPreviewAppEnv(options.env.app)),
     ...envNames(options.env.stack ?? ""),
   ]);
+  requireSwarmVariableNames(given);
   const stacks: Record<string, string> = {};
   let memoryMb = 0;
   const { before, release, seed } = rendered.previewStages ?? {};
@@ -558,6 +565,14 @@ function renderSwarmPreviewStackTemplate(
   return { stacks, configs, siteCaddy, memoryMb };
 }
 
+/** The names of {@link COMMAND_SETTINGS} as a pattern of `case`, as each is read: in capitals or not. */
+const COMMAND_SETTING_PATTERN = [
+  ...COMMAND_SETTINGS,
+  ...COMMAND_SETTING_PREFIXES.map((prefix) => `${prefix}*`),
+]
+  .flatMap((name) => [name, name.toLowerCase()])
+  .join(" | ");
+
 /** A service's settings that a preview's stack file gives, the same in its spec and in its tasks'. */
 const TASK_SETTINGS = ["Image", "Env", "Configs", "Secrets", "Command", "Args"]
   .map((name) => `{{json .${name}}}`)
@@ -623,10 +638,14 @@ ticket=""
 STATE_DIR=""
 
 # One line for each request: when, what, which pull request, who asked and how it ended. Never a
-# value, and nothing of a request that is refused but the reason.
+# value, and nothing of a request that is refused but the reason. The cleanup shortens the record, so
+# both take turns, each for a moment.
 record() {
   if [ -n "$STATE_DIR" ] && [ -d "$STATE_DIR" ]; then
-    printf '%s %s %s %s %s\\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "\${log_as:--}" "\${n:--}" "$caller" "$1" >> "$STATE_DIR/previews.log" || true
+    {
+      if command -v flock >/dev/null 2>&1; then flock 7; fi
+      printf '%s %s %s %s %s\\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "\${log_as:--}" "\${n:--}" "$caller" "$1" >> "$STATE_DIR/previews.log"
+    } 7> "$STATE_DIR/.record" || true
   fi
 }
 
@@ -844,7 +863,8 @@ verify_recipe
 
 # Safely parse NAME=value files without shell sourcing ('.') so $, backticks, and $(...) are
 # never expanded or executed, while losslessly unescaping dotenvLine's double-quote escapes
-# (\\\\, \\", \\n, $$) in a single pass (L3, L5).
+# (\\\\, \\", \\n, $$) in a single pass (L3, L5). A name that this shell or the Docker command reads as
+# its own setting is left out: the plan refuses it. Fails on a line that is no NAME=value.
 load_env_file() {
   _ef="$1"
   [ -f "$_ef" ] || return 0
@@ -857,10 +877,11 @@ load_env_file() {
         _k="\${_line%%=*}"
         _v="\${_line#*=}"
         ;;
-      *) refuse tampered ;;
+      *) return 1 ;;
     esac
     case "$_k" in
-      "" | [0-9]* | *[!A-Za-z0-9_]*) refuse tampered ;;
+      "" | [0-9]* | *[!A-Za-z0-9_]*) return 1 ;;
+      ${COMMAND_SETTING_PATTERN}) continue ;;
     esac
     _sq="'"
     _dq='"'
@@ -893,7 +914,7 @@ load_env_file() {
             i++
           }
           printf "%sx", out
-        }')"
+        }')" || return 1
         _v="\${_v%x}"
         ;;
     esac
@@ -901,7 +922,7 @@ load_env_file() {
   done < "$_ef"
 }
 
-load_env_file "$RECIPE/settings.env"
+load_env_file "$RECIPE/settings.env" || refuse tampered
 
 if [ "\${APP:-}" != "$APP_ARG" ]; then refuse tampered; fi
 EXPECTED_PREFIX="opscrew-\${APP_ARG}-pr-"
@@ -1029,15 +1050,26 @@ superseded() {
 }
 
 # Whether every service and volume there is under the stack name $1 is this app's preview, by the
-# label the recipe gives each of them: nothing else is ever changed or removed.
+# label the recipe gives each of them: nothing else is ever changed or removed. Fails with 1 when
+# something isn't, and with 2 when Docker doesn't say.
 owned() {
   _ns="label=com.docker.stack.namespace=$1"
   _mark="label=${SWARM_PREVIEW_LABEL}=$APP_ARG"
   for _kind in service volume; do
-    _every="$(docker "$_kind" ls --quiet --filter "$_ns" 2>/dev/null)" || return 1
-    _ours="$(docker "$_kind" ls --quiet --filter "$_ns" --filter "$_mark" 2>/dev/null)" || return 1
+    _every="$(docker "$_kind" ls --quiet --filter "$_ns" 2>/dev/null)" || return 2
+    _ours="$(docker "$_kind" ls --quiet --filter "$_ns" --filter "$_mark" 2>/dev/null)" || return 2
     if [ "$(echo "$_every" | sort)" != "$(echo "$_ours" | sort)" ]; then return 1; fi
   done
+}
+# Stops unless it is.
+require_owned() {
+  _own=0
+  owned "$1" || _own=$?
+  case "$_own" in
+    0) ;;
+    1) refuse label ;;
+    *) finish failed docker 4 ;;
+  esac
 }
 
 # The services of the stack file $1.
@@ -1147,13 +1179,15 @@ await() {
 }
 
 # Sends the filled stack file $1, with --prune as $2 so that what it lacks goes. The preview's values
-# and generated secrets are in the environment of this one command only (L5: no shell sourcing).
+# and generated secrets are in the environment of this one command only (L5: no shell sourcing). An
+# app's value may have the name of any variable here, so what this needs is in its arguments before
+# the first one is read.
 send() (
-  load_env_file "$RECIPE/values.env"
-  load_env_file "$P/app.env"
-  load_env_file "$P/stack.env"
-  # shellcheck disable=SC2086
-  docker stack deploy -c "$P/$1" --with-registry-auth \${2:-} --resolve-image always "$STACK_NAME" >/dev/null
+  set -- "$P/$1" "$STACK_NAME" "$RECIPE/values.env" "$P/app.env" "$P/stack.env" "\${2:-}"
+  load_env_file "$3" || exit 1
+  load_env_file "$4" || exit 1
+  load_env_file "$5" || exit 1
+  docker stack deploy -c "$1" --with-registry-auth \${6:+"$6"} --resolve-image always "$2" >/dev/null
 )
 
 # Stops the service $1, which runs once and didn't end well. What it said stays in its log.
@@ -1161,8 +1195,10 @@ stop_service() {
   docker service update --detach --replicas 0 "\${STACK_NAME}_$1" >/dev/null 2>&1 || true
 }
 
-# Active preview numbers from state folders and live Swarm stacks matching STACK_PREFIX.
+# Active preview numbers from state folders and live Swarm stacks matching STACK_PREFIX. Fails when
+# Docker doesn't list its stacks: fewer would be no answer.
 active_numbers() {
+  _stacks="$(docker stack ls --format '{{.Name}}' 2>/dev/null)" || return 1
   {
     if [ -d "$STATE_DIR" ]; then
       for _d in "$STATE_DIR"/pr-*; do
@@ -1171,7 +1207,7 @@ active_numbers() {
         if number_ok "$_k"; then echo "$_k"; fi
       done
     fi
-    docker stack ls --format '{{.Name}}' 2>/dev/null | while IFS= read -r _s; do
+    echo "$_stacks" | while IFS= read -r _s; do
       case "$_s" in
         "$EXPECTED_PREFIX"*)
           _k="\${_s#"$EXPECTED_PREFIX"}"
@@ -1184,8 +1220,9 @@ active_numbers() {
 
 # Those, and every number that a removal or a lock was left for.
 known_numbers() {
+  _active="$(active_numbers)" || return 1
   {
-    active_numbers
+    echo "$_active"
     for _f in "$STATE_DIR"/.remove-* "$STATE_DIR"/.lock-*; do
       _k="\${_f##*-}"
       if number_ok "$_k"; then echo "$_k"; fi
@@ -1244,8 +1281,10 @@ reload_edge() {
 volumes_of() {
   docker volume ls -q --filter "label=com.docker.stack.namespace=$1" 2>/dev/null
 }
+# Whether the stack $1 is there; fails with 1 when it isn't, and with 2 when Docker doesn't say.
 stack_there() {
-  docker stack ls --format '{{.Name}}' 2>/dev/null | grep -Fxq "$1"
+  _stacks="$(docker stack ls --format '{{.Name}}' 2>/dev/null)" || return 2
+  echo "$_stacks" | grep -Fxq "$1"
 }
 
 # How many seconds the containers of the preview $1 may take to stop: the longest stop grace in its
@@ -1271,9 +1310,13 @@ remove_one() {
   reload_edge || true
   unlock_all
   _until=$(($(date +%s) + $(stop_seconds "$_num")))
-  if stack_there "$_stack"; then
-    docker stack rm "$_stack" >/dev/null || return 1
-  fi
+  _there=0
+  stack_there "$_stack" || _there=$?
+  case "$_there" in
+    0) docker stack rm "$_stack" >/dev/null || return 1 ;;
+    1) ;;
+    *) return 1 ;;
+  esac
   while :; do
     _left="$(docker ps -aq --filter "label=com.docker.stack.namespace=$_stack" 2>/dev/null)" || return 1
     if [ -z "$_left" ]; then
@@ -1293,7 +1336,8 @@ remove_one() {
 
 if [ "$CMD" = list ]; then
   _count=0
-  for _k in $(active_numbers); do
+  _numbers="$(active_numbers)" || finish failed docker 4
+  for _k in $_numbers; do
     _p="$STATE_DIR/pr-$_k"
     _st="$(field "$_p" state failed)"
     if leaving "$_k"; then _st=removing; fi
@@ -1312,7 +1356,7 @@ fi
 if [ "$CMD" = logs ]; then
   STACK_NAME="\${EXPECTED_PREFIX}\${n}"
   check_stack_name "$STACK_NAME"
-  _svcs="$(docker service ls --quiet --filter "label=com.docker.stack.namespace=$STACK_NAME" 2>/dev/null || true)"
+  _svcs="$(docker service ls --quiet --filter "label=com.docker.stack.namespace=$STACK_NAME" 2>/dev/null)" || finish failed docker 4
   if [ -z "$_svcs" ] && [ ! -d "$STATE_DIR/pr-$n" ]; then
     finish removed "$n" 0
   fi
@@ -1326,7 +1370,8 @@ fi
 
 if [ "$CMD" = gc ]; then
   _err=0
-  for _k in $(known_numbers); do
+  _numbers="$(known_numbers)" || finish failed docker 4
+  for _k in $_numbers; do
     n="$_k"
     _p="$STATE_DIR/pr-$_k"
     # One that someone works on waits for the next cleanup, and holds up no other.
@@ -1340,8 +1385,15 @@ if [ "$CMD" = gc ]; then
         continue
       fi
     fi
-    if ! owned "\${EXPECTED_PREFIX}$_k"; then
+    _own=0
+    owned "\${EXPECTED_PREFIX}$_k" || _own=$?
+    if [ "$_own" -eq 1 ]; then
       record "refused label"
+      # Without a folder nothing of it was ours: there is nothing to come back for.
+      if [ ! -d "$_p" ]; then rm -f "\${STATE_DIR:?}/.remove-\${_k:?}"; fi
+      _err=4
+    elif [ "$_own" -ne 0 ]; then
+      record "failed docker"
       _err=4
     elif remove_one "$_k"; then
       record removed
@@ -1351,10 +1403,12 @@ if [ "$CMD" = gc ]; then
     fi
     unlock_preview
   done
-  lock_all
   if [ -f "$STATE_DIR/previews.log" ]; then
-    tail -n 2000 "$STATE_DIR/previews.log" > "$STATE_DIR/.previews.log.new"
-    mv -f "$STATE_DIR/.previews.log.new" "$STATE_DIR/previews.log"
+    {
+      if command -v flock >/dev/null 2>&1; then flock 7; fi
+      tail -n 2000 "$STATE_DIR/previews.log" > "$STATE_DIR/.previews.log.new"
+      mv -f "$STATE_DIR/.previews.log.new" "$STATE_DIR/previews.log"
+    } 7> "$STATE_DIR/.record"
   fi
   finished=1
   if [ "$_err" -ne 0 ]; then
@@ -1367,12 +1421,16 @@ fi
 if [ "$CMD" = down ]; then
   STACK_NAME="\${EXPECTED_PREFIX}\${n}"
   check_stack_name "$STACK_NAME"
-  if ! owned "$STACK_NAME"; then refuse label; fi
+  _own=0
+  owned "$STACK_NAME" || _own=$?
+  if [ "$_own" -eq 1 ]; then refuse label; fi
+  # Docker may not say whose it is: then the cleanup asks again.
   : > "$STATE_DIR/.remove-$n"
+  if [ "$_own" -ne 0 ]; then finish failed docker 4; fi
   take_ticket
   if ! lock_preview "$n" 600; then finish removing "$n" 7; fi
   if superseded; then finish busy 0 6; fi
-  if ! owned "$STACK_NAME"; then refuse label; fi
+  require_owned "$STACK_NAME"
   remove_one "$n" || finish failed remove 4
   finish removed "$n" 0
 fi
@@ -1386,7 +1444,7 @@ yields=1
 take_ticket
 lock_preview "$n" 600 || finish busy 600 6
 if superseded; then finish busy 0 6; fi
-if ! owned "$STACK_NAME"; then refuse label; fi
+require_owned "$STACK_NAME"
 # A removal that isn't done comes first: a pull request that was closed starts with nothing.
 if leaving "$n"; then
   remove_one "$n" || finish failed remove 4
@@ -1398,7 +1456,8 @@ fi
 P="$STATE_DIR/pr-$n"
 if [ ! -d "$P" ]; then
   lock_all
-  _count="$(active_numbers | wc -l | tr -d ' ')"
+  _numbers="$(active_numbers)" || finish failed docker 4
+  _count="$(echo "$_numbers" | grep -c . || true)"
   if [ "$_count" -ge "$CAP" ]; then
     finish cap "$_count/$CAP" 3
   fi

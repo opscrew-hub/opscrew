@@ -1,5 +1,5 @@
 // biome-ignore-all lint/suspicious/noTemplateCurlyInString: Swarm stack YAML and shell assertions, not JS templates.
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import {
   chmodSync,
   existsSync,
@@ -12,6 +12,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
+import { setTimeout as sleep } from "node:timers/promises";
 import { fakeSecret } from "@opscrew/core/testing";
 import { type DeployPlan, DeployPlanSchema } from "@opscrew/plan-schema";
 import { afterEach, describe, expect, it } from "vitest";
@@ -21,6 +22,7 @@ import { withServices } from "../catalog/__fixtures__/plans";
 import { portainerTestPlan, previewGateTestPlan } from "../portainer-target/__fixtures__/plans";
 import type { PreviewEnvTemplates } from "../previews";
 import { withBuild } from "../workflow/__fixtures__/plans";
+import { renderPreviewGate } from "./preview-gate";
 import { renderSwarmPreviewWorkflow } from "./preview-workflow";
 import {
   renderSwarmPreviewEdgeStack,
@@ -106,6 +108,14 @@ function stepsPlan(seed: string | null = "echo seeded"): DeployPlan {
   });
 }
 
+const RECIPE = {
+  repository: REPO,
+  imageName: IMAGE_NAME,
+  clusterId: CLUSTER,
+  dataNodeId: NODE,
+  env: ENV,
+};
+
 function shAvailable(): boolean {
   if (process.platform === "win32") {
     const r = spawnSync("sh", ["-c", "command -v sha256sum >/dev/null && echo ok"], {
@@ -118,6 +128,8 @@ function shAvailable(): boolean {
 }
 
 const SH_WORKS = shAvailable();
+/** Two requests at once need the real lock, which Git Bash doesn't have. */
+const FLOCK = spawnSync("sh", ["-c", "command -v flock"], { encoding: "utf8" }).stdout?.trim();
 
 const toPosix = (p: string) =>
   process.platform === "win32"
@@ -128,6 +140,21 @@ interface HarnessResult {
   status: number;
   stdout: string;
   stderr: string;
+}
+
+interface HarnessRequest {
+  sshOriginalCommand?: string;
+  args?: string[];
+  stdin?: string;
+  env?: Record<string, string>;
+}
+
+/** Waits until `check` holds. */
+async function until(check: () => boolean): Promise<void> {
+  for (let i = 0; !check(); i += 1) {
+    if (i > 200) throw new Error("It did not happen within 10 seconds.");
+    await sleep(50);
+  }
 }
 
 class SwarmPreviewHarness {
@@ -179,6 +206,10 @@ class SwarmPreviewHarness {
 S="${statePosix}"
 STATES="${toPosix(this.recipeDir)}/state"
 echo "docker $*" >> "$S/docker.log"
+if [ "$1 $2" = "\${FAKE_FAILS:-}" ]; then
+  echo "Cannot connect to the Docker daemon" >&2
+  exit 1
+fi
 case "$1 $2" in
   "info --format")
     if [ -n "\${FAKE_SWARM_INFO:-}" ]; then
@@ -189,6 +220,7 @@ case "$1 $2" in
     exit 0
     ;;
   "stack ls")
+    if [ -n "\${FAKE_SLOW:-}" ]; then /bin/sleep 1; fi
     if [ -f "$S/stacks" ]; then cat "$S/stacks"; fi
     exit 0
     ;;
@@ -209,13 +241,17 @@ case "$1 $2" in
       awk -v name="  $_one:" '/^  [a-z]/ { on = ($0 == name) } on && /condition: none/ { print "once" }' "$4" > "$S/services/\${_last}_$_one"
     done
     env | grep -E '^OPSCREW_|^DATABASE_URL=|^APP_SECRET=' | sort > "$S/deploy-env"
+    env | grep -E '^(DOCKER_|LD_|STACK_NAME=|P=|https_proxy=)' | sort > "$S/deploy-names"
     if [ ! -f "$S/stacks" ] || ! grep -Fxq "$_last" "$S/stacks"; then
       echo "$_last" >> "$S/stacks"
     fi
     echo "$_last" >> "$S/deployed.log"
     echo "\${_last}_db_data" >> "$S/volumes"
     # Its pull request is closed while this stage runs.
-    if [ "\${4##*/}" = "\${FAKE_CLOSED:-}.yaml" ]; then : > "$STATES/.remove-42"; fi
+    if [ "\${4##*/}" = "\${FAKE_CLOSED:-}.yaml" ]; then
+      : > "$STATES/.remove-42"
+      if [ -n "\${FAKE_FOREIGN_THEN:-}" ]; then : > "$S/foreign-service"; fi
+    fi
     if [ -n "\${LITERAL_TEST_VAL:-}" ]; then
       printf '%s\\n' "$LITERAL_TEST_VAL" > "$S/deploy-env-literal"
     fi
@@ -226,6 +262,10 @@ case "$1 $2" in
     ;;
   "stack rm")
     _target="$3"
+    if [ -n "\${FAKE_PAUSE:-}" ]; then
+      : > "$S/paused"
+      while [ ! -f "$S/go" ]; do /bin/sleep 0.1; done
+    fi
     echo "$_target" >> "$S/removed.log"
     if [ -f "$S/stacks" ]; then
       grep -Fxv "$_target" "$S/stacks" > "$S/stacks.tmp" || true
@@ -352,6 +392,8 @@ exit 0
       docker: dockerStub,
       // Someone else has the lock of the pull request FAKE_HELD.
       flock: `#!/bin/sh
+# While a request waits for the lock, someone else's stack takes the preview's name.
+if [ -n "\${FAKE_FOREIGN_AT_LOCK:-}" ]; then : > "${statePosix}/foreign-service"; fi
 case "$(readlink "/proc/self/fd/$2")" in */.lock-"\${FAKE_HELD:-none}") exit 1 ;; esac
 ${flock === "" ? "exit 0" : `exec ${flock} "$@"`}
 `,
@@ -374,15 +416,10 @@ fi
     }
   }
 
-  run(opts: {
-    sshOriginalCommand?: string;
-    args?: string[];
-    stdin?: string;
-    env?: Record<string, string>;
-  }): HarnessResult {
-    const helperPosix = toPosix(this.helperPath);
+  /** The helper's command line and environment for a request. */
+  private request(opts: HarnessRequest): { argv: string[]; env: Record<string, string> } {
     const binPosix = toPosix(this.binDir);
-    const argv = opts.args ?? [this.app];
+    const argv = [toPosix(this.helperPath), ...(opts.args ?? [this.app])];
     const env: Record<string, string> = {
       ...process.env,
       PATH:
@@ -396,11 +433,40 @@ fi
     } else {
       delete env.SSH_ORIGINAL_COMMAND;
     }
-    const res = spawnSync("sh", [helperPosix, ...argv], {
-      encoding: "utf8",
-      input: opts.stdin ?? "",
-      env,
+    return { argv, env };
+  }
+
+  /** Starts a request, for one beside another. */
+  start(opts: HarnessRequest): Promise<HarnessResult> {
+    const { argv, env } = this.request(opts);
+    const child = spawn("sh", argv, { env, stdio: ["pipe", "pipe", "pipe"] });
+    let stdout = "";
+    let stderr = "";
+    child.stdout.on("data", (chunk) => {
+      stdout += chunk;
     });
+    child.stderr.on("data", (chunk) => {
+      stderr += chunk;
+    });
+    child.stdin.end(opts.stdin ?? "");
+    return new Promise((resolve) => {
+      child.on("close", (status) => resolve({ status: status ?? 1, stdout, stderr }));
+    });
+  }
+
+  /** Takes the lock `file` of the state folder; the function it gives does `then` and lets go. */
+  async hold(file: string, then = ":"): Promise<() => void> {
+    const path = `${toPosix(this.recipeDir)}/state/${file}`;
+    mkdirSync(join(this.recipeDir, "state"), { recursive: true });
+    const script = `exec 9> "${path}"; flock 9; echo held; read -r _; ${then.replaceAll("@", path)}`;
+    const child = spawn("sh", ["-c", script], { stdio: ["pipe", "pipe", "inherit"] });
+    await new Promise((resolve) => child.stdout.once("data", resolve));
+    return () => child.stdin.end("\n");
+  }
+
+  run(opts: HarnessRequest): HarnessResult {
+    const { argv, env } = this.request(opts);
+    const res = spawnSync("sh", argv, { encoding: "utf8", input: opts.stdin ?? "", env });
     return {
       status: res.status ?? 1,
       stdout: res.stdout ?? "",
@@ -430,7 +496,7 @@ fi
   /** What the server keeps of the previews beside that record. */
   kept(): string[] {
     return readdirSync(join(this.recipeDir, "state"))
-      .filter((name) => name !== "previews.log" && name !== ".lock")
+      .filter((name) => !["previews.log", ".record", ".lock"].includes(name))
       .sort();
   }
 
@@ -605,6 +671,24 @@ describe("Own Swarm pull-request previews renderer (T11312, FR-11314)", () => {
     ).toThrow();
   });
 
+  it("renders no recipe with a variable that the deploy's shell or Docker would take for its own", () => {
+    for (const name of ["STACK_NAME", "PATH", "DOCKER_HOST", "LD_PRELOAD", "https_proxy"]) {
+      for (const base of [ownSwarmPreviewPlan(), previewGateTestPlan()]) {
+        const plan = {
+          ...base,
+          app: { ...base.app, env: [...base.app.env, { name, secret: false }] },
+        } as DeployPlan;
+        const render = () =>
+          base.target.provider === "own"
+            ? renderSwarmPreviewRecipe(plan, RECIPE)
+            : renderPreviewGate(plan, { ...RECIPE, tokenSha256: "a".repeat(64) });
+        expect(render, `${name} on ${base.target.provider}`).toThrow(
+          new RegExp(`uses the variable ${name}, which the deploy's shell or the Docker CLI`),
+        );
+      }
+    }
+  });
+
   it("refuses a login name that isn't one", () => {
     for (const sshUser of ["root;id", "-x", "a b", ""]) {
       expect(() =>
@@ -645,7 +729,7 @@ describe("Own Swarm pull-request previews renderer (T11312, FR-11314)", () => {
     expect(wf.content).not.toContain("pull_request_target");
     expect(wf.content).toContain("opscrew-swarm-preview: ");
     // A failed release command and a failed seed are answers of their own.
-    expect(wf.content).toContain("4 failed (pull|release|start|edge|remove)");
+    expect(wf.content).toContain("4 failed (pull|release|start|edge|remove|docker)");
     expect(wf.content).toContain("5\\ seed-failed");
   });
 
@@ -1024,6 +1108,130 @@ describe.skipIf(!SH_WORKS)("opscrew-swarm-preview forced-command helper (real sh
       expect(h.sent()).toEqual([]);
       expect(h.readState("removed.log")).toBe("");
       expect(h.readState("volumes-removed.log")).toBe("");
+    }
+  });
+
+  it("sends an app's values to its own stack alone, whatever their names are", () => {
+    const h = createHarness();
+    h.addStack("opscrew-shop");
+    writeFileSync(
+      join(h.recipeDir, "values.env"),
+      [
+        `STRIPE_KEY=${h.secretVal}`,
+        "STACK_NAME=opscrew-shop",
+        "P=/nowhere",
+        "RECIPE=/nowhere",
+        "PATH=/nowhere",
+        "DOCKER_HOST=tcp://192.0.2.7:2375",
+        "DOCKER_CONFIG=/nowhere",
+        "LD_PRELOAD=/nowhere.so",
+        "https_proxy=http://192.0.2.7:3128",
+        "",
+      ].join("\n"),
+      "utf8",
+    );
+    const res = h.run({ sshOriginalCommand: `up 42 ${DIGEST_A}` });
+    expect(res.status, res.stderr).toBe(0);
+    expect(new Set(h.readState("deployed.log").trim().split("\n"))).toEqual(
+      new Set(["opscrew-shop-preview-pr-42"]),
+    );
+    // Docker's own command has none of what would change it; the app's own names stay the app's.
+    const names = h.readState("deploy-names").trim().split("\n");
+    expect(names.filter((line) => /nowhere|192\.0\.2\.7/.test(line))).toEqual(["P=/nowhere"]);
+    expect(names).toContain("STACK_NAME=opscrew-shop");
+  });
+
+  it("takes no answer from Docker for none: it removes and starts nothing then", () => {
+    const h = createHarness();
+    expect(h.run({ sshOriginalCommand: `up 42 ${DIGEST_A}` }).status).toBe(0);
+    const failed = { status: 4, stdout: "opscrew-swarm-preview: failed docker\n" };
+    const sent = h.sent().length;
+    for (const [request, fails] of [
+      [`up 42 ${DIGEST_B}`, "service ls"],
+      [`up 42 ${DIGEST_B}`, "volume ls"],
+      [`up 43 ${DIGEST_A}`, "stack ls"],
+      ["list", "stack ls"],
+      ["down 42", "service ls"],
+    ] as const) {
+      const res = h.run({ sshOriginalCommand: request, env: { FAKE_FAILS: fails } });
+      expect(res, `${request}, ${fails}`).toMatchObject(failed);
+    }
+    expect(h.run({ args: [h.app, "gc"], env: { FAKE_FAILS: "stack ls" } })).toMatchObject(failed);
+    expect(h.run({ args: [h.app, "logs", "42"], env: { FAKE_FAILS: "service ls" } })).toMatchObject(
+      failed,
+    );
+    expect(h.sent()).toHaveLength(sent);
+    expect(h.kept()).not.toContain("pr-43");
+    // The stack may be there although Docker doesn't list it, so its removal isn't done.
+    expect(h.run({ sshOriginalCommand: "down 42", env: { FAKE_FAILS: "stack ls" } })).toMatchObject(
+      { status: 4, stdout: "opscrew-swarm-preview: failed remove\n" },
+    );
+    expect(h.readState("removed.log")).toBe("");
+    expect(h.kept()).toContain("pr-42");
+    // The cleanup does what was asked for meanwhile.
+    expect(h.run({ args: [h.app, "gc"] }).status).toBe(0);
+    expect(h.readState("removed.log")).toBe("opscrew-shop-preview-pr-42\n");
+    expect(h.kept()).toEqual([]);
+  });
+
+  it("looks again whose a stack is before it removes it, after each wait", () => {
+    // Someone else's takes the name while the removal waits for its turn.
+    const waited = createHarness();
+    expect(waited.run({ sshOriginalCommand: `up 42 ${DIGEST_A}` }).status).toBe(0);
+    expect(
+      waited.run({ sshOriginalCommand: "down 42", env: { FAKE_FOREIGN_AT_LOCK: "1" } }),
+    ).toMatchObject({ status: 2, stdout: "opscrew-swarm-preview: refused label\n" });
+    expect(waited.readState("removed.log")).toBe("");
+    // And while a preview starts whose pull request is closed meanwhile.
+    const started = createHarness();
+    const closed = started.run({
+      sshOriginalCommand: `up 42 ${DIGEST_A}`,
+      env: { FAKE_CLOSED: "swarm-stack", FAKE_FOREIGN_THEN: "1" },
+    });
+    expect(closed).toMatchObject({ status: 6, stdout: "opscrew-swarm-preview: busy 0\n" });
+    expect(started.readState("removed.log")).toBe("");
+  });
+
+  it.skipIf(!FLOCK)("counts the previews once for two requests at the same time", async () => {
+    const h = createHarness();
+    expect(h.run({ sshOriginalCommand: `up 1 ${DIGEST_A}` }).status).toBe(0);
+    // One place is left, and both ask Docker for a second what runs.
+    const both = await Promise.all(
+      [2, 3].map((n) =>
+        h.start({ sshOriginalCommand: `up ${n} ${DIGEST_A}`, env: { FAKE_SLOW: "1" } }),
+      ),
+    );
+    expect(both.map(({ status }) => status).sort()).toEqual([0, 3]);
+    expect(both.map(({ stdout }) => stdout)).toContain("opscrew-swarm-preview: cap 2/2\n");
+    expect(new Set(h.readState("deployed.log").trim().split("\n")).size).toBe(2);
+  });
+
+  it.skipIf(!FLOCK)("holds the lock that is there, not one that went with a preview", async () => {
+    const h = createHarness();
+    expect(h.run({ sshOriginalCommand: `up 42 ${DIGEST_A}` }).status).toBe(0);
+    // The request before this one removes the lock's file as it ends.
+    const release = await h.hold(".lock-42", 'rm -f "@"');
+    const down = h.start({ sshOriginalCommand: "down 42", env: { FAKE_PAUSE: "1" } });
+    await until(() => h.kept().includes(".latest-42"));
+    await sleep(500);
+    release();
+    await until(() => existsSync(join(h.stateDir, "paused")));
+    const other = spawnSync("flock", ["-n", join(h.recipeDir, "state", ".lock-42"), "true"]);
+    expect(other.status).toBe(1);
+    writeFileSync(join(h.stateDir, "go"), "", "utf8");
+    expect(await down).toMatchObject({ status: 0, stdout: "opscrew-swarm-preview: removed 42\n" });
+  });
+
+  it.skipIf(!FLOCK)("writes and shortens its record one after the other", async () => {
+    for (const args of [["list"], ["gc"]]) {
+      const h = createHarness();
+      expect(h.run({ args: [h.app, "list"] }).status).toBe(0);
+      const release = await h.hold(".record");
+      const request = h.start({ args: [h.app, ...args] });
+      const first = await Promise.race([request.then(() => "ended"), sleep(1_500, "waits")]);
+      expect(first, args[0]).toBe("waits");
+      release();
+      expect((await request).status).toBe(0);
     }
   });
 

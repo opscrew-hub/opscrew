@@ -581,6 +581,54 @@ describe("removing the preview gate", () => {
     expect(broken.fake.state.stacks).toHaveLength(1);
   });
 
+  it("looks itself once the gate says it is done, and stops while a preview or its data is left", async () => {
+    const data = {
+      EndpointId: 3,
+      Name: `opscrew-${APP}-pr-12_db-data`,
+      project: `opscrew-${APP}-pr-12`,
+      swarm: true as const,
+      labels: { "dev.opscrew.preview": APP },
+    };
+    // The gate left the preview's volume, or all of it: as someone else's, say.
+    for (const what of ["volume", "stack"]) {
+      const { client, fake } = withGate([12]);
+      fake.state.volumes.push(data);
+      if (what === "stack") {
+        const [runner] = fake.state.containers;
+        if (runner !== undefined) runner.exec = () => ({ exitCode: 0, output: "refused label\n" });
+      }
+      const c = client();
+      const facts = await inspectPreviewGate(c, 3, APP);
+      expect(facts.previewVolumes).toEqual([data.Name]);
+      const plan = planPreviewGateRemoval(facts, { app: APP, environmentId: 3 });
+      const error = await refusal(removePreviewGate(c, plan, removal(plan)));
+      expect(error.message).toContain(data.Name);
+      expect(error.message.includes(`opscrew-${APP}-pr-12 and`)).toBe(what === "stack");
+      expect(error.hint).toContain(`label=dev.opscrew.preview=${APP}`);
+      expect(fake.state.stacks).toHaveLength(1);
+      expect(fake.state.swarmConfigs).toHaveLength(2);
+    }
+    // Someone else's volume under a preview's name is not a preview's.
+    const other = withGate([12]);
+    other.fake.state.volumes.push({ ...data, labels: { "dev.opscrew.preview": "shop" } });
+    const c = other.client();
+    const plan = planPreviewGateRemoval(await inspectPreviewGate(c, 3, APP), {
+      app: APP,
+      environmentId: 3,
+    });
+    expect((await removePreviewGate(c, plan, removal(plan))).removed).toBe(true);
+    // And data that outlived the gate itself is named, not called gone.
+    other.fake.state.volumes.push(data);
+    expect(
+      changeOf(
+        planPreviewGateRemoval(await inspectPreviewGate(c, 3, APP), {
+          app: APP,
+          environmentId: 3,
+        }),
+      ),
+    ).toMatchObject({ state: "blocked", reason: expect.stringContaining(data.Name) });
+  });
+
   it("waits for a gate that is stopped only while previews run", async () => {
     const stopped = withGate([]);
     stopped.fake.state.containers = [];
@@ -610,6 +658,9 @@ describe("removing the preview gate", () => {
       state: "blocked",
       reason: expect.stringContaining("opscrew provision"),
     });
+    // And the way without it, for when something else runs there now.
+    expect(changeOf(gone).reason).toContain(`docker stack rm opscrew-${APP}-pr-12`);
+    expect(changeOf(gone).reason).toContain(`--filter label=dev.opscrew.preview=${APP}`);
   });
 });
 
