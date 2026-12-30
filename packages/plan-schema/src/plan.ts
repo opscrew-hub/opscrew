@@ -1455,9 +1455,9 @@ function checkGitea(plan: DeployPlanFields, ctx: z.RefinementCtx): void {
 
 /**
  * Self-hosted Headscale coordinator's cross-field rules (feature 056 PR 2 / T5609): only on a
- * server OpsCrew deploys to or a Swarm in the user's Portainer, never in a preview environment, never behind Cloudflare's proxy or
- * Cloudflare Tunnel (both break Tailscale's `/ts2021` Noise upgrade, and a proxied cloud firewall
- * blocks direct 80/443 access), with `baseDomain` distinct from `hostname` and its parent domains,
+ * server OpsCrew deploys to or a Swarm in the user's Portainer, never in a preview environment, never
+ * behind Cloudflare's proxy or Cloudflare Tunnel on a server (both break Tailscale's `/ts2021` Noise
+ * upgrade, and a proxied cloud firewall blocks direct 80/443 access), with `baseDomain` distinct from `hostname` and its parent domains,
  * and with a hostname distinct from the app's domain, Gitea, and other add-on subdomains.
  */
 function checkHeadscale(plan: DeployPlanFields, ctx: z.RefinementCtx): void {
@@ -1475,7 +1475,9 @@ function checkHeadscale(plan: DeployPlanFields, ctx: z.RefinementCtx): void {
   ) {
     return;
   }
-  if (plan.dns.proxied) {
+  // In the user's Portainer the app's own way in doesn't carry Headscale: it listens on the data
+  // node alone, behind a proxy the user puts there.
+  if (plan.dns.proxied && plan.target.provider !== "portainer") {
     issue(
       ["enabled"],
       "cannot run behind an edge proxy (dns.proxied: true): Headscale requires direct TLS termination for Tailscale's /ts2021 Noise upgrade, and a proxied server's firewall only lets the edge reach ports 80/443; set dns.proxied to false or disable Headscale",
@@ -1485,12 +1487,6 @@ function checkHeadscale(plan: DeployPlanFields, ctx: z.RefinementCtx): void {
     issue(
       ["enabled"],
       'cannot run in Cloudflare Tunnel mode (target.access: "tunnel"): Headscale requires direct TLS termination for Tailscale\'s /ts2021 Noise upgrade; use direct public access (target.access: "public") or disable Headscale',
-    );
-  }
-  if (plan.target.provider === "portainer" && plan.target.web.mode === "tunnel") {
-    issue(
-      ["enabled"],
-      'cannot run in Cloudflare Tunnel mode (target.web.mode: "tunnel"): Headscale requires direct TLS termination for Tailscale\'s /ts2021 Noise upgrade; choose another web mode or disable Headscale',
     );
   }
   const gitea = giteaOf(plan);

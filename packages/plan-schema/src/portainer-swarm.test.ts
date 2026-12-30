@@ -136,7 +136,7 @@ describe("the add-ons on a Portainer target (FR-11318)", () => {
           version: "0.29.8",
           hostname: "mesh.example.com",
           baseDomain: "mesh.internal",
-          adminUsers: ["admin"],
+          adminUsers: ["admin@"],
         },
       },
     ],
@@ -166,11 +166,19 @@ describe("the add-ons on a Portainer target (FR-11318)", () => {
     }
   });
 
-  it("refuses Headscale behind a Cloudflare Tunnel, which breaks its connections", () => {
+  it("takes Headscale beside an app behind Cloudflare, which doesn't carry Headscale", () => {
     const [, fields] = addons[4] ?? [];
-    const tunnel = parse({ ...swarm, web: { mode: "tunnel" } }, fields ?? {});
-    expect(tunnel.error?.issues.map(({ message }) => message).join("\n")).toContain(
-      'target.web.mode: "tunnel"',
-    );
+    const plan = portainerPlan({ ...swarm, web: { mode: "tunnel" } });
+    const result = DeployPlanSchema.safeParse({
+      ...plan,
+      dns: {
+        provider: "cloudflare",
+        domain: "shop.example.com",
+        zone: "example.com",
+        proxied: true,
+      },
+      ...fields,
+    });
+    expect(result.error?.issues).toBeUndefined();
   });
 });

@@ -910,7 +910,11 @@ export function renderSwarmAddonStack(
     services.headscale = {
       image: imageAt(IMAGES.headscale.ref, hs.version),
       command: ["serve", "-c", `${filesDir}/config.yaml`],
-      environment: { GOMEMLIMIT: goMemLimit(hs.memoryMb) },
+      environment: {
+        GOMEMLIMIT: goMemLimit(hs.memoryMb),
+        // So `headscale` run in its container finds the settings the server uses.
+        HEADSCALE_CONFIG: `${filesDir}/config.yaml`,
+      },
       ...(options.configs === "file"
         ? {
             configs: [
