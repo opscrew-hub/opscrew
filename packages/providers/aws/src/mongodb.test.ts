@@ -373,6 +373,15 @@ const MAIN_NON_MONGODB_DIGESTS: Record<string, Record<string, string>> = {
   },
 };
 
+/** The database images main rendered then: a refreshed pin changes nothing else in these files. */
+const MAIN_IMAGES: Record<string, string> = {
+  postgres:
+    "postgres:17-alpine@sha256:eee6c6e1b0894fa4fe0075eb054af9fd1cf39a35321c2d4110626cfe506411fb",
+  mysql: "mysql:8.4@sha256:76f0358884cb92d9a086d24e5671c38048d3fef40f2588703d73eb55392d6b69",
+  mariadb: "mariadb:12.3@sha256:99c125f103f5d081ebbc9ffe064e63daf7f688ac33a5f7f29af2d7260a96debf",
+};
+const IMAGE = /\b(postgres|mysql|mariadb):[\w.-]+@sha256:[0-9a-f]{64}/g;
+
 /**
  * The one line that MySQL and MariaDB on EC2 have beyond main's: without it their servers, which
  * don't run as root, can't read their own TLS key.
@@ -549,6 +558,7 @@ describe("114 Wave 4 — MongoDB HCL rendering, byte-identity & zero secrets (T1
         const onEc2 = name.startsWith("ec2-") && file.path.endsWith("database.tf") ? 1 : 0;
         expect(tagged).toEqual([onEc2, onEc2]);
         const content = file.content
+          .replace(IMAGE, (ref, name: string) => MAIN_IMAGES[name] ?? ref)
           .replace(OWN_CERTIFICATES, "")
           .replace(OWN_BACKUP_TAG, "")
           .replace(OWN_BACKUP_TARGET, MAIN_BACKUP_TARGET);

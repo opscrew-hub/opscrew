@@ -192,8 +192,8 @@ describe("monitoringEnable on a server of its own", () => {
     });
     expect(MONITORING_VERSIONS).toEqual({
       prometheus: "3.15.1",
-      loki: "3.7.9",
-      grafana: "13.3.0",
+      loki: "3.7.11",
+      grafana: "13.3.4",
       alloy: "1.21.3",
     });
     // The network is created with the app's server and the monitoring server, their keys kept.

@@ -14,8 +14,8 @@ import { join } from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
 import { docker, hasImage } from "../__fixtures__/docker";
 import { IMAGES } from "../pins";
-import { skipReason } from "../workflow/__fixtures__/sh";
 import { serverPlan } from "../workflow/__fixtures__/plans";
+import { skipReason } from "../workflow/__fixtures__/sh";
 import { serviceSpec } from "./index";
 import type { ServiceContext } from "./types";
 
