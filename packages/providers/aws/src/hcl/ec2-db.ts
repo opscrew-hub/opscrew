@@ -38,8 +38,8 @@ import {
   EC2_DB_SPECS,
   ec2DbPlacementFor,
   ec2DbSpec,
-  MONGO_KERNEL_CHECK_SH,
 } from "../ec2-db";
+import { MONGO_KERNEL_CHECK_SH, mongoReadyCheck } from "../ec2-mongo";
 import { hclString, type RenderAwsHclContext } from "./index";
 
 /** Escapes bash `${...}` and `%{...}` sequences for an HCL template heredoc. */
@@ -185,7 +185,6 @@ export function renderEc2DbContainerStartScript(input: {
   const runContainer =
     spec.engine === "mongodb"
       ? [
-          MONGO_KERNEL_CHECK_SH,
           `mkdir -p "${mountPath}/data/db"`,
           `if [ ! -f "${mountPath}/tls/ca.crt" ] || [ ! -f "${mountPath}/tls/admin.pem" ]; then`,
           `  openssl req -x509 -newkey rsa:2048 -nodes -days 3650 -subj "/CN=opscrew-db-ca" -keyout "${mountPath}/tls/ca.key" -out "${mountPath}/tls/ca.crt"`,
@@ -206,7 +205,8 @@ export function renderEc2DbContainerStartScript(input: {
           "});",
           "EOJS",
           `chmod 644 "${mountPath}/init/01-local-admin.js"`,
-          `chown -R 999:999 "${mountPath}/data" "${mountPath}/tls" 2>/dev/null || true`,
+          // MongoDB's own user has to read its certificates: it isn't root when it starts.
+          `chown -R 999:999 "${mountPath}/data" "${mountPath}/tls"`,
           `if ! docker inspect "${containerName}" >/dev/null 2>&1; then`,
           `  docker run -d --name "${containerName}" --restart unless-stopped \\`,
           `    -p "${portBind}" \\`,
@@ -222,7 +222,7 @@ export function renderEc2DbContainerStartScript(input: {
           "fi",
           "READY=0",
           "for _i in $(seq 1 90); do",
-          `  if [ "$(docker exec "${containerName}" mongosh --quiet --tls --tlsAllowInvalidCertificates --eval 'db.runCommand({ ping: 1 }).ok' 2>/dev/null | tr -d '[:space:]')" = "1" ]; then READY=1; break; fi`,
+          `  if ${mongoReadyCheck(`"${containerName}"`)}; then READY=1; break; fi`,
           "  sleep 2",
           "done",
           'if [ "$READY" -ne 1 ]; then echo "Database container did not become ready." >&2; exit 1; fi',
@@ -304,6 +304,7 @@ export function renderEc2DbContainerStartScript(input: {
             ].join("\n");
 
   return [
+    ...(spec.engine === "mongodb" ? [MONGO_KERNEL_CHECK_SH] : []),
     tlsSetup,
     ...(initSqlSetup === "" ? [] : [initSqlSetup]),
     ...(bootstrapSecret === "" ? [] : [bootstrapSecret]),

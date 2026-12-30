@@ -1,5 +1,5 @@
 /**
- * Real Docker container integration tests for Wave 1 EC2 + EBS container databases (Feature 114, B10).
+ * Real Docker container integration tests for the EC2 + EBS container databases (Feature 114, B10).
  *
  * Skipped unless `OPSCREW_DOCKER_TESTS=1` is set. Exercises the ACTUAL generated scripts
  * (`renderEc2DbContainerStartScript`, `buildEc2DbPasswordScript`, `buildEc2DbCopyStartScript`,
@@ -17,6 +17,9 @@
  *    exact table/row counts (L9), and missing copy ID fails closed without checking live DB (B7).
  * 7. Mutate live DB -> restore (`copy`) from copy container into live container -> verifies exact
  *    rows restored AND PostgreSQL table ownership remains `app_owner` with `app_runtime` DML (B8).
+ *
+ * Wave 4's MongoDB has a lifecycle of its own below, on Linux as root, as on the database machine: its
+ * certificates have to belong to the container's own user.
  */
 import { execFile } from "node:child_process";
 import { existsSync } from "node:fs";
@@ -25,7 +28,7 @@ import net from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
-import { afterAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import {
   buildEc2DbCopyStartScript,
   buildEc2DbDataTaskScript,
@@ -460,5 +463,325 @@ describe.skipIf(!DOCKER_TESTS)(
         expect((await tcpQuery(pw2, "SELECT COUNT(*) FROM items;")).stdout.trim()).toBe("3");
       }, 240_000);
     }
+  },
+);
+
+/** Runs a script as the database machine does: bash, as root. */
+async function asRoot(script: string) {
+  return await execFileAsync("sudo", ["-n", "bash", "-c", script], {
+    env: { ...process.env },
+    timeout: 300_000,
+    maxBuffer: 10 * 1024 * 1024,
+  });
+}
+
+/** What a script that has to fail printed. */
+async function failed(run: Promise<unknown>): Promise<{ stdout: string; stderr: string }> {
+  try {
+    await run;
+  } catch (error) {
+    const { stdout, stderr } = error as { stdout?: string; stderr?: string };
+    return { stdout: stdout ?? "", stderr: stderr ?? "" };
+  }
+  throw new Error("The script should have failed.");
+}
+
+describe.skipIf(!DOCKER_TESTS || process.platform !== "linux")(
+  "114 Wave 4 — real Docker container lifecycle for MongoDB",
+  () => {
+    const suffix = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
+    const live = `opscrew-test-mongo-live-${suffix}`;
+    const copy = `opscrew-test-mongo-copy-${suffix}`;
+    const copyId = `restore-mongo-${suffix}`;
+    const passwords = [1, 2, 3].map((one) => ["Mongo'Pass", String(one), suffix].join("$"));
+    let root = "";
+    let copyRoot = "";
+
+    beforeAll(async () => {
+      const base = process.env.OPSCREW_TEST_TMP || os.tmpdir();
+      root = await mkdtemp(path.join(base, "opscrew-mongo-live-"));
+      copyRoot = await mkdtemp(path.join(base, "opscrew-mongo-copy-"));
+      const start = `set -euo pipefail\n${renderEc2DbContainerStartScript({
+        service: "ec2-ebs-mongodb",
+        requireTls: true,
+        mountPath: root,
+        containerName: live,
+        hostPort: await freePort(),
+        bindHost: "127.0.0.1",
+      })}`;
+      await asRoot(start).catch(async (error: unknown) => {
+        const logs = await dockerCmd(["logs", "--tail", "40", live]).catch(() => undefined);
+        throw new Error(`${String(error)}\n${logs?.stdout ?? ""}${logs?.stderr ?? ""}`);
+      });
+    }, 300_000);
+
+    afterAll(async () => {
+      for (const name of [live, copy]) {
+        await dockerCmd(["rm", "-f", "-v", name]).catch(() => undefined);
+      }
+      for (const dir of [root, copyRoot]) {
+        if (dir !== "") {
+          await execFileAsync("sudo", ["-n", "rm", "-rf", dir]).catch(() => undefined);
+        }
+      }
+    }, 120_000);
+
+    const TLS = ["--tls", "--tlsCAFile", "/etc/opscrew-tls/ca.crt", "--tlsAllowInvalidHostnames"];
+    const shell = async (args: readonly string[], code: string) =>
+      (
+        await dockerCmd([
+          "exec",
+          live,
+          "mongosh",
+          "mongodb://127.0.0.1:27017/app",
+          "--quiet",
+          ...args,
+          "--eval",
+          code,
+        ])
+      ).stdout.trim();
+    const nobody = (code: string) => shell(TLS, code);
+    const admin = (code: string) =>
+      shell(
+        [
+          ...TLS,
+          "--tlsCertificateKeyFile",
+          "/etc/opscrew-tls/admin.pem",
+          "--authenticationDatabase",
+          "$external",
+          "--authenticationMechanism",
+          "MONGODB-X509",
+        ],
+        code,
+      );
+    const app = (password: string, code: string) =>
+      shell([...TLS, "-u", "opscrew", "-p", password, "--authenticationDatabase", "admin"], code);
+
+    const setPassword = async (password: string) => {
+      const file = path.join(root, ".pw-feed");
+      await writeFile(file, password, "utf8");
+      const { stdout, stderr } = await asRoot(
+        buildEc2DbPasswordScript({
+          region: "us-east-1",
+          paramName: "/opscrew-db/test/prod/password",
+          user: "opscrew",
+          isPostgres: false,
+          isMariaDb: false,
+          isMongoDb: true,
+          mountPath: root,
+          containerName: live,
+          passwordFetchCmd: `cat '${file}'`,
+        }),
+      );
+      await rm(file, { force: true });
+      expect(`${stdout}${stderr}`).not.toContain(password);
+    };
+    const data = (
+      job: string,
+      run: string,
+      more: { copyId?: string; targetIsCopy?: boolean; before?: string } = {},
+    ) =>
+      asRoot(
+        [
+          `export EC2_DB_LOCK_FILE='${root}/task.lock'`,
+          more.before ?? "",
+          buildEc2DbDataTaskScript({
+            engine: "mongodb",
+            isMariaDb: false,
+            job,
+            dbName: "app",
+            run,
+            liveContainer: live,
+            ...(more.copyId === undefined ? {} : { copyId: more.copyId }),
+            ...(more.targetIsCopy === undefined ? {} : { targetIsCopy: more.targetIsCopy }),
+          }),
+        ].join("\n"),
+      );
+    /** Makes `docker` fail for the commands with `part` in them. */
+    const breaking = (part: string) =>
+      `docker() { case "$*" in *${part}*) cat >/dev/null 2>&1 </dev/null; echo broken >&2; return 1 ;; esac; command docker "$@"; }`;
+
+    it("makes one administrator with a certificate and asks everyone to sign in", async () => {
+      const users = JSON.parse(
+        await admin(
+          'print(JSON.stringify(["$external", "admin", "app"].map((name) => db.getSiblingDB(name).getUsers().users.map((one) => [one.user, one.roles]))));',
+        ),
+      );
+      expect(users).toEqual([
+        [["CN=opscrew-local-admin", [{ role: "root", db: "admin" }]]],
+        [],
+        [],
+      ]);
+
+      // Nobody else: not a reader, and not a first user through MongoDB's localhost exception.
+      for (const code of [
+        "db.adminCommand({ listDatabases: 1 });",
+        "db.items.findOne();",
+        'db.getSiblingDB("admin").createUser({ user: "extra", pwd: "extra", roles: ["root"] });',
+        'db.getSiblingDB("$external").runCommand({ createUser: "CN=extra", roles: [{ role: "root", db: "admin" }] });',
+      ]) {
+        const { stdout, stderr } = await failed(
+          nobody(`const said = ${code} if (said?.ok === 0) throw new Error(said.errmsg);`),
+        );
+        expect(`${stdout}${stderr}`).toMatch(/requires authentication|not authorized/i);
+      }
+      // Without TLS there is no answer at all.
+      const plain = await failed(
+        dockerCmd([
+          "exec",
+          live,
+          "mongosh",
+          "mongodb://127.0.0.1:27017/app?serverSelectionTimeoutMS=4000",
+          "--quiet",
+          "--eval",
+          "db.runCommand({ ping: 1 });",
+        ]),
+      );
+      expect(`${plain.stdout}${plain.stderr}`).toMatch(/MongoServerSelectionError|closed|reset/i);
+      // No password is in the container's settings, where `docker inspect` would show it.
+      expect((await dockerCmd(["inspect", "-f", "{{.Config.Env}}", live])).stdout).not.toMatch(
+        /PASSWORD|ROOT_/,
+      );
+    }, 120_000);
+
+    it("gives the app readWrite and dbAdmin on its own database, and no more", async () => {
+      await setPassword(passwords[0] ?? "");
+      const roles = JSON.parse(
+        await admin(
+          'print(JSON.stringify(db.getSiblingDB("admin").getUsers().users.map((one) => [one.user, one.roles.map(({ role, db }) => `${role}@${db}`).sort()])));',
+        ),
+      );
+      expect(roles).toEqual([["opscrew", ["dbAdmin@app", "readWrite@app"]]]);
+
+      const pw = passwords[0] ?? "";
+      await app(pw, 'db.items.insertMany([{ name: "a" }, { name: "b" }, { name: "c" }]);');
+      expect(await app(pw, "print(db.items.countDocuments({}));")).toBe("3");
+      for (const code of [
+        'db.getSiblingDB("admin").getUsers();',
+        'db.getSiblingDB("other").items.insertOne({});',
+        "db.adminCommand({ getCmdLineOpts: 1 });",
+      ]) {
+        const { stdout, stderr } = await failed(app(pw, code));
+        expect(`${stdout}${stderr}`).toMatch(/not authorized/i);
+      }
+    }, 120_000);
+
+    it("changes the password without a restart and keeps it over one", async () => {
+      const started = () => dockerCmd(["inspect", "-f", "{{.State.StartedAt}}", live]);
+      const before = (await started()).stdout;
+      await setPassword(passwords[1] ?? "");
+      expect((await started()).stdout).toBe(before);
+      const { stdout, stderr } = await failed(app(passwords[0] ?? "", "db.items.findOne();"));
+      expect(`${stdout}${stderr}`).toMatch(/Authentication failed/i);
+      expect(await app(passwords[1] ?? "", "print(db.items.countDocuments({}));")).toBe("3");
+
+      await dockerCmd(["restart", live]);
+      // The first program after a restart waits for the database by itself.
+      await setPassword(passwords[1] ?? "");
+      expect(await app(passwords[1] ?? "", "print(db.items.countDocuments({}));")).toBe("3");
+    }, 180_000);
+
+    it("restores a snapshot whole, and keeps the app out until all of it is back", async () => {
+      const pw = passwords[1] ?? "";
+      // A session that has expired, a time series and a view are in the snapshot too.
+      await app(
+        pw,
+        `db.sessions.insertMany([{ at: new Date(0) }, { at: new Date(0) }]);
+         db.sessions.createIndex({ at: 1 }, { expireAfterSeconds: 60 });
+         db.createCollection("figures", { timeseries: { timeField: "at" } });
+         db.figures.insertMany([{ at: new Date(), v: 1 }, { at: new Date(), v: 2 }]);
+         db.createView("names", "items", [{ $project: { name: 1 } }]);`,
+      );
+      await dockerCmd(["stop", live]);
+      await asRoot(`cp -a '${root}/data' '${copyRoot}/data'`);
+      await dockerCmd(["start", live]);
+      await setPassword(pw);
+      await asRoot(
+        `set -euo pipefail\n${buildEc2DbCopyStartScript({
+          service: "ec2-ebs-mongodb",
+          containerName: copy,
+          mountDir: copyRoot,
+          marks: { "opscrew-copy": copyId, "opscrew-copy-for": "restore" },
+        })}`,
+      );
+
+      const checked = await data("check", "drill-1", { copyId, targetIsCopy: true });
+      expect(checked.stdout).toContain("opscrew-data count of=live database=app tables=3 rows=");
+      expect(checked.stdout).toContain("opscrew-data done job=check databases=1 tables=3 rows=");
+      // Never the live database instead of a copy that isn't there.
+      const missing = await failed(
+        data("check", "drill-1", { copyId: "no-copy", targetIsCopy: true }),
+      );
+      expect(missing.stdout).toContain("reason=unreachable");
+
+      await app(pw, 'db.items.drop(); db.later.insertOne({ name: "after the snapshot" });');
+      const now = async () => (await data("look", "restore-1")).stdout;
+      expect(await now()).toContain("run=- at=- app=in back=yes free=yes");
+
+      // The app's rights can't be taken: nothing is changed.
+      const locked = await failed(
+        data("copy", "restore-1", { copyId, before: breaking("open\\(\\[\\]") }),
+      );
+      expect(locked.stdout).toContain("step=lock reason=permission app=in");
+      expect(await app(pw, "print(db.later.countDocuments({}));")).toBe("1");
+      expect(await now()).toContain("at=- app=in");
+
+      // Another job is still at it.
+      const busy = await failed(
+        data("copy", "restore-1", {
+          copyId,
+          before: `exec 8>"$EC2_DB_LOCK_FILE"; flock 8`,
+        }),
+      );
+      expect(busy.stdout).toContain("reason=other-job app=in");
+
+      // A load that fails: the app stays out of what is only half there.
+      const cut = await failed(
+        data("copy", "restore-1", { copyId, before: breaking("mongorestore") }),
+      );
+      expect(cut.stdout).toContain("step=load reason=error app=out");
+      expect(await now()).toContain("run=restore-1 at=part app=out back=no free=yes");
+      const refused = await failed(app(pw, "db.later.findOne();"));
+      expect(`${refused.stdout}${refused.stderr}`).toMatch(/not authorized/i);
+      expect((await failed(data("undo", "restore-1"))).stdout).toContain("reason=no-way-back");
+      expect((await failed(data("check", "backup-1"))).stdout).toContain("reason=unfinished");
+      // A new password doesn't let it in either.
+      await setPassword(passwords[2] ?? "");
+      await failed(app(passwords[2] ?? "", "db.later.findOne();"));
+
+      const done = await data("copy", "restore-1", { copyId });
+      expect(done.stdout).toMatch(/count of=source tables=3 rows=\d+ bytes=\d+/);
+      expect(done.stdout).toMatch(/done job=copy tables=3 rows=\d+/);
+      expect(await now()).toContain("run=restore-1 at=loaded app=in back=no free=no");
+      const has = JSON.parse(
+        await app(
+          passwords[2] ?? "",
+          'print(JSON.stringify([db.items.countDocuments({}), db.figures.countDocuments({}), db.names.countDocuments({}), db.getCollectionNames().includes("later")]));',
+        ),
+      );
+      expect(has).toEqual([3, 2, 3, false]);
+
+      // The same run again only ends itself, also when the copy is gone; another one waits for it.
+      await dockerCmd(["rm", "-f", "-v", copy]);
+      await app(passwords[2] ?? "", 'db.items.insertOne({ name: "after the restore" });');
+      expect((await data("copy", "restore-1")).stdout).toContain("done job=copy");
+      expect((await failed(data("copy", "restore-2", { copyId }))).stdout).toContain(
+        "reason=other-run",
+      );
+      expect(await app(passwords[2] ?? "", "print(db.items.countDocuments({}));")).toBe("4");
+      await data("finish", "restore-1");
+      expect(await now()).toContain("run=- at=- app=in back=yes free=yes");
+      expect(
+        await app(
+          passwords[2] ?? "",
+          'print(db.getCollectionNames().includes("_opscrew_restore_state"));',
+        ),
+      ).toBe("false");
+    }, 420_000);
+
+    it("runs in the shell that Systems Manager is told to use, not in Ubuntu's sh", async () => {
+      const { stderr } = await failed(execFileAsync("dash", ["-c", "set -euo pipefail"]));
+      expect(stderr).toContain("pipefail");
+    });
   },
 );

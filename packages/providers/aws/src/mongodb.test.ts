@@ -51,9 +51,10 @@ import {
 } from "./atlas";
 import { createAwsConnector } from "./connector";
 import { designAwsTarget } from "./design";
-import { MONGO_KERNEL_CHECK_SH } from "./ec2-db";
 import { buildEc2DbDataTaskScript, buildEc2DbPasswordScript } from "./ec2-db-copy";
+import { MONGO_KERNEL_CHECK_SH } from "./ec2-mongo";
 import { renderAwsHcl } from "./hcl";
+import { renderEc2DbUserData } from "./hcl/ec2-db";
 import { applyAwsOverrides } from "./overrides";
 import { estimateAwsMonthlyCost } from "./pricing";
 
@@ -642,13 +643,21 @@ describe("114 Wave 4 — MongoDB HCL rendering, byte-identity & zero secrets (T1
     expect(dbTf).not.toContain("MONGO_INITDB_ROOT_USERNAME");
     expect(dbTf).not.toContain("MONGO_INITDB_ROOT_PASSWORD");
     expect(dbTf).not.toContain("/run/opscrew-bootstrap");
-    // B3: MongoDB 8 Linux kernel check (6.19.0–7.0.13, SERVER-121912) embedded in user_data
-    expect(dbTf).toContain("SERVER-121912");
+    // B3: the kernel is looked at before anything of the database is set up.
     expect(dbTf).toContain("/proc/version_signature");
+    expect(dbTf.indexOf("/proc/version_signature")).toBeLessThan(dbTf.indexOf("openssl req"));
     expect(dbTf).not.toContain("mongodbatlas");
+    // MongoDB's own user has to read its certificates, so this may not fail unseen.
+    expect(dbTf).toMatch(/chown -R 999:999 "[^"]+" "[^"]+"\n/);
+    // EC2 takes 16 KiB of user data, before base64.
+    const userData = renderEc2DbUserData({
+      service: "ec2-ebs-mongodb",
+      volumeIdExpr: '"vol-0123456789abcdef0"',
+      requireTls: true,
+    });
+    expect(Buffer.byteLength(userData)).toBeLessThan(15_000);
 
-    // B2: buildEc2DbPasswordScript enforces least-privilege readWrite + dbAdmin on app (never root)
-    const pwScript = buildEc2DbPasswordScript({
+    const password = buildEc2DbPasswordScript({
       region: "us-east-1",
       paramName: "/opscrew/shop/prod/database-password",
       user: "opscrew",
@@ -656,34 +665,146 @@ describe("114 Wave 4 — MongoDB HCL rendering, byte-identity & zero secrets (T1
       isMariaDb: false,
       isMongoDb: true,
     });
-    expect(pwScript).toContain(
-      'const roles = [{ role: "readWrite", db: "app" }, { role: "dbAdmin", db: "app" }];',
+    // B2: made with exactly these rights; a new password leaves what a restore took away.
+    expect(password).toContain(
+      'admin.createUser({ user, pwd, roles: [{ role: "readWrite", db: "app" }, { role: "dbAdmin", db: "app" }] })',
     );
-    expect(pwScript).toContain("admin.updateUser(u, { pwd: p, roles })");
-    expect(pwScript).toContain("admin.createUser({ user: u, pwd: p, roles })");
-    expect(pwScript).not.toContain('"root"');
-    expect(pwScript).toContain("SERVER-121912");
+    expect(password).toContain("else admin.updateUser(user, { pwd });");
+    // The user hears of the kernel here: nobody reads a machine's first-boot log.
+    expect(password.startsWith(MONGO_KERNEL_CHECK_SH)).toBe(true);
+  });
 
-    // L1: ec2-ebs-mongodb look reports back=no + live app lockout state, copy locks out app user with restore trap
-    const lookScript = buildEc2DbDataTaskScript({
-      engine: "mongodb",
-      isMariaDb: false,
-      job: "look",
-      dbName: "app",
+  /**
+   * Runs a data job with a `docker` that answers each command with the first of `answers` whose text
+   * is in it, and says in which order it was asked. The real one is in `ec2-db.docker.test.ts`.
+   */
+  const mongoJob = (
+    job: string,
+    answers: Readonly<Record<string, string>>,
+    copyId?: string,
+  ): { status: number | null; said: string; asked: string[] } => {
+    const usual: Readonly<Record<string, string>> = {
+      "docker ps": "echo copy-1",
+      "print(state())": 'echo "- -"',
+      "print(reaches())": "echo in",
+      "app.stats(1)": "echo 4096",
+      countDocuments: 'echo "aaaa 3"; echo "bbbb 9 expiring"',
+    };
+    const said = (text: string) => `'${text.replaceAll("'", "'\\''")}'`;
+    const script = [
+      "flock() { :; }",
+      "docker() {",
+      '  case "docker $*" in',
+      ...Object.entries({ ...answers, ...usual, ...answers }).map(
+        ([text, does]) => `    *${said(text)}*) echo ${said(`ASKED ${text}`)} >&2; ${does} ;;`,
+      ),
+      '    *) echo "ASKED ?" >&2 ;;',
+      "  esac",
+      "}",
+      "EC2_DB_LOCK_FILE=/dev/null",
+      buildEc2DbDataTaskScript({
+        engine: "mongodb",
+        isMariaDb: false,
+        job,
+        dbName: "app",
+        run: "restore-1",
+        ...(copyId === undefined ? {} : { copyId }),
+      }),
+    ].join("\n");
+    const { status, stdout, stderr } = spawnSync("bash", ["-s"], {
+      input: script,
+      encoding: "utf8",
     });
-    expect(lookScript).toContain("back=no");
-    expect(lookScript).toContain('APP_STATE="$(');
-    const copyScript = buildEc2DbDataTaskScript({
-      engine: "mongodb",
-      isMariaDb: false,
-      job: "copy",
-      dbName: "app",
-      copyId: "copy-1",
+    return {
+      status,
+      said: stdout,
+      asked: stderr
+        .split("\n")
+        .flatMap((line) => (line.startsWith("ASKED ") ? [line.slice(6)] : [])),
+    };
+  };
+  const LOCK = 'open([], "out")';
+  const OPEN = 'open([{ role: "readWrite", db: "app" }, { role: "dbAdmin", db: "app" }], "in")';
+  const EMPTY = "for (const { name } of app.getCollectionInfos()) if";
+  /** Names of what a copy does, for the order it does it in. */
+  const STEPS = {
+    [LOCK]: ":",
+    [OPEN]: ":",
+    "kept.replaceOne": ":",
+    "kept.updateOne": ":",
+    [EMPTY]: ":",
+    mongorestore: ":",
+    mongodump: ":",
+  };
+
+  it("L1: closes the database, empties it, loads, compares and only then opens it again", () => {
+    const { status, said, asked } = mongoJob("copy", STEPS, "copy-1");
+    expect(status).toBe(0);
+    expect(said).toContain("opscrew-data count of=source tables=2 rows=12 bytes=4096");
+    expect(said).toContain("opscrew-data done job=copy tables=2 rows=12");
+    const order = asked.filter((one) => one in STEPS && one !== "mongodump");
+    expect(order).toEqual([LOCK, "kept.replaceOne", EMPTY, "mongorestore", "kept.updateOne", OPEN]);
+  });
+
+  it("L1: changes nothing when the app can't be kept out", () => {
+    const { status, said, asked } = mongoJob("copy", { ...STEPS, [LOCK]: "return 1" }, "copy-1");
+    expect(status).toBe(1);
+    expect(said).toContain("failed job=copy step=lock reason=permission app=in");
+    for (const change of ["kept.replaceOne", EMPTY, "mongorestore"]) {
+      expect(asked).not.toContain(change);
+    }
+  });
+
+  it("L1: keeps the app out of what is half loaded, and says so", () => {
+    for (const [broken, reason] of [
+      [{ mongorestore: "return 1" }, "step=load reason=error"],
+      [
+        { "print(reaches())": "echo out", mongorestore: "return 1" },
+        "step=load reason=error app=out",
+      ],
+      [{ "print(reaches())": "return 1", mongorestore: "return 1" }, "reason=error app=unknown"],
+      [
+        {
+          "docker exec copy-1 mongosh":
+            'case "$*" in *countDocuments*) echo "aaaa 4" ;; *state*) echo "- -" ;; *) echo 1 ;; esac',
+        },
+        "step=compare reason=other-counts",
+      ],
+    ] as const) {
+      const { status, said, asked } = mongoJob("copy", { ...STEPS, ...broken }, "copy-1");
+      expect(status).toBe(1);
+      expect(said).toContain(reason);
+      expect(asked).not.toContain(OPEN);
+    }
+  });
+
+  it("L1: a run that has loaded all of it only opens the database, even without its copy", () => {
+    const { status, said, asked } = mongoJob("copy", {
+      ...STEPS,
+      "print(state())": 'echo "restore-1 ready"',
     });
-    expect(copyScript).toContain("roles: []");
-    expect(copyScript).toContain("trap 'docker exec");
-    expect(copyScript).toContain("EXIT");
-    expect(copyScript).toContain("trap - EXIT");
+    expect(status).toBe(0);
+    expect(said).toContain("done job=copy tables=2 rows=12");
+    expect(asked).toContain(OPEN);
+    for (const change of [LOCK, EMPTY, "mongorestore"]) expect(asked).not.toContain(change);
+  });
+
+  it("L1: look and undo say how far a run came, from the database itself", () => {
+    const look = (state: string, app: string) =>
+      mongoJob("look", { "print(state())": `echo "${state}"`, "print(reaches())": `echo ${app}` })
+        .said;
+    expect(look("- -", "in")).toContain("run=- at=- app=in back=yes free=yes bytes=4096");
+    expect(look("- -", "out")).toContain("run=- at=- app=out back=yes free=yes");
+    expect(look("restore-1 emptied", "out")).toContain(
+      "run=restore-1 at=part app=out back=no free=yes",
+    );
+    expect(look("restore-1 ready", "in")).toContain(
+      "run=restore-1 at=loaded app=in back=no free=no",
+    );
+    expect(mongoJob("undo", { "print(state())": 'echo "restore-1 emptied"' }).said).toContain(
+      "reason=no-way-back",
+    );
+    expect(mongoJob("look", { "print(state())": "return 1" }).said).toContain("failed job=look");
   });
 
   it("B3: refuses Linux kernels 6.19.0–7.0.13 (SERVER-121912) and allows safe kernels", () => {
@@ -705,7 +826,7 @@ describe("114 Wave 4 — MongoDB HCL rendering, byte-identity & zero secrets (T1
     expect(runCheck("7.0.0-14-generic", "Ubuntu 7.0.0-14.15-generic 7.0.14").status).toBe(0);
     expect(runCheck("7.1.0-generic").status).toBe(0);
 
-    // Broken 6.19.0–7.0.13 kernels fail closed with SERVER-121912 plain-English message
+    // Broken 6.19.0–7.0.13 kernels fail closed with SERVER-121912 the way out
     for (const [rel, sig] of [
       ["6.19.0-generic", ""],
       ["6.19.8-generic", ""],
@@ -715,9 +836,11 @@ describe("114 Wave 4 — MongoDB HCL rendering, byte-identity & zero secrets (T1
     ] as const) {
       const res = runCheck(rel, sig);
       expect(res.status, `Expected refusal for kernel ${rel} (${sig})`).not.toBe(0);
-      expect(res.stderr).toContain("SERVER-121912");
+      expect(res.stderr).toContain(rel);
       expect(res.stderr).toContain("6.19.0");
       expect(res.stderr).toContain("7.0.13");
+      // Restarting alone wouldn't run the first-boot program again.
+      expect(res.stderr).toContain("cloud-init clean --reboot");
     }
   });
 });

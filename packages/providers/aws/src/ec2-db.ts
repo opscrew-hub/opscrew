@@ -18,6 +18,7 @@ import {
   type AwsTarget,
   isAwsEc2EbsDatabaseService,
 } from "@opscrew/plan-schema";
+import { ATLAS_TIER_RATES_USD } from "./atlas";
 import { awsBehindNat } from "./ecs-task";
 import { AWS_UNIT_RATES_USD, ec2InstanceMonthlyUsd, regionalUsd, roundUsd } from "./pricing";
 
@@ -59,28 +60,6 @@ export const EC2_DB_POSTGRES_ADMIN = "opscrew" as const;
 /** Instance identifier prefix for EC2+EBS databases in `database_instance` output. */
 export const EC2_DB_INSTANCE_PREFIX = "ec2-ebs:" as const;
 
-/**
- * POSIX shell check matching `requireMongoKernel` (SERVER-121912, #546/#548):
- * MongoDB 8.0.37+ refuses to start on Linux 6.19.0 to 7.0.13. On Ubuntu 7.0 kernels, reads the
- * upstream version from `/proc/version_signature` (`Ubuntu <pkg> <upstream>`), identical to
- * MongoDB's own `startup_check_rseq.cpp`. Supports `OPSCREW_KERNEL_RELEASE` /
- * `OPSCREW_VERSION_SIGNATURE` env overrides for offline unit tests.
- */
-export const MONGO_KERNEL_CHECK_SH = [
-  'KREL="${OPSCREW_KERNEL_RELEASE:-$(uname -r 2>/dev/null || true)}"',
-  'KSIG="${OPSCREW_VERSION_SIGNATURE:-$(cat /proc/version_signature 2>/dev/null || true)}"',
-  'KVER="$KREL"',
-  'case "$KREL" in 7.0.*) case "$KSIG" in Ubuntu\\ *) KUP="$(printf "%s" "$KSIG" | awk \'{print $3}\')"; [ -n "$KUP" ] && KVER="$KUP" ;; esac ;; esac',
-  'KMAJ="$(printf "%s" "$KVER" | sed -n "s/^[[:space:]]*\\([0-9][0-9]*\\)\\.\\([0-9][0-9]*\\)\\.\\([0-9][0-9]*\\).*/\\1/p")"',
-  'KMIN="$(printf "%s" "$KVER" | sed -n "s/^[[:space:]]*\\([0-9][0-9]*\\)\\.\\([0-9][0-9]*\\)\\.\\([0-9][0-9]*\\).*/\\2/p")"',
-  'KPAT="$(printf "%s" "$KVER" | sed -n "s/^[[:space:]]*\\([0-9][0-9]*\\)\\.\\([0-9][0-9]*\\)\\.\\([0-9][0-9]*\\).*/\\3/p")"',
-  'if [ -n "$KMAJ" ] && [ -n "$KMIN" ] && [ -n "$KPAT" ]; then',
-  '  if { [ "$KMAJ" -eq 6 ] && [ "$KMIN" -ge 19 ]; } || { [ "$KMAJ" -eq 7 ] && [ "$KMIN" -eq 0 ] && [ "$KPAT" -le 13 ]; }; then',
-  '    echo "This EC2 database machine runs Linux kernel ${KREL}${KVER:+ (Linux ${KVER})}. MongoDB 8.0 does not start on Linux 6.19.0 to 7.0.13 (SERVER-121912). Update the kernel to Linux 7.0.14 or newer and reboot, or use an unaffected Amazon Linux 2023 AMI." >&2',
-  "    exit 1",
-  "  fi",
-  "fi",
-].join("\n");
 /** Instance identifier prefix for an on-machine EC2+EBS copy container. */
 export const EC2_DB_COPY_INSTANCE_PREFIX = "ec2-ebs-copy:" as const;
 
@@ -88,6 +67,21 @@ export const EC2_DB_COPY_INSTANCE_PREFIX = "ec2-ebs-copy:" as const;
 export const EC2_DB_COPY_MIN_FREE_MEMORY_MB = 384 as const;
 /** Hard memory limit (MiB) assigned to the throwaway copy container on the DB host. */
 export const EC2_DB_COPY_CONTAINER_MEMORY_MB = 256 as const;
+/**
+ * The same for MongoDB, whose cache is 256 MiB at the least: with that and what the server, its shell
+ * and its tools take besides, a container of 256 MiB would be ended in the middle of a restore.
+ */
+export const EC2_DB_MONGODB_COPY_MIN_FREE_MEMORY_MB = 896 as const;
+export const EC2_DB_MONGODB_COPY_CONTAINER_MEMORY_MB = 768 as const;
+
+/** What a restore/drill copy container of `engine` needs free on the DB host, and may take (MiB). */
+export const ec2DbCopyMemoryMb = (engine: "postgres" | "mysql" | "mongodb" | undefined) =>
+  engine === "mongodb"
+    ? {
+        free: EC2_DB_MONGODB_COPY_MIN_FREE_MEMORY_MB,
+        limit: EC2_DB_MONGODB_COPY_CONTAINER_MEMORY_MB,
+      }
+    : { free: EC2_DB_COPY_MIN_FREE_MEMORY_MB, limit: EC2_DB_COPY_CONTAINER_MEMORY_MB };
 
 /** EBS snapshot storage rate ($0.05/GB-month incremental, `us-east-1`, read 2026-12-27). */
 export const AWS_EBS_SNAPSHOT_GB_MONTHLY_USD = 0.05 as const;
@@ -478,7 +472,7 @@ export function buildEc2DbDecision(input: {
       Math.max(0, storageGb - 20) * AWS_UNIT_RATES_USD.rdsGp3GbMonthly,
     input.region,
   );
-  const atlasM10Usd = regionalUsd(56.94, input.region);
+  const atlasM10Usd = regionalUsd(ATLAS_TIER_RATES_USD.M10.monthlyUsd, input.region);
   const alternatives: AwsComponentAlternative[] = isMongo
     ? [
         {

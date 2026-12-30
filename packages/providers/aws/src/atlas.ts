@@ -81,7 +81,7 @@ export const ATLAS_DRILL_M10_HOURLY_USD = 0.08 as const;
 
 /**
  * MongoDB Atlas dedicated tier rates on AWS `us-east-1` (`730 h/mo`, verified `2026-12-27`,
- * `specs/114-aws-services/research.md` R4.1).
+ * `specs/114-aws-services/research.md` R4.1). Atlas publishes both figures and rounds the hourly one.
  */
 export const ATLAS_TIER_RATES_USD: Readonly<
   Record<
