@@ -27,6 +27,7 @@ import {
   MONITORING_GRAFANA_PORT,
 } from "@opscrew/plan-schema";
 import { stringify } from "yaml";
+import { addonImage } from "../addons/compose";
 import {
   allowedPathPattern,
   PROXY_SOCKET,
@@ -42,6 +43,10 @@ import { BESZEL_PORT, PORTAINER_PORT } from "../tunnel";
 import { planFilePath } from "../workflow/shared";
 import type { SwarmRefusal } from "./ignored";
 import { swarmStackEnvKeys } from "./stack";
+
+/** The image of the add-on version the plan recorded, as on a server ({@link addonImage}). */
+const recordedImage = (ref: string, tag: string | undefined): string =>
+  tag === undefined ? ref : addonImage(ref, tag).image;
 
 /** Loopback HTTP port for Gitea on Docker Swarm (distinct from Grafana's 3000; L1, B2). */
 export const SWARM_GITEA_HTTP_PORT = 3001;
@@ -430,6 +435,7 @@ function swarmAlloyConfig(kind: "monitoring" | "grafana-cloud"): string {
 }
 
 function swarmAlloyAgentService(
+  image: string,
   memoryMb: number,
   configsMode: "file" | "inline",
   alloyConfig: string,
@@ -447,7 +453,7 @@ function swarmAlloyAgentService(
   };
   if (configsMode === "file") {
     return {
-      image: IMAGES.alloy.ref,
+      image,
       command: ["run", "/etc/alloy/config.alloy", "--disable-reporting"],
       environment: env,
       configs: [{ source: "alloy_config", target: "/etc/alloy/config.alloy" }],
@@ -460,7 +466,7 @@ function swarmAlloyAgentService(
   }
   const b64 = Buffer.from(alloyConfig, "utf8").toString("base64");
   return {
-    image: IMAGES.alloy.ref,
+    image,
     entrypoint: [
       "/bin/sh",
       "-c",
@@ -551,6 +557,7 @@ export function renderSwarmAddonStack(
   if (kind === "monitoring") {
     usesHostBindMounts = true;
     networks.internal = { driver: "overlay", internal: true };
+    const versions = plan.observability?.monitoring?.versions;
     const mem = plan.observability?.monitoring?.memoryMb ?? ADDON_MEMORY_DEFAULTS.monitoring;
     const proxyCaddy = renderProxyCaddyfile("grafana-cloud");
     const alloyCfg = swarmAlloyConfig("monitoring");
@@ -558,7 +565,7 @@ export function renderSwarmAddonStack(
     addConfig("alloy_config", "config.alloy", alloyCfg);
 
     services.prometheus = {
-      image: IMAGES.prometheus.ref,
+      image: recordedImage(IMAGES.prometheus.ref, versions && `v${versions.prometheus}`),
       command: [
         "--config.file=/etc/prometheus/prometheus.yml",
         "--storage.tsdb.path=/prometheus",
@@ -571,7 +578,7 @@ export function renderSwarmAddonStack(
       deploy: pinnedStatefulDeploy(mem.prometheus, options.dataNodeId),
     };
     services.loki = {
-      image: IMAGES.loki.ref,
+      image: recordedImage(IMAGES.loki.ref, versions?.loki),
       command: ["-config.file=/etc/loki/local-config.yaml"],
       volumes: ["loki_data:/loki"],
       cap_drop: ["ALL"],
@@ -580,7 +587,7 @@ export function renderSwarmAddonStack(
       deploy: pinnedStatefulDeploy(mem.loki, options.dataNodeId),
     };
     services.grafana = {
-      image: IMAGES.grafana.ref,
+      image: recordedImage(IMAGES.grafana.ref, versions?.grafana),
       environment: {
         GF_SERVER_HTTP_ADDR: "0.0.0.0",
         GF_SERVER_HTTP_PORT: String(MONITORING_GRAFANA_PORT),
@@ -601,6 +608,7 @@ export function renderSwarmAddonStack(
       proxyCaddy,
     );
     services.alloy = swarmAlloyAgentService(
+      recordedImage(IMAGES.alloy.ref, versions && `v${versions.alloy}`),
       ADDON_MEMORY_DEFAULTS.grafanaCloud.alloy,
       options.configs,
       alloyCfg,
@@ -622,7 +630,7 @@ export function renderSwarmAddonStack(
     const hubMode = beszel?.mode !== "agent";
     if (hubMode) {
       services.beszel = {
-        image: IMAGES.beszel.ref,
+        image: recordedImage(IMAGES.beszel.ref, beszel?.version),
         environment: {
           LISTEN: `0.0.0.0:${BESZEL_PORT}`,
           USER_EMAIL: "${BESZEL_USER_EMAIL}",
@@ -644,7 +652,7 @@ export function renderSwarmAddonStack(
     }
     services["docker-proxy"] = swarmDockerProxyService(mem.proxy, options.configs, proxyCaddy);
     services["beszel-agent"] = {
-      image: IMAGES.beszelAgent.ref,
+      image: recordedImage(IMAGES.beszelAgent.ref, beszel?.version),
       environment: {
         DOCKER_HOST: PROXY_SOCKET,
         HUB_URL: hubMode ? `http://beszel:${BESZEL_PORT}` : (beszel?.hubUrl ?? "${BESZEL_HUB_URL}"),
@@ -674,6 +682,7 @@ export function renderSwarmAddonStack(
     networks.egress = { driver: "overlay" };
     services["docker-proxy"] = swarmDockerProxyService(mem.proxy, options.configs, proxyCaddy);
     services.alloy = swarmAlloyAgentService(
+      recordedImage(IMAGES.alloy.ref, gc && `v${gc.version}`),
       mem.alloy,
       options.configs,
       alloyCfg,
@@ -695,7 +704,7 @@ export function renderSwarmAddonStack(
     // (distinct from Grafana's 3000; never publishes on 0.0.0.0).
     networks.host = { external: true, name: "host" };
     services.gitea = {
-      image: IMAGES.gitea.ref,
+      image: recordedImage(IMAGES.gitea.ref, gitea && `${gitea.version}-rootless`),
       environment: {
         GITEA__security__INSTALL_LOCK: "true",
         GITEA__service__DISABLE_REGISTRATION: disableRegistration ? "true" : "false",
@@ -740,7 +749,7 @@ export function renderSwarmAddonStack(
     addConfig("headscale_config", "headscale-config.yaml", headscaleConfig);
     networks.host = { external: true, name: "host" };
     const baseHeadscale: Record<string, unknown> = {
-      image: IMAGES.headscale.ref,
+      image: recordedImage(IMAGES.headscale.ref, `v${hs.version.replace(/^v/, "")}`),
       volumes: [
         "headscale_data:/var/lib/headscale",
         { type: "tmpfs", target: "/var/run/headscale" },
@@ -790,7 +799,7 @@ export function renderSwarmAddonStack(
       pinnedStatefulDeploy(ADDON_MEMORY_DEFAULTS.grafanaCloud.proxy, options.dataNodeId),
     );
     services.portainer = {
-      image: IMAGES.portainer.ref,
+      image: recordedImage(IMAGES.portainer.ref, plan.portainer?.version),
       command: [
         "--http-disabled",
         `--bind-https=127.0.0.1:${PORTAINER_PORT}`,

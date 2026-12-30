@@ -3,6 +3,8 @@ import { type DeployPlan, DeployPlanSchema } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
 import { parse } from "yaml";
 import { testContext } from "../__fixtures__/plans";
+import { addonImage } from "../addons/compose";
+import { IMAGES } from "../pins";
 import { portainerTestPlan } from "../portainer-target/__fixtures__/plans";
 import {
   enabledSwarmAddons,
@@ -84,6 +86,39 @@ const MONITORING_ON = {
 };
 
 describe("Swarm add-on dedicated stacks (Feature 113, T11313, FR-11318)", () => {
+  it("runs each add-on at the version the plan recorded, as on a server", () => {
+    const recorded = ownSwarmPlan({
+      portainer: { enabled: true, version: "2.45.2", access: "local" },
+      gitea: { ...GITEA_ON, version: "28.3.0" },
+      headscale: HEADSCALE_ON,
+      observability: {
+        beszel: { enabled: true, version: "0.21.1", mode: "hub", access: "local" },
+        monitoring: {
+          ...MONITORING_ON,
+          versions: { prometheus: "3.15.0", loki: "3.7.9", grafana: "13.3.0", alloy: "1.21.2" },
+        },
+      },
+    });
+    const images = (kind: SwarmAddonKind) => {
+      const { services } = parseAddon(recorded, kind).doc;
+      return Object.fromEntries(Object.entries(services).map(([name, { image }]) => [name, image]));
+    };
+    const at = (ref: string, tag: string) => addonImage(ref, tag).image;
+    expect(images("portainer").portainer).toBe(at(IMAGES.portainer.ref, "2.45.2"));
+    expect(images("gitea").gitea).toBe("gitea/gitea:28.3.0-rootless");
+    expect(images("headscale").headscale).toBe(at(IMAGES.headscale.ref, "v0.29.8"));
+    expect(images("beszel")).toMatchObject({
+      beszel: at(IMAGES.beszel.ref, "0.21.1"),
+      "beszel-agent": at(IMAGES.beszelAgent.ref, "0.21.1"),
+    });
+    expect(images("monitoring")).toMatchObject({
+      prometheus: "prom/prometheus:v3.15.0",
+      loki: at(IMAGES.loki.ref, "3.7.9"),
+      grafana: at(IMAGES.grafana.ref, "13.3.0"),
+      alloy: at(IMAGES.alloy.ref, "v1.21.2"),
+    });
+  });
+
   it("renders every add-on as a dedicated stack opscrew-<addon> with zero raw Docker socket mounts on add-on services", () => {
     const plan = ownSwarmPlan({
       portainer: { enabled: true, version: "2.45.6", access: "local" },

@@ -1,5 +1,6 @@
 import type { DeployPlan } from "@opscrew/plan-schema";
 import { stringify } from "yaml";
+import { addonImage } from "../addons/compose";
 import { IMAGES } from "../pins";
 import { dashboardAddress } from "../runtime/network";
 import { hardened } from "../runtime/services";
@@ -31,8 +32,8 @@ export interface PortainerComposeOptions extends Pick<RenderContext, "dashboards
 
 /**
  * `<runtimeDir>/portainer/compose.yaml`: Portainer CE as its own Compose project
- * (`opscrew-portainer`), pinned to `plan.portainer.version` (by digest when it is the version
- * in `pins.ts`, else by tag), listening only on `127.0.0.1:9443` (no Edge port 8000, HTTP port
+ * (`opscrew-portainer`), pinned to `plan.portainer.version` (by digest when OpsCrew pins or
+ * pinned that version, else by tag), listening only on `127.0.0.1:9443` (no Edge port 8000, HTTP port
  * 9000 disabled), and with `options.dashboardsOnNetwork` also on the app's server's private
  * address ({@link dashboardAddress}), with the Docker socket and the `portainer_data` volume.
  * Throws when the plan has no Portainer settings.
@@ -45,11 +46,11 @@ export function renderPortainerCompose(
   if (portainer === undefined) {
     throw new Error("The plan has no Portainer settings (plan.portainer) to render.");
   }
-  // OpsCrew's pinned version runs by digest; another version the user chose runs by its tag.
-  const pinned = IMAGES.portainer.ref.startsWith(`${PORTAINER_IMAGE}:${portainer.version}@`);
+  // A version OpsCrew pins or pinned runs by digest; another one the user chose runs by its tag.
+  const { image, pinned } = addonImage(IMAGES.portainer.ref, portainer.version);
   const address = dashboardAddress(plan, options);
   const service: Record<string, unknown> = {
-    image: pinned ? IMAGES.portainer.ref : `${PORTAINER_IMAGE}:${portainer.version}`,
+    image,
     restart: "unless-stopped",
     command: [
       "--http-disabled",
