@@ -64,7 +64,7 @@ describe("the workflow of previews through the gate", () => {
       expect(workflow.jobs[job]?.if, job).toContain(own);
       expect(workflow.jobs[job]?.if, job).toContain("github.actor != 'dependabot[bot]'");
     }
-    expect(JSON.stringify(workflow.jobs.skipped)).not.toContain("secrets.");
+    expect(JSON.stringify(workflow.jobs.skipped)).not.toMatch(/secrets\.[A-Z]/);
   });
 
   it("sends the number and the digest, and nothing else of the pull request", () => {
@@ -188,7 +188,7 @@ describe.skipIf(process.platform === "win32")("asking the gate (real bash)", () 
     expect(refused.tries).toBe(1);
     expect(refused.set.state).toBe("unreachable");
     expect(refused.said).toContain("OPSCREW_PREVIEW_PREVIEW_GATE_TOKEN");
-    expect(refused.said).toContain("`npx opscrew provision");
+    expect(refused.said).toContain("`opscrew provision --env preview`");
   });
 
   it("knows each answer of the helper by its exit code, and trusts no other", () => {

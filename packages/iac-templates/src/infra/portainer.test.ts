@@ -340,7 +340,7 @@ describe("renderInfra for a Portainer target, web mode caddy with the records Op
 
 describe("renderInfra for a preview environment on a Docker Swarm in Portainer", () => {
   const files = renderInfra(previewGateTestPlan(), accountCtx());
-  const main = file(files, "preview/main.tf");
+  const main = file(files, "prod/main.tf");
   const pin = testCloudflareAccount();
 
   it("serves the gate and the previews through one tunnel to Caddy, and nothing else", () => {
@@ -366,13 +366,13 @@ describe("renderInfra for a preview environment on a Docker Swarm in Portainer",
 
   it("goes to Caddy whatever the app's own edge is", () => {
     const nginx = previewGateTestPlan({ target: { edge: "nginx" } });
-    expect(file(renderInfra(nginx, accountCtx()), "preview/main.tf")).not.toContain("nginx");
+    expect(file(renderInfra(nginx, accountCtx()), "prod/main.tf")).not.toContain("nginx");
   });
 
   it("orders the certificate of previews below the app's zone, and none in a zone of their own", () => {
     expect(main).toContain('hosts                 = ["example.com", "*.${var.preview_domain}"]');
     const own = previewGateTestPlan({ previews: { domain: "example.com" } });
-    expect(file(renderInfra(own, accountCtx()), "preview/main.tf")).not.toContain(
+    expect(file(renderInfra(own, accountCtx()), "prod/main.tf")).not.toContain(
       "cloudflare_certificate_pack",
     );
   });
@@ -395,7 +395,7 @@ describe("renderInfra for a preview environment on a Docker Swarm in Portainer",
         cloudflare: { ...testCloudflareAccount(), oneTimePinIdentityProviderId: "pin-id" },
       }),
     );
-    const text = file(protectedFiles, "preview/main.tf");
+    const text = file(protectedFiles, "prod/main.tf");
     expect(text).toContain(
       '{ hostname = "gate.${var.preview_domain}", service = "http://caddy:80" },',
     );
