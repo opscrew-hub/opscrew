@@ -8,6 +8,7 @@ import { serviceSpec } from "@opscrew/iac-templates";
 import { type DeployPlan, DeployPlanSchema, writeArtifact } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
 import { recordOwnSwarmPin } from "../own/swarm";
+import { credentialsRecordFile } from "../rotate/record";
 import { recordOwnServer } from "../shared";
 import { snapshotStatusReport } from "../status/snapshots";
 import {
@@ -20,6 +21,8 @@ import {
   ScriptedApprovalHandler,
 } from "../testing";
 import { withOwnDatabase } from "./__fixtures__/own-database";
+import { deleteSnapshot } from "./delete";
+import { listSnapshots } from "./list";
 import { snapshotOffsiteOn } from "./offsite";
 import { restoreSnapshot } from "./restore";
 import { takeSnapshot } from "./take";
@@ -55,6 +58,8 @@ function manager() {
     alive: boolean;
     /** The next `times` commands that copy or restore this volume end with `status`, or never. */
     fail?: { volume: string; how: string; status: number | "cut off"; times: number };
+    /** What a restore started still runs, though its connection was lost. */
+    loading?: boolean;
     /** Swarm refuses to start this service. */
     stuck?: string;
     /** The status `acquireSwarmSnapshotHold` ends with. */
@@ -62,12 +67,27 @@ function manager() {
     /** The connection is gone: no command reaches the manager. */
     cut: boolean;
     freeKb: number;
+    /** The manager's own time, which isn't this computer's. */
+    time: string;
+    /** The generation of each service's values, as a rotation wrote it: `mq 2`. */
+    generations: string[];
+    /** Nobody's hold can be let go. */
+    keepsHold?: boolean;
     /** The version each service runs, by the letter its digest is made of. */
     version: Record<string, string>;
     /** What `docker service ls` lists beside the plan's services, before and once the app is held. */
     others: string[];
     late: string[];
-  } = { alive: false, cut: false, freeKb: 52_428_800, version: {}, others: [], late: [] };
+  } = {
+    alive: false,
+    cut: false,
+    freeKb: 52_428_800,
+    time: "2026-12-28T12:00:00Z",
+    generations: [],
+    version: {},
+    others: [],
+    late: [],
+  };
   const info = {
     LocalNodeState: "active",
     ControlAvailable: true,
@@ -76,13 +96,29 @@ function manager() {
     Managers: 1,
     Cluster: { ID: CLUSTER },
   };
+  const failing = (name: string, how: string) => {
+    const { fail } = state;
+    if (fail === undefined || fail.volume !== name || fail.how !== how || fail.times === 0) return;
+    fail.times -= 1;
+    return fail.status;
+  };
   const answer = (cmd: string, input: string): string | number => {
+    // A command of the run that holds the app, or the next run that asks for it.
+    if (state.loading === true && / 7 \|\|/.test(cmd)) {
+      return cmd.includes("__OPSCREW_COMMAND_BUSY__") ? 98 : 9;
+    }
     if (cmd.includes("swarm-inspect")) {
       return [
         ...["---OPSCREW_SWARM_INFO---", JSON.stringify(info), "---OPSCREW_SWARM_STACKS---"],
         ...[JSON.stringify({ Name: STACK, Services: 4 }), "---OPSCREW_SWARM_SERVICES---"],
         "---OPSCREW_SWARM_COMPOSE---",
       ].join("\n");
+    }
+    if (cmd.includes("_free()")) return files.hold !== undefined && state.alive ? "running" : "";
+    if (cmd.includes("date -u +'time ")) {
+      return [`time ${state.time}`, ...state.generations.map((each) => `generation ${each}`)].join(
+        "\n",
+      );
     }
     if (cmd.includes("---SNAPSHOTS---")) return `---SNAPSHOTS---\n${abouts.join("\n")}`;
     if (cmd.includes("ContainerSpec.Image")) {
@@ -106,7 +142,10 @@ function manager() {
       const how = cmd.includes("docker exec -i") ? "restore" : "backup";
       const id = /\.snapshots\/(\d+T\d+Z)/.exec(cmd)?.[1] ?? "";
       volumes.push({ volume: database, how, id, ran: { ...live } });
-      return "1024";
+      const failed = failing(database, how);
+      // The SSH client's own status once its connection is lost.
+      if (failed === 255) state.loading = true;
+      return typeof failed === "number" ? failed : "1024";
     }
     if (cmd.includes(".swarm-scale")) {
       if (cmd.includes("cat >")) files.scale = input;
@@ -123,6 +162,7 @@ function manager() {
       return "";
     }
     if (cmd.includes('rm -f "$_hold_dir/.held')) {
+      if (state.keepsHold === true) return 1;
       if (cmd.includes('rm -f "$_hold_dir/.held" ')) files.hold = undefined;
       state.alive = false;
       return "";
@@ -132,13 +172,10 @@ function manager() {
       const how = volume[2] === undefined ? "restore" : "backup";
       const id = /\.snapshots\/(\d+T\d+Z)/.exec(cmd)?.[1] ?? "";
       volumes.push({ volume: volume[1], how, id, ran: { ...live } });
-      const { fail } = state;
-      if (fail !== undefined && fail.volume === volume[1] && fail.how === how && fail.times > 0) {
-        fail.times -= 1;
-        if (fail.status !== "cut off") return fail.status;
-        state.cut = true;
-      }
-      return "1024";
+      const failed = failing(volume[1], how);
+      if (failed !== "cut off") return failed ?? "1024";
+      state.cut = true;
+      return "";
     }
     if (cmd.includes("about.json.tmp")) {
       abouts.push(input.trim());
@@ -169,7 +206,12 @@ function manager() {
         ? {
             exitCode: said,
             stdout: "",
-            stderr: said === 12 ? "__OPSCREW_IN_USE__=opscrew-shop_old.1.abc " : "failed",
+            stderr:
+              said === 12
+                ? "__OPSCREW_IN_USE__=opscrew-shop_old.1.abc "
+                : said === 98
+                  ? "__OPSCREW_COMMAND_BUSY__"
+                  : "failed",
           }
         : { exitCode: 0, stdout: `${said}\n`, stderr: "" };
     },
@@ -271,6 +313,45 @@ describe("a storage.volumes folder on the user's own Swarm", () => {
       ["vol_uploads", COUNTS],
       ["vol_pgdata", STOPPED],
     ]);
+  });
+
+  it("stops everything once for several stopped folders", async () => {
+    const plan = withOwnDatabase(BASE, {
+      fields: {
+        storage: {
+          files: { dir: "data" },
+          volumes: [
+            { name: "pgdata", dir: "pgdata", snapshot: "stopped" },
+            { name: "uploads", dir: "uploads" },
+          ],
+        },
+      },
+    });
+    const { deps, host, services } = await world(plan);
+    const taken = await takeSnapshot(deps, { services });
+    expect(host.scaled).toEqual(STOP_AND_START);
+    expect(host.volumes.map(({ volume, ran }) => [volume, ran])).toEqual([
+      ["vol_uploads", COUNTS],
+      ["files", STOPPED],
+      ["vol_pgdata", STOPPED],
+    ]);
+    expect(taken.services.map(({ name }) => name)).toEqual(["vol_uploads", "files", "vol_pgdata"]);
+    // When the second one fails, nothing of the first one stays either.
+    host.scaled.length = 0;
+    host.state.fail = { volume: "vol_pgdata", how: "backup", status: 1, times: 1 };
+    await expect(takeSnapshot(deps, { services })).rejects.toThrow(/backup .* failed/);
+    expect(host.scaled).toEqual(STOP_AND_START);
+    expect(host.abouts).toHaveLength(1);
+  });
+
+  it("names a snapshot by the manager's time, as the schedule does", async () => {
+    const { deps, host, services } = await world(withOwnDatabase(BASE));
+    host.state.time = "2027-02-03T04:05:06Z";
+    const taken = await takeSnapshot(deps, { services });
+    expect(taken.id).toBe("20270203T040506Z");
+    expect(JSON.parse(host.abouts[0] ?? "").taken).toMatch(/^2027-02-03T04:0/);
+    // Never the same one twice.
+    expect((await takeSnapshot(deps, { services })).id).toBe("20270203T040507Z");
   });
 
   it("starts them all again after a copy that failed", async () => {
@@ -438,7 +519,11 @@ describe("a restore on the user's own Swarm", () => {
 
 describe("a restore on the user's own Swarm beside services that OpsCrew runs", () => {
   /** A service of the catalog as a plan has it. */
-  const service = (name: string, kind: "postgres" | "valkey" | "meilisearch", options = {}) => {
+  const service = (
+    name: string,
+    kind: "postgres" | "valkey" | "meilisearch" | "rabbitmq",
+    options = {},
+  ) => {
     const { defaultVersion: version, memory, licence } = serviceSpec(kind);
     return {
       ...{ name, kind, version, memoryMb: memory.defaultMb, licence: licence.id, options },
@@ -465,6 +550,46 @@ describe("a restore on the user's own Swarm beside services that OpsCrew runs", 
     );
     expect(handler.requests.at(-1)?.details).toContain("app, mail, search and pg stop");
     expect(host.live).toEqual(COUNTS);
+  });
+
+  it("puts nothing over a load that may still run after its connection was lost or its client ended", async () => {
+    for (const status of [255, 14]) {
+      const { deps, host, services } = await world(withServices(service("db", "postgres")));
+      const taken = await takeSnapshot(deps, { services });
+      host.volumes.length = 0;
+      host.state.fail = { volume: "db", how: "restore", status, times: 1 };
+      const failed = await restoreSnapshot(deps, taken.id, { services, only: "db" }).then(
+        () => undefined,
+        (error: unknown) => error,
+      );
+      const [saved, ...loads] = host.volumes;
+      expect(saved).toMatchObject({ volume: "db", how: "backup" });
+      // The copy of before the restore is not loaded beside it.
+      expect(loads.map(({ how, id }) => [how, id])).toEqual([["restore", taken.id]]);
+      expect(failed, String(status)).toMatchObject({
+        message: expect.stringMatching(
+          new RegExp(`may still run .* the snapshot ${saved?.id}\\) back over it.* db may be half`),
+        ),
+        hint: expect.stringMatching(
+          new RegExp(`^Wait until that command has ended.*opscrew restore ${saved?.id}`),
+        ),
+      });
+      expect(host.live).toEqual({ ...RESTORING, companion_folders: 1 });
+      expect(host.files.scale).toContain("# partial-volumes=db");
+
+      host.state.alive = false;
+      if (status === 255) {
+        await expect(restoreSnapshot(deps, saved?.id ?? "", { services })).rejects.toThrow(
+          /command of an earlier snapshot or restore of "shop" still runs/,
+        );
+        expect(host.volumes).toHaveLength(2);
+      }
+      host.state.loading = false;
+      await restoreSnapshot(deps, saved?.id ?? "", { services });
+      expect(host.volumes.at(-1)).toMatchObject({ how: "restore", id: saved?.id });
+      expect(host.live).toEqual(COUNTS);
+      expect(host.files.scale).toBeUndefined();
+    }
   });
 
   it("refuses while the stack runs a service the plan no longer has, also one that comes later", async () => {
@@ -535,6 +660,46 @@ describe("a restore on the user's own Swarm beside services that OpsCrew runs", 
     // Its own service stops last and starts first.
     expect(host.scaled.slice(4, 6)).toEqual(["find=0", "find=1"]);
     expect(host.live).toEqual({ ...COUNTS, find: 1 });
+  });
+
+  it("refuses the files of a service rotated since, whose password OpsCrew can't set again there", async () => {
+    const { deps, handler, host, services } = await world(
+      withServices(service("mq", "rabbitmq"), service("find", "meilisearch")),
+    );
+    Object.assign(host.live, { mq: 1, find: 1 });
+    host.state.generations = ["find 2", "mq 2", "vol_pgdata 2"];
+    const taken = await takeSnapshot(deps, { services });
+    const copies = JSON.parse(host.abouts[0] ?? "").services as { name: string }[];
+    expect(copies.find(({ name }) => name === "mq")).toMatchObject({ generation: 2 });
+    expect(copies.find(({ name }) => name === "vol_pgdata")).not.toHaveProperty("generation");
+    host.scaled.length = 0;
+    handler.requests.length = 0;
+    const rotated = async (generation: number) => {
+      const entry = { rotatedAt: "2026-12-29T10:00:00.000Z", generation };
+      await writeArtifact("credentials", credentialsRecordFile(deps.paths), {
+        schemaVersion: 1,
+        environments: { [deps.paths.environment]: { mq: entry, find: entry } },
+      });
+    };
+    await rotated(3);
+    await expect(restoreSnapshot(deps, taken.id, { services })).rejects.toMatchObject({
+      code: "PHASE_PRECONDITION",
+      message: expect.stringMatching(/^mq was rotated after the snapshot .*Nothing was changed\.$/),
+      hint: expect.stringMatching(/taken after that rotation, or the other parts .*--only <part>/),
+    });
+    await rotated(1);
+    await expect(restoreSnapshot(deps, taken.id, { services })).rejects.toThrow(
+      /at a later generation of its values \(2\)/,
+    );
+    expect([...handler.requests, ...host.scaled]).toEqual([]);
+
+    // Meilisearch reads its key at its start, so the current one works on any copy.
+    await rotated(3);
+    await restoreSnapshot(deps, taken.id, { services, only: "find" });
+    await rotated(2);
+    await restoreSnapshot(deps, taken.id, { services });
+    expect(ranAt(host, "mq_data", "restore")).toHaveLength(1);
+    expect(host.live).toEqual({ ...COUNTS, mq: 1, find: 1 });
   });
 
   it("stops nothing for --only with a part the snapshot doesn't hold, and names those it does", async () => {
@@ -631,6 +796,34 @@ describe("one snapshot or restore at a time on the user's own Swarm", () => {
     expect(host.files).toMatchObject({ scale: undefined, hold: undefined });
   });
 
+  it("says in opscrew status that a snapshot was cut off, once it no longer runs, and what starts the app", async () => {
+    const { deps, plan, host, services } = await world(withOwnDatabase(BASE));
+    const lines = async () => (await snapshotStatusReport(deps, plan, services)).lines.join("\n");
+    host.state.fail = { volume: "vol_pgdata", how: "backup", status: "cut off", times: 1 };
+    await expect(takeSnapshot(deps, { services })).rejects.toThrow(/ECONNRESET/);
+    host.state.cut = false;
+    expect(await lines()).not.toContain("cut off");
+    host.state.alive = false;
+    expect(await lines()).toContain(
+      "A snapshot or a restore was cut off, so app, mail and pg are still stopped, with their data whole. Run `opscrew snapshot`: it starts them again first, then takes a snapshot.",
+    );
+    await takeSnapshot(deps, { services });
+    expect(await lines()).not.toContain("cut off");
+  });
+
+  it("keeps a finished snapshot or restore when only its hold can't be let go, and says so", async () => {
+    const { deps, host, services } = await world(withOwnDatabase(BASE));
+    host.state.keepsHold = true;
+    const taken = await takeSnapshot(deps, { services });
+    expect(host.abouts).toHaveLength(1);
+    expect(host.live).toEqual(COUNTS);
+    expect(deps.reporter.text()).toMatch(
+      /could not end its hold .* gives way by itself, 2 minutes/,
+    );
+    host.state.alive = false;
+    expect((await restoreSnapshot(deps, taken.id, { services })).id).toBe(taken.id);
+  });
+
   it("takes none while another one goes on, whatever it stops, nor while a release command runs", async () => {
     for (const plan of [withOwnDatabase(BASE), live()]) {
       const { deps, host, services } = await world(plan);
@@ -706,6 +899,32 @@ describe("storage.files.snapshot on the user's own Swarm", () => {
     expect(deps.reporter.text()).toContain(
       'Not in any snapshot, as the plan says (storage.files.snapshot: "none"): files.',
     );
+  });
+});
+
+describe("snapshot list and delete, which don't reach a Swarm yet", () => {
+  it("are refused before anything is read, and say where the snapshots are", async () => {
+    const { deps, handler } = await world(withOwnDatabase(BASE));
+    const services = {
+      remote: () => {
+        throw new Error("The server was reached.");
+      },
+      github: null,
+    };
+    const refused = (command: string) => ({
+      code: "PHASE_PRECONDITION",
+      message: expect.stringMatching(
+        new RegExp(`snapshot ${command}\` doesn't reach .*/srv/apps/shop/\\.snapshots\\.`),
+      ),
+      hint: expect.stringContaining("`opscrew status` shows the last one"),
+    });
+    await expect(listSnapshots(deps, { services, forgetUnneeded: true })).rejects.toMatchObject(
+      refused("list"),
+    );
+    await expect(deleteSnapshot(deps, "20261228T120000Z", { services })).rejects.toMatchObject(
+      refused("delete"),
+    );
+    expect(handler.requests).toEqual([]);
   });
 });
 

@@ -11,6 +11,7 @@ import {
   listOwnSwarmSnapshots,
   readSwarmScaleRecord,
   runningSwarmServices,
+  SwarmCommandBusyError,
   SwarmHoldLostError,
   SwarmVolumePartialRestoreError,
   swarmOnlineRestore,
@@ -30,6 +31,7 @@ import {
 } from "@opscrew/iac-templates";
 import { APP_SERVER, type DeployPlan } from "@opscrew/plan-schema";
 import { NOTHING_CHANGED } from "../promote/shared";
+import { requireSwarmLogins } from "./generations";
 import {
   approveRestore,
   checkImages,
@@ -283,14 +285,16 @@ async function replaceData(
       try {
         await putBack(held, place, part, id);
       } catch (error) {
-        if (error instanceof SwarmVolumePartialRestoreError) changed.push(part);
+        if (error instanceof SwarmVolumePartialRestoreError || stillRuns(error)) changed.push(part);
         throw error;
       }
       changed.push(part);
     }
   } catch (error) {
     if (error instanceof SwarmHoldLostError) throw error;
-    const left = await undo(held, run, place, { changed, whole, saved });
+    const { left, running } = stillRuns(error)
+      ? { left: changed, running: true }
+      : await undo(held, run, place, { changed, whole, saved });
     // What an earlier restore left half changed and this one didn't put back whole is still so.
     const still = work.filter(
       (part) => left.includes(part) || (!whole.includes(part) && !changed.includes(part)),
@@ -298,13 +302,24 @@ async function replaceData(
     // When it can't be recorded, all of it counts as half changed, and `marks.partial` says so.
     await marks.mark([...others, ...still.map(({ name }) => name)]).catch(() => undefined);
     const { partial } = marks;
-    throw afterFailure(error, run, { saved, partial, changed: changed.length > 0 });
+    throw afterFailure(error, run, { saved, partial, running, changed: changed.length > 0 });
   }
   await marks.mark(others);
   return saved;
 }
 
-/** Puts `changed` back from the copy `saved`; returns those it could not, or holds no copy of. */
+/** True when what a restore started may still change the data, so that nothing may go over it. */
+function stillRuns(error: unknown): boolean {
+  return (
+    error instanceof SwarmCommandBusyError ||
+    (error instanceof SwarmVolumePartialRestoreError && error.mayRun)
+  );
+}
+
+/**
+ * Puts `changed` back from the copy `saved`. `left`: those it could not, or holds no copy of.
+ * `running`: it stopped because the restore's own load, or its, may still go on.
+ */
 async function undo(
   held: RemoteExec,
   run: SnapshotRun,
@@ -314,11 +329,12 @@ async function undo(
     whole: readonly SnapshotPart[];
     saved?: string | undefined;
   },
-): Promise<SnapshotPart[]> {
+): Promise<{ left: SnapshotPart[]; running: boolean }> {
   const { changed, whole, saved } = input;
   const left: SnapshotPart[] = [];
+  let running = false;
   for (const part of changed) {
-    if (saved === undefined || !whole.includes(part)) {
+    if (running || saved === undefined || !whole.includes(part)) {
       left.push(part);
       continue;
     }
@@ -328,16 +344,22 @@ async function undo(
     } catch (error) {
       if (error instanceof SwarmHoldLostError) throw error;
       left.push(part);
+      running = stillRuns(error);
     }
   }
-  return left;
+  return { left, running };
 }
 
 /** The restore's failure with what became of the data, and what to do next. */
 function afterFailure(
   error: unknown,
   run: SnapshotRun,
-  o: { saved?: string | undefined; partial: readonly string[]; changed: boolean },
+  o: {
+    saved?: string | undefined;
+    partial: readonly string[];
+    running: boolean;
+    changed: boolean;
+  },
 ): OpsCrewError {
   const { flags } = run;
   const { saved, partial } = o;
@@ -347,10 +369,13 @@ function afterFailure(
       saved === undefined
         ? `\`opscrew restore <id>${flags}\` with a snapshot whose copy is whole`
         : `\`opscrew restore ${saved}${flags}\` puts back the copy from just before this restore, or take another snapshot's id`;
+    const over = !o.running
+      ? ""
+      : ` A command of this restore may still run on the Swarm's manager, so OpsCrew ${saved === undefined ? "changed nothing over it" : `did not put the copy from just before the restore (the snapshot ${saved}) back over it`}.`;
     return Object.assign(
       new SwarmVolumePartialRestoreError(
-        `${why} ${listText(partial)} may be half changed, so the services that use the data stay stopped.`,
-        `Fix the cause, then finish the restore: ${from}. The app starts once ${listText(partial)} ${partial.length === 1 ? "is" : "are"} whole again.`,
+        `${why}${over} ${listText(partial)} may be half changed, so the services that use the data stay stopped.`,
+        `${o.running ? "Wait until that command has ended" : "Fix the cause"}, then finish the restore: ${from}. The app starts once ${listText(partial)} ${partial.length === 1 ? "is" : "are"} whole again.`,
       ),
       { cause: error },
     );
@@ -415,6 +440,11 @@ export async function restoreOnOwnSwarm(
     },
     options.allowOtherVersion === true,
   );
+  await requireSwarmLogins(
+    run,
+    about,
+    work.map(({ name }) => name),
+  );
   await requireNoOthers(remote, place, run);
   await requireSwarmRoom(
     remote,
@@ -450,7 +480,7 @@ export async function restoreOnOwnSwarm(
       );
     }
   }
-  const saved = await underSwarmHold(remote, place, async (held) => {
+  const saved = await underSwarmHold(remote, place, deps.reporter, async (held) => {
     deps.reporter.step(`Stopping ${swarmServicesText(stops)} on your Docker Swarm`);
     const { result } = await runSwarmScaledOperation(
       ownSwarmScaleTransport(held, {

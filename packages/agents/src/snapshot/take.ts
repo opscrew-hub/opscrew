@@ -83,7 +83,9 @@ function partLine(
     const who = stoppedForCopy(plan, stoppedVolumes(plan, [part.name]));
     return `- ${partWords(part)} ${where}: ${who} stop${who === "the app" ? "s" : ""} for its copy`;
   }
-  const stop = `- ${partWords(part)} ${where}: it stops alone for its copy`;
+  // A Swarm's snapshot stops everything it copies stopped once, together.
+  const alone = isOwnSwarmPlan(plan) ? "" : " alone";
+  const stop = `- ${partWords(part)} ${where}: it stops${alone} for its copy`;
   return size === undefined
     ? `${stop} (up to ${STOP_SECONDS} seconds to stop cleanly, then as long as copying its files takes) and starts again`
     : `${stop}, up to ${STOP_SECONDS} seconds to stop cleanly; its data, ${sizeText(size)}, is copied while it is stopped, and it starts again`;
@@ -177,12 +179,13 @@ async function approveSummary(
   if (stopped.length === 0) return false;
   const names = stopped.map((part) => part.name);
   const volumes = stoppedVolumes(plan, names);
+  const together = isOwnSwarmPlan(plan) && stopped.length > 1;
   const alone = stopped.filter((part) => part.stopsApp !== true).map((part) => part.name);
   const approval = await deps.approvals.request({
     kind: "remote-exec",
     title:
       volumes.length === 0
-        ? `${MAINTENANCE_WINDOW_TITLE} stop ${listText(names)} of ${environment}, one at a time, for ${stopped.length === 1 ? "its" : "their"} copy in a snapshot`
+        ? `${MAINTENANCE_WINDOW_TITLE} stop ${listText(names)} of ${environment}, ${together ? "together" : "one at a time"}, for ${stopped.length === 1 ? "its" : "their"} copy in a snapshot`
         : `${MAINTENANCE_WINDOW_TITLE} stop ${listText([...alone, `${stoppedForCopy(plan, volumes)} of ${environment}`])} for a copy of ${listText(names)} in a snapshot`,
     details: [
       ...lines,

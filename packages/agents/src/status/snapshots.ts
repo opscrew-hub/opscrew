@@ -34,7 +34,7 @@ import {
 } from "../snapshot/portainer";
 import { type SnapshotRun, snapshotTarget } from "../snapshot/run";
 import { AboutSchema, SERVER_SNAPSHOTS } from "../snapshot/store";
-import { halfRestoredParts } from "../snapshot/swarm";
+import { halfRestoredParts, leftStopped, swarmServicesText } from "../snapshot/swarm";
 import type { SnapshotEntry, SnapshotServices } from "../snapshot/types";
 
 /** A scheduled snapshot on a server that failed, or whose copy off the server failed. */
@@ -62,7 +62,7 @@ export interface SnapshotStatus {
   offsite?: string;
   /**
    * In the user's Portainer and on their own Docker Swarm: what a restore left partly changed, and the
-   * way back (#571).
+   * way back (#571); on the Swarm also what a snapshot that was cut off left stopped.
    */
   partly?: string;
 }
@@ -229,11 +229,18 @@ async function readSnapshotStatus(
       }
     }
     const half = await halfRestoredParts(session.remote, run.plan.app.name);
+    const stopped = await leftStopped(session.remote, run.plan.app.name);
+    partly =
+      half !== undefined
+        ? swarmPartlyText(half, entries, run.flags)
+        : stopped !== undefined
+          ? swarmStoppedText(stopped, run.flags)
+          : undefined;
     const status: SnapshotStatus = {
       ...(last === undefined ? {} : { last }),
       scheduledFailures,
       ...(offsite === "off" ? {} : { offsite }),
-      ...(half === undefined ? {} : { partly: swarmPartlyText(half, entries, run.flags) }),
+      ...(partly === undefined ? {} : { partly }),
     };
     return { status, drillLog: read.drillLog };
   }
@@ -303,6 +310,12 @@ function swarmPartlyText(
   );
   const what = half.length === 0 ? "the app's data" : listText(half);
   return `A restore of ${what} hasn't finished, so that data may be half changed: the app stays stopped, and no deploy or snapshot starts it. If no restore runs now, run \`opscrew restore ${whole?.id ?? "<id>"}${flags}\` to finish it; the app starts again then.`;
+}
+
+/** What a run on the user's own Docker Swarm that was cut off left stopped, and what starts it. */
+function swarmStoppedText(services: readonly string[], flags: string): string {
+  const one = services.length === 1;
+  return `A snapshot or a restore was cut off, so ${swarmServicesText(services)} ${one ? "is" : "are"} still stopped, with ${one ? "its" : "their"} data whole. Run \`opscrew snapshot${flags}\`: it starts ${one ? "it" : "them"} again first, then takes a snapshot.`;
 }
 
 /**

@@ -31,6 +31,7 @@ import {
   listOwnSwarmSnapshots,
   readSwarmScaleRecord,
   readSwarmSnapshotRoom,
+  readSwarmSnapshotStart,
   releaseSwarmSnapshotHold,
   rewriteSwarmScaleRecord,
   SwarmHoldLostError,
@@ -38,17 +39,19 @@ import {
   SwarmVolumePartialRestoreError,
   scaleSwarmService,
   swarmOnlineDump,
+  swarmRunGoesOn,
   swarmStackName,
   swarmVolumeArchive,
   waitSwarmTasksStopped,
   writeSwarmScaleRecord,
 } from "@opscrew/connector-ssh-host";
 import type { RemoteExec } from "@opscrew/contracts";
-import { listText, OpsCrewError } from "@opscrew/core";
+import { errorText, listText, OpsCrewError, SWARM_HOLD_STALE_SECONDS } from "@opscrew/core";
 import {
   COMPANION_FOLDERS_SERVICE,
   DRILL_RECORD_PREFIX,
   IMAGES,
+  SNAPSHOT_GENERATIONS,
   type SnapshotPart,
   shellQuote,
   snapshotParts,
@@ -86,11 +89,12 @@ export interface SwarmPlace {
  * (`.snapshots/.held`) with an id of its own, and each command of the `RemoteExec` that `work` gets
  * shows that the run goes on. A run that was cut off gives way to this one. When services stay
  * stopped at the end (a restore stopped halfway, or they could not start), the app stays held, and
- * the next run takes over at once.
+ * the next run takes over at once. What `work` did stands when the app can't be let go after it.
  */
 export async function underSwarmHold<T>(
   remote: RemoteExec,
   place: SwarmPlace,
+  reporter: Pick<SnapshotRun["deps"]["reporter"], "warn">,
   work: (held: RemoteExec) => Promise<T>,
 ): Promise<T> {
   const { app, clusterId, dataNodeId } = place;
@@ -115,7 +119,11 @@ export async function underSwarmHold<T>(
     if (!(error instanceof SwarmHoldLostError)) await end().catch(() => undefined);
     throw error;
   }
-  await end();
+  await end().catch((error: unknown) =>
+    reporter.warn(
+      `Everything is done, but OpsCrew could not end its hold of the app on your Docker Swarm: ${errorText(error)} Deploys, rotations and the next snapshot wait until it gives way by itself, ${SWARM_HOLD_STALE_SECONDS / 60} minutes from now.`,
+    ),
+  );
   return result;
 }
 
@@ -129,6 +137,21 @@ export async function halfRestoredParts(
 ): Promise<readonly string[] | undefined> {
   const record = await readSwarmScaleRecord(remote, app);
   return record?.status === "partial-restore" ? (record.partialVolumes ?? []) : undefined;
+}
+
+/**
+ * What a snapshot or a restore of `app` that was cut off left stopped, by the services' names in the
+ * stack; undefined while one goes on, or when a restore left data half changed
+ * ({@link halfRestoredParts}).
+ */
+export async function leftStopped(
+  remote: RemoteExec,
+  app: string,
+): Promise<readonly string[] | undefined> {
+  const record = await readSwarmScaleRecord(remote, app);
+  if (record === undefined || record.status === "partial-restore") return undefined;
+  if (await swarmRunGoesOn(remote, app)) return undefined;
+  return Object.keys(record.services).reverse();
 }
 
 export function parseAboutLine(line: string): About | undefined {
@@ -475,45 +498,6 @@ export async function takeOwnSwarmOnlinePart(
 }
 
 /**
- * Copies a stop-only Swarm volume on Own Swarm, for a run that holds the app: crash-safe scale-to-0,
- * then an archive container with `--network none` and an integrity check on `dataNodeId`.
- */
-export async function runOwnSwarmVolumeOperation(
-  remote: RemoteExec,
-  input: SwarmPlace & {
-    services: readonly string[];
-    volumeKey: string;
-    archivePath: string;
-    /** Called when the copy failed, before the services start again. */
-    onFailure?: () => Promise<void>;
-    onStep?: (step: SwarmScaleStep) => void | Promise<void>;
-    sleep?: (ms: number) => Promise<void>;
-    stopTimeoutMs?: number;
-  },
-): Promise<{ recoveredPrevious: boolean; restored: Record<string, number>; size: number }> {
-  const { recoveredPrevious, restored, result } = await runSwarmScaledOperation(
-    ownSwarmScaleTransport(remote, input),
-    {
-      stack: input.stackName,
-      clusterId: input.clusterId,
-      dataNodeId: input.dataNodeId,
-      reason: "snapshot",
-      services: input.services,
-      ...(input.onStep === undefined ? {} : { onStep: input.onStep }),
-    },
-    async () => {
-      try {
-        return await archiveSwarmVolume(remote, input, input);
-      } catch (error) {
-        if (!(error instanceof SwarmHoldLostError)) await input.onFailure?.();
-        throw error;
-      }
-    },
-  );
-  return { recoveredPrevious, restored, size: result };
-}
-
-/**
  * Copies the volume `volumeKey` to `archivePath` and returns the copy's size: `live` while what uses
  * it runs, otherwise only when no container does.
  */
@@ -577,51 +561,84 @@ export async function requireSwarmRoom(
 
 /**
  * Writes a snapshot by hand of `parts`, each copied by `copy` to the path it gets, for a run that
- * holds the app, with the app's version and the image each service runs. When one fails, nothing of the
- * snapshot stays: `discard` removes it, which `copy` calls itself where services start again after it.
+ * holds the app, with the app's version, the image each service runs and the generation of the values
+ * that a service's own files hold. With `stopped`, those copied while they run come first, and the
+ * rest within it, which stops what uses them. When one fails, nothing of the snapshot stays, also
+ * before anything starts again.
  */
 export async function writeSwarmSnapshot(
   held: RemoteExec,
   run: Pick<SnapshotRun, "deps">,
   place: SwarmPlace,
   parts: readonly SnapshotPart[],
-  copy: (part: SnapshotPart, path: string, discard: () => Promise<void>) => Promise<number>,
+  copy: (part: SnapshotPart, path: string) => Promise<number>,
+  stopped?: (copies: () => Promise<void>) => Promise<void>,
 ): Promise<{ id: string; services: SnapshotService[] }> {
   const { app, clusterId, dataNodeId } = place;
   const { clock } = run.deps;
   const known = new Set(
     (await listOwnSwarmSnapshots(held, app)).map((line) => parseAboutLine(line)?.id),
   );
-  const time = new Date(clock.now());
+  // The manager's time, as the schedule's: a snapshot's id says which one is newer.
+  const { time, generations } = await readSwarmSnapshotStart(held, {
+    app,
+    generations: SNAPSHOT_GENERATIONS,
+  });
+  const ahead = time.getTime() - clock.now().getTime();
   while (known.has(snapshotIdAt(time))) time.setSeconds(time.getSeconds() + 1);
   const id = snapshotIdAt(time);
-  const discard = () => discardOwnSwarmSnapshot(held, { app, id }).catch(() => undefined);
+  const discard = async (error: unknown) => {
+    if (error instanceof SwarmHoldLostError) return;
+    await discardOwnSwarmSnapshot(held, { app, id }).catch(() => undefined);
+  };
   const services = parts.filter((part) => !swarmFolderPart(part)).map(({ name }) => name);
   const images = await inspectSwarmServiceImages(held, place.stackName, ["app", ...services]);
   // Empty for an image without a digest, which says nothing of the version.
   const version = /@(sha256:[0-9a-f]{64})$/.exec(images.get("app") ?? "")?.[1] ?? "";
-  const copied: { name: string; kind: string; file: string; size: number; image?: string }[] = [];
-  try {
-    for (const part of parts) {
-      const path = `/srv/apps/${app}/.snapshots/${id}.partial/${part.file}`;
-      const size = await copy(part, path, discard);
-      // A folder runs no image of its own.
+  const copied: {
+    name: string;
+    kind: string;
+    file: string;
+    size: number;
+    image?: string;
+    generation?: number;
+  }[] = [];
+  const copyEach = async (some: readonly SnapshotPart[]) => {
+    for (const part of some) {
+      const size = await copy(part, `/srv/apps/${app}/.snapshots/${id}.partial/${part.file}`);
+      // A folder runs no image of its own, and only a service's own files hold its logins.
       const image = images.get(part.name);
+      const generation =
+        part.online || swarmFolderPart(part) ? undefined : generations.get(part.name);
       copied.push({
         ...{ name: part.name, kind: part.kind, file: part.file, size },
         ...(image === undefined ? {} : { image }),
+        ...(generation === undefined ? {} : { generation }),
       });
     }
-    const taken = clock
-      .now()
-      .toISOString()
-      .replace(/\.\d{3}Z$/, "Z");
+  };
+  try {
+    const still = parts.filter((part) => !part.online);
+    if (stopped === undefined || still.length === 0) await copyEach(parts);
+    else {
+      await copyEach(parts.filter((part) => part.online));
+      await stopped(async () => {
+        try {
+          await copyEach(still);
+        } catch (error) {
+          // A full disk could keep a database from starting.
+          await discard(error);
+          throw error;
+        }
+      });
+    }
+    const taken = new Date(clock.now().getTime() + ahead).toISOString().replace(/\.\d{3}Z$/, "Z");
     await finalizeOwnSwarmSnapshot(held, {
       ...{ app, clusterId, dataNodeId, id },
       aboutJson: JSON.stringify({ id, kind: "manual", taken, version, services: copied }),
     });
   } catch (error) {
-    if (!(error instanceof SwarmHoldLostError)) await discard();
+    await discard(error);
     throw error;
   }
   return {
@@ -635,9 +652,18 @@ export function swarmServicesText(services: readonly string[]): string {
   return listText(services.filter((name) => name !== COMPANION_FOLDERS_SERVICE));
 }
 
-/** What stops while `part` is copied stopped, in order: what mounts a folder, or itself. */
-function stoppedServices(plan: DeployPlan, part: SnapshotPart): string[] {
-  return swarmFolderPart(part) ? swarmFolderServices(plan, [part]) : [part.name];
+/**
+ * What stops, once, while those of `parts` that need it are copied, in order: what mounts one of their
+ * folders, then each service whose own files are copied.
+ */
+function stoppedServices(plan: DeployPlan, parts: readonly SnapshotPart[]): string[] {
+  const still = parts.filter((part) => !part.online);
+  return [
+    ...new Set([
+      ...swarmFolderServices(plan, still.filter(swarmFolderPart)),
+      ...still.filter((part) => !swarmFolderPart(part)).map(({ name }) => name),
+    ]),
+  ];
 }
 
 /** The user's own Swarm of `run`'s app, checked against the one its plan is bound to. */
@@ -680,35 +706,41 @@ export async function takeOnOwnSwarm(
   const { remote, place } = await connectOwnSwarm(run, "opscrew snapshot");
   await requireSwarmRoom(remote, place, parts, "take the snapshot");
   const approved = await approveStop();
-  // What is copied while it runs goes first, as on the schedule: later, services are still starting.
-  const order = [...parts.filter((part) => part.online), ...parts.filter((part) => !part.online)];
-  const { id, services } = await underSwarmHold(remote, place, async (held) => {
+  const { stackName, clusterId, dataNodeId } = place;
+  const stops = stoppedServices(plan, parts);
+  const { id, services } = await underSwarmHold(remote, place, deps.reporter, async (held) => {
     await resumeSwarmScale(ownSwarmScaleTransport(held, place));
-    return writeSwarmSnapshot(held, run, place, order, async (part, archivePath, discard) => {
-      if (dumpsOnline(part)) {
-        deps.reporter.step(`Copying ${part.name} on your Docker Swarm (online)`);
-        const dump = { ...place, part, targetPath: archivePath };
-        return (await takeOwnSwarmOnlinePart(held, dump)).size;
-      }
-      const volumeKey = requireVolumeKey(part);
-      if (part.online) {
-        deps.reporter.step(`Copying ${part.name} on your Docker Swarm while the app runs`);
-        return archiveSwarmVolume(held, place, { volumeKey, archivePath, live: true });
-      }
-      const stops = stoppedServices(plan, part);
-      deps.reporter.step(
-        `Scaling ${swarmServicesText(stops)} to 0 and archiving ${part.name} on your Docker Swarm`,
-      );
-      const { size } = await runOwnSwarmVolumeOperation(held, {
-        ...place,
-        services: stops,
-        stopTimeoutMs: swarmStopWaitSeconds(plan) * 1000,
-        volumeKey,
-        archivePath,
-        onFailure: discard,
-      });
-      return size;
-    });
+    return writeSwarmSnapshot(
+      held,
+      run,
+      place,
+      parts,
+      async (part, archivePath) => {
+        if (dumpsOnline(part)) {
+          deps.reporter.step(`Copying ${part.name} on your Docker Swarm (online)`);
+          const dump = { ...place, part, targetPath: archivePath };
+          return (await takeOwnSwarmOnlinePart(held, dump)).size;
+        }
+        const copy = { volumeKey: requireVolumeKey(part), archivePath };
+        if (part.online) {
+          deps.reporter.step(`Copying ${part.name} on your Docker Swarm while the app runs`);
+          return archiveSwarmVolume(held, place, { ...copy, live: true });
+        }
+        deps.reporter.step(`Archiving ${part.name} on your Docker Swarm`);
+        return archiveSwarmVolume(held, place, copy);
+      },
+      async (copies) => {
+        deps.reporter.step(`Scaling ${swarmServicesText(stops)} to 0 on your Docker Swarm`);
+        await runSwarmScaledOperation(
+          ownSwarmScaleTransport(held, {
+            ...place,
+            stopTimeoutMs: swarmStopWaitSeconds(plan) * 1000,
+          }),
+          { stack: stackName, clusterId, dataNodeId, reason: "snapshot", services: stops },
+          copies,
+        );
+      },
+    );
   });
   await deps.audit.append({
     kind: "remote-exec",

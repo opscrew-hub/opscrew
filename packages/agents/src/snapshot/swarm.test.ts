@@ -16,8 +16,9 @@ import { createTestPhaseDeps, ownPlan, ScriptedApprovalHandler } from "../testin
 import { drillSnapshot } from "./drill";
 import { restoreSnapshot } from "./restore";
 import {
+  archiveSwarmVolume,
+  ownSwarmScaleTransport,
   resumeSwarmScale,
-  runOwnSwarmVolumeOperation,
   runSwarmScaledOperation,
   type SwarmScaleStep,
   type SwarmScaleTransport,
@@ -292,16 +293,27 @@ describe("Swarm snapshots, crash-safe scale-to-0, restore, and drills (T11309)",
       },
     };
 
-    const res = await runOwnSwarmVolumeOperation(remote, {
+    const place = {
       app: "shop",
       stackName: "opscrew-shop",
       clusterId: CLUSTER,
       dataNodeId: NODE,
-      services: ["app"],
-      volumeKey: "files",
-      archivePath: "/srv/apps/shop/.snapshots/20261228T120000Z/files.tar",
-      sleep: async () => undefined,
-    });
+    };
+    const res = await runSwarmScaledOperation(
+      ownSwarmScaleTransport(remote, { ...place, sleep: async () => undefined }),
+      {
+        stack: place.stackName,
+        clusterId: CLUSTER,
+        dataNodeId: NODE,
+        reason: "snapshot",
+        services: ["app"],
+      },
+      () =>
+        archiveSwarmVolume(remote, place, {
+          volumeKey: "files",
+          archivePath: "/srv/apps/shop/.snapshots/20261228T120000Z/files.tar",
+        }),
+    );
     expect(res.restored).toEqual({ app: 2 });
     expect(live.app).toBe(2);
     expect(recordOnHost).toBeUndefined();
@@ -388,6 +400,9 @@ describe("Swarm snapshots, crash-safe scale-to-0, restore, and drills (T11309)",
       async run(cmd, opts): Promise<CommandResult> {
         cmds.push(cmd);
         if (cmd.includes("swarm-inspect")) return { exitCode: 0, stdout: inspectOut, stderr: "" };
+        if (cmd.includes("date -u +'time ")) {
+          return { exitCode: 0, stdout: "time 2026-12-28T12:00:00Z\n", stderr: "" };
+        }
         if (cmd.includes(".snapshots/.held") && cmd.includes("mv -f")) {
           const nextHolder = /printf '%s\\n' '([^']+)'/.exec(cmd)?.[1] ?? "held";
           if (holdFile !== undefined && alive) return { exitCode: 7, stdout: "", stderr: "held" };
@@ -661,6 +676,9 @@ describe("Swarm snapshots, crash-safe scale-to-0, restore, and drills (T11309)",
       host: "203.0.113.10",
       async run(cmd, opts): Promise<CommandResult> {
         if (cmd.includes("swarm-inspect")) return { exitCode: 0, stdout: inspectOut, stderr: "" };
+        if (cmd.includes("date -u +'time ")) {
+          return { exitCode: 0, stdout: "time 2026-12-28T12:00:00Z\n", stderr: "" };
+        }
         if (cmd.includes(".snapshots/.held") && cmd.includes("mv -f")) {
           const nextHolder = /printf '%s\\n' '([^']+)'/.exec(cmd)?.[1] ?? "held";
           if (holdFile !== undefined && alive) return { exitCode: 7, stdout: "", stderr: "held" };
