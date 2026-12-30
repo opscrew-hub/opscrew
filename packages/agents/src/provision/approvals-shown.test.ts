@@ -88,6 +88,7 @@ const APPROVALS: Record<string, Partial<Record<Shown, number>>> = {
   "network/apply.ts": { planned: 1 },
   "portainer/run.ts": { planned: 3 },
   "previews/destroy.ts": { elsewhere: 1 },
+  "previews/gate-stack.ts": { planned: 1 },
   "previews/setup.ts": { planned: 2 },
   "previews/swarm.ts": { planned: 2, elsewhere: 2 },
   "promote/run.ts": { elsewhere: 1 },
