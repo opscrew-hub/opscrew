@@ -1,4 +1,7 @@
+import { writeFile } from "node:fs/promises";
+import { join } from "node:path";
 import { findExecutable, OpsCrewError } from "@opscrew/core";
+import { sopsDotenv, sopsValue } from "@opscrew/core/testing";
 import {
   DEPLOY_PAUSED_VARIABLE,
   PORTAINER_OFFSITE_VARIABLES,
@@ -70,6 +73,31 @@ describe.skipIf(!findExecutable("git"))("pointAtB on a server", () => {
     expect(w.handler.requests).toHaveLength(1);
     expect(w.github.dispatches).toHaveLength(1);
     expect(w.leaks()).toBe(false);
+  });
+
+  it("stores nothing while the encrypted file and the last deploy differ (116)", async () => {
+    const w = await serverPointWorld();
+    w.server.encryptedNames = "STRIPE_SECRET_KEY\n";
+    await expect(pointAtB(w.session, w.environment)).rejects.toMatchObject({
+      code: "PHASE_PRECONDITION",
+      message: expect.stringContaining("has no environment.encryptedEnvFile"),
+    });
+    const { plan } = w.environment;
+    w.environment.plan = DeployPlanSchema.parse({
+      ...plan,
+      environment: { ...plan.environment, runner: "server", encryptedEnvFile: ".env.production" },
+    });
+    const { root } = environmentDeps(w.session, w.environment).paths;
+    await writeFile(
+      join(root, ".env.production"),
+      sopsDotenv({ SENDGRID_KEY: sopsValue("point-names") }),
+    );
+    await expect(pointAtB(w.session, w.environment)).rejects.toMatchObject({
+      code: "PHASE_PRECONDITION",
+      message: expect.stringContaining("(SENDGRID_KEY is new, and STRIPE_SECRET_KEY is gone)"),
+    });
+    expect(w.github.secrets.size).toBe(0);
+    expect(w.handler.requests).toEqual([]);
   });
 
   it("never counts a deploy the pause would skip as done, and writes nothing for a promotion's", async () => {
