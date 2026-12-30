@@ -1562,7 +1562,7 @@ jobs:
             fi
             if ! grep -Fq 'opscrew-edge-host' "$_edge_file" 2> /dev/null && { grep -Fq 'opscrew-edge-host' "$EDGE_DIR"/compose.yaml 2> /dev/null || [ "$(docker network inspect opscrew-edge-host --format '{{(index .IPAM.Config 0).Subnet}}' 2> /dev/null || true)" = '172.30.254.0/28' ]; }; then
               awk '/^  [a-z0-9-]+:$/ { s = ($1 == "caddy:") } /^[^ ]/ { s = 0; n = ($0 == "networks:") } s && /^      - opscrew-edge$/ { print; print "      - opscrew-edge-host"; next } n && /^    external: true$/ { print; print "  opscrew-edge-host:\\n    external: true"; n = 0; next } { print }' "$_edge_file" > .edge.resolved.hostnet && mv -f .edge.resolved.hostnet .edge.resolved
-              if ! grep -Fq 'opscrew-edge-host' .edge.resolved 2> /dev/null; then echo "::error::Could not preserve opscrew-edge-host in the shared edge Compose file." >&2; exit 1; fi
+              if ! grep -Fxq '      - opscrew-edge-host' .edge.resolved 2> /dev/null || ! grep -Fxq '  opscrew-edge-host:' .edge.resolved; then echo "::error::Could not preserve opscrew-edge-host in the shared edge Compose file." >&2; exit 1; fi
               _edge_file=.edge.resolved
             fi
             rm -f .edge.previous
