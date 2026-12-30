@@ -4567,7 +4567,7 @@ function checkSnapshots(plan: DeployPlanFields, ctx: z.RefinementCtx): void {
         code: "custom",
         path,
         message:
-          'can\'t be "stopped" on a Portainer target: stopping the app for a copy needs Docker on the host, which the stack has no access to; use "none" and back the folder up yourself, or choose a server target',
+          'can\'t be "stopped" on a Portainer target: stopping the app for a copy needs Docker on the host, which the stack has no access to; use "live" (a copy while the app runs, from which a database in the folder may not open again), or "none" and back the folder up yourself, or choose a server target',
       });
     }
   }

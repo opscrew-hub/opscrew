@@ -186,6 +186,7 @@ export function keptEdits(
       );
     }
     const hosting = isHostingTarget(fresh.target);
+    const cantStop = fresh.target.provider === "portainer";
     const ownDockerfile = fresh.app.build?.builder === "own-dockerfile";
     for (const kind of ["sqlite", "files"] as const) {
       const beforeDir = shared.storage?.[kind]?.dir;
@@ -224,13 +225,17 @@ export function keptEdits(
         );
       }
     }
-    const copied = shared.storage?.files?.snapshot;
+    // The environment's own choice of how a snapshot copies the folder, else the shared one.
     const files = storage?.files;
+    const filesFrom = previous?.storage?.files?.snapshot === undefined ? shared : previous;
+    const copied = filesFrom.storage?.files?.snapshot;
     if (copied !== undefined && files !== undefined && files.snapshot === undefined && !hosting) {
-      storage = { ...storage, files: { ...files, snapshot: copied } };
-      lines.push(
-        `Kept storage.files.snapshot ${copied} from ${file}: it says how a snapshot copies ${files.dir}. For the default, remove it in ${file}.`,
-      );
+      if (stopsForCopy(copied) && cantStop) {
+        warnings.push(leftOutStop(fresh, "storage.files.snapshot", files.dir, filesFrom));
+      } else {
+        storage = { ...storage, files: { ...files, snapshot: copied } };
+        lines.push(keptSnapshot("storage.files.snapshot", copied, files.dir, filesFrom));
+      }
     }
     const sharedVolumes = shared.storage?.volumes;
     const freshVolumes = fresh.storage?.volumes;
@@ -261,6 +266,26 @@ export function keptEdits(
           );
         }
       }
+    }
+    if (storage?.volumes !== undefined) {
+      const volumes = storage.volumes.map((volume): StorageVolume => {
+        const named = (plan: DeployPlan | undefined) =>
+          plan?.storage?.volumes?.find(({ name }) => name === volume.name)?.snapshot;
+        // What the design says itself, from opscrew/declared.yaml, comes first.
+        if (named(fresh) !== undefined) return { ...volume, snapshot: named(fresh) };
+        const from = previous !== undefined && named(previous) !== undefined ? previous : shared;
+        const how = named(from);
+        if (how === undefined) return volume;
+        const field = `storage.volumes.${volume.name}.snapshot`;
+        if (stopsForCopy(how) && cantStop) {
+          warnings.push(leftOutStop(fresh, field, volume.dir, from));
+          const { snapshot: _stopped, ...rest } = volume;
+          return rest;
+        }
+        if (volume.snapshot !== how) lines.push(keptSnapshot(field, how, volume.dir, from));
+        return { ...volume, snapshot: how };
+      });
+      storage = { ...storage, volumes };
     }
     const sharedCompanions = shared.companions;
     if (sharedCompanions !== undefined && sharedCompanions.length > 0 && companions === undefined) {
@@ -530,6 +555,20 @@ function sameStorageVolumes(
       entry.name === b[i]?.name && entry.dir === b[i]?.dir && entry.purpose === b[i]?.purpose,
   );
 }
+
+const stopsForCopy = (snapshot: StorageVolume["snapshot"]): boolean => snapshot === "stopped";
+
+/** The line that says design kept how a snapshot copies the folder `dir`, from the plan `from`. */
+const keptSnapshot = (field: string, how: string, dir: string, from: DeployPlan): string =>
+  `Kept ${field} ${how} from ${planFile(from)}: it says how a snapshot copies ${dir}. For the default, remove it in ${planFile(from)}.`;
+
+/** The warning that `fresh`, in a Portainer, can't take over `stopped` for `dir` from `from`. */
+const leftOutStop = (fresh: DeployPlan, field: string, dir: string, from: DeployPlan): string =>
+  `Left out ${field} stopped from ${planFile(from)}: OpsCrew can't stop the app for a copy in a Portainer.${
+    fresh.target.provider === "portainer" && fresh.target.swarm === true
+      ? ""
+      : ` A snapshot there copies ${dir} while the app runs, and a database in it may not open again after a restore.`
+  } To choose that yourself, set ${field} to live in ${planFile(fresh)}, or to none and back the folder up yourself.`;
 
 /** `storage.volumes` in a line: `vmail (/var/vmail), rspamd (/var/lib/rspamd)`. */
 function showStorageVolumes(volumes: readonly StorageVolume[]): string {

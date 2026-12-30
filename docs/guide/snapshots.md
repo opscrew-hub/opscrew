@@ -146,7 +146,10 @@ by hand, before a release and on the schedule.
   lost during the copy, the next snapshot starts them, not Docker.
 - **Not in your [Portainer](portainer-target.md):** OpsCrew can't stop containers for a scheduled
   copy there, with or without a Swarm, so the plan refuses `stopped`. Use one of OpsCrew's own
-  databases, or `none` and a backup of your own.
+  databases, `live` for a copy that may not open again, or `none` and a backup of your own.
+- **Another choice for one environment:** leave `snapshot` out of `opscrew/declared.yaml`, which counts
+  for all of them, and set it in each environment's `plan.yaml`. An environment without one takes
+  prod's when both build from the same branch.
 - **On a [hosting account](hosting-accounts.md#snapshots)** the kept folder is always copied while
   the app runs, so the plan refuses the other two.
 
