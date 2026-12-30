@@ -671,6 +671,7 @@ jobs:
           restore_values() {
             if [ -n "$values" ]; then
               cp -p app.env.previous app.env
+              [ ! -f .start.switched ] || mv -n .names.before .encrypted-env-names 2> /dev/null || true
             fi
           }
           if [ -f .database.changed ]; then

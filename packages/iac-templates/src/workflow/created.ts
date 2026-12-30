@@ -86,6 +86,11 @@ export function createdEnvFiles(plan: DeployPlan): { file: string; secret: strin
   ];
 }
 
+/** The deploy secret with the created copies' `app.env`; none without created copies. */
+export function createdAppEnvSecrets(plan: DeployPlan): string[] {
+  return createdServices(plan).length === 0 ? [] : [CREATED_ENV_SECRETS.appEnv];
+}
+
 /** The same files in {@link CREATED_SET}, where a rotation changes them. */
 export function createdSetEnvFiles(plan: DeployPlan): { file: string; secret: string }[] {
   return createdEnvFiles(plan).map(({ file, secret }) => ({

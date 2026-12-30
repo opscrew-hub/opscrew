@@ -70,7 +70,7 @@ export function teach(server: FakeDatabaseServer, name: string, log: string[]): 
       input?.includes("pg_promote") ||
       input?.includes("txid_current") ||
       /the app's hold|app-control\.read/.test(`${input ?? ""}${command}`) ||
-      /docker update --restart=no|RestartPolicy|-mindepth 1 -delete|^(if \[ -f \S+ \]; then )?cat \/srv|cat > \/srv|--force-recreate (app|db-pooler|mailer)|service=app --format|opscrew-agent|created-copies\.sh|nsenter|sudo -n true/.test(
+      /docker update --restart=no|RestartPolicy|-mindepth 1 -delete|^(if \[ -f \S+ \](?: && \[ ! -L \S+ \])?; then )?cat \/srv|cat > \/srv|--force-recreate (app|db-pooler|mailer)|service=app --format|opscrew-agent|created-copies\.sh|nsenter|sudo -n true/.test(
         command,
       );
     if (!own) {
@@ -119,7 +119,7 @@ export function teach(server: FakeDatabaseServer, name: string, log: string[]): 
     }
     const read = /^cat \/srv\/apps\/shop\/(\S+)$/.exec(command)?.[1];
     const maybe =
-      /^if \[ -f \S+ \]; then cat \/srv\/apps\/shop\/(\S+); else exit (\d+); fi$/.exec(
+      /^if \[ -f \S+ \](?: && \[ ! -L \S+ \])?; then cat \/srv\/apps\/shop\/(\S+); else exit (\d+); fi$/.exec(
         command,
       );
     if (read !== undefined || maybe !== null) {

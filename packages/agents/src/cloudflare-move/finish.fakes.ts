@@ -142,6 +142,8 @@ export async function serverPointWorld() {
   const { a, b } = bucketKeys(w.deps.env);
   const server = {
     appEnv: appEnv(a.storage, w.old.id),
+    /** The names of the values the last deploy decrypted (116). */
+    encryptedNames: undefined as string | undefined,
     /** The image the last deploy wrote to `.env`, by digest; none before a deploy. */
     image: "",
     onCommand: (_command: string) => {},
@@ -152,6 +154,9 @@ export async function serverPointWorld() {
     run: async (command, options): Promise<CommandResult> => {
       if (command === "cat /srv/apps/shop/app.env") {
         return { exitCode: 0, stdout: server.appEnv, stderr: "" };
+      }
+      if (command.includes(".encrypted-env-names") && server.encryptedNames !== undefined) {
+        return { exitCode: 0, stdout: server.encryptedNames, stderr: "" };
       }
       if (command.includes("printf 'image=%s")) {
         return { exitCode: 0, stdout: `image=${server.image}\nmarker=none\n`, stderr: "" };
