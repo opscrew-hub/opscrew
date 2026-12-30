@@ -23,7 +23,6 @@ import {
   k8sReleaseDbSecretName,
   k8sTunnelSecretName,
   kubernetesTarget,
-  renderKubernetesManifests,
 } from "@opscrew/iac-templates";
 import type { DeployPlan } from "@opscrew/plan-schema";
 import { z } from "zod";
@@ -34,11 +33,10 @@ import {
   ensureK8sValueKey,
   readKubernetesRecord,
   resolveK8sClient,
-  resolveKubernetesImage,
-  resolveKubernetesRepoCoords,
   saveK8sPlan,
   writeKubernetesRecord,
 } from "../provision/kubernetes-client";
+import { renderAppManifests } from "../provision/kubernetes-manifests";
 import type { ProvisionServices } from "../provision/types";
 import { changeGenerated } from "../shared/app-secrets";
 import { PlanRefusedError } from "../shared/approvals";
@@ -309,13 +307,11 @@ export async function rotateKubernetesSecrets(
 
   // Render ONLY web/worker Deployments and bump `opscrew.dev/secret-hash` in memory.
   const record = await readKubernetesRecord(deps.paths).catch(() => undefined);
-  const image = await resolveKubernetesImage(deps, plan, {
-    ...(k8sServices !== undefined && { services: k8sServices }),
-    allowLiveFallback: true,
+  const { bundle, awaitingFirstImage } = await renderAppManifests(deps, plan, {
     client,
+    services: k8sServices,
+    user: "running",
   });
-  const repoCoords = await resolveKubernetesRepoCoords(deps, plan, k8sServices, image);
-  const bundle = renderKubernetesManifests(plan, { github: repoCoords }, { image });
   const workloadDeployments = bundle.manifests.filter((obj) => {
     const comp = obj.metadata.labels[K8S_LABELS.component];
     return (
@@ -413,6 +409,9 @@ export async function rotateKubernetesSecrets(
     approvedHash: planResult.hash,
     secrets: secretValues,
     valueKey,
+    ...(awaitingFirstImage && {
+      awaitingImage: new Set(bumpedDeployments.map(({ metadata }) => metadata.name)),
+    }),
     ...(k8sServices?.wait !== undefined && { wait: k8sServices.wait }),
   });
 

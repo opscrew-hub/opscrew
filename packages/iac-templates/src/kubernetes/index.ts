@@ -1,7 +1,9 @@
 import { listText, OpsCrewError } from "@opscrew/core";
+import { gitPlatformByCicdProvider } from "@opscrew/git-platforms";
 import type { DeployPlan } from "@opscrew/plan-schema";
 import { stringify } from "yaml";
 import type { RenderContext, RenderedFile } from "../types";
+import { PIPELINE_FACTS } from "../workflow/git-host-facts";
 import { hasReleaseDbEnv, planFilePath } from "../workflow/shared";
 import { assertHpaContainerRequests, renderHpa } from "./hpa";
 import { renderCloudflaredDeployment, renderIngress } from "./ingress";
@@ -101,6 +103,13 @@ export function unsupportedOnKubernetes(plan: DeployPlan): KubernetesRefusal[] {
   const file = planFilePath(plan);
   const found: KubernetesRefusal[] = [];
 
+  if (!PIPELINE_FACTS[plan.cicd.provider].deploysToCluster) {
+    const { displayName } = gitPlatformByCicdProvider(plan.cicd.provider);
+    found.push({
+      problem: `a repository on ${displayName} (cicd.provider), because OpsCrew deploys to a cluster only from GitHub Actions and GitLab CI/CD`,
+      fix: "move the repository to GitHub or GitLab, or choose another place for the app",
+    });
+  }
   if (!ANYWHERE.every((cidr) => plan.security.sshAllowedCidrs.includes(cidr))) {
     found.push({
       problem:

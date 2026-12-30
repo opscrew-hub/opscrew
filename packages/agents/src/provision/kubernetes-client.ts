@@ -6,22 +6,27 @@ import {
   createK8sTransport,
   inspectTokenExpiry,
   type K8sClient,
+  type K8sConnectionConfig,
   type K8sPlan,
+  type K8sResource,
   type K8sTransport,
   type K8sWaitOptions,
   type LoadK8sConfigOptions,
   loadK8sConnectionConfig,
   type PlanK8sResult,
   parseK8sPlan,
+  readWorkloadContainers,
   type TokenExpiryInfo,
 } from "@opscrew/connector-kubernetes";
 import { OpsCrewError, type ProjectPaths, readTextIfExists, writeFileAtomic } from "@opscrew/core";
 import {
   assertPinnedImageDigest,
+  firstDeployImage,
   isPlaceholderImageDigest,
   k8sWorkloadName,
   kubernetesTarget,
   PINNED_IMAGE_DIGEST_RE,
+  PIPELINES,
 } from "@opscrew/iac-templates";
 import type { DeployPlan } from "@opscrew/plan-schema";
 import { z } from "zod";
@@ -40,6 +45,8 @@ export const K8S_ENV_IMAGE = "OPSCREW_K8S_IMAGE";
 export interface KubernetesServices {
   /** Pre-built Kubernetes client override (offline tests). */
   client?: K8sClient;
+  /** The connection behind an injected `client`, whose address and CA the workflow gets (tests). */
+  connection?: K8sConnectionConfig;
   /** Override kubeconfig/env loader options (tests). */
   config?: LoadK8sConfigOptions;
   /** Override HTTPS transport (offline tests). */
@@ -69,6 +76,8 @@ export const KubernetesDeploymentRecordSchema = z.strictObject({
   contextName: z.string().min(1).optional(),
   lastDeployedDigest: z.string().min(1).optional(),
   previousDigests: z.array(z.string().min(1)).optional(),
+  /** The Ingress controller's public address the domain's record points at. */
+  ingressAddress: z.string().min(1).optional(),
   lastPlanHash: z
     .string()
     .regex(/^[0-9a-f]{64}$/)
@@ -190,16 +199,19 @@ export async function readSavedK8sPlan(
 /** Resolved Kubernetes client plus non-secret connection metadata. */
 export interface ResolvedK8sClient {
   readonly client: K8sClient;
+  /** The address, CA and login behind `client`; absent only for one a test injects. */
+  readonly connection?: K8sConnectionConfig;
   readonly contextName?: string;
   readonly tokenExpiry?: TokenExpiryInfo;
 }
 
 /**
  * Extracts a deterministic 12-character hex suffix from a pinned image digest
- * (`<repo>@sha256:<64-hex>`) for naming immutable `batch/v1` release Jobs (B3).
+ * (`<repo>@sha256:<64-hex>`) for naming immutable `batch/v1` release Jobs (B3); zeros before the
+ * app's first image exists.
  */
 export function releaseRunIdFromImage(image: string): string {
-  const pinned = assertPinnedImageDigest(image);
+  const pinned = isPlaceholderImageDigest(image) ? image : assertPinnedImageDigest(image);
   const idx = pinned.indexOf("@sha256:");
   return pinned.slice(idx + 8, idx + 20);
 }
@@ -209,8 +221,8 @@ function parseGenericGitRemote(remote: string): { owner: string; repo: string } 
   const github = parseGitHubRepo(remote);
   if (github !== undefined) return github;
   const trimmed = remote.trim().replace(/\.git$/i, "");
-  // SSH form: git@gitlab.com:owner/repo or ssh://git@host/owner/repo
-  const scp = /^[^@\s]+@[^:\s]+:([^/\s]+)\/([^/\s]+)$/.exec(trimmed);
+  // SSH form: git@gitlab.com:owner/repo (a group may hold others) or ssh://git@host/owner/repo
+  const scp = /^[^@\s]+@[^:/\s]+:([^\s:]+)\/([^/\s]+)$/.exec(trimmed);
   if (scp?.[1] && scp[2]) return { owner: scp[1], repo: scp[2] };
   try {
     const parsed = new URL(trimmed);
@@ -276,25 +288,45 @@ export async function resolveKubernetesRepoCoords(
   );
 }
 
+/** The app's web (or primary) Deployment as the cluster has it, when it does. */
+export async function liveAppDeployment(
+  client: K8sClient,
+  plan: Pick<DeployPlan, "app" | "target">,
+): Promise<K8sResource | undefined> {
+  return client.getResource(kubernetesTarget(plan).namespace, {
+    apiVersion: "apps/v1",
+    kind: "Deployment",
+    name: k8sWorkloadName(plan.app.name, "web"),
+  });
+}
+
+/** The image a Deployment's `web` container runs, when it is a real one. */
+export function deployedImage(live: K8sResource | undefined): string | undefined {
+  const image = readWorkloadContainers(live).find(({ name }) => name === "web")?.image;
+  return image !== undefined &&
+    PINNED_IMAGE_DIGEST_RE.test(image) &&
+    !isPlaceholderImageDigest(image)
+    ? image
+    : undefined;
+}
+
 /**
- * Resolves a real, non-placeholder pinned container image digest (`<repo>@sha256:<64-hex>`) for
- * Kubernetes provision, drift, and secret rotation (B1):
- * 1. Explicit `--image` CLI option (`options.image`).
- * 2. Test-injected `services.image`.
- * 3. `OPSCREW_K8S_IMAGE` environment variable.
- * 4. Valid non-placeholder `lastDeployedDigest` recorded in `.opscrew/kubernetes.<env>.json`.
- * 5. Live web Deployment container image in the cluster (when `allowLiveFallback: true`).
- *
- * Refuses missing or all-zero placeholder digests cleanly instead of fabricating a dummy image.
+ * The image OpsCrew renders the app's workloads with:
+ * 1. The user's `--image`, else the injected `services.image`, else `OPSCREW_K8S_IMAGE`; an
+ *    all-zero digest there is refused.
+ * 2. The one the cluster runs, which the deploy workflow set last.
+ * 3. The last one recorded in `.opscrew/kubernetes.<env>.json`.
+ * 4. Before the app's first image exists, {@link firstDeployImage} of the image the workflow
+ *    builds: the pods wait for it.
  */
 export async function resolveKubernetesImage(
-  deps: Pick<PhaseDeps, "env" | "paths">,
+  deps: Pick<PhaseDeps, "env" | "paths" | "runner">,
   plan: DeployPlan,
   options: {
     image?: string;
     services?: KubernetesServices;
-    allowLiveFallback?: boolean;
-    client?: K8sClient;
+    /** The app's Deployment in the cluster ({@link liveAppDeployment}). */
+    live?: K8sResource | undefined;
   } = {},
 ): Promise<string> {
   const candidates: Array<string | undefined> = [
@@ -305,6 +337,8 @@ export async function resolveKubernetesImage(
   for (const candidate of candidates) {
     if (candidate !== undefined) return assertPinnedImageDigest(candidate);
   }
+  const live = deployedImage(options.live);
+  if (live !== undefined) return live;
 
   const record = await readKubernetesRecord(deps.paths).catch(() => undefined);
   if (
@@ -314,37 +348,8 @@ export async function resolveKubernetesImage(
   ) {
     return record.lastDeployedDigest;
   }
-
-  if (options.allowLiveFallback === true && options.client !== undefined) {
-    const target = kubernetesTarget(plan);
-    const liveWeb = await options.client
-      .getResource(target.namespace, {
-        apiVersion: "apps/v1",
-        kind: "Deployment",
-        name: k8sWorkloadName(plan.app.name, "web"),
-      })
-      .catch(() => undefined);
-    const spec = liveWeb?.spec as Record<string, unknown> | undefined;
-    const tpl = spec?.template as Record<string, unknown> | undefined;
-    const podSpec = tpl?.spec as Record<string, unknown> | undefined;
-    const containers = podSpec?.containers as Array<Record<string, unknown>> | undefined;
-    const liveImg = containers?.find((c) => c.name === "web")?.image;
-    if (
-      typeof liveImg === "string" &&
-      PINNED_IMAGE_DIGEST_RE.test(liveImg) &&
-      !isPlaceholderImageDigest(liveImg)
-    ) {
-      return liveImg;
-    }
-  }
-
-  throw new OpsCrewError(
-    "PHASE_PRECONDITION",
-    `No pinned container image digest is available for Kubernetes app "${plan.app.name}". Nothing was changed.`,
-    {
-      hint: `Build and push your container image first, then run with \`--image <registry>/<owner>/<repo>@sha256:<64-hex>\` or set ${K8S_ENV_IMAGE}.`,
-    },
-  );
+  const repository = await resolveKubernetesRepoCoords(deps, plan, options.services);
+  return firstDeployImage(PIPELINES[plan.cicd.provider].image(plan, repository));
 }
 
 /**
@@ -365,7 +370,10 @@ export async function resolveK8sClient(
   const target = kubernetesTarget(plan);
   let resolved: ResolvedK8sClient;
   if (services?.client !== undefined) {
-    resolved = { client: services.client };
+    resolved = {
+      client: services.client,
+      ...(services.connection !== undefined && { connection: services.connection }),
+    };
   } else {
     // The context the user named in the interview, never whichever one kubectl selects now.
     const context =
@@ -390,6 +398,7 @@ export async function resolveK8sClient(
     const client = createK8sClient(transport, { redactor: deps.redactor });
     resolved = {
       client,
+      connection: config,
       ...(config.contextName !== undefined && { contextName: config.contextName }),
       ...(tokenExpiry !== undefined && { tokenExpiry }),
     };

@@ -56,6 +56,7 @@ import {
   postgresLogins,
   postgresPooler,
   snapshotOffsiteOf,
+  isKubernetesTarget,
 } from "@opscrew/plan-schema";
 import { z } from "zod";
 import { environmentText } from "../apps/names";
@@ -599,11 +600,14 @@ function dbEnvText(
  * Portainer: the build values and the webhook's.
  * On a server-less target: those its workflow reads (`deploySecretNamesFor`: on Cloudflare the
  * deploy token and the account id, and the app's values). On a hosting account: the release
- * signing key (`deploySecretNamesFor`). Destroy deletes them all.
+ * signing key (`deploySecretNamesFor`). In a cluster: its address, certificate and login, and the
+ * build values (`deploySecretNamesFor`). Destroy deletes them all.
  */
 export function deploySecretNames(plan: DeployPlan): string[] {
   const names =
-    isServerlessProvider(plan.target.provider) || isHostingTarget(plan.target)
+    isServerlessProvider(plan.target.provider) ||
+    isHostingTarget(plan.target) ||
+    isKubernetesTarget(plan.target)
       ? deploySecretNamesFor(plan)
       : plan.target.provider === "portainer"
         ? [

@@ -12,6 +12,7 @@ import {
   isManagedCloudTarget,
   onGitHub,
   readArtifact,
+  isKubernetesTarget,
 } from "@opscrew/plan-schema";
 import type { PhaseDeps } from "../context";
 import { commandFlags } from "../environments/choice";
@@ -57,18 +58,16 @@ function unsupported(plan: DeployPlan): string | undefined {
   if (isManagedCloudTarget(target)) {
     return "`opscrew workflows update` writes the pipeline files of an app on a server; this app runs on a managed cloud (AWS, Azure or Google Cloud), whose pipeline files only `opscrew provision` writes.";
   }
-  if (!isCloudTarget(target) && target.provider !== "own") {
+  if (!isCloudTarget(target) && target.provider !== "own" && !isKubernetesTarget(target)) {
     const where =
       target.provider === "portainer"
         ? "in your Portainer"
         : target.provider === "localhost"
           ? "on this computer"
-          : target.provider === "kubernetes"
-            ? "in your Kubernetes cluster"
-            : isHostingTarget(target)
-              ? "on a hosting account"
-              : `on ${serverlessName(target.provider)}`;
-    return `\`opscrew workflows update\` writes the pipeline files of an app on a server; this app runs ${where}.`;
+          : isHostingTarget(target)
+            ? "on a hosting account"
+            : `on ${serverlessName(target.provider)}`;
+    return `\`opscrew workflows update\` writes the pipeline files of an app on a server or in your Kubernetes cluster; this app runs ${where}.`;
   }
   const ci = plan.cicd.provider;
   if (!CICD_HOSTS[ci].filtersPaths) {

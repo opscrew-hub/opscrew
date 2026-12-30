@@ -1,7 +1,6 @@
 import {
   applyK8s,
   type K8sResource,
-  OPSCREW_SECRET_HASH_ANNOTATION,
   observeNamespaceStatus,
   planK8s,
 } from "@opscrew/connector-kubernetes";
@@ -9,18 +8,18 @@ import { OpsCrewError } from "@opscrew/core";
 import {
   assertPinnedImageDigest,
   injectSecretHashAnnotation,
+  isPlaceholderImageDigest,
   kubernetesTarget,
   PINNED_IMAGE_DIGEST_RE,
-  renderKubernetesManifests,
 } from "@opscrew/iac-templates";
 import {
   describeK8sPlan,
   readKubernetesRecord,
   resolveK8sClient,
-  resolveKubernetesRepoCoords,
   saveK8sPlan,
   writeKubernetesRecord,
 } from "../provision/kubernetes-client";
+import { liveSecretHash, renderAppManifests } from "../provision/kubernetes-manifests";
 import { PlanRefusedError } from "../shared/approvals";
 import type { RollbackResult } from "./index";
 import type { RollbackRun } from "./run";
@@ -29,15 +28,6 @@ import type { VersionView } from "./types";
 /** Mandatory plain-English warning shown on every Kubernetes rollback (FR-11109, T11111). */
 export const KUBERNETES_DB_MIGRATION_WARNING =
   "External database migrations are not undone by rolling back Kubernetes workloads: verify backward compatibility with your current schema or restore your external database separately.";
-
-function liveSecretHashOf(live: K8sResource | undefined): string | undefined {
-  if (live === undefined) return undefined;
-  const spec = live.spec as Record<string, unknown> | undefined;
-  const template = spec?.template as Record<string, unknown> | undefined;
-  const meta = template?.metadata as Record<string, unknown> | undefined;
-  const annotations = meta?.annotations as Record<string, string> | undefined;
-  return annotations?.[OPSCREW_SECRET_HASH_ANNOTATION];
-}
 
 /** Resolves `--to <digest|repo@digest>` against recorded/live images, or picks the previous digest. */
 function resolveTargetDigest(
@@ -104,8 +94,24 @@ export async function rollbackKubernetes(run: RollbackRun): Promise<RollbackResu
   }).catch(() => undefined);
   const liveWeb =
     snapshot?.deployments.find((d) => d.component === "web") ?? snapshot?.deployments[0];
-  const runningImage = liveWeb?.containerImages.web ?? record?.lastDeployedDigest;
-  const previousDigests = record?.previousDigests ?? [];
+  const liveImage = liveWeb?.containerImages.web;
+  if (liveImage !== undefined && isPlaceholderImageDigest(liveImage)) {
+    throw new OpsCrewError(
+      "PHASE_PRECONDITION",
+      `${plan.app.name} has never been deployed to namespace "${target.namespace}": its pods still wait for the first image. There is nothing to roll back to.`,
+      { hint: "Merge OpsCrew's pull request: the deploy workflow then builds the first image." },
+    );
+  }
+  const runningImage = liveImage ?? record?.lastDeployedDigest;
+  // CI's deploys aren't in this computer's record: the image it knows as the last one counts as
+  // an earlier one once the cluster runs another.
+  const previousDigests = [
+    ...(record?.lastDeployedDigest === undefined ? [] : [record.lastDeployedDigest]),
+    ...(record?.previousDigests ?? []),
+  ].filter(
+    (digest, index, all) =>
+      digest !== runningImage && !isPlaceholderImageDigest(digest) && all.indexOf(digest) === index,
+  );
 
   if (options.list === true) {
     const versions: VersionView[] = [];
@@ -121,25 +127,18 @@ export async function rollbackKubernetes(run: RollbackRun): Promise<RollbackResu
   }
 
   const targetImage = resolveTargetDigest(options.to, runningImage, previousDigests);
-  const repoCoords = await resolveKubernetesRepoCoords(deps, plan, k8sServices, targetImage);
-  const bundle = renderKubernetesManifests(plan, { github: repoCoords }, { image: targetImage });
-
-  // Preserve the live `opscrew.dev/secret-hash` annotation so rollback changes only the image.
-  const webDepManifest = bundle.manifests.find(
-    (m) => m.apiVersion === "apps/v1" && m.kind === "Deployment",
-  );
-  let manifests = bundle.manifests;
-  if (webDepManifest !== undefined) {
-    const liveDep = await client.getResource(target.namespace, {
-      apiVersion: "apps/v1",
-      kind: "Deployment",
-      name: webDepManifest.metadata.name,
-    });
-    const liveSecretHash = liveSecretHashOf(liveDep);
-    if (liveSecretHash !== undefined) {
-      manifests = injectSecretHashAnnotation(bundle.manifests, liveSecretHash);
-    }
-  }
+  // The user the pods run as and the secrets' hash stay: rollback changes only the image.
+  const { bundle, live } = await renderAppManifests(deps, plan, {
+    client,
+    services: k8sServices,
+    image: targetImage,
+    user: "running",
+  });
+  const secretHash = liveSecretHash(live);
+  const manifests =
+    secretHash === undefined
+      ? bundle.manifests
+      : injectSecretHashAnnotation(bundle.manifests, secretHash);
 
   deps.reporter.step(
     `Planning Kubernetes rollback of ${plan.app.name} in namespace "${target.namespace}"`,
@@ -229,6 +228,7 @@ export async function rollbackKubernetes(run: RollbackRun): Promise<RollbackResu
     .slice(0, 10);
 
   await writeKubernetesRecord(deps.paths, {
+    ...(record?.ingressAddress !== undefined && { ingressAddress: record.ingressAddress }),
     clusterServer: client.clusterServer,
     clusterCaSha256: client.clusterCaSha256,
     namespace: target.namespace,

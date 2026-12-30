@@ -34,6 +34,8 @@ export interface GitHostFacts {
    * dynamically during a job (GitHub Actions, Forgejo Actions, Gitea Actions).
    */
   supportsAddMask: boolean;
+  /** Whether OpsCrew writes a pipeline there that deploys to the user's Kubernetes cluster. */
+  deploysToCluster: boolean;
   /** The variable of the run that holds its id, digits only (`.deploy-progress`'s first column). */
   runId: string;
   /** What a deploy that fails does there, in words. */
@@ -75,6 +77,7 @@ const PLAIN = {
   namesInstance: false,
   singleFile: false,
   supportsAddMask: true,
+  deploysToCluster: false,
   // GitHub's, which Forgejo's and Gitea's runners set too.
   runId: "GITHUB_RUN_ID",
   rollsBack: "rolling back when the health check fails",
@@ -107,6 +110,7 @@ const githubManualCommand: NonNullable<GitHostFacts["manualDeployCommand"]> = (p
 export const PIPELINE_FACTS: Readonly<Record<CicdProvider, GitHostFacts>> = {
   "github-actions": {
     ...PLAIN,
+    deploysToCluster: true,
     valuesPlace: actionsPlace,
     storeValue: setValue,
     manualDeployCommand: githubManualCommand,
@@ -115,6 +119,7 @@ export const PIPELINE_FACTS: Readonly<Record<CicdProvider, GitHostFacts>> = {
   },
   "gitlab-ci": {
     ...PLAIN,
+    deploysToCluster: true,
     supportsAddMask: false,
     formerEnvironment: "production",
     runId: "CI_PIPELINE_ID",
