@@ -193,9 +193,13 @@ For an app on [AWS](aws.md#mongodb-on-aws-ec2-ebs-mongodb-and-mongodb-atlas-aws)
   never in HCL or `.tfstate`): it creates or updates the alternate user with a new password, writes
   the new `MONGODB_URI` to your AWS secret store (rolling back a newly created user if the store
   write fails), and **keeps the previous user active** so running containers experience zero dropped
-  connections while your next deploy rolls out. Subsequent `npx opscrew provision` runs preserve the
-  active slot (`opscrew_a` or `opscrew_b`) and retire the previous user once the rollout is in
-  place.
+  connections while your next deploy rolls out. Once that deploy has finished, run
+  `npx opscrew rotate database` again: with two users in Atlas it doesn't make a new password but
+  asks for its own approval to remove the old user. A container from before the deploy would lose
+  its database at that moment, and the approval says so. `npx opscrew provision` never removes a
+  user. OpsCrew reads which user the app has from your AWS secret store, not from this computer's
+  record; when both users are in Atlas and the store doesn't tell which one the app uses, it stops
+  without a change and says what to look at.
 - **`mongodb-atlas-aws` with `MONGODB-AWS` IAM auth (`database.iamAuth: true`):** uses the app's
   IAM role with zero static database passwords; `npx opscrew rotate database` reports that AWS IAM
   rotates short-lived role credentials automatically.

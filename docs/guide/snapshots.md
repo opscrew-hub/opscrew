@@ -213,6 +213,9 @@ For an AWS app using `ec2-ebs-postgres`, `ec2-ebs-mysql`, `ec2-ebs-mariadb`, or 
   pinned image with no network access and a memory limit, counts every table's rows or restores into
   the live container (keeping PostgreSQL table ownership on `app_owner`) without changing the live
   machine, private IP, or Terraform state, and removes the container and volume on every outcome.
+  With `ec2-ebs-mongodb`, a restore takes the app's rights on its database away first, so the app is
+  away for the whole load, and gives them back only when every collection has arrived. A load that
+  fails leaves the app out rather than on half of its data: run the same command again.
   `opscrew destroy` refuses while any copy volume or container remains.
 
 ### MongoDB Atlas clusters on AWS (`mongodb-atlas-aws`)
@@ -231,6 +234,12 @@ For an AWS app using `mongodb-atlas-aws` (Dedicated `M10+`):
   `mongodump`/`mongorestore` without replacing the live cluster or Terraform state), and deletes the
   throwaway `M10` cluster on every outcome (success or failure). `opscrew destroy` refuses while any
   throwaway `M10` cluster remains.
+- **Stop the app before a restore:** OpsCrew can't close an Atlas database to the app while it is
+  emptied and filled again, and the approval says so. Run `npx opscrew stop` before you approve, and
+  `npx opscrew start` once the restore has ended.
+- **Time series collections:** the app's own Atlas user can't read one whole, so OpsCrew refuses a
+  drill or restore of a database that has one, before any change. Restore its snapshot in the Atlas
+  console instead.
 
 **On Azure, `--keep` counts for the snapshots you took by hand too:** Azure keeps both kinds equally
 long. A lower number deletes the older ones of both once `npx opscrew provision` has set it. On AWS and

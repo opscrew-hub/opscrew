@@ -277,7 +277,8 @@ npx opscrew design --option aws-balanced --set database.service=mongodb-atlas-aw
   to your AWS secret store.
 - **`ec2-ebs-mongodb` local auth, kernel check, TLS & least privilege:** on first boot, the database
   host checks the running Linux kernel (refusing Linux `6.19.0`–`7.0.13` per MongoDB
-  `SERVER-121912`, reading `/proc/version_signature` on Ubuntu 7.0 kernels), generates a local X.509
+  `SERVER-121912`, reading `/proc/version_signature` on Ubuntu 7.0 kernels; `provision` then stops
+  with the commands that update the kernel and set the database up again), generates a local X.509
   admin certificate (`chmod 600` on the EBS volume), and creates the `opscrew` app login out-of-band
   with least-privilege `readWrite` + `dbAdmin` roles on `app` alone (never cluster `root`, never
   putting passwords in `user_data` or `.tfstate`, and never restarting `mongod` on rotation).
@@ -287,8 +288,9 @@ npx opscrew design --option aws-balanced --set database.service=mongodb-atlas-aw
 - **`destroy` & `status`:** `opscrew status` reports live Atlas cluster state, tier, networking
   mode, and authentication mode (or EC2+EBS MongoDB disk and instance state). Because MongoDB Atlas
   permanently deletes all Cloud Backups when a cluster and project are destroyed, `opscrew destroy`
-  **refuses without `--delete-data`** (never disabling termination protection) until you take/export
-  a snapshot (`npx opscrew snapshot`; S3 export is `$0.125/GB` in Atlas) and re-run
+  **refuses without `--delete-data`**, before it asks for any approval or changes anything. To keep
+  the data, take a snapshot (`npx opscrew snapshot`) and export it in Atlas to a bucket of your own
+  (`$0.125/GB`): a snapshot that stays in Atlas goes with the cluster. Then run
   `npx opscrew destroy --delete-data`. It also blocks while any throwaway drill/restore `M10`
   cluster remains and tears down PrivateLink / VPC Peering -> cluster -> project.
 
