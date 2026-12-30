@@ -265,6 +265,22 @@ describe("declaredForTarget (066 T6604)", () => {
     }
   });
 
+  it("keeps app.streaming where a server runs the app, and says a site host doesn't use it", () => {
+    const streams: DeclaredApp = { schemaVersion: 1, app: { port: 8000, streaming: true } };
+    const on = (kind: Parameters<typeof declaredForTarget>[1]) =>
+      declaredForTarget(streams, kind, "the target", "opscrew/declared.yaml");
+    for (const kind of ["hosting", "managed-cloud"] as const) {
+      expect(on(kind).declared?.app?.streaming).toBe(true);
+      expect(on(kind).notUsed).toEqual([]);
+    }
+    for (const kind of ["serverless", "serverless-static"] as const) {
+      expect(on(kind).declared?.app?.streaming).toBeUndefined();
+      expect(on(kind).notUsed).toContain(
+        "app.streaming from opscrew/declared.yaml is not used on the target.",
+      );
+    }
+  });
+
   it("strips companions on serverless, hosting, and managed-cloud targets with a clear note (070, FR-7006)", () => {
     const withCompanions: DeclaredApp = {
       schemaVersion: 1,

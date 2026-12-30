@@ -66,6 +66,9 @@ export function keptEdits(
       `Kept app.single from ${file}: the app's web process never runs twice. To let it, remove app.single in ${file}.`,
     );
   }
+  if (shared?.app.streaming !== undefined && !isServerlessTarget(fresh.target)) {
+    app = { ...app, streaming: true };
+  }
   // Both plans have a server, so the parts it runs with apply to both.
   const servers =
     shared !== undefined && !isServerlessTarget(fresh.target) && !isServerlessTarget(shared.target);

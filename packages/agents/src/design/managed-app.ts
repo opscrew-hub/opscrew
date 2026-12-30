@@ -231,6 +231,8 @@ export async function withManagedApp(
         healthPath:
           facts.healthEndpoint ?? running?.app.healthPath ?? healthRouteFor(facts, signals).path,
         ...(single ? { single: true as const } : {}),
+        // The declared one is applied over this (`applyDeclared`).
+        ...(input.previous?.app.streaming === undefined ? {} : { streaming: true as const }),
         ...(dockerfile === undefined ? {} : { dockerfile }),
         ...(release.command === undefined ? {} : { releaseCommand: release.command }),
         env: managedSymfonyEnv({
