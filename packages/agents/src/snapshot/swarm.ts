@@ -658,9 +658,11 @@ export async function takeOnOwnSwarm(
   const { remote, place } = await connectOwnSwarm(run, "opscrew snapshot");
   await requireSwarmRoom(remote, place, parts, "take the snapshot");
   const approved = await approveStop();
+  // What is copied while it runs goes first, as on the schedule: later, services are still starting.
+  const order = [...parts.filter((part) => part.online), ...parts.filter((part) => !part.online)];
   const { id, services } = await underSwarmHold(remote, place, async (held) => {
     await resumeSwarmScale(ownSwarmScaleTransport(held, place));
-    return writeSwarmSnapshot(held, run, place, parts, async (part, archivePath, discard) => {
+    return writeSwarmSnapshot(held, run, place, order, async (part, archivePath, discard) => {
       if (dumpsOnline(part)) {
         deps.reporter.step(`Copying ${part.name} on your Docker Swarm (online)`);
         const dump = { ...place, part, targetPath: archivePath };

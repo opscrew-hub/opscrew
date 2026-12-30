@@ -212,6 +212,25 @@ describe("a storage.volumes folder on the user's own Swarm", () => {
     expect(host.live).toEqual(COUNTS);
   });
 
+  it("copies a live folder before anything stops", async () => {
+    const plan = withOwnDatabase(BASE, {
+      fields: {
+        storage: {
+          volumes: [
+            { name: "pgdata", dir: "pgdata", snapshot: "stopped" },
+            { name: "uploads", dir: "uploads" },
+          ],
+        },
+      },
+    });
+    const { deps, host, services } = await world(plan);
+    await takeSnapshot(deps, { services });
+    expect(host.volumes.map(({ volume, ran }) => [volume, ran])).toEqual([
+      ["vol_uploads", COUNTS],
+      ["vol_pgdata", STOPPED],
+    ]);
+  });
+
   it("starts them all again after a copy that failed", async () => {
     const { deps, host, services } = await world(withOwnDatabase(BASE));
     host.state.fail = { volume: "vol_pgdata", how: "backup", status: 1, times: 1 };
