@@ -220,6 +220,15 @@ export function recordOf(stdout: string, id: string): { record?: BucketAbout } {
 /** The stop when `--from offsite` can't be used: no off-server copy, or no key given. */
 function requireOffsite(run: SnapshotRun, id: string, options: RestoreSnapshotOptions): void {
   const { environment, flags } = run;
+  if (isOwnSwarmPlan(run.plan)) {
+    throw new OpsCrewError(
+      "PHASE_PRECONDITION",
+      `OpsCrew makes no copy of a Docker Swarm's snapshots off the server, so there is none to restore from. ${NOTHING_CHANGED}`,
+      {
+        hint: `Restore a snapshot on the Swarm's data node: \`opscrew restore ${id}${flags}\`. To use one you copied elsewhere yourself, put its folder back in /srv/apps/${run.plan.app.name}/.snapshots first.`,
+      },
+    );
+  }
   if (snapshotOffsiteOf(run.plan) === undefined) {
     throw new OpsCrewError(
       "PHASE_PRECONDITION",
