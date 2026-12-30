@@ -1,23 +1,26 @@
 /**
  * `opscrew_preview_list` (US7): read-only, the previews as text and structured content, never the
- * server's address or a token. The preview server's deploy shell and the clock are fakes.
+ * server's address or a token. The preview server's deploy shell and the clock are fakes. And how
+ * the user approves a preview gate (113) through `opscrew_plan` and `opscrew_apply`.
  */
+import { createHash } from "node:crypto";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { Client } from "@modelcontextprotocol/client";
-import type { CallToolResult } from "@modelcontextprotocol/server";
+import type { CallToolResult, ElicitRequestFormParams } from "@modelcontextprotocol/server";
 import { InMemoryTransport, McpServer } from "@modelcontextprotocol/server";
-import { recordServerAddress } from "@opscrew/agents";
+import { recordServerAddress, type runProvision, stackPlanFile } from "@opscrew/agents";
 import {
   forbiddenFetch,
+  gatePreviewTestPlan,
   previewTestPlan,
   ScriptedRunner,
   SERVER_IPV4,
   testPlan,
 } from "@opscrew/agents/testing";
 import type { RemoteExec } from "@opscrew/contracts";
-import { resolveProjectPaths } from "@opscrew/core";
+import { OpsCrewError, resolveProjectPaths } from "@opscrew/core";
 import { fakeSecret } from "@opscrew/core/testing";
 import { writeArtifact } from "@opscrew/plan-schema";
 import { afterEach, describe, expect, it } from "vitest";
@@ -159,5 +162,154 @@ describe("opscrew_verify of a preview environment", () => {
     expect(text).toContain("0 previews of at most 3 on the server.");
     expect(text).not.toContain("Runbook");
     expect(result.structuredContent).not.toHaveProperty("runbookPath");
+  });
+});
+
+describe("opscrew_plan and opscrew_apply of a preview gate (113)", () => {
+  const APP = "shop-preview";
+  const INFRA = "ab".repeat(32);
+  const STACK_PLAN = `${JSON.stringify({ changes: [{ id: "preview-gate-stack", state: "change" }] })}\n`;
+  const GATE = createHash("sha256").update(STACK_PLAN).digest("hex");
+
+  /**
+   * The tools on a preview environment whose gate isn't there yet; the user answers each dialog that
+   * asks for a name with `typed`. `tunnelFirst`: the gate's plan follows the infrastructure's.
+   */
+  async function gateTools(typed: string, tunnelFirst = false) {
+    const dir = await mkdtemp(path.join(tmpdir(), "opscrew-mcp-gate-"));
+    cleanups.push(() => rm(dir, { recursive: true, force: true }));
+    const env = { OPSCREW_HOME: path.join(dir, "home") };
+    await writeArtifact("plan", resolveProjectPaths(dir, { env }).files.plan, testPlan());
+    const { files } = resolveProjectPaths(dir, { env, environment: "preview" });
+    await writeArtifact("plan", files.plan, gatePreviewTestPlan({ deployed: false }));
+    const approved: (readonly string[] | undefined)[] = [];
+    const provision: typeof runProvision = async (deps, options = {}) => {
+      const { plansDir } = deps.paths.files;
+      await mkdir(plansDir, { recursive: true });
+      if (options.planOnly === true && tunnelFirst) {
+        const sidecar = {
+          planHash: INFRA,
+          planFile: path.join(plansDir, "20261015T120000.tfplan"),
+          dir: "opscrew/infra/preview",
+          engine: { name: "tofu", version: "1.13.1", binary: "tofu" },
+          createdAt: "2026-10-15T12:00:00.000Z",
+          changes: [
+            {
+              address: "module.tunnel.cloudflare_zero_trust_tunnel_cloudflared.this",
+              type: "cloudflare_zero_trust_tunnel_cloudflared",
+              name: "this",
+              provider: "registry.opentofu.org/cloudflare/cloudflare",
+              action: "create",
+            },
+          ],
+          counts: { create: 1, update: 0, delete: 0, replace: 0 },
+          hasDestroy: false,
+          policy: [],
+          planJson: {},
+        };
+        await writeFile(
+          path.join(plansDir, "20261015T120000.tfplan.json"),
+          JSON.stringify(sidecar),
+        );
+        return { planHash: INFRA, applied: false, outputs: {} };
+      }
+      await writeFile(stackPlanFile(deps.paths, GATE), STACK_PLAN);
+      if (options.planOnly === true) {
+        deps.reporter.info(`Stack plan for your Portainer: 1 to change.\nStack plan hash: ${GATE}`);
+        return {
+          stackPlanHash: GATE,
+          typedNames: { [GATE]: { phrase: APP, deletes: true } },
+          applied: false,
+          outputs: {},
+        };
+      }
+      approved.push(options.approveHashes);
+      const decision = await deps.approvals.request({
+        kind: "stack-apply",
+        title: "Let GitHub Actions run previews on your Docker Swarm, through a gate",
+        details: `Stack plan hash: ${GATE}`,
+        planHash: GATE,
+        allowDestroy: true,
+        confirmPhrase: APP,
+      });
+      if (!decision.approved) {
+        throw new OpsCrewError("APPROVAL_REFUSED", `Not approved: ${decision.reason ?? ""}.`);
+      }
+      return { stackPlanHash: GATE, stackApplied: true, applied: false, outputs: {} };
+    };
+    const deps = resolveMcpDeps({
+      version: "0.0.0-test",
+      env,
+      fetch: forbiddenFetch,
+      runner: new ScriptedRunner(),
+      cwd: dir,
+      clock: { now: () => new Date("2026-10-15T12:00:00.000Z") },
+    });
+    const server = new McpServer({ name: "opscrew", version: "0.0.0-test" });
+    registerDeployTools(server, deps, { runProvision: provision });
+    const client = new Client(
+      { name: "test", version: "0.0.0" },
+      { capabilities: { elicitation: { form: {} } } },
+    );
+    const dialogs: ElicitRequestFormParams[] = [];
+    client.setRequestHandler("elicitation/create", async (request) => {
+      dialogs.push(request.params as ElicitRequestFormParams);
+      return { action: "accept", content: { confirmation: typed } };
+    });
+    const [a, b] = InMemoryTransport.createLinkedPair();
+    await Promise.all([server.connect(a), client.connect(b)]);
+    cleanups.push(() => client.close());
+    const call = async (name: string, args: Record<string, unknown> = {}) => {
+      const result = (await client.callTool({
+        name,
+        arguments: { environment: "preview", ...args },
+      })) as CallToolResult;
+      return { result, text: (result.content[0] as { text: string }).text };
+    };
+    return { call, dialogs, approved };
+  }
+
+  it("returns the gate's hash and the name to type, and the dialog takes only that name", async () => {
+    const { call, dialogs, approved } = await gateTools(APP);
+    const planned = await call("opscrew_plan");
+    expect(planned.result.isError, planned.text).toBeFalsy();
+    expect(planned.result.structuredContent).toMatchObject({ stackPlanHash: GATE });
+    expect(planned.text).toContain(`call opscrew_apply with planHash ${GATE}`);
+    expect(planned.text).toContain(`the user must type "${APP}"`);
+
+    // Under either name, as opscrew_plan returns it and as its text says.
+    for (const input of [{ planHash: GATE }, { planHash: GATE, stackPlanHash: GATE }]) {
+      const applied = await call("opscrew_apply", input);
+      expect(applied.result.isError, applied.text).toBeFalsy();
+      expect(applied.result.structuredContent).toMatchObject({
+        stackPlanHash: GATE,
+        stackApplied: true,
+      });
+    }
+    expect(approved).toEqual([[GATE], [GATE]]);
+    expect(dialogs).toHaveLength(2);
+    expect(dialogs[0]?.message).toContain(GATE);
+    expect(dialogs[0]?.message).toContain(`To approve, type "${APP}" exactly.`);
+    expect(Object.keys(dialogs[0]?.requestedSchema.properties ?? {})).toEqual(["confirmation"]);
+
+    const wrong = await gateTools("shop");
+    await wrong.call("opscrew_plan");
+    const refused = await wrong.call("opscrew_apply", { planHash: GATE });
+    expect(refused.result.isError).toBe(true);
+    expect(refused.text).toContain("Not approved");
+  });
+
+  it("says that the gate's plan follows, with the name to type for it", async () => {
+    const { call } = await gateTools(APP, true);
+    const planned = await call("opscrew_plan");
+    expect(planned.result.isError, planned.text).toBeFalsy();
+    expect(planned.result.structuredContent).toMatchObject({
+      planHash: INFRA,
+      stackPlanFollows: true,
+    });
+    expect(planned.text).toContain(`in its own dialog, where they must type "${APP}"`);
+    expect(planned.text).toContain(
+      `opscrew provision --env preview --approve <stack plan hash> --confirm ${APP}`,
+    );
   });
 });

@@ -28,6 +28,7 @@ import {
   runProvision,
   type SavedPlanKind,
   stackFollowsReason,
+  stackPlanName,
   stringOutput,
   UPDATE_NODE,
 } from "@opscrew/agents";
@@ -757,8 +758,9 @@ export async function runInfraCommand(
           );
         }
         if (result.stackFollows !== undefined) {
+          const name = stackPlanName(result.plan);
           ctx.stdout(
-            `The stack plan for your Portainer follows once ${result.stackFollows}. In a script that takes three runs: this one, the command above (it applies these plans and stops at the stack plan, printing its hash), then \`opscrew ${command}${flag} --approve <stack plan hash>\`.\n`,
+            `The stack plan for your Portainer follows once ${result.stackFollows}. In a script that takes three runs: this one, the command above (it applies these plans and stops at the stack plan, printing its hash), then \`opscrew ${command}${flag} --approve <stack plan hash>${name === undefined ? "" : ` --confirm ${name}`}\`.\n`,
           );
         }
       }

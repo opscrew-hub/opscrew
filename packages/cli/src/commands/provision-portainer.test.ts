@@ -1,4 +1,6 @@
-import { PORTAINER_HOST, portainerPlan } from "@opscrew/agents/testing";
+import { gatePreviewTestPlan, PORTAINER_HOST, portainerPlan } from "@opscrew/agents/testing";
+import { resolveProjectPaths } from "@opscrew/core";
+import { writeArtifact } from "@opscrew/plan-schema";
 import { Command } from "commander";
 import { afterEach, describe, expect, it } from "vitest";
 import { CliExit } from "../exit";
@@ -114,6 +116,18 @@ describe("opscrew provision for the user's Portainer", () => {
     expect(ctx.output).toContain(`opscrew provision --approve ${INFRA}`);
     expect(ctx.output).toContain("three runs");
     expect(ctx.output).toContain("opscrew provision --approve <stack plan hash>");
+  });
+
+  it("names the app to type when the plan that follows is a preview gate's", async () => {
+    const p = await portainerProject();
+    const { files } = resolveProjectPaths(p.root, { env: p.env, environment: "preview" });
+    await writeArtifact("plan", files.plan, gatePreviewTestPlan({ deployed: false }));
+    const ctx = projectContext(p);
+    const fake = fakePortainerProvision({ infraHash: INFRA, tunnelFirst: true });
+    expect(await provision(ctx, { planOnly: true, env: "preview" }, fake), ctx.errors).toBe(0);
+    expect(ctx.output).toContain(
+      "opscrew provision --env preview --approve <stack plan hash> --confirm shop-preview",
+    );
   });
 
   it("says the stack plan follows the bucket in an R2-only --plan-only run", async () => {

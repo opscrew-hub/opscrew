@@ -271,11 +271,10 @@ export async function provisionPortainerSwarmPreviews(
     return {
       ...(infrastructure.planHash === undefined ? {} : { planHash: infrastructure.planHash }),
       ...zone?.fields,
+      // Also when the gate is as approved: then no stack plan follows the infrastructure's.
+      ...(shown === undefined ? {} : { stackPlanHash: shown.hash }),
       ...(shown?.changes === true
-        ? {
-            stackPlanHash: shown.hash,
-            typedNames: { [shown.hash]: { phrase: plan.app.name, deletes: true } },
-          }
+        ? { typedNames: { [shown.hash]: { phrase: plan.app.name, deletes: true } } }
         : {}),
       ...(later.length > 0 ? { later } : {}),
       applied: false,
