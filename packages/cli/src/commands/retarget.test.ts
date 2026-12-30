@@ -22,7 +22,7 @@ import {
   OWN_NEW_IPV4,
 } from "../ui/__fixtures__/retarget";
 import { retargetStatusLine } from "../ui/retarget";
-import { flagProblems, RetargetApprovalHandler } from "./retarget";
+import { flagProblems, planOnlyNote, RetargetApprovalHandler } from "./retarget";
 
 const HASH = "a".repeat(64);
 const OTHER = "b".repeat(64);
@@ -771,5 +771,14 @@ describe.skipIf(!GIT)("opscrew retarget", () => {
     expect(m.engine.applied).toHaveLength(5);
     plan = await readArtifact("plan", m.paths.files.plan);
     expect(plan.retarget).toBeUndefined();
+  });
+});
+
+describe("retarget --plan-only", () => {
+  it("says that a move it started is in opscrew/plan.yaml, and what takes it back (#750)", () => {
+    const note = planOnlyNote(" --env staging");
+    expect(note).toContain("A move that this run started is recorded in opscrew/plan.yaml");
+    expect(note).toContain("`opscrew retarget --env staging --abort` takes it back");
+    expect(note).not.toContain("  ");
   });
 });

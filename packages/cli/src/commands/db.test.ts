@@ -214,7 +214,7 @@ describe("opscrew db promote", () => {
     expect(await run(ctx, "db", "promote", "--plan-only", "--env", "staging"), ctx.errors).toBe(0);
     expect(ctx.output).toContain(`Promotion hash: ${HASH}`);
     expect(ctx.output).toContain("Typing standby approves it.");
-    expect(ctx.output).toContain("Stopped after planning (--plan-only); nothing was changed.");
+    expect(ctx.output).toContain("Stopped after planning (--plan-only). Nothing was changed.");
     expect(decisions).toEqual(["Stopped before applying (--plan-only)."]);
   });
 
@@ -346,7 +346,7 @@ describe("opscrew db replica rebuild", () => {
     const args = ["db", "replica", "rebuild", "--plan-only", "--env", "staging"];
     expect(await run(ctx, ...args), ctx.errors).toBe(0);
     expect(ctx.output).toContain(`Rebuild hash: ${HASH}`);
-    expect(ctx.output).toContain("Stopped after planning (--plan-only); nothing was changed.");
+    expect(ctx.output).toContain("Stopped after planning (--plan-only). Nothing was changed.");
     expect(decisions).toEqual(["Stopped before applying (--plan-only)."]);
   });
 
@@ -386,7 +386,7 @@ describe("opscrew db retire-source", () => {
     const args = ["db", "retire-source", "--plan-only", "--env", "staging"];
     expect(await run(ctx, ...args), ctx.errors).toBe(0);
     expect(ctx.output).toContain(`Source retirement hash: ${HASH}`);
-    expect(ctx.output).toContain("Stopped after planning (--plan-only); nothing was changed.");
+    expect(ctx.output).toContain("Stopped after planning (--plan-only). Nothing was changed.");
     expect(decisions).toEqual(["Stopped before applying (--plan-only)."]);
   });
 

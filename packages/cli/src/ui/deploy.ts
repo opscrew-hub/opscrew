@@ -83,7 +83,7 @@ export async function runApprovalPlanOnly<T>(
   ctx: CliContext,
   planOnly: boolean | undefined,
   run: () => Promise<T>,
-  unchanged = "nothing was changed.",
+  unchanged = "Nothing was changed.",
 ): Promise<T | undefined> {
   if (planOnly !== true) return run();
   ctx.report?.markPlanOnly();
@@ -91,7 +91,7 @@ export async function runApprovalPlanOnly<T>(
     return await run();
   } catch (error) {
     if (isUserFacingError(error) && PLAN_ONLY_STOP_CODES.has(error.code)) {
-      ctx.stdout(`\nStopped after planning (--plan-only); ${unchanged}\n`);
+      ctx.stdout(`\nStopped after planning (--plan-only). ${unchanged}\n`);
       return undefined;
     }
     throw error;
