@@ -9,6 +9,15 @@ export const KUBERNETES_CLUSTER_KINDS = ["eks", "gke", "aks", "doks", "k3s", "ot
 export const KubernetesClusterKindSchema = z.enum(KUBERNETES_CLUSTER_KINDS);
 export type KubernetesClusterKind = z.infer<typeof KubernetesClusterKindSchema>;
 
+/** The clusters a pipeline logs in to with its own OIDC token, through the cloud that runs them. */
+const CLOUD_LOGIN_CLUSTERS = ["eks", "gke", "aks"] as const satisfies KubernetesClusterKind[];
+
+/** True for a cluster whose cloud gives the pipeline a login for an hour, in place of a token. */
+export const isCloudLoginCluster = (
+  kind: string | undefined,
+): kind is (typeof CLOUD_LOGIN_CLUSTERS)[number] =>
+  CLOUD_LOGIN_CLUSTERS.some((cluster) => cluster === kind);
+
 /** DNS-1123 label pattern for Kubernetes Namespace names (1–63 lower-case alphanumeric or `-`). */
 export const KUBERNETES_NAMESPACE_PATTERN = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
 

@@ -11,6 +11,7 @@ import { OpsCrewError } from "@opscrew/core";
 import {
   addressUpdaterName,
   hasPreviewGate,
+  kubernetesCloudflare,
   managesPortainerRecords,
   portainerHostname,
   portainerWebhookHostname,
@@ -22,6 +23,7 @@ import {
   cloudflareAccessAdminPortsOf,
   type DeployPlan,
   hasPublicAdminPorts,
+  isKubernetesTarget,
   publicAdminPortsOf,
   snapshotOffsiteOf,
 } from "@opscrew/plan-schema";
@@ -417,8 +419,11 @@ export async function setupCloudflare(
     return undefined;
   }
   /** A Cloudflare Tunnel is part of the plan, so the token needs the tunnel permissions. */
+  const cluster = isKubernetesTarget(plan.target);
   const tunnels =
-    usesTunnel(plan) || (portainer !== undefined && (portainer.appTunnel || portainer.webhook));
+    usesTunnel(plan) ||
+    kubernetesCloudflare(plan) === "tunnel" ||
+    (portainer !== undefined && (portainer.appTunnel || portainer.webhook));
   const appAccess =
     plan.security.cloudflareAccess !== undefined || cloudflareAccessAdminPortsOf(plan).length > 0;
   const connector = cloudflareConnector(deps);
@@ -467,8 +472,8 @@ export async function setupCloudflare(
               ? [portainerWebhookHostname({ ...plan, dns: { ...plan.dns, zone: zone.name } })]
               : []),
           ].filter((host): host is string => host !== undefined);
-    // The user's Portainer has no server whose records OpsCrew could have made.
-    const servers = portainer === undefined ? await knownServers(deps, plan) : [];
+    // The user's Portainer or cluster has no server whose records OpsCrew could have made.
+    const servers = portainer === undefined && !cluster ? await knownServers(deps, plan) : [];
     // The address updater's own records at the domain: at home, and while the server leaves home
     // (`own.home` still recorded), where the plan names no updater yet the server's still keeps
     // them until the switch removes it and then its records.
@@ -495,9 +500,11 @@ export async function setupCloudflare(
           [
             `Cloudflare already has DNS records for ${hosts.join(" and ")} that OpsCrew did not create:`,
             ...lines,
-            portainer === undefined
-              ? "Adding the app's records next to them would fail after the server is created, or split visitors between the old host and the new one. Nothing was created."
-              : "The Cloudflare Tunnel's records there would fail next to them, or split visitors between the old host and the new one. Nothing was created.",
+            cluster
+              ? "Adding the app's records next to them would fail, or split visitors between the old host and your cluster. Nothing was changed."
+              : portainer === undefined
+                ? "Adding the app's records next to them would fail after the server is created, or split visitors between the old host and the new one. Nothing was created."
+                : "The Cloudflare Tunnel's records there would fail next to them, or split visitors between the old host and the new one. Nothing was created.",
           ].join("\n"),
         ),
         {
@@ -530,8 +537,9 @@ export async function setupCloudflare(
         : {}),
     };
     // Cloudflare's ranges fill a server's web filter and the edge's real-IP settings, which every
-    // app on the server shares, so each app on a server reads them; a Portainer stack has neither.
-    if (portainer === undefined) setup.ipRanges = await api.getIpRanges();
+    // app on the server shares, so each app on a server reads them; a Portainer stack and a cluster
+    // have neither.
+    if (portainer === undefined && !cluster) setup.ipRanges = await api.getIpRanges();
     return setup;
   } catch (error) {
     if (error instanceof OpsCrewError && error.code === "CREDENTIALS_INVALID") {

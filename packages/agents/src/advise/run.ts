@@ -217,6 +217,15 @@ export async function adviseWithFlags(
     "Use `opscrew status` for the containers' health and `opscrew verify` for the mail checks.",
   );
   refuseOnOwnSwarm(plan, "read the figures its advice needs", SWARM_SHOWS);
+  if (plan.target.provider === "kubernetes") {
+    throw new OpsCrewError(
+      "PHASE_PRECONDITION",
+      `${plan.app.name} runs in your Kubernetes cluster, where OpsCrew can't read the figures its advice needs yet. Nothing was changed.`,
+      {
+        hint: "`opscrew status` shows its Deployments, Pods and warnings, and `opscrew drift` what differs from the plan.",
+      },
+    );
+  }
   const flags = await commandFlags(deps.paths.root, deps.paths.environment, deps.paths.app);
   // A cloud's deployment is in its engine's state; the plan records no apply of it.
   const atCloud = isManagedCloudTarget(plan.target);

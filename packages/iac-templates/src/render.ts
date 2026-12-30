@@ -14,7 +14,8 @@ import { renderWorkflow, renderWorkflowFiles } from "./workflow";
  * target, {@link renderPortainerDeployment} (its Cloudflare root, if any, the stack template and
  * the workflow); for a server-less target, its infrastructure, on Cloudflare the Wrangler config
  * (and with `render: ssr` the headers wrapper), and its workflow; on the user's own Docker Swarm,
- * only the workflow. Deterministic: the same plan and
+ * only the workflow; in the user's Kubernetes cluster, its Cloudflare root, if any, and the
+ * workflow. Deterministic: the same plan and
  * context always produce the same files. Lead-owned.
  */
 export function renderDeployment(plan: DeployPlan, ctx: RuntimeContext): RenderedFile[] {
@@ -32,6 +33,10 @@ export function renderDeployment(plan: DeployPlan, ctx: RuntimeContext): Rendere
     ];
   }
   if (plan.target.provider === "portainer") return renderPortainerDeployment(plan, ctx);
+  // The manifests need the app's image, which `renderKubernetesManifests` takes.
+  if (plan.target.provider === "kubernetes") {
+    return [...renderInfra(plan, ctx), ...renderWorkflowFiles(plan, ctx)];
+  }
   // `opscrew provision` sends the Swarm stack to the manager itself; the DNS is the user's.
   if (isOwnSwarmPlan(plan)) return renderWorkflowFiles(plan, ctx);
   return [

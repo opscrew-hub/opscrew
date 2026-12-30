@@ -136,3 +136,4 @@ export {
   type TrustedProxyState,
   UVICORN_SAFE_FORWARDED_ALLOW_IPS,
 } from "./trusted-proxy";
+export { type DockerfileUser, dockerfileUser } from "./workdir";

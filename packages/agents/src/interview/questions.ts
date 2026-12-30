@@ -10,6 +10,7 @@ import {
   type QuestionId,
   QuestionSchema,
   type Requirements,
+  runsWithoutWeb,
   type ServerlessProvider,
   type ServiceKind,
 } from "@opscrew/plan-schema";
@@ -143,7 +144,7 @@ export function defaultProvider(
   const before = previous?.provider;
   const offered =
     context.noWeb === true
-      ? before !== undefined && onOneServer(before)
+      ? before !== undefined && (context.mailServer === true ? onOneServer : runsWithoutWeb)(before)
       : isServerlessProvider(before)
         ? (context.serverless ?? []).includes(before)
         : before !== "hosting" || context.hosting === true;
@@ -193,9 +194,10 @@ function candidateHint(facts: ProjectFacts, dir: string): string | undefined {
  * one to deploy (`appDir`). The provider question offers the cloud providers, each provider whose
  * servers are set up by host plans as a new server on it (whose follow-ups come from
  * `buildCreatedServerQuestions`), a server the user already has (`own`, whose follow-ups come
- * from `buildServerQuestions`) and an existing
- * Portainer (`portainer`, whose follow-ups come from `buildPortainerQuestions`); for both the
- * region is ignored. This computer (`localhost`) ignores the region, the domain and its DNS.
+ * from `buildServerQuestions`), an existing
+ * Portainer (`portainer`, whose follow-ups come from `buildPortainerQuestions`) and an existing
+ * Kubernetes cluster (`kubernetes`, whose follow-ups come from `buildKubernetesQuestions`); for
+ * all three the region is ignored. This computer (`localhost`) ignores the region, the domain and its DNS.
  * Cloudflare's hosting and GitHub Pages are offered where they fit (`context.serverless`), and a
  * hosting account when the environment reaches one (`context.hosting`, whose follow-ups come from
  * `hostingAnswers`); they ignore the region too. It defaults to the previous answer, then `context.inferredProvider`, then
@@ -302,6 +304,19 @@ export function buildQuestions(
                 label: "My existing Portainer",
                 hint: "a Portainer you already run, for example on a NAS or a home server; OpsCrew deploys the app as a stack through Portainer's API and changes nothing else on the host",
               },
+            ]),
+        ...(mail
+          ? []
+          : [
+              {
+                value: "kubernetes",
+                label: "A Kubernetes cluster you already run",
+                hint: "OpsCrew deploys the app into one namespace you name (EKS, GKE, AKS, DigitalOcean, k3s or another cluster) and never creates or changes the cluster; its database stays outside the cluster",
+              },
+            ]),
+        ...(noWeb
+          ? []
+          : [
               ...(context.hosting === true
                 ? [
                     {
@@ -364,7 +379,7 @@ export function buildQuestions(
       prompt: mail
         ? "How bad would it be to lose the mail?"
         : "How bad would it be to lose the app's data?",
-      help: "Anything other than 'not a problem' turns on automated backups in prod; dev and staging rely on OpsCrew's own snapshots.",
+      help: "Anything other than 'not a problem' turns on automated backups in prod; dev and staging rely on OpsCrew's own snapshots. In a Kubernetes cluster you already run OpsCrew takes neither: the database is hosted elsewhere and backed up there.",
       kind: "single-select",
       options: [
         { value: "none", label: "Not a problem", hint: "the data can be recreated" },

@@ -8,6 +8,7 @@ import {
   readArtifact,
 } from "@opscrew/plan-schema";
 import { isOwnSwarmPlan, readOwnSwarmPin } from "../own/swarm";
+import { readKubernetesRecord } from "../provision/kubernetes-client";
 import { listsHostnames, readCloudflareRecord } from "../provision/shared-cloudflare";
 import type { PipelineMachines } from "../runners/words";
 import { hasDeployment, hasState, readPortainerConnection } from "../shared";
@@ -40,9 +41,10 @@ export interface EnvironmentSummary {
  * not destroyed since, an infrastructure state while it was never destroyed (a first apply that
  * stopped half-way records nothing in the plan), its hostnames in OpsCrew's shared Cloudflare
  * rules or its origin certificates (provision applies them before the infrastructure, so the
- * record may be all there is), a stack on the user's own Docker Swarm (`.opscrew/own-swarm.json`), or
- * what OpsCrew created in a Portainer, the data a teardown kept included. An app a cloud runs: its
- * state beside its infrastructure files. A damaged record stops.
+ * record may be all there is), a stack on the user's own Docker Swarm (`.opscrew/own-swarm.json`), a
+ * deployment in the user's Kubernetes cluster, or what OpsCrew created in a Portainer, the data a
+ * teardown kept included. An app a cloud runs: its state beside its infrastructure files. A damaged
+ * record stops.
  */
 export async function environmentDeployed(paths: ProjectPaths, plan: DeployPlan): Promise<boolean> {
   if (hasDeployment(plan)) return true;
@@ -55,6 +57,9 @@ export async function environmentDeployed(paths: ProjectPaths, plan: DeployPlan)
   }
   // Written right before the stack is deployed, so it is there also when that deploy was cut.
   if (isOwnSwarmPlan(plan) && (await readOwnSwarmPin(paths)) !== undefined) return true;
+  if (plan.target.provider === "kubernetes" && (await readKubernetesRecord(paths)) !== undefined) {
+    return true;
+  }
   const created = (await readPortainerConnection(paths))?.created;
   return (
     created !== undefined &&

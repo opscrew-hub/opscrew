@@ -160,6 +160,25 @@ async function rotationRefusal(
 }
 
 /**
+ * Stops (`PHASE_PRECONDITION`, nothing changed) while something other than an earlier rollback
+ * pauses the environment's deploys: its own command ends that pause.
+ */
+export async function requireNoOtherPause(
+  run: RollbackRun,
+  github: RollbackRepository,
+): Promise<void> {
+  const pause = await deployPauseOf(github, run.plan);
+  if (pause?.reason === "postgres-rebuild")
+    throw new OpsCrewError(
+      "PHASE_PRECONDITION",
+      "This environment has a PostgreSQL maintenance window. Run opscrew provision to finish or recover it before rolling back the app.",
+    );
+  if (pause?.reason === "move") throw moveRefusal(run, pause.since);
+  if (pause?.reason === "promote") throw promoteRefusal(run, pause.since);
+  if (pause?.reason === "rotation") throw await rotationRefusal(run, pause);
+}
+
+/**
  * Stops (`PHASE_PRECONDITION`, nothing changed) while a run of the environment's deploy workflow is
  * queued or in progress (FR-1907, ADR 0023 D6), naming it, or a benchmark is at work on one of the
  * app's servers (FR-10608).
@@ -732,15 +751,7 @@ export async function rollbackServer(run: RollbackRun): Promise<RollbackResult> 
   // 1.–4. A pending rollback, the pause, the plan applied and no deploy running.
   const followed = await checkPending(run, github);
   if (followed !== undefined) return followed;
-  const pause = await deployPauseOf(github, plan);
-  if (pause?.reason === "postgres-rebuild")
-    throw new OpsCrewError(
-      "PHASE_PRECONDITION",
-      "This environment has a PostgreSQL maintenance window. Run opscrew provision to finish or recover it before rolling back the app.",
-    );
-  if (pause?.reason === "move") throw moveRefusal(run, pause.since);
-  if (pause?.reason === "promote") throw promoteRefusal(run, pause.since);
-  if (pause?.reason === "rotation") throw await rotationRefusal(run, pause);
+  await requireNoOtherPause(run, github);
   const branch = workflowBranch(plan, github.defaultBranch);
   const workflowFile = await requireApplied(deps, {
     target: environment,

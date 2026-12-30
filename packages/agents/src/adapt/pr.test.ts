@@ -86,6 +86,22 @@ describe("renderPullRequestBody", () => {
     expect(render({})).not.toContain("migrations");
   });
 
+  it("says what a failing deploy does in a cluster, whose workflow never rolls back", () => {
+    expect(render({ cluster: "rolling" })).toContain(
+      "**Until GET /api/health answers 200, every deploy fails its health check: its new pods get no visitors, and the last healthy release keeps running.**",
+    );
+    // `app.single` or `deploy.strategy: recreate`: the old pod stops first.
+    expect(render({ cluster: "recreate" })).toContain(
+      "**Until GET /api/health answers 200, every deploy fails its health check, and the app is down: its old pod stops before the new one starts.**",
+    );
+  });
+
+  it("checks that an app without a web process keeps running, with no address", () => {
+    const body = render({ app: { name: "worker" } });
+    expect(body).toContain("keeps running: `docker run --rm --env-file .env worker`");
+    expect(body).not.toMatch(/localhost|undefined/);
+  });
+
   it("says nothing about failing deploys once the health endpoint is done", () => {
     const body = render({
       changes: changes.map((change) => ({ ...change, status: "applied" as const })),

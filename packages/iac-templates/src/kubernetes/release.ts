@@ -1,31 +1,27 @@
 import type { DeployPlan } from "@opscrew/plan-schema";
 import { releaseLimitMinutes } from "../release-task/limit";
-import { hasReleaseDbEnv } from "../workflow/shared";
 import {
-  assertPinnedImageDigest,
   commonLabels,
+  containerEnv,
   containerResources,
   containerSecurityContext,
+  containerStart,
   DEFAULT_K8S_MEMORY_MB,
   imagePullSecretsBlock,
+  imageUser,
   type K8sObject,
   k8sAppSecretName,
-  k8sReleaseDbSecretName,
   k8sWorkloadName,
   kubernetesTarget,
   podSecurityContext,
   sanitizeK8sName,
   selectorLabels,
   type WorkloadRenderOptions,
+  workloadImage,
 } from "./workloads";
 
 /** Options for rendering the `batch/v1` release `Job`. */
 export interface ReleaseJobRenderOptions extends WorkloadRenderOptions {
-  /**
-   * Mounts the separate DB-owner `Secret` (`<app>-release-db-env`) after the runtime env `Secret`
-   * so migrations run with owner privileges while runtime Pods stay least-privilege (ADR 0037).
-   */
-  readonly separateReleaseDbLogin?: boolean;
   /**
    * Optional deterministic run suffix (e.g., short commit or plan hash) appended to the `Job`
    * name so each release creates a fresh immutable `batch/v1` `Job`.
@@ -49,7 +45,6 @@ export function k8sReleaseJobName(plan: DeployPlan, releaseRunId?: string): stri
  * - `backoffLimit: 0`, `restartPolicy: "Never"` (never blindly retries a half-applied migration).
  * - `activeDeadlineSeconds` derived from `deploy.releaseTimeoutMinutes`.
  * - `ttlSecondsAfterFinished: 86400` (keeps failed Job logs inspectable for 24h without leaking).
- * - Mounts the separate DB-owner `Secret` when ADR 0037 `logins: "separate"` is active.
  */
 export function renderReleaseJob(
   plan: DeployPlan,
@@ -59,15 +54,9 @@ export function renderReleaseJob(
   const command = plan.app.releaseCommand;
   if (command === undefined) return undefined;
 
-  const image = assertPinnedImageDigest(opts.image);
+  const image = workloadImage(opts);
   const labels = commonLabels(plan, "release");
   const matchLabels = selectorLabels(plan, "release");
-  const separateDb = opts.separateReleaseDbLogin === true || hasReleaseDbEnv(plan);
-
-  const envFrom: Array<{ secretRef: { name: string } }> = [
-    { secretRef: { name: k8sAppSecretName(plan) } },
-    ...(separateDb ? [{ secretRef: { name: k8sReleaseDbSecretName(plan) } }] : []),
-  ];
 
   return {
     apiVersion: "batch/v1",
@@ -85,14 +74,15 @@ export function renderReleaseJob(
         metadata: { labels: { ...labels, ...matchLabels } },
         spec: {
           restartPolicy: "Never",
-          securityContext: podSecurityContext(),
+          securityContext: podSecurityContext(imageUser(plan, opts)),
           ...imagePullSecretsBlock(opts.imagePullSecrets),
           containers: [
             {
               name: "release",
               image,
-              command: ["/bin/sh", "-c", command],
-              envFrom,
+              ...containerStart(plan, command),
+              ...containerEnv(plan),
+              envFrom: [{ secretRef: { name: k8sAppSecretName(plan) } }],
               resources: containerResources(plan.app.memoryMb ?? DEFAULT_K8S_MEMORY_MB),
               securityContext: containerSecurityContext(),
             },

@@ -12,6 +12,7 @@ import { deploySetupCheck } from "./provision";
 const GITHUB = {
   owner: "acme",
   repo: "shop",
+  defaultBranch: "main",
   api: { getRepo: async () => ({ private: true }) },
 } as unknown as Parameters<typeof deploySetupCheck>[2];
 

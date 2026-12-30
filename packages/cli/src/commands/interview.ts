@@ -23,7 +23,7 @@ import {
 import { type Command, Option } from "commander";
 import { parse } from "yaml";
 import type { CliContext } from "../context";
-import { createPhaseDeps, promptsOf } from "../deps";
+import { createPhaseDeps, promptsOf, servicesOf } from "../deps";
 import { addAppOption, chooseApp } from "../ui/app";
 import { printNextSteps } from "../ui/output";
 import {
@@ -91,6 +91,11 @@ function describe(requirements: Requirements): string[] {
           "Runs in: your existing Portainer (its address and environment are saved on this computer only; the token stays in PORTAINER_API_KEY)",
         ]
       : []),
+    ...(requirements.provider === "kubernetes"
+      ? [
+          "Runs in: your Kubernetes cluster (the context's name is saved on this computer only; its login stays in your kubeconfig or the OPSCREW_K8S_* variables)",
+        ]
+      : []),
     ...(isServerlessProvider(requirements.provider)
       ? [`Runs on: ${providerProfile(requirements.provider).displayName}`]
       : []),
@@ -125,6 +130,8 @@ function nextStep(requirements: Requirements, flag: string): string {
       return `run ${design} to check that your server fits the app (it connects to the server and asks you to confirm its host key the first time). \`opscrew benchmark${flag}\` measures what the server can do, before or after that.`;
     case "portainer":
       return `run ${design} to plan the app's stacks in your Portainer (there is no server price: you already run it).`;
+    case "kubernetes":
+      return `run ${design} to check the namespace and the login (it only reads the cluster) and plan the app there. There is no server price: you already run the cluster.`;
     case "cloudflare-workers":
       return `run ${design} to see Cloudflare's hosting with its price and limits. Before \`opscrew provision${flag}\`, create a second Cloudflare token holding only Account → Workers Scripts → Edit and set it as ${providerProfile("cloudflare-workers").deployTokenVar}: the deploy workflow uploads each version with it.`;
     case "github-pages":
@@ -179,7 +186,7 @@ export function register(program: Command, ctx: CliContext): void {
     .addOption(
       new Option(
         "--target <provider>",
-        "Where the app runs, answering that question up front: a cloud provider, AWS, Azure or Google Cloud (aws, azure, gcp), your own server or Portainer, a site with no server (cloudflare-workers, github-pages), or your hosting account (hosting, with OPSCREW_HOSTING_* or OPSCREW_SFTP_* set)",
+        "Where the app runs, answering that question up front: a cloud provider, AWS, Azure or Google Cloud (aws, azure, gcp), your own server, Portainer or Kubernetes cluster (own, portainer, kubernetes), a site with no server (cloudflare-workers, github-pages), or your hosting account (hosting, with OPSCREW_HOSTING_* or OPSCREW_SFTP_* set)",
       ).choices(DeployProviderSchema.options),
     )
     .addHelpText("after", SHARES_HELP);
@@ -223,11 +230,14 @@ export function register(program: Command, ctx: CliContext): void {
       );
     }
     // The follow-ups for a server the user already has (address, SSH port, user, key, reachable),
-    // an existing Portainer (address, environment, redeploy and web modes) or a hosting account
+    // an existing Portainer (address, environment, redeploy and web modes), a Kubernetes cluster
+    // (context, namespace and how visitors reach the app) or a hosting account
     // (the hostname; an SFTP host's port, folder and PHP's path) are asked in the terminal too;
     // they are saved on this computer only, never in the repo.
     const isPrivate = await repositoryPrivate(deps);
+    const kubeconfig = servicesOf(ctx).provision?.kubernetes?.config;
     const { requirements } = await runInterview(deps, {
+      ...(kubeconfig === undefined ? {} : { kubeconfig }),
       ...(answers === undefined ? {} : { answers }),
       ...(flags.advanced === true ? { advanced: true } : {}),
       ...(isPrivate === undefined ? {} : { repositoryPrivate: isPrivate }),
@@ -239,6 +249,7 @@ export function register(program: Command, ctx: CliContext): void {
             askServer: askFollowUps,
             askPortainer: askFollowUps,
             askHosting: askFollowUps,
+            askKubernetes: askFollowUps,
             askComponents: askFollowUps,
           }),
       portainer: portainerInterviewOptions(ctx, prompts, certFingerprint),

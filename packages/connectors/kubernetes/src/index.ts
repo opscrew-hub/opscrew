@@ -12,8 +12,17 @@ export {
   type CiImageUpdateInput,
   type CiImageUpdateResult,
   type K8sWaitOptions,
+  startWaitingCronJobs,
   waitForDeploymentRollout,
 } from "./apply";
+export {
+  type CloudLoginInput,
+  type CloudLoginVariables,
+  type ClusterTokenSource,
+  cloudClusterLogin,
+  K8S_CLOUD_LOGINS,
+  type K8sCloudLogin,
+} from "./cloud-login";
 export {
   ARGOCD_FIELD_MANAGERS,
   assertNoGitOps,
@@ -30,8 +39,6 @@ export {
 export {
   checkValueKey,
   K8S_PLAN_SCHEMA_VERSION,
-  type K8sImageReclaimPatch,
-  K8sImageReclaimPatchSchema,
   K8sManifestSchema,
   type K8sPlan,
   type K8sPlanAction,
@@ -55,7 +62,9 @@ export {
   K8S_ENV_NAMESPACE,
   K8S_ENV_SERVER,
   K8S_ENV_TOKEN,
+  type K8sContextInfo,
   type LoadK8sConfigOptions,
+  listK8sContexts,
   loadK8sConnectionConfig,
   normalizeClusterServer,
   type TokenExpiryInfo,
@@ -73,6 +82,11 @@ export {
   selectComponentPods,
   streamPodLogs,
 } from "./observe";
+export {
+  assertOwnResources,
+  isOwnResource,
+  type K8sResourceOwner,
+} from "./ownership";
 export {
   buildImageOnlyPatch,
   type K8sFieldConflict,

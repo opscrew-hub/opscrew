@@ -107,7 +107,7 @@ export interface InfraFlags {
    * `--finish-move`, the moved service's name.
    */
   confirm?: string[];
-  /** `--public-image` (`provision` only): the user's Portainer pulls a public image, no registry entry. */
+  /** `--public-image` (`provision` only): the user's Portainer or cluster pulls a public image, with no credential. */
   publicImage?: boolean;
   /** `--private-image` (`provision` only): switch a remembered public image back to private. */
   privateImage?: boolean;
@@ -189,7 +189,7 @@ function collectToken(value: string, previous: ReplaceableToken[] | undefined): 
 function imageChoice(flags: Pick<InfraFlags, "publicImage" | "privateImage">): boolean | undefined {
   if (flags.publicImage === true && flags.privateImage === true) {
     throw new OpsCrewError("INVALID_INPUT", "Use either --public-image or --private-image.", {
-      hint: "--public-image says the app's image on GitHub Container Registry is public (Portainer pulls it without a registry entry); --private-image switches back to a registry entry with a read-only token.",
+      hint: "--public-image says the app's image on GitHub Container Registry is public (your Portainer or cluster pulls it without a credential); --private-image switches back to one that can only read it.",
     });
   }
   if (flags.publicImage === true) return true;
@@ -886,8 +886,8 @@ export async function runInfraCommand(
     }
     printNextSteps(ctx, [
       ...push,
-      `run \`opscrew status${flag}\` to inspect Deployments, Pods, HPA, CronJobs and events.`,
-      `run \`opscrew drift${flag}\` to verify cluster state with Server-Side Apply dry-run.`,
+      `run \`opscrew status${flag}\` to see whether the pods are ready and what the cluster says of them.`,
+      `run \`opscrew drift${flag}\` to compare the cluster with the manifests in opscrew/; it changes nothing.`,
     ]);
     return;
   }
@@ -1166,11 +1166,11 @@ export function register(program: Command, ctx: CliContext): void {
     )
     .option(
       "--public-image",
-      "Your existing Portainer: the app's image on GitHub Container Registry is public, so Portainer pulls it without a registry entry (remembered)",
+      "Your existing Portainer or Kubernetes cluster: the app's image on GitHub Container Registry is public, so it is pulled without a credential (remembered)",
     )
     .option(
       "--private-image",
-      "Your existing Portainer: switch a remembered public image back to private (a registry entry with a read-only token)",
+      "Your existing Portainer or Kubernetes cluster: switch a remembered public image back to private (pulled with a read-only token)",
     )
     .option(
       "--replace-token <which>",

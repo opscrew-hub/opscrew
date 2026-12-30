@@ -1,11 +1,15 @@
 import { spawnSync } from "node:child_process";
 import { chmod, mkdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
+import { rootCertificates } from "node:tls";
 import {
+  FakeGitHub,
   FakeK8sCluster,
+  rollbackGitHub,
   TEST_K8S_IMAGE,
   TEST_K8S_IMAGE_CI,
   TEST_K8S_IMAGE_PREV,
+  testClusterConnection,
   testKubernetesPlan,
 } from "@opscrew/agents/testing";
 import { OPSCREW_CI_FIELD_MANAGER } from "@opscrew/connector-kubernetes";
@@ -16,11 +20,17 @@ import {
   renderKubernetesGitLabPipeline,
   renderKubernetesWorkflow,
 } from "@opscrew/iac-templates";
-import { writeArtifact } from "@opscrew/plan-schema";
+import { DeployPlanSchema, readArtifact, writeArtifact } from "@opscrew/plan-schema";
 import { afterEach, describe, expect, it } from "vitest";
 import { parseAllDocuments, parse as parseYaml } from "yaml";
 import { withServices } from "../deps";
-import { projectContext, run, type TempProject, tempProject } from "../ui/__fixtures__/harness";
+import {
+  git,
+  projectContext,
+  run,
+  type TempProject,
+  tempProject,
+} from "../ui/__fixtures__/harness";
 
 const TEST_VALUE_KEY = new Uint8Array(32).fill(0x55);
 
@@ -29,6 +39,19 @@ afterEach(async () => {
   await project?.cleanup();
   project = undefined;
 });
+
+/** The project as a repository on GitHub (pushes go to a folder) whose Dockerfile names its user. */
+async function onGitHub(temp: TempProject): Promise<void> {
+  const bare = path.join(temp.dir, "remote.git");
+  await git(temp.env, temp.root, "init", "--bare", bare);
+  await git(temp.env, temp.root, "init", "-b", "main");
+  await git(temp.env, temp.root, "remote", "add", "origin", "https://github.com/acme/shop.git");
+  await git(temp.env, temp.root, "remote", "set-url", "--push", "origin", bare);
+  await writeFile(path.join(temp.root, "Dockerfile"), "FROM node:24-alpine\nUSER node\n");
+  await writeFile(path.join(temp.root, ".gitignore"), ".opscrew/\n");
+  await git(temp.env, temp.root, "add", "--all");
+  await git(temp.env, temp.root, "commit", "-m", "init");
+}
 
 async function setupKubernetesProject(options?: {
   cluster?: FakeK8sCluster;
@@ -45,6 +68,7 @@ async function setupKubernetesProject(options?: {
   }
   const paths = resolveProjectPaths(project.root, { env });
   const plan = testKubernetesPlan({ namespace: "shop-prod", deployed: true });
+  await onGitHub(project);
   await writeArtifact("plan", paths.files.plan, plan);
   return { project, cluster, plan, env, paths };
 }
@@ -53,20 +77,26 @@ function makeCtx(
   temp: TempProject,
   env: Record<string, string | undefined>,
   cluster: FakeK8sCluster,
-  extra?: { image?: string },
+  extra?: { image?: string | null; github?: FakeGitHub },
 ) {
   const ctx = projectContext({ ...temp, env });
   const k8s = {
     client: cluster.createClient(),
-    image: extra?.image ?? TEST_K8S_IMAGE,
+    connection: testClusterConnection(cluster),
+    ...(extra?.image === null ? {} : { image: extra?.image ?? TEST_K8S_IMAGE }),
     randomBytes: () => TEST_VALUE_KEY,
-    wait: { intervalMs: 1, timeoutMs: 5_000 },
+    wait: {
+      intervalMs: 1,
+      timeoutMs: 5_000,
+      sleep: () => new Promise<void>((resolve) => setImmediate(resolve)),
+    },
   };
+  const github = extra?.github ?? new FakeGitHub();
   withServices(ctx, {
-    provision: { kubernetes: k8s },
+    provision: { kubernetes: k8s, github },
     logs: { kubernetes: k8s },
-    rollback: { kubernetes: k8s },
-    destroy: { kubernetes: k8s },
+    rollback: { kubernetes: k8s, github: rollbackGitHub(github), sleep: async () => undefined },
+    destroy: { kubernetes: k8s, github },
   });
   return ctx;
 }
@@ -90,7 +120,10 @@ describe("Kubernetes CLI commands (T11112)", () => {
 
     // 1. provision --plan-only --yes writes opscrew/k8s/*.yaml and prints the k8s plan hash without applying
     const planCtx = makeCtx(temp, env, cluster, { image: TEST_K8S_IMAGE_PREV });
-    expect(await run(planCtx, "provision", "--plan-only", "--yes"), planCtx.errors).toBe(0);
+    expect(
+      await run(planCtx, "provision", "--plan-only", "--public-image", "--yes"),
+      planCtx.errors,
+    ).toBe(0);
     const hashMatch = planCtx.output.match(/--approve ([0-9a-f]{64})/);
     expect(hashMatch?.[1], planCtx.output).toMatch(/^[0-9a-f]{64}$/);
     expect(cluster.get("apps/v1", "Deployment", "shop-web")).toBeUndefined();
@@ -98,7 +131,14 @@ describe("Kubernetes CLI commands (T11112)", () => {
     // 2. provision --approve <hash> --yes applies under k8s-apply
     const applyCtx = makeCtx(temp, env, cluster, { image: TEST_K8S_IMAGE_PREV });
     expect(
-      await run(applyCtx, "provision", "--approve", hashMatch?.[1] ?? "", "--yes"),
+      await run(
+        applyCtx,
+        "provision",
+        "--approve",
+        hashMatch?.[1] ?? "",
+        "--public-image",
+        "--yes",
+      ),
       applyCtx.errors,
     ).toBe(0);
     expect(applyCtx.output).toContain("Applied the Kubernetes plan");
@@ -206,34 +246,379 @@ describe("Kubernetes CLI commands (T11112)", () => {
     const destroyCtx = makeCtx(temp, env, cluster);
     expect(await run(destroyCtx, "destroy", "--confirm", "shop"), destroyCtx.errors).toBe(0);
     expect(destroyCtx.output).toContain("Applied Kubernetes teardown plan");
-    expect(destroyCtx.output).toContain("kubectl delete -f opscrew/k8s/bootstrap-rbac.yaml");
+    expect(destroyCtx.output).toContain(
+      "kubectl -n shop-prod delete rolebinding,role,serviceaccount opscrew-deployer",
+    );
     expect(cluster.get("apps/v1", "Deployment", "shop-web")).toBeUndefined();
   });
 
-  it("refuses provision without --image when no digest is injected or recorded, and succeeds with --image (B1)", async () => {
-    const { project: temp, env } = await setupKubernetesProject();
+  it("goes from the interview to a deployment and its removal (T11115)", async () => {
+    project = await tempProject("nextjs-postgres");
+    const login = fakeSecret("generic-password", "k8s-cli-login");
+    const database = `postgresql://shop:${fakeSecret("generic-password", "k8s-cli-db")}@db.example.com:5432/shop`;
+    const kubeconfig = path.join(project.dir, "kubeconfig");
+    await writeFile(
+      kubeconfig,
+      JSON.stringify({
+        apiVersion: "v1",
+        kind: "Config",
+        "current-context": "home",
+        clusters: [{ name: "home", cluster: { server: "https://k3s.example.com:6443" } }],
+        contexts: [{ name: "home", context: { cluster: "home", user: "home" } }],
+        users: [{ name: "home", user: { token: login } }],
+      }),
+    );
+    const values = path.join(project.dir, "production.env");
+    await writeFile(values, `DATABASE_URL=${database}\n`);
+    const answers = path.join(project.dir, "answers.yaml");
+    await writeFile(
+      answers,
+      [
+        "provider: kubernetes",
+        "expectedMonthlyUsers: <1k",
+        "uptime: standard",
+        "dataCriticality: important",
+        "domain: shop.example.com",
+        "dnsProvider: other",
+        "kubernetes.context: home",
+        "kubernetes.namespace: shop-prod",
+        "kubernetes.clusterKind: k3s",
+        "kubernetes.ingressClassName: traefik",
+      ].join("\n"),
+    );
+    const env = { ...project.env, KUBECONFIG: kubeconfig, OPSCREW_APP_ENV_FILE: values };
     const cluster = new FakeK8sCluster({ namespace: "shop-prod" });
-    const k8sOnlyClient = {
-      client: cluster.createClient(),
-      randomBytes: () => TEST_VALUE_KEY,
-      wait: { intervalMs: 1, timeoutMs: 5_000 },
+    const temp = project;
+    await onGitHub(temp);
+    const github = new FakeGitHub();
+    const step = async (...args: string[]) => {
+      // No image is given: the workflow of the pull request builds the first one.
+      const ctx = makeCtx(temp, env, cluster, { image: null, github });
+      expect(await run(ctx, ...args), `${args.join(" ")}: ${ctx.errors}`).toBe(0);
+      expect(ctx.output + ctx.errors).not.toContain(login);
+      expect(ctx.output + ctx.errors).not.toContain(database);
+      return ctx.output;
     };
 
-    // Without --image and without injected services.kubernetes.image, provision refuses cleanly.
-    const noImgCtx = projectContext({ ...temp, env });
-    withServices(noImgCtx, { provision: { kubernetes: k8sOnlyClient } });
-    expect(await run(noImgCtx, "provision", "--plan-only", "--yes")).toBe(1);
-    expect(noImgCtx.errors).toContain("--image");
+    expect(await step("analyze", "--no-ai")).toBeDefined();
+    const asked = await step("interview", "--answers", answers);
+    expect(asked).toContain("Runs in: your Kubernetes cluster");
+    expect(asked).toContain("you already run the cluster");
 
-    // With --image <repo>@sha256:<64hex>, provision --plan-only succeeds without any injected image/github.
-    const withImgCtx = projectContext({ ...temp, env });
-    withServices(withImgCtx, { provision: { kubernetes: k8sOnlyClient } });
-    expect(
-      await run(withImgCtx, "provision", "--plan-only", "--yes", "--image", TEST_K8S_IMAGE),
-      withImgCtx.errors,
-    ).toBe(0);
-    expect(withImgCtx.output).toMatch(/--approve [0-9a-f]{64}/);
-    expect(withImgCtx.output).toContain(`--image ${TEST_K8S_IMAGE}`);
+    const designed = await step("design");
+    expect(designed).toContain("no server cost (you already run this Kubernetes cluster)");
+    expect(designed).toContain("kubectl apply -f opscrew/k8s/bootstrap-rbac.yaml");
+    expect(cluster.objects.size).toBe(0);
+    const paths = resolveProjectPaths(temp.root, { env });
+    const plan = await readArtifact("plan", paths.files.plan);
+    expect(plan.target).toMatchObject({ provider: "kubernetes", namespace: "shop-prod" });
+    const name = plan.app.name;
+
+    const planned = await step("provision", "--plan-only", "--public-image", "--yes");
+    const hash = planned.match(/--approve ([0-9a-f]{64})/)?.[1] ?? "";
+    expect(cluster.objects.size).toBe(0);
+    const applied = await step("provision", "--approve", hash, "--public-image", "--yes");
+    // The pull request with the workflow is open, and no `--image` was asked for.
+    expect(applied).toContain("https://github.com/acme/shop/pull/7");
+    expect(github.pulls).toHaveLength(1);
+    expect(planned).toContain("no release command runs");
+    expect(cluster.get("apps/v1", "Deployment", `${name}-web`)).toBeDefined();
+    expect(await step("status")).toContain(`${name}-web`);
+
+    // While it runs there, no other namespace and no server is taken.
+    await writeFile(
+      answers,
+      (await readFile(answers, "utf8")).replace("namespace: shop-prod", "namespace: other"),
+    );
+    const moved = makeCtx(temp, env, cluster);
+    expect(await run(moved, "interview", "--answers", answers)).toBe(1);
+    expect(moved.errors).toContain("opscrew destroy");
+
+    await step("destroy", "--confirm", name);
+    expect(cluster.get("apps/v1", "Deployment", `${name}-web`)).toBeUndefined();
+    await step("interview", "--answers", answers);
+  });
+
+  it("starts the cron jobs with the first image, never one the user suspended", async () => {
+    project = await tempProject();
+    const cluster = new FakeK8sCluster({ namespace: "shop-prod" });
+    const base = testKubernetesPlan({ namespace: "shop-prod" });
+    const cron = (name: string, run: { command: string } | { route: string }) => ({
+      name,
+      schedule: "0 3 * * *",
+      enabled: true,
+      ...run,
+    });
+    const plan = DeployPlanSchema.parse({
+      ...base,
+      app: {
+        ...base.app,
+        env: [{ name: "CRON_SECRET", secret: true, source: "generated" }],
+      },
+      processes: {
+        workers: [],
+        cron: [cron("report", { command: "node report.js" }), cron("tick", { route: "/tick" })],
+      },
+    });
+    const { env } = project;
+    await onGitHub(project);
+    await writeArtifact("plan", resolveProjectPaths(project.root, { env }).files.plan, plan);
+    const temp = project;
+    const provision = async (...args: string[]) => {
+      const ctx = makeCtx(temp, env, cluster, { image: null });
+      expect(await run(ctx, "provision", "--public-image", "--yes", ...args), ctx.errors).toBe(0);
+      return ctx.output;
+    };
+    const hash = (await provision("--plan-only")).match(/--approve ([0-9a-f]{64})/)?.[1] ?? "";
+    await provision("--approve", hash);
+    const suspended = (name: string) =>
+      (cluster.get("batch/v1", "CronJob", name)?.spec as { suspend?: boolean } | undefined)
+        ?.suspend;
+    expect([suspended("shop-cron-report"), suspended("shop-cron-tick")]).toEqual([true, true]);
+
+    const deploy = async () => {
+      const ctx = makeCtx(temp, env, cluster);
+      const flags = ["--namespace", "shop-prod", "--app", "shop", "--env", "prod"];
+      const workloads = "Deployment/shop-web=web,CronJob/shop-cron-report=report";
+      const image = ["--image", TEST_K8S_IMAGE_CI, "--force-image-only"];
+      const code = await run(ctx, "k8s", "ci-deploy", ...flags, ...image, "--workloads", workloads);
+      expect(code, ctx.errors).toBe(0);
+    };
+    await deploy();
+    expect([suspended("shop-cron-report"), suspended("shop-cron-tick")]).toEqual([false, false]);
+
+    // `kubectl patch` makes the suspension the user's.
+    const tick = cluster.get("batch/v1", "CronJob", "shop-cron-tick");
+    if (tick === undefined) throw new Error("no cron job");
+    const owned = { "f:spec": { "f:suspend": {} } };
+    cluster.put({
+      ...tick,
+      metadata: {
+        ...tick.metadata,
+        managedFields: [{ manager: "kubectl-patch", operation: "Update", fieldsV1: owned }],
+      },
+      spec: { ...(tick.spec as object), suspend: true },
+    });
+    await deploy();
+    expect(suspended("shop-cron-tick")).toBe(true);
+  });
+
+  it.each([
+    ["GitHub", "k8s", "ci-deploy"],
+    ["GitLab", "k8s", "ci-deploy"],
+    ["GitHub", "k8s", "check"],
+  ] as const)("logs in to EKS with %s's own token of the job: %s %s", async (host, ...command) => {
+    const { project: temp, env, cluster } = await setupKubernetesProject();
+    cluster.put({
+      apiVersion: "batch/v1",
+      kind: "CronJob",
+      metadata: {
+        name: "shop-cron-report",
+        namespace: "shop-prod",
+        labels: {
+          "app.kubernetes.io/managed-by": "opscrew",
+          "opscrew.dev/app": "shop",
+          "opscrew.dev/env": "prod",
+        },
+      },
+      spec: {
+        jobTemplate: {
+          spec: {
+            template: { spec: { containers: [{ name: "report", image: TEST_K8S_IMAGE_PREV }] } },
+          },
+        },
+      },
+    });
+    const job = fakeSecret("generic-password", "job token");
+    const session = fakeSecret("generic-password", "sts session");
+    const asked: { url: string; body: string }[] = [];
+    const ctx = projectContext({
+      ...temp,
+      env: {
+        ...env,
+        OPSCREW_K8S_SERVER: cluster.clusterServer,
+        OPSCREW_K8S_CA_DATA: rootCertificates[0],
+        OPSCREW_AWS_DEPLOY_ROLE_ARN: "arn:aws:iam::123456789012:role/shop-deploy",
+        OPSCREW_AWS_REGION: "eu-central-1",
+        OPSCREW_EKS_CLUSTER_NAME: "shop",
+        ...(host === "GitLab"
+          ? { OPSCREW_OIDC_TOKEN: job }
+          : {
+              OPSCREW_OIDC_AUDIENCE: "sts.amazonaws.com",
+              ACTIONS_ID_TOKEN_REQUEST_URL: "https://actions.example.com/token?api-version=2",
+              ACTIONS_ID_TOKEN_REQUEST_TOKEN: fakeSecret("generic-password", "request"),
+            }),
+      },
+    });
+    withServices(ctx, {
+      provision: {
+        kubernetes: { transport: cluster.createTransport(), wait: { sleep: async () => {} } },
+      },
+      fetch: async (url, init) => {
+        asked.push({ url: String(url), body: String(init?.body ?? "") });
+        const { hostname } = new URL(String(url));
+        if (hostname === "actions.example.com") return Response.json({ value: job });
+        const Credentials = {
+          AccessKeyId: "ACCESS",
+          SecretAccessKey: fakeSecret("generic-password", "sts secret"),
+          SessionToken: session,
+        };
+        return Response.json({
+          AssumeRoleWithWebIdentityResponse: { AssumeRoleWithWebIdentityResult: { Credentials } },
+        });
+      },
+    });
+    const flags = ["--namespace", "shop-prod", "--app", "shop", "--env", "prod", "--login", "eks"];
+    const deploy = [
+      ...["--image", TEST_K8S_IMAGE_CI, "--force-image-only"],
+      ...["--workloads", "CronJob/shop-cron-report=report"],
+    ];
+    const code = await run(ctx, ...command, ...flags, ...(command[1] === "check" ? [] : deploy));
+    expect(code, ctx.errors).toBe(0);
+    if (host === "GitHub") {
+      expect(new URL(asked[0]?.url ?? "").searchParams.get("audience")).toBe("sts.amazonaws.com");
+    }
+    const sts = asked.at(-1);
+    expect(asked).toHaveLength(host === "GitHub" ? 2 : 1);
+    expect(sts?.url).toBe("https://sts.eu-central-1.amazonaws.com/");
+    expect(new URLSearchParams(sts?.body).get("WebIdentityToken")).toBe(job);
+    expect(ctx.output + ctx.errors).not.toContain(job);
+    expect(ctx.output + ctx.errors).not.toContain(session);
+  });
+
+  it("logs in again after the release command, before it changes an image", async () => {
+    const { project: temp, env, cluster, paths } = await setupKubernetesProject();
+    const plan = testKubernetesPlan({
+      namespace: "shop-prod",
+      releaseCommand: "npx prisma migrate deploy",
+      deployed: true,
+    });
+    await writeArtifact("plan", paths.files.plan, plan);
+    const provision = async (...args: string[]) => {
+      const ctx = makeCtx(temp, env, cluster, { image: TEST_K8S_IMAGE_PREV });
+      expect(await run(ctx, "provision", ...args, "--public-image", "--yes"), ctx.errors).toBe(0);
+      return ctx.output;
+    };
+    const hash = (await provision("--plan-only")).match(/--approve ([0-9a-f]{64})/)?.[1] ?? "";
+    await provision("--approve", hash);
+
+    const jobName = `shop-release-${TEST_K8S_IMAGE_CI.split("sha256:")[1]?.slice(0, 12)}`;
+    const patched = cluster.patchCalls.length;
+    /** Per login: whether the release command had run, and how many images had changed. */
+    const logins: { released: boolean; patches: number }[] = [];
+    const ctx = projectContext({
+      ...temp,
+      env: {
+        ...env,
+        OPSCREW_K8S_SERVER: cluster.clusterServer,
+        OPSCREW_K8S_CA_DATA: rootCertificates[0],
+        OPSCREW_AZURE_CLIENT_ID: "11111111-1111-4111-8111-111111111111",
+        OPSCREW_AZURE_TENANT_ID: "22222222-2222-4222-8222-222222222222",
+        OPSCREW_OIDC_TOKEN: fakeSecret("generic-password", "job token"),
+      },
+    });
+    withServices(ctx, {
+      provision: {
+        kubernetes: { transport: cluster.createTransport(), wait: { sleep: async () => {} } },
+      },
+      fetch: async () => {
+        logins.push({
+          released: cluster.get("batch/v1", "Job", jobName) !== undefined,
+          patches: cluster.patchCalls.length - patched,
+        });
+        return Response.json({ access_token: fakeSecret("generic-password", "aks token") });
+      },
+    });
+    const code = await run(
+      ctx,
+      ...["k8s", "ci-deploy", "--namespace", "shop-prod", "--app", "shop", "--env", "prod"],
+      ...["--image", TEST_K8S_IMAGE_CI, "--force-image-only", "--login", "aks"],
+      ...[
+        "--workloads",
+        "Deployment/shop-web=web",
+        "--release-job",
+        "opscrew/k8s/release-job.yaml",
+      ],
+    );
+    expect(code, ctx.errors).toBe(0);
+    expect(logins).toEqual([
+      { released: false, patches: 0 },
+      { released: true, patches: 0 },
+    ]);
+    expect(cluster.patchCalls.length).toBeGreaterThan(patched);
+  });
+
+  it("runs no release command and changes no image while a workload isn't the app's own", async () => {
+    const { project: temp, env, cluster } = await setupKubernetesProject();
+    const theirs = {
+      apiVersion: "apps/v1",
+      kind: "Deployment",
+      metadata: { name: "shop-web", namespace: "shop-prod" },
+      spec: { template: { spec: { containers: [{ name: "web", image: "nginx" }] } } },
+    };
+    cluster.put(theirs);
+    const ctx = makeCtx(temp, env, cluster);
+    const code = await run(
+      ctx,
+      ...["k8s", "ci-deploy", "--namespace", "shop-prod", "--app", "shop", "--env", "prod"],
+      ...["--image", TEST_K8S_IMAGE_CI, "--force-image-only"],
+      ...[
+        "--workloads",
+        "Deployment/shop-web=web",
+        "--release-job",
+        "opscrew/k8s/release-job.yaml",
+      ],
+    );
+    expect(code).toBe(1);
+    expect(ctx.errors).toContain('Deployment/shop-web in namespace "shop-prod" is there already');
+    expect(cluster.patchCalls).toEqual([]);
+    expect([...cluster.objects.values()]).toEqual([theirs]);
+  });
+
+  it("reads the pods for the scheduled check with the workflow's own login", async () => {
+    const { project: temp, env, cluster } = await setupKubernetesProject();
+    const check = async () => {
+      const ctx = makeCtx(temp, env, cluster);
+      const flags = ["--namespace", "shop-prod", "--app", "shop", "--env", "prod"];
+      expect(await run(ctx, "k8s", "check", ...flags, "--out", "pods.json"), ctx.errors).toBe(0);
+      return JSON.parse(await readFile(path.join(temp.root, "pods.json"), "utf8"));
+    };
+    // Nothing of the app is there.
+    expect((await check()).problems).toHaveLength(1);
+    cluster.put({
+      apiVersion: "apps/v1",
+      kind: "Deployment",
+      metadata: {
+        name: "shop-web",
+        namespace: "shop-prod",
+        generation: 1,
+        labels: { "opscrew.dev/app": "shop", "opscrew.dev/env": "prod" },
+      },
+      spec: {
+        replicas: 1,
+        template: { spec: { containers: [{ name: "web", image: TEST_K8S_IMAGE }] } },
+      },
+      status: { observedGeneration: 1, updatedReplicas: 1, readyReplicas: 1 },
+    });
+    expect(await check()).toEqual({ version: 1, problems: [] });
+  });
+
+  it("takes an image of the user's own with --image, and never the placeholder's digest (B1)", async () => {
+    const { project: temp, env, cluster } = await setupKubernetesProject();
+    const provision = (image: string) => {
+      const ctx = makeCtx(temp, env, cluster, { image: null });
+      return {
+        ctx,
+        code: run(ctx, "provision", "--plan-only", "--public-image", "--yes", "--image", image),
+      };
+    };
+    const own = provision(TEST_K8S_IMAGE);
+    expect(await own.code, own.ctx.errors).toBe(0);
+    expect(own.ctx.output).toMatch(/--approve [0-9a-f]{64}/);
+    expect(own.ctx.output).toContain(`--image ${TEST_K8S_IMAGE}`);
+    const zeros = provision(`ghcr.io/acme/shop@sha256:${"0".repeat(64)}`);
+    expect(await zeros.code).toBe(2);
+    expect(zeros.ctx.errors).toContain("placeholder");
   });
 
   it("executes rendered GitHub Actions and GitLab CI `opscrew k8s ci-deploy` argv end-to-end (B2, L6)", async () => {
@@ -246,14 +631,21 @@ describe("Kubernetes CLI commands (T11112)", () => {
       releaseCommand: "npx prisma migrate deploy",
       deployed: true,
     });
+    await onGitHub(project);
     await writeArtifact("plan", paths.files.plan, plan);
 
     // Seed cluster via provision so Deployment + opscrew/k8s/release-job.yaml exist.
     const planCtx = makeCtx(project, env, cluster, { image: TEST_K8S_IMAGE_PREV });
-    expect(await run(planCtx, "provision", "--plan-only", "--yes"), planCtx.errors).toBe(0);
+    expect(
+      await run(planCtx, "provision", "--plan-only", "--public-image", "--yes"),
+      planCtx.errors,
+    ).toBe(0);
     const hash = planCtx.output.match(/--approve ([0-9a-f]{64})/)?.[1] ?? "";
     const applyCtx = makeCtx(project, env, cluster, { image: TEST_K8S_IMAGE_PREV });
-    expect(await run(applyCtx, "provision", "--approve", hash, "--yes"), applyCtx.errors).toBe(0);
+    expect(
+      await run(applyCtx, "provision", "--approve", hash, "--public-image", "--yes"),
+      applyCtx.errors,
+    ).toBe(0);
 
     // 1. Render real GitHub Actions workflow & verify pinned CLI spec.
     const gha = renderKubernetesWorkflow(plan, {});
@@ -329,10 +721,16 @@ describe("Kubernetes CLI commands (T11112)", () => {
       });
       await writeArtifact("plan", paths.files.plan, plan);
       const planCtx = makeCtx(temp, env, cluster, { image: TEST_K8S_IMAGE_PREV });
-      expect(await run(planCtx, "provision", "--plan-only", "--yes"), planCtx.errors).toBe(0);
+      expect(
+        await run(planCtx, "provision", "--plan-only", "--public-image", "--yes"),
+        planCtx.errors,
+      ).toBe(0);
       const hash = planCtx.output.match(/--approve ([0-9a-f]{64})/)?.[1] ?? "";
       const applyCtx = makeCtx(temp, env, cluster, { image: TEST_K8S_IMAGE_PREV });
-      expect(await run(applyCtx, "provision", "--approve", hash, "--yes"), applyCtx.errors).toBe(0);
+      expect(
+        await run(applyCtx, "provision", "--approve", hash, "--public-image", "--yes"),
+        applyCtx.errors,
+      ).toBe(0);
 
       const doc = parseYaml(renderKubernetesWorkflow(plan, {}).content) as {
         jobs: { deploy: { steps: Array<{ id?: string; run?: string }> } };

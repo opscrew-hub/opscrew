@@ -17,6 +17,15 @@ export {
 export { splitFollowUps } from "./follow-ups";
 export { HOSTING_FIELDS, type HostingAnswers, type HostingQuestion } from "./hosting";
 export {
+  buildKubernetesQuestions,
+  KUBERNETES_FIELDS,
+  type KubernetesAnswers,
+  type KubernetesInterviewOptions,
+  type KubernetesQuestion,
+  type KubernetesQuestionContext,
+  kubernetesQuestionContext,
+} from "./kubernetes";
+export {
   answersToOwnServer,
   askAdvancedServerQuestions,
   askEssentialServerQuestions,

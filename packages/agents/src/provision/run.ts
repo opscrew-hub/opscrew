@@ -39,6 +39,7 @@ import {
   renderInfra,
   renderStorage,
   renderWorkflowFiles,
+  requireKubernetesSupport,
   rootMainFile,
   thirdPartyEdgeId,
   tunnelMode,
@@ -405,7 +406,8 @@ import {
   requireNewestValues,
   storedAppValues,
 } from "./known-values";
-import { k8sPlanFile, provisionKubernetes } from "./kubernetes";
+import { k8sPlanFile } from "./kubernetes";
+import { provisionKubernetesApp } from "./kubernetes-flow";
 import {
   applyCloudLinuxGsm,
   applyOwnLinuxGsm,
@@ -953,7 +955,8 @@ async function provisionFlow(
         { hint: "Run `opscrew provision` instead." },
       );
     }
-    return provisionKubernetes(deps, plan, options);
+    // What a cluster can't have (another Git host among it), before anything is read.
+    requireKubernetesSupport(plan);
   }
   // `opscrew dns` stays refused for the server-less targets: provision manages their DNS.
   if (isServerlessProvider(plan.target.provider) && phase !== "provision") {
@@ -1093,6 +1096,11 @@ async function provisionFlow(
     }
     await warnUnavailableServerAgent(deps, plan, git, services);
     return provisionHosting(deps, options, { plan, requirements, git });
+  }
+  // The user's Kubernetes cluster (ADR 0046): the namespace's resources through its API, no server.
+  if (plan.target.provider === "kubernetes") {
+    await requireDockerfile(deps, git, plan);
+    return provisionKubernetesApp(deps, options, { plan, requirements, git, uptime });
   }
   // A mail server (feature 103): mailcow's own installer sets it up, with no image, workflow,
   // deploy secrets or pull request.

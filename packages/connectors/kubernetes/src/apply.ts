@@ -7,26 +7,26 @@ import {
   k8sSecretFingerprints,
   parseK8sPlan,
 } from "./hash";
-import { buildImageOnlyPatch } from "./plan";
+import { assertOwnResources, type K8sResourceOwner, ownerLabels, ownerSelector } from "./ownership";
+import { buildImageOnlyPatch, managedContainerImageNames, stripContainerImages } from "./plan";
 import { assertNamespaceRbac, type RbacRuleRequirement } from "./rbac";
-import { runReleaseJob } from "./release-job";
+import { assertNoOtherRelease, runReleaseJob } from "./release-job";
 import {
   K8sApiError,
   type K8sClient,
   type K8sResource,
   type K8sResourceRef,
-  OPSCREW_APP_LABEL,
   OPSCREW_CI_FIELD_MANAGER,
-  OPSCREW_ENV_LABEL,
   OPSCREW_FIELD_MANAGER,
-  OPSCREW_MANAGED_BY_LABEL,
-  OPSCREW_MANAGED_BY_VALUE,
 } from "./types";
 
 const DEFAULT_ROLLOUT_TIMEOUT_MS = 10 * 60_000;
 const DEFAULT_ROLLOUT_INTERVAL_MS = 2_000;
 
-/** Timing options for release Job & Deployment rollout polling (injectable for tests). */
+/**
+ * Timing options for release Job & Deployment rollout polling (injectable for tests). A release Job
+ * is waited for until its own deadline, whatever `timeoutMs` says.
+ */
 export interface K8sWaitOptions {
   readonly timeoutMs?: number;
   readonly intervalMs?: number;
@@ -52,6 +52,13 @@ export interface ApplyK8sOptions {
   readonly requiredRbacRules?: readonly RbacRuleRequirement[];
   /** Wait/poll controls for release Jobs and Deployment rollouts. */
   readonly wait?: K8sWaitOptions;
+  /**
+   * Deployments whose rollout isn't waited for: their pods can't start yet, since the app's first
+   * image doesn't exist until its first deploy.
+   */
+  readonly awaitingImage?: ReadonlySet<string>;
+  /** Called once every check passed, right before the first change to the cluster. */
+  readonly onFirstChange?: () => void;
 }
 
 /** Redacted summary returned by {@link applyK8s} (zero secret values). */
@@ -70,6 +77,8 @@ export interface ApplyK8sResult {
 /** Input for {@link applyCiImageUpdate} (CI-only minimal image patch). */
 export interface CiImageUpdateInput {
   readonly namespace: string;
+  /** Whose workload it is: one without OpsCrew's labels for it is refused. */
+  readonly owner: K8sResourceOwner;
   readonly target: {
     readonly apiVersion: "apps/v1" | "batch/v1";
     readonly kind: "Deployment" | "CronJob";
@@ -87,9 +96,10 @@ export interface CiImageUpdateResult {
 }
 
 /**
- * Waits until an `apps/v1` `Deployment` rollout completes (`observedGeneration >= generation`,
- * `Available=True`, and `updatedReplicas` + `availableReplicas` match desired `replicas`), or
- * fails fast on `ProgressDeadlineExceeded` or timeout.
+ * Waits until an `apps/v1` `Deployment` rollout completes: the controller saw this generation,
+ * every wanted replica is updated and available, and no pod of the release before it is left.
+ * Fails fast on `ProgressDeadlineExceeded`, once the controller saw this generation: before that
+ * the condition belongs to an earlier rollout.
  */
 export async function waitForDeploymentRollout(
   client: K8sClient,
@@ -121,6 +131,8 @@ export async function waitForDeploymentRollout(
           : typeof status.replicas === "number"
             ? status.replicas
             : 1;
+      const observed = observedGeneration >= generation;
+      const total = typeof status.replicas === "number" ? status.replicas : 0;
       const updated = typeof status.updatedReplicas === "number" ? status.updatedReplicas : 0;
       const available = typeof status.availableReplicas === "number" ? status.availableReplicas : 0;
       const conditions = Array.isArray(status.conditions)
@@ -128,7 +140,11 @@ export async function waitForDeploymentRollout(
         : [];
 
       const progressing = conditions.find((c) => c.type === "Progressing");
-      if (progressing?.status === "False" && progressing?.reason === "ProgressDeadlineExceeded") {
+      if (
+        observed &&
+        progressing?.status === "False" &&
+        progressing?.reason === "ProgressDeadlineExceeded"
+      ) {
         throw new OpsCrewError(
           "COMMAND_FAILED",
           `Deployment "${name}" in namespace "${namespace}" exceeded its progress deadline.`,
@@ -140,8 +156,9 @@ export async function waitForDeploymentRollout(
 
       const availableCond = conditions.find((c) => c.type === "Available");
       const ready =
-        observedGeneration >= generation &&
+        observed &&
         updated >= desired &&
+        total <= updated &&
         available >= desired &&
         (availableCond === undefined || availableCond.status === "True");
       if (ready) return;
@@ -229,14 +246,15 @@ function verifyAndRegisterSecrets(
  * 2. Verifies `clusterServer`, `clusterCaSha256`, and `namespace` match the live client.
  * 3. Enforces `allowDestroy` + typed confirmation when `prune[]` is non-empty or `action === "destroy"`.
  * 4. Verifies secret HMAC-SHA-256 fingerprints in memory (zero plaintext in plan or logs).
- * 5. Re-verifies namespace RBAC (refusing over-privileged credentials) and GitOps absence.
+ * 5. Re-verifies namespace RBAC (refusing over-privileged credentials) and GitOps absence, that
+ *    every resource it writes is this app's own, and that no other release `Job` of it runs.
  * 6. Upserts managed `Secret`s in memory over TLS.
  * 7. Runs `releaseJob` to completion (stopping with redacted logs on failure BEFORE touching workloads).
- * 8. For `rollback`, applies minimal image-only `imageReclaimPatches[]` (`force=true`) to reclaim
- *    `containers[].image` cleanly without overriding any non-image fields.
- * 9. Applies `plan.manifests[]` via SSA (`fieldManager=opscrew`, `force=false`), failing closed
- *    on 409 if another manager changed ownership since plan time.
- * 10. Waits for `Deployment` rollouts and deletes `prune[]` (NEVER deleting the `Namespace`).
+ * 8. Applies `plan.manifests[]` via SSA (`fieldManager=opscrew`, `force=false`), failing closed
+ *    on 409 if another manager changed ownership since plan time. A `rollback` takes
+ *    `containers[].image` back from `opscrew-ci` with `force=true`, once a dry-run without that
+ *    image found nothing another manager owns.
+ * 9. Waits for `Deployment` rollouts and deletes `prune[]` (NEVER deleting the `Namespace`).
  */
 export async function applyK8s(
   client: K8sClient,
@@ -301,6 +319,22 @@ export async function applyK8s(
   // 5. Re-verify RBAC and GitOps absence right before mutation.
   await assertNamespaceRbac(client, valid.namespace, options.requiredRbacRules);
   await assertNoGitOps(client, valid.namespace);
+  await assertOwnResources(client, valid.namespace, valid, [
+    ...valid.secrets.map(({ name }) => ({ apiVersion: "v1", kind: "Secret", name })),
+    ...valid.manifests.map(({ apiVersion, kind, metadata }) => ({
+      apiVersion,
+      kind,
+      name: metadata.name,
+    })),
+  ]);
+  if (valid.releaseJob !== undefined) {
+    await assertNoOtherRelease(client, valid.namespace, valid.releaseJob);
+  }
+  let begun = false;
+  const changing = () => {
+    if (!begun) options.onFirstChange?.();
+    begun = true;
+  };
 
   // 6. Upsert managed Secrets in memory over TLS (base64 data never logged or returned).
   const secretsApplied: string[] = [];
@@ -318,14 +352,13 @@ export async function applyK8s(
         name: plannedSecret.name,
         namespace: valid.namespace,
         labels: {
-          [OPSCREW_MANAGED_BY_LABEL]: OPSCREW_MANAGED_BY_VALUE,
-          [OPSCREW_APP_LABEL]: valid.app,
-          [OPSCREW_ENV_LABEL]: valid.environment,
+          ...ownerLabels(valid),
           ...(plannedSecret.labels ?? {}),
         },
       },
       data: encodedData,
     };
+    changing();
     await client.applyManifest(valid.namespace, secretResource, {
       fieldManager: OPSCREW_FIELD_MANAGER,
       force: true,
@@ -336,27 +369,14 @@ export async function applyK8s(
   // 7. Run release Job to completion BEFORE touching any Deployment or CronJob.
   let releaseJobCompleted: string | undefined;
   if (valid.releaseJob !== undefined) {
+    changing();
     const jobRes = await runReleaseJob(client, valid.namespace, valid.releaseJob, options.wait);
     releaseJobCompleted = jobRes.jobName;
   }
 
-  // 8. Rollback only: apply minimal image-only patches with force=true to reclaim containers[].image.
+  // 8. Apply all planned manifests with force=false (fails closed on unexpected 409 conflicts). A
+  // rollback also takes the image back where the deploy workflow set it.
   const reclaimedImages: K8sResourceRef[] = [];
-  if (valid.action === "rollback" && valid.imageReclaimPatches !== undefined) {
-    for (const patch of valid.imageReclaimPatches) {
-      await client.applyManifest(valid.namespace, patch as unknown as K8sResource, {
-        fieldManager: OPSCREW_FIELD_MANAGER,
-        force: true,
-      });
-      reclaimedImages.push({
-        apiVersion: patch.apiVersion,
-        kind: patch.kind,
-        name: patch.metadata.name,
-      });
-    }
-  }
-
-  // 9. Apply all planned manifests with force=false (fails closed on unexpected 409 conflicts).
   const applied: K8sResourceRef[] = [];
   const deploymentsToWait: string[] = [];
   for (const manifest of valid.manifests) {
@@ -365,10 +385,26 @@ export async function applyK8s(
       kind: manifest.kind,
       name: manifest.metadata.name,
     };
+    const ciOwned =
+      valid.action === "rollback"
+        ? managedContainerImageNames(
+            await client.getResource(valid.namespace, ref),
+            OPSCREW_CI_FIELD_MANAGER,
+          )
+        : new Set<string>();
     try {
+      if (ciOwned.size > 0) {
+        // Whatever else another manager owns by now stops the rollback here, before the force.
+        await client.applyManifest(
+          valid.namespace,
+          stripContainerImages(manifest, ciOwned).manifest,
+          { fieldManager: OPSCREW_FIELD_MANAGER, force: false, dryRun: true },
+        );
+      }
+      changing();
       await client.applyManifest(valid.namespace, manifest, {
         fieldManager: OPSCREW_FIELD_MANAGER,
-        force: false,
+        force: ciOwned.size > 0,
       });
     } catch (error) {
       if (error instanceof K8sApiError && error.status === 409) {
@@ -383,18 +419,20 @@ export async function applyK8s(
       }
       throw error;
     }
+    if (ciOwned.size > 0) reclaimedImages.push(ref);
     applied.push(ref);
     if (manifest.apiVersion === "apps/v1" && manifest.kind === "Deployment") {
       deploymentsToWait.push(manifest.metadata.name);
     }
   }
 
-  // 10. Wait for Deployment rollouts.
+  // 9. Wait for Deployment rollouts.
   for (const depName of deploymentsToWait) {
+    if (options.awaitingImage?.has(depName) === true) continue;
     await waitForDeploymentRollout(client, valid.namespace, depName, options.wait);
   }
 
-  // 11. Prune / delete listed resources (NEVER deleting Namespace).
+  // 10. Prune / delete listed resources (NEVER deleting Namespace).
   const pruned: K8sResourceRef[] = [];
   for (const ref of valid.prune) {
     if (ref.kind === "Namespace") {
@@ -404,6 +442,7 @@ export async function applyK8s(
       ref.apiVersion === "batch/v1" && ref.kind === "Job"
         ? { propagationPolicy: "Background" }
         : undefined;
+    changing();
     const outcome = await client.deleteResource(valid.namespace, ref, deleteQuery);
     if (outcome === "deleted") {
       pruned.push(ref);
@@ -423,12 +462,60 @@ export async function applyK8s(
 }
 
 /**
+ * Whether OpsCrew created `cronJob` suspended, to wait for the app's first image: a job started
+ * before it never gets its image, and holds back every later run. One the user suspended is theirs.
+ */
+function waitsForImage(cronJob: K8sResource | undefined): boolean {
+  const spec = (cronJob?.spec ?? {}) as Record<string, unknown>;
+  return (
+    spec.suspend === true &&
+    (cronJob?.metadata.managedFields ?? []).some(({ manager, fieldsV1 }) => {
+      const owned = (fieldsV1 as Record<string, unknown> | undefined)?.["f:spec"];
+      return (
+        manager === OPSCREW_FIELD_MANAGER &&
+        (owned as Record<string, unknown> | undefined)?.["f:suspend"] !== undefined
+      );
+    })
+  );
+}
+
+/**
+ * Starts the schedule of the app's cron jobs that waited for its first image and that no image
+ * update started: those that call the app instead of running its image.
+ */
+export async function startWaitingCronJobs(
+  client: K8sClient,
+  input: { readonly namespace: string; readonly app: string; readonly environment: string },
+): Promise<string[]> {
+  const cronJobs = await client.listResources(input.namespace, "batch/v1", "CronJob", {
+    labelSelector: ownerSelector(input),
+  });
+  const started: string[] = [];
+  for (const cronJob of cronJobs.filter(waitsForImage)) {
+    const { name } = cronJob.metadata;
+    await client.applyManifest(
+      input.namespace,
+      {
+        apiVersion: "batch/v1",
+        kind: "CronJob",
+        metadata: { name, namespace: input.namespace },
+        spec: { suspend: false },
+      },
+      { fieldManager: OPSCREW_CI_FIELD_MANAGER, force: true },
+    );
+    started.push(name);
+  }
+  return started;
+}
+
+/**
  * CI-only image digest update: re-checks namespace RBAC and GitOps absence, then sends a minimal
  * SSA patch with `fieldManager=opscrew-ci&force=true` updating ONLY `containers[].image`.
  *
  * Cleanly takes ownership of `containers[].image` from `opscrew` with no 409 while leaving all
  * `opscrew`-owned fields (probes, `resources`, `securityContext`, `envFrom`,
- * `opscrew.dev/secret-hash`) untouched (ADR 0046, `FR-11110`).
+ * `opscrew.dev/secret-hash`) untouched (ADR 0046, `FR-11110`). A CronJob that waited for the app's
+ * first image also starts its schedule.
  */
 export async function applyCiImageUpdate(
   client: K8sClient,
@@ -436,6 +523,7 @@ export async function applyCiImageUpdate(
 ): Promise<CiImageUpdateResult> {
   await assertNamespaceRbac(client, input.namespace, input.requiredRbacRules);
   await assertNoGitOps(client, input.namespace);
+  await assertOwnResources(client, input.namespace, input.owner, [input.target]);
 
   const patch = buildImageOnlyPatch(
     {
@@ -446,7 +534,13 @@ export async function applyCiImageUpdate(
     input.containers,
   );
 
-  await client.applyManifest(input.namespace, patch as unknown as K8sResource, {
+  const waiting =
+    input.target.kind === "CronJob" &&
+    waitsForImage(await client.getResource(input.namespace, input.target));
+  const manifest: K8sResource = waiting
+    ? { ...patch, spec: { ...(patch.spec as Record<string, unknown>), suspend: false } }
+    : patch;
+  await client.applyManifest(input.namespace, manifest, {
     fieldManager: OPSCREW_CI_FIELD_MANAGER,
     force: true,
   });

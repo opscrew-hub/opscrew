@@ -378,6 +378,9 @@ function hostProblem(plan: DeployPlan, host: string): string | undefined {
     if (plan.target.swarm === true) return undefined;
     return `${host} runs on a single Docker host in your Portainer, and previews in Portainer need a Docker Swarm, where OpsCrew's preview gate starts them.`;
   }
+  if (provider === "kubernetes") {
+    return `${host} runs in your Kubernetes cluster, and GitHub's machines reach previews on a server over SSH.`;
+  }
   if (provider === "localhost") {
     return `${host} runs on this computer, which GitHub's machines can't reach.`;
   }

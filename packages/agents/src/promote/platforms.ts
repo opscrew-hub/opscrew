@@ -58,6 +58,9 @@ const BY_HAND: Readonly<Record<CicdProvider, ByHand | undefined>> = {
   },
 };
 
+/** True where OpsCrew follows the plan's runs and pauses its deploys: at GitHub so far. */
+export const followsRuns = (plan: DeployPlan): boolean => BY_HAND[plan.cicd.provider] === undefined;
+
 /** A native game server's pipeline has no image, so none to go back to. */
 const NO_IMAGE =
   "This game server runs no image, so its pipeline has no earlier version to deploy.";

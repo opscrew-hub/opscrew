@@ -86,6 +86,20 @@ versions reach Portainer and how visitors reach the app.
   up and does not manage the certificate) or `caddy` (Caddy on ports 80 and 443, only when they are
   free; OpsCrew prints the DNS record to create).
 
+### Kubernetes cluster (`kubernetes`)
+
+For a cluster the user already runs (EKS, GKE, AKS, DOKS, k3s or another, Kubernetes 1.27 or newer),
+ask the returned `kubernetes.` questions: the kubeconfig context, the one namespace the app gets,
+and how visitors reach the app. Only web apps fit, with their workers and cron jobs; OpsCrew runs no
+database there, so the user needs a hosted one. It never creates a cluster.
+
+- The login comes only from the user's kubeconfig or `OPSCREW_K8S_SERVER`, `OPSCREW_K8S_CA_DATA` and
+  `OPSCREW_K8S_TOKEN` in the MCP server's environment. Never ask for a token, a certificate or the
+  kubeconfig's text in the chat.
+- Suggest a namespace of its own for the app, never one Argo CD or Flux manages: OpsCrew refuses it.
+- Visitors: `ingress` (the cluster's Ingress controller; the user points the domain at it) or
+  `tunnel` (a Cloudflare Tunnel the user creates; needs the domain on Cloudflare).
+
 ### Shared hosting account (`hosting`)
 
 For a shared hosting account the user already pays for (with cPanel, Plesk or DirectAdmin, or a host
@@ -175,6 +189,25 @@ Elasticsearch need a kernel setting on the Docker host (`vm.max_map_count`), whi
 make, so OpsCrew does not run them in Portainer: design keeps the app's own (for example a hosted
 one), and a plan that asks for one stops before any change, saying how to make the setting and run
 the engine by hand next to Portainer.
+
+### Kubernetes cluster (design)
+
+There is one option, without a price or sizes. Design reads the namespace and what the login may do,
+and changes nothing. Pass on what it says:
+
+- A login that can change the whole cluster is refused: design writes
+  `opscrew/k8s/bootstrap-rbac.yaml` and no plan. The user applies that file once with their
+  administrator login, gives OpsCrew the restricted login it creates, and you call design again.
+- The repository must be on GitHub or GitLab. Provision opens the pull request with the pipeline, which
+  builds each image, the first one too. With the domain on Cloudflare it also creates the DNS record or
+  the tunnel; at another DNS provider the user adds the record it shows.
+- Provision stops before any change until these are in its environment (its message says how to make
+  each): a login the pods pull a private image with, and the pipeline's own login to the namespace, a
+  token (`OPSCREW_K8S_CI_TOKEN`) or on EKS, GKE and AKS the cloud identity's name. Never ask for them in
+  the chat.
+- An app without a web process works, with `app.healthCheck`: its health is its pods and cron jobs, not
+  an address.
+- An app that keeps SQLite or uploaded files on disk does not fit: offer a server instead.
 
 ### Provider caveats before paying
 

@@ -38,6 +38,7 @@ import {
   gameServerAgentOf,
   ghcrImageFor,
   isCloudTarget,
+  isKubernetesTarget,
   isServerlessProvider,
   onGitHub,
   otherAppDirs,
@@ -576,7 +577,10 @@ export async function recordedRenderContext(
   const { github, cloudflare } = input;
   const create = input.createDeployKey !== false;
   const requirements = await readRequirements(deps);
-  const deployPublicKey = await deployPublicKeyFor(deps, create, input.cannot);
+  // The pipeline reaches a cluster's API, no server over SSH.
+  const deployPublicKey = isKubernetesTarget(plan.target)
+    ? ""
+    : await deployPublicKeyFor(deps, create, input.cannot);
   // The local record only (a preview runs no engine), and never a reason for it to fail.
   const server = hidesServerAddress(plan)
     ? undefined
@@ -679,6 +683,15 @@ export async function previewDeploymentFiles(
     await requireNoUnmigratedRuntimeSwitch(deps, plan, `opscrew render${flags}`, { flags });
   }
   if (plan.target.provider === "localhost") return previewLocalStack(deps, plan);
+  if (plan.target.provider === "kubernetes") {
+    throw new OpsCrewError(
+      "PHASE_PRECONDITION",
+      "OpsCrew previews the deployment files of an app on a server; those of an app in your Kubernetes cluster are written with its plan.",
+      {
+        hint: `Run \`opscrew provision${await commandFlags(deps.paths.root, deps.paths.environment, deps.paths.app)} --plan-only\`: it writes opscrew/k8s/ and changes nothing in the cluster.`,
+      },
+    );
+  }
   if (isServerlessProvider(plan.target.provider)) {
     const files = [plan.cicd.workflowPath];
     if (plan.target.provider === "cloudflare-workers") {

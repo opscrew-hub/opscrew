@@ -55,6 +55,7 @@ describe("the interview's server-less targets", () => {
       "github-pages",
       "own",
       "portainer",
+      "kubernetes",
       "localhost",
     ]);
     expect(provider?.options?.[CLOUD.length]).toEqual({
@@ -84,12 +85,14 @@ describe("the interview's server-less targets", () => {
       "cloudflare-workers",
       "own",
       "portainer",
+      "kubernetes",
       "localhost",
     ]);
     expect((await interview("express-api")).values).toEqual([
       ...CLOUD,
       "own",
       "portainer",
+      "kubernetes",
       "localhost",
     ]);
   });

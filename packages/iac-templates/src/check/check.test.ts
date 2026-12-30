@@ -1,6 +1,10 @@
 // biome-ignore-all lint/suspicious/noTemplateCurlyInString: GitHub Actions expressions, not JavaScript templates.
 import { createHash } from "node:crypto";
-import { type DeployPlan, DeployPlanSchema } from "@opscrew/plan-schema";
+import {
+  type DeployPlan,
+  DeployPlanSchema,
+  type KubernetesClusterKind,
+} from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
 import { parse } from "yaml";
 import { readCheckScript, renderGeneratedCheck } from "../../scripts/gen-modules";
@@ -17,6 +21,8 @@ import {
   checkEnvironmentKey,
   checkHosts,
   checkServerSecret,
+  checksPods,
+  podsUnreadable,
   renderCheck,
 } from "./index";
 
@@ -858,5 +864,104 @@ describe("renderCheck with a PostgreSQL standby (feature 100)", () => {
     expect(environment(scaling("on-demand")).onDemand).toBe(true);
     const workers = { ...plan, scaling: { workerAutoscale: { poolMode: "on-demand" } } } as unknown;
     expect(environment(workers as DeployPlan).onDemand).toBe(true);
+  });
+});
+
+describe("the check of an app in the user's cluster", () => {
+  const kubernetesTestPlan = (o: { clusterKind?: KubernetesClusterKind } = {}): DeployPlan => {
+    const base = testPlan({ postgres: false, domain: "shop.example.com" });
+    const { snapshots: _none, ...deploy } = base.deploy;
+    return DeployPlanSchema.parse({
+      ...base,
+      deploy,
+      services: [],
+      processes: { workers: [], cron: [] },
+      target: {
+        provider: "kubernetes",
+        mode: "kubernetes",
+        namespace: "shop-prod",
+        clusterKind: o.clusterKind ?? "k3s",
+      },
+    });
+  };
+  const worker = {
+    name: "mailer",
+    command: "node mailer.js",
+    enabled: true,
+    source: "user" as const,
+  };
+  const withWorker = (plan: DeployPlan) =>
+    DeployPlanSchema.parse({ ...plan, processes: { ...plan.processes, workers: [worker] } });
+
+  it("asks only the hostnames of a web app without workers or cron jobs", () => {
+    const files = renderCheck({ plans: [withCheck(kubernetesTestPlan())], repo: PUBLIC });
+    expect(configOf(files).environments[0].pods).toBeUndefined();
+    expect(Object.keys(parse(workflowOf(files)).jobs)).toEqual(["check"]);
+  });
+
+  it("reads the pods in a job of its own, with the deploys' login", () => {
+    const plan = withCheck(withWorker(kubernetesTestPlan({ clusterKind: "k3s" })));
+    const files = renderCheck({ plans: [plan], repo: PUBLIC, opscrewVersion: "1.2.3" });
+    const [environment] = configOf(files).environments;
+    expect(environment.pods).toBe(true);
+    const job = parse(workflowOf(files)).jobs[`pods-${plan.app.name}`];
+    expect(job["runs-on"]).toBe("ubuntu-slim");
+    expect(job.permissions).toBeUndefined();
+    expect(job.environment).toEqual({ name: "production", deployment: false });
+    const [read, report] = job.steps.slice(-2);
+    expect(read["continue-on-error"]).toBe(true);
+    expect(read.run).toContain("npx --yes opscrew@1.2.3 k8s check --namespace ");
+    expect(read.run).toContain('--out "$RUNNER_TEMP/opscrew-pods.json"');
+    expect(Object.keys(read.env)).toEqual([
+      "OPSCREW_K8S_TOKEN",
+      "OPSCREW_K8S_SERVER",
+      "OPSCREW_K8S_CA_DATA",
+    ]);
+    expect(report.run).toBe(`node opscrew/check/check.mjs --only pods:${environment.key}`);
+    expect(Object.values(report.env).join(" ")).not.toContain("K8S");
+  });
+
+  it.each(["eks", "gke", "aks"] as const)("trades GitHub's token for %s's", (clusterKind) => {
+    const plan = withCheck(withWorker(kubernetesTestPlan({ clusterKind })));
+    const jobs = parse(workflowOf(renderCheck({ plans: [plan], repo: PUBLIC }))).jobs;
+    const job = jobs[`pods-${plan.app.name}`];
+    // OpsCrew's own CLI logs in: no cloud's program, so the slim machine will do.
+    expect(job["runs-on"]).toBe("ubuntu-slim");
+    expect(job.permissions).toEqual({ contents: "read", issues: "write", "id-token": "write" });
+    const [read, report] = job.steps.slice(-2);
+    expect(read.run).toContain(` --login ${clusterKind}`);
+    expect(read.env.OPSCREW_OIDC_AUDIENCE).toBeDefined();
+    // A login that fails still reaches the report.
+    expect(read["continue-on-error"]).toBe(true);
+    expect(report["continue-on-error"]).toBeUndefined();
+  });
+
+  it("can't read a named environment whose login only its own branch may use", () => {
+    const plan = withCheck(
+      inEnvironment(withWorker(kubernetesTestPlan()), { name: "staging", secrets: "environment" }),
+    );
+    expect(checksPods(plan)).toBe(false);
+    expect(podsUnreadable(plan)).toBe(true);
+    const prefixed = inEnvironment(plan, { name: "staging", secrets: "prefixed" });
+    expect(checksPods(prefixed)).toBe(true);
+  });
+
+  it("can't read prod's either when it deploys from a branch the schedule doesn't use", () => {
+    const plan = withCheck(withWorker(kubernetesTestPlan()));
+    const { branch } = plan.cicd;
+    for (const [defaultBranch, reads] of [
+      [branch, true],
+      [undefined, true],
+      ["develop", false],
+    ] as const) {
+      expect(checksPods(plan, defaultBranch)).toBe(reads);
+      expect(podsUnreadable(plan, defaultBranch)).toBe(!reads);
+      const files = renderCheck({
+        plans: [plan],
+        repo: { ...PUBLIC, ...(defaultBranch === undefined ? {} : { defaultBranch }) },
+      });
+      expect(configOf(files).environments[0].pods).toBe(reads ? true : undefined);
+      expect(Object.keys(parse(workflowOf(files)).jobs)).toHaveLength(reads ? 2 : 1);
+    }
   });
 });

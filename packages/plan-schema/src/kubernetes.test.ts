@@ -9,10 +9,18 @@ import {
   KubernetesHpaSchema,
   KubernetesTargetSchema,
   readArtifact,
+  releaseLimitMinutes,
   VpsProviderSchema,
 } from "./index";
 
 const PLAN_FIXTURE = path.resolve(import.meta.dirname, "__fixtures__/plan.yaml");
+
+const K8S_TARGET = {
+  provider: "kubernetes",
+  mode: "kubernetes",
+  namespace: "acme-prod",
+  clusterKind: "k3s",
+} as const;
 
 async function baseK8sPlan(overrides: Record<string, unknown> = {}) {
   const base = await readArtifact("plan", PLAN_FIXTURE);
@@ -139,6 +147,23 @@ describe("KubernetesTargetSchema and DeployPlanSchema Kubernetes rules (FR-11101
       expect(gitlabResult.data.deploy.releaseTimeoutMinutes).toBe(45);
     }
 
+    // The pipeline's login to a managed cluster lasts an hour, so its release command gets less.
+    for (const clusterKind of ["eks", "gke", "aks"] as const) {
+      const managed = { ...withGitLabAndTimeout, target: { ...K8S_TARGET, clusterKind } };
+      expect(DeployPlanSchema.safeParse(managed).success).toBe(true);
+      const longer = DeployPlanSchema.safeParse({
+        ...managed,
+        deploy: { ...managed.deploy, releaseTimeoutMinutes: 46 },
+      });
+      expect(longer.error?.issues.map((i) => `${i.path.join(".")} ${i.message}`)).toEqual([
+        expect.stringMatching(
+          /^deploy\.releaseTimeoutMinutes can be at most 45 on Amazon EKS, .* login to the cluster lasts an hour/,
+        ),
+      ]);
+      expect(releaseLimitMinutes({ target: managed.target, deploy: {} })).toBe(45);
+    }
+    expect(releaseLimitMinutes({ target: K8S_TARGET, deploy: {} })).toBe(60);
+
     const withUnsupportedCi = await baseK8sPlan({
       cicd: {
         ...base.cicd,
@@ -261,6 +286,45 @@ describe("KubernetesTargetSchema and DeployPlanSchema Kubernetes rules (FR-11101
     const r3 = DeployPlanSchema.safeParse(withoutWebPort);
     expect(r3.success).toBe(false);
     expect(r3.error?.issues.some((i) => i.path.join(".") === "target.hpa")).toBe(true);
+  });
+
+  it("runs an app without a web process, with no domain, tunnel, HPA or LinuxGSM check", async () => {
+    const base = await readArtifact("plan", PLAN_FIXTURE);
+    const { port: _port, healthPath: _healthPath, ...noPortApp } = base.app;
+    const worker = async (overrides: Record<string, unknown> = {}) =>
+      DeployPlanSchema.safeParse(
+        await baseK8sPlan({
+          app: { ...noPortApp, healthCheck: { kind: "process" } },
+          deploy: { ...base.deploy, strategy: "recreate" },
+          dns: { provider: "none", proxied: false },
+          security: { httpAllowedFrom: "any", wafCustomRules: false },
+          ...overrides,
+        }),
+      );
+    const refusedAt = async (overrides: Record<string, unknown>) =>
+      (await worker(overrides)).error?.issues.map((issue) => issue.path.join(".")) ?? [];
+    const target = {
+      provider: "kubernetes",
+      mode: "kubernetes",
+      namespace: "acme-prod",
+      clusterKind: "k3s",
+    };
+
+    expect((await worker()).error?.issues).toBeUndefined();
+    expect(await refusedAt({ dns: { provider: "none", domain: "a.example.com" } })).toContain(
+      "dns.domain",
+    );
+    expect(await refusedAt({ target: { ...target, tunnel: "cloudflare" } })).toContain(
+      "target.tunnel",
+    );
+    const hpa = { minReplicas: 1, maxReplicas: 3, targetCpuPercent: 70 };
+    expect(await refusedAt({ target: { ...target, hpa } })).toContain("target.hpa");
+    expect(await refusedAt({ app: { ...noPortApp, healthCheck: { kind: "linuxgsm" } } })).toContain(
+      "app.healthCheck.kind",
+    );
+    expect(await refusedAt({ deploy: { ...base.deploy, strategy: "rolling" } })).toContain(
+      "deploy.strategy",
+    );
   });
 
   it("refuses in-cluster self-hosted databases in plan.services", async () => {

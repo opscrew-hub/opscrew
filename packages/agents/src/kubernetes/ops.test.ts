@@ -1,4 +1,6 @@
+import { rm } from "node:fs/promises";
 import {
+  applyCiImageUpdate,
   OPSCREW_APP_LABEL,
   OPSCREW_COMPONENT_LABEL,
   OPSCREW_ENV_LABEL,
@@ -11,10 +13,12 @@ import { describe, expect, it } from "vitest";
 import { renderDriftReport, runDrift } from "../drift";
 import { readLogs } from "../logs";
 import { provisionKubernetes } from "../provision/kubernetes";
+import { kubernetesRecordFile } from "../provision/kubernetes-client";
 import { componentStatusReport } from "../status";
 import {
   createTestPhaseDeps,
   FakeK8sCluster,
+  kubernetesProject,
   ScriptedApprovalHandler,
   TEST_K8S_IMAGE,
   TEST_K8S_IMAGE_CI,
@@ -275,6 +279,7 @@ describe("Kubernetes day-to-day operations: status, logs, drift (T11110)", () =>
     it("ignores HPA spec.replicas, opscrew-ci image updates, and Secret.data — zero false drift after CI deploy", async () => {
       const plan = testKubernetesPlan({
         namespace: "shop-prod",
+        deployed: true,
         hpa: { minReplicas: 2, maxReplicas: 6, targetCpuPercent: 70 },
       });
       const deps = await createTestPhaseDeps({
@@ -336,8 +341,51 @@ describe("Kubernetes day-to-day operations: status, logs, drift (T11110)", () =>
       expect(rendered).not.toContain("live-secret-value");
     });
 
+    it("finds nothing changed after a deploy in a checkout without OpsCrew's local records", async () => {
+      // As provision left it before the first image: the cron job waits, suspended.
+      const plan = testKubernetesPlan({
+        deployed: true,
+        cron: [{ name: "report", schedule: "0 4 * * *", command: "node report.js", enabled: true }],
+      });
+      const { deps, cluster, services } = await kubernetesProject({ plan });
+      await provisionKubernetes(deps, plan, { services });
+      for (const kind of ["Deployment", "CronJob"] as const) {
+        await applyCiImageUpdate(cluster.createClient(deps.redactor), {
+          namespace: "shop-prod",
+          owner: { app: "shop", environment: "prod" },
+          target: {
+            apiVersion: kind === "CronJob" ? "batch/v1" : "apps/v1",
+            kind,
+            name: kind === "CronJob" ? "shop-cron-report" : "shop-web",
+          },
+          containers: [{ name: kind === "CronJob" ? "report" : "web", image: TEST_K8S_IMAGE_CI }],
+        });
+      }
+      await rm(kubernetesRecordFile(deps.paths));
+
+      const report = await runDrift(deps, { services });
+      expect(report.files).toEqual({ changed: [], created: [] });
+      expect(report.kubernetes?.diffs).toEqual([]);
+      expect(report.clean).toBe(true);
+    });
+
+    it("reports a resource of someone else's under a name of the app's, and goes on", async () => {
+      const plan = testKubernetesPlan({ deployed: true });
+      const { deps, cluster, services } = await kubernetesProject({ plan });
+      await provisionKubernetes(deps, plan, { services });
+      const service = cluster.get("v1", "Service", "shop-web");
+      if (service === undefined) throw new Error("no Service");
+      cluster.put({ ...service, metadata: { name: "shop-web", namespace: "shop-prod" } });
+      const report = await runDrift(deps, { services });
+      expect(report.clean).toBe(false);
+      expect(report.kubernetes?.conflicts).toEqual([
+        expect.objectContaining({ kind: "Service", name: "shop-web" }),
+      ]);
+      expect(renderDriftReport(report, plan)).toContain("OpsCrew didn't make it for this app");
+    });
+
     it("reports manifest diffs, orphaned OpsCrew resources, and newly added GitOps markers", async () => {
-      const plan = testKubernetesPlan({ namespace: "shop-prod" });
+      const plan = testKubernetesPlan({ namespace: "shop-prod", deployed: true });
       const deps = await createTestPhaseDeps({
         approvalHandler: new ScriptedApprovalHandler(() => true),
       });

@@ -1,13 +1,18 @@
 import { readFile } from "node:fs/promises";
+import { join } from "node:path";
 import {
   createK8sClient,
+  OPSCREW_APP_LABEL,
   OPSCREW_CI_FIELD_MANAGER,
+  OPSCREW_ENV_LABEL,
   OPSCREW_FIELD_MANAGER,
+  OPSCREW_MANAGED_BY_LABEL,
+  OPSCREW_MANAGED_BY_VALUE,
   OPSCREW_SECRET_HASH_ANNOTATION,
 } from "@opscrew/connector-kubernetes";
-import { exists } from "@opscrew/core";
+import { exists, resolveProjectPaths } from "@opscrew/core";
 import { fakeSecret } from "@opscrew/core/testing";
-import { writeArtifact } from "@opscrew/plan-schema";
+import { DeployPlanSchema, writeArtifact } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
 import {
   KUBERNETES_DB_MIGRATION_WARNING,
@@ -21,6 +26,8 @@ import {
 import {
   createTestPhaseDeps,
   FakeK8sCluster,
+  kubernetesProject,
+  rollbackGitHub,
   ScriptedApprovalHandler,
   TEST_K8S_IMAGE,
   TEST_K8S_IMAGE_CI,
@@ -55,12 +62,10 @@ function webImageOf(cluster: FakeK8sCluster, depName: string): string | undefine
 describe("Kubernetes mutations: rollback, rotate, destroy (T11111)", () => {
   describe("rollback", () => {
     it("reclaims containers[].image from opscrew-ci under k8s-apply, preserves secret-hash, and warns about external DB migrations", async () => {
-      const plan = testKubernetesPlan({ namespace: "shop-prod" });
-      const approvals = new ScriptedApprovalHandler(() => true);
-      const deps = await createTestPhaseDeps({ approvalHandler: approvals });
-      await writeArtifact("plan", deps.paths.files.plan, plan);
-
-      const cluster = new FakeK8sCluster({ namespace: "shop-prod" });
+      const plan = testKubernetesPlan({ namespace: "shop-prod", deployed: true });
+      const { deps, cluster, github: fake, handler: approvals } = await kubernetesProject({ plan });
+      const github = rollbackGitHub(fake);
+      const sleep = async () => undefined;
       // 1. Initial provision on TEST_K8S_IMAGE_PREV, then provision on TEST_K8S_IMAGE, then CI deploy to TEST_K8S_IMAGE_CI.
       await provisionKubernetes(deps, plan, {
         services: {
@@ -87,6 +92,7 @@ describe("Kubernetes mutations: rollback, rotate, destroy (T11111)", () => {
       const listed = await rollback(deps, {
         list: true,
         services: {
+          github,
           kubernetes: { client: cluster.createClient(deps.redactor) },
         },
       });
@@ -100,6 +106,8 @@ describe("Kubernetes mutations: rollback, rotate, destroy (T11111)", () => {
       const result = await rollback(deps, {
         to: TEST_K8S_IMAGE_PREV,
         services: {
+          github,
+          sleep,
           kubernetes: {
             client: cluster.createClient(deps.redactor),
             wait: { intervalMs: 1, timeoutMs: 5_000 },
@@ -111,7 +119,23 @@ describe("Kubernetes mutations: rollback, rotate, destroy (T11111)", () => {
       if (result.kind === "rolled-back") {
         expect(result.target.digest).toBe(TEST_K8S_IMAGE_PREV);
         expect(result.from?.digest).toBe(TEST_K8S_IMAGE_CI);
+        expect(result.paused).toBe(true);
       }
+      // The next push must not undo the rollback: its deploys wait for `--resume`.
+      const pause = JSON.parse(github.variables.get("OPSCREW_DEPLOY_PAUSED") ?? "{}");
+      expect(Object.values(pause)).toEqual([
+        expect.objectContaining({
+          reason: "rollback",
+          image: TEST_K8S_IMAGE_PREV.slice(TEST_K8S_IMAGE_PREV.indexOf("@") + 1),
+        }),
+      ]);
+      expect(deps.reporter.text()).toContain("--resume");
+      const again = await rollback(deps, {
+        resume: true,
+        services: { github, sleep, kubernetes: { client: cluster.createClient(deps.redactor) } },
+      });
+      expect(again).toMatchObject({ kind: "resumed", wasPaused: true });
+      expect(github.variables.size).toBe(0);
 
       // Image reclaimed to TEST_K8S_IMAGE_PREV, secret-hash untouched, Secret not pruned!
       expect(webImageOf(cluster, "shop-web")).toBe(TEST_K8S_IMAGE_PREV);
@@ -120,8 +144,7 @@ describe("Kubernetes mutations: rollback, rotate, destroy (T11111)", () => {
       );
       expect(cluster.get("v1", "Secret", "shop-env")).toBeDefined();
 
-      // Verify rollback used an image-only force=true patch with fieldManager=opscrew,
-      // and force=false for the full Deployment manifest.
+      // The whole manifest: an apply with only the image would remove OpsCrew's other fields.
       const rollbackPatches = cluster.patchCalls.slice(patchCountBefore);
       const liveForcePatch = rollbackPatches.find(
         (p) =>
@@ -130,13 +153,14 @@ describe("Kubernetes mutations: rollback, rotate, destroy (T11111)", () => {
           p.query?.fieldManager === OPSCREW_FIELD_MANAGER,
       );
       expect(liveForcePatch).toBeDefined();
-      expect(Object.keys((liveForcePatch?.body.spec as Record<string, unknown>) ?? {})).toEqual([
-        "template",
-      ]);
+      expect(liveForcePatch?.body.spec).toMatchObject({
+        selector: { matchLabels: expect.any(Object) },
+        template: { spec: { containers: [{ name: "web", image: TEST_K8S_IMAGE_PREV }] } },
+      });
 
       // Approval request was k8s-apply and carried the external DB migration warning.
-      const rollbackApproval = approvals.requests.at(-1);
-      expect(rollbackApproval?.kind).toBe("k8s-apply");
+      const rollbackApproval = approvals.requests.findLast(({ kind }) => kind === "k8s-apply");
+      expect(rollbackApproval?.details).toContain("deploys pause until");
       expect(rollbackApproval?.details).toContain(KUBERNETES_DB_MIGRATION_WARNING);
       expect(deps.reporter.text()).toContain(KUBERNETES_DB_MIGRATION_WARNING);
     });
@@ -155,13 +179,9 @@ describe("Kubernetes mutations: rollback, rotate, destroy (T11111)", () => {
     });
 
     it("does not override another manager's non-image fields during rollback", async () => {
-      const plan = testKubernetesPlan({ namespace: "shop-prod" });
-      const deps = await createTestPhaseDeps({
-        approvalHandler: new ScriptedApprovalHandler(() => true),
-      });
-      await writeArtifact("plan", deps.paths.files.plan, plan);
-
-      const cluster = new FakeK8sCluster({ namespace: "shop-prod" });
+      const plan = testKubernetesPlan({ namespace: "shop-prod", deployed: true });
+      const { deps, cluster, github: fake } = await kubernetesProject({ plan });
+      const github = rollbackGitHub(fake);
       await provisionKubernetes(deps, plan, {
         services: {
           kubernetes: {
@@ -209,12 +229,130 @@ describe("Kubernetes mutations: rollback, rotate, destroy (T11111)", () => {
         rollback(deps, {
           to: TEST_K8S_IMAGE_PREV,
           services: {
+            github,
             kubernetes: {
               client: createK8sClient(conflictingTransport, { redactor: deps.redactor }),
             },
           },
         }),
       ).rejects.toThrow(/field-manager conflict/i);
+      expect(github.variables.size).toBe(0);
+    });
+
+    /** A rollback to the previous image whose cluster answers with `answer` where it gives one. */
+    async function failingRollback(
+      answer: (
+        req: Parameters<ReturnType<FakeK8sCluster["createTransport"]>["request"]>[0],
+        state: { paused: boolean; image: string | undefined },
+      ) => object | undefined,
+      status = 500,
+    ) {
+      const plan = testKubernetesPlan({ namespace: "shop-prod", deployed: true });
+      const { deps, cluster, github: fake, services } = await kubernetesProject({ plan });
+      const github = rollbackGitHub(fake);
+      await provisionKubernetes(deps, plan, {
+        services: { kubernetes: { ...services.kubernetes, image: TEST_K8S_IMAGE } },
+      });
+      const working = cluster.createTransport();
+      const failing: typeof working = {
+        ...working,
+        request: async (req) => {
+          const body = answer(req, {
+            paused: github.variables.size > 0,
+            image: webImageOf(cluster, "shop-web"),
+          });
+          return body === undefined
+            ? working.request(req)
+            : { status, headers: {}, body: JSON.stringify(body) };
+        },
+      };
+      const error = await rollback(deps, {
+        to: TEST_K8S_IMAGE_PREV,
+        services: {
+          github,
+          sleep: async () => undefined,
+          kubernetes: { client: createK8sClient(failing, { redactor: deps.redactor }) },
+        },
+      }).then(
+        () => undefined,
+        (cause: unknown) => cause as Error & { hint?: string },
+      );
+      return { error, github, image: webImageOf(cluster, "shop-web") };
+    }
+
+    it("puts the pause back when the cluster refuses the rollback before its first change", async () => {
+      const { error, github, image } = await failingRollback((req, { paused }) =>
+        paused && req.path.endsWith("/selfsubjectaccessreviews")
+          ? { message: "etcd is down" }
+          : undefined,
+      );
+      expect(error?.message).toContain("deploy pause back as it was");
+      expect(github.variables.size).toBe(0);
+      expect(image).toBe(TEST_K8S_IMAGE);
+    });
+
+    it("keeps deploys paused once a rollback began, and says which image the app has", async () => {
+      // The first write gets an error: the cluster may have taken it or not.
+      const early = await failingRollback((req) =>
+        req.method === "PATCH" && req.query?.dryRun === undefined
+          ? { message: "etcd is down" }
+          : undefined,
+      );
+      expect(early.error?.message).toContain(
+        `The rollback had begun: the app's Deployment now has the image ${TEST_K8S_IMAGE}.`,
+      );
+      expect(early.github.variables.size).toBe(1);
+
+      // The image is set, and its pod doesn't get ready.
+      const late = await failingRollback(
+        (req, { image }) =>
+          image === TEST_K8S_IMAGE_PREV &&
+          req.method === "GET" &&
+          req.path.endsWith("/deployments/shop-web")
+            ? {
+                apiVersion: "apps/v1",
+                kind: "Deployment",
+                metadata: { name: "shop-web", namespace: "shop-prod", generation: 2 },
+                spec: { template: { spec: { containers: [{ name: "web", image }] } } },
+                status: {
+                  observedGeneration: 2,
+                  conditions: [
+                    {
+                      type: "Progressing",
+                      status: "False",
+                      reason: "ProgressDeadlineExceeded",
+                    },
+                  ],
+                },
+              }
+            : undefined,
+        200,
+      );
+      expect(late.error?.message).toContain("exceeded its progress deadline");
+      expect(late.error?.message).toContain(`now has the image ${TEST_K8S_IMAGE_PREV}.`);
+      expect(late.error?.message).toContain("deploys stay paused");
+      expect(late.error?.hint).toContain("`opscrew status");
+      expect(late.error?.hint).toContain(`--to ${TEST_K8S_IMAGE_PREV}`);
+      expect(late.github.variables.size).toBe(1);
+    });
+
+    it("says that it can't pause GitLab's deploys", async () => {
+      const base = testKubernetesPlan({ namespace: "shop-prod", deployed: true });
+      const plan = DeployPlanSchema.parse({
+        ...base,
+        cicd: { provider: "gitlab-ci", registry: "gitlab-registry", branch: "main" },
+      });
+      const { deps, services, handler } = await kubernetesProject({ plan });
+      await provisionKubernetes(deps, plan, {
+        services: { kubernetes: { ...services.kubernetes, image: TEST_K8S_IMAGE } },
+      });
+      const result = await rollback(deps, {
+        to: TEST_K8S_IMAGE_PREV,
+        services: { github: null, kubernetes: services.kubernetes },
+      });
+      expect(result).toMatchObject({ kind: "rolled-back", paused: false });
+      expect(handler.requests.at(-1)?.details).toContain("can't pause deploys on GitLab");
+      await expect(rollback(deps, { resume: true })).rejects.toThrow(/never paused/);
     });
   });
 
@@ -338,7 +476,7 @@ describe("Kubernetes mutations: rollback, rotate, destroy (T11111)", () => {
       expect(confirmCalled).toBe(true);
       expect(result.k8sPlan).toMatch(/^[0-9a-f]{64}$/);
       expect(result.destroyed.length).toBeGreaterThan(0);
-      expect(result.secretsRemoved).toContain("shop-env");
+      expect(result.destroyed.map(({ address }) => address)).toContain("Secret/shop-env");
 
       // Every OpsCrew-labeled resource is deleted.
       expect(cluster.get("apps/v1", "Deployment", "shop-web")).toBeUndefined();
@@ -360,9 +498,93 @@ describe("Kubernetes mutations: rollback, rotate, destroy (T11111)", () => {
       expect(destroyApproval?.kind).toBe("k8s-apply");
       expect(destroyApproval?.allowDestroy).toBe(true);
       expect(destroyApproval?.confirmPhrase).toBe("shop");
-      expect(result.remaining.join("\n")).toContain(
-        "kubectl delete -f opscrew/k8s/bootstrap-rbac.yaml",
+      // The login goes by name; the namespace is named apart, with what goes with it.
+      const left = result.remaining.join("\n");
+      expect(left).toContain(
+        "kubectl -n shop-prod delete rolebinding,role,serviceaccount opscrew-deployer",
       );
+      expect(left).toContain("kubectl delete namespace shop-prod");
+      expect(left).toContain("also deletes all of that, stored data included");
+      // The bootstrap file has the Namespace in it, so nothing may delete from a file.
+      expect(
+        await readFile(join(deps.paths.root, "opscrew/k8s/bootstrap-rbac.yaml"), "utf8"),
+      ).toMatch(/^kind: Namespace$/m);
+      expect(`${left}\n${deps.reporter.text()}`).not.toMatch(
+        /kubectl[^`]*delete[^`]*(-f|bootstrap)/,
+      );
+    });
+
+    it("keeps OpsCrew's login and the namespace while another environment or app uses them", async () => {
+      const cases: { name: string; staging?: boolean; live?: string; users: string }[] = [
+        {
+          name: "staging of this app",
+          staging: true,
+          users: "shop-staging (staging) still uses them",
+        },
+        {
+          name: "an app of another repository",
+          live: "blog",
+          users: "blog (prod) still uses them",
+        },
+        {
+          name: "both",
+          staging: true,
+          live: "blog",
+          users: "blog (prod), shop-staging (staging) still use",
+        },
+      ];
+      for (const { name, staging, live, users } of cases) {
+        const plan = testKubernetesPlan({ namespace: "shop-prod" });
+        const deps = await createTestPhaseDeps({
+          approvalHandler: new ScriptedApprovalHandler(() => true),
+        });
+        await writeArtifact("plan", deps.paths.files.plan, plan);
+        if (staging === true) {
+          await writeArtifact(
+            "plan",
+            resolveProjectPaths(deps.paths.root, { env: deps.env, environment: "staging" }).files
+              .plan,
+            {
+              ...plan,
+              environment: { name: "staging", deploySource: { from: "main" }, runner: "github" },
+              app: { ...plan.app, name: "shop-staging" },
+              cicd: { ...plan.cicd, workflowPath: ".github/workflows/opscrew-deploy-staging.yml" },
+              infra: { ...plan.infra, dir: "opscrew/infra/staging" },
+            },
+          );
+        }
+        const cluster = new FakeK8sCluster({ namespace: "shop-prod" });
+        for (const [app, apiVersion, kind] of [
+          ["shop", "apps/v1", "Deployment"],
+          ...(live === undefined ? [] : [[live, "batch/v1", "CronJob"]]),
+        ] as const) {
+          cluster.put({
+            apiVersion: apiVersion as string,
+            kind: kind as string,
+            metadata: {
+              name: `${app}-web`,
+              namespace: "shop-prod",
+              labels: {
+                [OPSCREW_MANAGED_BY_LABEL]: OPSCREW_MANAGED_BY_VALUE,
+                [OPSCREW_APP_LABEL]: app as string,
+                [OPSCREW_ENV_LABEL]: "prod",
+              },
+            },
+          });
+        }
+        const result = await runDestroy(deps, {
+          confirm: async () => true,
+          services: {
+            kubernetes: {
+              client: cluster.createClient(deps.redactor),
+              wait: { intervalMs: 1, timeoutMs: 5_000 },
+            },
+          },
+        });
+        const left = result.remaining.join("\n");
+        expect(left, name).toContain(users);
+        expect(left, name).not.toContain("kubectl");
+      }
     });
 
     it("deletes nothing when confirmation is declined", async () => {
@@ -533,7 +755,7 @@ describe("Kubernetes mutations: rollback, rotate, destroy (T11111)", () => {
 
       // B1-R2: A subsequent `provisionKubernetes` MUST preserve the rotated `SESSION_SECRET`
       // (and keep the same `opscrew.dev/secret-hash`) instead of reverting to the pre-rotation value!
-      const reprovisioned = await provisionKubernetes(deps, plan, {
+      const { result: reprovisioned } = await provisionKubernetes(deps, plan, {
         services: {
           kubernetes: {
             client: cluster.createClient(deps.redactor),

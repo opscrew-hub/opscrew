@@ -16,6 +16,7 @@ import { commandFlags } from "../environments/choice";
 import { runningImage } from "../localhost/plan";
 import { appFolder } from "../localhost/services";
 import { appImageOf } from "../promote/image";
+import { followsRuns } from "../promote/platforms";
 import type { PromoteGitHubApi } from "../promote/types";
 import { readRollback } from "../rollback/record";
 import type { VersionView } from "../rollback/types";
@@ -548,6 +549,32 @@ export async function deployStateReport(
     lines: lines.map((line) => deps.redactor.redact(line)),
     deploys,
     ...(controllersOutput === undefined ? {} : { controllersOutput }),
+  };
+}
+
+/** Whether the deploys of an app in the user's cluster are paused: only a pause on GitHub can be. */
+export async function clusterPauseReport(
+  deps: PhaseDeps,
+  plan: DeployPlan,
+  options: ComponentStatusOptions,
+  /** The image the cluster runs. */
+  running: string | undefined,
+): Promise<{ lines: string[]; deploys?: DeployState }> {
+  if (!followsRuns(plan)) return { lines: pauseLines(plan, undefined, "", running, undefined) };
+  const github = await readRepository(deps, options);
+  if ("why" in github) {
+    return {
+      lines: [
+        deps.redactor.redact(
+          `  OpsCrew could not read whether deploys are paused from GitHub. ${github.why}`,
+        ),
+      ],
+    };
+  }
+  const { lines, paused } = await pauseSection(deps, plan, github, running);
+  return {
+    lines: lines.map((line) => deps.redactor.redact(line)),
+    ...(paused !== undefined ? { deploys: { paused } } : {}),
   };
 }
 

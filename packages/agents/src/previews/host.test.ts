@@ -18,6 +18,7 @@ import {
   portainerPlan,
   previewTestPlan,
   sharedPreviewTestPlan,
+  testKubernetesPlan,
   withLaptop,
 } from "../testing";
 import { addOnDemandCopies } from "../testing/on-demand";
@@ -206,6 +207,11 @@ describe("shareableHost", () => {
     const server = await shareableHost(deps, HOST_ENV, check);
     expect(server.host).toBe(HOST_ENV);
     expect(server.plan.app.name).toBe("shop-dev");
+  });
+
+  it("refuses an environment in a Kubernetes cluster (111)", async () => {
+    const refused = await hostRefusal(testKubernetesPlan());
+    expect(refused.message).toContain("runs in your Kubernetes cluster");
   });
 
   it("allows a non-prod public Own Swarm host while refusing Own Swarm tunnel hosts (T11312)", async () => {

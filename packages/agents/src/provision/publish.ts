@@ -18,6 +18,9 @@ import {
   hasPreviewGate,
   homeMode,
   isOwnSwarmPlan,
+  k8sManifestDir,
+  kubernetesCloudflare,
+  kubernetesTarget,
   OUTSIDE_CHECK_WORKFLOW_FILE,
   PIPELINES,
   type PreviewGatePlan,
@@ -37,6 +40,7 @@ import {
   type DeployPlan,
   isCloudHostTarget,
   isHostingTarget,
+  isKubernetesTarget,
   isManagedCloudTarget,
   isServerlessProvider,
   type ManagedCloudProvider,
@@ -264,6 +268,7 @@ export function deploySetupPullRequestBody(
   if (isServerlessProvider(plan.target.provider)) {
     return sitePullRequestBody(plan, version, options);
   }
+  if (isKubernetesTarget(plan.target)) return kubernetesPullRequestBody(plan, version, options);
   if (isHostingTarget(plan.target)) return hostingPullRequestBody(plan, version, options);
   // A cloud's server that a deploy reaches over SSH (#87) needs no OIDC variables, only the deploy
   // secrets.
@@ -794,6 +799,51 @@ function ownSwarmPullRequestBody(
     ...deployReviewLines(
       options.checks,
       "The workflow only builds and pushes the image; no step of it reaches your Swarm.",
+    ),
+    "",
+    `Opened by OpsCrew ${version}.`,
+  ].join("\n");
+}
+
+/** {@link deploySetupPullRequestBody} for an app in the user's Kubernetes cluster (ADR 0046). */
+function kubernetesPullRequestBody(
+  plan: DeployPlan,
+  version: string,
+  options: DeploySetupBodyOptions,
+): string {
+  const file = planFile(plan);
+  const flag = options.flag ?? "";
+  const { namespace } = kubernetesTarget(plan);
+  const place = `the namespace \`${namespace}\` of your Kubernetes cluster`;
+  const cloudflare = kubernetesCloudflare(plan);
+  const release = plan.app.releaseCommand !== undefined;
+  return [
+    `This pull request adds the deployment setup that OpsCrew generated from \`${file}\` for **${plan.app.name}**, which runs in ${place}:`,
+    "",
+    `- \`${k8sManifestDir(plan)}/\`: the app's Kubernetes manifests, without any secret, and \`bootstrap-rbac.yaml\`, the namespace's own deploy account. \`opscrew provision${flag}\` applies a change to them once you approve it; the workflow never does.`,
+    `- \`${plan.cicd.workflowPath}\`: builds the image on ${imageArrives(plan).text} and pushes it to ${imageRegistry(plan.cicd)}${release ? ", runs the release command as a Job" : ""}, then changes the image of the app's workloads in that namespace and nothing else. When the new pods don't become ready, it puts the previous image back.`,
+    ...(cloudflare === undefined
+      ? []
+      : [
+          `- \`${plan.infra.dir}/\` and \`opscrew/infra/modules/\`: ${cloudflare === "tunnel" ? "the Cloudflare Tunnel visitors reach the app through and its DNS records; the tunnel's token is only in the namespace" : "the domain's DNS record at Cloudflare; your Ingress controller's address is not in the repository"} (works with OpenTofu and Terraform).`,
+        ]),
+    `- \`${file}\`: the deployment plan.`,
+    ...(options.recoveryCopy === undefined ? [] : [recoveryCopyLine(options.recoveryCopy)]),
+    ...dependabotPullRequestLines(options.dependabot),
+    "",
+    ...nextStepLines(
+      plan.cicd,
+      options.secretsStored,
+      "The namespace is set up",
+      `\`${namespace}\``,
+      flag,
+    ),
+    "",
+    `The first deploy builds the app's first image: until then its pods wait for it, and Kubernetes shows them as ErrImagePull or ImagePullBackOff.`,
+    ...appStopLines(plan),
+    ...deployReviewLines(
+      options.checks,
+      `The workflow's login reaches only the namespace \`${namespace}\`: \`bootstrap-rbac.yaml\` has no ClusterRole.`,
     ),
     "",
     `Opened by OpsCrew ${version}.`,
@@ -1394,6 +1444,13 @@ function changeGroups(plan: DeployPlan, copy: string, flag: string): ChangeGroup
       has: (path) => ownWorkflows(plan).includes(path),
       phrase: named("the deploy workflow"),
       lines: listed("The deploy workflow"),
+    },
+    {
+      has: (path) => isKubernetesTarget(plan.target) && path.startsWith(`${k8sManifestDir(plan)}/`),
+      phrase: named("the Kubernetes manifests"),
+      lines: listed(
+        `The app's Kubernetes manifests, which \`opscrew provision${flag}\` applies, never the workflow`,
+      ),
     },
     {
       has: (path) => isRecoveryCopyPath(path, copy),

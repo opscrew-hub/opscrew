@@ -57,8 +57,8 @@ const ROLLING_MIN_MEMORY_GB = 1;
  * Portainer, which recreates the stack (on a Docker Swarm, `swarm`, Swarm updates it one copy at a
  * time instead), for an app on SQLite (`sqlite`), and on a server with less
  * than 1 GiB of memory (the provider's server type, or what inspection read on the user's own
- * server); `rolling` otherwise, also on this computer and on a server-less target, whose host
- * activates each new version itself. The reason is present only for `recreate`. An app whose web
+ * server); `rolling` otherwise, also on this computer, in a Kubernetes cluster and on a
+ * server-less target, whose host activates each new version itself. The reason is present only for `recreate`. An app whose web
  * process must never run twice (`single`) always gets `recreate`, with that reason.
  */
 export function deployStrategyFor(
@@ -75,8 +75,12 @@ export function deployStrategyFor(
   }
   if (sqlite) return { strategy: "recreate", reason: SQLITE_RECREATE_NOTE };
   // This computer runs the stack as production does; the preflight checks Docker's memory. Nothing
-  // reads the memory of a Swarm in Portainer.
-  if (target.provider === "localhost" || target.provider === "portainer") {
+  // reads the memory of a Swarm in Portainer, and a cluster places each copy where it fits.
+  if (
+    target.provider === "localhost" ||
+    target.provider === "portainer" ||
+    target.provider === "kubernetes"
+  ) {
     return { strategy: "rolling" };
   }
   if (target.memoryGb >= ROLLING_MIN_MEMORY_GB) return { strategy: "rolling" };
@@ -210,9 +214,11 @@ export function keptDeploy(fresh: PlanDeploy, previous: PlanDeploy): DeployPlan[
     !designWrote &&
     serverOf(fresh) === serverOf(previous) &&
     before.strategy !== fresh.deploy.strategy;
+  // OpsCrew takes no snapshot in the user's cluster, where the app keeps no data.
+  const snapshots = fresh.target.provider === "kubernetes" ? {} : snapshotSettings(before);
   return userStrategy
-    ? { strategy: before.strategy, drainSeconds: before.drainSeconds, ...snapshotSettings(before) }
-    : { ...fresh.deploy, drainSeconds: before.drainSeconds, ...snapshotSettings(before) };
+    ? { strategy: before.strategy, drainSeconds: before.drainSeconds, ...snapshots }
+    : { ...fresh.deploy, drainSeconds: before.drainSeconds, ...snapshots };
 }
 
 /**

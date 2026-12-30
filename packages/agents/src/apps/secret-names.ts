@@ -134,6 +134,7 @@ export const ENVIRONMENT_SECRETS: readonly string[] = [
   ...Object.values(CLOUDFLARE_DEPLOY_SECRETS_NEW),
   ...Object.values(SFTP_DEPLOY_SECRETS),
   ...Object.values(K8S_DEPLOY_SECRETS),
+  ...Object.values(K8S_OIDC_VARS),
   ...Object.values(CREATED_ENV_SECRETS),
   RELEASE_SIGNING_KEY_SECRET,
   RELEASE_DB_ENV.secret,
@@ -182,13 +183,6 @@ export const REPOSITORY_VARIABLES: readonly string[] = [
   CHECK_PAUSED_VARIABLE,
   AGENT_URL_VARIABLE,
   GAME_AGENT_URL_VARIABLE,
-  K8S_OIDC_VARS.awsRegion,
-  K8S_OIDC_VARS.eksClusterName,
-  K8S_OIDC_VARS.gcpWifProvider,
-  K8S_OIDC_VARS.gcpDeploySa,
-  K8S_OIDC_VARS.azureClientId,
-  K8S_OIDC_VARS.azureTenantId,
-  K8S_OIDC_VARS.azureSubscriptionId,
 ];
 
 /**

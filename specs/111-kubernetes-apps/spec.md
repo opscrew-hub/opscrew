@@ -25,7 +25,8 @@ Teams that already run a Kubernetes cluster (**Amazon EKS, Google GKE, Azure AKS
 - Requesting cluster-wide permissions (`ClusterRole`, `ClusterRoleBinding`, `cluster-admin`, `system:masters`) or installing cluster-wide operators, CRDs, `cert-manager`, `metrics-server`, Argo CD, or Flux (forbidden by Constitution X).
 - Running databases inside Kubernetes (`StatefulSet` / PVC databases).
 - Running OpsCrew's `058` VPS autoscaler (ADR 0042) inside Kubernetes.
-- **Out of scope (deferred to a follow-up):** hosted OpsCrew dashboard UI views for Kubernetes workloads (roadmap 111 / `research.md` R5.7); this first step covers the CLI, MCP refusal/status wiring, and manifests.
+- Promoting another environment's image into a cluster, or out of one: refused in `design`, `env add`, `env set`, `provision` and `promote`. A cluster's environment follows a branch of its own, or gets one image with `opscrew provision --env <env> --image <repo>@sha256:<digest>`.
+- **Changed (2026-12-30), the hosted dashboard:** it isn't deferred any more. In 0.2.18 it shows such a project (the kind of cluster, the namespace, the copies), checks its uptime, shows its deploy history, and rolls back and resumes deploys through the app's own workflow. `plan`, `apply`, `destroy`, `drift`, `logs` and `status` stay in the terminal. The dashboard's own code isn't part of this repository.
 
 ---
 
@@ -59,7 +60,7 @@ Teams that already run a Kubernetes cluster (**Amazon EKS, Google GKE, Azure AKS
   - `opscrew rollback`: re-applies the selected previous pinned image digest through `k8s-apply` (explicitly reclaiming `containers[].image` with `force=true` under `k8s-apply` approval, never `kubectl rollout undo`) and warns that external DB migrations are not undone.
   - `opscrew rotate`: updates managed `Secret`s in memory and bumps the non-secret `opscrew.dev/secret-hash` annotation on web/worker `Deployment` pod templates to trigger a zero-downtime `RollingUpdate` under `k8s-apply`.
   - `opscrew destroy`: lists and deletes ONLY resources in the namespace carrying `app.kubernetes.io/managed-by=opscrew,opscrew.dev/app=<app>,opscrew.dev/env=<env>` under `allowDestroy` + typed confirmation; **never deletes the `Namespace`** or user-owned resources.
-- **FR-11110 (CI/CD workflows):** Renders deploy and rollback workflows for GitHub Actions and GitLab CI that authenticate via OIDC (EKS/GKE/AKS) or a namespace-scoped SA token (DOKS/k3s), run the release `Job` before rolling out workloads, update only `containers[].image` via SSA with `fieldManager=opscrew-ci&force=true` (preserving all `fieldManager=opscrew`-owned fields), and never store or accept a cluster-admin kubeconfig.
+- **FR-11110 (CI/CD workflows):** Renders deploy and rollback workflows for GitHub Actions and GitLab CI that authenticate via OIDC (EKS/GKE/AKS) or a namespace-scoped SA token (DOKS/k3s), run the release `Job` before rolling out workloads, update only `containers[].image` via SSA with `fieldManager=opscrew-ci&force=true` (preserving all `fieldManager=opscrew`-owned fields; on the first deploy also `spec.suspend` of the CronJobs OpsCrew created suspended because no image existed), and never store or accept a cluster-admin kubeconfig.
 - **FR-11111 (Ownership & docs — Constitution II & IX):** Plain YAML manifests under `opscrew/k8s/`, runbook, and `docs/guide/kubernetes.md` so deleting OpsCrew leaves a standard, working Kubernetes deployment.
 - **FR-11112 (Existing target regression guard):** Non-Kubernetes plans (VPS, own server, Portainer, Swarm, hosting, serverless) produce zero behavior or snapshot regressions.
 
