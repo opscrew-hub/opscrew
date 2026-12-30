@@ -3,6 +3,7 @@ import {
   companionsOf,
   type DeployPlan,
   linuxGsmOf,
+  storageFilesSnapshotOf,
   storageVolumeKey,
   storageVolumeSnapshotOf,
   storageVolumesOf,
@@ -258,7 +259,7 @@ export function componentsSection(plan: DeployPlan, environments?: readonly stri
   if (files !== undefined) {
     lines.push(
       `The app's kept folder \`${files.dir}/\` is on the Docker volume \`${project}_${FILES_VOLUME}\`, which every deploy keeps: the web process,`,
-      `its workers and its cron all see the same files${SNAPSHOT_WORDS[files.snapshot ?? "live"]}.`,
+      `its workers and its cron all see the same files${SNAPSHOT_WORDS[storageFilesSnapshotOf(plan)]}.`,
       "",
     );
   }
