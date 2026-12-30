@@ -8,7 +8,7 @@ import { PROTOCOL_VERSION, parseDashboardMessage } from "../protocol";
 import type { Connection, Incoming, SessionHandlers } from "../ws/client";
 import type { AgentConfig } from "./env";
 import { ContainerWatch, type EventLimiter } from "./events";
-import type { AgentFiles, Clock } from "./io";
+import type { AgentFiles, Clock, HostMemory } from "./io";
 import { ProgressFollower } from "./progress";
 import type { EnvRedaction } from "./redaction";
 import { Requests } from "./requests";
@@ -27,10 +27,11 @@ export interface SessionDeps {
   /** `hello.agent`. */
   agentVersion: string;
   docker: DockerApi;
+  hostMemory(): HostMemory;
   redaction: Pick<EnvRedaction, "redact" | "refresh" | "withoutSplitValue">;
   files: AgentFiles;
   clock: Clock;
-  /** The `container_event` rate limit, shared by the agent's connections. */
+  /** The `container_event` rate limit and the events it holds, shared by the agent's connections. */
   limiter: EventLimiter;
 }
 
@@ -43,6 +44,7 @@ export function startSession(deps: SessionDeps, connection: Connection): Session
     scaled.includes(service) ? stoppedByAutoscaling(deps.files, service) : undefined;
   const requests = new Requests({
     docker: deps.docker,
+    hostMemory: deps.hostMemory,
     project: config.project,
     services: config.services,
     scales: scaled.length > 0,

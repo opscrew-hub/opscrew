@@ -1,5 +1,6 @@
 import { readFile } from "node:fs/promises";
 import { describe, expect, it } from "vitest";
+import * as z from "zod/mini";
 import {
   AgentMessageSchema,
   DashboardMessageSchema,
@@ -238,6 +239,58 @@ describe("AgentMessageSchema", () => {
     const status = { v: 1, type: "status", id: "a", services: [] };
     expect(AgentMessageSchema.parse(status)).toEqual(status);
     expect(AgentMessageSchema.safeParse({ ...status, at: "yesterday" }).success).toBe(false);
+  });
+
+  describe("a status with the network bytes and the server's memory", () => {
+    const service = { name: "app", state: "running", restarts: 0, memoryMb: 80, image: "shop:1" };
+    const status = { v: 1, type: "status", id: "a", services: [service] };
+    const network = { rxBytes: 0, txBytes: 70_000 };
+    const host = { memoryMb: 3915.8, memoryAvailableMb: 1204.5 };
+
+    it("takes both, neither from an older agent, and no bad figure", () => {
+      for (const message of [
+        status,
+        { ...status, services: [{ ...service, network }], host },
+        { ...status, services: [service, { ...service, network }] },
+      ]) {
+        expect(AgentMessageSchema.parse(message)).toEqual(message);
+      }
+      for (const bad of [
+        { rxBytes: 1 },
+        { rxBytes: -1, txBytes: 0 },
+        { rxBytes: 0.5, txBytes: 0 },
+      ]) {
+        const message = { ...status, services: [{ ...service, network: bad }] };
+        expect(AgentMessageSchema.safeParse(message).success).toBe(false);
+      }
+      for (const bad of [{ memoryMb: 1 }, { memoryMb: 1, memoryAvailableMb: -1 }]) {
+        expect(AgentMessageSchema.safeParse({ ...status, host: bad }).success).toBe(false);
+      }
+    });
+
+    it("is still read by a dashboard that doesn't know them", () => {
+      // The status message as the protocol had it before these fields.
+      const known = z.object({
+        v: z.literal(1),
+        type: z.literal("status"),
+        id: z.string(),
+        services: z.array(
+          z.object({
+            name: z.string(),
+            state: z.string(),
+            restarts: z.number(),
+            memoryMb: z.number(),
+            image: z.string(),
+          }),
+        ),
+      });
+      const sent = AgentMessageSchema.parse({
+        ...status,
+        services: [{ ...service, network }],
+        host,
+      });
+      expect(known.parse(JSON.parse(JSON.stringify(sent)))).toEqual(status);
+    });
   });
 
   it("drops unknown fields", () => {

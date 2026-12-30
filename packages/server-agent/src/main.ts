@@ -6,6 +6,7 @@
 import { randomBytes } from "node:crypto";
 import { readdir, readFile, stat } from "node:fs/promises";
 import { request } from "node:https";
+import { freemem, totalmem } from "node:os";
 import { socketTransport } from "./docker/socket";
 import { AGENT_VERSION } from "./generated/version";
 import { runAgent } from "./session/agent";
@@ -98,6 +99,8 @@ const code = await runAgent({
   agentVersion: AGENT_VERSION,
   files,
   engine: socketTransport,
+  // The kernel's MemTotal and MemAvailable, which are the server's inside a container too.
+  hostMemory: () => ({ total: totalmem(), available: freemem() }),
   open,
   clock,
   sleep,

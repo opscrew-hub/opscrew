@@ -170,6 +170,22 @@
                   "image": {
                     "type": "string"
                   },
+                  "network": {
+                    "type": "object",
+                    "properties": {
+                      "rxBytes": {
+                        "type": "integer",
+                        "minimum": 0,
+                        "maximum": 9007199254740991
+                      },
+                      "txBytes": {
+                        "type": "integer",
+                        "minimum": 0,
+                        "maximum": 9007199254740991
+                      }
+                    },
+                    "required": ["rxBytes", "txBytes"]
+                  },
                   "running": {
                     "type": "integer",
                     "minimum": 0,
@@ -181,6 +197,20 @@
                 },
                 "required": ["name", "state", "restarts", "memoryMb", "image"]
               }
+            },
+            "host": {
+              "type": "object",
+              "properties": {
+                "memoryMb": {
+                  "type": "number",
+                  "minimum": 0
+                },
+                "memoryAvailableMb": {
+                  "type": "number",
+                  "minimum": 0
+                }
+              },
+              "required": ["memoryMb", "memoryAvailableMb"]
             }
           },
           "required": ["v", "type", "id", "services"]
