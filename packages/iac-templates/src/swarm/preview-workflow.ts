@@ -14,10 +14,14 @@ import { buildJob, buildReads } from "../workflow/build";
 import { onForge } from "../workflow/forgejo-gitea";
 import { checkSshPort, sshKeySetup, sshOptsLine } from "../workflow/index";
 import { pushPaths } from "../workflow/paths";
-import { PREVIEW_ARTIFACT_FILE, previewArtifactName } from "../workflow/preview";
-import { previewImagesScript } from "../workflow/preview-images";
 import {
-  block,
+  afterRemovalSteps,
+  PREVIEW_ARTIFACT_FILE,
+  type PreviewWords,
+  previewArtifactName,
+  reportJob,
+} from "../workflow/preview";
+import {
   CHECK_IMAGE,
   DEPLOY_SECRETS,
   deploySecretName,
@@ -31,7 +35,12 @@ import {
   secret,
 } from "../workflow/shared";
 import { templateOf } from "../workflow/template";
-import { hasPreviewGate, previewGateMinutes, previewGateUrl } from "./preview-gate";
+import {
+  hasPreviewGate,
+  previewGateMinutes,
+  previewGateStackName,
+  previewGateUrl,
+} from "./preview-gate";
 import { checkSshUser, SWARM_PREVIEW_HELPER_PATH, swarmPreviewStackPrefix } from "./previews";
 
 const OWN_PULL =
@@ -40,10 +49,16 @@ const READY = `${OWN_PULL} && github.event.action != 'closed' && !github.event.p
 const NUMBER = "${{ github.event.pull_request.number }}";
 const HEAD_COMMIT = "${{ github.event.pull_request.head.sha }}";
 
+/** Why the preview helper refuses, for the pull request's comment. */
+const REFUSED = {
+  tampered: "the recipe there is not the one you approved",
+  swarm: "its Docker Swarm is not the one you approved the previews for",
+  memory: "the preview would take more memory than the recipe allows",
+  label: "a stack of that name there is not one of OpsCrew's previews",
+};
+
 /** How the workflow asks for a preview. Its scripts leave the answer in `out`, its code in `code`. */
-interface Way {
-  /** Who answers, after "the". */
-  who: string;
+interface Way extends PreviewWords {
   /** What the workflow's header says of it. */
   about: string[];
   /** The steps before it can ask. */
@@ -65,6 +80,8 @@ function overSsh(plan: DeployPlan, ctx: RenderContext, sshUser: string): Way {
   const connect = [sshOptsLine(ctx.sshPort, false, false), "code=0"];
   return {
     who: "Swarm manager",
+    unreachable: `OpsCrew could not reach your Docker Swarm's manager over SSH, so nothing changed. Check that it runs (\`${opscrew(plan, "preview list")}\`), then re-run this workflow.`,
+    refused: REFUSED,
     about: [
       `# Builds each pull request from a branch of this repository and asks your Docker Swarm manager`,
       `# to deploy an isolated stack (${swarmPreviewStackPrefix(plan.app.name)}<number>) via the forced command`,
@@ -125,6 +142,8 @@ function throughGate(plan: DeployPlan): Way {
   ];
   return {
     who: "preview gate",
+    unreachable: `The preview gate gave no whole answer, so OpsCrew does not know whether the preview changed. Look at the stack ${previewGateStackName(plan.app.name)} in your Portainer, then re-run this workflow.`,
+    refused: REFUSED,
     about: [
       "# Builds each pull request from a branch of this repository and asks the preview gate in your",
       `# Portainer to run it as a stack of its own (${swarmPreviewStackPrefix(plan.app.name)}<number>). The gate`,
@@ -249,7 +268,10 @@ export function renderSwarmPreviewWorkflow(
       "  env:",
       "    STATE: ${{ steps.up.outputs.state }}",
       "    DETAIL: ${{ steps.up.outputs.detail }}",
-      ...run(['echo "::error::The Swarm preview did not start ($STATE $DETAIL)."', "exit 1"]),
+      ...run([
+        'echo "::error::The Swarm preview did not start ($STATE $DETAIL); the pull request\'s comment says why."',
+        "exit 1",
+      ]),
       "- name: Write preview metadata artifact",
       "  if: steps.up.outputs.url != ''",
       "  env:",
@@ -278,7 +300,7 @@ export function renderSwarmPreviewWorkflow(
     name: "Remove the Swarm preview",
     if: `\${{ ${OWN_PULL} && github.event.action == 'closed' }}`,
     ...(environment === undefined ? {} : { environment: { name: environment, deployment: false } }),
-    permissions: ["deployments: write", "packages: write"],
+    permissions: ["deployments: write", "packages: write", "pull-requests: write"],
     steps: [
       ...way.setup,
       "- id: down",
@@ -287,14 +309,7 @@ export function renderSwarmPreviewWorkflow(
       ...way.down,
       `    NUMBER: ${NUMBER}`,
       ...run(["set -uo pipefail", ...way.askDown, ...readSwarmAnswer("down")]),
-      "- name: Delete the images of pull requests no longer open",
-      "  if: ${{ !cancelled() }}",
-      "  shell: node {0}",
-      "  env:",
-      "    TOKEN: ${{ secrets.GITHUB_TOKEN }}",
-      `    NUMBER: ${NUMBER}`,
-      "  run: |",
-      ...block([...previewImagesScript(plan).split("\n"), "main();"], 4),
+      ...afterRemovalSteps(plan, previews, way),
       "- name: Stop unless the preview was removed",
       "  if: steps.down.outputs.state != 'removed'",
       "  env:",
@@ -344,6 +359,8 @@ export function renderSwarmPreviewWorkflow(
     ...buildJob(plan, `\${{ ${READY} }}`),
     "",
     ...deployJobLines,
+    "",
+    ...reportJob(plan, previews, way),
     "",
     ...removeJobLines,
     "",

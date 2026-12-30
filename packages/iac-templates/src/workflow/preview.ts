@@ -226,6 +226,27 @@ function deployJob(plan: DeployPlan, previews: Previews, ctx: RenderContext): st
   });
 }
 
+/** How a pull request's comment speaks of what runs the previews. */
+export interface PreviewWords {
+  /** Its name after "the", for example "preview server". */
+  who: string;
+  /** The comment when it gave no answer. */
+  unreachable: string;
+  /** Why it refused, by its answer's detail. */
+  refused: Readonly<Record<string, string>>;
+}
+
+/** {@link PreviewWords} of a preview server. */
+const serverWords = (plan: DeployPlan): PreviewWords => ({
+  who: "preview server",
+  unreachable: `OpsCrew could not reach the preview server over SSH, so nothing changed. Check that the server runs (\`${opscrew(plan, "status")}\`), then re-run this workflow.`,
+  refused: {
+    image: "the image is not the app's own image the recipe allows",
+    token: "the registry token was missing or too long",
+    command: "the preview key may only start, update, remove and list previews",
+  },
+});
+
 /**
  * The script that writes the pull request's comment, found by its marker
  * (`<!-- opscrew-preview:<app> -->`) among the job token's own comments and edited in place, or
@@ -235,11 +256,16 @@ function deployJob(plan: DeployPlan, previews: Previews, ctx: RenderContext): st
  * gets the table's last text). Anything unknown gets the table's last text. Never a log line or a
  * value.
  */
-function commentScript(plan: DeployPlan, previews: Previews, create: boolean): string[] {
+function commentScript(
+  plan: DeployPlan,
+  previews: Previews,
+  { who, unreachable, refused }: PreviewWords,
+  create: boolean,
+): string[] {
   const marker = `<!-- opscrew-preview:${plan.app.name} -->`;
   const logs = `\`${opscrew(plan, "preview logs $NUMBER")}\``;
   const list = `\`${opscrew(plan, "preview list")}\``;
-  const unknown = `OpsCrew could not tell what happened to this pull request's preview: the preview server gave an answer it does not know. ${list} shows the previews; re-run this workflow to try again.`;
+  const unknown = `OpsCrew could not tell what happened to this pull request's preview: the ${who} gave an answer it does not know. ${list} shows the previews; re-run this workflow to try again.`;
   const text = (line: string) => `    text=${quoted(line)} ;;`;
   return [
     "set -euo pipefail",
@@ -261,17 +287,15 @@ function commentScript(plan: DeployPlan, previews: Previews, create: boolean): s
     ),
     "  refused)",
     '    case "$DETAIL" in',
-    '      image) why="the image is not the app\'s own image the recipe allows" ;;',
-    '      token) why="the registry token was missing or too long" ;;',
-    '      command) why="the preview key may only start, update, remove and list previews" ;;',
+    ...Object.entries(refused).map(([detail, why]) => `      ${detail}) why=${quoted(why)} ;;`),
     '      *) why="the request did not have the form the recipe accepts" ;;',
     "    esac",
     text(
-      `No preview: the preview server refused the request ($why), and nothing changed there. If this workflow file was changed, \`${provisionCommand(plan)}\` writes it again.`,
+      `No preview: the ${who} refused the request ($why), and nothing changed there. If this workflow file was changed, \`${provisionCommand(plan)}\` writes it again.`,
     ),
     "  cap)",
     '    if [[ "$DETAIL" =~ ^[0-9]{1,2}/[0-9]{1,2}$ ]]; then',
-    `      text=${quoted(`No preview: the preview server already runs \${DETAIL%/*} previews, its limit of \${DETAIL#*/}. Close or merge another pull request that has one, or wait until one has had no push for ${previews.lifetimeDays} days, then push again. Nothing running was stopped.`)}`,
+    `      text=${quoted(`No preview: the ${who} already runs \${DETAIL%/*} previews, its limit of \${DETAIL#*/}. Close or merge another pull request that has one, or wait until one has had no push for ${previews.lifetimeDays} days, then push again. Nothing running was stopped.`)}`,
     "    else",
     `      text=${quoted(unknown)}`,
     "    fi",
@@ -290,12 +314,10 @@ function commentScript(plan: DeployPlan, previews: Previews, create: boolean): s
     ),
     "  busy)",
     text(
-      "The preview server was busy with another request for more than 10 minutes, so nothing changed. Re-run this workflow, or push again.",
+      `The ${who} was busy with another request for more than 10 minutes, so nothing changed. Re-run this workflow, or push again.`,
     ),
     "  unreachable)",
-    text(
-      `OpsCrew could not reach the preview server over SSH, so nothing changed. Check that the server runs (\`${opscrew(plan, "status")}\`), then re-run this workflow.`,
-    ),
+    text(unreachable),
     "  unanswered)",
     text(
       `The preview started but did not answer at $site within 3 minutes. Re-run this workflow, or see ${logs}.`,
@@ -306,7 +328,7 @@ function commentScript(plan: DeployPlan, previews: Previews, create: boolean): s
     text("The preview was removed with its data: the pull request was closed or merged."),
     "  remove-failed)",
     text(
-      `OpsCrew could not remove the preview: the preview server did not confirm it. The server removes it after ${previews.lifetimeDays} days without a push.`,
+      `OpsCrew could not remove the preview: the ${who} did not confirm it. The ${who.split(" ").at(-1)} removes it after ${previews.lifetimeDays} days without a push.`,
     ),
     "  *)",
     text(unknown),
@@ -362,7 +384,11 @@ function commentEnv(state: string, detail: string): string[] {
  * `build-failed`), then the images of pull requests no longer open, and this one's other than the
  * one its preview now runs.
  */
-function reportJob(plan: DeployPlan, previews: Previews): string[] {
+export function reportJob(
+  plan: DeployPlan,
+  previews: Previews,
+  words: PreviewWords = serverWords(plan),
+): string[] {
   const runs =
     "needs.deploy.outputs.state == 'running' || needs.deploy.outputs.state == 'seed-failed'";
   return job({
@@ -378,7 +404,7 @@ function reportJob(plan: DeployPlan, previews: Previews): string[] {
         "${{ needs.deploy.outputs.detail }}",
       ),
       "    RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}",
-      ...run(commentScript(plan, previews, true)),
+      ...run(commentScript(plan, previews, words, true)),
       ...imagesStep(
         plan,
         [`    RUNNING: \${{ (${runs}) && needs.build.outputs.image || '' }}`],
@@ -389,12 +415,50 @@ function reportJob(plan: DeployPlan, previews: Previews): string[] {
 }
 
 /**
+ * What the `remove` job does once it asked for the removal (the step `down`, whose output `state`
+ * is `removed`): marks the pull request's deployments `inactive` (so its "View deployment" goes),
+ * deletes its images and those of pull requests no longer open, and updates the comment when there
+ * is one. It needs `deployments: write`, `packages: write` and `pull-requests: write`.
+ */
+export function afterRemovalSteps(
+  plan: DeployPlan,
+  previews: Previews,
+  words: PreviewWords = serverWords(plan),
+): string[] {
+  const environment = githubEnvironment(plan);
+  return [
+    ...(environment === undefined
+      ? []
+      : [
+          "- name: Mark the pull request's deployments inactive",
+          "  env:",
+          "    GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}",
+          "    HEAD_REF: ${{ github.head_ref }}",
+          ...run([
+            "set -euo pipefail",
+            `ids="$(gh api --method GET --paginate "repos/$GITHUB_REPOSITORY/deployments" -f environment=${environment} -f ref="$HEAD_REF" --jq '.[].id')"`,
+            "for id in $ids; do",
+            '  gh api "repos/$GITHUB_REPOSITORY/deployments/$id/statuses" -f state=inactive > /dev/null',
+            "done",
+          ]),
+        ]),
+    ...imagesStep(plan, [], true),
+    "- name: Update the preview's comment",
+    "  if: ${{ !cancelled() }}",
+    ...commentEnv(
+      "${{ steps.down.outputs.state == 'removed' && 'removed' || 'remove-failed' }}",
+      "''",
+    ),
+    ...run(commentScript(plan, previews, words, false)),
+  ];
+}
+
+/**
  * The `remove` job, when the pull request is closed or merged, with `deployments: write`,
  * `packages: write` and `pull-requests: write`: in the preview environment's GitHub environment
  * without a deployment (`deployment: false`, for its secrets), it sends `down <n>` through the
- * preview key ({@link readAnswer}), marks the pull request's deployments `inactive` (so its "View
- * deployment" goes), deletes its images and those of pull requests no longer open, and updates
- * the comment when there is one; it fails unless the server confirmed the removal.
+ * preview key ({@link readAnswer}), then does {@link afterRemovalSteps}; it fails unless the server
+ * confirmed the removal.
  */
 function removeJob(plan: DeployPlan, previews: Previews, ctx: RenderContext): string[] {
   const environment = githubEnvironment(plan);
@@ -420,29 +484,7 @@ function removeJob(plan: DeployPlan, previews: Previews, ctx: RenderContext): st
         ...readAnswer(previews, "down"),
         ...WRITE_ANSWER,
       ]),
-      ...(environment === undefined
-        ? []
-        : [
-            "- name: Mark the pull request's deployments inactive",
-            "  env:",
-            "    GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}",
-            "    HEAD_REF: ${{ github.head_ref }}",
-            ...run([
-              "set -euo pipefail",
-              `ids="$(gh api --method GET --paginate "repos/$GITHUB_REPOSITORY/deployments" -f environment=${environment} -f ref="$HEAD_REF" --jq '.[].id')"`,
-              "for id in $ids; do",
-              '  gh api "repos/$GITHUB_REPOSITORY/deployments/$id/statuses" -f state=inactive > /dev/null',
-              "done",
-            ]),
-          ]),
-      ...imagesStep(plan, [], true),
-      "- name: Update the preview's comment",
-      "  if: ${{ !cancelled() }}",
-      ...commentEnv(
-        "${{ steps.down.outputs.state == 'removed' && 'removed' || 'remove-failed' }}",
-        "''",
-      ),
-      ...run(commentScript(plan, previews, false)),
+      ...afterRemovalSteps(plan, previews),
       "- name: Stop unless the preview was removed",
       "  if: steps.down.outputs.state != 'removed'",
       "  env:",

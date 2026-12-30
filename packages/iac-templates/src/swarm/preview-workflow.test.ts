@@ -18,6 +18,7 @@ const TOKEN = Buffer.from(sha256Hex("the test's gate"), "hex").toString("base64u
 
 interface Step {
   id?: string;
+  name?: string;
   uses?: string;
   run?: string;
   env?: Record<string, string>;
@@ -38,6 +39,32 @@ const stepOf = (job: string, id: string) => {
   if (step?.run === undefined) throw new Error(`no step ${id} in ${job}`);
   return step;
 };
+
+/** The texts a comment can have, by the answer's state, as the step's script has them. */
+function comments(job: string): string {
+  const step = workflow.jobs[job]?.steps.find(
+    ({ name }) => name === "Update the preview's comment",
+  );
+  return step?.run ?? "";
+}
+
+it("tells the pull request where its preview is, in words of its own, and when it is gone", () => {
+  const { report } = workflow.jobs;
+  // The one job that writes on the pull request has no secret of the gate's.
+  expect(report?.permissions).toEqual({ packages: "write", "pull-requests": "write" });
+  expect(JSON.stringify(report)).not.toContain("GATE_TOKEN");
+  expect(comments("report")).toContain("The preview of this pull request runs at $site");
+  expect(comments("report")).toContain(
+    "Look at the stack opscrew-shop-preview-preview-gate in your Portainer",
+  );
+  expect(comments("report")).toContain("the recipe there is not the one you approved");
+  expect(comments("report")).not.toMatch(/preview server|over SSH/);
+  expect(comments("remove")).toContain("The preview was removed with its data");
+  // Only an address of this pull request's own is written as it came.
+  expect(comments("report")).toContain(
+    'if [[ "$DETAIL" =~ $address ]]; then site="https://$DETAIL"',
+  );
+});
 
 describe("the workflow of previews through the gate", () => {
   it("gives GitHub the gate's token alone: no SSH key, no Portainer key, no registry token", () => {
