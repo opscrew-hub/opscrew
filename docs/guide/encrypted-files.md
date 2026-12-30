@@ -103,8 +103,9 @@ secrets store.
 - **Taking the setting away:** after `opscrew env set --no-encrypted-env-file`, give OpsCrew the values
   (`opscrew provision` asks for them) and deploy. Until that deploy is done, `opscrew rotate` and a
   move of a service stop: the app's server still runs on decrypted values.
-- **Variables you add to or remove from the file:** push them and let the deploy finish before
-  `opscrew rotate` or a move of a service. Both stop while the file and the server differ.
+- **Variables you remove from the file, or move into it from OpsCrew:** push the file and let the
+  deploy finish (or run `opscrew promote` where the environment takes promotions) before `opscrew
+  rotate` or a move of a service. Both stop until then. A variable that is only new doesn't stop them.
 - **Removing a runner:** removing the runner deletes `/srv/runners/<app>/.sops/` and prints the
   removed public key. Take that public key out of `.sops.yaml`, run `sops updatekeys <file>`, and
   rotate every value the old runner could open (old commits remain readable by any key that could

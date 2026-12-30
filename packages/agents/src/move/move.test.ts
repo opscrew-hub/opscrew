@@ -1035,7 +1035,7 @@ describe("runMove", () => {
     );
     await expect(runMove(w.deps, { plan, services: w.services })).rejects.toMatchObject({
       code: "PHASE_PRECONDITION",
-      message: expect.stringContaining("(SENDGRID_KEY is new, and STRIPE_SECRET_KEY is gone)"),
+      message: expect.stringContaining("(STRIPE_SECRET_KEY is gone)"),
     });
     expect(w.handler.requests).toEqual([]);
     expect(w.github.secrets).toEqual(before);

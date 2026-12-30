@@ -271,9 +271,17 @@ describe("provision, values, and status with environment.encryptedEnvFile (T1161
 
 describe("the encrypted file against the names of the last deploy (116, review of #712)", () => {
   const local = (...names: string[]) => ({ file: ".env.production", names: new Set(names) });
-  const stop = (...args: Parameters<typeof requireDeployedEncryptedNames>) => {
+  type Args = Parameters<typeof requireDeployedEncryptedNames>;
+  const PUSHED: Args[0] = {};
+  /** `deployed`: the names the last deploy decrypted; `appEnv`: the server's settings. */
+  const stop = (
+    local: Args[1],
+    deployed: string[] | undefined,
+    { appEnv = "", stopped = undefined as string | undefined, plan = PUSHED } = {},
+  ) => {
+    const names = deployed === undefined ? undefined : new Set(deployed);
     try {
-      requireDeployedEncryptedNames(...args);
+      requireDeployedEncryptedNames(plan, local, { names, appEnv }, stopped);
     } catch (error) {
       return error as { code: string; message: string; hint?: string };
     }
@@ -281,13 +289,28 @@ describe("the encrypted file against the names of the last deploy (116, review o
   };
 
   it("goes on with the same names, and when either side has no list", () => {
-    expect(stop(local("A", "B"), new Set(["B", "A"]))).toBeUndefined();
-    expect(stop(undefined, new Set(["A"]))).toBeUndefined();
+    expect(stop(local("A", "B"), ["B", "A"])).toBeUndefined();
+    expect(stop(undefined, ["A"])).toBeUndefined();
     expect(stop(local("A"), undefined)).toBeUndefined();
   });
 
+  it("goes on with a name that is only new in the file: the server has no value to lose", () => {
+    expect(stop(local("A", "NEW_KEY"), ["A"], { appEnv: "A=1\nDB=2\n" })).toBeUndefined();
+  });
+
+  it("asks for a promotion where pushes don't deploy the environment", () => {
+    const environment = { name: "staging", deploySource: { from: "promote", source: "dev" } };
+    const plan = { environment } as unknown as Args[0];
+    const error = stop(local("A"), ["A", "OLD_KEY"], { plan });
+    expect(error?.hint).toContain("bring it here with `opscrew promote --to staging`");
+    expect(error?.hint).not.toContain("let its deploy finish");
+  });
+
   it("names what is new and what is gone, and asks for a deploy", () => {
-    const error = stop(local("A", "NEW_KEY"), new Set(["A", "C", "OLD_KEY"]), "OpsCrew stopped.");
+    const error = stop(local("A", "NEW_KEY"), ["A", "C", "OLD_KEY"], {
+      appEnv: "A=1\nNEW_KEY=set in OpsCrew\n",
+      stopped: "OpsCrew stopped.",
+    });
     expect(error).toMatchObject({ code: "PHASE_PRECONDITION" });
     expect(error?.message).toContain("(NEW_KEY is new, and C and OLD_KEY are gone)");
     expect(error?.message).toMatch(/OpsCrew stopped\.$/);

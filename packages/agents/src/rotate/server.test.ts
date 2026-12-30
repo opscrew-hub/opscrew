@@ -1763,12 +1763,14 @@ describe("with copies on servers created on demand (100, T10020)", () => {
     expect(w.servers.app.runs).toHaveLength(0);
 
     // 4. With the deployed file, the rotation drops both names from GitHub OPSCREW_STAGING_APP_ENV and
-    //    the local app_values.json, and keeps both secrets in the server's app.env (B1, M1).
+    //    the local app_values.json, and keeps both secrets in the server's app.env (B1, M1). A name
+    //    no deploy brought to the server yet doesn't stop it: there is no value to lose.
     await writeFile(
       join(w.deps.paths.root, ".env.production"),
       sopsDotenv({
         STRIPE_SECRET_KEY: sopsValue("rot-stripe"),
         SENDGRID_KEY: sopsValue("rot-sendgrid"),
+        NOT_DEPLOYED_KEY: sopsValue("rot-new"),
       }),
     );
     await w.run(["db"]);

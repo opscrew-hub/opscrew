@@ -239,8 +239,9 @@ async function serverAppEnv(
     "OpsCrew stopped before updating the Git host's deploy secrets so decrypted values are not stored there.";
   const encryptedNames = await readServerEncryptedEnvNames(remote, plan, stopped);
   requireDeployedEncryptedNames(
+    plan,
     await readEncryptedEnvNames(deps, plan, stopped),
-    encryptedNames,
+    { names: encryptedNames, appEnv: result.stdout },
     stopped,
   );
   return { text: result.stdout, encryptedNames };

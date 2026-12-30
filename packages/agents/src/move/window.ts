@@ -215,7 +215,10 @@ export async function moveWindow(run: MoveRun): Promise<DeployPlan> {
   const { ops, github, target } = setup;
   const env = await switchedEnv(deps, app, plan, move);
   if (env.switched) return rollForward(run, setup, env);
-  requireDeployedEncryptedNames(await readEncryptedEnvNames(deps, plan), env.encryptedNames);
+  requireDeployedEncryptedNames(plan, await readEncryptedEnvNames(deps, plan), {
+    names: env.encryptedNames,
+    appEnv: env.before,
+  });
   const changes = env.after !== env.before;
   if (!changes && move.copy === "dump") {
     throw new OpsCrewError(

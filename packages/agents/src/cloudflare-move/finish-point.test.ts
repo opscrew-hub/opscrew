@@ -94,7 +94,7 @@ describe.skipIf(!findExecutable("git"))("pointAtB on a server", () => {
     );
     await expect(pointAtB(w.session, w.environment)).rejects.toMatchObject({
       code: "PHASE_PRECONDITION",
-      message: expect.stringContaining("(SENDGRID_KEY is new, and STRIPE_SECRET_KEY is gone)"),
+      message: expect.stringContaining("(STRIPE_SECRET_KEY is gone)"),
     });
     expect(w.github.secrets.size).toBe(0);
     expect(w.handler.requests).toEqual([]);
