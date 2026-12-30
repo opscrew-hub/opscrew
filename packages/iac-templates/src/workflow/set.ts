@@ -5,10 +5,10 @@
  * must do for the server to be set up as the plan says.
  */
 import { appCopyServers, type DeployPlan, isCloudTarget, linuxGsmOf } from "@opscrew/plan-schema";
+import { enabledServices } from "../catalog";
 import { usesSharedOriginHeader } from "../predicates";
 import { UNLOCK_SCRIPT } from "../runtime/crypt-paths";
 import { servicesRunningOn, standbysOn } from "../runtime/move";
-import { enabledServices } from "../runtime/services";
 import { isOwnSwarmPlan } from "../swarm/own";
 import { tunnelMode } from "../tunnel";
 import type { RenderedFile } from "../types";
@@ -107,7 +107,7 @@ export function deployNeeds(plan: DeployPlan, ctx: { originTls: boolean }): Depl
   return [
     ...[...appEnvFiles(plan), ...serviceEnvFiles(enabledServices(plan))].map((env) => ({
       text: secret(env.secret),
-      does: `write ${env.file}, which compose.yaml reads`,
+      does: `write ${env.file}, which its containers read`,
     })),
     ...servers.map(({ name }) => ({
       text: secret(serverDeploySecrets(name).knownHosts),

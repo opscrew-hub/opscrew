@@ -102,7 +102,15 @@ describe("deployNeeds", () => {
     "is met by what OpsCrew renders: %s on %s",
     (_, host, plan) => {
       const moved = onHost(plan, host);
-      const ctx = testContext({ originTls: { hostnames: ["shop.example.com"] } });
+      const ctx = {
+        ...testContext(),
+        originTls: { hostnames: ["shop.example.com"] },
+        // Azure Pipelines and Bitbucket name the server in the file.
+        pinnedTarget: {
+          host: "198.51.100.10",
+          knownHosts: "198.51.100.10 ssh-ed25519 AAAATestKey",
+        },
+      };
       const text = renderWorkflowFiles(moved, ctx)
         .map((file) => file.content)
         .join("\n");
