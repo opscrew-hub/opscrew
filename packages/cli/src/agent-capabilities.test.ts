@@ -44,8 +44,7 @@ function commandNames(command: Command, prefix = ""): string[] {
 }
 
 /** True when the table has `npx opscrew <name>` as whole words. */
-const tableHasCommand = (name: string) =>
-  new RegExp(`npx opscrew ${name}(?![\\w-])`).test(TABLE);
+const tableHasCommand = (name: string) => new RegExp(`npx opscrew ${name}(?![\\w-])`).test(TABLE);
 
 /** The table's rows without their headings: what is asked, how, and the guides. */
 const ROWS = TABLE.split("\n")
