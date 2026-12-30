@@ -3,6 +3,7 @@ import path from "node:path";
 import {
   FakeGitHub,
   FakeK8sCluster,
+  rollbackGitHub,
   TEST_K8S_IMAGE,
   TEST_K8S_IMAGE_CI,
   TEST_K8S_IMAGE_PREV,
@@ -92,7 +93,7 @@ function makeCtx(
   withServices(ctx, {
     provision: { kubernetes: k8s, github },
     logs: { kubernetes: k8s },
-    rollback: { kubernetes: k8s, github, sleep: async () => undefined },
+    rollback: { kubernetes: k8s, github: rollbackGitHub(github), sleep: async () => undefined },
     destroy: { kubernetes: k8s, github },
   });
   return ctx;

@@ -19,16 +19,15 @@ import {
   k8sPendingRotateFile,
   k8sPlanFile,
   provisionKubernetes,
-  type RollbackGitHubApi,
   rollback,
   rotateKubernetesSecrets,
   runDestroy,
 } from "..";
 import {
   createTestPhaseDeps,
-  type FakeGitHub,
   FakeK8sCluster,
   kubernetesProject,
+  rollbackGitHub,
   ScriptedApprovalHandler,
   TEST_K8S_IMAGE,
   TEST_K8S_IMAGE_CI,
@@ -37,9 +36,6 @@ import {
 } from "../testing";
 
 const TEST_VALUE_KEY = new Uint8Array(32).fill(0x77);
-
-/** The fake, which has every call a rollback in a cluster makes; the type also has those of others. */
-const rollbackGitHub = (fake: FakeGitHub) => fake as FakeGitHub & RollbackGitHubApi;
 
 function podAnnotationOf(
   cluster: FakeK8sCluster,

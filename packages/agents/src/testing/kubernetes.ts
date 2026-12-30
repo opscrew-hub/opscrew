@@ -14,6 +14,7 @@ import type { Redactor } from "@opscrew/core";
 import { fakeSecret } from "@opscrew/core/testing";
 import { type DeployPlan, DeployPlanSchema, type KubernetesTarget } from "@opscrew/plan-schema";
 import type { ProvisionServices } from "../provision/types";
+import type { RollbackGitHubApi } from "../rollback";
 import {
   createProject,
   FakeEngine,
@@ -158,6 +159,9 @@ export interface FakeK8sClusterOptions {
   /** What the Ingress controller reports on every Ingress (default: no address yet). */
   ingressAddress?: { ip?: string; hostname?: string };
 }
+
+/** The fake for a rollback in a cluster: it has every call one makes, not all that the type names. */
+export const rollbackGitHub = (fake: FakeGitHub) => fake as FakeGitHub & RollbackGitHubApi;
 
 /** A pod template with a patch over it: annotations by key, containers by name. */
 function mergePodTemplate(live: unknown, patch: unknown): Record<string, unknown> {

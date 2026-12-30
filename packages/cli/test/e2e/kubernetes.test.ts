@@ -28,7 +28,7 @@ import { createRequire } from "node:module";
 import path from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
-import { FakeGitHub, testKubernetesPlan } from "@opscrew/agents/testing";
+import { FakeGitHub, rollbackGitHub, testKubernetesPlan } from "@opscrew/agents/testing";
 import type { CommandRunner, FetchLike } from "@opscrew/contracts";
 import { NodeCommandRunner } from "@opscrew/core";
 import { DeployPlanSchema, writeArtifact } from "@opscrew/plan-schema";
@@ -224,7 +224,7 @@ describe.skipIf(SKIP !== undefined)("an app in a real Kubernetes cluster", () =>
           clock: { now: () => new Date() },
           provision: { github },
           destroy: { github },
-          rollback: { github },
+          rollback: { github: rollbackGitHub(github) },
         },
       },
     );
