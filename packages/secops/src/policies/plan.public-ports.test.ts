@@ -110,6 +110,10 @@ describe("SecOps policies for app.publicPorts (feature 067)", () => {
     expect(portPolicy?.passed).toBe(true);
     expect(portPolicy?.message).toContain("tcp/25565");
     expect(portPolicy?.message).toContain("udp/19132");
+    // The printed line is the title alone, so it names them as well (#750).
+    expect(portPolicy?.title).toBe(
+      "Only SSH, the web ports and the declared public ports (tcp/25565, udp/19132) are open to the internet",
+    );
 
     // Undeclared port (e.g. Postgres 5432 or wrong protocol 25565/udp) MUST still fail critical.
     const withUndeclared = evaluatePlanPolicies(
