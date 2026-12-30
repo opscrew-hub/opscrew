@@ -153,16 +153,13 @@ describe("deployShortfalls", () => {
     expect(cases).toHaveLength(everywhere.length * hosts.length - 3);
   });
 
-  it.each(cases)(
-    "finds none in what OpsCrew renders: %s on %s",
-    (_name, _host, moved) => {
-      const originTls = { hostnames: ["shop.example.com"] };
-      const text = textOf(moved, { pinnedTarget, originTls });
-      expect(deployShortfalls(moved, text, { originTls: true, additions: false })).toEqual([]);
-      // And something in a pipeline that does nothing.
-      expect(deployShortfalls(moved, "", { originTls: true, additions: false })).not.toEqual([]);
-    },
-  );
+  it.each(cases)("finds none in what OpsCrew renders: %s on %s", (_name, _host, moved) => {
+    const originTls = { hostnames: ["shop.example.com"] };
+    const text = textOf(moved, { pinnedTarget, originTls });
+    expect(deployShortfalls(moved, text, { originTls: true, additions: false })).toEqual([]);
+    // And something in a pipeline that does nothing.
+    expect(deployShortfalls(moved, "", { originTls: true, additions: false })).not.toEqual([]);
+  });
 
   it("finds none with copies of the app on other servers and what scales them", () => {
     for (const plan of [

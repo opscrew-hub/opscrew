@@ -979,24 +979,41 @@ describe("withReplacedFiles (--confirm <path>)", () => {
 
   it("asks once in a terminal for the files a run needs, then shows each change", async () => {
     const early = { ...replace, confirmPhrase: `${WORKFLOW} ${SCRIPT}` };
-    const change = {
+    const change = (path: string) => ({
       ...replace,
-      artifacts: [
-        { path: WORKFLOW, digest: `sha256:${HASH}`, template: "gha-deploy", revision: 1 },
-      ],
-    };
-    const { handler: terminal, printed } = handler([], { interactive: true });
-    // Not agreed before: asked for this change.
-    expect((await terminal.request(change)).approver).toBe("base");
-    expect((await terminal.request(early)).approver).toBe("base");
-    expect(await terminal.request(change)).toMatchObject({
-      approved: true,
-      approver: "path typed earlier in this run",
-      confirmation: WORKFLOW,
+      confirmPhrase: path,
+      artifacts: [{ path, digest: `sha256:${HASH}` }],
     });
-    expect(printed.join("")).toContain(replace.details);
-    const other = { ...change, confirmPhrase: "opscrew/deploy-steps/other.sh" };
-    expect((await terminal.request(other)).approver).toBe("base");
+    const printed: string[] = [];
+    const stdout = (text: string) => void printed.push(text);
+    const typed: string[] = [];
+    const person = new InteractiveApprovalHandler({
+      stdout,
+      runner: { run: async () => ({ exitCode: 0, stdout: "Ana\n", stderr: "" }) },
+      prompts: {
+        confirm: async () => false,
+        text: async () => typed.shift() ?? "",
+        isCancel: (value): value is symbol => typeof value === "symbol",
+      },
+      clock,
+    });
+    const ctx = { isInteractive: true, stdout } as unknown as CliContext;
+    const terminal = withReplacedFiles(ctx, [], person, clock);
+    // Not agreed before: asked for this change.
+    expect((await terminal.request(change(WORKFLOW))).approved).toBe(false);
+    typed.push(early.confirmPhrase);
+    expect((await terminal.request(early)).approved).toBe(true);
+    // Nothing more is typed, so a second question would be refused.
+    printed.length = 0;
+    for (const path of [WORKFLOW, SCRIPT]) {
+      expect(await terminal.request(change(path))).toMatchObject({
+        approved: true,
+        approver: "path typed earlier in this run",
+        confirmation: path,
+      });
+    }
+    expect(printed.join("").split(replace.details)).toHaveLength(3);
+    expect((await terminal.request(change("opscrew/deploy-steps/other.sh"))).approved).toBe(false);
   });
 
   it("tells a file's path from every other name --confirm takes", () => {
