@@ -263,6 +263,45 @@ describe("KubernetesTargetSchema and DeployPlanSchema Kubernetes rules (FR-11101
     expect(r3.error?.issues.some((i) => i.path.join(".") === "target.hpa")).toBe(true);
   });
 
+  it("runs an app without a web process, with no domain, tunnel, HPA or LinuxGSM check", async () => {
+    const base = await readArtifact("plan", PLAN_FIXTURE);
+    const { port: _port, healthPath: _healthPath, ...noPortApp } = base.app;
+    const worker = async (overrides: Record<string, unknown> = {}) =>
+      DeployPlanSchema.safeParse(
+        await baseK8sPlan({
+          app: { ...noPortApp, healthCheck: { kind: "process" } },
+          deploy: { ...base.deploy, strategy: "recreate" },
+          dns: { provider: "none", proxied: false },
+          security: { httpAllowedFrom: "any", wafCustomRules: false },
+          ...overrides,
+        }),
+      );
+    const refusedAt = async (overrides: Record<string, unknown>) =>
+      (await worker(overrides)).error?.issues.map((issue) => issue.path.join(".")) ?? [];
+    const target = {
+      provider: "kubernetes",
+      mode: "kubernetes",
+      namespace: "acme-prod",
+      clusterKind: "k3s",
+    };
+
+    expect((await worker()).error?.issues).toBeUndefined();
+    expect(await refusedAt({ dns: { provider: "none", domain: "a.example.com" } })).toContain(
+      "dns.domain",
+    );
+    expect(await refusedAt({ target: { ...target, tunnel: "cloudflare" } })).toContain(
+      "target.tunnel",
+    );
+    const hpa = { minReplicas: 1, maxReplicas: 3, targetCpuPercent: 70 };
+    expect(await refusedAt({ target: { ...target, hpa } })).toContain("target.hpa");
+    expect(
+      await refusedAt({ app: { ...noPortApp, healthCheck: { kind: "linuxgsm" } } }),
+    ).toContain("app.healthCheck.kind");
+    expect(await refusedAt({ deploy: { ...base.deploy, strategy: "rolling" } })).toContain(
+      "deploy.strategy",
+    );
+  });
+
   it("refuses in-cluster self-hosted databases in plan.services", async () => {
     const base = await readArtifact("plan", PLAN_FIXTURE);
     const withDb = await baseK8sPlan({

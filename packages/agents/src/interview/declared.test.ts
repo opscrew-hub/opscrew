@@ -179,7 +179,7 @@ describe("runInterview with opscrew/declared.yaml (066 T6603)", () => {
       "own",
     ]);
     expect(provider?.help).toContain(
-      "the app has no web process, which runs only on a server OpsCrew creates or your own server",
+      "the app has no web process, which runs only on a server OpsCrew creates, your own server or your Kubernetes cluster",
     );
     expect(askedServer.map((q) => q.id)).not.toContain("server.serve");
     expect(result.requirements.domain).toBeUndefined();
@@ -220,7 +220,7 @@ describe("runInterview with opscrew/declared.yaml (066 T6603)", () => {
       "own",
     ]);
     expect(provider?.help).toContain(
-      "the app has no web process, which runs only on a server OpsCrew creates or your own server",
+      "the app has no web process, which runs only on a server OpsCrew creates, your own server or your Kubernetes cluster",
     );
     expect(result.requirements.domain).toBeUndefined();
     expect(result.requirements.dnsProvider).toBe("none");

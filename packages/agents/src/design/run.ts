@@ -46,6 +46,7 @@ import {
   gameAgentTypedConfigLine,
   gameServerBoundsDisclosure,
   KAMAL_PROXY_MEMORY_MB,
+  kubernetesWebAddress,
   nativeLocalServices,
   nativeRemoteServices,
   onSwarm,
@@ -97,6 +98,7 @@ import {
   type OwnDeployTarget,
   onGitHub,
   onOneServer,
+  runsWithoutWeb,
   type PlanService,
   type PortainerDeployTarget,
   type ProjectFacts,
@@ -336,7 +338,6 @@ import {
   kubernetesDesignChoice,
   kubernetesDnsNote,
   kubernetesServiceLines,
-  kubernetesWebAddress,
   onKubernetes,
   overPrivilegedText,
   refuseOverPrivileged,
@@ -1230,15 +1231,17 @@ async function priceKubernetes(
   warnings: string[],
   designed: Designed,
   services: KubernetesServices | undefined,
+  noWeb: boolean,
 ): Promise<DesignPreview> {
   requireNoKubernetesData(designed.components);
   const warn = warner(deps, warnings);
-  const choice = await kubernetesDesignChoice(deps, requirements, warn, services);
+  const choice = await kubernetesDesignChoice(deps, requirements, warn, services, noWeb);
   const option = buildKubernetesOption({
     facts,
     requirements,
     target: choice.target,
     externalServices: designed.components.externalServices,
+    noWeb,
     now: deps.clock.now(),
   });
   deps.reporter.info(
@@ -1626,7 +1629,7 @@ async function priceOptions(
   const { previous, shared, placed = {}, monitoring, noWeb, agent } = basis;
   const { facts, requirements } = inputs;
   const mail = inputs.declared?.mailServer !== undefined;
-  if (noWeb !== undefined && !onOneServer(requirements.provider)) {
+  if (noWeb !== undefined && !(mail ? onOneServer : runsWithoutWeb)(requirements.provider)) {
     const declaredPath =
       inputs.rawDeclared?.app?.healthCheck === undefined
         ? undefined
@@ -1696,7 +1699,14 @@ async function priceOptions(
     return priceHosting(deps, inputs, warnings, designed, previous);
   }
   if (requirements.provider === "kubernetes") {
-    return priceKubernetes(deps, inputs, warnings, designed, basis.kubernetes);
+    return priceKubernetes(
+      deps,
+      inputs,
+      warnings,
+      designed,
+      basis.kubernetes,
+      noWeb !== undefined,
+    );
   }
   // The server's proxy carries over from the earlier plan (`keepPlanSettings`); a server-less
   // plan or a hosting account had none.
@@ -2125,7 +2135,8 @@ async function design(
     inputs.rawDeclared?.app?.healthCheck === undefined
       ? undefined
       : toPosixRelative(paths.root, paths.files.declared);
-  if (noWeb !== undefined && !onOneServer(inputs.requirements.provider)) {
+  const fits = mail === undefined ? runsWithoutWeb : onOneServer;
+  if (noWeb !== undefined && !fits(inputs.requirements.provider)) {
     throw refuseNoWebProvider(inputs.requirements.provider, declaredPath);
   }
   if (noWeb !== undefined && previews !== undefined) {
@@ -3612,7 +3623,9 @@ async function design(
     const { file, disclosures } = await writeKubernetesBootstrapRbac(deps, plan);
     const steps = [
       KUBERNETES_IMAGE_NOTE,
-      kubernetesDnsNote(kubernetes.target, requirements, kubernetesWebAddress(plan)),
+      ...(noWeb === undefined
+        ? [kubernetesDnsNote(kubernetes.target, requirements, kubernetesWebAddress(plan))]
+        : []),
       `Wrote ${file.path}, which creates the login OpsCrew deploys with. Apply it once with your administrator login, \`kubectl apply -f ${file.path}\`, unless you already did.`,
     ].map(say);
     for (const line of steps) reporter.info(line);
@@ -5131,6 +5144,7 @@ function keepPlanSettings(
       name: previous.app.name,
       leavingWorkersDev,
       answeredLater: Date.parse(requirements.answeredAt) > Date.parse(previous.updatedAt),
+      noWeb: fresh.app.healthCheck !== undefined,
     }),
     app: {
       ...fresh.app,
@@ -5391,7 +5405,8 @@ function keptTarget(
     name,
     leavingWorkersDev,
     answeredLater,
-  }: { name: string; leavingWorkersDev: boolean; answeredLater: boolean },
+    noWeb,
+  }: { name: string; leavingWorkersDev: boolean; answeredLater: boolean; noWeb: boolean },
 ): DeployTarget {
   if (fresh.provider === "cloudflare-workers") {
     if (previous.provider !== "cloudflare-workers") return { ...fresh, worker: name };
@@ -5405,7 +5420,7 @@ function keptTarget(
   }
   if (fresh.provider === "kubernetes") {
     return previous.provider === "kubernetes"
-      ? keptKubernetesTarget(fresh, previous, answeredLater)
+      ? keptKubernetesTarget(fresh, previous, answeredLater, noWeb)
       : fresh;
   }
   if (isCloudServer(fresh) && isCloudServer(previous) && fresh.provider === previous.provider) {

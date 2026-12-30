@@ -229,6 +229,44 @@ describe("a design for the user's Kubernetes cluster", () => {
   });
 });
 
+describe("an app without a web process", () => {
+  const worker = () => ({ ...staticSpaFacts(), appKind: "worker" as const });
+  const requirements = () => answers({ domain: undefined });
+
+  it("gets a plan without a port, an address, an Ingress or a tunnel", async () => {
+    const deps = await setup({
+      facts: worker(),
+      requirements: requirements(),
+      connection: { ...CONNECTION, tlsSecretName: "shop-tls" },
+    });
+    const { plan, lines } = await runDesign(deps, cluster());
+    expect(plan.target).toEqual({
+      provider: "kubernetes",
+      mode: "kubernetes",
+      namespace: "shop",
+      clusterKind: "k3s",
+      networkPolicy: true,
+    });
+    expect(plan.app).toMatchObject({ healthCheck: { kind: "process" } });
+    expect(plan.app.port).toBeUndefined();
+    expect(plan.dns).toMatchObject({ provider: "none" });
+    const said = lines.join("\n");
+    expect(said).toContain("judges its health by its ready pods and the last run of its CronJobs");
+    expect(said).not.toContain("Ingress controller's address");
+  });
+
+  it("is offered the cluster in the preview, even after a tunnel was answered", async () => {
+    const { ingressClassName: _class, ...rest } = CONNECTION;
+    const deps = await setup({
+      facts: worker(),
+      requirements: requirements(),
+      connection: { ...rest, tunnel: "cloudflare" },
+    });
+    const { options } = await previewDesignOptions(deps, cluster());
+    expect(options[0]?.tradeoffs.join("\n")).toContain("no Service, no Ingress");
+  });
+});
+
 describe("what stops a design for the user's Kubernetes cluster", () => {
   it("a login that can change the whole cluster: only the bootstrap file is written", async () => {
     const deps = await setup();

@@ -73,11 +73,13 @@ export interface KubernetesQuestionContext {
   cloudflareDomain?: boolean;
   /** The app's domain; an Ingress needs one. */
   domain?: string;
+  /** The app has no web process: nothing about visitors is asked or recorded. */
+  noWeb?: boolean;
 }
 
 /** Options of {@link kubernetesAnswers}. */
 export interface KubernetesInterviewOptions
-  extends Pick<KubernetesQuestionContext, "cloudflareDomain" | "domain" | "previous"> {
+  extends Pick<KubernetesQuestionContext, "cloudflareDomain" | "domain" | "previous" | "noWeb"> {
   /** Asks the follow-up questions, only when the answers hold none. */
   askKubernetes?: (questions: KubernetesQuestion[]) => Promise<InterviewAnswers>;
   /** How the kubeconfig is found and read (tests). */
@@ -158,7 +160,9 @@ function clusterKindDefault(
 
 /** Whether visitors came through the tunnel before, while that is still possible. */
 const webDefault = (context: KubernetesQuestionContext) =>
-  context.previous?.tunnel !== undefined && context.cloudflareDomain === true
+  context.previous?.tunnel !== undefined &&
+  context.cloudflareDomain === true &&
+  context.noWeb !== true
     ? "tunnel"
     : "ingress";
 
@@ -238,7 +242,13 @@ export function buildKubernetesQuestions(
       default: clusterKindDefault(context, chosen),
       required: false,
     },
-    ...web,
+    ...(context.noWeb === true ? [] : [...web, ...ingressQuestions(context)]),
+  ];
+}
+
+/** What is asked about the Ingress that serves the app. */
+function ingressQuestions(context: KubernetesQuestionContext): KubernetesQuestion[] {
+  return [
     {
       id: "kubernetes.ingressClassName",
       prompt: "Which IngressClass should serve the app? Leave empty for the cluster's default.",
@@ -301,6 +311,15 @@ export function answersToKubernetes(
     problems.push(`kubernetes.clusterKind must be one of ${KUBERNETES_CLUSTER_KINDS.join(", ")}`);
   }
   const web = text(values.web)?.toLowerCase() ?? webDefault(context);
+  if (context.noWeb === true) {
+    for (const field of ["web", "ingressClassName", "tlsSecretName"] as const) {
+      if (text(values[field]) !== undefined) {
+        problems.push(
+          `kubernetes.${field}: the app has no web process, so no visitor reaches it; leave it out`,
+        );
+      }
+    }
+  }
   if (web !== "ingress" && web !== "tunnel") {
     problems.push("kubernetes.web must be one of ingress, tunnel");
   } else if (web === "tunnel" && context.cloudflareDomain !== true) {
@@ -313,7 +332,7 @@ export function answersToKubernetes(
   }
   // An empty answer clears an optional name; no answer keeps the earlier one.
   const resource = (field: "ingressClassName" | "tlsSecretName"): string | undefined => {
-    if (web === "tunnel") return undefined;
+    if (web === "tunnel" || context.noWeb === true) return undefined;
     const name = Object.hasOwn(values, field) ? text(values[field]) : context.previous?.[field];
     if (name !== undefined && !KubernetesSubdomainSchema.safeParse(name).success) {
       problems.push(
@@ -361,6 +380,7 @@ export async function kubernetesQuestionContext(
       ? {}
       : { cloudflareDomain: options.cloudflareDomain }),
     ...(options.domain === undefined ? {} : { domain: options.domain }),
+    ...(options.noWeb === true ? { noWeb: true } : {}),
     ...(fromEnvironment
       ? { fromEnvironment: true }
       : await listK8sContexts({ env: deps.env, ...options.config })),

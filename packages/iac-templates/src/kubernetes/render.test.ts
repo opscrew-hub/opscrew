@@ -396,6 +396,30 @@ describe("Kubernetes manifest renderer (T11107)", () => {
     expect(disabled.warnings).toEqual([]);
   });
 
+  it("lets nothing in to an app without a web process", () => {
+    const base = k8sPlan();
+    const { port: _port, healthPath: _healthPath, ...app } = base.app;
+    const { manifests } = renderKubernetesManifests(
+      k8sPlan({
+        app: { ...app, healthCheck: { kind: "process" } },
+        deploy: { ...base.deploy, strategy: "recreate" },
+        dns: { provider: "none", proxied: false },
+        security: { httpAllowedFrom: "any", wafCustomRules: false },
+      }),
+      testContext(),
+      { image: IMAGE },
+    );
+    for (const kind of ["Service", "Ingress", "PodDisruptionBudget"]) {
+      expect(findManifest(manifests, kind)).toBeUndefined();
+    }
+    const policy = requireManifest(manifests, "NetworkPolicy").spec;
+    expect(policy).toMatchObject({ ingress: [] });
+    expect(policy?.policyTypes).toContain("Ingress");
+    const [container] = containersOf(requireManifest(manifests, "Deployment", "shop-web"));
+    expect(container?.ports).toBeUndefined();
+    expect(container?.readinessProbe).toBeUndefined();
+  });
+
   it("renders worker Deployments (single: true -> Recreate + replicas 1; stopGraceSeconds -> terminationGracePeriodSeconds)", () => {
     const plan = k8sPlan({
       processes: {

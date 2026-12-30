@@ -1,0 +1,71 @@
+import type { NamespaceStatusSnapshot } from "@opscrew/connector-kubernetes";
+import { isPlaceholderImageDigest } from "@opscrew/iac-templates";
+
+/** What an app's pods and scheduled jobs say about its health, without asking its address. */
+export interface KubernetesHealth {
+  /** What was looked at, in plain English. */
+  facts: string[];
+  /** What is wrong; none when the app is healthy. */
+  problems: string[];
+  /** The app's first image isn't deployed yet: its pods wait for it, which is no problem. */
+  awaitingFirstDeploy: boolean;
+}
+
+/** True when a workload still names the image an app has before its first deploy. */
+export function awaitsFirstImage(
+  snapshot: Pick<NamespaceStatusSnapshot, "deployments">,
+): boolean {
+  return snapshot.deployments.some(({ containerImages }) =>
+    Object.values(containerImages).some(isPlaceholderImageDigest),
+  );
+}
+
+/**
+ * Judges an app in a cluster by what runs there: every Deployment has its pods ready, and the last
+ * finished run of each scheduled job succeeded.
+ */
+export function kubernetesHealth(
+  snapshot: Pick<NamespaceStatusSnapshot, "namespace" | "deployments" | "pods" | "cronJobs">,
+): KubernetesHealth {
+  if (awaitsFirstImage(snapshot)) {
+    return {
+      facts: ["The app waits for its first deploy: no image has been released to the cluster yet."],
+      problems: [],
+      awaitingFirstDeploy: true,
+    };
+  }
+  const facts: string[] = [];
+  const problems: string[] = [];
+  if (snapshot.deployments.length === 0) {
+    problems.push(`The namespace "${snapshot.namespace}" has no Deployment of this app.`);
+  }
+  for (const { name, desiredReplicas, readyReplicas } of snapshot.deployments) {
+    const count = `${name}: ${readyReplicas} of ${desiredReplicas} pod${desiredReplicas === 1 ? "" : "s"} ready`;
+    if (desiredReplicas === 0) problems.push(`${name} is scaled to no pods.`);
+    else if (readyReplicas >= desiredReplicas) facts.push(count);
+    else {
+      const waiting = snapshot.pods
+        .filter((pod) => !pod.ready && pod.name.startsWith(`${name}-`))
+        .flatMap((pod) => [...pod.waitingReasons, ...pod.terminatedReasons.map((t) => t.reason)]);
+      const reasons = [...new Set(waiting)];
+      problems.push(`${count}${reasons.length === 0 ? "" : ` (${reasons.join(", ")})`}.`);
+    }
+  }
+  for (const job of snapshot.cronJobs) {
+    const { name, suspend, activeCount, lastScheduleTime, lastSuccessfulTime } = job;
+    if (suspend) facts.push(`${name}: suspended in the cluster`);
+    else if (lastScheduleTime === undefined) facts.push(`${name}: has not run yet`);
+    else if (activeCount > 0) facts.push(`${name}: running since ${lastScheduleTime}`);
+    else if (
+      lastSuccessfulTime !== undefined &&
+      Date.parse(lastSuccessfulTime) >= Date.parse(lastScheduleTime)
+    ) {
+      facts.push(`${name}: last run succeeded at ${lastSuccessfulTime}`);
+    } else {
+      problems.push(
+        `${name}: its last run (${lastScheduleTime}) did not succeed${lastSuccessfulTime === undefined ? "" : `; the last one that did was ${lastSuccessfulTime}`}.`,
+      );
+    }
+  }
+  return { facts, problems, awaitingFirstDeploy: false };
+}

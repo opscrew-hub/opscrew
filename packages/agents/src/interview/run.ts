@@ -11,6 +11,7 @@ import {
 import { detectProject, detectProjectDetails, normalizeAppDir } from "@opscrew/detect";
 import {
   isServerlessProvider,
+  MAIL_SERVER_ALONE,
   onOneServer,
   type ProjectFacts,
   type Question,
@@ -915,14 +916,13 @@ export async function runInterview(
     }
     let kubernetes: KubernetesAnswers | undefined;
     if (requirements.provider === "kubernetes") {
-      if (noWeb) {
-        throw new OpsCrewError(
-          "INVALID_INPUT",
-          "An app without a web process can't run in your Kubernetes cluster with OpsCrew yet.",
-          { hint: "Choose a cloud server or a server you already have in `opscrew interview`." },
-        );
+      if (mail !== undefined) {
+        throw new OpsCrewError("INVALID_INPUT", `A mail server can't run there: ${MAIL_SERVER_ALONE}.`, {
+          hint: "Choose a cloud server or a server you already have in `opscrew interview`.",
+        });
       }
       kubernetes = await kubernetesAnswers(deps, kubernetesSplit, {
+        ...(noWeb ? { noWeb: true } : {}),
         ...(options.askKubernetes !== undefined ? { askKubernetes: options.askKubernetes } : {}),
         ...(options.kubeconfig !== undefined ? { config: options.kubeconfig } : {}),
         cloudflareDomain:

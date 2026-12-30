@@ -62,9 +62,9 @@ import { deployStrategyFor } from "./strategy";
 export const NO_WEB_RECREATE_NOTE =
   "the app has no web process, so a new version starts once the old one stopped: two copies would both run its work";
 
-/** FR-6803 / FR-6813: why targets other than a server OpsCrew creates or the user's own server don't fit. */
+/** FR-6803 / FR-6813: why the other targets don't fit an app without a web process. */
 export const NO_WEB_TARGET_REASON =
-  "the app has no web process, which runs only on a server OpsCrew creates or your own server";
+  "the app has no web process, which runs only on a server OpsCrew creates, your own server or your Kubernetes cluster";
 
 /**
  * The health check for an app without a web process (`app.healthCheck`), or `undefined` for a web
@@ -97,8 +97,8 @@ export function noWebCheckOf(input: {
 export function refuseNoWebTarget(targetLabel: string, declaredFile?: string): OpsCrewError {
   const hint =
     declaredFile === undefined
-      ? "Choose a server OpsCrew creates or your own server in `opscrew interview` (or set app.port in opscrew/declared.yaml if the app serves HTTP), then run `opscrew design` again."
-      : `Choose a server OpsCrew creates or your own server in \`opscrew interview\`, or remove app.healthCheck from ${declaredFile} and set app.port, then run \`opscrew design\` again.`;
+      ? "Choose a server OpsCrew creates, your own server or your Kubernetes cluster in `opscrew interview` (or set app.port in opscrew/declared.yaml if the app serves HTTP), then run `opscrew design` again."
+      : `Choose a server OpsCrew creates, your own server or your Kubernetes cluster in \`opscrew interview\`, or remove app.healthCheck from ${declaredFile} and set app.port, then run \`opscrew design\` again.`;
   return new OpsCrewError(
     "PHASE_PRECONDITION",
     `${targetLabel} is not offered for this app: ${NO_WEB_TARGET_REASON}. Nothing was written.`,

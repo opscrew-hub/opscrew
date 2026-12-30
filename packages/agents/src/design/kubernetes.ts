@@ -8,7 +8,6 @@ import {
 import { isUserFacingError, listText, OpsCrewError, writeFileAtomic } from "@opscrew/core";
 import {
   k8sManifestDir,
-  k8sWorkloadName,
   kubernetesTarget,
   NETWORK_POLICY_CNI_WARNING,
   type RenderedFile,
@@ -66,10 +65,16 @@ export function kubernetesTokenExpiryNote(
 export const KUBERNETES_HPA_METRICS_NOTE =
   "HorizontalPodAutoscaler (autoscaling/v2) requires metrics-server (metrics.k8s.io/v1beta1) in the cluster and mandatory container resources.requests. OpsCrew omits Deployment.spec.replicas when HPA is enabled so deploys never fight the autoscaler.";
 
+/** What an app without a web process has in the cluster, and how its health is judged. */
+export const KUBERNETES_NO_WEB_NOTE =
+  "The app has no web process: it gets no Service, no Ingress and no incoming traffic. OpsCrew judges its health by its ready pods and the last run of its CronJobs.";
+
 /** Plain-English disclosure for Ingress class and Ingress NGINX retirement (FR-11106). */
 export function kubernetesIngressNote(
   target: Pick<KubernetesTarget, "ingressClassName" | "tunnel" | "tlsSecretName">,
+  noWeb = false,
 ): string {
+  if (noWeb) return KUBERNETES_NO_WEB_NOTE;
   if (target.tunnel === "cloudflare") {
     return "Visitors reach the app through an in-namespace cloudflared tunnel Deployment (no Ingress resource or cluster load balancer port is required).";
   }
@@ -87,11 +92,6 @@ export function kubernetesIngressNote(
 /** What the user does for each release: OpsCrew's workflow for a cluster isn't written yet. */
 export const KUBERNETES_IMAGE_NOTE =
   "OpsCrew doesn't build the app's image or deploy each push to a cluster yet. Build the image, push it to a registry the cluster can pull from, and pass its digest for each release: `opscrew provision --image <repository>@sha256:<digest>`. For a private registry, first add its pull secret to the namespace's default service account.";
-
-/** The app's own address inside the cluster, which a tunnel's route names. */
-export function kubernetesWebAddress(plan: Pick<DeployPlan, "app">): string {
-  return `http://${k8sWorkloadName(plan.app.name, "web")}:80`;
-}
 
 /** How visitors reach the app, and which part of that the user sets up. */
 export function kubernetesDnsNote(
@@ -119,8 +119,11 @@ export interface KubernetesDesignChoice {
 }
 
 /** The plan's target from the interview's record; the plan's own edits come back in later. */
-function kubernetesTargetFrom(connection: KubernetesConnection): KubernetesTarget {
-  const { namespace, clusterKind, ingressClassName, tlsSecretName, tunnel } = connection;
+function kubernetesTargetFrom(connection: KubernetesConnection, noWeb: boolean): KubernetesTarget {
+  const { namespace, clusterKind } = connection;
+  const { ingressClassName, tlsSecretName, tunnel } = noWeb
+    ? ({} as Partial<KubernetesConnection>)
+    : connection;
   return {
     provider: "kubernetes",
     mode: "kubernetes",
@@ -195,14 +198,17 @@ export function withoutServerParts(previous: DeployPlan | undefined): DeployPlan
 /**
  * The new target with what the user set in plan.yaml for the same kind of target: autoscaling, the
  * network policy and the Ingress's annotations; and its class and certificate, unless the
- * interview was answered after the plan was written (`answeredLater`).
+ * interview was answered after the plan was written (`answeredLater`). An app without a web
+ * process (`noWeb`) keeps only the network policy.
  */
 export function keptKubernetesTarget(
   fresh: KubernetesTarget,
   previous: KubernetesTarget,
   answeredLater: boolean,
+  noWeb = false,
 ): KubernetesTarget {
   const { hpa, networkPolicy, ingressAnnotations, ingressClassName, tlsSecretName } = previous;
+  if (noWeb) return { ...fresh, networkPolicy };
   const ingress =
     fresh.tunnel === undefined && previous.tunnel === undefined && !answeredLater
       ? {
@@ -262,6 +268,7 @@ export async function kubernetesDesignChoice(
   requirements: Requirements,
   warn: (text: string) => void,
   services?: KubernetesServices,
+  noWeb = false,
 ): Promise<KubernetesDesignChoice> {
   const connection = await readKubernetesConnection(deps.paths);
   if (connection === undefined) {
@@ -274,6 +281,7 @@ export async function kubernetesDesignChoice(
     );
   }
   if (
+    !noWeb &&
     connection.tunnel !== undefined &&
     (requirements.dnsProvider !== "cloudflare" || requirements.domain === undefined)
   ) {
@@ -285,7 +293,7 @@ export async function kubernetesDesignChoice(
       },
     );
   }
-  const target = kubernetesTargetFrom(connection);
+  const target = kubernetesTargetFrom(connection, noWeb);
   const { namespace } = target;
   let client: Awaited<ReturnType<typeof resolveK8sClient>>["client"];
   let access: Awaited<ReturnType<typeof checkNamespaceRbac>>;
@@ -372,12 +380,12 @@ export function isKubernetesPlan(plan: Pick<DeployPlan, "target">): boolean {
  * - Ingress class / Cloudflare tunnel routing
  * - NetworkPolicy CNI enforcement caveat (when NetworkPolicy is enabled)
  */
-export function kubernetesDisclosureLines(target: KubernetesTarget): string[] {
+export function kubernetesDisclosureLines(target: KubernetesTarget, noWeb = false): string[] {
   const lines = [
     KUBERNETES_ETCD_ENCRYPTION_NOTE,
     kubernetesRbacScopeNote(target.namespace),
     kubernetesTokenExpiryNote(target),
-    kubernetesIngressNote(target),
+    kubernetesIngressNote(target, noWeb),
   ];
   if (target.hpa !== undefined) {
     lines.push(KUBERNETES_HPA_METRICS_NOTE);
@@ -426,7 +434,7 @@ export async function writeKubernetesBootstrapRbac(
   const file = renderKubernetesBootstrapFile(plan, options);
   const absPath = join(deps.paths.root, file.path);
   await writeFileAtomic(absPath, file.content, { mode: 0o644 });
-  const disclosures = kubernetesDisclosureLines(target);
+  const disclosures = kubernetesDisclosureLines(target, plan.app.healthCheck !== undefined);
   for (const line of disclosures) {
     deps.reporter.info(line);
   }
@@ -439,6 +447,8 @@ export interface KubernetesOptionInput {
   target: KubernetesTarget;
   /** External services kept outside the cluster (databases stay outside Kubernetes). */
   externalServices?: DesignOption["externalServices"];
+  /** The app has no web process. */
+  noWeb?: boolean;
   now: Date;
 }
 
@@ -447,8 +457,8 @@ export interface KubernetesOptionInput {
  * all disclosure lines in `tradeoffs` and zero cluster price.
  */
 export function buildKubernetesOption(input: KubernetesOptionInput): DesignOption {
-  const { target, requirements } = input;
-  const disclosures = kubernetesDisclosureLines(target);
+  const { target, requirements, noWeb = false } = input;
+  const disclosures = kubernetesDisclosureLines(target, noWeb);
   const cost = noServerCost(
     `Your Kubernetes cluster (${target.clusterKind}, namespace ${target.namespace})`,
     requirements.budgetMonthly.currency,
@@ -484,7 +494,7 @@ export function buildKubernetesOption(input: KubernetesOptionInput): DesignOptio
       `Requires Kubernetes >= ${KUBERNETES_MIN_VERSION}; OpsCrew never creates, upgrades, or sizes cluster nodes.`,
       "Databases remain outside the cluster (managed cloud database or an OpsCrew server).",
       KUBERNETES_IMAGE_NOTE,
-      kubernetesDnsNote(target, requirements),
+      ...(noWeb ? [] : [kubernetesDnsNote(target, requirements)]),
       ...disclosures,
     ],
   });

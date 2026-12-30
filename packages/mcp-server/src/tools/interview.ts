@@ -153,7 +153,7 @@ const BUCKET_CHOICES = orText(
 );
 
 const ANSWER_HELP: Record<string, string> = {
-  provider: `Where the app runs: ${CLOUD_PROVIDERS.map((p) => `"${p.id}" (${p.displayName}), `).join("")}"aws" (Amazon Web Services), "azure" (Microsoft Azure) and "gcp" (Google Cloud), whose own services run the app in the user's account there, "own" (a server the user already has; then also answer the server.* questions), "portainer" (a Portainer the user already runs; then also answer the portainer.* questions), "kubernetes" (a Kubernetes cluster the user already runs; web apps only, with any database hosted elsewhere; then also answer the kubernetes.* questions), "localhost" (the user's computer, for an environment beside prod such as dev, through opscrew_env_add), and for a site that needs no server, only where the question offers them: "cloudflare-workers" (Cloudflare's hosting, static or server-rendered; uses a domain on Cloudflare or Cloudflare's *.workers.dev address when no domain is given) or "github-pages" (GitHub Pages, static only; needs the domain's DNS on Cloudflare). And "hosting" (a shared hosting account the user already pays for, with cPanel, Plesk or DirectAdmin, or reached over SFTP; offered only when the MCP server's environment or OpsCrew's credentials file (\`npx opscrew credentials set <NAME>\`) has OPSCREW_HOSTING_URL, OPSCREW_HOSTING_USER and OPSCREW_HOSTING_TOKEN, or OPSCREW_SFTP_HOST, OPSCREW_SFTP_USER and OPSCREW_SFTP_KEY; then also answer the hosting.* questions).`,
+  provider: `Where the app runs: ${CLOUD_PROVIDERS.map((p) => `"${p.id}" (${p.displayName}), `).join("")}"aws" (Amazon Web Services), "azure" (Microsoft Azure) and "gcp" (Google Cloud), whose own services run the app in the user's account there, "own" (a server the user already has; then also answer the server.* questions), "portainer" (a Portainer the user already runs; then also answer the portainer.* questions), "kubernetes" (a Kubernetes cluster the user already runs, with any database hosted elsewhere; then also answer the kubernetes.* questions), "localhost" (the user's computer, for an environment beside prod such as dev, through opscrew_env_add), and for a site that needs no server, only where the question offers them: "cloudflare-workers" (Cloudflare's hosting, static or server-rendered; uses a domain on Cloudflare or Cloudflare's *.workers.dev address when no domain is given) or "github-pages" (GitHub Pages, static only; needs the domain's DNS on Cloudflare). And "hosting" (a shared hosting account the user already pays for, with cPanel, Plesk or DirectAdmin, or reached over SFTP; offered only when the MCP server's environment or OpsCrew's credentials file (\`npx opscrew credentials set <NAME>\`) has OPSCREW_HOSTING_URL, OPSCREW_HOSTING_USER and OPSCREW_HOSTING_TOKEN, or OPSCREW_SFTP_HOST, OPSCREW_SFTP_USER and OPSCREW_SFTP_KEY; then also answer the hosting.* questions).`,
   expectedMonthlyUsers: "One of <1k, 1k-10k, 10k-100k, >100k.",
   budgetMonthly:
     'Monthly hosting budget, for example "10 EUR", "$20" or { amount: 10, currency: "EUR" }. Skipped for already-owned/unpriced targets ("own", "proxmox", "portainer", "kubernetes", "hosting", "localhost") and with server.shares: leave it out there.',
@@ -374,7 +374,7 @@ async function loadInterviewContext(phase: PhaseDeps, appKey: string | undefined
   // Signing and deploy tags are asked only for a repository on GitHub, as in `opscrew interview`.
   const plan = await readOptionalArtifact("plan", paths.files.plan).catch(() => undefined);
   const platform = await platformBesideGitHub(phase, plan);
-  // An app without a web process runs only on a server, as in `opscrew interview`.
+  // An app without a web process runs only on a server or in a cluster, as in `opscrew interview`.
   const noWeb = noWebCheckOf({ declared, previous: plan, facts: detectedFacts }) !== undefined;
   const context = {
     ...(platform !== undefined ? { platform } : {}),
@@ -488,10 +488,8 @@ export function registerInterviewTools(
         const showEncrypt =
           !mail && includeAdvanced && (provider === undefined || onOneServer(provider));
         const showPortainer = !mail && (provider === undefined || provider === "portainer");
-        const showKubernetes =
-          !mail &&
-          (context.noWeb ?? facts.appKind === "worker") !== true &&
-          (provider === undefined || provider === "kubernetes");
+        const showKubernetes = !mail && (provider === undefined || provider === "kubernetes");
+        const withoutWeb = context.noWeb ?? facts.appKind === "worker";
         const showHosting =
           !mail && hosting !== undefined && (provider === undefined || provider === "hosting");
         // The follow-ups for a server the user already has (asked only when provider is "own").
@@ -529,8 +527,9 @@ export function registerInterviewTools(
           ? []
           : buildKubernetesQuestions(
               provider === undefined
-                ? {}
+                ? { noWeb: withoutWeb }
                 : await kubernetesQuestionContext(phase, {
+                    noWeb: withoutWeb,
                     cloudflareDomain:
                       previous?.dnsProvider === "cloudflare" && previous.domain !== undefined,
                     ...(previous?.domain === undefined ? {} : { domain: previous.domain }),

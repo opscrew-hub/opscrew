@@ -8,6 +8,7 @@ import type { DeployPlan } from "@opscrew/plan-schema";
 import type { PhaseDeps } from "../context";
 import { resolveK8sClient } from "../provision/kubernetes-client";
 import type { ProvisionServices } from "../provision/types";
+import { awaitsFirstImage, kubernetesHealth } from "./kubernetes-health";
 
 /** Formats a {@link NamespaceStatusSnapshot} into plain-English lines (all redacted). */
 export function formatKubernetesStatusLines(
@@ -16,6 +17,20 @@ export function formatKubernetesStatusLines(
 ): string[] {
   const target = kubernetesTarget(plan);
   const lines: string[] = [`Kubernetes namespace "${snapshot.namespace}" (${target.clusterKind}):`];
+  if (snapshot.deployments.length > 0) {
+    if (plan.app.healthCheck !== undefined) {
+      const { facts, problems } = kubernetesHealth(snapshot);
+      lines.push(
+        `  Health: ${problems.length === 0 ? "good" : "not good"}. The app has no web process, so OpsCrew judges it by its ready pods and the last run of its CronJobs, not by an address.`,
+        ...problems.map((problem) => `    ! ${problem}`),
+        ...facts.map((fact) => `    ${fact}`),
+      );
+    } else if (awaitsFirstImage(snapshot)) {
+      lines.push(
+        "  Waiting for the first deploy: the pods start once OpsCrew's workflow has built the app's first image. Merge the pull request `opscrew provision` opened.",
+      );
+    }
+  }
 
   // Deployments
   if (snapshot.deployments.length === 0) {

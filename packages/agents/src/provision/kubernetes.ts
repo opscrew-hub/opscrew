@@ -14,6 +14,7 @@ import {
   k8sReleaseDbSecretName,
   k8sTunnelSecretName,
   kubernetesTarget,
+  kubernetesWebAddress,
   renderKubernetesManifests,
   requireKubernetesSupport,
 } from "@opscrew/iac-templates";
@@ -21,7 +22,6 @@ import type { DeployPlan } from "@opscrew/plan-schema";
 import type { PhaseDeps } from "../context";
 import {
   kubernetesDisclosureLines,
-  kubernetesWebAddress,
   renderKubernetesBootstrapFile,
 } from "../design/kubernetes";
 import { approvalEntry, PlanRefusedError } from "../shared/approvals";
@@ -194,7 +194,7 @@ export async function provisionKubernetes(
   const k8sServices = services.kubernetes;
 
   // 1. Report mandatory Kubernetes operational & security disclosures.
-  for (const note of kubernetesDisclosureLines(target)) {
+  for (const note of kubernetesDisclosureLines(target, plan.app.healthCheck !== undefined)) {
     deps.reporter.info(note);
   }
 

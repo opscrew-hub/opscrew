@@ -11,7 +11,12 @@ import { writeKubernetesRecord } from "../provision/kubernetes-client";
 import { createTestPhaseDeps } from "../testing";
 import { makeFacts } from "../testing/catalog";
 import { buildComponentQuestions } from "./components";
-import { buildKubernetesQuestions, clusterKindOf, type KubernetesQuestion } from "./kubernetes";
+import {
+  answersToKubernetes,
+  buildKubernetesQuestions,
+  clusterKindOf,
+  type KubernetesQuestion,
+} from "./kubernetes";
 import { buildQuestions, type InterviewAnswers } from "./questions";
 import { runInterview } from "./run";
 
@@ -71,9 +76,16 @@ describe("the provider question", () => {
       .find((question) => question.id === "provider")
       ?.options?.map((option) => option.value);
 
-  it("offers the user's Kubernetes cluster to an app visitors open", () => {
+  it("offers the user's Kubernetes cluster to an app with or without a web process", () => {
     expect(offered(false)).toContain("kubernetes");
-    expect(offered(true)).not.toContain("kubernetes");
+    expect(offered(true)).toContain("kubernetes");
+    expect(offered(true)).not.toContain("portainer");
+  });
+
+  it("never offers it to a mail server", () => {
+    const provider = buildQuestions(makeFacts(), undefined, [], { noWeb: true, mailServer: true })
+      .find((question) => question.id === "provider");
+    expect(provider?.options?.map((option) => option.value)).not.toContain("kubernetes");
   });
 });
 
@@ -100,6 +112,30 @@ describe("the questions about the cluster", () => {
     const ids = questions.map(({ id }) => id);
     expect(ids).toContain("kubernetes.web");
     expect(ids).not.toContain("kubernetes.context");
+  });
+
+  it("asks nothing about visitors for an app without a web process, and refuses such answers", () => {
+    const context = {
+      fromEnvironment: true,
+      cloudflareDomain: true,
+      noWeb: true,
+      previous: { tunnel: "cloudflare" as const, tlsSecretName: "shop-tls" },
+    };
+    expect(buildKubernetesQuestions(context).map(({ id }) => id)).toEqual([
+      "kubernetes.namespace",
+      "kubernetes.clusterKind",
+    ]);
+    const given = (values: Record<string, string>) => ({
+      values: { namespace: "jobs", ...values },
+      unknown: [],
+    });
+    expect(answersToKubernetes(given({}), context)).toEqual({
+      namespace: "jobs",
+      clusterKind: "other",
+    });
+    expect(() => answersToKubernetes(given({ web: "ingress" }), context)).toThrow(
+      "the app has no web process",
+    );
   });
 
   it.each([
