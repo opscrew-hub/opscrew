@@ -106,7 +106,10 @@ describe("Swarm add-on dedicated stacks (Feature 113, T11313, FR-11318)", () => 
     const at = (ref: string, tag: string) => addonImage(ref, tag).image;
     expect(images("portainer").portainer).toBe(at(IMAGES.portainer.ref, "2.45.2"));
     expect(images("gitea").gitea).toBe("gitea/gitea:28.3.0-rootless");
-    expect(images("headscale").headscale).toBe(at(IMAGES.headscale.ref, "v0.29.8"));
+    // One in full, since `addonImage` is what the others are built with.
+    expect(images("headscale").headscale).toBe(
+      "ghcr.io/juanfont/headscale:v0.29.8@sha256:f549a444481d7ab0ad8b506a7ee43cadb00001a20fbaec34b56f8ccb136735e0",
+    );
     expect(images("beszel")).toMatchObject({
       beszel: at(IMAGES.beszel.ref, "0.21.1"),
       "beszel-agent": at(IMAGES.beszelAgent.ref, "0.21.1"),

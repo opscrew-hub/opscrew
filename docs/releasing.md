@@ -95,11 +95,13 @@ gets a security fix in an image only after the pin moves.
    When an add-on's image moves to another version (Portainer, Headscale, Beszel, Gitea, Prometheus,
    Loki, Grafana or Alloy), add the one before it to
    `packages/iac-templates/src/addons/earlier-pins.ts`: add-ons already installed stay on it.
+   When `postgres:17-alpine` moves to another digest, add the one the last release pinned to
+   `packages/iac-templates/src/catalog/earlier-pins.ts`: databases already set up keep it, and adding
+   `vector` to one accepts only the images on that list.
 4. **Update the copies.** The first command names every file that repeats a pin: the packages under
    `packages/providers`, and tests that start an image themselves.
-5. **Bump the revisions** the guard test asks for (see "Before you start"). A new image digest or
-   action commit needs none. A new version of a tool the workflow downloads, such as cosign or pack,
-   does.
+5. **Bump a revision** only when the guard test reports one (see "Before you start"). A refresh of the
+   pins alone needs none: the test compares the templates without them.
 6. **Run the container tests on GitHub** for every image that moved, above all the databases, the
    caches and the web servers, then the whole suite:
 

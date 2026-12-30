@@ -139,8 +139,8 @@ Swarm, and keep the digest they were installed with.
 **A language version Buildpacks no longer builds:** the Buildpacks builder has only the newest releases of
 [Go](https://go.dev/), [Java](https://dev.java/), [.NET](https://dotnet.microsoft.com/) and
 [Ruby](https://www.ruby-lang.org/), so a new builder can drop the version recorded in your plan. Then
-`npx opscrew provision`, `dns`, `retarget` and `workflows update` stop before they change anything and name the
-next version it has. Move the app to that version, or run `npx opscrew design` to keep yours and build
+`npx opscrew provision`, `dns` and `workflows update`, and `secure` when it opens or closes public SSH, stop
+before they change anything and name the next version it has. Move the app to that version, or run `npx opscrew design` to keep yours and build
 it with [Railpack](https://railpack.com/). Until you do, the workflow in your repository goes on
 deploying with the builder it has.
 
@@ -154,6 +154,9 @@ afterwards for B-tree indexes on `bpchar` columns without a length (`CHAR(n)` is
 rows. If you ever ran `REINDEX CONCURRENTLY`, it may have damaged the index of a TOAST table (where
 large values are stored), which shows as "missing chunk number" errors: `REINDEX` of that table
 repairs it. If you make your own incremental backups (`pg_basebackup --incremental`), take a new full one.
+Its image also moves from Alpine 3.24 to 3.25, with ICU 78.3 instead of 78.1: if you use ICU collations,
+look for a "version mismatch" warning about a collation in the database's log after the restart, and if there is
+one, rebuild the indexes it affects and run `ALTER COLLATION … REFRESH VERSION`.
 
 ## Deploy tags
 
