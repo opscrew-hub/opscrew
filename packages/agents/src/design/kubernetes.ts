@@ -7,6 +7,7 @@ import {
 } from "@opscrew/connector-kubernetes";
 import { isUserFacingError, listText, OpsCrewError, writeFileAtomic } from "@opscrew/core";
 import {
+  isOidcClusterKind,
   k8sManifestDir,
   kubernetesTarget,
   NETWORK_POLICY_CNI_WARNING,
@@ -51,14 +52,10 @@ export function kubernetesRbacScopeNote(namespace: string): string {
 export function kubernetesTokenExpiryNote(
   target: Pick<KubernetesTarget, "namespace" | "clusterKind">,
 ): string {
-  if (
-    target.clusterKind === "eks" ||
-    target.clusterKind === "gke" ||
-    target.clusterKind === "aks"
-  ) {
-    return `On ${target.clusterKind.toUpperCase()}, authenticate locally via ExecCredential and in CI via short-lived OIDC mapped to the namespace-scoped "opscrew-deployer" identity (never a cluster-admin kubeconfig).`;
+  if (isOidcClusterKind(target.clusterKind)) {
+    return `On ${target.clusterKind.toUpperCase()} your own login uses the cloud's credential plugin from your kubeconfig, and the deploy workflow a short-lived OIDC token of an identity bound to the namespace's "opscrew-deployer" Role (never a cluster-admin kubeconfig).`;
   }
-  return `On ${target.clusterKind}, issue a time-bounded ServiceAccount token (\`kubectl create token opscrew-deployer -n ${target.namespace} --duration=2160h\`; default \`kubectl create token\` lasts ~1 hour) and store it in OPSCREW_K8S_TOKEN or OpsCrew's credentials store (never in .opscrew/kubernetes.<env>.json). OpsCrew checks the JWT exp claim to warn before expiry; renew by minting a fresh token and updating OPSCREW_K8S_TOKEN.`;
+  return `The deploy workflow logs in with a token of the namespace's "opscrew-deployer" account that ends: \`kubectl create token opscrew-deployer -n ${target.namespace} --duration=2160h\` (without a duration it lasts about an hour). It is the token you give OpsCrew in OPSCREW_K8S_TOKEN, or another one in OPSCREW_K8S_CI_TOKEN; it is stored as a secret of the repository, never in a file. OpsCrew warns before it ends: make a new one and run \`opscrew provision\` again.`;
 }
 
 /** Plain-English disclosure for native HPA and metrics-server (FR-11107). */
@@ -89,23 +86,31 @@ export function kubernetesIngressNote(
   return `${cls}${tls}`;
 }
 
-/** What the user does for each release: OpsCrew's workflow for a cluster isn't written yet. */
+/** Who builds the app's image and deploys it, the first one included. */
 export const KUBERNETES_IMAGE_NOTE =
-  "OpsCrew doesn't build the app's image or deploy each push to a cluster yet. Build the image, push it to a registry the cluster can pull from, and pass its digest for each release: `opscrew provision --image <repository>@sha256:<digest>`. For a private registry, first add its pull secret to the namespace's default service account.";
+  "OpsCrew's deploy workflow builds the app's image and rolls it out on each push. `opscrew provision` creates the app in the namespace first and opens the pull request with the workflow: until you merge it no image exists, so the app's pods wait.";
 
 /** How visitors reach the app, and which part of that the user sets up. */
 export function kubernetesDnsNote(
   target: Pick<KubernetesTarget, "tunnel">,
-  { domain }: Pick<Requirements, "domain">,
-  address = "the app's service there",
+  { domain, dnsProvider }: Pick<Requirements, "domain" | "dnsProvider">,
 ): string {
   if (target.tunnel === "cloudflare") {
-    return `OpsCrew runs the tunnel's connector in the namespace, but doesn't create the tunnel. Create it in Cloudflare, route ${domain ?? "your domain"} to ${address}, and set its token in OPSCREW_TUNNEL_TOKEN when you run \`opscrew provision\`.`;
+    return `OpsCrew creates the Cloudflare tunnel and ${domain ?? "your domain"}'s record for it in your Cloudflare account, and runs the tunnel's connector in the namespace.`;
   }
-  return domain === undefined
-    ? "Without a domain OpsCrew creates no Ingress: the app answers only inside the cluster until you answer `opscrew interview` with one."
-    : `Point ${domain} at your Ingress controller's address yourself: OpsCrew creates no DNS record for a cluster.`;
+  if (domain === undefined) {
+    return "Without a domain OpsCrew creates no Ingress: the app answers only inside the cluster until you answer `opscrew interview` with one.";
+  }
+  const address =
+    "OpsCrew reads the Ingress controller's address from the cluster; set OPSCREW_INGRESS_ADDRESS when the controller doesn't report it.";
+  return dnsProvider === "cloudflare"
+    ? `OpsCrew creates ${domain}'s record in Cloudflare, pointing at your Ingress controller. ${address}`
+    : `\`opscrew provision\` shows the record that points ${domain} at your Ingress controller, for you to add at your DNS provider. ${address}`;
 }
+
+/** OpsCrew backs up nothing in the user's cluster. */
+export const KUBERNETES_BACKUP_NOTE =
+  "OpsCrew takes no backups or snapshots in your cluster: the app keeps nothing on a disk there, and its databases are backed up where they are hosted.";
 
 /** The interview's answers about the user's cluster, as design uses them. */
 export interface KubernetesDesignChoice {
@@ -261,7 +266,8 @@ export function requireNoKubernetesData(
  * Looks at the cluster with the login and namespace the user named, reading only: a namespace
  * Argo CD or Flux manages stops design, and a login that can change the whole cluster is reported
  * in the choice. What can't be read is a warning, since `opscrew provision` checks all of it again.
- * @throws OpsCrewError `PHASE_PRECONDITION` for a namespace GitOps manages, or without answers.
+ * @throws OpsCrewError `PHASE_PRECONDITION` for a namespace GitOps manages, without answers, or
+ * for another cluster than the one the app is deployed to.
  */
 export async function kubernetesDesignChoice(
   deps: PhaseDeps,
@@ -298,9 +304,10 @@ export async function kubernetesDesignChoice(
   let client: Awaited<ReturnType<typeof resolveK8sClient>>["client"];
   let access: Awaited<ReturnType<typeof checkNamespaceRbac>>;
   try {
-    ({ client } = await resolveK8sClient(deps, { target }, services, { skipClusterMatch: true }));
+    ({ client } = await resolveK8sClient(deps, { target }, services));
     access = await checkNamespaceRbac(client, namespace, requiredRbacRules({ readOnly: true }));
   } catch (error) {
+    if (isUserFacingError(error) && error.code === "PHASE_PRECONDITION") throw error;
     warn(notChecked(error));
     return { target };
   }
@@ -315,7 +322,7 @@ export async function kubernetesDesignChoice(
   }
   if (access.missingRules.length > 0) {
     warn(
-      `The login OpsCrew uses can't read everything it needs in the namespace "${namespace}" yet. Apply the file design writes (opscrew/k8s/bootstrap-rbac.yaml in the app's repository) with your administrator login before \`opscrew provision\`.`,
+      `The login OpsCrew uses can't read everything it needs in the namespace "${namespace}" yet. Apply the \`bootstrap-rbac.yaml\` file \`opscrew design\` writes with your administrator login before \`opscrew provision\`.`,
     );
   }
   return { target };
@@ -337,13 +344,13 @@ export function restrictedLoginSteps(
   target: Pick<KubernetesTarget, "namespace" | "clusterKind">,
   file: string,
 ): string {
-  const cloud = { eks: "IAM role", gke: "service account", aks: "Entra ID identity" }[
+  const cloud = { eks: "an IAM role", gke: "a service account", aks: "an Entra ID identity" }[
     target.clusterKind as string
   ];
   const login =
     cloud === undefined
       ? `create its token with \`kubectl create token opscrew-deployer -n ${target.namespace} --duration=2160h\``
-      : `create its token with \`kubectl create token opscrew-deployer -n ${target.namespace} --duration=2160h\` (or bind an ${cloud} to the role in that file)`;
+      : `create its token with \`kubectl create token opscrew-deployer -n ${target.namespace} --duration=2160h\` (or bind ${cloud} to the role in that file)`;
   return `Apply the file once with your administrator login: \`kubectl apply -f ${file}\`. Then ${login}, and give it to OpsCrew: set OPSCREW_K8S_SERVER, OPSCREW_K8S_CA_DATA and OPSCREW_K8S_TOKEN, or add it to your kubeconfig as a context and name that in \`opscrew interview\`.`;
 }
 
@@ -413,6 +420,7 @@ export function renderKubernetesBootstrapFile(
   const content = renderBootstrapRbac({
     namespace: target.namespace,
     createNamespace: options.createNamespace ?? true,
+    path: kubernetesBootstrapRbacPath(plan),
   });
   return {
     path: kubernetesBootstrapRbacPath(plan),
@@ -493,6 +501,7 @@ export function buildKubernetesOption(input: KubernetesOptionInput): DesignOptio
     tradeoffs: [
       `Requires Kubernetes >= ${KUBERNETES_MIN_VERSION}; OpsCrew never creates, upgrades, or sizes cluster nodes.`,
       "Databases remain outside the cluster (managed cloud database or an OpsCrew server).",
+      KUBERNETES_BACKUP_NOTE,
       KUBERNETES_IMAGE_NOTE,
       ...(noWeb ? [] : [kubernetesDnsNote(target, requirements)]),
       ...disclosures,

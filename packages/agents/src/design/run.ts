@@ -46,7 +46,6 @@ import {
   gameAgentTypedConfigLine,
   gameServerBoundsDisclosure,
   KAMAL_PROXY_MEMORY_MB,
-  kubernetesWebAddress,
   nativeLocalServices,
   nativeRemoteServices,
   onSwarm,
@@ -3386,7 +3385,7 @@ async function design(
           ? buildStatusLines(plan, fresh.deploy)
           : [serverlessDeployLine(serverless.provider)]
   ).map(say);
-  const supplyLines = noServer ? [] : supplyChainLines(plan);
+  const supplyLines = noServer && kubernetes === undefined ? [] : supplyChainLines(plan);
   for (const line of buildLines) reporter.info(line);
   for (const warning of mailText.warnings) warn(warning);
   if (serverless !== undefined) for (const warning of serverlessSecretWarnings(plan)) warn(warning);
@@ -3507,7 +3506,7 @@ async function design(
   for (const warning of gitHubOnlySettingWarnings(plan)) warn(warning);
   // vercel.json's routing rules become the app's additions for the server's proxy (FR-1446).
   const additions =
-    noServer || noWeb !== undefined
+    (noServer && kubernetes === undefined) || noWeb !== undefined
       ? { lines: [], warnings: [] }
       : await vercelAdditions(paths.root, plan, facts);
   const additionLines = additions.lines.map(say);
@@ -3616,15 +3615,15 @@ async function design(
   // None without them.
   const controlsLine = gameAgentControlsLine(plan);
   if (controlsLine !== undefined) reporter.info(say(controlsLine));
-  // The user's cluster: the file that creates OpsCrew's login there, its limits, and the steps
-  // OpsCrew leaves to the user.
+  // The user's cluster: the file that creates OpsCrew's login there, its limits, who builds the
+  // image and how visitors arrive.
   const clusterLines: string[] = [];
   if (kubernetes !== undefined) {
     const { file, disclosures } = await writeKubernetesBootstrapRbac(deps, plan);
     const steps = [
       KUBERNETES_IMAGE_NOTE,
       ...(noWeb === undefined
-        ? [kubernetesDnsNote(kubernetes.target, requirements, kubernetesWebAddress(plan))]
+        ? [kubernetesDnsNote(kubernetes.target, requirements)]
         : []),
       `Wrote ${file.path}, which creates the login OpsCrew deploys with. Apply it once with your administrator login, \`kubectl apply -f ${file.path}\`, unless you already did.`,
     ].map(say);

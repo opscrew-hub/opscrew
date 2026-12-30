@@ -21,6 +21,7 @@ import {
 } from "@opscrew/iac-templates";
 import type { DeployPlan } from "@opscrew/plan-schema";
 import type { PhaseDeps } from "../context";
+import { kubernetesBootstrapRbacPath } from "../design/kubernetes";
 import type { KubernetesServices } from "./kubernetes-client";
 
 /** A token for the workflow alone, when the user's own login to the cluster isn't one. */
@@ -104,7 +105,7 @@ export async function workflowLogin(
       "CREDENTIALS_MISSING",
       "The deploy workflow needs a token of the namespace's opscrew-deployer account, and your own login to the cluster is a certificate or a program on this computer. Nothing was changed.",
       {
-        hint: `Apply opscrew/k8s/bootstrap-rbac.yaml with your admin login if you haven't, run \`${mint}\`, set ${CI_TOKEN_VAR} to its answer and run the command again.`,
+        hint: `Apply ${kubernetesBootstrapRbacPath(plan)} with your admin login if you haven't, run \`${mint}\`, set ${CI_TOKEN_VAR} to its answer and run the command again.`,
       },
     );
   }

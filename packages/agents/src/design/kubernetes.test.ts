@@ -12,6 +12,7 @@ import {
   writeArtifact,
 } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
+import { kubernetesQuestionContext } from "../interview/kubernetes";
 import { type KubernetesConnection, recordKubernetesConnection } from "../kubernetes/record";
 import { writeKubernetesRecord } from "../provision/kubernetes-client";
 import {
@@ -23,6 +24,7 @@ import {
   staticSpaFacts,
   type TestPhaseDeps,
 } from "../testing";
+import { renderKubernetesBootstrapFile, restrictedLoginSteps } from "./kubernetes";
 import { previewDesignOptions, runDesign } from "./run";
 
 const CONNECTION: KubernetesConnection = {
@@ -107,8 +109,9 @@ describe("the options for the user's Kubernetes cluster", () => {
       recommended: true,
     });
     const said = option?.tradeoffs.join("\n");
-    expect(said).toContain("opscrew provision --image");
-    expect(said).toContain("Point app.example.com at your Ingress controller's address yourself");
+    expect(said).toContain("OpsCrew's deploy workflow builds the app's image");
+    expect(said).toContain("shows the record that points app.example.com at your Ingress");
+    expect(said).toContain("OpsCrew takes no backups or snapshots in your cluster");
     expect(said).toContain('namespace "shop"');
     // The app's database is one it reaches elsewhere.
     expect(preview.lines.join("\n")).toContain(
@@ -173,9 +176,10 @@ describe("a design for the user's Kubernetes cluster", () => {
     expect(await readFile(bootstrapFile(deps), "utf8")).toContain("opscrew-deployer");
     const said = lines.join("\n");
     expect(said).toContain("kubectl apply -f opscrew/k8s/bootstrap-rbac.yaml");
-    expect(said).toContain("opscrew provision --image");
-    // No server: no memory split, image signing or server price.
-    expect(said).not.toMatch(/Memory on|signs? (each|the) image/i);
+    expect(said).toContain("until you merge it no image exists");
+    expect(said).toContain("Image signing: off (the default)");
+    // No server: no memory split or server price.
+    expect(said).not.toMatch(/Memory on/);
     expect(deps.reporter.text()).toContain(
       "no server cost (you already run this Kubernetes cluster)",
     );
@@ -200,7 +204,49 @@ describe("a design for the user's Kubernetes cluster", () => {
     const { plan, lines } = await runDesign(deps, cluster());
     expect(plan.target).toMatchObject({ tunnel: "cloudflare" });
     expect(plan.dns.proxied).toBe(true);
-    expect(lines.join("\n")).toContain("OPSCREW_TUNNEL_TOKEN");
+    expect(lines.join("\n")).toContain("OpsCrew creates the Cloudflare tunnel");
+  });
+
+  it("creates the domain's record in Cloudflare, and signs and tags as answered", async () => {
+    const deps = await setup({
+      requirements: answers({ dnsProvider: "cloudflare", signImages: true, deployTags: "tag" }),
+    });
+    const { plan, lines } = await runDesign(deps, cluster());
+    expect(plan.supplyChain.sign).toBe(true);
+    expect(plan.cicd.deployTags).toEqual({ enabled: true, release: false });
+    const said = lines.join("\n");
+    expect(said).toContain("OpsCrew creates app.example.com's record in Cloudflare");
+    expect(said).toContain("Image signing: on");
+    expect(said).toContain("Deploy tags: on");
+  });
+
+  it("names the environment's own bootstrap file", async () => {
+    const deps = await setup();
+    const { plan } = await runDesign(deps, cluster());
+    const staging = DeployPlanSchema.parse({
+      ...plan,
+      environment: { name: "staging", branch: "staging" },
+    });
+    const file = renderKubernetesBootstrapFile(staging);
+    expect(file.path).not.toBe("opscrew/k8s/bootstrap-rbac.yaml");
+    expect(file.content).toContain(`kubectl apply -f ${file.path}\n`);
+  });
+
+  it("starts the next interview from the Ingress class edited in plan.yaml", async () => {
+    const deps = await setup();
+    await runDesign(deps, cluster());
+    await editPlan(deps, (plan) => ({
+      ...plan,
+      target: { ...plan.target, ingressClassName: "nginx", tlsSecretName: "shop-tls" },
+    }));
+    const context = await kubernetesQuestionContext(deps);
+    expect(context.previous).toMatchObject({ ingressClassName: "nginx", tlsSecretName: "shop-tls" });
+    // An answer newer than the plan is the one that counts.
+    await writeArtifact("requirements", deps.paths.files.requirements, {
+      ...answers(),
+      answeredAt: "2099-01-01T00:00:00.000Z",
+    });
+    expect((await kubernetesQuestionContext(deps)).previous).toEqual(CONNECTION);
   });
 
   it("keeps what the user set in plan.yaml, and is the same plan again", async () => {
@@ -300,6 +346,30 @@ describe("what stops a design for the user's Kubernetes cluster", () => {
       expect(error.message).toMatch(/Argo CD|GitOps/);
       expect(await exists(deps.paths.files.plan)).toBe(false);
     }
+  });
+
+  it("another cluster than the one the app is deployed to", async () => {
+    for (const run of [previewDesignOptions, runDesign]) {
+      const deps = await setup();
+      await writeKubernetesRecord(deps.paths, {
+        namespace: "shop",
+        clusterServer: "https://k8s.example.com:6443",
+        clusterCaSha256: "b".repeat(64),
+        updatedAt: "2026-12-29T12:00:00.000Z",
+      });
+      const error = await refusal(run(deps, cluster()));
+      expect(error.code).toBe("PHASE_PRECONDITION");
+      expect(error.message).toContain("does not match the recorded cluster");
+      expect(await exists(deps.paths.files.plan)).toBe(false);
+    }
+  });
+
+  it.each([
+    ["eks", "or bind an IAM role to"],
+    ["gke", "or bind a service account to"],
+    ["aks", "or bind an Entra ID identity to"],
+  ] as const)("names the identity of %s", (clusterKind, said) => {
+    expect(restrictedLoginSteps({ namespace: "shop", clusterKind }, "file.yaml")).toContain(said);
   });
 
   it("no answers about the cluster", async () => {

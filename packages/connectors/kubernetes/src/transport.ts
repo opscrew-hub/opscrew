@@ -544,7 +544,7 @@ function parseApiError(
     status === 401
       ? "Your Kubernetes credential was rejected or expired. Refresh your token or cloud CLI login and retry."
       : status === 403
-        ? "Your Kubernetes credential lacks permission for this namespace action. Apply opscrew/k8s/bootstrap-rbac.yaml and retry."
+        ? "Your Kubernetes credential lacks permission for this namespace action. Apply the bootstrap-rbac.yaml file `opscrew design` wrote and retry."
         : status === 409
           ? "Another field manager owns one or more fields on this resource. Run a fresh plan to inspect the conflict."
           : undefined;

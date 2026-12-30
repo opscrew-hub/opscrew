@@ -365,7 +365,6 @@ export async function resolveK8sClient(
   },
   plan: Pick<DeployPlan, "target">,
   services?: KubernetesServices,
-  options: { skipClusterMatch?: boolean } = {},
 ): Promise<ResolvedK8sClient> {
   const target = kubernetesTarget(plan);
   let resolved: ResolvedK8sClient;
@@ -405,7 +404,7 @@ export async function resolveK8sClient(
   }
 
   // L4: Verify connected clusterServer and clusterCaSha256 match .opscrew/kubernetes.<env>.json.
-  if (options.skipClusterMatch !== true && deps.paths !== undefined) {
+  if (deps.paths !== undefined) {
     const record = await readKubernetesRecord(deps.paths).catch(() => undefined);
     if (
       record !== undefined &&
