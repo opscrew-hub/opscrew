@@ -44,10 +44,11 @@ secrets store.
   approval turned on, because anyone who can run a job on the runner could read its age key.
 - **A runner of your own** (`environment.runner: server` on the app's server, or `environment.runner:
   host` on a runner machine). Hosted runners and the local runner are refused.
-  - **Write access on a runner machine (`runner: host`):** anyone with write access to the repository
-    can push a workflow on any branch that targets that runner machine and read its age key,
-    regardless of the environment's branch protection rules. Only give repository write access to
-    people you trust with the values in `environment.encryptedEnvFile`.
+  - **Write access, with either runner:** anyone with write access to the repository can push a
+    workflow on any branch that targets the runner (the app's server with `runner: server`, the
+    runner machine with `runner: host`) and read its age key, regardless of the environment's branch
+    protection rules. Only give repository write access to people you trust with the values in
+    `environment.encryptedEnvFile`.
 - **A SOPS-encrypted dotenv file** committed to the repository, with every non-empty value encrypted.
 
 ### Setting it up
