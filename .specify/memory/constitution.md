@@ -90,6 +90,15 @@ governs every specification, plan, task and line of code in this repository.
   webhook-updatable stack, and the plan, design summary and guide MUST state plainly that anyone
   with root on the Swarm manager, in its `docker` group or with Portainer administrator access
   can use that socket beyond the recipe's limits and across other stacks on the Swarm.
+- On a Docker Swarm in the user's Portainer that runs no production environment, the standing
+  approval for previews (ADR 0026) MAY be enforced by a preview gate (approved on 2026-12-30): a
+  separate static, non-Git, non-webhook stack pinned to the Swarm manager, whose gate reaches the
+  manager's Docker socket; accepts only `up`, `down` and `list`, with a pull request number and an
+  image digest, behind a token that works only at the gate; builds each preview itself from the
+  recipe approved by its hash, with `allowDestroy` and the typed `<app>-<env>`, and enforces its
+  bounds; records every request; holds no Portainer, cloud or registry credential except, when the
+  user turns it on, a read-only GitHub package token; and is described in the plan, its approval
+  and the guide as giving whoever breaks into it the whole Swarm, every other stack included.
 - A project owner MAY approve a standing game-server action agent for one app and environment by the
   hash of the plan that installs it (ADR 0043). The agent runs on the server with no inbound
   listening port and MAY execute only the day-to-day actions declared in the installing plan
@@ -287,4 +296,4 @@ human sees and approves every change.
 - Every plan includes a Constitution Check; violations are either fixed or justified in the plan's
   Complexity Tracking table. Every reviewer pass checks constitution compliance.
 
-**Version**: 1.18.0 | **Ratified**: 2026-10-11 | **Last Amended**: 2026-12-28
+**Version**: 1.19.0 | **Ratified**: 2026-10-11 | **Last Amended**: 2026-12-30

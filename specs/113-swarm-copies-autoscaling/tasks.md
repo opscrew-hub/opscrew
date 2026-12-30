@@ -541,13 +541,15 @@ One pull request. "Term n" is a numbered term of ADR 0026's amendment of 2026-12
 
 - [ ] T11327 Decision, ADRs and plan rules for the preview gate
   - **Owns:** `docs/adr/{0012-portainer-target,0026-preview-environments}.md`,
-    `specs/113-swarm-copies-autoscaling/**`, `packages/plan-schema/src/{plan,plan.previews.test}.ts`
+    `.specify/memory/constitution.md` (the one sentence), `specs/113-swarm-copies-autoscaling/**`,
+    `packages/plan-schema/src/{plan,previews.test}.ts`, `packages/plan-schema/schemas/plan.schema.json`
   - **Reads:** `plan.md` D7; `research.md` R6.4; ADR 0026; ADR 0042 (the amendment of 2026-12-28)
   - **Depends:** the founder's approval (2026-12-30), T11312
   - **Accept:** FR-11331.
     - A plan with `environment.previews` is valid with `target.provider: "portainer"` only with
       `swarm: true`, `web.mode: "tunnel"` and `redeploy: "updater"`; each other combination is refused
       with what to set. `previews.server` is allowed there, never naming `prod`.
+      `previews.privateImage` is valid only there.
     - Every other target's plans validate as before.
   - **Verify:** `pnpm turbo run typecheck test --filter=@opscrew/plan-schema && pnpm lint`
   - **Effort:** high. **Size:** M.
@@ -624,13 +626,30 @@ One pull request. "Term n" is a numbered term of ADR 0026's amendment of 2026-12
   - **Verify:** `pnpm --filter @opscrew/agents exec vitest run src/previews src/provision src/destroy src/drift src/status src/environments src/design && pnpm turbo run typecheck --filter=@opscrew/agents --filter=@opscrew/cli --filter=@opscrew/mcp-server`
   - **Effort:** xhigh. **Size:** L.
 
+- [ ] T11333 Private images: the gate's opt-in, read-only package token
+  - **Owns:** the files of T11328, T11330 and T11331, `packages/agents/src/rotate/**`,
+    `packages/connectors/github/src/github.ts`
+  - **Reads:** `plan.md` D7 "Private images"
+  - **Depends:** T11331
+  - **Accept:** term 8.
+    - Without `previews.privateImage` nothing of the stack names the token, and provision refuses a
+      private image with both ways out.
+    - The token comes from `OPSCREW_GHCR_READ_TOKEN` through OpsCrew's own prompts. It is refused when
+      GitHub lists a scope besides `read:packages`, or lists none. It is in no plan, log, audit entry,
+      repository file or GitHub secret, and only in the runner's environment.
+    - The setup and the approval say that whoever breaks into the gate can read every package that
+      token's account can read, and that OpsCrew can't check which those are.
+    - `opscrew rotate` replaces it, and removal takes it out.
+  - **Verify:** `pnpm --filter @opscrew/agents exec vitest run src/previews src/rotate && pnpm --filter @opscrew/iac-templates exec vitest run src/swarm`
+  - **Effort:** high. **Size:** M.
+
 - [ ] T11332 Guide pages for previews on a Portainer Swarm
   - **Owns:** `docs/guide/{docker-swarm,previews,portainer-target}.md`
   - **Reads:** `plan.md` D7
-  - **Depends:** T11331
+  - **Depends:** T11331, T11333
   - **Accept:** FR-11331.
-    - The pages say how to set it up, what the gate can reach, where it is refused, that the image has
-      to be public, and how to replace the token, as built.
+    - The pages say how to set it up, what the gate can reach, where it is refused, what a private
+      image needs and exposes, and how to replace each token, as built.
   - **Verify:** `pnpm lint && pnpm --filter @opscrew/cli exec vitest run src/shared-prose.test.ts`
   - **Effort:** medium. **Size:** S.
 

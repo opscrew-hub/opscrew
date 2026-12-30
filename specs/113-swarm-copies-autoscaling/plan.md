@@ -14,10 +14,8 @@
     and Principle I (Docker Engine has no per-service access control, so the scale-gate and what it
     can reach are named there).
   - **Wave 5:** previews on a Portainer Swarm use ADR 0026's standing approval through a preview gate
-    (the amendment of 2026-12-30, approved by the founder). Principle I already allows a program
-    installed in a Portainer through a stack plan approved by its hash, but describes it as reaching
-    only its own stack; the gate has the manager's socket. The lead decides whether that sentence
-    needs the gate named, as it names the scale-gate.
+    (the amendment of 2026-12-30, approved by the founder). Principle I names the gate and its limits
+    since `1.19.0`, since it reaches the manager's Docker socket.
 - **II (the user owns everything):** every stack file, helper script, Swarm config, and guide
   update lives in plain files in the user's repo (`opscrew/`) and on their own Swarm/Portainer.
   Deleting OpsCrew leaves a working Swarm deployment.
@@ -234,7 +232,7 @@
     anything else: a stack file, an option, a path.
   - Preview stacks are never allowed on a Swarm that runs a production environment. Another named
     environment's Swarm needs ADR 0026's opt-in.
-- **Portainer Swarm: a preview gate (approved by the founder, 2026-12-30; Wave 5, `T11327`–`T11332`).**
+- **Portainer Swarm: a preview gate (approved by the founder, 2026-12-30; Wave 5, `T11327`–`T11333`).**
   Portainer's stack webhook can only redeploy one pre-existing stack, and creating per-PR stacks from
   CI would need a `PORTAINER_API_KEY` there. The gate takes the forced command's place, under the
   seven terms of ADR 0026's amendment of 2026-12-30.
@@ -308,10 +306,33 @@ the front.
 
 #### What is not offered
 
-- **Private images.** The own Swarm's registry token on stdin would be a credential from CI, which the
-  terms don't allow, and a read token kept at the gate would be a second credential. The app's image
-  has to be public on GitHub Container Registry; provision says so.
+- **A registry token from GitHub,** as the own Swarm's workflow sends on stdin: the gate accepts a
+  number and a digest only.
 - **More than one manager,** and a standalone Docker environment in Portainer.
+
+#### Private images (`environment.previews.privateImage`, approved by the founder, 2026-12-30)
+
+Off by default: the app's image has to be public on GitHub Container Registry, and provision says so.
+With `privateImage: true` the runner keeps a package token of the user's:
+
+- **Which token** ([GitHub's docs](https://docs.github.com/en/packages/working-with-a-github-packages-registry/working-with-the-container-registry),
+  read 2026-12-30): "GitHub Packages only supports authentication using a personal access token
+  (classic)", and `read:packages` is the scope "to download container images and read their metadata".
+  So it is `OPSCREW_GHCR_READ_TOKEN`, the variable OpsCrew already uses for a private image in
+  Portainer.
+- **What OpsCrew checks before it uses it:** that GitHub accepts it, and that its scopes are exactly
+  `read:packages`. GitHub's API lists a classic token's scopes in the `X-OAuth-Scopes` header
+  ([docs](https://docs.github.com/en/apps/oauth-apps/building-oauth-apps/scopes-for-oauth-apps)). A
+  token with any other scope is refused, and so is one whose scopes GitHub doesn't list, such as a
+  fine-grained token.
+- **What can't be checked:** which packages it reads. A classic token reads every package its account
+  can read, now and later, and GitHub offers no way to list or narrow that. The setup and the approval
+  say so, and suggest a separate GitHub account that can read only this app's package.
+- **Where it is:** in the stack's environment in Portainer and in the runner. For each `up` the runner
+  passes it to the shared helper on stdin, as the own Swarm's SSH login does. Docker Swarm then keeps it
+  with the preview's services, to pull their image; its API never shows it.
+- **Changing it:** `opscrew rotate` replaces it; `opscrew destroy`, or turning the option off, removes
+  it from the stack. Revoking it at GitHub stays the user's step, and OpsCrew says so.
 
 ### D8. Companion `tmpfs`, Own Swarm buckets, and Own Swarm deploy tags (Wave 2)
 
@@ -498,8 +519,8 @@ Per `AGENTS.md`, every change to a shared file is listed below before implementa
 | `packages/plan-schema/src/plan.ts` | Wave 2 (`T11307`) | Lift Swarm refusal of `storage.volumes[].snapshot: "stopped"` and `deploy.snapshotStop` / `snapshots`; add optional `edge: EdgeSchema.optional()` on `PortainerTargetSchema` (Swarm-only, defaults to `"caddy"`). |
 | `packages/plan-schema/src/public-ports.ts` & `plan.ts` | Wave 3 (`T11316`) | Add optional `publishMode: z.enum(["host", "ingress"])` on `PublicPortSchema` (Swarm-only; default `"host"` on Swarm); allow `publicPorts` + containerized `gameServer` on Swarm targets. |
 | `packages/plan-schema/src/controller-policies.ts` & `plan.ts` | Wave 4 (`T11320`) | Add `SwarmAutoscalePolicySchema` and `scaling.swarmAutoscale` on `ScalingSchema` (Swarm-only); extend `controllerInstallIssues` for Swarm targets under the approved ADR 0042 amendment. |
-| `packages/plan-schema/src/plan.ts` | Wave 5 (`T11327`) | `checkPreviews`: allow `environment.previews` (and `previews.server`) with `target.provider: "portainer"` and `swarm: true`, which then needs `web.mode: "tunnel"` and `redeploy: "updater"`. No new field, so `plan.schema.json` stays as it is. |
-| `docs/adr/0026-preview-environments.md` & `docs/adr/0012-portainer-target.md` addendum | Wave 5 (`T11327`) | The preview gate, approved by the founder on 2026-12-30. |
+| `packages/plan-schema/src/plan.ts` | Wave 5 (`T11327`) | `checkPreviews`: allow `environment.previews` (and `previews.server`) with `target.provider: "portainer"` and `swarm: true`, which then needs `web.mode: "tunnel"` and `redeploy: "updater"`. New optional `environment.previews.privateImage: true`, for a Portainer Swarm only; `plan.schema.json` is regenerated for it. |
+| `docs/adr/0026-preview-environments.md`, `docs/adr/0012-portainer-target.md` addendum & `.specify/memory/constitution.md` (`1.19.0`) | Wave 5 (`T11327`) | The preview gate and its opt-in package token, approved by the founder on 2026-12-30. |
 | `packages/plan-schema/schemas/plan.schema.json` | Waves 1, 2, 3, 4 (`T11301`, `T11307`, `T11316`, `T11320`) | Regenerated from `plan-schema` (`pnpm --filter @opscrew/plan-schema run generate` / schema sync test). |
 | `packages/controllers/src/generated/bundle.ts` | Wave 4 (`T11320`) | Regenerated decision bundle adding `evaluateSwarmAutoscaleDecision` and `SwarmAutoscalePolicySchema` (existing Compose decisions byte-identical). |
 | `docs/adr/0045-swarm-host-plan.md` (Own Swarm) & `docs/adr/0012-portainer-target.md` addendum (Portainer) | Wave 2 (`T11309`, `T11312`, `T11313`) | Each records what its decision changes there: snapshots and drills, previews (on an own Swarm), add-ons and their Docker proxy. |
@@ -526,5 +547,5 @@ of the constitution (`1.18.0`).
 | **Wave 2** | `#670` features (snapshots/schedule/restore, Basic Auth, Cloudflare Access, Own Swarm PR previews, companion `tmpfs`, Own Swarm buckets & deploy tags, add-ons with global monitoring agents, Nginx/OpenLiteSpeed, remaining refusals) | Two PRs: `T11307`–`T11311`, then `T11312`–`T11315` | After Wave 1 |
 | **Wave 3** | Public ports (`mode: host` / `mode: ingress`) + containerized game servers | One PR (`T11316`–`T11318`) | After Wave 2 |
 | **Wave 4** | Swarm autoscaler (web + worker queue, global metrics collector, deploy replica preservation) | One PR (`T11320`–`T11325`), after waves 2 and 3 | Ready (`T11319` done) |
-| **Wave 5** | Pull-request previews on a Portainer Swarm through a preview gate | One PR (`T11327`–`T11332`), in 0.2.18 | In progress |
+| **Wave 5** | Pull-request previews on a Portainer Swarm through a preview gate | One PR (`T11327`–`T11333`), in 0.2.18 | In progress |
 | **Later** | Live `OPSCREW_DOCKER_TESTS=1` verification of `research.md` R7 `UNVERIFIED` items | Follow-up verification PR (`T11326`) — **does NOT hold up `0.2.18`** | Later |

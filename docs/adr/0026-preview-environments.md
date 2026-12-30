@@ -141,5 +141,15 @@ workflow would be no bound at all.
      production is refused even then. Provision checks this and refuses.
   7. **Whose code.** Pull requests from branches of the same repository only, and previews get only
      the preview environment's own values.
+  8. **Private images, only when the user turns it on** (`previews.privateImage`; off by default).
+     The gate then keeps a read-only GitHub package token, a classic one with `read:packages`, in
+     the half GitHub has no network path to. The setup and the approval warn that a break-in would
+     expose every package that token's account can read. The token never reaches GitHub Actions, a
+     plan, a log or the repository, and `opscrew rotate` and removal cover it. OpsCrew refuses a
+     token with any wider scope. GitHub doesn't say which packages a token can read, so OpsCrew
+     can't check or narrow that.
+
+  The stack also holds the token of its own Cloudflare Tunnel, in the tunnel's connector, as every
+  app served through a tunnel does.
 
   How it is built, how GitHub reaches it and the threats are in feature 113's `plan.md`, D7.

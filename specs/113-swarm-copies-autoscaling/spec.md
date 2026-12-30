@@ -146,8 +146,11 @@ the audit log, and alerts."
     and refuses everything else.
   - It runs only on a Swarm without a production environment, and only with an approval that says that
     whoever breaks into the gate controls the whole Swarm.
-  - It needs `target.web.mode: "tunnel"` and a public image. Previews on a standalone Docker
-    environment in Portainer stay refused.
+  - It needs `target.web.mode: "tunnel"`. Previews on a standalone Docker environment in Portainer
+    stay refused.
+  - A private image needs `environment.previews.privateImage: true`, off by default. The gate then
+    keeps a classic GitHub token with only `read:packages`, never reachable from GitHub; the setup and
+    the approval warn that a break-in would expose every package that token's account can read.
 - **FR-11315 (companion `tmpfs`):** `companions[].tmpfs` renders each declared path as a
   long-syntax Swarm mount `{ type: "tmpfs", target: path }`, with design warning that tmpfs usage
   counts against `deploy.resources.limits.memory`.
@@ -276,8 +279,6 @@ The founder approved ADR 0042's amendment and the constitution's wording on 2026
 
 ## Not in this feature
 
-- **Previews of a private image on a Portainer Swarm:** the gate holds no registry credential
-  (FR-11331).
 - **Adding or removing Swarm worker nodes on demand:** covered in research only
   ([research.md R1.6](research.md)); out of scope for v1.
 - **Portainer multi-manager Swarms (`managers > 1`):** stays single-manager until Portainer Swarm

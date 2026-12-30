@@ -162,8 +162,9 @@ Pull-request previews (`environment.previews`) run on a Docker Swarm in the user
   Portainer lists them as created outside it.
 - **Only a Swarm:** previews on a standalone Docker environment in Portainer stay refused. So does a
   Swarm that runs a production environment.
-- **Only public images:** the gate holds no registry credential, and GitHub can't send it one, so the
-  app's image on GitHub Container Registry has to be public.
+- **Private images are an opt-in** (`previews.privateImage`): GitHub can't send the gate a registry
+  credential, so the app's image on GitHub Container Registry has to be public, or the user lets the
+  gate keep a read-only package token of theirs.
 
 
 ## Addendum (2026-12-29, Feature 113 T11313): Dedicated Swarm add-on stacks and global monitoring agents
