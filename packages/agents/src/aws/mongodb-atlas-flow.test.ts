@@ -412,6 +412,14 @@ describe("an app on MongoDB Atlas, from its first provision to its end", () => {
     await expect(app.restore(id)).rejects.toMatchObject({ code: "APPROVAL_REFUSED" });
     expect(app.jobs).toEqual([]);
     expect(app.left()).toEqual([]);
+    // The look allowed and the restore not: no copy was made that would take the login with it.
+    app.deps.approvals.request = async (one) =>
+      one.title.startsWith("Restore")
+        ? ({ approved: false, reason: "no" } as never)
+        : request.call(app.deps.approvals, one);
+    await expect(app.restore(id)).rejects.toMatchObject({ code: "APPROVAL_REFUSED" });
+    expect(app.jobs).toEqual([expect.stringMatching(/^look as opscrew_copy_/)]);
+    expect(app.left()).toEqual([]);
     app.deps.approvals.request = request;
   });
 
