@@ -589,11 +589,18 @@ describe.skipIf(SKIP !== undefined)("the preview gate in a real Portainer", () =
   it("removes a preview whose pull request is closed while it starts", {
     timeout: 15 * MINUTES,
   }, async () => {
-    // The stack someone gave a preview's name takes one of the two places.
+    // The stack someone gave a preview's name takes one of the two places, until it is gone.
+    expect((await ask("list")).answer).toBe("opscrew-swarm-preview: listed 2/2");
     await removeByHand(stackOf(5));
+    expect((await ask("list")).answer).toBe("opscrew-swarm-preview: listed 1/2");
     const up = ask(`up 8 ${v1}`);
+    let ended = false;
+    const end = () => {
+      ended = true;
+    };
+    up.then(end, end);
     await until("the preview's release command", () =>
-      servicesOf(stackOf(8)).some((line) => line.includes("_release ")) ? true : undefined,
+      ended || servicesOf(stackOf(8)).some((line) => line.includes("_release ")) ? true : undefined,
     );
     expect(await ask("down 8")).toMatchObject({
       exitCode: 0,

@@ -1011,10 +1011,13 @@ describe.skipIf(!SH_WORKS)("opscrew-swarm-preview forced-command helper (real sh
           stdout: "opscrew-swarm-preview: refused label\n",
         });
       }
-      // The cleanup gives it a folder first, then finds it too old.
+      // The cleanup keeps no record of it, which would still take a preview's place once it is gone.
       expect(h.run({ args: [h.app, "gc"] }).status).toBe(0);
+      expect(h.kept().filter((name) => !name.startsWith(".latest-"))).toEqual([]);
+      // Nor does it remove the stack when a preview's old record has its number.
       const old = Math.floor(Date.now() / 1000) - 10 * 86_400;
       const folder = join(h.recipeDir, "state", "pr-42");
+      mkdirSync(folder);
       writeFileSync(join(folder, ".preview"), `updated=${old}\n`, "utf8");
       expect(h.run({ args: [h.app, "gc"] }).status).toBe(4);
       expect(h.log().at(-1)).toBe("gc 42 local refused label");
@@ -1022,6 +1025,14 @@ describe.skipIf(!SH_WORKS)("opscrew-swarm-preview forced-command helper (real sh
       expect(h.readState("removed.log")).toBe("");
       expect(h.readState("volumes-removed.log")).toBe("");
     }
+  });
+
+  it("dates a preview whose record is lost from its next cleanup on", () => {
+    const h = createHarness();
+    h.addStack("opscrew-shop-preview-pr-42");
+    expect(h.run({ args: [h.app, "gc"] }).status).toBe(0);
+    expect(h.kept()).toContain("pr-42");
+    expect(h.readState("removed.log")).toBe("");
   });
 
   it("ends the wait of a request that a later one for the same pull request replaced", () => {

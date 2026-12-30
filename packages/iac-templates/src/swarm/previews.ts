@@ -1332,8 +1332,9 @@ if [ "$CMD" = gc ]; then
     # One that someone works on waits for the next cleanup, and holds up no other.
     if ! lock_preview "$_k" 0; then continue; fi
     if ! leaving "$_k"; then
-      # A preview whose folder is gone gets one, so that it ages from now on.
-      if [ ! -d "$_p" ] && stack_there "$EXPECTED_PREFIX$_k"; then mkdir -p "$_p"; fi
+      # A preview whose folder is gone gets one, so that it ages from now on. Someone else's stack of
+      # that name gets none: it would still take a preview's place once the stack is gone.
+      if [ ! -d "$_p" ] && stack_there "$EXPECTED_PREFIX$_k" && owned "$EXPECTED_PREFIX$_k"; then mkdir -p "$_p"; fi
       if [ ! -d "$_p" ] || ! idle "$_p"; then
         unlock_preview
         continue
