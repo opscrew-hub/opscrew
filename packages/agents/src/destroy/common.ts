@@ -992,7 +992,7 @@ function gitHubFailed(
  * plan as written.
  */
 export async function recordTeardown(
-  deps: Pick<PhaseDeps, "paths" | "clock" | "state">,
+  deps: Pick<PhaseDeps, "paths" | "clock" | "state" | "reporter">,
   plan: DeployPlan,
   approvals: readonly (ApprovalRecord | undefined)[],
   opts: { summary: string; forgetAddress: boolean },
