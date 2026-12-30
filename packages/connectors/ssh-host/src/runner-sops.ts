@@ -480,8 +480,10 @@ OPSCREW_BECH32_AWK
   grep -qE '^age1[qpzry9x8gf2tvdw0s3jn54khce6mua7l]{58}$' "$tmp/age.pub" ||
     fail "Generated runner age recipient did not match expected format."
   if [ ! -s "$KEY_FILE" ]; then
-    mv -f "$tmp/age.key" "$KEY_FILE"
+    # The key last: a run cut off between the two makes a new pair, and never keeps a key without
+    # its public half.
     mv -f "$tmp/age.pub" "$PUB_FILE"
+    mv -f "$tmp/age.key" "$KEY_FILE"
   fi
 else
   chmod 0600 "$KEY_FILE"

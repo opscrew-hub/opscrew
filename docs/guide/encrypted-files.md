@@ -44,10 +44,11 @@ secrets store.
   approval turned on, because anyone who can run a job on the runner could read its age key.
 - **A runner of your own** (`environment.runner: server` on the app's server, or `environment.runner:
   host` on a runner machine). Hosted runners and the local runner are refused.
-  - **Write access on a runner machine (`runner: host`):** anyone with write access to the repository
-    can push a workflow on any branch that targets that runner machine and read its age key,
-    regardless of the environment's branch protection rules. Only give repository write access to
-    people you trust with the values in `environment.encryptedEnvFile`.
+  - **Write access, with either runner:** anyone with write access to the repository can push a
+    workflow on any branch that targets the runner (the app's server with `runner: server`, the
+    runner machine with `runner: host`) and read its age key, regardless of the environment's branch
+    protection rules. Only give repository write access to people you trust with the values in
+    `environment.encryptedEnvFile`.
 - **A SOPS-encrypted dotenv file** committed to the repository, with every non-empty value encrypted.
 
 ### Setting it up
@@ -83,8 +84,11 @@ secrets store.
   includes the decrypted values in Grafana Alloy's `mask.re` log mask.
 - **No decrypted values in logs or Git host secrets:** neither the key nor any decrypted value from
   your encrypted file is stored in the Git host's secrets or printed in the job's log. On GitHub,
-  Forgejo and Gitea, the deploy job immediately emits `::add-mask::` for every decrypted line so the
-  runner masks it if any later command echoes it. GitLab CI cannot add dynamic log masks while a job
+  Forgejo and Gitea, the deploy job immediately emits `::add-mask::` for the decrypted lines so the
+  runner masks them if any later command echoes one. It leaves out `true`, `false`, lines under 4
+  characters and parts of the image's own name: a mask on such a common text would make GitHub drop
+  the job's results. A variable named like a secret (`…_TOKEN`, `…_PASSWORD`) with a value that short
+  gets a warning, so give it a longer one. GitLab CI cannot add dynamic log masks while a job
   runs, so OpsCrew suppresses command output (`set +x` and silent pipes) during decryption; Grafana
   Alloy still masks all decrypted values in server logs.
 - **Seeing the runner's public key later:** `opscrew status` shows the runner's `age1…` public key
@@ -92,7 +96,16 @@ secrets store.
 - **Changing a value:** `opscrew provision` and `opscrew values` do not ask for or overwrite variables
   that live in `environment.encryptedEnvFile`. Edit them with `sops edit <file>` and push.
 - **Rollbacks:** a rollback reads `<file>` from the commit that built the version you are going back
-  to (`git show <commit>:<file>`), so the app gets the values of that version.
+  to (`git show <commit>:<file>`), so the app gets the values of that version. A version from before
+  `<file>` was in the repository has none, so OpsCrew refuses that rollback and changes nothing. Roll
+  back to a version built after the file was added, or put the older code back in a new commit that
+  keeps the file (`git revert`), and deploy that.
+- **Taking the setting away:** after `opscrew env set --no-encrypted-env-file`, give OpsCrew the values
+  (`opscrew provision` asks for them) and deploy. Until that deploy is done, `opscrew rotate` and a
+  move of a service stop: the app's server still runs on decrypted values.
+- **Variables you remove from the file, or move into it from OpsCrew:** push the file and let the
+  deploy finish (or run `opscrew promote` where the environment takes promotions) before `opscrew
+  rotate` or a move of a service. Both stop until then. A variable that is only new doesn't stop them.
 - **Removing a runner:** removing the runner deletes `/srv/runners/<app>/.sops/` and prints the
   removed public key. Take that public key out of `.sops.yaml`, run `sops updatekeys <file>`, and
   rotate every value the old runner could open (old commits remain readable by any key that could
