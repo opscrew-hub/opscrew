@@ -7,8 +7,10 @@ import { kubernetesTarget } from "@opscrew/iac-templates";
 import type { DeployPlan } from "@opscrew/plan-schema";
 import type { PhaseDeps } from "../context";
 import { resolveK8sClient } from "../provision/kubernetes-client";
-import type { ProvisionServices } from "../provision/types";
+import { hasDeployment } from "../shared";
+import { clusterPauseReport, type DeployState } from "./deploys";
 import { awaitsFirstImage, kubernetesHealth } from "./kubernetes-health";
+import type { ComponentStatusOptions } from "./run";
 
 /** Formats a {@link NamespaceStatusSnapshot} into plain-English lines (all redacted). */
 export function formatKubernetesStatusLines(
@@ -125,14 +127,14 @@ export function formatKubernetesStatusLines(
 
 /**
  * Read-only Kubernetes namespace status report for `opscrew status` and MCP `opscrew_status`
- * (`FR-11109`). Reports Deployments, Pods (with waiting/terminated reasons), HPAs, CronJobs, and
- * Warning events.
+ * (`FR-11109`). Reports Deployments, Pods (with waiting/terminated reasons), HPAs, CronJobs,
+ * Warning events, and whether a rollback paused the app's deploys.
  */
 export async function kubernetesStatusReport(
   deps: PhaseDeps,
   plan: DeployPlan,
-  options: { services?: Pick<ProvisionServices, "kubernetes"> } = {},
-): Promise<{ lines: string[]; kubernetes?: NamespaceStatusSnapshot }> {
+  options: ComponentStatusOptions = {},
+): Promise<{ lines: string[]; kubernetes?: NamespaceStatusSnapshot; deploys?: DeployState }> {
   const target = kubernetesTarget(plan);
   deps.reporter.step(`Reading Kubernetes workloads in namespace "${target.namespace}" (read-only)`);
   try {
@@ -149,9 +151,16 @@ export async function kubernetesStatusReport(
       decision: "allow",
       detail: `namespace=${target.namespace} deployments=${snapshot.deployments.length} pods=${snapshot.pods.length}`,
     });
+    const lines = formatKubernetesStatusLines(plan, snapshot).map((l) => deps.redactor.redact(l));
+    if (!hasDeployment(plan) || awaitsFirstImage(snapshot)) return { lines, kubernetes: snapshot };
+    const image = snapshot.deployments
+      .map(({ containerImages }) => containerImages.web)
+      .find((ref) => ref !== undefined);
+    const pause = await clusterPauseReport(deps, plan, options, image?.split("@")[1]);
     return {
-      lines: formatKubernetesStatusLines(plan, snapshot).map((line) => deps.redactor.redact(line)),
+      lines: [...lines, ...pause.lines],
       kubernetes: snapshot,
+      ...(pause.deploys !== undefined && { deploys: pause.deploys }),
     };
   } catch (error) {
     if (!isUserFacingError(error)) throw error;

@@ -5,6 +5,7 @@ import {
   planK8s,
 } from "@opscrew/connector-kubernetes";
 import { OpsCrewError } from "@opscrew/core";
+import { gitPlatformByCicdProvider } from "@opscrew/git-platforms";
 import {
   assertPinnedImageDigest,
   injectSecretHashAnnotation,
@@ -21,13 +22,38 @@ import {
 } from "../provision/kubernetes-client";
 import { liveSecretHash, renderAppManifests } from "../provision/kubernetes-manifests";
 import { PlanRefusedError } from "../shared/approvals";
+import { appImageOf } from "../promote/image";
+import { followsRuns } from "../promote/platforms";
+import { deployPauseOf } from "../shared/deploy-pause";
 import type { RollbackResult } from "./index";
-import type { RollbackRun } from "./run";
+import { type RollbackRepository, type RollbackRun, rollbackRepository } from "./run";
+import {
+  type PinnedVersion,
+  pausedText,
+  pausedWhile,
+  requireNoDeployRunning,
+  requireNoOtherPause,
+  UNKNOWN_COMMIT,
+} from "./server";
 import type { VersionView } from "./types";
+import { describeImage } from "./versions";
 
 /** Mandatory plain-English warning shown on every Kubernetes rollback (FR-11109, T11111). */
 export const KUBERNETES_DB_MIGRATION_WARNING =
   "External database migrations are not undone by rolling back Kubernetes workloads: verify backward compatibility with your current schema or restore your external database separately.";
+
+/** What the pause of a rollback to `image` names: its digest, and its commit when GHCR says it. */
+async function pinnedVersion(
+  run: RollbackRun,
+  github: RollbackRepository,
+  image: string,
+): Promise<PinnedVersion> {
+  const digest = image.slice(image.indexOf("@") + 1);
+  const app = appImageOf(run.deps, run.plan, github);
+  // Only a name in the pause: an image GHCR doesn't describe is rolled back to all the same.
+  const built = await describeImage(run.deps, app, digest).catch(() => undefined);
+  return { image: digest, commit: built?.commit ?? UNKNOWN_COMMIT };
+}
 
 /** Resolves `--to <digest|repo@digest>` against recorded/live images, or picks the previous digest. */
 function resolveTargetDigest(
@@ -78,12 +104,15 @@ function resolveTargetDigest(
  * - Uses minimal image-only `force=true` reclaim patches (`imageReclaimPatches[]`) under
  *   hash-bound `k8s-apply` approval so `fieldManager=opscrew` cleanly reclaims `containers[].image`
  *   from `opscrew-ci` without overriding non-image fields owned by other managers.
+ * - Pauses the environment's deploys on GitHub until `--resume`, as on every other target: the next
+ *   push would undo the rollback. OpsCrew can't pause GitLab's, and says so.
  * - Warns plainly that external database migrations are not undone.
  */
 export async function rollbackKubernetes(run: RollbackRun): Promise<RollbackResult> {
   const { deps, options, services, plan, command } = run;
   const target = kubernetesTarget(plan);
   const k8sServices = services.kubernetes;
+  const github = followsRuns(plan) ? await rollbackRepository(deps, services) : undefined;
   const record = await readKubernetesRecord(deps.paths).catch(() => undefined);
   const { client, contextName } = await resolveK8sClient(deps, plan, k8sServices);
 
@@ -123,7 +152,12 @@ export async function rollbackKubernetes(run: RollbackRun): Promise<RollbackResu
         versions.push({ digest, ...(idx === 0 ? { marks: ["previous"] } : {}) });
       }
     });
-    return { kind: "list", versions, leftOut: [] };
+    const paused = github === undefined ? undefined : await deployPauseOf(github, plan);
+    return { kind: "list", versions, ...(paused !== undefined && { paused }), leftOut: [] };
+  }
+  if (github !== undefined) {
+    await requireNoOtherPause(run, github);
+    await requireNoDeployRunning(run, github);
   }
 
   const targetImage = resolveTargetDigest(options.to, runningImage, previousDigests);
@@ -180,11 +214,16 @@ export async function rollbackKubernetes(run: RollbackRun): Promise<RollbackResu
   await saveK8sPlan(deps.paths, planResult.plan, planResult.hash);
   deps.reporter.warn(KUBERNETES_DB_MIGRATION_WARNING);
 
+  const afterwards =
+    github === undefined
+      ? `OpsCrew can't pause deploys on ${gitPlatformByCicdProvider(plan.cicd.provider).displayName}: the next push to ${plan.cicd.branch} deploys that commit over this version. Revert the change or push the fix first.`
+      : `Afterwards ${run.environment}'s deploys pause until \`${command} --resume\`, so that a push doesn't undo the rollback.`;
   const details = deps.redactor.redact(
     [
       describeK8sPlan(planResult, plan),
       `Target image: ${targetImage}`,
       ...(runningImage !== undefined ? [`Current image: ${runningImage}`] : []),
+      afterwards,
       `Warning: ${KUBERNETES_DB_MIGRATION_WARNING}`,
     ].join("\n"),
   );
@@ -205,11 +244,25 @@ export async function rollbackKubernetes(run: RollbackRun): Promise<RollbackResu
   }
   await deps.approvals.assertApprovedK8sPlan(planResult.hash);
 
-  deps.reporter.step(`Applying Kubernetes rollback to namespace "${target.namespace}"`);
-  await applyK8s(client, planResult.plan, {
-    approvedHash: planResult.hash,
-    ...(k8sServices?.wait !== undefined && { wait: k8sServices.wait }),
-  });
+  const apply = async () => {
+    deps.reporter.step(`Applying Kubernetes rollback to namespace "${target.namespace}"`);
+    await applyK8s(client, planResult.plan, {
+      approvedHash: planResult.hash,
+      ...(k8sServices?.wait !== undefined && { wait: k8sServices.wait }),
+    });
+  };
+  if (github === undefined) await apply();
+  else {
+    await pausedWhile(
+      run,
+      github,
+      await pinnedVersion(run, github, targetImage),
+      async (beforeChange) => {
+        await beforeChange();
+        await apply();
+      },
+    );
+  }
 
   await deps.audit.append({
     kind: "provider-call",
@@ -246,13 +299,15 @@ export async function rollbackKubernetes(run: RollbackRun): Promise<RollbackResu
   deps.reporter.success(
     `Rolled back ${plan.app.name} in namespace "${target.namespace}" to ${targetImage}.`,
   );
+  if (github === undefined) deps.reporter.warn(afterwards);
+  else deps.reporter.info(pausedText(run));
 
   return {
     kind: "rolled-back",
     status: "deployed",
     target: { digest: targetImage },
     ...(runningImage !== undefined ? { from: { digest: runningImage } } : {}),
-    paused: false,
+    paused: github !== undefined,
     how: "image",
     database: { choice: "keep" },
   };

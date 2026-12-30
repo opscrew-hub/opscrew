@@ -70,6 +70,7 @@ import {
   mergeDeploysNote,
   publicOutputs,
   publishDeployment,
+  reportPausedMerge,
   withLearnedZone,
 } from "./steps";
 import type { LaterPlan, ProvisionOptions, ProvisionResult } from "./types";
@@ -524,6 +525,9 @@ async function publishPipeline(
         : merge,
     );
   }
-  if (github !== undefined) await resumeCheck(deps, github, plan, { command, phase });
+  if (github !== undefined) {
+    await reportPausedMerge(deps, plan, github);
+    await resumeCheck(deps, github, plan, { command, phase });
+  }
   return { ...published };
 }

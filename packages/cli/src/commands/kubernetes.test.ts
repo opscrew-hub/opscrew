@@ -92,7 +92,7 @@ function makeCtx(
   withServices(ctx, {
     provision: { kubernetes: k8s, github },
     logs: { kubernetes: k8s },
-    rollback: { kubernetes: k8s },
+    rollback: { kubernetes: k8s, github, sleep: async () => undefined },
     destroy: { kubernetes: k8s, github },
   });
   return ctx;

@@ -12,7 +12,7 @@ import {
 } from "@opscrew/connector-kubernetes";
 import { exists, resolveProjectPaths } from "@opscrew/core";
 import { fakeSecret } from "@opscrew/core/testing";
-import { writeArtifact } from "@opscrew/plan-schema";
+import { DeployPlanSchema, writeArtifact } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
 import {
   KUBERNETES_DB_MIGRATION_WARNING,
@@ -26,6 +26,7 @@ import {
 import {
   createTestPhaseDeps,
   FakeK8sCluster,
+  kubernetesProject,
   ScriptedApprovalHandler,
   TEST_K8S_IMAGE,
   TEST_K8S_IMAGE_CI,
@@ -60,12 +61,9 @@ function webImageOf(cluster: FakeK8sCluster, depName: string): string | undefine
 describe("Kubernetes mutations: rollback, rotate, destroy (T11111)", () => {
   describe("rollback", () => {
     it("reclaims containers[].image from opscrew-ci under k8s-apply, preserves secret-hash, and warns about external DB migrations", async () => {
-      const plan = testKubernetesPlan({ namespace: "shop-prod" });
-      const approvals = new ScriptedApprovalHandler(() => true);
-      const deps = await createTestPhaseDeps({ approvalHandler: approvals });
-      await writeArtifact("plan", deps.paths.files.plan, plan);
-
-      const cluster = new FakeK8sCluster({ namespace: "shop-prod" });
+      const plan = testKubernetesPlan({ namespace: "shop-prod", deployed: true });
+      const { deps, cluster, github, handler: approvals } = await kubernetesProject({ plan });
+      const sleep = async () => undefined;
       // 1. Initial provision on TEST_K8S_IMAGE_PREV, then provision on TEST_K8S_IMAGE, then CI deploy to TEST_K8S_IMAGE_CI.
       await provisionKubernetes(deps, plan, {
         services: {
@@ -92,6 +90,7 @@ describe("Kubernetes mutations: rollback, rotate, destroy (T11111)", () => {
       const listed = await rollback(deps, {
         list: true,
         services: {
+          github,
           kubernetes: { client: cluster.createClient(deps.redactor) },
         },
       });
@@ -105,6 +104,8 @@ describe("Kubernetes mutations: rollback, rotate, destroy (T11111)", () => {
       const result = await rollback(deps, {
         to: TEST_K8S_IMAGE_PREV,
         services: {
+          github,
+          sleep,
           kubernetes: {
             client: cluster.createClient(deps.redactor),
             wait: { intervalMs: 1, timeoutMs: 5_000 },
@@ -116,7 +117,23 @@ describe("Kubernetes mutations: rollback, rotate, destroy (T11111)", () => {
       if (result.kind === "rolled-back") {
         expect(result.target.digest).toBe(TEST_K8S_IMAGE_PREV);
         expect(result.from?.digest).toBe(TEST_K8S_IMAGE_CI);
+        expect(result.paused).toBe(true);
       }
+      // The next push must not undo the rollback: its deploys wait for `--resume`.
+      const pause = JSON.parse(github.variables.get("OPSCREW_DEPLOY_PAUSED") ?? "{}");
+      expect(Object.values(pause)).toEqual([
+        expect.objectContaining({
+          reason: "rollback",
+          image: TEST_K8S_IMAGE_PREV.slice(TEST_K8S_IMAGE_PREV.indexOf("@") + 1),
+        }),
+      ]);
+      expect(deps.reporter.text()).toContain("--resume");
+      const again = await rollback(deps, {
+        resume: true,
+        services: { github, sleep, kubernetes: { client: cluster.createClient(deps.redactor) } },
+      });
+      expect(again).toMatchObject({ kind: "resumed", wasPaused: true });
+      expect(github.variables.size).toBe(0);
 
       // Image reclaimed to TEST_K8S_IMAGE_PREV, secret-hash untouched, Secret not pruned!
       expect(webImageOf(cluster, "shop-web")).toBe(TEST_K8S_IMAGE_PREV);
@@ -140,8 +157,8 @@ describe("Kubernetes mutations: rollback, rotate, destroy (T11111)", () => {
       ]);
 
       // Approval request was k8s-apply and carried the external DB migration warning.
-      const rollbackApproval = approvals.requests.at(-1);
-      expect(rollbackApproval?.kind).toBe("k8s-apply");
+      const rollbackApproval = approvals.requests.findLast(({ kind }) => kind === "k8s-apply");
+      expect(rollbackApproval?.details).toContain("deploys pause until");
       expect(rollbackApproval?.details).toContain(KUBERNETES_DB_MIGRATION_WARNING);
       expect(deps.reporter.text()).toContain(KUBERNETES_DB_MIGRATION_WARNING);
     });
@@ -160,13 +177,8 @@ describe("Kubernetes mutations: rollback, rotate, destroy (T11111)", () => {
     });
 
     it("does not override another manager's non-image fields during rollback", async () => {
-      const plan = testKubernetesPlan({ namespace: "shop-prod" });
-      const deps = await createTestPhaseDeps({
-        approvalHandler: new ScriptedApprovalHandler(() => true),
-      });
-      await writeArtifact("plan", deps.paths.files.plan, plan);
-
-      const cluster = new FakeK8sCluster({ namespace: "shop-prod" });
+      const plan = testKubernetesPlan({ namespace: "shop-prod", deployed: true });
+      const { deps, cluster, github } = await kubernetesProject({ plan });
       await provisionKubernetes(deps, plan, {
         services: {
           kubernetes: {
@@ -214,12 +226,61 @@ describe("Kubernetes mutations: rollback, rotate, destroy (T11111)", () => {
         rollback(deps, {
           to: TEST_K8S_IMAGE_PREV,
           services: {
+            github,
             kubernetes: {
               client: createK8sClient(conflictingTransport, { redactor: deps.redactor }),
             },
           },
         }),
       ).rejects.toThrow(/field-manager conflict/i);
+      expect(github.variables.size).toBe(0);
+    });
+
+    it("puts the pause back when the cluster refuses the rollback", async () => {
+      const plan = testKubernetesPlan({ namespace: "shop-prod", deployed: true });
+      const { deps, cluster, github, services } = await kubernetesProject({ plan });
+      await provisionKubernetes(deps, plan, {
+        services: { kubernetes: { ...services.kubernetes, image: TEST_K8S_IMAGE } },
+      });
+      const working = cluster.createTransport();
+      const failing: typeof working = {
+        ...working,
+        request: async (req) =>
+          req.method === "PATCH" && req.query?.dryRun === undefined
+            ? { status: 500, headers: {}, body: JSON.stringify({ message: "etcd is down" }) }
+            : working.request(req),
+      };
+      await expect(
+        rollback(deps, {
+          to: TEST_K8S_IMAGE_PREV,
+          services: {
+            github,
+            sleep: async () => undefined,
+            kubernetes: { client: createK8sClient(failing, { redactor: deps.redactor }) },
+          },
+        }),
+      ).rejects.toThrow(/deploy pause back as it was/);
+      expect(github.variables.size).toBe(0);
+      expect(webImageOf(cluster, "shop-web")).toBe(TEST_K8S_IMAGE);
+    });
+
+    it("says that it can't pause GitLab's deploys", async () => {
+      const base = testKubernetesPlan({ namespace: "shop-prod", deployed: true });
+      const plan = DeployPlanSchema.parse({
+        ...base,
+        cicd: { provider: "gitlab-ci", registry: "gitlab-registry", branch: "main" },
+      });
+      const { deps, services, handler } = await kubernetesProject({ plan });
+      await provisionKubernetes(deps, plan, {
+        services: { kubernetes: { ...services.kubernetes, image: TEST_K8S_IMAGE } },
+      });
+      const result = await rollback(deps, {
+        to: TEST_K8S_IMAGE_PREV,
+        services: { github: null, kubernetes: services.kubernetes },
+      });
+      expect(result).toMatchObject({ kind: "rolled-back", paused: false });
+      expect(handler.requests.at(-1)?.details).toContain("can't pause deploys on GitLab");
+      await expect(rollback(deps, { resume: true })).rejects.toThrow(/never paused/);
     });
   });
 
