@@ -1,5 +1,5 @@
 /**
- * What `swarmStackState` reads on a real Docker Swarm (#619): Docker shows a service otherwise than
+ * What `swarmStackState` and `swarmNetworks` read on a real Docker Swarm (#619, feature 113's T11326): Docker shows a service otherwise than
  * its tasks, though both have the same settings, so only a real one proves that the two are
  * compared rightly. The Swarm is one container of its own, never this computer's Docker.
  */
@@ -8,7 +8,7 @@ import { randomBytes } from "node:crypto";
 import { setTimeout as sleep } from "node:timers/promises";
 import type { RemoteExec } from "@opscrew/contracts";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { type SwarmServiceState, swarmServiceUses, swarmStackState } from "./swarm";
+import { type SwarmServiceState, swarmNetworks, swarmServiceUses, swarmStackState } from "./swarm";
 
 /** Each may show a service's and a task's settings its own way. */
 const DOCKERS = [
@@ -78,6 +78,21 @@ networks:
 volumes:
   data: {}
   read: {}
+`;
+
+/** A stack whose networks say in each way whether they are encrypted, or don't say. */
+const networks = (first: string) => `
+version: "3.8"
+services:
+  web:
+    image: ${ALPINE}
+    command: ["sleep", "1000"]
+    stop_grace_period: 1s
+    networks: ["first", "named", "plain"]
+networks:
+  first: { driver: overlay${first} }
+  named: { driver: overlay, driver_opts: { encrypted: "" } }
+  plain: { driver: overlay, internal: true }
 `;
 
 describe.skipIf(SKIP).each(DOCKERS)("the state of a stack on a real Docker Swarm: %s", (dind) => {
@@ -154,5 +169,22 @@ describe.skipIf(SKIP).each(DOCKERS)("the state of a stack on a real Docker Swarm
     expect(ids(after, "web")).toEqual(ids(next, "web"));
     await must("docker service scale --detach test_web=0");
     expect(await web()).toMatchObject({ ...used, runs: false });
+  });
+
+  it("knows which of a stack's networks are encrypted, which a deploy never changes", {
+    timeout: 5 * MINUTES,
+  }, async () => {
+    const deployNetworks = (first: string) =>
+      must("docker stack deploy --detach=true --prune -c - nets", networks(first));
+    const read = async () =>
+      Object.fromEntries(
+        (await swarmNetworks(manager, "nets")).map(({ name, encrypted }) => [name, encrypted]),
+      );
+    const made = { nets_first: true, nets_named: true, nets_plain: false };
+    await deployNetworks(', driver_opts: { encrypted: "true" }');
+    expect(await read()).toEqual(made);
+    await deployNetworks("");
+    expect(await read()).toEqual(made);
+    expect(await swarmNetworks(manager, "no-such-stack")).toEqual([]);
   });
 });

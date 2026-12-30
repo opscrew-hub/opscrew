@@ -44,6 +44,7 @@ import {
 } from "./own-swarm";
 import type { OwnSwarmRepository } from "./own-swarm-repository";
 import { pendingPlans } from "./pending-plans";
+import { monitoringValues } from "./secrets";
 import type { ProvisionOptions, ProvisionResult } from "./types";
 
 const NODE_A = "aaaaaaaaaaaaaaaaaaaaaaaaa";
@@ -139,7 +140,7 @@ function runningState(name: string, stack: string): string {
       string,
       {
         environment?: Record<string, string>;
-        deploy: { replicas: number; restart_policy: { condition: string } };
+        deploy: { replicas?: number; restart_policy: { condition: string } };
       }
     >;
   };
@@ -147,7 +148,7 @@ function runningState(name: string, stack: string): string {
     const once = deploy.restart_policy.condition === "none";
     const said = {
       name: `${name}_${service}`,
-      replicas: deploy.replicas,
+      replicas: deploy.replicas ?? null,
       update: "",
       run: environment?.OPSCREW_RUN ?? "",
       release: environment?.OPSCREW_RELEASE ?? "",
@@ -178,7 +179,8 @@ function makeFakeRemote(
 } {
   const calls: { cmd: string; input?: string }[] = [];
   const files = new Map<string, string>();
-  let stack = "";
+  /** Each stack's file as it was last deployed: the app's, and the add-ons'. */
+  const stacks = new Map<string, string>();
   const remote: RemoteExec = {
     host: "203.0.113.10",
     async run(command, options): Promise<CommandResult> {
@@ -197,18 +199,107 @@ function makeFakeRemote(
       }
       const param = (name: string) =>
         new RegExp(`^${name}='([^']*)'$`, "m").exec(command.replaceAll("'\\''", "'"))?.[1] ?? "";
-      if (command.includes("swarm-write-file")) {
+      if (command.includes("swarm-write-file") || command.includes("swarm-addon-write")) {
         files.set(param("FILE"), String(options?.input ?? ""));
       }
-      if (command.includes("swarm-deploy")) stack = files.get(param("STACK_FILE")) ?? "";
+      if (command.includes("swarm-deploy")) {
+        stacks.set(param("STACK_NAME"), files.get(param("STACK_FILE")) ?? "");
+      }
+      if (command.includes("swarm-addon-deploy")) {
+        stacks.set(param("STACK_NAME"), files.get(`${param("STACK_FILE")}.new`) ?? "");
+      }
       if (command.includes("swarm-state")) {
-        const stdout = runningState(param("STACK"), stack);
+        const stdout = runningState(param("STACK"), stacks.get(param("STACK")) ?? "services: {}");
         return { exitCode: 0, stdout, stderr: "", timedOut: false };
       }
       return { exitCode: 0, stdout: "", stderr: "", timedOut: false };
     },
   };
   return { remote, calls };
+}
+
+/** The labels that an add-on's stack file puts on each of its services, as the manager lists them. */
+function recordLabels(stack: string): string {
+  const { services } = parse(stack) as {
+    services: Record<string, { deploy: { labels: Record<string, string> } }>;
+  };
+  const [first] = Object.values(services);
+  return Object.entries(first?.deploy.labels ?? {})
+    .map((label) => label.join("="))
+    .join(" ");
+}
+
+/** A Swarm with the add-ons' stacks and the apps that use them, as each deploy leaves it. */
+function addonSwarm() {
+  /** The add-ons that the services of each app's stack are labelled with. */
+  const users = new Map<string, string[]>();
+  /** Each add-on's stack file, by the stack's name, and what its last deploy sent. */
+  const addons = new Map<string, { file: string; command: string; input: string }>();
+  const secrets = new Set<string>();
+  /** The stacks whose services never start. */
+  const down = new Set<string>();
+  const files = new Map<string, string>();
+  const isAddon = (stack: string) =>
+    /^opscrew-(monitoring|beszel|grafana-cloud|gitea|headscale|portainer)$/.test(stack);
+  const says = (stdout = ""): CommandResult => ({
+    exitCode: 0,
+    stdout,
+    stderr: "",
+    timedOut: false,
+  });
+  const fake = makeFakeRemote("");
+  const remote = (): RemoteExec => {
+    return {
+      host: "203.0.113.10",
+      async run(sent, options) {
+        // A script of a login that isn't root is one quoted argument.
+        const command = sent.replaceAll("'\\''", "'");
+        if (command.includes("swarm-inspect")) {
+          const stacks = [...users.keys(), ...addons.keys()];
+          return says(
+            swarmInspectStdout({ stacks: stacks.map((Name) => ({ Name, Services: 1 })) }),
+          );
+        }
+        const input = String(options?.input ?? "");
+        const param = (name: string) =>
+          new RegExp(`^${name}='([^']*)'$`, "m").exec(command)?.[1] ?? "";
+        if (command.includes("swarm-addon-users")) {
+          return says(
+            [
+              ...[...users].map(([stack, on]) =>
+                [stack, ...on.map((addon) => `dev.opscrew.addon.${addon}=true`)].join(" "),
+              ),
+              ...[...addons].map(([stack, { file }]) => `${stack} ${recordLabels(file)}`),
+              ...[...secrets].map((name) => `@secret ${name.split("-")[1]} ${name}`),
+            ].join("\n"),
+          );
+        }
+        if (command.includes("swarm-addon-file")) {
+          const addon = /_addons\/([a-z-]+)\//.exec(param("FILE"))?.[1];
+          return says(addons.get(`opscrew-${addon}`)?.file);
+        }
+        if (command.includes("swarm-addon-write") || command.includes("swarm-write-file")) {
+          files.set(param("FILE"), input);
+        }
+        const stack = param("STACK_NAME");
+        if (command.includes("docker stack deploy") && isAddon(stack)) {
+          const file = files.get(`${param("STACK_FILE")}.new`) ?? "";
+          addons.set(stack, { file, command, input });
+        } else if (command.includes("swarm-deploy")) {
+          const file = files.get(param("STACK_FILE")) ?? "";
+          users.set(stack, [
+            ...new Set(
+              [...file.matchAll(/dev\.opscrew\.addon\.([a-z-]+)/g)].map(([, a]) => a ?? ""),
+            ),
+          ]);
+        }
+        if (command.includes("docker stack rm")) (isAddon(stack) ? addons : users).delete(stack);
+        if (command.includes("swarm-state") && down.has(param("STACK"))) return says("end");
+        return fake.remote.run(sent, options);
+      },
+    };
+  };
+  return { users, addons, secrets, down, services: { own: { remote } } };
 }
 
 async function makeDeps(dir: string, approve = true): Promise<PhaseDeps> {
@@ -2301,10 +2392,12 @@ describe("own Swarm lifecycle: interview, design, provision, verify, drift, dest
     const withoutBeszel = DeployPlanSchema.parse({ ...base, observability: undefined });
 
     const deployedAddons: { command: string; input?: string }[] = [];
+    /** The Swarm secrets made for it, by name. */
+    const secrets = new Map<string, string>();
     const removedAddons: string[] = [];
     const deployedApps = new Set<string>();
     let beszelPresent = false;
-    let beszelSpecHash = "";
+    let beszelStack = "";
     let serviceLabelLines: string[] = [];
 
     const makeAddonRemote = (): RemoteExec => {
@@ -2322,9 +2415,10 @@ describe("own Swarm lifecycle: interview, design, provision, verify, drift, dest
           if (command.includes('index .Spec.Labels "com.docker.stack.namespace"')) {
             const lines = [
               ...serviceLabelLines,
+              ...[...secrets.keys()].map((name) => `@secret beszel ${name}`),
               ...(beszelPresent
                 ? [
-                    `opscrew-beszel dev.opscrew.addon-stack=beszel${beszelSpecHash ? ` dev.opscrew.addon-spec-sha256=${beszelSpecHash}` : ""}`,
+                    `opscrew-beszel ${recordLabels(beszelStack)} ${[...secrets.keys()].map((name) => `@uses=${name}`).join(" ")}`,
                   ]
                 : []),
             ];
@@ -2335,12 +2429,18 @@ describe("own Swarm lifecycle: interview, design, provision, verify, drift, dest
               timedOut: false,
             };
           }
-          if (command.includes("swarm-addon-write") && command.includes("opscrew-beszel")) {
-            const m = /dev\.opscrew\.addon-spec-sha256:\s*"?([0-9a-f]{64})"?/.exec(
-              options?.input ?? "",
-            );
-            if (m?.[1]) beszelSpecHash = m[1];
+          if (command.includes("docker secret create")) {
+            const name = /SECRET_NAME='([^']+)'/.exec(command)?.[1] ?? "";
+            const [value = ""] = (options?.input ?? "").split("\n");
+            secrets.set(name, Buffer.from(value, "base64").toString("utf8"));
             return { exitCode: 0, stdout: "", stderr: "", timedOut: false };
+          }
+          if (command.includes("swarm-addon-write") && command.includes("swarm-stack.yaml")) {
+            beszelStack = options?.input ?? "";
+            return { exitCode: 0, stdout: "", stderr: "", timedOut: false };
+          }
+          if (command.includes("swarm-addon-file")) {
+            return { exitCode: 0, stdout: beszelStack, stderr: "", timedOut: false };
           }
           if (command.includes("docker stack deploy") && command.includes("'opscrew-beszel'")) {
             deployedAddons.push({
@@ -2383,14 +2483,40 @@ describe("own Swarm lifecycle: interview, design, provision, verify, drift, dest
         }),
     );
     expect(stdinMap.BESZEL_KEY).toMatch(/^ssh-ed25519 /);
-    expect(stdinMap.BESZEL_TOKEN).toMatch(/^[0-9a-f]{48}$/);
-    expect(stdinMap.BESZEL_PASSWORD?.length).toBeGreaterThanOrEqual(24);
     expect(stdinMap.BESZEL_USER_EMAIL).toBe("admin@opscrew.invalid");
-    // Secrets were registered with the redactor and never leaked into command text.
-    expect(deployedAddons[0]?.command).not.toContain(stdinMap.BESZEL_TOKEN ?? "");
-    expect(deps.redactor.redact(`tok=${stdinMap.BESZEL_TOKEN}`)).not.toContain(
-      stdinMap.BESZEL_TOKEN ?? "",
-    );
+    // The passwords and tokens are Swarm secrets made before it: the stack gets only their names.
+    const secretFor = (key: string) => secrets.get(stdinMap[`${key}_SECRET`] ?? "") ?? "";
+    expect(secretFor("BESZEL_TOKEN")).toMatch(/^[0-9a-f]{48}$/);
+    expect(secretFor("BESZEL_PASSWORD").length).toBeGreaterThanOrEqual(24);
+    expect(secretFor("BESZEL_HUB_KEY")).toContain("OPENSSH PRIVATE KEY");
+    expect(secrets.size).toBe(3);
+    // Registered with the redactor, and in no command or input of the deploy.
+    for (const value of secrets.values()) {
+      expect(JSON.stringify(deployedAddons)).not.toContain(value.split("\n")[1] ?? value);
+      expect(deps.redactor.redact(`it is ${value}`)).not.toContain(value);
+    }
+
+    // Drift compares the stack that is there with the one the plan as it is now would deploy.
+    const addonDrift = async (plan: DeployPlan) =>
+      (
+        await ownSwarmDrift(deps, plan, { services: { own: { remote: makeAddonRemote } } })
+      ).host?.differences
+        .map(({ title }) => title)
+        .filter((title) => title.startsWith("Add-on stack") && !title.endsWith("run whole"));
+    expect(await addonDrift(withBeszel)).toEqual([]);
+    const beszelBlock = withBeszel.observability?.beszel;
+    expect(
+      await addonDrift(
+        DeployPlanSchema.parse({
+          ...withBeszel,
+          observability: { beszel: { ...beszelBlock, memoryMb: { hub: 256, agent: 64 } } },
+        }),
+      ),
+    ).toEqual(["Add-on stack opscrew-beszel differs from the plan"]);
+    serviceLabelLines = [`opscrew-${base.app.name} dev.opscrew.addon.beszel=true`];
+    expect(await addonDrift(withoutBeszel)).toEqual([
+      "Add-on stack opscrew-beszel is still on the Swarm after it was turned off",
+    ]);
 
     // 2. Second app on the same Swarm enables Beszel -> reuses existing `opscrew-beszel`.
     const dir2 = await mkdtemp(join(tmpdir(), "opscrew-own-swarm-addons2-"));
@@ -2400,7 +2526,6 @@ describe("own Swarm lifecycle: interview, design, provision, verify, drift, dest
       ...withBeszel,
       app: { ...withBeszel.app, name: "shop2" },
     });
-    serviceLabelLines = [`opscrew-${base.app.name} dev.opscrew.addon.beszel=true`];
     await provisionOwnSwarm(deps2, app2Plan, {
       services: { own: { remote: makeAddonRemote } },
     });
@@ -2430,10 +2555,235 @@ describe("own Swarm lifecycle: interview, design, provision, verify, drift, dest
       services: { own: { remote: makeAddonRemote } },
     });
     expect(removedAddons).toHaveLength(1);
+    for (const name of secrets.keys()) expect(removedAddons[0]).toContain(name);
     expect(beszelPresent).toBe(false);
     expect(
       destroyed2.destroyed.some((r) => r.address === "docker_swarm_stack.opscrew-beszel"),
     ).toBe(true);
+  });
+
+  it("deploys the monitoring stack on the run that makes its password", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "opscrew-own-swarm-monitoring-"));
+    dirs.push(dir);
+    const deps = await makeDeps(dir);
+    const plan = DeployPlanSchema.parse({
+      ...(await makeOwnSwarmPlan()),
+      observability: {
+        monitoring: {
+          enabled: true,
+          where: { kind: "app" },
+          versions: { prometheus: "3.13.3", loki: "3.7.2", grafana: "13.0.2", alloy: "1.21.3" },
+          retention: { metricsMaxGb: 10 },
+        },
+      },
+    });
+    const fake = makeFakeRemote(swarmInspectStdout({ stacks: [] }));
+    const deployed: string[] = [];
+    const remote: RemoteExec = {
+      host: "203.0.113.10",
+      async run(command, options) {
+        const stack = /STACK_NAME='(opscrew-[^']+)'/.exec(command)?.[1];
+        if (stack !== undefined && command.includes("docker stack deploy")) deployed.push(stack);
+        return fake.remote.run(command, options);
+      },
+    };
+    await provisionOwnSwarm(deps, plan, { services: { own: { remote: () => remote } } });
+    expect(deployed).toEqual(["opscrew-monitoring"]);
+    expect((await monitoringValues(deps))?.grafanaAdminPassword).toMatch(/^[A-Za-z0-9]{32}$/);
+  });
+
+  describe("an add-on that the apps of a Swarm share", () => {
+    const grafana = (user: string, version = "1.21.3") => ({
+      observability: {
+        grafanaCloud: {
+          enabled: true,
+          version,
+          metrics: { url: "https://prom.example.com/push", user },
+          logs: { url: "https://logs.example.com/push", user },
+        },
+      },
+    });
+
+    /** A project on `swarm`: its runs, what it was asked to approve and what it was told. */
+    async function project(swarm: ReturnType<typeof addonSwarm>, app: string) {
+      const dir = await mkdtemp(join(tmpdir(), `opscrew-own-swarm-share-${app}-`));
+      dirs.push(dir);
+      const deps = await makeDeps(dir);
+      const token = fakeSecret("generic-password", `grafana-${app}`);
+      deps.env = { OPSCREW_GRAFANA_CLOUD_TOKEN: token };
+      const said: string[] = [];
+      const say = (text: string) => void said.push(text);
+      deps.reporter = { ...deps.reporter, info: say, warn: say };
+      const asked: ApprovalRequest[] = [];
+      const refuse = new Set<string>();
+      const { request } = deps.approvals;
+      deps.approvals.request = async (one) => {
+        asked.push(one);
+        const answer = await request(one);
+        const refused = [...refuse].some((stack) => one.title.includes(`"${stack}"`));
+        return refused ? { ...answer, approved: false } : answer;
+      };
+      const base = await makeOwnSwarmPlan();
+      const planOf = (settings: Record<string, unknown>) =>
+        DeployPlanSchema.parse({ ...base, app: { ...base.app, name: app }, ...settings });
+      return {
+        token,
+        refuse,
+        /** Provisions, and returns what was asked and said of `stack`. */
+        async provision(settings: Record<string, unknown>, stack: string, planOnly = false) {
+          asked.length = 0;
+          said.length = 0;
+          await provisionOwnSwarm(deps, planOf(settings), { planOnly, services: swarm.services });
+          return {
+            asked: asked.filter(({ title }) => title.includes(`"${stack}"`)),
+            said: said.filter((text) => text.includes(stack)).join("\n"),
+          };
+        },
+        destroy: (settings: Record<string, unknown>) =>
+          destroyOwnSwarm(deps, planOf(settings), { services: swarm.services }),
+        drift: async (settings: Record<string, unknown>) =>
+          (
+            await ownSwarmDrift(deps, planOf(settings), { services: swarm.services })
+          ).host?.differences.filter(
+            ({ title }) => title.includes("Add-on stack") && !title.endsWith("run whole"),
+          ) ?? [],
+      };
+    }
+
+    it("leaves another project's Grafana Cloud account and Headscale policy as they are", async () => {
+      const headscale = {
+        headscale: { enabled: true, version: "0.29.8", hostname: "mesh.example.com" },
+      };
+      for (const [stack, first, second] of [
+        ["opscrew-grafana-cloud", grafana("1234567"), grafana("7654321")],
+        ["opscrew-headscale", headscale, headscale],
+      ] as const) {
+        const swarm = addonSwarm();
+        const shop = await project(swarm, "shop");
+        const blog = await project(swarm, "blog");
+        expect((await shop.provision(first, stack)).asked).toHaveLength(1);
+        const before = swarm.addons.get(stack);
+        const run = await blog.provision(second, stack);
+        expect(run.asked, stack).toEqual([]);
+        expect(run.said).toContain("has the settings of opscrew-shop, whose project turned it on");
+        expect(swarm.addons.get(stack)).toBe(before);
+        expect(await blog.drift(second)).toEqual([
+          expect.objectContaining({
+            title: `Add-on stack ${stack} is not as this project's plan has it`,
+            detail: expect.stringContaining("opscrew-shop"),
+            restoredByProvision: false,
+          }),
+        ]);
+        expect(await shop.drift(first)).toEqual([]);
+      }
+    });
+
+    it("moves only the versions on for another project, and names who else uses the add-on", async () => {
+      const stack = "opscrew-grafana-cloud";
+      const swarm = addonSwarm();
+      const shop = await project(swarm, "shop");
+      const blog = await project(swarm, "blog");
+      await shop.provision(grafana("1234567", "1.21.2"), stack);
+      const { asked } = await blog.provision(grafana("7654321"), stack);
+      expect(asked).toHaveLength(1);
+      expect(asked[0]?.details).toMatch(
+        /Set up by opscrew-shop, whose settings and passwords stay\. Only its versions change: .*1\.21\.2 → 1\.21\.3/,
+      );
+      expect(asked[0]?.details).toContain("Also used by: opscrew-shop");
+      const now = swarm.addons.get(stack);
+      expect(now?.file).toContain("1234567");
+      expect(now?.file).not.toContain("7654321");
+      expect(recordLabels(now?.file ?? "")).toContain("dev.opscrew.addon-owner=opscrew-shop");
+      // Its token stays on the server, and this project's isn't sent.
+      expect(now?.command).toContain("KEPT='GRAFANA_API_KEY/alloy/GRAFANA_API_KEY'");
+      expect(now?.input).not.toContain(Buffer.from(blog.token).toString("base64"));
+      expect(now?.input).not.toContain(Buffer.from(shop.token).toString("base64"));
+    });
+
+    it("lets the next user take it over once the owner's app no longer uses it", async () => {
+      const stack = "opscrew-grafana-cloud";
+      const swarm = addonSwarm();
+      const shop = await project(swarm, "shop");
+      const blog = await project(swarm, "blog");
+      await shop.provision(grafana("1234567"), stack);
+      await blog.provision(grafana("7654321"), stack);
+      swarm.users.delete("opscrew-shop");
+      const { asked } = await blog.provision(grafana("7654321"), stack);
+      expect(asked[0]?.details).toContain(
+        "Set up by opscrew-shop, which has no service here that uses it",
+      );
+      const now = swarm.addons.get(stack);
+      expect(now?.file).toContain("7654321");
+      expect(recordLabels(now?.file ?? "")).toContain("dev.opscrew.addon-owner=opscrew-blog");
+      expect(now?.input).toContain(Buffer.from(blog.token).toString("base64"));
+    });
+
+    it("warns when an add-on it deployed doesn't run, and goes on", async () => {
+      const stack = "opscrew-grafana-cloud";
+      const swarm = addonSwarm();
+      const shop = await project(swarm, "shop");
+      swarm.down.add(stack);
+      const { said } = await shop.provision(grafana("1234567"), stack);
+      expect(said).toMatch(/opscrew-grafana-cloud doesn't run whole\. .*alloy isn't on the Swarm/);
+      expect(said).toContain(`\`docker stack ps --no-trunc ${stack}\` on the Swarm's manager`);
+      expect(swarm.addons.has(stack)).toBe(true);
+      // Reused as it is: nothing was deployed, so nothing is waited for.
+      expect((await shop.provision(grafana("1234567"), stack)).said).not.toContain("run whole");
+      swarm.down.clear();
+      expect((await shop.provision(grafana("7654321"), stack)).said).not.toContain("run whole");
+    });
+
+    it("never takes data over with its own passwords when the ones it has aren't found", async () => {
+      const stack = "opscrew-beszel";
+      const swarm = addonSwarm();
+      const shop = await project(swarm, "shop");
+      const blog = await project(swarm, "blog");
+      const beszel = (hub: number) => ({
+        observability: {
+          beszel: { enabled: true, version: "0.21.1", memoryMb: { hub, agent: 64, proxy: 32 } },
+        },
+      });
+      await shop.provision(beszel(192), stack);
+      const before = swarm.addons.get(stack);
+      swarm.users.delete("opscrew-shop");
+      // The fake's manager lists no Swarm secret of its services.
+      for (const one of [blog, shop]) {
+        const { asked, said } = await one.provision(beszel(256), stack);
+        expect(asked).toEqual([]);
+        expect(said).toContain("doesn't find the passwords and keys it was set up with");
+        expect(swarm.addons.get(stack)).toBe(before);
+      }
+    });
+
+    it("offers the owner a removal again that wasn't approved, and nobody else's app one", async () => {
+      const stack = "opscrew-grafana-cloud";
+      const swarm = addonSwarm();
+      const shop = await project(swarm, "shop");
+      const docs = await project(swarm, "docs");
+      await shop.provision(grafana("1234567"), stack);
+      shop.refuse.add(stack);
+      const first = await shop.provision({}, stack);
+      expect(first.asked).toHaveLength(1);
+      expect(first.said).toContain("--plan-only");
+      // Its app doesn't use it any more: the record says whose it is.
+      expect(swarm.users.get("opscrew-shop")).toEqual([]);
+      expect(await shop.drift({})).toEqual([
+        expect.objectContaining({ title: expect.stringContaining("after it was turned off") }),
+      ]);
+      // An app that never used it, while the one it is for has no running service.
+      expect((await docs.provision({}, stack)).asked).toEqual([]);
+      expect(await docs.drift({})).toEqual([]);
+      await docs.destroy({});
+      expect(swarm.addons.has(stack)).toBe(true);
+      // Both hashes, since the app's stack is asked for first.
+      const shown = await shop.provision({}, stack, true);
+      expect(shown.said).toMatch(
+        /Approve it with the stack: `[^`]*--approve [0-9a-f]{64} --approve [0-9a-f]{64} --confirm opscrew-grafana-cloud`/,
+      );
+      shop.refuse.clear();
+      expect((await shop.provision({}, stack)).asked).toHaveLength(1);
+      expect(swarm.addons.has(stack)).toBe(false);
+    });
   });
 
   it("validates required add-on secrets BEFORE deploying the app stack or mutating the Swarm (L4)", async () => {
@@ -2467,7 +2817,7 @@ describe("own Swarm lifecycle: interview, design, provision, verify, drift, dest
       provisionOwnSwarm(deps, withGrafanaCloud, {
         services: { own: { remote: () => remote } },
       }),
-    ).rejects.toThrow(/missing required value \(GRAFANA_API_KEY\)/);
+    ).rejects.toThrow(/missing required value \(OPSCREW_GRAFANA_CLOUD_TOKEN\)/);
     expect(mutatingCalls).toHaveLength(0);
   });
 

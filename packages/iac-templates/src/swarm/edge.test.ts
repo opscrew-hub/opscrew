@@ -11,6 +11,8 @@ import {
   SWARM_EDGE_AUTH_DIR,
   SWARM_EDGE_TLS_DIR,
   SWARM_EDGE_VERSION_DIR,
+  SWARM_NGINX_AUTH_DIR,
+  SWARM_NGINX_TLS_DIR,
   swarmEdgeProxy,
 } from "./edge";
 import { renderSwarmStack, requireSwarmStackSupport } from "./stack";
@@ -97,9 +99,13 @@ describe("Non-Caddy web servers on Swarm (Feature 113, T11314, FR-11319)", () =>
       expect(nginx?.volumes).toEqual(
         expect.arrayContaining([
           `version:${SWARM_EDGE_VERSION_DIR}:ro`,
-          { type: "tmpfs", target: SWARM_EDGE_AUTH_DIR },
           { type: "tmpfs", target: "/tmp" },
         ]),
+      );
+      // A folder in memory of its own would be root's: Nginx, an ordinary user, makes its own in /tmp.
+      expect(JSON.stringify(nginx)).not.toContain("/run/opscrew-");
+      expect((nginx?.entrypoint as string[] | undefined)?.[2]).toContain(
+        `umask 077\nmkdir -p -m 0700 ${SWARM_NGINX_AUTH_DIR}\n`,
       );
       expect(
         (nginx?.environment as Record<string, string> | undefined)?.[
@@ -115,7 +121,7 @@ describe("Non-Caddy web servers on Swarm (Feature 113, T11314, FR-11319)", () =>
       expect(conf).toContain(`location = /.well-known/opscrew-version {\n\t\t\tauth_basic off;`);
       expect(conf).toContain(`alias ${SWARM_EDGE_VERSION_DIR}/version;`);
       expect(conf).toContain('auth_basic "Restricted";');
-      expect(conf).toContain(`auth_basic_user_file ${SWARM_EDGE_AUTH_DIR}/basic-auth.htpasswd;`);
+      expect(conf).toContain(`auth_basic_user_file ${SWARM_NGINX_AUTH_DIR}/basic-auth.htpasswd;`);
       expect(conf).toContain(`location = ${plan.app.healthPath} {\n\t\t\tauth_basic off;`);
       // Zero password hashes in rendered Swarm config.
       expect(conf).not.toMatch(/\$2[aby]\$/);
@@ -175,7 +181,14 @@ describe("Non-Caddy web servers on Swarm (Feature 113, T11314, FR-11319)", () =>
       expect(vhconf).toContain("enablePrivateCache      0");
       expect(vhconf).toContain("address                 app:3000");
       expect(vhconf).toContain("context /.well-known/opscrew-version {");
-      expect(vhconf).toContain(`location                ${SWARM_EDGE_VERSION_DIR}/version`);
+      // Its own copy, which is there before the first version is: it refuses a missing file.
+      expect(vhconf).toContain("location                /usr/local/lsws/opscrew-version\n");
+      expect(entrypoint).toContain(`cat ${SWARM_EDGE_VERSION_DIR}/version`);
+      expect(entrypoint.indexOf("\nversion\n")).toBeGreaterThan(0);
+      expect(entrypoint.indexOf("\nversion\n")).toBeLessThan(
+        entrypoint.indexOf("\nuntil check; do"),
+      );
+      expect(entrypoint).toContain("  wait $$!\n  version\n");
       expect(vhconf).toContain("realm opscrew_basic_auth {");
       expect(vhconf).toContain(`location              ${SWARM_EDGE_AUTH_DIR}/basic-auth.htpasswd`);
       expect(vhconf).toContain(`context exp:^${plan.app.healthPath}$ {`);
@@ -207,7 +220,9 @@ describe("Non-Caddy web servers on Swarm (Feature 113, T11314, FR-11319)", () =>
       const originDoc = parse(originRendered.stack.content) as SwarmDoc;
       expect(originDoc.services.certbot).toBeUndefined();
       expect(originDoc.services[edge]?.volumes).toEqual(
-        expect.arrayContaining([{ type: "tmpfs", target: SWARM_EDGE_TLS_DIR }]),
+        expect.arrayContaining([
+          { type: "tmpfs", target: edge === "nginx" ? "/tmp" : SWARM_EDGE_TLS_DIR },
+        ]),
       );
       expect(
         (originDoc.services[edge]?.environment as Record<string, string> | undefined)?.[
@@ -215,9 +230,10 @@ describe("Non-Caddy web servers on Swarm (Feature 113, T11314, FR-11319)", () =>
         ],
       ).toBe(`\${${PORTAINER_STACK_VARIABLES.originTls}}`);
       const cfgAll = originRendered.configs.map((c) => c.content).join("\n");
-      expect(cfgAll).toContain(`${SWARM_EDGE_TLS_DIR}/origin.pem`);
-      expect(cfgAll).toContain(`${SWARM_EDGE_TLS_DIR}/origin.key`);
-      expect(cfgAll).toContain(`${SWARM_EDGE_TLS_DIR}/pull.pem`);
+      const tlsDir = edge === "nginx" ? SWARM_NGINX_TLS_DIR : SWARM_EDGE_TLS_DIR;
+      expect(cfgAll).toContain(`${tlsDir}/origin.pem`);
+      expect(cfgAll).toContain(`${tlsDir}/origin.key`);
+      expect(cfgAll).toContain(`${tlsDir}/pull.pem`);
 
       // 3. Direct HTTPS without Origin Cert: dataNodeId-pinned certbot sidecar + shared volumes.
       const certbotPlan = ownSwarmEdgePlan(edge);
@@ -241,6 +257,27 @@ describe("Non-Caddy web servers on Swarm (Feature 113, T11314, FR-11319)", () =>
         expect(certbotDoc.volumes?.[vol]).toBeDefined();
       }
       expect(certbotDoc.services[edge]?.ports).toBeDefined();
+
+      // The web server starts before there is a certificate, which certbot gets through it.
+      const script = (certbot?.entrypoint as string[] | undefined)?.[2] ?? "";
+      const web = edge === "nginx" ? "nginx:8080" : "openlitespeed:80";
+      expect(script.indexOf(`http://${web}/.well-known/acme-challenge/opscrew-ready`)).toBeLessThan(
+        script.indexOf("until certbot certonly"),
+      );
+      const certbotConfigs = certbotRendered.configs.map((c) => c.content).join("\n");
+      expect(certbotConfigs).not.toContain("/etc/letsencrypt/live/");
+      expect(certbot?.cap_add).toEqual(edge === "nginx" ? ["CHOWN"] : undefined);
+      if (edge === "nginx") {
+        expect(certbotConfigs).toContain("ssl_certificate $opscrew_certificate;");
+        expect(certbotConfigs).toContain("ssl_certificate_key $opscrew_certificate;");
+        expect(certbotConfigs).toContain("default /etc/letsencrypt/opscrew-edge.pem;");
+      } else {
+        const wrapper = (certbotDoc.services[edge]?.entrypoint as string[] | undefined)?.[2] ?? "";
+        expect(wrapper.indexOf("\ncertificate\n")).toBeGreaterThan(0);
+        expect(wrapper.indexOf("\ncertificate\n")).toBeLessThan(
+          wrapper.indexOf("\nuntil check; do"),
+        );
+      }
     }
   });
 });

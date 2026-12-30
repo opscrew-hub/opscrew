@@ -19,7 +19,6 @@ import {
   type ExtraServer,
   isCloudProvider,
   MONITORING_SERVER,
-  MonitoringSchema,
   type MonitoringSettings,
   monitoringOf,
 } from "@opscrew/plan-schema";
@@ -70,8 +69,9 @@ import {
 } from "./estimate";
 import { readOwnerPlan, repositoryMonitoring, senderPlans } from "./repository";
 import {
-  DEFAULT_RETENTION,
   MONITORING_VERSIONS,
+  monitoringDays,
+  RETENTION_FLAGS,
   requireMonitoringTarget,
   withMonitoring,
 } from "./settings";
@@ -107,9 +107,6 @@ export interface MonitoringEnableOptions {
   services?: MonitoringServices;
 }
 
-/** The retention's options with their flags (`--metrics-days`, `--logs-days`). */
-const RETENTION_FLAGS = { metricsDays: "--metrics-days", logsDays: "--logs-days" } as const;
-
 /** The options given, as the flags that give them again: ` --on app --metrics-days 30`. */
 export function enableFlags(options: Omit<MonitoringEnableOptions, "services">): string {
   return [
@@ -127,15 +124,7 @@ export function enableFlags(options: Omit<MonitoringEnableOptions, "services">):
  */
 function requireRetention(options: MonitoringEnableOptions, where: Where): void {
   const fields = (["metricsDays", "logsDays"] as const).filter((f) => options[f] !== undefined);
-  for (const field of fields) {
-    const bounds = MonitoringSchema.shape.retention.shape[field];
-    if (bounds.safeParse(options[field]).success) continue;
-    throw new OpsCrewError(
-      "INVALID_INPUT",
-      `${RETENTION_FLAGS[field]} must be a whole number of days from 1 to ${field === "metricsDays" ? 90 : 30}. Nothing was changed.`,
-      { hint: `Run the command again with ${RETENTION_FLAGS[field]} in those bounds.` },
-    );
-  }
+  monitoringDays(options);
   if (fields.length > 0 && where.kind === "shared") {
     throw new OpsCrewError(
       "INVALID_INPUT",
@@ -312,9 +301,7 @@ function settingsFor(
       ...(grafana?.enabled === true ? { alloy: grafana.version } : {}),
     },
     retention: copied?.retention ?? {
-      metricsDays:
-        asked.metricsDays ?? current?.retention.metricsDays ?? DEFAULT_RETENTION.metricsDays,
-      logsDays: asked.logsDays ?? current?.retention.logsDays ?? DEFAULT_RETENTION.logsDays,
+      ...monitoringDays(asked, current?.retention),
       metricsMaxGb: 1,
     },
     memoryMb: current?.memoryMb ?? { ...ADDON_MEMORY_DEFAULTS.monitoring },

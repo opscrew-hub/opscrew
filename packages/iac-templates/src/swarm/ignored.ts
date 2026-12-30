@@ -29,6 +29,44 @@ function scalingOn(plan: DeployPlan): string[] {
   ];
 }
 
+/** The settings of `plan`'s add-ons that their stacks on a Swarm (`addons.ts`) have nothing for. */
+function ignoredByAddonStacks(plan: DeployPlan): SwarmRefusal[] {
+  const file = planFilePath(plan);
+  const found: SwarmRefusal[] = [];
+  const { beszel, monitoring } = plan.observability ?? {};
+  for (const [field, name, settings] of [
+    ["observability.beszel", "Beszel's", beszel],
+    ["portainer", "the Portainer add-on's", plan.portainer],
+  ] as const) {
+    if (settings?.enabled !== true || settings.access !== "subdomain") continue;
+    found.push({
+      problem: `${name} dashboard on a subdomain (${field}.access: "subdomain"), as an add-on's dashboard on a Swarm listens only on the data node's own 127.0.0.1`,
+      fix: `set ${field}.access to "local" in ${file}, remove its hostname and allowedEmails, and open it through an SSH tunnel to the data node`,
+    });
+  }
+  if (monitoring?.enabled === true && monitoring.where.kind !== "app") {
+    found.push({
+      problem: `monitoring on a server of its own (observability.monitoring.where.kind: "${monitoring.where.kind}"), as a Swarm runs it as a stack beside the app`,
+      fix: `set observability.monitoring.where to { kind: app } in ${file}`,
+    });
+  }
+  const { gitea } = plan;
+  if (gitea?.enabled === true && gitea.database !== "sqlite") {
+    found.push({
+      problem: `Gitea with a database server of its own (gitea.database: "${gitea.database}"), as its stack on a Swarm keeps everything in Gitea's own SQLite file`,
+      fix: `set gitea.database to "sqlite" in ${file}`,
+    });
+  }
+  if (gitea?.enabled === true && gitea.appIntegration.enabled) {
+    found.push({
+      problem:
+        "Gitea connected to the app (gitea.appIntegration.enabled: true): OpsCrew makes no token or webhook in a Swarm's Gitea",
+      fix: `set gitea.appIntegration.enabled to false in ${file}, and make the app's token in Gitea yourself`,
+    });
+  }
+  return found;
+}
+
 /** What `plan` asks for that a Swarm stack has nothing for. */
 export function ignoredByStack(plan: DeployPlan): SwarmRefusal[] {
   const file = planFilePath(plan);
@@ -45,6 +83,7 @@ export function ignoredByStack(plan: DeployPlan): SwarmRefusal[] {
   if (portainerAddonRefusal !== undefined) {
     found.push(portainerAddonRefusal);
   }
+  found.push(...ignoredByAddonStacks(plan));
   if (plan.network !== undefined) {
     found.push({
       problem:

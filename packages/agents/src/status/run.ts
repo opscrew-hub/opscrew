@@ -5,6 +5,7 @@ import { errorText, isUserFacingError, OpsCrewError } from "@opscrew/core";
 import {
   homeMode,
   isOwnSwarmPlan,
+  onSwarm,
   portainerStackName,
   portainerTarget,
   publishedOnNetwork,
@@ -22,6 +23,7 @@ import {
   linuxGsmOf,
   type Network,
 } from "@opscrew/plan-schema";
+import { readSwarmAddons, swarmAddonStatusLines } from "../addons/swarm";
 import type { PhaseDeps } from "../context";
 import { commandFlags } from "../environments/choice";
 import { hostingStatusReport } from "../hosting/status";
@@ -610,6 +612,13 @@ async function serverStatusReport(
     options.services,
     report.status?.components,
   );
+  // The add-ons run from provision on, before the app's first deploy.
+  const addonLines =
+    onSwarm(plan) && (report.status !== undefined || (hasDeployment(plan) && !appDeployed(plan)))
+      ? await swarmAddonStatusLines(deps, plan, () =>
+          readSwarmAddons(deps, plan, { services: options.services }),
+        )
+      : [];
   const state = await checkStateReport(deps, plan, options.services?.github);
   const termination = await emailTerminationStatusReport(
     deps,
@@ -639,6 +648,7 @@ async function serverStatusReport(
       deploys.lines,
       [...snapshots.lines, ...drills.lines],
       [...controllers.lines, ...portainerScalerLines],
+      addonLines,
       state.lines,
     ),
     ...(deploys.deploys !== undefined ? { deploys: { ...versions, ...deploys.deploys } } : {}),

@@ -7,6 +7,7 @@
  */
 import { spawn, spawnSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
+import { lookup } from "node:dns/promises";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -31,14 +32,17 @@ export const COMPANIONS = [
   },
 ];
 const REGISTRY = "registry:3.0.0";
+/** The registry's certificate is good for the names below it too, for other servers of a test. */
+export const TEST_DOMAIN = "example.test";
 const LOGIN = "opscrew-test";
 
 /**
  * The app's start: waits for the database, writes the start there, then answers requests. The version
- * `broken` never starts.
+ * `broken` never starts. Without a database it only answers.
  */
 const WEB = `set -eu
 [ "$VERSION" != broken ] || exit 1
+[ -n "\${DATABASE_URL:-}" ] || exec nc -lk -p "$PORT" -e /app/answer.sh
 until psql "$DATABASE_URL" -qc "select 1 from starts limit 1" >/dev/null 2>&1 || psql "$DATABASE_URL" -qc "$STARTS" 2>/dev/null; do sleep 1; done
 psql "$DATABASE_URL" -qc "insert into starts(kind, version, login) values ('web', '$VERSION', current_user)"
 exec nc -lk -p "$PORT" -e /app/answer.sh
@@ -89,6 +93,29 @@ function docker(args: readonly string[], input?: string): string {
 }
 
 export interface SwarmNodes {
+  /** The network of this computer's Docker that the nodes and the registry are on. */
+  network: string;
+  /** The nodes' containers on this computer, the manager first. */
+  names: readonly [string, string];
+  /** The registry's certificate and key, as files on this computer. */
+  certificate: { cert: string; key: string };
+  /**
+   * Starts a container beside the nodes, not on the Swarm, with `files` (path on this computer by path
+   * in it) put into it first. Answers its name; `remove` removes it.
+   */
+  beside(
+    name: string,
+    options: readonly string[],
+    image: string,
+    command: readonly string[],
+    files?: Readonly<Record<string, string>>,
+  ): string;
+  /** Runs `command` in a shell of the node or container `name`; throws when it fails. */
+  shell(name: string, command: string, input?: string): string;
+  /** Pulls the registry's `image` on both nodes, for a deploy without the registry's login. */
+  pull(image: string): void;
+  /** Pulls the public `image` of the real `ghcr.io`, whose name is the registry's here, on both nodes. */
+  pullPublic(image: string): Promise<void>;
   /** The manager's container on this computer. */
   managerName: string;
   /** The manager's shell, as OpsCrew's SSH login gets it. */
@@ -143,7 +170,7 @@ export async function swarmNodes(): Promise<SwarmNodes> {
   try {
     docker(["network", "create", run]);
     const files = {
-      "make.sh": `openssl req -x509 -newkey rsa:2048 -nodes -days 2 -subj /CN=ghcr.io -addext subjectAltName=DNS:ghcr.io -keyout /srv/key.pem -out /srv/cert.pem 2>/dev/null`,
+      "make.sh": `openssl req -x509 -newkey rsa:2048 -nodes -days 2 -subj /CN=ghcr.io -addext subjectAltName=DNS:ghcr.io,DNS:*.${TEST_DOMAIN} -keyout /srv/key.pem -out /srv/cert.pem 2>/dev/null`,
       "web.sh": WEB,
       "migrate.sh": MIGRATE,
       "answer.sh": ANSWER,
@@ -214,6 +241,38 @@ export async function swarmNodes(): Promise<SwarmNodes> {
 
     const onManager = (...args: string[]) => on(names.manager, ["docker", ...args]);
     return {
+      network: run,
+      names: [names.manager, names.worker],
+      certificate: { cert: join(dir, "cert.pem"), key: join(dir, "key.pem") },
+      beside(name, options, image, command, files = {}) {
+        const container = `${run}-${name}`;
+        made.push(container);
+        docker(["create", "--name", container, "--network", run, ...options, image, ...command]);
+        for (const [to, from] of Object.entries(files)) docker(["cp", from, `${container}:${to}`]);
+        docker(["start", container]);
+        return container;
+      },
+      shell: (name, command, input) => on(name, ["sh", "-c", command], input),
+      pull(image) {
+        for (const node of [names.manager, names.worker]) {
+          signIn(node, builder);
+          on(node, [...builder, "pull", "--quiet", image]);
+        }
+      },
+      async pullPublic(image) {
+        const { address } = await lookup("ghcr.io", { family: 4 });
+        for (const node of [names.manager, names.worker]) {
+          on(node, ["sh", "-c", `cp /etc/hosts /hosts && echo '${address} ghcr.io' >> /etc/hosts`]);
+          // Docker reads the file again after 5 seconds.
+          await sleep(6_000);
+          try {
+            on(node, ["docker", "--config", "/srv/none", "pull", "--quiet", image]);
+          } finally {
+            on(node, ["sh", "-c", "cat /hosts > /etc/hosts"]);
+          }
+        }
+        await sleep(6_000);
+      },
       managerName: names.manager,
       manager: {
         host: "203.0.113.10",

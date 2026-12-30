@@ -8,6 +8,7 @@ import { exists, listText } from "@opscrew/core";
 import {
   addressUpdaterName,
   hasLogin,
+  onSwarm,
   type RotationMode,
   serviceRotation,
   serviceSecrets,
@@ -496,7 +497,9 @@ export async function credentialInventory(
         "One approved apply rewrites the infrastructure state under the new passphrase; nothing in the cloud changes.",
     });
   }
-  const monitoring = monitoringOf(plan);
+  // On a Docker Swarm an add-on's stack keeps the values it was first deployed with: none to list.
+  const addons = !onSwarm(plan);
+  const monitoring = addons ? monitoringOf(plan) : undefined;
   const postgres = plan.services.some((s) => s.kind === "postgres" && s.enabled);
   // An environment that sends to another's stack has only the monitoring's login to its Postgres.
   if (monitoring !== undefined && (monitoring.where.kind !== "shared" || postgres)) {
@@ -512,7 +515,7 @@ export async function credentialInventory(
             : "Grafana's admin password changes; you sign in to Grafana with the new one.",
     });
   }
-  if (plan.portainer?.enabled === true) {
+  if (addons && plan.portainer?.enabled === true) {
     made.push({
       name: "portainer",
       kind: "add-on",
@@ -521,7 +524,7 @@ export async function credentialInventory(
     });
   }
   const beszel = plan.observability?.beszel;
-  if (beszel?.enabled === true && beszel.mode === "hub") {
+  if (addons && beszel?.enabled === true && beszel.mode === "hub") {
     made.push({
       name: "beszel",
       kind: "add-on",
