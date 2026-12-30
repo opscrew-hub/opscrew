@@ -250,8 +250,10 @@ const MIN_MASKED_LENGTH = 4;
  *
  * GitHub drops every job output that contains a masked text, so a mask on `1`, `true` or the app's
  * own name would drop the deploy job's image references. Lines under {@link MIN_MASKED_LENGTH}
- * characters, `true`, `false` and texts within `public` (`$TAG`, the image's own public name) get no
- * mask. A value that short under a secret's name gets a warning with the name alone.
+ * characters, `true`, `false` and texts within `public` (the image's own public name, `$TAG` and the
+ * `@sha256:` of its digest) get no mask. The digest itself isn't known here: a value of a few hex
+ * digits that happens to be in it still drops the output, a very small chance. A value that short
+ * under a secret's name gets a warning with the name alone.
  */
 const EMIT_ADD_MASK_AWK = [
   PARSE_DECRYPTED_AWK_FUNCTIONS,
@@ -428,7 +430,7 @@ export function decryptEncryptedEnvLines(
 
   const addMaskLines = supportsAddMask
     ? [
-        'printf \'%s\\n\' "$_opscrew_dec_raw" | awk -v public="${TAG:-}" \'',
+        'printf \'%s\\n\' "$_opscrew_dec_raw" | awk -v public="${TAG:-}@sha256:" \'',
         ...EMIT_ADD_MASK_AWK.split("\n"),
         "'",
       ]
