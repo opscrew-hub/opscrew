@@ -150,6 +150,7 @@ workflow would be no bound at all.
      can't check or narrow that.
 
   The stack also holds the token of its own Cloudflare Tunnel, in the tunnel's connector, as every
-  app served through a tunnel does.
+  app served through a tunnel does. Its reverse proxy, Caddy, keeps the one capability its program
+  doesn't start without (`NET_BIND_SERVICE`), as in every stack of OpsCrew's; it has no Docker access.
 
   How it is built, how GitHub reaches it and the threats are in feature 113's `plan.md`, D7.
