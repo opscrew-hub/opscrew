@@ -139,6 +139,7 @@ export function parseJson(text: string): (ParsedFile & { twice: boolean }) | und
     } else if (token === ",") {
       if (top !== undefined) top.at = top.names ? undefined : String(Number(top.at) + 1);
     } else if (token === ":") {
+      continue;
     } else if (top?.names !== undefined && top.at === undefined) {
       top.at = JSON.parse(token) as string;
       twice ||= top.names.has(top.at);
