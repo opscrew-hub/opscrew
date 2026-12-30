@@ -11,10 +11,11 @@ export interface SwarmStepPlan {
   typed?: TypedApproval;
 }
 
+/** What approves a plan. */
+export type StepApproval = Pick<SwarmStepPlan, "hash" | "typed">;
+
 /** What follows `opscrew provision` to approve `steps` in a script, each typed name once. */
-export function approveStepFlags(
-  ...steps: readonly Pick<SwarmStepPlan, "hash" | "typed">[]
-): string {
+export function approveStepFlags(...steps: readonly StepApproval[]): string {
   const names = new Set(steps.flatMap(({ typed }) => (typed === undefined ? [] : [typed.phrase])));
   return [
     ...steps.map(({ hash }) => `--approve ${hash}`),

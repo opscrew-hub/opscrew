@@ -2752,6 +2752,16 @@ describe.skipIf(!findExecutable("git"))(
         const pending = await pendingPlans(s.deps.paths, plan, planned, hints);
         const text = s.deps.reporter.text();
         for (const { hash } of pending) expect(text).toContain(hash);
+        // A command shown with a plan beside the stack approves what is asked for before it too.
+        const isBeside = ({ field }: { field: string }) => field === "swarmStepPlanHashes";
+        for (const step of pending.filter(isBeside)) {
+          const all = [...pending.filter((one) => !isBeside(one)), step];
+          const flags = [
+            ...all.map(({ hash }) => `--approve ${hash}`),
+            ...[...new Set(all.flatMap(({ confirm }) => confirm))].map((n) => `--confirm ${n}`),
+          ];
+          expect(text).toContain(`Approve it with \`opscrew provision ${flags.join(" ")}\``);
+        }
         await s.run();
         const asked = s.handler.requests.flatMap(({ planHash, confirmPhrase }) =>
           planHash === undefined ? [] : [[planHash, confirmPhrase ?? ""]],
@@ -2759,6 +2769,13 @@ describe.skipIf(!findExecutable("git"))(
         expect(pending.map(({ hash, confirm }) => [hash, confirm.join(" ")])).toEqual(asked);
         return pending.map(({ label, deletes }) => [label, deletes === true]);
       };
+
+      // Without its tunnel the app's stack has no hash yet, so nothing can be approved with it.
+      const first = await setup({ plan: on, fake: swarmPortainer({ token: PORTAINER_TOKEN }) });
+      const [schedule] = (await first.run({ planOnly: true })).swarmStepPlanHashes ?? [];
+      expect(first.deps.reporter.text()).toContain(
+        `Once the app's stack is up, approve it with \`opscrew provision --approve ${schedule}\``,
+      );
 
       const s = await setup({ plan: on, fake: swarmPortainer({ token: PORTAINER_TOKEN }) });
       // The app's tunnel is there already, so the stacks don't wait for its token.

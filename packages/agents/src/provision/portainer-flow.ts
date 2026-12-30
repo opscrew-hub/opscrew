@@ -220,7 +220,12 @@ import {
   requireStorageKey,
   storageLogin,
 } from "./storage";
-import { approveStepFlags, type SwarmStepPlan, swarmStepFields } from "./swarm-steps";
+import {
+  approveStepFlags,
+  type StepApproval,
+  type SwarmStepPlan,
+  swarmStepFields,
+} from "./swarm-steps";
 import type {
   LaterPlan,
   PortainerServices,
@@ -1723,7 +1728,9 @@ export async function provisionPortainer(
         });
   const cloudflareHash = sharedResult?.fields ?? {};
   /** With `--plan-only` on a Swarm: the plans besides the app's stack, shown with their hashes. */
-  const besideStack = async (): Promise<ReturnType<typeof swarmStepFields>> =>
+  const besideStack = async (
+    before?: readonly StepApproval[],
+  ): Promise<ReturnType<typeof swarmStepFields>> =>
     swarm === undefined || swarmId === undefined
       ? {}
       : planPortainerSwarmSteps(deps, {
@@ -1734,6 +1741,7 @@ export async function provisionPortainer(
           dataNodeId: swarm.dataNodeId,
           nodeCount: facts.environment?.swarm?.nodes ?? 1,
           command,
+          ...(before === undefined ? {} : { before }),
         });
   if (sharedResult?.infrastructureWaits) {
     return {
@@ -1938,6 +1946,7 @@ export async function provisionPortainer(
     }
     let stackHash: string | undefined;
     let stackTyped: TypedApproval | undefined;
+    let stackChanges = false;
     const tokensKnown =
       (target.web.mode !== "tunnel" || stringOutput(outputs, "tunnel_token") !== undefined) &&
       (updater || stringOutput(outputs, "portainer_tunnel_token") !== undefined);
@@ -1984,7 +1993,9 @@ export async function provisionPortainer(
         why: `${STACK_FOLLOWS} once this Cloudflare plan is applied, because the stack's Caddy needs the origin certificate it creates. Applying it shows the stack plan and asks for its approval separately (in scripts: run with \`--approve\` and this hash, then again with \`--approve\` and the stack plan's hash).`,
       });
     } else {
-      ({ hash: stackHash, typed: stackTyped } = await stackStep(outputs, true));
+      const planned = await stackStep(outputs, true);
+      ({ hash: stackHash, typed: stackTyped } = planned);
+      stackChanges = planned.plan.changes.some(({ state }) => state === "change");
     }
     if (changes.length > 0 && tunnelChange(changes, "delete") && stackHash !== undefined) {
       deps.reporter.info(
@@ -1999,7 +2010,27 @@ export async function provisionPortainer(
       );
       if (note !== undefined) deps.reporter.info(note);
     }
-    const besideStackHashes = await besideStack();
+    const typedApp = { typed: { phrase: plan.app.name, deletes: true } };
+    const besideStackHashes = await besideStack(
+      stackHash === undefined
+        ? undefined
+        : [
+            ...(cloudflareHash.cloudflarePlanHash === undefined
+              ? []
+              : [
+                  {
+                    hash: cloudflareHash.cloudflarePlanHash,
+                    ...(cloudflareHash.cloudflarePlanDeletes === true ? typedApp : {}),
+                  },
+                ]),
+            ...(iac.planHash === undefined || changes.length === 0
+              ? []
+              : [{ hash: iac.planHash, ...(iac.plan?.hasDestroy === true ? typedApp : {}) }]),
+            ...(stackChanges || stackTyped !== undefined
+              ? [{ hash: stackHash, ...(stackTyped === undefined ? {} : { typed: stackTyped }) }]
+              : []),
+          ],
+    );
     // The Cloudflare uptime Worker's plan, shown with its hash (applied at the check's step).
     const uptimeHashes = await provisionUptime(deps, input.uptime, {
       command,
@@ -2222,14 +2253,20 @@ export async function provisionPortainer(
   };
 }
 
-/** Shows a plan of a Swarm stack beside the app's, with the command that approves it. */
+/**
+ * Shows a plan of a Swarm stack beside the app's, with the command that approves it: with the plans
+ * asked for `before` it, or once the app's stack is up when that one's hash isn't known yet.
+ */
 function showStepPlan(
   deps: Pick<PhaseDeps, "reporter">,
   details: string,
-  command: string,
+  { command = "opscrew provision", before }: StepPlanning,
   step: SwarmStepPlan,
 ): void {
-  deps.reporter.info(`${details}\nApprove it with \`${command} ${approveStepFlags(step)}\`.`);
+  const approves = `with \`${command} ${approveStepFlags(...(before ?? []), step)}\``;
+  deps.reporter.info(
+    `${details}\n${before === undefined ? "Once the app's stack is up, approve it" : "Approve it"} ${approves}.`,
+  );
 }
 
 /**
@@ -2247,6 +2284,7 @@ async function planPortainerSwarmSteps(
     dataNodeId: string;
     nodeCount: number;
     command: string;
+    before?: readonly StepApproval[];
   },
 ): Promise<ReturnType<typeof swarmStepFields>> {
   const { plan, client, nodeCount, ...at } = input;
@@ -2267,6 +2305,8 @@ interface StepPlanning {
   readonly planOnly?: boolean;
   /** The command that approves what is shown. */
   readonly command?: string;
+  /** The plans a run asks for before it, up to the app's stack, when their hashes are known. */
+  readonly before?: readonly StepApproval[];
   readonly onPlan?: (step: SwarmStepPlan) => void;
 }
 
@@ -2352,7 +2392,7 @@ export async function reconcilePortainerSwarmScheduleStack(
       label: `${isRemoval ? "removal of the scheduled snapshots' stack" : "scheduled snapshots' stack"} ${schedStackName}`,
       ...(isRemoval ? { typed: { phrase: plan.app.name, deletes: true } } : {}),
     };
-    showStepPlan(deps, changeTitles(schedulePlan), input.command ?? "opscrew provision", step);
+    showStepPlan(deps, changeTitles(schedulePlan), input, step);
     input.onPlan?.(step);
     return { action: "planned", planHash: scheduleHash };
   }
@@ -2673,7 +2713,7 @@ export async function reconcilePortainerSwarmAddons(
         label: `${isRemoval ? "removal of the add-on stack" : "add-on stack"} ${addonStack}`,
         ...(isRemoval ? { typed: { phrase: addonStack, deletes: true } } : {}),
       };
-      showStepPlan(deps, changeTitles(addonPlan), input.command ?? "opscrew provision", step);
+      showStepPlan(deps, changeTitles(addonPlan), input, step);
       input.onPlan?.(step);
       actions.push({ addon, action: "planned", planHash: addonHash });
       continue;
@@ -2812,7 +2852,7 @@ export async function syncPortainerSwarmScalerStack(
       label: `${removes ? "removal of the autoscaler's stack" : "autoscaler's stack"} ${stackName}`,
       typed: { phrase: `${plan.app.name}-${environment}`, deletes: removes },
     };
-    showStepPlan(deps, details, options.command ?? "opscrew provision", step);
+    showStepPlan(deps, details, options, step);
     options.onPlan?.(step);
     return { action: "planned" as const, stackName, planHash };
   };

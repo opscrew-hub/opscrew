@@ -142,7 +142,12 @@ import {
   requireStorageKey,
   storageLogin,
 } from "./storage";
-import { approveStepFlags, type SwarmStepPlan, swarmStepFields } from "./swarm-steps";
+import {
+  approveStepFlags,
+  type StepApproval,
+  type SwarmStepPlan,
+  swarmStepFields,
+} from "./swarm-steps";
 import type { LaterPlan, PlanToCome, ProvisionOptions, ProvisionResult } from "./types";
 
 /**
@@ -1284,7 +1289,7 @@ export async function provisionOwnSwarm(
     );
     // The run that applies asks for these before any plan beside the stack, and stops at the first
     // that isn't approved.
-    const first: Parameters<typeof approveStepFlags> = [
+    const first: StepApproval[] = [
       ...(storagePlanHash === undefined ? [] : [{ hash: storagePlanHash }]),
       ...(cfAccess?.cloudflarePlanHash === undefined
         ? []
