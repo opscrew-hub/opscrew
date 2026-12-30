@@ -18,7 +18,6 @@ import {
   releaseRunIdFromImage,
   resolveK8sClient,
   resolveKubernetesImage,
-  resolveKubernetesRepoCoords,
 } from "../provision/kubernetes-client";
 import type { DriftOptions, DriftReport, KubernetesDrift } from "./types";
 
@@ -64,15 +63,10 @@ export async function kubernetesDrift(
     allowLiveFallback: true,
     client,
   });
-  const repoCoords = await resolveKubernetesRepoCoords(deps, plan, k8sServices, resolvedImage);
-  const bundle = renderKubernetesManifests(
-    plan,
-    { github: repoCoords },
-    {
-      image: resolvedImage,
-      releaseRunId: releaseRunIdFromImage(resolvedImage),
-    },
-  );
+  const bundle = renderKubernetesManifests(plan, {
+    image: resolvedImage,
+    releaseRunId: releaseRunIdFromImage(resolvedImage),
+  });
   const expectedFiles = [...bundle.files, renderKubernetesBootstrapFile(plan)];
   const changedFiles: string[] = [];
   const createdFiles: string[] = [];

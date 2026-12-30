@@ -1,4 +1,5 @@
-import { writeFile } from "node:fs/promises";
+import { spawnSync } from "node:child_process";
+import { chmod, mkdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import {
   FakeK8sCluster,
@@ -256,7 +257,7 @@ describe("Kubernetes CLI commands (T11112)", () => {
 
     // 1. Render real GitHub Actions workflow & verify pinned CLI spec.
     const gha = renderKubernetesWorkflow(plan, {});
-    expect(gha.content).toContain(`npx --yes ${K8S_CLI_PACKAGE_SPEC} k8s ci-deploy`);
+    expect(gha.content).toContain(`npx --yes '${K8S_CLI_PACKAGE_SPEC}' k8s ci-deploy`);
     const ghaDoc = parseYaml(gha.content) as {
       jobs: { deploy: { steps: Array<{ id?: string; run?: string }> } };
     };
@@ -270,7 +271,7 @@ describe("Kubernetes CLI commands (T11112)", () => {
       github: { owner: "acme", repo: "shop" },
       deploySshPublicKey: "",
     });
-    expect(gl.content).toContain(`npx --yes ${K8S_CLI_PACKAGE_SPEC} k8s ci-deploy`);
+    expect(gl.content).toContain(`npx --yes '${K8S_CLI_PACKAGE_SPEC}' k8s ci-deploy`);
     const glDocs = parseAllDocuments(gl.content).map((d) => d.toJS() as Record<string, unknown>);
     const pipeline = glDocs[1] as Record<string, { script: string[] }>;
 
@@ -315,6 +316,73 @@ describe("Kubernetes CLI commands (T11112)", () => {
     expect(await run(ciRollbackCtx, ...rollbackArgv), ciRollbackCtx.errors).toBe(0);
     expect(ciRollbackCtx.output).toContain(`previous_image=${TEST_K8S_IMAGE_CI}`);
   });
+
+  // Git for Windows' bash finds the real npx.cmd first, so this runs on Linux and macOS.
+  it.skipIf(process.platform === "win32")(
+    "runs the GitHub Actions deploy step as bash does and passes its arguments to the CLI",
+    async () => {
+      const { project: temp, env, cluster, paths } = await setupKubernetesProject();
+      const plan = testKubernetesPlan({
+        namespace: "shop-prod",
+        releaseCommand: "npx prisma migrate deploy",
+        deployed: true,
+      });
+      await writeArtifact("plan", paths.files.plan, plan);
+      const planCtx = makeCtx(temp, env, cluster, { image: TEST_K8S_IMAGE_PREV });
+      expect(await run(planCtx, "provision", "--plan-only", "--yes"), planCtx.errors).toBe(0);
+      const hash = planCtx.output.match(/--approve ([0-9a-f]{64})/)?.[1] ?? "";
+      const applyCtx = makeCtx(temp, env, cluster, { image: TEST_K8S_IMAGE_PREV });
+      expect(await run(applyCtx, "provision", "--approve", hash, "--yes"), applyCtx.errors).toBe(0);
+
+      const doc = parseYaml(renderKubernetesWorkflow(plan, {}).content) as {
+        jobs: { deploy: { steps: Array<{ id?: string; run?: string }> } };
+      };
+      const script = doc.jobs.deploy.steps.find((step) => step.id === "deploy")?.run ?? "";
+
+      // An `npx` that writes down its arguments and answers as `k8s ci-deploy` does.
+      const bin = path.join(temp.root, "fake-bin");
+      const log = path.join(temp.root, "npx-args");
+      const output = path.join(temp.root, "github-output");
+      await mkdir(bin);
+      await writeFile(
+        path.join(bin, "npx"),
+        '#!/bin/sh\nprintf \'%s\\n\' "$@" > "$NPX_ARGS"\necho "previous_image=$PREVIOUS"\n',
+      );
+      await chmod(path.join(bin, "npx"), 0o755);
+      const step = async (mode: string, image: string): Promise<string[]> => {
+        const ran = spawnSync("bash", ["-c", script], {
+          encoding: "utf8",
+          env: {
+            PATH: `${bin}:${process.env.PATH}`,
+            IMAGE: image,
+            MODE: mode,
+            GITHUB_OUTPUT: output,
+            NPX_ARGS: log,
+            PREVIOUS: TEST_K8S_IMAGE_PREV,
+          },
+        });
+        expect(ran.status, `${ran.stdout}${ran.stderr}`).toBe(0);
+        const [yes, spec, ...argv] = (await readFile(log, "utf8")).trimEnd().split("\n");
+        expect([yes, spec]).toEqual(["--yes", K8S_CLI_PACKAGE_SPEC]);
+        return argv;
+      };
+
+      const deployCtx = makeCtx(temp, env, cluster);
+      expect(
+        await run(deployCtx, ...(await step("deploy", TEST_K8S_IMAGE_CI))),
+        deployCtx.errors,
+      ).toBe(0);
+      expect(deployCtx.output).toContain(`previous_image=${TEST_K8S_IMAGE_PREV}`);
+      expect(cluster.get("batch/v1", "Job", `shop-release-${"3".repeat(12)}`)).toBeDefined();
+      expect(await readFile(output, "utf8")).toBe(`previous=${TEST_K8S_IMAGE_PREV}\n`);
+
+      const back = await step("rollback", TEST_K8S_IMAGE_PREV);
+      expect(back).not.toContain("--release-job");
+      const backCtx = makeCtx(temp, env, cluster);
+      expect(await run(backCtx, ...back), backCtx.errors).toBe(0);
+      expect(backCtx.output).toContain(`previous_image=${TEST_K8S_IMAGE_CI}`);
+    },
+  );
 
   it("refuses verify, secure, snapshot, and db commands cleanly on Kubernetes targets (L8)", async () => {
     const { project: temp, env, cluster } = await setupKubernetesProject();

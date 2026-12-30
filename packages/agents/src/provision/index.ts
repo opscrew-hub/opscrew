@@ -64,7 +64,6 @@ export {
   releaseRunIdFromImage,
   resolveK8sClient,
   resolveKubernetesImage,
-  resolveKubernetesRepoCoords,
   saveK8sPlan,
   writeKubernetesRecord,
 } from "./kubernetes";
@@ -190,6 +189,7 @@ export {
   storageOrderPlanFile,
   storageStateFile,
 } from "./storage";
+export { isSwarmAddonStack } from "./swarm-steps";
 export type {
   CloudflareApi,
   GitHubApi,

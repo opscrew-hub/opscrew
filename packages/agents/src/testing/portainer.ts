@@ -106,7 +106,11 @@ export interface FakePortainerOptions {
   stacks?: Omit<FakeStack, "owner">[];
   registries?: FakeRegistry[];
   /** Containers on the environment (administrators see them): project and published ports. */
-  containers?: { project?: string; ports?: number[]; running?: boolean }[];
+  containers?: {
+    project?: string;
+    ports?: (number | { port: number; protocol: "tcp" | "udp" })[];
+    running?: boolean;
+  }[];
   /** Requests (`METHOD path` prefixes) that fail with HTTP 500 and this message. */
   failures?: Record<string, string>;
 }
@@ -254,13 +258,18 @@ export function fakePortainer(options: FakePortainerOptions): FakePortainer {
         return admin
           ? json(
               200,
-              (options.containers ?? []).map((container) => ({
+              (options.containers ?? []).map((container, index) => ({
+                Id: `container-${index + 1}`,
                 Labels:
                   container.project === undefined
                     ? {}
                     : { [COMPOSE_PROJECT_LABEL]: container.project },
                 State: container.running === false ? "exited" : "running",
-                Ports: (container.ports ?? []).map((port) => ({ PublicPort: port })),
+                Ports: (container.ports ?? []).map((port) =>
+                  typeof port === "number"
+                    ? { PublicPort: port }
+                    : { PublicPort: port.port, Type: port.protocol },
+                ),
               })),
             )
           : json(403, { message: "Access denied" });

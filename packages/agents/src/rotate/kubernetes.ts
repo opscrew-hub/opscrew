@@ -35,7 +35,6 @@ import {
   readKubernetesRecord,
   resolveK8sClient,
   resolveKubernetesImage,
-  resolveKubernetesRepoCoords,
   saveK8sPlan,
   writeKubernetesRecord,
 } from "../provision/kubernetes-client";
@@ -314,8 +313,7 @@ export async function rotateKubernetesSecrets(
     allowLiveFallback: true,
     client,
   });
-  const repoCoords = await resolveKubernetesRepoCoords(deps, plan, k8sServices, image);
-  const bundle = renderKubernetesManifests(plan, { github: repoCoords }, { image });
+  const bundle = renderKubernetesManifests(plan, { image });
   const workloadDeployments = bundle.manifests.filter((obj) => {
     const comp = obj.metadata.labels[K8S_LABELS.component];
     return (
@@ -361,7 +359,10 @@ export async function rotateKubernetesSecrets(
 
   await saveK8sPlan(deps.paths, planResult.plan, planResult.hash);
   // Stage newly generated values locally (mode 0600, outside repo) so a subsequent `--approve`
-  // run reproduces the exact same plan hash (B2-R2).
+  // run reproduces the exact same plan hash (B2-R2). A refusal keeps the file, since its hint names
+  // `--approve <hash>`, and so does a failed apply, whose Secrets may already hold these values. The
+  // file sits beside generated_values.json, with the same permissions, and the next rotation reuses
+  // or replaces it.
   if (Object.keys(rotatedGeneratedEnv).length > 0 && options.appSecrets === undefined) {
     await writePendingK8sRotation(deps.paths, {
       app: plan.app.name,

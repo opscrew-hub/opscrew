@@ -1098,14 +1098,13 @@ describe.runIf(SH_AVAILABLE)(
         },
         restartCount: 4,
         state: failed.state,
+        files: { [LOG]: `${JSON.stringify(failed.actions[0])}\n` },
         holder: "inv-after-fail",
       });
       expect(afterFailedExpiry.status).toBe(0);
       expect(afterFailedExpiry.startCalls).toEqual([]);
-      expect(afterFailedExpiry.actions[0]).toMatchObject({
-        action: "disarmed",
-        alertOwner: true,
-      });
+      // Its alert stays the newest line: "disarmed" wouldn't say that the rollback failed.
+      expect(afterFailedExpiry.actions).toEqual(failed.actions);
 
       // 3. Pre-action lease left by a process killed BEFORE start.sh (still armed):
       //    skipped while lease is unexpired, then recovered once the 900s lease expires.
