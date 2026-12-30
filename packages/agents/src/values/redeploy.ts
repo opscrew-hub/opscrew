@@ -294,8 +294,11 @@ export function redeployApprovalLines(input: {
   decision: RedeployDecision;
   unsetNames: readonly string[];
   planPath: string;
+  /** What names the app and environment on another command: ` --env staging`. */
+  flags: string;
 }): string[] {
-  const { plan, branch, environment, noun, workflowLabel, deploys, decision, planPath } = input;
+  const { plan, branch, environment, noun, workflowLabel, deploys, decision, planPath, flags } =
+    input;
   const unsetSorted = [...input.unsetNames].sort();
   const lines: string[] = [];
   const manualHint = PIPELINE_FACTS[plan.cicd.provider].manualDeployHint(plan, branch);
@@ -350,7 +353,7 @@ export function redeployApprovalLines(input: {
     );
     if (!decision.willMergeDeploy) {
       lines.push(
-        `Merging the ${noun} will not start a deploy on its own (the current workflow on ${branch} skips ${planPath}): after merging, ${manualHint}. Run \`opscrew workflows update\` so future merges deploy automatically.`,
+        `Merging the ${noun} will not start a deploy on its own (the current workflow on ${branch} skips ${planPath}): after merging, ${manualHint}. Run \`opscrew workflows update${flags}\` so future merges deploy automatically.`,
       );
     }
     if (unsetSorted.length > 0) {
@@ -373,7 +376,7 @@ export function redeployApprovalLines(input: {
     );
     if (!decision.willMergeDeploy) {
       lines.push(
-        `Merging the ${noun} will not start a deploy on its own (the current workflow on ${branch} skips ${planPath}): after merging, ${manualHint}. Run \`opscrew workflows update\` so future merges deploy automatically.`,
+        `Merging the ${noun} will not start a deploy on its own (the current workflow on ${branch} skips ${planPath}): after merging, ${manualHint}. Run \`opscrew workflows update${flags}\` so future merges deploy automatically.`,
       );
     }
     if (unsetSorted.length > 0) {
