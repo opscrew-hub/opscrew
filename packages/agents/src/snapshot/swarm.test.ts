@@ -450,6 +450,10 @@ describe("Swarm snapshots, crash-safe scale-to-0, restore, and drills (T11309)",
         if (cmd.includes("for d in ") && cmd.includes("about.json")) {
           return { exitCode: 0, stdout: `${abouts.join("\n")}\n`, stderr: "" };
         }
+        if (cmd.includes("ContainerSpec.Image")) {
+          const stdout = `image app ghcr.io/acme/shop@sha256:${"a".repeat(64)}\n`;
+          return { exitCode: 0, stdout, stderr: "" };
+        }
         if (cmd.includes("docker service inspect"))
           return { exitCode: 0, stdout: `${live.app}\n`, stderr: "" };
         const scaleMatch = /opscrew-shop_app=(\d+)/.exec(cmd);
@@ -701,6 +705,10 @@ describe("Swarm snapshots, crash-safe scale-to-0, restore, and drills (T11309)",
         }
         if (cmd.includes("for d in ") && cmd.includes("about.json")) {
           return { exitCode: 0, stdout: `${abouts.join("\n")}\n`, stderr: "" };
+        }
+        if (cmd.includes("ContainerSpec.Image")) {
+          const stdout = `image app ghcr.io/acme/shop@sha256:${"a".repeat(64)}\n`;
+          return { exitCode: 0, stdout, stderr: "" };
         }
         if (cmd.includes("docker service inspect"))
           return { exitCode: 0, stdout: `${live.app}\n`, stderr: "" };

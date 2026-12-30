@@ -14,6 +14,7 @@ import {
 import { canClose, type SnapshotPart, serviceSpec } from "@opscrew/iac-templates";
 import { APP_SERVER } from "@opscrew/plan-schema";
 import { formatUtc } from "@opscrew/secops";
+import { isOwnSwarmPlan } from "../own/swarm";
 import { NOTHING_CHANGED } from "../promote/shared";
 import { REBUILD_COMMAND } from "../replica/commands";
 import { APPROVAL_SECONDS } from "../rollback/database";
@@ -167,7 +168,8 @@ export function chooseParts(
 /**
  * Refuses, before any change, a snapshot of another version than `running` (the app's server's,
  * `sha256:<hex>`; empty when unknown), naming the rollback that restores it with its version, and
- * one that records no version; `--allow-other-version` restores the data alone.
+ * one that records no version; `--allow-other-version` restores the data alone. The user's own Docker
+ * Swarm has no rollback: there it names the way back through a deploy.
  */
 export function checkVersion(
   run: SnapshotRun,
@@ -197,7 +199,9 @@ export function checkVersion(
     "PHASE_PRECONDITION",
     `The snapshot ${id} was taken while another version ran (${shortDigest(version)}) than the one that runs now (${running === "" ? "unknown" : shortDigest(running)}), so its data may not fit it. ${NOTHING_CHANGED}`,
     {
-      hint: `To go back to that version with its data, run \`opscrew rollback --to ${shortDigest(version)}${flags} --database snapshot\`; ${alone}.`,
+      hint: isOwnSwarmPlan(run.plan)
+        ? `If you know that it fits, ${alone}. If not, put that version's code live first: undo the later commits on ${run.plan.cicd.branch}, push, and run \`opscrew provision${flags}\` once the image is built. Then restore with that option, since the new build has an image of its own.`
+        : `To go back to that version with its data, run \`opscrew rollback --to ${shortDigest(version)}${flags} --database snapshot\`; ${alone}.`,
     },
   );
 }
@@ -265,8 +269,8 @@ export interface RestoreApproval {
    */
   earlier?: string;
   /**
-   * On the user's own Docker Swarm: every service that stops, and the copy taken first; elsewhere the
-   * approval says it of the app.
+   * On the user's own Docker Swarm: every service that stops, the copy taken first, and what of the
+   * snapshot stays as it is; elsewhere the approval says it of the app.
    */
   stops?: string;
   /** What an earlier restore left unfinished that this one doesn't put back, and its words. */
@@ -277,7 +281,8 @@ export interface RestoreApproval {
  * The SHA-256 the restore's approval is bound to: the environment, the snapshot's id, the services
  * put back on each machine, each machine's `about.json` bytes, where the copy comes from, and each
  * restored service rotated since with the generations it goes from and to (no value), what the
- * restore does with a native game's unit, and what it says of an earlier restore.
+ * restore does with a native game's unit, what it says of an earlier restore, and what stops for it on
+ * the user's own Docker Swarm.
  */
 export function restoreHash(run: SnapshotRun, input: RestoreApproval): string {
   return sha256Hex(
@@ -306,6 +311,7 @@ export function restoreHash(run: SnapshotRun, input: RestoreApproval): string {
         ? {}
         : { game: { unit: input.game.unit, plan: input.game.plan } }),
       ...(input.earlier === undefined ? {} : { earlier: input.earlier }),
+      ...(input.stops === undefined ? {} : { stops: input.stops }),
       ...(input.left === undefined
         ? {}
         : {

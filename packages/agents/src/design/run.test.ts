@@ -2911,7 +2911,7 @@ describe("runDesign: components", () => {
       "PHP extensions for the app's Composer packages, which Railpack adds to the image: pdo_mysql (composer.json), pdo_pgsql (composer.json, a development package).",
     );
     expect(text).toContain(
-      "The app keeps the files it writes in storage/ on a persistent volume: every deploy keeps them, and `opscrew snapshot` copies them.",
+      "The app keeps the files it writes in storage/ on a persistent volume: every deploy keeps them.",
     );
     expect(text).toContain("Cron job cron (* * * * *, UTC): php bin/cron.php");
 

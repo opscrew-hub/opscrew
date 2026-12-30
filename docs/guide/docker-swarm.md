@@ -869,10 +869,15 @@ No new credential reaches GitHub Actions for this.
   `.snapshots/.swarm-scale`, scales them to `0` (never `docker stop`), archives or restores with
   `--network none`, and scales them back.
   - **What stops for a folder of the app** is what mounts it, as on a single server: the app, its
-    workers and its cron, then each [companion](companions.md) that uses it. A restore always stops
-    them. A snapshot does for SQLite, for a folder with
+    workers and its cron, then each [companion](companions.md) that uses it. A snapshot stops them for
+    SQLite, for a folder with
     [`snapshot: stopped`](snapshots.md#folders-a-database-writes-to) and for `storage.files` without
     a `snapshot`; one with `live` is copied while everything runs, and `none` is left out.
+  - **A restore stops the app and every companion,** also one that mounts no folder, because it may
+    write to a database that goes back. It is refused while the stack still runs a service the plan no
+    longer has: run `npx opscrew provision` first, which removes it. Caches and queues stay as they
+    are, and the approval names them. A snapshot of another version is refused
+    ([the version rule](snapshots.md#the-version-rule)).
   - A companion that writes to a `stopped` folder gets 120 seconds to stop (Swarm's own limit is 10).
     The next `npx opscrew provision` sets that, which restarts it once.
   - **A copy that is cut off,** because the connection is lost or the server restarts, leaves the
@@ -881,7 +886,8 @@ No new credential reaches GitHub Actions for this.
   - **One at a time.** Each snapshot or restore holds the app (`.snapshots/.held`) from its start to
     its end, so a deploy, a rotation, the autoscaler and another snapshot wait or stop. A run by hand
     that hasn't been heard of for 2 minutes gives way to the next one; a scheduled one that was
-    killed does at once. While a deploy's release command runs, no snapshot or restore starts.
+    killed does at once. When it had stopped nothing yet, deploys and the autoscaler go on then too.
+    While a deploy's release command runs, no snapshot or restore starts.
   - **Nothing else may use the folder.** When a container still mounts it after those services
     stopped, such as a service the plan no longer has or a container you started yourself, OpsCrew
     names it, copies nothing and starts everything again.
@@ -890,7 +896,8 @@ No new credential reaches GitHub Actions for this.
   - **A restore copies the data as it is now first,** into a snapshot of its own that it names, with
     everything that uses the data stopped, and puts that copy back when the restore fails. When that
     fails too, or the restore is cut off, the app stays stopped, so it never starts on half-restored
-    data: `npx opscrew restore <id>` with the named snapshot, or any other, finishes it. OpsCrew makes
+    data: `npx opscrew restore <id>` with the named snapshot, or any other, finishes it, and
+    `npx opscrew status` says so until then. OpsCrew makes
     no copy of data an earlier restore left half changed.
   - **The schedule deletes only its own snapshots** (`snapshots.schedule.keep`). Those taken by hand,
     a restore's copies included, stay until you delete their folders on the data node,

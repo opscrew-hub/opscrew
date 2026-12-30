@@ -461,6 +461,10 @@ Data is restored under the version it was taken with:
   its data (see [Rolling back a release](rollback.md#the-database)).
 - **`--allow-other-version`** puts back the data alone and keeps the version that runs. It also
   restores a snapshot that records no version (one taken before the first deploy).
+- **On your own Docker Swarm** there is no `opscrew rollback`. To go back to that version with its
+  data, put its code live first: undo the later commits on the deploy branch, push, and run
+  `npx opscrew provision` once the image is built. Then restore with `--allow-other-version`, because
+  the new build has an image of its own.
 - **A service that stops for its copy** (Meilisearch, for example) must run the same image as when
   it was copied: its files may not open in another version. Otherwise it is refused; restore the
   others one at a time with `--only`.

@@ -63,10 +63,10 @@ export function portainerNotes(plan: DeployPlan): string {
 
 /**
  * Said of an app on a Docker Swarm in Portainer instead of {@link portainerBackupsNote}: where its
- * data stays, and that OpsCrew's snapshots don't run there (the Swarm stack refuses them).
+ * data stays, and that OpsCrew copies only databases and caches there, on a schedule.
  */
 export const PORTAINER_SWARM_NOTE =
-  "On a Docker Swarm, each service that keeps data runs once, on the node OpsCrew first deploys it to, and stays there; OpsCrew takes no snapshots there, so back the app's data and the Portainer host up yourself.";
+  "On a Docker Swarm, each service that keeps data runs once, on the node OpsCrew first deploys it to, and stays there; OpsCrew's snapshots there copy databases and caches, on a schedule only (`opscrew snapshot schedule on`), and none of the app's folders: back those and the Portainer host up yourself.";
 
 /** Why a Portainer option has no price. */
 export const PORTAINER_PRICE_NOTE = "No server price: you already run this Portainer.";
@@ -227,7 +227,7 @@ export function buildPortainerOption(input: PortainerOptionInput): DesignOption 
   tradeoffs.push(
     "OpsCrew does not check the host's memory or disk: make sure it has room for the app next to your other stacks.",
   );
-  // On a Swarm, PORTAINER_SWARM_NOTE says where the data stays and that no snapshot is taken.
+  // On a Swarm, PORTAINER_SWARM_NOTE says where the data stays and what no snapshot copies.
   if (serviceOf(sizing, "postgres") && choice.swarm !== true) {
     tradeoffs.push(
       "Postgres runs in the app's stack with a named volume on the same host, so its data is only as safe as that host: keep the snapshots' encrypted copy off it.",

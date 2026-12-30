@@ -7,8 +7,10 @@
  * are whole again nothing starts their services, also after a lost connection or a restart (R1).
  */
 import {
+  inspectSwarmServiceImages,
   listOwnSwarmSnapshots,
   readSwarmScaleRecord,
+  runningSwarmServices,
   SwarmHoldLostError,
   SwarmVolumePartialRestoreError,
   swarmOnlineRestore,
@@ -21,19 +23,24 @@ import {
   type SnapshotPart,
   snapshotParts,
   swarmFolderPart,
-  swarmFolderServices,
   swarmOnlineExecRestoreCommand,
+  swarmRestoreServices,
+  swarmStackServices,
   swarmStopWaitSeconds,
 } from "@opscrew/iac-templates";
 import { APP_SERVER, type DeployPlan } from "@opscrew/plan-schema";
 import { NOTHING_CHANGED } from "../promote/shared";
 import {
   approveRestore,
+  checkImages,
+  checkVersion,
+  digestOf,
+  type Holder,
   type RestoredSnapshot,
   type RestoreSnapshotOptions,
 } from "./restore-checks";
 import type { SnapshotRun } from "./run";
-import type { About } from "./store";
+import { type About, restorableNames } from "./store";
 import {
   archiveSwarmVolume,
   connectOwnSwarm,
@@ -63,13 +70,53 @@ function leftAsItIs(part: SnapshotPart): boolean {
 }
 
 /**
- * What stops while `parts` go back, in the order it stops: the app, its workers and its cron, which
- * use all of the data, the companions that mount one of the folders, and each service whose own files
- * are replaced.
+ * What stops while `parts` go back, in the order it stops: the app, its workers, its cron and every
+ * companion, which may use any of the data, then each service whose own files are replaced.
  */
 function stopsFor(plan: DeployPlan, parts: readonly SnapshotPart[]): string[] {
   const files = parts.filter((part) => !swarmFolderPart(part) && onlineRestore(part) === undefined);
-  return [...new Set([...swarmFolderServices(plan, parts), ...files.map(({ name }) => name)])];
+  return [...new Set([...swarmRestoreServices(plan, parts), ...files.map(({ name }) => name)])];
+}
+
+/**
+ * Refuses while the stack runs a service that isn't in `plan`, such as a worker taken out of it since
+ * the last deploy: nothing says what it writes to, and it isn't among what stops.
+ */
+async function requireNoOthers(
+  remote: RemoteExec,
+  place: SwarmPlace,
+  run: SnapshotRun,
+): Promise<void> {
+  const known = swarmStackServices(run.plan);
+  const others = (await runningSwarmServices(remote, place.stackName)).filter(
+    (name) => !known.has(name),
+  );
+  if (others.length === 0) return;
+  const one = others.length === 1;
+  throw new OpsCrewError(
+    "PHASE_PRECONDITION",
+    `${listText(others)} still run${one ? "s" : ""} in the app's stack, though the plan no longer has ${one ? "it" : "them"}, and may write to the data while it goes back. ${NOTHING_CHANGED}`,
+    {
+      hint: `Run \`opscrew provision${run.flags}\` first, which removes ${one ? "it" : "them"}, then restore again.`,
+    },
+  );
+}
+
+/** The approval's words on the caches and queues of the snapshot that stay as they are. */
+function leftText(parts: readonly SnapshotPart[]): string[] {
+  const stay = (names: readonly string[]) =>
+    `${listText(names)} stay${names.length === 1 ? "s" : ""}`;
+  const names = (cache: boolean) =>
+    parts.filter((part) => (part.mode === "cache") === cache).map(({ name }) => name);
+  const [caches, queues] = [names(true), names(false)];
+  return [
+    ...(caches.length === 0
+      ? []
+      : [`${stay(caches)} as now: a cache fills again by itself, so OpsCrew doesn't put it back.`]),
+    ...(queues.length === 0
+      ? []
+      : [`${stay(queues)} as now: OpsCrew can't put a queue back on a Docker Swarm yet.`]),
+  ];
 }
 
 /** The approval's words on what stops and what is copied first. */
@@ -78,7 +125,6 @@ function stopsText(
   work: readonly string[],
   half: readonly string[],
 ): string {
-  if (stops.length === 0) return "Nothing stops: none of it can be put back on a Docker Swarm.";
   const broken = work.filter((name) => half.includes(name));
   const kept = work.length > broken.length;
   return [
@@ -120,17 +166,20 @@ async function requireSwarmSnapshot(
   );
 }
 
-/** The parts of the plan that `about` holds, or the one `--only` names. */
+/** The parts of the plan that `about` holds a copy of, or the one of them `--only` names. */
 function chosenParts(plan: DeployPlan, about: About, only: string | undefined): SnapshotPart[] {
-  const all = snapshotParts(plan);
-  const held = all.filter((part) => about.services.some(({ name }) => name === part.name));
-  const chosen = only === undefined ? held : all.filter(({ name }) => name === only);
+  const copied = restorableNames(about);
+  const held = snapshotParts(plan).filter((part) => copied.has(part.name));
+  const chosen = held.filter(({ name }) => only === undefined || name === only);
   if (chosen.length === 0) {
     throw new OpsCrewError(
       "INVALID_INPUT",
       only === undefined
         ? `Snapshot ${about.id} holds none of this plan's data parts. ${NOTHING_CHANGED}`
-        : `Snapshot ${about.id} has no part named "${only}". ${NOTHING_CHANGED}`,
+        : `Snapshot ${about.id} holds no copy of a part named "${only}". ${NOTHING_CHANGED}`,
+      held.length === 0
+        ? {}
+        : { hint: `It holds a copy of ${listText(held.map(({ name }) => name))}.` },
     );
   }
   // A queue's .rdb can't be put back on a Swarm yet: a full restore leaves the queue as it is, and
@@ -143,7 +192,31 @@ function chosenParts(plan: DeployPlan, about: About, only: string | undefined): 
       { hint: `Pass \`--only <part>\` to restore another part from snapshot ${about.id}.` },
     );
   }
+  if (chosen.every(leftAsItIs)) {
+    throw new OpsCrewError(
+      "PHASE_PRECONDITION",
+      `There is nothing to put back from snapshot ${about.id}. ${leftText(chosen).join(" ")} ${NOTHING_CHANGED}`,
+    );
+  }
   return chosen;
+}
+
+/** The snapshot's version and images against those that run now, before any change (the version rule). */
+async function requireSameVersions(
+  remote: RemoteExec,
+  run: SnapshotRun,
+  place: SwarmPlace,
+  holder: Omit<Holder, "images">,
+  allow: boolean,
+): Promise<Holder> {
+  const services = holder.parts.filter((part) => !swarmFolderPart(part)).map(({ name }) => name);
+  const images = await inspectSwarmServiceImages(remote, place.stackName, ["app", ...services]);
+  const running = digestOf(images.get("app") ?? "");
+  const { id, version } = holder.about;
+  checkVersion(run, id, version, running.startsWith("sha256:") ? running : "", allow);
+  const checked = { ...holder, images };
+  checkImages(run, id, [checked], allow);
+  return checked;
 }
 
 /** Puts `part` back from the snapshot `id`, whatever uses it stopped. */
@@ -185,6 +258,8 @@ async function replaceData(
   const { reporter } = run.deps;
   const { id, work, marks } = input;
   const names = work.map(({ name }) => name);
+  // One that came since the approval, or that a run which was cut off had stopped, writes too.
+  await requireNoOthers(held, place, run);
   const half = marks.partial;
   const others = half.filter((name) => !names.includes(name));
   const whole = work.filter(({ name }) => !half.includes(name));
@@ -326,6 +401,21 @@ export async function restoreOnOwnSwarm(
   }
   const work = chosen.filter((part) => !leftAsItIs(part));
   const stops = stopsFor(plan, work);
+  const holder = await requireSameVersions(
+    remote,
+    run,
+    place,
+    {
+      server: APP_SERVER,
+      name: `your Docker Swarm (node ${place.dataNodeId})`,
+      about,
+      text,
+      planParts: snapshotParts(plan),
+      parts: work,
+    },
+    options.allowOtherVersion === true,
+  );
+  await requireNoOthers(remote, place, run);
   await requireSwarmRoom(
     remote,
     place,
@@ -335,25 +425,18 @@ export async function restoreOnOwnSwarm(
   const where = `on your Docker Swarm (node ${place.dataNodeId})`;
   await approveRestore(run, {
     id,
-    holders: [
-      {
-        server: APP_SERVER,
-        name: `your Docker Swarm (node ${place.dataNodeId})`,
-        about,
-        text,
-        images: new Map(),
-        planParts: snapshotParts(plan),
-        parts: chosen,
-      },
-    ],
+    holders: [holder],
     where,
     options,
     approvalFile: false,
-    stops: stopsText(
-      stops,
-      work.map(({ name }) => name),
-      half,
-    ),
+    stops: [
+      stopsText(
+        stops,
+        work.map(({ name }) => name),
+        half,
+      ),
+      ...leftText(chosen.filter(leftAsItIs)),
+    ].join("\n"),
   });
 
   for (const part of chosen.filter(leftAsItIs)) {
@@ -367,28 +450,25 @@ export async function restoreOnOwnSwarm(
       );
     }
   }
-  const saved =
-    work.length === 0
-      ? undefined
-      : await underSwarmHold(remote, place, async (held) => {
-          deps.reporter.step(`Stopping ${swarmServicesText(stops)} on your Docker Swarm`);
-          const { result } = await runSwarmScaledOperation(
-            ownSwarmScaleTransport(held, {
-              ...place,
-              stopTimeoutMs: swarmStopWaitSeconds(plan) * 1000,
-            }),
-            {
-              stack: place.stackName,
-              clusterId: place.clusterId,
-              dataNodeId: place.dataNodeId,
-              reason: "restore",
-              services: stops,
-              restores: work.map(({ name }) => name),
-            },
-            (marks) => replaceData(held, run, place, { id, work, marks }),
-          );
-          return result;
-        });
+  const saved = await underSwarmHold(remote, place, async (held) => {
+    deps.reporter.step(`Stopping ${swarmServicesText(stops)} on your Docker Swarm`);
+    const { result } = await runSwarmScaledOperation(
+      ownSwarmScaleTransport(held, {
+        ...place,
+        stopTimeoutMs: swarmStopWaitSeconds(plan) * 1000,
+      }),
+      {
+        stack: place.stackName,
+        clusterId: place.clusterId,
+        dataNodeId: place.dataNodeId,
+        reason: "restore",
+        services: stops,
+        restores: work.map(({ name }) => name),
+      },
+      (marks) => replaceData(held, run, place, { id, work, marks }),
+    );
+    return result;
+  });
 
   const left = half.filter((name) => !names.includes(name));
   if (left.length > 0) {

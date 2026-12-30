@@ -25,6 +25,7 @@ import {
   finalizeOwnSwarmSnapshot,
   heldSwarmRemote,
   inspectSwarmHost,
+  inspectSwarmServiceImages,
   inspectSwarmServiceReplicas,
   leaveSwarmSnapshotHold,
   listOwnSwarmSnapshots,
@@ -116,6 +117,18 @@ export async function underSwarmHold<T>(
   }
   await end();
   return result;
+}
+
+/**
+ * The parts whose data an earlier restore of `app` left half changed, none when its record names none;
+ * undefined without such a restore. One that still runs counts too.
+ */
+export async function halfRestoredParts(
+  remote: RemoteExec,
+  app: string,
+): Promise<readonly string[] | undefined> {
+  const record = await readSwarmScaleRecord(remote, app);
+  return record?.status === "partial-restore" ? (record.partialVolumes ?? []) : undefined;
 }
 
 export function parseAboutLine(line: string): About | undefined {
@@ -564,8 +577,8 @@ export async function requireSwarmRoom(
 
 /**
  * Writes a snapshot by hand of `parts`, each copied by `copy` to the path it gets, for a run that
- * holds the app. When one fails, nothing of the snapshot stays: `discard` removes it, which `copy`
- * calls itself where services start again after it.
+ * holds the app, with the app's version and the image each service runs. When one fails, nothing of the
+ * snapshot stays: `discard` removes it, which `copy` calls itself where services start again after it.
  */
 export async function writeSwarmSnapshot(
   held: RemoteExec,
@@ -583,12 +596,21 @@ export async function writeSwarmSnapshot(
   while (known.has(snapshotIdAt(time))) time.setSeconds(time.getSeconds() + 1);
   const id = snapshotIdAt(time);
   const discard = () => discardOwnSwarmSnapshot(held, { app, id }).catch(() => undefined);
-  const copied: { name: string; kind: string; file: string; size: number }[] = [];
+  const services = parts.filter((part) => !swarmFolderPart(part)).map(({ name }) => name);
+  const images = await inspectSwarmServiceImages(held, place.stackName, ["app", ...services]);
+  // Empty for an image without a digest, which says nothing of the version.
+  const version = /@(sha256:[0-9a-f]{64})$/.exec(images.get("app") ?? "")?.[1] ?? "";
+  const copied: { name: string; kind: string; file: string; size: number; image?: string }[] = [];
   try {
     for (const part of parts) {
       const path = `/srv/apps/${app}/.snapshots/${id}.partial/${part.file}`;
       const size = await copy(part, path, discard);
-      copied.push({ name: part.name, kind: part.kind, file: part.file, size });
+      // A folder runs no image of its own.
+      const image = images.get(part.name);
+      copied.push({
+        ...{ name: part.name, kind: part.kind, file: part.file, size },
+        ...(image === undefined ? {} : { image }),
+      });
     }
     const taken = clock
       .now()
@@ -596,7 +618,7 @@ export async function writeSwarmSnapshot(
       .replace(/\.\d{3}Z$/, "Z");
     await finalizeOwnSwarmSnapshot(held, {
       ...{ app, clusterId, dataNodeId, id },
-      aboutJson: JSON.stringify({ id, kind: "manual", taken, version: "", services: copied }),
+      aboutJson: JSON.stringify({ id, kind: "manual", taken, version, services: copied }),
     });
   } catch (error) {
     if (!(error instanceof SwarmHoldLostError)) await discard();

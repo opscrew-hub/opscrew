@@ -34,6 +34,7 @@ import {
 } from "../snapshot/portainer";
 import { type SnapshotRun, snapshotTarget } from "../snapshot/run";
 import { AboutSchema, SERVER_SNAPSHOTS } from "../snapshot/store";
+import { halfRestoredParts } from "../snapshot/swarm";
 import type { SnapshotEntry, SnapshotServices } from "../snapshot/types";
 
 /** A scheduled snapshot on a server that failed, or whose copy off the server failed. */
@@ -59,7 +60,10 @@ export interface SnapshotStatus {
    * the copy is off.
    */
   offsite?: string;
-  /** In the user's Portainer: what a restore left partly changed, and the way back (#571). */
+  /**
+   * In the user's Portainer and on their own Docker Swarm: what a restore left partly changed, and the
+   * way back (#571).
+   */
   partly?: string;
 }
 
@@ -224,10 +228,12 @@ async function readSnapshotStatus(
         });
       }
     }
+    const half = await halfRestoredParts(session.remote, run.plan.app.name);
     const status: SnapshotStatus = {
       ...(last === undefined ? {} : { last }),
       scheduledFailures,
       ...(offsite === "off" ? {} : { offsite }),
+      ...(half === undefined ? {} : { partly: swarmPartlyText(half, entries, run.flags) }),
     };
     return { status, drillLog: read.drillLog };
   }
@@ -278,6 +284,25 @@ async function readSnapshotStatus(
     ...(partly === undefined ? {} : { partly }),
   };
   return { status, ...(drillLog === undefined ? {} : { drillLog }) };
+}
+
+/**
+ * What an unfinished restore on the user's own Docker Swarm left half changed (`half`, none when its
+ * record names no part), and the restore that finishes it: with the newest of `entries` that holds a
+ * copy of all of it.
+ */
+function swarmPartlyText(
+  half: readonly string[],
+  entries: readonly SnapshotEntry[],
+  flags: string,
+): string {
+  const whole = entries.find(({ services }) =>
+    half.every((name) =>
+      services.some((service) => service.name === name && service.state === "copied"),
+    ),
+  );
+  const what = half.length === 0 ? "the app's data" : listText(half);
+  return `A restore of ${what} hasn't finished, so that data may be half changed: the app stays stopped, and no deploy or snapshot starts it. If no restore runs now, run \`opscrew restore ${whole?.id ?? "<id>"}${flags}\` to finish it; the app starts again then.`;
 }
 
 /**

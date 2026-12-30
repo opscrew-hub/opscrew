@@ -4,6 +4,8 @@
  * `opscrew snapshot`, by the scheduled snapshot and by `opscrew restore`; the copy is of a database
  * that had stopped cleanly; and the restored one opens with the rows of the snapshot. A run that was
  * cut off gives way to the next one, one that goes on doesn't, and half-restored files stay stopped.
+ * The database that OpsCrew runs goes back with every companion stopped, also one without a folder that
+ * writes to it all the time.
  *
  * Gated: OPSCREW_DOCKER_TESTS=1 with a running Docker daemon that runs privileged containers.
  */
@@ -46,6 +48,8 @@ const MOUNTING = [
   ...["--format", '{{.Label "com.docker.swarm.service.name"}}'],
 ];
 
+/** What `writer` runs, over and over. */
+const BEAT = "create table if not exists beats(at timestamptz); insert into beats values (now())";
 /** Them while the app runs; `companion_folders` gives a companion's new folder its owner. */
 const RUNNING = [`${STACK}_app`, `${STACK}_companion_folders`, `${STACK}_pg`];
 
@@ -86,6 +90,15 @@ describe.skipIf(SKIP !== undefined)("a companion's database in a Swarm's snapsho
         volumes: [{ volume: "pgdata", target: "/data" }],
         healthCheck: { command: ["pg_isready", "-h", "127.0.0.1", "-U", "postgres"] },
       },
+      // It has no folder, and writes to the database that OpsCrew runs.
+      {
+        name: "writer",
+        image: POSTGRES,
+        memoryMb: 64,
+        user: "999:999",
+        envFrom: ["DATABASE_URL"],
+        command: ["sh", "-c", `while :; do psql "$DATABASE_URL" -qc "${BEAT}"; sleep 0.2; done`],
+      },
     ],
   });
   /** What mounted the database's folder each time a command read or wrote a volume, by the volume. */
@@ -96,9 +109,23 @@ describe.skipIf(SKIP !== undefined)("a companion's database in a Swarm's snapsho
       .split("\n")
       .filter(Boolean)
       .sort();
+  /** The stack's services with a copy wanted, each time a command puts the database `db` back. */
+  const atRestore: string[][] = [];
+  const wanted = () =>
+    nodes
+      .onManager(
+        ...["service", "ls", "--format", "{{.Name}} {{.Replicas}}"],
+        ...["--filter", `label=com.docker.stack.namespace=${STACK}`],
+      )
+      .split("\n")
+      .filter((line) => line !== "" && !line.endsWith("0/0"))
+      .map((line) => line.split(" ")[0] ?? "");
   const watching: RemoteExec = {
     host: OWN_IPV4,
     run: (command, options) => {
+      if (command.includes(`${STACK}_db`) && command.includes("docker exec -i")) {
+        atRestore.push(wanted());
+      }
       const volume = /opscrew-shop_vol_(\w+):\/data/.exec(command)?.[1];
       if (volume !== undefined) seen.push({ volume, mounting: mounting() });
       return nodes.manager.run(command, options);
@@ -121,7 +148,7 @@ describe.skipIf(SKIP !== undefined)("a companion's database in a Swarm's snapsho
     );
   /** Waits until the app and the database run again, each with its one copy. */
   const back = async () => {
-    expect([replicas("app"), replicas("pg")]).toEqual(["1", "1"]);
+    expect([replicas("app"), replicas("pg"), replicas("writer")]).toEqual(["1", "1", "1"]);
     await until("the database", () => sql("select 1"));
     await until("the site", () => (nodes.site() === "v1" ? true : undefined));
   };
@@ -213,6 +240,47 @@ describe.skipIf(SKIP !== undefined)("a companion's database in a Swarm's snapsho
     expect(nodes.onManager("service", "logs", "--raw", `${STACK}_pg`)).not.toMatch(
       /not properly shut down|was interrupted/,
     );
+  });
+
+  it("puts back the database that OpsCrew runs with every companion stopped", {
+    timeout: 15 * MINUTES,
+  }, async () => {
+    const beats = () => Number(nodes.query(STACK, "select count(*) from beats"));
+    await until("the companion's rows", () => (beats() > 0 ? true : undefined));
+    nodes.query(STACK, "create table note(name text); insert into note values ('first')");
+    const { id } = await takeSnapshot(deps, { services });
+    await back();
+    nodes.query(STACK, "insert into note values ('later')");
+    atRestore.length = 0;
+    await restoreSnapshot(deps, id, { services, only: "db" });
+    expect(atRestore).toHaveLength(1);
+    expect(atRestore[0]).toContain(`${STACK}_db`);
+    for (const service of ["app", "pg", "writer"]) {
+      expect(atRestore[0]).not.toContain(`${STACK}_${service}`);
+    }
+    await back();
+    expect(nodes.query(STACK, "select string_agg(name, ',') from note")).toBe("first");
+    // It writes again.
+    const then = beats();
+    await until("the companion's next rows", () => (beats() > then ? true : undefined));
+  });
+
+  it("restores nothing while the stack runs a service the plan no longer has", {
+    timeout: 5 * MINUTES,
+  }, async () => {
+    nodes.onManager(
+      ...["service", "create", "--detach", "--name", `${STACK}_old`, "--entrypoint", "sleep"],
+      ...["--label", `com.docker.stack.namespace=${STACK}`, POSTGRES_REF, "3600"],
+    );
+    try {
+      await expect(restoreSnapshot(deps, taken, { services })).rejects.toThrow(
+        /^old still runs in the app's stack/,
+      );
+      expect([replicas("app"), replicas("pg")]).toEqual(["1", "1"]);
+    } finally {
+      nodes.onManager("service", "rm", `${STACK}_old`);
+    }
+    expect(await left()).toEqual([]);
   });
 
   /** The timer's script on the manager, with `docker` before the real one: a shell script's lines. */
