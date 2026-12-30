@@ -164,6 +164,10 @@ export interface CliServices {
   unlock?: UnlockServices;
   /** SSH, localhost, GitHub deploy check, other-apps and Portainer fakes for `start`/`stop`/`restart`. */
   appControl?: AppControlServices;
+  /** The app's server's shell for `mail test`. */
+  mailTest?: Pick<ProvisionServices, "remote">;
+  /** Cloudflare fake for `mail dns`. */
+  mailDns?: Pick<ProvisionServices, "sharedCloudflare">;
   /** The deploy user's shell, host adapter, engine, Cloudflare and own-server fakes for `addon`. */
   addon?: AddonServices;
   /**

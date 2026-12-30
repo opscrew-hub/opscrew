@@ -2,6 +2,7 @@ import { OPSCREW_MANAGED_COMMENT } from "@opscrew/connector-cloudflare";
 import { findExecutable, OpsCrewError, resolveProjectPaths } from "@opscrew/core";
 import { describe, expect, it } from "vitest";
 import { appPlan } from "../apps/__fixtures__/sites";
+import { MAIL_SETTING_COMMENT } from "../domain/mail-dns";
 import { type ScriptedApprovalHandler, SERVER_IPV4 } from "../testing";
 import { readAppProgress } from "./progress";
 import { openMoveSession } from "./session";
@@ -137,6 +138,31 @@ describe.skipIf(!findExecutable("git"))("planZone and applyZone", () => {
     const again = await planZone(session);
     expect(again).toMatchObject({ createZone: false, create: [], differ: [], onlyInB: [] });
     expect(seen(h, plan.details)).toBe(false);
+  });
+
+  it("copies the records opscrew mail dns set, which no provision makes, and not a provision's own", async () => {
+    const h = await harness();
+    const zone = h.cloudflare.zone(ZONE, "Old");
+    for (const [name, content, comment] of [
+      [`mail._domainkey.${ZONE}`, '"v=DKIM1; p=key"', MAIL_SETTING_COMMENT],
+      [`_dmarc.${ZONE}`, '"v=DMARC1; p=reject"', MAIL_SETTING_COMMENT],
+      [`dkim._domainkey.${ZONE}`, '"v=DKIM1; p=key"', OPSCREW_MANAGED_COMMENT],
+    ] as const) {
+      h.cloudflare.addRecord(zone, { type: "TXT", name, content, comment });
+    }
+    const session = await h.open({ to: "New" });
+    const plan = await planZone(session);
+    const txt = (records: { type: string; name: string }[]) =>
+      records.filter((r) => r.type === "TXT" && r.name !== ZONE).map((r) => r.name);
+    expect(txt(plan.create).sort()).toEqual([`_dmarc.${ZONE}`, `mail._domainkey.${ZONE}`]);
+    expect(txt(plan.skipped.map((s) => s.record))).toEqual([`dkim._domainkey.${ZONE}`]);
+    await applyZone(session, plan);
+    // The comment goes with them, so OpsCrew knows them as its own there too.
+    const there = h.cloudflare.zone(ZONE, "New").records;
+    expect(there.find((r) => r.name === `_dmarc.${ZONE}`)).toMatchObject({
+      content: '"v=DMARC1; p=reject"',
+      comment: MAIL_SETTING_COMMENT,
+    });
   });
 
   it("copies only what isn't there into a zone Cloudflare brings back with its records (added again soon after a deletion)", async () => {

@@ -340,6 +340,25 @@ describe("report.json v1 (Feature 041)", () => {
       expect(redacted.joinRequest?.first.app).toBeDefined();
     });
 
+    it("keeps the mail test's answer through the redaction and the schema", () => {
+      for (const mailTest of [
+        { stage: "auth", ok: false, code: 535 },
+        { stage: "dns", ok: false },
+      ] as const) {
+        const redacted = redactRunReport(sampleReport({ mailTest }), new Redactor());
+        expect(RunReportSchema.parse(redacted).mailTest).toEqual(mailTest);
+      }
+    });
+
+    it.each([
+      ["a stage it doesn't know", { stage: "queued" }],
+      ["a code that isn't a mail server's", { code: 42 }],
+      ["the mail server's text as its code", { code: "535 rejected" }],
+    ])("refuses a mail test with %s", (_what, change) => {
+      const mailTest = { stage: "auth", ok: false, ...change } as never;
+      expect(RunReportSchema.safeParse(sampleReport({ mailTest })).success).toBe(false);
+    });
+
     it("leaves a report without the new fields as it was", () => {
       const report = sampleReport();
       expect(RunReportSchema.parse(report)).toEqual(report);
