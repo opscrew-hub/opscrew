@@ -41,6 +41,7 @@ import {
   renderPreviewGate,
 } from "./preview-gate";
 import {
+  PREVIEW_GATE_CLOSE,
   PREVIEW_GATE_LIMITS,
   PREVIEW_GATE_PATHS,
   PREVIEW_GATE_RUNNER_PATH,
@@ -716,6 +717,55 @@ while [ ! -e "${root}/go" ]; do sleep 0.1; done
     expect(runner.asked().sort()).toEqual(["down 1", "down 2", "down 3", "down 4"]);
     writeFileSync(join(runner.root, "go"), "");
     for (const name of names) expect(await runner.answerTo(name)).toBe("\nexit 0\n");
+  });
+
+  it("closes: takes no request any more and removes each preview, but nothing foreign", async () => {
+    const helper = (root: string) => `#!/bin/sh
+shift
+case "\${SSH_ORIGINAL_COMMAND-local} $*" in
+  "local list")
+    for n in 12 13 14; do [ -e "${root}/gone-$n" ] || echo "$n running - 1 2 sha256:x pr-$n.example.com"; done
+    echo "opscrew-swarm-preview: listed 3/3" ;;
+  "local down 13") echo "opscrew-swarm-preview: refused label"; exit 2 ;;
+  "local down 14")
+    if [ ! -e "${root}/tried" ]; then : > "${root}/tried"; echo "opscrew-swarm-preview: busy 600"; exit 6; fi
+    : > "${root}/gone-14"; echo "opscrew-swarm-preview: removed 14" ;;
+  "local down "*) : > "${root}/gone-$2"; echo "opscrew-swarm-preview: removed $2" ;;
+  "up "*)
+    echo up >> "${root}/asked"
+    while [ ! -e "${root}/go" ]; do sleep 0.1; done ;;
+esac
+`;
+    const runner = startRunner({ helper });
+    const close = (argument: string = PREVIEW_GATE_CLOSE) =>
+      spawnSync("sh", [runner.at(PREVIEW_GATE_RUNNER_PATH), argument], {
+        encoding: "utf8",
+        env: { PATH: process.env.PATH, OPSCREW_APP: APP },
+        timeout: 20_000,
+      });
+    runner.start();
+    const working = runner.request(`up 15 ${DIGEST}`);
+    await until(() => (runner.asked().length === 1 ? true : undefined), "the request's start");
+    // One is still being worked on, and one preview was busy.
+    const first = close();
+    expect([first.status, first.stdout]).toEqual([
+      75,
+      "12 removed 12\n13 refused label\n14 busy 600\n",
+    ]);
+    const late = runner.request(`up 16 ${DIGEST}`);
+    writeFileSync(join(runner.root, "go"), "");
+    await runner.answerTo(working);
+    await until(
+      () =>
+        readdirSync(runner.at(`${PREVIEW_GATE_PATHS.work}/jobs`)).length === 0 ? true : undefined,
+      "the request's end",
+    );
+    const second = close();
+    expect([second.status, second.stdout]).toEqual([0, "13 refused label\n14 removed 14\n"]);
+    await sleep(2_500);
+    expect(runner.asked()).toEqual(["up"]);
+    expect(existsSync(runner.at(`${PREVIEW_GATE_PATHS.answers}/${late}`))).toBe(false);
+    expect(close("open").status).toBe(64);
   });
 
   it("stops at a damaged recipe", () => {

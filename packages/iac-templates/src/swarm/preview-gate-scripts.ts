@@ -37,6 +37,9 @@ export const PREVIEW_GATE_LIMITS = {
   running: 4,
 } as const;
 
+/** What OpsCrew asks the runner, as its one argument, before it removes the gate. */
+export const PREVIEW_GATE_CLOSE = "close";
+
 /** Where both halves find each other's files, and the runner its recipe and its own. */
 export const PREVIEW_GATE_PATHS = {
   requests: "/run/opscrew/requests",
@@ -199,7 +202,8 @@ process.on("SIGTERM", () => process.exit(0));
  * hour for idle previews. It takes the front for hostile: only regular files with the front's kind
  * of name, at most {@link PREVIEW_GATE_LIMITS}' length, and what they ask is for the helper to
  * check, which refuses anything but a number and a digest. A request whose work a restart cut off
- * is still in its folder and starts again.
+ * is still in its folder and starts again. Run with {@link PREVIEW_GATE_CLOSE}, it takes no more of
+ * them and removes every preview, for the gate's own removal.
  */
 export function renderPreviewGateRunner(): string {
   const { bodyBytes, running } = PREVIEW_GATE_LIMITS;
@@ -225,6 +229,30 @@ WORK="$ROOT${PREVIEW_GATE_PATHS.work}"
 # Where the helper keeps a registry login while it runs.
 TMPDIR="$WORK"
 export TMPDIR
+mkdir -p "$WORK/jobs"
+
+# "close", which OpsCrew runs in this container before it removes the gate: it takes no request any
+# more, and removes each preview. It ends with 75 while something is left, and is run again. What
+# isn't this app's preview the helper refuses, and it stays.
+if [ "$#" -gt 0 ]; then
+  if [ "$*" != ${PREVIEW_GATE_CLOSE} ]; then echo "Unknown command." >&2; exit 64; fi
+  : > "$WORK/closed"
+  left=""
+  if [ -n "$(ls "$WORK/jobs")" ]; then left=1; fi
+  began="$(date +%s)"
+  listed="$(timeout 30 "$HELPER" "$APP" list < /dev/null)" || { echo "$listed"; exit 75; }
+  for n in $(echo "$listed" | sed -n 's/^\\([1-9][0-9]*\\) .*/\\1/p'); do
+    if [ "$(($(date +%s) - began))" -ge 60 ]; then left=1; break; fi
+    said="$(timeout 50 "$HELPER" "$APP" down "$n" < /dev/null)" || true
+    case "$said" in
+      *": removed $n" | *": refused label") ;;
+      *) left=1 ;;
+    esac
+    echo "$n \${said##*: }"
+  done
+  if [ -n "$left" ]; then exit 75; fi
+  exit 0
+fi
 
 # The recipe, one file a line: its path and its content in base64. The helper checks each file
 # against the approved list before each request.
@@ -240,7 +268,6 @@ token="\${OPSCREW_GHCR_READ_TOKEN:-}"
 # No request holds a place for ever: the front has given up by then too.
 most="$((\${OPSCREW_GATE_MINUTES:-120} * 60))"
 unset OPSCREW_PREVIEW_VALUES OPSCREW_GHCR_READ_TOKEN SSH_ORIGINAL_COMMAND
-mkdir -p "$WORK/jobs"
 
 # <13 digits>-<32 hex digits>, as the front names a request.
 name_ok() {
@@ -283,6 +310,10 @@ while :; do
     # One byte more than a request may have: the helper refuses what is too long like the rest.
     request="$(timeout 2 head -c ${bodyBytes + 1} "$file" 2>/dev/null || true)"
     : > "$WORK/jobs/$name"
+    if [ -e "$WORK/closed" ]; then
+      rm -f "\${WORK:?}/jobs/\${name:?}"
+      break
+    fi
     handle "$name" "$request" &
   done
   now="$(date +%s)"
