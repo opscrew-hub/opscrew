@@ -1014,7 +1014,7 @@ services:
       - source: rabbitmq-rabbitmq.conf
         target: /etc/rabbitmq/conf.d/90-opscrew.conf
     labels:
-      dev.opscrew.config-sha256: 3e8e5fe34debbbe6330bbaeb9532842c7dff98a4d9371339d16c323f9b4a7129
+      dev.opscrew.config-sha256: 570b161dae6a16ccd7cb899b9aa310fd379202128de07e14c914185187ee1b98
     healthcheck:
       test:
         - CMD
@@ -1685,7 +1685,7 @@ services:
       - source: rabbitmq-rabbitmq.conf
         target: /etc/rabbitmq/conf.d/90-opscrew.conf
     labels:
-      dev.opscrew.config-sha256: 3e8e5fe34debbbe6330bbaeb9532842c7dff98a4d9371339d16c323f9b4a7129
+      dev.opscrew.config-sha256: 570b161dae6a16ccd7cb899b9aa310fd379202128de07e14c914185187ee1b98
     healthcheck:
       test:
         - CMD

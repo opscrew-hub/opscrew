@@ -70,16 +70,22 @@ describe.skipIf(reason !== undefined)("RabbitMQ's memory alarm on Docker", () =>
         spawnSync("docker", ["exec", name, "rabbitmq-diagnostics", "-q", command], {
           encoding: "utf8",
         });
+      const log = () => {
+        const { stdout, stderr } = spawnSync("docker", ["logs", "--tail", "60", name], {
+          encoding: "utf8",
+        });
+        return `${stdout}${stderr}`;
+      };
       // A starting node uses more, so the alarm may be on for its first seconds.
       let last = check("check_running");
       for (let i = 0; i < 45 && last.status !== 0; i++) {
         await new Promise((resolve) => setTimeout(resolve, 2_000));
         last = check("check_running");
       }
-      expect(last.status, last.stdout + last.stderr).toBe(0);
+      expect(last.status, last.stdout + last.stderr + log()).toBe(0);
       await new Promise((resolve) => setTimeout(resolve, 30_000));
       const alarms = check("check_local_alarms");
-      expect(alarms.status, alarms.stdout + alarms.stderr).toBe(0);
+      expect(alarms.status, alarms.stdout + alarms.stderr + log()).toBe(0);
     },
     900_000,
   );

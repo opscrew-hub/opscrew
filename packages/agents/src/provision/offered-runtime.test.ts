@@ -19,7 +19,14 @@ function planFor(runtime: Build["runtime"], build: Partial<Build> = {}, more: ob
     ...more,
     app: {
       ...base.app,
-      build: { builder: "buildpacks", chosen: "auto", reason: "test", runtime, ...build },
+      build: {
+        builder: "buildpacks",
+        chosen: "auto",
+        reason: "test",
+        runtime,
+        probe: "bash",
+        ...build,
+      },
     },
   });
 }
