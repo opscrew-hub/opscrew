@@ -1,3 +1,4 @@
+export { DMARC_POLICIES, type DmarcPolicy } from "../domain/mail-dns";
 export {
   type MailRecordOptions,
   type MailRecordResult,

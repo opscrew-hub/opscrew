@@ -121,7 +121,8 @@ const session = (socket) => {
 
 const connect = (host, port) =>
   new Promise((resolve, reject) => {
-    const socket = net.connect({ host, port });
+    // Node gives each of a name's addresses 250 ms by default, too short for a distant server.
+    const socket = net.connect({ host, port, autoSelectFamilyAttemptTimeout: 5000 });
     socket.once("connect", () => resolve(socket));
     socket.on("error", reject);
   });
@@ -175,13 +176,11 @@ const run = async () => {
   } else stage = "tls";
   socket = await secure(socket, host);
   const server = session(socket);
-  if (TLS === "implicit") {
-    stage = "connect";
-    await server.expect(220);
-  }
-  stage = "auth";
+  stage = "connect";
+  if (TLS === "implicit") await server.expect(220);
   const offers = await server.say("EHLO " + domain, 250);
   if (LOGIN) {
+    stage = "auth";
     const line = /^250[- ]AUTH[ =]([^\r\n]*)/im.exec(offers.text);
     const ways = (line === null ? "" : line[1]).toUpperCase().split(/\s+/);
     if (ways.includes("PLAIN")) {

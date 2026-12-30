@@ -115,6 +115,7 @@ function requireServer(plan: DeployPlan): void {
 const NO_ENV_FILE = 41;
 const NO_NETWORK = 42;
 const NO_IMAGE = 43;
+const UNREADABLE = 44;
 
 /**
  * The command on the server: it reads only the named variables from the app's env file, gives them
@@ -123,6 +124,7 @@ const NO_IMAGE = 43;
  * wasn't there before.
  */
 export function mailTestCommand(plan: DeployPlan, variables: MailVariables): string {
+  const folder = shellQuote(appDir(plan));
   const image = shellQuote(IMAGES.nodeAlpine.ref);
   const network = shellQuote(`${plan.app.name}_internal`);
   const given = MAIL_SETTINGS.flatMap((setting: MailSetting) => {
@@ -130,7 +132,10 @@ export function mailTestCommand(plan: DeployPlan, variables: MailVariables): str
     return name === undefined ? [] : [{ variable: mailSettingVariable(setting), name }];
   });
   return [
-    `cd ${shellQuote(appDir(plan))} 2>/dev/null && [ -r app.env ] || exit ${NO_ENV_FILE}`,
+    // The folder is the deploy user's: a login that is only in the docker group sees it, no more.
+    `cd ${folder} 2>/dev/null || { [ ! -d ${folder} ] || exit ${UNREADABLE}; exit ${NO_ENV_FILE}; }`,
+    `[ -e app.env ] || exit ${NO_ENV_FILE}`,
+    `[ -r app.env ] || exit ${UNREADABLE}`,
     `docker network inspect ${network} >/dev/null 2>&1 </dev/null || exit ${NO_NETWORK}`,
     `value() { awk -v k="$1" '{ i = index($0, "="); if (i > 1 && substr($0, 1, i - 1) == k) v = substr($0, i + 1) } END { print v }' app.env; }`,
     ...given.map(({ variable, name }) => `export ${variable}="$(value ${name})"`),
@@ -177,6 +182,12 @@ async function runOnServer(
   const deployFirst = `Run \`opscrew status${flags}\`; if the app isn't deployed yet, deploy it first.`;
   if (result.exitCode === NO_ENV_FILE) {
     throw stopped("The app's env file isn't on its server.", deployFirst);
+  }
+  if (result.exitCode === UNREADABLE) {
+    throw stopped(
+      "OpsCrew's login on the app's server can't read the app's env file, which is there: only root and the deploy user can.",
+      "Give that login passwordless sudo, or connect as root, as docs/guide/own-server.md says.",
+    );
   }
   if (result.exitCode === NO_NETWORK) {
     throw stopped("The app's network isn't on its server.", deployFirst);
@@ -313,14 +324,17 @@ export function mailTestText({ stage, ok, code }: MailTestResult): string {
     dns: "the mail server's name has no address.",
     connect:
       code === undefined
-        ? "the mail server doesn't answer at that port. Many server providers block outgoing mail ports."
+        ? "the mail server doesn't answer at that port, or ended the connection. Many server providers block outgoing mail ports."
         : "the mail server turned the connection away.",
     tls: "there is no safe connection: no TLS there, or a certificate that isn't valid for the server's name. Port 465 goes with --tls implicit, 587 with --tls starttls.",
     auth:
       code === undefined
         ? "the mail server offers no login OpsCrew knows (PLAIN or LOGIN), or went away."
         : "the mail server refused the login.",
-    send: "the mail server didn't take the message. It may not let this login send from that sender.",
+    send:
+      code === undefined
+        ? "the mail server didn't answer whether it took the message, so it may have been delivered."
+        : "the mail server didn't take the message. It may not let this app send from that sender.",
   };
   return `The test stopped at ${stage}${answered}: ${why[stage]}`;
 }

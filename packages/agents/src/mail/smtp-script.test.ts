@@ -1,5 +1,5 @@
 import { spawn } from "node:child_process";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fakeSecret } from "@opscrew/core/testing";
@@ -166,6 +166,37 @@ describe("the mail test's script", () => {
         await close();
       }
     }
+  });
+
+  it("gives a distant server five seconds for each of its addresses", async () => {
+    const { port } = await start();
+    const seen = join(dir, "options.json");
+    const watch = join(dir, "watch.cjs");
+    await writeFile(
+      watch,
+      `const net = require("node:net");
+const connect = net.connect;
+net.connect = (options, ...rest) => {
+  require("node:fs").writeFileSync(process.env.SEEN, JSON.stringify(options));
+  return connect(options, ...rest);
+};
+`,
+    );
+    const env = { NODE_OPTIONS: `--require "${watch.replaceAll("\\", "/")}"`, SEEN: seen };
+    expect(await run(port, { env })).toMatchObject({ ok: true });
+    expect(JSON.parse(await readFile(seen, "utf8"))).toMatchObject({
+      autoSelectFamilyAttemptTimeout: 5000,
+    });
+  });
+
+  it("stops at connect, not at auth, when the server refuses the greeting", async () => {
+    const { port } = await start({ answers: { "EHLO over TLS": "550 not you" } });
+    expect(await run(port, { login: false })).toEqual({ stage: "connect", ok: false, code: 550 });
+  });
+
+  it("stops at send without a code when the server goes away after the text", async () => {
+    const { port } = await start({ hangsUpAt: "message" });
+    expect(await run(port)).toEqual({ stage: "send", ok: false });
   });
 
   it("stops at auth with the server's code, or without one when it offers no login it knows", async () => {

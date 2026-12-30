@@ -135,6 +135,7 @@ describe("opscrew mail test's run", () => {
     [41, "env file isn't on its server"],
     [42, "network isn't on its server"],
     [43, "could not download the image"],
+    [44, "can't read the app's env file, which is there"],
   ])("says what is missing on the server (exit %i)", async (exitCode, text) => {
     const { run } = await test(server("", exitCode));
     const error = await failure(run);
@@ -265,5 +266,7 @@ describe("mailTestText", () => {
       "The test stopped at auth (code 535): the mail server refused the login.",
     );
     expect(mailTestText({ stage: "connect", ok: false })).toContain("doesn't answer at that port");
+    expect(mailTestText({ stage: "send", ok: false })).toContain("it may have been delivered");
+    expect(mailTestText({ stage: "send", ok: false, code: 550 })).toContain("didn't take");
   });
 });

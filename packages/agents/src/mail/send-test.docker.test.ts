@@ -9,7 +9,7 @@
  */
 import { execFile } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { chmod, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
@@ -144,7 +144,13 @@ describe.skipIf(SKIP !== undefined)("opscrew mail test with a real SMTP server",
 
   /** Runs `opscrew mail test` with this computer as the app's server. */
   async function send(
-    o: { env?: Record<string, string>; tls?: MailTestOptions["tls"]; image?: string } = {},
+    o: {
+      env?: Record<string, string>;
+      tls?: MailTestOptions["tls"];
+      image?: string;
+      /** What the login can't open, as one that is only in the docker group can't. */
+      locked?: "folder" | "file";
+    } = {},
   ) {
     const app = plan();
     const env = {
@@ -156,20 +162,25 @@ describe.skipIf(SKIP !== undefined)("opscrew mail test with a real SMTP server",
       SMTP_PASS: PASS,
       ...o.env,
     };
+    const folder = join(dir, "app");
+    await rm(folder, { recursive: true, force: true });
+    await mkdir(folder);
     await writeFile(
-      join(dir, "app.env"),
+      join(folder, "app.env"),
       `${Object.entries(env)
         .map(([name, value]) => dotenvLine(name, value))
         .join("\n")}\n`,
     );
+    if (o.locked === "file") await chmod(join(folder, "app.env"), 0);
+    if (o.locked === "folder") await chmod(folder, 0);
     const world = await snapshotWorld(app);
     const remote = (host: string): RemoteExec => ({
       host,
       run: (command, options) => {
         const here = command
-          .replace(shellQuote(appDir(app)), shellQuote(dir))
+          .replaceAll(shellQuote(appDir(app)), shellQuote(folder))
           .replaceAll(NODE, o.image ?? TRUSTING);
-        expect(here).toContain(dir);
+        expect(here).toContain(folder);
         return exec("sh", ["-c", here], {
           ...(typeof options?.input === "string" ? { input: options.input } : {}),
           ...(options?.timeoutMs === undefined ? {} : { timeoutMs: options.timeoutMs }),
@@ -240,6 +251,21 @@ describe.skipIf(SKIP !== undefined)("opscrew mail test with a real SMTP server",
       expect(await messages("starttls")).toHaveLength(before);
     },
     5 * MINUTES,
+  );
+
+  it.skipIf(process.getuid?.() === 0)(
+    "tells an env file its login can't read from one that isn't there",
+    async () => {
+      for (const locked of ["file", "folder"] as const) {
+        const error = await send({ locked }).then(
+          () => undefined,
+          (e: Error) => e,
+        );
+        await chmod(join(dir, "app"), 0o700);
+        expect(error?.message).toContain("can't read the app's env file, which is there");
+      }
+    },
+    MINUTES,
   );
 
   it(

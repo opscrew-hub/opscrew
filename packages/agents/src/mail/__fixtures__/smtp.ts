@@ -32,6 +32,8 @@ export interface FakeSmtpOptions {
   answers?: Record<string, string>;
   /** The lines EHLO lists; default: STARTTLS (before TLS) and AUTH PLAIN LOGIN. */
   offers?: string[];
+  /** Ends the connection at this command, or at `message` once it has the whole text. */
+  hangsUpAt?: string;
   /** Answers nothing at all. */
   silent?: boolean;
 }
@@ -66,6 +68,10 @@ export async function fakeSmtp(options: FakeSmtpOptions): Promise<FakeSmtp> {
         if (message) {
           if (line !== ".") continue;
           message = false;
+          if (options.hangsUpAt === "message") {
+            socket.destroy();
+            return;
+          }
           say(answers.message ?? "250 2.0.0 queued as 12345");
           continue;
         }
@@ -75,13 +81,17 @@ export async function fakeSmtp(options: FakeSmtpOptions): Promise<FakeSmtp> {
           continue;
         }
         const word = (line.split(" ")[0] ?? "").toUpperCase();
+        if (word === options.hangsUpAt) {
+          socket.destroy();
+          return;
+        }
         if (word === "EHLO") {
           const offers = options.offers ?? [
             ...(encrypted ? [] : ["STARTTLS"]),
             "AUTH PLAIN LOGIN",
           ];
           say(
-            answers.EHLO ??
+            (encrypted ? answers["EHLO over TLS"] : undefined) ??
               ["250-mail.test", ...offers.map((o) => `250-${o}`), "250 HELP"].join("\r\n"),
           );
         } else if (word === "STARTTLS") {
