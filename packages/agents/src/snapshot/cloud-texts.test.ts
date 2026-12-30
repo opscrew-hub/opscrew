@@ -44,6 +44,7 @@ function wayBack(provider: ManagedCloudProviderId, size = "GP_Standard_D2s"): st
     loads: {},
     copyId: "copy",
     reused: false,
+    login: undefined,
     leftovers: [],
     unknown: false,
     vanished: false,

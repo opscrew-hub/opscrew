@@ -1,14 +1,19 @@
 import { describe, expect, it } from "vitest";
 import {
+  AWS_ATLAS_DEDICATED_TIERS,
+  AWS_ATLAS_DEFAULT_CIDR,
   AWS_AURORA_SERVERLESS_DB_SERVICES,
   AWS_EC2_EBS_DB_SERVICES,
+  AWS_MONGODB_ATLAS_SERVICE,
   AWS_SES_DEFAULT_MAIL_FROM_SUBDOMAIN,
   AWS_SES_EMAIL_SERVICES,
   AwsTargetSchema,
   isAuroraZeroAcuVersionSupported,
+  isAwsAtlasDedicatedTier,
   isAwsAuroraDatabaseService,
   isAwsEc2EbsDatabaseService,
   isAwsGravitonInstanceType,
+  isAwsMongoDbAtlasService,
   isAwsSesEmailService,
 } from "./aws";
 import { DeployProviderSchema, isManagedCloudProvider } from "./enums";
@@ -331,15 +336,17 @@ describe("114 Wave 1 EC2 + EBS container database schema validation (T11401)", (
     config,
   });
 
-  it("exports Wave 1 service IDs and type guard", () => {
+  it("exports Wave 1 + Wave 4 EC2+EBS service IDs and type guard", () => {
     expect(AWS_EC2_EBS_DB_SERVICES).toEqual([
       "ec2-ebs-postgres",
       "ec2-ebs-mysql",
       "ec2-ebs-mariadb",
+      "ec2-ebs-mongodb",
     ]);
     expect(isAwsEc2EbsDatabaseService("ec2-ebs-postgres")).toBe(true);
     expect(isAwsEc2EbsDatabaseService("ec2-ebs-mysql")).toBe(true);
     expect(isAwsEc2EbsDatabaseService("ec2-ebs-mariadb")).toBe(true);
+    expect(isAwsEc2EbsDatabaseService("ec2-ebs-mongodb")).toBe(true);
     expect(isAwsEc2EbsDatabaseService("rds-postgres")).toBe(false);
   });
 
@@ -791,5 +798,133 @@ describe("114 Wave 3 Aurora Serverless v2 schema validation (T11409)", () => {
       preset: "production-ha",
     });
     expect(prodHaOmittedMinAcu.success).toBe(true);
+  });
+});
+
+describe("114 Wave 4 MongoDB on AWS schema validation (T11413)", () => {
+  const atlasTarget = (
+    config: Record<string, string | number | boolean> = {},
+    compute:
+      | "ec2-compose"
+      | "ecs-fargate"
+      | "ecs-ec2"
+      | "lightsail-containers"
+      | "lambda-web" = "ecs-fargate",
+    extra: Record<string, unknown> = {},
+  ) =>
+    baseAwsTarget({
+      preset: "balanced",
+      compute,
+      components: {
+        compute: { service: compute, why: "compute", monthlyCostUsd: 30, config: {} },
+        database: {
+          service: "mongodb-atlas-aws",
+          why: "MongoDB Atlas on AWS (M10 dedicated cluster with private peering + PITR)",
+          monthlyCostUsd: 56.94,
+          config,
+        },
+      },
+      ...extra,
+    });
+
+  it("identifies mongodb-atlas-aws and validates dedicated M10+ tiers", () => {
+    expect(AWS_MONGODB_ATLAS_SERVICE).toBe("mongodb-atlas-aws");
+    expect(AWS_ATLAS_DEFAULT_CIDR).toBe("192.168.248.0/21");
+    expect(isAwsMongoDbAtlasService("mongodb-atlas-aws")).toBe(true);
+    expect(isAwsMongoDbAtlasService("ec2-ebs-mongodb")).toBe(false);
+    expect(AWS_ATLAS_DEDICATED_TIERS).toContain("M10");
+    expect(isAwsAtlasDedicatedTier("M10")).toBe(true);
+    expect(isAwsAtlasDedicatedTier("M20")).toBe(true);
+    expect(isAwsAtlasDedicatedTier("M0")).toBe(false);
+    expect(isAwsAtlasDedicatedTier("FLEX")).toBe(false);
+  });
+
+  it("accepts valid ec2-ebs-mongodb (dedicated behind NAT) and mongodb-atlas-aws (M10+, VPC Peering or PrivateLink, SCRAM or IAM auth)", () => {
+    const ec2Mongo = AwsTargetSchema.safeParse(
+      baseAwsTarget({
+        preset: "production-ha",
+        compute: "ecs-fargate",
+        components: {
+          compute: { service: "ecs-fargate", why: "ecs", monthlyCostUsd: 35, config: {} },
+          database: {
+            service: "ec2-ebs-mongodb",
+            why: "MongoDB 8.0 on private EC2 + EBS.",
+            monthlyCostUsd: 19.4,
+            config: {
+              placement: "dedicated",
+              instanceType: "t4g.small",
+              storageGb: 50,
+              backupRetentionDays: 14,
+            },
+          },
+          network: {
+            service: "vpc-private-nat-endpoints",
+            why: "nat",
+            monthlyCostUsd: 36.5,
+            config: { natGateway: true },
+          },
+        },
+      }),
+    );
+    expect(ec2Mongo.success).toBe(true);
+
+    for (const compute of ["ec2-compose", "ecs-fargate", "ecs-ec2"] as const) {
+      const parsed = AwsTargetSchema.safeParse(
+        atlasTarget(
+          {
+            tier: "M10",
+            privateLink: false,
+            iamAuth: false,
+            storageGb: 10,
+            backupRetentionDays: 7,
+            atlasCidrBlock: "192.168.248.0/21",
+          },
+          compute,
+        ),
+      );
+      expect(parsed.success, `atlas vpc-peering on ${compute}`).toBe(true);
+    }
+
+    const privateLinkIam = AwsTargetSchema.safeParse(
+      atlasTarget({
+        tier: "M20",
+        privateLink: true,
+        iamAuth: true,
+        storageGb: 50,
+        backupRetentionDays: 35,
+        atlasCidrBlock: "192.168.250.0/24",
+        mongoDbMajorVersion: "7.0",
+      }),
+    );
+    expect(privateLinkIam.success).toBe(true);
+  });
+
+  it("refuses M0, M2, M5, Flex tiers, lightsail-containers/lambda-web, bad CIDR, and public IP access", () => {
+    for (const badTier of ["M0", "m0", "M2", "M5", "Flex", "FLEX", "TENANT", "M99"]) {
+      const parsed = AwsTargetSchema.safeParse(atlasTarget({ tier: badTier }));
+      expect(parsed.success, `tier=${badTier}`).toBe(false);
+    }
+
+    for (const compute of ["lightsail-containers", "lambda-web"] as const) {
+      const parsed = AwsTargetSchema.safeParse(atlasTarget({ tier: "M10" }, compute));
+      expect(parsed.success, `atlas on ${compute}`).toBe(false);
+    }
+
+    for (const [label, cfg] of [
+      ["non-bool privateLink", { tier: "M10", privateLink: "yes" }],
+      ["non-bool iamAuth", { tier: "M10", iamAuth: "true" }],
+      ["storageGb too small", { tier: "M10", storageGb: 5 }],
+      ["backupRetentionDays = 0", { tier: "M10", backupRetentionDays: 0 }],
+      ["public CIDR", { tier: "M10", atlasCidrBlock: "8.8.8.0/24" }],
+      ["CIDR prefix too wide (/16)", { tier: "M10", atlasCidrBlock: "192.168.0.0/16" }],
+      ["CIDR prefix too wide (/20)", { tier: "M10", atlasCidrBlock: "192.168.240.0/20" }],
+      ["CIDR octet > 255", { tier: "M10", atlasCidrBlock: "192.168.999.0/21" }],
+      ["unsupported mongoDbMajorVersion", { tier: "M10", mongoDbMajorVersion: "6.0" }],
+      ["open IP access list", { tier: "M10", ipAccessList: "0.0.0.0/0" }],
+      ["publicAccess=true", { tier: "M10", publicAccess: true }],
+    ] as const) {
+      const parsed = AwsTargetSchema.safeParse(atlasTarget(cfg));
+      expect(parsed.success, label).toBe(false);
+    }
   });
 });

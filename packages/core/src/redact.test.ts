@@ -1047,6 +1047,26 @@ describe("registerEnvSecrets", () => {
     // Non-matching short/malformed strings stay untouched.
     expect(r.redact("dnssrv_cli_not-a-uuid_1234")).toBe("dnssrv_cli_not-a-uuid_1234");
   });
+
+  it("masks MongoDB Atlas OAuth 2.0 Service Account secrets (Feature 114 Wave 4)", () => {
+    const saSecret = fake(["mdb_sa", "_sk_"].join(""), [F, "9xQ2mL7pR4", F, "8kN1"].join(""));
+    const clientSecret = [F, "AtlasClient", "S3cret9xQ2"].join("");
+    const r = new Redactor();
+    expect(r.redact(`MONGODB_ATLAS_CLIENT_SECRET=${saSecret}`)).toBe(
+      "MONGODB_ATLAS_CLIENT_SECRET=[REDACTED:mongodb-atlas-sa-secret]",
+    );
+    expect(r.redact(`Bearer ${saSecret} failed`)).toBe(
+      "Bearer [REDACTED:mongodb-atlas-sa-secret] failed",
+    );
+    expect(r.redact(`MONGODB_ATLAS_CLIENT_SECRET=${clientSecret}`)).toBe(
+      "MONGODB_ATLAS_CLIENT_SECRET=[REDACTED:mongodb-atlas-client-secret]",
+    );
+    // Placeholders and short non-secret strings stay untouched.
+    expect(r.redact("MONGODB_ATLAS_CLIENT_SECRET=$SECRET")).toBe(
+      "MONGODB_ATLAS_CLIENT_SECRET=$SECRET",
+    );
+    expect(r.redact("mdb_sa_sk_short")).toBe("mdb_sa_sk_short");
+  });
 });
 
 describe("the rules' speed", () => {

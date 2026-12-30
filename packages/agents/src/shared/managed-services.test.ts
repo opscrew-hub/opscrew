@@ -113,6 +113,15 @@ describe("the cloud's database and cache as the app's services (#540)", () => {
     expect(databaseTlsQuery(engine, facts)).toBe(query);
   });
 
+  it("connects to the one member of a MongoDB of the app's own, whose set knows it by another name", () => {
+    expect(databaseTlsQuery("mongodb", undefined, "ec2-ebs")).toBe(
+      "?authSource=admin&replicaSet=rs0&directConnection=true&tls=true&tlsAllowInvalidCertificates=true",
+    );
+    expect(databaseTlsQuery("mongodb", undefined, "mongodb-atlas")).toBe(
+      "?authSource=admin&tls=true",
+    );
+  });
+
   it("knows Ruby's pg, which reads libpq's own values, from Node's", () => {
     const ruby = { ...services("dependency:pg"), languages: ["ruby", "javascript"] };
     expect(databaseTlsQuery("postgres", ruby)).toBe("?sslmode=require");

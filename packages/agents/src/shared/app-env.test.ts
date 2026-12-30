@@ -12,6 +12,7 @@ import {
   hostListKind,
   newGeneratedValue,
   parseDotenv,
+  readAppEnvText,
   readDotenvLine,
   serviceFilledNames,
   sqliteVariableValue,
@@ -463,6 +464,17 @@ describe("connection settings under the app's own names (FR-814)", () => {
 });
 
 describe("assembleAppEnv: exact values", () => {
+  it.each(["one\r\ntwo", "ends in one\r", "it's\r\nquoted\r\n"])(
+    "reads back %j, which has a carriage return",
+    (value) => {
+      expect([...readAppEnvText(appEnvText({ A: "1", KEY: value, Z: "2" }))]).toEqual([
+        ["A", "1"],
+        ["KEY", value],
+        ["Z", "2"],
+      ]);
+    },
+  );
+
   it("returns every value exactly as set, next to the unchanged env-file texts", async () => {
     const tricky = `it's "quoted" $HOME \n and\na newline`;
     const secret = fakeSecret("stripe-live-key");

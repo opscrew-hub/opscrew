@@ -2,6 +2,7 @@
 import {
   AWS_CLOUDFRONT_EDGE_SERVICE,
   isAwsAuroraDatabaseService,
+  isAwsMongoDbAtlasService,
   isAwsSesEmailService,
 } from "@opscrew/plan-schema";
 import { outputText } from "../clouds/outputs";
@@ -96,7 +97,8 @@ export const AWS_FACTS: CloudFacts = {
   dailyBackups: (target) => target.provider !== "aws" || target.guardrails.automatedBackups,
   expiresSnapshots: false,
   restoresToATime: false,
-  restoresServiceToATime: (service) => isAwsAuroraDatabaseService(service),
+  restoresServiceToATime: (service) =>
+    isAwsAuroraDatabaseService(service) || isAwsMongoDbAtlasService(service),
   namesSnapshots: true,
   takesNone: () => false,
   wayBackKept: (_, until) =>

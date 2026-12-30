@@ -14,9 +14,14 @@ type Computes = Pick<AwsTarget, "components" | "compute">;
 export const hostHasDnsRole = ({ components: { edge } }: Pick<AwsTarget, "components">) =>
   edge?.service === "cloudfront-acm" && edge.config.keepCloudflareDns === false;
 
-/** Whether the compute needs the app's own IAM role (for S3 bucket access or Amazon SES `ses-api`). */
+/** Whether the compute needs the app's own IAM role (for S3 bucket access, SES `ses-api`, or Atlas `MONGODB-AWS` IAM auth). */
 export function needsAppRole(target: Pick<AwsTarget, "components">): boolean {
-  return awsAppBucket(target) !== undefined || target.components.email?.service === "ses-api";
+  return (
+    awsAppBucket(target) !== undefined ||
+    target.components.email?.service === "ses-api" ||
+    (target.components.database?.service === "mongodb-atlas-aws" &&
+      target.components.database.config.iamAuth === true)
+  );
 }
 
 /** The role the app signs in with (bucket access and/or SES API), by its name in HCL. */

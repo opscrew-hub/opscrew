@@ -87,8 +87,8 @@ export type DataTaskJob =
   /** Reads every row of every database of the server, and counts them. */
   | { readonly job: "check"; readonly at?: DataTaskServer }
   /**
-   * Puts the database of `source` in the place of the app's. It has the app's own password: set it
-   * with the connector's `setDatabasePassword` first.
+   * Puts the database of `source` in the place of the app's. One login opens both: give the copy the
+   * app's own password with the connector's `setDatabasePassword` first, or use its `copyLogin`.
    */
   | {
       readonly job: "copy";
@@ -286,6 +286,11 @@ export function explained(
       return [
         "The app's database user isn't one that may connect from any address, so it can't be locked out safely during the restore.",
         "Restore the data with the database's own tools instead.",
+      ];
+    case "time-series":
+      return [
+        "The database has a time series, which the app's own user may not read whole, so OpsCrew can neither check nor copy it here.",
+        "Restore the snapshot in the database's own console instead.",
       ];
     case "permission":
       return [
@@ -557,6 +562,14 @@ export async function requireFreeDataTask(input: {
   await runs({ ...place, task, run: "look", variables, password: "", lookOnly: true });
 }
 
+/** The data task's program for a `task` that names its engine: the database's machine runs it itself. */
+function programOf(task: unknown): string | undefined {
+  const { engine } = task as { engine?: unknown };
+  return engine === "postgres" || engine === "mysql" || engine === "mongodb"
+    ? dataTask(engine, { roles: true }).script
+    : undefined;
+}
+
 /**
  * Runs `job` in the app's cloud and waits for it, for up to two hours. The same `run` again waits
  * for one that still runs, or goes on where a `copy` or a `load` was cut. The caller has the
@@ -570,8 +583,10 @@ export async function runDataTask(input: {
   readonly region: string;
   /** The infrastructure's outputs. */
   readonly outputs: Readonly<Record<string, unknown>>;
-  /** The app's own password for its database, which a restored copy has too. */
+  /** The app's own password for its database, which a restored copy has too; or that of `user`. */
   readonly password: string;
+  /** Another login than the app's. */
+  readonly user?: string;
   /** Names the run: at most 60 letters, digits and hyphens. */
   readonly run: string;
   readonly job: DataTaskJob;
@@ -580,14 +595,19 @@ export async function runDataTask(input: {
 }): Promise<DataTaskResult> {
   const { job } = input;
   const { database, task, runs } = requireDataTask(input.connector, input.outputs);
+  const program = programOf(task);
   const end = await runs({
     region: input.region,
     appName: input.appName,
     environment: input.environment,
     task,
     run: input.run,
-    variables: variables(job, database),
+    variables: {
+      ...variables(job, database),
+      ...(input.user === undefined ? {} : { DATA_USER: input.user }),
+    },
     password: input.password,
+    ...(program === undefined ? {} : { program }),
     ...(input.stop === undefined ? {} : { stop: input.stop }),
   });
   return dataTaskResult(job.job, end, "at" in job && job.at !== undefined);

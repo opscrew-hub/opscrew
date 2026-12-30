@@ -7,13 +7,14 @@ import { IMAGES } from "../pins";
 import { fakeBin, shWorks } from "../workflow/__fixtures__/sh";
 import { DATA_TASK_MARK, dataTask } from "./index";
 
-const ENGINES = ["postgres", "mysql"] as const;
+const ENGINES = ["postgres", "mysql", "mongodb"] as const;
 
 describe("dataTask", () => {
   it("runs the catalog's own images, by digest", () => {
     for (const engine of ENGINES) {
       const { image, transferImage } = dataTask(engine);
-      expect(image).toBe(`docker.io/library/${engine}@${IMAGES[engine].ref.split("@")[1]}`);
+      const repo = engine === "mongodb" ? "mongo" : engine;
+      expect(image).toBe(`docker.io/library/${repo}@${IMAGES[engine].ref.split("@")[1]}`);
       expect(transferImage).toBe(`docker.io/rclone/rclone@${IMAGES.rclone.ref.split("@")[1]}`);
     }
   });

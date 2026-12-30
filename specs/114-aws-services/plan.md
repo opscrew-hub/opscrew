@@ -263,7 +263,7 @@ in `design` / `requireAwsAppServices` — until **all six dimensions** (**connec
 
 1. **Two choices, both shown with their prices (settled by the lead, 2026-12-27):**
    - **`ec2-ebs-mongodb`** reuses Wave 1's container-DB module with digest-pinned MongoDB `8.0` Community
-     (`t4g.small` 2 GiB RAM + 50 GiB `gp3` recommended = `~$17.90/mo` behind an existing NAT Gateway, or
+     (`t4g.small` 2 GiB RAM + 50 GiB `gp3` recommended = `~$17.53/mo` behind an existing NAT Gateway, or
      on the app's own EC2 with its own disk). It has Wave 1's two placements and no others. It is the
      automatic choice where one of them is possible.
    - **`mongodb-atlas-aws` (`M10+`)**: a 3-node Multi-AZ replica set (`$56.94/mo` base in `us-east-1`),

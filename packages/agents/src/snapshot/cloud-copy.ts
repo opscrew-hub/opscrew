@@ -41,6 +41,12 @@ const marksOf = (instance: string, use: CopyFor): ManagedCloudMarks => ({
 /** A copy is marked with its own name too: another server that took over its marks isn't one. */
 const OWN_NAME = "opscrew-copy";
 
+/** All that marks the copy `copyId`, and what was made for it. */
+export const copyMarks = (instance: string, use: CopyFor, copyId: string): ManagedCloudMarks => ({
+  ...marksOf(instance, use),
+  [OWN_NAME]: copyId,
+});
+
 /** The connector's methods that a copy needs. */
 type CopyConnector = Required<
   Pick<
@@ -110,9 +116,28 @@ export async function findCopies(
     own: named.filter(({ marks: its }) =>
       Object.entries(marks).every(([name, value]) => its[name] === value),
     ),
-    unmarked: others.filter((one) => !named.includes(one) && one.id.startsWith(namePrefix)),
+    unmarked: others.filter(
+      (one) => !named.includes(one) && (one.namedAsCopy === true || one.id.startsWith(namePrefix)),
+    ),
   };
 }
+
+/** Those of `copies` that are more than the login of one: they cost money and are in the network. */
+export const serversOf = <T extends Pick<ManagedCloudDatabaseCopy, "kind">>(copies: readonly T[]) =>
+  copies.filter(({ kind }) => kind !== "login");
+
+/** What a copy is, for the user. */
+export const copyKind = (kind: ManagedCloudDatabaseCopy["kind"]) =>
+  kind === "login" ? "temporary database login" : "throwaway database server";
+
+/** What OpsCrew couldn't confirm of a copy it had to leave, and why. */
+export const goneText = ({
+  id,
+  kind,
+  name = id,
+  why,
+}: Pick<ManagedCloudDatabaseCopy, "id" | "kind" | "name"> & { readonly why: string }): string =>
+  `the ${copyKind(kind)} ${kind === "login" ? name : id} is gone (${why})`;
 
 /** What the user is told of servers with a copy's name and without its marks. */
 export function unmarkedText(copies: readonly { readonly id: string }[], provider: string): string {
@@ -155,16 +180,17 @@ export async function requireNoCopies(
   }
   const unmarked = [...drills.unmarked, ...restores.unmarked];
   if (unmarked.length > 0) deps.reporter.warn(unmarkedText(unmarked, provider));
-  const own = [...restores.own, ...drills.own];
+  const restored = serversOf(restores.own);
+  const own = [...restored, ...serversOf(drills.own)];
   if (own.length === 0) return;
   const { root, environment, app } = deps.paths;
   const flags = await commandFlags(root, environment, app);
   throw new OpsCrewError(
     "PHASE_PRECONDITION",
-    `A ${restores.own.length > 0 ? "restore's" : "restore drill's"} throwaway database server is still on ${cloud}: ${listText(own.map(({ id }) => id))}. It is in the app's network, so the destroy would stop halfway. Nothing was deleted.`,
+    `A ${restored.length > 0 ? "restore's" : "restore drill's"} throwaway database server is still on ${cloud}: ${listText(own.map(({ id }) => id))}. It is in the app's network, so the destroy would stop halfway. Nothing was deleted.`,
     {
       hint:
-        restores.own.length > 0
+        restored.length > 0
           ? `Run \`opscrew restore --undo${flags}\` first, which ends that restore, then this command again.`
           : `Run \`opscrew restore --drill --remove${flags}\` first, then this command again.`,
     },
@@ -172,7 +198,8 @@ export async function requireNoCopies(
 }
 
 /**
- * Restores `backup` into the new copy `copyId` and gives it `password`, the only one that opens it.
+ * Restores `backup` into the new copy `copyId` and gives it `password`, the only one that opens it;
+ * a copy with a login of its own (`./copy-login`) gets that from the caller instead.
  * Called only after an approval that names it; when it throws, the copy may be there.
  */
 export async function makeCopy(
@@ -195,6 +222,7 @@ export async function makeCopy(
   },
 ): Promise<DataTaskServer & { readonly instance: string }> {
   const { use, copyId, backup, pointInTime, task, user, password, onRequest, stop } = input;
+  const marks = copyMarks(instance, use, copyId);
   const copy = await connector.makeDatabaseCopy({
     region,
     service,
@@ -203,23 +231,31 @@ export async function makeCopy(
     takenAt: backup.createdAt,
     ...(pointInTime === undefined ? {} : { pointInTime }),
     copyId,
-    marks: { ...marksOf(instance, use), [OWN_NAME]: copyId },
+    marks,
     task,
     onRequest,
     ...(stop === undefined ? {} : { stop }),
   });
   stop?.throwIfAborted();
-  await connector.setDatabasePassword({ region, instance: copy.instance, user, password });
+  if (connector.copyLogin?.({ region, service, instance, copyId, marks }) === undefined) {
+    await connector.setDatabasePassword({ region, instance: copy.instance, user, password });
+  }
   stop?.throwIfAborted();
   return { instance: copy.instance, host: copy.host, port: copy.port };
 }
 
-/** What became of a copy; `left` says why it is, or may be, still there. */
+/**
+ * What became of a copy; `left` says why it is, or may be, still there, and what the cloud listed of
+ * it last: its server may be gone and its login not.
+ */
 export type Removal =
   | { readonly state: "deleted" }
   /** The cloud made none. */
   | { readonly state: "none" }
-  | { readonly state: "left"; readonly why: string; readonly unmarked?: true };
+  | ({ readonly state: "left"; readonly why: string; readonly unmarked?: true } & Pick<
+      ManagedCloudDatabaseCopy,
+      "kind" | "name"
+    >);
 
 /**
  * Deletes the copy `copyId`, if it is one of OpsCrew's, and waits until the cloud no longer lists
@@ -236,8 +272,14 @@ export async function removeCopy(
 ): Promise<Removal> {
   const { connector, region, service, instance } = place;
   const cloud = managedCloudName(place.plugin.id);
-  const marks = { ...marksOf(instance, use), [OWN_NAME]: copyId };
-  const left = (why: string): Removal => ({ state: "left", why });
+  const marks = copyMarks(instance, use, copyId);
+  let last: ManagedCloudDatabaseCopy | undefined;
+  const left = (why: string): Removal => ({
+    state: "left",
+    why,
+    ...(last?.kind === undefined ? {} : { kind: last.kind }),
+    ...(last?.name === undefined ? {} : { name: last.name }),
+  });
   const said = (error: unknown) => deps.redactor.redact(errorText(error)).replace(/\.$/, "");
   // An answer with a way out, such as a missing right, doesn't change by itself.
   const final = (error: unknown) => typeof (error as { hint?: unknown }).hint === "string";
@@ -256,7 +298,9 @@ export async function removeCopy(
       continue;
     }
     silent = 0;
-    if (found.own.some(({ id }) => id === copyId)) {
+    const own = found.own.find(({ id }) => id === copyId);
+    if (own !== undefined) {
+      last = own;
       [seen, absent, unmarked] = [true, 0, 0];
       try {
         await connector.deleteDatabaseCopy({ region, service, instance, copyId, marks });

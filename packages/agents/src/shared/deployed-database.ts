@@ -32,6 +32,10 @@ const KINDS: Readonly<Record<string, Kind>> = {
     engine: (text) => (text.includes("mysql") ? "mysql" : "postgres"),
     version: ["engine_version_actual", "engine_version"],
   },
+  mongodbatlas_advanced_cluster: {
+    engine: () => "mongodb",
+    version: ["mongo_db_major_version"],
+  },
   azurerm_postgresql_flexible_server: { engine: () => "postgres", version: ["version"] },
   azurerm_mysql_flexible_server: { engine: () => "mysql", version: ["version"] },
   google_sql_database_instance: {
@@ -113,9 +117,11 @@ async function fromCloud(
     known?.engine ??
     (type.startsWith("azurerm_")
       ? KINDS[type]?.engine("")
-      : /mysql/.test(planned)
-        ? "mysql"
-        : "postgres");
+      : /mongo/.test(planned)
+        ? "mongodb"
+        : /mysql/.test(planned)
+          ? "mysql"
+          : "postgres");
   // Azure has a namespace per engine, so the service is the deployed one's, not the design's.
   const service = type.startsWith("azurerm_") ? `flexible-${engine}` : planned;
   const facts = await at.connector

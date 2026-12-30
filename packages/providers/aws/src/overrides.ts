@@ -8,12 +8,15 @@ import {
   AWS_CLOUDFRONT_VALIDATED_NAMES,
   type AwsTarget,
   AwsTargetSchema,
+  isAwsAtlasDedicatedTier,
   isAwsAuroraDatabaseService,
   isAwsEc2EbsDatabaseService,
+  isAwsMongoDbAtlasService,
   isAwsSesEmailService,
 } from "@opscrew/plan-schema";
 import { requireAwsAppServices } from "./app-services";
 import { awsComputeArchitecture, FIXED_ARCHITECTURE_COMPUTES } from "./architecture";
+import { ATLAS_DEFAULT_TIER, atlasMonthlyUsd, buildAtlasDecision } from "./atlas";
 import {
   AURORA_DEFAULT_MIN_ACU,
   AURORA_DEFAULT_STORAGE_GB,
@@ -27,6 +30,8 @@ import {
   EC2_DB_DEFAULT_INSTANCE_TYPE,
   EC2_DB_DEFAULT_RETENTION_DAYS,
   EC2_DB_DEFAULT_STORAGE_GB,
+  EC2_DB_MONGODB_DEFAULT_INSTANCE_TYPE,
+  EC2_DB_MONGODB_DEFAULT_STORAGE_GB,
   ec2DbMonthlyUsd,
   ec2DbPlacementFor,
 } from "./ec2-db";
@@ -132,10 +137,19 @@ function repriceComponent(
   }
   if (name === "database" && isAwsEc2EbsDatabaseService(service)) {
     const placement = config.placement === "colocated" ? "colocated" : "dedicated";
+    const isMongo = service === "ec2-ebs-mongodb";
     const storageGb =
-      typeof config.storageGb === "number" ? config.storageGb : EC2_DB_DEFAULT_STORAGE_GB;
+      typeof config.storageGb === "number"
+        ? config.storageGb
+        : isMongo
+          ? EC2_DB_MONGODB_DEFAULT_STORAGE_GB
+          : EC2_DB_DEFAULT_STORAGE_GB;
     const instanceType =
-      typeof config.instanceType === "string" ? config.instanceType : EC2_DB_DEFAULT_INSTANCE_TYPE;
+      typeof config.instanceType === "string"
+        ? config.instanceType
+        : isMongo
+          ? EC2_DB_MONGODB_DEFAULT_INSTANCE_TYPE
+          : EC2_DB_DEFAULT_INSTANCE_TYPE;
     return ec2DbMonthlyUsd({ placement, instanceType, storageGb, region }).monthlyUsd;
   }
   if (name === "database" && isAwsAuroraDatabaseService(service)) {
@@ -145,6 +159,13 @@ function repriceComponent(
       typeof config.storageGb === "number" ? config.storageGb : AURORA_DEFAULT_STORAGE_GB;
     const multiAz = config.multiAz === true;
     return auroraMonthlyUsd({ storageType, minAcu, storageGb, multiAz, region }).monthlyUsd;
+  }
+  if (name === "database" && isAwsMongoDbAtlasService(service)) {
+    const rawTier =
+      typeof config.tier === "string" ? config.tier.trim().toUpperCase() : ATLAS_DEFAULT_TIER;
+    const tier = isAwsAtlasDedicatedTier(rawTier) ? rawTier : ATLAS_DEFAULT_TIER;
+    const privateLink = config.privateLink === true;
+    return atlasMonthlyUsd({ tier, privateLink, region }).monthlyUsd;
   }
   if (name === "email" && isAwsSesEmailService(service)) {
     const monthlyEmails = typeof config.monthlyEmails === "number" ? config.monthlyEmails : 10_000;
@@ -318,6 +339,7 @@ export function applyAwsOverrides(
               },
             );
           }
+          const isMongo = entry.value === "ec2-ebs-mongodb";
           const built = buildEc2DbDecision({
             service: entry.value,
             placement,
@@ -325,13 +347,43 @@ export function applyAwsOverrides(
             storageGb:
               typeof comp.config.storageGb === "number"
                 ? comp.config.storageGb
-                : EC2_DB_DEFAULT_STORAGE_GB,
+                : isMongo
+                  ? EC2_DB_MONGODB_DEFAULT_STORAGE_GB
+                  : EC2_DB_DEFAULT_STORAGE_GB,
             backupRetentionDays:
               typeof comp.config.backupRetentionDays === "number"
                 ? comp.config.backupRetentionDays
                 : EC2_DB_DEFAULT_RETENTION_DAYS,
             ...(typeof comp.config.instanceType === "string"
               ? { instanceType: comp.config.instanceType }
+              : {}),
+          });
+          draft.components.database = built;
+          changes.push(`${head}.service: ${prev} → ${entry.value}`);
+          continue;
+        } else if (head === "database" && isAwsMongoDbAtlasService(entry.value)) {
+          const rawTier =
+            typeof comp.config.tier === "string"
+              ? comp.config.tier.trim().toUpperCase()
+              : ATLAS_DEFAULT_TIER;
+          const built = buildAtlasDecision({
+            region: draft.region,
+            preset: draft.preset,
+            ...(isAwsAtlasDedicatedTier(rawTier) ? { tier: rawTier } : {}),
+            ...(typeof comp.config.privateLink === "boolean"
+              ? { privateLink: comp.config.privateLink }
+              : {}),
+            ...(typeof comp.config.iamAuth === "boolean" ? { iamAuth: comp.config.iamAuth } : {}),
+            ...(typeof comp.config.storageGb === "number" && comp.config.storageGb >= 10
+              ? { storageGb: comp.config.storageGb }
+              : {}),
+            ...(typeof comp.config.backupRetentionDays === "number" &&
+            comp.config.backupRetentionDays >= 1 &&
+            comp.config.backupRetentionDays <= 365
+              ? { backupRetentionDays: comp.config.backupRetentionDays }
+              : {}),
+            ...(typeof comp.config.atlasCidrBlock === "string"
+              ? { atlasCidrBlock: comp.config.atlasCidrBlock }
               : {}),
           });
           draft.components.database = built;

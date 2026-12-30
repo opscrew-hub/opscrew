@@ -32,7 +32,7 @@ export type ChosenWay =
  * the disk has room for both, since the app is then away for seconds only; MySQL can't.
  */
 export function chooseWay(
-  kind: "postgres" | "mysql",
+  kind: "postgres" | "mysql" | "mongodb",
   disk: number,
   live: Pick<DataTaskFound, "bytes" | "others">,
   source: number,
@@ -88,24 +88,28 @@ function wayBackLine(
   facts: ManagedCloudDatabaseFacts,
   flags: string,
 ): string {
-  const kept = plural(facts.keepsDays, "day");
+  const keeps = facts.restoreWindowDays ?? facts.keepsDays;
+  const kept = keeps === undefined ? "as long as its schedule says" : plural(keeps, "day");
   const cloud = managedCloudName(provider);
   const { takesNone, wayBackKept } = cloudFacts(provider);
   if (takesNone(facts.size)) {
     return `${cloud} takes no snapshot by hand of a server of this size (${facts.size}). The way back is its point in time right before the change, which OpsCrew names then: \`opscrew restore <that time>${flags}\` brings it back. ${cloud} keeps it for ${kept}, at no extra price.`;
   }
   const first = `Before anything is changed, ${cloud} takes a snapshot of the database as it is then, and OpsCrew waits until it is done and names it: \`opscrew restore <its id>${flags}\` brings that back.`;
+  if (facts.snapshotKeepsDays !== undefined) {
+    return `${first} It is deleted by itself after ${plural(facts.snapshotKeepsDays, "day")}, or when you delete it with \`opscrew snapshot delete <its id>${flags}\`, and is charged by the GB as backup storage, for which OpsCrew has no price.`;
+  }
   const until = `It is kept until you delete it with \`opscrew snapshot delete <its id>${flags}\``;
   return `${first} ${wayBackKept(kept, until)}`;
 }
 
 /** How long the app is away, and how long that took the last time. */
 function awayLine(
-  kind: "postgres" | "mysql",
+  o: Pick<RestorePlanFacts, "kind" | "facts" | "flags">,
   chosen: { readonly way: RestoreWay; readonly lacks?: number },
-  disk: number,
   times: RestoreRecord["loads"],
 ): string {
+  const { kind, facts, flags } = o;
   const { way, lacks } = chosen;
   const last = times[way];
   const took =
@@ -115,12 +119,15 @@ function awayLine(
   if (way === "beside") {
     return `The app is away for seconds: the data is loaded beside its own, then both databases change their names at once, which ends every connection. ${took} The app runs on its present data until then.`;
   }
+  if (facts.staysOpen === true) {
+    return `THE APP KEEPS RUNNING ON A DATABASE THAT IS EMPTIED AND FILLED AGAIN: OpsCrew can't close this one to it. Until the load is done, the app finds no data or a part of it, and what it writes then can be lost or make the restore end with an error. Before you approve this, stop the app in another terminal with \`opscrew stop${flags}\`, and start it again with \`opscrew start${flags}\` once this has ended. ${took} If the load stops, the database stays as it is then until this command, run again, has ended it.`;
+  }
   const why =
     lacks === undefined
-      ? kind === "mysql"
-        ? "MySQL can't change a database's name"
-        : "the app's own database is already gone"
-      : `the disk has ${gb(disk)}, and ${gb(lacks)} are needed to keep both`;
+      ? kind === "postgres"
+        ? "the app's own database is already gone"
+        : `${kind === "mysql" ? "MySQL" : "MongoDB"} can't change a database's name`
+      : `the disk has ${gb(facts.storageGb * GB)}, and ${gb(lacks)} are needed to keep both`;
   return `THE APP IS AWAY FOR AS LONG AS THE LOAD TAKES: ${why}, so its database is emptied first. ${took} If the load stops, the app stays away until this command, run again, has ended it.`;
 }
 
@@ -134,7 +141,7 @@ export function duration(seconds: number): string {
 /** What the approval's lines are made of. */
 export interface RestorePlanFacts {
   readonly provider: ManagedCloudProviderId;
-  readonly kind: "postgres" | "mysql";
+  readonly kind: "postgres" | "mysql" | "mongodb";
   readonly environment: string;
   readonly flags: string;
   /** The database's name on its server. */
@@ -156,6 +163,8 @@ export interface RestorePlanFacts {
   /** The throwaway server's name, and whether the one an earlier run made is used. */
   readonly copyId: string;
   readonly reused: boolean;
+  /** The temporary login that works in the database, in words, where the app's own can't. */
+  readonly login: string | undefined;
   /** The servers that go first. */
   readonly leftovers: readonly ManagedCloudDatabaseCopy[];
   /** Whether one of them is this snapshot's, from a run this computer has no record of. */
@@ -206,7 +215,7 @@ function goesOn(o: RestorePlanFacts): string[] {
         : [];
     case "refill":
       return [
-        `An earlier restore stopped after it had emptied the app's database. ${now} This one loads it anew and lets the app in.${before} No other snapshot is taken now.`,
+        `An earlier restore stopped after it had emptied the app's database. ${now} This one loads it anew${live.app === "in" ? "" : " and lets the app in"}.${before} No other snapshot is taken now.`,
       ];
     case "swap":
       return [
@@ -248,7 +257,7 @@ export function olderText(
   const what = `Earlier restores took ${older.length === 1 ? "a snapshot" : "snapshots"} first that ${older.length === 1 ? "is" : "are"} still there: ${listText([...shown, ...more])}.`;
   return cloudFacts(provider).expiresSnapshots
     ? `${what} ${managedCloudName(provider)} deletes ${older.length === 1 ? "it" : "each"} by itself, as its daily ones.`
-    : `${what} ${older.length === 1 ? "It costs" : "They cost"} money until you delete ${older.length === 1 ? "it" : "them"}: \`opscrew snapshot delete <its id>${flags}\`.`;
+    : `${what} ${older.length === 1 ? "It costs" : "They cost"} money until you delete ${older.length === 1 ? "it" : "them"}${older.every(({ expiresAt }) => expiresAt !== undefined) ? `, or ${older.length === 1 ? "it ends" : "each ends"} by itself` : ""}: \`opscrew snapshot delete <its id>${flags}\`.`;
 }
 
 /** That the snapshot `id`, which a restore that didn't happen took first, is still there. */
@@ -299,9 +308,7 @@ export function restoreLines(o: RestorePlanFacts): string[] {
         : []),
     ...(keepsFirst(course) ? [`The way back: ${wayBackLine(provider, facts, flags)}`] : []),
     ...(older === undefined ? [] : [older]),
-    ...(replaces && course !== "give"
-      ? [awayLine(o.kind, o.chosen, facts.storageGb * GB, o.loads)]
-      : []),
+    ...(replaces && course !== "give" ? [awayLine(o, o.chosen, o.loads)] : []),
     ...((replaces || course === "open") && live.back && o.chosen.way === "beside"
       ? [
           "What the app had stays on the server until the app answers on the old data. If it answered before and doesn't within two minutes then, OpsCrew puts it back by itself, and what was written to the database in those minutes is lost. If it doesn't, and OpsCrew couldn't tell whether it answered before, OpsCrew keeps both and says how to go on. Otherwise what the app had goes from the server then.",
@@ -311,17 +318,26 @@ export function restoreLines(o: RestorePlanFacts): string[] {
       ? [
           o.reused
             ? `It copies the data from the throwaway database server ${o.copyId}, which an earlier run made, and deletes that server at the end.${o.kind === "postgres" ? ` What runs by itself in the database (jobs of pg_cron, a subscription) has gone on in it since. To have it made anew instead, delete it in ${managedCloudName(provider)}'s console and run this command again.` : ""} Price: ${priceText(provider, facts)}`
-            : `It makes the throwaway database server ${o.copyId} from ${o.point ? "that time" : "the snapshot"}, as large as the app's own, copies the data from it and deletes it. It has no public address. Price: ${priceText(provider, facts)} Making it often takes 15 to 60 minutes, longer with much data.`,
+            : `It makes the throwaway database server ${o.copyId} from ${o.point ? "that time" : "the snapshot"}, ${facts.copy === undefined ? "as large as the app's own" : `a ${facts.copy.size} with a disk as large as the app's own`}, copies the data from it and deletes it. It has no public address. Price: ${priceText(provider, facts)} Making it often takes 15 to 60 minutes, longer with much data.`,
+          ...(o.login === undefined
+            ? []
+            : [
+                `It reads the copy and loads the data with ${o.login}. The app's own login isn't changed.`,
+              ]),
           runsItself(o.kind),
         ]
-      : []),
+      : course !== "over" && o.login !== undefined
+        ? [`It works in the database with ${o.login}. The app's own login isn't changed.`]
+        : []),
     ...(o.leftovers.length === 0
       ? []
       : loads(course)
         ? [
             `It first deletes ${listText(o.leftovers.map(named))}, which an earlier restore left. If a restore runs now on another computer, this stops it.`,
           ]
-        : [`It deletes the throwaway database server ${listText(o.leftovers.map(named))}.`]),
+        : [
+            `It deletes ${listText(o.leftovers.map((one) => (one.kind === "login" ? named(one) : `the throwaway database server ${named(one)}`)))}.`,
+          ]),
     ...(course === "over"
       ? []
       : [

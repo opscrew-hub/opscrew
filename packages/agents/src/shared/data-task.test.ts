@@ -422,7 +422,7 @@ describe("what a run says", () => {
 
   it("has a text of its own for every word the scripts use", () => {
     const words = new Set<string>();
-    for (const engine of ["postgres", "mysql"] as const) {
+    for (const engine of ["postgres", "mysql", "mongodb"] as const) {
       const { script, transferScript } = dataTask(engine);
       const all = `${script}\n${transferScript}`;
       for (const [, word = ""] of all.matchAll(

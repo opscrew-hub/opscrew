@@ -27,6 +27,7 @@ import { isManagedCloudTarget } from "@opscrew/plan-schema";
 import { formatUtc } from "@opscrew/secops";
 import { cloudFacts, factsOfTarget } from "../clouds/facts";
 import { NOTHING_CHANGED } from "../promote/shared";
+import { withLiveLogin } from "../provision/dual-login";
 import {
   type DataTaskResult,
   requireDataTask,
@@ -54,15 +55,19 @@ import {
 } from "./cloud";
 import {
   type CopyPlace,
+  copyKind,
   copyPrefix,
   type FoundCopies,
   findCopies,
+  goneText,
   makeCopy,
   makesCopies,
   type Removal,
   removeCopy,
+  serversOf,
   unmarkedText,
 } from "./cloud-copy";
+import { type CopyLogin, copyLoginOf, loginLine } from "./copy-login";
 import { drillCommandText } from "./drill-core";
 import { typedApprovalRefused } from "./restore-checks";
 import type { SnapshotRun } from "./run";
@@ -84,20 +89,53 @@ export function priceText(
   provider: ManagedCloudProviderId,
   facts: ManagedCloudDatabaseFacts,
 ): string {
-  const { size, storageGb, monthlyUsd } = facts;
+  const { size, storageGb, monthlyUsd, copy } = facts;
+  if (copy !== undefined) {
+    return `about ${usd(copy.hourlyUsd)} an hour while it runs (${copy.size} with ${copy.storageGb} GB), charged by the hour.${copy.storageGb > copy.includedGb ? ` That price has ${copy.includedGb} GB in it: the larger disk costs more, and OpsCrew has no price for it.` : ""}`;
+  }
   const what = `${size} with ${storageGb} GB`;
   return monthlyUsd === undefined
     ? `OpsCrew has no price for ${what}: it costs what the app's own database server costs, for as long as it runs; ${BILLED[provider]}.`
     : `about ${usd(monthlyUsd / HOURS)} an hour while it runs (${what}, ${usd(monthlyUsd)} for a whole month); ${BILLED[provider]}.`;
 }
 
+/**
+ * What an approval's hash has of `facts`: not the memory that is free or what the cloud does with the
+ * cluster at the moment, which are others the next time, nor a backup schedule that is read apart from the database and may be unreadable the next time.
+ */
+export function approvedFacts({
+  freeMemoryMb: _free,
+  copy,
+  clusterStatus: _status,
+  dlmPolicyId,
+  backupsStopped,
+  backupsUnread,
+  keepsDays,
+  ...facts
+}: ManagedCloudDatabaseFacts) {
+  const apart = dlmPolicyId ?? backupsStopped ?? backupsUnread;
+  return {
+    ...facts,
+    ...(apart === undefined && keepsDays !== undefined ? { keepsDays } : {}),
+    ...(copy === undefined ? {} : { copyFacts: copy }),
+  };
+}
+
 /** A copy as an approval and a report name it. */
-export const named = ({ id, createdAt }: ManagedCloudDatabaseCopy) =>
-  createdAt === undefined ? id : `${id} (made ${formatUtc(createdAt)})`;
+export function named({ id, name, kind, createdAt }: ManagedCloudDatabaseCopy): string {
+  if (kind === "login") return `the temporary login ${name ?? id}, without a server`;
+  const more = [
+    ...(name === undefined ? [] : [`called ${name} there`]),
+    ...(createdAt === undefined ? [] : [`made ${formatUtc(createdAt)}`]),
+  ];
+  return more.length === 0 ? id : `${id} (${more.join(", ")})`;
+}
 
 /** What goes on in a copy of a database by itself, for an approval. */
-export const runsItself = (kind: "postgres" | "mysql") =>
-  `What runs by itself in the database runs in that server too, FOR REAL, for as long as it exists: ${kind === "mysql" ? "MySQL's events" : "jobs of pg_cron and subscriptions"}. A job there that sends mail, calls an address or writes to another server does so a second time.${kind === "mysql" ? "" : " An enabled subscription in it can take changes meant for the app's own database, which are then lost to that one."} If that would do harm, turn it off in the app's database, take a new snapshot and use that one.`;
+export const runsItself = (kind: "postgres" | "mysql" | "mongodb") =>
+  kind === "mongodb"
+    ? "The throwaway MongoDB copy has no public IP access list and only private VPC peering / PrivateLink access (or --network none on the DB host); no application containers connect to it while it runs."
+    : `What runs by itself in the database runs in that server too, FOR REAL, for as long as it exists: ${kind === "mysql" ? "MySQL's events" : "jobs of pg_cron and subscriptions"}. A job there that sends mail, calls an address or writes to another server does so a second time.${kind === "mysql" ? "" : " An enabled subscription in it can take changes meant for the app's own database, which are then lost to that one."} If that would do harm, turn it off in the app's database, take a new snapshot and use that one.`;
 
 /** How long a stopped run waits for the request under way, and for a login's clean-up. */
 const SETTLE_MS = 60_000;
@@ -179,10 +217,15 @@ export async function pickBackup(
 }
 
 /** What the infrastructure put out, with its data task. */
-export async function outputsWithTask(run: SnapshotRun, { connector }: CopyPlace) {
+export async function outputsWithTask(run: SnapshotRun, at: CopyPlace) {
+  const { connector } = at;
   const { deps, plan, services } = run;
   const engine = await chooseEngine(deps, plan.infra.engine, services.engine);
-  const outputs = await previousOutputs(engine, resolve(deps.paths.root, plan.infra.dir), deps.env);
+  const outputs = await withLiveLogin(deps, plan, {
+    at,
+    engine,
+    outputs: await previousOutputs(engine, resolve(deps.paths.root, plan.infra.dir), deps.env),
+  });
   const compute = "compute" in plan.target ? plan.target.compute : undefined;
   const { database } = requireDataTask(
     connector,
@@ -250,13 +293,17 @@ function told(
 }
 
 /** A copy that is, or may be, still there. */
-type Left = { readonly id: string } & Extract<Removal, { state: "left" }>;
+type Left = Pick<ManagedCloudDatabaseCopy, "id"> & Extract<Removal, { state: "left" }>;
 
-/** Removes the copies `ids`, which were listed; those that may still be there, each with why. */
-async function removeAll(run: SnapshotRun, at: CopyPlace, ids: readonly string[]): Promise<Left[]> {
+/** Removes `copies`, which were listed; those that may still be there, each with why. */
+async function removeAll(
+  run: SnapshotRun,
+  at: CopyPlace,
+  copies: readonly ManagedCloudDatabaseCopy[],
+): Promise<Left[]> {
   const left: Left[] = [];
-  for (const id of ids) {
-    const removal = await removeOne(run, at, id, () => "listed");
+  for (const { id, kind } of copies) {
+    const removal = await removeOne(run, at, id, () => "listed", kind);
     if (removal.state === "left") left.push({ id, ...removal });
   }
   return left;
@@ -267,9 +314,10 @@ function removeOne(
   at: CopyPlace,
   id: string,
   requested: Parameters<typeof removeCopy>[4],
+  kind?: ManagedCloudDatabaseCopy["kind"],
 ) {
   run.deps.reporter.step(
-    `Removing the throwaway database server ${id} ${place(run.plan)}: this can take minutes`,
+    `Removing the ${copyKind(kind)} ${id} ${place(run.plan)}: this can take minutes`,
   );
   return removeCopy(run.deps, at, "drill", id, requested, run.services.sleep);
 }
@@ -281,7 +329,7 @@ function leftText(run: SnapshotRun, left: readonly Left[]): string {
   const remove = left.some(({ unmarked }) => unmarked !== true)
     ? `run \`${drillCommandText(run.flags, { remove: true })}\`, or delete it in ${cloud}'s console. The next drill removes it first, too.`
     : `delete it in ${cloud}'s console, by its name.`;
-  return `OpsCrew couldn't confirm that the throwaway database server ${left.map(({ id, why }) => `${id} is gone (${why})`).join(", nor that ")}. It costs money until it is deleted: ${remove}`;
+  return `OpsCrew couldn't confirm that ${left.map(goneText).join(", nor that ")}. ${serversOf(left).length > 0 ? "A server costs money until it is deleted" : "To delete it"}: ${remove}`;
 }
 
 /** Warns of servers with a copy's name and without its marks, which OpsCrew never deletes. */
@@ -309,6 +357,8 @@ async function removeLeft(run: SnapshotRun, at: CopyPlace): Promise<DrillReport>
     return { ...base, outcome: "none", summary };
   }
   const ids = copies.map(({ id }) => id).sort();
+  const servers = serversOf(copies).length > 0;
+  const what = servers ? "The drill's copy" : "The drill's temporary login";
   const name = drillName(plan.app.name);
   const hash = sha256Hex(
     canonicalJson({
@@ -325,9 +375,11 @@ async function removeLeft(run: SnapshotRun, at: CopyPlace): Promise<DrillReport>
   );
   const approval = await deps.approvals.request({
     kind: "remote-exec",
-    title: `Remove the restore drill's copy of ${environment} ${where}`,
+    title: servers
+      ? `Remove the restore drill's copy of ${environment} ${where}`
+      : `Remove the temporary login of a restore drill of ${environment} ${where}`,
     details: [
-      `It deletes ${listText(copies.map(named))} ${where} (${region}, in ${accountText(plugin, account)}), with the copy's data: throwaway database servers that restore drills of ${instance} made and left.`,
+      `It deletes ${listText(copies.map(named))} ${where} (${region}, in ${accountText(plugin, account)})${servers ? `, with the copy's data: throwaway database servers that restore drills of ${instance} made and left` : `, which a restore drill of ${instance} made and left. No data goes with it`}.`,
       "If a drill runs now on another computer, this stops it.",
       `The app's own database ${instance} is not touched.`,
       `Typing ${name} approves it.`,
@@ -339,7 +391,7 @@ async function removeLeft(run: SnapshotRun, at: CopyPlace): Promise<DrillReport>
   });
   if (!approval.approved) {
     throw typedApprovalRefused(
-      "The drill's copy was not removed",
+      `${what} was not removed`,
       approval.reason,
       drillCommandText(flags, { remove: true }),
       name,
@@ -348,7 +400,7 @@ async function removeLeft(run: SnapshotRun, at: CopyPlace): Promise<DrillReport>
   }
   await deps.approvals.assertApprovedRemoteExec(hash);
   await requireSameAccount(deps, plugin, connector, account);
-  const left = await removeAll(run, at, ids);
+  const left = await removeAll(run, at, copies);
   await audited(
     run,
     "remove a restore drill's copy",
@@ -360,7 +412,7 @@ async function removeLeft(run: SnapshotRun, at: CopyPlace): Promise<DrillReport>
     deps.reporter.warn(summary);
     return { ...base, outcome: "failed", removal: "failed", reason: "not-removed", summary };
   }
-  const summary = `Removed the drill's copy ${where}: ${listText(ids)}.`;
+  const summary = `Removed ${what.replace("The", "the")} ${where}: ${listText(ids)}.`;
   deps.reporter.success(summary);
   return { ...base, outcome: "removed", removal: "removed", summary };
 }
@@ -376,11 +428,12 @@ async function approved(
     account: string;
     canStop: boolean;
     signInEndsAt: string | undefined;
+    login: Pick<CopyLogin, "hours"> | undefined;
   },
 ): Promise<string> {
   const { deps, plan, environment, flags } = run;
   const { plugin, region, service, instance } = at;
-  const { backup, facts, leftovers, account } = o;
+  const { backup, facts, leftovers, account, login } = o;
   const provider = plugin.id;
   const cloud = managedCloudName(provider);
   const closed = cloudFacts(provider).closesCopies;
@@ -397,8 +450,9 @@ async function approved(
       service,
       instance,
       snapshot: backup.id,
+      ...approvedFacts(facts),
       copy: prefix,
-      ...facts,
+      ...(login === undefined ? {} : { login: "temporary" }),
       leftovers: leftovers.map(({ id }) => id).sort(),
     }),
   );
@@ -408,9 +462,11 @@ async function approved(
     title: `Run a restore drill of the snapshot ${backup.id} of ${environment} on ${cloud}`,
     details: [
       `The drill restores the snapshot ${backup.id} (${backup.automatic === true ? "a daily backup" : "taken by hand"}, ${formatUtc(backup.createdAt)}) into a throwaway database server, reads every table of it, then deletes the server.`,
-      `  It creates and deletes: the ${service} server ${prefix}<time> in ${region}, in ${accountText(plugin, account)}, as large as the app's own (${instance}).`,
+      `  It creates and deletes: the ${service} server ${prefix}<time> in ${region}, in ${accountText(plugin, account)}, ${facts.copy === undefined ? `as large as the app's own (${instance})` : `a ${facts.copy.size} with a disk as large as the app's own (${instance})`}.`,
       `  Price: ${priceText(provider, facts)} A drill often takes 15 to 60 minutes, longer with much data.`,
-      `  Network: no public address. ${closed ? "Only OpsCrew's data task can reach it" : "It is in the app's own private network, so what runs there can reach it"}, and it opens only with a new password that is made for this drill and kept nowhere${closed ? "" : ", and with the database logins the snapshot itself has"}.`,
+      login !== undefined
+        ? `  Network: no public address. It is in the app's own private network. OpsCrew reads it with ${loginLine(login, "this server")}. The app's own login isn't changed.`
+        : `  Network: no public address. ${closed ? "Only OpsCrew's data task can reach it" : "It is in the app's own private network, so what runs there can reach it"}, and it opens only with a new password that is made for this drill and kept nowhere${closed ? "" : ", and with the database logins the snapshot itself has"}.`,
       ...(leftovers.length === 0
         ? []
         : [
@@ -461,7 +517,7 @@ export function requireEnoughCopyMemory(facts: ManagedCloudDatabaseFacts): void 
       "PHASE_PRECONDITION",
       `Not enough free memory on database host ${facts.instanceId ?? facts.size} to run a copy container: ${freeMemoryMb} MiB free, need at least ${requiredCopyMemoryMb} MiB. ${NOTHING_CHANGED}`,
       {
-        hint: "Retry at a quieter time or resize the database instance (`opscrew design --set database.instanceType=t4g.small` or larger).",
+        hint: `Try again at a quieter time${facts.nextSize === undefined ? ", or give the database a machine with more memory" : `, or give the database a larger machine: \`opscrew design --set database.instanceType=${facts.nextSize}\`, then \`opscrew provision\``}.`,
       },
     );
   }
@@ -512,7 +568,10 @@ export async function drillAtCloud(
 
   // 2. The approval.
   const canStop = stop !== undefined;
-  const asks = { backup, facts, leftovers, account, canStop, signInEndsAt };
+  const stamp = Math.floor(deps.clock.now().getTime() / 1000).toString(36);
+  const copyId = `${copyPrefix(instance, "drill")}${stamp}`;
+  const login = copyLoginOf(deps, at, "drill", copyId);
+  const asks = { backup, facts, leftovers, account, canStop, signInEndsAt, login };
   const hash = await approved(run, at, asks);
   requireLastingSignIn(run, signInEndsAt);
   await requireSameAccount(deps, plugin, connector, account);
@@ -529,11 +588,7 @@ export async function drillAtCloud(
   };
 
   // 3. What earlier drills left: never two paid servers.
-  const kept = await removeAll(
-    run,
-    at,
-    leftovers.map((copy) => copy.id),
-  );
+  const kept = await removeAll(run, at, leftovers);
   if (kept.length > 0) {
     const summary = `The drill did not start, and made nothing. ${leftText(run, kept)}`;
     await audited(run, "run a restore drill", hash, `${id}: not started: leftovers`);
@@ -542,8 +597,6 @@ export async function drillAtCloud(
   }
 
   // 4. The copy, and whatever happens, its removal.
-  const stamp = Math.floor(deps.clock.now().getTime() / 1000).toString(36);
-  const copyId = `${copyPrefix(instance, "drill")}${stamp}`;
   const password = randomPassword();
   deps.redactor.addLiteral(password, "the drill's password");
   await audited(run, "make a restore drill's copy", hash, `${id} into ${copyId}`);
@@ -595,6 +648,7 @@ export async function drillAtCloud(
           region,
           outputs,
           password,
+          ...(await login?.open(["copy"])),
           run: `drill-${stamp}`,
           job: { job: "check", at: { ...server, id: copyId } },
           ...(signal === undefined ? {} : { stop: signal }),
@@ -624,6 +678,8 @@ export async function drillAtCloud(
     if (making.state !== undefined) {
       removal = await removeOne(run, at, copyId, () => making.state ?? "sent");
     }
+    const left = await login?.end();
+    if (left !== undefined) deps.reporter.warn(left);
   } finally {
     stopping?.release();
   }

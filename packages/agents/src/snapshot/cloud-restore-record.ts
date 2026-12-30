@@ -11,11 +11,11 @@ import { z } from "zod";
 import { factsOfTarget } from "../clouds/facts";
 import type { PhaseDeps } from "../context";
 import { commandFlags } from "../environments/choice";
-import { databaseAdminPassword, databasePassword } from "../provision/managed-values";
+import { signInPassword } from "../provision/dual-login";
 import { DATA_TASK_NAME, type DataTaskFound, runDataTask } from "../shared/data-task";
 import { type ManagedDatabaseAt, managedCloudName, managedDatabase } from "../shared/managed-cloud";
 import { readRecord, writeRecord } from "../shared/records";
-import { findCopies } from "./cloud-copy";
+import { findCopies, serversOf } from "./cloud-copy";
 
 const WaySchema = z.enum(["beside", "in-place"]);
 /** How the data gets in: beside the app's own, or in its place where there is no room for both. */
@@ -205,10 +205,7 @@ async function looked(
         why: "The app's infrastructure has no data task to ask it with.",
       };
     }
-    const password =
-      typeof has.database_admin_user === "string" && has.database_admin_user !== ""
-        ? await databaseAdminPassword(deps)
-        : await databasePassword(deps);
+    const password = await signInPassword(deps, { connector, region }, has);
     if (password === undefined) {
       return {
         reason: "no-password",
@@ -281,7 +278,7 @@ export async function requireNoUnfinishedRestore(
     const { listDatabaseCopies } = at.connector;
     if (listDatabaseCopies !== undefined) {
       const copies = await findCopies({ ...at, connector: { listDatabaseCopies } }, "restore");
-      servers = copies.own.map(({ id }) => id);
+      servers = serversOf(copies.own).map(({ id }) => id);
     }
   } catch (error) {
     if (unfinished !== undefined) throw unsure(deps.redactor.redact(errorText(error)));
@@ -312,6 +309,15 @@ export async function requireNoUnfinishedRestore(
     if (reason === "locked") {
       throw refused(
         `A restore of the app's database on ${cloud} hasn't ended`,
+        `End it first: ${waysOut(undefined, unfinished?.snapshot, flags)}.`,
+      );
+    }
+    const { connector, region, service, instance } = at;
+    const place = { region, service, instance, copyId: "look", marks: {} };
+    if (signs && reason === "no-password" && connector.copyLogin?.(place) !== undefined) {
+      // The app may sign in without one, and the restore makes a login of its own to look.
+      throw refused(
+        `${begun}, and only that command can ask the database whether it has ended`,
         `End it first: ${waysOut(undefined, unfinished?.snapshot, flags)}.`,
       );
     }

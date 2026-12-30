@@ -432,6 +432,14 @@ loki.process "mask" {
     replace    = "<opscrew:dnssrv-token>"
   }
   stage.replace {
+    expression = "(?:^|[^A-Za-z0-9_-])(mdb_sa_sk_[A-Za-z0-9_-]{16,})"
+    replace    = "<opscrew:mongodb-atlas-sa-secret>"
+  }
+  stage.replace {
+    expression = "(?i)mongodb_atlas_(?:client_secret|private_key)[\\"']?\\\\s*[=:]\\\\s*[\\"']?([^\\\\s\\"'\`,;]{12,})"
+    replace    = "<opscrew:mongodb-atlas-client-secret>"
+  }
+  stage.replace {
     expression = "(?:^|[^A-Za-z0-9_])(do[por]_v1_[0-9a-f]{64})"
     replace    = "<opscrew:digitalocean-token>"
   }
@@ -720,6 +728,14 @@ loki.process "mask" {
   stage.replace {
     expression = "(?:^|[^A-Za-z0-9_])(dnssrv_(?:cli|acme)_[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}_[0-9a-fA-F]{64})"
     replace    = "<opscrew:dnssrv-token>"
+  }
+  stage.replace {
+    expression = "(?:^|[^A-Za-z0-9_-])(mdb_sa_sk_[A-Za-z0-9_-]{16,})"
+    replace    = "<opscrew:mongodb-atlas-sa-secret>"
+  }
+  stage.replace {
+    expression = "(?i)mongodb_atlas_(?:client_secret|private_key)[\\"']?\\\\s*[=:]\\\\s*[\\"']?([^\\\\s\\"'\`,;]{12,})"
+    replace    = "<opscrew:mongodb-atlas-client-secret>"
   }
   stage.replace {
     expression = "(?:^|[^A-Za-z0-9_])(do[por]_v1_[0-9a-f]{64})"

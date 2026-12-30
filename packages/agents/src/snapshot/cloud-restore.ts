@@ -25,7 +25,7 @@ import { formatUtc } from "@opscrew/secops";
 import { cloudOfPlan } from "../clouds";
 import { cloudFacts } from "../clouds/facts";
 import { NOTHING_CHANGED } from "../promote/shared";
-import { databaseAdminPassword, databasePassword } from "../provision/managed-values";
+import { signInPassword } from "../provision/dual-login";
 import {
   type DataTaskFailed,
   type DataTaskFound,
@@ -54,15 +54,20 @@ import {
 } from "./cloud";
 import {
   type CopyPlace,
+  copyKind,
   copyPrefix,
   type FoundCopies,
   findCopies,
+  goneText,
   makeCopy,
   makesCopies,
+  type Removal,
   removeCopy,
+  serversOf,
   unmarkedText,
 } from "./cloud-copy";
 import {
+  approvedFacts,
   named,
   outputsWithTask,
   pickBackup,
@@ -92,6 +97,7 @@ import {
   withoutPassword,
   writeRestoreRecord,
 } from "./cloud-restore-record";
+import { type CopyLogin, copyLoginOf, loginLine } from "./copy-login";
 import {
   type RestoredSnapshot,
   type RestoreSnapshotOptions,
@@ -125,7 +131,10 @@ interface Session {
   /** The database's user and name, as the app has them. */
   readonly user: string;
   readonly database: string;
-  readonly password: string;
+  /** The app's own; undefined where the temporary login does all of it. */
+  readonly password: string | undefined;
+  /** The temporary login, where the copy has no users of its own. */
+  readonly login: CopyLogin | undefined;
   readonly account: string;
   readonly facts: ManagedCloudDatabaseFacts;
   readonly copies: FoundCopies;
@@ -149,9 +158,25 @@ const again = ({ flags, withFiles }: SnapshotRun, id: string) =>
   `opscrew restore ${id}${withFiles === id ? " --files" : ""}${flags}`;
 const undoing = ({ flags }: SnapshotRun) => `opscrew restore --undo${flags}`;
 
+/**
+ * How `job` signs in: as the app, or with the temporary login where it reads the copy too or the app
+ * has no password.
+ */
+async function signIn(
+  { login, password }: Pick<Session, "login" | "password">,
+  job: DataTaskJob,
+): Promise<{ user?: string; password: string }> {
+  const copies = job.job === "copy" && job.source.id !== undefined;
+  if (login !== undefined && (copies || password === undefined)) {
+    return login.open(copies ? ["copy", "app"] : ["app"]);
+  }
+  if (password === undefined) throw new Error("a database's job needs a login");
+  return { password };
+}
+
 /** Runs `job` of the data task as `name`. */
-function task(
-  s: Pick<Session, "run" | "at" | "outputs" | "password">,
+async function task(
+  s: Pick<Session, "run" | "at" | "outputs" | "password" | "login">,
   name: string,
   job: DataTaskJob,
   stop?: AbortSignal,
@@ -163,7 +188,7 @@ function task(
     environment,
     region: s.at.region,
     outputs: s.outputs,
-    password: s.password,
+    ...(await signIn(s, job)),
     run: name,
     job,
     ...(stop === undefined ? {} : { stop }),
@@ -204,36 +229,103 @@ export async function databaseOf(run: SnapshotRun, command: string): Promise<Cop
   return { ...at, connector };
 }
 
-/** What there is before anything is asked, read-only. */
-async function session(run: SnapshotRun, at: CopyPlace): Promise<Session> {
+/**
+ * Asks for the temporary login that looks at the app's database, where the app's own password isn't
+ * known here or it signs in with a role of the cloud's: the restore's approval shows what that look
+ * finds, so this comes first. It changes no data.
+ */
+async function approveLook(
+  run: SnapshotRun,
+  at: CopyPlace,
+  login: CopyLogin,
+  account: string,
+): Promise<void> {
+  const { deps, plan, environment, flags } = run;
+  const { plugin, region, service, instance, connector } = at;
+  const hash = sha256Hex(
+    canonicalJson({
+      environment,
+      kind: "restore-look",
+      app: plan.app.name,
+      cloud: plan.target.provider,
+      account,
+      region,
+      service,
+      instance,
+      login: login.username,
+    }),
+  );
+  const approval = await deps.approvals.request({
+    kind: "remote-exec",
+    title: `Make a temporary login to look at the database of ${environment} ${place(plan)}`,
+    details: [
+      `OpsCrew has no password of the app's for the database ${instance} (${service}, ${region}, in ${accountText(plugin, account)}), so it makes ${loginLine(login, "this database", login.username)}.`,
+      "This approves only the login and a look with it, which reads how far an earlier restore came and how large the data is. The restore has an approval of its own, asked for next. The app's own login isn't changed.",
+      `Look hash: ${hash}`,
+    ].join("\n"),
+    planHash: hash,
+  });
+  if (!approval.approved) {
+    throw new OpsCrewError(
+      "APPROVAL_REFUSED",
+      `OpsCrew didn't look at the app's database${approval.reason === undefined ? "" : `: ${approval.reason}`}. ${NOTHING_CHANGED}`,
+      {
+        hint: `Run the same command again and approve the login (in a script: --approve ${hash}${flags === "" ? "" : ` with${flags}`}; that run names the restore's hash, and the one after it needs both).`,
+      },
+    );
+  }
+  await deps.approvals.assertApprovedRemoteExec(hash);
+  await requireSameAccount(deps, plugin, connector, account);
+  await audited(run, "make a temporary database login", hash, `${login.username} for ${instance}`);
+}
+
+/** `work` with the temporary login of the copy `copyId`, which goes when it ends, however it does. */
+async function withLogin<T>(
+  { deps }: SnapshotRun,
+  at: CopyPlace,
+  copyId: string,
+  work: (login: CopyLogin | undefined) => Promise<T>,
+): Promise<T> {
+  const login = copyLoginOf(deps, at, "restore", copyId);
+  try {
+    return await work(login);
+  } finally {
+    const left = await login?.end();
+    if (left !== undefined) deps.reporter.warn(left);
+  }
+}
+
+/** What there is before anything is asked, read-only but for the login that a look can need. */
+async function session(
+  run: SnapshotRun,
+  at: CopyPlace,
+  login: CopyLogin | undefined,
+): Promise<Session> {
   const { deps, plan, services } = run;
   const { region, service, instance, plugin, connector } = at;
   const { outputs, user } = await outputsWithTask(run, at);
   const { name: database } = requireDataTask(connector, outputs).database;
   await requireNoDeployOrMove(run, "restore a snapshot");
   const account = await requireManagedAccount(deps, plugin, connector);
-  const password =
-    typeof outputs.database_admin_user === "string" && outputs.database_admin_user !== ""
-      ? await databaseAdminPassword(deps)
-      : await databasePassword(deps);
+  const password = await signInPassword(deps, at, outputs);
   const signInEndsAt = await connector.signInEndsAt?.();
   requireLastingSignIn(run, signInEndsAt);
   const record = await readRestoreRecord(deps);
   const copies = await findCopies(at, "restore");
   const { unfinished } = record;
-  const begun = unfinished !== undefined || copies.own.length > 0;
-  const servers = copies.own.map(({ id }) => id);
+  const servers = serversOf(copies.own).map(({ id }) => id);
+  const begun = unfinished !== undefined || servers.length > 0;
   const lost = begun
     ? withoutPassword(deps, plan, run.flags, { servers, unfinished })
     : { why: "", hint: explained("login")[1] };
-  if (password === undefined) {
+  if (password === undefined && login === undefined) {
     throw new OpsCrewError(
       "PHASE_PRECONDITION",
       `This computer doesn't have the password of the app's database, which a restore needs.${lost.why} ${NOTHING_CHANGED}`,
       { hint: lost.hint },
     );
   }
-  deps.redactor.addLiteral(password, "database-password");
+  if (password !== undefined) deps.redactor.addLiteral(password, "database-password");
   if (copies.unmarked.length > 0) {
     deps.reporter.warn(unmarkedText(copies.unmarked, plan.target.provider));
   }
@@ -241,10 +333,11 @@ async function session(run: SnapshotRun, at: CopyPlace): Promise<Session> {
   requireEnoughCopyMemory(facts);
   const sleep = services.sleep ?? realSleep;
   await waitUntilFree({ run, at, outputs, sleep }, begun);
+  if (password === undefined && login !== undefined) await approveLook(run, at, login, account);
   deps.reporter.step(
     `Looking at the app's database ${place(plan)} with OpsCrew's data task, which changes nothing: this can take minutes`,
   );
-  const found = await task({ run, at, outputs, password }, "look", { job: "look" });
+  const found = await task({ run, at, outputs, password, login }, "look", { job: "look" });
   if (!found.ok || found.found === undefined) {
     const { reason, message, hint } = found as DataTaskFailed;
     const refused = reason === "login";
@@ -255,7 +348,8 @@ async function session(run: SnapshotRun, at: CopyPlace): Promise<Session> {
     );
   }
   return {
-    ...{ run, at, outputs, user, database, password, account, facts, copies, signInEndsAt, sleep },
+    ...{ run, at, outputs, user, database, password, login, account, facts, copies },
+    ...{ signInEndsAt, sleep },
     live: found.found,
     backups: newestFirst(await backupsOf(at)),
     mine: new Set(),
@@ -360,20 +454,26 @@ const ended = async (s: Session, files: "stay" | "go back") => {
   await keep(s, files === "go back" && after !== undefined ? { ...rest, files: after } : rest);
 };
 
-/** Deletes the throwaway servers `ids`; what the user is told of those that may still be there. */
-async function removeServers(s: Session, ids: readonly string[]): Promise<string | undefined> {
+/** A copy that this run may delete; its kind where the cloud's list said it. */
+type OwnCopy = Pick<FoundCopies["own"][number], "id" | "kind">;
+
+/** Deletes `copies`; what the user is told of those that may still be there. */
+async function removeServers(s: Session, copies: readonly OwnCopy[]): Promise<string | undefined> {
   const { deps, plan } = s.run;
-  const left: string[] = [];
-  for (const id of ids) {
+  const left: ({ id: string } & Extract<Removal, { state: "left" }>)[] = [];
+  for (const { id, kind } of copies) {
+    // A copy's login goes with it.
+    s.login?.forget();
     deps.reporter.step(
-      `Deleting the throwaway database server ${id} ${place(plan)}: this can take minutes`,
+      `Deleting the ${copyKind(kind)} ${id} ${place(plan)}: this can take minutes`,
     );
     const removal = await removeCopy(deps, s.at, "restore", id, () => "listed", s.sleep);
-    if (removal.state === "left") left.push(`${id} is gone (${removal.why})`);
+    if (removal.state !== "left") continue;
+    left.push({ id, ...removal });
   }
   if (left.length === 0) return undefined;
   const cloud = managedCloudName(plan.target.provider);
-  return `OpsCrew couldn't confirm that the throwaway database server ${left.join(", nor that ")}. It costs money until it is deleted: run \`${undoing(s.run)}\`, which looks for it again, or delete it in ${cloud}'s console.`;
+  return `OpsCrew couldn't confirm that ${left.map(goneText).join(", nor that ")}. ${serversOf(left).length > 0 ? "A server costs money until it is deleted: run" : "To delete it, run"} \`${undoing(s.run)}\`, which looks for it again, or delete it in ${cloud}'s console.`;
 }
 
 /** Whether the app answers at its address; undefined when that can't be told. */
@@ -443,7 +543,15 @@ export async function chosen(
   }
   const [then, now] = [Date.parse(id), run.deps.clock.now().getTime()];
   const { region, service, instance, connector } = at;
-  const { keepsDays: days } = await connector.readDatabase({ region, service, instance });
+  const facts = await connector.readDatabase({ region, service, instance });
+  const days = facts.restoreWindowDays ?? facts.keepsDays;
+  if (days === undefined) {
+    throw new OpsCrewError(
+      "COMMAND_FAILED",
+      `OpsCrew couldn't read how far back ${managedCloudName(at.plugin.id)} can go. ${NOTHING_CHANGED}`,
+      { hint: `\`opscrew snapshot list${run.flags}\` shows the snapshots.` },
+    );
+  }
   if (Number.isNaN(then) || then >= now || now - then > days * 86_400_000) {
     throw new OpsCrewError(
       "INVALID_INPUT",
@@ -506,20 +614,39 @@ export async function restoreAtCloud(
   /** Asks for the files' own approval, once the database's is given with this hash. */
   files?: (approved: string | undefined) => Promise<void>,
 ): Promise<CloudRestored> {
+  const at = await databaseOf(run, `restore ${id}`);
+  refuseOptions(run, id, options, engineOf(at.service));
+  const { backup, point } = await chosen(run, at, id);
+  const copyId = `${copyPrefix(at.instance, "restore")}${snapshotKey(backup.id)}`;
+  return withLogin(run, at, copyId, (login) =>
+    restoreCopy(run, { at, backup, point, copyId, login, options, files }),
+  );
+}
+
+/** {@link restoreAtCloud}, once the snapshot is chosen. */
+async function restoreCopy(
+  run: SnapshotRun,
+  o: {
+    readonly at: CopyPlace;
+    readonly backup: ManagedCloudSnapshotEntry;
+    readonly point: boolean;
+    readonly copyId: string;
+    readonly login: CopyLogin | undefined;
+    readonly options: RestoreSnapshotOptions;
+    readonly files: ((approved: string | undefined) => Promise<void>) | undefined;
+  },
+): Promise<CloudRestored> {
   const { deps, plan, environment, flags } = run;
+  const { at, backup, point, copyId, login, options, files } = o;
   const { provider } = plan.target;
   const cloud = managedCloudName(provider);
-  const at = await databaseOf(run, `restore ${id}`);
   const { service, region, instance, plugin, connector } = at;
   const kind = engineOf(service);
-  refuseOptions(run, id, options, kind);
-  const { backup, point } = await chosen(run, at, id);
 
   // 1. What there is, read-only.
-  const s = await session(run, at);
+  const s = await session(run, at, login);
   const { facts, copies, live } = s;
   const name = restoreRun(backup.id);
-  const copyId = `${copyPrefix(instance, "restore")}${snapshotKey(backup.id)}`;
   const earlier = s.record.unfinished?.run === name ? s.record.unfinished : undefined;
   if (!live.free && live.run !== name) throw otherRun(s);
   const course = courseOf(live, name, earlier?.step === "loaded" || earlier?.step === "ended");
@@ -532,9 +659,10 @@ export async function restoreAtCloud(
   // What runs by itself in a copy has gone on in it, so only an app that waits for its data gets that
   // of a server from an earlier run; otherwise it is made anew.
   const server =
-    course === "refill" && copies.own.some((one) => one.id === earlier?.server?.id)
+    course === "refill" && serversOf(copies.own).some((one) => one.id === earlier?.server?.id)
       ? earlier?.server
       : undefined;
+  // The login of a look goes on into the restore: it isn't what an earlier run left.
   const leftovers = copies.own.filter((one) => one.id !== server?.id);
   s.mine = new Set([copyId, ...leftovers.map((one) => one.id)]);
   if (course === "over" && leftovers.length === 0) {
@@ -558,9 +686,10 @@ export async function restoreAtCloud(
       way: picked.way,
       course,
       found: { at: live.at, app: live.app, back: live.back, run: live.run ?? "" },
+      ...approvedFacts(facts),
       copy: loads(course) ? copyId : "",
       reused: server !== undefined,
-      ...facts,
+      ...(login === undefined ? {} : { login: login.username }),
       leftovers: leftovers.map((one) => one.id).sort(),
     }),
   );
@@ -580,7 +709,15 @@ export async function restoreAtCloud(
         loads: s.record.loads,
         reused: server !== undefined,
         leftovers,
-        unknown: earlier === undefined && copies.own.some((one) => one.id === copyId),
+        unknown: earlier === undefined && serversOf(copies.own).some((one) => one.id === copyId),
+        login:
+          login === undefined
+            ? undefined
+            : loads(course)
+              ? loginLine(login, "the throwaway server and the app's own database", login.username)
+              : s.password === undefined
+                ? loginLine(login, "the app's own database", login.username)
+                : undefined,
         vanished: earlier?.step === "load",
         untouched: earlier !== undefined && earlier.step !== "undo",
         answers: course === "end" ? await answers(s) : undefined,
@@ -724,7 +861,7 @@ function otherRun(s: Session): OpsCrewError {
 /** How the data gets in, and the stop where the disk has no room or its size isn't known. */
 function way(
   s: Session,
-  kind: "postgres" | "mysql",
+  kind: "postgres" | "mysql" | "mongodb",
   snapshot: string,
   course: Course,
 ): { way: RestoreWay; lacks?: number } {
@@ -772,16 +909,17 @@ function stopText(s: Session, phase: Phase, id: string): string {
 /** Deletes this run's throwaway servers that are there; what the user is told of those that stay. */
 async function clear(s: Session): Promise<string | undefined> {
   const made = s.record.unfinished?.server?.id;
-  const ids = await findCopies(s.at, "restore").then(
-    ({ own }) => own.map(({ id }) => id),
+  const copies = await findCopies(s.at, "restore").then(
+    ({ own }): readonly OwnCopy[] => own,
     // Each deletion looks again, and says so when it can't.
     () => [
-      ...new Set([...s.copies.own.map(({ id }) => id), ...(made === undefined ? [] : [made])]),
+      ...s.copies.own,
+      ...(made === undefined || s.copies.own.some(({ id }) => id === made) ? [] : [{ id: made }]),
     ],
   );
   return removeServers(
     s,
-    ids.filter((id) => s.mine.has(id)),
+    copies.filter(({ id }) => s.mine.has(id)),
   );
 }
 
@@ -814,7 +952,7 @@ interface Preparation {
   /** The server an earlier run made and that still answers. */
   readonly server: UnfinishedRestore["server"] | undefined;
   readonly copyId: string;
-  readonly leftovers: readonly { readonly id: string }[];
+  readonly leftovers: readonly OwnCopy[];
   readonly signal: AbortSignal | undefined;
 }
 
@@ -831,17 +969,17 @@ async function prepare(s: Session, o: Preparation): Promise<UnfinishedRestore["s
   try {
     if (s.live.back && s.live.app === "out") await letIn(s);
     if (loads(course)) {
-      const kept = await removeServers(
-        s,
-        o.leftovers.map(({ id }) => id),
-      );
+      const kept = await removeServers(s, o.leftovers);
       if (kept !== undefined) throw new Error(kept);
     }
-    if (server !== undefined) {
+    // A temporary login opens the copy itself, right before the load.
+    const password = s.login === undefined ? s.password : "";
+    if (password === undefined) throw new Error("a throwaway server needs a password");
+    if (server !== undefined && s.login === undefined) {
       // The app's own may have got a new one since.
       const { instance } = server;
       const { region, connector } = at;
-      await connector.setDatabasePassword({ region, instance, user: s.user, password: s.password });
+      await connector.setDatabasePassword({ region, instance, user: s.user, password });
     }
     if (loads(course) && server === undefined) {
       signal?.throwIfAborted();
@@ -856,7 +994,7 @@ async function prepare(s: Session, o: Preparation): Promise<UnfinishedRestore["s
           ...(o.point ? { pointInTime: backup.createdAt } : {}),
           task: s.outputs.data_task,
           user: s.user,
-          password: s.password,
+          password,
           onRequest: (what) => {
             making.state = what;
           },
@@ -971,7 +1109,7 @@ async function giveUp(
   }
   if (found !== undefined && (!found.back || (found.at === "loaded" && o.putBack !== true))) {
     return failure(
-      `${why} THE APP CAN'T REACH ITS DATABASE now.${stays}`,
+      `${why} ${found.app === "in" ? "THE APP REACHES ITS DATABASE, WHICH IS EMPTY OR HAS A PART OF THE DATA ONLY." : "THE APP CAN'T REACH ITS DATABASE now."}${stays}`,
       `Run \`${again(run, id)}\` again: it goes on, and the app gets the snapshot's data. ${found.back ? `\`${undoing(run)}\` puts back what the app had.` : `What the app had before: ${lastWayBack(s)}.`}`,
     );
   }
@@ -1058,7 +1196,7 @@ async function transfer(
       ? "Opening the database to the app again"
       : began === "ready"
         ? "Putting the loaded data in the place of the app's: this takes seconds"
-        : `Loading the snapshot's data into the app's database: ${o.way === "beside" ? "the app is away for seconds at the end" : "the app is away until it is done"}`,
+        : `Loading the snapshot's data into the app's database: ${o.way === "beside" ? "the app is away for seconds at the end" : facts.staysOpen === true ? "until it is done, the app finds no data or a part of it" : "the app is away until it is done"}`,
   );
   const job: DataTaskJob = {
     job: "copy",
@@ -1099,8 +1237,9 @@ async function transfer(
       result = undefined;
       said = saidBy(s, error, signal);
       if (stopped()) {
+        s.login?.keep();
         throw failure(
-          `OpsCrew stopped waiting for the load, which goes on at ${cloud} by itself. THE APP MAY NOT REACH ITS DATABASE until it ends. The throwaway server costs money until the restore has ended.`,
+          `OpsCrew stopped waiting for the load, which goes on at ${cloud} by itself. THE APP MAY NOT REACH ITS DATABASE until it ends. The throwaway server costs money until the restore has ended.${s.login === undefined ? "" : ` The temporary login ${s.login.username} stays for the load, ${s.login.hours} hours at most.`}`,
           `Run \`${again(run, snapshot)}\`: it waits for the load and ends the restore. \`${undoing(run)}\` puts back what the app had, where that is still there.`,
         );
       }
@@ -1111,6 +1250,7 @@ async function transfer(
     said = `${result.message} OpsCrew knows the size of the snapshot's data now, and works out the way to load it anew.`;
   }
   if (result?.ok === false && result.reason === "other-job") {
+    s.login?.keep();
     throw failure(
       `The snapshot ${snapshot} wasn't loaded: ${result.message} Whether the app reaches its database now depends on that one. The throwaway server stays until the next run, and costs money until then.`,
       `Wait until it ends, then run \`${again(run, snapshot)}\` again: it goes on from what it finds. \`${undoing(run)}\` puts back what the app had, where that is still there.`,
@@ -1287,10 +1427,20 @@ export type UndoneRestore = "undone" | "removed" | "nothing";
  * help then, `APPROVAL_REFUSED`, and `COMMAND_FAILED` with how the app is.
  */
 export async function undoAtCloud(run: SnapshotRun): Promise<UndoneRestore> {
+  const at = await databaseOf(run, "restore --undo");
+  return withLogin(run, at, `${copyPrefix(at.instance, "restore")}undo`, (login) =>
+    undo(run, at, login),
+  );
+}
+
+async function undo(
+  run: SnapshotRun,
+  at: CopyPlace,
+  login: CopyLogin | undefined,
+): Promise<UndoneRestore> {
   const { deps, plan, environment, flags } = run;
   const { provider } = plan.target;
-  const at = await databaseOf(run, "restore --undo");
-  const s = await session(run, at);
+  const s = await session(run, at, login);
   const { live, copies } = s;
   const { region, service, instance, plugin, connector } = at;
   const { unfinished } = s.record;
@@ -1329,6 +1479,8 @@ export async function undoAtCloud(run: SnapshotRun): Promise<UndoneRestore> {
     return "nothing";
   }
   const name = plan.app.name;
+  // It works in the database only where that isn't whole or open, and as the app where it can.
+  const works = !clean && s.password === undefined ? login : undefined;
   const hash = sha256Hex(
     canonicalJson({
       environment,
@@ -1341,6 +1493,7 @@ export async function undoAtCloud(run: SnapshotRun): Promise<UndoneRestore> {
       instance,
       found: { at: live.at, app: live.app, back: live.back, run: live.run ?? "" },
       copies: ids,
+      ...(works === undefined ? {} : { login: works.username }),
     }),
   );
   const approval = await deps.approvals.request({
@@ -1352,10 +1505,15 @@ export async function undoAtCloud(run: SnapshotRun): Promise<UndoneRestore> {
         : live.at === "loaded"
           ? `The app gets back the data it had before the restore, on ${instance}. WHAT IS LOST: everything that was written to the database ${s.database} since the restore gave the app its data. The app is away for seconds.`
           : `The app keeps the data it had before the restore, on ${instance}, and what the restore loaded is deleted. The app ${live.app === "in" ? "reaches its database all along" : "CAN'T REACH its database now, and can then"}.`,
+      ...(works === undefined
+        ? []
+        : [
+            `It works in the database with ${loginLine(works, "the app's own database", works.username)}. The app's own login isn't changed.`,
+          ]),
       ...(ids.length === 0
         ? []
         : [
-            `It deletes ${listText(copies.own.map(named))} ${place(plan)} (${region}, in ${accountText(plugin, s.account)}), the restore's throwaway database server. If the restore runs now on another computer, this stops it.`,
+            `It deletes ${listText(copies.own.map(named))} ${place(plan)} (${region}, in ${accountText(plugin, s.account)}), which the restore left. If the restore runs now on another computer, this stops it.`,
           ]),
       ...unseenDeployLines(run),
       `Typing ${name} approves it.`,
@@ -1406,7 +1564,7 @@ export async function undoAtCloud(run: SnapshotRun): Promise<UndoneRestore> {
     }
     undone = result.undone !== false;
   }
-  const left = await removeServers(s, ids);
+  const left = await removeServers(s, copies.own);
   await audited(
     run,
     "undo a database's restore",

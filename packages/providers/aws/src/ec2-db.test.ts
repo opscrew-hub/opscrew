@@ -1,10 +1,11 @@
-import { execFile } from "node:child_process";
+import { execFile, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
 import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
+import { gunzipSync } from "node:zlib";
 import type { FetchLike } from "@opscrew/contracts";
 import { describe, expect, it } from "vitest";
 import { DATA_TASK } from "./__fixtures__/data-task";
@@ -13,6 +14,7 @@ import { createAwsConnector } from "./connector";
 import {
   AWS_MANAGED_PROVIDER,
   applyAwsOverrides,
+  buildEc2DbCopyStartScript,
   buildEc2DbDataTaskScript,
   buildEc2DbPasswordScript,
   designAwsTarget,
@@ -239,6 +241,11 @@ describe("114 Wave 1 — HCL invariants, least-privilege IAM, and ADR 0037 relea
     expect(dbTf).toContain("ignore_changes = [ami, user_data]");
     expect(dbTf).toContain("stop_instance_before_detaching = true");
     expect(dbTf).toContain('resource "aws_dlm_lifecycle_policy" "db"');
+    // A policy takes each disk that has one of its tags, so it names one that no other app's has.
+    expect(/target_tags = \{([^}]*\}[^}]*\}[^}]*)\}/.exec(dbTf)?.[1]?.trim()).toBe(
+      'OpsCrewBackup = "${var.app_name}/${var.environment}"',
+    );
+    expect(dbTf.split('OpsCrewBackup   = "${var.app_name}/${var.environment}"')).toHaveLength(2);
 
     expect(dbTf).toContain('VOLUME_ID="${aws_ebs_volume.db.id}"');
     expect(dbTf).toContain("nvme-Amazon_Elastic_Block_Store_$${VOL_ID_CLEAN}");
@@ -592,56 +599,73 @@ describe("114 Wave 1 — scripts & connector invariants (B2, B3, B4, B5, B6, B7,
     }
   });
 
-  it("B7 + B8 + L9: data task requires exact copy label (never falls back to live), restores PG as app_owner, and uses exact COUNT(*)", () => {
-    expect(() =>
-      buildEc2DbDataTaskScript({
-        engine: "postgres",
-        isMariaDb: false,
-        job: "check",
-        dbName: "app",
-        targetIsCopy: true,
-      }),
-    ).toThrow(/exact copy identifier/i);
+  it("B7: a data job on a copy names that copy exactly and never takes the live database", () => {
+    const base = { isMariaDb: false, dbName: "app", run: "drill-1", program: "true" } as const;
+    for (const engine of ["postgres", "mysql", "mongodb"] as const) {
+      expect(() =>
+        buildEc2DbDataTaskScript({ ...base, engine, job: "check", targetIsCopy: true }),
+      ).toThrow(/exact copy identifier/i);
+      const check = buildEc2DbDataTaskScript({
+        ...{ ...base, engine, job: "check", copyId: "drill-abc123", targetIsCopy: true },
+      });
+      expect(check).toContain("label=opscrew-copy=drill-abc123");
+      expect(check).toContain('[ -n "$COPY_CTR" ] || fail unreachable');
+    }
+  });
 
-    const checkCopy = buildEc2DbDataTaskScript({
-      engine: "postgres",
-      isMariaDb: false,
-      job: "check",
-      dbName: "app",
-      copyId: "drill-abc123",
-      targetIsCopy: true,
+  it("runs PostgreSQL's jobs with the program it is given, on the live socket and the copy's", () => {
+    const program = `echo ${"x".repeat(200_000)}`;
+    const base = { engine: "postgres", isMariaDb: false, dbName: "app", run: "restore-1" } as const;
+    const copy = buildEc2DbDataTaskScript({
+      ...{ ...base, job: "copy", copyId: "restore-xyz", program },
+      ...{ way: "in-place", diskBytes: "21474836480" },
     });
-    expect(checkCopy).toContain("label=opscrew-copy=drill-abc123");
-    expect(checkCopy).toContain("opscrew-data failed reason=unreachable");
-    expect(checkCopy).not.toContain('TARGET="${COPY_CTR:-opscrew-db}"');
-    expect(checkCopy).toContain("SELECT count(*) FROM %I.%I");
-    expect(checkCopy).not.toContain("n_live_tup");
+    for (const part of [
+      "-e DATA_JOB='copy' -e DATA_RUN='restore-1' -e DATA_HOST='/var/run/postgresql'",
+      "-e DATA_OWNER_USER='app_owner' -e DATA_APP_USER='app_runtime'",
+      "-e DATA_DISK_BYTES='21474836480' -e DATA_WAY='in-place'",
+      "SOURCE=/var/lib/postgresql/data/.opscrew-copy/restore-xyz",
+      "flock -n 9 || fail other-job",
+    ]) {
+      expect(copy).toContain(part);
+    }
+    const packed = /echo ([A-Za-z0-9+/=]+) \| base64 -d \| gunzip/.exec(copy)?.[1] ?? "";
+    expect(gunzipSync(Buffer.from(packed, "base64")).toString("utf8")).toBe(program);
+    // Reading waits for nobody.
+    for (const job of ["look", "check"]) {
+      expect(buildEc2DbDataTaskScript({ ...base, job, program })).not.toContain("flock");
+    }
+    expect(() => buildEc2DbDataTaskScript({ ...base, job: "look" })).toThrow(/update both/);
+    // The copy has its socket where the live container sees it, and still no network.
+    const started = buildEc2DbCopyStartScript({
+      service: "ec2-ebs-postgres",
+      containerName: "opscrew-copy-x",
+      mountDir: "/mnt/x",
+      marks: { "opscrew-copy": "x" },
+      socketDir: "/var/lib/opscrew-db/data/.opscrew-copy/x",
+    });
+    expect(started).toContain("--network none");
+    expect(started).toContain("-v '/var/lib/opscrew-db/data/.opscrew-copy/x:/var/run/postgresql'");
+  });
 
-    const restorePg = buildEc2DbDataTaskScript({
-      engine: "postgres",
-      isMariaDb: false,
-      job: "copy",
-      dbName: "app",
-      copyId: "restore-xyz",
-    });
-    expect(restorePg).toContain("label=opscrew-copy=restore-xyz");
-    expect(restorePg).toContain("psql -U app_owner -d 'app'");
-    expect(restorePg).not.toContain("pg_dump -U opscrew --clean");
-    expect(restorePg).toContain("CREATE SCHEMA IF NOT EXISTS public AUTHORIZATION app_owner;");
-    expect(restorePg).toContain(
-      "GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO app_runtime;",
-    );
-
-    const checkMaria = buildEc2DbDataTaskScript({
-      engine: "mysql",
-      isMariaDb: true,
-      job: "check",
-      dbName: "app",
-      copyId: "drill-maria",
-      targetIsCopy: true,
-    });
-    expect(checkMaria).toContain("SELECT COUNT(*) FROM");
-    expect(checkMaria).not.toContain("table_rows");
+  it("every data job is a program bash can read", async () => {
+    const bashBin = resolveBashBin();
+    for (const [engine, isMariaDb] of [
+      ["postgres", false],
+      ["mysql", false],
+      ["mysql", true],
+      ["mongodb", false],
+    ] as const) {
+      for (const job of ["look", "check", "copy", "finish", "undo"]) {
+        const script = buildEc2DbDataTaskScript({
+          ...{ engine, isMariaDb, job, dbName: "app", run: "restore-1", program: "true" },
+          ...(job === "copy" ? { copyId: "restore-xyz" } : {}),
+        });
+        const read = spawnSync(bashBin, ["-n"], { input: script, encoding: "utf8" });
+        expect(read.stderr, `${engine} ${job}`).toBe("");
+        expect(read.status).toBe(0);
+      }
+    }
   });
 
   it("L7: sanitizeCopySlug prevents collisions for long copy IDs with the same prefix", () => {
@@ -666,6 +690,11 @@ describe("114 Wave 1 — scripts & connector invariants (B2, B3, B4, B5, B6, B7,
     readonly copyVolumeXml?: string;
     readonly copyContainersOut?: string;
     readonly engineTag?: string;
+    /** What the machine says when it is asked whether a data job runs there. */
+    readonly busyOut?: string;
+    /** What Data Lifecycle Manager has: its policy, none, or a refusal. */
+    readonly dlm?: { readonly state?: string; readonly schedule?: object } | "none" | "refused";
+    readonly backupTag?: string;
   }) {
     const calls: Array<{ service: string; action: string; body: string }> = [];
     let ssmInvocations = 0;
@@ -718,6 +747,8 @@ describe("114 Wave 1 — scripts & connector invariants (B2, B3, B4, B5, B6, B7,
             }
           } else if (sentBody.includes("docker ps -a")) {
             stdout = handlers.copyContainersOut ?? "";
+          } else if (sentBody.includes("echo busy")) {
+            stdout = handlers.busyOut ?? "";
           } else if (sentBody.includes("opscrew-data")) {
             stdout =
               "opscrew-data count database=app tables=3 rows=42\nopscrew-data done databases=1 tables=3 rows=42\n";
@@ -732,6 +763,28 @@ describe("114 Wave 1 — scripts & connector invariants (B2, B3, B4, B5, B6, B7,
             { status: 200 },
           );
         }
+      }
+
+      if (u.startsWith("https://dlm.us-east-1.amazonaws.com/policies")) {
+        calls.push({ service: "dlm", action: `${init?.method} ${u.split(".com")[1]}`, body });
+        const { dlm = {} } = handlers;
+        if (dlm === "refused") {
+          const Message = "User is not authorized to perform: dlm:GetLifecyclePolicies";
+          return new Response(JSON.stringify({ Message }), { status: 403 });
+        }
+        const PolicyId = "policy-0123456789abcdef0";
+        if (!u.includes(PolicyId)) {
+          const asked = new URL(u).searchParams.get("targetTags");
+          const Policies =
+            dlm === "none" || asked !== "OpsCrewBackup=shop/prod" ? [] : [{ PolicyId }];
+          return new Response(JSON.stringify({ Policies }), { status: 200 });
+        }
+        const { state = "ENABLED", schedule = {} } = dlm === "none" ? {} : dlm;
+        const day = { Interval: 24, IntervalUnit: "HOURS", Times: ["03:00"] };
+        const Schedules = [{ CreateRule: day, RetainRule: { Count: 30 }, ...schedule }];
+        const TargetTags = [{ Key: "OpsCrewBackup", Value: "shop/prod" }];
+        const Policy = { PolicyId, State: state, PolicyDetails: { TargetTags, Schedules } };
+        return new Response(JSON.stringify({ Policy }), { status: 200 });
       }
 
       const params = new URLSearchParams(body);
@@ -761,7 +814,7 @@ describe("114 Wave 1 — scripts & connector invariants (B2, B3, B4, B5, B6, B7,
             ? ""
             : `<item><key>OpsCrewDbEngine</key><value>${handlers.engineTag ?? "ec2-ebs-postgres"}</value></item>`;
         return new Response(
-          `<DescribeVolumesResponse><volumeSet><item><volumeId>${volId}</volumeId><size>20</size><availabilityZone>us-east-1a</availabilityZone><status>${volId.includes("copy") ? "available" : "in-use"}</status><tagSet><item><key>OpsCrewApp</key><value>shop</value></item><item><key>OpsCrewEnv</key><value>prod</value></item>${engineXml}</tagSet></item></volumeSet></DescribeVolumesResponse>`,
+          `<DescribeVolumesResponse><volumeSet><item><volumeId>${volId}</volumeId><size>20</size><availabilityZone>us-east-1a</availabilityZone><status>${volId.includes("copy") ? "available" : "in-use"}</status><tagSet><item><key>OpsCrewApp</key><value>shop</value></item><item><key>OpsCrewEnv</key><value>prod</value></item>${handlers.backupTag === "" ? "" : "<item><key>OpsCrewBackup</key><value>shop/prod</value></item>"}${engineXml}</tagSet></item></volumeSet></DescribeVolumesResponse>`,
           { status: 200 },
         );
       }
@@ -844,6 +897,56 @@ describe("114 Wave 1 — scripts & connector invariants (B2, B3, B4, B5, B6, B7,
     ).rejects.toThrow(/OpsCrewDbEngine/i);
   });
 
+  it("reads how many daily snapshots AWS keeps from its own schedule, and says so when it can't", async () => {
+    const facts = async (o: Parameters<typeof makeEc2SsmFake>[0]) => {
+      const { connector, calls } = makeEc2SsmFake(o);
+      const found = await connector.readDatabase?.({
+        ...{ region: "us-east-1", service: "ec2-ebs-mysql" },
+        instance: "ec2-ebs:i-0db1234:vol-0live1234",
+      });
+      expect(calls.filter((c) => c.service === "dlm" && !c.action.startsWith("GET "))).toEqual([]);
+      const { keepsDays, backupsStopped, backupsUnread, dlmPolicyId } = found ?? {};
+      return { keepsDays, backupsStopped, backupsUnread, dlmPolicyId };
+    };
+    const dlmPolicyId = "policy-0123456789abcdef0";
+    expect(await facts({})).toEqual({ keepsDays: 30, dlmPolicyId });
+    // Turned off or broken, it takes none and deletes none.
+    for (const state of ["DISABLED", "ERROR"]) {
+      expect(await facts({ dlm: { state } })).toEqual({
+        ...{ keepsDays: 30, backupsStopped: true, dlmPolicyId },
+      });
+    }
+    expect(await facts({ dlm: "none" })).toEqual({ keepsDays: 0, backupsStopped: true });
+    // No number where there is none to read.
+    const refused = await facts({ dlm: "refused" });
+    expect(refused.keepsDays).toBeUndefined();
+    expect(refused.backupsUnread).toContain("dlm:GetLifecyclePolicies");
+    const twice = { CreateRule: { Interval: 12, IntervalUnit: "HOURS" } };
+    for (const o of [{ dlm: { schedule: twice } }, { dlm: { schedule: { RetainRule: {} } } }]) {
+      expect(await facts(o)).toEqual({
+        ...{ dlmPolicyId, backupsUnread: expect.stringContaining("changed in AWS") },
+      });
+    }
+    expect((await facts({ backupTag: "" })).backupsUnread).toContain("opscrew provision");
+  });
+
+  it("asks the machine whether a data job still runs there, and starts nothing then", async () => {
+    const look = (busyOut?: string) =>
+      makeEc2SsmFake(busyOut === undefined ? {} : { busyOut }).connector.runDataTask?.({
+        ...{ region: "us-east-1", appName: "shop", environment: "prod", run: "look" },
+        task: {
+          ...{ mode: "ec2-ebs", instance_id: "i-0db1234", volume_id: "vol-0live1234" },
+          ...{ engine: "mysql", service: "ec2-ebs-mysql" },
+        },
+        variables: { DATA_JOB: "look" },
+        password: "",
+        lookOnly: true,
+      });
+    expect(await look()).toEqual({ lines: [] });
+    await expect(look("busy\n")).rejects.toThrow(/still runs at AWS, so nothing was started/);
+    await expect(look("what?")).rejects.toThrow(/couldn't ask/);
+  });
+
   it("L2: refuses makeDatabaseCopy when free memory is unreadable OR below 384 MiB before creating any volume", async () => {
     for (const freeMemMb of ["unreadable", 128] as const) {
       const { connector, calls } = makeEc2SsmFake({ freeMemMb });
@@ -892,6 +995,27 @@ describe("114 Wave 1 — scripts & connector invariants (B2, B3, B4, B5, B6, B7,
       }),
     ).rejects.toThrow(/refusing to list snapshots/i);
   });
+
+  // Data Lifecycle Manager deletes only what it took itself.
+  it.each(["postgres", "mysql", "mariadb", "mongodb"])(
+    "gives a snapshot taken by hand of %s no end",
+    async (engine) => {
+      const item = (id: string, kind: string) =>
+        `<item><snapshotId>${id}</snapshotId><status>completed</status><startTime>2026-12-27T03:00:00Z</startTime><tagSet><item><key>OpsCrewApp</key><value>shop</value></item><item><key>OpsCrewEnv</key><value>prod</value></item><item><key>OpsCrewSnapshot</key><value>${kind}</value></item></tagSet></item>`;
+      const { connector } = makeEc2SsmFake({
+        snapshotXml: `<DescribeSnapshotsResponse><snapshotSet>${item("snap-0hand", "manual")}${item("snap-0daily", "dlm")}</snapshotSet></DescribeSnapshotsResponse>`,
+      });
+      const [hand, daily] = await connector.listSnapshots({
+        region: "us-east-1",
+        identifierPrefix: "ec2-ebs:i-0db1234:vol-0live1234",
+        service: `ec2-ebs-${engine}`,
+      });
+      expect(hand).toMatchObject({ id: "snap-0hand" });
+      expect(hand).not.toHaveProperty("expiresAt");
+      expect(hand).not.toHaveProperty("automatic");
+      expect(daily).toMatchObject({ id: "snap-0daily", automatic: true });
+    },
+  );
 
   it("L7: listDatabaseCopies throws on SSM failure instead of pretending zero copy containers exist", async () => {
     const { connector } = makeEc2SsmFake({ ssmListFails: true });

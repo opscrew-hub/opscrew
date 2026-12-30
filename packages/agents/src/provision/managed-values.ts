@@ -316,7 +316,7 @@ async function requireDatabasePassword(
 /** Keeps `password` as the database's, where provision reads it. */
 export function keepDatabasePassword(
   deps: PhaseDeps,
-  engine: "postgres" | "mysql",
+  engine: "postgres" | "mysql" | "mongodb",
   password: string,
 ): Promise<void> {
   return changeGenerated(deps, (values) =>
@@ -1599,15 +1599,19 @@ export async function managedValuesText(
   values: ManagedValues,
   outputs: Readonly<Record<string, unknown>>,
   store: string,
+  /** The app signs in to its database with a role of the cloud's, and no password. */
+  byRole = false,
 ): Promise<string> {
   const { values: known, waiting, password, deployed = [] } = await values.changes(outputs);
   const names = [...known.map(({ name }) => name), ...waiting].sort();
   const steps = [
     ...(password === undefined
       ? []
-      : [
-          `sets a password of its own for the database's user${password === true ? "" : ` ${password.user}`}, which the cloud then no longer changes`,
-        ]),
+      : byRole
+        ? ["makes the app's role at the cloud the login of its database, which has no password"]
+        : [
+            `sets a password of its own for the database's user${password === true ? "" : ` ${password.user}`}, which the cloud then no longer changes`,
+          ]),
     ...(names.length === 0 ? [] : [`writes ${listText(names)} to ${store}`]),
     ...(deployed.length === 0
       ? []
@@ -1707,7 +1711,7 @@ export interface ManagedStore {
   provider: ManagedCloudProviderDefinition["id"];
   connector: Pick<
     ManagedCloudConnector,
-    "verifyCredentials" | "writeSecrets" | "setDatabasePassword"
+    "verifyCredentials" | "writeSecrets" | "setDatabasePassword" | "databaseDualUsers"
   >;
   region: string;
   /** The store in words: `Google Cloud's Secret Manager`. */

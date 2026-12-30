@@ -13,6 +13,7 @@ import { cloudOfPlan } from "../clouds";
 import { cloudFacts } from "../clouds/facts";
 import type { PhaseDeps } from "../context";
 import { NOTHING_CHANGED } from "../promote/shared";
+import { withLiveLogin } from "../provision/dual-login";
 import { planFile } from "../runners/words";
 import { chooseEngine } from "../shared/engine";
 import {
@@ -50,8 +51,12 @@ export const UNFINISHED =
   /creat|progress|queue|pending|running|fail|delet|skipped|overdue|unspecified/i;
 
 /** The kind of the database `service` is, as a snapshot's part names it. */
-export const engineOf = (service: string) =>
-  service.includes("mysql") || service.includes("mariadb") ? "mysql" : "postgres";
+export const engineOf = (service: string): "postgres" | "mysql" | "mongodb" =>
+  service.includes("mongodb")
+    ? "mongodb"
+    : service.includes("mysql") || service.includes("mariadb")
+      ? "mysql"
+      : "postgres";
 
 /** @throws OpsCrewError `PHASE_PRECONDITION` for an app without a database of the cloud's. */
 function plannedDatabase({ plan, environment }: SnapshotRun): string {
@@ -119,14 +124,17 @@ export function restoredDatabase(
   plan: DeployPlan,
   engine: SnapshotServices["engine"],
 ): RestoredDatabase {
+  const database = async () => databaseAt(deps, plan, await engine?.(plan.infra.engine));
   return {
-    database: async () => databaseAt(deps, plan, await engine?.(plan.infra.engine)),
-    outputs: async () =>
-      previousOutputs(
-        await chooseEngine(deps, plan.infra.engine, engine),
-        resolve(deps.paths.root, plan.infra.dir),
-        deps.env,
-      ),
+    database,
+    outputs: async () => {
+      const chosen = await chooseEngine(deps, plan.infra.engine, engine);
+      return withLiveLogin(deps, plan, {
+        at: await database(),
+        engine: chosen,
+        outputs: await previousOutputs(chosen, resolve(deps.paths.root, plan.infra.dir), deps.env),
+      });
+    },
   };
 }
 
@@ -163,14 +171,14 @@ export async function listCloudSnapshots(
   const found = await cloudOfPlan(plan).snapshotList(deps, await ownInput(run, services));
   return found
     .map(
-      ({ id, createdAt, status, sizeGb, automatic }): SnapshotEntry => ({
+      ({ id, createdAt, status, sizeGb, automatic, expiresAt }): SnapshotEntry => ({
         id,
         kind: automatic === true ? "scheduled" : "manual",
         taken: createdAt,
         version: "",
         ...(sizeGb === undefined ? {} : { size: sizeGb * 1024 ** 3 }),
         services: [{ name: kind, kind, state: /fail/i.test(status) ? "failed" : "copied" }],
-        where: `${place(plan)}${UNFINISHED.test(status) ? ` (${deps.redactor.redact(status).toLowerCase()})` : ""}`,
+        where: `${place(plan)}${UNFINISHED.test(status) ? ` (${deps.redactor.redact(status).toLowerCase()})` : ""}${expiresAt === undefined ? "" : ` (deleted by itself ${formatUtc(expiresAt)})`}`,
         offsite: false,
       }),
     )
@@ -200,7 +208,7 @@ export async function takeCloudSnapshot(
   );
   const taken = await cloudOfPlan(plan).snapshotTake(deps, await ownInput(run, options.services));
   deps.reporter.success(
-    `Asked ${managedCloudName(plan.target.provider)} for the backup ${taken.id} of ${run.environment}'s database. It goes on there until it is done.`,
+    `Asked ${managedCloudName(plan.target.provider)} for the backup ${taken.id} of ${run.environment}'s database. It goes on there until it is done.${taken.expiresAt === undefined ? "" : ` It is deleted by itself ${formatUtc(taken.expiresAt)}: copy what you need for longer out of it before then.`}`,
   );
   return {
     id: taken.id,
@@ -256,15 +264,25 @@ export async function deleteCloudSnapshot(run: SnapshotRun, id: string): Promise
   const backup = (await backupsOf(at)).find((one) => one.id === id);
   if (backup === undefined) throw noSuchBackup(run, id);
   const kept = async () => {
-    const { keepsDays } = await readDatabase({ region, service, instance });
-    const until = new Date(Date.parse(backup.createdAt) + keepsDays * 86_400_000);
-    return { keepsDays, until: formatUtc(until.toISOString()) };
+    const facts = await readDatabase({ region, service, instance });
+    if (facts.backupsStopped === true) {
+      return {
+        each: `its schedule there is stopped or gone, so this one stays until you delete it in ${cloud} yourself`,
+      };
+    }
+    const { keepsDays, backupsUnread = `${cloud} didn't say` } = facts;
+    if (keepsDays === undefined) {
+      const why = deps.redactor.redact(backupsUnread).replace(/\.$/, "");
+      return { each: `OpsCrew couldn't read for how long: ${why}` };
+    }
+    const end = new Date(Date.parse(backup.createdAt) + keepsDays * 86_400_000).toISOString();
+    const until = `until about ${formatUtc(backup.expiresAt ?? end)}`;
+    return { until, each: `it keeps each for ${days(keepsDays)}, this one ${until}` };
   };
   if (backup.automatic === true) {
-    const { keepsDays, until } = await kept();
     throw new OpsCrewError(
       "PHASE_PRECONDITION",
-      `The snapshot ${id} is one of ${cloud}'s own daily backups, which OpsCrew leaves to ${cloud}: it keeps each for ${days(keepsDays)}, this one until about ${until}. ${NOTHING_CHANGED}`,
+      `The snapshot ${id} is one of ${cloud}'s own daily backups, which OpsCrew leaves to ${cloud}: ${(await kept()).each}. ${NOTHING_CHANGED}`,
       {
         hint: `\`opscrew snapshot schedule on --keep <days>${flags}\` changes how long. \`opscrew snapshot delete\` deletes the ones taken by hand.`,
       },
@@ -274,7 +292,7 @@ export async function deleteCloudSnapshot(run: SnapshotRun, id: string): Promise
     // Its API has no deletion of a backup but in preview versions.
     throw new OpsCrewError(
       "PHASE_PRECONDITION",
-      `Azure can't delete a single backup of a MySQL database: it keeps ${id} until about ${(await kept()).until}, then deletes it by itself. ${NOTHING_CHANGED}`,
+      `Azure can't delete a single backup of a MySQL database: it keeps ${id} ${(await kept()).until ?? "as long as its daily ones"}, then deletes it by itself. ${NOTHING_CHANGED}`,
     );
   }
   const where = place(plan);
@@ -328,6 +346,8 @@ const KEEPS: Readonly<Record<string, readonly [least: number, most: number]>> = 
   "ec2-ebs-postgres": [1, 1000],
   "ec2-ebs-mysql": [1, 1000],
   "ec2-ebs-mariadb": [1, 1000],
+  "ec2-ebs-mongodb": [1, 1000],
+  "mongodb-atlas-aws": [1, 365],
   "flexible-postgres": [7, 35],
   "flexible-mysql": [1, 35],
   "cloud-sql-postgres": [1, 365],
@@ -399,6 +419,7 @@ export async function scheduleCloudSnapshots(
       changed: false,
       lines: [
         `${cloud} backs up ${environment}'s database once a day and keeps each backup for ${days(now)}, as the plan says. ${NOTHING_CHANGED}`,
+        `That is read from the plan, not from ${cloud}: \`opscrew provision${flags}\` sets it there if it was changed.`,
         ...lines,
         ...(keep === undefined
           ? [`\`opscrew snapshot schedule on --keep <days>${flags}\` changes how long.`]

@@ -80,7 +80,7 @@ export function dotenvLine(name: string, value: string): string {
  * with `\\`, `\"`, `\n` and `$$`); `undefined` for a line that holds no variable.
  */
 export function readDotenvLine(line: string): [string, string] | undefined {
-  const match = /^([A-Za-z_][A-Za-z0-9_]*)=(.*)$/.exec(line);
+  const match = /^([A-Za-z_][A-Za-z0-9_]*)=(.*)$/s.exec(line);
   if (match === null) return undefined;
   const name = match[1] as string;
   const raw = match[2] as string;

@@ -21,6 +21,7 @@ type CloudData = (typeof KINDS)[number];
 const HOLDS: Readonly<Record<string, CloudData>> = {
   aws_db_instance: "database",
   aws_rds_cluster: "database",
+  mongodbatlas_advanced_cluster: "database",
   aws_elasticache_replication_group: "cache",
   aws_s3_bucket: "bucket",
   aws_instance: "server",
@@ -171,9 +172,10 @@ export const replacesDatabase = (
   makesDatabase(changes) && changes.some((one) => holds("database", one) && deletes(one.action));
 
 /** The database's own name for its kind, in a service of the design or an attribute of the state. */
-function engineOf(text: unknown): "MySQL" | "PostgreSQL" | undefined {
+function engineOf(text: unknown): "MySQL" | "PostgreSQL" | "MongoDB" | undefined {
   if (typeof text !== "string") return undefined;
-  if (/mysql/i.test(text)) return "MySQL";
+  if (/mongo/i.test(text)) return "MongoDB";
+  if (/mysql|mariadb/i.test(text)) return "MySQL";
   return /postgres/i.test(text) ? "PostgreSQL" : undefined;
 }
 

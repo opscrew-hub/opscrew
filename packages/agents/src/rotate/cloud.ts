@@ -26,6 +26,7 @@ import {
   refuseOnCloud,
 } from "../shared/managed-cloud";
 import { requireOwnPlace } from "../shared/managed-place";
+import type { DatedRepository } from "../shared/secret-dates";
 import { isAppName } from "./app-values";
 import { forgetCloudCandidates, newCloudValue } from "./cloud-candidates";
 import { CLOUD_DATABASE, rotateCloudDatabase, rotateHostDatabase } from "./cloud-database";
@@ -38,8 +39,11 @@ export interface CloudRotationOptions {
   dropPrevious?: boolean;
   /** Reads the infrastructure's outputs, such as the Key Vault's address (a fake in tests). */
   engine?: IacEngine;
-  /** The app's repository, for `storage`, which deploys the new key before it deletes the old one. */
-  github?: () => Promise<DispatchRepository>;
+  /**
+   * The app's repository: for `storage`, which deploys the new key before it deletes the old one, and
+   * for the `database` of an app on a host, whose deploys take its login from there.
+   */
+  github?: () => Promise<DispatchRepository & DatedRepository>;
   sleep?: (ms: number) => Promise<void>;
 }
 
@@ -122,10 +126,14 @@ export async function rotateCloudAppSecrets(
     return rotateCloudEmail(deps, plan, { ...options, flags });
   }
   if (isCloudHost(plan) && database && keepsOld) {
-    const { engine } = options;
+    const { engine, github } = options;
     await requireOwnPlace(deps, plan, { command: `rotate ${CLOUD_DATABASE}` });
     await cloudOfPlan(plan).requireStoreInUse(deps, plan);
-    return rotateHostDatabase(deps, plan, engine === undefined ? {} : { engine });
+    return rotateHostDatabase(deps, plan, {
+      flags,
+      ...(engine === undefined ? {} : { engine }),
+      ...(github === undefined ? {} : { github }),
+    });
   }
   if (isCloudHost(plan) && email) {
     throw notOnManagedCloud(

@@ -139,6 +139,27 @@ describe.each(MANAGED_CLOUDS)("opscrew snapshot delete on %s", (id) => {
     expect(JSON.stringify(deps.audit)).toContain("delete a snapshot");
   });
 
+  it("gives no end of a daily backup that it can't read, or that nothing deletes", async () => {
+    for (const [facts, said] of [
+      [{ backupsUnread: "it isn't allowed to." }, "OpsCrew couldn't read for how long: it isn't"],
+      [{ keepsDays: 7, backupsStopped: true }, "stays until you delete it"],
+    ] as const) {
+      const { deps, services, methods } = await deployed(id, {
+        readDatabase: async () => ({ size: "small", storageGb: 20, ...facts }),
+        listSnapshots: async () => [
+          {
+            ...{ id: "daily-1", service: database, engine: "postgres", status: "available" },
+            ...{ createdAt: "2026-10-10T03:00:00.000Z", automatic: true },
+          },
+        ],
+      });
+      const refused = await deleteSnapshot(deps, "daily-1", { services }).catch(String);
+      expect(refused).toContain(said);
+      expect(refused).not.toMatch(/2026-10-17|\d days/);
+      expect(methods()).not.toContain("deleteSnapshot");
+    }
+  });
+
   it("leaves the cloud's own daily backups, and says until when they are kept", async () => {
     const { deps, services, requests, methods } = await deployed(id, {
       listSnapshots: async () => [
@@ -264,6 +285,8 @@ describe.each(MANAGED_CLOUDS)("opscrew snapshot schedule on %s", (id) => {
       const { changed, lines } = await snapshotScheduleOn(deps, options);
       expect(changed).toBe(false);
       expect(lines[0]).toContain("once a day and keeps each backup for 7 days");
+      // The cloud isn't asked, so a change made there isn't known here.
+      expect(lines[1]).toContain(`read from the plan, not from ${name}: \`opscrew provision`);
     }
     expect(await readFile(deps.paths.files.plan, "utf8")).toBe(before);
   });

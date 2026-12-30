@@ -13,6 +13,7 @@ import type {
   PlanSummary,
 } from "@opscrew/contracts";
 import { fakeSecret } from "@opscrew/core/testing";
+import { dataTask } from "@opscrew/iac-templates";
 import {
   type DeployPlan,
   type ProjectFacts,
@@ -344,6 +345,34 @@ describe("114 Wave 1 — Agent integration & 6-dimension gate (T11404, B1, B6, B
     expect(status.lines.join("\n")).toMatch(
       /Database \(ec2-ebs-postgres\): instance i-0db1234 \(t4g\.micro\), EBS volume vol-0live1234 \(20 GiB gp3, encrypted\), DLM daily snapshots: enabled \(retain 7 days\)\./,
     );
+    // What AWS has, not what the plan says.
+    const backups = async (facts: object) => {
+      const { lines } = await runAwsStatus(deps, {
+        ...{ plan: designed.plan, engine, allowWorkspaceFallback: true },
+        connector: makeFakeConnector({
+          readDatabase: async () => ({ size: "t4g.micro", storageGb: 20, ...facts }),
+        }),
+      });
+      return lines.find((line) => line.startsWith("Database (")) ?? "";
+    };
+    expect(await backups({ keepsDays: 30 })).toContain(
+      "enabled (retain 30 days; the plan says 7, which `opscrew provision` sets)",
+    );
+    expect(await backups({ keepsDays: 7, backupsStopped: true })).toContain(
+      "stopped at AWS: none is taken, and none is deleted",
+    );
+    const unread = await backups({ backupsUnread: "no right to dlm:GetLifecyclePolicies" });
+    expect(unread).toContain("couldn't be read: no right to dlm:GetLifecyclePolicies");
+    expect(unread).not.toMatch(/\d days/);
+    const down = await runAwsStatus(deps, {
+      ...{ plan: designed.plan, engine, allowWorkspaceFallback: true },
+      connector: makeFakeConnector({
+        readDatabase: async () => {
+          throw new Error("AWS is away.");
+        },
+      }),
+    });
+    expect(down.lines.join("\n")).toMatch(/OpsCrew couldn't read it: AWS is away\. The plan asks/);
 
     await runAwsSnapshotList(deps, {
       plan: designed.plan,
@@ -438,6 +467,11 @@ describe("114 Wave 1 — Agent integration & 6-dimension gate (T11404, B1, B6, B
     const awsPlugin = await loadAwsPlugin(freshDeps, { allowWorkspaceFallback: true });
     const fake = fakeRestorableDatabase({ engine: "postgres" });
     const copyTaskRuns: ManagedCloudDataTaskRun[] = [];
+    const programs = new Set<string | undefined>();
+    const ec2Task = {
+      ...{ mode: "ec2-ebs", instance_id: "i-0db1234", volume_id: "vol-0live1234" },
+      ...{ engine: "postgres", service: "ec2-ebs-postgres" },
+    };
     const project = await managedCloudProject("aws", {
       runner: new ScriptedRunner((command, args) =>
         command === "git" && args.includes("get-url")
@@ -447,6 +481,7 @@ describe("114 Wave 1 — Agent integration & 6-dimension gate (T11404, B1, B6, B
       cloud: {
         ...fake.cloud,
         runDataTask: async (input) => {
+          if (input.lookOnly !== true) programs.add(input.program);
           if (input.variables.DATA_JOB === "copy" && input.lookOnly !== true) {
             copyTaskRuns.push(input);
           }
@@ -456,7 +491,7 @@ describe("114 Wave 1 — Agent integration & 6-dimension gate (T11404, B1, B6, B
         },
       },
     });
-    Object.assign(project.engine.outputs, DATA_TASK_OUTPUTS);
+    Object.assign(project.engine.outputs, DATA_TASK_OUTPUTS, { data_task: ec2Task });
     await keepDatabasePassword(
       project.deps,
       "postgres",
@@ -474,6 +509,8 @@ describe("114 Wave 1 — Agent integration & 6-dimension gate (T11404, B1, B6, B
     const copyVars = copyTaskRuns[0]?.variables;
     expect(copyVars?.DATA_COPY_ID).toMatch(/^opscrew-.*-restore-/);
     expect(copyVars?.DATA_COPY_INSTANCE).toBeTruthy();
+    // The database's machine runs the same program as every other cloud's data task.
+    expect([...programs]).toEqual([dataTask("postgres", { roles: true }).script]);
 
     // Feed the exact copy task input produced by cloud-restore into the real AWS provider connector
     // (runEc2DbDataTask) to prove DATA_COPY_ID reaches SSM with `label=opscrew-copy=<id>`.
@@ -518,13 +555,7 @@ describe("114 Wave 1 — Agent integration & 6-dimension gate (T11404, B1, B6, B
     if (copyRun !== undefined && awsConn.runDataTask !== undefined) {
       const end = await awsConn.runDataTask({
         ...copyRun,
-        task: {
-          mode: "ec2-ebs",
-          instance_id: "i-0db1234",
-          volume_id: "vol-0live1234",
-          engine: "postgres",
-          service: "ec2-ebs-postgres",
-        },
+        task: ec2Task,
       });
       expect(end).toEqual({
         lines: [

@@ -9,12 +9,19 @@ import path from "node:path";
 import type {
   IacEngine,
   ManagedCloudConnector,
+  ManagedCloudDatabaseFacts,
   ManagedCloudLogLine,
   ManagedCloudSnapshotEntry,
   ManagedCloudStatusSummary,
   PlanSummary,
 } from "@opscrew/contracts";
-import { OpsCrewError, readTextIfExists, resolveProjectPaths } from "@opscrew/core";
+import {
+  errorText,
+  OpsCrewError,
+  plural,
+  readTextIfExists,
+  resolveProjectPaths,
+} from "@opscrew/core";
 import {
   type AwsPreset,
   type AwsTarget,
@@ -25,6 +32,7 @@ import {
   environmentsOf,
   isAwsAuroraDatabaseService,
   isAwsEc2EbsDatabaseService,
+  isAwsMongoDbAtlasService,
   isAwsSesEmailService,
   type ProjectFacts,
   type RepositoryApp,
@@ -36,6 +44,7 @@ import type { PhaseDeps } from "../context";
 import { managedRenderInputs } from "../design/managed-php";
 import { managedDrift } from "../drift/managed";
 import type { DriftReport } from "../drift/types";
+import { commandFlags } from "../environments/choice";
 import { forgetDatabaseLogin, managedStoreNames } from "../provision/managed-values";
 import { writePlanIfChanged } from "../shared";
 import {
@@ -72,6 +81,7 @@ import { type RunEnd, sayingAtTheEnd } from "../shared/run-end";
 import { siteForProbeRule } from "../shared/wordpress-site";
 import { requireNoCopies } from "../snapshot/cloud-copy";
 import { fileRulesRenders } from "../snapshot/cloud-files-rules";
+import { requireAtlasAccess, withAtlasOrg } from "./atlas-env";
 import {
   type AwsPluginOptions,
   loadAwsPlugin,
@@ -136,7 +146,7 @@ function statusInput(deps: Pick<PhaseDeps, "paths">, plan: DeployPlan, target: A
 const serviceLine = (s: ManagedCloudStatusSummary["services"][number]) =>
   `Service ${s.name} (${s.service}): ${s.status}${s.detail === undefined ? "" : ` — ${s.detail}`}`;
 
-/** Resolves the database identifier: `database_instance` output for EC2+EBS or Aurora (with `aurora:` fallback), else canonical RDS id. */
+/** Resolves the database identifier: `database_instance` output for EC2+EBS, Aurora, or Atlas, else canonical RDS id. */
 async function resolveAwsDbInstance(
   deps: PhaseDeps,
   plan: DeployPlan,
@@ -144,7 +154,11 @@ async function resolveAwsDbInstance(
   engine?: IacEngine,
 ): Promise<string> {
   const service = target.components.database?.service ?? "";
-  if (isAwsEc2EbsDatabaseService(service) || isAwsAuroraDatabaseService(service)) {
+  if (
+    isAwsEc2EbsDatabaseService(service) ||
+    isAwsAuroraDatabaseService(service) ||
+    isAwsMongoDbAtlasService(service)
+  ) {
     if (engine !== undefined) {
       const infraDir = path.resolve(deps.paths.root, plan.infra.dir);
       const outputs = await previousOutputs(engine, infraDir, deps.env).catch(
@@ -207,7 +221,7 @@ async function auroraStatusLines(
             : "";
       const protectionNote = facts.deletionProtection === true ? ", deletion protection on" : "";
       return [
-        `Database (${db.service}): cluster ${facts.clusterStatus ?? "available"}, ACU ${minAcu}-${maxAcu} ACU${pauseNote}, storage: ${storageMode}, backups: ${facts.keepsDays}d${protectionNote}.`,
+        `Database (${db.service}): cluster ${facts.clusterStatus ?? "available"}, ACU ${minAcu}-${maxAcu} ACU${pauseNote}, storage: ${storageMode}, backups: ${facts.keepsDays ?? "unknown "}d${protectionNote}.`,
       ];
     }
   }
@@ -215,6 +229,45 @@ async function auroraStatusLines(
     configuredStorage === "aurora-iopt1" ? "I/O-Optimized (aurora-iopt1)" : "Standard";
   return [
     `Database (${db.service}): ACU ${configuredMin}-${configuredMax} ACU, storage: ${storageMode}.`,
+  ];
+}
+
+/** Formats MongoDB Atlas on AWS live status lines (cluster state, tier, networking, auth, backups). */
+async function atlasStatusLines(
+  deps: PhaseDeps,
+  plan: DeployPlan,
+  target: AwsTarget,
+  connector: ManagedCloudConnector,
+  engine?: IacEngine,
+): Promise<string[]> {
+  const db = target.components.database;
+  if (db === undefined || !isAwsMongoDbAtlasService(db.service)) return [];
+  const instance = await resolveAwsDbInstance(deps, plan, target, engine);
+  const configuredTier = typeof db.config.tier === "string" ? db.config.tier : "M10";
+  const configuredNet = db.config.privateLink === true ? "AWS PrivateLink" : "AWS VPC Peering";
+  const configuredAuth = db.config.iamAuth === true ? "MONGODB-AWS IAM" : "SCRAM-SHA-256";
+  const unread = (why: string) => [
+    `Database (${db.service}): OpsCrew couldn't read it: ${why} The plan asks for tier ${configuredTier}, network: ${configuredNet}, auth: ${configuredAuth}.`,
+  ];
+  if (!instance.startsWith("atlas:")) return unread("this computer doesn't know its cluster.");
+  if (connector.readDatabase === undefined) return unread("the installed AWS package can't.");
+  let facts: ManagedCloudDatabaseFacts;
+  try {
+    facts = await connector.readDatabase({ region: target.region, service: db.service, instance });
+  } catch (error) {
+    return unread(`${deps.redactor.redact(errorText(error)).replace(/\.$/, "")}.`);
+  }
+  const net = facts.atlasPrivateLink === true ? "AWS PrivateLink" : configuredNet;
+  const auth = facts.atlasIamAuth === true ? "MONGODB-AWS IAM" : configuredAuth;
+  const protectionNote = facts.deletionProtection === true ? ", termination protection on" : "";
+  const backups =
+    facts.keepsDays === undefined
+      ? "backups unread"
+      : facts.keepsDays > 0
+        ? `daily backups kept ${facts.keepsDays}d${facts.restoreWindowDays ? `, restore to any time of the last ${facts.restoreWindowDays}d` : ""}`
+        : "no scheduled backups";
+  return [
+    `Database (${db.service}): cluster ${facts.atlasClusterName ?? instance} ${facts.clusterStatus ?? "in an unknown state"} (${facts.atlasTier ?? facts.size}, ${facts.storageGb} GB), network: ${net}, auth: ${auth}, ${backups}${protectionNote}.`,
   ];
 }
 
@@ -234,20 +287,42 @@ async function ec2DbStatusLines(
     typeof retentionRaw === "number" && Number.isInteger(retentionRaw) && retentionRaw >= 1
       ? retentionRaw
       : 7;
-  const dlmText = target.guardrails.automatedBackups
-    ? `DLM daily snapshots: enabled (retain ${retentionDays} days)`
-    : "DLM daily snapshots: off";
-  if (instance.startsWith("ec2-ebs:") && connector.readDatabase !== undefined) {
-    const facts = await connector
-      .readDatabase({ region: target.region, service: db.service, instance })
-      .catch(() => undefined);
-    if (facts !== undefined) {
-      return [
-        `Database (${db.service}): instance ${facts.instanceId ?? "unknown"} (${facts.size}), EBS volume ${facts.volumeId ?? "unknown"} (${facts.storageGb} GiB gp3, encrypted), ${dlmText}.`,
-      ];
-    }
+  const planned = target.guardrails.automatedBackups ? retentionDays : 0;
+  const unread = (why: string) => [
+    `Database (${db.service}): OpsCrew couldn't read it: ${why.replace(/\.$/, "")}. The plan asks for ${planned === 0 ? "no daily snapshots" : `daily snapshots kept ${plural(planned, "day")}`}.`,
+  ];
+  if (!instance.startsWith("ec2-ebs:")) return unread("this computer doesn't know its machine");
+  if (connector.readDatabase === undefined) return unread("the installed AWS package can't");
+  let facts: ManagedCloudDatabaseFacts;
+  try {
+    facts = await connector.readDatabase({ region: target.region, service: db.service, instance });
+  } catch (error) {
+    return unread(deps.redactor.redact(errorText(error)));
   }
-  return [`Database (${db.service}): ${dlmText}.`];
+  return [
+    `Database (${db.service}): instance ${facts.instanceId ?? "unknown"} (${facts.size}), EBS volume ${facts.volumeId ?? "unknown"} (${facts.storageGb} GiB gp3, encrypted), DLM daily snapshots: ${dailySnapshots(deps, facts, planned)}.`,
+  ];
+}
+
+/** What AWS does with the disk's daily snapshots now, and what the plan says when that differs. */
+function dailySnapshots(
+  deps: PhaseDeps,
+  { keepsDays, backupsStopped, backupsUnread }: ManagedCloudDatabaseFacts,
+  planned: number,
+): string {
+  if (backupsStopped === true) {
+    if (keepsDays === 0 && planned === 0) return "off";
+    return `stopped at AWS: none is taken, and none is deleted${planned === 0 ? "" : ` (the plan has them kept ${plural(planned, "day")}, which \`opscrew provision\` sets)`}`;
+  }
+  if (keepsDays === undefined) {
+    const why = deps.redactor.redact(backupsUnread ?? "AWS didn't say").replace(/\.$/, "");
+    return `how long AWS keeps them couldn't be read: ${why}`;
+  }
+  const differs =
+    keepsDays === planned
+      ? ""
+      : `; the plan says ${planned === 0 ? "none" : planned}, which \`opscrew provision\` sets`;
+  return `enabled (retain ${plural(keepsDays, "day")}${differs})`;
 }
 
 /** Formats Amazon SES live status lines (`GetAccount` Sandbox/quota + `GetEmailIdentity` DKIM/MAIL FROM). */
@@ -337,6 +412,7 @@ export async function runAwsStatus(
   const files = await bucketStatusLines(deps, { plan, connector, region: target.region });
   const ec2DbLines = await ec2DbStatusLines(deps, plan, target, connector, options.engine);
   const auroraLines = await auroraStatusLines(deps, plan, target, connector, options.engine);
+  const atlasLines = await atlasStatusLines(deps, plan, target, connector, options.engine);
   const emailLines = await sesStatusLines(deps, plan, target, connector);
   if (!readsCompute(target)) {
     await requireManagedAccess(deps, plugin, connector);
@@ -352,6 +428,7 @@ export async function runAwsStatus(
       ...services.map(serviceLine),
       ...ec2DbLines,
       ...auroraLines,
+      ...atlasLines,
       ...emailLines,
       ...files,
     ].map((line) => deps.redactor.redact(line));
@@ -366,6 +443,7 @@ export async function runAwsStatus(
     ...status.services.map(serviceLine),
     ...ec2DbLines,
     ...auroraLines,
+    ...atlasLines,
     ...emailLines,
     ...(status.alarms ?? []).map(
       (a) => `Alarm ${a.name}: ${a.state}${a.reason === undefined ? "" : ` — ${a.reason}`}`,
@@ -558,14 +636,19 @@ export async function runAwsVerify(
 
 /** `opscrew drift` for AWS targets: the infrastructure files as provision renders them, then {@link managedDrift}. */
 export async function runAwsDrift(
-  deps: PhaseDeps,
+  given: PhaseDeps,
   options: AwsPlanInput & {
     readonly engine: IacEngine;
     readonly githubRepo: string;
     readonly endpointUrl?: string;
   },
 ): Promise<DriftReport> {
+  const deps = withAtlasOrg(given);
   const { plan, target } = await resolvePlanAndTarget(deps, options);
+  if (isAwsMongoDbAtlasService(target.components.database?.service ?? "")) {
+    const { root, environment, app } = deps.paths;
+    requireAtlasAccess(deps, `npx opscrew drift${await commandFlags(root, environment, app)}`);
+  }
   const web = requireWebProcess(plan, "the AWS render");
   const plugin = await loadAwsPlugin(deps, options);
   // As provision renders it: lambda-web's function once the app's image exists.
@@ -1100,7 +1183,24 @@ export function runAwsDestroy(
   deps: PhaseDeps,
   options: AwsDestroyOptions,
 ): Promise<AwsDestroyResult> {
-  return sayingAtTheEnd(deps, (end) => destroy(deps, options, end));
+  const own = withAtlasOrg(deps);
+  return sayingAtTheEnd(own, (end) => destroy(own, options, end));
+}
+
+/** The cluster of an app on MongoDB Atlas, in the state and in a plan. */
+const ATLAS_CLUSTER = "mongodbatlas_advanced_cluster";
+
+/** That a destroy takes Atlas's backups with the cluster, unlike those of AWS's own databases. */
+async function atlasNeedsDeleteData(deps: PhaseDeps, plan: DeployPlan): Promise<OpsCrewError> {
+  const { root, environment, app } = deps.paths;
+  const flags = await commandFlags(root, environment, app);
+  return new OpsCrewError(
+    "PHASE_PRECONDITION",
+    `Refusing to destroy MongoDB Atlas deployment ${plan.app.name} without --delete-data: MongoDB Atlas permanently deletes all Cloud Backup snapshots when the cluster and project are destroyed. Nothing was deleted, and termination protection was not changed.`,
+    {
+      hint: `If you need to keep the data, take a snapshot with \`npx opscrew snapshot${flags}\` and export it to a bucket of your own in MongoDB Atlas (Backup, $0.125/GB): one that stays in Atlas goes with the cluster. Then run \`npx opscrew destroy --delete-data${flags}\`.`,
+    },
+  );
 }
 
 async function destroy(
@@ -1109,6 +1209,21 @@ async function destroy(
   end: RunEnd,
 ): Promise<AwsDestroyResult> {
   const { plan, target } = await resolvePlanAndTarget(deps, options);
+  // What is there counts, and not only the design, which may have changed since. It comes first:
+  // what follows can already ask for an approval and change the state (`keepOidcProvider`).
+  const atlasThere = (await deployedResources(deps.paths, plan).catch(() => [])).some(
+    ({ type }) => type === ATLAS_CLUSTER,
+  );
+  if (atlasThere && options.deleteData !== true) throw await atlasNeedsDeleteData(deps, plan);
+  const dbService = target.components.database?.service ?? "";
+  const isAtlasDb = atlasThere || isAwsMongoDbAtlasService(dbService);
+  if (isAtlasDb) {
+    const { root, environment, app } = deps.paths;
+    requireAtlasAccess(
+      deps,
+      `npx opscrew destroy${options.deleteData === true ? " --delete-data" : ""}${await commandFlags(root, environment, app)}`,
+    );
+  }
   const infraDir = path.resolve(deps.paths.root, plan.infra.dir);
   const planFile = path.join(deps.paths.stateDir, `aws-destroy-${deps.paths.environment}.tfplan`);
   await mkdir(path.dirname(planFile), { recursive: true });
@@ -1132,9 +1247,10 @@ async function destroy(
     moved: options.moved,
     end,
   });
-  const dbService = target.components.database?.service ?? "";
   const isEc2Db = isAwsEc2EbsDatabaseService(dbService);
   const isAuroraDb = isAwsAuroraDatabaseService(dbService);
+  /** Turns the cluster's protection against deletion back on, until the destroy has deleted it. */
+  let protectAgain: (() => Promise<void>) | undefined;
   try {
     const planSummary = await options.engine.plan(bucket.dir, planFile, {
       destroy: true,
@@ -1178,6 +1294,12 @@ async function destroy(
       }
     }
 
+    // The same for a state that only the engine can read.
+    const deletesAtlas = planSummary.changes.some(({ type }) => type === ATLAS_CLUSTER);
+    if ((isAtlasDb || deletesAtlas) && options.deleteData !== true) {
+      throw await atlasNeedsDeleteData(deps, plan);
+    }
+
     const ec2DbDestroyHint = isEc2Db
       ? options.deleteData === true
         ? " Skips the final EBS snapshot and deletes tagged DLM EBS snapshots."
@@ -1190,11 +1312,14 @@ async function destroy(
             : " Keeps a final Aurora cluster snapshot billed at $0.021/GB-month until you delete it (pass --delete-data to delete it right after destroy)."
         }`
       : "";
+    const atlasDestroyHint = isAtlasDb
+      ? `${target.preset === "production-ha" ? " Disables Atlas cluster termination protection after approval, then tears down PrivateLink / VPC Peering -> cluster -> project." : " Tears down Atlas PrivateLink / VPC Peering -> cluster -> project."} Deleting the Atlas cluster/project permanently removes its Cloud Backups unless you export a final snapshot to S3 first ($0.125/GB).`
+      : "";
 
     const decision = await deps.approvals.request({
       kind: "iac-apply",
       title: `Destroy AWS deployment ${plan.app.name} in ${target.region}`,
-      details: `Destroys ${planSummary.counts.delete} AWS resource(s) permanently.${ec2DbDestroyHint}${auroraDestroyHint}${bucket.text} Type "${plan.app.name}" to confirm.`,
+      details: `Destroys ${planSummary.counts.delete} AWS resource(s) permanently.${ec2DbDestroyHint}${auroraDestroyHint}${atlasDestroyHint}${bucket.text} Type "${plan.app.name}" to confirm.`,
       planHash: planSummary.planHash,
       allowDestroy: true,
       confirmPhrase: plan.app.name,
@@ -1273,6 +1398,7 @@ async function destroy(
           instance: auroraDbInstance,
           deleteData: options.deleteData === true,
         });
+        protectAgain = prep.restoreProtection;
         if (prep.disabledDeletionProtection === true) {
           deps.reporter.info(
             `Disabled deletion_protection on Aurora cluster ${auroraDbInstance} after destroy approval.`,
@@ -1282,6 +1408,33 @@ async function destroy(
           const redacted = deps.redactor.redact(w);
           ec2DbWarnings.push(redacted);
           deps.reporter.warn(redacted);
+        }
+      }
+    }
+    if (isAtlasDb) {
+      const dbInstance =
+        typeof outputs.database_instance === "string" ? outputs.database_instance : "";
+      if (dbInstance.startsWith("atlas:")) {
+        const plugin = await loadAwsPlugin(deps, options);
+        const connector = resolveAwsConnector(plugin, deps, options);
+        if (connector.prepareDatabaseDestroy !== undefined) {
+          const prep = await connector.prepareDatabaseDestroy({
+            region: target.region,
+            service: "mongodb-atlas-aws",
+            instance: dbInstance,
+            deleteData: options.deleteData === true,
+          });
+          protectAgain = prep.restoreProtection;
+          if (prep.disabledDeletionProtection === true) {
+            deps.reporter.info(
+              `Disabled termination protection on MongoDB Atlas cluster ${dbInstance} after destroy approval.`,
+            );
+          }
+          for (const w of prep.warnings ?? []) {
+            const redacted = deps.redactor.redact(w);
+            ec2DbWarnings.push(redacted);
+            deps.reporter.warn(redacted);
+          }
         }
       }
     }
@@ -1327,6 +1480,7 @@ async function destroy(
       planHash: planSummary.planHash,
       result: applyResult,
     });
+    protectAgain = undefined;
 
     // B1: Under `--delete-data`, delete the final Aurora cluster snapshot that AWS created during
     // `DeleteDBCluster` (since Terraform/OpenTofu reads `skip_final_snapshot = false` from state).
@@ -1414,6 +1568,19 @@ async function destroy(
       });
     const recordsLeft = [...(await endDestroy(deps, records, bucket)), ...ec2DbWarnings];
     return { planSummary, destroyed: true, recordsLeft };
+  } catch (error) {
+    if (protectAgain !== undefined) {
+      const what = "the database cluster's protection against deletion";
+      await protectAgain().then(
+        () =>
+          deps.reporter.info(`The destroy failed, so ${what} is on again where it is still there.`),
+        (failed: unknown) =>
+          deps.reporter.warn(
+            `The destroy failed, and OpsCrew couldn't turn ${what} back on: ${deps.redactor.redact(errorText(failed))} Turn it on in the console if you keep the cluster.`,
+          ),
+      );
+    }
+    throw error;
   } finally {
     await bucket.close();
   }

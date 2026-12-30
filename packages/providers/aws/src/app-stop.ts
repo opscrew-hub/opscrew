@@ -51,7 +51,7 @@ const SCHEDULE_FIELDS = [
 ] as const;
 
 export interface RestCall {
-  readonly service: "lambda" | "scheduler" | "ses";
+  readonly service: "dlm" | "lambda" | "scheduler" | "ses";
   readonly method?: "GET" | "PUT" | "DELETE";
   readonly region: string;
   readonly path: string;

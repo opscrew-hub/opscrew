@@ -30,11 +30,12 @@ export const AwsComputeKindSchema = z.enum([
 ]);
 export type AwsComputeKind = z.infer<typeof AwsComputeKindSchema>;
 
-/** Wave 1 EC2 + EBS container database service identifiers (Feature 114). */
+/** EC2 + EBS container database service identifiers (Feature 114, Waves 1 and 4). */
 export const AWS_EC2_EBS_DB_SERVICES = [
   "ec2-ebs-postgres",
   "ec2-ebs-mysql",
   "ec2-ebs-mariadb",
+  "ec2-ebs-mongodb",
 ] as const;
 export type AwsEc2EbsDatabaseService = (typeof AWS_EC2_EBS_DB_SERVICES)[number];
 
@@ -70,6 +71,45 @@ export type AwsAuroraDatabaseService = (typeof AWS_AURORA_SERVERLESS_DB_SERVICES
 export function isAwsAuroraDatabaseService(service: string): service is AwsAuroraDatabaseService {
   return (AWS_AURORA_SERVERLESS_DB_SERVICES as readonly string[]).includes(service);
 }
+
+/** Wave 4 MongoDB Atlas on AWS service identifier (Feature 114, D4). */
+export const AWS_MONGODB_ATLAS_SERVICE = "mongodb-atlas-aws" as const;
+export type AwsMongoDbAtlasService = typeof AWS_MONGODB_ATLAS_SERVICE;
+
+/** Whether `service` is OpsCrew's managed MongoDB Atlas on AWS service. */
+export function isAwsMongoDbAtlasService(service: string): service is AwsMongoDbAtlasService {
+  return service === AWS_MONGODB_ATLAS_SERVICE;
+}
+
+/** Valid MongoDB Atlas dedicated cluster tiers supported by OpsCrew (`M10+`, private VPC Peering / PrivateLink + Cloud Backup + PITR). */
+export const AWS_ATLAS_DEDICATED_TIERS = [
+  "M10",
+  "M20",
+  "M30",
+  "M40",
+  "M50",
+  "M60",
+  "M80",
+  "M140",
+  "M200",
+  "M300",
+] as const;
+export type AwsAtlasDedicatedTier = (typeof AWS_ATLAS_DEDICATED_TIERS)[number];
+
+/** Whether `tier` is an allowed MongoDB Atlas dedicated cluster tier (`M10+`). */
+export function isAwsAtlasDedicatedTier(tier: string): tier is AwsAtlasDedicatedTier {
+  return (AWS_ATLAS_DEDICATED_TIERS as readonly string[]).includes(tier);
+}
+
+/** Default Atlas private network container CIDR block (non-overlapping with OpsCrew's 10.0.0.0/16 VPC). */
+export const AWS_ATLAS_DEFAULT_CIDR = "192.168.248.0/21" as const;
+
+const AWS_ATLAS_PUBLIC_TIERS = new Set(["M0", "M2", "M5", "FLEX", "TENANT"]);
+const AWS_ATLAS_SUPPORTED_MONGO_MAJORS = new Set(["7.0", "8.0"]);
+const IPV4_OCTET = "(?:25[0-5]|2[0-4]\\d|1\\d\\d|[1-9]?\\d)";
+const AWS_ATLAS_PRIVATE_CIDR = new RegExp(
+  `^(?:10\\.${IPV4_OCTET}\\.${IPV4_OCTET}\\.${IPV4_OCTET}|172\\.(?:1[6-9]|2\\d|3[01])\\.${IPV4_OCTET}\\.${IPV4_OCTET}|192\\.168\\.${IPV4_OCTET}\\.${IPV4_OCTET})/2[1-4]$`,
+);
 
 /** Valid storage modes for Aurora Serverless v2 (`standard` vs I/O-Optimized `aurora-iopt1`). */
 export const AwsAuroraStorageTypeSchema = z.enum(["standard", "aurora-iopt1"]);
@@ -550,6 +590,111 @@ export const AwsTargetSchema = z
             `engineVersion "${cfg.engineVersion}" does not support 0 ACU auto-pause on ${dbComponent.service} (requires ${floor}); use a supported engine version or set minAcu >= 0.5`,
           );
         }
+      }
+    }
+
+    // Wave 4 MongoDB Atlas on AWS validation (Feature 114, D4, FR-11419–FR-11422).
+    if (dbComponent !== undefined && isAwsMongoDbAtlasService(dbComponent.service)) {
+      const cfg = dbComponent.config;
+      if (target.compute === "lightsail-containers" || target.compute === "lambda-web") {
+        issue(
+          ["components", "database", "service"],
+          `refuses ${dbComponent.service} on ${target.compute}: MongoDB Atlas on AWS connects over private AWS VPC Peering or AWS PrivateLink and requires a VPC-attached compute (ec2-compose, ecs-fargate, or ecs-ec2)`,
+        );
+      }
+      if (cfg.tier !== undefined) {
+        if (typeof cfg.tier !== "string" || cfg.tier.trim() === "") {
+          issue(
+            ["components", "database", "config", "tier"],
+            `must be a dedicated MongoDB Atlas tier (${AWS_ATLAS_DEDICATED_TIERS.join(", ")}; got ${JSON.stringify(cfg.tier)})`,
+          );
+        } else {
+          const normalized = cfg.tier.trim().toUpperCase();
+          if (AWS_ATLAS_PUBLIC_TIERS.has(normalized)) {
+            issue(
+              ["components", "database", "config", "tier"],
+              target.guardrails.privateDatabase
+                ? `refuses MongoDB Atlas tier "${cfg.tier}" when guardrails.privateDatabase is true: M0 and Flex are public-internet-only and lack private VPC Peering/PrivateLink, Continuous Cloud Backup, and PITR; use M10 or larger (from $56.94/mo) or ec2-ebs-mongodb`
+                : `refuses MongoDB Atlas tier "${cfg.tier}": OpsCrew only provisions dedicated M10+ clusters with private networking and automated Cloud Backup + PITR; use M10 or larger or ec2-ebs-mongodb`,
+            );
+          } else if (!isAwsAtlasDedicatedTier(normalized)) {
+            issue(
+              ["components", "database", "config", "tier"],
+              `unsupported MongoDB Atlas tier "${cfg.tier}": use a dedicated tier (${AWS_ATLAS_DEDICATED_TIERS.join(", ")})`,
+            );
+          }
+        }
+      }
+      if (cfg.privateLink !== undefined && typeof cfg.privateLink !== "boolean") {
+        issue(
+          ["components", "database", "config", "privateLink"],
+          `must be a boolean (true for AWS PrivateLink +$14.60/mo, false for AWS VPC Peering $0 Atlas fee; got ${JSON.stringify(cfg.privateLink)})`,
+        );
+      }
+      if (cfg.iamAuth !== undefined && typeof cfg.iamAuth !== "boolean") {
+        issue(
+          ["components", "database", "config", "iamAuth"],
+          `must be a boolean (true for MONGODB-AWS IAM role auth, false for SCRAM-SHA-256; got ${JSON.stringify(cfg.iamAuth)})`,
+        );
+      }
+      if (cfg.storageGb !== undefined) {
+        if (
+          typeof cfg.storageGb !== "number" ||
+          !Number.isInteger(cfg.storageGb) ||
+          cfg.storageGb < 10 ||
+          cfg.storageGb > 4096
+        ) {
+          issue(
+            ["components", "database", "config", "storageGb"],
+            `must be a whole number from 10 to 4096 GB (got ${JSON.stringify(cfg.storageGb)})`,
+          );
+        }
+      }
+      if (cfg.backupRetentionDays !== undefined) {
+        if (
+          typeof cfg.backupRetentionDays !== "number" ||
+          !Number.isInteger(cfg.backupRetentionDays) ||
+          cfg.backupRetentionDays < 1 ||
+          cfg.backupRetentionDays > 365
+        ) {
+          issue(
+            ["components", "database", "config", "backupRetentionDays"],
+            `must be a whole number from 1 to 365 days (got ${JSON.stringify(cfg.backupRetentionDays)})`,
+          );
+        }
+      }
+      if (cfg.atlasCidrBlock !== undefined) {
+        if (
+          typeof cfg.atlasCidrBlock !== "string" ||
+          !AWS_ATLAS_PRIVATE_CIDR.test(cfg.atlasCidrBlock)
+        ) {
+          issue(
+            ["components", "database", "config", "atlasCidrBlock"],
+            `must be a private RFC 1918 CIDR block with prefix /21 to /24 (MongoDB Atlas network container requirement; e.g. "${AWS_ATLAS_DEFAULT_CIDR}"; got ${JSON.stringify(cfg.atlasCidrBlock)})`,
+          );
+        }
+      }
+      if (cfg.mongoDbMajorVersion !== undefined) {
+        if (
+          typeof cfg.mongoDbMajorVersion !== "string" ||
+          !AWS_ATLAS_SUPPORTED_MONGO_MAJORS.has(cfg.mongoDbMajorVersion.trim())
+        ) {
+          issue(
+            ["components", "database", "config", "mongoDbMajorVersion"],
+            `unsupported MongoDB major version ${JSON.stringify(cfg.mongoDbMajorVersion)}: use "8.0" (default) or "7.0"`,
+          );
+        }
+      }
+      if (
+        target.guardrails.privateDatabase &&
+        (cfg.publicAccess === true ||
+          cfg.ipAccessList === "0.0.0.0/0" ||
+          cfg.ipAccessList === "::/0")
+      ) {
+        issue(
+          ["components", "database", "config"],
+          "refuses public IP access (0.0.0.0/0 or ::/0) on MongoDB Atlas when guardrails.privateDatabase is true: use private AWS VPC Peering or AWS PrivateLink",
+        );
       }
     }
 

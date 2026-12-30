@@ -21,6 +21,7 @@ import {
   listText,
   MANAGED_CLOUD_NAMES,
   OpsCrewError,
+  plural,
   sha256Hex,
 } from "@opscrew/core";
 import {
@@ -45,6 +46,8 @@ const DATABASES: ReadonlySet<string> = new Set([
   "ec2-ebs-postgres",
   "ec2-ebs-mysql",
   "ec2-ebs-mariadb",
+  "ec2-ebs-mongodb",
+  "mongodb-atlas-aws",
   "flexible-postgres",
   "flexible-mysql",
   "cloud-sql-postgres",
@@ -229,7 +232,10 @@ export function accountText(
 export interface ManagedSnapshotTake {
   plan: DeployPlan;
   plugin: Pick<ManagedCloudProviderDefinition, "id" | "credentials">;
-  connector: Pick<ManagedCloudConnector, "verifyCredentials" | "takeSnapshot">;
+  connector: Pick<
+    ManagedCloudConnector,
+    "verifyCredentials" | "takeSnapshot" | "snapshotKeepsDays"
+  >;
   region: string;
   instanceId: string;
   /** Its id (default: the database's name and the time). */
@@ -276,9 +282,14 @@ export async function takeManagedSnapshot(
       snapshot: snapshotId,
     }),
   );
+  const days = connector.snapshotKeepsDays?.(service);
+  const stays =
+    days === undefined
+      ? `${cloud} may bill the backup's storage until it is deleted; OpsCrew doesn't delete it.`
+      : `It is deleted by itself after ${plural(days, "day")}, and its storage is charged for until then.`;
   await requestApproval(deps, {
     title: `Take a snapshot of ${plan.app.name}'s database on ${cloud}`,
-    details: `${cloud} backs up the database ${instanceId} (${service}, ${region}, in the ${cloudFacts(plugin.id).account} ${account}) as ${snapshotId}, while it runs. ${cloud} may bill the backup's storage until it is deleted; OpsCrew doesn't delete it.`,
+    details: `${cloud} backs up the database ${instanceId} (${service}, ${region}, in the ${cloudFacts(plugin.id).account} ${account}) as ${snapshotId}, while it runs. ${stays}`,
     hash,
     refused: {
       plan: "snapshot",

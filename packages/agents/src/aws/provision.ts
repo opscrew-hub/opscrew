@@ -62,6 +62,8 @@ import type { PhaseDeps } from "../context";
 import { requireCronInImage } from "../design/cloud-processes";
 import { databaseTlsText } from "../design/database-tls";
 import { managedRenderInputs } from "../design/managed-php";
+import { commandFlags } from "../environments/choice";
+import { dualLogins, hostLogin, requireKnownLogin, signedInAs } from "../provision/dual-login";
 import { managedPlan, markManagedPlanApplied, saveManagedPlan } from "../provision/managed-plan";
 import {
   gatherManagedValues,
@@ -128,6 +130,7 @@ import { siteForProbeRule } from "../shared/wordpress-site";
 import { fileRulesInput } from "../snapshot/cloud-files-rules";
 import { deletesOldVersions, fileVersionsText } from "../snapshot/cloud-files-text";
 import { readAppValues, writeAppValues } from "../values/record";
+import { requireAtlasAccess, withAtlasOrg } from "./atlas-env";
 import { awsHostFiles } from "./host";
 import {
   type AwsPluginOptions,
@@ -1080,7 +1083,7 @@ export function awsValueStore(
     provider: "aws",
     connector,
     region,
-    store: STORE,
+    store: target.compute === "ec2-compose" ? "this computer's record" : STORE,
     writes: async (list) => {
       const names = list.map(({ name }) => name);
       const current = awsSecretsBundled(target)
@@ -1094,6 +1097,8 @@ export function awsValueStore(
       return awsSecretWrites(plan, target, environment, list, current, names);
     },
     readValue: async (name) => {
+      // A server's settings went with its deploy: only the record of what that got can be read.
+      if (target.compute === "ec2-compose") return (await readAppValues(deps))?.app[name];
       if (awsSecretsBundled(target)) {
         const bundle = await awsBundleValues(
           deps,
@@ -2271,8 +2276,13 @@ export function runAwsProvision(
   deps: PhaseDeps,
   options: RunAwsProvisionOptions,
 ): Promise<AwsProvisionResult> {
-  return sayingAtTheEnd(deps, (end) => provision(deps, options, end));
+  const own = withAtlasOrg(deps);
+  return sayingAtTheEnd(own, (end) => provision(own, options, end));
 }
+
+/** What is left to do at Atlas once the app signs in another way: `old` are the logins it used. */
+const otherSignIn = (old: readonly string[]): string =>
+  `The app signs in to its database in another way from its next deploy on. Once that deploy has finished, delete the login${old.length > 1 ? "s" : ""} ${old.join(" and ")} under Database Access in MongoDB Atlas: ${old.length > 1 ? "they still open" : "it still opens"} the database, and OpsCrew no longer uses ${old.length > 1 ? "them" : "it"}.`;
 
 async function provision(
   deps: PhaseDeps,
@@ -2332,6 +2342,9 @@ async function provision(
   }
 
   deps.reporter.step("Verifying AWS credentials");
+  const isAtlasTarget = target.components.database?.service === "mongodb-atlas-aws";
+  // Before anything is read there or written here.
+  if (isAtlasTarget) requireAtlasAccess(deps, await provisionCommand(deps));
   const identity = await connector.verifyCredentials();
   if (!identity.ok) {
     throw new OpsCrewError(
@@ -2375,6 +2388,19 @@ async function provision(
       again,
     }),
   );
+  // Never the login that the infrastructure's outputs name: a rotation may have changed it since.
+  const logins = await beforeChanges(deps, async () => {
+    const found = await dualLogins(
+      plan,
+      awsValueStore(deps, { plan, target, connector }),
+      previous,
+    );
+    if (found !== undefined) await requireKnownLogin(deps, plan, found, again);
+    return found;
+  });
+  // A host's next deploy moves the app to the other login; elsewhere a rotation does that itself.
+  const login = logins === undefined || !hosts ? logins?.active : await hostLogin(deps, logins);
+  const effectivePrevious = signedInAs(previous, logins, login);
   const gathered = await beforeChanges(deps, () =>
     gatherManagedValues(deps, {
       plan,
@@ -2387,7 +2413,7 @@ async function provision(
           }
         : reader,
       region,
-      outputs: previous,
+      outputs: effectivePrevious,
       ...(left === undefined
         ? {}
         : {
@@ -2958,7 +2984,7 @@ async function provision(
       : await switchApprovalText(plan, { outputs: previous, values, creates });
   const approvalTitle = `Apply AWS ${target.preset} plan for ${plan.app.name} (${target.region})`;
   const sesText = sesPending.summary === undefined ? "" : ` ${sesPending.summary}`;
-  const baseDetails = `${planSummary.counts.create} to create, ${planSummary.counts.update} to update, ${planSummary.counts.delete} to delete, ${planSummary.counts.replace} to replace (~$${plan.cost.monthly.amount.toFixed(2)}/mo USD).${dropped?.text ?? ""}${keptBucket.text}${effects.map((text) => ` ${text}`).join("")}${dataTaskText(planSummary.changes)}${releaseTaskText(plan, planSummary)}${fileVersionsText(planSummary)}${databaseTlsText(target)}${await managedValuesText(values, previous, STORE)}${filesText}${sesText}`;
+  const baseDetails = `${planSummary.counts.create} to create, ${planSummary.counts.update} to update, ${planSummary.counts.delete} to delete, ${planSummary.counts.replace} to replace (~$${plan.cost.monthly.amount.toFixed(2)}/mo USD).${dropped?.text ?? ""}${keptBucket.text}${effects.map((text) => ` ${text}`).join("")}${dataTaskText(planSummary.changes)}${releaseTaskText(plan, planSummary)}${fileVersionsText(planSummary)}${databaseTlsText(target)}${await managedValuesText(values, effectivePrevious, STORE, target.components.database?.config.iamAuth === true)}${filesText}${sesText}`;
   const approvalDetails =
     autoscale === undefined ? baseDetails : `${baseDetails} ${autoscale.summary}`;
   const decision = await deps.approvals.request({
@@ -3044,6 +3070,27 @@ async function provision(
     }
   }
 
+  // A database that this apply made anew starts with its first login.
+  const effectiveOutputs =
+    applyResult.outputs.database_instance === previous.database_instance
+      ? signedInAs(applyResult.outputs, logins, login)
+      : applyResult.outputs;
+  // Back from a role of the cloud's to a password: the role signed in, so nothing was swapped.
+  // Said before anything else can fail: the next run no longer knows of the role.
+  const { database_instance: instance, database_user: role } = previous;
+  const dual =
+    typeof instance === "string" && instance === applyResult.outputs.database_instance
+      ? connector.databaseDualUsers?.({ region: target.region, instance })
+      : undefined;
+  const signIns: readonly string[] = dual?.names ?? [];
+  if (
+    typeof role === "string" &&
+    role !== "" &&
+    !signIns.includes(role) &&
+    signIns.includes(String(effectiveOutputs.database_user))
+  ) {
+    deps.reporter.warn(otherSignIn([role]));
+  }
   const baseWrittenSecretNames = await storeManagedValues(deps, {
     ...(gathers || hosts
       ? awsValueStore(deps, { plan, target, connector })
@@ -3055,11 +3102,29 @@ async function provision(
           writes: (list) => awsSecretWrites(plan, target, deps.paths.environment, list),
         }),
     values,
-    outputs: applyResult.outputs,
+    outputs: effectiveOutputs,
     action: "aws-secrets-write",
     hash: planSummary.planHash,
     again,
   });
+
+  if (logins !== undefined) {
+    const { active, other, made, spare } = logins;
+    const { root, environment, app } = deps.paths;
+    const command = `\`opscrew rotate database${await commandFlags(root, environment, app)}\``;
+    const signsIn = effectiveOutputs.database_user;
+    if (made && signsIn !== active && signsIn !== other) {
+      deps.reporter.warn(otherSignIn(spare ? [active, other] : [active]));
+    } else if (login === other) {
+      deps.reporter.info(
+        `The next deploy moves the app from the database login ${active} to ${other}, and the running app works until then. Once that deploy has finished, ${command} removes ${active}.`,
+      );
+    } else if (spare) {
+      deps.reporter.info(
+        `The database still has the login ${other}, from before the last rotation. Once a deploy after that rotation has finished, ${command} removes it.`,
+      );
+    }
+  }
 
   const sesCreds = await provisionSesCredentials(deps, {
     plan,
@@ -3094,7 +3159,7 @@ async function provision(
         change.address === "aws_instance.app" &&
         (change.action === "create" || change.action === "replace"),
     );
-  const hostEnv = await hostSettings(applyResult.outputs);
+  const hostEnv = await hostSettings(effectiveOutputs);
   const mergedHostEnv = mergeHostSesEnv(hostEnv, sesCreds.hostEnvOverrides);
   return {
     ...(identity.accountId === undefined ? {} : { accountId: identity.accountId }),

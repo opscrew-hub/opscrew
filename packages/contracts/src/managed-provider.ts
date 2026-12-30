@@ -160,12 +160,18 @@ export interface ManagedCloudSecretWrite {
  */
 export interface ManagedCloudAppServices {
   readonly database?: {
-    readonly engine: "postgres" | "mysql";
-    readonly kind?: "managed" | "ec2-ebs" | "aurora-serverless-v2";
+    readonly engine: "postgres" | "mysql" | "mongodb";
+    readonly kind?: "managed" | "ec2-ebs" | "aurora-serverless-v2" | "mongodb-atlas";
     readonly placement?: "colocated" | "dedicated";
     readonly minAcu?: number;
     readonly maxAcu?: number;
     readonly storageType?: "standard" | "aurora-iopt1";
+    /** MongoDB Atlas dedicated cluster tier (e.g. `M10`, `M20`, `M30`). */
+    readonly tier?: string;
+    /** MongoDB Atlas private networking mode: `true` for AWS PrivateLink, `false` for AWS VPC Peering. */
+    readonly privateLink?: boolean;
+    /** MongoDB Atlas authentication mode: `true` for `MONGODB-AWS` IAM role auth (no static password). */
+    readonly iamAuth?: boolean;
   };
   readonly cache?: {
     /** Whether the cache is reached over TLS, with a certificate the app's image trusts. */
@@ -289,6 +295,8 @@ export interface ManagedCloudSnapshotEntry {
   readonly sizeGb?: number;
   /** True for a backup the cloud took on its own schedule. */
   readonly automatic?: boolean;
+  /** When the cloud deletes it by itself, where it says so. */
+  readonly expiresAt?: string;
 }
 
 /** A database that the cloud runs, by the plan's `service` (`rds-postgres`) and the cloud's name. */
@@ -303,8 +311,15 @@ export interface ManagedCloudDatabaseFacts {
   /** Its size as the cloud names it (`db.t4g.micro`). */
   readonly size: string;
   readonly storageGb: number;
-  /** How many days the cloud keeps its automatic backups; 0 without any. */
-  readonly keepsDays: number;
+  /**
+   * How many days the cloud keeps its automatic backups; 0 without any. Absent: it couldn't be read,
+   * and `backupsUnread` says why.
+   */
+  readonly keepsDays?: number;
+  /** Why the cloud's backup schedule couldn't be read, for a user. */
+  readonly backupsUnread?: string;
+  /** The schedule is off, failed or gone at the cloud: it takes no backup, and deletes none. */
+  readonly backupsStopped?: true;
   /** What one server of this size and disk costs a month. Absent: OpsCrew has no price for it. */
   readonly monthlyUsd?: number;
   /** The version it runs, as the cloud writes it (`17.5`, `POSTGRES_16`). Absent: not said. */
@@ -329,17 +344,84 @@ export interface ManagedCloudDatabaseFacts {
   readonly secondsUntilAutoPause?: number;
   /** Aurora storage mode: Standard (`"standard"`) vs I/O-Optimized (`"aurora-iopt1"`). */
   readonly storageType?: "standard" | "aurora-iopt1";
-  /** Current cluster status reported by AWS (e.g., `available`, `paused`, `modifying`). */
+  /** Current cluster status reported by AWS or Atlas (e.g., `available`, `paused`, `IDLE`, `modifying`). */
   readonly clusterStatus?: string;
-  /** Whether cluster/instance deletion protection is currently enabled. */
+  /** Whether cluster/instance deletion or termination protection is currently enabled. */
   readonly deletionProtection?: boolean;
+  /**
+   * Nothing can close this database to the app, so a restore that empties it first runs while the app
+   * uses it (MongoDB Atlas).
+   */
+  readonly staysOpen?: true;
+  /** MongoDB Atlas project id (group id) owning the cluster, when using `mongodb-atlas-aws`. */
+  readonly atlasProjectId?: string;
+  /** MongoDB Atlas cluster name, when using `mongodb-atlas-aws`. */
+  readonly atlasClusterName?: string;
+  /** MongoDB Atlas dedicated tier (e.g., `M10`, `M20`, `M30`). */
+  readonly atlasTier?: string;
+  /** True when the Atlas cluster uses AWS PrivateLink instead of AWS VPC Peering. */
+  readonly atlasPrivateLink?: boolean;
+  /** True when the Atlas cluster uses `MONGODB-AWS` IAM role authentication (auto-rotating, no static password). */
+  readonly atlasIamAuth?: boolean;
+  /**
+   * How many days back the cloud can restore to any time, where those are not all the days it keeps its
+   * automatic backups (`keepsDays`).
+   */
+  readonly restoreWindowDays?: number;
+  /** The next larger size its server can have, where a copy runs beside it and needs the memory. */
+  readonly nextSize?: string;
+  /** How many days the cloud keeps a snapshot taken by hand, where it deletes those by itself too. */
+  readonly snapshotKeepsDays?: number;
+  /** The throwaway copy of it, where that isn't a server of its own size at its own price. */
+  readonly copy?: {
+    readonly size: string;
+    readonly storageGb: number;
+    readonly hourlyUsd: number;
+    /** The disk that the price has in it: a larger one costs more. */
+    readonly includedGb: number;
+  };
+}
+
+/** The login that OpsCrew makes for one restore or drill, where a server's own can't be changed. */
+export interface ManagedCloudCopyLogin {
+  readonly username: string;
+  /** The copy's name in the cloud's own console, where that isn't its `copyId`. */
+  readonly serverName: string;
+  /** After how many hours the cloud deletes the login by itself. */
+  readonly hours: number;
+  /**
+   * Makes the login with `password` or gives it that one, for exactly the servers `opens`: the
+   * restored `copy`, the `app`'s own, or both; and waits until it can sign in. Called only after an
+   * approval that names it. `deleteDatabaseCopy` removes it with the copy.
+   */
+  open(input: {
+    readonly password: string;
+    readonly opens: readonly ("copy" | "app")[];
+  }): Promise<void>;
+  /** Deletes the login, if it is there. */
+  close(): Promise<void>;
 }
 
 /** The database that an app has already, before its infrastructure files are rendered again. */
 export interface ManagedCloudDeployedDatabase {
-  readonly engine: "postgres" | "mysql";
-  /** The version it runs, as the cloud writes it (`17.5`, `POSTGRES_16`). */
+  readonly engine: "postgres" | "mysql" | "mongodb";
+  /** The version it runs, as the cloud writes it (`17.5`, `POSTGRES_16`, `8.0`). */
   readonly version: string;
+}
+
+/**
+ * Out-of-band dual-user database credential manager (e.g., MongoDB Atlas `opscrew_a`/`opscrew_b`
+ * zero-downtime SCRAM-SHA-256 rotation, never stored in Terraform state).
+ */
+export interface ManagedCloudDatabaseDualUsers {
+  /** The two logins that the app takes turns with; the first is the one it starts with. */
+  readonly names: readonly [string, string];
+  /** Lists existing database users belonging to this managed database (usernames only, never passwords). */
+  list(): Promise<readonly { readonly username: string; readonly awsIamType?: string }[]>;
+  /** Creates or updates a SCRAM-SHA-256 user with `password` (never in `.tfstate`). */
+  upsert(input: { readonly username: string; readonly password: string }): Promise<void>;
+  /** Deletes a database user; one that is already gone is no error. */
+  remove(username: string): Promise<void>;
 }
 
 /** What a throwaway copy of a database is marked with (tags, or labels), by name. */
@@ -351,8 +433,15 @@ export interface ManagedCloudDatabaseCopy {
   readonly marks: ManagedCloudMarks;
   /** When it was made, where the cloud says. */
   readonly createdAt?: string;
-  /** Kind of copy artifact (managed DB server, EBS copy volume, or on-host copy container). */
-  readonly kind?: "server" | "volume" | "container";
+  /**
+   * Kind of copy artifact (managed DB server, EBS copy volume, on-host copy container, or only the
+   * login made for a copy, whose server isn't there).
+   */
+  readonly kind?: "server" | "volume" | "container" | "login";
+  /** Its name in the cloud's own console, where that isn't its `id`. */
+  readonly name?: string;
+  /** It is named as OpsCrew names its copies, whatever its `id`, and may lack OpsCrew's marks. */
+  readonly namedAsCopy?: true;
   /** Attached or detached EBS volume id for an EC2+EBS copy. */
   readonly volumeId?: string;
   /** Current state reported by the cloud (e.g. `available`, `in-use`, `running`). */
@@ -367,8 +456,10 @@ export interface ManagedCloudDatabaseDestroyResult {
   readonly finalSnapshotMonthlyUsd?: number;
   /** DB EC2 instance stopped before volume detachment to avoid stuck `in-use` detaches. */
   readonly stoppedInstanceId?: string;
-  /** Whether deletion protection was disabled on an Aurora cluster before destroy. */
+  /** Whether deletion protection was turned off on the cluster (Aurora, Atlas) before destroy. */
   readonly disabledDeletionProtection?: boolean;
+  /** Turns that back on, for a destroy that then failed; nothing for a cluster that is gone. */
+  readonly restoreProtection?: () => Promise<void>;
   /** Tagged DLM/manual EBS snapshots deleted when `--delete-data` was approved. */
   readonly deletedSnapshots?: readonly string[];
   /** Tagged DLM/manual snapshots still present outside Terraform state (billed at $0.05/GB-mo). */
@@ -617,6 +708,16 @@ export interface ManagedCloudConnector {
     readonly password: string;
   }): Promise<void>;
   /**
+   * Out-of-band dual-user manager for zero-downtime database password rotation (e.g., MongoDB Atlas
+   * `opscrew_a` / `opscrew_b` swap, Feature 114 Wave 4). Called only after an approval that names it.
+   * `undefined` for a database whose one login gets the new password. Optional.
+   */
+  databaseDualUsers?(input: {
+    readonly region: string;
+    readonly instance: string;
+    readonly databaseName?: string;
+  }): ManagedCloudDatabaseDualUsers | undefined;
+  /**
    * The password of a cache that has one of its own, registered with the redactor. Read-only.
    * Optional: without it the app signs in to the cache with none.
    */
@@ -727,6 +828,11 @@ export interface ManagedCloudConnector {
     readonly identifierPrefix: string;
     readonly service?: string;
   }): Promise<readonly ManagedCloudSnapshotEntry[]>;
+  /**
+   * After how many days the cloud deletes a snapshot of `service` that `takeSnapshot` takes;
+   * `undefined` when it keeps it until somebody deletes it. Optional.
+   */
+  snapshotKeepsDays?(service: string): number | undefined;
   takeSnapshot(input: {
     readonly region: string;
     readonly service: string;
@@ -788,9 +894,17 @@ export interface ManagedCloudConnector {
     readonly port: string;
   }>;
   /**
-   * Asks the cloud once to delete the server `copyId` with its data and its backups, only if it has
-   * all of `marks`; `listDatabaseCopies` shows when it is gone. The cloud refuses it while it still
-   * makes the server.
+   * The login of the copy `copyId`, for a database whose users belong to no single server, so that a
+   * password set for the copy would be the app's too; `undefined` for any other. Making this object
+   * changes nothing. Optional.
+   */
+  copyLogin?(
+    input: ManagedCloudDatabase & { readonly copyId: string; readonly marks: ManagedCloudMarks },
+  ): ManagedCloudCopyLogin | undefined;
+  /**
+   * Asks the cloud once to delete the server `copyId` with its data, its backups and its `copyLogin`,
+   * only if it has all of `marks`; `listDatabaseCopies` shows when all of it is gone. The cloud
+   * refuses it while it still makes the server.
    */
   deleteDatabaseCopy?(
     input: ManagedCloudDatabase & { readonly copyId: string; readonly marks: ManagedCloudMarks },
@@ -903,6 +1017,8 @@ export interface ManagedCloudDataTaskRun {
   readonly variables: Readonly<Record<string, string>>;
   /** The login of the database's user, for `DATA_PASSWORD`. */
   readonly password: string;
+  /** The data task's program, for a `task` with an `engine`: a machine that runs it itself. */
+  readonly program?: string;
   /** Starts nothing: only throws when another run is under way, which a run would refuse too. */
   readonly lookOnly?: boolean;
   /** Once aborted, it waits no longer, takes the login back and throws. */
@@ -1194,6 +1310,11 @@ export interface ManagedCloudProviderDefinition {
      * adding managed transactional email. Optional.
      */
     readonly externalEmailConfigured?: boolean;
+    /**
+     * Explicit database service requested via `--set database.service=<id>` (e.g. `mongodb-atlas-aws`
+     * on a preset without an automatic MongoDB placement). Optional.
+     */
+    readonly databaseService?: string;
   }) => {
     readonly target: unknown;
     readonly estimatedMonthlyUsd: number;

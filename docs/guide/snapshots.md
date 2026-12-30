@@ -165,13 +165,14 @@ approval names the account, subscription or project.
 | `snapshot`, `snapshot list` | Takes a backup, or lists them: yours and the cloud's own daily ones |
 | `restore <id>` | [Puts one back](#a-restore-on-aws-azure-or-google-cloud) in the app's own database |
 | `restore --drill` | [Proves that one restores](#a-drill-on-aws-azure-or-google-cloud) in a throwaway database server |
-| `snapshot delete <id>` | Deletes one you took, after you type its id. The daily ones stay: OpsCrew says until when the cloud keeps them. Azure can't delete a single backup of a MySQL database, so there yours stay as long, too |
-| `snapshot schedule on --keep <days>` | Sets how many days the cloud keeps its daily backups, in the plan; `npx opscrew provision` then sets it. Without `--keep` it says how long now |
+| `snapshot delete <id>` | Deletes one you took, after you type its id. The daily ones stay: OpsCrew says until when the cloud keeps them, or that it couldn't read that. Azure can't delete a single backup of a MySQL database, so there yours stay as long, too |
+| `snapshot schedule on --keep <days>` | Sets how many days the cloud keeps its daily backups, in the plan; `npx opscrew provision` then sets it. Without `--keep` it says how many days the plan has |
 
 The days `--keep` takes: 1 to 35 for RDS, Aurora Serverless v2, and Azure's MySQL, 7 to 35 for
-Azure's PostgreSQL, 1 to 365 for Cloud SQL, and 1 to 1000 for AWS EC2 + EBS container databases
-(`ec2-ebs-postgres`, `ec2-ebs-mysql`, `ec2-ebs-mariadb`, scheduled by Amazon DLM). On managed
-RDS/Aurora/Azure/Cloud SQL, the daily backups can't be turned off or taken more or less often.
+Azure's PostgreSQL, 1 to 365 for Cloud SQL and MongoDB Atlas on AWS (`mongodb-atlas-aws`), and 1 to
+1000 for AWS EC2 + EBS container databases (`ec2-ebs-postgres`, `ec2-ebs-mysql`,
+`ec2-ebs-mariadb`, `ec2-ebs-mongodb`, scheduled by Amazon DLM). On managed
+RDS/Aurora/Atlas/Azure/Cloud SQL, the daily backups can't be turned off or taken more or less often.
 
 ### Aurora Serverless v2 clusters on AWS (`aurora-*-serverless-v2`)
 
@@ -198,25 +199,77 @@ For an AWS app using `aurora-postgres-serverless-v2` or `aurora-mysql-serverless
 
 ### EC2 + EBS container databases on AWS (`ec2-ebs-*`)
 
-For an AWS app using `ec2-ebs-postgres`, `ec2-ebs-mysql`, or `ec2-ebs-mariadb`:
+For an AWS app using `ec2-ebs-postgres`, `ec2-ebs-mysql`, `ec2-ebs-mariadb`, or `ec2-ebs-mongodb`:
 
 - **Snapshots:** Amazon Data Lifecycle Manager schedules daily EBS snapshots of the dedicated
   encrypted data disk (holding both data files and write-ahead/redo logs on one disk so snapshots
   recover cleanly after a sudden stop; `$0.05/GB-mo` incremental). `opscrew snapshot`, `snapshot list`,
-  and `snapshot delete` manage on-demand EC2 EBS snapshots scoped to this app and environment.
+  and `snapshot delete` manage on-demand EC2 EBS snapshots scoped to this app and environment. Amazon
+  DLM deletes only the snapshots it took itself, so yours have no end date: they stay, and are charged
+  for, until you delete them. For the daily ones OpsCrew reads the schedule in AWS
+  ([permissions](aws.md#2-authenticate-to-aws)).
 - **Restore (`opscrew restore <id>`) and drill (`opscrew restore --drill`):** run directly on the
   database machine (never launching a public throwaway instance). OpsCrew checks free memory on the
   machine first and refuses before any change if free memory is unreadable or too low. It takes a
   safety snapshot (for restore), creates and attaches a temporary encrypted `gp3` volume from `<id>`
   mounted strictly by its EBS volume ID (never by UUID), starts a second container of the exact same
   pinned image with no network access and a memory limit, counts every table's rows or restores into
-  the live container (keeping PostgreSQL table ownership on `app_owner`) without changing the live
-  machine, private IP, or Terraform state, and removes the container and volume on every outcome.
-  `opscrew destroy` refuses while any copy volume or container remains.
+  the live container without changing the live machine, private IP, or Terraform state, and removes
+  the container and volume on every outcome.
+- **How the restore reaches the app:** with PostgreSQL the data is loaded beside the app's own while
+  the disk has room for both, and the app is away for seconds; its tables stay owned by `app_owner`.
+  Without that room, and always with MySQL, MariaDB and MongoDB, OpsCrew first locks the app out of
+  its database, then empties it, loads the copy, compares every table's rows, and only then lets the
+  app in again. MySQL's and MariaDB's routines, triggers and events come back too.
+- **A load that fails** in the database's place leaves the app out rather than on half of its data,
+  and OpsCrew says so: run the same command again and it goes on. The way back is the safety
+  snapshot it names. `opscrew destroy` refuses while any copy volume or container remains.
+
+### MongoDB Atlas clusters on AWS (`mongodb-atlas-aws`)
+
+For an AWS app using `mongodb-atlas-aws` (Dedicated `M10+`):
+
+- **Cloud Backup snapshots & Continuous PITR:** `opscrew snapshot`, `snapshot list`, and
+  `snapshot delete` manage Atlas Cloud Backup snapshots out-of-band through the Atlas Admin API v2
+  (`backup_enabled = true`, `pit_enabled = true`). Both snapshot restore (`opscrew restore <id>`)
+  and point-in-time restore (`opscrew restore 2026-12-25T10:00:00Z`) are supported.
+- **How long they stay:** Atlas deletes every snapshot by itself at some time. The daily ones stay for
+  the days `--keep` sets, and one you take with `opscrew snapshot` for a year: the command, its
+  approval and `snapshot list` say the day. You can go back to any time of the last 7 days, or of the
+  last `--keep` days when that is fewer. Setting `--keep` replaces the schedule that Atlas starts a
+  cluster with, and with it Atlas's own weekly, monthly and yearly backups.
+- **Restore & ADR 0034 drill via an isolated throwaway cluster:** OpsCrew launches a cluster of the
+  smallest tier that holds your cluster's disk (`M10`, `~$0.08/hr`, up to 128 GB; a larger disk needs a
+  larger tier, and the approval names the tier and its price before anything is created) inside the
+  same Atlas project with **zero public IP access list entries** (reachable only over the project's
+  private VPC Peering or PrivateLink), restores the selected snapshot or PITR timestamp into it,
+  runs the in-VPC MongoDB 8.0 data task (`check` for drills, or `copy` into the live cluster via
+  `mongodump`/`mongorestore` without replacing the live cluster or Terraform state), and deletes the
+  throwaway cluster on every outcome (success or failure). What a killed run leaves is found and
+  deleted by the next one, by `opscrew restore --drill --remove` or by `opscrew restore --undo`, and
+  `opscrew destroy` refuses while any of it remains.
+- **A temporary login does the work:** users of Atlas belong to the project and not to one cluster, so
+  OpsCrew never sets a password on your app's login for a copy. It makes a login of its own, which the
+  approval names. For a drill it opens the throwaway cluster alone; for a restore that one and your
+  app's cluster. OpsCrew deletes it when the run ends, and Atlas does so by itself after 24 hours if
+  OpsCrew couldn't; the next drill also deletes one that a drill left, and the next restore one that a
+  restore left. Your app's own login, or its IAM role, stays as it is.
+- **With `database.iamAuth` a restore asks twice:** your app has no password that OpsCrew could look at
+  the database with, so the temporary login is approved first, and then the restore. A script needs three
+  runs, since what the restore's approval says depends on that look: the first stops and names the
+  login's hash, the second, with `--approve` and that hash, stops and names the restore's hash, and
+  the third gets both hashes and restores.
+- **Stop the app before a restore:** OpsCrew can't close an Atlas database to the app while it is
+  emptied and filled again, and the approval says so. Run `npx opscrew stop` before you approve, and
+  `npx opscrew start` once the restore has ended.
+- **Time series collections:** the app's own Atlas user can't read one whole, so OpsCrew refuses a
+  drill or restore of a database that has one, before any change. Restore its snapshot in the Atlas
+  console instead.
 
 **On Azure, `--keep` counts for the snapshots you took by hand too:** Azure keeps both kinds equally
-long. A lower number deletes the older ones of both once `npx opscrew provision` has set it. On AWS and
-Google Cloud yours stay until you delete them.
+long. A lower number deletes the older ones of both once `npx opscrew provision` has set it. MongoDB
+Atlas deletes yours after [a year](#mongodb-atlas-clusters-on-aws-mongodb-atlas-aws). Elsewhere on AWS
+and on Google Cloud yours stay until you delete them.
 
 Not there: an [encrypted copy elsewhere](#an-encrypted-copy-off-the-server), a drill on a schedule,
 and a snapshot of a whole server's disk (`--server`). OpsCrew refuses each and says so.
@@ -240,8 +293,8 @@ stays, with its address, its login and its settings,** so your infrastructure fi
   `npx opscrew restore 2026-12-25T10:00:00Z`. What the app writes between that snapshot and the moment it
   gets the old data isn't in it.
 - **Those snapshots stay.** On AWS and Google Cloud each costs money until you delete it with
-  `npx opscrew snapshot delete <id>`; Azure deletes them as its daily ones. The next restore names the ones
-  that are still there.
+  `npx opscrew snapshot delete <id>`; Azure deletes them as its daily ones, and MongoDB Atlas after a
+  year. The next restore names the ones that are still there.
 - **How long the app is away:** with PostgreSQL seconds, as long as the disk has room for both
   databases: the data is loaded beside the app's own, then both change their names. **With MySQL, or
   without that room, the app is away for as long as the load takes,** since its own database is

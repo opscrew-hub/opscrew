@@ -37,6 +37,11 @@ OpenTofu state through a plan of its own, which you approve by typing the app's 
 in AWS. Delete it in the IAM console once nothing uses it. EC2 + Compose deploys over SSH and
 needs no provider.
 
+With a database in a container on EC2 (`ec2-ebs-*`), `status` and `snapshot delete` read how long AWS
+really keeps the daily snapshots, which needs `dlm:GetLifecyclePolicies` and
+`dlm:GetLifecyclePolicy`. If AWS refuses either, they say so and show no number of days; everything
+else works.
+
 The deploy workflow reads the role from the GitHub Actions variable `OPSCREW_AWS_DEPLOY_ROLE_ARN`,
 which you add before the first merge: the deploy setup pull request says where its value comes from.
 Every other environment and [app](several-apps.md) in the repository has a variable of its own, named
@@ -162,7 +167,7 @@ variables.
 - **Migrations:** each deploy runs them with [the release command](#the-release-command).
 
 Design also offers an opt-in **database in a container on EC2 + EBS** (`ec2-ebs-postgres`,
-`ec2-ebs-mysql`, or `ec2-ebs-mariadb`, chosen with `--set database.service=ec2-ebs-postgres`) on a
+`ec2-ebs-mysql`, `ec2-ebs-mariadb`, or `ec2-ebs-mongodb`, chosen with `--set database.service=ec2-ebs-postgres`) on a
 dedicated private server behind an existing NAT Gateway (`ecs-fargate` or `ecs-ec2` with
 `production-ha`):
 
@@ -187,7 +192,10 @@ dedicated private server behind an existing NAT Gateway (`ecs-fargate` or `ecs-e
   `app.releaseCommand` to run migrations) and `app_runtime` (used by the running app, with no right to
   change tables).
 - **Backups and `destroy`:** Amazon Data Lifecycle Manager (`aws_dlm_lifecycle_policy`) takes daily
-  EBS snapshots (`$0` schedule fee, `$0.05/GB-mo` incremental). `opscrew destroy` waits for a
+  EBS snapshots (`$0` schedule fee, `$0.05/GB-mo` incremental) of this database's disk alone, which it
+  finds by the disk's `OpsCrewBackup` tag (`<app>/<environment>`). `opscrew status` shows the days that
+  AWS keeps them, also when that isn't what the plan says or the schedule is stopped. Snapshots you
+  take by hand stay until you delete them. `opscrew destroy` waits for a
   completed final EBS snapshot by default (stopping before deleting anything if the volume cannot be
   read or the snapshot does not finish), or deletes tagged daily snapshots under `--delete-data` +
   typed confirmation, stops the database machine before detaching the volume, and warns about any
@@ -240,8 +248,83 @@ npx opscrew design --option aws-balanced \
   `$0.021/GB-month` unless you pass `--delete-data` (which deletes that final cluster snapshot
   immediately after the cluster is destroyed).
 
-Design doesn't offer what OpsCrew can't set up and connect yet: DocumentDB, Keyspaces,
-and a database or cache
+### MongoDB on AWS (`ec2-ebs-mongodb` and `mongodb-atlas-aws`)
+
+When your app uses MongoDB on AWS, OpsCrew offers two private-network paths — and refuses
+public-only tiers (`M0`, `M2`, `M5`, `Flex`), Amazon DocumentDB, and Amazon Keyspaces (for
+Cassandra):
+
+| Service | How it runs | Private networking | Starting price (`us-east-1`, verified `2026-12-27`) |
+| --- | --- | --- | --- |
+| **`ec2-ebs-mongodb`** (auto-picked on `production-ha` behind existing NAT) | Dedicated private EC2 Graviton (`t4g.small`, 2 GiB RAM) + `50 GiB gp3` EBS running digest-pinned `mongo:8.0` | Private VPC subnet (`associate_public_ip_address = false`, zero public ingress, `$0` extra VPC endpoints) | `~$17.53–$19.40/mo` (plus `$0.045/GB` outbound NAT traffic) |
+| **`mongodb-atlas-aws`** (explicit opt-in via `--set database.service=mongodb-atlas-aws`) | MongoDB Atlas Dedicated `M10+` cluster in AWS (`backup_enabled = true`, Continuous PITR enabled) | AWS VPC Peering (`$0` Atlas fee, default) or AWS PrivateLink (`--set database.privateLink=true`, `+$14.60/mo` 2-AZ AWS Interface Endpoints); `0.0.0.0/0` IP access list is never opened | `$56.94/mo` (`$0.078/hr`, `~$0.08/hr`, `M10` + VPC Peering) or `$71.54/mo` (`M10` + PrivateLink) |
+
+```bash
+# Dedicated private EC2 + EBS MongoDB 8.0 (auto-picked on production-ha)
+npx opscrew design --option aws-production-ha
+
+# Explicit MongoDB Atlas Dedicated M10+ with VPC Peering ($56.94/mo) or PrivateLink (+$14.60/mo)
+npx opscrew design --option aws-balanced --set database.service=mongodb-atlas-aws
+npx opscrew design --option aws-balanced --set database.service=mongodb-atlas-aws --set database.privateLink=true --set database.iamAuth=true
+```
+
+- **No silent Atlas selection:** OpsCrew never picks MongoDB Atlas automatically on any preset. On
+  `aws-lean` or `aws-balanced` (where no NAT Gateway placement is present for `ec2-ebs-mongodb`),
+  `design` stops and shows the whole price of each option (including why SSM Interface Endpoints
+  would push `ec2-ebs-mongodb` to `~$32.13–$41.30/mo`) until you choose `--option aws-production-ha`
+  or `--set database.service=mongodb-atlas-aws`. Both services are refused on `lightsail-containers`
+  and `lambda-web`.
+- **Atlas authentication & zero secrets in Terraform state:** export MongoDB Atlas **OAuth 2.0
+  Service Account** environment variables (`MONGODB_ATLAS_CLIENT_ID`,
+  `MONGODB_ATLAS_CLIENT_SECRET`, and `MONGODB_ATLAS_ORG_ID`) before running `provision`, `rotate`,
+  `snapshot`, `restore`, `status`, `drift`, or `destroy` (`provision`, `drift` and `destroy` stop
+  before `tofu plan` if any is missing). OpsCrew pins `mongodb/mongodbatlas ~> 2.0` **only** when `mongodb-atlas-aws` is selected
+  and **never** writes `mongodbatlas_database_user` into HCL or `.tfstate`. SCRAM-SHA-256 users
+  (`opscrew_a` / `opscrew_b`) or `MONGODB-AWS` IAM role users (`--set database.iamAuth=true`) are
+  managed strictly out-of-band through the Atlas Admin API v2, and `MONGODB_URI` is written directly
+  to your AWS secret store.
+- **`ec2-ebs-mongodb` local auth, kernel check, TLS & least privilege:** on first boot, the database
+  host checks the running Linux kernel (refusing Linux `6.19.0`–`7.0.13` per MongoDB
+  `SERVER-121912`, reading `/proc/version_signature` on Ubuntu 7.0 kernels; `provision` then stops
+  with the commands that update the kernel and set the database up again), generates a local X.509
+  admin certificate (`chmod 600` on the EBS volume), and creates the `opscrew` app login out-of-band
+  with least-privilege `readWrite` + `dbAdmin` roles on `app` alone (never cluster `root`, never
+  putting passwords in `user_data` or `.tfstate`, and never restarting `mongod` on rotation).
+  Because ECS Fargate tasks do not mount the DB host's self-signed `ca.crt`, `ec2-ebs-mongodb`
+  connects with `tls=true&tlsAllowInvalidCertificates=true` inside the private VPC security group
+  (matching RDS's `sslmode=no-verify`); MongoDB Atlas uses public-CA TLS (`tls=true`).
+- **A first start that was cut (`ec2-ebs-mongodb`):** if the database machine stops while MongoDB is
+  set up for the first time, MongoDB still asks everyone to sign in and nobody can yet. `provision`
+  stops and names the command that runs the setup again on the machine
+  (`sudo cloud-init clean --reboot`). It goes on where it stopped and deletes no data.
+- **Transactions on `ec2-ebs-mongodb`:** MongoDB runs as a replica set of one member (`rs0`), which
+  [Prisma](https://www.prisma.io/) and multi-document transactions need, also after a restart and a
+  restore. The address OpsCrew writes to your app's settings has `replicaSet=rs0&directConnection=true`:
+  the member goes by a name that only the database machine knows, so the driver uses the address it is
+  given instead of asking for another. Keep both options if you build the address yourself. A driver too
+  old to know `directConnection` (from before about 2020) can't connect.
+- **Atlas's disk and tiers:** each tier takes a largest disk: `M10` 128 GB, `M20` 255 GB, `M30` 512 GB,
+  `M40` 1 TB, and `M50` and larger 4 TB
+  ([Atlas on AWS](https://www.mongodb.com/docs/atlas/reference/amazon-aws/), read 2026-12-30). `design`
+  refuses a larger `database.storageGb`.
+- **Atlas in a VPC you already have:** with VPC Peering, Atlas answers to one address block of your VPC
+  only. OpsCrew takes the block that your app's subnets are in, and stops the plan with a message when
+  they are in more than one: use `--set database.privateLink=true` then, which has no such limit.
+  OpsCrew doesn't change the route tables of your VPC, so with peering you add the route to Atlas
+  yourself; `design` names it.
+- **`destroy` & `status`:** `opscrew status` reports live Atlas cluster state, tier, networking
+  mode, authentication mode and backup days (or EC2+EBS MongoDB disk and instance state), and says so
+  when it can't read Atlas. A destroy turns `production-ha`'s termination protection off once you
+  approved it, and on again if it fails. Because MongoDB Atlas
+  permanently deletes all Cloud Backups when a cluster and project are destroyed, `opscrew destroy`
+  **refuses without `--delete-data`**, before it asks for any approval or changes anything. To keep
+  the data, take a snapshot (`npx opscrew snapshot`) and export it in Atlas to a bucket of your own
+  (`$0.125/GB`): a snapshot that stays in Atlas goes with the cluster. Then run
+  `npx opscrew destroy --delete-data`. It also blocks while any throwaway drill/restore
+  cluster remains and tears down PrivateLink / VPC Peering -> cluster -> project.
+
+Design doesn't offer what OpsCrew can't set up and connect yet: DocumentDB (partial MongoDB API
+compatibility), Amazon Keyspaces (Cassandra — incompatible with standard Cassandra workloads), and a database or cache
 beside Lambda or Lightsail, which don't reach the private network. A plan that names one is refused
 before the apply, and the message says what to do. OpsCrew also runs the app's [workers and cron jobs](#workers-and-cron-jobs).
 Jobs that the app's own code starts, with node-cron or APScheduler for example, run where the app runs all the time, once in each

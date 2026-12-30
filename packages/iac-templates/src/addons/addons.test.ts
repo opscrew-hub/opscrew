@@ -525,6 +525,11 @@ const SAMPLES: Record<keyof typeof TOKEN_PATTERNS, { kind: FakeSecretKind; befor
   "google-api-key": { kind: "google-api-key" },
   "tailscale-key": { kind: "tailscale-key" },
   "dnssrv-token": { kind: "dnssrv-cli-token" },
+  "mongodb-atlas-sa-secret": { kind: "mongodb-atlas-sa-secret" },
+  "mongodb-atlas-client-secret": {
+    kind: "generic-password",
+    before: "MONGODB_ATLAS_CLIENT_SECRET=",
+  },
 };
 
 /** The cloud server providers' declared token rules, which core's redactor applies after these. */
