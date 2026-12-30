@@ -492,6 +492,15 @@ describe("the gate's front", () => {
     });
     expect(chunked).toBe(413);
     expect(front.waiting()).toEqual([]);
+    // Each is recorded, without the path or the method it asked for.
+    const refused = () =>
+      [...front.log().matchAll(/^\S+ (refused .*)$/gm)].map(([, what]) => what ?? "");
+    await until(() => (refused().length >= 7 ? true : undefined), "the record");
+    expect(refused()).toEqual([
+      ...Array<string>(3).fill("refused path"),
+      ...Array<string>(2).fill("refused method"),
+      ...Array<string>(2).fill("refused size"),
+    ]);
   });
 
   it("limits good requests and guesses apart", async () => {

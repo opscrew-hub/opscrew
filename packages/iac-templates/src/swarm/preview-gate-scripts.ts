@@ -166,8 +166,14 @@ function handle(req, res) {
     log("refused rate");
     return refuse(res, 429, "too many requests");
   }
-  if (req.url !== "${PREVIEW_GATE_REQUEST_PATH}") return refuse(res, 404, "not found");
-  if (req.method !== "POST") return refuse(res, 405, "method not allowed");
+  if (req.url !== "${PREVIEW_GATE_REQUEST_PATH}") {
+    log("refused path");
+    return refuse(res, 404, "not found");
+  }
+  if (req.method !== "POST") {
+    log("refused method");
+    return refuse(res, 405, "method not allowed");
+  }
   const tooLong = () => {
     log("refused size");
     refuse(res, 413, "too long");
@@ -243,7 +249,7 @@ if [ "$#" -gt 0 ]; then
   listed="$(timeout 30 "$HELPER" "$APP" list < /dev/null)" || { echo "$listed"; exit 75; }
   for n in $(echo "$listed" | sed -n 's/^\\([1-9][0-9]*\\) .*/\\1/p'); do
     if [ "$(($(date +%s) - began))" -ge 60 ]; then left=1; break; fi
-    said="$(timeout 50 "$HELPER" "$APP" down "$n" < /dev/null)" || true
+    said="$(timeout 120 "$HELPER" "$APP" down "$n" < /dev/null)" || true
     case "$said" in
       *": removed $n" | *": refused label") ;;
       *) left=1 ;;
