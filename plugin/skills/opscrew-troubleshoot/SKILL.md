@@ -60,10 +60,22 @@ user approves in OpsCrew's dialog. Secrets in log lines arrive masked; never try
      `redeploy: true`) or `npx opscrew values set --from-file <file> --redeploy`; for any
      `secret: true` variable, tell the user to run `npx opscrew values set <NAME>` in their own
      terminal so the secret never enters chat.
+   - **The app's email doesn't arrive:** the user runs `npx opscrew mail test` in their own terminal
+     (`--help` shows its flags). It sends one email with the app's own mail settings, after they
+     approve it, and says how far it came. For a mail server of their own, `npx opscrew mail dns`
+     sets its DKIM record or DMARC policy.
    - **It started with the latest release:** see "A release that deploys fine but is wrong" below.
 4. If the server does not answer, say so and suggest `npx opscrew verify` in a terminal; it checks
    the app from the outside.
 5. For what to change, see "What to change: advise" below.
+   - **Restarting one part** (a stuck worker, say): `npx opscrew restart --service <name>` in the user's
+     terminal; without `--service` the whole app.
+   - **The app's data is locked** (its `Data:` line says so after the server restarted, and visitors get a
+     503 page): `npx opscrew unlock` in the user's terminal opens it with their key and starts the app.
+   - **The server waits for a reboot:** `npx opscrew reboot` on a server OpsCrew created; on their own server
+     the user runs `sudo reboot` with their own login.
+6. When the cause is in the data itself, or the user asks you to look something up in the production
+   database, follow the `opscrew-database-access` skill: this computer can get a read-only login.
 
 ## What to change: advise
 
@@ -82,8 +94,10 @@ monitoring, else one reading), its monthly price before and after, and how to ap
   changes only `opscrew/plan.yaml`, then `npx opscrew provision` shows the change and applies it
   once they approve its hash. For the others, pass on the command it names, or what to do by hand.
 - Without history it never proposes a smaller server; its last line says that
-  `npx opscrew addon enable monitoring` gives two weeks of figures so it can. Offer that when the
-  user wants to know whether the server could be cheaper.
+  `npx opscrew addon enable monitoring` gives two weeks of figures so it can. **That costs money by
+  default:** it adds a small server of its own, with a monthly price. So when the user wants to pay less,
+  say that first and don't lead with it: `npx opscrew addon enable monitoring --on app` runs it on the app's
+  server for no extra price, when that has room (OpsCrew refuses when it hasn't).
 - What it couldn't read is listed with why (a missing token, a server out of reach): say so rather
   than guessing.
 

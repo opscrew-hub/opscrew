@@ -408,6 +408,32 @@ describe("NonInteractiveApprovalHandler with app-control (opscrew start/stop/res
   });
 });
 
+describe("NonInteractiveApprovalHandler with a test email (opscrew mail test)", () => {
+  const MAIL = "5c".repeat(32);
+  const request = (overrides: Partial<ApprovalRequest> = {}): ApprovalRequest => ({
+    kind: "remote-exec",
+    title: "Send one test email from shop in prod",
+    details: `One container sends one email.\nPlan hash: ${MAIL}`,
+    planHash: MAIL,
+    ...overrides,
+  });
+  const handler = (hashes: string[], assumeYes = false) =>
+    new NonInteractiveApprovalHandler({
+      approvePlanHashes: hashes,
+      ...(assumeYes ? { assumeYes: true } : {}),
+      approver: "--approve flag",
+      clock,
+    });
+
+  it("grants it for its exact hash only, and never with --yes alone", async () => {
+    expect((await handler([MAIL]).request(request())).approved).toBe(true);
+    expect((await handler([HASH]).request(request())).approved).toBe(false);
+    expect((await handler([], true).request(request())).approved).toBe(false);
+    const unbound = request({ details: "One container sends one email." });
+    expect((await handler([MAIL]).request(unbound)).approved).toBe(false);
+  });
+});
+
 describe("NonInteractiveApprovalHandler with a Pages plan (a GitHub Pages site)", () => {
   const PAGES = "78".repeat(32);
   const handler = (hashes: string[], assumeYes = false) =>

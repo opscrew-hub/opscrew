@@ -4,6 +4,7 @@ import {
   isAppControlRequest,
   isAppMaintenanceRequest,
   isCryptUnlockRequest,
+  isMailTestRequest,
   isMaintenanceWindowRequest,
   isNewServerRepairRequest,
   isPostgresExtensionEnableRequest,
@@ -258,6 +259,7 @@ export class NonInteractiveApprovalHandler implements ApprovalHandler {
       !isAppControlRequest(request) &&
       !isAppMaintenanceRequest(request) &&
       !isPublishRequest(request) &&
+      !isMailTestRequest(request) &&
       !isResumeRequest(request)
     ) {
       // No --approve hash grants this kind, so the reason offers only the terminal.
