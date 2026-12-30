@@ -21,6 +21,7 @@ import { canonicalJson, isPlanHash, listText, OpsCrewError, sha256Hex } from "@o
 import {
   GAME_AGENT_PROXY_SERVICE,
   GAME_AGENT_SERVICE,
+  hasPreviewGate,
   isOwnSwarmPlan,
   processServices,
   serviceSpec,
@@ -499,11 +500,24 @@ export function verbTitle(verb: AppControlVerb): "Start" | "Stop" | "Restart" {
 
 /**
  * Returns a plain-English refusal for targets that do not support `start`, `stop` or `restart`,
- * or `undefined` when the target is supported (FR-7907, design 5).
+ * or `undefined` when the target is supported (FR-7907, design 5). `flags` name the environment.
  */
-export function targetRefusal(plan: DeployPlan, verb: AppControlVerb): OpsCrewError | undefined {
+export function targetRefusal(
+  plan: DeployPlan,
+  verb: AppControlVerb,
+  flags = "",
+): OpsCrewError | undefined {
   const gerund = verbGerund(verb);
   const { target } = plan;
+
+  // Previews on a Docker Swarm (113): this environment has no stack of its own to stop there.
+  if (plan.environment?.previews !== undefined && (hasPreviewGate(plan) || isOwnSwarmPlan(plan))) {
+    return refusedBeforeChange(
+      "PHASE_PRECONDITION",
+      `${gerund} pull requests' previews is not available on Docker Swarm, nothing was changed.`,
+      `To remove one preview, run \`opscrew preview destroy <number>${flags}\`. To remove them all with ${hasPreviewGate(plan) ? "the preview gate" : "what starts them"}, run \`opscrew destroy${flags}\`; \`opscrew provision${flags}\` sets them up again.`,
+    );
+  }
 
   if (target.provider === "portainer") {
     if ("swarm" in target && target.swarm === true) {
