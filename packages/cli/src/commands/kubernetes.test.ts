@@ -1,4 +1,4 @@
-import { writeFile } from "node:fs/promises";
+import { readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import {
   FakeK8sCluster,
@@ -15,7 +15,7 @@ import {
   renderKubernetesGitLabPipeline,
   renderKubernetesWorkflow,
 } from "@opscrew/iac-templates";
-import { writeArtifact } from "@opscrew/plan-schema";
+import { readArtifact, writeArtifact } from "@opscrew/plan-schema";
 import { afterEach, describe, expect, it } from "vitest";
 import { parseAllDocuments, parse as parseYaml } from "yaml";
 import { withServices } from "../deps";
@@ -207,6 +207,86 @@ describe("Kubernetes CLI commands (T11112)", () => {
     expect(destroyCtx.output).toContain("Applied Kubernetes teardown plan");
     expect(destroyCtx.output).toContain("kubectl delete -f opscrew/k8s/bootstrap-rbac.yaml");
     expect(cluster.get("apps/v1", "Deployment", "shop-web")).toBeUndefined();
+  });
+
+  it("goes from the interview to a deployment and its removal (T11115)", async () => {
+    project = await tempProject("nextjs-postgres");
+    const login = fakeSecret("generic-password", "k8s-cli-login");
+    const database = `postgresql://shop:${fakeSecret("generic-password", "k8s-cli-db")}@db.example.com:5432/shop`;
+    const kubeconfig = path.join(project.dir, "kubeconfig");
+    await writeFile(
+      kubeconfig,
+      JSON.stringify({
+        apiVersion: "v1",
+        kind: "Config",
+        "current-context": "home",
+        clusters: [{ name: "home", cluster: { server: "https://k3s.example.com:6443" } }],
+        contexts: [{ name: "home", context: { cluster: "home", user: "home" } }],
+        users: [{ name: "home", user: { token: login } }],
+      }),
+    );
+    const values = path.join(project.dir, "production.env");
+    await writeFile(values, `DATABASE_URL=${database}\n`);
+    const answers = path.join(project.dir, "answers.yaml");
+    await writeFile(
+      answers,
+      [
+        "provider: kubernetes",
+        "expectedMonthlyUsers: <1k",
+        "uptime: standard",
+        "dataCriticality: important",
+        "domain: shop.example.com",
+        "dnsProvider: other",
+        "kubernetes.context: home",
+        "kubernetes.namespace: shop-prod",
+        "kubernetes.clusterKind: k3s",
+        "kubernetes.ingressClassName: traefik",
+      ].join("\n"),
+    );
+    const env = { ...project.env, KUBECONFIG: kubeconfig, OPSCREW_APP_ENV_FILE: values };
+    const cluster = new FakeK8sCluster({ namespace: "shop-prod" });
+    const temp = project;
+    const step = async (...args: string[]) => {
+      const ctx = makeCtx(temp, env, cluster);
+      expect(await run(ctx, ...args), `${args.join(" ")}: ${ctx.errors}`).toBe(0);
+      expect(ctx.output + ctx.errors).not.toContain(login);
+      expect(ctx.output + ctx.errors).not.toContain(database);
+      return ctx.output;
+    };
+
+    expect(await step("analyze", "--no-ai")).toBeDefined();
+    const asked = await step("interview", "--answers", answers);
+    expect(asked).toContain("Runs in: your Kubernetes cluster");
+    expect(asked).toContain("you already run the cluster");
+
+    const designed = await step("design");
+    expect(designed).toContain("no server cost (you already run this Kubernetes cluster)");
+    expect(designed).toContain("kubectl apply -f opscrew/k8s/bootstrap-rbac.yaml");
+    expect(cluster.objects.size).toBe(0);
+    const paths = resolveProjectPaths(temp.root, { env });
+    const plan = await readArtifact("plan", paths.files.plan);
+    expect(plan.target).toMatchObject({ provider: "kubernetes", namespace: "shop-prod" });
+    const name = plan.app.name;
+
+    const planned = await step("provision", "--plan-only", "--yes");
+    const hash = planned.match(/--approve ([0-9a-f]{64})/)?.[1] ?? "";
+    expect(cluster.objects.size).toBe(0);
+    await step("provision", "--approve", hash, "--yes");
+    expect(cluster.get("apps/v1", "Deployment", `${name}-web`)).toBeDefined();
+    expect(await step("status")).toContain(`${name}-web`);
+
+    // While it runs there, no other namespace and no server is taken.
+    await writeFile(
+      answers,
+      (await readFile(answers, "utf8")).replace("namespace: shop-prod", "namespace: other"),
+    );
+    const moved = makeCtx(temp, env, cluster);
+    expect(await run(moved, "interview", "--answers", answers)).toBe(1);
+    expect(moved.errors).toContain("opscrew destroy");
+
+    await step("destroy", "--confirm", name);
+    expect(cluster.get("apps/v1", "Deployment", `${name}-web`)).toBeUndefined();
+    await step("interview", "--answers", answers);
   });
 
   it("refuses provision without --image when no digest is injected or recorded, and succeeds with --image (B1)", async () => {

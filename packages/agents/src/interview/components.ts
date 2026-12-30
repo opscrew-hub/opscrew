@@ -150,6 +150,14 @@ export function applyComponentAnswers(
       );
     }
   }
+  if (rest.provider === "kubernetes") {
+    for (const [kind, kept] of Object.entries(keep)) {
+      if (kept !== false) continue;
+      problems.push(
+        `${KEEP}.${kind}: OpsCrew runs no database or other service in your Kubernetes cluster and creates no bucket for an app there; answer yes and use a hosted one`,
+      );
+    }
+  }
   const parsed = RequirementsSchema.safeParse({
     ...rest,
     keepExternalServices: inSchemaOrder(keep),
@@ -458,7 +466,8 @@ function storageQuestions(
  * one, with `additions` from {@link hostedAdditions}), the object storage questions for an app
  * with an S3 client, and one per worker no convention gives a command (BullMQ, asynq, river).
  * Defaults come from `defaults`: the answers so far with their target, or only some of them
- * without one (then the storage choices are every storage, with where each is offered).
+ * without one (then the storage choices are every storage, with where each is offered). For the
+ * user's Kubernetes cluster only the workers' commands are asked.
  * `keepsOwn` is whether the app has storage already ({@link keepsOwnStorage}).
  */
 export function buildComponentQuestions(
@@ -469,10 +478,16 @@ export function buildComponentQuestions(
   additions: ReadonlyMap<ServiceKind, string> = new Map(),
   keepsOwn = false,
 ): ComponentQuestion[] {
-  const questions: ComponentQuestion[] = hostedChoices(facts).map((choice) =>
-    hostedQuestion(choice, defaults, additions.get(choice.kind)),
-  );
-  questions.push(...storageQuestions(facts, defaults, keepsOwn));
+  const questions: ComponentQuestion[] = [];
+  // In the user's Kubernetes cluster OpsCrew runs only the app: every service stays hosted.
+  if (!("provider" in defaults && defaults.provider === "kubernetes")) {
+    questions.push(
+      ...hostedChoices(facts).map((choice) =>
+        hostedQuestion(choice, defaults, additions.get(choice.kind)),
+      ),
+      ...storageQuestions(facts, defaults, keepsOwn),
+    );
+  }
   for (const worker of facts.workers ?? []) {
     if (worker.command !== undefined) continue;
     const name = workerName(worker.name);

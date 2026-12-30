@@ -4,6 +4,7 @@ import {
   appDetectOptions,
   asksDataCriticality,
   buildComponentQuestions,
+  buildKubernetesQuestions,
   buildPortainerQuestions,
   buildQuestions,
   buildServerQuestions,
@@ -19,6 +20,7 @@ import {
   hostedAdditions,
   hostingReach,
   inferredAnswers,
+  kubernetesQuestionContext,
   managedCloudName,
   NEW_CERTIFICATE_WARNING,
   noWebCheckOf,
@@ -151,12 +153,12 @@ const BUCKET_CHOICES = orText(
 );
 
 const ANSWER_HELP: Record<string, string> = {
-  provider: `Where the app runs: ${CLOUD_PROVIDERS.map((p) => `"${p.id}" (${p.displayName}), `).join("")}"aws" (Amazon Web Services), "azure" (Microsoft Azure) and "gcp" (Google Cloud), whose own services run the app in the user's account there, "own" (a server the user already has; then also answer the server.* questions), "portainer" (a Portainer the user already runs; then also answer the portainer.* questions), "localhost" (the user's computer, for an environment beside prod such as dev, through opscrew_env_add), and for a site that needs no server, only where the question offers them: "cloudflare-workers" (Cloudflare's hosting, static or server-rendered; uses a domain on Cloudflare or Cloudflare's *.workers.dev address when no domain is given) or "github-pages" (GitHub Pages, static only; needs the domain's DNS on Cloudflare). And "hosting" (a shared hosting account the user already pays for, with cPanel, Plesk or DirectAdmin, or reached over SFTP; offered only when the MCP server's environment or OpsCrew's credentials file (\`npx opscrew credentials set <NAME>\`) has OPSCREW_HOSTING_URL, OPSCREW_HOSTING_USER and OPSCREW_HOSTING_TOKEN, or OPSCREW_SFTP_HOST, OPSCREW_SFTP_USER and OPSCREW_SFTP_KEY; then also answer the hosting.* questions).`,
+  provider: `Where the app runs: ${CLOUD_PROVIDERS.map((p) => `"${p.id}" (${p.displayName}), `).join("")}"aws" (Amazon Web Services), "azure" (Microsoft Azure) and "gcp" (Google Cloud), whose own services run the app in the user's account there, "own" (a server the user already has; then also answer the server.* questions), "portainer" (a Portainer the user already runs; then also answer the portainer.* questions), "kubernetes" (a Kubernetes cluster the user already runs; web apps only, with any database hosted elsewhere; then also answer the kubernetes.* questions), "localhost" (the user's computer, for an environment beside prod such as dev, through opscrew_env_add), and for a site that needs no server, only where the question offers them: "cloudflare-workers" (Cloudflare's hosting, static or server-rendered; uses a domain on Cloudflare or Cloudflare's *.workers.dev address when no domain is given) or "github-pages" (GitHub Pages, static only; needs the domain's DNS on Cloudflare). And "hosting" (a shared hosting account the user already pays for, with cPanel, Plesk or DirectAdmin, or reached over SFTP; offered only when the MCP server's environment or OpsCrew's credentials file (\`npx opscrew credentials set <NAME>\`) has OPSCREW_HOSTING_URL, OPSCREW_HOSTING_USER and OPSCREW_HOSTING_TOKEN, or OPSCREW_SFTP_HOST, OPSCREW_SFTP_USER and OPSCREW_SFTP_KEY; then also answer the hosting.* questions).`,
   expectedMonthlyUsers: "One of <1k, 1k-10k, 10k-100k, >100k.",
   budgetMonthly:
-    'Monthly hosting budget, for example "10 EUR", "$20" or { amount: 10, currency: "EUR" }. Skipped for already-owned/unpriced targets ("own", "proxmox", "portainer", "hosting", "localhost") and with server.shares: leave it out there.',
+    'Monthly hosting budget, for example "10 EUR", "$20" or { amount: 10, currency: "EUR" }. Skipped for already-owned/unpriced targets ("own", "proxmox", "portainer", "kubernetes", "hosting", "localhost") and with server.shares: leave it out there.',
   region:
-    'Where most users are, for example eu-central. Skipped for "own", "proxmox", "portainer", "hosting", "localhost", and serverless targets ("cloudflare-workers", "github-pages"): leave it out there.',
+    'Where most users are, for example eu-central. Skipped for "own", "proxmox", "portainer", "kubernetes", "hosting", "localhost", and serverless targets ("cloudflare-workers", "github-pages"): leave it out there.',
   uptime: "Acceptable downtime (a choice value from the question).",
   dataCriticality: "How bad losing data would be (a choice value from the question).",
   domain: "Domain name, for example app.example.com.",
@@ -222,6 +224,22 @@ const PORTAINER_ANSWER_HELP: Record<string, string> = {
   "portainer.port": "Existing Portainer with web 'proxy': the host port the app listens on.",
 };
 
+/** The follow-ups for the user's Kubernetes cluster (`provider: kubernetes`); never a credential. */
+const KUBERNETES_ANSWER_HELP: Record<string, string> = {
+  "kubernetes.context":
+    "Kubernetes cluster: the kubeconfig context OpsCrew connects with, by its name (OpsCrew names those it found when this is missing or wrong). Leave it out when OPSCREW_K8S_SERVER, OPSCREW_K8S_CA_DATA and OPSCREW_K8S_TOKEN are set.",
+  "kubernetes.namespace":
+    "Kubernetes cluster: the one namespace the app gets. OpsCrew works only inside it; never one Argo CD or Flux manages.",
+  "kubernetes.clusterKind":
+    'Kubernetes cluster: what it runs on, "eks", "gke", "aks", "doks", "k3s" or "other" (default: read from the context).',
+  "kubernetes.web":
+    'Kubernetes cluster: how visitors reach the app, "ingress" (the cluster\'s own Ingress controller) or "tunnel" (a Cloudflare Tunnel the user creates; needs the domain on Cloudflare).',
+  "kubernetes.ingressClassName":
+    "Kubernetes cluster with web 'ingress': the Ingress class, for example traefik (leave it out for the cluster's default).",
+  "kubernetes.tlsSecretName":
+    "Kubernetes cluster with web 'ingress': the TLS Secret in that namespace holding the domain's certificate, when one is there.",
+};
+
 /**
  * How to give one answer, by its answer id; shown with the questions so `tools/list` stays small
  * (issue #9). `runInterview` validates the answers.
@@ -231,7 +249,8 @@ function answerHelp(id: string): string | undefined {
     ANSWER_HELP[id] ??
     SERVER_ANSWER_HELP[id] ??
     HOSTING_ANSWER_HELP[id] ??
-    PORTAINER_ANSWER_HELP[id]
+    PORTAINER_ANSWER_HELP[id] ??
+    KUBERNETES_ANSWER_HELP[id]
   );
 }
 
@@ -469,6 +488,10 @@ export function registerInterviewTools(
         const showEncrypt =
           !mail && includeAdvanced && (provider === undefined || onOneServer(provider));
         const showPortainer = !mail && (provider === undefined || provider === "portainer");
+        const showKubernetes =
+          !mail &&
+          (context.noWeb ?? facts.appKind === "worker") !== true &&
+          (provider === undefined || provider === "kubernetes");
         const showHosting =
           !mail && hosting !== undefined && (provider === undefined || provider === "hosting");
         // The follow-ups for a server the user already has (asked only when provider is "own").
@@ -500,6 +523,19 @@ export function registerInterviewTools(
               const { default: _saved, ...rest } = question;
               return rest;
             });
+        // The follow-ups for a Kubernetes cluster (asked only when provider is "kubernetes"). The
+        // kubeconfig's contexts are read only once that is the target.
+        const kubernetesQuestions = !showKubernetes
+          ? []
+          : buildKubernetesQuestions(
+              provider === undefined
+                ? {}
+                : await kubernetesQuestionContext(phase, {
+                    cloudflareDomain:
+                      previous?.dnsProvider === "cloudflare" && previous.domain !== undefined,
+                    ...(previous?.domain === undefined ? {} : { domain: previous.domain }),
+                  }),
+            );
         const advancedItems = [
           "uptime",
           ...(asksDataCriticality(facts, context) ? ["backups/data criticality"] : []),
@@ -587,6 +623,14 @@ export function registerInterviewTools(
                 "",
               ]
             : []),
+          ...(showKubernetes
+            ? [
+                `${provider === "kubernetes" ? "Also ask these about the user's Kubernetes cluster" : 'Only when the user chooses "kubernetes" (a cluster they already run), also ask these'} and pass them as kubernetes.* answers. OpsCrew never creates a cluster. Its login comes only from the user's kubeconfig or the OPSCREW_K8S_* variables in the MCP server's environment: never ask for a token, a certificate or the kubeconfig's text. A Cloudflare Tunnel needs a domain on Cloudflare.`,
+                "",
+                ...kubernetesQuestions.map(renderQuestion),
+                "",
+              ]
+            : []),
           ...(showHosting && hosting !== undefined
             ? [
                 HOSTING_FOLLOW_UPS[hosting],
@@ -612,6 +656,7 @@ export function registerInterviewTools(
             serverQuestions,
             encryptQuestions,
             portainerQuestions,
+            kubernetesQuestions,
             inferred,
             prefilled: previous !== undefined,
             factsSource: source,
@@ -698,6 +743,7 @@ export function registerInterviewTools(
         const { provider } = requirements;
         const own = provider === "own";
         const inPortainer = provider === "portainer";
+        const inCluster = provider === "kubernetes";
         const hosting = provider === "hosting";
         const text = [
           `Saved ${file}.`,
@@ -705,6 +751,8 @@ export function registerInterviewTools(
             ? "- Where it runs: a server the user already has (how to reach it is saved in .opscrew/server.json on this computer only, never in the repository)"
             : inPortainer
               ? `- Where it runs: the user's existing Portainer, environment "${result.portainer?.environmentName ?? "?"}" (its address is saved in .opscrew/server.json on this computer only; the token stays in PORTAINER_API_KEY and is never saved)`
+              : inCluster
+                ? `- Where it runs: the user's Kubernetes cluster, namespace "${result.kubernetes?.namespace ?? "?"}" (the context's name is saved in .opscrew/kubernetes.json on this computer only; its login stays in the kubeconfig or the OPSCREW_K8S_* variables)`
               : hosting
                 ? "- Where it runs: the user's hosting account (how to reach it is saved in .opscrew/hosting.json on this computer only; the token or key stays in its variable and is never saved)"
                 : provider === "localhost"
@@ -728,6 +776,8 @@ export function registerInterviewTools(
             ? `Next: call ${design}; it connects to the server (read-only) to check that it fits the app. The first connection asks the user to confirm the server's SSH host key.`
             : inPortainer
               ? `Next: call ${design} to see the deployment in the user's Portainer (no server price: they already run it).`
+              : inCluster
+                ? `Next: call ${design}; it reads the cluster's namespace and login (changing nothing) to check that OpsCrew may deploy there. No server price: the user already runs the cluster.`
               : provider === "cloudflare-workers"
                 ? `Next: call ${design} to see Cloudflare's hosting with its price and limits. Before provisioning, the user creates a second Cloudflare token holding only Account → Workers Scripts → Edit and sets it as ${providerProfile("cloudflare-workers").deployTokenVar} in their shell (never in the chat): the deploy workflow uploads each version with it.`
                 : hosting

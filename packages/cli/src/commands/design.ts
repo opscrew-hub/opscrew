@@ -120,6 +120,7 @@ export function register(program: Command, ctx: CliContext): void {
     }
     const prompts = promptsOf(ctx);
     const extraServers = servicesOf(ctx).provision?.own;
+    const kubernetes = servicesOf(ctx).provision?.kubernetes;
     const setFlags = flags.set?.map((s) => s.trim()).filter((s) => s.length > 0);
     const result = await runDesign(deps, {
       ...(optionId === undefined ? {} : { optionId }),
@@ -127,6 +128,7 @@ export function register(program: Command, ctx: CliContext): void {
       ...(setFlags !== undefined && setFlags.length > 0 ? { setFlags } : {}),
       ...(flags.encryptData === undefined ? {} : { encryptData: flags.encryptData }),
       ...(ownServer === undefined ? {} : { ownServer }),
+      ...(kubernetes === undefined ? {} : { kubernetes }),
       // An extra server of the user's that this computer has no login for: asked once.
       ...(ctx.isInteractive
         ? {

@@ -1,4 +1,4 @@
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { Client } from "@modelcontextprotocol/client";
@@ -12,10 +12,13 @@ import {
   testKubernetesPlan,
 } from "@opscrew/agents/testing";
 import { resolveProjectPaths } from "@opscrew/core";
-import { writeArtifact } from "@opscrew/plan-schema";
+import { fakeSecret } from "@opscrew/core/testing";
+import { readArtifact, writeArtifact } from "@opscrew/plan-schema";
 import { afterEach, describe, expect, it } from "vitest";
 import { resolveMcpDeps } from "../deps";
 import { registerDeployTools } from "./deploy";
+import { registerDesignTools } from "./design";
+import { registerInterviewTools } from "./interview";
 import { registerLogsTool } from "./logs";
 import { registerStatusTool } from "./status";
 
@@ -50,6 +53,85 @@ async function connect(server: McpServer) {
 
 const textOf = (result: CallToolResult) =>
   result.content.map((part) => (part.type === "text" ? part.text : "")).join("\n");
+
+describe("planning for the user's Kubernetes cluster over MCP (T11115)", () => {
+  it("asks, saves and designs for the namespace the user names", async () => {
+    const dir = await mkdtemp(path.join(tmpdir(), "opscrew-mcp-k8s-"));
+    cleanups.push(() => rm(dir, { recursive: true, force: true }));
+    await writeFile(
+      path.join(dir, "package.json"),
+      JSON.stringify({
+        name: "shop",
+        scripts: { start: "node server.js" },
+        dependencies: { express: "^5.0.0" },
+      }),
+    );
+    await writeFile(
+      path.join(dir, "server.js"),
+      'require("express")().listen(process.env.PORT || 3000);\n',
+    );
+    const token = fakeSecret("generic-password", "k8s-mcp-login");
+    const kubeconfig = path.join(dir, "home", "kubeconfig");
+    await mkdir(path.dirname(kubeconfig), { recursive: true });
+    await writeFile(
+      kubeconfig,
+      JSON.stringify({
+        "current-context": "home",
+        clusters: [{ name: "home", cluster: { server: "https://k3s.example.com:6443" } }],
+        contexts: [{ name: "home", context: { cluster: "home", user: "home" } }],
+        users: [{ name: "home", user: { token } }],
+      }),
+    );
+    const deps = resolveMcpDeps({
+      version: "0.0.0-test",
+      env: { OPSCREW_HOME: path.join(dir, "home"), KUBECONFIG: kubeconfig },
+      fetch: forbiddenFetch,
+      runner: new ScriptedRunner(),
+      cwd: dir,
+    });
+    const server = new McpServer({ name: "opscrew-test", version: "0.0.0" });
+    const cluster = new FakeK8sCluster({ namespace: "shop" });
+    registerInterviewTools(server, deps);
+    registerDesignTools(server, deps, { kubernetes: { client: cluster.createClient() } });
+    const call = await connect(server);
+
+    const open = textOf(await call("opscrew_interview_questions", { projectDir: dir }));
+    expect(open).toContain('Only when the user chooses "kubernetes"');
+    expect(open).not.toContain("k3s.example.com");
+    const asked = textOf(
+      await call("opscrew_interview_questions", { projectDir: dir, provider: "kubernetes" }),
+    );
+    expect(asked).toContain("kubernetes.namespace");
+    expect(asked).toContain("home");
+    expect(asked).not.toContain(token);
+
+    const saved = await call("opscrew_save_requirements", {
+      projectDir: dir,
+      answers: {
+        provider: "kubernetes",
+        expectedMonthlyUsers: "<1k",
+        domain: "shop.example.com",
+        dnsProvider: "other",
+        "kubernetes.context": "home",
+        "kubernetes.namespace": "shop",
+      },
+    });
+    expect(saved.isError, textOf(saved)).not.toBe(true);
+    expect(textOf(saved)).toContain('Kubernetes cluster, namespace "shop"');
+
+    const options = await call("opscrew_design_options", { projectDir: dir });
+    expect(options.isError, textOf(options)).not.toBe(true);
+    expect(textOf(options)).toContain("no server price");
+    expect(textOf(options)).not.toContain("GB RAM");
+    expect(options.structuredContent).toMatchObject({ kubernetes: true });
+
+    const selected = await call("opscrew_select_design", { projectDir: dir, optionId: "kubernetes" });
+    expect(selected.isError, textOf(selected)).not.toBe(true);
+    const plan = await readArtifact("plan", path.join(dir, "opscrew", "plan.yaml"));
+    expect(plan.target).toMatchObject({ provider: "kubernetes", namespace: "shop" });
+    expect(cluster.objects.size).toBe(0);
+  });
+});
 
 describe("Kubernetes MCP tools (T11112)", () => {
   it("opscrew_status reports Kubernetes Deployments, Pods, HPA, and events", async () => {

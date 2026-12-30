@@ -96,6 +96,8 @@ export function supplyChainLines(
 export function imageStatusLines(plan: DeployPlan): string[] {
   if (isServerlessProvider(plan.target.provider)) return [];
   if (isManagedCloudTarget(plan.target) && !isCloudHost(plan)) return [];
+  // No workflow of OpsCrew's builds the image of an app in the user's cluster yet.
+  if (plan.target.provider === "kubernetes") return buildStatusLines(plan);
   return [...buildStatusLines(plan), ...supplyChainLines(plan)];
 }
 

@@ -92,7 +92,7 @@ export interface WorkloadRenderOptions {
 }
 
 /** Narrows `plan.target` to a `KubernetesTarget` or throws `PHASE_PRECONDITION`. */
-export function kubernetesTarget(plan: DeployPlan): KubernetesTarget {
+export function kubernetesTarget(plan: Pick<DeployPlan, "target">): KubernetesTarget {
   if (!isKubernetesTarget(plan.target)) {
     throw new OpsCrewError(
       "PHASE_PRECONDITION",

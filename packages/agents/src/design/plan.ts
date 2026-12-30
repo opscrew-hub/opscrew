@@ -49,6 +49,7 @@ import {
 } from "./code-changes";
 import { appNameFor, type Components, designComponents } from "./components";
 import { type HostingDesignChoice, hostingDatabaseVariables } from "./hosting";
+import type { KubernetesDesignChoice } from "./kubernetes";
 import { MAIL_SERVER_RECREATE_NOTE } from "./mail-server";
 import type { OwnServerAccess, OwnServerServing } from "./own";
 import type { PortainerDesignChoice } from "./portainer";
@@ -160,6 +161,8 @@ export interface OptionToPlanInput {
   serverless?: ServerlessDesignChoice;
   /** A hosting account only (required there): its target as design filled it. */
   hosting?: HostingDesignChoice;
+  /** The user's Kubernetes cluster only (required there): the interview's answers about it. */
+  kubernetes?: KubernetesDesignChoice;
   /** Who builds the image (`chooseBuilder`); required on every target with an image. */
   build?: BuilderChoice;
   /** What runs next to the app (`designComponents`); by default designed from the facts. */
@@ -185,7 +188,8 @@ export interface OptionToPlanInput {
  * The plan's target for the chosen option: a cloud server with the provider's default image and
  * the option's backups, the user's own server with its architecture and access mode (never its
  * address or login, which stay in local state), the user's Portainer with the environment and
- * the chosen modes (never its address), this computer with its CPU, ports and image source, or a
+ * the chosen modes (never its address), the user's Kubernetes cluster with its namespace (never its
+ * address or context), this computer with its CPU, ports and image source, or a
  * server-less target with its site block (on Cloudflare a Worker named `appName`), or a hosting
  * account's target as design filled it.
  */
@@ -200,6 +204,7 @@ function targetFor(
     | "build"
     | "serverless"
     | "hosting"
+    | "kubernetes"
     | "requirements"
   >,
   components: Components,
@@ -267,10 +272,10 @@ function targetFor(
     );
   }
   if (provider === "kubernetes") {
-    throw new OpsCrewError(
-      "INVALID_INPUT",
-      "Kubernetes designs are built by the Kubernetes designer, not VPS planTarget.",
-    );
+    if (input.kubernetes === undefined) {
+      throw new Error("A design for a Kubernetes cluster needs the interview's answers.");
+    }
+    return input.kubernetes.target;
   }
   return {
     provider,
@@ -508,12 +513,14 @@ export function optionToPlan(option: DesignOption, input: OptionToPlanInput): De
   // filter (the explicit `proxy` choice); otherwise a public server is DNS only.
   const ownDirect = option.target.provider === "own" && input.access === "public";
   const webFilter = noWeb === undefined && ownDirect && input.serving === "proxy";
-  // In a Portainer only the tunnel goes through Cloudflare: OpsCrew cannot keep visitors from
-  // going around Cloudflare's proxy on a host it does not manage, so the other modes are DNS only.
+  // In a Portainer or a Kubernetes cluster only the tunnel goes through Cloudflare: OpsCrew cannot
+  // keep visitors from going around Cloudflare's proxy on a host it does not manage, so the other
+  // modes are DNS only.
   const dnsOnly =
     pages ||
     hosting !== undefined ||
     (ownDirect && !webFilter) ||
+    (input.kubernetes !== undefined && input.kubernetes.target.tunnel === undefined) ||
     (option.target.provider === "portainer" && input.portainer?.web.mode !== "tunnel");
   const onCloudflare =
     noWeb === undefined && requirements.dnsProvider === "cloudflare"
@@ -758,6 +765,8 @@ function refuseDeepDomain(
   const otherwise =
     provider === "portainer"
       ? "serve it with Caddy or your own reverse proxy and DNS only (portainer.web caddy or proxy)"
+      : provider === "kubernetes"
+        ? "serve it through your Ingress controller with DNS only (kubernetes.web ingress)"
       : provider !== "own"
         ? "answer other for dnsProvider to manage its DNS yourself, without Cloudflare's proxy"
         : access === "tunnel"

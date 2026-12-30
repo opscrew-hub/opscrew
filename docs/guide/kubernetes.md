@@ -7,6 +7,80 @@ OpsCrew never creates, upgrades, or deletes the Kubernetes cluster itself and ne
 `Namespace`. External databases and managed storage stay outside the cluster and connect over
 environment variables stored in Kubernetes `Secret` objects.
 
+## What OpsCrew does there, and what stays yours
+
+| OpsCrew | You |
+|---|---|
+| Asks for the kubeconfig context and the namespace, and plans the app there | Run the cluster, its Ingress controller and its nodes |
+| Writes the file that creates its own restricted login | Apply that file once with your administrator login |
+| Deploys the app, its workers, cron jobs and release command from an image you name | Build each release's image, push it to a registry and pass its digest to `opscrew provision --image` |
+| Creates the Ingress, or runs the connector of a Cloudflare Tunnel | Create the DNS record, the TLS certificate, or the tunnel |
+| Stores the app's settings and secrets in the namespace | Provide a hosted database, or one you already run |
+
+Not built yet for a cluster: a pipeline that builds and deploys each push (`opscrew provision`
+opens no pull request here), DNS records, creating the tunnel, the scheduled check, and apps without
+a web process.
+
+## Plan the app
+
+```bash
+npx opscrew interview
+npx opscrew design
+```
+
+In the interview choose **A Kubernetes cluster you already run**. OpsCrew lists your kubeconfig's
+contexts, then asks for:
+
+- **the namespace** the app gets. Give the app one of its own;
+- **what the cluster runs on**, which it guesses from the context;
+- **how visitors reach the app**: your Ingress controller or, with a domain on Cloudflare, a
+  Cloudflare Tunnel;
+- **the Ingress class and TLS Secret**, if your cluster needs them.
+
+The interview reads your kubeconfig but doesn't contact the cluster. The context's name and the
+answers stay in `.opscrew/kubernetes.json` on this computer; OpsCrew never saves the login.
+
+`opscrew design` then looks at the namespace, without changing anything, and offers one option with
+no price. It writes `opscrew/plan.yaml` and `opscrew/k8s/bootstrap-rbac.yaml`. It stops, before
+writing a plan, when:
+
+- the namespace is managed by Argo CD or Flux CD;
+- your login can change the whole cluster. It still writes `bootstrap-rbac.yaml`, so you can
+  create the restricted login, give it to OpsCrew and run design again;
+- the app keeps SQLite, uploaded files or volumes on disk, or you asked OpsCrew to run its database.
+
+When the cluster can't be reached, design says so and plans anyway: `opscrew provision` checks all of
+this again before it changes anything.
+
+### Without questions
+
+Put the answers in a file:
+
+```yaml
+# answers.yaml
+provider: kubernetes
+expectedMonthlyUsers: 1k-10k
+domain: app.example.com
+dnsProvider: other
+kubernetes.context: my-cluster
+kubernetes.namespace: shop
+kubernetes.clusterKind: k3s # eks, gke, aks, doks, k3s or other
+kubernetes.web: ingress # or tunnel, with the domain on Cloudflare
+kubernetes.ingressClassName: traefik
+```
+
+```bash
+npx opscrew interview --answers answers.yaml
+npx opscrew design
+```
+
+Leave `kubernetes.context` out when `OPSCREW_K8S_SERVER`, `OPSCREW_K8S_CA_DATA` and
+`OPSCREW_K8S_TOKEN` name the cluster: they win over the kubeconfig. Your AI assistant uses the same
+answer names.
+
+Another environment (`opscrew env add staging`) takes prod's context and namespace unless you answer
+others, and gets its own names in the namespace.
+
 ## Requirements and minimum version
 
 - **Kubernetes 1.27 or newer** (for stable Server-Side Apply, `autoscaling/v2`, and the restricted
@@ -28,7 +102,7 @@ OpsCrew reads your local kubeconfig (honoring `KUBECONFIG` and `~/.kube/config`,
 
 ### One-time namespace RBAC bootstrap
 
-When you design or provision a Kubernetes target, OpsCrew writes
+`opscrew design` and `opscrew provision` write
 `opscrew/k8s/bootstrap-rbac.yaml`. It creates a least-privilege `ServiceAccount`, `Role`, and
 `RoleBinding` named `opscrew-deployer` scoped strictly to `target.namespace`.
 
@@ -47,6 +121,9 @@ kubectl delete -f opscrew/k8s/bootstrap-rbac.yaml
 
 ### Cluster-specific authentication
 
+The CI logins below are for a pipeline of your own that runs `opscrew k8s ci-deploy`. OpsCrew doesn't
+write that pipeline or store its secrets yet.
+
 - **Amazon EKS** (`clusterKind: eks`): local CLI runs use your kubeconfig's `aws eks get-token`
   exec plugin; CI deploys authenticate via OIDC (`OPSCREW_AWS_DEPLOY_ROLE_ARN`,
   `OPSCREW_AWS_REGION`, `OPSCREW_EKS_CLUSTER_NAME`, `OPSCREW_K8S_SERVER`, `OPSCREW_K8S_CA_DATA`)
@@ -58,7 +135,7 @@ kubectl delete -f opscrew/k8s/bootstrap-rbac.yaml
   Entra ID OIDC (`OPSCREW_AZURE_CLIENT_ID`, `OPSCREW_AZURE_TENANT_ID`,
   `OPSCREW_AZURE_SUBSCRIPTION_ID`, `OPSCREW_K8S_SERVER`, `OPSCREW_K8S_CA_DATA`).
 - **DigitalOcean DOKS** (`clusterKind: doks`) and **k3s / other clusters** (`clusterKind: k3s` or
-  `generic`): mint a time-bounded ServiceAccount token for `opscrew-deployer` and store it in
+  `other`): mint a time-bounded ServiceAccount token for `opscrew-deployer` and store it in
   `OPSCREW_K8S_TOKEN` (never in `.opscrew/kubernetes.<env>.json` or Git):
 
 ```bash
@@ -100,9 +177,13 @@ and:
   retired in March 2026). Set `target.ingressClassName` to the class installed on your cluster
   (for example `traefik`, `cilium`, `alb`, or `envoy-gateway`) and set `target.tlsSecretName`
   to your TLS Secret (for example managed by `cert-manager`).
-- **Cloudflare Tunnel**: if your cluster has no public Ingress, set `target.tunnel: cloudflare`
-  to deploy an in-namespace `cloudflared` Deployment alongside your app, with its tunnel token
-  stored in a managed Secret (`<app>-cloudflared-token`).
+- **DNS**: point your domain at your Ingress controller's address. OpsCrew creates no DNS record for a
+  cluster. Without a domain it creates no Ingress, and the app answers only inside the cluster.
+- **Cloudflare Tunnel**: if your cluster has no public Ingress, answer `tunnel`
+  (`target.tunnel: cloudflare`) to deploy an in-namespace `cloudflared` Deployment alongside your
+  app. Create the tunnel in Cloudflare yourself, route your hostname to `http://<app>-web:80`, and set
+  its token in `OPSCREW_TUNNEL_TOKEN` when you run `opscrew provision`, which stores it in a managed
+  Secret (`<app>-cloudflared-token`).
 - **NetworkPolicy caveat**: OpsCrew renders a default-deny ingress `NetworkPolicy` by default
   (`target.networkPolicy: true`), allowing traffic only from your Ingress controller or
   in-namespace workloads. Enforcement depends on your cluster's CNI plugin (for example Cilium or
@@ -123,10 +204,15 @@ and:
 
 ### Provision
 
+Build the app's image for your nodes' CPU, push it, and pass its digest (or set it in
+`OPSCREW_K8S_IMAGE`). Do the same for each release:
+
 ```bash
-npx opscrew provision --plan-only
-npx opscrew provision --approve <hash>
+npx opscrew provision --image ghcr.io/you/app@sha256:<digest> --plan-only
+npx opscrew provision --image ghcr.io/you/app@sha256:<digest> --approve <hash>
 ```
+
+For a private registry, first add its pull secret to the namespace's `default` ServiceAccount.
 
 OpsCrew writes committed manifests under `opscrew/k8s/` (without plaintext secrets or
 `opscrew.dev/secret-hash`), runs RBAC, GitOps, `metrics-server`, and Server-Side Apply dry-run

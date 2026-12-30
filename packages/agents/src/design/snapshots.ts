@@ -86,6 +86,7 @@ export function withDesignedSnapshots(
   // A hosting account's snapshots are dumps the agent on the account takes (ADR 0030 D5).
   const allowed =
     plan.target.provider !== "localhost" &&
+    plan.target.provider !== "kubernetes" &&
     !isServerlessTarget(plan.target) &&
     !isHostingTarget(plan.target) &&
     plan.environment?.previews === undefined;

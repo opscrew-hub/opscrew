@@ -269,11 +269,83 @@ interface SourcedEntry<T> {
   readonly value: T;
 }
 
-async function loadFromKubeconfigFiles(
+/** The entries of the kubeconfig files, merged by kubectl's rule (the first definition wins). */
+interface MergedKubeconfig {
+  readonly currentContext: string | undefined;
+  readonly clusters: ReadonlyMap<
+    string,
+    SourcedEntry<z.infer<typeof KubeconfigClusterEntrySchema>["cluster"]>
+  >;
+  readonly contexts: ReadonlyMap<
+    string,
+    SourcedEntry<z.infer<typeof KubeconfigContextEntrySchema>["context"]>
+  >;
+  readonly users: ReadonlyMap<
+    string,
+    SourcedEntry<z.infer<typeof KubeconfigUserEntrySchema>["user"]>
+  >;
+}
+
+/** A context of the user's kubeconfig, as {@link listK8sContexts} finds it (never a credential). */
+export interface K8sContextInfo {
+  readonly name: string;
+  /** The API server's address as the kubeconfig has it; absent when its cluster is missing. */
+  readonly clusterServer?: string;
+  /** The namespace the context selects, when it names one. */
+  readonly namespace?: string;
+  /** The command its credential plugin runs (`aws`, `gke-gcloud-auth-plugin`), when it has one. */
+  readonly execCommand?: string;
+}
+
+/**
+ * The contexts of the user's kubeconfig (`kubeconfigPath`, `KUBECONFIG` or `~/.kube/config`), in
+ * its order, and the one it selects. Reads files only: no request, no credential plugin. None when
+ * there is no kubeconfig; a kubeconfig that can't be parsed is an error.
+ */
+export async function listK8sContexts(
+  options: LoadK8sConfigOptions = {},
+): Promise<{ readonly contexts: readonly K8sContextInfo[]; readonly current?: string }> {
+  const env = options.env ?? process.env;
+  const readFile = options.readFile ?? ((p: string) => fsReadFile(p, "utf8"));
+  const paths = resolveKubeconfigPaths(
+    options.kubeconfigPath,
+    env.KUBECONFIG,
+    options.homedir ?? osHomedir,
+    options.pathDelimiter ?? pathDelimiter,
+  );
+  let merged: MergedKubeconfig;
+  try {
+    merged = await readKubeconfigFiles(paths, readFile);
+  } catch (error) {
+    if (error instanceof OpsCrewError && error.code === "CREDENTIALS_MISSING") {
+      return { contexts: [] };
+    }
+    throw error;
+  }
+  const contexts = [...merged.contexts].map(([name, { value }]) => {
+    const clusterServer = merged.clusters.get(value.cluster)?.value.server;
+    const execCommand = merged.users.get(value.user)?.value.exec?.command;
+    return {
+      name,
+      ...(clusterServer === undefined ? {} : { clusterServer }),
+      ...(value.namespace ? { namespace: value.namespace } : {}),
+      ...(execCommand === undefined ? {} : { execCommand }),
+    };
+  });
+  const { currentContext } = merged;
+  return {
+    contexts,
+    ...(currentContext !== undefined && merged.contexts.has(currentContext)
+      ? { current: currentContext }
+      : {}),
+  };
+}
+
+/** Reads and merges the kubeconfig files; `CREDENTIALS_MISSING` when none of them can be read. */
+async function readKubeconfigFiles(
   paths: readonly string[],
-  requestedContext: string | undefined,
   readFile: (filePath: string) => Promise<string>,
-): Promise<K8sConnectionConfig> {
+): Promise<MergedKubeconfig> {
   let currentContext: string | undefined;
   const clusters = new Map<
     string,
@@ -351,6 +423,15 @@ async function loadFromKubeconfigFiles(
     );
   }
 
+  return { currentContext, clusters, contexts, users };
+}
+
+async function loadFromKubeconfigFiles(
+  paths: readonly string[],
+  requestedContext: string | undefined,
+  readFile: (filePath: string) => Promise<string>,
+): Promise<K8sConnectionConfig> {
+  const { currentContext, clusters, contexts, users } = await readKubeconfigFiles(paths, readFile);
   const contextName = requestedContext ?? currentContext;
   if (!contextName) {
     throw new OpsCrewError(

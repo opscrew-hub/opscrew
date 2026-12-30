@@ -1,0 +1,311 @@
+// Feature 111 (T11115): design for a Kubernetes cluster the user already runs.
+import { readFile, stat } from "node:fs/promises";
+import { join } from "node:path";
+import type { OpsCrewError } from "@opscrew/core";
+import {
+  type Architecture,
+  type DeployPlan,
+  DeployPlanSchema,
+  type ProjectFacts,
+  type Requirements,
+  readArtifact,
+  writeArtifact,
+} from "@opscrew/plan-schema";
+import { describe, expect, it } from "vitest";
+import { type KubernetesConnection, recordKubernetesConnection } from "../kubernetes/record";
+import { writeKubernetesRecord } from "../provision/kubernetes-client";
+import {
+  createTestPhaseDeps,
+  FakeK8sCluster,
+  type FakeK8sClusterOptions,
+  makeRequirements,
+  nextPostgresFacts,
+  staticSpaFacts,
+  type TestPhaseDeps,
+} from "../testing";
+import { previewDesignOptions, runDesign } from "./run";
+
+const CONNECTION: KubernetesConnection = {
+  schemaVersion: 1,
+  context: "home",
+  namespace: "shop",
+  clusterKind: "k3s",
+  ingressClassName: "traefik",
+};
+
+const answers = (overrides: Partial<Requirements> = {}) =>
+  makeRequirements({
+    provider: "kubernetes",
+    region: undefined,
+    dnsProvider: "other",
+    domain: "app.example.com",
+    ...overrides,
+  });
+
+async function setup({
+  requirements = answers(),
+  connection = CONNECTION,
+  facts = staticSpaFacts(),
+}: {
+  requirements?: Requirements;
+  connection?: KubernetesConnection | null;
+  facts?: ProjectFacts;
+} = {}): Promise<TestPhaseDeps> {
+  const deps = await createTestPhaseDeps();
+  const architecture: Architecture = {
+    schemaVersion: 1,
+    generatedAt: "2026-12-29T10:00:00.000Z",
+    generator: { tool: "opscrew", version: "0.0.0-test" },
+    facts,
+    summary: "A test app.",
+    risks: [],
+    aiEnriched: false,
+  };
+  await writeArtifact("architecture", deps.paths.files.architecture, architecture);
+  await writeArtifact("requirements", deps.paths.files.requirements, requirements);
+  if (connection !== null) await recordKubernetesConnection(deps.paths, connection);
+  return deps;
+}
+
+const cluster = (options: FakeK8sClusterOptions = {}) => {
+  const fake = new FakeK8sCluster({ namespace: "shop", ...options });
+  return { kubernetes: { client: fake.createClient() } };
+};
+
+const exists = (path: string) =>
+  stat(path).then(
+    () => true,
+    () => false,
+  );
+const refusal = async (promise: Promise<unknown>): Promise<OpsCrewError> =>
+  promise.then(
+    () => {
+      throw new Error("expected a refusal");
+    },
+    (error) => error,
+  );
+const bootstrapFile = (deps: TestPhaseDeps) =>
+  join(deps.paths.root, "opscrew", "k8s", "bootstrap-rbac.yaml");
+
+/** The plan as it is once provisioned, or with what the user edits. */
+async function editPlan(deps: TestPhaseDeps, edit: (plan: DeployPlan) => unknown) {
+  const plan = await readArtifact("plan", deps.paths.files.plan);
+  await writeArtifact("plan", deps.paths.files.plan, DeployPlanSchema.parse(edit(plan)));
+}
+
+describe("the options for the user's Kubernetes cluster", () => {
+  it("are one unpriced option that says what OpsCrew leaves to the user", async () => {
+    const deps = await setup({ facts: nextPostgresFacts() });
+    const preview = await previewDesignOptions(deps, cluster());
+    expect(preview.options).toHaveLength(1);
+    const [option] = preview.options;
+    expect(option).toMatchObject({
+      id: "kubernetes",
+      title: "Your Kubernetes cluster (shop)",
+      cost: { monthly: { amount: 0 } },
+      services: [],
+      recommended: true,
+    });
+    const said = option?.tradeoffs.join("\n");
+    expect(said).toContain("opscrew provision --image");
+    expect(said).toContain("Point app.example.com at your Ingress controller's address yourself");
+    expect(said).toContain('namespace "shop"');
+    // The app's database is one it reaches elsewhere.
+    expect(preview.lines.join("\n")).toContain(
+      "The app uses PostgreSQL, which OpsCrew doesn't run in your cluster",
+    );
+    expect(preview.warnings.join("\n")).not.toContain("couldn't check");
+    // Nothing is written for a preview.
+    expect(await exists(deps.paths.files.plan)).toBe(false);
+    expect(await exists(bootstrapFile(deps))).toBe(false);
+  });
+
+  it("warn that design will write no plan for a login that can change the whole cluster", async () => {
+    const deps = await setup();
+    const { warnings, options } = await previewDesignOptions(
+      deps,
+      cluster({ overPrivileged: true }),
+    );
+    expect(options).toHaveLength(1);
+    expect(warnings.join("\n")).toContain("can change the whole cluster");
+    expect(warnings.join("\n")).toContain("instead of a plan");
+  });
+
+  it("come without the check when the cluster can't be read", async () => {
+    const deps = await setup();
+    const { warnings, options } = await previewDesignOptions(deps, {
+      kubernetes: {
+        config: {
+          env: {},
+          readFile: async () => {
+            throw Object.assign(new Error("no such file"), { code: "ENOENT" });
+          },
+        },
+      },
+    });
+    expect(options).toHaveLength(1);
+    expect(warnings.join("\n")).toContain("OpsCrew couldn't check your Kubernetes cluster");
+    expect(warnings.join("\n")).toContain("`opscrew provision` checks the login");
+  });
+});
+
+describe("a design for the user's Kubernetes cluster", () => {
+  it("writes a valid plan and the file that creates OpsCrew's login", async () => {
+    const deps = await setup({ facts: nextPostgresFacts() });
+    const { plan, lines } = await runDesign(deps, cluster());
+    expect(plan.target).toEqual({
+      provider: "kubernetes",
+      mode: "kubernetes",
+      namespace: "shop",
+      clusterKind: "k3s",
+      ingressClassName: "traefik",
+      networkPolicy: true,
+    });
+    expect(plan.services).toEqual([]);
+    expect(plan.deploy.strategy).toBe("rolling");
+    expect(plan.dns).toMatchObject({ domain: "app.example.com", proxied: false });
+    expect(plan.observability?.check).toBeUndefined();
+    expect(plan.app.env.find(({ name }) => name === "DATABASE_URL")).toMatchObject({
+      source: "user",
+      secret: true,
+    });
+    expect(await readArtifact("plan", deps.paths.files.plan)).toEqual(plan);
+    expect(await readFile(bootstrapFile(deps), "utf8")).toContain("opscrew-deployer");
+    const said = lines.join("\n");
+    expect(said).toContain("kubectl apply -f opscrew/k8s/bootstrap-rbac.yaml");
+    expect(said).toContain("opscrew provision --image");
+    // No server: no memory split, image signing or server price.
+    expect(said).not.toMatch(/Memory on|signs? (each|the) image/i);
+    expect(deps.reporter.messages("success").join("\n")).toContain(
+      "no server cost (you already run this Kubernetes cluster)",
+    );
+    // The context stays on this computer.
+    expect(await readFile(deps.paths.files.plan, "utf8")).not.toContain("context");
+  });
+
+  it("only reads the cluster", async () => {
+    const deps = await setup();
+    const fake = new FakeK8sCluster({ namespace: "shop" });
+    const before = JSON.stringify([...fake.objects]);
+    await runDesign(deps, { kubernetes: { client: fake.createClient() } });
+    expect(JSON.stringify([...fake.objects])).toBe(before);
+  });
+
+  it("serves through a tunnel behind Cloudflare", async () => {
+    const { ingressClassName: _class, ...rest } = CONNECTION;
+    const deps = await setup({
+      requirements: answers({ dnsProvider: "cloudflare" }),
+      connection: { ...rest, tunnel: "cloudflare" },
+    });
+    const { plan, lines } = await runDesign(deps, cluster());
+    expect(plan.target).toMatchObject({ tunnel: "cloudflare" });
+    expect(plan.dns.proxied).toBe(true);
+    expect(lines.join("\n")).toContain("OPSCREW_TUNNEL_TOKEN");
+  });
+
+  it("keeps what the user set in plan.yaml, and is the same plan again", async () => {
+    const deps = await setup();
+    await runDesign(deps, cluster());
+    await editPlan(deps, (plan) => ({
+      ...plan,
+      target: {
+        ...plan.target,
+        ingressClassName: "nginx",
+        ingressAnnotations: { "example.com/limit": "10" },
+        networkPolicy: false,
+      },
+      app: { ...plan.app, replicas: 3 },
+    }));
+    const { plan } = await runDesign(deps, cluster());
+    expect(plan.target).toMatchObject({
+      ingressClassName: "nginx",
+      ingressAnnotations: { "example.com/limit": "10" },
+      networkPolicy: false,
+    });
+    expect(plan.app.replicas).toBe(3);
+    const text = await readFile(deps.paths.files.plan, "utf8");
+    await runDesign(deps, cluster());
+    expect(await readFile(deps.paths.files.plan, "utf8")).toBe(text);
+  });
+});
+
+describe("what stops a design for the user's Kubernetes cluster", () => {
+  it("a login that can change the whole cluster: only the bootstrap file is written", async () => {
+    const deps = await setup();
+    const error = await refusal(runDesign(deps, cluster({ overPrivileged: true })));
+    expect(error.code).toBe("PHASE_PRECONDITION");
+    expect(error.message).toContain('limited to the namespace "shop"');
+    expect(error.hint).toContain("kubectl apply -f opscrew/k8s/bootstrap-rbac.yaml");
+    expect(error.hint).toContain("kubectl create token opscrew-deployer -n shop");
+    expect(await exists(deps.paths.files.plan)).toBe(false);
+    expect(await exists(bootstrapFile(deps))).toBe(true);
+  });
+
+  it("a namespace GitOps manages", async () => {
+    const managed = cluster({
+      liveObjects: [
+        {
+          apiVersion: "apps/v1",
+          kind: "Deployment",
+          metadata: {
+            name: "web",
+            namespace: "shop",
+            annotations: { "argocd.argoproj.io/tracking-id": "shop:apps/Deployment:shop/web" },
+          },
+        },
+      ],
+    });
+    for (const run of [previewDesignOptions, runDesign]) {
+      const deps = await setup();
+      const error = await refusal(run(deps, managed));
+      expect(error.code).toBe("PHASE_PRECONDITION");
+      expect(error.message).toMatch(/Argo CD|GitOps/);
+      expect(await exists(deps.paths.files.plan)).toBe(false);
+    }
+  });
+
+  it("no answers about the cluster", async () => {
+    const deps = await setup({ connection: null });
+    const error = await refusal(runDesign(deps, cluster()));
+    expect(error).toMatchObject({ code: "PHASE_PRECONDITION" });
+    expect(error.hint).toContain("opscrew interview");
+  });
+
+  it("a tunnel without a domain on Cloudflare", async () => {
+    const { ingressClassName: _class, ...rest } = CONNECTION;
+    const deps = await setup({ connection: { ...rest, tunnel: "cloudflare" } });
+    const error = await refusal(runDesign(deps, cluster()));
+    expect(error.message).toContain("A Cloudflare tunnel needs a domain");
+  });
+
+  it("a database OpsCrew was asked to run there", async () => {
+    const deps = await setup({
+      facts: nextPostgresFacts(),
+      requirements: answers({ keepExternalServices: { postgres: false } }),
+    });
+    const error = await refusal(runDesign(deps, cluster()));
+    expect(error.message).toContain("OpsCrew runs no postgres");
+    expect(error.hint).toContain("keepExternalServices.postgres: true");
+  });
+
+  it("an app deployed on a server, or in the cluster when a server is asked for", async () => {
+    const deployed = "2026-12-29T12:00:00.000Z";
+    const deps = await setup();
+    await runDesign(deps, cluster());
+    await editPlan(deps, (plan) => ({
+      ...plan,
+      deployment: { ...plan.deployment, lastApplyAt: deployed },
+    }));
+    await writeKubernetesRecord(deps.paths, {
+      namespace: "shop",
+      clusterServer: "https://k8s.example.com:6443",
+      clusterCaSha256: "a".repeat(64),
+      updatedAt: deployed,
+    });
+    await writeArtifact("requirements", deps.paths.files.requirements, makeRequirements());
+    const error = await refusal(runDesign(deps));
+    expect(error.message).toContain("deployed in your Kubernetes cluster");
+    expect(error.hint).toContain("to or from your Kubernetes cluster");
+    expect(error.hint).not.toContain("retarget");
+  });
+});

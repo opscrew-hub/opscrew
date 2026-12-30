@@ -26,6 +26,7 @@ import {
 import type { DeployPlan } from "@opscrew/plan-schema";
 import { z } from "zod";
 import type { PhaseDeps } from "../context";
+import { readKubernetesConnection } from "../kubernetes/record";
 import { ensureSecretFile } from "../shared/secret-files";
 
 /** Environment variable supplying a pinned container image digest for Kubernetes provision/drift. */
@@ -357,7 +358,7 @@ export async function resolveK8sClient(
   deps: Pick<PhaseDeps, "env" | "redactor" | "reporter" | "clock"> & {
     paths?: PhaseDeps["paths"];
   },
-  plan: DeployPlan,
+  plan: Pick<DeployPlan, "target">,
   services?: KubernetesServices,
   options: { skipClusterMatch?: boolean } = {},
 ): Promise<ResolvedK8sClient> {
@@ -366,8 +367,12 @@ export async function resolveK8sClient(
   if (services?.client !== undefined) {
     resolved = { client: services.client };
   } else {
+    // The context the user named in the interview, never whichever one kubectl selects now.
+    const context =
+      deps.paths === undefined ? undefined : (await readKubernetesConnection(deps.paths))?.context;
     const config = await loadK8sConnectionConfig({
       env: deps.env,
+      ...(context === undefined ? {} : { context }),
       ...(services?.config ?? {}),
     });
     let tokenExpiry: TokenExpiryInfo | undefined;

@@ -8,9 +8,9 @@ export const SERVER_NAME = "opscrew";
  * The variables OpsCrew's MCP tools read credentials (and the login parts that go with them) from,
  * besides the cloud providers' own: Cloudflare (and the new account's token while a move to
  * another account runs), GitHub, the hosts the other Git platforms' tokens are for, Portainer, the
- * registrars, a hosting account or SFTP host, the add-ons, the scheduled check's webhook, the app's
- * secrets file, the bucket keys, and OpsCrew's home folder. An app's own runtime settings and GitHub
- * Actions secrets are not among them.
+ * registrars, a hosting account or SFTP host, the user's Kubernetes cluster, the add-ons, the
+ * scheduled check's webhook, the app's secrets file, the bucket keys, and OpsCrew's home folder. An
+ * app's own runtime settings and GitHub Actions secrets are not among them.
  */
 const OTHER_CREDENTIAL_VARIABLES = [
   "CLOUDFLARE_API_TOKEN",
@@ -37,6 +37,13 @@ const OTHER_CREDENTIAL_VARIABLES = [
   "OPSCREW_SFTP_HOST",
   "OPSCREW_SFTP_USER",
   "OPSCREW_SFTP_KEY",
+  "KUBECONFIG",
+  "OPSCREW_K8S_SERVER",
+  "OPSCREW_K8S_CA_DATA",
+  "OPSCREW_K8S_TOKEN",
+  "OPSCREW_K8S_NAMESPACE",
+  "OPSCREW_K8S_IMAGE",
+  "OPSCREW_TUNNEL_TOKEN",
   "OPSCREW_BESZEL_TOKEN",
   "OPSCREW_GRAFANA_CLOUD_TOKEN",
   "OPSCREW_CHECK_WEBHOOK",

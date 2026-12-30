@@ -4,6 +4,7 @@ import {
   errorMessage,
   exists,
   listText,
+  OpsCrewError,
   type ProjectPaths,
   toPosixRelative,
 } from "@opscrew/core";
@@ -81,6 +82,13 @@ import {
   hostingAnswers,
   recordHostingAnswers,
 } from "./hosting";
+import {
+  KUBERNETES_FIELDS,
+  type KubernetesAnswers,
+  type KubernetesInterviewOptions,
+  kubernetesAnswers,
+  recordKubernetesAnswers,
+} from "./kubernetes";
 import {
   ADOPTED_SERVER_FIELDS,
   type AdoptedServerContext,
@@ -181,6 +189,15 @@ export interface InterviewOptions {
    */
   askHosting?: (questions: HostingQuestion[]) => Promise<InterviewAnswers>;
   /**
+   * Asks the follow-up questions for a Kubernetes cluster the user already runs (`provider:
+   * kubernetes`) and returns the answers keyed by question id (`kubernetes.context`, …). Called
+   * once with the contexts of the user's kubeconfig as choices, only when `answers` holds no
+   * Kubernetes answers. The cluster itself is not contacted.
+   */
+  askKubernetes?: KubernetesInterviewOptions["askKubernetes"];
+  /** How the interview finds and reads the user's kubeconfig (tests). */
+  kubeconfig?: KubernetesInterviewOptions["config"];
+  /**
    * How the interview reaches an existing Portainer: the adapter, the certificate confirmation
    * (the user's, never a model's) or a fingerprint given up front. The token comes only from
    * `PORTAINER_API_KEY`.
@@ -262,6 +279,12 @@ export interface InterviewResult {
    * account, saved in `.opscrew/hosting.json` (never the token or the key).
    */
   hosting?: HostingAnswers;
+  /**
+   * For a Kubernetes cluster the user already runs: the kubeconfig context, the namespace and how
+   * visitors reach the app, saved in `.opscrew/kubernetes.json` (never in
+   * `opscrew/requirements.yaml`; never a credential).
+   */
+  kubernetes?: KubernetesAnswers;
 }
 
 const errorCode = (error: unknown) =>
@@ -485,7 +508,10 @@ async function environmentSetupNote(
  * when the `OPSCREW_HOSTING_*` or `OPSCREW_SFTP_*` variables are set) it finds the panel, takes the
  * follow-ups (`hosting.*`) from the answers or `options.askHosting` (the hostname becomes the
  * `domain`; an SFTP host's key is confirmed) and saves the account in `.opscrew/hosting.json`
- * (never the token or the key). The questions about the app's components (each hosted service,
+ * (never the token or the key). For a Kubernetes cluster the user already runs (`provider:
+ * kubernetes`) it takes the follow-ups (`kubernetes.*`) from the answers or
+ * `options.askKubernetes`, checks the context against the user's kubeconfig without contacting the
+ * cluster, and saves them in `.opscrew/kubernetes.json`. The questions about the app's components (each hosted service,
  * each worker's command when no convention gives it) come from the answers or
  * `options.askComponents`. Missing or invalid answers throw `OpsCrewError("INVALID_INPUT")`
  * listing them; nothing is written then.
@@ -612,7 +638,8 @@ export async function runInterview(
     let split = splitFollowUps(answers, "server", SERVER_FIELDS);
     const portainerSplit = splitFollowUps(split.rest, "portainer", PORTAINER_FIELDS);
     const hostingSplit = splitFollowUps(portainerSplit.rest, "hosting", HOSTING_FIELDS);
-    let componentSplit = splitComponentAnswers(hostingSplit.rest, facts);
+    const kubernetesSplit = splitFollowUps(hostingSplit.rest, "kubernetes", KUBERNETES_FIELDS);
+    let componentSplit = splitComponentAnswers(kubernetesSplit.rest, facts);
     const answered =
       mail === undefined ? componentSplit.rest : { ...componentSplit.rest, domain: mail.hostname };
     if (mail !== undefined && !isBlank(answers.domain) && answers.domain !== mail.hostname) {
@@ -886,6 +913,27 @@ export async function runInterview(
         "The answers about an existing Portainer (portainer.*) were ignored, because the app does not run in your Portainer.",
       );
     }
+    let kubernetes: KubernetesAnswers | undefined;
+    if (requirements.provider === "kubernetes") {
+      if (noWeb) {
+        throw new OpsCrewError(
+          "INVALID_INPUT",
+          "An app without a web process can't run in your Kubernetes cluster with OpsCrew yet.",
+          { hint: "Choose a cloud server or a server you already have in `opscrew interview`." },
+        );
+      }
+      kubernetes = await kubernetesAnswers(deps, kubernetesSplit, {
+        ...(options.askKubernetes !== undefined ? { askKubernetes: options.askKubernetes } : {}),
+        ...(options.kubeconfig !== undefined ? { config: options.kubeconfig } : {}),
+        cloudflareDomain:
+          requirements.dnsProvider === "cloudflare" && requirements.domain !== undefined,
+        ...(requirements.domain !== undefined ? { domain: requirements.domain } : {}),
+      });
+    } else if (hasFollowUps(kubernetesSplit)) {
+      reporter.warn(
+        "The answers about a Kubernetes cluster (kubernetes.*) were ignored, because the app does not run in your Kubernetes cluster.",
+      );
+    }
     let hosting: HostingAnswers | undefined;
     // When hosting's domain came from `hosting.hostname` after a blank initial `domain`,
     // preserve a `dnsProvider` answered explicitly (e.g. `cloudflare`) instead of forcing `other`.
@@ -1118,6 +1166,13 @@ export async function runInterview(
         `Saved how to reach your Portainer in .opscrew/server.json, on this computer only. The access token stays in ${PORTAINER_TOKEN_VAR} and is never saved.`,
       );
     }
+    if (kubernetes !== undefined) {
+      // The context and namespace stay on this computer; the credentials stay in the kubeconfig.
+      await recordKubernetesAnswers(paths, kubernetes);
+      reporter.info(
+        `Saved ${kubernetes.context === undefined ? "the namespace" : "the kubeconfig context and the namespace"} for your Kubernetes cluster in .opscrew/kubernetes.json, on this computer only. OpsCrew never saves the cluster's credentials.`,
+      );
+    }
     if (hosting !== undefined) {
       // How OpsCrew reaches the account stays on this computer; the token and the key are never saved.
       await recordHostingAnswers(paths, hosting);
@@ -1129,7 +1184,10 @@ export async function runInterview(
     reporter.success(`Wrote ${toPosixRelative(paths.root, paths.files.requirements)}.`);
     const publicLog = signingPublicLog(options.repositoryPrivate);
     if (requirements.signImages === true && publicLog !== undefined) reporter.warn(publicLog);
-    if (mail === undefined) reporter.info(IMAGE_RETENTION_NOTE);
+    // OpsCrew pushes no images for an app in the user's cluster yet, so it deletes none.
+    if (mail === undefined && requirements.provider !== "kubernetes") {
+      reporter.info(IMAGE_RETENTION_NOTE);
+    }
     const setup = await environmentSetupNote(deps, facts);
     if (setup !== undefined) reporter.info(setup);
     const budget = requirements.budgetMonthly;
@@ -1141,6 +1199,8 @@ export async function runInterview(
           ? ", your own server"
           : requirements.provider === "portainer"
             ? ", your Portainer"
+            : requirements.provider === "kubernetes"
+              ? ", your Kubernetes cluster"
             : requirements.provider === "hosting"
               ? ", your hosting account"
               : isServerlessProvider(requirements.provider)
@@ -1164,6 +1224,7 @@ export async function runInterview(
       ...(shares ? { shares } : {}),
       ...(portainer ? { portainer } : {}),
       ...(hosting ? { hosting } : {}),
+      ...(kubernetes ? { kubernetes } : {}),
     };
   });
 }

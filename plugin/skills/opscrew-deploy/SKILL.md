@@ -1,6 +1,6 @@
 ---
 name: opscrew-deploy
-description: Take the user's app from this repository to a hardened production deployment on their own cloud, a server they already have, a Portainer they already run (on a NAS or any Docker host), a shared hosting account they already pay for (cPanel, Plesk, DirectAdmin or SFTP), or for a site with no server Cloudflare's hosting or GitHub Pages, with OpsCrew (scan, analyze, interview, design, prepare the code, then provision), and turn Portainer on or off. Use when the user wants to deploy, host, launch or "put online" their app, deploy to their own server, home server, NAS, Portainer or shared hosting (cPanel and the like), or move it off Lovable, Bolt, Replit or v0 hosting.
+description: Take the user's app from this repository to a hardened production deployment on their own cloud, a server they already have, a Portainer they already run (on a NAS or any Docker host), a Kubernetes cluster they already run, a shared hosting account they already pay for (cPanel, Plesk, DirectAdmin or SFTP), or for a site with no server Cloudflare's hosting or GitHub Pages, with OpsCrew (scan, analyze, interview, design, prepare the code, then provision), and turn Portainer on or off. Use when the user wants to deploy, host, launch or "put online" their app, deploy to their own server, home server, NAS, Portainer, Kubernetes cluster or shared hosting (cPanel and the like), or move it off Lovable, Bolt, Replit or v0 hosting.
 ---
 
 # Deploy this app with OpsCrew
@@ -27,8 +27,8 @@ This skill bundles detailed references in `references/` next to this file. Read 
 reference file before giving target-specific or day-2 guidance:
 
 - `references/targets-and-providers.md` — Read during **Steps 3–4** for target-specific interview
-  and design rules (`own`, `portainer`, `hosting`, `cloudflare-workers`, `github-pages`, home
-  hosting), cloud-provider caveats, components, builders, reverse proxies (`caddy`, `nginx`,
+  and design rules (`own`, `portainer`, `kubernetes`, `hosting`, `cloudflare-workers`,
+  `github-pages`, home hosting), cloud-provider caveats, components, builders, reverse proxies (`caddy`, `nginx`,
   `openlitespeed`), and object storage.
 - `references/provisioning-plans.md` — Read during **Step 7** for multi-plan hashes
   (`cloudflarePlanHash`, `storagePlanHash`, `hostPlanHash`, `stackPlanHash`,
@@ -56,8 +56,8 @@ reference file before giving target-specific or day-2 guidance:
    `provider` once the user picks a target so OpsCrew filters out irrelevant questions and returns
    only that target's follow-ups. Then call `opscrew_save_requirements` with the answers.
    - Ask **only** the essential questions returned by default. Do not ask for `region` or
-     `budgetMonthly` on `own`, `proxmox`, `portainer`, `hosting`, or `localhost` (and do not ask
-     for `region` on `cloudflare-workers` or `github-pages`), and do not ask `dnsProvider` when no
+     `budgetMonthly` on `own`, `proxmox`, `portainer`, `kubernetes`, `hosting`, or `localhost` (and
+     do not ask for `region` on `cloudflare-workers` or `github-pages`), and do not ask `dnsProvider` when no
      domain is given.
    - Never propose or assume defaults for user-preference questions (`provider`,
      `expectedMonthlyUsers`, `region`, `budgetMonthly`, `domain`, `dnsProvider`) — ask the user
@@ -68,12 +68,12 @@ reference file before giving target-specific or day-2 guidance:
      predefined defaults (or previous saved values).
    - Where to run the app: any cloud provider OpsCrew creates servers on (`npx opscrew providers`
      lists them and the variables each needs), a server the user already has (`own`, including a
-     home server), an existing Portainer (`portainer`), a shared hosting account (`hosting`), or
-     (where it fits a site with no server) `cloudflare-workers` or `github-pages`.
+     home server), an existing Portainer (`portainer`), a Kubernetes cluster they run
+     (`kubernetes`), a shared hosting account (`hosting`), or (where it fits a site with no server) `cloudflare-workers` or `github-pages`.
    - Never ask for SSH keys, passphrases, Portainer tokens (`PORTAINER_API_KEY`), hosting tokens, or
      passwords in chat, and never write a private server/Portainer address into a file, commit, or
      PR.
-   - When the user picks `own`, `portainer`, `hosting`, `cloudflare-workers`, `github-pages`, home
+   - When the user picks `own`, `portainer`, `kubernetes`, `hosting`, `cloudflare-workers`, `github-pages`, home
      hosting, background workers, hosted services, or S3 storage, read
      `references/targets-and-providers.md` for the exact questions and rules.
 4. **Design.** Call `opscrew_design_options`. Present each option with its monthly cost, whether it
@@ -84,7 +84,7 @@ reference file before giving target-specific or day-2 guidance:
      under 1 GB and Portainer pause briefly on restart), and reverse proxy (`caddy`, `nginx`,
      `openlitespeed`). If the budget currency differs from provider prices, say OpsCrew uses an
      approximate rate (search for today's rate only if the user asks for exact conversion).
-   - Before the user approves a plan on `own`, `portainer`, `hosting`, `cloudflare-workers`,
+   - Before the user approves a plan on `own`, `portainer`, `kubernetes`, `hosting`, `cloudflare-workers`,
      `github-pages`, OpenLiteSpeed, or a cloud provider with billing/snapshot/location caveats, read
      `references/targets-and-providers.md` and pass on every provider/target caveat.
 5. **Prepare the code.** Read `opscrew/plan.yaml` (`codeChanges`). Apply the pending changes by
@@ -105,7 +105,9 @@ reference file before giving target-specific or day-2 guidance:
    stores deploy secrets in CI, and opens a pull request with the infrastructure and deploy
    workflow. Merging that pull request deploys the app, except on the user's own Docker Swarm: there
    it only builds the image, and `npx opscrew provision` run again afterwards puts it live (so does
-   every later version).
+   every later version). On the user's Kubernetes cluster there is no pull request or pipeline: the
+   user builds and pushes the image and runs `npx opscrew provision --image <repository>@sha256:<digest>`
+   in their terminal, for each release.
 
    If the user wants to approve from chat instead, call `opscrew_plan`, show them the plan, cost
    and policy results, then call `opscrew_apply` with every returned plan hash (`planHash`, plus

@@ -1,9 +1,15 @@
+import { rm } from "node:fs/promises";
 import { applyK8s, planK8s } from "@opscrew/connector-kubernetes";
 import { OpsCrewError, plural } from "@opscrew/core";
 import { kubernetesTarget } from "@opscrew/iac-templates";
 import type { DeployPlan } from "@opscrew/plan-schema";
 import type { PhaseDeps } from "../context";
-import { describeK8sPlan, resolveK8sClient, saveK8sPlan } from "../provision/kubernetes-client";
+import {
+  describeK8sPlan,
+  kubernetesRecordFile,
+  resolveK8sClient,
+  saveK8sPlan,
+} from "../provision/kubernetes-client";
 import { refusalReason } from "../shared/approvals";
 import { recordTeardown, typeNameHint } from "./common";
 import type { DestroyOptions, DestroyPreview, DestroyResult } from "./types";
@@ -42,6 +48,7 @@ export async function destroyKubernetes(
   const bootstrapCleanup = `The Namespace "${target.namespace}", its bootstrap RBAC (ServiceAccount/Role/RoleBinding "opscrew-deployer"), and any non-OpsCrew resources stay untouched. To remove the bootstrap RBAC afterwards with your admin context: \`kubectl delete -f opscrew/k8s/bootstrap-rbac.yaml\`.`;
 
   if (planResult.plan.prune.length === 0) {
+    await rm(kubernetesRecordFile(deps.paths), { force: true });
     deps.reporter.info(
       `No OpsCrew-managed resources were found in namespace "${target.namespace}".`,
     );
@@ -139,6 +146,8 @@ export async function destroyKubernetes(
     summary: `Deleted ${plural(applyResult.pruned.length, "OpsCrew-managed resource")} in namespace "${target.namespace}".`,
     forgetAddress: false,
   });
+  // Nothing runs there any more: the app may now go to another namespace or cluster.
+  await rm(kubernetesRecordFile(deps.paths), { force: true });
 
   deps.reporter.success(
     `Deleted ${plural(applyResult.pruned.length, "OpsCrew-managed resource")} in namespace "${target.namespace}".`,

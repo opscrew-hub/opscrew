@@ -61,10 +61,11 @@
 
 ## Wave 4 — Agent Orchestration, CLI & MCP Wiring (`packages/agents`, `packages/cli`, `packages/mcp-server`)
 
-- [x] **T11109** Wire `design` and `provision` for Kubernetes targets (`k8s-apply` approval, external infra + `k8s-apply` two-approval flow, `opscrew/k8s/bootstrap-rbac.yaml`, etcd encryption & credential-scope disclosure) and update `approvals-shown.test.ts`.
+- [x] **T11109** Wire `provision` for Kubernetes targets (`k8s-apply` approval, external infra + `k8s-apply` two-approval flow, `opscrew/k8s/bootstrap-rbac.yaml`, etcd encryption & credential-scope disclosure) and update `approvals-shown.test.ts`.
   - **Owns:** `packages/agents/src/design/kubernetes.ts`, `packages/agents/src/provision/kubernetes.ts`, `packages/agents/src/provision/{run,plan-only}.ts`, `packages/agents/src/provision/kubernetes.test.ts`, `packages/agents/src/provision/approvals-shown.test.ts`
   - **Accept:** `provision` refuses GitOps-managed namespaces, over-privileged credentials, and unapproved hashes, supports `--plan-only` and `--approve <hash>`, handles external DB/DNS alongside `k8s-apply`; `approvals-shown.test.ts` passes.
   - **Verify:** `pnpm --filter @opscrew/agents exec vitest run src/provision/kubernetes.test.ts src/provision/approvals-shown.test.ts`
+  - **Correction (2026-12-30):** this task built design's option and bootstrap file as functions only a test called. `opscrew interview` and `opscrew design` reach them since T11115. Its provision renders no deploy workflow (T11116) and no DNS or tunnel (T11117).
 
 - [x] **T11110** Implement `status`, `logs`, and `drift` for Kubernetes targets (`FR-11109`).
   - **Owns:** `packages/agents/src/status/kubernetes.ts`, `packages/agents/src/logs/kubernetes.ts`, `packages/agents/src/drift/kubernetes.ts`, `packages/agents/src/status/run.ts`, `packages/agents/src/logs/{index,targets,read}.ts`, `packages/agents/src/drift/run.ts`, `packages/agents/src/kubernetes/ops.test.ts`
@@ -89,6 +90,22 @@
   - **Owns:** `docs/guide/kubernetes.md`, `docs/e2e-coverage.md`, `AGENTS.md`
   - **Accept:** Covers EKS, GKE, AKS, DOKS, and k3s setup, one-time `bootstrap-rbac.yaml`, Argo CD/Flux refusal, HPA + `metrics-server`, Ingress/TLS (noting Ingress NGINX retirement), etcd encryption disclosure, and day-to-day commands.
   - **Verify:** `pnpm lint && pnpm turbo run typecheck`
+
+---
+
+## Wave 6 — From the interview to a plan
+
+- [x] **T11115** Offer the user's Kubernetes cluster in `interview`, `design`, `env add` and their MCP tools, as OpsCrew does for the user's own Portainer.
+  - **Owns:** `packages/agents/src/interview/kubernetes.ts`, `packages/agents/src/kubernetes/record.ts`, `packages/agents/src/design/{kubernetes,run,plan,strategy,snapshots}.ts`, `packages/agents/src/environments/{add,list}.ts`, `packages/connectors/kubernetes/src/kubeconfig.ts`, `packages/cli/src/commands/{interview,design,env}.ts`, `packages/mcp-server/src/tools/{interview,design}.ts`, `plugin/skills/opscrew-deploy/**`, `docs/guide/kubernetes.md`
+  - **Accept:** the interview lists the kubeconfig's contexts and records the context and namespace on this computer only; design reads the cluster without changing it, offers one unpriced option with its limits, writes a valid plan and `bootstrap-rbac.yaml`, and stops for a GitOps-managed namespace, a login over the whole cluster (writing only the bootstrap file), data on disk and services OpsCrew would run; a live deployment isn't moved to or from the cluster; one CLI test goes from `interview` to `destroy` on fakes.
+  - **Verify:** `pnpm --filter @opscrew/agents exec vitest run src/interview/kubernetes.test.ts src/design/kubernetes.test.ts && pnpm --filter opscrew exec vitest run src/commands/kubernetes.test.ts && pnpm --filter @opscrew/mcp-server exec vitest run src/tools/kubernetes.test.ts`
+
+- [ ] **T11116** Have `provision` open the pull request with the deploy workflow T11108 renders, and store the `OPSCREW_K8S_*` secrets and variables it reads, so a push builds and deploys the app. `opscrew workflows update` refuses a cluster until then.
+  - **Accept:** the first image is built by that workflow, not by hand; each stored secret is listed before approval; `imagePullSecrets` is set for a private registry.
+
+- [ ] **T11117** Create the Cloudflare DNS record or tunnel of an app in a cluster under `iac-apply`, instead of asking the user for them.
+
+- [ ] **T11118** Run the scheduled check for an app in a cluster, and support apps without a web process there.
 
 ---
 

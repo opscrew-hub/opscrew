@@ -1,8 +1,14 @@
 import { join } from "node:path";
-import { renderBootstrapRbac } from "@opscrew/connector-kubernetes";
-import { writeFileAtomic } from "@opscrew/core";
+import {
+  assertNoGitOps,
+  checkNamespaceRbac,
+  renderBootstrapRbac,
+  requiredRbacRules,
+} from "@opscrew/connector-kubernetes";
+import { isUserFacingError, listText, OpsCrewError, writeFileAtomic } from "@opscrew/core";
 import {
   k8sManifestDir,
+  k8sWorkloadName,
   kubernetesTarget,
   NETWORK_POLICY_CNI_WARNING,
   type RenderedFile,
@@ -16,6 +22,9 @@ import {
   type Requirements,
 } from "@opscrew/plan-schema";
 import type { PhaseDeps } from "../context";
+import { type KubernetesConnection, readKubernetesConnection } from "../kubernetes/record";
+import { type KubernetesServices, resolveK8sClient } from "../provision/kubernetes-client";
+import { type Components, selfHostedServices } from "./components";
 import { noServerCost, OWN_SERVER_LOCATION } from "./own";
 
 /** Id of the single design option for an existing Kubernetes cluster. */
@@ -73,6 +82,276 @@ export function kubernetesIngressNote(
       ? ` TLS uses Secret "${target.tlsSecretName}".`
       : " Configure target.tlsSecretName (or a Cloudflare Origin CA kubernetes.io/tls Secret) for HTTPS.";
   return `${cls}${tls}`;
+}
+
+/** What the user does for each release: OpsCrew's workflow for a cluster isn't written yet. */
+export const KUBERNETES_IMAGE_NOTE =
+  "OpsCrew doesn't build the app's image or deploy each push to a cluster yet. Build the image, push it to a registry the cluster can pull from, and pass its digest for each release: `opscrew provision --image <repository>@sha256:<digest>`. For a private registry, first add its pull secret to the namespace's default service account.";
+
+/** The app's own address inside the cluster, which a tunnel's route names. */
+export function kubernetesWebAddress(plan: Pick<DeployPlan, "app">): string {
+  return `http://${k8sWorkloadName(plan.app.name, "web")}:80`;
+}
+
+/** How visitors reach the app, and which part of that the user sets up. */
+export function kubernetesDnsNote(
+  target: Pick<KubernetesTarget, "tunnel">,
+  { domain }: Pick<Requirements, "domain">,
+  address = "the app's service there",
+): string {
+  if (target.tunnel === "cloudflare") {
+    return `OpsCrew runs the tunnel's connector in the namespace, but doesn't create the tunnel. Create it in Cloudflare, route ${domain ?? "your domain"} to ${address}, and set its token in OPSCREW_TUNNEL_TOKEN when you run \`opscrew provision\`.`;
+  }
+  return domain === undefined
+    ? "Without a domain OpsCrew creates no Ingress: the app answers only inside the cluster until you answer `opscrew interview` with one."
+    : `Point ${domain} at your Ingress controller's address yourself: OpsCrew creates no DNS record for a cluster.`;
+}
+
+/** The interview's answers about the user's cluster, as design uses them. */
+export interface KubernetesDesignChoice {
+  /** The plan's target. */
+  target: KubernetesTarget;
+  /**
+   * What the login can do across the whole cluster, when it is more than OpsCrew accepts: design
+   * writes the file that creates a restricted login, and no plan.
+   */
+  overPrivileged?: readonly string[];
+}
+
+/** The plan's target from the interview's record; the plan's own edits come back in later. */
+function kubernetesTargetFrom(connection: KubernetesConnection): KubernetesTarget {
+  const { namespace, clusterKind, ingressClassName, tlsSecretName, tunnel } = connection;
+  return {
+    provider: "kubernetes",
+    mode: "kubernetes",
+    namespace,
+    clusterKind,
+    ...(ingressClassName === undefined ? {} : { ingressClassName }),
+    ...(tlsSecretName === undefined ? {} : { tlsSecretName }),
+    ...(tunnel === undefined ? {} : { tunnel }),
+    networkPolicy: true,
+  };
+}
+
+/** Stops design with why the app can't run in the cluster, before anything is written. */
+function misfit(reason: string, hint: string): OpsCrewError {
+  return new OpsCrewError(
+    "PHASE_PRECONDITION",
+    `The app can't run in your Kubernetes cluster with OpsCrew: ${reason}. Nothing was written.`,
+    { hint },
+  );
+}
+
+/**
+ * The requirements as they apply in the user's cluster, where OpsCrew runs only the app: every
+ * service the app uses is one it reaches elsewhere, unless the user answered that OpsCrew runs it.
+ * @throws OpsCrewError `PHASE_PRECONDITION` for such an answer.
+ */
+export function onKubernetes(facts: ProjectFacts, requirements: Requirements): Requirements {
+  const answers = requirements.keepExternalServices;
+  const services = selfHostedServices(facts, answers);
+  const refused =
+    services.find(({ kind }) => answers[kind] === false)?.kind ??
+    (facts.objectStorage !== undefined && answers.s3 === false ? "s3" : undefined);
+  if (refused !== undefined) {
+    throw misfit(
+      refused === "s3"
+        ? "OpsCrew creates no bucket for an app there"
+        : `OpsCrew runs no ${refused} or other service there`,
+      `Use a hosted one: answer keepExternalServices.${refused}: true in \`opscrew interview\`, then run \`opscrew design\` again. Or choose a server in the interview, where OpsCrew runs it.`,
+    );
+  }
+  return {
+    ...requirements,
+    keepExternalServices: {
+      ...answers,
+      ...Object.fromEntries(services.map(({ kind }) => [kind, true])),
+    },
+  };
+}
+
+/** What the user provides for the services the app uses that no hosting provider was found for. */
+export function kubernetesServiceLines(
+  facts: ProjectFacts,
+  answered: Pick<Requirements, "keepExternalServices">,
+): string[] {
+  const titles = selfHostedServices(facts, answered.keepExternalServices).map(({ title }) => title);
+  if (titles.length === 0) return [];
+  return [
+    `The app uses ${listText(titles)}, which OpsCrew doesn't run in your cluster: use a hosted one, or one you already run, and set its address in the app's production environment before \`opscrew provision\`.`,
+  ];
+}
+
+/**
+ * The earlier plan as a cluster's design starts from it: the services and data folders OpsCrew ran
+ * on a server that is gone don't come along.
+ */
+export function withoutServerParts(previous: DeployPlan | undefined): DeployPlan | undefined {
+  if (previous === undefined || isKubernetesPlan(previous)) return previous;
+  const { storage: _storage, ...rest } = previous;
+  return { ...rest, services: [] };
+}
+
+/**
+ * The new target with what the user set in plan.yaml for the same kind of target: autoscaling, the
+ * network policy and the Ingress's annotations; and its class and certificate, unless the
+ * interview was answered after the plan was written (`answeredLater`).
+ */
+export function keptKubernetesTarget(
+  fresh: KubernetesTarget,
+  previous: KubernetesTarget,
+  answeredLater: boolean,
+): KubernetesTarget {
+  const { hpa, networkPolicy, ingressAnnotations, ingressClassName, tlsSecretName } = previous;
+  const ingress =
+    fresh.tunnel === undefined && previous.tunnel === undefined && !answeredLater
+      ? {
+          ...(ingressClassName === undefined ? {} : { ingressClassName }),
+          ...(tlsSecretName === undefined ? {} : { tlsSecretName }),
+        }
+      : {};
+  return {
+    ...fresh,
+    ...ingress,
+    networkPolicy,
+    ...(hpa === undefined ? {} : { hpa }),
+    ...(ingressAnnotations === undefined ? {} : { ingressAnnotations }),
+  };
+}
+
+/**
+ * Refuses what the app keeps on a server's disk: SQLite, uploaded files and volumes.
+ * @throws OpsCrewError `PHASE_PRECONDITION`, before anything is written.
+ */
+export function requireNoKubernetesData(components: Pick<Components, "services" | "storage">): void {
+  const { sqlite, files, volumes, objectStorage } = components.storage ?? {};
+  const elsewhere = "Or choose a server in `opscrew interview`, which keeps them on its disk.";
+  if (sqlite !== undefined) {
+    throw misfit(
+      "it keeps its data in SQLite, and OpsCrew gives an app there no disk",
+      `Move the app to a hosted PostgreSQL or MySQL first. ${elsewhere}`,
+    );
+  }
+  if (files !== undefined || (volumes?.length ?? 0) > 0) {
+    throw misfit(
+      "it keeps files in its own folder, and OpsCrew gives an app there no disk",
+      `Store the files in object storage (S3) first. ${elsewhere}`,
+    );
+  }
+  const service = components.services.find(({ enabled }) => enabled)?.name;
+  if (service !== undefined || objectStorage !== undefined) {
+    throw misfit(
+      service === undefined
+        ? "OpsCrew creates no bucket for an app there"
+        : `OpsCrew runs no database or other service there, and opscrew/declared.yaml or the plan asks for ${service}`,
+      "Use a hosted one and remove it from the file, or choose a server in `opscrew interview`.",
+    );
+  }
+}
+
+/**
+ * Looks at the cluster with the login and namespace the user named, reading only: a namespace
+ * Argo CD or Flux manages stops design, and a login that can change the whole cluster is reported
+ * in the choice. What can't be read is a warning, since `opscrew provision` checks all of it again.
+ * @throws OpsCrewError `PHASE_PRECONDITION` for a namespace GitOps manages, or without answers.
+ */
+export async function kubernetesDesignChoice(
+  deps: PhaseDeps,
+  requirements: Requirements,
+  warn: (text: string) => void,
+  services?: KubernetesServices,
+): Promise<KubernetesDesignChoice> {
+  const connection = await readKubernetesConnection(deps.paths);
+  if (connection === undefined) {
+    throw new OpsCrewError(
+      "PHASE_PRECONDITION",
+      "OpsCrew has no answers about your Kubernetes cluster on this computer. Nothing was written.",
+      {
+        hint: "Run `opscrew interview` and choose the Kubernetes cluster you already run: it asks for the kubeconfig context and the namespace.",
+      },
+    );
+  }
+  if (
+    connection.tunnel !== undefined &&
+    (requirements.dnsProvider !== "cloudflare" || requirements.domain === undefined)
+  ) {
+    throw new OpsCrewError(
+      "PHASE_PRECONDITION",
+      "A Cloudflare tunnel needs a domain whose DNS is on Cloudflare, and your answers have none. Nothing was written.",
+      { hint: "Run `opscrew interview` again: give the domain, or answer ingress for the cluster." },
+    );
+  }
+  const target = kubernetesTargetFrom(connection);
+  const { namespace } = target;
+  let client: Awaited<ReturnType<typeof resolveK8sClient>>["client"];
+  let access: Awaited<ReturnType<typeof checkNamespaceRbac>>;
+  try {
+    ({ client } = await resolveK8sClient(deps, { target }, services, { skipClusterMatch: true }));
+    access = await checkNamespaceRbac(client, namespace, requiredRbacRules({ readOnly: true }));
+  } catch (error) {
+    warn(notChecked(error));
+    return { target };
+  }
+  try {
+    await assertNoGitOps(client, namespace);
+  } catch (error) {
+    if (isUserFacingError(error) && error.code === "PHASE_PRECONDITION") throw error;
+    warn(notChecked(error));
+  }
+  if (access.overPrivileged) {
+    return { target, overPrivileged: access.overPrivilegeFindings.map(({ label }) => label) };
+  }
+  if (access.missingRules.length > 0) {
+    warn(
+      `The login OpsCrew uses can't read everything it needs in the namespace "${namespace}" yet. Apply the file design writes (opscrew/k8s/bootstrap-rbac.yaml in the app's repository) with your administrator login before \`opscrew provision\`.`,
+    );
+  }
+  return { target };
+}
+
+/** Why the cluster could not be looked at, and what that means. */
+function notChecked(error: unknown): string {
+  const reason = isUserFacingError(error) ? error.message : "it did not answer";
+  return `OpsCrew couldn't check your Kubernetes cluster (${reason.replace(/\.$/, "")}). It plans without the check; \`opscrew provision\` checks the login, the namespace and GitOps again before it changes anything.`;
+}
+
+/** What design says of a login that can change the whole cluster. */
+export function overPrivilegedText(namespace: string, findings: readonly string[]): string {
+  return `The login OpsCrew was given for your Kubernetes cluster can change the whole cluster (${findings.join("; ")}). OpsCrew deploys only with a login limited to the namespace "${namespace}"`;
+}
+
+/** How to create the restricted login from `file` and give it to OpsCrew. */
+export function restrictedLoginSteps(
+  target: Pick<KubernetesTarget, "namespace" | "clusterKind">,
+  file: string,
+): string {
+  const cloud = { eks: "IAM role", gke: "service account", aks: "Entra ID identity" }[
+    target.clusterKind as string
+  ];
+  const login =
+    cloud === undefined
+      ? `create its token with \`kubectl create token opscrew-deployer -n ${target.namespace} --duration=2160h\``
+      : `create its token with \`kubectl create token opscrew-deployer -n ${target.namespace} --duration=2160h\` (or bind an ${cloud} to the role in that file)`;
+  return `Apply the file once with your administrator login: \`kubectl apply -f ${file}\`. Then ${login}, and give it to OpsCrew: set OPSCREW_K8S_SERVER, OPSCREW_K8S_CA_DATA and OPSCREW_K8S_TOKEN, or add it to your kubeconfig as a context and name that in \`opscrew interview\`.`;
+}
+
+/**
+ * Writes the file that creates OpsCrew's restricted login, then stops: with the login it was given
+ * no command of OpsCrew's works in the cluster, so no plan is written.
+ */
+export async function refuseOverPrivileged(
+  deps: Pick<PhaseDeps, "paths">,
+  plan: DeployPlan,
+  findings: readonly string[],
+): Promise<never> {
+  const target = kubernetesTarget(plan);
+  const file = renderKubernetesBootstrapFile(plan);
+  await writeFileAtomic(join(deps.paths.root, file.path), file.content, { mode: 0o644 });
+  throw new OpsCrewError(
+    "PHASE_PRECONDITION",
+    `${overPrivilegedText(target.namespace, findings)}. It wrote ${file.path}, which creates that login, and no plan.`,
+    { hint: `${restrictedLoginSteps(target, file.path)} Then run \`opscrew design\` again.` },
+  );
 }
 
 /** True when `plan` deploys to an existing Kubernetes cluster. */
@@ -200,6 +479,8 @@ export function buildKubernetesOption(input: KubernetesOptionInput): DesignOptio
     tradeoffs: [
       `Requires Kubernetes >= ${KUBERNETES_MIN_VERSION}; OpsCrew never creates, upgrades, or sizes cluster nodes.`,
       "Databases remain outside the cluster (managed cloud database or an OpsCrew server).",
+      KUBERNETES_IMAGE_NOTE,
+      kubernetesDnsNote(target, requirements),
       ...disclosures,
     ],
   });
