@@ -309,7 +309,11 @@ export async function destroyOwnSwarm(
   const initialAddonState =
     existingAddonStacks.length > 0
       ? await inspectSwarmAddonState(session.remote)
-      : { users: {} as Record<string, string[]>, managedStacks: {} };
+      : {
+          users: {} as Record<string, string[]>,
+          managedStacks: {},
+          secrets: {} as Record<string, string[]>,
+        };
   const initialAddonUsers = initialAddonState.users;
   const enabledAddons = new Set<SwarmAddonName>(enabledSwarmAddons(plan));
 
@@ -329,6 +333,7 @@ export async function destroyOwnSwarm(
         ownerStack: stackName,
         users,
         managedStacks: initialAddonState.managedStacks,
+        liveSecretNames: initialAddonState.secrets[addon] ?? [],
       });
       if (addonPlan.action === "keep") {
         deps.reporter.info(
@@ -341,7 +346,12 @@ export async function destroyOwnSwarm(
         kind: "host-apply",
         planHash: addonHash,
         title: `Remove unused Swarm add-on stack "${addonPlan.stackName}"`,
-        details: `Remove add-on stack ${addonPlan.stackName} (no other app on this Swarm uses it).`,
+        details: [
+          `Remove add-on stack ${addonPlan.stackName} (no other app on this Swarm uses it).`,
+          ...(addonPlan.action === "remove" && addonPlan.secretNames !== undefined
+            ? [`Its Swarm secrets, removed: ${addonPlan.secretNames.join(", ")}`]
+            : []),
+        ].join("\n"),
         allowDestroy: true,
         confirmPhrase: addonPlan.stackName,
       });

@@ -10,7 +10,7 @@ import type { DeployPlan } from "@opscrew/plan-schema";
 import { docker } from "../../__fixtures__/docker";
 import { testContext } from "../../__fixtures__/plans";
 import { IMAGES } from "../../pins";
-import type { RenderContext } from "../../types";
+import type { RuntimeContext } from "../../runtime";
 import { renderSwarmStack, swarmStackEnvKeys } from "../index";
 
 export const MINUTES = 60_000;
@@ -124,7 +124,7 @@ export interface DindNode {
 /** What a deploy of the test is given besides the plan and the values. */
 export interface DindDeploy {
   /** What the stack is rendered with, over {@link testContext}'s. */
-  context?: Partial<RenderContext>;
+  context?: Partial<Pick<RuntimeContext, "acmeEmail" | "originTls">>;
   /** The digest of the app's image, from {@link DindSwarm.push}; {@link APP_IMAGE} without one. */
   digest?: string;
   /** Changes the stack file before it is deployed. */
@@ -255,9 +255,9 @@ export async function dindSwarm(count = 1): Promise<DindSwarm> {
       buildApp() {
         for (const node of nodes) node.run(`docker build --quiet -t ${APP_IMAGE} -`, DOCKERFILE);
       },
-      deploy(plan, values = {}, { context, digest, edit = (text) => text } = {}) {
+      deploy(plan, values = {}, { context, digest, edit = (text: string) => text } = {}) {
         const stack = `opscrew-${plan.app.name}`;
-        const rendered = renderSwarmStack(plan, testContext(context), {
+        const rendered = renderSwarmStack(plan, { ...testContext(), ...context }, {
           configs: "file",
           dataNodeId: manager.id,
           image: digest === undefined ? PUSHED_IMAGE : `${PUSHED_NAME}@${digest}`,

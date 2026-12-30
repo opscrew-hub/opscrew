@@ -466,14 +466,24 @@ describe("the app's stacks in a Swarm Portainer (FR-7513, FR-7514)", () => {
     expect(beszelStack).toBeDefined();
     const beszelEnv = Object.fromEntries((beszelStack?.Env ?? []).map((e) => [e.name, e.value]));
     expect(beszelEnv.BESZEL_KEY).toMatch(/^ssh-ed25519 /);
-    expect(beszelEnv.BESZEL_TOKEN).toMatch(/^[0-9a-f]{48}$/);
-    expect(beszelEnv.BESZEL_PASSWORD?.length).toBeGreaterThanOrEqual(24);
     expect(beszelEnv.BESZEL_USER_EMAIL).toBe("admin@opscrew.invalid");
+    // The passwords and tokens are Swarm secrets: the stack has only their names, the plan too.
+    const secretFor = (key: string) => {
+      const name = beszelEnv[`${key}_SECRET`] ?? "";
+      expect(fake.secrets.get(name)?.addon).toBe("beszel");
+      return fake.secrets.get(name)?.value ?? "";
+    };
+    const token = secretFor("BESZEL_TOKEN");
+    expect(token).toMatch(/^[0-9a-f]{48}$/);
+    expect(secretFor("BESZEL_PASSWORD").length).toBeGreaterThanOrEqual(24);
+    expect(secretFor("BESZEL_HUB_KEY")).toContain("OPENSSH PRIVATE KEY");
+    expect(fake.secrets.size).toBe(3);
     expect(deps.reporter.text()).toContain("AllowBindMountsForRegularUsers");
-    expect(deps.reporter.text()).not.toContain(beszelEnv.BESZEL_TOKEN ?? "");
-    expect(deps.redactor.redact(`tok=${beszelEnv.BESZEL_TOKEN}`)).not.toContain(
-      beszelEnv.BESZEL_TOKEN ?? "",
-    );
+    for (const { value } of fake.secrets.values()) {
+      expect(JSON.stringify(fake.stacks)).not.toContain(value.split("\n")[1] ?? value);
+      expect(deps.reporter.text()).not.toContain(value);
+      expect(deps.redactor.redact(`it is ${value}`)).not.toContain(value);
+    }
 
     // 2. Second app on the same Swarm enables Beszel -> reuses `opscrew-beszel` without recreating.
     fake.serviceAddonLabels.set("opscrew-shop2", ["beszel"]);
@@ -511,6 +521,7 @@ describe("the app's stacks in a Swarm Portainer (FR-7513, FR-7514)", () => {
       expect.objectContaining({ addon: "beszel", action: "removed" }),
     ]);
     expect(fake.stacks.some((s) => s.Name === "opscrew-beszel")).toBe(false);
+    expect(fake.secrets.size).toBe(0);
 
     // 5. Portainer add-on stays refused on Portainer Swarm.
     const withPortainerAddon: DeployPlan = {
@@ -565,13 +576,15 @@ describe("the app's stacks in a Swarm Portainer (FR-7513, FR-7514)", () => {
       });
 
     // Missing GRAFANA_API_KEY fails closed BEFORE any stack is deployed to Portainer.
-    await expect(preResolve()).rejects.toThrow(/missing required value \(GRAFANA_API_KEY\)/);
+    await expect(preResolve()).rejects.toThrow(
+      /missing required value \(OPSCREW_GRAFANA_CLOUD_TOKEN\)/,
+    );
 
     // When provided, pre-resolved values are reused cleanly without re-resolving.
     const apiKey = fakeSecret("generic-password", "portainer-grafana-cloud");
     deps.env = { PORTAINER_API_KEY: TOKEN, OPSCREW_GRAFANA_CLOUD_TOKEN: apiKey };
     const preResolved = await preResolve();
-    expect(preResolved.get("grafana-cloud")?.GRAFANA_API_KEY).toBe(apiKey);
+    expect(preResolved.get("grafana-cloud")?.env.GRAFANA_API_KEY).toBe(apiKey);
     const reconciled = await reconcilePortainerSwarmAddons(deps, {
       plan: withGrafanaCloud,
       client,
@@ -599,6 +612,56 @@ describe("the app's stacks in a Swarm Portainer (FR-7513, FR-7514)", () => {
       preResolvedEnv: new Map(),
     });
     expect(again.actions).toEqual([{ addon: "grafana-cloud", action: "reused" }]);
+  });
+
+  it("shows an add-on's plan with the hash that approves it, and gives another project's stack no secrets of its own", async () => {
+    const plan = DeployPlanSchema.parse({
+      ...swarmPlan(),
+      observability: { beszel: { enabled: true, version: "0.21.1" } },
+    });
+    const setUp = async () => {
+      const deps = await createTestPhaseDeps({
+        env: { PORTAINER_API_KEY: TOKEN },
+        approvalHandler: new ScriptedApprovalHandler(() => true),
+      });
+      const client = portainerClient(
+        { url: PORTAINER_URL, certFingerprint: CERT.fingerprint },
+        TOKEN,
+        { redactor: deps.redactor, valueKey: new Uint8Array(32).fill(7), request: fake.request },
+      );
+      const at = { client, environmentId: 3, swarmId: SWARM_ID, dataNodeId: NODE_ID };
+      return {
+        deps,
+        run: (more: object) => reconcilePortainerSwarmAddons(deps, { plan, ...at, ...more }),
+      };
+    };
+    const fake = swarmPortainer({ token: TOKEN });
+    const first = await setUp();
+    const [shown] = (await first.run({ planOnly: true })).actions;
+    expect(shown?.action).toBe("planned");
+    expect(first.deps.reporter.text()).toContain(`--approve ${shown?.planHash}`);
+    expect(first.deps.reporter.text()).toMatch(/opscrew-beszel-token-[0-9a-f]{12}/);
+    expect(fake.secrets.size).toBe(0);
+    // The same values, so the same plan and hash.
+    expect((await first.run({})).actions).toEqual([
+      { addon: "beszel", action: "installed", planHash: shown?.planHash },
+    ]);
+
+    // Another project whose plan renders the stack differently, while the first app uses it.
+    fake.serviceAddonLabels.set("opscrew-shop", ["beszel"]);
+    const secrets = [...fake.secrets.keys()];
+    const other = await setUp();
+    const memoryMb = { hub: 256, agent: 64, proxy: 32 };
+    const changed = DeployPlanSchema.parse({
+      ...plan,
+      app: { ...plan.app, name: "blog" },
+      observability: { beszel: { enabled: true, version: "0.21.1", memoryMb } },
+    });
+    expect((await other.run({ plan: changed })).actions).toEqual([
+      { addon: "beszel", action: "reused" },
+    ]);
+    expect(other.deps.reporter.text()).toContain("another project set it up");
+    expect([...fake.secrets.keys()]).toEqual(secrets);
   });
 
   it("prepares Portainer Swarm stacks with target.edge: nginx and openlitespeed (T11314)", async () => {

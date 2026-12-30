@@ -2225,6 +2225,8 @@ describe("own Swarm lifecycle: interview, design, provision, verify, drift, dest
     const withoutBeszel = DeployPlanSchema.parse({ ...base, observability: undefined });
 
     const deployedAddons: { command: string; input?: string }[] = [];
+    /** The Swarm secrets made for it, by name. */
+    const secrets = new Map<string, string>();
     const removedAddons: string[] = [];
     const deployedApps = new Set<string>();
     let beszelPresent = false;
@@ -2246,6 +2248,7 @@ describe("own Swarm lifecycle: interview, design, provision, verify, drift, dest
           if (command.includes('index .Spec.Labels "com.docker.stack.namespace"')) {
             const lines = [
               ...serviceLabelLines,
+              ...[...secrets.keys()].map((name) => `@secret beszel ${name}`),
               ...(beszelPresent
                 ? [
                     `opscrew-beszel dev.opscrew.addon-stack=beszel${beszelSpecHash ? ` dev.opscrew.addon-spec-sha256=${beszelSpecHash}` : ""}`,
@@ -2258,6 +2261,12 @@ describe("own Swarm lifecycle: interview, design, provision, verify, drift, dest
               stderr: "",
               timedOut: false,
             };
+          }
+          if (command.includes("docker secret create")) {
+            const name = /SECRET_NAME='([^']+)'/.exec(command)?.[1] ?? "";
+            const [value = ""] = (options?.input ?? "").split("\n");
+            secrets.set(name, Buffer.from(value, "base64").toString("utf8"));
+            return { exitCode: 0, stdout: "", stderr: "", timedOut: false };
           }
           if (command.includes("swarm-addon-write") && command.includes("opscrew-beszel")) {
             const m = /dev\.opscrew\.addon-spec-sha256:\s*"?([0-9a-f]{64})"?/.exec(
@@ -2307,14 +2316,18 @@ describe("own Swarm lifecycle: interview, design, provision, verify, drift, dest
         }),
     );
     expect(stdinMap.BESZEL_KEY).toMatch(/^ssh-ed25519 /);
-    expect(stdinMap.BESZEL_TOKEN).toMatch(/^[0-9a-f]{48}$/);
-    expect(stdinMap.BESZEL_PASSWORD?.length).toBeGreaterThanOrEqual(24);
     expect(stdinMap.BESZEL_USER_EMAIL).toBe("admin@opscrew.invalid");
-    // Secrets were registered with the redactor and never leaked into command text.
-    expect(deployedAddons[0]?.command).not.toContain(stdinMap.BESZEL_TOKEN ?? "");
-    expect(deps.redactor.redact(`tok=${stdinMap.BESZEL_TOKEN}`)).not.toContain(
-      stdinMap.BESZEL_TOKEN ?? "",
-    );
+    // The passwords and tokens are Swarm secrets made before it: the stack gets only their names.
+    const secretFor = (key: string) => secrets.get(stdinMap[`${key}_SECRET`] ?? "") ?? "";
+    expect(secretFor("BESZEL_TOKEN")).toMatch(/^[0-9a-f]{48}$/);
+    expect(secretFor("BESZEL_PASSWORD").length).toBeGreaterThanOrEqual(24);
+    expect(secretFor("BESZEL_HUB_KEY")).toContain("OPENSSH PRIVATE KEY");
+    expect(secrets.size).toBe(3);
+    // Registered with the redactor, and in no command or input of the deploy.
+    for (const value of secrets.values()) {
+      expect(JSON.stringify(deployedAddons)).not.toContain(value.split("\n")[1] ?? value);
+      expect(deps.redactor.redact(`it is ${value}`)).not.toContain(value);
+    }
 
     // 2. Second app on the same Swarm enables Beszel -> reuses existing `opscrew-beszel`.
     const dir2 = await mkdtemp(join(tmpdir(), "opscrew-own-swarm-addons2-"));
@@ -2354,6 +2367,7 @@ describe("own Swarm lifecycle: interview, design, provision, verify, drift, dest
       services: { own: { remote: makeAddonRemote } },
     });
     expect(removedAddons).toHaveLength(1);
+    for (const name of secrets.keys()) expect(removedAddons[0]).toContain(name);
     expect(beszelPresent).toBe(false);
     expect(
       destroyed2.destroyed.some((r) => r.address === "docker_swarm_stack.opscrew-beszel"),
@@ -2391,7 +2405,7 @@ describe("own Swarm lifecycle: interview, design, provision, verify, drift, dest
       provisionOwnSwarm(deps, withGrafanaCloud, {
         services: { own: { remote: () => remote } },
       }),
-    ).rejects.toThrow(/missing required value \(GRAFANA_API_KEY\)/);
+    ).rejects.toThrow(/missing required value \(OPSCREW_GRAFANA_CLOUD_TOKEN\)/);
     expect(mutatingCalls).toHaveLength(0);
   });
 

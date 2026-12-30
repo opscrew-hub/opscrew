@@ -13,6 +13,8 @@ const COMPOSE_PROJECT_LABEL = "com.docker.compose.project";
 const STACK_NAMESPACE_LABEL = "com.docker.stack.namespace";
 /** The label OpsCrew puts on each Swarm config it creates (connector-portainer's). */
 const APP_LABEL = "opscrew.app";
+/** The label OpsCrew puts on each Swarm secret of an add-on (connector-portainer's). */
+const ADDON_SECRET_LABEL = "dev.opscrew.addon-secret";
 
 /** The Swarm node Portainer reaches in {@link swarmPortainer} (25 lower-case letters and digits). */
 export const NODE_ID = "n0de1d0f7hemanager0000001";
@@ -53,6 +55,8 @@ export interface SwarmPortainerOptions extends FakePortainerOptions {
 export interface SwarmPortainer extends FakePortainer {
   /** The Swarm's configs' contents, by name. */
   readonly configs: Map<string, string>;
+  /** The Swarm's secrets by name: their values and the add-on each is labelled with. */
+  readonly secrets: Map<string, { value: string; addon?: string }>;
   /** The app each config is labelled with (`opscrew.app`), by name. */
   readonly configApps: Map<string, string>;
   /** `METHOD path` of every request, as sent (Swarm paths included). */
@@ -76,6 +80,7 @@ export function swarmPortainer(options: SwarmPortainerOptions): SwarmPortainer {
   const envId = options.environmentId ?? 3;
   const configs = new Map(Object.entries(options.configs ?? {}));
   const configApps = new Map<string, string>();
+  const secrets: SwarmPortainer["secrets"] = new Map();
   const inUse = new Set(options.inUse ?? []);
   /** A Swarm stack's volumes are labelled with its namespace, not a Compose project. */
   const relabel = () => {
@@ -155,6 +160,39 @@ export function swarmPortainer(options: SwarmPortainerOptions): SwarmPortainer {
       configApps.delete(name);
       return json(204);
     }
+    if (authorized && init.method === "GET" && path === `${docker}/secrets`) {
+      return json(
+        200,
+        [...secrets].map(([name, { addon }]) => ({
+          ID: sha256Hex(name).slice(0, 25),
+          Spec: { Name: name, Labels: addon === undefined ? null : { [ADDON_SECRET_LABEL]: addon } },
+        })),
+      );
+    }
+    if (authorized && init.method === "POST" && path === `${docker}/secrets/create`) {
+      const body = JSON.parse(init.body ?? "{}") as {
+        Name: string;
+        Data: string;
+        Labels?: Record<string, string>;
+      };
+      if (secrets.has(body.Name)) return json(409, { message: "secret already exists" });
+      const addon = body.Labels?.[ADDON_SECRET_LABEL];
+      secrets.set(body.Name, {
+        value: Buffer.from(body.Data, "base64").toString("utf8"),
+        ...(addon === undefined ? {} : { addon }),
+      });
+      return json(201, { ID: sha256Hex(body.Name).slice(0, 25) });
+    }
+    const secret = new RegExp(`^${docker}/secrets/([^/]+)$`).exec(path);
+    if (authorized && init.method === "DELETE" && secret !== null) {
+      const name = decodeURIComponent(secret[1] as string);
+      if (!secrets.has(name)) return json(404, { message: `secret ${name} not found` });
+      if (fake.stacks.some(({ Env }) => (Env ?? []).some(({ value }) => value === name))) {
+        return json(400, { message: `secret '${name}' is in use by the following service: svc` });
+      }
+      secrets.delete(name);
+      return json(204);
+    }
     if (authorized && init.method === "GET" && path === `${docker}/services`) {
       const running = fake.stacks.filter(({ Name }) => swarmIds.has(Name) && !emptied.has(Name));
       const knownNames = new Set(running.map((s) => s.Name));
@@ -222,6 +260,7 @@ export function swarmPortainer(options: SwarmPortainerOptions): SwarmPortainer {
     request,
     configs,
     configApps,
+    secrets,
     swarmCalls,
     swarmIds,
     emptied,

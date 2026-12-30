@@ -72,7 +72,7 @@ import {
   snapshotScheduleOf,
 } from "@opscrew/plan-schema";
 import { parse } from "yaml";
-import { resolveSwarmAddonEnv } from "../addons/swarm-env";
+import { resolveSwarmAddonValues, type SwarmAddonValues } from "../addons/swarm-env";
 import { deploySetupCheck, provisionCheck, resumeCheck } from "../check/provision";
 import { provisionUptime, type UptimeStep } from "../check/uptime";
 import type { PhaseDeps } from "../context";
@@ -1966,6 +1966,18 @@ export async function provisionPortainer(
       );
       if (note !== undefined) deps.reporter.info(note);
     }
+    // The Swarm add-ons' stacks, each with the hash that approves it.
+    if (swarm !== undefined && swarmId !== undefined) {
+      await reconcilePortainerSwarmAddons(deps, {
+        plan,
+        client,
+        environmentId: target.environmentId,
+        swarmId,
+        dataNodeId: swarm.dataNodeId,
+        planOnly: true,
+        command,
+      });
+    }
     // The Cloudflare uptime Worker's plan, shown with its hash (applied at the check's step).
     const uptimeHashes = await provisionUptime(deps, input.uptime, {
       command,
@@ -2073,6 +2085,7 @@ export async function provisionPortainer(
       environmentId: target.environmentId,
       swarmId: facts.environment.swarm.id,
       dataNodeId: swarm.dataNodeId,
+      command,
       ...(preResolvedSwarmAddonEnvs === undefined
         ? {}
         : { preResolvedEnv: preResolvedSwarmAddonEnvs }),
@@ -2311,11 +2324,80 @@ export interface PortainerSwarmAddonOutcome {
   usedBy?: string[];
 }
 
+/** What an add-on's stack plan does, for its approval: its Swarm secrets by name, never a value. */
+export function swarmAddonDetails(plan: StackPlan): string {
+  const names = (key: string, text: string) =>
+    plan.changes.flatMap(({ params }) =>
+      Array.isArray(params[key]) ? [`${text}: ${params[key].join(", ")}`] : [],
+    );
+  const removes = plan.changes.some(({ params }) => params.action === "remove");
+  return [
+    ...plan.changes.map(({ title }) => title),
+    ...names("secretNames", removes ? "Its Swarm secrets, removed" : "Swarm secrets made for it"),
+    ...names("oldSecretNames", "Its earlier Swarm secrets, removed"),
+  ].join("\n");
+}
+
+/** The add-ons' stacks, Swarm secrets and users in the environment, read once. */
+interface SwarmAddonFacts {
+  stacks: Awaited<ReturnType<PortainerClient["listStacks"]>>;
+  secrets: Awaited<ReturnType<PortainerClient["listSwarmAddonSecrets"]>>;
+  /** The other apps' stacks that use each add-on, by the labels on their services. */
+  otherUsers: ReadonlyMap<PortainerSwarmAddonName, string[]>;
+}
+
+async function swarmAddonFacts(
+  client: PortainerClient,
+  plan: DeployPlan,
+  environmentId: number,
+): Promise<SwarmAddonFacts> {
+  const stacks = await client.listStacks(environmentId);
+  const enabled = enabledSwarmAddons(plan);
+  const names = PORTAINER_SWARM_ADDON_NAMES.filter(
+    (addon) =>
+      enabled.includes(addon) ||
+      stacks.some((stack) => stack.name.toLowerCase() === swarmAddonStackName(addon)),
+  );
+  if (names.length === 0) return { stacks, secrets: [], otherUsers: new Map() };
+  const own = portainerStackName(plan);
+  const services = await client.listSwarmServices(environmentId);
+  const usersOf = (addon: PortainerSwarmAddonName) =>
+    [
+      ...new Set(
+        services.flatMap(({ stack, addonLabels }) =>
+          stack !== undefined && stack !== own && addonLabels?.includes(addon) ? [stack] : [],
+        ),
+      ),
+    ].sort();
+  return {
+    stacks,
+    secrets: await client.listSwarmAddonSecrets(environmentId),
+    otherUsers: new Map(names.map((addon) => [addon, usersOf(addon)])),
+  };
+}
+
+/** The facts {@link planSwarmAddonStack} needs of `addon`. */
+async function foundAddon(
+  client: PortainerClient,
+  facts: SwarmAddonFacts,
+  addon: PortainerSwarmAddonName,
+) {
+  return {
+    stacks: facts.stacks,
+    ...(await swarmAddonCompose(client, facts.stacks, addon)),
+    usedByOtherStacks: facts.otherUsers.get(addon) ?? [],
+    secretNames: facts.secrets.flatMap((secret) => (secret.addon === addon ? [secret.name] : [])),
+  };
+}
+
 /**
- * What installing an enabled add-on would do to its `opscrew-<addon>` stack: nothing, when the
- * stack is there already as this OpsCrew renders it.
+ * What installing an enabled add-on does to its `opscrew-<addon>` stack: nothing, when the stack is
+ * there already as this OpsCrew renders it. The values of one that changes are resolved first, since
+ * its plan names its Swarm secrets; `values` are those of an earlier look in the same run. With
+ * `planOnly`, only an add-on with secrets needs them.
  */
-async function swarmAddonInstall(
+export async function swarmAddonInstall(
+  deps: PhaseDeps,
   client: PortainerClient,
   input: {
     plan: DeployPlan;
@@ -2323,26 +2405,39 @@ async function swarmAddonInstall(
     environmentId: number;
     swarmId: string;
     dataNodeId: string;
-    existingStacks: Awaited<ReturnType<PortainerClient["listStacks"]>>;
+    facts: SwarmAddonFacts;
+    values?: SwarmAddonValues;
+    planOnly?: boolean;
   },
-) {
-  const { plan, addon, environmentId, swarmId, dataNodeId, existingStacks } = input;
+): Promise<{
+  rendered: RenderedSwarmAddonStack;
+  addonPlan: StackPlan;
+  values?: SwarmAddonValues;
+}> {
+  const { plan, addon, environmentId, swarmId, dataNodeId, facts } = input;
   const rendered = renderSwarmAddonStack(plan, addon, { dataNodeId, configs: "inline" });
-  const addonPlan = planSwarmAddonStack(
-    {
-      stacks: existingStacks,
-      ...(await swarmAddonCompose(client, existingStacks, addon)),
-    },
-    {
-      app: plan.app.name,
-      addon,
-      environmentId,
-      swarmId,
-      action: "install",
-      compose: rendered.compose,
-    },
-  );
-  return { rendered, addonPlan };
+  const found = await foundAddon(client, facts, addon);
+  const desired = {
+    app: plan.app.name,
+    addon,
+    environmentId,
+    swarmId,
+    action: "install" as const,
+    compose: rendered.compose,
+  };
+  // Without its secrets, so that only what the stack holds decides whether it changes.
+  const first = planSwarmAddonStack({ ...found, usedByOtherStacks: [] }, desired);
+  const changes = first.changes.some((change) => change.state === "change");
+  if (!changes || (input.planOnly === true && rendered.secrets.length === 0)) {
+    return { rendered, addonPlan: first };
+  }
+  const values = input.values ?? (await resolveSwarmAddonValues(deps, plan, rendered));
+  const secretNames = Object.keys(values.secrets);
+  return {
+    rendered,
+    addonPlan: planSwarmAddonStack(found, { ...desired, secretNames }),
+    values,
+  };
 }
 
 /** The Compose file of an add-on's stack in Portainer, when it has one that OpsCrew can manage. */
@@ -2370,7 +2465,7 @@ export async function preResolvePortainerSwarmAddonEnvs(
     swarmId: string;
     dataNodeId: string;
   },
-): Promise<Map<PortainerSwarmAddonName, Record<string, string>>> {
+): Promise<Map<PortainerSwarmAddonName, SwarmAddonValues>> {
   const { plan, client, ...at } = input;
   const refusal = portainerSwarmPortainerAddonRefusal(plan);
   if (refusal !== undefined) {
@@ -2379,18 +2474,12 @@ export async function preResolvePortainerSwarmAddonEnvs(
   const enabled = enabledSwarmAddons(plan).filter(
     (addon): addon is PortainerSwarmAddonName => addon !== "portainer",
   );
-  const resolved = new Map<PortainerSwarmAddonName, Record<string, string>>();
+  const resolved = new Map<PortainerSwarmAddonName, SwarmAddonValues>();
   if (enabled.length === 0) return resolved;
-  const existingStacks = await client.listStacks(at.environmentId);
+  const facts = await swarmAddonFacts(client, plan, at.environmentId);
   for (const addon of enabled) {
-    const { rendered, addonPlan } = await swarmAddonInstall(client, {
-      plan,
-      addon,
-      existingStacks,
-      ...at,
-    });
-    if (!addonPlan.changes.some((change) => change.state === "change")) continue;
-    resolved.set(addon, await resolveSwarmAddonEnv(deps, plan, rendered.kind, rendered.envKeys));
+    const { values } = await swarmAddonInstall(deps, client, { plan, addon, facts, ...at });
+    if (values !== undefined) resolved.set(addon, values);
   }
   return resolved;
 }
@@ -2414,7 +2503,9 @@ export async function reconcilePortainerSwarmAddons(
     swarmId: string;
     dataNodeId: string;
     planOnly?: boolean;
-    preResolvedEnv?: ReadonlyMap<PortainerSwarmAddonName, Record<string, string>>;
+    preResolvedEnv?: ReadonlyMap<PortainerSwarmAddonName, SwarmAddonValues>;
+    /** The command that a plan shown or refused is approved with. */
+    command?: string;
   },
 ): Promise<{ actions: PortainerSwarmAddonOutcome[] }> {
   const {
@@ -2425,6 +2516,7 @@ export async function reconcilePortainerSwarmAddons(
     dataNodeId,
     planOnly = false,
     preResolvedEnv,
+    command = "opscrew provision",
   } = input;
   const refusal = portainerSwarmPortainerAddonRefusal(plan);
   if (refusal !== undefined) {
@@ -2436,26 +2528,11 @@ export async function reconcilePortainerSwarmAddons(
   const enabled = enabledSwarmAddons(plan).filter(
     (addon): addon is PortainerSwarmAddonName => addon !== "portainer",
   );
-  const existingStacks = await client.listStacks(environmentId);
+  const facts = await swarmAddonFacts(client, plan, environmentId);
   const existingAddonStacks = PORTAINER_SWARM_ADDON_NAMES.filter((addon) =>
-    existingStacks.some((s) => s.name.toLowerCase() === swarmAddonStackName(addon)),
+    facts.stacks.some((s) => s.name.toLowerCase() === swarmAddonStackName(addon)),
   );
   if (enabled.length === 0 && existingAddonStacks.length === 0) return { actions: [] };
-
-  const ownStackName = portainerStackName(plan);
-  const services = await client.listSwarmServices(environmentId);
-  const usersByAddon = new Map<PortainerSwarmAddonName, Set<string>>();
-  for (const svc of services) {
-    if (svc.stack === undefined) continue;
-    for (const label of svc.addonLabels ?? []) {
-      if ((PORTAINER_SWARM_ADDON_NAMES as readonly string[]).includes(label)) {
-        const addon = label as PortainerSwarmAddonName;
-        const set = usersByAddon.get(addon) ?? new Set<string>();
-        set.add(svc.stack);
-        usersByAddon.set(addon, set);
-      }
-    }
-  }
 
   const actions: PortainerSwarmAddonOutcome[] = [];
   const toProcess: Array<{ addon: PortainerSwarmAddonName; mode: "install" | "remove" }> = [
@@ -2467,29 +2544,30 @@ export async function reconcilePortainerSwarmAddons(
 
   for (const { addon, mode } of toProcess) {
     const addonStack = swarmAddonStackName(addon);
-    const otherUsers = [...(usersByAddon.get(addon) ?? [])]
-      .filter((stack) => stack !== ownStackName)
-      .sort();
-    const { rendered, addonPlan } =
+    const otherUsers = facts.otherUsers.get(addon) ?? [];
+    const preResolved = preResolvedEnv?.get(addon);
+    const { rendered, addonPlan, values } =
       mode === "install"
-        ? await swarmAddonInstall(client, {
+        ? await swarmAddonInstall(deps, client, {
             plan,
             addon,
             environmentId,
             swarmId,
             dataNodeId,
-            existingStacks,
+            facts,
+            planOnly,
+            ...(preResolved === undefined ? {} : { values: preResolved }),
           })
         : {
             rendered: undefined,
-            addonPlan: planSwarmAddonStack(
-              {
-                stacks: existingStacks,
-                ...(await swarmAddonCompose(client, existingStacks, addon)),
-                usedByOtherStacks: otherUsers,
-              },
-              { app: plan.app.name, addon, environmentId, swarmId, action: "remove" },
-            ),
+            values: undefined,
+            addonPlan: planSwarmAddonStack(await foundAddon(client, facts, addon), {
+              app: plan.app.name,
+              addon,
+              environmentId,
+              swarmId,
+              action: "remove",
+            }),
           };
     const blocked = addonPlan.changes.find((c) => c.state === "blocked");
     if (blocked !== undefined) {
@@ -2501,7 +2579,11 @@ export async function reconcilePortainerSwarmAddons(
     const change = addonPlan.changes.find((c) => c.state === "change");
     if (change === undefined) {
       if (mode === "install") {
-        deps.reporter.info(`Reusing existing Swarm add-on stack "${addonStack}" in Portainer.`);
+        deps.reporter.info(
+          values === undefined
+            ? `Reusing existing Swarm add-on stack "${addonStack}" in Portainer.`
+            : `Reusing Swarm add-on stack "${addonStack}" in Portainer as it is: another project set it up with passwords this one doesn't have, and its app still uses it. Change it from that project.`,
+        );
         actions.push({ addon, action: "reused" });
       } else if (otherUsers.length > 0) {
         deps.reporter.info(
@@ -2515,27 +2597,28 @@ export async function reconcilePortainerSwarmAddons(
     }
 
     const addonHash = stackPlanHash(addonPlan);
+    const isRemoval = mode === "remove";
+    const typed = isRemoval ? ` --confirm ${addonStack}` : "";
     if (planOnly) {
+      deps.reporter.info(
+        `${swarmAddonDetails(addonPlan)}\nApprove it with \`${command} --approve ${addonHash}${typed}\`.`,
+      );
       actions.push({ addon, action: "planned", planHash: addonHash });
       continue;
     }
-    const isRemoval = mode === "remove";
-    // L4 / L1: use pre-resolved add-on env values (or resolve before requesting approval).
-    const addonEnv =
-      !isRemoval && rendered !== undefined
-        ? (preResolvedEnv?.get(addon) ??
-          (await resolveSwarmAddonEnv(deps, plan, rendered.kind, rendered.envKeys)))
-        : undefined;
     const approval = await deps.approvals.request({
       kind: "stack-apply",
       planHash: addonHash,
       title: isRemoval
         ? `Remove unused Swarm add-on stack "${addonStack}" from Portainer`
         : `Deploy dedicated Swarm add-on stack "${addonStack}" in Portainer`,
-      details: addonPlan.changes.map((c) => c.title).join("\n"),
+      details: swarmAddonDetails(addonPlan),
       ...(isRemoval ? { allowDestroy: true, confirmPhrase: addonStack } : {}),
     });
     if (!approval.approved) {
+      deps.reporter.warn(
+        `Swarm add-on stack ${isRemoval ? "removal" : "deployment"} ("${addonStack}") was not approved; run \`${command} --approve ${addonHash}${typed}\` to apply it.`,
+      );
       actions.push({ addon, action: "noop", planHash: addonHash });
       continue;
     }
@@ -2544,11 +2627,11 @@ export async function reconcilePortainerSwarmAddons(
         approvedHash: addonHash,
         allowDestroy: true,
       });
-    } else if (rendered !== undefined) {
+    } else if (rendered !== undefined && values !== undefined) {
       await applySwarmAddonStack(client, addonPlan, {
         approvedHash: addonHash,
         compose: rendered.compose,
-        env: addonEnv ?? {},
+        ...values,
       });
     }
     await deps.audit.append({

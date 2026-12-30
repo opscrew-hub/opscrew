@@ -48,6 +48,7 @@ import {
   setPortainerOrigin,
   stackPlanFile,
 } from "../provision/portainer";
+import { swarmAddonDetails } from "../provision/portainer-flow";
 import { recordConnection } from "../provision/stack-plan";
 import {
   adapterBlocked,
@@ -774,6 +775,14 @@ export async function destroyPortainer(
       if (presentAddons.length > 0) {
         const ownStackName = portainerStackName(plan);
         const services = await client.listSwarmServices(pt.environmentId).catch(() => []);
+        const addonSecrets = await client
+          .listSwarmAddonSecrets(pt.environmentId)
+          .catch((error: unknown) => {
+            deps.reporter.warn(
+              `OpsCrew could not read the add-ons' Swarm secrets, so it leaves them: ${error instanceof Error ? error.message : String(error)}`,
+            );
+            return [];
+          });
         for (const addon of presentAddons) {
           const addonStack = swarmAddonStackName(addon);
           const existingAddon = allStacks.find((s) => s.name.toLowerCase() === addonStack);
@@ -790,8 +799,9 @@ export async function destroyPortainer(
             ),
           ].sort();
           const existingCompose = await client.getStackFile(existingAddon.id).catch(() => "");
+          const secretNames = addonSecrets.flatMap((s) => (s.addon === addon ? [s.name] : []));
           const removeAddon = planSwarmAddonStack(
-            { stacks: allStacks, existingCompose, usedByOtherStacks: otherUsers },
+            { stacks: allStacks, existingCompose, usedByOtherStacks: otherUsers, secretNames },
             {
               app: plan.app.name,
               addon,
@@ -812,7 +822,7 @@ export async function destroyPortainer(
               kind: "stack-apply",
               planHash: addonHash,
               title: `Remove unused Swarm add-on stack "${addonStack}" from Portainer`,
-              details: removeAddon.changes.map((c) => c.title).join("\n"),
+              details: swarmAddonDetails(removeAddon),
               allowDestroy: true,
               confirmPhrase: addonStack,
             });

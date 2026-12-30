@@ -59,7 +59,6 @@ import {
   renderStorage,
   renderSwarmAddonStack,
   renderSwarmScalerRecipe,
-  type SwarmAddonKind,
   secretVariables,
   swarmAppVariable,
   swarmAutoscaleDisclosure,
@@ -75,7 +74,7 @@ import {
 } from "@opscrew/plan-schema";
 import { parse as parseYaml } from "yaml";
 import { z } from "zod";
-import { resolveSwarmAddonEnv } from "../addons/swarm-env";
+import { resolveSwarmAddonValues, type SwarmAddonValues } from "../addons/swarm-env";
 import type { PhaseDeps } from "../context";
 import { commandFlags } from "../environments/choice";
 import {
@@ -1025,20 +1024,25 @@ export async function provisionOwnSwarm(
   const addonState =
     enabledAddons.length > 0 || existingAddonStacks.length > 0
       ? await inspectSwarmAddonState(session.remote)
-      : { users: {} as Record<string, string[]>, managedStacks: {} };
+      : {
+          users: {} as Record<string, string[]>,
+          managedStacks: {},
+          secrets: {} as Record<string, string[]>,
+        };
   const addonUsers = addonState.users;
   const addonPlans: Array<{
     addon: SwarmAddonName;
     plan: SwarmAddonPlan;
     hash: string;
     rendered?: RenderedSwarmAddonStack;
+    values?: SwarmAddonValues;
   }> = [];
   for (const addon of enabledAddons) {
     const renderedAddon = renderSwarmAddonStack(plan, addon, {
       dataNodeId: resolved.dataNodeId,
       configs: "file",
     });
-    const addonPlan = planSwarmAddonDeploy(facts, {
+    const desired = {
       addon,
       dataNodeId: resolved.dataNodeId,
       stackContent: renderedAddon.compose,
@@ -1046,12 +1050,29 @@ export async function provisionOwnSwarm(
       envKeys: renderedAddon.envKeys,
       specSha256: renderedAddon.specSha256,
       managedStacks: addonState.managedStacks,
-    });
+    };
+    let addonPlan = planSwarmAddonDeploy(facts, desired);
+    let values: SwarmAddonValues | undefined;
+    // L4: a stack this run deploys gets its values now, before anything is changed, so a missing one
+    // stops here; its plan names its Swarm secrets. A stack that stays as it is needs none.
+    if (
+      addonPlan.action === "deploy" &&
+      (options.planOnly !== true || renderedAddon.secrets.length > 0)
+    ) {
+      values = await resolveSwarmAddonValues(deps, plan, renderedAddon);
+      addonPlan = planSwarmAddonDeploy(facts, {
+        ...desired,
+        secretNames: Object.keys(values.secrets),
+        liveSecretNames: addonState.secrets[addon] ?? [],
+        otherUsers: (addonUsers[addon] ?? []).filter((user) => user !== stackName),
+      });
+    }
     addonPlans.push({
       addon,
       plan: addonPlan,
       hash: swarmAddonPlanHash(addonPlan),
       rendered: renderedAddon,
+      ...(values === undefined ? {} : { values }),
     });
   }
   for (const addon of existingAddonStacks) {
@@ -1065,6 +1086,7 @@ export async function provisionOwnSwarm(
       ownerStack: stackName,
       users,
       managedStacks: addonState.managedStacks,
+      liveSecretNames: addonState.secrets[addon] ?? [],
     });
     addonPlans.push({
       addon,
@@ -1124,18 +1146,6 @@ export async function provisionOwnSwarm(
             : `Ensure Cloudflare credentials are configured and run \`${rerun}\` again.`,
       },
     );
-  }
-
-  // L4: resolve and validate every add-on stack's required env values BEFORE writing repo files
-  // or deploying the app stack, so missing add-on secrets fail closed with zero server mutations.
-  const resolvedAddonEnvs = new Map<SwarmAddonKind, Record<string, string>>();
-  for (const { plan: addonPlan, rendered: renderedAddon } of addonPlans) {
-    if (addonPlan.action === "deploy" && renderedAddon !== undefined) {
-      resolvedAddonEnvs.set(
-        renderedAddon.kind,
-        await resolveSwarmAddonEnv(deps, plan, renderedAddon.kind, addonPlan.envKeys),
-      );
-    }
   }
 
   // L3: if the plan dropped security.cloudflareAccess while a previous Access IaC state exists,
@@ -1405,10 +1415,12 @@ export async function provisionOwnSwarm(
     }
   }
   // T11313 (FR-11318): deploy, reuse, keep, or remove dedicated Swarm add-on stacks (`opscrew-<addon>`).
-  for (const { plan: addonPlan, hash: addonHash, rendered: renderedAddon } of addonPlans) {
+  for (const { plan: addonPlan, hash: addonHash, rendered: renderedAddon, values } of addonPlans) {
     if (addonPlan.action === "reuse") {
       deps.reporter.info(
-        `Reusing existing Swarm add-on stack "${addonPlan.stackName}" on this Swarm.`,
+        values === undefined
+          ? `Reusing existing Swarm add-on stack "${addonPlan.stackName}" on this Swarm.`
+          : `Reusing Swarm add-on stack "${addonPlan.stackName}" as it is: another project set it up with passwords this one doesn't have, and its app still uses it. Change it from that project.`,
       );
       continue;
     }
@@ -1426,13 +1438,24 @@ export async function provisionOwnSwarm(
         ? `Remove unused Swarm add-on stack "${addonPlan.stackName}"`
         : `Deploy dedicated Swarm add-on stack "${addonPlan.stackName}"`,
       details: isRemoval
-        ? `Remove add-on stack ${addonPlan.stackName} (no other app on this Swarm uses it).`
+        ? [
+            `Remove add-on stack ${addonPlan.stackName} (no other app on this Swarm uses it).`,
+            ...(addonPlan.secretNames === undefined
+              ? []
+              : [`Its Swarm secrets, removed: ${addonPlan.secretNames.join(", ")}`]),
+          ].join("\n")
         : [
             `Add-on stack: ${addonPlan.stackName}`,
             `Stack file: ${addonPlan.stackFilePath}`,
             ...(addonPlan.configFiles.length > 0
               ? [`Config files: ${addonPlan.configFiles.map((c) => c.path).join(", ")}`]
               : []),
+            ...(addonPlan.secretNames === undefined
+              ? []
+              : [`Swarm secrets made for it: ${addonPlan.secretNames.join(", ")}`]),
+            ...(addonPlan.oldSecretNames === undefined
+              ? []
+              : [`Its earlier Swarm secrets, removed: ${addonPlan.oldSecretNames.join(", ")}`]),
           ].join("\n"),
       ...(isRemoval ? { allowDestroy: true, confirmPhrase: addonPlan.stackName } : {}),
     });
@@ -1443,15 +1466,12 @@ export async function provisionOwnSwarm(
           allowDestroy: true,
           confirmStackName: addonPlan.stackName,
         });
-      } else if (renderedAddon !== undefined) {
-        const addonEnv =
-          resolvedAddonEnvs.get(renderedAddon.kind) ??
-          (await resolveSwarmAddonEnv(deps, plan, renderedAddon.kind, addonPlan.envKeys));
+      } else if (renderedAddon !== undefined && values !== undefined) {
         await applySwarmAddonPlan(session.remote, addonPlan, {
           approvedHash: addonHash,
           stackContent: renderedAddon.compose,
           configFiles: renderedAddon.configFiles.map((c) => ({ path: c.path, content: c.content })),
-          env: addonEnv,
+          ...values,
         });
       }
       await deps.audit.append({
