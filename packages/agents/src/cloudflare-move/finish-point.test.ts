@@ -81,6 +81,9 @@ describe.skipIf(!findExecutable("git"))("pointAtB on a server", () => {
     await expect(pointAtB(w.session, w.environment)).rejects.toMatchObject({
       code: "PHASE_PRECONDITION",
       message: expect.stringContaining("has no environment.encryptedEnvFile"),
+      hint: expect.stringContaining(
+        "put it and its file back until the Cloudflare move is finished or aborted, and don't deploy before that",
+      ),
     });
     const { plan } = w.environment;
     w.environment.plan = DeployPlanSchema.parse({
@@ -95,6 +98,15 @@ describe.skipIf(!findExecutable("git"))("pointAtB on a server", () => {
     await expect(pointAtB(w.session, w.environment)).rejects.toMatchObject({
       code: "PHASE_PRECONDITION",
       message: expect.stringContaining("(STRIPE_SECRET_KEY is gone)"),
+    });
+    // Turned on during the move: a deploy would write no names, so none is asked for.
+    w.server.encryptedNames = undefined;
+    await expect(pointAtB(w.session, w.environment)).rejects.toMatchObject({
+      code: "PHASE_PRECONDITION",
+      message: expect.not.stringContaining("Deploy the app first"),
+      hint: expect.stringContaining(
+        "Take environment.encryptedEnvFile out of opscrew/plan.yaml until the Cloudflare move is finished or aborted",
+      ),
     });
     expect(w.github.secrets.size).toBe(0);
     expect(w.handler.requests).toEqual([]);

@@ -237,7 +237,10 @@ async function serverAppEnv(
   registerAppValues(deps, plan, parseDotenv(result.stdout));
   const stopped =
     "OpsCrew stopped before updating the Git host's deploy secrets so decrypted values are not stored there.";
-  const encryptedNames = await readServerEncryptedEnvNames(remote, plan, stopped);
+  // `provision` is refused during the move, so the deploy's workflow stays as it was: a deploy would
+  // leave the names as they are.
+  const held = "the Cloudflare move is finished or aborted";
+  const encryptedNames = await readServerEncryptedEnvNames(remote, plan, stopped, held);
   requireDeployedEncryptedNames(
     plan,
     await readEncryptedEnvNames(deps, plan, stopped),
