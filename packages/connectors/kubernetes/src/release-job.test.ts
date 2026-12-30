@@ -168,6 +168,10 @@ describe("runReleaseJob & applyK8s release Job gating (SC-11104)", () => {
           patchedResources.push(req.path);
           return { status: 200, headers: {}, body: req.body ?? "{}" };
         }
+        // The workloads aren't there yet.
+        if (/\/(deployments|cronjobs)\/[^/]+$/.test(req.path)) {
+          return { status: 404, headers: {}, body: "{}" };
+        }
         // Empty lists for GitOps inspection
         if (req.method === "GET") {
           return { status: 200, headers: {}, body: JSON.stringify({ items: [] }) };
@@ -296,7 +300,7 @@ describe("runReleaseJob & applyK8s release Job gating (SC-11104)", () => {
           body: JSON.stringify({
             apiVersion: "batch/v1",
             kind: "Job",
-            metadata: { name: "shop-release-1", namespace: "shop-prod" },
+            metadata: { ...makeReleaseJob().metadata, namespace: "shop-prod" },
             status: { conditions: [{ type: "Complete", status: "True" }] },
           }),
         };
@@ -336,7 +340,7 @@ describe("runReleaseJob & applyK8s release Job gating (SC-11104)", () => {
           body: JSON.stringify({
             apiVersion: "batch/v1",
             kind: "Job",
-            metadata: { name: "shop-release-1", namespace: "shop-prod" },
+            metadata: { ...makeReleaseJob().metadata, namespace: "shop-prod" },
             status: { active: 1 },
           }),
         };

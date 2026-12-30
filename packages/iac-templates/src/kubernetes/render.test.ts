@@ -517,7 +517,7 @@ describe("Kubernetes manifest renderer (T11107)", () => {
     expect(findManifest(bundle.manifests, "CronJob", "shop-cron-off")).toBeUndefined();
   });
 
-  it("renders Release Job with backoffLimit 0, restartPolicy Never, ttlSecondsAfterFinished 86400, and separate DB-owner Secret when active", () => {
+  it("renders Release Job with backoffLimit 0, restartPolicy Never, ttlSecondsAfterFinished 86400 and the limit its cluster allows", () => {
     const plan = k8sPlan({
       app: { ...k8sPlan().app, releaseCommand: "npx prisma migrate deploy" },
     });
@@ -535,7 +535,8 @@ describe("Kubernetes manifest renderer (T11107)", () => {
       },
       spec: {
         backoffLimit: 0,
-        activeDeadlineSeconds: 3600,
+        // k8sPlan() is on EKS, whose login the pipeline has for an hour.
+        activeDeadlineSeconds: 45 * 60,
         ttlSecondsAfterFinished: 86400,
       },
     });

@@ -1,6 +1,7 @@
 import { spawnSync } from "node:child_process";
 import { chmod, mkdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
+import { rootCertificates } from "node:tls";
 import {
   FakeGitHub,
   FakeK8sCluster,
@@ -408,6 +409,26 @@ describe("Kubernetes CLI commands (T11112)", () => {
     ["GitHub", "k8s", "check"],
   ] as const)("logs in to EKS with %s's own token of the job: %s %s", async (host, ...command) => {
     const { project: temp, env, cluster } = await setupKubernetesProject();
+    cluster.put({
+      apiVersion: "batch/v1",
+      kind: "CronJob",
+      metadata: {
+        name: "shop-cron-report",
+        namespace: "shop-prod",
+        labels: {
+          "app.kubernetes.io/managed-by": "opscrew",
+          "opscrew.dev/app": "shop",
+          "opscrew.dev/env": "prod",
+        },
+      },
+      spec: {
+        jobTemplate: {
+          spec: {
+            template: { spec: { containers: [{ name: "report", image: TEST_K8S_IMAGE_PREV }] } },
+          },
+        },
+      },
+    });
     const job = fakeSecret("generic-password", "job token");
     const session = fakeSecret("generic-password", "sts session");
     const asked: { url: string; body: string }[] = [];
@@ -416,7 +437,7 @@ describe("Kubernetes CLI commands (T11112)", () => {
       env: {
         ...env,
         OPSCREW_K8S_SERVER: cluster.clusterServer,
-        OPSCREW_K8S_CA_DATA: Buffer.from("test ca").toString("base64"),
+        OPSCREW_K8S_CA_DATA: rootCertificates[0],
         OPSCREW_AWS_DEPLOY_ROLE_ARN: "arn:aws:iam::123456789012:role/shop-deploy",
         OPSCREW_AWS_REGION: "eu-central-1",
         OPSCREW_EKS_CLUSTER_NAME: "shop",
@@ -433,7 +454,8 @@ describe("Kubernetes CLI commands (T11112)", () => {
       provision: { kubernetes: { transport: cluster.createTransport() } },
       fetch: async (url, init) => {
         asked.push({ url: String(url), body: String(init?.body ?? "") });
-        if (!String(url).includes("amazonaws")) return Response.json({ value: job });
+        const { hostname } = new URL(String(url));
+        if (hostname === "actions.example.com") return Response.json({ value: job });
         const Credentials = {
           AccessKeyId: "ACCESS",
           SecretAccessKey: fakeSecret("generic-password", "sts secret"),
@@ -635,10 +657,16 @@ describe("Kubernetes CLI commands (T11112)", () => {
       });
       await writeArtifact("plan", paths.files.plan, plan);
       const planCtx = makeCtx(temp, env, cluster, { image: TEST_K8S_IMAGE_PREV });
-      expect(await run(planCtx, "provision", "--plan-only", "--yes"), planCtx.errors).toBe(0);
+      expect(
+        await run(planCtx, "provision", "--plan-only", "--public-image", "--yes"),
+        planCtx.errors,
+      ).toBe(0);
       const hash = planCtx.output.match(/--approve ([0-9a-f]{64})/)?.[1] ?? "";
       const applyCtx = makeCtx(temp, env, cluster, { image: TEST_K8S_IMAGE_PREV });
-      expect(await run(applyCtx, "provision", "--approve", hash, "--yes"), applyCtx.errors).toBe(0);
+      expect(
+        await run(applyCtx, "provision", "--approve", hash, "--public-image", "--yes"),
+        applyCtx.errors,
+      ).toBe(0);
 
       const doc = parseYaml(renderKubernetesWorkflow(plan, {}).content) as {
         jobs: { deploy: { steps: Array<{ id?: string; run?: string }> } };
