@@ -2,7 +2,7 @@ import { type DeployPlan, DeployPlanSchema } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
 import { localPlan } from "../localhost/__fixtures__/computer";
 import { splitPlan } from "../network/__fixtures__/plans";
-import { ownPlan, portainerPlan, testPlan } from "../testing";
+import { ownPlan, portainerPlan, testKubernetesPlan, testPlan } from "../testing";
 import { sitePlan } from "../testing/serverless";
 import { checkDesignText, checkMinutes, readCheckRepository } from "./design";
 import { UPTIME_ONLY_LINE } from "./reports";
@@ -150,12 +150,13 @@ describe("readCheckRepository", () => {
     const pro = answers({ private: true, hasIssues: false }, 3_000);
     await expect(readCheckRepository(deps, { owner: "acme", repo: "shop" }, pro)).resolves.toEqual({
       public: false,
+      defaultBranch: "main",
       hasIssues: false,
       includedMinutes: 3_000,
     });
     const open = answers({ private: false });
     await expect(readCheckRepository(deps, { owner: "acme", repo: "shop" }, open)).resolves.toEqual(
-      { public: true },
+      { public: true, defaultBranch: "main" },
     );
     expect(open.calls).toEqual(["repo acme/shop"]);
   });
@@ -224,5 +225,49 @@ describe("checkDesignText with the Cloudflare uptime Worker", () => {
     expect(text(extra).lines.slice(2)).toEqual([
       "No uptime report from server data (OpsCrew sets it up on the app's server only): its disk and scheduled snapshot checks need `runner: actions`.",
     ]);
+  });
+});
+
+describe("the check of an app in the user's cluster", () => {
+  const worker = {
+    name: "mailer",
+    command: "node mailer.js",
+    enabled: true,
+    source: "user" as const,
+    count: 1,
+    single: false,
+    stopGraceSeconds: 30,
+    memoryMb: 256,
+  };
+
+  it("asks a web app's hostnames, and no disk", () => {
+    const plan = withCheck(testKubernetesPlan({ domain: "shop.example.com" }));
+    const { lines } = checkDesignText(plan, undefined, { public: true });
+    expect(lines[0]).toContain("It checks each hostname's health path and certificate, and opens");
+    expect(lines.at(-1)).toBe(
+      "The check reads no disk here: OpsCrew never reaches your cluster's nodes.",
+    );
+    expect(lines.join("\n")).not.toContain("pods");
+  });
+
+  it.each(["k3s", "eks"] as const)(
+    "reads the pods of an app with workers on %s, at its price",
+    (clusterKind) => {
+      const plan = withCheck(testKubernetesPlan({ clusterKind, workers: [worker] }));
+      const said = checkDesignText(plan, undefined, { public: false }).lines.join("\n");
+      expect(said).toContain(
+        "It checks whether the app's pods are ready and the last run of each scheduled job succeeded, and opens",
+      );
+      expect(said).toContain("at least 744 minutes a month more, at the same rate");
+    },
+  );
+
+  it("says that it can't read prod's pods when prod deploys from another branch than the default", () => {
+    const plan = withCheck(testKubernetesPlan({ workers: [worker] }));
+    const said = (defaultBranch: string) =>
+      checkDesignText(plan, undefined, { public: true, defaultBranch }).lines.join("\n");
+    expect(said("main")).toContain("whether the app's pods are ready");
+    expect(said("develop")).not.toContain("whether the app's pods are ready");
+    expect(said("develop")).toContain("It doesn't read this environment's pods");
   });
 });

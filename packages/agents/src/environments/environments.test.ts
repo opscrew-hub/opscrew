@@ -1,7 +1,7 @@
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { exists, OpsCrewError, Redactor, resolveProjectPaths, tfstateFile } from "@opscrew/core";
-import { renderDependabot } from "@opscrew/iac-templates";
+import { renderDependabot, requireKubernetesSupport } from "@opscrew/iac-templates";
 import {
   type DeployPlan,
   DeployPlanSchema,
@@ -10,6 +10,7 @@ import {
 } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
 import { selfHostedServices } from "../design/sizing";
+import { promote } from "../promote/run";
 import { dependabotStep } from "../provision/dependabot";
 import { pullPemFile } from "../provision/origin-tls";
 import { writeCloudflareRecord } from "../provision/shared-cloudflare";
@@ -38,6 +39,7 @@ import {
   ScriptedApprovalHandler,
   ScriptedRunner,
   type TestPhaseDeps,
+  testKubernetesPlan,
   testPlan,
 } from "../testing";
 import { POOL_RECORD } from "../testing/created-servers";
@@ -459,6 +461,58 @@ describe("setEnvironment --from", () => {
       "The staging environment cannot be promoted from qa, since qa takes its releases from staging itself.",
     );
     expect(cycle.hint).toBe("Deploy one of them from main: `opscrew env set qa --from main`.");
+  });
+
+  it("promotes nothing into the user's Kubernetes cluster, or from it", async () => {
+    const cluster = testKubernetesPlan({ namespace: "shop", domain: "shop.example.com" });
+    const into = await project({
+      prod: prodPlan(),
+      staging: inEnvironment(cluster, "staging"),
+    });
+    const stagingFile = environmentPaths(into.paths, "staging").files.plan;
+    const before = await readFile(stagingFile, "utf8");
+    const taken = await failure(setEnvironment(at(into, "staging"), { from: "prod" }));
+    expect(taken.message).toBe(
+      "OpsCrew can't deploy staging with prod's releases: staging is in your Kubernetes cluster, whose deploy workflow promotes no image. Nothing was changed.",
+    );
+    expect(taken.hint).toContain("`opscrew env set staging --from main --branch <branch>`");
+    expect(taken.hint).toContain(
+      "`opscrew provision --env staging --image <repository>@sha256:<digest>`",
+    );
+    expect(await readFile(stagingFile, "utf8")).toBe(before);
+    expect((await failure(promote(into, { target: "staging" }))).hint).toContain(
+      "`opscrew rollback --env staging --to <repository>@sha256:<digest>` after it",
+    );
+
+    // A plan written by hand: it follows no branch, so a push wouldn't deploy it either.
+    const plan = inEnvironment(cluster, "staging", {
+      deploySource: { from: "promote", source: "prod" },
+    });
+    await writeArtifact("plan", stagingFile, plan);
+    const stuck = await failure(promote(into, { target: "staging" }));
+    expect(stuck.hint).toBe(
+      "Give staging a branch of its own first: `opscrew env set staging --from main --branch <branch>`. Then run `opscrew provision --env staging`, with `--image <repository>@sha256:<digest>` for a version that is already built.",
+    );
+    const freed = await setEnvironment(at(into, "staging"), { from: "main" });
+    expect(freed.environment?.deploySource).toEqual({ from: "main" });
+    // Provision refuses the one and takes the other.
+    expect(() => requireKubernetesSupport(plan)).toThrow("releases promoted from prod");
+    expect(() => requireKubernetesSupport(freed)).not.toThrow();
+
+    const from = await project({ prod: cluster, staging: inEnvironment(prodPlan(), "staging") });
+    const given = await failure(setEnvironment(at(from, "staging"), { from: "prod" }));
+    expect(given.message).toBe(
+      "OpsCrew can't deploy staging with prod's releases: prod is in your Kubernetes cluster, and OpsCrew promotes no release from there. Nothing was changed.",
+    );
+    expect(given.hint).toContain("`opscrew env set staging --from main --branch <branch>`");
+    // Design and provision read the source's plan here, for a plan written by hand.
+    const byHand = inEnvironment(prodPlan(), "staging", {
+      deploySource: { from: "promote", source: "prod" },
+    });
+    const stopped = await failure(
+      requireSharedParts(environmentPaths(from.paths, "staging"), byHand),
+    );
+    expect(stopped.message).toBe(given.message);
   });
 });
 

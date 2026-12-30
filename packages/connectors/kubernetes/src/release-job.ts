@@ -4,15 +4,34 @@ import {
   type K8sClient,
   type K8sResource,
   OPSCREW_APP_LABEL,
+  OPSCREW_COMPONENT_LABEL,
   OPSCREW_ENV_LABEL,
   OPSCREW_MANAGED_BY_LABEL,
 } from "./types";
 
 const DEFAULT_JOB_TIMEOUT_MS = 10 * 60_000;
+/** How long after the Job's own deadline Kubernetes may take to say that it failed. */
+const JOB_DEADLINE_MARGIN_MS = 2 * 60_000;
+/** How long the cluster's API may not answer while a Job is waited for. */
+const API_AWAY_MS = 2 * 60_000;
 const DEFAULT_JOB_POLL_INTERVAL_MS = 2_000;
+/** How long the release command's pod may fail to start: a registry may be away for a moment. */
+const START_AWAY_MS = 5 * 60_000;
+
+const IMAGE_HINT =
+  "The cluster can't pull the image. If the registry's login has ended, run `opscrew provision` with a new one set, as the Kubernetes page of OpsCrew's guide says, then deploy again.";
+/** Why a container can't start, as its pod names it, and what to do. */
+const CANT_START: Readonly<Record<string, string>> = {
+  ErrImagePull: IMAGE_HINT,
+  ImagePullBackOff: IMAGE_HINT,
+  InvalidImageName: "Check the image's name, then deploy again.",
+  CreateContainerConfigError:
+    "A Secret or a value that the release command needs is missing. Run `opscrew provision` to write them again, then deploy again.",
+};
 
 /** Timing options for waiting on a release `Job` (injectable for fast offline tests). */
 export interface ReleaseJobWaitOptions {
+  /** For a Job without a deadline of its own (`activeDeadlineSeconds`), which counts first. */
   readonly timeoutMs?: number;
   readonly intervalMs?: number;
   readonly now?: () => number;
@@ -33,12 +52,18 @@ export class K8sReleaseJobError extends OpsCrewError {
   readonly reason: string;
   readonly redactedLogs: string;
 
-  constructor(jobName: string, reason: string, redactedLogs: string) {
+  constructor(
+    jobName: string,
+    reason: string,
+    redactedLogs: string,
+    next = "Fix the migration or release command, then deploy again.",
+  ) {
     super(
       "COMMAND_FAILED",
       `Release Job "${jobName}" failed (${reason}). Existing Deployments and CronJobs were NOT changed.`,
       {
-        hint: "Inspect the redacted release Job logs below, fix the migration or release command, and run a fresh deploy.",
+        // The hint is what every command prints, the pipeline's `k8s ci-deploy` among them.
+        hint: `${next} ${redactedLogs === "" ? "The Job left no log." : `The Job's log:\n${redactedLogs}`}`,
       },
     );
     this.name = "K8sReleaseJobError";
@@ -112,6 +137,92 @@ function isJobFinished(job: K8sResource): boolean {
   );
 }
 
+/** How long the Job itself says it may run. */
+function deadlineMs(job: K8sResource): number | undefined {
+  const seconds = (job.spec as Record<string, unknown> | undefined)?.activeDeadlineSeconds;
+  return typeof seconds === "number" ? seconds * 1000 : undefined;
+}
+
+interface ContainerStatus {
+  restartCount?: number;
+  state?: {
+    waiting?: { reason?: string; message?: string };
+    running?: object;
+    terminated?: object;
+  };
+  lastState?: { running?: object; terminated?: object };
+}
+
+/** Whether a container of `job`'s own pods ever started; if none did, what holds one back. */
+async function podStart(
+  client: K8sClient,
+  namespace: string,
+  job: K8sResource,
+): Promise<{ started: boolean; held?: { reason: string; message: string } }> {
+  const { name, uid } = job.metadata;
+  // The pods of an earlier Job of the same name may still be there.
+  if (uid === undefined) return { started: false };
+  const pods = (
+    await client.listResources(namespace, "v1", "Pod", { labelSelector: `job-name=${name}` })
+  ).filter(({ metadata }) => metadata.ownerReferences?.some((owner) => owner.uid === uid));
+  let held: { reason: string; message: string } | undefined;
+  for (const { status = {} } of pods) {
+    const containers = [status.initContainerStatuses, status.containerStatuses].flatMap(
+      (list) => (Array.isArray(list) ? list : []) as ContainerStatus[],
+    );
+    if (
+      (status.phase !== undefined && status.phase !== "Pending") ||
+      containers.some(
+        ({ state, lastState, restartCount = 0 }) =>
+          restartCount > 0 ||
+          [state?.running, state?.terminated, lastState?.running, lastState?.terminated].some(
+            (at) => at !== undefined,
+          ),
+      )
+    ) {
+      return { started: true };
+    }
+    for (const { state } of containers) {
+      const { reason = "", message = "" } = state?.waiting ?? {};
+      if (Object.hasOwn(CANT_START, reason)) held ??= { reason, message };
+    }
+  }
+  return { started: false, ...(held !== undefined && { held }) };
+}
+
+/**
+ * Removes `job`, whose command never started, unless it changed since it was read: its pod may have
+ * started just then.
+ */
+async function removeUnstarted(
+  client: K8sClient,
+  namespace: string,
+  job: K8sResource,
+): Promise<"gone" | "changed" | "left"> {
+  const { name, uid, resourceVersion } = job.metadata;
+  try {
+    await client.deleteResource(
+      namespace,
+      { apiVersion: "batch/v1", kind: "Job", name },
+      { propagationPolicy: "Background" },
+      {
+        ...(uid !== undefined && { uid }),
+        ...(resourceVersion !== undefined && { resourceVersion }),
+      },
+    );
+    return "gone";
+  } catch (error) {
+    return error instanceof K8sApiError && error.status === 409 ? "changed" : "left";
+  }
+}
+
+/** An answer of the cluster's API that may be another one a moment later. */
+function isPassing(error: unknown): boolean {
+  return error instanceof K8sApiError
+    ? error.status === 429 || error.status >= 500
+    : error instanceof OpsCrewError && error.code === "PROVIDER_ERROR";
+}
+
 function isJobActive(job: K8sResource): boolean {
   const status = job.status as Record<string, unknown> | undefined;
   if (typeof status?.active === "number" && status.active > 0) return true;
@@ -120,6 +231,49 @@ function isJobActive(job: K8sResource): boolean {
 
 /** The labels that say which app and environment of OpsCrew's an object belongs to. */
 const OWNER_LABELS = [OPSCREW_MANAGED_BY_LABEL, OPSCREW_APP_LABEL, OPSCREW_ENV_LABEL];
+
+/** What to do while `job` still runs. */
+function waitHint(namespace: string, job: K8sResource): string {
+  const deadline = deadlineMs(job);
+  const most =
+    deadline === undefined ? "" : ` It ends after ${durationText(deadline)} at the latest.`;
+  return `Wait until it has ended, then deploy again.${most} \`kubectl -n ${namespace} logs job/${job.metadata.name}\` shows what it does.`;
+}
+
+/**
+ * Refuses to go on while a release `Job` of another image of the same app and environment runs:
+ * two migrations would work on one database at once. A Job of the same name is
+ * {@link runReleaseJob}'s to judge.
+ */
+export async function assertNoOtherRelease(
+  client: K8sClient,
+  namespace: string,
+  manifest: K8sResource,
+): Promise<void> {
+  const labels = [...OWNER_LABELS, OPSCREW_COMPONENT_LABEL].flatMap((label) => {
+    const value = manifest.metadata.labels?.[label];
+    return value === undefined ? [] : [`${label}=${value}`];
+  });
+  if (labels.length <= OWNER_LABELS.length) {
+    throw new OpsCrewError(
+      "INVALID_INPUT",
+      `Release Job "${manifest.metadata.name}" lacks OpsCrew's labels, so OpsCrew can't tell whether another one of the app runs. Nothing was changed.`,
+      { hint: "Run `opscrew provision` to write the release Job's file again, then deploy again." },
+    );
+  }
+  const jobs = await client.listResources(namespace, "batch/v1", "Job", {
+    labelSelector: labels.join(","),
+  });
+  const other = jobs.find(
+    (job) => job.metadata.name !== manifest.metadata.name && isJobActive(job),
+  );
+  if (other === undefined) return;
+  throw new OpsCrewError(
+    "PHASE_PRECONDITION",
+    `The release command of an earlier deploy still runs in namespace "${namespace}" (Job "${other.metadata.name}"), and two at once could harm the database, so this one did not start. Nothing was changed.`,
+    { hint: waitHint(namespace, other) },
+  );
+}
 
 /** How long a finished `Job` of the same name may take to go before the deploy stops. */
 const JOB_REMOVAL_TIMEOUT_MS = 60_000;
@@ -134,7 +288,7 @@ async function createReleaseJob(
   namespace: string,
   manifest: K8sResource,
   timing: Required<Pick<ReleaseJobWaitOptions, "now" | "sleep" | "intervalMs">>,
-): Promise<void> {
+): Promise<K8sResource> {
   const jobName = manifest.metadata.name;
   const ref = { apiVersion: "batch/v1", kind: "Job", name: jobName };
   const giveUpAt = timing.now() + JOB_REMOVAL_TIMEOUT_MS;
@@ -142,8 +296,7 @@ async function createReleaseJob(
   for (;;) {
     let conflict: K8sApiError;
     try {
-      await client.createResource(namespace, manifest);
-      return;
+      return await client.createResource(namespace, manifest);
     } catch (error) {
       if (!(error instanceof K8sApiError && error.status === 409)) throw error;
       conflict = error;
@@ -167,7 +320,7 @@ async function createReleaseJob(
         "PHASE_PRECONDITION",
         `Release Job "${jobName}" in namespace "${namespace}" is already running. Existing Deployments and CronJobs were NOT changed.`,
         {
-          hint: "Wait for the in-progress release Job to finish, or inspect it with `opscrew status` and `opscrew logs`, then retry.",
+          hint: waitHint(namespace, existing),
           cause: conflict,
         },
       );
@@ -192,7 +345,9 @@ async function createReleaseJob(
  * `Failed=True`. If a finished `Job` of the same name already exists (`409 AlreadyExists`),
  * deletes it with `propagationPolicy=Background` and recreates it cleanly (only one with this
  * app's OpsCrew labels); if an active `Job` of
- * the same name is still running, refuses before touching workloads. On failure or timeout,
+ * the same name is still running, or one of another image of the app, refuses before touching
+ * workloads. It waits as long as the Job may run (`activeDeadlineSeconds`), but gives up on one whose
+ * container can't start for five minutes, and removes it. On failure or timeout,
  * fetches redacted pod logs and throws {@link K8sReleaseJobError} BEFORE any `Deployment` or
  * `CronJob` is patched (`FR-11105`, `SC-11104`).
  */
@@ -208,7 +363,11 @@ export async function runReleaseJob(
   const jobName = jobManifest.metadata.name;
   const now = options.now ?? Date.now;
   const sleep = options.sleep ?? realSleep;
-  const timeoutMs = options.timeoutMs ?? DEFAULT_JOB_TIMEOUT_MS;
+  const deadline = deadlineMs(jobManifest);
+  const timeoutMs =
+    deadline === undefined
+      ? (options.timeoutMs ?? DEFAULT_JOB_TIMEOUT_MS)
+      : deadline + JOB_DEADLINE_MARGIN_MS;
   const intervalMs = options.intervalMs ?? DEFAULT_JOB_POLL_INTERVAL_MS;
   const logTailLines = options.logTailLines ?? 200;
 
@@ -217,31 +376,82 @@ export async function runReleaseJob(
     ...jobManifest,
     metadata: { ...jobManifest.metadata, namespace },
   };
-  await createReleaseJob(client, namespace, namespacedManifest, { now, sleep, intervalMs });
+  await assertNoOtherRelease(client, namespace, namespacedManifest);
+  const made = await createReleaseJob(client, namespace, namespacedManifest, {
+    now,
+    sleep,
+    intervalMs,
+  });
 
+  let awaySince: number | undefined;
+  let started = false;
+  let heldSince: number | undefined;
   for (;;) {
-    const live = await client.getResource(namespace, {
-      apiVersion: "batch/v1",
-      kind: "Job",
-      name: jobName,
-    });
-    if (live !== undefined) {
-      const conditions = jobConditions(live);
-      const complete = conditions.find((c) => c.type === "Complete" && c.status === "True");
-      if (complete !== undefined) {
-        return {
-          jobName,
-          status: "complete",
-          durationMs: Math.max(0, now() - startedAt),
-        };
-      }
-      const failed = conditions.find((c) => c.type === "Failed" && c.status === "True");
-      if (failed !== undefined) {
-        const logs = await fetchJobPodLogs(client, namespace, jobName, logTailLines);
-        const reason = client.redact(
-          [failed.reason, failed.message].filter(Boolean).join(": ") || "Job failed",
-        );
-        throw new K8sReleaseJobError(jobName, reason, logs);
+    let live: K8sResource | undefined;
+    try {
+      live = await client.getResource(namespace, {
+        apiVersion: "batch/v1",
+        kind: "Job",
+        name: jobName,
+      });
+      awaySince = undefined;
+    } catch (error) {
+      // The command goes on in the cluster while its API restarts or the network drops.
+      awaySince ??= now();
+      if (!isPassing(error) || now() - awaySince >= API_AWAY_MS) throw error;
+      await sleep(intervalMs);
+      continue;
+    }
+    if (live === undefined || live.metadata.uid !== made.metadata.uid) {
+      const logs = await fetchJobPodLogs(client, namespace, jobName, logTailLines);
+      throw new K8sReleaseJobError(
+        jobName,
+        "someone deleted it before it ended",
+        logs,
+        "Its command may have stopped halfway: check the database, then deploy again.",
+      );
+    }
+    const conditions = jobConditions(live);
+    const complete = conditions.find((c) => c.type === "Complete" && c.status === "True");
+    if (complete !== undefined) {
+      return {
+        jobName,
+        status: "complete",
+        durationMs: Math.max(0, now() - startedAt),
+      };
+    }
+    const failed = conditions.find((c) => c.type === "Failed" && c.status === "True");
+    if (failed !== undefined) {
+      const logs = await fetchJobPodLogs(client, namespace, jobName, logTailLines);
+      const reason = client.redact(
+        [failed.reason, failed.message].filter(Boolean).join(": ") || "Job failed",
+      );
+      throw new K8sReleaseJobError(jobName, reason, logs);
+    }
+
+    if (!started) {
+      // Without an answer the Job's own state decides, as it does once the command runs.
+      const pod = await podStart(client, namespace, live).catch(() => undefined);
+      started = pod?.started ?? false;
+      const held = pod?.held;
+      if (held !== undefined) {
+        heldSince ??= now();
+        if (now() - heldSince >= START_AWAY_MS) {
+          const removed = await removeUnstarted(client, namespace, live);
+          if (removed !== "changed") {
+            const why = client.redact([held.reason, held.message].filter(Boolean).join(": "));
+            const left =
+              removed === "gone"
+                ? ""
+                : ` The Job is still there and holds back the next deploy: remove it with \`kubectl -n ${namespace} delete job ${jobName}\`.`;
+            throw new K8sReleaseJobError(
+              jobName,
+              `its command never started: ${why}`,
+              "",
+              `${CANT_START[held.reason]}${left}`,
+            );
+          }
+        }
       }
     }
 

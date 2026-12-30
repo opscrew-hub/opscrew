@@ -20,7 +20,9 @@ Everything OpsCrew keeps on your computer for the app and cannot rebuild:
 - a native game's [Steam login](game-server-agent.md#games-whose-files-need-a-steam-login);
 - the infrastructure state and its passphrase;
 - OpsCrew's records of the server and of the app's [Cloudflare](https://www.cloudflare.com/) settings;
-- in your [Portainer](https://www.portainer.io/), the stack's key, webhook and Portainer password files.
+- in your [Portainer](https://www.portainer.io/), the stack's key, webhook and Portainer password files;
+- in your [Kubernetes cluster](kubernetes.md), OpsCrew's records of the cluster and of what it
+  deployed there, and the key it tells a changed secret by. Your kubeconfig and tokens are not in it.
 
 Your provider tokens and your bucket's storage key are not in it: they are already yours. Neither is history, such as approvals,
 costs and saved plans.

@@ -524,7 +524,9 @@ describe("opscrew_interview_questions first-run defaults, provider filtering, an
       'call opscrew_interview_questions with provider (for example provider: "own")',
     );
     expect(text).toContain("Call opscrew_interview_questions with advanced: true");
-    expect(text).toContain('Skipped for "own", "proxmox", "portainer", "hosting", "localhost"');
+    expect(text).toContain(
+      'Skipped for "own", "proxmox", "portainer", "kubernetes", "hosting", "localhost"',
+    );
   });
 
   it("filters questions and follow-ups for provider: own in essential and advanced modes", async () => {

@@ -1420,8 +1420,13 @@ export function designComponents(input: {
     if (storage.warning !== undefined) warnings.push(storage.warning);
     if (bucketLine !== undefined) lines.push(bucketLine);
     else if (requirements.keepExternalServices.s3 !== false) {
+      // OpsCrew creates no bucket for an app in the user's cluster, so none is offered.
+      const other =
+        requirements.provider === "kubernetes"
+          ? ""
+          : " To let OpsCrew create one, answer keepExternalServices.s3: false in `opscrew interview`, which lists the options and their prices.";
       lines.push(
-        `The app keeps its files where it stores them now (S3 through ${client}), so OpsCrew plans no bucket. To let OpsCrew create one, answer keepExternalServices.s3: false in \`opscrew interview\`, which lists the options and their prices.`,
+        `The app keeps its files where it stores them now (S3 through ${client}), so OpsCrew plans no bucket.${other}`,
       );
     } else {
       warnings.push(

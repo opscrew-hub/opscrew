@@ -38,12 +38,14 @@ export const TEMPLATE_REVISIONS = {
   "gha-pages": 2,
   "gha-hosting": 2,
   "gha-sftp": 4,
+  "gha-kubernetes": 1,
+  "gitlab-kubernetes": 1,
   "gitlab-deploy": 25,
   "forgejo-gitea-deploy": 32,
   "azure-pipelines-deploy": 26,
   "bitbucket-deploy": 25,
   "deploy-steps": 33,
-  "check-script": 11,
+  "check-script": 12,
   "linuxgsm-ports": 3,
 } as const satisfies Record<string, number>;
 

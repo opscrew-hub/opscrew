@@ -40,7 +40,7 @@ export function requireAtlasAccess(deps: Pick<PhaseDeps, "env">, again: string):
     "CREDENTIALS_INVALID",
     `Missing MongoDB Atlas environment variable${missing.length === 1 ? "" : "s"} required before planning: ${missing.join(", ")}. Nothing was changed.`,
     {
-      hint: `Create an OAuth 2.0 Service Account in MongoDB Atlas (Organization Access Manager -> Applications -> Service Accounts) and export ${NAMES.id}, ${NAMES.secret}, and ${NAMES.org}, then run \`${again}\` again.`,
+      hint: `Create an OAuth 2.0 Service Account in MongoDB Atlas (Organization Access Manager -> Applications -> Service Accounts) with the role Organization Project Creator and export ${NAMES.id}, ${NAMES.secret}, and ${NAMES.org}, then run \`${again}\` again.`,
     },
   );
 }

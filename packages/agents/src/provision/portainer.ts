@@ -2,7 +2,7 @@ import { randomBytes as nodeRandomBytes, randomUUID as nodeRandomUUID } from "no
 import { join } from "node:path";
 import { PORTAINER_TOKEN_STEPS } from "@opscrew/connector-portainer";
 import { OpsCrewError, type ProjectPaths, type Redactor } from "@opscrew/core";
-import { portainerTarget } from "@opscrew/iac-templates";
+import { GHCR_READ_TOKEN_VAR, portainerTarget } from "@opscrew/iac-templates";
 import type { DeployPlan } from "@opscrew/plan-schema";
 import type { PhaseDeps } from "../context";
 import { PORTAINER_TOKEN_VAR } from "../providers";
@@ -18,7 +18,7 @@ import {
 /** The read-only token for a private repository, which Portainer fetches the deploy branch with. */
 export const REPOSITORY_TOKEN_VAR = "OPSCREW_REPO_READ_TOKEN";
 /** The classic token with only `read:packages` for the registry entry of a private image. */
-export const REGISTRY_TOKEN_VAR = "OPSCREW_GHCR_READ_TOKEN";
+export const REGISTRY_TOKEN_VAR = GHCR_READ_TOKEN_VAR;
 
 /** Hosts that mean "this computer": inside a container they are the container itself. */
 const LOOPBACK = new Set(["localhost", "127.0.0.1", "[::1]"]);

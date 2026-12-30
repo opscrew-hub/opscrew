@@ -21,6 +21,7 @@ on:
           - "@opscrew/connector-ssh-host"
           - "@opscrew/agents"
           - "@opscrew/connector-docker"
+          - "@opscrew/connector-kubernetes"
           - "@opscrew/connector-portainer"
           - "@opscrew/connector-sftp"
           - "@opscrew/provider-aws"

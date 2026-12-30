@@ -7,6 +7,7 @@ import {
   DATA_KEY_ENV_VAR,
   type DeployPlan,
   isHostingTarget,
+  isKubernetesTarget,
   isServerlessTarget,
   postgresReplica,
   replicaSlot,
@@ -20,12 +21,20 @@ import type {
   ServerEntry,
 } from "../../check/check.mjs";
 import { CHECK_SCRIPT } from "../generated/check";
+import { kubernetesTarget } from "../kubernetes/workloads";
 import { ACTIONS, RUNTIME_DEFAULTS } from "../pins";
 import { siteHosts } from "../runtime";
 import { storageFolder } from "../runtime/components";
+import { shellQuote } from "../runtime/services";
 import { artefactsFolder } from "../runtime-dir";
 import { homeMode, tunnelMode } from "../tunnel";
 import type { RenderedFile } from "../types";
+import {
+  githubClusterEnv,
+  isOidcClusterKind,
+  loginFlag,
+  opscrewCliPackageSpec,
+} from "../workflow/kubernetes-login";
 import {
   block,
   deploySecretName,
@@ -107,6 +116,8 @@ export interface CheckRepository {
   owner: string;
   name: string;
   public: boolean;
+  /** The branch GitHub runs a schedule on; absent when it isn't known. */
+  defaultBranch?: string;
 }
 
 /**
@@ -153,7 +164,8 @@ export function checkServerSecret(servers: readonly ServerEntry[]): string {
  * - `.github/workflows/opscrew-check.yml`: on a schedule at minutes off the hour and by hand, the
  *   `check` job on GitHub's machines, plus one job per server whose deploys run on its own runner
  *   or a runner machine, which checks that server's disk there, and one per extra server of such
- *   an environment, which reads its disk over SSH from that runner;
+ *   an environment, which reads its disk over SSH from that runner, and one per app in the user's
+ *   cluster whose pods it reads ({@link checksPods});
  * - `opscrew/check/check.json`: each environment's hostnames, health path and server, by id and
  *   the name of the secret with its address, never an address, and with scheduled snapshots on,
  *   the app's folder and the servers with its data, each PostgreSQL standby that streams with its
@@ -191,6 +203,8 @@ export function renderCheck(input: {
    * `crashLoopRollback` or `autoscale`.
    */
   controllers?: Readonly<Record<string, boolean>>;
+  /** The version of OpsCrew's CLI the check runs for an app in a cluster. */
+  opscrewVersion?: string;
 }): RenderedFile[] {
   const { repo } = input;
   const plans = input.plans
@@ -232,6 +246,7 @@ export function renderCheck(input: {
         key,
         ...(app === undefined ? {} : { app: plan.app.name }),
         hosts: checkHosts(plan),
+        ...(checksPods(plan, repo.defaultBranch) ? { pods: true as const } : {}),
         ...(server === undefined ? {} : { server }),
         ...(app !== undefined && server === undefined ? { appServerId: app.id } : {}),
         ...(extraServers.length === 0 ? {} : { extraServers }),
@@ -257,7 +272,7 @@ export function renderCheck(input: {
   return [
     {
       path: `.github/workflows/${CHECK_WORKFLOW_FILE}`,
-      content: workflow(config, repo, environments),
+      content: workflow(config, repo, environments, input.opscrewVersion),
       kind: "workflow",
       template: templateOf("gha-check"),
     },
@@ -454,6 +469,84 @@ export function checkDiskVia(plan: DeployPlan): CheckServer["via"] | undefined {
   return selfHosted(plan) ? "runner-host" : "github";
 }
 
+/**
+ * True when the check also reads the pods of `plan`'s app in the user's cluster: one with workers
+ * or cron jobs, or without an address a visitor's request would tell about. Never where a
+ * scheduled run may not read the cluster's login ({@link podsUnreadable}).
+ */
+export function checksPods(plan: DeployPlan, defaultBranch?: string): boolean {
+  if (!isKubernetesTarget(plan.target) || podsUnreadable(plan, defaultBranch)) return false;
+  return (
+    checkHosts(plan).length === 0 ||
+    plan.processes.workers.some(({ enabled }) => enabled) ||
+    plan.processes.cron.some(({ enabled }) => enabled)
+  );
+}
+
+/**
+ * True when a scheduled run may not read the cluster's login of `plan`'s environment: it is a
+ * secret of the GitHub environment, which only the deploy branch may read, and scheduled runs use
+ * the repository's default branch. That is every named environment, and prod where it deploys from
+ * another branch.
+ */
+export function podsUnreadable(plan: DeployPlan, defaultBranch?: string): boolean {
+  if (githubEnvironment(plan) === undefined) return false;
+  return (
+    plan.environment?.name !== undefined ||
+    (defaultBranch !== undefined && plan.cicd.branch !== defaultBranch)
+  );
+}
+
+/** The file in `RUNNER_TEMP` that `opscrew k8s check` writes and check.mjs reads. */
+const PODS_FILE = "opscrew-pods.json";
+
+/**
+ * The job that reads an app's pods in the user's cluster, with the login its deploys use: OpsCrew's
+ * CLI, pinned, reads the Deployments and scheduled jobs of the app and writes what is wrong;
+ * check.mjs reports it. A login that fails goes on to the report, which says so.
+ */
+function podsJob(
+  plan: DeployPlan,
+  key: string,
+  guard: string,
+  webhook: readonly string[],
+  opscrewVersion: string | undefined,
+): string[] {
+  const { clusterKind, namespace } = kubernetesTarget(plan);
+  const oidc = isOidcClusterKind(clusterKind);
+  const environment = githubEnvironment(plan);
+  const goesOn = (steps: readonly string[]) =>
+    steps.flatMap((line) => (line.startsWith("- ") ? [line, "  continue-on-error: true"] : [line]));
+  const read = [
+    `--namespace ${shellQuote(namespace)}`,
+    `--app ${shellQuote(plan.app.name)}`,
+    `--env ${shellQuote(environmentName(plan))}`,
+    `--out "$RUNNER_TEMP/${PODS_FILE}"`,
+  ].join(" ");
+  return job({
+    id: `pods-${plan.app.name}`,
+    name: `Check the pods of ${key}`,
+    guard,
+    ...(oidc ? { permissions: ["contents: read", "issues: write", "id-token: write"] } : {}),
+    ...(environment === undefined ? {} : { environment: { name: environment, deployment: false } }),
+    runsOn: CHECK_RUNNER,
+    concurrency: `opscrew-check-pods-${plan.app.name}`,
+    steps: [
+      ...checkout([]),
+      `- uses: ${ACTIONS.setupNode}`,
+      "  with:",
+      `    node-version: ${JSON.stringify(RUNTIME_DEFAULTS.node)}`,
+      ...goesOn([
+        "- name: Read the app's pods and scheduled jobs",
+        "  env:",
+        ...githubClusterEnv(plan, clusterKind),
+        `  run: npx --yes ${opscrewCliPackageSpec(opscrewVersion)} k8s check ${read}${loginFlag(clusterKind)}`,
+      ]),
+      ...runStep(webhook, ` --only pods:${key}`),
+    ],
+  });
+}
+
 /** The cron line: every `interval` minutes from a minute the repository's name picks, never :00. */
 function cron(repo: CheckRepository, interval: number): string {
   const name = `${repo.owner}/${repo.name}`.toLowerCase();
@@ -469,6 +562,7 @@ function workflow(
   config: CheckConfig,
   repo: CheckRepository,
   environments: readonly { plan: DeployPlan; environment: CheckEnvironment }[],
+  opscrewVersion?: string,
 ): string {
   const guard = `github.repository == '${repo.owner}/${repo.name}'`;
   const webhook = [
@@ -497,6 +591,9 @@ function workflow(
     "# Generated by OpsCrew from every plan with the scheduled check on (observability.check);",
     "# `opscrew provision` regenerates it. It runs opscrew/check/check.mjs, which checks what",
     "# opscrew/check/check.json lists: each hostname's health path over HTTPS and its certificate,",
+    ...(config.environments.some(({ pods }) => pods === true)
+      ? ["# the pods of an app in your Kubernetes cluster that has jobs or no address,"]
+      : []),
     "# and each server's disk. A failing check opens a GitHub issue labelled opscrew-check, which",
     "# closes when the check passes again.",
     "name: OpsCrew check",
@@ -561,6 +658,10 @@ function workflow(
         }),
       );
     }
+  }
+  for (const { plan, environment } of environments) {
+    if (environment.pods !== true) continue;
+    lines.push("", ...podsJob(plan, environment.key, guard, webhook, opscrewVersion));
   }
   for (const { plan, environment } of encrypted) {
     const crypt = environment.crypt;
@@ -698,7 +799,8 @@ function job(j: {
   name: string;
   needs?: string;
   guard: string;
-  environment?: string;
+  environment?: string | { name: string; deployment: false };
+  permissions?: readonly string[];
   runsOn: string;
   concurrency: string;
   outputs?: Readonly<Record<string, string>>;
@@ -709,7 +811,14 @@ function job(j: {
     `    name: ${j.name}`,
     ...(j.needs === undefined ? [] : [`    needs: ${j.needs}`]),
     `    if: ${j.guard}`,
-    ...(j.environment === undefined ? [] : [`    environment: ${j.environment}`]),
+    ...(j.permissions === undefined
+      ? []
+      : ["    permissions:", ...j.permissions.map((line) => `      ${line}`)]),
+    ...(j.environment === undefined
+      ? []
+      : typeof j.environment === "string"
+        ? [`    environment: ${j.environment}`]
+        : ["    environment:", `      name: ${j.environment.name}`, "      deployment: false"]),
     `    runs-on: ${j.runsOn}`,
     "    timeout-minutes: 5",
     "    concurrency:",

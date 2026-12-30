@@ -54,6 +54,7 @@ export {
   renderReadGameMigrateAttemptsScript,
 } from "./game-migrate";
 export { formatKubernetesStatusLines, kubernetesStatusReport } from "./kubernetes";
+export { type KubernetesHealth, readKubernetesHealth } from "./kubernetes-health";
 export { renewalStatusReport } from "./renewals";
 export {
   type ContainerReading,

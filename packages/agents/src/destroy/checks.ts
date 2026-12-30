@@ -42,12 +42,17 @@ export function planHeading(
 
 /** True when a deletion happens on a server (one OpsCrew created, or the user's own). */
 export function onServer(provider: DeletionProvider): provider is VpsProviderId {
-  return provider !== "portainer" && provider !== "hosting" && !isServerlessProvider(provider);
+  return (
+    provider !== "portainer" &&
+    provider !== "hosting" &&
+    provider !== "kubernetes" &&
+    !isServerlessProvider(provider)
+  );
 }
 
 /**
  * The Terraform type of the provider's server (`hcloud_server`, `digitalocean_droplet`); none on a
- * server the user owns, in their Portainer or on a server-less target, whose infrastructure code
+ * server the user owns, in their Portainer, their cluster or on a server-less target, whose infrastructure code
  * holds no server.
  */
 function serverType(provider: DeletionProvider): string | undefined {

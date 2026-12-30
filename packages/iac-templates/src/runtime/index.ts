@@ -323,7 +323,7 @@ function canaryServiceOf(
  * Environment map the generated `compose.yaml` sets directly on the app container (`environment:`):
  * `PORT` for a web process, runtime tuning variables, and game-agent IDs.
  */
-function composeEnvironmentMap(plan: DeployPlan): Record<string, string> {
+export function composeEnvironmentMap(plan: DeployPlan): Record<string, string> {
   const native = linuxGsmOf(plan) !== undefined;
   const web = native ? undefined : webProcessOf(plan);
   return {

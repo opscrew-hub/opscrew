@@ -373,6 +373,9 @@ function hostProblem(plan: DeployPlan, host: string): string | undefined {
     }
     return `${host} runs in your Portainer, which OpsCrew reaches only through its API, and GitHub's machines reach previews over SSH.`;
   }
+  if (provider === "kubernetes") {
+    return `${host} runs in your Kubernetes cluster, and GitHub's machines reach previews on a server over SSH.`;
+  }
   if (provider === "localhost") {
     return `${host} runs on this computer, which GitHub's machines can't reach.`;
   }

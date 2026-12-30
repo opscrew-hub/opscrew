@@ -1,8 +1,10 @@
 import { listText, OpsCrewError } from "@opscrew/core";
+import { gitPlatformByCicdProvider } from "@opscrew/git-platforms";
 import type { DeployPlan } from "@opscrew/plan-schema";
 import { stringify } from "yaml";
 import type { RenderedFile } from "../types";
-import { hasReleaseDbEnv, planFilePath } from "../workflow/shared";
+import { PIPELINE_FACTS } from "../workflow/git-host-facts";
+import { planFilePath } from "../workflow/shared";
 import { assertHpaContainerRequests, renderHpa } from "./hpa";
 import { renderCloudflaredDeployment, renderIngress } from "./ingress";
 import { NETWORK_POLICY_CNI_WARNING, renderNetworkPolicy } from "./network";
@@ -13,6 +15,7 @@ import {
   containerResources,
   containerSecurityContext,
   DEFAULT_K8S_MEMORY_MB,
+  firstDeployImage,
   isPlaceholderImageDigest,
   K8S_LABELS,
   K8S_MANAGED_BY_VALUE,
@@ -23,7 +26,7 @@ import {
   type K8sObjectMeta,
   k8sAppSecretName,
   k8sManifestDir,
-  k8sReleaseDbSecretName,
+  k8sRegistrySecretName,
   k8sTunnelSecretName,
   k8sWorkloadName,
   kubernetesTarget,
@@ -37,6 +40,7 @@ import {
   sanitizeK8sName,
   selectorLabels,
   type WorkloadRenderOptions,
+  workloadImage,
 } from "./workloads";
 
 export {
@@ -46,6 +50,7 @@ export {
   containerResources,
   containerSecurityContext,
   DEFAULT_K8S_MEMORY_MB,
+  firstDeployImage,
   isPlaceholderImageDigest,
   K8S_LABELS,
   K8S_MANAGED_BY_VALUE,
@@ -56,7 +61,7 @@ export {
   type K8sObjectMeta,
   k8sAppSecretName,
   k8sManifestDir,
-  k8sReleaseDbSecretName,
+  k8sRegistrySecretName,
   k8sReleaseJobName,
   k8sTunnelSecretName,
   k8sWorkloadName,
@@ -91,11 +96,38 @@ export interface KubernetesRefusal {
   readonly fix: string;
 }
 
+/**
+ * How many pods each Deployment of the plan runs, by its name in the cluster. One the autoscaler
+ * sizes has its smallest number.
+ */
+export function k8sDeploymentReplicas(
+  plan: DeployPlan,
+): readonly { readonly name: string; readonly replicas: number }[] {
+  const options = { image: firstDeployImage(plan.app.name), awaitingFirstImage: true };
+  const cloudflared = renderCloudflaredDeployment(plan);
+  const minimum = kubernetesTarget(plan).hpa?.minReplicas ?? 1;
+  return [
+    renderWebDeployment(plan, options),
+    ...renderWorkerDeployments(plan, options),
+    ...(cloudflared === undefined ? [] : [cloudflared]),
+  ].map(({ metadata, spec }) => ({
+    name: metadata.name,
+    replicas: (spec as { replicas?: number }).replicas ?? minimum,
+  }));
+}
+
 /** Checks for plan fields accepted by `DeployPlanSchema` that Kubernetes step 1 refuses. */
 export function unsupportedOnKubernetes(plan: DeployPlan): KubernetesRefusal[] {
   const file = planFilePath(plan);
   const found: KubernetesRefusal[] = [];
 
+  if (!PIPELINE_FACTS[plan.cicd.provider].deploysToCluster) {
+    const { displayName } = gitPlatformByCicdProvider(plan.cicd.provider);
+    found.push({
+      problem: `a repository on ${displayName} (cicd.provider), because OpsCrew deploys to a cluster only from GitHub Actions and GitLab CI/CD`,
+      fix: "move the repository to GitHub or GitLab, or choose another place for the app",
+    });
+  }
   if (!ANYWHERE.every((cidr) => plan.security.sshAllowedCidrs.includes(cidr))) {
     found.push({
       problem:
@@ -122,6 +154,14 @@ export function unsupportedOnKubernetes(plan: DeployPlan): KubernetesRefusal[] {
       problem:
         "pull-request previews (environment.previews), which rely on the server forced-command preview helper (ADR 0026) and are not supported on Kubernetes targets yet",
       fix: `remove environment.previews from ${file}`,
+    });
+  }
+  if (plan.environment?.deploySource?.from === "promote") {
+    const { name = "prod", deploySource } = plan.environment;
+    const flags = plan.app.key === undefined ? "" : ` --app ${plan.app.key}`;
+    found.push({
+      problem: `releases promoted from ${deploySource.source} (environment.deploySource), because no deploy workflow promotes another environment's image into a cluster`,
+      fix: `give ${name} a branch of its own, which deploys it on each push: \`opscrew env set ${name}${flags} --from main --branch <branch>\`; for one image that is already built, \`opscrew provision${flags} --env ${name} --image <repository>@sha256:<digest>\` then deploys it`,
     });
   }
   if (plan.environment?.encryptedEnvFile !== undefined) {
@@ -153,10 +193,14 @@ export function requireKubernetesSupport(plan: DeployPlan): void {
 export interface RenderKubernetesOptions {
   /**
    * Pinned image digest (`<repo>@sha256:<64-hex>`), required: a missing or placeholder one is
-   * refused.
+   * refused. With `awaitingFirstImage`, also {@link firstDeployImage}.
    */
   readonly image?: string;
-  /** Optional `imagePullSecrets` names for private container registries. */
+  /** The app's first image doesn't exist yet: its workloads wait for the first deploy. */
+  readonly awaitingFirstImage?: boolean;
+  /** The user id the app's image runs as, when its Dockerfile gives the user's name. */
+  readonly runAsUser?: number;
+  /** `imagePullSecrets` names (default: OpsCrew's own, {@link k8sRegistrySecretName}). */
   readonly imagePullSecrets?: readonly string[];
   /**
    * Keyed HMAC-SHA-256 secret-hash annotation (`opscrew.dev/secret-hash`) injected ONLY into the
@@ -165,11 +209,6 @@ export interface RenderKubernetesOptions {
    * Committed YAML files in `files` ALWAYS omit `opscrew.dev/secret-hash` (`FR-11104`, `FR-11108`).
    */
   readonly secretHash?: string;
-  /**
-   * Mounts the separate DB-owner `Secret` (`<app>-release-db-env`) on the release `Job`
-   * (ADR 0037 `logins: "separate"`).
-   */
-  readonly separateReleaseDbLogin?: boolean;
   /** Optional deterministic run suffix appended to the release `Job` name. */
   readonly releaseRunId?: string;
 }
@@ -270,11 +309,13 @@ export function renderKubernetesManifests(
       },
     );
   }
-  const image = assertPinnedImageDigest(options.image);
   const workloadOpts: WorkloadRenderOptions = {
-    image,
-    ...(options.imagePullSecrets !== undefined && { imagePullSecrets: options.imagePullSecrets }),
+    image: options.image,
+    imagePullSecrets: options.imagePullSecrets ?? [k8sRegistrySecretName(plan)],
+    ...(options.awaitingFirstImage === true && { awaitingFirstImage: true }),
+    ...(options.runAsUser !== undefined && { runAsUser: options.runAsUser }),
   };
+  workloadImage(workloadOpts);
 
   const dir = k8sManifestDir(plan);
   const rawManifests: K8sObject[] = [];
@@ -349,16 +390,10 @@ export function renderKubernetesManifests(
   // 6. Optional Release Job (gated before rollout; committed as template YAML too).
   const releaseJob = renderReleaseJob(plan, {
     ...workloadOpts,
-    ...(options.separateReleaseDbLogin !== undefined && {
-      separateReleaseDbLogin: options.separateReleaseDbLogin,
-    }),
     ...(options.releaseRunId !== undefined && { releaseRunId: options.releaseRunId }),
   });
   if (releaseJob !== undefined) {
     files.push(toYamlFile(`${dir}/release-job.yaml`, releaseJob));
-    if (options.separateReleaseDbLogin === true || hasReleaseDbEnv(plan)) {
-      secretNames.add(k8sReleaseDbSecretName(plan));
-    }
   }
 
   // Sort manifests and files deterministically; inject secret-hash ONLY into in-memory manifests.

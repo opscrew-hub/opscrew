@@ -1,42 +1,40 @@
-import { join } from "node:path";
 import {
   applyK8s,
   type K8sPlanSecretInput,
   type K8sResource,
   k8sSecretAggregateHash,
-  OPSCREW_SECRET_HASH_ANNOTATION,
+  OPSCREW_FIELD_MANAGER,
   planK8s,
+  readWorkloadContainers,
 } from "@opscrew/connector-kubernetes";
-import { exists, OpsCrewError } from "@opscrew/core";
+import { OpsCrewError } from "@opscrew/core";
 import {
   injectSecretHashAnnotation,
+  isPlaceholderImageDigest,
   k8sAppSecretName,
-  k8sReleaseDbSecretName,
   k8sTunnelSecretName,
   kubernetesTarget,
-  renderKubernetesManifests,
+  kubernetesWebAddress,
   requireKubernetesSupport,
 } from "@opscrew/iac-templates";
 import type { DeployPlan } from "@opscrew/plan-schema";
 import type { PhaseDeps } from "../context";
-import { kubernetesDisclosureLines, renderKubernetesBootstrapFile } from "../design/kubernetes";
-import { approvalEntry, PlanRefusedError } from "../shared/approvals";
-import { chooseEngine, stringOutput } from "../shared/engine";
+import { kubernetesDisclosureLines } from "../design/kubernetes";
+import { approvalEntry, type PlanApproval, PlanRefusedError } from "../shared";
 import { approveAndWriteRenderedFiles } from "../shared/files";
-import { writePlanIfChanged } from "../shared/plan-file";
 import {
+  deployedImage,
   describeK8sPlan,
   ensureK8sValueKey,
+  type ResolvedK8sClient,
   readKubernetesRecord,
-  releaseRunIdFromImage,
   resolveK8sClient,
-  resolveKubernetesImage,
   saveK8sPlan,
   writeKubernetesRecord,
 } from "./kubernetes-client";
-import { findSavedPlan, planAndApply } from "./plan-apply";
+import { type AppManifests, renderAppManifests } from "./kubernetes-manifests";
+import type { PullSecret } from "./kubernetes-registry";
 import { buildAppEnvironment } from "./secrets";
-import { deploymentRecord } from "./steps";
 import type { ProvisionOptions, ProvisionResult, ProvisionServices } from "./types";
 
 export {
@@ -75,7 +73,7 @@ export async function buildK8sSecrets(
   plan: DeployPlan,
   valueKey: Uint8Array,
   services: ProvisionServices,
-  options: { tunnelToken?: string } = {},
+  options: { tunnelToken?: string; pull?: K8sPlanSecretInput } = {},
 ): Promise<BuiltK8sSecrets> {
   const target = kubernetesTarget(plan);
   const appEnv = await buildAppEnvironment(deps, plan, services, plan.dns.domain);
@@ -91,18 +89,6 @@ export async function buildK8sSecrets(
   planSecrets.push({ name: appSecretName, type: "Opaque", values: appValues });
   secretValues[appSecretName] = appValues;
 
-  const releaseDbSecrets = services.kubernetes?.releaseDbSecrets;
-  if (releaseDbSecrets !== undefined && Object.keys(releaseDbSecrets).length > 0) {
-    const releaseSecretName = k8sReleaseDbSecretName(plan);
-    const copy: Record<string, string> = {};
-    for (const [k, v] of Object.entries(releaseDbSecrets)) {
-      deps.redactor.addLiteral(v, `${releaseSecretName}.${k}`);
-      copy[k] = v;
-    }
-    planSecrets.push({ name: releaseSecretName, type: "Opaque", values: copy });
-    secretValues[releaseSecretName] = copy;
-  }
-
   if (target.tunnel === "cloudflare") {
     const token =
       options.tunnelToken ?? services.kubernetes?.tunnelToken ?? deps.env.OPSCREW_TUNNEL_TOKEN;
@@ -111,7 +97,7 @@ export async function buildK8sSecrets(
         "PHASE_PRECONDITION",
         `Cloudflare Tunnel is enabled (target.tunnel: "cloudflare"), but no tunnel token is available for Secret "${k8sTunnelSecretName(plan)}". Nothing was changed.`,
         {
-          hint: "Apply the Cloudflare external infrastructure plan first (so tunnel_token is available in outputs), or set OPSCREW_TUNNEL_TOKEN in your environment and re-run `opscrew provision`.",
+          hint: `With the domain on Cloudflare (dns.provider: cloudflare), \`opscrew provision\` creates the tunnel. For a tunnel of your own, route its hostname to ${kubernetesWebAddress(plan)}, set its token in OPSCREW_TUNNEL_TOKEN and run \`opscrew provision\` again.`,
         },
       );
     }
@@ -126,208 +112,135 @@ export async function buildK8sSecrets(
     secretValues[tunnelSecretName] = { TUNNEL_TOKEN: trimmed };
   }
 
+  // The registry's login isn't in the hash: running pods don't read it, so a new one restarts none.
   const aggregateHash = k8sSecretAggregateHash(valueKey, planSecrets);
+  if (options.pull !== undefined) {
+    planSecrets.push(options.pull);
+    secretValues[options.pull.name] = { ...options.pull.values };
+  }
   return { planSecrets, secretValues, aggregateHash };
 }
 
-/** True when `plan` has external Cloudflare DNS or Tunnel infrastructure beside the cluster. */
-function hasExternalInfra(plan: DeployPlan): boolean {
-  const target = kubernetesTarget(plan);
-  return plan.dns.provider === "cloudflare" || target.tunnel === "cloudflare";
+/** What the flow around the cluster's part of provision gives it. */
+export interface KubernetesInput {
+  /** The connection, when the caller made it already. */
+  readonly resolved?: ResolvedK8sClient;
+  /** The token of the tunnel OpsCrew created for the app. */
+  readonly tunnelToken?: string;
+  /** The Secret the pods pull the app's image with; absent, the namespace's stays as it is. */
+  readonly pull?: PullSecret;
+  /** The command again for this environment (`opscrew provision --env staging`). */
+  readonly command?: string;
 }
 
-/** Extracts the pinned image digest from the rendered web Deployment manifest, if present. */
-function extractWebImageDigest(manifests: readonly K8sResource[]): string | undefined {
-  for (const obj of manifests) {
-    if (obj.apiVersion === "apps/v1" && obj.kind === "Deployment") {
-      const spec = obj.spec as Record<string, unknown> | undefined;
-      const template = spec?.template as Record<string, unknown> | undefined;
-      const podSpec = template?.spec as Record<string, unknown> | undefined;
-      const containers = podSpec?.containers as Array<Record<string, unknown>> | undefined;
-      const web = containers?.find((c) => c.name === "web");
-      if (typeof web?.image === "string") return web.image;
-    }
-  }
-  return undefined;
+/** The cluster's part of a provision run. */
+export interface KubernetesOutcome {
+  /** What the cluster's plan and its approval came to, for the run's result. */
+  readonly result: ProvisionResult;
+  /** The manifests as rendered and written. */
+  readonly manifests: AppManifests;
+  readonly approval?: PlanApproval;
 }
+
+/** The image the app's web workload has after `plan`: CI's while it holds the field. */
+function imageAfter(
+  manifests: AppManifests,
+  preserved: readonly { ref: { kind: string }; containerName: string; liveImage?: string }[],
+): string | undefined {
+  const kept = preserved.some(
+    ({ ref, containerName }) => ref.kind === "Deployment" && containerName === "web",
+  );
+  if (kept) return deployedImage(manifests.live);
+  return manifests.awaitingFirstImage ? undefined : manifests.image;
+}
+
+/** The Deployments whose image is the placeholder: their pods can't start before the first deploy. */
+function awaitingDeployments(manifests: readonly K8sResource[]): Set<string> {
+  return new Set(
+    manifests.flatMap((manifest) =>
+      manifest.kind === "Deployment" &&
+      readWorkloadContainers(manifest).some(
+        ({ image }) => image !== undefined && isPlaceholderImageDigest(image),
+      )
+        ? [manifest.metadata.name]
+        : [],
+    ),
+  );
+}
+
+/** What the plan says before the app's first image exists. */
+export const FIRST_DEPLOY_NOTE =
+  "The app has no image yet: the deploy workflow builds the first one once its pull request is merged. Until then the app's pods wait for it (Kubernetes shows ErrImagePull or ImagePullBackOff), and no release command runs.";
 
 /**
- * Provisions a Kubernetes single-namespace deployment (`target.provider: "kubernetes"`, ADR 0046,
- * T11109):
- * 1. Validates Kubernetes plan support and reports operational/security disclosures (etcd
- *    encryption, single-namespace RBAC scope, token expiry, HPA `metrics-server`, Ingress class).
- * 2. Orchestrates optional external infrastructure (`iac-apply` when Cloudflare DNS/Tunnel IaC
- *    files or engine are configured).
- * 3. Renders deterministic committed YAML (`opscrew/k8s/*.yaml` + `bootstrap-rbac.yaml`) with ZERO
- *    plaintext secrets and ZERO `opscrew.dev/secret-hash` annotations.
- * 4. Builds managed Secrets in memory, injects the keyed `opscrew.dev/secret-hash` ONLY into
- *    in-memory manifests, and runs `planK8s` (RBAC pre-flight + GitOps refusal + `metrics-server`
- *    probe + SSA dry-run + keyed HMAC secret fingerprints).
- * 5. Supports `--plan-only` (returning `k8sPlanHash` and any external `planHash`) and `--approve
- *    <hash>` (`k8s-apply`, hash-bound, with `allowDestroy` + typed confirmation when pruning).
- * 6. Executes `applyK8s`, records strictly non-secret metadata in `.opscrew/kubernetes.<env>.json`,
- *    and updates `opscrew/plan.yaml`.
+ * The cluster's part of provision for `target.provider: "kubernetes"` (ADR 0046): renders and
+ * writes the manifests (no secret in them), makes the Secrets in memory, plans against the
+ * namespace (`planK8s`: RBAC, GitOps, a server-side dry run) and applies the plan after its
+ * `k8s-apply` approval, bound to the plan's hash. With `planOnly` it stops with the plan saved.
+ *
+ * Before the app's first image exists, the workloads go in with a placeholder that no registry
+ * has: the first deploy replaces it as every later one replaces the image before.
  */
 export async function provisionKubernetes(
   deps: PhaseDeps,
   plan: DeployPlan,
   options: ProvisionOptions = {},
-): Promise<ProvisionResult> {
+  input: KubernetesInput = {},
+): Promise<KubernetesOutcome> {
   requireKubernetesSupport(plan);
   const target = kubernetesTarget(plan);
   const services = options.services ?? {};
   const k8sServices = services.kubernetes;
+  const command = input.command ?? "opscrew provision";
 
-  // 1. Report mandatory Kubernetes operational & security disclosures.
-  for (const note of kubernetesDisclosureLines(target)) {
+  for (const note of kubernetesDisclosureLines(target, plan.app.healthCheck !== undefined)) {
     deps.reporter.info(note);
   }
+  const { client, contextName } =
+    input.resolved ?? (await resolveK8sClient(deps, plan, k8sServices));
 
-  // 2. Orchestrate optional external infrastructure (Cloudflare DNS / Tunnel) via `iac-apply`.
-  let externalPlanHash: string | undefined;
-  let externalApplied = false;
-  let externalOutputs: Record<string, unknown> = {};
-  const infraDir = join(deps.paths.root, plan.infra.dir);
-  const runExternalIac =
-    hasExternalInfra(plan) &&
-    (services.engine !== undefined || (await exists(join(infraDir, "main.tf"))));
-
-  if (runExternalIac) {
-    deps.reporter.step("Planning external infrastructure (Cloudflare DNS / Tunnel)");
-    const engine = await chooseEngine(deps, options.engine ?? plan.infra.engine, services.engine);
-    const savedExternalHash = (
-      await Promise.all(
-        (options.approveHashes ?? []).map(async (hash) =>
-          (await findSavedPlan(deps.paths.files.plansDir, hash)) !== undefined ? hash : undefined,
-        ),
-      )
-    ).find((h): h is string => h !== undefined);
-
-    const iacResult = await planAndApply(deps, {
-      engine,
-      dir: infraDir,
-      deployPlan: plan,
-      files: [],
-      env: { ...deps.env },
-      planOnly: options.planOnly === true,
-      ...(savedExternalHash !== undefined ? { approvePlanHash: savedExternalHash } : {}),
-      phase: "provision",
-      approvalTitle: `Apply external infrastructure for ${plan.app.name} (Kubernetes target)`,
-      costDelta: null,
-    });
-    externalPlanHash = iacResult.planHash;
-    externalApplied = iacResult.applied;
-    externalOutputs = iacResult.outputs;
-    // In `--plan-only`, read existing IaC state outputs (if any) so `tunnel_token` stays
-    // deterministic between `--plan-only` and `--approve` (B4).
-    if (
-      target.tunnel === "cloudflare" &&
-      stringOutput(externalOutputs, "tunnel_token") === undefined
-    ) {
-      const existingOutputs = await engine
-        .output(infraDir, { env: { ...deps.env } })
-        .catch(() => ({}));
-      const existingToken = stringOutput(existingOutputs, "tunnel_token");
-      if (existingToken !== undefined) {
-        externalOutputs = { ...externalOutputs, tunnel_token: existingToken };
-      }
-    }
-  }
-
-  // 3. Resolve a real pinned image digest & repository coordinates (refusing placeholders, B1),
-  //    then render committed YAML (`opscrew/k8s/*.yaml` + `bootstrap-rbac.yaml`, zero secrets).
-  const resolvedImage = await resolveKubernetesImage(deps, plan, {
+  // 1. The manifests, without secrets or anything made from them.
+  const manifests = await renderAppManifests(deps, plan, {
+    client,
+    services: k8sServices,
     ...(options.image !== undefined && { image: options.image }),
-    ...(k8sServices !== undefined && { services: k8sServices }),
+    user: "dockerfile",
   });
-  const releaseRunId = releaseRunIdFromImage(resolvedImage);
-  const bundle = renderKubernetesManifests(plan, {
-    image: resolvedImage,
-    releaseRunId,
-    ...(k8sServices?.releaseDbSecrets !== undefined &&
-      Object.keys(k8sServices.releaseDbSecrets).length > 0 && {
-        separateReleaseDbLogin: true,
-      }),
-  });
-  const bootstrapFile = renderKubernetesBootstrapFile(plan);
-  const committedFiles = [...bundle.files, bootstrapFile];
-
-  // Defense-in-depth: never commit secret-hash annotations to Git.
-  for (const file of committedFiles) {
-    if (file.content.includes(OPSCREW_SECRET_HASH_ANNOTATION)) {
-      throw new OpsCrewError(
-        "INTERNAL",
-        `Refusing to write ${file.path}: committed Kubernetes manifests must omit ${OPSCREW_SECRET_HASH_ANNOTATION}.`,
-      );
-    }
-  }
-
-  await approveAndWriteRenderedFiles(deps, deps.paths.root, committedFiles, {
+  const { bundle, awaitingFirstImage } = manifests;
+  await approveAndWriteRenderedFiles(deps, deps.paths.root, [...manifests.files], {
     what: "the Kubernetes manifests and bootstrap RBAC",
   });
 
-  // 4. Build in-memory Secrets + keyed `opscrew.dev/secret-hash` (in memory only).
+  // 2. The Secrets, in memory, and their keyed hash on the pods.
   const valueKey = await ensureK8sValueKey(deps, k8sServices?.randomBytes);
-  const tunnelToken =
-    stringOutput(externalOutputs, "tunnel_token") ??
-    k8sServices?.tunnelToken ??
-    deps.env.OPSCREW_TUNNEL_TOKEN;
-  // S1: On a fresh `--plan-only` with `target.tunnel === "cloudflare"` before the external
-  // Cloudflare Tunnel infrastructure plan has been applied, return the external `planHash`
-  // cleanly and defer the Kubernetes plan until the tunnel token exists.
-  if (
-    target.tunnel === "cloudflare" &&
-    (tunnelToken === undefined || tunnelToken.trim() === "") &&
-    options.planOnly === true &&
-    externalPlanHash !== undefined &&
-    !externalApplied
-  ) {
-    deps.reporter.info(`Saved the external infrastructure plan (${externalPlanHash}).`);
-    return {
-      applied: false,
-      planHash: externalPlanHash,
-      k8sApplied: false,
-      outputs: externalOutputs,
-      later: [
-        {
-          plan: `Kubernetes plan for namespace "${target.namespace}"`,
-          why: "the Cloudflare Tunnel token is created when the external infrastructure plan is applied",
-        },
-      ],
-    };
-  }
-  const builtSecrets = await buildK8sSecrets(deps, plan, valueKey, services, {
-    ...(tunnelToken !== undefined && { tunnelToken }),
+  const secrets = await buildK8sSecrets(deps, plan, valueKey, services, {
+    ...(input.tunnelToken !== undefined && { tunnelToken: input.tunnelToken }),
+    ...(input.pull !== undefined && { pull: input.pull.secret }),
   });
 
-  const inMemoryManifests = injectSecretHashAnnotation(
-    bundle.manifests,
-    builtSecrets.aggregateHash,
-  );
-
-  // 5. Connect to cluster and run `planK8s` (RBAC + GitOps + metrics-server + SSA dry-run).
+  // 3. The plan.
   deps.reporter.step(`Planning Kubernetes workloads in namespace "${target.namespace}"`);
-  const { client, contextName } = await resolveK8sClient(deps, plan, k8sServices);
-  const planResult = await planK8s(client, {
+  const planned = await planK8s(client, {
     action: "apply",
     app: plan.app.name,
     environment: deps.paths.environment,
     namespace: target.namespace,
-    manifests: inMemoryManifests as unknown as readonly K8sResource[],
-    ...(bundle.releaseJob !== undefined && {
-      releaseJob: bundle.releaseJob as unknown as K8sResource,
-    }),
-    secrets: builtSecrets.planSecrets,
+    manifests: injectSecretHashAnnotation(
+      bundle.manifests,
+      secrets.aggregateHash,
+    ) as unknown as readonly K8sResource[],
+    // Without an image there is nothing to run the release command with.
+    ...(bundle.releaseJob !== undefined &&
+      !awaitingFirstImage && { releaseJob: bundle.releaseJob as unknown as K8sResource }),
+    secrets: secrets.planSecrets,
     valueKey,
     hpaEnabled: target.hpa !== undefined,
   });
-
-  for (const warning of [...bundle.warnings, ...planResult.warnings]) {
+  for (const warning of [...manifests.warnings, ...planned.warnings]) {
     deps.reporter.warn(deps.redactor.redact(warning));
   }
-
-  if (planResult.conflicts.length > 0) {
-    const details = planResult.conflicts
+  if (planned.conflicts.length > 0) {
+    const details = planned.conflicts
       .map(
         (c) =>
           `${c.ref.kind}/${c.ref.name}${c.fields.length > 0 ? ` (${c.fields.join(", ")})` : ""}: ${c.message}`,
@@ -337,127 +250,114 @@ export async function provisionKubernetes(
       "PHASE_PRECONDITION",
       `Server-Side Apply dry-run found field-manager conflicts in namespace "${target.namespace}": ${deps.redactor.redact(details)}. Nothing was changed.`,
       {
-        hint: "Resolve the conflicting manual or controller edits in the namespace, then run `opscrew provision` again.",
+        hint: `Resolve the conflicting manual or controller edits in the namespace, then run \`${command}\` again.`,
       },
     );
   }
+  const image = imageAfter(manifests, planned.preservedCiImages);
+  if (options.image !== undefined && image !== undefined && image !== options.image.trim()) {
+    deps.reporter.warn(
+      `The deploy workflow set the app's image, so this plan keeps ${image}. To run another one, use \`${command.replace("provision", "rollback")} --to ${options.image.trim()}\`.`,
+    );
+  }
 
-  await saveK8sPlan(deps.paths, planResult.plan, planResult.hash);
-  const details = deps.redactor.redact(describeK8sPlan(planResult, plan));
+  await saveK8sPlan(deps.paths, planned.plan, planned.hash);
+  const details = deps.redactor.redact(
+    [
+      describeK8sPlan(planned, plan),
+      ...(input.pull === undefined ? [] : [input.pull.note]),
+      ...(awaitingFirstImage ? [FIRST_DEPLOY_NOTE] : []),
+    ].join("\n"),
+  );
   deps.reporter.info(details);
-
-  // 6. `--plan-only`: stop after saving and printing the plan hash(es).
   if (options.planOnly === true) {
     deps.reporter.info(
-      `Saved the Kubernetes plan (hash ${planResult.hash}); nothing in namespace "${target.namespace}" was changed.`,
+      `Saved the Kubernetes plan (hash ${planned.hash}); nothing in namespace "${target.namespace}" was changed.`,
     );
     return {
-      applied: false,
-      ...(externalPlanHash !== undefined && { planHash: externalPlanHash }),
-      k8sPlanHash: planResult.hash,
-      k8sApplied: false,
-      ...(planResult.hasDestroy && {
-        typedNames: { [planResult.hash]: { phrase: plan.app.name, deletes: true } },
-      }),
-      outputs: externalOutputs,
+      manifests,
+      result: {
+        applied: false,
+        k8sPlanHash: planned.hash,
+        k8sApplied: false,
+        ...(planned.hasDestroy && {
+          typedNames: { [planned.hash]: { phrase: plan.app.name, deletes: true } },
+        }),
+        outputs: {},
+      },
     };
   }
 
-  // 7. Request hash-bound `k8s-apply` approval.
+  // 4. The approval, then the apply.
   const approval = await deps.approvals.request({
     kind: "k8s-apply",
     title: `Apply Kubernetes manifests for ${plan.app.name} in namespace "${target.namespace}"`,
     details,
-    planHash: planResult.hash,
-    ...(planResult.hasDestroy && {
-      allowDestroy: true,
-      confirmPhrase: plan.app.name,
-    }),
+    planHash: planned.hash,
+    ...(planned.hasDestroy && { allowDestroy: true, confirmPhrase: plan.app.name }),
   });
   if (!approval.approved) {
     throw new PlanRefusedError({
       plan: "Kubernetes plan",
       ...(approval.reason !== undefined && { reason: approval.reason }),
       unchanged: `Nothing in namespace "${target.namespace}" was changed.`,
-      hint: `To apply it later without prompts, run: opscrew provision --approve ${planResult.hash}${planResult.hasDestroy ? ` --confirm ${plan.app.name}` : ""}`,
+      hint: `To apply it later without prompts, run: ${command} --approve ${planned.hash}${planned.hasDestroy ? ` --confirm ${plan.app.name}` : ""}`,
     });
   }
-  await deps.approvals.assertApprovedK8sPlan(planResult.hash, {
-    allowDestroy: planResult.hasDestroy,
-  });
-
-  // 8. Execute approved `K8sPlan` via `applyK8s`.
+  await deps.approvals.assertApprovedK8sPlan(planned.hash, { allowDestroy: planned.hasDestroy });
   deps.reporter.step(`Applying Kubernetes manifests to namespace "${target.namespace}"`);
-  const applyResult = await applyK8s(client, planResult.plan, {
-    approvedHash: planResult.hash,
-    allowDestroy: planResult.hasDestroy,
-    ...(planResult.hasDestroy && {
+  const applied = await applyK8s(client, planned.plan, {
+    approvedHash: planned.hash,
+    allowDestroy: planned.hasDestroy,
+    ...(planned.hasDestroy && {
       confirmPhrase: plan.app.name,
       expectedConfirmPhrase: plan.app.name,
     }),
-    secrets: builtSecrets.secretValues,
+    secrets: secrets.secretValues,
     valueKey,
+    awaitingImage: awaitingDeployments(planned.plan.manifests as readonly K8sResource[]),
     ...(k8sServices?.wait !== undefined && { wait: k8sServices.wait }),
   });
-
   await deps.audit.append({
     kind: "provider-call",
-    actor: "opscrew",
+    actor: OPSCREW_FIELD_MANAGER,
     action: "apply Kubernetes plan",
     target: "kubernetes",
     decision: "allow",
-    detail: `namespace=${target.namespace} applied=${applyResult.applied.length} secrets=${applyResult.secretsApplied.length} pruned=${applyResult.pruned.length} hash=${applyResult.planHash.slice(0, 12)}`,
+    detail: `namespace=${target.namespace} applied=${applied.applied.length} secrets=${applied.secretsApplied.length} pruned=${applied.pruned.length} hash=${applied.planHash.slice(0, 12)}`,
   });
 
-  // 9. Persist non-secret cluster metadata to `.opscrew/kubernetes.<env>.json` and update plan.yaml.
-  const existingRecord = await readKubernetesRecord(deps.paths).catch(() => undefined);
-  const deployedDigest = extractWebImageDigest(planResult.plan.manifests);
-  const previousDigests = [
-    ...(existingRecord?.lastDeployedDigest !== undefined &&
-    existingRecord.lastDeployedDigest !== deployedDigest
-      ? [existingRecord.lastDeployedDigest]
-      : []),
-    ...(existingRecord?.previousDigests ?? []),
+  // 5. What this computer remembers of the cluster, never a secret.
+  const before = await readKubernetesRecord(deps.paths).catch(() => undefined);
+  const { lastDeployedDigest, previousDigests = [], ...rest } = before ?? {};
+  const previous = [
+    ...(lastDeployedDigest === undefined ? [] : [lastDeployedDigest]),
+    ...previousDigests,
   ]
-    .filter((d, idx, arr) => d !== deployedDigest && arr.indexOf(d) === idx)
+    .filter((digest, index, all) => digest !== image && all.indexOf(digest) === index)
     .slice(0, 10);
-
   await writeKubernetesRecord(deps.paths, {
+    ...rest,
     clusterServer: client.clusterServer,
     clusterCaSha256: client.clusterCaSha256,
     namespace: target.namespace,
     ...(contextName !== undefined && { contextName }),
-    ...(deployedDigest !== undefined && { lastDeployedDigest: deployedDigest }),
-    ...(previousDigests.length > 0 && { previousDigests }),
-    lastPlanHash: planResult.hash,
+    ...(image !== undefined && { lastDeployedDigest: image }),
+    ...(previous.length > 0 && { previousDigests: previous }),
+    lastPlanHash: planned.hash,
     updatedAt: deps.clock.now().toISOString(),
   });
-
-  const recorded = deploymentRecord(deps, {
-    plan,
-    url: plan.dns.domain !== undefined ? `https://${plan.dns.domain}` : undefined,
-    iac: {
-      applied: true,
-      ...(externalPlanHash !== undefined
-        ? { planHash: externalPlanHash }
-        : { planHash: planResult.hash }),
-    },
-    approvals: [approvalEntry(approval)],
-  })(true);
-  await writePlanIfChanged(deps, recorded);
-
   deps.reporter.success(
-    `Applied ${applyResult.applied.length} Kubernetes resource${applyResult.applied.length === 1 ? "" : "s"} in namespace "${target.namespace}".`,
+    `Applied ${applied.applied.length} Kubernetes resource${applied.applied.length === 1 ? "" : "s"} in namespace "${target.namespace}".`,
   );
-
   return {
-    applied: externalApplied || applyResult.applied.length > 0 || applyResult.pruned.length > 0,
-    ...(externalPlanHash !== undefined && { planHash: externalPlanHash }),
-    k8sPlanHash: planResult.hash,
-    k8sApplied: true,
-    outputs: {
-      ...externalOutputs,
-      namespace: target.namespace,
+    manifests,
+    approval: approvalEntry(approval),
+    result: {
+      applied: applied.applied.length > 0 || applied.pruned.length > 0,
+      k8sPlanHash: planned.hash,
+      k8sApplied: true,
+      outputs: { namespace: target.namespace },
     },
   };
 }

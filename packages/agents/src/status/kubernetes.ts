@@ -7,7 +7,10 @@ import { kubernetesTarget } from "@opscrew/iac-templates";
 import type { DeployPlan } from "@opscrew/plan-schema";
 import type { PhaseDeps } from "../context";
 import { resolveK8sClient } from "../provision/kubernetes-client";
-import type { ProvisionServices } from "../provision/types";
+import { hasDeployment } from "../shared";
+import { clusterPauseReport, type DeployState } from "./deploys";
+import { awaitsFirstImage, kubernetesHealth } from "./kubernetes-health";
+import type { ComponentStatusOptions } from "./run";
 
 /** Formats a {@link NamespaceStatusSnapshot} into plain-English lines (all redacted). */
 export function formatKubernetesStatusLines(
@@ -16,6 +19,20 @@ export function formatKubernetesStatusLines(
 ): string[] {
   const target = kubernetesTarget(plan);
   const lines: string[] = [`Kubernetes namespace "${snapshot.namespace}" (${target.clusterKind}):`];
+  if (snapshot.deployments.length > 0) {
+    if (plan.app.healthCheck !== undefined) {
+      const { facts, problems } = kubernetesHealth(snapshot);
+      lines.push(
+        `  Health: ${problems.length === 0 ? "good" : "not good"}. The app has no web process, so OpsCrew judges it by its ready pods and the last run of its CronJobs, not by an address.`,
+        ...problems.map((problem) => `    ! ${problem}`),
+        ...facts.map((fact) => `    ${fact}`),
+      );
+    } else if (awaitsFirstImage(snapshot)) {
+      lines.push(
+        "  Waiting for the first deploy: the pods start once OpsCrew's workflow has built the app's first image. Merge the pull request `opscrew provision` opened.",
+      );
+    }
+  }
 
   // Deployments
   if (snapshot.deployments.length === 0) {
@@ -110,14 +127,14 @@ export function formatKubernetesStatusLines(
 
 /**
  * Read-only Kubernetes namespace status report for `opscrew status` and MCP `opscrew_status`
- * (`FR-11109`). Reports Deployments, Pods (with waiting/terminated reasons), HPAs, CronJobs, and
- * Warning events.
+ * (`FR-11109`). Reports Deployments, Pods (with waiting/terminated reasons), HPAs, CronJobs,
+ * Warning events, and whether a rollback paused the app's deploys.
  */
 export async function kubernetesStatusReport(
   deps: PhaseDeps,
   plan: DeployPlan,
-  options: { services?: Pick<ProvisionServices, "kubernetes"> } = {},
-): Promise<{ lines: string[]; kubernetes?: NamespaceStatusSnapshot }> {
+  options: ComponentStatusOptions = {},
+): Promise<{ lines: string[]; kubernetes?: NamespaceStatusSnapshot; deploys?: DeployState }> {
   const target = kubernetesTarget(plan);
   deps.reporter.step(`Reading Kubernetes workloads in namespace "${target.namespace}" (read-only)`);
   try {
@@ -134,9 +151,16 @@ export async function kubernetesStatusReport(
       decision: "allow",
       detail: `namespace=${target.namespace} deployments=${snapshot.deployments.length} pods=${snapshot.pods.length}`,
     });
+    const lines = formatKubernetesStatusLines(plan, snapshot).map((l) => deps.redactor.redact(l));
+    if (!hasDeployment(plan) || awaitsFirstImage(snapshot)) return { lines, kubernetes: snapshot };
+    const image = snapshot.deployments
+      .map(({ containerImages }) => containerImages.web)
+      .find((ref) => ref !== undefined);
+    const pause = await clusterPauseReport(deps, plan, options, image?.split("@")[1]);
     return {
-      lines: formatKubernetesStatusLines(plan, snapshot).map((line) => deps.redactor.redact(line)),
+      lines: [...lines, ...pause.lines],
       kubernetes: snapshot,
+      ...(pause.deploys !== undefined && { deploys: pause.deploys }),
     };
   } catch (error) {
     if (!isUserFacingError(error)) throw error;

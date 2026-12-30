@@ -1,13 +1,29 @@
+import { createHash } from "node:crypto";
+import { writeFile } from "node:fs/promises";
+import { join } from "node:path";
 import {
   createK8sClient,
   type K8sClient,
+  type K8sConnectionConfig,
   type K8sResource,
   type K8sTransport,
   OPSCREW_CI_FIELD_MANAGER,
   OPSCREW_FIELD_MANAGER,
 } from "@opscrew/connector-kubernetes";
 import type { Redactor } from "@opscrew/core";
+import { fakeSecret } from "@opscrew/core/testing";
 import { type DeployPlan, DeployPlanSchema, type KubernetesTarget } from "@opscrew/plan-schema";
+import type { ProvisionServices } from "../provision/types";
+import type { RollbackGitHubApi } from "../rollback";
+import {
+  createProject,
+  FakeEngine,
+  type FakeEngineScenario,
+  FakeGitHub,
+  fakeCloudflare,
+  projectRunner,
+} from "./deploy";
+import { createTestPhaseDeps, ScriptedApprovalHandler, type TestPhaseDepsOptions } from "./deps";
 
 /** Default pinned image digest for offline Kubernetes tests. */
 export const TEST_K8S_IMAGE =
@@ -140,6 +156,42 @@ export interface FakeK8sClusterOptions {
   podLogs?: Record<string, { current?: string; previous?: string; streamChunks?: string[] }>;
   releaseJobOutcome?: "Complete" | "Failed";
   releaseJobLogs?: string;
+  /** What the Ingress controller reports on every Ingress (default: no address yet). */
+  ingressAddress?: { ip?: string; hostname?: string };
+}
+
+/** The fake for a rollback in a cluster: it has every call one makes, not all that the type names. */
+export const rollbackGitHub = (fake: FakeGitHub) => fake as FakeGitHub & RollbackGitHubApi;
+
+/** A pod template with a patch over it: annotations by key, containers by name. */
+function mergePodTemplate(live: unknown, patch: unknown): Record<string, unknown> {
+  type Template = {
+    metadata?: Record<string, unknown> & { annotations?: Record<string, string> };
+    spec?: Record<string, unknown> & { containers?: Record<string, unknown>[] };
+  };
+  const base = (live ?? {}) as Template;
+  const next = (patch ?? {}) as Template;
+  const annotations = { ...base.metadata?.annotations, ...next.metadata?.annotations };
+  const before = base.spec?.containers ?? [];
+  const given = next.spec?.containers ?? [];
+  const metadata = {
+    ...base.metadata,
+    ...next.metadata,
+    ...(Object.keys(annotations).length > 0 && { annotations }),
+  };
+  return {
+    ...base,
+    ...next,
+    ...(Object.keys(metadata).length > 0 && { metadata }),
+    spec: {
+      ...base.spec,
+      ...next.spec,
+      containers: [
+        ...before.map((item) => ({ ...item, ...given.find(({ name }) => name === item.name) })),
+        ...given.filter(({ name }) => !before.some((item) => item.name === name)),
+      ],
+    },
+  };
 }
 
 /**
@@ -173,6 +225,7 @@ export class FakeK8sCluster {
   >;
   private readonly releaseJobOutcome: "Complete" | "Failed";
   private readonly releaseJobLogs: string;
+  private readonly ingressAddress: FakeK8sClusterOptions["ingressAddress"];
 
   constructor(options: FakeK8sClusterOptions = {}) {
     this.namespace = options.namespace ?? "shop-prod";
@@ -184,6 +237,7 @@ export class FakeK8sCluster {
     this.podLogs = options.podLogs ?? {};
     this.releaseJobOutcome = options.releaseJobOutcome ?? "Complete";
     this.releaseJobLogs = options.releaseJobLogs ?? "migration ok\n";
+    this.ingressAddress = options.ingressAddress;
 
     for (const obj of options.liveObjects ?? []) {
       this.put(obj);
@@ -410,6 +464,24 @@ export class FakeK8sCluster {
             }
           }
 
+          // A manager's apply drops what it owned before and doesn't send now: `opscrew` owns the
+          // selector, so its patch without one leaves an invalid Deployment.
+          if (
+            manager === OPSCREW_FIELD_MANAGER &&
+            existing !== undefined &&
+            body.kind === "Deployment" &&
+            (body.spec as Record<string, unknown> | undefined)?.selector === undefined
+          ) {
+            return {
+              status: 422,
+              headers: {},
+              body: JSON.stringify({
+                reason: "Invalid",
+                message: "Deployment is invalid: spec.selector: Required value",
+              }),
+            };
+          }
+
           const merged = this.mergePatch(existing, body, manager, force);
           if (!dryRun) {
             this.put(merged);
@@ -481,51 +553,23 @@ export class FakeK8sCluster {
           : {}),
         generation: (base.metadata.generation ?? 1) + 1,
       };
+      const spec = (base.spec ?? {}) as Record<string, unknown>;
+      const next = (patch.spec ?? {}) as Record<string, unknown>;
       if (patch.kind === "Deployment") {
-        const bSpec = (base.spec ?? {}) as Record<string, unknown>;
-        const pSpec = (patch.spec ?? {}) as Record<string, unknown>;
-        const bTpl = (bSpec.template ?? {}) as Record<string, unknown>;
-        const pTpl = (pSpec.template ?? {}) as Record<string, unknown>;
-        const bMeta = (bTpl.metadata ?? {}) as Record<string, unknown>;
-        const pMeta = (pTpl.metadata ?? {}) as Record<string, unknown>;
-        const bPodSpec = (bTpl.spec ?? {}) as Record<string, unknown>;
-        const pPodSpec = (pTpl.spec ?? {}) as Record<string, unknown>;
-        const bContainers =
-          (bPodSpec.containers as Array<Record<string, unknown>> | undefined) ?? [];
-        const pContainers =
-          (pPodSpec.containers as Array<Record<string, unknown>> | undefined) ?? [];
-
-        const mergedContainers = bContainers.map((bc) => {
-          const pc = pContainers.find((item) => item.name === bc.name);
-          if (!pc) return bc;
-          return { ...bc, ...pc };
-        });
-        for (const pc of pContainers) {
-          if (!mergedContainers.some((c) => c.name === pc.name)) mergedContainers.push(pc);
-        }
-
+        base.spec = { ...spec, ...next, template: mergePodTemplate(spec.template, next.template) };
+      } else if (patch.kind === "CronJob" && next.jobTemplate !== undefined) {
+        const job = (spec.jobTemplate ?? {}) as { spec?: Record<string, unknown> };
+        const nextJob = next.jobTemplate as { spec?: Record<string, unknown> };
         base.spec = {
-          ...bSpec,
-          ...pSpec,
-          template: {
-            ...bTpl,
-            ...pTpl,
-            metadata: {
-              ...bMeta,
-              ...pMeta,
-              ...(bMeta.annotations || pMeta.annotations
-                ? {
-                    annotations: {
-                      ...((bMeta.annotations as Record<string, string> | undefined) ?? {}),
-                      ...((pMeta.annotations as Record<string, string> | undefined) ?? {}),
-                    },
-                  }
-                : {}),
-            },
+          ...spec,
+          ...next,
+          jobTemplate: {
+            ...job,
+            ...nextJob,
             spec: {
-              ...bPodSpec,
-              ...pPodSpec,
-              containers: mergedContainers,
+              ...job.spec,
+              ...nextJob.spec,
+              template: mergePodTemplate(job.spec?.template, nextJob.spec?.template),
             },
           },
         };
@@ -585,6 +629,18 @@ export class FakeK8sCluster {
       }
     }
 
+    // Who suspended a CronJob last: OpsCrew until the first image, or the pipeline that started it.
+    const suspend = (patch.spec as Record<string, unknown> | undefined)?.suspend;
+    if (base.kind === "CronJob" && suspend !== undefined) {
+      base.metadata.managedFields = [
+        { manager, operation: "Apply", fieldsV1: { "f:spec": { "f:suspend": {} } } },
+      ];
+    }
+
+    if (base.kind === "Ingress" && this.ingressAddress !== undefined) {
+      base.status = { loadBalancer: { ingress: [this.ingressAddress] } };
+    }
+
     // Mark Deployments as immediately ready for rollout waits
     if (base.kind === "Deployment") {
       const spec = (base.spec ?? {}) as Record<string, unknown>;
@@ -601,4 +657,179 @@ export class FakeK8sCluster {
 
     return base;
   }
+}
+
+/** The certificate authority of the {@link FakeK8sCluster}'s connection: no real certificate. */
+const TEST_CLUSTER_CA = "-----BEGIN CERTIFICATE-----\nb3BzY3Jldw==\n-----END CERTIFICATE-----\n";
+
+/** The connection of the user's own login to `cluster`, a token unless `auth` says otherwise. */
+export function testClusterConnection(
+  cluster: FakeK8sCluster,
+  auth: K8sConnectionConfig["auth"] = {
+    kind: "bearer",
+    token: fakeSecret("generic-password", "cluster login"),
+  },
+): K8sConnectionConfig {
+  return {
+    clusterServer: cluster.clusterServer,
+    clusterCaSha256: cluster.clusterCaSha256,
+    caPem: TEST_CLUSTER_CA,
+    auth,
+  };
+}
+
+/** `show -json` of the root with the app's tunnel to its Service in the namespace. */
+export function clusterTunnelPlanJson(plan: DeployPlan) {
+  const { domain, www } = plan.dns;
+  const hostnames = [domain, ...(www ? [`www.${domain}`] : [])];
+  const resource = (type: string, name: string, key: string, values: Record<string, unknown>) => ({
+    address: `module.tunnel.${type}.${name}${key}`,
+    mode: "managed",
+    type,
+    name,
+    values,
+    sensitive_values: {},
+  });
+  const route = (hostname: string | null, service: string) => ({
+    hostname,
+    path: null,
+    service,
+    origin_request: null,
+  });
+  return {
+    format_version: "1.2",
+    planned_values: {
+      root_module: {
+        child_modules: [
+          {
+            address: "module.tunnel",
+            resources: [
+              resource("cloudflare_zero_trust_tunnel_cloudflared", "this", "", {
+                id: "tunnel-app",
+                name: `opscrew-${plan.app.name}`,
+                config_src: "cloudflare",
+              }),
+              resource("cloudflare_zero_trust_tunnel_cloudflared_config", "this", "", {
+                tunnel_id: "tunnel-app",
+                config: {
+                  ingress: [
+                    ...hostnames.map((name) =>
+                      route(name ?? null, `http://${plan.app.name}-web:80`),
+                    ),
+                    route(null, "http_status:404"),
+                  ],
+                  origin_request: null,
+                },
+              }),
+              ...hostnames.map((name) =>
+                resource("cloudflare_dns_record", "route", `["${name}"]`, {
+                  name,
+                  type: "CNAME",
+                  content: "tunnel-app.cfargotunnel.com",
+                  proxied: true,
+                }),
+              ),
+            ],
+          },
+        ],
+      },
+    },
+    resource_changes: [],
+    variables: {},
+    configuration: { root_module: { variables: {} } },
+  };
+}
+
+/** `show -json` of the root with only the app's record at the Ingress controller. */
+export function clusterRecordPlanJson(plan: DeployPlan, address: string) {
+  return {
+    format_version: "1.2",
+    planned_values: {
+      root_module: {
+        child_modules: [
+          {
+            address: "module.dns",
+            resources: [
+              {
+                address: "module.dns.cloudflare_dns_record.app",
+                mode: "managed",
+                type: "cloudflare_dns_record",
+                name: "app",
+                values: {
+                  name: plan.dns.domain,
+                  type: "A",
+                  content: address,
+                  proxied: plan.dns.proxied,
+                },
+                sensitive_values: {},
+              },
+            ],
+          },
+        ],
+      },
+    },
+    resource_changes: [],
+    variables: {},
+    configuration: { root_module: { variables: {} } },
+  };
+}
+
+/**
+ * A project on GitHub whose app runs in `cluster`, with what a whole `opscrew provision` needs: a
+ * Git repository with a Dockerfile, GitHub, Cloudflare, the engine (`engine`: its scenario) and the
+ * user's own login to the cluster. Its image is public unless a test sets a login for it.
+ */
+export async function kubernetesProject(
+  options: {
+    plan?: DeployPlan;
+    cluster?: FakeK8sCluster;
+    dockerfile?: string;
+    env?: TestPhaseDepsOptions["env"];
+    fetch?: TestPhaseDepsOptions["fetch"];
+    approve?: ConstructorParameters<typeof ScriptedApprovalHandler>[0];
+    engine?: FakeEngineScenario;
+    auth?: K8sConnectionConfig["auth"];
+  } = {},
+) {
+  const plan = options.plan ?? testKubernetesPlan();
+  const project = await createProject(plan);
+  if (options.dockerfile !== undefined) {
+    await writeFile(join(project.root, "Dockerfile"), options.dockerfile);
+    await project.git(project.root, "commit", "-am", "Dockerfile");
+  }
+  const { target } = plan;
+  if (target.provider !== "kubernetes") throw new Error("expected a Kubernetes plan");
+  const cluster = options.cluster ?? new FakeK8sCluster({ namespace: target.namespace });
+  const handler = new ScriptedApprovalHandler(options.approve ?? (() => true));
+  const deps = await createTestPhaseDeps({
+    root: project.root,
+    // Git reads its own settings from the process's environment.
+    env: {
+      PATH: process.env.PATH,
+      OPSCREW_HOME: join(project.root, ".home-opscrew"),
+      ...options.env,
+    },
+    runner: projectRunner(),
+    approvalHandler: handler,
+    ...(options.fetch !== undefined && { fetch: options.fetch }),
+  });
+  const github = new FakeGitHub();
+  const cloudflare = fakeCloudflare();
+  const engine = new FakeEngine(options.engine);
+  const seed = createHash("sha256").update("kubernetes test key").digest();
+  const kubernetes = {
+    client: cluster.createClient(deps.redactor),
+    connection: testClusterConnection(cluster, options.auth),
+    transport: cluster.createTransport(),
+    randomBytes: (size: number) => new Uint8Array(seed.subarray(0, size)),
+    wait: { intervalMs: 1, timeoutMs: 50 },
+  };
+  const services: ProvisionServices = {
+    github,
+    cloudflare,
+    engine: async () => engine,
+    sleep: async () => undefined,
+    kubernetes,
+  };
+  return { ...project, plan, cluster, deps, handler, github, cloudflare, engine, services };
 }

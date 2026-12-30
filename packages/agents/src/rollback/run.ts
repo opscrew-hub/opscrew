@@ -16,7 +16,7 @@ import type { PhaseDeps } from "../context";
 import { requireNoGameMigration } from "../game-migrate";
 import { FINISH_COMMAND, MOVE_COMMAND } from "../move/window";
 import { isOwnSwarmPlan } from "../own/swarm";
-import { requireOnGitHub } from "../promote/platforms";
+import { followsRuns, requireOnGitHub } from "../promote/platforms";
 import { githubRepository, NOTHING_CHANGED, type PromoteRepository } from "../promote/shared";
 import { moveInProgress } from "../provision/guard";
 import { hasDeployment } from "../shared";
@@ -78,8 +78,14 @@ export async function rollbackRun(deps: PhaseDeps, options: RollbackOptions): Pr
       },
     );
   }
+  // In a cluster OpsCrew rolls back itself, without the pipeline; only the pause is GitHub's.
   if (plan.target.provider !== "kubernetes") {
     requireOnGitHub(plan, "rollback");
+  } else if (options.resume === true && !followsRuns(plan)) {
+    throw new OpsCrewError(
+      "PHASE_PRECONDITION",
+      `OpsCrew pauses deploys only on GitHub so far, so ${environment}'s were never paused: each push to ${plan.cicd.branch} deploys. ${NOTHING_CHANGED}`,
+    );
   }
   if (
     options.database !== undefined &&

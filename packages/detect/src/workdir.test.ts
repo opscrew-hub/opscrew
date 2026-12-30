@@ -1,7 +1,12 @@
 import { describe, expect, it } from "vitest";
 import { detectProject } from "./detect";
 import { makeTree, removeTree } from "./test-helpers";
-import { dockerfileStorage, dockerfileWorkdir, fileCapabilityNote } from "./workdir";
+import {
+  dockerfileStorage,
+  dockerfileUser,
+  dockerfileWorkdir,
+  fileCapabilityNote,
+} from "./workdir";
 
 describe("dockerfileWorkdir", () => {
   it("reads the last WORKDIR of the last stage, resolving relative ones", () => {
@@ -341,5 +346,35 @@ describe("dockerfileStorage (#143)", () => {
     } finally {
       await removeTree(root);
     }
+  });
+});
+
+describe("dockerfileUser", () => {
+  it.each([
+    ["FROM node:24-slim\nUSER node\n", { user: "node", uid: 1000 }],
+    ["FROM docker.io/library/node:24@sha256:abc\nUSER node:node\n", { user: "node", uid: 1000 }],
+    ["FROM python:3.13\nUSER 10001:10001\n", { user: "10001", uid: 10001 }],
+    ["FROM python:3.13\nUSER nobody\n", { user: "nobody", uid: 65534 }],
+    ["FROM gcr.io/distroless/static\nUSER nonroot:nonroot\n", { user: "nonroot", uid: 65532 }],
+    [
+      "FROM python:3.13\nRUN apt-get update && useradd --uid 1234 -m app\nUSER app\n",
+      { user: "app", uid: 1234 },
+    ],
+    ["FROM alpine\nRUN adduser -D -u 1500 app\nUSER app\n", { user: "app", uid: 1500 }],
+    ["FROM alpine\nRUN adduser -D app\nUSER app\n", { user: "app" }],
+    ["FROM python:3.13\nUSER node\n", { user: "node" }],
+    ["FROM node:24\nUSER node\nUSER root\n", { user: "root", uid: 0 }],
+    [
+      "FROM node:24 AS base\nUSER node\nFROM alpine AS other\nUSER 5\nFROM base\nCMD x\n",
+      { user: "node", uid: 1000 },
+    ],
+  ])("reads the user and, where the file says it, its number: %j", (text, expected) => {
+    expect(dockerfileUser(text)).toEqual(expected);
+  });
+
+  it("is unknown without a USER, or when it is a variable", () => {
+    expect(dockerfileUser("FROM node:24\nCMD node server.js\n")).toBeUndefined();
+    expect(dockerfileUser("FROM node:24 AS build\nUSER node\nFROM nginx\n")).toBeUndefined();
+    expect(dockerfileUser("FROM node:24\nUSER $APP_USER\n")).toBeUndefined();
   });
 });

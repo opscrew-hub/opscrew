@@ -41,6 +41,25 @@ const ctxA = (sshPort?: number, extra: Partial<RenderContext> = {}): RenderConte
     ...extra,
   });
 
+/** An app in the user's cluster, its domain on Cloudflare. */
+function clusterPlan(tunnel?: "cloudflare"): DeployPlan {
+  const base = testPlan({ postgres: false, domain: "example.com", www: true });
+  const { snapshots: _snapshots, ...deploy } = base.deploy;
+  return DeployPlanSchema.parse({
+    ...base,
+    deploy,
+    services: [],
+    security: { ...base.security, httpAllowedFrom: "any" },
+    target: {
+      provider: "kubernetes",
+      mode: "kubernetes",
+      namespace: "shop",
+      clusterKind: "k3s",
+      ...(tunnel === undefined ? {} : { tunnel }),
+    },
+  });
+}
+
 /** Account B, the other side of a Cloudflare move (its zone not active yet). */
 const ctxB = (extra: Partial<RenderContext> = {}): RenderContext =>
   testContext({
@@ -154,6 +173,16 @@ const CASES: {
     plan: () =>
       portainerTestPlan({ web: { mode: "caddy", records: true }, redeploy: "cloudflare" }),
     tunnels: ["portainer_tunnel"],
+  },
+  {
+    name: "a Kubernetes cluster with a tunnel in the namespace",
+    plan: () => clusterPlan("cloudflare"),
+    tunnels: ["tunnel"],
+  },
+  {
+    name: "a Kubernetes cluster with a record at its Ingress controller",
+    plan: () => clusterPlan(),
+    tunnels: [],
   },
   { name: "previews", plan: () => previewPlan(), tunnels: [] },
 ];

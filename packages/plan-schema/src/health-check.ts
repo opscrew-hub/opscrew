@@ -7,7 +7,12 @@
  */
 import { OpsCrewError } from "@opscrew/core";
 import { z } from "zod";
-import { CommandLineSchema, isManagedCloudProvider, onOneServer } from "./enums";
+import {
+  CommandLineSchema,
+  isKubernetesProvider,
+  isManagedCloudProvider,
+  runsWithoutWeb,
+} from "./enums";
 import { targetName } from "./placement";
 
 /** Maximum allowed Docker `start_period` in seconds for a command health check (#300). */
@@ -219,20 +224,23 @@ export function checkHealthCheck(plan: HealthCheckPlanFields, ctx: z.RefinementC
         ? "is refused for a game on bare metal, which has no container: OpsCrew checks its service"
         : plan.target.swarm === true
           ? "is refused on a Docker Swarm"
-          : plan.app.build !== undefined && plan.app.build.builder !== "own-dockerfile"
-            ? "needs your own Dockerfile, based on LinuxGSM's image (app.build.builder: own-dockerfile)"
-            : undefined;
+          : isKubernetesProvider(plan.target.provider)
+            ? "is refused in a Kubernetes cluster"
+            : plan.app.build !== undefined && plan.app.build.builder !== "own-dockerfile"
+              ? "needs your own Dockerfile, based on LinuxGSM's image (app.build.builder: own-dockerfile)"
+              : undefined;
     if (why !== undefined) {
       issue(["app", "healthCheck", "kind"], `linuxgsm ${why}; use kind: process instead`);
     }
   }
 
-  // FR-6803 / FR-11323: target restrictions (cloud server, own server with access: public and no home, or Swarm).
+  // FR-6803 / FR-11323: target restrictions (cloud server, own server with access: public and no
+  // home, Swarm, or a Kubernetes cluster, whose HPA and tunnel rules are `checkKubernetesTarget`'s).
   const onSwarm = plan.target.swarm === true;
-  if (!onOneServer(plan.target.provider) && !onSwarm) {
+  if (!runsWithoutWeb(plan.target.provider) && !onSwarm) {
     issue(
       ["target", "provider"],
-      `is refused with ${refusedTargetName(plan.target.provider)}: an app without a web process runs only on a server OpsCrew creates, your own server, or a Docker Swarm; choose such a target, or remove app.healthCheck and set app.port`,
+      `is refused with ${refusedTargetName(plan.target.provider)}: an app without a web process runs only on a server OpsCrew creates, your own server, a Docker Swarm, or your Kubernetes cluster; choose such a target, or remove app.healthCheck and set app.port`,
     );
   } else if (plan.target.provider === "own") {
     if (plan.target.access !== "public") {

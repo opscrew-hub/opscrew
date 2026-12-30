@@ -3,6 +3,7 @@ import { IMAGES } from "../pins";
 import {
   commonLabels,
   containerSecurityContext,
+  HELPER_USER,
   type K8sObject,
   k8sTunnelSecretName,
   k8sWorkloadName,
@@ -39,7 +40,7 @@ export function renderCloudflaredDeployment(plan: DeployPlan): K8sObject | undef
       template: {
         metadata: { labels: { ...labels, ...matchLabels } },
         spec: {
-          securityContext: podSecurityContext(),
+          securityContext: podSecurityContext(HELPER_USER),
           containers: [
             {
               name: "cloudflared",

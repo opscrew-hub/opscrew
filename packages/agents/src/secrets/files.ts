@@ -43,6 +43,8 @@ const HOME_FILES = [
   "portainer-env.key",
   "portainer-webhook",
   "portainer_password",
+  // The key of the fingerprints OpsCrew compares a cluster's secrets by (feature 111).
+  "kubernetes-env.key",
   "check_key",
   "preview_key",
   "preview_key.pub",
@@ -74,7 +76,20 @@ export function isMetadataCopyPath(path: string): boolean {
  * From the project's `.opscrew/`, besides `tfstate/*.tfstate`. Not `state.json`: it only records
  * phase outcomes and times, and would change the copy on every run.
  */
-const STATE_FILES = ["server.json", "cloudflare.json", "hosting.json", "uptime.json"] as const;
+const STATE_FILES = [
+  "server.json",
+  "cloudflare.json",
+  "hosting.json",
+  "uptime.json",
+  // The kubeconfig context and the interview's answers about the user's cluster (feature 111).
+  "kubernetes.json",
+] as const;
+
+/**
+ * An environment's record of its cluster, `kubernetes.<env>.json`: which cluster the app is in, so
+ * a command never reaches for another one, and the images to go back to.
+ */
+const CLUSTER_RECORD = /^kubernetes\.[a-z0-9][a-z0-9-]*\.json$/;
 
 const TFSTATE = /^[A-Za-z0-9][A-Za-z0-9_.-]*\.tfstate$/;
 
@@ -96,7 +111,7 @@ export function isCopyPath(path: string): boolean {
   if (path.startsWith("home/")) return (HOME_FILES as readonly string[]).includes(path.slice(5));
   if (!path.startsWith("state/")) return false;
   const rest = path.slice(6);
-  if ((STATE_FILES as readonly string[]).includes(rest)) return true;
+  if ((STATE_FILES as readonly string[]).includes(rest) || CLUSTER_RECORD.test(rest)) return true;
   return rest.startsWith("tfstate/") && TFSTATE.test(rest.slice(8));
 }
 
@@ -117,9 +132,9 @@ export function localPath(
   return join(root === "home" ? paths.projectHomeDir : paths.stateDir, ...rest);
 }
 
-/** The mode a restored file gets: 0600 for `home/*` and the infrastructure state, else 0644. */
+/** The mode a restored file gets, as its writer gives it: 0644 for OpsCrew's plain records only. */
 export function fileMode(path: string): number {
-  return path.startsWith("home/") || path.startsWith("state/tfstate/") ? 0o600 : 0o644;
+  return /^(?:home\/|state\/tfstate\/|state\/kubernetes\.)/.test(path) ? 0o600 : 0o644;
 }
 
 /** True for SSH private key files in the recovery copy, whose Windows NTFS ACLs must be locked down. */
@@ -158,13 +173,16 @@ export async function readLocalFiles(
   paths: Pick<ProjectPaths, "homeDir" | "projectHomeDir" | "stateDir" | "files">,
   redactor: Redactor,
 ): Promise<Record<string, string>> {
-  const tfstate = await readdir(join(paths.stateDir, "tfstate")).catch((error) => {
-    if ((error as NodeJS.ErrnoException).code === "ENOENT") return [];
-    throw error;
-  });
+  const list = (dir: string) =>
+    readdir(dir).catch((error) => {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") return [];
+      throw error;
+    });
+  const tfstate = await list(join(paths.stateDir, "tfstate"));
+  const clusters = (await list(paths.stateDir)).filter((name) => CLUSTER_RECORD.test(name)).sort();
   const names = [
     ...HOME_FILES.map((name) => `home/${name}`),
-    ...STATE_FILES.map((name) => `state/${name}`),
+    ...[...STATE_FILES, ...clusters].map((name) => `state/${name}`),
     ...tfstate
       .filter((name) => TFSTATE.test(name))
       .sort()

@@ -20,10 +20,8 @@ import {
   injectSecretHashAnnotation,
   K8S_LABELS,
   k8sAppSecretName,
-  k8sReleaseDbSecretName,
   k8sTunnelSecretName,
   kubernetesTarget,
-  renderKubernetesManifests,
 } from "@opscrew/iac-templates";
 import type { DeployPlan } from "@opscrew/plan-schema";
 import { z } from "zod";
@@ -34,10 +32,10 @@ import {
   ensureK8sValueKey,
   readKubernetesRecord,
   resolveK8sClient,
-  resolveKubernetesImage,
   saveK8sPlan,
   writeKubernetesRecord,
 } from "../provision/kubernetes-client";
+import { renderAppManifests } from "../provision/kubernetes-manifests";
 import type { ProvisionServices } from "../provision/types";
 import { changeGenerated } from "../shared/app-secrets";
 import { PlanRefusedError } from "../shared/approvals";
@@ -51,8 +49,6 @@ export interface RotateKubernetesOptions {
    * `source: "generated"` secrets with staged random values.
    */
   appSecrets?: Readonly<Record<string, string>>;
-  /** Optional updated release DB-owner secret values (`<app>-release-db-env`). */
-  releaseDbSecrets?: Readonly<Record<string, string>>;
   /** Optional Cloudflare Tunnel token override (falls back to IaC output, live Secret, or env). */
   tunnelToken?: string;
   /** Optional pre-approved plan hash (`--approve <hash>`). */
@@ -222,35 +218,18 @@ export async function rotateKubernetesSecrets(
   let secretValues: Record<string, Record<string, string>>;
   let aggregateHash: string;
 
-  if (options.appSecrets !== undefined || options.releaseDbSecrets !== undefined) {
-    planSecrets = [];
-    secretValues = {};
-    if (options.appSecrets !== undefined) {
-      const name = k8sAppSecretName(plan);
-      const copy: Record<string, string> = {};
-      for (const [k, v] of Object.entries(options.appSecrets)) {
-        deps.redactor.addLiteral(v, k);
-        copy[k] = v;
-        if (generatedNames.includes(k)) {
-          rotatedGeneratedEnv[k] = v;
-        }
+  if (options.appSecrets !== undefined) {
+    const name = k8sAppSecretName(plan);
+    const copy: Record<string, string> = {};
+    for (const [k, v] of Object.entries(options.appSecrets)) {
+      deps.redactor.addLiteral(v, k);
+      copy[k] = v;
+      if (generatedNames.includes(k)) {
+        rotatedGeneratedEnv[k] = v;
       }
-      planSecrets.push({ name, type: "Opaque", values: copy });
-      secretValues[name] = copy;
     }
-    if (
-      options.releaseDbSecrets !== undefined &&
-      Object.keys(options.releaseDbSecrets).length > 0
-    ) {
-      const name = k8sReleaseDbSecretName(plan);
-      const copy: Record<string, string> = {};
-      for (const [k, v] of Object.entries(options.releaseDbSecrets)) {
-        deps.redactor.addLiteral(v, `${name}.${k}`);
-        copy[k] = v;
-      }
-      planSecrets.push({ name, type: "Opaque", values: copy });
-      secretValues[name] = copy;
-    }
+    planSecrets = [{ name, type: "Opaque", values: copy }];
+    secretValues = { [name]: copy };
     if (resolvedTunnelToken !== undefined) {
       const tunnelName = k8sTunnelSecretName(plan);
       planSecrets.push({
@@ -308,12 +287,11 @@ export async function rotateKubernetesSecrets(
 
   // Render ONLY web/worker Deployments and bump `opscrew.dev/secret-hash` in memory.
   const record = await readKubernetesRecord(deps.paths).catch(() => undefined);
-  const image = await resolveKubernetesImage(deps, plan, {
-    ...(k8sServices !== undefined && { services: k8sServices }),
-    allowLiveFallback: true,
+  const { bundle, awaitingFirstImage } = await renderAppManifests(deps, plan, {
     client,
+    services: k8sServices,
+    user: "running",
   });
-  const bundle = renderKubernetesManifests(plan, { image });
   const workloadDeployments = bundle.manifests.filter((obj) => {
     const comp = obj.metadata.labels[K8S_LABELS.component];
     return (
@@ -414,6 +392,9 @@ export async function rotateKubernetesSecrets(
     approvedHash: planResult.hash,
     secrets: secretValues,
     valueKey,
+    ...(awaitingFirstImage && {
+      awaitingImage: new Set(bumpedDeployments.map(({ metadata }) => metadata.name)),
+    }),
     ...(k8sServices?.wait !== undefined && { wait: k8sServices.wait }),
   });
 

@@ -51,6 +51,7 @@ import {
   onSwarm,
   portainerSwarmBindMountWarning,
   type RubyBuiltApp,
+  requireKubernetesSupport,
   serviceSpec,
   swarmOverlayEncrypted,
   webOnlyFromCloudflare,
@@ -102,6 +103,7 @@ import {
   type Requirements,
   readArtifact,
   readOptionalArtifact,
+  runsWithoutWeb,
   type ServerlessProvider,
   webProcessOf,
   workflowPathFor,
@@ -132,7 +134,12 @@ import { appCandidatesText } from "../analyze/summary";
 import { appFlag } from "../apps/choice";
 import { requireOnePagesSite, requireUniqueNames, uniqueNamesHint } from "../apps/names";
 import { readBenchmarkStore } from "../benchmark/store";
-import { type CheckRepositoryApi, checkDesignText, readCheckRepository } from "../check/design";
+import {
+  type CheckRepositoryApi,
+  type CheckRepositoryFacts,
+  checkDesignText,
+  readCheckRepository,
+} from "../check/design";
 import {
   repositoryCheckSettings,
   requireCheckSettingsPlace,
@@ -153,6 +160,7 @@ import {
 import { movedGamePort } from "../declared/apply";
 import { defaultBranchOf } from "../environments/branches";
 import { commandFlags } from "../environments/choice";
+import { refuseClusterPromotion, requireNoneFromCluster } from "../environments/cluster-promotion";
 import { requireOwnHostnames } from "../environments/hostnames";
 import { environmentPaths, referenceAppName } from "../environments/paths";
 import { readEnvironmentRequirements } from "../environments/requirements";
@@ -195,6 +203,7 @@ import {
 import { type AgentGitHub, previewServerAgent } from "../provision/agent";
 import { platformAgentSource } from "../provision/agent-source";
 import { moveInProgress, requireNoMoveInProgress } from "../provision/guard";
+import { type KubernetesServices, readKubernetesRecord } from "../provision/kubernetes-client";
 import type { ProvisionServices } from "../provision/types";
 import {
   adoptsServers,
@@ -325,6 +334,22 @@ import { designHosting, type HostingDesignChoice, hostingDeployLine } from "./ho
 import { checkJsPlan, jsDockerfileWarning } from "./js-checks";
 import { designJsBuild, type JsAppSource, jsSetFlags, jsSettingsOf, readJsApp } from "./js-runtime";
 import { keptEdits } from "./kept-edits";
+import {
+  buildKubernetesOption,
+  KUBERNETES_IMAGE_NOTE,
+  KUBERNETES_PRICE_NOTE,
+  type KubernetesDesignChoice,
+  keptKubernetesTarget,
+  kubernetesDesignChoice,
+  kubernetesDnsNote,
+  kubernetesServiceLines,
+  onKubernetes,
+  overPrivilegedText,
+  refuseOverPrivileged,
+  requireNoKubernetesData,
+  withoutServerParts,
+  writeKubernetesBootstrapRbac,
+} from "./kubernetes";
 import {
   MAIL_SERVER_MEMORY_MB,
   mailServerLines,
@@ -521,6 +546,8 @@ export interface RunDesignOptions extends PlacementOptions {
   branch?: string;
   /** This computer (the localhost target): its CPU and the port probe (fakes in tests). */
   localhost?: Pick<LocalhostServices, "arch" | "portFree">;
+  /** The user's Kubernetes cluster, which design only reads (a fake in tests). */
+  kubernetes?: KubernetesServices;
   /**
    * The app's image on GHCR (a fake in tests; default `githubRegistry`, with the user's GitHub
    * token). A promoted environment's design reads which image it and its source run when it has a
@@ -697,6 +724,8 @@ export interface PreviewDesignOptions {
   ownServer?: OwnServerDesignInput;
   /** This computer (the localhost target): its CPU and the port probe (fakes in tests). */
   localhost?: Pick<LocalhostServices, "arch" | "portFree">;
+  /** The user's Kubernetes cluster, which design only reads (a fake in tests). */
+  kubernetes?: KubernetesServices;
 }
 
 export interface DesignPreview {
@@ -721,6 +750,8 @@ export interface DesignPreview {
   serverless?: ServerlessDesignChoice;
   /** A hosting account: its target as design filled it, and what design says of it. */
   hosting?: HostingDesignChoice;
+  /** The user's Kubernetes cluster: its target from the interview, and what its login may do. */
+  kubernetes?: KubernetesDesignChoice;
   /** A server OpsCrew creates and sets up as one the user owns: the plan's `target.created`. */
   created?: CreatedTarget;
   /** What runs next to the app, with the previous plan's edits kept. */
@@ -745,6 +776,8 @@ interface DesignInputs {
   declared: DeclaredApp | undefined;
   /** Plain sentences naming declared parts not used on this target. */
   notUsedLines: string[];
+  /** In the user's Kubernetes cluster: what the user provides for the services the app uses. */
+  serviceLines?: string[];
   /** Detected site shape for server-less targets, reused so `detectSite` runs once. */
   site?: SiteDetection;
 }
@@ -892,12 +925,22 @@ export async function previewDesignOptions(
     ...(encryptData ? { encryptData: true } : {}),
     ...(noWeb === undefined ? {} : { noWeb }),
     localhost: { services: options.localhost, environment: previous ?? {} },
+    kubernetes: options.kubernetes,
     ...(previews !== undefined
       ? { previews: { cap: previews.cap } }
       : read === undefined
         ? {}
         : storageBasis(read.edits)),
   });
+  const { kubernetes } = preview;
+  if (kubernetes?.overPrivileged !== undefined) {
+    warner(
+      deps,
+      warnings,
+    )(
+      `${overPrivilegedText(kubernetes.target.namespace, kubernetes.overPrivileged)}: \`opscrew design\` writes the file that creates such a login instead of a plan.`,
+    );
+  }
   const current = currentOption(previous, preview.options, inputs.requirements.provider);
   return { ...preview, ...(current === undefined ? {} : { currentId: current.id }) };
 }
@@ -1186,6 +1229,49 @@ async function pricePortainer(
   };
 }
 
+/**
+ * The single option in the user's Kubernetes cluster, from the interview's answers in
+ * `.opscrew/kubernetes.json`: no price, and what the cluster's login and namespace allow, read
+ * without changing anything.
+ * @throws OpsCrewError `PHASE_PRECONDITION` when the app or the namespace doesn't fit.
+ */
+async function priceKubernetes(
+  deps: PhaseDeps,
+  { facts, requirements, serviceLines = [] }: DesignInputs,
+  warnings: string[],
+  designed: Designed,
+  services: KubernetesServices | undefined,
+  noWeb: boolean,
+): Promise<DesignPreview> {
+  requireNoKubernetesData(designed.components);
+  const warn = warner(deps, warnings);
+  const choice = await kubernetesDesignChoice(deps, requirements, warn, services, noWeb);
+  const option = buildKubernetesOption({
+    facts,
+    requirements,
+    target: choice.target,
+    externalServices: designed.components.externalServices,
+    noWeb,
+    now: deps.clock.now(),
+  });
+  deps.reporter.info(
+    deps.redactor.redact(
+      `${option.title} (${option.id}): ${lowerFirst(KUBERNETES_PRICE_NOTE)} — recommended`,
+    ),
+  );
+  appWarnings(facts, designed.components, warn);
+  return {
+    options: [option],
+    priceSource: "live",
+    warnings,
+    facts,
+    requirements,
+    kubernetes: choice,
+    ...designed,
+    lines: [...designed.lines, ...serviceLines],
+  };
+}
+
 async function readInputs(deps: PhaseDeps, facts?: ProjectFacts): Promise<DesignInputs> {
   const { paths } = deps;
   deps.reporter.step("Designing deployment options");
@@ -1225,10 +1311,12 @@ async function readInputs(deps: PhaseDeps, facts?: ProjectFacts): Promise<Design
       ? declaredForTarget(rawDeclared, "hosting", "a hosting account", file)
       : { declared: rawDeclared, notUsed: [] };
   const mergedFacts = withDeclaredFacts(rawFacts, trimmed.declared);
+  const inCluster = requirements.provider === "kubernetes";
   return {
     rawFacts,
     facts: mergedFacts,
-    requirements,
+    requirements: inCluster ? onKubernetes(mergedFacts, requirements) : requirements,
+    ...(inCluster ? { serviceLines: kubernetesServiceLines(mergedFacts, requirements) } : {}),
     rawDeclared,
     declared: trimmed.declared,
     notUsedLines: trimmed.notUsed,
@@ -1317,6 +1405,8 @@ interface PlanBasis {
     services: Pick<LocalhostServices, "arch" | "portFree"> | undefined;
     environment: Pick<DeployPlan, "environment">;
   };
+  /** {@link RunDesignOptions.kubernetes}. */
+  kubernetes?: KubernetesServices | undefined;
   /**
    * The services plan.yaml places on other servers (`services[].server`, by name): the app's server
    * is sized and priced without them.
@@ -1549,7 +1639,7 @@ async function priceOptions(
   const { previous, shared, placed = {}, monitoring, noWeb, agent } = basis;
   const { facts, requirements } = inputs;
   const mail = inputs.declared?.mailServer !== undefined;
-  if (noWeb !== undefined && !onOneServer(requirements.provider)) {
+  if (noWeb !== undefined && !(mail ? onOneServer : runsWithoutWeb)(requirements.provider)) {
     const declaredPath =
       inputs.rawDeclared?.app?.healthCheck === undefined
         ? undefined
@@ -1591,7 +1681,9 @@ async function priceOptions(
   const designed = await componentsFor(
     deps,
     inputs,
-    shared ?? previous,
+    requirements.provider === "kubernetes"
+      ? withoutServerParts(shared ?? previous)
+      : (shared ?? previous),
     warner(deps, warnings),
     vcpus,
     basis.storageServer,
@@ -1615,6 +1707,9 @@ async function priceOptions(
   }
   if (requirements.provider === "hosting") {
     return priceHosting(deps, inputs, warnings, designed, previous);
+  }
+  if (requirements.provider === "kubernetes") {
+    return priceKubernetes(deps, inputs, warnings, designed, basis.kubernetes, noWeb !== undefined);
   }
   // The server's proxy carries over from the earlier plan (`keepPlanSettings`); a server-less
   // plan or a hosting account had none.
@@ -2026,6 +2121,12 @@ async function design(
       await knowsDeployment(deps, previous),
     );
   }
+  // Before the cluster is read: nothing is promoted into one or from one (111).
+  if (inputs.requirements.provider === "kubernetes") {
+    const from = (previous?.environment ?? options.environment)?.deploySource;
+    if (from?.from === "promote") refuseClusterPromotion(name, from.source);
+    await requireNoneFromCluster(paths);
+  }
   // The plan the components are designed from, as far as the earlier plan (or a new
   // environment's block) tells; the plan's own target decides it below.
   const basis = await unplacedSource(
@@ -2043,7 +2144,8 @@ async function design(
     inputs.rawDeclared?.app?.healthCheck === undefined
       ? undefined
       : toPosixRelative(paths.root, paths.files.declared);
-  if (noWeb !== undefined && !onOneServer(inputs.requirements.provider)) {
+  const fits = mail === undefined ? runsWithoutWeb : onOneServer;
+  if (noWeb !== undefined && !fits(inputs.requirements.provider)) {
     throw refuseNoWebProvider(inputs.requirements.provider, declaredPath);
   }
   if (noWeb !== undefined && previews !== undefined) {
@@ -2151,6 +2253,7 @@ async function design(
       environment:
         options.environment === undefined ? (previous ?? {}) : { environment: options.environment },
     },
+    kubernetes: options.kubernetes,
     ...storageBasis(edits),
     ...(previews === undefined
       ? {}
@@ -2186,7 +2289,7 @@ async function design(
   }
   // A server-less site builds no image, nor does an app on a hosting account, so no builder is
   // chosen for them.
-  const { serverless, hosting } = preview;
+  const { serverless, hosting, kubernetes } = preview;
   let build: BuilderChoice | undefined;
   /** Detection's Python runtime signals, read for a Python app's build. */
   let pythonSignals: PythonRuntimeSignals | undefined;
@@ -2606,6 +2709,7 @@ async function design(
       ...(preview.localhost !== undefined ? { localhost: preview.localhost } : {}),
       ...(serverless !== undefined ? { serverless } : {}),
       ...(hosting !== undefined ? { hosting } : {}),
+      ...(kubernetes !== undefined ? { kubernetes } : {}),
       ...(build !== undefined ? { build } : {}),
       ...(noWeb === undefined ? {} : { noWeb }),
       ...(mail === undefined ? {} : { mailServer: mail }),
@@ -2786,9 +2890,9 @@ async function design(
     ),
   );
   // The services placed on other servers, those servers, the private network and a move (018).
-  // Neither a server-less site nor a hosting account has a server: no proxy of OpsCrew's runs.
-  // An app without a web process runs no edge and no kamal-proxy either (FR-6813).
-  const noServer = serverless !== undefined || hosting !== undefined;
+  // A server-less site, a hosting account and the user's cluster have no server: no proxy of
+  // OpsCrew's runs. An app without a web process runs no edge and no kamal-proxy either (FR-6813).
+  const noServer = serverless !== undefined || hosting !== undefined || kubernetes !== undefined;
   const edgeMb =
     noServer || noWeb !== undefined ? 0 : edgeMemoryMb(edgeProxy(kept), caddyMemoryMb(kept));
   const placement = await designPlacement(
@@ -3226,6 +3330,12 @@ async function design(
   if (plan.target.provider === "github-pages") await requireOnePagesSite(paths, self);
   // A name or hostname another app on the shared server holds stops here, not first in provision.
   if (shares !== undefined && !sharedGame) await requireSecondAppFits(deps, shares, plan);
+  if (kubernetes !== undefined) {
+    requireKubernetesSupport(plan);
+    if (kubernetes.overPrivileged !== undefined) {
+      await refuseOverPrivileged(deps, plan, kubernetes.overPrivileged);
+    }
+  }
   if (plan !== whole) {
     // The new network members' private keys and pair PSKs stay on this computer, with the generated values.
     if (networkKeys.length > 0) {
@@ -3243,7 +3353,7 @@ async function design(
   const onComputer = chosen.target.provider === "localhost";
   // Neither a Portainer host nor this computer is sized by OpsCrew: no memory line or headroom.
   const inPortainer = chosen.target.provider === "portainer" || onComputer;
-  const ownsServer = chosen.target.provider === "own" || inPortainer;
+  const ownsServer = chosen.target.provider === "own" || inPortainer || kubernetes !== undefined;
   // With extra servers, the price is the total of every server.
   const total = servers.length > 0 ? plan.cost : chosen.cost;
   const unpriced = ownsServer && total.monthly.amount === 0;
@@ -3258,13 +3368,15 @@ async function design(
       ? "no price (you already pay for this account)"
       : onComputer
         ? "no server cost (it runs in this computer's Docker)"
-        : inPortainer
-          ? "no server cost (you already run this Portainer)"
-          : shares !== undefined
-            ? `no server cost (the server is "${shares.first.app.name}"'s)`
-            : unpriced
-              ? `no server cost (you already pay for ${servers.length > 0 ? "these servers" : "this server"})`
-              : `${cost}/month${servers.length > 0 ? ` for its ${servers.length + 1} servers` : ""}${inBudget}`;
+        : kubernetes !== undefined
+          ? "no server cost (you already run this Kubernetes cluster)"
+          : inPortainer
+            ? "no server cost (you already run this Portainer)"
+            : shares !== undefined
+              ? `no server cost (the server is "${shares.first.app.name}"'s)`
+              : unpriced
+                ? `no server cost (you already pay for ${servers.length > 0 ? "these servers" : "this server"})`
+                : `${cost}/month${servers.length > 0 ? ` for its ${servers.length + 1} servers` : ""}${inBudget}`;
   reporter.success(
     say(
       `${plan === whole ? `${planFile} is up to date` : `Wrote ${planFile}`}: ${chosen.title}, ${price}${mail === undefined ? `, ${plural(codeChanges.length, "code change")} to make` : ""}.`,
@@ -3283,7 +3395,7 @@ async function design(
           ? buildStatusLines(plan, fresh.deploy)
           : [serverlessDeployLine(serverless.provider)]
   ).map(say);
-  const supplyLines = noServer ? [] : supplyChainLines(plan);
+  const supplyLines = noServer && kubernetes === undefined ? [] : supplyChainLines(plan);
   for (const line of buildLines) reporter.info(line);
   for (const warning of mailText.warnings) warn(warning);
   if (serverless !== undefined) for (const warning of serverlessSecretWarnings(plan)) warn(warning);
@@ -3396,7 +3508,7 @@ async function design(
     warn(lowHeadroomText(chosen.target.serverType, headroom.free));
   }
   const migrations =
-    noServer || mail !== undefined
+    (noServer && kubernetes === undefined) || mail !== undefined
       ? undefined
       : releaseCommandNote(plan, facts, await appFlag(paths.root, paths.app));
   if (migrations?.warning) warn(migrations.text);
@@ -3405,7 +3517,7 @@ async function design(
   for (const warning of gitHubOnlySettingWarnings(plan)) warn(warning);
   // vercel.json's routing rules become the app's additions for the server's proxy (FR-1446).
   const additions =
-    noServer || noWeb !== undefined
+    (noServer && kubernetes === undefined) || noWeb !== undefined
       ? { lines: [], warnings: [] }
       : await vercelAdditions(paths.root, plan, facts);
   const additionLines = additions.lines.map(say);
@@ -3413,11 +3525,15 @@ async function design(
   for (const warning of additions.warnings) warn(warning);
   // The scheduled check: its interval and Actions minutes against the repository's plan.
   const repoCheckSettings = await repositoryCheckSettings(paths, plan);
-  const checkRepo =
+  const checkRepo: CheckRepositoryFacts =
     plan.observability?.check?.enabled === true ||
     plan.dataEncryption !== undefined ||
     plan.environment?.encryptedEnvFile !== undefined
-      ? await readCheckRepository(deps, facts.git, options.github)
+      ? {
+          // As the clone knows it, when GitHub isn't asked or doesn't answer.
+          defaultBranch: facts.git.defaultBranch,
+          ...(await readCheckRepository(deps, facts.git, options.github)),
+        }
       : {};
   // The scheduled check reads an app's health path, which a mail server has none of.
   const check =
@@ -3514,6 +3630,19 @@ async function design(
   // None without them.
   const controlsLine = gameAgentControlsLine(plan);
   if (controlsLine !== undefined) reporter.info(say(controlsLine));
+  // The user's cluster: the file that creates OpsCrew's login there, its limits, who builds the
+  // image and how visitors arrive.
+  const clusterLines: string[] = [];
+  if (kubernetes !== undefined) {
+    const { file, disclosures } = await writeKubernetesBootstrapRbac(deps, plan);
+    const steps = [
+      KUBERNETES_IMAGE_NOTE,
+      ...(noWeb === undefined ? [kubernetesDnsNote(kubernetes.target, requirements)] : []),
+      `Wrote ${file.path}, which creates the login OpsCrew deploys with. Apply it once with your administrator login, \`kubectl apply -f ${file.path}\`, unless you already did.`,
+    ].map(say);
+    for (const line of steps) reporter.info(line);
+    clusterLines.push(...disclosures, ...steps);
+  }
   const otherEnvironments = (await environmentsOf(paths.root, paths.app)).filter(
     (env) => env !== name,
   );
@@ -3563,6 +3692,7 @@ async function design(
       ...linuxGsmLines,
       ...adminLines,
       ...gameAgentLines,
+      ...clusterLines,
     ],
   };
 }
@@ -3998,6 +4128,9 @@ function copiedComponentsLine(plan: DeployPlan, source: string): string {
  */
 async function mayHaveResources(deps: PhaseDeps, previous: DeployPlan): Promise<boolean> {
   if (await hasState(deps.paths)) return true;
+  if (previous.target.provider === "kubernetes") {
+    return (await readKubernetesRecord(deps.paths)) !== undefined;
+  }
   if (previous.target.provider !== "portainer") return false;
   const created = (await readPortainerConnection(deps.paths).catch(() => undefined))?.created;
   return (
@@ -4035,6 +4168,9 @@ async function knowsDeployment(deps: PhaseDeps, previous: DeployPlan): Promise<b
   if (previous.target.provider === "portainer") {
     if (!hasDeployment(previous)) return false;
     return (await readPortainerConnection(deps.paths).catch(() => undefined)) !== undefined;
+  }
+  if (previous.target.provider === "kubernetes") {
+    return (await readKubernetesRecord(deps.paths)) !== undefined;
   }
   return (await serverAddress(deps, previous)) !== undefined;
 }
@@ -4091,33 +4227,45 @@ function providerSwitchBlock(
     current === "portainer" ||
     current === "localhost" ||
     current === "hosting" ||
+    current === "kubernetes" ||
     isServerlessProvider(current);
   const where = deployed
-    ? `Your app is deployed ${current === "portainer" ? "in" : "on"} ${from}`
+    ? `Your app is deployed ${current === "portainer" || current === "kubernetes" ? "in" : "on"} ${from}`
     : `An earlier apply may have created resources ${owned ? "for" : "at"} ${from}`;
   const retarget = `\`opscrew retarget --to ${requested}\``;
   const keep = `or keep ${from} by answering \`opscrew interview\` again.`;
   const portainer = current === "portainer" || requested === "portainer";
   const localhost = current === "localhost";
   const hosting = current === "hosting" || requested === "hosting";
+  const kubernetes = current === "kubernetes" || requested === "kubernetes";
   const owns = current === "own" || requested === "own";
   // A server OpsCrew creates and sets up as the user's own (ADR 0029, D15).
   const created = [current, requested].find((id) => setsUpByHostPlan(id));
   let hint: string;
-  if (portainer || localhost || hosting || serverless || owns || created !== undefined) {
-    // `opscrew retarget` does not move an app to or from a Portainer, a server the user owns,
-    // this computer, a server-less target or a hosting account.
+  if (
+    portainer ||
+    kubernetes ||
+    localhost ||
+    hosting ||
+    serverless ||
+    owns ||
+    created !== undefined
+  ) {
+    // `opscrew retarget` does not move an app to or from a Portainer, a server the user owns, a
+    // Kubernetes cluster, this computer, a server-less target or a hosting account.
     const what = portainer
       ? "your Portainer"
-      : localhost
-        ? "this computer"
-        : hosting
-          ? "a hosting account"
-          : serverless !== undefined
-            ? serverlessName(serverless)
-            : !owns && created !== undefined
-              ? providerName(created)
-              : "a server you already own";
+      : kubernetes
+        ? "your Kubernetes cluster"
+        : localhost
+          ? "this computer"
+          : hosting
+            ? "a hosting account"
+            : serverless !== undefined
+              ? serverlessName(serverless)
+              : !owns && created !== undefined
+                ? providerName(created)
+                : "a server you already own";
     const there = deployed && !hasServer ? " on the computer that provisioned it" : "";
     hint = `OpsCrew cannot move an app to or from ${what}. Run \`opscrew destroy\`${there} first and then \`opscrew design\`, ${keep}`;
   } else if (hasServer) {
@@ -4966,6 +5114,8 @@ function keepPlanSettings(
   // A server-less site and a hosting account have no image to sign and no server for Portainer
   // CE, and GitHub Pages' DNS-only hostnames no WAF rules, whatever an earlier plan had.
   const serverless = isServerlessTarget(fresh.target) || isHostingTarget(fresh.target);
+  // Nor is there a server of OpsCrew's in the user's Kubernetes cluster: no Portainer or game.
+  const serverGone = serverless || fresh.target.provider === "kubernetes";
   // Design leaves a server it creates behind Cloudflare's proxy; DNS only there is the user's.
   const userProxy =
     fresh.mailServer === undefined &&
@@ -4996,13 +5146,18 @@ function keepPlanSettings(
     target.provider === "github-pages" ||
     (target.provider === "cloudflare-workers" && dns.provider === "none");
   const guardedAgain = noWaf(previous) && !noWaf(fresh) && fresh.security.wafCustomRules;
-  const rconPassword = serverless ? undefined : rconSecretVariable(gameServer, declared, fresh);
+  const rconPassword = serverGone ? undefined : rconSecretVariable(gameServer, declared, fresh);
   requireMovingZoneKept(fresh, previous);
   const kept = DeployPlanSchema.safeParse({
     ...fresh,
     // The names the user may set by hand (the app's, its Worker's, its workflow's) are kept, so
     // the resources and the workflow keep theirs.
-    target: keptTarget(fresh.target, previous.target, previous.app.name, leavingWorkersDev),
+    target: keptTarget(fresh.target, previous.target, {
+      name: previous.app.name,
+      leavingWorkersDev,
+      answeredLater: Date.parse(requirements.answeredAt) > Date.parse(previous.updatedAt),
+      noWeb: fresh.app.healthCheck !== undefined,
+    }),
     app: {
       ...fresh.app,
       ...(gameServer?.runtime === "linuxgsm" && fresh.app.healthCheck?.kind === "linuxgsm"
@@ -5014,7 +5169,7 @@ function keepPlanSettings(
       ...(previous.app.capAdd === undefined || serverless || isManagedCloudTarget(fresh.target)
         ? {}
         : { capAdd: previous.app.capAdd }),
-      ...(previous.app.replicas === undefined || !onSwarm(fresh)
+      ...(previous.app.replicas === undefined || !keepsReplicas(fresh)
         ? {}
         : { replicas: previous.app.replicas }),
       ...(userDockerfile ? { dockerfile: previous.app.dockerfile } : {}),
@@ -5064,20 +5219,20 @@ function keepPlanSettings(
     deployment: previous.deployment,
     // A move of the app's zone to another Cloudflare account goes on through a design.
     ...(previous.cloudflareMove === undefined ? {} : { cloudflareMove: previous.cloudflareMove }),
-    ...(previous.portainer === undefined || serverless ? {} : { portainer: previous.portainer }),
-    ...(gameServer === undefined || serverless ? {} : { gameServer }),
-    ...(previous.gitea === undefined || serverless ? {} : { gitea: previous.gitea }),
-    ...(previous.headscale === undefined || serverless ? {} : { headscale: previous.headscale }),
+    ...(previous.portainer === undefined || serverGone ? {} : { portainer: previous.portainer }),
+    ...(gameServer === undefined || serverGone ? {} : { gameServer }),
+    ...(previous.gitea === undefined || serverGone ? {} : { gitea: previous.gitea }),
+    ...(previous.headscale === undefined || serverGone ? {} : { headscale: previous.headscale }),
     // The scheduled check and the add-ons are the user's; localhost has no check.
     ...(previous.observability === undefined
       ? {}
-      : { observability: keptObservability(fresh, previous.observability) }),
+      : withKeptObservability(fresh, previous.target, previous.observability)),
     deploy: {
       ...(fresh.app.healthCheck !== undefined
         ? {
             ...fresh.deploy,
             drainSeconds: previous.deploy.drainSeconds,
-            ...snapshotSettings(previous.deploy),
+            ...(fresh.target.provider === "kubernetes" ? {} : snapshotSettings(previous.deploy)),
           }
         : keptDeploy(fresh, previous)),
       ...(gameServer?.runtime === "linuxgsm"
@@ -5175,11 +5330,18 @@ export function swarmPublicPortNotes(plan: DeployPlan): string[] {
   return notes;
 }
 
+/** True where the app may run in the number of copies plan.yaml sets: a Swarm or a cluster. */
+function keepsReplicas(plan: DeployPlan): boolean {
+  return onSwarm(plan) || plan.target.provider === "kubernetes";
+}
+
 /** What design says of the settings only a Docker Swarm has when `fresh` runs on none. */
 function droppedSwarmSettings({ app, target }: DeployPlan, fresh: DeployPlan): string[] {
   if (onSwarm(fresh)) return [];
   const settings = [
-    ...(app.replicas === undefined ? [] : [`app.replicas (${app.replicas})`]),
+    ...(app.replicas === undefined || keepsReplicas(fresh)
+      ? []
+      : [`app.replicas (${app.replicas})`]),
     ...(swarmOverlayEncrypted({ target }) ? ["target.overlayEncrypted"] : []),
   ];
   if (settings.length === 0) return [];
@@ -5205,11 +5367,20 @@ function withAddedVariables(
   return lines.map((text) => (text === before ? line : text));
 }
 
-/** The previous plan's `observability`, without the scheduled check on localhost. */
-function keptObservability(fresh: DeployPlan, kept: Observability): Observability {
-  if (fresh.target.provider !== "localhost" || kept.check === undefined) return kept;
+/**
+ * The previous plan's `observability`, without the scheduled check where OpsCrew runs none
+ * (localhost, a Kubernetes cluster). The add-ons of a server don't come along to a cluster.
+ */
+function withKeptObservability(
+  fresh: DeployPlan,
+  previous: DeployTarget,
+  kept: Observability,
+): Pick<DeployPlan, "observability"> {
+  const inCluster = fresh.target.provider === "kubernetes";
+  if (inCluster && previous.provider !== "kubernetes") return {};
+  if (!inCluster && fresh.target.provider !== "localhost") return { observability: kept };
   const { check: _check, ...rest } = kept;
-  return rest;
+  return { observability: rest };
 }
 
 /**
@@ -5244,8 +5415,12 @@ function runsCaddy(
 function keptTarget(
   fresh: DeployTarget,
   previous: DeployTarget,
-  name: string,
-  leavingWorkersDev = false,
+  {
+    name,
+    leavingWorkersDev,
+    answeredLater,
+    noWeb,
+  }: { name: string; leavingWorkersDev: boolean; answeredLater: boolean; noWeb: boolean },
 ): DeployTarget {
   if (fresh.provider === "cloudflare-workers") {
     if (previous.provider !== "cloudflare-workers") return { ...fresh, worker: name };
@@ -5256,6 +5431,11 @@ function keptTarget(
       workersDev: leavingWorkersDev ? fresh.workersDev : fresh.workersDev || workersDev,
       previewUrls,
     };
+  }
+  if (fresh.provider === "kubernetes") {
+    return previous.provider === "kubernetes"
+      ? keptKubernetesTarget(fresh, previous, answeredLater, noWeb)
+      : fresh;
   }
   if (isCloudServer(fresh) && isCloudServer(previous) && fresh.provider === previous.provider) {
     return { ...fresh, image: previous.image, edge: previous.edge };

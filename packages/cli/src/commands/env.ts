@@ -190,6 +190,7 @@ async function add(ctx: CliContext, named: string | undefined, flags: AddFlags):
   const optionId = flags.option?.trim() || undefined;
   const shareServer = flags.shareServer?.trim();
   const setFlags = flags.set?.map((each) => each.trim()).filter((each) => each.length > 0) ?? [];
+  const kubernetes = servicesOf(ctx).provision?.kubernetes;
   await addEnvironment(deps, {
     ...(previews ? { previews: true } : {}),
     // The opt-ins (spec.md US9, US10): the agent prints their warnings; without them a terminal
@@ -204,11 +205,14 @@ async function add(ctx: CliContext, named: string | undefined, flags: AddFlags):
           }),
           askServer: ask,
           askPortainer: ask,
+          askKubernetes: ask,
         }
       : { answers: given }),
     portainer: portainerInterviewOptions(ctx, prompts, undefined),
     ...ownServerOptions(ctx, flags.hostKey),
+    ...(kubernetes?.config === undefined ? {} : { kubeconfig: kubernetes.config }),
     design: {
+      ...(kubernetes === undefined ? {} : { kubernetes }),
       ...(optionId === undefined ? {} : { optionId }),
       ...(setFlags.length === 0 ? {} : { setFlags }),
       ...(ctx.isInteractive && optionId === undefined
