@@ -251,6 +251,11 @@ command, and starts the pods and the cron jobs.
 replaces the pods one by one. If the release command fails, the pods aren't touched. If the new pods
 don't get ready, the run fails: they receive no visitors, and the last healthy version keeps running.
 
+**Another computer.** The pull request also brings the encrypted
+[recovery copy](secrets-recovery.md) (in a public repository only if you agree), with the key and the
+record this environment is operated with. To go on elsewhere, run
+`opscrew secrets restore --key-file <file>` there.
+
 `--plan-only` shows and saves the plans without changing anything. `--image <repository>@sha256:<digest>`
 (or `OPSCREW_K8S_IMAGE`) deploys an image you built yourself.
 
@@ -314,6 +319,8 @@ Runs a Server-Side Apply `dryRun=All` (`force=false`) check against the live nam
 - Never compares plaintext `Secret.data`.
 - Reports manifest diffs, field-manager conflicts, orphaned OpsCrew-labeled resources, and
   GitOps markers.
+- Works from a fresh checkout too: without the record on this computer it takes the running image
+  from the cluster.
 
 ### Rollback
 
@@ -326,6 +333,11 @@ Builds a hash-approved `K8sPlan` (`action: "rollback"`) pinned to the chosen ima
 `kubectl rollout undo` and never re-running the release `Job`). Uses a minimal image-only
 `force=true` patch so `fieldManager=opscrew` cleanly reclaims `containers[].image` from
 `opscrew-ci` without overwriting non-image fields owned by other managers.
+
+**On GitHub, a rollback pauses deploys**, so the next push doesn't undo it. Pushes then deploy nothing
+until you run `opscrew rollback --resume`. `status` and `rollback --list` say since when deploys are
+paused. **On GitLab** OpsCrew can't pause them: revert the change on the deploy branch before the next
+push.
 
 > **Database migrations**: rolling back Kubernetes workloads does not undo external database
 > migrations. Verify backward compatibility with your schema or restore your external database
@@ -361,7 +373,9 @@ RBAC, user-owned resources in the namespace, or external databases.
   command for your app. OpsCrew never reboots your nodes.
 - **Change a setting**: edit it in your env file, then run `opscrew provision` again.
 - **Deploy the version another environment runs**: `opscrew provision --env <name> --image` with that
-  image's digest. `opscrew promote` doesn't work for a cluster yet.
+  image's digest. An environment in a cluster can't be set to take another one's releases, or give
+  others its own: `design`, `env add`, `env set` and `provision` refuse it, and `opscrew promote` too.
+  Give each environment a branch of its own instead.
 - **Deploy an image from another registry** with `--image`: it must be public. The pods have a login
   only for the registry of your Git host.
 - **Not available for a cluster**: `opscrew maintenance`, `advise`, `verify`, `secure`, `snapshot`,
@@ -370,6 +384,9 @@ RBAC, user-owned resources in the namespace, or external databases.
 
 ## Hosted dashboard
 
-Hosted dashboard UI views for Kubernetes clusters are planned for a follow-up release. Until
-then, inspect and manage your workloads with `opscrew status`, `opscrew logs`, and `opscrew drift`
-in your terminal or through your AI assistant's MCP tools.
+From 0.2.18 on, the hosted dashboard shows an app in your cluster: the kind of cluster, the namespace
+and the number of copies. It checks the app's uptime, shows its deploy history, and can roll back a
+release or resume deploys, through the app's own workflow.
+
+It never connects to your cluster. Planning, applying, removing, drift, logs and status stay in your
+terminal, or with your AI assistant for the ones it has tools for.

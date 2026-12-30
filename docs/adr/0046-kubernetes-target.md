@@ -103,4 +103,5 @@ declarative API objects where another controller (Argo CD, Flux, or Kubernetes's
   yet cannot be detected until it creates one; `docs/guide/kubernetes.md` states this plainly.
 - Encryption of Kubernetes `Secret`s at rest in etcd is the cluster operator's responsibility;
   `design` and the guide disclose this plainly.
-- Hosted OpsCrew dashboard UI views for Kubernetes workloads are deferred to a follow-up release.
+- The hosted dashboard never reaches the cluster: it shows the project and its deploys, and rolls back or resumes them through the app's own workflow.
+- No image is promoted into a cluster or out of one: its deploy workflow builds the environment's own branch.

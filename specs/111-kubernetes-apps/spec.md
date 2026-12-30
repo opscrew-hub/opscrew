@@ -25,7 +25,8 @@ Teams that already run a Kubernetes cluster (**Amazon EKS, Google GKE, Azure AKS
 - Requesting cluster-wide permissions (`ClusterRole`, `ClusterRoleBinding`, `cluster-admin`, `system:masters`) or installing cluster-wide operators, CRDs, `cert-manager`, `metrics-server`, Argo CD, or Flux (forbidden by Constitution X).
 - Running databases inside Kubernetes (`StatefulSet` / PVC databases).
 - Running OpsCrew's `058` VPS autoscaler (ADR 0042) inside Kubernetes.
-- **Out of scope (deferred to a follow-up):** hosted OpsCrew dashboard UI views for Kubernetes workloads (roadmap 111 / `research.md` R5.7); this first step covers the CLI, MCP refusal/status wiring, and manifests.
+- Promoting another environment's image into a cluster, or out of one: refused in `design`, `env add`, `env set`, `provision` and `promote`. A cluster's environment follows a branch of its own, or gets one image with `opscrew provision --env <env> --image <repo>@sha256:<digest>`.
+- **Changed (2026-12-30), the hosted dashboard:** it isn't deferred any more. In 0.2.18 it shows such a project (the kind of cluster, the namespace, the copies), checks its uptime, shows its deploy history, and rolls back and resumes deploys through the app's own workflow. `plan`, `apply`, `destroy`, `drift`, `logs` and `status` stay in the terminal. The dashboard's own code isn't part of this repository.
 
 ---
 
