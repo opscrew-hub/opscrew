@@ -125,7 +125,10 @@ describe("planning for the user's Kubernetes cluster over MCP (T11115)", () => {
     expect(textOf(options)).not.toContain("GB RAM");
     expect(options.structuredContent).toMatchObject({ kubernetes: true });
 
-    const selected = await call("opscrew_select_design", { projectDir: dir, optionId: "kubernetes" });
+    const selected = await call("opscrew_select_design", {
+      projectDir: dir,
+      optionId: "kubernetes",
+    });
     expect(selected.isError, textOf(selected)).not.toBe(true);
     const plan = await readArtifact("plan", path.join(dir, "opscrew", "plan.yaml"));
     expect(plan.target).toMatchObject({ provider: "kubernetes", namespace: "shop" });
@@ -140,9 +143,7 @@ describe("planning for the user's Kubernetes cluster over MCP (T11115)", () => {
     });
     const status = await (await connect(after))("opscrew_status", { projectDir: dir });
     expect(status.isError, textOf(status)).not.toBe(true);
-    expect(textOf(status)).toContain(
-      "npx opscrew provision --image <repository>@sha256:<digest>",
-    );
+    expect(textOf(status)).toContain("npx opscrew provision --image <repository>@sha256:<digest>");
   });
 });
 

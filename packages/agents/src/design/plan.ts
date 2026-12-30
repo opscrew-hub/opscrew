@@ -767,11 +767,11 @@ function refuseDeepDomain(
       ? "serve it with Caddy or your own reverse proxy and DNS only (portainer.web caddy or proxy)"
       : provider === "kubernetes"
         ? "serve it through your Ingress controller with DNS only (kubernetes.web ingress)"
-      : provider !== "own"
-        ? "answer other for dnsProvider to manage its DNS yourself, without Cloudflare's proxy"
-        : access === "tunnel"
-          ? "if the internet can reach your server, serve it with DNS only (server.reachable yes, server.serve dns-only)"
-          : "serve it with DNS only (server.serve dns-only)";
+        : provider !== "own"
+          ? "answer other for dnsProvider to manage its DNS yourself, without Cloudflare's proxy"
+          : access === "tunnel"
+            ? "if the internet can reach your server, serve it with DNS only (server.reachable yes, server.serve dns-only)"
+            : "serve it with DNS only (server.serve dns-only)";
   const problem = deepDomainProblem(domain, otherwise);
   if (problem === undefined) return;
   throw new OpsCrewError("INVALID_INPUT", `${problem.reason}. plan.yaml was not changed.`, {

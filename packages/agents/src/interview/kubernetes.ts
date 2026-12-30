@@ -249,7 +249,8 @@ export function buildKubernetesQuestions(
     },
     {
       id: "kubernetes.tlsSecretName",
-      prompt: "Which TLS Secret in the namespace holds the domain's certificate? Leave empty if none.",
+      prompt:
+        "Which TLS Secret in the namespace holds the domain's certificate? Leave empty if none.",
       help: "A Secret of type kubernetes.io/tls, for example one cert-manager made. Without one the Ingress controller decides how HTTPS works. Ignored with a Cloudflare tunnel.",
       kind: "text",
       ...withDefault(context.previous?.tlsSecretName),
@@ -297,9 +298,7 @@ export function answersToKubernetes(
       ? clusterKindDefault(context, chosen)
       : KUBERNETES_CLUSTER_KINDS.find((known) => known === kind);
   if (clusterKind === undefined) {
-    problems.push(
-      `kubernetes.clusterKind must be one of ${KUBERNETES_CLUSTER_KINDS.join(", ")}`,
-    );
+    problems.push(`kubernetes.clusterKind must be one of ${KUBERNETES_CLUSTER_KINDS.join(", ")}`);
   }
   const web = text(values.web)?.toLowerCase() ?? webDefault(context);
   if (web !== "ingress" && web !== "tunnel") {

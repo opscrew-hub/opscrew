@@ -1201,15 +1201,15 @@ export async function runInterview(
             ? ", your Portainer"
             : requirements.provider === "kubernetes"
               ? ", your Kubernetes cluster"
-            : requirements.provider === "hosting"
-              ? ", your hosting account"
-              : isServerlessProvider(requirements.provider)
-                ? `, ${serverlessName(requirements.provider)}`
-                : setsUpByHostPlan(requirements.provider)
-                  ? createdWhere(requirements.provider)
-                  : requirements.region === undefined
-                    ? ""
-                    : `, ${requirements.region}`;
+              : requirements.provider === "hosting"
+                ? ", your hosting account"
+                : isServerlessProvider(requirements.provider)
+                  ? `, ${serverlessName(requirements.provider)}`
+                  : setsUpByHostPlan(requirements.provider)
+                    ? createdWhere(requirements.provider)
+                    : requirements.region === undefined
+                      ? ""
+                      : `, ${requirements.region}`;
     await deps.state.markPhase(
       "interview",
       "ok",

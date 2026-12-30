@@ -540,8 +540,7 @@ export function targetRefusal(plan: DeployPlan, verb: AppControlVerb): OpsCrewEr
   if (target.provider === "kubernetes") {
     const environment = plan.environment?.name ?? "prod";
     const labels = `-l ${K8S_LABELS.app}=${plan.app.name},${K8S_LABELS.env}=${environment}`;
-    const kubectl = (args: string) =>
-      `\`kubectl -n ${target.namespace} ${args}\``;
+    const kubectl = (args: string) => `\`kubectl -n ${target.namespace} ${args}\``;
     return refusedBeforeChange(
       "PHASE_PRECONDITION",
       `${gerund} the app is not available in a Kubernetes cluster, nothing was changed.`,

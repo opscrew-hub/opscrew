@@ -76,9 +76,7 @@ export async function recordKubernetesConnection(
 ): Promise<void> {
   const checked = KubernetesConnectionSchema.parse(connection);
   await ensureStateDir(paths);
-  await writeFileAtomic(
-    kubernetesConnectionFile(paths),
-    `${JSON.stringify(checked, null, 2)}\n`,
-    { mode: 0o600 },
-  );
+  await writeFileAtomic(kubernetesConnectionFile(paths), `${JSON.stringify(checked, null, 2)}\n`, {
+    mode: 0o600,
+  });
 }

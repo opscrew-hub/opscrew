@@ -753,13 +753,13 @@ export function registerInterviewTools(
               ? `- Where it runs: the user's existing Portainer, environment "${result.portainer?.environmentName ?? "?"}" (its address is saved in .opscrew/server.json on this computer only; the token stays in PORTAINER_API_KEY and is never saved)`
               : inCluster
                 ? `- Where it runs: the user's Kubernetes cluster, namespace "${result.kubernetes?.namespace ?? "?"}" (the context's name is saved in .opscrew/kubernetes.json on this computer only; its login stays in the kubeconfig or the OPSCREW_K8S_* variables)`
-              : hosting
-                ? "- Where it runs: the user's hosting account (how to reach it is saved in .opscrew/hosting.json on this computer only; the token or key stays in its variable and is never saved)"
-                : provider === "localhost"
-                  ? `- Where it runs: ${providerProfile(provider).displayName}`
-                  : isServerlessProvider(provider)
+                : hosting
+                  ? "- Where it runs: the user's hosting account (how to reach it is saved in .opscrew/hosting.json on this computer only; the token or key stays in its variable and is never saved)"
+                  : provider === "localhost"
                     ? `- Where it runs: ${providerProfile(provider).displayName}`
-                    : `- Cloud provider: ${managedCloudName(provider) ?? providerProfile(requestedProvider(requirements)).displayName}`,
+                    : isServerlessProvider(provider)
+                      ? `- Where it runs: ${providerProfile(provider).displayName}`
+                      : `- Cloud provider: ${managedCloudName(provider) ?? providerProfile(requestedProvider(requirements)).displayName}`,
           `- Expected monthly users: ${requirements.expectedMonthlyUsers}`,
           ...(budget.amount === 0
             ? []
@@ -778,13 +778,13 @@ export function registerInterviewTools(
               ? `Next: call ${design} to see the deployment in the user's Portainer (no server price: they already run it).`
               : inCluster
                 ? `Next: call ${design}; it reads the cluster's namespace and login (changing nothing) to check that OpsCrew may deploy there. No server price: the user already runs the cluster.`
-              : provider === "cloudflare-workers"
-                ? `Next: call ${design} to see Cloudflare's hosting with its price and limits. Before provisioning, the user creates a second Cloudflare token holding only Account → Workers Scripts → Edit and sets it as ${providerProfile("cloudflare-workers").deployTokenVar} in their shell (never in the chat): the deploy workflow uploads each version with it.`
-                : hosting
-                  ? `Next: call ${design} to check that the user's hosting account fits the app (its PHP, database and disk; no price: they already pay for it).`
-                  : provider === "github-pages"
-                    ? `Next: call ${design} to see GitHub Pages with its limits. It needs no deploy token (the workflow publishes with GitHub's own), but the user's GitHub token needs Pages and Administration, both Read and write, on the repository.`
-                    : `Next: call ${design} to see deployment options with monthly costs.`,
+                : provider === "cloudflare-workers"
+                  ? `Next: call ${design} to see Cloudflare's hosting with its price and limits. Before provisioning, the user creates a second Cloudflare token holding only Account → Workers Scripts → Edit and sets it as ${providerProfile("cloudflare-workers").deployTokenVar} in their shell (never in the chat): the deploy workflow uploads each version with it.`
+                  : hosting
+                    ? `Next: call ${design} to check that the user's hosting account fits the app (its PHP, database and disk; no price: they already pay for it).`
+                    : provider === "github-pages"
+                      ? `Next: call ${design} to see GitHub Pages with its limits. It needs no deploy token (the workflow publishes with GitHub's own), but the user's GitHub token needs Pages and Administration, both Read and write, on the repository.`
+                      : `Next: call ${design} to see deployment options with monthly costs.`,
         ].join("\n");
         return { text, data: { requirements, file } };
       }),

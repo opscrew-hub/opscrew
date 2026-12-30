@@ -223,7 +223,9 @@ export function keptKubernetesTarget(
  * Refuses what the app keeps on a server's disk: SQLite, uploaded files and volumes.
  * @throws OpsCrewError `PHASE_PRECONDITION`, before anything is written.
  */
-export function requireNoKubernetesData(components: Pick<Components, "services" | "storage">): void {
+export function requireNoKubernetesData(
+  components: Pick<Components, "services" | "storage">,
+): void {
   const { sqlite, files, volumes, objectStorage } = components.storage ?? {};
   const elsewhere = "Or choose a server in `opscrew interview`, which keeps them on its disk.";
   if (sqlite !== undefined) {
@@ -278,7 +280,9 @@ export async function kubernetesDesignChoice(
     throw new OpsCrewError(
       "PHASE_PRECONDITION",
       "A Cloudflare tunnel needs a domain whose DNS is on Cloudflare, and your answers have none. Nothing was written.",
-      { hint: "Run `opscrew interview` again: give the domain, or answer ingress for the cluster." },
+      {
+        hint: "Run `opscrew interview` again: give the domain, or answer ingress for the cluster.",
+      },
     );
   }
   const target = kubernetesTargetFrom(connection);

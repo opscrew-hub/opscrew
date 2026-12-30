@@ -41,6 +41,14 @@ import { requireNoUnmigratedRuntimeSwitch } from "../game-migrate/guard";
 import { answersToRequirements } from "../interview/answers";
 import { hasFollowUps, splitFollowUps } from "../interview/follow-ups";
 import {
+  KUBERNETES_FIELDS,
+  type KubernetesAnswers,
+  type KubernetesInterviewOptions,
+  type KubernetesQuestion,
+  kubernetesAnswers,
+  recordKubernetesAnswers,
+} from "../interview/kubernetes";
+import {
   answersToOwnServer,
   answersToSharedServer,
   askServerQuestions,
@@ -58,14 +66,6 @@ import {
   type PortainerQuestion,
   recordPortainerAnswers,
 } from "../interview/portainer";
-import {
-  KUBERNETES_FIELDS,
-  type KubernetesAnswers,
-  type KubernetesInterviewOptions,
-  type KubernetesQuestion,
-  kubernetesAnswers,
-  recordKubernetesAnswers,
-} from "../interview/kubernetes";
 import { buildQuestions, type InterviewAnswers } from "../interview/questions";
 import { portainerAnswers } from "../interview/run";
 import { readKubernetesConnection } from "../kubernetes/record";

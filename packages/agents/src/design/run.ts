@@ -50,8 +50,8 @@ import {
   nativeRemoteServices,
   onSwarm,
   portainerSwarmBindMountWarning,
-  requireKubernetesSupport,
   type RubyBuiltApp,
+  requireKubernetesSupport,
   serviceSpec,
   swarmOverlayEncrypted,
   webOnlyFromCloudflare,
@@ -324,6 +324,9 @@ import {
 } from "./git-host";
 import { designHome, type HomeDesign, homePlan, piStorageWarning, recordHomeDesign } from "./home";
 import { designHosting, type HostingDesignChoice, hostingDeployLine } from "./hosting";
+import { checkJsPlan, jsDockerfileWarning } from "./js-checks";
+import { designJsBuild, type JsAppSource, jsSetFlags, jsSettingsOf, readJsApp } from "./js-runtime";
+import { keptEdits } from "./kept-edits";
 import {
   buildKubernetesOption,
   KUBERNETES_IMAGE_NOTE,
@@ -341,9 +344,6 @@ import {
   withoutServerParts,
   writeKubernetesBootstrapRbac,
 } from "./kubernetes";
-import { checkJsPlan, jsDockerfileWarning } from "./js-checks";
-import { designJsBuild, type JsAppSource, jsSetFlags, jsSettingsOf, readJsApp } from "./js-runtime";
-import { keptEdits } from "./kept-edits";
 import {
   MAIL_SERVER_MEMORY_MB,
   mailServerLines,
@@ -3333,8 +3333,7 @@ async function design(
   const onComputer = chosen.target.provider === "localhost";
   // Neither a Portainer host nor this computer is sized by OpsCrew: no memory line or headroom.
   const inPortainer = chosen.target.provider === "portainer" || onComputer;
-  const ownsServer =
-    chosen.target.provider === "own" || inPortainer || kubernetes !== undefined;
+  const ownsServer = chosen.target.provider === "own" || inPortainer || kubernetes !== undefined;
   // With extra servers, the price is the total of every server.
   const total = servers.length > 0 ? plan.cost : chosen.cost;
   const unpriced = ownsServer && total.monthly.amount === 0;
@@ -3351,13 +3350,13 @@ async function design(
         ? "no server cost (it runs in this computer's Docker)"
         : kubernetes !== undefined
           ? "no server cost (you already run this Kubernetes cluster)"
-        : inPortainer
-          ? "no server cost (you already run this Portainer)"
-          : shares !== undefined
-            ? `no server cost (the server is "${shares.first.app.name}"'s)`
-            : unpriced
-              ? `no server cost (you already pay for ${servers.length > 0 ? "these servers" : "this server"})`
-              : `${cost}/month${servers.length > 0 ? ` for its ${servers.length + 1} servers` : ""}${inBudget}`;
+          : inPortainer
+            ? "no server cost (you already run this Portainer)"
+            : shares !== undefined
+              ? `no server cost (the server is "${shares.first.app.name}"'s)`
+              : unpriced
+                ? `no server cost (you already pay for ${servers.length > 0 ? "these servers" : "this server"})`
+                : `${cost}/month${servers.length > 0 ? ` for its ${servers.length + 1} servers` : ""}${inBudget}`;
   reporter.success(
     say(
       `${plan === whole ? `${planFile} is up to date` : `Wrote ${planFile}`}: ${chosen.title}, ${price}${mail === undefined ? `, ${plural(codeChanges.length, "code change")} to make` : ""}.`,
@@ -4233,15 +4232,15 @@ function providerSwitchBlock(
       ? "your Portainer"
       : kubernetes
         ? "your Kubernetes cluster"
-      : localhost
-        ? "this computer"
-        : hosting
-          ? "a hosting account"
-          : serverless !== undefined
-            ? serverlessName(serverless)
-            : !owns && created !== undefined
-              ? providerName(created)
-              : "a server you already own";
+        : localhost
+          ? "this computer"
+          : hosting
+            ? "a hosting account"
+            : serverless !== undefined
+              ? serverlessName(serverless)
+              : !owns && created !== undefined
+                ? providerName(created)
+                : "a server you already own";
     const there = deployed && !hasServer ? " on the computer that provisioned it" : "";
     hint = `OpsCrew cannot move an app to or from ${what}. Run \`opscrew destroy\`${there} first and then \`opscrew design\`, ${keep}`;
   } else if (hasServer) {
@@ -5312,7 +5311,9 @@ function keepsReplicas(plan: DeployPlan): boolean {
 function droppedSwarmSettings({ app, target }: DeployPlan, fresh: DeployPlan): string[] {
   if (onSwarm(fresh)) return [];
   const settings = [
-    ...(app.replicas === undefined || keepsReplicas(fresh) ? [] : [`app.replicas (${app.replicas})`]),
+    ...(app.replicas === undefined || keepsReplicas(fresh)
+      ? []
+      : [`app.replicas (${app.replicas})`]),
     ...(swarmOverlayEncrypted({ target }) ? ["target.overlayEncrypted"] : []),
   ];
   if (settings.length === 0) return [];
@@ -5403,7 +5404,9 @@ function keptTarget(
     };
   }
   if (fresh.provider === "kubernetes") {
-    return previous.provider === "kubernetes" ? keptKubernetesTarget(fresh, previous, answeredLater) : fresh;
+    return previous.provider === "kubernetes"
+      ? keptKubernetesTarget(fresh, previous, answeredLater)
+      : fresh;
   }
   if (isCloudServer(fresh) && isCloudServer(previous) && fresh.provider === previous.provider) {
     return { ...fresh, image: previous.image, edge: previous.edge };
