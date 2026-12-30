@@ -451,7 +451,9 @@ describe("Kubernetes CLI commands (T11112)", () => {
       },
     });
     withServices(ctx, {
-      provision: { kubernetes: { transport: cluster.createTransport() } },
+      provision: {
+        kubernetes: { transport: cluster.createTransport(), wait: { sleep: async () => {} } },
+      },
       fetch: async (url, init) => {
         asked.push({ url: String(url), body: String(init?.body ?? "") });
         const { hostname } = new URL(String(url));
