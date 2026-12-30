@@ -14,7 +14,7 @@ import { appEnvText } from "../shared/app-env";
 import { writePoolRecord } from "../shared/pool-record";
 import { POOL_RECORD } from "../testing/created-servers";
 import { readAppValues, writeAppValues } from "../values/record";
-import { moveWorld } from "./__fixtures__/world";
+import { moveWorld, READ_ENCRYPTED_NAMES } from "./__fixtures__/world";
 import { requireMovable, runMove } from "./index";
 
 type World = Awaited<ReturnType<typeof moveWorld>>;
@@ -149,6 +149,7 @@ describe("runMove", () => {
       // Whether it is closed for maintenance (107), asked again right before it stops and starts.
       expect.stringContaining(".maintenance"),
       "cat /srv/apps/shop/app.env",
+      READ_ENCRYPTED_NAMES,
       expect.stringContaining("pg_database_size"),
       expect.stringContaining(".maintenance"),
       "docker compose stop app",
@@ -164,6 +165,7 @@ describe("runMove", () => {
       "if [ -f .maintenance ]; then exit 79; fi && docker compose up -d app",
       expect.stringContaining("wget"),
       "cat /srv/apps/shop/app.env",
+      READ_ENCRYPTED_NAMES,
       "docker compose stop db",
     ]);
     expect(w.deps.reporter.text()).toContain(
@@ -433,7 +435,7 @@ describe("runMove", () => {
         "db moved to server data, but the app's settings (app.env) on the app's server use its old copy on the app's server again: both copies may now hold writes the other lacks, so OpsCrew changes nothing.",
       hint: "To keep db on server data, put the app's settings back on it (a deploy writes them from the GitHub secret OPSCREW_APP_ENV, which holds its address), then run `opscrew provision` again.",
     });
-    expect(w.servers.app.calls).toEqual(["cat /srv/apps/shop/app.env"]);
+    expect(w.servers.app.calls).toEqual(["cat /srv/apps/shop/app.env", READ_ENCRYPTED_NAMES]);
     expect(w.servers.data.calls).toEqual([]);
     expect(w.handler.requests).toEqual([]);
     expect((await planOnDisk(w)).move?.step).toBe("switched");
@@ -668,6 +670,7 @@ describe("runMove", () => {
     expect(w.servers.app.calls).toEqual([
       expect.stringContaining(".maintenance"),
       "cat /srv/apps/shop/app.env",
+      READ_ENCRYPTED_NAMES,
     ]);
     expect(w.servers.data.calls).toEqual([]);
   });
@@ -1018,6 +1021,7 @@ describe("runMove", () => {
     // Only the app's settings and the health check, to see that it answers on the new copy.
     expect(w.servers.app.calls).toEqual([
       "cat /srv/apps/shop/app.env",
+      READ_ENCRYPTED_NAMES,
       expect.stringContaining("wget"),
     ]);
     expect(w.handler.requests).toEqual([]);
@@ -1077,6 +1081,7 @@ describe("runMove", () => {
     expect(done).toEqual(plan);
     expect(w.servers.app.calls).toEqual([
       "cat /srv/apps/shop/app.env",
+      READ_ENCRYPTED_NAMES,
       expect.stringContaining("docker inspect"),
     ]);
   });

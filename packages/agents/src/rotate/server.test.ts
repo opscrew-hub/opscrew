@@ -1772,4 +1772,29 @@ describe("with copies on servers created on demand (100, T10020)", () => {
     expect(serverAppEnv).toContain(`STRIPE_SECRET_KEY=${decryptedSecret}`);
     expect(serverAppEnv).toContain(`SENDGRID_KEY=${deployedOnlySecret}`);
   });
+
+  it("stops from a checkout whose plan has no environment.encryptedEnvFile while the server has names (116, review of #712)", async () => {
+    const w = await world(stagingPlan([{ kind: "postgres", name: "db" }]));
+    const decrypted = fakeSecret("stripe-live-key", "rotate-no-setting");
+    const own = w.servers.app.appEnv;
+    w.servers.app.appEnv = `${own}SENDGRID_KEY=${decrypted}\n`;
+    w.servers.app.encryptedNames = "SENDGRID_KEY\n";
+    const before = new Map(w.github.secrets);
+    await expect(w.run(["db"])).rejects.toMatchObject({
+      code: "PHASE_PRECONDITION",
+      message: expect.stringContaining("has no environment.encryptedEnvFile"),
+      hint: expect.stringMatching(/Pull the latest version.*deploy the app first/s),
+    });
+    expect(w.github.secrets).toEqual(before);
+    expect(w.github.variable).toBeUndefined();
+    expect(await pending(w)).toBeUndefined();
+    expect(w.servers.app.runs).toHaveLength(0);
+
+    // Once a deploy without the setting took the names away, it rotates.
+    w.servers.app.encryptedNames = undefined;
+    w.servers.app.appEnv = own;
+    await w.run(["db"]);
+    expect(secret(w, "APP_ENV")).not.toContain(decrypted);
+    expect(w.servers.app.runs).toHaveLength(1);
+  });
 });

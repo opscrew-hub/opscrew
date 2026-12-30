@@ -71,7 +71,10 @@ import { requireNewestValues } from "../provision/known-values";
 import { dbEnvFiles, deploySecretPlace, setSecretAt } from "../provision/secrets";
 import type { ProvisionServices } from "../provision/types";
 import { type RefreshRecoveryResult, refreshRecoveryCopy } from "../secrets/copy";
-import { readServerEncryptedEnvNames, stripEncryptedEnvText } from "../shared/app-env";
+import {
+  readServerEncryptedEnvNames,
+  stripEncryptedEnvText,
+} from "../shared/app-env";
 import { registerAppSecrets } from "../shared/app-secrets";
 import { APPROVAL_SECONDS } from "../shared/approvals";
 import { bringCreatedCopies } from "../shared/created-copies";
@@ -1293,30 +1296,22 @@ async function runRotation(
       ? undefined
       : await readAppEnv(deps, hosts.get(APP_SERVER) as RotateHost, plan, again, flags);
   const copyAppEnvs = new Map<string, string>();
-  let encryptedServerNames: Set<string> | undefined;
+  const encryptedServerNames = new Set<string>();
   if (runs.length > 0) {
     const encStopped =
       "OpsCrew stopped before pausing deploys or updating the Git host's deploy secrets so decrypted values are not stored there.";
-    if (plan.environment?.encryptedEnvFile !== undefined) {
-      await readEncryptedEnvNames(deps, plan, encStopped);
-      const appNames = await readServerEncryptedEnvNames(
-        hosts.get(APP_SERVER) as RotateHost,
-        plan,
-        encStopped,
-      );
-      encryptedServerNames = new Set(appNames ?? []);
-    }
+    const local = await readEncryptedEnvNames(deps, plan, encStopped);
+    /** The names one server decrypted. A rotation that began holds the deploys, so it goes on. */
+    const addNames = async (host: RotateHost) => {
+      const names = await readServerEncryptedEnvNames(host, plan, encStopped);
+      for (const name of names ?? []) encryptedServerNames.add(name);
+    };
+    await addNames(hosts.get(APP_SERVER) as RotateHost);
     for (const server of appCopyServers(plan)) {
       const host = hosts.get(server);
       if (host !== undefined) {
         copyAppEnvs.set(server, await readAppEnv(deps, host, plan, again, flags));
-        if (plan.environment?.encryptedEnvFile !== undefined) {
-          const copyNames = await readServerEncryptedEnvNames(host, plan, encStopped);
-          if (copyNames !== undefined) {
-            encryptedServerNames ??= new Set();
-            for (const name of copyNames) encryptedServerNames.add(name);
-          }
-        }
+        await addNames(host);
       }
     }
   }
@@ -1392,7 +1387,7 @@ async function runRotation(
     hosts,
     envFiles,
     ...(copyEnvFiles.size > 0 ? { copyEnvFiles } : {}),
-    ...(encryptedServerNames !== undefined ? { encryptedServerNames } : {}),
+    encryptedServerNames,
     again,
   };
 

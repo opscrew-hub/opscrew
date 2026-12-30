@@ -116,10 +116,11 @@ const NO_ENCRYPTED_NAMES_EXIT = 44;
 
 /**
  * Reads the deployed encrypted variable names file (`${appRoot(plan)}/.encrypted-env-names`) from
- * the app's server when `plan.environment.encryptedEnvFile` is set (feature 116, M1). Returns
- * `undefined` when `encryptedEnvFile` is absent so non-encrypted plans run no extra command.
+ * the app's server (feature 116, M1). `undefined` when the plan has no `encryptedEnvFile` and the
+ * server no names: nothing in its `app.env` was decrypted.
  * @throws OpsCrewError `PHASE_PRECONDITION` when `encryptedEnvFile` is set but the server has no
- * names file yet (stops before changing anything and asks for a deploy first).
+ * names file yet, and when the server has names but the plan no `encryptedEnvFile` (an older copy of
+ * the repository, or the setting went and no deploy ran since): it stops before changing anything.
  * @throws OpsCrewError `INVALID_INPUT` or `COMMAND_FAILED` if the file cannot be read or is invalid.
  */
 export async function readServerEncryptedEnvNames(
@@ -133,13 +134,13 @@ export async function readServerEncryptedEnvNames(
   stopped = "Nothing was changed.",
 ): Promise<ReadonlySet<string> | undefined> {
   const file = plan.environment?.encryptedEnvFile;
-  if (file === undefined) return undefined;
   const path = `${appDir(plan)}/${ENCRYPTED_ENV_NAMES_FILE}`;
   const result = await remote.run(
     `if [ -f ${path} ] && [ ! -L ${path} ]; then cat ${path}; else exit ${NO_ENCRYPTED_NAMES_EXIT}; fi`,
     { timeoutMs: 60_000 },
   );
   if (result.exitCode === NO_ENCRYPTED_NAMES_EXIT) {
+    if (file === undefined) return undefined;
     throw new OpsCrewError(
       "PHASE_PRECONDITION",
       `The app's server does not have ${path} yet, so OpsCrew cannot tell which variables in app.env came from ${file}. Deploy the app first so OpsCrew writes the encrypted variable names beside app.env on the server, then try again. ${stopped}`,
@@ -154,6 +155,16 @@ export async function readServerEncryptedEnvNames(
       `OpsCrew could not read ${path} on the app's server (exit code ${result.exitCode}). ${stopped}`,
       {
         hint: "Check that the app's server is reachable (`opscrew status`), then try again.",
+      },
+    );
+  }
+  if (file === undefined) {
+    if (result.stdout.trim() === "") return undefined;
+    throw new OpsCrewError(
+      "PHASE_PRECONDITION",
+      `The last deploy decrypted values from an encrypted file of the repository (${path} on the app's server lists their names), but this copy of opscrew/plan.yaml has no environment.encryptedEnvFile, so OpsCrew could take a decrypted value for one of its own. ${stopped}`,
+      {
+        hint: "Pull the latest version of the repository, then try again. If you removed environment.encryptedEnvFile on purpose, deploy the app first.",
       },
     );
   }
