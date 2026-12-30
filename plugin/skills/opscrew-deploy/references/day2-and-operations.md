@@ -105,7 +105,9 @@ whether it is built on each push to main or promoted from another environment; w
 runs: `github`, `server`, `local` or `host`, a runner machine with `runnerHost`; where its image is
 built: `build` `github` or `runner`) and call `opscrew_env_add` with `name` and `answers`; it
 designs it and returns its monthly cost. `opscrew_env_set` changes how it gets new versions (`from`:
-`main` or another environment) and where its jobs run (`runner`, `runnerHost`, `build`).
+`main` or another environment) and where its jobs run (`runner`, `runnerHost`, `build`). Nothing is
+promoted into the user's Kubernetes cluster or out of it: such an environment follows a branch of
+its own (`from: main` with `branch`).
 `opscrew_env_remove` removes an environment that is not deployed, only when the user asks. Every
 deploy, status, drift, secrets and design tool takes `environment`: once the app has several, always
 pass the one the user means (a call without it fails with the names), and in the terminal commands

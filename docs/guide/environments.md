@@ -550,7 +550,8 @@ the environment. Its server, data and domain stay as they are.
 [Forgejo](forgejo.md#roll-back-or-promote) and [Gitea](gitea.md#roll-back-or-promote) it stops
 before anything happens and names the workflow to start by hand, with its inputs. The pipelines of
 GitLab, Azure DevOps and Bitbucket promote no image, so an environment there follows a branch of its
-own.
+own. So does one in a [Kubernetes cluster](kubernetes.md#what-works-differently-here): OpsCrew refuses
+to promote into a cluster or out of one.
 
 An environment gets new versions in one of two ways:
 
