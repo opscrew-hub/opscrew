@@ -571,7 +571,9 @@ describe("opscrew addon … monitoring", () => {
     const enabled = s.context();
     expect(await run(enabled, "addon", "enable", "beszel"), enabled.errors).toBe(0);
     expect((await s.plan()).observability?.beszel?.mode).toBe("hub");
-    expect(enabled.output).toContain("127.0.0.1:8090");
+    expect(enabled.output).toContain(
+      "Nothing on the Swarm changed yet: `opscrew provision` shows the plan of the stack opscrew-beszel",
+    );
     expect(enabled.output).toContain(
       "\nNext: run `opscrew provision` to set it up: it shows each change for your approval by its hash.\n",
     );

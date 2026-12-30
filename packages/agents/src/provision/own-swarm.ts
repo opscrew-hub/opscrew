@@ -302,9 +302,19 @@ async function applyOwnSwarmCloudflareAccess(
   }
 }
 
-/** The SHA-256 of the generated values this computer keeps, as their file has them now. */
-const generatedDigest = async (deps: Pick<PhaseDeps, "paths">) =>
-  sha256Hex((await readTextIfExists(generatedValuesFile(deps))) ?? "");
+/**
+ * The SHA-256 of the generated values this computer keeps for the app, as their file has them now:
+ * without the monitoring add-on's, which this run itself makes with that add-on's plan.
+ */
+async function generatedDigest(deps: Pick<PhaseDeps, "paths">): Promise<string> {
+  const text = (await readTextIfExists(generatedValuesFile(deps))) ?? "{}";
+  try {
+    const { monitoring: _, ...values } = JSON.parse(text) as Record<string, unknown>;
+    return sha256Hex(JSON.stringify(values));
+  } catch {
+    return sha256Hex(text);
+  }
+}
 
 async function assembleOwnSwarmValues(
   deps: PhaseDeps,

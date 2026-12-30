@@ -43,6 +43,7 @@ import {
   resolveOwnSwarmAutoscaleReplicas,
 } from "./own-swarm";
 import type { OwnSwarmRepository } from "./own-swarm-repository";
+import { monitoringValues } from "./secrets";
 import type { ProvisionOptions } from "./types";
 
 const NODE_A = "aaaaaaaaaaaaaaaaaaaaaaaaa";
@@ -2393,6 +2394,36 @@ describe("own Swarm lifecycle: interview, design, provision, verify, drift, dest
     expect(
       destroyed2.destroyed.some((r) => r.address === "docker_swarm_stack.opscrew-beszel"),
     ).toBe(true);
+  });
+
+  it("deploys the monitoring stack on the run that makes its password", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "opscrew-own-swarm-monitoring-"));
+    dirs.push(dir);
+    const deps = await makeDeps(dir);
+    const plan = DeployPlanSchema.parse({
+      ...(await makeOwnSwarmPlan()),
+      observability: {
+        monitoring: {
+          enabled: true,
+          where: { kind: "app" },
+          versions: { prometheus: "3.13.3", loki: "3.7.2", grafana: "13.0.2", alloy: "1.21.3" },
+          retention: { metricsMaxGb: 10 },
+        },
+      },
+    });
+    const fake = makeFakeRemote(swarmInspectStdout({ stacks: [] }));
+    const deployed: string[] = [];
+    const remote: RemoteExec = {
+      host: "203.0.113.10",
+      async run(command, options) {
+        const stack = /STACK_NAME='(opscrew-[^']+)'/.exec(command)?.[1];
+        if (stack !== undefined && command.includes("docker stack deploy")) deployed.push(stack);
+        return fake.remote.run(command, options);
+      },
+    };
+    await provisionOwnSwarm(deps, plan, { services: { own: { remote: () => remote } } });
+    expect(deployed.sort()).toEqual(["opscrew-monitoring", `opscrew-${plan.app.name}`].sort());
+    expect((await monitoringValues(deps))?.grafanaAdminPassword).toMatch(/^[A-Za-z0-9]{32}$/);
   });
 
   it("validates required add-on secrets BEFORE deploying the app stack or mutating the Swarm (L4)", async () => {
