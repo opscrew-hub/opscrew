@@ -121,6 +121,13 @@ restarts once**, and your app cannot reach it until it is up again, usually for 
 stays where it is. Neither the approval nor the pull request warns about the restart, so merge a
 database's new image at a quiet hour.
 
+The web server in front of your apps (Caddy, nginx or OpenLiteSpeed, with kamal-proxy) is shared by
+every app on that server. When OpsCrew changes it, the next deploy of any of those apps recreates it,
+and all of them are unreachable for a moment.
+
+The versions of Portainer, Headscale, Beszel, Loki and Grafana are recorded in `opscrew/plan.yaml` when you turn
+them on, and stay there when you update OpsCrew.
+
 A database on its own machine in AWS (EC2) keeps the image it was created with. A new pin reaches
 only machines created later.
 
