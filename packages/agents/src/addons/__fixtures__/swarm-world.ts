@@ -368,9 +368,11 @@ export async function swarmWorld(input: SwarmWorldInput) {
       await this.enable("beszel", { mode: "agent", hubUrl: HUB_URL, hubKey: key });
       await input.provision();
       // The image trusts only public certificates: the test's own is the one thing added.
-      nodes.onManager(
-        ...["service", "update", "--detach=true", "--mount-add", TRUST_MOUNT],
-        "opscrew-beszel_beszel-agent",
+      await waitFor("Beszel's agents to be on the Swarm", () =>
+        nodes.onManager(
+          ...["service", "update", "--detach=true", "--mount-add", TRUST_MOUNT],
+          "opscrew-beszel_beszel-agent",
+        ),
       );
       await hub.nodesShown(session, "opscrew-beszel");
       const shown = await this.shown();
