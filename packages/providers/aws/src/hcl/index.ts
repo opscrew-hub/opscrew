@@ -198,9 +198,8 @@ export interface RenderAwsHclContext {
   readonly github: {
     readonly owner: string;
     readonly repo: string;
-    /** Optional numeric GitHub IDs for July 2026+ immutable OIDC subject claims. */
-    readonly ownerId?: number;
-    readonly repoId?: number;
+    /** The repository in the token's subject (the contract's `githubSubjectRepo`). */
+    readonly subjectRepo?: string;
     readonly environmentName?: string;
     readonly branch?: string;
   };
@@ -296,10 +295,7 @@ export interface RenderAwsHclContext {
 
 /** Builds the exact, wildcard-free GitHub OIDC `sub` claim (research R4). */
 export function githubOidcSubject(github: RenderAwsHclContext["github"]): string {
-  const repoSlug =
-    github.ownerId !== undefined && github.repoId !== undefined
-      ? `${github.owner}@${github.ownerId}/${github.repo}@${github.repoId}`
-      : `${github.owner}/${github.repo}`;
+  const repoSlug = github.subjectRepo ?? `${github.owner}/${github.repo}`;
   if (github.environmentName !== undefined) {
     return `repo:${repoSlug}:environment:${github.environmentName}`;
   }

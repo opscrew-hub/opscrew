@@ -81,6 +81,7 @@ import { AZURE_RENDERED_FILES, removedText, removeUnrendered } from "../shared/m
 import { managedAddresses } from "../shared/managed-services";
 import { releaseTaskText, serverReleaseText } from "../shared/release-task";
 import { type RunEnd, sayingAtTheEnd } from "../shared/run-end";
+import { subjectInput } from "../shared/token-subject";
 import { fileRulesInput } from "../snapshot/cloud-files-rules";
 import { deletesOldVersions, fileVersionsText } from "../snapshot/cloud-files-text";
 import { deletedParts, deployedParts, partsOfTarget, plannedChanges } from "./deployed";
@@ -95,6 +96,8 @@ import {
 export interface RunAzureProvisionOptions extends AzurePluginOptions {
   readonly engine: IacEngine;
   readonly githubRepo: string;
+  /** The repository in the subject of its tokens (`shared/token-subject`); absent: `githubRepo`. */
+  readonly githubSubjectRepo?: string | undefined;
   readonly plan?: DeployPlan;
   /**
    * How provision asks for the app's values (issue #540). Without it, `secrets` are written as they
@@ -588,6 +591,7 @@ async function provision(
       ...(domain === undefined ? {} : { domain }),
       dnsProvider: plan.dns.provider,
       githubRepo: options.githubRepo,
+      ...subjectInput(options),
       branch: plan.cicd.branch,
       containerPort: web.port,
       ...dataTaskInput(plugin, target),

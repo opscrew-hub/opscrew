@@ -75,6 +75,15 @@ describe.skipIf(!findExecutable("git"))("moving an app from a server to AWS (fea
     expect(everythingPrinted(h)).not.toContain("X-Signature");
   });
 
+  it("binds the login there to the subject GitHub gives the repository's tokens (#753)", async () => {
+    const h = await cloudHarness();
+    h.github.subject = { immutable: true, prefix: "repo:acme@12/shop@34" };
+    await run(h, { to: "aws" });
+    const { dir } = (await planOf(h)).infra;
+    const iam = await readFile(join(h.root, dir, "iam-oidc.tf"), "utf8");
+    expect(iam).toContain('"repo:acme@12/shop@34:environment:prod"');
+  });
+
   it("asks a script for each plan by its hash, and for the downtime", async () => {
     const h = await cloudHarness({ interactive: false });
     const approve = async (options: RetargetOptions = {}) => {

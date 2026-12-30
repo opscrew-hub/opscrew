@@ -174,6 +174,7 @@ export const AZURE_MANAGED_PROVIDER: ManagedCloudProviderDefinition = {
       github: {
         owner,
         repo,
+        ...(input.githubSubjectRepo === undefined ? {} : { subjectRepo: input.githubSubjectRepo }),
         environmentName: input.environment,
         ...(input.branch === undefined ? {} : { branch: input.branch }),
       },
