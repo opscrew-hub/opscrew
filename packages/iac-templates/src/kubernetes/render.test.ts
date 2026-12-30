@@ -1,7 +1,7 @@
 import { type DeployPlan, DeployPlanSchema } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
 import { parse } from "yaml";
-import { testContext, testPlan } from "../__fixtures__/plans";
+import { testPlan } from "../__fixtures__/plans";
 import {
   assertHpaContainerRequests,
   injectSecretHashAnnotation,
@@ -87,8 +87,8 @@ describe("Kubernetes manifest renderer (T11107)", () => {
       },
     });
 
-    const first = renderKubernetesManifests(plan, testContext(), { image: IMAGE });
-    const second = renderKubernetesManifests(plan, testContext(), { image: IMAGE });
+    const first = renderKubernetesManifests(plan, { image: IMAGE });
+    const second = renderKubernetesManifests(plan, { image: IMAGE });
     expect(first).toEqual(second);
 
     // Every manifest + releaseJob has the required common labels.
@@ -124,7 +124,7 @@ describe("Kubernetes manifest renderer (T11107)", () => {
     const plan = k8sPlan({
       app: { ...k8sPlan().app, replicas: 3, memoryMb: 512 },
     });
-    const bundle = renderKubernetesManifests(plan, testContext(), { image: IMAGE });
+    const bundle = renderKubernetesManifests(plan, { image: IMAGE });
 
     const dep = requireManifest(bundle.manifests, "Deployment", "shop-web");
     expect(dep.apiVersion).toBe("apps/v1");
@@ -170,7 +170,7 @@ describe("Kubernetes manifest renderer (T11107)", () => {
 
   it("omits PDB when single replica and no HPA", () => {
     const plan = k8sPlan({ app: { ...k8sPlan().app, replicas: 1 } });
-    const bundle = renderKubernetesManifests(plan, testContext(), { image: IMAGE });
+    const bundle = renderKubernetesManifests(plan, { image: IMAGE });
     expect(findManifest(bundle.manifests, "PodDisruptionBudget")).toBeUndefined();
   });
 
@@ -192,7 +192,7 @@ describe("Kubernetes manifest renderer (T11107)", () => {
       },
     });
 
-    const bundle = renderKubernetesManifests(plan, testContext(), { image: IMAGE });
+    const bundle = renderKubernetesManifests(plan, { image: IMAGE });
     const dep = findManifest(bundle.manifests, "Deployment", "shop-web");
     expect(dep).toBeDefined();
     expect(dep?.spec).not.toHaveProperty("replicas");
@@ -287,7 +287,7 @@ describe("Kubernetes manifest renderer (T11107)", () => {
 
   it("renders Ingress without ever hardcoding ingressClassName: nginx, supporting optional class, annotations, www, and TLS", () => {
     const defaultIngressPlan = k8sPlan();
-    const defaultBundle = renderKubernetesManifests(defaultIngressPlan, testContext(), {
+    const defaultBundle = renderKubernetesManifests(defaultIngressPlan, {
       image: IMAGE,
     });
     const defaultIng = findManifest(defaultBundle.manifests, "Ingress", "shop-web");
@@ -317,7 +317,7 @@ describe("Kubernetes manifest renderer (T11107)", () => {
         tlsSecretName: "shop-origin-tls",
       },
     });
-    const customBundle = renderKubernetesManifests(customIngressPlan, testContext(), {
+    const customBundle = renderKubernetesManifests(customIngressPlan, {
       image: IMAGE,
     });
     const customIng = findManifest(customBundle.manifests, "Ingress", "shop-web");
@@ -341,7 +341,7 @@ describe("Kubernetes manifest renderer (T11107)", () => {
         tunnel: "cloudflare",
       },
     });
-    const bundle = renderKubernetesManifests(plan, testContext(), { image: IMAGE });
+    const bundle = renderKubernetesManifests(plan, { image: IMAGE });
     expect(findManifest(bundle.manifests, "Ingress")).toBeUndefined();
 
     const tunnelDep = requireManifest(bundle.manifests, "Deployment", "shop-cloudflared");
@@ -363,7 +363,7 @@ describe("Kubernetes manifest renderer (T11107)", () => {
   });
 
   it("renders NetworkPolicy by default with CNI warning, and omits it when networkPolicy is false", () => {
-    const enabled = renderKubernetesManifests(k8sPlan(), testContext(), { image: IMAGE });
+    const enabled = renderKubernetesManifests(k8sPlan(), { image: IMAGE });
     const netpol = findManifest(enabled.manifests, "NetworkPolicy", "shop-netpol");
     expect(netpol).toBeDefined();
     expect(netpol?.apiVersion).toBe("networking.k8s.io/v1");
@@ -379,7 +379,6 @@ describe("Kubernetes manifest renderer (T11107)", () => {
           networkPolicy: false,
         },
       }),
-      testContext(),
       { image: IMAGE },
     );
     expect(findManifest(disabled.manifests, "NetworkPolicy")).toBeUndefined();
@@ -421,7 +420,7 @@ describe("Kubernetes manifest renderer (T11107)", () => {
       },
     });
 
-    const bundle = renderKubernetesManifests(plan, testContext(), { image: IMAGE });
+    const bundle = renderKubernetesManifests(plan, { image: IMAGE });
     const scheduler = requireManifest(bundle.manifests, "Deployment", "shop-worker-scheduler");
     expect(scheduler.spec?.replicas).toBe(1);
     expect(scheduler.spec?.strategy).toEqual({ type: "Recreate" });
@@ -451,7 +450,7 @@ describe("Kubernetes manifest renderer (T11107)", () => {
       },
     });
 
-    const bundle = renderKubernetesManifests(plan, testContext(), { image: IMAGE });
+    const bundle = renderKubernetesManifests(plan, { image: IMAGE });
     const nightly = requireManifest(bundle.manifests, "CronJob", "shop-cron-nightly");
     expect(nightly.apiVersion).toBe("batch/v1");
     expect(nightly.spec).toMatchObject({
@@ -484,7 +483,7 @@ describe("Kubernetes manifest renderer (T11107)", () => {
       app: { ...k8sPlan().app, releaseCommand: "npx prisma migrate deploy" },
     });
 
-    const standard = renderKubernetesManifests(plan, testContext(), {
+    const standard = renderKubernetesManifests(plan, {
       image: IMAGE,
       releaseRunId: "abc12345",
     });
@@ -504,7 +503,7 @@ describe("Kubernetes manifest renderer (T11107)", () => {
     const stdContainer = containersOf(standard.releaseJob as K8sObject)[0];
     expect(stdContainer?.envFrom).toEqual([{ secretRef: { name: k8sAppSecretName(plan) } }]);
 
-    const separated = renderKubernetesManifests(plan, testContext(), {
+    const separated = renderKubernetesManifests(plan, {
       image: IMAGE,
       separateReleaseDbLogin: true,
     });
@@ -524,7 +523,7 @@ describe("Kubernetes manifest renderer (T11107)", () => {
       },
     });
     const secretHash = "f".repeat(64);
-    const bundle = renderKubernetesManifests(plan, testContext(), {
+    const bundle = renderKubernetesManifests(plan, {
       image: IMAGE,
       secretHash,
     });
@@ -545,7 +544,7 @@ describe("Kubernetes manifest renderer (T11107)", () => {
     }
 
     // Standalone helper also injects without mutating inputs.
-    const plain = renderKubernetesManifests(plan, testContext(), { image: IMAGE });
+    const plain = renderKubernetesManifests(plan, { image: IMAGE });
     const injected = injectSecretHashAnnotation(plain.manifests, "e".repeat(64));
     expect(
       podTemplateOf(requireManifest(plain.manifests, "Deployment", "shop-web")).metadata
@@ -558,14 +557,12 @@ describe("Kubernetes manifest renderer (T11107)", () => {
 
   it("refuses unpinned floating image tags, missing image, and all-zero placeholder digests (B1)", () => {
     const plan = k8sPlan();
-    expect(() =>
-      renderKubernetesManifests(plan, testContext(), { image: "ghcr.io/acme/shop:latest" }),
-    ).toThrow(/pinned by a real SHA-256 digest/);
-    expect(() => renderKubernetesManifests(plan, testContext())).toThrow(
-      /real pinned container image digest/i,
+    expect(() => renderKubernetesManifests(plan, { image: "ghcr.io/acme/shop:latest" })).toThrow(
+      /pinned by a real SHA-256 digest/,
     );
+    expect(() => renderKubernetesManifests(plan)).toThrow(/real pinned container image digest/i);
     expect(() =>
-      renderKubernetesManifests(plan, testContext(), {
+      renderKubernetesManifests(plan, {
         image: `ghcr.io/acme/shop@sha256:${"0".repeat(64)}`,
       }),
     ).toThrow(/placeholder/i);

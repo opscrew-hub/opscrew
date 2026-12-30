@@ -798,7 +798,10 @@ case "$DEC_ACTION" in
     ;;
   stop-schema-unknown | stop-invalid-target | disarmed | already-rolled-back)
     write_state "$DISARMED" "$DISARMED_REASON" "$ROLLED_BACK_JSON" '' '' "$LAST_ROLLBACK_AT"
-    append_action_once "$DEC_ACTION:$REL_DIGEST:$VERIFIED_PREV_IMAGE" "$DEC_ACTION" "\${DEC_REASON:-Stopped without rolling back}" true "$REL_DIGEST" "$VERIFIED_PREV_IMAGE"
+    # Only the newest line is the alert: the one that says a rollback failed stays it.
+    if [ "$DISARMED" != "true" ] || [ "$(json_str_of action "$(newest_action)")" != "rollback-failed" ]; then
+      append_action_once "$DEC_ACTION:$REL_DIGEST:$VERIFIED_PREV_IMAGE" "$DEC_ACTION" "\${DEC_REASON:-Stopped without rolling back}" true "$REL_DIGEST" "$VERIFIED_PREV_IMAGE"
+    fi
     exit 0
     ;;
   *)

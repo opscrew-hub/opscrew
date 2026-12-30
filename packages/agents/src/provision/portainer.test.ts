@@ -8,6 +8,9 @@ import {
   type PortainerClientDeps,
   type PortainerEndpoint,
   portainerClient,
+  SWARM_ADDON_MANAGED_MARKER,
+  SWARM_SCALER_MANAGED_MARKER,
+  SWARM_SCHEDULE_MANAGED_MARKER,
 } from "@opscrew/connector-portainer";
 import type { ApprovalRequest, ResourceChange } from "@opscrew/contracts";
 import {
@@ -23,6 +26,7 @@ import {
   NO_VERSION_MARK,
   renderPortainerStack,
   serviceSpec,
+  swarmAutoscaleDisclosure,
 } from "@opscrew/iac-templates";
 import {
   type DeployPlan,
@@ -81,6 +85,7 @@ import {
 import { bucketEngine, RootEngine, withBucket } from "../testing/storage";
 import { followingPlans } from "./more-plans";
 import { readOriginTlsValues, stackServed } from "./origin-tls";
+import { pendingPlans } from "./pending-plans";
 import {
   portainerContainerUrl,
   portainerValueKeyFile,
@@ -1762,6 +1767,12 @@ describe.skipIf(!findExecutable("git"))(
       s.handler.requests.length = 0;
       const daily = drilled("daily");
       await writeArtifact("plan", s.deps.paths.files.plan, daily);
+      // The report names it as well, with what is typed.
+      const planned = await s.run({ planOnly: true });
+      const hints = { host: "", stack: "", local: "" };
+      expect(await pendingPlans(s.deps.paths, daily, planned, hints)).toEqual([
+        expect.objectContaining({ hash: planned.stackPlanHash, confirm: ["shop-drill"] }),
+      ]);
       await s.run();
       const requests = stackRequests(s);
       expect(requests).toHaveLength(1);
@@ -1772,7 +1783,8 @@ describe.skipIf(!findExecutable("git"))(
 
     it("names --confirm <app>-drill beside the hash, in --plan-only and when refused", async () => {
       const planned = await setup({ plan: drilled("weekly") });
-      const { stackPlanHash } = await planned.run({ planOnly: true });
+      const { stackPlanHash = "", typedNames } = await planned.run({ planOnly: true });
+      expect(typedNames).toEqual({ [stackPlanHash]: { phrase: "shop-drill", deletes: false } });
       expect(planned.deps.reporter.text()).toContain(
         `a script approves it with --approve ${stackPlanHash} --confirm shop-drill.`,
       );
@@ -1878,7 +1890,8 @@ describe.skipIf(!findExecutable("git"))(
           volumes: [...new Set([...connection.created.volumes, ...others])].sort(),
         },
       });
-      const { stackPlanHash } = await s.run({ planOnly: true });
+      const { stackPlanHash = "", typedNames } = await s.run({ planOnly: true });
+      expect(typedNames).toEqual({ [stackPlanHash]: { phrase: "shop-drill", deletes: true } });
       expect(s.deps.reporter.text()).toContain(
         `It removes the scheduled drills' scratch volume, so a script approves it with --approve ${stackPlanHash} --confirm shop-drill.`,
       );
@@ -2704,6 +2717,143 @@ describe.skipIf(!findExecutable("git"))(
       const { s, error } = await provision(true, true);
       expect(error).toBeUndefined();
       expect(s.deps.reporter.text()).toContain("IP protocol 50 (ESP)");
+    });
+
+    it("on a Docker Swarm, names with --plan-only every plan the run that applies asks for (113)", async () => {
+      const base = DeployPlanSchema.parse({
+        ...swarmPlan(),
+        observability: { check: { enabled: true, intervalMinutes: 60 } },
+      });
+      const on = DeployPlanSchema.parse({
+        ...base,
+        snapshots: { schedule: { every: "daily", keep: 4 }, drills: { schedule: "weekly" } },
+        scaling: {
+          swarmAutoscale: {
+            app: "shop",
+            environment: "prod",
+            billing: "kept",
+            monthlyBudgetCap: { amount: 50, currency: "EUR" },
+            web: {
+              minCopies: 2,
+              maxCopies: 5,
+              triggers: [{ metric: "cpu_percent", scaleOutAbove: 75, scaleInBelow: 30 }],
+            },
+          },
+        },
+      });
+      /** What a `--plan-only` run names, once the run that applies asked for exactly those plans. */
+      const named = async (s: Setup, plan: DeployPlan) => {
+        s.handler.requests.length = 0;
+        s.deps.reporter.lines.length = 0;
+        const planned = await s.run({ planOnly: true });
+        // Only the files of the plan are written here.
+        expect(s.handler.requests.filter(({ kind }) => kind !== "repo-write")).toEqual([]);
+        const hints = { host: "", stack: "", local: "" };
+        const pending = await pendingPlans(s.deps.paths, plan, planned, hints);
+        const text = s.deps.reporter.text();
+        for (const { hash } of pending) expect(text).toContain(hash);
+        // A command shown with a plan beside the stack approves what is asked for before it too.
+        const isBeside = ({ field }: { field: string }) => field === "swarmStepPlanHashes";
+        for (const step of pending.filter(isBeside)) {
+          const all = [...pending.filter((one) => !isBeside(one)), step];
+          const flags = [
+            ...all.map(({ hash }) => `--approve ${hash}`),
+            ...[...new Set(all.flatMap(({ confirm }) => confirm))].map((n) => `--confirm ${n}`),
+          ];
+          expect(text).toContain(`Approve it with \`opscrew provision ${flags.join(" ")}\``);
+        }
+        await s.run();
+        const asked = s.handler.requests.flatMap(({ planHash, confirmPhrase }) =>
+          planHash === undefined ? [] : [[planHash, confirmPhrase ?? ""]],
+        );
+        expect(pending.map(({ hash, confirm }) => [hash, confirm.join(" ")])).toEqual(asked);
+        return pending.map(({ label, deletes }) => [label, deletes === true]);
+      };
+
+      // Without its tunnel the app's stack has no hash yet, so nothing can be approved with it.
+      const first = await setup({ plan: on, fake: swarmPortainer({ token: PORTAINER_TOKEN }) });
+      const [schedule] = (await first.run({ planOnly: true })).swarmStepPlanHashes ?? [];
+      expect(first.deps.reporter.text()).toContain(
+        `Once the app's stack is up, approve it with \`opscrew provision --approve ${schedule}\``,
+      );
+
+      const s = await setup({ plan: on, fake: swarmPortainer({ token: PORTAINER_TOKEN }) });
+      // The app's tunnel is there already, so the stacks don't wait for its token.
+      s.engine.applied.push({ planFile: "", approval: {} as never });
+      expect(await named(s, on)).toEqual([
+        ["Cloudflare plan", false],
+        ["stack plan for your Portainer", false],
+        ["scheduled snapshots' stack opscrew-shop-snapshots", false],
+        ["autoscaler's stack opscrew-shop-scaler", false],
+      ]);
+      // The autoscaler acts on its own later, so its bounds are shown here too.
+      const said = s.deps.reporter.text();
+      expect(said).toContain("Metrics mode: ");
+      expect(said).toContain("Scale-in removal: disabled");
+      expect(said).toContain(swarmAutoscaleDisclosure("shop", "portainer"));
+
+      // Now all of it is there, with an add-on, and the plan has none of it any more.
+      const fake = swarmPortainer({ token: PORTAINER_TOKEN });
+      const gone = await setup({ plan: base, fake, changes: APP_TUNNEL });
+      await gone.run();
+      gone.engine.scenario.changes = [];
+      gone.github.openPull = OPEN_PULL;
+      const own = fake.stacks.find(({ Name }) => Name === "opscrew-shop");
+      if (own === undefined) throw new Error("The app's stack is missing.");
+      const { GitConfig: _git, AutoUpdate: _update, ...stack } = own;
+      for (const [index, [name, marker]] of [
+        ["opscrew-shop-snapshots", SWARM_SCHEDULE_MANAGED_MARKER],
+        ["opscrew-beszel", SWARM_ADDON_MANAGED_MARKER],
+        ["opscrew-shop-scaler", SWARM_SCALER_MANAGED_MARKER],
+      ].entries()) {
+        fake.stacks.push({ ...stack, Id: 900 + index, Name: name as string, file: `${marker}\n` });
+      }
+      expect(await named(gone, base)).toEqual([
+        ["removal of the scheduled snapshots' stack opscrew-shop-snapshots", true],
+        ["removal of the add-on stack opscrew-beszel", true],
+        ["removal of the autoscaler's stack opscrew-shop-scaler", true],
+      ]);
+      expect(fake.stacks.map(({ Name }) => Name)).toEqual(
+        expect.not.arrayContaining(["opscrew-beszel", "opscrew-shop-scaler"]),
+      );
+    });
+
+    it("on a Docker Swarm, the Git stack of an app named after an add-on stops no other app's run", async () => {
+      const plan = swarmPlan();
+      const fake = swarmPortainer({ token: PORTAINER_TOKEN });
+      const s = await setup({ plan, fake, changes: APP_TUNNEL });
+      await s.run();
+      s.engine.scenario.changes = [];
+      s.github.openPull = OPEN_PULL;
+      const own = fake.stacks.find(({ Name }) => Name === "opscrew-shop");
+      if (own?.GitConfig === undefined) throw new Error("The app's Git stack is missing.");
+      fake.stacks.push({ ...own, Id: 900, Name: "opscrew-gitea" });
+      const mutations = fake.mutations().length;
+      for (const options of [{ planOnly: true }, {}]) {
+        s.deps.reporter.lines.length = 0;
+        const result = await s.run(options);
+        expect(result.swarmStepPlanHashes).toBeUndefined();
+        expect(s.deps.reporter.text()).toContain('Leaving the stack "opscrew-gitea" in Portainer');
+      }
+      expect(fake.mutations()).toHaveLength(mutations);
+      expect(fake.stacks.map(({ Name }) => Name)).toContain("opscrew-gitea");
+
+      // The stack of the app's own snapshots can't be made in its place: said before any change.
+      const taken = swarmPortainer({ token: PORTAINER_TOKEN });
+      taken.stacks.push({ ...own, Id: 901, Name: "opscrew-shop-snapshots" });
+      const scheduled = DeployPlanSchema.parse({
+        ...plan,
+        snapshots: { schedule: { every: "daily", keep: 4 } },
+      });
+      const blocked = await setup({ plan: scheduled, fake: taken, changes: APP_TUNNEL });
+      for (const options of [{ planOnly: true }, {}]) {
+        await expect(blocked.run(options)).rejects.toMatchObject({
+          code: "PHASE_PRECONDITION",
+          message: expect.stringContaining("a Git stack named opscrew-shop-snapshots"),
+        });
+      }
+      expect(taken.mutations()).toEqual([]);
+      expect(blocked.engine.applied).toEqual([]);
     });
 
     it("on a Docker Swarm, says how the app starts once its networks were removed by hand (113)", async () => {

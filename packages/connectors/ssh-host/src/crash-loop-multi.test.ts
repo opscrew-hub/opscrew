@@ -69,6 +69,7 @@ interface CopyFixtureState {
   settingsUnchanged?: boolean | null;
   hasStartScript?: boolean;
   busy?: boolean;
+  gateCloseFails?: boolean;
   rollbackFails?: boolean;
   rollbackLeavesUnhealthy?: boolean;
   /** Simulate SIGKILL of crash-loop.sh right when this copy receives rollback. */
@@ -87,8 +88,8 @@ interface MultiFixtureOptions {
   prevRelSettingsHash?: string | null;
   activeCopiesFile?: string[] | null;
   appStartFails?: boolean;
-  /** Exit code 1 when `start.sh upstreams` is called (tests L3 failure propagation). */
-  upstreamsFails?: boolean;
+  /** The `start.sh upstreams` call from which on it exits 1 (1: every call). */
+  upstreamsFailFrom?: number;
   killControllerOnAppStart?: boolean;
   state?: Record<string, unknown> | null;
   nowSec?: number;
@@ -223,6 +224,7 @@ async function runMultiFixture(opts: MultiFixtureOptions = {}) {
         settingsUnchanged: c.settingsUnchanged === undefined ? true : c.settingsUnchanged,
         hasStartScript: c.hasStartScript ?? true,
         busy: c.busy ?? false,
+        gateCloseFails: c.gateCloseFails ?? false,
         rollbackFails: c.rollbackFails ?? false,
         rollbackLeavesUnhealthy: c.rollbackLeavesUnhealthy ?? false,
         killControllerOnRollback: c.killControllerOnRollback ?? false,
@@ -238,7 +240,9 @@ async function runMultiFixture(opts: MultiFixtureOptions = {}) {
 if [ "\${1:-}" = "upstreams" ]; then
   ac=$(tr '\\n' ',' < '${toPosixPath(join(ctrlDir, "active-copies"))}' 2>/dev/null || true)
   printf 'upstreams:%s\\n' "$ac" >> '${toPosixPath(eventLog)}'
-  exit ${opts.upstreamsFails ? 1 : 0}
+  calls=$(grep -c '^upstreams:' '${toPosixPath(eventLog)}')
+  [ "$calls" -lt ${opts.upstreamsFailFrom ?? 1_000} ] || exit 1
+  exit 0
 fi
 printf 'app:rollback:%s\\n' "\${1:-}" >> '${toPosixPath(eventLog)}'
 ${
@@ -317,6 +321,7 @@ if (cmd === "status") {
   }));
   process.exit(0);
 }
+if (cmd === "gate-close" && st.gateCloseFails) process.exit(1);
 if (cmd === "gate-close") {
   st.gate = "closed";
   writeFileSync(file, JSON.stringify(st));
@@ -803,6 +808,14 @@ describe("Feature 115 T11502: multi-server crash-loop controller", () => {
         expect(String(res.actions[0]?.reason)).toContain("web-2");
         expect(String(res.actions[0]?.reason)).toContain(`app=sha256:${"b".repeat(12)}`);
         expect(String(res.actions[0]?.reason)).toContain(`web-2=sha256:${"a".repeat(12)}`);
+
+        // The timer runs again while web-2 still crashes in the release's window: the alert that
+        // names each server's release stays the newest line.
+        const second = fx.runOnce("inv-2");
+        expect(second.status, second.stderr).toBe(0);
+        expect(second.events).toEqual(res.events);
+        expect(second.actions).toEqual(res.actions);
+        expect(second.state).toMatchObject({ rollbackProgress: "failed", failedServer: "web-2" });
       });
 
       it("reports interrupted state and never repeats when a prior run was killed mid-rollback (FR-11505, SC-11503)", async () => {
@@ -847,32 +860,95 @@ describe("Feature 115 T11502: multi-server crash-loop controller", () => {
         expect(String(res.actions[0]?.reason)).toContain(`app=sha256:${"b".repeat(12)}`);
         expect(String(res.actions[0]?.reason)).toContain(`web-2=sha256:${"a".repeat(12)}`);
 
-        // A third run stays disarmed and still never repeats.
+        // A third run stays disarmed and still never repeats, and its alert stays the newest line.
         const third = fx.runOnce("inv-third");
         expect(third.status).toBe(0);
         expect(third.events).toEqual([]);
+        expect(third.actions).toEqual(res.actions);
       });
 
-      it("stops halfway when start.sh upstreams fails during edge_take_out or edge_put_back (Round-2 L3)", async () => {
-        const fx = await runMultiFixture({
-          loadBalancerKind: "edge",
-          upstreamsFails: true,
-          copies: [
-            { name: "web-2", address: "10.200.4.2", role: "web", restarts: 4, running: true },
-            { name: "web-3", address: "10.200.4.3", role: "web", restarts: 0, running: true },
-          ],
-        });
-        const res = fx.runOnce();
-        expect(res.status).toBe(1);
-        expect(res.paused).toMatchObject({ reason: "crash-loop-rollback-failed" });
-        expect(res.state).toMatchObject({
+      describe("a copy that can't leave or rejoin load stops the rollback there", () => {
+        const webCopies: CopyFixtureState[] = [
+          { name: "web-2", address: "10.200.4.2", role: "web", restarts: 4, running: true },
+          { name: "web-3", address: "10.200.4.3", role: "web", restarts: 0, running: true },
+        ];
+        const stopped = {
           armed: false,
           disarmed: true,
           rollbackProgress: "failed",
           failedServer: "web-2",
+        };
+
+        it("the front proxy never lets it go: not rolled back, and still counted as in load", async () => {
+          const fx = await runMultiFixture({ copies: webCopies, upstreamsFailFrom: 1 });
+          const res = fx.runOnce();
+          expect(res.status).toBe(1);
+          expect(res.paused).toMatchObject({ reason: "crash-loop-rollback-failed" });
+          expect(res.state).toMatchObject(stopped);
+          expect(res.events.filter((event) => !event.startsWith("upstreams:"))).toEqual([
+            `app:rollback:${PREV}`,
+          ]);
+          expect(res.activeCopies).toEqual(["web-2", "web-3"]);
+          expect(res.actions[0]).toMatchObject({ action: "rollback-failed", alertOwner: true });
+          const reason = String(res.actions[0]?.reason);
+          expect(reason).toContain("could not remove copy from front proxy");
+          expect(reason).toContain("may still be in load");
+          expect(reason).not.toContain("stays out of load");
         });
-        expect(res.actions[0]).toMatchObject({ action: "rollback-failed", alertOwner: true });
-        expect(String(res.actions[0]?.reason)).toMatch(/front proxy/);
+
+        it("the front proxy doesn't take it back: it stays out of load", async () => {
+          const fx = await runMultiFixture({ copies: webCopies, upstreamsFailFrom: 2 });
+          const res = fx.runOnce();
+          expect(res.status).toBe(1);
+          expect(res.state).toMatchObject(stopped);
+          expect(res.activeCopies).toEqual(["web-3"]);
+          const reason = String(res.actions[0]?.reason);
+          expect(reason).toContain("could not return copy to front proxy");
+          expect(reason).toContain("stays out of load");
+        });
+
+        it("its health gate doesn't close behind a provider load balancer: not rolled back", async () => {
+          const fx = await runMultiFixture({
+            loadBalancerKind: "provider",
+            copies: webCopies.map((c) => (c.name === "web-2" ? { ...c, gateCloseFails: true } : c)),
+          });
+          const res = fx.runOnce();
+          expect(res.status).toBe(1);
+          expect(res.state).toMatchObject(stopped);
+          expect(res.events).toEqual([`app:rollback:${PREV}`]);
+          const reason = String(res.actions[0]?.reason);
+          expect(reason).toContain("could not close health gate");
+          expect(reason).toContain("may still be in load");
+        });
+
+        it("app itself fails: still in load behind the front proxy, out of it with its gate closed", async () => {
+          const front = await runMultiFixture({ copies: webCopies, appStartFails: true });
+          const inLoad = front.runOnce();
+          expect(inLoad.status).toBe(1);
+          expect(inLoad.state).toMatchObject({ rollbackProgress: "failed", failedServer: "app" });
+          expect(String(inLoad.actions[0]?.reason)).toContain("may still be in load");
+
+          const gated = await runMultiFixture({
+            loadBalancerKind: "provider",
+            copies: webCopies,
+            appStartFails: true,
+          });
+          const out = gated.runOnce();
+          expect(out.status).toBe(1);
+          expect(out.appGateClosed).toBe(true);
+          expect(String(out.actions[0]?.reason)).toContain("stays out of load");
+        });
+
+        it("a refusal doesn't say it was taken out of load", async () => {
+          const fx = await runMultiFixture({
+            upstreamsFailFrom: 1,
+            copies: webCopies.map((c) => (c.name === "web-3" ? { ...c, currentDigest: OTHER } : c)),
+          });
+          const res = fx.runOnce();
+          expect(res.status, res.stderr).toBe(0);
+          expect(res.actions[0]).toMatchObject({ action: "refused-state" });
+          expect(String(res.actions[0]?.reason)).not.toContain("taken out of load");
+        });
       });
     },
   );

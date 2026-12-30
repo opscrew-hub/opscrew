@@ -231,5 +231,19 @@ describe("Own Swarm autoscaler host-plan adapter (T11322)", () => {
     expect(() =>
       renderOwnSwarmAutoscaleDropIn("shop", "a".repeat(64), "b".repeat(64), "node:24\nExecStart=x"),
     ).toThrow(/Invalid Swarm autoscaler node image/);
+    for (const code of [0x00, 0x01, 0x07, 0x1b, 0x7f, 0x85]) {
+      expect(() =>
+        renderOwnSwarmAutoscaleDropIn(
+          "shop",
+          "a".repeat(64),
+          "b".repeat(64),
+          `node:24${String.fromCharCode(code)}`,
+        ),
+      ).toThrow(/Invalid Swarm autoscaler node image/);
+    }
+    const pinned = `registry.example.com:5000/lib/node:24-alpine@sha256:${"c".repeat(64)}`;
+    expect(renderOwnSwarmAutoscaleDropIn("shop", "a".repeat(64), "b".repeat(64), pinned)).toContain(
+      `OPSCREW_NODE_IMAGE=${pinned}"`,
+    );
   });
 });

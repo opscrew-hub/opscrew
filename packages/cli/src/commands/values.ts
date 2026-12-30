@@ -334,7 +334,8 @@ async function change(
         deferNextStepNote: true,
       }),
     );
-    if (changed === undefined || changed.unchanged === true) return;
+    if (changed === undefined) return;
+    // With the values there already, the recovery copy may still be older than they are.
     let published: PublishResult | undefined;
     if (changed.planChanged || copyWillChange) {
       published = (
@@ -368,7 +369,9 @@ async function change(
       planPath,
       copyPath: copy,
     });
-    for (const line of note.lines) deps.reporter.info(line);
+    if (changed.unchanged !== true) {
+      for (const line of note.lines) deps.reporter.info(line);
+    }
     if (published?.prUrl !== undefined) {
       ctx.stdout(`${upperFirst(noun)}: ${published.prUrl}\n`);
     }
@@ -399,7 +402,8 @@ async function change(
       deferNextStepNote: true,
     }),
   );
-  if (changed === undefined || changed.unchanged === true) return;
+  if (changed === undefined) return;
+  // With the values there already, the recovery copy may still be older than they are.
   let published: PublishResult | undefined;
   if (changed.planChanged || copyWillChange) {
     published = await publishDeploySetup(deps, {
@@ -428,7 +432,9 @@ async function change(
     planPath,
     copyPath: copy,
   });
-  for (const line of note.lines) deps.reporter.info(line);
+  if (changed.unchanged !== true) {
+    for (const line of note.lines) deps.reporter.info(line);
+  }
   if (published?.prUrl !== undefined) ctx.stdout(`Pull request: ${published.prUrl}\n`);
 }
 
