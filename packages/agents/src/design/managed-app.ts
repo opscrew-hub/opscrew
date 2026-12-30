@@ -34,6 +34,7 @@ import {
   healthRouteFor,
   readScanReport,
 } from "./code-changes";
+import { keptStreamingLine } from "./kept-edits";
 import { managedSymfonyEnv } from "./managed-php";
 import { appPortFor, detectedAppEnv, unknownPortWarning } from "./plan";
 import { releaseCommandNote } from "./release";
