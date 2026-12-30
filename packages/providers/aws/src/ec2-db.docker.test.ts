@@ -70,7 +70,11 @@ async function asRoot(script: string) {
 
 /** Makes `docker` fail for the commands with `part` in them. */
 const breaking = (part: string) =>
-  `docker() { case "$*" in *${part}*) cat >/dev/null 2>&1 </dev/null; echo broken >&2; return 1 ;; esac; command docker "$@"; }`;
+  `docker() { case "$*" in *'${part}'*) cat >/dev/null 2>&1 </dev/null; echo broken >&2; return 1 ;; esac; command docker "$@"; }`;
+
+/** Shell code under which the database refuses SQL with `part` in it, which comes from stdin. */
+const refusing = (part: string) =>
+  `docker() { case "$*" in "exec -i "*) SQL="$(cat)"; case "$SQL" in *'${part}'*) echo refused >&2; return 1 ;; esac; printf '%s\\n' "$SQL" | command docker "$@" ;; *) command docker "$@" ;; esac; }`;
 
 /** What a script that has to fail printed. */
 async function failed(run: Promise<unknown>): Promise<{ stdout: string; stderr: string }> {
@@ -538,9 +542,9 @@ describe.skipIf(!DOCKER_TESTS || process.platform !== "linux")(
 
         // The app can't be locked out: nothing is changed.
         const locked = await failed(
-          data("copy", "restore-1", { copyId, before: breaking("ACCOUNT LOCK") }),
+          data("copy", "restore-1", { copyId, before: refusing("ACCOUNT LOCK;") }),
         );
-        expect(locked.stdout).not.toContain("app=out");
+        expect(locked.stdout).toContain("step=lock reason=error app=in");
         expect(await items()).toBe("0");
 
         // A load that fails: the app stays out of what is only half there.
@@ -815,7 +819,7 @@ describe.skipIf(!DOCKER_TESTS || process.platform !== "linux")(
 
       // The app's rights can't be taken: nothing is changed.
       const locked = await failed(
-        data("copy", "restore-1", { copyId, before: breaking("open\\(\\[\\]") }),
+        data("copy", "restore-1", { copyId, before: breaking("open([]") }),
       );
       expect(locked.stdout).toContain("step=lock reason=permission app=in");
       expect(await app(pw, "print(db.later.countDocuments({}));")).toBe("1");

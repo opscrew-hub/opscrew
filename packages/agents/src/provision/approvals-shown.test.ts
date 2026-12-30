@@ -163,7 +163,9 @@ const APPROVALS: Record<string, Partial<Record<Shown, number>>> = {
   "rotate/addons-beszel.ts": { elsewhere: 1 },
   "rotate/addons-portainer.ts": { elsewhere: 1 },
   "rotate/app-site.ts": { elsewhere: 2 },
-  "rotate/cloud-database.ts": { elsewhere: 1 },
+  // The second takes the login away that the last rotation left. `opscrew rotate database
+  // --plan-only` shows it; a provision only says that the login is still there.
+  "rotate/cloud-database.ts": { elsewhere: 2 },
   "rotate/cloud-email.ts": { elsewhere: 1 },
   "rotate/cloud-storage.ts": { elsewhere: 1 },
   "rotate/data-key.ts": { elsewhere: 2 },
