@@ -177,6 +177,7 @@ describe("runInterview with opscrew/declared.yaml (066 T6603)", () => {
     expect(provider?.options?.map((o) => o.value)).toEqual([
       ...CLOUD_PROVIDERS.map(({ id }) => id),
       "own",
+      "kubernetes",
     ]);
     expect(provider?.help).toContain(
       "the app has no web process, which runs only on a server OpsCrew creates, your own server or your Kubernetes cluster",
@@ -218,6 +219,7 @@ describe("runInterview with opscrew/declared.yaml (066 T6603)", () => {
     expect(provider?.options?.map((o) => o.value)).toEqual([
       ...CLOUD_PROVIDERS.map(({ id }) => id),
       "own",
+      "kubernetes",
     ]);
     expect(provider?.help).toContain(
       "the app has no web process, which runs only on a server OpsCrew creates, your own server or your Kubernetes cluster",
