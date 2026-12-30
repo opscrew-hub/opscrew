@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
 import { mkdir, readdir, readFile, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
@@ -40,6 +41,7 @@ import {
   testKeyPair,
   testPlan,
 } from "../testing";
+import { type DockerState, dockerShellOf } from "./__fixtures__/docker";
 import { vpnGrant, vpnRevoke } from "./grants";
 import { loginFilePath } from "./login-file";
 import type { VpnServices } from "./servers";
@@ -135,13 +137,15 @@ async function world(o: {
   );
   const applies: Apply[] = [];
   const inspected: string[] = [];
+  // Before any grant: only a service on a server of its own is on the private network.
+  const docker: DockerState = {
+    containers: (o.plan.services ?? [])
+      .filter((s) => s.server !== undefined)
+      .map((s) => `${s.name}|${prefixOf(o.plan)}.2:5432->5432/tcp`),
+    logins: [],
+  };
   const services: VpnServices = {
-    remote: async (server) => ({
-      host: server,
-      run: async () => {
-        throw new Error("the fake host adapter does the work");
-      },
-    }),
+    remote: async (server) => dockerShellOf(server, docker),
     host: {
       async inspect(remote) {
         inspected.push(remote.host);
@@ -162,7 +166,7 @@ async function world(o: {
   const plan = () => readArtifact("plan", deps.paths.files.plan);
   const passwords = async () =>
     (await readValidJson(generatedValuesFile(deps), GeneratedValuesSchema))?.grants ?? {};
-  return { deps, handler, applies, inspected, services, plan, passwords };
+  return { deps, handler, applies, inspected, docker, services, plan, passwords };
 }
 
 type World = Awaited<ReturnType<typeof world>>;
@@ -370,6 +374,52 @@ describe("opscrew vpn grant", () => {
       expect(await everything(w)).not.toContain(password);
     },
   );
+
+  it("a second device's grant before any deploy lists the deploy too, and one after it nothing (#750)", async () => {
+    const { plan, privateKeys, prefix } = single("mysql", "store");
+    const w = await world({ plan, privateKeys });
+    const grant = async (device: string) => {
+      w.deps.reporter.lines.length = 0;
+      await vpnGrant(w.deps, device, "store", { services: w.services });
+      return w.deps.reporter.text();
+    };
+    await grant("laptop");
+    const second = await grant("phone");
+    expect(second).toContain("Left to do before device phone can sign in to store:");
+    expect(second).toContain("whose deploy publishes store");
+    expect(second).toContain("It restarts store ");
+
+    w.docker.containers = ["app|", `store|${prefix}.1:3306->3306/tcp`];
+    expect(await grant("laptop")).not.toContain("Left to do");
+    expect(await grant("phone")).not.toContain("opscrew provision");
+
+    w.docker.down = true;
+    const unread = await grant("laptop");
+    expect(unread).toContain("OpsCrew could not read what server app runs");
+    expect(unread).toContain("`opscrew status`");
+    expect(unread).not.toContain("Left to do");
+  });
+
+  it("asks the server whether a declared login is there, by its password's hash alone (#750)", async () => {
+    const { plan, privateKeys, prefix } = single("valkey", "cache");
+    const w = await world({ plan, privateKeys });
+    await vpnGrant(w.deps, "laptop", "cache", { services: w.services });
+    const password = (await w.passwords())["laptop/cache"] as string;
+    const hash = createHash("sha256").update(password).digest("hex");
+
+    // Published for another device's sake, still without this login.
+    w.docker.containers = [`cache|${prefix}.1:6379->6379/tcp`];
+    w.deps.reporter.lines.length = 0;
+    await vpnGrant(w.deps, "laptop", "cache", { services: w.services });
+    expect(w.deps.reporter.text()).toContain("stores cache's settings in GitHub");
+    expect(w.deps.reporter.text()).not.toContain("publishes cache");
+
+    w.docker.logins = [`laptop:read-only:${hash}`];
+    w.deps.reporter.lines.length = 0;
+    await vpnGrant(w.deps, "laptop", "cache", { services: w.services });
+    expect(w.deps.reporter.text()).not.toContain("opscrew provision");
+    expect(await everything(w)).not.toContain(hash);
+  });
 
   it("--full warns, asks, and gives all of the data: in a script only with --yes-full-access", async () => {
     // Interactive: the warning is asked about.

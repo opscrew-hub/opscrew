@@ -3,6 +3,7 @@
  * login to one of the app's databases or caches, reached on the service's private address through
  * the app's private network, never the app's own login (research R6a).
  */
+import { createHash } from "node:crypto";
 import { posix } from "node:path";
 import { type GrantParams, GrantParamsSchema, planGrant } from "@opscrew/connector-ssh-host";
 import { listText, OpsCrewError } from "@opscrew/core";
@@ -433,9 +434,9 @@ export async function vpnGrant(
   deps.reporter.success(
     `Device ${device} has its own ${access} login to ${service.name} (${title}) at ${address}:${port}, through the app's private network. The app's own login stays the app's.`,
   );
-  // Published before this device's grant, so a re-run after a refused plan still says so.
-  const others = network.grants.filter((g) => g !== existing);
-  const without: DeployPlan = { ...before, network: { ...network, grants: others } };
+  const publishes = publishedOnNetwork(plan, server).find((e) => e.service === service.name);
+  // The line `aclUsers` writes for this grant: only the password's SHA-256.
+  const hash = createHash("sha256").update(password).digest("hex");
   const next = await remainingSteps(
     deps,
     plan,
@@ -446,8 +447,8 @@ export async function vpnGrant(
       use:
         existing === undefined ? `sign in to ${service.name}` : `use this login to ${service.name}`,
       restart: `${service.name} (${title}) with its new settings, so the app can't reach it for a moment`,
-      settings: declared(service),
-      publishing: !published(without, server, service.name),
+      ...(declared(service) ? { declared: `${device}:${access}:${hash}` } : {}),
+      ...(publishes === undefined ? {} : { publishes }),
     },
     flag,
   );

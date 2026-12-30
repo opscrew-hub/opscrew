@@ -28,6 +28,7 @@ import {
   ScriptedApprovalHandler,
   testKeyPair,
 } from "../testing";
+import { type DockerState, dockerShellOf } from "./__fixtures__/docker";
 import { vpnRemove } from "./devices";
 import { vpnRevoke } from "./grants";
 import { vpnGrantPage, vpnRevokePage } from "./pages";
@@ -107,13 +108,9 @@ async function world(
   const applies: { server: string; plan: HostPlan }[] = [];
   const inspected: string[] = [];
   const checked: string[] = [];
+  const docker: DockerState = { containers: ["app|"], logins: [] };
   const services: VpnServices = {
-    remote: async (server) => ({
-      host: server,
-      run: async () => {
-        throw new Error("the fake host adapter does the work");
-      },
-    }),
+    remote: async (server) => dockerShellOf(server, docker),
     host: {
       async inspect(remote) {
         inspected.push(remote.host);
@@ -140,7 +137,7 @@ async function world(
   };
   const grants = async () =>
     (await readArtifact("plan", deps.paths.files.plan)).network?.grants ?? [];
-  return { deps, handler, applies, inspected, checked, services, grants };
+  return { deps, handler, applies, inspected, checked, docker, services, grants };
 }
 
 type World = Awaited<ReturnType<typeof world>>;
@@ -210,6 +207,22 @@ describe("opscrew vpn grant for an admin page in Docker", () => {
     expect(text).toContain("It restarts the app's container that serves the page");
     // OpsCrew can't check this page's password, so it asked no server.
     expect(w.checked).toEqual([]);
+  });
+
+  it("lists the deploy for a second device too, and nothing once the page is published (#750)", async () => {
+    const base = docker();
+    const w = await world(base);
+    const grant = async (device: string) => {
+      w.deps.reporter.lines.length = 0;
+      await vpnGrantPage(w.deps, device, "dashboard", { passwordSet: true, services: w.services });
+      return w.deps.reporter.text();
+    };
+    await grant("laptop");
+    expect(await grant("phone")).toContain("whose deploy publishes dashboard");
+    w.docker.containers = [`app|${prefixOf(base.plan)}.1:8080->8080/tcp`];
+    expect(await grant("laptop")).not.toContain("opscrew provision");
+    w.docker.down = true;
+    expect(await grant("phone")).toContain("OpsCrew could not read what server app runs");
   });
 
   it("needs the user's word that the page has a password: --password-set in a script", async () => {

@@ -279,9 +279,7 @@ export async function vpnGrantPage(
   deps.reporter.success(
     `Device ${device} may open the admin page ${page.name} at ${url}, with its WireGuard tunnel on. Only the devices you grant reach it.`,
   );
-  // Published before this device's grant, so a re-run after a stop still says so.
-  const others = network.grants.filter((g) => g.device !== device || g.service !== page.name);
-  const without: DeployPlan = { ...before, network: { ...network, grants: others } };
+  const publishes = publishedPages(plan).find((entry) => entry.page === page.name);
   const next = await remainingSteps(
     deps,
     plan,
@@ -291,7 +289,7 @@ export async function vpnGrantPage(
       name: page.name,
       use: `open ${page.name}`,
       restart: "the app's container that serves the page, so the app may not answer for a moment",
-      publishing: published(plan, page) && !published(without, page),
+      ...(publishes === undefined ? {} : { publishes }),
     },
     flag,
   );
