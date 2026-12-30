@@ -110,6 +110,15 @@ export interface RunReportJoinRequest {
   first: { app?: string; environment: string; name: string };
 }
 
+/** How far the test email of `opscrew mail test` came: never an address, a login or the server's text. */
+export interface RunReportMailTest {
+  /** Where it ended; `send` with `ok` means the mail server took the email. */
+  stage: "dns" | "connect" | "tls" | "auth" | "send";
+  ok: boolean;
+  /** The mail server's three-digit answer, when it gave one. */
+  code?: number;
+}
+
 /** A plan that can only be made once this run's plans are applied (`provision --plan-only`). */
 export interface RunReportMorePlan {
   /** What it plans, for example `the host plan for the new server`. */
@@ -151,6 +160,8 @@ export interface RunReport {
   failure?: RunReportFailure;
   /** Feature 095: the join request `opscrew shares request` wrote. */
   joinRequest?: RunReportJoinRequest;
+  /** The answer of `opscrew mail test`. Absent unless the test ran. */
+  mailTest?: RunReportMailTest;
   /** Absent when no further plan follows these. */
   morePlans?: RunReportMorePlan[];
   nextSteps: string[];
