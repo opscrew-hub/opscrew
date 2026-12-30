@@ -455,37 +455,46 @@ describe("DeployPlan app.publicPorts rules (FR-6702, FR-6703)", () => {
       ]);
     }
 
-    // L4: Portainer Swarm proxy-mode target.web.port collides with TCP publicPorts (not UDP).
-    const proxyCollision = issuesOf(
-      DeployPlanSchema.safeParse({
-        ...noWeb,
-        cost: zeroCost,
-        target: portainerSwarm,
-        app: {
-          ...noWeb.app,
-          publicPorts: [{ port: 8080, protocol: "tcp" }],
-        },
-        gameServer: { runtime: "docker" },
-      }),
-    );
-    expect(proxyCollision).toEqual([
-      expect.objectContaining({
-        path: "app.publicPorts.0.port",
-        message: expect.stringContaining("target.web.port"),
-      }),
-    ]);
-    // Same port on UDP is allowed alongside Portainer's TCP proxy port.
-    const proxyUdpOk = DeployPlanSchema.safeParse({
-      ...noWeb,
-      cost: zeroCost,
-      target: portainerSwarm,
-      app: {
-        ...noWeb.app,
-        publicPorts: [{ port: 8080, protocol: "udp" }],
-      },
-      gameServer: { runtime: "docker" },
-    });
-    expect(proxyUdpOk.error?.issues ?? []).toEqual([]);
+    // L4: Portainer Swarm proxy-mode target.web.port collides with TCP publicPorts (not UDP) of an
+    // app with a web process. Without one nothing publishes target.web.port, so the port is free.
+    const web = await webPlan();
+    const onProxyPort = (plan: typeof web, protocol: "tcp" | "udp", companion: boolean) => {
+      const publicPorts = [{ port: 8080, protocol }];
+      return (
+        DeployPlanSchema.safeParse({
+          ...plan,
+          cost: zeroCost,
+          target: portainerSwarm,
+          ...(companion
+            ? {
+                companions: [
+                  {
+                    name: "relay",
+                    image: {
+                      repository: "ghcr.io/acme/relay",
+                      tag: "v1",
+                      digest: `sha256:${"a".repeat(64)}`,
+                    },
+                    memoryMb: 256,
+                    publicPorts,
+                  },
+                ],
+              }
+            : { app: { ...plan.app, publicPorts } }),
+          deploy: { ...plan.deploy, strategy: "rolling" },
+        }).error?.issues ?? []
+      ).map(({ path, message }) => ({ path: path.join("."), message }));
+    };
+    for (const companion of [false, true]) {
+      expect(onProxyPort(web, "tcp", companion)).toEqual([
+        expect.objectContaining({
+          path: companion ? "companions.0.publicPorts.0.port" : "app.publicPorts.0.port",
+          message: expect.stringContaining("target.web.port"),
+        }),
+      ]);
+      expect(onProxyPort(web, "udp", companion)).toEqual([]);
+      expect(onProxyPort(noWeb, "tcp", companion)).toEqual([]);
+    }
   });
 
   it("refuses scaling and app.servers when app.publicPorts is set", async () => {

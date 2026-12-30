@@ -10,6 +10,7 @@ import { portainerSecretVariables } from "@opscrew/iac-templates";
 import {
   type Architecture,
   type DeployPlan,
+  DeployPlanSchema,
   type ProjectFacts,
   serviceOf,
   writeArtifact,
@@ -46,7 +47,9 @@ const CERT = fakeCertificate();
 async function prepared(
   plan: DeployPlan,
   swarm?: { dataNodeId: string },
-  options: { inUse?: string[]; appNames?: string[] } = {},
+  options: Pick<Parameters<typeof swarmPortainer>[0], "inUse" | "containers"> & {
+    appNames?: string[];
+  } = {},
 ) {
   const { appNames = ["STRIPE_SECRET_KEY"], ...portainer } = options;
   const deps = await createTestPhaseDeps({
@@ -607,5 +610,24 @@ describe("the app's stacks in a Swarm Portainer (FR-7513, FR-7514)", () => {
       }
       expect(fake.swarmIds.get(`opscrew-${plan.app.name}`)).toBe(SWARM_ID);
     }
+  });
+
+  it("stops on a game's UDP port that something else has on the Swarm, and not on its TCP twin", async () => {
+    const base = swarmPlan();
+    const game = DeployPlanSchema.parse({
+      ...base,
+      app: { ...base.app, publicPorts: [{ port: 25565, protocol: "udp", purpose: "Game" }] },
+      deploy: { ...base.deploy, strategy: "recreate" },
+      gameServer: { runtime: "docker" },
+    });
+    const beside = (protocol: "tcp" | "udp") =>
+      prepared(
+        game,
+        { dataNodeId: NODE_ID },
+        { containers: [{ project: "other-game", ports: [{ port: 25565, protocol }] }] },
+      );
+    await expect(beside("udp")).rejects.toThrow(/25565\/udp is already in use .*other-game/);
+    const { stacks } = await beside("tcp");
+    expect(stacks.preliminary.findings).toEqual([]);
   });
 });

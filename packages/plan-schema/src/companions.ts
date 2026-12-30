@@ -16,7 +16,12 @@ import {
   onOneServer,
 } from "./enums";
 import { targetName } from "./placement";
-import { MAX_PUBLIC_PORTS, type PublicPort, PublicPortsSchema } from "./public-ports";
+import {
+  MAX_PUBLIC_PORTS,
+  type PublicPort,
+  PublicPortsSchema,
+  swarmProxyPortOf,
+} from "./public-ports";
 import { StorageVolumeNameSchema } from "./storage-volumes";
 
 /** Maximum number of companion services one app may declare (covers mailcow with headroom). */
@@ -619,6 +624,7 @@ function checkAppDependsOn(
 /** What {@link checkCompanions} reads of a `DeployPlan`. */
 export interface CompanionsPlanFields {
   readonly app: {
+    readonly port?: number | undefined;
     readonly env?: readonly { readonly name: string }[] | undefined;
     readonly dependsOn?: readonly string[] | undefined;
     readonly publicPorts?: readonly PublicPort[] | undefined;
@@ -845,13 +851,7 @@ export function checkCompanions(plan: CompanionsPlanFields, ctx: z.RefinementCtx
       plan.gitea?.enabled === true && plan.gitea.ssh?.enabled === true
         ? plan.gitea.ssh.port
         : undefined;
-    const portainerProxyPort =
-      onSwarm &&
-      provider === "portainer" &&
-      plan.target.web?.mode === "proxy" &&
-      plan.target.web.port !== undefined
-        ? plan.target.web.port
-        : undefined;
+    const portainerProxyPort = swarmProxyPortOf(plan);
     for (const [ci, companion] of companions.entries()) {
       if (!companion.enabled) continue;
       for (const [pi, entry] of (companion.publicPorts ?? []).entries()) {
