@@ -238,6 +238,13 @@ describe("environment.previews", () => {
         p.security.basicAuth = basicAuth;
       });
       expect(onOwnSwarm.path).toBe("security.basicAuth");
+      // Nor does Cloudflare Access stand in front of those on the user's own Swarm.
+      const access = await refused((p) => {
+        p.target = { ...own, swarm: true };
+        p.security.cloudflareAccess = { allowedEmails: ["dev@example.com"] };
+      });
+      expect(access.path).toBe("security.cloudflareAccess");
+      expect(access.message).toContain("each would be open to whoever has its address");
       // Previews on one server do ask for it.
       const onServer = await previewPlan((p) => {
         p.target = own;

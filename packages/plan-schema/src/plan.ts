@@ -2538,6 +2538,16 @@ function checkPreviews(
       `must be absent with previews on a Docker Swarm: no preview there asks for that password, so each would be open to whoever has its address; ${plan.target.provider === "portainer" ? "use security.cloudflareAccess instead, or remove it" : "remove it"}`,
     );
   }
+  if (
+    plan.target.provider === "own" &&
+    plan.target.swarm === true &&
+    plan.security.cloudflareAccess !== undefined
+  ) {
+    issue(
+      ["security", "cloudflareAccess"],
+      "must be absent with previews on your own Docker Swarm: OpsCrew can't put Cloudflare Access in front of them there yet, so each would be open to whoever has its address; remove it, or run the previews on a Docker Swarm in Portainer, which can have it",
+    );
+  }
   checkPreviewDns(previews, plan, issue);
   if (plan.app.name.length > PREVIEW_APP_NAME_MAX) {
     issue(

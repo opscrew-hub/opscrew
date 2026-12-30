@@ -63,6 +63,64 @@ describe("verify --env <preview>", () => {
     expect(await readArtifact("plan", deps.paths.files.plan)).toEqual(plan);
   });
 
+  describe("behind Cloudflare Access", () => {
+    /** The checks of preview 42 when its address answers `answer` to a visitor without a login. */
+    async function checksOf(answer: () => Response) {
+      const { deps, plan } = await previewProject();
+      await writeArtifact("plan", deps.paths.files.plan, {
+        ...plan,
+        security: { ...plan.security, cloudflareAccess: { allowedEmails: ["dev@example.com"] } },
+      });
+      const asked: string[] = [];
+      const shell = fakeShell(() => ({ exitCode: 0, stdout: LIST_OUTPUT }));
+      const result = await runVerify(deps, {
+        remote: shell.remote,
+        tlsConnect,
+        fetch: async (input, init) => {
+          asked.push(`${init?.redirect} ${String(input)}`);
+          return answer();
+        },
+      });
+      expect(asked).toEqual([`manual https://${HOST_42}/api/health`]);
+      return result;
+    }
+    const redirect = (location: string) => () =>
+      new Response(null, { status: 302, headers: { location } });
+
+    it("checks that it asks for a login, and doesn't take the login page for the app's health", async () => {
+      const login = `https://acme.cloudflareaccess.com/cdn-cgi/access/login/${HOST_42}`;
+      const result = await checksOf(redirect(login));
+      expect(result.checks.map((c) => `${c.status} ${c.title}`)).toEqual([
+        "pass The preview server answers and lists its previews",
+        `pass pr-42: HTTPS certificate for ${HOST_42} is valid`,
+        "pass pr-42: Cloudflare Access asks for a login",
+        "skip pr-42: Health endpoint answers 200",
+        "warn pr-7 runs",
+      ]);
+      expect(result.checks[3]?.message).toContain("has no login there");
+      expect(result.passed).toBe(true);
+    });
+
+    it.each([
+      ["the app's own answer", () => new Response("ok", { status: 200 }), "gets past"],
+      ["the app's own refusal", () => new Response("no", { status: 401 }), "gets past"],
+      ["a redirect of the app's", redirect("/login"), "gets past"],
+      [
+        "a redirect to a name that only starts like it",
+        redirect("https://acme.cloudflareaccess.com.example.net/"),
+        "gets past",
+      ],
+      ["an error of Cloudflare's", () => new Response("", { status: 530 }), "HTTP 530 instead"],
+    ])("fails on %s", async (_name, answer, said) => {
+      const result = await checksOf(answer);
+      const check = result.checks.find((c) => c.id === "preview-access");
+      expect(check).toMatchObject({ status: "fail", severity: "critical" });
+      expect(check?.message).toContain(said);
+      expect(check?.remediation).toContain("opscrew provision --env preview");
+      expect(result.passed).toBe(false);
+    });
+  });
+
   it("below the app's zone, checks the previews' certificate and Total TLS, read-only, each with its fix", async () => {
     const { deps } = await previewProject({ env: { CLOUDFLARE_API_TOKEN: TOKEN } });
     await writeArtifact("plan", deps.paths.files.plan, appZonePreviewTestPlan());

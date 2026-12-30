@@ -2,14 +2,15 @@
  * `opscrew verify --env <preview>` (FR-2221, plan.md 8.): a preview environment has no hostname
  * of its own, so verify checks its server (it answers and lists its previews through the preview
  * command) and each running preview's address as the server lists it (`pr-<n>-<random>.<zone>`:
- * the certificate Cloudflare's proxy serves there, and its health endpoint); below the app's zone,
+ * the certificate Cloudflare's proxy serves there, and its health endpoint, or with
+ * `security.cloudflareAccess` that Cloudflare Access asks for a login there); below the app's zone,
  * also the previews' advanced certificate pack and Total TLS (`appZoneChecks`). It
  * writes no runbook and records nothing in plan.yaml: previews come and go with pull requests.
  */
 import type { CheckResult } from "@opscrew/contracts";
 import { errorText, isUserFacingError, plural } from "@opscrew/core";
 import { hasPreviewGate, previewGateHostname, previewGateUrl } from "@opscrew/iac-templates";
-import type { DeployPlan } from "@opscrew/plan-schema";
+import { type DeployPlan, webProcessOf } from "@opscrew/plan-schema";
 import { defaultTcpConnect } from "@opscrew/secops";
 import type { PhaseDeps } from "../context";
 import { appZoneChecks, appZoneDomain } from "../previews/app-zone";
@@ -22,7 +23,64 @@ import { checkHealth, checkTls, reportChecks, type VerifyCheckContext } from "./
 import { defaultDnsResolver, defaultTlsConnect } from "./net";
 import type { RunVerifyOptions, VerifyResult } from "./run";
 
-/** The checks of one preview: its state, then (when it runs) its certificate and health. */
+/** Whether `location` is the login page of Cloudflare Access, which every account's team domain ends in. */
+function isAccessLogin(location: string | null): boolean {
+  if (location === null || !URL.canParse(location)) return false;
+  const { protocol, hostname } = new URL(location);
+  return protocol === "https:" && hostname.endsWith(".cloudflareaccess.com");
+}
+
+/**
+ * The checks of a preview behind Cloudflare Access (`security.cloudflareAccess`), at `address`. No
+ * path of a preview goes around the login, so what a visitor without one gets says nothing of the
+ * app: it must be Access's login page, and the app's own answer is left out.
+ */
+async function accessChecks(address: string, ctx: VerifyCheckContext): Promise<CheckResult[]> {
+  const id = "preview-access";
+  const title = "Cloudflare Access asks for a login";
+  const target = `${address}${webProcessOf(ctx.plan)?.healthPath ?? "/"}`;
+  const failed = (message: string) =>
+    checkResult(id, title, "critical", "fail", message, {
+      target,
+      remediation: `Run \`opscrew provision${ctx.flag ?? ""}\`: it puts Access back in front of the previews. Then look at Zero Trust → Access → Applications in the Cloudflare dashboard.`,
+    });
+  const health = checkResult(
+    "health-endpoint",
+    "Health endpoint answers 200",
+    "high",
+    "skip",
+    "Not checked: Cloudflare Access is in front of the preview, and OpsCrew has no login there.",
+    { target },
+  );
+  try {
+    const response = await ctx.fetch(target, {
+      method: "GET",
+      redirect: "manual",
+      signal: AbortSignal.timeout(ctx.timeoutMs ?? 10_000),
+    });
+    await response.body?.cancel().catch(() => undefined);
+    const { status } = response;
+    if (status >= 300 && status < 400 && isAccessLogin(response.headers.get("location"))) {
+      const message = `${target} sends a visitor without a login to Cloudflare Access.`;
+      return [checkResult(id, title, "critical", "pass", message, { target }), health];
+    }
+    return [
+      failed(
+        status < 500
+          ? `${target} answered HTTP ${status} without a login, so whoever knows the address gets past Cloudflare Access.`
+          : `${target} answered HTTP ${status} instead of Cloudflare Access's login page.`,
+      ),
+      health,
+    ];
+  } catch (error) {
+    return [failed(`Could not reach ${target}: ${errorText(error)}.`), health];
+  }
+}
+
+/**
+ * The checks of one preview: its state, then (when it runs) its certificate and its health, or
+ * Cloudflare Access in front of it.
+ */
 async function previewChecks(p: Preview, ctx: VerifyCheckContext): Promise<CheckResult[]> {
   const read = `Read its lines with \`opscrew preview logs ${p.number}${ctx.flag ?? ""}\``;
   const logs = `${read}; a new push to its pull request tries again.`;
@@ -30,7 +88,7 @@ async function previewChecks(p: Preview, ctx: VerifyCheckContext): Promise<Check
   const ofPreview = (check: CheckResult): CheckResult => ({
     ...check,
     title: `pr-${p.number}: ${check.title}`,
-    ...(check.status === "fail"
+    ...(check.status === "fail" && check.id !== "preview-access"
       ? { remediation: `${read}, and its pull request's preview job in GitHub Actions.` }
       : {}),
   });
@@ -70,7 +128,10 @@ async function previewChecks(p: Preview, ctx: VerifyCheckContext): Promise<Check
         ]
       : []),
     ofPreview(await checkTls(host, ctx)),
-    ofPreview(await checkHealth(address, ctx)),
+    ...(ctx.plan.security.cloudflareAccess === undefined
+      ? [await checkHealth(address, ctx)]
+      : await accessChecks(address, ctx)
+    ).map(ofPreview),
   ];
 }
 
