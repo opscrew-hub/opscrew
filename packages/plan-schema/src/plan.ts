@@ -2107,6 +2107,12 @@ function checkServerlessTarget(
     ctx.addIssue({ code: "custom", path, message });
   const { dns } = plan;
   const workersDevOnly = !pages && dns.provider === "none";
+  if (plan.app.streaming !== undefined) {
+    issue(
+      ["app", "streaming"],
+      `is refused with ${name}: an app whose answers never end needs a server that visitors reach directly; choose a server, or remove app.streaming`,
+    );
+  }
   if (pages) {
     if (dns.provider !== "cloudflare") {
       issue(
