@@ -8,7 +8,7 @@
  */
 import { SWARM_PREVIEW_HELPER_PATH } from "@opscrew/connector-ssh-host";
 import { IMAGES } from "@opscrew/iac-templates";
-import { type DeployPlan, DeployPlanSchema, writeArtifact } from "@opscrew/plan-schema";
+import { type DeployPlan, DeployPlanSchema } from "@opscrew/plan-schema";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import {
   MINUTES,
@@ -19,15 +19,14 @@ import {
 } from "../provision/__fixtures__/swarm-nodes";
 import { recordOwnServer } from "../shared";
 import {
-  createTestPhaseDeps,
   ED25519,
   ED25519_FINGERPRINT,
   OWN_IPV4,
   ownSwarmPlan,
   PREVIEW_ZONE,
   previewTestPlan,
-  projectRunner,
 } from "../testing";
+import { ownSwarmPreviewProject } from "./__fixtures__/own-swarm";
 import { provisionOwnSwarmPreviews } from "./swarm";
 
 const SKIP =
@@ -130,11 +129,10 @@ async function previewSwarm(plan: DeployPlan, user: "root" | "ops") {
 
   nodes.login();
   if (user === "ops") expect((await nodes.manager.run(MAKE_OPS)).exitCode).toBe(0);
-  const deps = await createTestPhaseDeps({
-    environment: "preview",
-    runner: projectRunner(`ssh-ed25519 ${ED25519}`),
+  const { deps, github, input } = await ownSwarmPreviewProject({
+    plan,
+    hostKey: `ssh-ed25519 ${ED25519}`,
   });
-  await writeArtifact("plan", deps.paths.files.plan, plan);
   await recordOwnServer(deps.paths, {
     host: OWN_IPV4,
     port: 22,
@@ -152,10 +150,10 @@ async function previewSwarm(plan: DeployPlan, user: "root" | "ops") {
       await provisionOwnSwarmPreviews(
         deps,
         plan,
-        { services: { own: { remote: () => nodes.manager } } },
-        { repository: { owner: "acme", repo: "shop" } },
+        { services: { own: { remote: () => nodes.manager }, github } },
+        input,
       ),
-    ).toMatchObject({ applied: true });
+    ).toMatchObject({ applied: true, published: true });
   await install().catch(async (error) => {
     await nodes.remove();
     throw error;

@@ -733,9 +733,9 @@ describe("Own Swarm pull-request previews renderer (T11312, FR-11314)", () => {
     expect(wf.content).toContain("5\\ seed-failed");
   });
 
-  it("renders per-app preview edge stack pinned to dataNodeId with admin localhost:2019, sites mount, origin-ca TLS, and tunnel mode (B1)", () => {
+  it("renders per-app preview edge stack pinned to dataNodeId with admin localhost:2019 and sites mount (B1)", () => {
     const plan = ownSwarmPreviewPlan();
-    const edge = renderSwarmPreviewEdgeStack(plan, { dataNodeId: NODE, tlsMode: "origin-ca" });
+    const edge = renderSwarmPreviewEdgeStack(plan, { dataNodeId: NODE });
     expect(edge.stackName).toBe(swarmPreviewEdgeStackName("shop-preview"));
     expect(edge.caddyfile).toContain("admin localhost:2019");
     expect(edge.caddyfile).not.toContain("admin off");
@@ -749,9 +749,7 @@ describe("Own Swarm pull-request previews renderer (T11312, FR-11314)", () => {
     expect(doc.services.caddy?.volumes).toContain(
       "/srv/apps/shop-preview/previews/sites:/etc/caddy/sites:ro",
     );
-    expect(doc.services.caddy?.volumes).toContain(
-      "/srv/apps/shop-preview/previews/edge/tls:/etc/caddy/tls/shop-preview:ro",
-    );
+    expect(Object.keys(doc.services)).toEqual(["caddy"]);
     expect(
       (doc.services.caddy?.deploy as { placement?: { constraints?: string[] } } | undefined)
         ?.placement?.constraints,
@@ -763,21 +761,6 @@ describe("Own Swarm pull-request previews renderer (T11312, FR-11314)", () => {
     expect(doc.configs.caddyfile?.name).toMatch(
       /^opscrew-shop-preview-preview-caddy-[0-9a-f]{12}$/,
     );
-
-    // Tunnel mode disables auto_https and adds cloudflared on preview_edge.
-    const tunnelPlan = {
-      ...plan,
-      target: { ...plan.target, access: "tunnel" },
-    } as DeployPlan;
-    const tunnelEdge = renderSwarmPreviewEdgeStack(tunnelPlan, { dataNodeId: NODE });
-    expect(tunnelEdge.tunnelMode).toBe(true);
-    expect(tunnelEdge.caddyfile).toContain("auto_https off");
-    const tDoc = parse(tunnelEdge.stackYaml) as {
-      services: Record<string, Record<string, unknown>>;
-    };
-    expect(tDoc.services.caddy?.ports).toBeUndefined();
-    expect(tDoc.services.cloudflared).toBeDefined();
-    expect(tDoc.services.cloudflared?.networks).toEqual(["preview_edge"]);
   });
 
   it("pins stateful companions/SQLite to dataNodeId in preview stack template", () => {
@@ -975,7 +958,7 @@ describe.skipIf(!SH_WORKS)("opscrew-swarm-preview forced-command helper (real sh
     h.volumesInUse(false);
     expect(h.run({ args: [h.app, "gc"] }).status).toBe(0);
     expect(h.readState("volumes-removed.log")).toBe("opscrew-shop-preview-pr-42_db_data\n");
-    expect(readdirSync(state).sort()).toEqual([".lock", "previews.log"]);
+    expect(h.kept()).toEqual([]);
     expect(h.log()).toEqual([
       "up 42 key running",
       "down 42 key failed remove",

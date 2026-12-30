@@ -1037,7 +1037,7 @@ async function provisionFlow(
   if (isOwnSwarmPlan(plan)) {
     await requireDockerfile(deps, git, plan);
     if (plan.environment?.previews !== undefined) {
-      return provisionOwnSwarmPreviews(deps, plan, options, { git, phase, requirements });
+      return provisionOwnSwarmPreviews(deps, plan, options, { git, phase });
     }
     const noCheck = checkLeftOut(plan);
     if (noCheck !== undefined) deps.reporter.warn(noCheck);

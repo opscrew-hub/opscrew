@@ -120,7 +120,7 @@ export function previewGateValues(text: string): string {
 }
 
 /** What {@link renderPreviewGate} needs besides the plan. */
-export interface PreviewGateOptions extends Omit<SwarmPreviewRecipeOptions, "sshUser" | "tlsMode"> {
+export interface PreviewGateOptions extends Omit<SwarmPreviewRecipeOptions, "sshUser"> {
   /** The SHA-256 of the token GitHub gets, as 64 hex digits. */
   tokenSha256: string;
 }
