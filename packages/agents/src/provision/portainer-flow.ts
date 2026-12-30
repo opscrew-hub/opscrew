@@ -1497,6 +1497,12 @@ export async function provisionPortainer(
     requirements: async () => input.requirements,
     command,
   });
+  if (swarm !== undefined && facts.environment?.swarm?.id !== undefined) {
+    await refuseForeignSwarmStacks(client, plan, {
+      environmentId: target.environmentId,
+      swarmId: facts.environment.swarm.id,
+    });
+  }
   for (const warning of swarmEncryptionWarnings(plan)) deps.reporter.warn(warning);
   // The app's own additions: a Portainer stack has none yet (said when there is a file).
   await portainerAdditionsNote(deps);
@@ -2268,7 +2274,7 @@ interface StepPlanning {
  * Reconciles the separate static non-Git Portainer Swarm scheduled snapshot & drill stack
  * (`opscrew-<app>-snapshots`, B1, L5, R3): installs/updates when `snapshots.schedule` is enabled,
  * plans and removes an existing OpsCrew-managed schedule stack when turned off in `plan.yaml`,
- * and refuses to overwrite or remove any user-owned stack of that name.
+ * and refuses to overwrite a user-owned stack of that name, which it leaves as it is otherwise.
  */
 export async function reconcilePortainerSwarmScheduleStack(
   deps: PhaseDeps,
@@ -2296,10 +2302,7 @@ export async function reconcilePortainerSwarmScheduleStack(
   const schedStackName = swarmScheduleStackName(plan.app.name);
   const existingStacks = await client.listStacks(environmentId);
   const existingSched = existingStacks.find((s) => s.name.toLowerCase() === schedStackName);
-  const existingCompose =
-    existingSched !== undefined && existingSched.gitConfig === undefined
-      ? await client.getStackFile(existingSched.id).catch(() => "")
-      : undefined;
+  const compose = await staticStackCompose(client, existingStacks, schedStackName);
   const scheduleEnabled = snapshotScheduleOf(plan) !== undefined;
   const renderedSchedule = scheduleEnabled
     ? renderPortainerSwarmScheduleStack(plan, { dataNodeId })
@@ -2309,7 +2312,7 @@ export async function reconcilePortainerSwarmScheduleStack(
       ? planSwarmScheduleStack(
           {
             stacks: existingStacks,
-            ...(existingCompose === undefined ? {} : { existingCompose }),
+            ...compose,
           },
           {
             app: plan.app.name,
@@ -2323,7 +2326,7 @@ export async function reconcilePortainerSwarmScheduleStack(
         ? planSwarmScheduleStack(
             {
               stacks: existingStacks,
-              ...(existingCompose === undefined ? {} : { existingCompose }),
+              ...compose,
             },
             {
               app: plan.app.name,
@@ -2334,13 +2337,10 @@ export async function reconcilePortainerSwarmScheduleStack(
           )
         : undefined;
   if (schedulePlan === undefined) return { action: "noop" };
-  const blocked = schedulePlan.changes.find((c) => c.state === "blocked");
-  if (blocked !== undefined) {
-    throw new OpsCrewError(
-      "PHASE_PRECONDITION",
-      blocked.reason ?? `Cannot manage ${schedStackName} in Portainer.`,
-    );
+  if (!scheduleEnabled && leavesForeignStack(deps, schedulePlan, schedStackName)) {
+    return { action: "noop" };
   }
+  refuseBlockedStack(schedulePlan, schedStackName);
   const hasChange = schedulePlan.changes.some((c) => c.state === "change");
   if (!hasChange) return { action: "noop" };
 
@@ -2427,7 +2427,7 @@ async function swarmAddonInstall(
   const addonPlan = planSwarmAddonStack(
     {
       stacks: existingStacks,
-      ...(await swarmAddonCompose(client, existingStacks, addon)),
+      ...(await staticStackCompose(client, existingStacks, swarmAddonStackName(addon))),
     },
     {
       app: plan.app.name,
@@ -2441,25 +2441,74 @@ async function swarmAddonInstall(
   return { rendered, addonPlan };
 }
 
-/** The Compose file of an add-on's stack in Portainer, when it has one that OpsCrew can manage. */
-async function swarmAddonCompose(
-  client: PortainerClient,
+/** The Compose file of a stack in Portainer, when there is one and it isn't from Git. */
+async function staticStackCompose(
+  client: Pick<PortainerClient, "getStackFile">,
   stacks: Awaited<ReturnType<PortainerClient["listStacks"]>>,
-  addon: PortainerSwarmAddonName,
+  name: string,
 ): Promise<{ existingCompose?: string }> {
-  const existing = stacks.find((s) => s.name.toLowerCase() === swarmAddonStackName(addon));
+  const existing = stacks.find((s) => s.name.toLowerCase() === name);
   if (existing === undefined || existing.gitConfig !== undefined) return {};
   return { existingCompose: await client.getStackFile(existing.id).catch(() => "") };
 }
 
-/** Stops at an add-on's stack that OpsCrew may not change, such as one the user made. */
-function refuseBlockedAddon(addonPlan: StackPlan, addonStack: string): void {
-  const blocked = addonPlan.changes.find(({ state }) => state === "blocked");
+/** Stops at a stack beside the app's that OpsCrew may not change, such as one the user made. */
+function refuseBlockedStack(stackPlan: StackPlan, name: string): void {
+  const blocked = stackPlan.changes.find(({ state }) => state === "blocked");
   if (blocked === undefined) return;
   throw new OpsCrewError(
     "PHASE_PRECONDITION",
-    blocked.reason ?? `Cannot manage ${addonStack} in Portainer.`,
+    blocked.reason ?? `Cannot manage ${name} in Portainer.`,
   );
+}
+
+/**
+ * True when the plan of a removal is blocked: the plan of the app has no such stack, and the one of
+ * that name isn't OpsCrew's (the user's own, or the stack of an app with an add-on's name), so it
+ * stays as it is.
+ */
+function leavesForeignStack(
+  deps: Pick<PhaseDeps, "reporter">,
+  removal: StackPlan,
+  name: string,
+): boolean {
+  if (!removal.changes.some(({ state }) => state === "blocked")) return false;
+  deps.reporter.info(
+    `Leaving the stack "${name}" in Portainer as it is: it has the name of one of OpsCrew's own, but not the mark those have.`,
+  );
+  return true;
+}
+
+/**
+ * Stops at a stack that isn't OpsCrew's and has the name of the scheduled snapshots' or the
+ * autoscaler's, when the plan turns that on: before the run changes anything, since those stacks
+ * follow the app's own.
+ */
+export async function refuseForeignSwarmStacks(
+  client: Pick<PortainerClient, "listStacks" | "getStackFile">,
+  plan: DeployPlan,
+  at: { environmentId: number; swarmId: string },
+): Promise<void> {
+  const app = plan.app.name;
+  const schedules = snapshotScheduleOf(plan) !== undefined;
+  const scales = plan.scaling?.swarmAutoscale !== undefined;
+  if (!schedules && !scales) return;
+  const stacks = await client.listStacks(at.environmentId);
+  // Planned as removals: whose a stack is doesn't depend on what would replace it.
+  if (schedules) {
+    const name = swarmScheduleStackName(app);
+    const found = { stacks, ...(await staticStackCompose(client, stacks, name)) };
+    refuseBlockedStack(planSwarmScheduleStack(found, { app, ...at, action: "remove" }), name);
+  }
+  if (scales) {
+    const name = swarmScalerStackName(app);
+    const found = { stacks, ...(await staticStackCompose(client, stacks, name)) };
+    const environment = plan.environment?.name ?? "prod";
+    refuseBlockedStack(
+      planSwarmScalerStack(found, { app, environment, ...at, action: "remove" }),
+      name,
+    );
+  }
 }
 
 /**
@@ -2495,7 +2544,7 @@ export async function preResolvePortainerSwarmAddonEnvs(
       existingStacks,
       ...at,
     });
-    refuseBlockedAddon(addonPlan, swarmAddonStackName(addon));
+    refuseBlockedStack(addonPlan, swarmAddonStackName(addon));
     if (!addonPlan.changes.some((change) => change.state === "change")) continue;
     resolved.set(addon, await resolveSwarmAddonEnv(deps, plan, rendered.kind, rendered.envKeys));
   }
@@ -2510,7 +2559,8 @@ export async function preResolvePortainerSwarmAddonEnvs(
  *   are enabled.
  * - Reuses an already-deployed `opscrew-<addon>` stack for a second app on the same Swarm.
  * - When an add-on is turned off, keeps `opscrew-<addon>` whenever another app stack still carries
- *   `dev.opscrew.addon.<addon>`, and removes it only when unused and OpsCrew-managed.
+ *   `dev.opscrew.addon.<addon>`, and removes it only when unused and OpsCrew-managed. Any other
+ *   stack of that name stays as it is.
  */
 export async function reconcilePortainerSwarmAddons(
   deps: PhaseDeps,
@@ -2591,13 +2641,14 @@ export async function reconcilePortainerSwarmAddons(
             addonPlan: planSwarmAddonStack(
               {
                 stacks: existingStacks,
-                ...(await swarmAddonCompose(client, existingStacks, addon)),
+                ...(await staticStackCompose(client, existingStacks, addonStack)),
                 usedByOtherStacks: otherUsers,
               },
               { app: plan.app.name, addon, environmentId, swarmId, action: "remove" },
             ),
           };
-    refuseBlockedAddon(addonPlan, addonStack);
+    if (mode === "remove" && leavesForeignStack(deps, addonPlan, addonStack)) continue;
+    refuseBlockedStack(addonPlan, addonStack);
     const change = addonPlan.changes.find((c) => c.state === "change");
     if (change === undefined) {
       if (mode === "install") {
@@ -2767,8 +2818,7 @@ export async function syncPortainerSwarmScalerStack(
   };
   const allStacks = await client.listStacks(options.environmentId);
   const existing = allStacks.find((s) => s.name === stackName);
-  const existingCompose =
-    existing === undefined ? undefined : await client.getStackFile(existing.id);
+  const { existingCompose } = await staticStackCompose(client, allStacks, stackName);
 
   const autoscale = plan.scaling?.swarmAutoscale;
   if (autoscale === undefined) {
@@ -2788,13 +2838,7 @@ export async function syncPortainerSwarmScalerStack(
         action: "remove",
       },
     );
-    const blocked = removePlan.changes.find((c) => c.state === "blocked");
-    if (blocked !== undefined) {
-      throw new OpsCrewError(
-        "PHASE_PRECONDITION",
-        blocked.reason ?? `Cannot remove ${stackName} in Portainer.`,
-      );
-    }
+    if (leavesForeignStack(deps, removePlan, stackName)) return { action: "noop", stackName };
     const planHash = stackPlanHash(removePlan);
     if (options.planOnly === true) return planned(changeTitles(removePlan), planHash, true);
     const confirmPhrase = `${plan.app.name}-${environment}`;

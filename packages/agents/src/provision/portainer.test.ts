@@ -2801,6 +2801,44 @@ describe.skipIf(!findExecutable("git"))(
       );
     });
 
+    it("on a Docker Swarm, the Git stack of an app named after an add-on stops no other app's run", async () => {
+      const plan = swarmPlan();
+      const fake = swarmPortainer({ token: PORTAINER_TOKEN });
+      const s = await setup({ plan, fake, changes: APP_TUNNEL });
+      await s.run();
+      s.engine.scenario.changes = [];
+      s.github.openPull = OPEN_PULL;
+      const own = fake.stacks.find(({ Name }) => Name === "opscrew-shop");
+      if (own?.GitConfig === undefined) throw new Error("The app's Git stack is missing.");
+      fake.stacks.push({ ...own, Id: 900, Name: "opscrew-gitea" });
+      const mutations = fake.mutations().length;
+      for (const options of [{ planOnly: true }, {}]) {
+        s.deps.reporter.lines.length = 0;
+        const result = await s.run(options);
+        expect(result.swarmStepPlanHashes).toBeUndefined();
+        expect(s.deps.reporter.text()).toContain('Leaving the stack "opscrew-gitea" in Portainer');
+      }
+      expect(fake.mutations()).toHaveLength(mutations);
+      expect(fake.stacks.map(({ Name }) => Name)).toContain("opscrew-gitea");
+
+      // The stack of the app's own snapshots can't be made in its place: said before any change.
+      const taken = swarmPortainer({ token: PORTAINER_TOKEN });
+      taken.stacks.push({ ...own, Id: 901, Name: "opscrew-shop-snapshots" });
+      const scheduled = DeployPlanSchema.parse({
+        ...plan,
+        snapshots: { schedule: { every: "daily", keep: 4 } },
+      });
+      const blocked = await setup({ plan: scheduled, fake: taken, changes: APP_TUNNEL });
+      for (const options of [{ planOnly: true }, {}]) {
+        await expect(blocked.run(options)).rejects.toMatchObject({
+          code: "PHASE_PRECONDITION",
+          message: expect.stringContaining("a Git stack named opscrew-shop-snapshots"),
+        });
+      }
+      expect(taken.mutations()).toEqual([]);
+      expect(blocked.engine.applied).toEqual([]);
+    });
+
     it("on a Docker Swarm, says how the app starts once its networks were removed by hand (113)", async () => {
       const plan = swarmPlan();
       const network = "opscrew-shop_internal";
