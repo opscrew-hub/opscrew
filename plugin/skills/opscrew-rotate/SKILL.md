@@ -1,6 +1,6 @@
 ---
 name: opscrew-rotate
-description: See which passwords, keys and tokens OpsCrew made for an app and how old each is (read-only), and guide the user through rotating one in their own terminal with `npx opscrew rotate`, after a leak or when a credential is old. Use when the user asks "rotate my database password", "a secret leaked", "I lost my laptop", "a teammate left", "change the deploy key", "how old are my credentials?", "my token expires", "advise says a credential is old", "replace my Hetzner (or Cloudflare, GitHub) token", or about the recovery copy's key.
+description: See which passwords, keys and tokens OpsCrew made for an app and how old each is (read-only), and guide the user through rotating one in their own terminal with `npx opscrew rotate`, after a leak or when a credential is old, and through cutting off a lost or stolen device first. Use when the user asks "rotate my database password", "a secret leaked", "I lost my laptop", "my laptop (or phone) was stolen and it had access", "a teammate left", "change the deploy key", "how old are my credentials?", "my token expires", "advise says a credential is old", "replace my Hetzner (or Cloudflare, GitHub) token", or about the recovery copy's key.
 ---
 
 # Rotating credentials with OpsCrew
@@ -14,6 +14,35 @@ Only looking happens through a tool. **Rotating stays in the user's terminal**, 
 rotation is a plan the user approves by its hash. Never run it through a tool, never pass
 `--approve`, `--confirm` or `--undo` on the user's behalf, and never ask for a value, a key or a
 token in the chat.
+
+## A lost or stolen computer or phone
+
+Cut the device off first, then replace what it held. Rotating alone leaves its way in open. The user
+runs these from another computer they trust, with `--env <name>` for each environment.
+
+1. **If the lost one is the computer OpsCrew ran on,** the user first deletes, at each provider's own site,
+   every token that computer had: the cloud provider's, Cloudflare's, GitHub's (and GitHub's sessions and
+   SSH keys), a registrar's, Portainer's. Then they set OpsCrew up on another computer: make new tokens
+   and set them there (`npx opscrew credentials set <NAME>`), clone the repository and run
+   `npx opscrew secrets restore --key-file <age key file>`. When public SSH is closed and no other device is
+   on the network, https://docs.opscrew.dev/public-ssh/ says how to get back in.
+2. **Cut the device off the private network,** when `opscrew_status` lists it there:
+   `npx opscrew vpn revoke <device> <service>` for each access it has, then
+   `npx opscrew vpn remove <device>`. Removal is refused until every access is revoked. For Valkey, Redis and
+   Dragonfly also run `npx opscrew provision` and let its deploy finish: the login ends then.
+3. **Replace what the lost computer held,** when OpsCrew ran on it (a phone or a computer that was
+   only a device holds nothing more, and step 2 is all):
+   - `npx opscrew rotate deploy-key` first, when `opscrew_credentials` lists it: the key
+     on that computer opens the server, where it could read every new password;
+   - `npx opscrew rotate --all`: every service's password and the app's own secrets, in one plan; users
+     are logged out. It then lists the rest, to rotate one by one;
+   - `npx opscrew rotate <provider>`, `cloudflare`, `github` and the other tokens the list names, so that
+     every copy OpsCrew made takes the new token from step 1;
+   - `npx opscrew rotate recovery-key --key-out <file>` when the age key was on that computer. Commits
+     from before stay readable with the old key, which is why the passwords are rotated too.
+   For a repository on another Git host than GitHub, most of these rotations aren't there yet and stop before
+   any change: https://docs.opscrew.dev/credential-rotation/ says what to do instead.
+4. **Check:** `opscrew_status` no longer lists the device, and `opscrew_credentials` shows the new dates.
 
 ## Looking: what can be rotated
 

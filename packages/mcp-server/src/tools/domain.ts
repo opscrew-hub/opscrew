@@ -67,7 +67,7 @@ export function registerDomainCheckTool(server: McpServer, deps: ResolvedMcpDeps
     {
       title: "Check domain availability",
       description:
-        "Check whether a domain can be bought, with prices and name suggestions, at one or every registrar set up. Never buys: the user runs `npx opscrew domain buy <domain>` or `npx opscrew domain connect <domain>` in their terminal.",
+        "Check whether a domain can be bought, with prices and name suggestions, at one or every registrar set up. Never buys: the user runs `npx opscrew domain buy <domain>` or `npx opscrew domain connect <domain>` in their terminal, where `npx opscrew domain status` shows a domain's expiry and `npx opscrew domain auto-renew on|off` sets its renewal.",
       inputSchema: z.object({
         ...projectDirInput,
         query: z
