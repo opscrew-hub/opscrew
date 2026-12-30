@@ -88,8 +88,8 @@ class FakeKv implements UptimeKv {
   }
 }
 
-/** What a hostname answers: a status, the page of a closed app, or a thrown error. */
-type Answer = number | "closed" | Error;
+/** What a hostname answers: a status, the page of a closed app, Access's login page, or an error. */
+type Answer = number | "closed" | "login" | Error;
 
 interface Post {
   url: string;
@@ -195,6 +195,10 @@ class World {
     if (answer instanceof Error) throw answer;
     if (answer === "closed") {
       return new Response("closed", { status: 503, headers: { "X-OpsCrew-Maintenance": "on" } });
+    }
+    if (answer === "login") {
+      const location = `https://acme.cloudflareaccess.com/cdn-cgi/access/login/${hostname}`;
+      return new Response(null, { status: 302, headers: { location } });
     }
     const body = [204, 205, 304].includes(answer) ? null : `the app's answer ${IN_BODY}`;
     return new Response(body, { status: answer });
@@ -312,6 +316,84 @@ describe("an app closed for maintenance (feature 107)", () => {
     world.webhookStatus = 200;
     await world.run();
     expect(world.state()?.hosts["shop.example.com"]?.status).toBe("closed");
+  });
+});
+
+describe("an app behind Cloudflare Access", () => {
+  const HOST = "shop.example.com";
+  const TITLE = "OpsCrew uptime check: shop (prod)";
+  const world = () =>
+    new World([ID, entry({ hosts: [{ hostname: HOST, healthPath: "/health", access: true }] })]);
+  const titles = (w: World) => w.posts.map((post) => post.headers.title);
+
+  it("is up while Access's login page answers", async () => {
+    const w = world();
+    w.answer("login");
+    await w.run();
+    await w.run();
+    expect([w.posts, w.state()]).toEqual([[], undefined]);
+    expect(logs.at(-1)).toContain("1 up, 0 suspect, 0 down.");
+  });
+
+  it("is open once it answers without a login twice, and asks for one again after", async () => {
+    const w = world();
+    w.answer(200);
+    await w.run();
+    expect(w.posts).toEqual([]);
+    await w.run();
+    await w.run();
+    expect(titles(w)).toEqual([`${TITLE} is open without a login`]);
+    expect(w.posts[0]?.body).toBe(
+      "OpsCrew uptime check: shop (prod) is open without a login on shop.example.com: it belongs behind Cloudflare Access, but it answers whoever knows the address, since 2026-11-25 10:00 UTC. Run npx opscrew provision to put Access back.",
+    );
+    expect(w.state()?.hosts[HOST]).toMatchObject({
+      status: "down",
+      reason: "open without a login",
+    });
+    w.answer("login");
+    await w.run();
+    expect(titles(w).at(-1)).toBe(`${TITLE} asks for a login again`);
+    expect(w.state()).toBeUndefined();
+  });
+
+  it("says so when an app that was down is open, and when an open one goes down", async () => {
+    const w = world();
+    w.answer(502);
+    await w.run();
+    await w.run();
+    w.answer(200);
+    await w.run();
+    await w.run();
+    w.answer(502);
+    await w.run();
+    expect(titles(w)).toEqual([
+      `${TITLE} is down`,
+      `${TITLE} is open without a login`,
+      `${TITLE} is down`,
+    ]);
+    expect(w.posts[1]?.body).toContain("since 2026-11-25 10:10 UTC");
+  });
+
+  it("is down, not open, for Cloudflare's own refusal", async () => {
+    const w = world();
+    w.answer(403);
+    await w.run();
+    await w.run();
+    expect(titles(w)).toEqual([`${TITLE} is down`]);
+  });
+
+  it("stays as it was where the login page answers although the app should", async () => {
+    const w = new World();
+    w.answer(502);
+    await w.run();
+    await w.run();
+    const before = w.state();
+    w.answer("login");
+    await w.run();
+    expect(w.state()).toEqual(before);
+    expect(w.posts).toHaveLength(1);
+    expect(logs.at(-2)).toContain("Cloudflare Access's login page answers there");
+    expect(logs.at(-1)).toContain("0 up, 0 suspect, 0 down, 1 not checked.");
   });
 });
 

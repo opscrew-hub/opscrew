@@ -65,6 +65,13 @@ import { siteEnvSecret } from "../serverless/site";
 import { isOwnSwarmPlan } from "../swarm/own";
 import { sshHostname, tunnelMode } from "../tunnel";
 import type { RenderedFile } from "../types";
+import {
+  accessCheckLines,
+  annotate,
+  checksAccess,
+  curlAnswer,
+  SERVER_CHECKED,
+} from "./access-check";
 import { agentUploadEnv, agentUploadLines, WITH_RUN_ID } from "./agent";
 import { REGISTRY_USER_SECRET } from "./azure-pipelines";
 import { buildReads } from "./build";
@@ -494,9 +501,31 @@ function homeResolve(plan: DeployPlan): string {
  * CA, whose certificate the local runner names in `OPSCREW_LOCAL_CA_FILE`. That CA publishes no
  * revocation list, so `--ssl-no-revoke` keeps Windows' curl (Schannel, as in Git for Windows) from
  * refusing its certificate as of unknown revocation status; other TLS libraries ignore it. For a
- * DNS-only app on a server at home, curl resolves the domain itself ({@link homeResolve}).
+ * DNS-only app on a server at home, curl resolves the domain itself ({@link homeResolve}). Behind
+ * Cloudflare Access its login page is told from the app's answer ({@link accessCheckLines}).
  */
 function healthScript(plan: DeployPlan, tlsHint: boolean, local?: LocalEdge): string[] {
+  const lines = answerScript(plan, tlsHint, local);
+  if (!checksAccess(plan)) return lines;
+  const [strict = "", ...rest] = lines.map((line) => line.slice(4));
+  const access = accessCheckLines(
+    plan,
+    {
+      ask: curlAnswer("$URL"),
+      path: healthPath(plan),
+      url: "$URL",
+      tries: 30,
+      pause: 6,
+      say: annotate,
+      known: SERVER_CHECKED,
+    },
+    rest,
+  );
+  return block([strict, ...access], 4);
+}
+
+/** {@link healthScript} for an app whose address answers for itself. */
+function answerScript(plan: DeployPlan, tlsHint: boolean, local?: LocalEdge): string[] {
   const failed = 'echo "::error::The new version did not answer at $URL."';
   const resolve = homeResolve(plan);
   const curl =

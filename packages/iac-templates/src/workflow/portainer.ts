@@ -1,5 +1,6 @@
 // biome-ignore-all lint/suspicious/noTemplateCurlyInString: these strings are bash and GitHub Actions syntax, not JavaScript templates.
 import type { DeployPlan } from "@opscrew/plan-schema";
+import { behindAccess } from "../access";
 import { ACTIONS } from "../pins";
 import {
   PORTAINER_IMAGE_PLACEHOLDER,
@@ -14,6 +15,15 @@ import { portainerTarget } from "../providers";
 import { releaseLimitMinutes } from "../release-task/limit";
 import { PORTAINER_VERSION_PATH } from "../runtime/services";
 import type { RenderContext, RenderedFile } from "../types";
+import {
+  ACCESS_LOGIN_FUNCTION,
+  checksAccess,
+  closedPathText,
+  curlAnswer,
+  loginText,
+  OPEN_ANSWER,
+  openText,
+} from "./access-check";
 import { buildReads } from "./build";
 import { deployJobName } from "./deploy-job";
 import { afterDeployJobs, deployJob, jobsBeforeDeploy } from "./jobs";
@@ -234,6 +244,8 @@ function webhookEnv(plan: DeployPlan): string[] {
  * by `attempts`. On a Swarm the stack's stamp serves `failed <state> <version>` once Swarm paused
  * the update to this version or rolled it back, and the wait fails at once, so the rollback step
  * runs; a failure about another version is an earlier deploy's, and counts as the previous version.
+ * Behind Cloudflare Access, which leaves the version's path open, its login page is told from the
+ * app's answer: it is what must answer where the health path is behind it too.
  */
 function healthScript(plan: DeployPlan, attempts: number): string[] {
   const minutes = Math.round((attempts * HEALTH_INTERVAL) / 60);
@@ -261,8 +273,19 @@ function healthScript(plan: DeployPlan, attempts: number): string[] {
     swarm === true
       ? ""
       : " If the app was stopped with \\`opscrew stop\\`, run \\`opscrew start\\` first.";
+  const answers = [
+    '  elif curl -fsS --max-time 10 -o /dev/null "$URL"; then',
+    '    echo "The new version answers after $attempt attempt(s)."',
+    "    exit 0",
+    "  else",
+    "    state=down",
+    "  fi",
+  ];
+  const known = "The site already serves the new version's number.";
+  const behind = checksAccess(plan) && behindAccess(plan, healthPath(plan));
   return [
     "set -euo pipefail",
+    ...(checksAccess(plan) ? ACCESS_LOGIN_FUNCTION : []),
     'digest="${IMAGE##*@sha256:}"',
     'want="${digest:0:12}"',
     "state=down",
@@ -273,16 +296,31 @@ function healthScript(plan: DeployPlan, attempts: number): string[] {
     ...failed,
     '  elif [[ "$seen" != "$want" ]]; then',
     "    state=previous",
-    '  elif curl -fsS --max-time 10 -o /dev/null "$URL"; then',
-    '    echo "The new version answers after $attempt attempt(s)."',
-    "    exit 0",
-    "  else",
-    "    state=down",
-    "  fi",
+    ...(!checksAccess(plan)
+      ? answers
+      : [
+          `  elif answer="$(${curlAnswer("$URL")})" && access_login "\${answer#* }"; then`,
+          behind
+            ? `    echo "${loginText(known)}"`
+            : `    echo "::warning::${closedPathText(plan, "$URL", known)}"`,
+          "    exit 0",
+          ...(behind
+            ? [
+                "  else",
+                "    state=down",
+                `    ${OPEN_ANSWER}`,
+                '    [[ -z "$open" ]] || state=open',
+                "  fi",
+              ]
+            : answers),
+        ]),
     `  sleep ${HEALTH_INTERVAL}`,
     "done",
     'if [[ "$state" == previous ]]; then',
     `  echo "::error::After ${minutes} minutes the site at $URL still runs the previous version: Portainer did not deploy the new one. ${where}"`,
+    ...(behind
+      ? ['elif [[ "$state" == open ]]; then', `  echo "::error::${openText(plan, "$URL")}"`]
+      : []),
     "else",
     `  echo "::error::The new version did not answer at $URL within ${minutes} minutes. ${where}${stoppedHint}"`,
     "fi",

@@ -335,6 +335,9 @@ export const DISK_HINT =
 export const CERTIFICATE_HINT =
   "Certificates are normally renewed 30 days before they expire, so this one's renewal is failing. To see why, run `npx opscrew status` in this repository; on a server, `npx opscrew logs --service edge` shows the reverse proxy's lines.";
 
+export const ACCESS_HINT =
+  "Run `npx opscrew provision` in this repository, with `--app <key>` and `--env <name>` for an app or environment other than the first app's prod: it puts Cloudflare Access back in front of the app. Then look at Zero Trust, Access, Applications in the Cloudflare dashboard.";
+
 export const SNAPSHOT_HINT =
   "To see why, run `npx opscrew status` in this repository, with `--app <key>` and `--env <name>` for an app or environment other than the first app's prod. The snapshot's output stays on the server, in .snapshots/scheduled.log in the app's folder.";
 
@@ -1040,9 +1043,42 @@ export function parseCryptState(output, app) {
   return undefined;
 }
 
-/** The health path over HTTPS: any status below 400 passes, after up to `tries` tries. */
+/**
+ * Whether an answer sends the visitor to the login page of Cloudflare Access instead of to the app:
+ * a redirect to an account's team domain, `<team>.cloudflareaccess.com`. An app that logs its users
+ * in through Access itself sends them to `/cdn-cgi/access/sso/` there: that is the app's own answer.
+ * The uptime Worker has a copy.
+ */
+export function isAccessLogin({ status, headers }) {
+  if (status < 300 || status > 399) return false;
+  try {
+    const { protocol, hostname, pathname } = new URL(headers.get("location"));
+    return (
+      protocol === "https:" &&
+      hostname.endsWith(".cloudflareaccess.com") &&
+      !pathname.startsWith("/cdn-cgi/access/sso/")
+    );
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Whether a status, where Access's login page belongs, shows that the app is open: it answered a
+ * visitor without a login. Cloudflare's own rules answer 403 and 429 too, and a server error shows
+ * no page of the app. The uptime Worker has a copy.
+ */
+export function isOpenAnswer(status) {
+  return status < 500 && status !== 403 && status !== 429;
+}
+
+/**
+ * The health path over HTTPS: any status below 400 passes, after up to `tries` tries. Behind
+ * Cloudflare Access (`access`) its login page passes instead, and says nothing about the app. Where
+ * the app's own answer belongs, the login page leaves the check without a result.
+ */
 async function checkHttps(check, t, read, io) {
-  const { hostname, healthPath } = check.host;
+  const { hostname, healthPath, access } = check.host;
   const appServer = check.appServer ?? check.environment.server;
   // Only read `.stopped` when the check key is reachable from this GitHub-hosted job (`via: "github"`).
   // Self-hosted / own-runner servers cannot be read via `io.local()` from GitHub's runner.
@@ -1080,7 +1116,19 @@ async function checkHttps(check, t, read, io) {
       );
       return undefined;
     }
-    if (outcome.status !== undefined && outcome.status < 400) return null;
+    if (outcome.login === true) {
+      if (access === true) {
+        io.log(
+          `${hostname}: a visitor without a login is sent to Cloudflare Access, so the app itself can't be asked from outside.`,
+        );
+        return null;
+      }
+      io.log(
+        `::warning::${url} was not checked: Cloudflare Access's login page answers there instead of ${appLabel(check.key)}.`,
+      );
+      return undefined;
+    }
+    if (access !== true && outcome.status !== undefined && outcome.status < 400) return null;
     if (check.environment.crypt !== undefined && outcome.lockedPage === true) {
       io.log(
         `${hostname}: ${appLabel(check.key)} answered with OpsCrew's 503 locked page; skipping site-down alert.`,
@@ -1089,6 +1137,13 @@ async function checkHttps(check, t, read, io) {
     }
   }
   const label = appLabel(check.key);
+  if (access === true && outcome.status !== undefined && isOpenAnswer(outcome.status)) {
+    return {
+      title: `OpsCrew check: ${label} is open without a login on ${hostname}`,
+      what: `${url} belongs behind Cloudflare Access, but it answered HTTP ${outcome.status} to a visitor without a login, so whoever knows the address gets in.`,
+      hint: ACCESS_HINT,
+    };
+  }
   return {
     title:
       outcome.status === undefined
@@ -1114,7 +1169,8 @@ async function httpsOnce(url, timeoutSeconds, fetch) {
       response.headers.get("cache-control") === "no-store";
     // `opscrew maintenance on` (feature 107): 503 with the page, or 200 for a load balancer's check.
     const closed = response.headers.get("x-opscrew-maintenance") === "on";
-    return { status: response.status, text: `HTTP ${response.status}`, lockedPage, closed };
+    const login = isAccessLogin(response);
+    return { status: response.status, text: `HTTP ${response.status}`, lockedPage, closed, login };
   } catch (error) {
     const code = errorCode(error);
     return {

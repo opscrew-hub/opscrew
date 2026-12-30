@@ -7,6 +7,7 @@ import { IMAGES } from "../pins";
 import type { RuntimeContext } from "../runtime";
 import { shellQuote } from "../runtime/services";
 import type { RenderedFile } from "../types";
+import { accessCheckLines, outsideAccessCheck, wgetAnswer } from "./access-check";
 import { REGISTRY_USER_SECRET } from "./azure-pipelines";
 import { FORGE_REGISTRY_TOKEN_SECRET } from "./forgejo-gitea";
 import { gitlabEnvironmentName } from "./gitlab";
@@ -238,15 +239,20 @@ export function renderBitbucketPipeline(plan: DeployPlan, ctx: RuntimeContext): 
           const healthTarget = plan.dns.domain
             ? `https://${plan.dns.domain}${healthPath(plan)}`
             : `http://\${DEPLOY_HOST}${healthPath(plan)}`;
+          const check = server.unlessClosed(
+            'i=0; while [ "$i" -lt 10 ]; do if wget -qO /dev/null --timeout=10 "' +
+              healthTarget +
+              '"; then break; fi; i=$((i + 1)); [ "$i" -lt 10 ] || { echo "Health check failed for ' +
+              healthTarget +
+              '" >&2; exit 1; }; sleep 5; done',
+          );
           return [
             ...homeCheck,
-            server.unlessClosed(
-              'i=0; while [ "$i" -lt 10 ]; do if wget -qO /dev/null --timeout=10 "' +
-                healthTarget +
-                '"; then break; fi; i=$((i + 1)); [ "$i" -lt 10 ] || { echo "Health check failed for ' +
-                healthTarget +
-                '" >&2; exit 1; }; sleep 5; done',
-            ),
+            plan.dns.domain === undefined
+              ? check
+              : accessCheckLines(plan, outsideAccessCheck(plan, plan.dns.domain, wgetAnswer), [
+                  check,
+                ]).join("\n"),
           ];
         })();
 

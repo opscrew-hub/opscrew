@@ -20,6 +20,7 @@ import type {
   CheckThresholds,
   ServerEntry,
 } from "../../check/check.mjs";
+import { behindAccess } from "../access";
 import { CHECK_SCRIPT } from "../generated/check";
 import { kubernetesTarget } from "../kubernetes/workloads";
 import { ACTIONS, RUNTIME_DEFAULTS } from "../pins";
@@ -136,14 +137,16 @@ export function checkEnvironmentKey(plan: DeployPlan): string {
 
 /**
  * The hostnames the check fetches for the plan, each with its health path: the plan's
- * `healthPath`, or `/` on a serverless target. Returns `[]` when there are no hostnames. The
- * Actions check and the Cloudflare uptime Worker check the same ones.
+ * `healthPath`, or `/` on a serverless target, with `access` where Cloudflare Access's login page
+ * answers there. Returns `[]` when there are no hostnames. The Actions check and the Cloudflare
+ * uptime Worker check the same ones.
  */
 export function checkHosts(plan: DeployPlan): CheckEnvironment["hosts"] {
   const hosts = siteHosts(plan);
   if (hosts.length === 0) return [];
   const path = isServerlessTarget(plan.target) ? "/" : healthPath(plan);
-  return hosts.map((hostname) => ({ hostname, healthPath: path }));
+  const access = behindAccess(plan, path) ? { access: true as const } : {};
+  return hosts.map((hostname) => ({ hostname, healthPath: path, ...access }));
 }
 
 /**

@@ -8,11 +8,12 @@ import {
 import { describe, expect, it } from "vitest";
 import { parse } from "yaml";
 import { readCheckScript, renderGeneratedCheck } from "../../scripts/gen-modules";
+import { withAccess } from "../__fixtures__/access";
 import { testPlan } from "../__fixtures__/plans";
 import { withServices } from "../catalog/__fixtures__/plans";
 import { CHECK_SCRIPT } from "../generated/check";
 import { portainerTestPlan } from "../portainer-target/__fixtures__/plans";
-import { ssrPlan } from "../serverless/__fixtures__/plans";
+import { cloudflarePlan, ssrPlan } from "../serverless/__fixtures__/plans";
 import type { RenderedFile } from "../types";
 import { inEnvironment, ofApp, splitPlan } from "../workflow/__fixtures__/plans";
 import {
@@ -142,6 +143,24 @@ describe("renderCheck", () => {
       "cancel-in-progress": false,
     });
     expect(disk.steps.at(-1).run).toBe("node opscrew/check/check.mjs --only disk:own-shop");
+  });
+
+  it("marks each hostname whose health path is behind Cloudflare Access (#756)", () => {
+    const plan = testPlan({ domain: "example.com", www: true });
+    expect(checkHosts(withAccess(plan, { healthPath: "/" }))).toEqual([
+      { hostname: "example.com", healthPath: "/", access: true },
+      { hostname: "www.example.com", healthPath: "/", access: true },
+    ]);
+    // The health path OpsCrew leaves open is the app's own answer, as without Access.
+    expect(checkHosts(withAccess(plan, { healthPath: "/up" }))).toEqual([
+      { hostname: "example.com", healthPath: "/up" },
+      { hostname: "www.example.com", healthPath: "/up" },
+    ]);
+    // On Cloudflare's hosting the check asks the front page, whatever the health path.
+    const site = withAccess(cloudflarePlan(), { healthPath: "/up" });
+    expect(checkHosts(site)).toEqual([
+      { hostname: "docs.example.com", healthPath: "/", access: true },
+    ]);
   });
 
   it("checks a runner machine's server over SSH from a job on that machine", () => {

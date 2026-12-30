@@ -61,6 +61,8 @@ const UptimeEntrySchema = z.looseObject({
       z.looseObject({
         hostname: z.string().regex(HOSTNAME),
         healthPath: z.string().regex(/^\/\S*$/),
+        /** Behind Cloudflare Access: its login page is what must answer there. */
+        access: z.literal(true).optional(),
       }),
     )
     .min(1),

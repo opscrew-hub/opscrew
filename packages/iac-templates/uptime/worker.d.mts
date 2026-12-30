@@ -6,7 +6,8 @@ export interface UptimeEntry {
   /** The app's key or name. */
   app: string;
   environment: string;
-  hosts: { hostname: string; healthPath: string }[];
+  /** With `access`, the health path is behind Cloudflare Access: its login page answers there. */
+  hosts: { hostname: string; healthPath: string; access?: true }[];
   webhook: "slack" | "discord" | "ntfy";
   /** The name of the Worker secret with the webhook's {@link UptimeHook}, `HOOK_<hex16>`. */
   secret: string;
@@ -149,6 +150,13 @@ export interface UptimeIo {
  */
 /** The most a report's body holds, in bytes; a longer one is refused with 413. */
 export const MAX_BODY: number;
+
+/** Copies of the scheduled check's (check.mjs): how it knows Cloudflare Access's login page. */
+export function isAccessLogin(answer: {
+  status: number;
+  headers: { get(name: string): string | null };
+}): boolean;
+export function isOpenAnswer(status: number): boolean;
 
 /** Copies of the scheduled check's (check.mjs): its thresholds, drill failures, hints and dates. */
 export const DISK_WARN: number;

@@ -434,6 +434,86 @@ describe("check.mjs", () => {
     expect(world.logs.filter((line) => line.includes("is closed for maintenance"))).toHaveLength(2);
   });
 
+  /** A redirect to the login page of Cloudflare Access. */
+  const accessLogin = {
+    status: 302,
+    body: "",
+    headers: {
+      location:
+        "https://acme.cloudflareaccess.com/cdn-cgi/access/login/example.com?redirect_url=%2F",
+    },
+  };
+  /** The app's front page is behind Cloudflare Access. */
+  const behindAccess = (world: World) => {
+    world.config = config({
+      environments: [
+        { ...PROD, hosts: [{ hostname: "example.com", healthPath: "/", access: true }] },
+      ],
+    });
+  };
+
+  it("behind Cloudflare Access, its login page passes and says nothing of the app", async () => {
+    const world = new World();
+    behindAccess(world);
+    world.answer("example.com", accessLogin);
+    expect(await run(env(), world.io())).toBe(0);
+    expect(world.open()).toEqual([]);
+    expect(world.sleeps).toEqual([]);
+    expect(world.logs).toContain(
+      "example.com: a visitor without a login is sent to Cloudflare Access, so the app itself can't be asked from outside.",
+    );
+  });
+
+  it("reports an app that belongs behind Cloudflare Access and answers without a login", async () => {
+    for (const answer of [200, 404, { status: 302, body: "", headers: { location: "/en" } }]) {
+      const world = new World();
+      behindAccess(world);
+      world.answer("example.com", answer);
+      await run(env(), world.io());
+      const [issue] = world.open();
+      expect(issue?.title).toBe(
+        "OpsCrew check: example-app (prod) is open without a login on example.com",
+      );
+      expect(issue?.body).toContain("belongs behind Cloudflare Access, but it answered HTTP");
+      expect(issue?.body).toContain("Run `npx opscrew provision`");
+
+      world.answer("example.com", accessLogin);
+      await run(env(), world.io());
+      expect(world.open()).toEqual([]);
+    }
+  });
+
+  it("doesn't call an app behind Access open for Cloudflare's own refusal, an error or silence", async () => {
+    for (const [answer, title] of [
+      [403, "answers HTTP 403"],
+      [521, "answers HTTP 521"],
+      ["timeout", "does not answer"],
+    ] as const) {
+      const world = new World();
+      behindAccess(world);
+      world.answer("example.com", answer);
+      await run(env(), world.io());
+      expect(world.open().map((issue) => issue.title)).toEqual([
+        `OpsCrew check: example-app (prod) ${title} on example.com`,
+      ]);
+    }
+  });
+
+  it("takes a login page nobody planned for no answer of the app, neither good nor bad", async () => {
+    const world = new World();
+    world.answer("example.com", 502);
+    await run(env(), world.io());
+    const open = world.open();
+    expect(open).toHaveLength(1);
+
+    world.answer("example.com", accessLogin);
+    expect(await run(env(), world.io())).toBe(0);
+    expect(world.open()).toEqual(open);
+    expect(world.logs).toContain(
+      "::warning::https://example.com/health was not checked: Cloudflare Access's login page answers there instead of example-app (prod).",
+    );
+  });
+
   it("reports a certificate with 10 days left, and leaves it alone while the host can't be reached", async () => {
     const world = new World();
     world.certDays.set("example.com", 10);

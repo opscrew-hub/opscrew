@@ -228,6 +228,7 @@ export async function runUptime(env, io) {
       clearStopped: false,
       changed,
       tried: new Set(),
+      unknown: new Set(),
     });
   }
 
@@ -247,6 +248,15 @@ export async function runUptime(env, io) {
     const reason = reasons[i];
     const current = e.old[hostname];
     const name = label(e.entry);
+    if (reason === LOGIN) {
+      // Nothing is known of the app, so its state stays as it was.
+      console.log(
+        `${e.id}: ${hostname} was not checked: Cloudflare Access's login page answers there instead of the app.`,
+      );
+      e.unknown.add(hostname);
+      continue;
+    }
+    const open = reason === OPEN;
     if (reason === CLOSED) {
       // `opscrew maintenance on` closed the app, whatever it was before: said once, never as down.
       if (current?.status === "closed" || budget === 0) continue;
@@ -262,8 +272,10 @@ export async function runUptime(env, io) {
       continue;
     }
     if (reason !== null) {
-      if (current?.status === "down") continue;
-      if (current?.status === "stopped") {
+      // An app that was down and is open now is news of its own, and the other way round.
+      const turned = current?.status === "down" && open !== (current.reason === OPEN);
+      if (current?.status === "down" && !turned) continue;
+      if (current?.status === "stopped" && !open) {
         if (e.appStopped !== null) continue;
         // The server reported running (stopped:<id> cleared), yet the probe still fails:
         // treat as a new failure so a real outage after a failed deploy is never swallowed,
@@ -277,7 +289,7 @@ export async function runUptime(env, io) {
         e.changed = true;
         continue;
       }
-      if (e.appStopped !== null) {
+      if (e.appStopped !== null && !open) {
         if (budget === 0) continue;
         budget--;
         const locked = e.appStopped.locked === true;
@@ -302,7 +314,7 @@ export async function runUptime(env, io) {
         e.changed = true;
         continue;
       }
-      if (current === undefined || current.status === "closed") {
+      if (current === undefined || current.status === "closed" || current.status === "stopped") {
         e.next[hostname] = { status: "suspect", since: iso(now), reason };
         e.changed = true;
         continue;
@@ -310,13 +322,20 @@ export async function runUptime(env, io) {
       // From suspect to down: the change counts once its post is accepted.
       if (budget === 0) continue;
       budget--;
-      const message = {
-        down: true,
-        title: `OpsCrew uptime check: ${name} is down`,
-        text: `OpsCrew uptime check: ${name} is down on ${hostname}: ${reason}, since ${utc(current.since)}. Run npx opscrew status to see more.`,
-      };
+      const since = turned ? iso(now) : current.since;
+      const message = open
+        ? {
+            down: true,
+            title: `OpsCrew uptime check: ${name} is open without a login`,
+            text: `OpsCrew uptime check: ${name} is open without a login on ${hostname}: it belongs behind Cloudflare Access, but it answers whoever knows the address, since ${utc(since)}. Run npx opscrew provision to put Access back.`,
+          }
+        : {
+            down: true,
+            title: `OpsCrew uptime check: ${name} is down`,
+            text: `OpsCrew uptime check: ${name} is down on ${hostname}: ${reason}, since ${utc(since)}. Run npx opscrew status to see more.`,
+          };
       if (!(await post(e, message, io.fetch))) continue;
-      e.next[hostname] = { status: "down", since: current.since, reason };
+      e.next[hostname] = { status: "down", since, reason };
       e.changed = true;
       continue;
     }
@@ -339,6 +358,12 @@ export async function runUptime(env, io) {
     // From down or stopped to up: the change counts once its post is accepted.
     if (budget === 0) continue;
     budget--;
+    const again =
+      current.status === "closed"
+        ? "is open again"
+        : current.reason === OPEN
+          ? "asks for a login again"
+          : "is up again";
     const message =
       current.status === "stopped"
         ? {
@@ -348,8 +373,8 @@ export async function runUptime(env, io) {
           }
         : {
             down: false,
-            title: `OpsCrew uptime check: ${name} is ${current.status === "closed" ? "open" : "up"} again`,
-            text: `OpsCrew uptime check: ${name} is ${current.status === "closed" ? "open" : "up"} again on ${hostname}, after ${duration(now - Date.parse(current.since))}.`,
+            title: `OpsCrew uptime check: ${name} ${again}`,
+            text: `OpsCrew uptime check: ${name} ${again} on ${hostname}, after ${duration(now - Date.parse(current.since))}.`,
           };
     if (!(await post(e, message, io.fetch))) continue;
     delete e.next[hostname];
@@ -386,14 +411,17 @@ export async function runUptime(env, io) {
     }
     if (e.clearStopped && e.appStopped !== null) await kv.delete(STOPPED + e.id);
     // The counts are of the hostnames this run tried; those past the cap are not checked.
-    const states = [...e.tried].flatMap((hostname) => e.next[hostname] ?? []);
+    const states = [...e.tried]
+      .filter((hostname) => !e.unknown.has(hostname))
+      .flatMap((hostname) => e.next[hostname] ?? []);
     const suspect = states.filter((s) => s.status === "suspect").length;
     const stoppedHosts = states.filter((s) => s.status === "stopped").length;
     const closed = states.filter((s) => s.status === "closed").length;
     const down = states.length - suspect - stoppedHosts - closed;
-    const unchecked = e.entry.hosts.length - e.tried.size;
+    const checked = e.tried.size - e.unknown.size;
+    const unchecked = e.entry.hosts.length - checked;
     console.log(
-      `${e.id}: ${e.tried.size - states.length} up, ${suspect} suspect, ${down} down${stoppedHosts === 0 ? "" : `, ${stoppedHosts} stopped`}${closed === 0 ? "" : `, ${closed} closed`}${unchecked === 0 ? "" : `, ${unchecked} not checked`}.`,
+      `${e.id}: ${checked - states.length} up, ${suspect} suspect, ${down} down${stoppedHosts === 0 ? "" : `, ${stoppedHosts} stopped`}${closed === 0 ? "" : `, ${closed} closed`}${unchecked === 0 ? "" : `, ${unchecked} not checked`}.`,
     );
   }
 }
@@ -955,10 +983,40 @@ async function pool(items, fn) {
 /** What {@link tryHost} says of a hostname that shows the page of `opscrew maintenance on` (107). */
 const CLOSED = "closed for maintenance";
 
-/** One try, which never reads the answer's body: `null` when up, else the failure's reason. */
-async function tryHost({ hostname, healthPath }, fetch) {
+/** What {@link tryHost} says where Cloudflare Access's login page answers instead of the app. */
+const LOGIN = "Cloudflare Access's login page";
+
+/** The reason of a hostname that belongs behind Cloudflare Access and answers without a login. */
+const OPEN = "open without a login";
+
+/** A copy of check.mjs's `isAccessLogin`: whether an answer sends the visitor to Access's login. */
+export function isAccessLogin({ status, headers }) {
+  if (status < 300 || status > 399) return false;
+  try {
+    const { protocol, hostname, pathname } = new URL(headers.get("location"));
+    return (
+      protocol === "https:" &&
+      hostname.endsWith(".cloudflareaccess.com") &&
+      !pathname.startsWith("/cdn-cgi/access/sso/")
+    );
+  } catch {
+    return false;
+  }
+}
+
+/** A copy of check.mjs's `isOpenAnswer`: whether a status there shows that the app is open. */
+export function isOpenAnswer(status) {
+  return status < 500 && status !== 403 && status !== 429;
+}
+
+/**
+ * One try, which never reads the answer's body: `null` when up, else the failure's reason. Behind
+ * Cloudflare Access (`access`), its login page is what counts as up.
+ */
+async function tryHost({ hostname, healthPath, access }, fetch) {
   let status;
   let closed = false;
+  let login = false;
   try {
     const response = await fetch(`https://${hostname}${healthPath}`, {
       redirect: "manual",
@@ -967,11 +1025,14 @@ async function tryHost({ hostname, healthPath }, fetch) {
     });
     status = response.status;
     closed = response.headers.get("x-opscrew-maintenance") === "on";
+    login = isAccessLogin(response);
     await response.body?.cancel();
   } catch {
     if (status === undefined) return "not reachable";
   }
+  if (login) return access === true ? null : LOGIN;
   if (closed) return CLOSED;
+  if (access === true && isOpenAnswer(status)) return OPEN;
   if (status >= 200 && status < 400) return null;
   // Cloudflare's own errors: the origin's certificate, or the origin not answering.
   if (status === 525 || status === 526) return "an invalid certificate";
