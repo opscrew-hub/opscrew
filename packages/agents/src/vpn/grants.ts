@@ -384,7 +384,7 @@ export async function vpnGrant(
     await confirmFullAccess(deps, options, device, service, command);
   }
   // A file written for a read-only login must never give full access.
-  if (access === "full") await removeLoginFile(deps.paths, device, service.name);
+  if (access === "full") await removeLoginFile(deps, device, service.name, flag);
 
   const key = passwordKey(device, service.name);
   // Such a login changes only with a deploy, and until then its password still gives full access:
@@ -507,7 +507,7 @@ export async function vpnRevoke(
     network: { ...network, grants: network.grants.filter((g) => g !== grant) },
   };
 
-  await removeLoginFile(deps.paths, device, service.name);
+  await removeLoginFile(deps, device, service.name, flag);
   const target = await networkServer(deps, plan, server, options.services ?? {});
   const outcomes: HostPlanOutcome[] = [
     ...(

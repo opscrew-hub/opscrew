@@ -73,7 +73,7 @@ command that signs in with that file, which you give to the agent:
 
 | Service | The command it prints |
 |---|---|
-| Postgres | `psql -w "postgresql://laptop@…/app?passfile=…"` |
+| Postgres | `psql -w -d "postgresql://laptop@…/app?passfile=…"` |
 | MySQL | `mysql --defaults-file="…" -h … -P … -u laptop app` |
 | MariaDB | `mariadb --defaults-file="…" -h … -P … -u laptop app` |
 | MongoDB | `mongosh --nodb --file "…" --file <query.js>` |
@@ -156,6 +156,9 @@ still has a login.
   and says to run `npx opscrew provision`.
 - **"permission denied" or `NOPERM`:** the login is read-only and the command writes. Use
   `--full` only if you really need to change data.
+- **MySQL says "Access denied" with the login file:** `mysql` also reads the passwords saved with
+  `mysql_config_editor` (`~/.mylogin.cnf`), and one saved as `client` or `mysql` wins over the file. See
+  them with `mysql_config_editor print --all`, and save that one under another name (`--login-path=<name>`).
 - **The password is lost:** it is in `generated_values.json` on the computer that granted access, and
   in the recovery copy. `vpn grant` run again there prints the connection details again, with the
   same password.

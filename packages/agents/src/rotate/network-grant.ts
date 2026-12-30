@@ -164,10 +164,9 @@ export async function rotateGrant(
   let password: string | undefined;
   let hash: string;
   let copy: RefreshRecoveryResult;
-  // A login file (`vpn grant --login-file`) holds the old password.
-  let hadFile: boolean;
+  // A login file (`vpn grant --login-file`) holds the old password: it goes before the change.
   if (declared(service)) {
-    hadFile = await removeLoginFile(deps.paths, device, service.name);
+    await removeLoginFile(deps, device, service.name, flags);
     ({ password, hash, copy } = await rotateDeviceLogin(
       deps,
       plan,
@@ -183,7 +182,7 @@ export async function rotateGrant(
       );
     }
     await assertValuesCurrent(deps);
-    hadFile = await removeLoginFile(deps.paths, device, service.name);
+    await removeLoginFile(deps, device, service.name, flags);
     ({ password, hash } = await newPasswordByHostPlan(
       deps,
       plan,
@@ -195,11 +194,6 @@ export async function rotateGrant(
   const server = serverOfService(plan, service.name);
   const address = memberAddress(plan, server);
   const { port } = serviceSpec(service.kind);
-  if (hadFile) {
-    deps.reporter.info(
-      `The login's file held the old password and is removed. Run \`opscrew vpn grant ${device} ${service.name}${flags} --login-file\` for a new one.`,
-    );
-  }
   if (password !== undefined) {
     deps.reporter.info(
       `The connection details are shown only now. The password stays on this computer, with OpsCrew's generated values (${generatedValuesFile(deps)}).`,
