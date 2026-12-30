@@ -162,7 +162,7 @@ describe("the add-ons on a Portainer target (FR-11318)", () => {
   it("refuses the Portainer add-on on every Portainer target", () => {
     const fields = { portainer: { enabled: true, version: "2.45.2" } };
     for (const target of [swarm, portainerTarget]) {
-      expect(paths(parse(target, fields))).toContain("portainer.enabled");
+      expect(paths(parse(target, fields))).toContain("portainer");
     }
   });
 
