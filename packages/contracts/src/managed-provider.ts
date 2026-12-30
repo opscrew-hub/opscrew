@@ -295,6 +295,8 @@ export interface ManagedCloudSnapshotEntry {
   readonly sizeGb?: number;
   /** True for a backup the cloud took on its own schedule. */
   readonly automatic?: boolean;
+  /** When the cloud deletes it by itself, where it says so. */
+  readonly expiresAt?: string;
 }
 
 /** A database that the cloud runs, by the plan's `service` (`rds-postgres`) and the cloud's name. */
@@ -354,8 +356,43 @@ export interface ManagedCloudDatabaseFacts {
   readonly atlasPrivateLink?: boolean;
   /** True when the Atlas cluster uses `MONGODB-AWS` IAM role authentication (auto-rotating, no static password). */
   readonly atlasIamAuth?: boolean;
-  /** Hourly USD cost for an on-demand throwaway copy (e.g., Atlas `M10` `~$0.08/hr`). */
-  readonly copyHourlyUsd?: number;
+  /**
+   * How many days back the cloud can restore to any time, where those are not all the days it keeps its
+   * automatic backups (`keepsDays`).
+   */
+  readonly restoreWindowDays?: number;
+  /** The next larger size its server can have, where a copy runs beside it and needs the memory. */
+  readonly nextSize?: string;
+  /** How many days the cloud keeps a snapshot taken by hand, where it deletes those by itself too. */
+  readonly snapshotKeepsDays?: number;
+  /** The throwaway copy of it, where that isn't a server of its own size at its own price. */
+  readonly copy?: {
+    readonly size: string;
+    readonly storageGb: number;
+    readonly hourlyUsd: number;
+    /** The disk that the price has in it: a larger one costs more. */
+    readonly includedGb: number;
+  };
+}
+
+/** The login that OpsCrew makes for one restore or drill, where a server's own can't be changed. */
+export interface ManagedCloudCopyLogin {
+  readonly username: string;
+  /** The copy's name in the cloud's own console, where that isn't its `copyId`. */
+  readonly serverName: string;
+  /** After how many hours the cloud deletes the login by itself. */
+  readonly hours: number;
+  /**
+   * Makes the login with `password` or gives it that one, for exactly the servers `opens`: the
+   * restored `copy`, the `app`'s own, or both; and waits until it can sign in. Called only after an
+   * approval that names it. `deleteDatabaseCopy` removes it with the copy.
+   */
+  open(input: {
+    readonly password: string;
+    readonly opens: readonly ("copy" | "app")[];
+  }): Promise<void>;
+  /** Deletes the login, if it is there. */
+  close(): Promise<void>;
 }
 
 /** The database that an app has already, before its infrastructure files are rendered again. */
@@ -389,8 +426,15 @@ export interface ManagedCloudDatabaseCopy {
   readonly marks: ManagedCloudMarks;
   /** When it was made, where the cloud says. */
   readonly createdAt?: string;
-  /** Kind of copy artifact (managed DB server, EBS copy volume, or on-host copy container). */
-  readonly kind?: "server" | "volume" | "container";
+  /**
+   * Kind of copy artifact (managed DB server, EBS copy volume, on-host copy container, or only the
+   * login made for a copy, whose server isn't there).
+   */
+  readonly kind?: "server" | "volume" | "container" | "login";
+  /** Its name in the cloud's own console, where that isn't its `id`. */
+  readonly name?: string;
+  /** It is named as OpsCrew names its copies, whatever its `id`, and may lack OpsCrew's marks. */
+  readonly namedAsCopy?: true;
   /** Attached or detached EBS volume id for an EC2+EBS copy. */
   readonly volumeId?: string;
   /** Current state reported by the cloud (e.g. `available`, `in-use`, `running`). */
@@ -405,8 +449,10 @@ export interface ManagedCloudDatabaseDestroyResult {
   readonly finalSnapshotMonthlyUsd?: number;
   /** DB EC2 instance stopped before volume detachment to avoid stuck `in-use` detaches. */
   readonly stoppedInstanceId?: string;
-  /** Whether deletion protection was disabled on an Aurora cluster before destroy. */
+  /** Whether deletion protection was turned off on the cluster (Aurora, Atlas) before destroy. */
   readonly disabledDeletionProtection?: boolean;
+  /** Turns that back on, for a destroy that then failed; nothing for a cluster that is gone. */
+  readonly restoreProtection?: () => Promise<void>;
   /** Tagged DLM/manual EBS snapshots deleted when `--delete-data` was approved. */
   readonly deletedSnapshots?: readonly string[];
   /** Tagged DLM/manual snapshots still present outside Terraform state (billed at $0.05/GB-mo). */
@@ -775,6 +821,11 @@ export interface ManagedCloudConnector {
     readonly identifierPrefix: string;
     readonly service?: string;
   }): Promise<readonly ManagedCloudSnapshotEntry[]>;
+  /**
+   * After how many days the cloud deletes a snapshot of `service` that `takeSnapshot` takes;
+   * `undefined` when it keeps it until somebody deletes it. Optional.
+   */
+  snapshotKeepsDays?(service: string): number | undefined;
   takeSnapshot(input: {
     readonly region: string;
     readonly service: string;
@@ -836,9 +887,17 @@ export interface ManagedCloudConnector {
     readonly port: string;
   }>;
   /**
-   * Asks the cloud once to delete the server `copyId` with its data and its backups, only if it has
-   * all of `marks`; `listDatabaseCopies` shows when it is gone. The cloud refuses it while it still
-   * makes the server.
+   * The login of the copy `copyId`, for a database whose users belong to no single server, so that a
+   * password set for the copy would be the app's too; `undefined` for any other. Making this object
+   * changes nothing. Optional.
+   */
+  copyLogin?(
+    input: ManagedCloudDatabase & { readonly copyId: string; readonly marks: ManagedCloudMarks },
+  ): ManagedCloudCopyLogin | undefined;
+  /**
+   * Asks the cloud once to delete the server `copyId` with its data, its backups and its `copyLogin`,
+   * only if it has all of `marks`; `listDatabaseCopies` shows when all of it is gone. The cloud
+   * refuses it while it still makes the server.
    */
   deleteDatabaseCopy?(
     input: ManagedCloudDatabase & { readonly copyId: string; readonly marks: ManagedCloudMarks },

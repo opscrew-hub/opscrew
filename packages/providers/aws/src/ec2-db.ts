@@ -18,7 +18,7 @@ import {
   type AwsTarget,
   isAwsEc2EbsDatabaseService,
 } from "@opscrew/plan-schema";
-import { ATLAS_TIER_RATES_USD } from "./atlas";
+import { ATLAS_TIERS } from "./atlas";
 import { awsBehindNat } from "./ecs-task";
 import { AWS_UNIT_RATES_USD, ec2InstanceMonthlyUsd, regionalUsd, roundUsd } from "./pricing";
 
@@ -100,6 +100,12 @@ export const EC2_DB_ALLOWED_INSTANCE_TYPES: readonly string[] = [
   "t3.medium",
   "t3.large",
 ];
+
+/** The next larger machine of the same kind; `undefined` for the largest, or one not listed. */
+export function nextEc2DbInstanceType(type: string): string | undefined {
+  const next = EC2_DB_ALLOWED_INSTANCE_TYPES[EC2_DB_ALLOWED_INSTANCE_TYPES.indexOf(type) + 1];
+  return next?.split(".")[0] === type.split(".")[0] ? next : undefined;
+}
 
 export interface Ec2DbEngineSpec {
   readonly service: AwsEc2EbsDatabaseService;
@@ -472,7 +478,7 @@ export function buildEc2DbDecision(input: {
       Math.max(0, storageGb - 20) * AWS_UNIT_RATES_USD.rdsGp3GbMonthly,
     input.region,
   );
-  const atlasM10Usd = regionalUsd(ATLAS_TIER_RATES_USD.M10.monthlyUsd, input.region);
+  const atlasM10Usd = regionalUsd(ATLAS_TIERS.M10.monthlyUsd, input.region);
   const alternatives: AwsComponentAlternative[] = isMongo
     ? [
         {

@@ -667,7 +667,24 @@ export function awsAuroraCopies(tools: AuroraTools) {
         );
       }
       return {
-        ...(disabledDeletionProtection ? { disabledDeletionProtection } : {}),
+        ...(disabledDeletionProtection
+          ? {
+              disabledDeletionProtection,
+              restoreProtection: async () => {
+                const now = await describeCluster(region, clusterId).catch((error: unknown) => {
+                  if (error instanceof Error && /DBClusterNotFound/i.test(error.message)) return;
+                  throw error;
+                });
+                if (now === undefined || now.status === "deleting") return;
+                await query(region, {
+                  Action: "ModifyDBCluster",
+                  DBClusterIdentifier: clusterId,
+                  DeletionProtection: "true",
+                  ApplyImmediately: "true",
+                });
+              },
+            }
+          : {}),
         ...(warnings.length === 0 ? {} : { warnings }),
       };
     },

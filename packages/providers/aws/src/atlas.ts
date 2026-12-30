@@ -12,8 +12,10 @@
  * - All OAuth client secrets, bearer tokens, and DB passwords are registered with `deps.redactor`
  *   before any network call or error handling.
  */
-import type { ManagedCloudConnectorDeps } from "@opscrew/contracts";
+import { createHash } from "node:crypto";
+import type { ManagedCloudConnectorDeps, ManagedCloudMarks } from "@opscrew/contracts";
 import {
+  AWS_ATLAS_DEDICATED_TIERS,
   AWS_ATLAS_DEFAULT_CIDR,
   type AwsAtlasDedicatedTier,
   type AwsComponentAlternative,
@@ -48,6 +50,20 @@ export const ATLAS_DEFAULT_STORAGE_GB = 10 as const;
 /** Default MongoDB Atlas Cloud Backup snapshot retention (days). */
 export const ATLAS_DEFAULT_RETENTION_DAYS = 7 as const;
 
+/**
+ * How long Atlas keeps a snapshot taken by hand (days), which it deletes by itself then. Atlas asks
+ * for a number from 1 on and documents no largest one, so this is a year, as long as its own default
+ * policy keeps the monthly ones (https://www.mongodb.com/docs/atlas/backup/cloud-backup/scheduling/
+ * and the Admin API's `takeSnapshots`, read 2026-12-30).
+ */
+export const ATLAS_SNAPSHOT_KEEPS_DAYS = 365 as const;
+
+/** The most days back that Atlas can restore to any time here: how long it keeps its hourly ones. */
+export const ATLAS_RESTORE_WINDOW_DAYS = 7 as const;
+
+/** After how many hours Atlas deletes the login of a restore or a drill by itself: a week at most. */
+export const ATLAS_COPY_LOGIN_HOURS = 24 as const;
+
 /** Default MongoDB major version for new Atlas clusters. */
 export const ATLAS_DEFAULT_MONGO_MAJOR_VERSION = "8.0" as const;
 
@@ -76,30 +92,99 @@ export const ATLAS_API_ACCEPT_HEADER = "application/vnd.atlas.2025-03-12+json" a
 /** Atlas S3 backup export rate (`$0.125/GB`, verified `2026-12-27`, `research.md` R4.1). */
 export const ATLAS_S3_EXPORT_GB_USD = 0.125 as const;
 
-/** On-demand throwaway `M10` cluster hourly rate (`~$0.08/hr`, billed hourly by MongoDB Atlas). */
-export const ATLAS_DRILL_M10_HOURLY_USD = 0.08 as const;
+/** What a dedicated tier of MongoDB Atlas on AWS costs and holds. */
+export interface AtlasTier {
+  readonly hourlyUsd: number;
+  readonly monthlyUsd: number;
+  /** The disk in GB that the price has in it, which a cluster gets without another choice. */
+  readonly defaultStorageGb: number;
+  /** The largest disk in GB. */
+  readonly largestStorageGb: number;
+}
 
 /**
- * MongoDB Atlas dedicated tier rates on AWS `us-east-1` (`730 h/mo`, verified `2026-12-27`,
- * `specs/114-aws-services/research.md` R4.1). Atlas publishes both figures and rounds the hourly one.
+ * The dedicated tiers, smallest first. The one place for what differs between them.
+ * - Prices: `us-east-1`, 730 hours a month, verified 2026-12-27 (`specs/114-aws-services/research.md`
+ *   R4.1). Atlas publishes both figures and rounds the hourly one.
+ * - Disks: "Default Storage" and "Storage Range" at
+ *   https://www.mongodb.com/docs/atlas/reference/amazon-aws/, read 2026-12-30.
  */
-export const ATLAS_TIER_RATES_USD: Readonly<
-  Record<
-    AwsAtlasDedicatedTier,
-    { readonly hourlyUsd: number; readonly monthlyUsd: number; readonly defaultStorageGb: number }
-  >
-> = {
-  M10: { hourlyUsd: 0.08, monthlyUsd: 56.94, defaultStorageGb: 10 },
-  M20: { hourlyUsd: 0.201, monthlyUsd: 146.72, defaultStorageGb: 20 },
-  M30: { hourlyUsd: 0.54, monthlyUsd: 394.2, defaultStorageGb: 40 },
-  M40: { hourlyUsd: 1.04, monthlyUsd: 759.2, defaultStorageGb: 80 },
-  M50: { hourlyUsd: 2.0, monthlyUsd: 1460.0, defaultStorageGb: 160 },
-  M60: { hourlyUsd: 3.95, monthlyUsd: 2883.5, defaultStorageGb: 320 },
-  M80: { hourlyUsd: 7.3, monthlyUsd: 5329.0, defaultStorageGb: 750 },
-  M140: { hourlyUsd: 11.4, monthlyUsd: 8322.0, defaultStorageGb: 1000 },
-  M200: { hourlyUsd: 14.5, monthlyUsd: 10585.0, defaultStorageGb: 1500 },
-  M300: { hourlyUsd: 21.8, monthlyUsd: 15914.0, defaultStorageGb: 2000 },
+export const ATLAS_TIERS: Readonly<Record<AwsAtlasDedicatedTier, AtlasTier>> = {
+  M10: { hourlyUsd: 0.08, monthlyUsd: 56.94, defaultStorageGb: 10, largestStorageGb: 128 },
+  M20: { hourlyUsd: 0.201, monthlyUsd: 146.72, defaultStorageGb: 20, largestStorageGb: 255 },
+  M30: { hourlyUsd: 0.54, monthlyUsd: 394.2, defaultStorageGb: 40, largestStorageGb: 512 },
+  M40: { hourlyUsd: 1.04, monthlyUsd: 759.2, defaultStorageGb: 80, largestStorageGb: 1024 },
+  M50: { hourlyUsd: 2.0, monthlyUsd: 1460.0, defaultStorageGb: 160, largestStorageGb: 4096 },
+  M60: { hourlyUsd: 3.95, monthlyUsd: 2883.5, defaultStorageGb: 320, largestStorageGb: 4096 },
+  M80: { hourlyUsd: 7.3, monthlyUsd: 5329.0, defaultStorageGb: 750, largestStorageGb: 4096 },
+  M140: { hourlyUsd: 11.4, monthlyUsd: 8322.0, defaultStorageGb: 1000, largestStorageGb: 4096 },
+  M200: { hourlyUsd: 14.5, monthlyUsd: 10585.0, defaultStorageGb: 1500, largestStorageGb: 4096 },
+  M300: { hourlyUsd: 21.8, monthlyUsd: 15914.0, defaultStorageGb: 2000, largestStorageGb: 4096 },
 };
+
+/**
+ * The smallest tier that takes a disk of `diskGb`, for a throwaway copy: Atlas restores only into a
+ * cluster with a disk as large as the snapshot's. `undefined` for one that no tier takes.
+ */
+export function atlasCopyTier(diskGb: number): AwsAtlasDedicatedTier | undefined {
+  return AWS_ATLAS_DEDICATED_TIERS.find((tier) => diskGb <= ATLAS_TIERS[tier].largestStorageGb);
+}
+
+/** The hash that tells `text` from others in a name that Atlas keeps short. */
+const shortHash = (text: string) => createHash("sha256").update(text).digest("hex").slice(0, 10);
+
+const COPY_NAME = "opscrew-copy-";
+const COPY_LOGIN = "opscrew_copy_";
+
+/**
+ * The name in Atlas of the throwaway cluster `copyId`. Atlas tells clusters of a project apart by the
+ * first 23 characters, and a peered project takes no longer names; this has 23
+ * (https://www.mongodb.com/docs/atlas/reference/atlas-limits/, read 2026-12-30).
+ */
+export const atlasCopyName = (copyId: string): string => `${COPY_NAME}${shortHash(copyId)}`;
+
+/** The login of the throwaway cluster `copyId`. */
+export const atlasCopyLogin = (copyId: string): string => `${COPY_LOGIN}${shortHash(copyId)}`;
+
+/** Whether a cluster or a login is named as OpsCrew names those of its copies. */
+export const isAtlasCopyName = (name: string): boolean =>
+  /^opscrew[-_]copy[-_][0-9a-f]{10}$/.test(name);
+
+/**
+ * `text` in the characters that a tag of Atlas takes: letters, numbers, spaces and `; @ _ - . +`
+ * (https://www.mongodb.com/docs/atlas/tags/, read 2026-12-30). Any other, and `+` itself, becomes
+ * `+` with its code, so that {@link fromAtlasTag} gives the text back.
+ */
+export const toAtlasTag = (text: string): string =>
+  [...Buffer.from(text, "utf8")]
+    .map((byte) => {
+      const one = String.fromCharCode(byte);
+      return /[A-Za-z0-9 ;@_.-]/.test(one)
+        ? one
+        : `+${byte.toString(16).toUpperCase().padStart(2, "0")}`;
+    })
+    .join("");
+
+/** The text that {@link toAtlasTag} wrote. */
+export const fromAtlasTag = (tag: string): string =>
+  Buffer.from(
+    tag.replace(/\+([0-9A-F]{2})/g, (_, code: string) =>
+      String.fromCharCode(Number.parseInt(code, 16)),
+    ),
+    "latin1",
+  ).toString("utf8");
+
+/** `marks` as tags or labels at Atlas. */
+export const atlasTags = (marks: ManagedCloudMarks): Record<string, string> =>
+  Object.fromEntries(
+    Object.entries(marks).map(([name, value]) => [toAtlasTag(name), toAtlasTag(value)]),
+  );
+
+/** The marks in tags or labels at Atlas. */
+export const atlasMarks = (tags: Readonly<Record<string, string>>): ManagedCloudMarks =>
+  Object.fromEntries(
+    Object.entries(tags).map(([name, value]) => [fromAtlasTag(name), fromAtlasTag(value)]),
+  );
 
 /** Maps an AWS region code (`us-east-1`) to the MongoDB Atlas AWS region identifier (`US_EAST_1`). */
 export function atlasRegionForAws(region: string): string {
@@ -160,7 +245,7 @@ export function atlasConfig(target: Pick<AwsTarget, "components">): AwsAtlasConf
     : ATLAS_DEFAULT_TIER;
   const privateLink = cfg.privateLink === true;
   const iamAuth = cfg.iamAuth === true;
-  const defaultStorage = ATLAS_TIER_RATES_USD[tier].defaultStorageGb;
+  const defaultStorage = ATLAS_TIERS[tier].defaultStorageGb;
   const storageGb =
     typeof cfg.storageGb === "number" && Number.isInteger(cfg.storageGb) && cfg.storageGb >= 10
       ? cfg.storageGb
@@ -207,7 +292,7 @@ export function atlasMonthlyUsd(input: {
   readonly region: string;
 }): AtlasMonthlyPrice {
   const tier = input.tier ?? ATLAS_DEFAULT_TIER;
-  const rate = ATLAS_TIER_RATES_USD[tier];
+  const rate = ATLAS_TIERS[tier];
   const clusterMonthlyUsd = regionalUsd(rate.monthlyUsd, input.region);
   const privateLinkMonthlyUsd =
     input.privateLink === true
@@ -330,7 +415,7 @@ export function buildAtlasDecision(input: {
   const tier = input.tier ?? ATLAS_DEFAULT_TIER;
   const privateLink = input.privateLink === true;
   const iamAuth = input.iamAuth === true;
-  const storageGb = input.storageGb ?? ATLAS_TIER_RATES_USD[tier].defaultStorageGb;
+  const storageGb = input.storageGb ?? ATLAS_TIERS[tier].defaultStorageGb;
   const backupRetentionDays = input.backupRetentionDays ?? ATLAS_DEFAULT_RETENTION_DAYS;
   const atlasCidrBlock = input.atlasCidrBlock ?? AWS_ATLAS_DEFAULT_CIDR;
   const price = atlasMonthlyUsd({ tier, privateLink, region: input.region });
@@ -388,6 +473,22 @@ export interface AtlasDatabaseUser {
   readonly username: string;
   readonly databaseName: string;
   readonly awsIAMType?: string;
+  readonly labels?: Readonly<Record<string, string>>;
+}
+
+/** A database user to make, or to change into this. */
+export interface AtlasUserInput {
+  readonly projectId: string;
+  readonly username: string;
+  /** Absent for a role of AWS's, which signs in without one. */
+  readonly password?: string;
+  /** The database whose data it may read and write. */
+  readonly databaseName: string;
+  /** The clusters it opens; users belong to the project, so one without any opens them all. */
+  readonly clusters: readonly string[];
+  /** When Atlas deletes it by itself. */
+  readonly deleteAfterDate?: string;
+  readonly labels?: Readonly<Record<string, string>>;
 }
 
 /** Shape of an Atlas cluster returned by the Atlas Admin API v2. */
@@ -415,6 +516,16 @@ export interface AtlasSnapshotInfo {
   readonly status: string;
   readonly storageSizeBytes?: number;
   readonly snapshotType?: string;
+  /** When Atlas deletes it by itself. */
+  readonly expiresAt?: string;
+}
+
+/** What Atlas's own backup schedule of a cluster keeps. */
+export interface AtlasBackupSchedule {
+  /** The days that it keeps a daily snapshot; 0 when it takes none. */
+  readonly dailyKeepsDays: number;
+  /** The days back that it can restore to any time. */
+  readonly restoreWindowDays: number;
 }
 
 /** Shape of an Atlas Cloud Backup restore job returned by the Atlas Admin API v2. */
@@ -431,17 +542,8 @@ export interface AtlasRestoreJobInfo {
 /** Typed MongoDB Atlas Admin API v2 client authenticated with OAuth 2.0 Service Account credentials. */
 export interface AtlasAdminClient {
   listDatabaseUsers(projectId: string): Promise<readonly AtlasDatabaseUser[]>;
-  upsertScramUser(input: {
-    readonly projectId: string;
-    readonly username: string;
-    readonly password: string;
-    readonly databaseName: string;
-  }): Promise<void>;
-  upsertAwsIamUser(input: {
-    readonly projectId: string;
-    readonly roleArn: string;
-    readonly databaseName: string;
-  }): Promise<void>;
+  /** Makes or changes a user, and waits until the clusters it opens let it sign in. */
+  upsertUser(input: AtlasUserInput): Promise<void>;
   deleteDatabaseUser(projectId: string, username: string, authDb?: string): Promise<void>;
   listClusters(projectId: string): Promise<readonly AtlasClusterInfo[]>;
   getCluster(projectId: string, clusterName: string): Promise<AtlasClusterInfo | undefined>;
@@ -459,6 +561,11 @@ export interface AtlasAdminClient {
   setTerminationProtection(projectId: string, clusterName: string, enabled: boolean): Promise<void>;
   deleteCluster(projectId: string, clusterName: string): Promise<void>;
   listSnapshots(projectId: string, clusterName: string): Promise<readonly AtlasSnapshotInfo[]>;
+  /** `undefined` for a cluster without Atlas's backups. */
+  getBackupSchedule(
+    projectId: string,
+    clusterName: string,
+  ): Promise<AtlasBackupSchedule | undefined>;
   takeSnapshot(
     projectId: string,
     clusterName: string,
@@ -499,6 +606,51 @@ function asRecord(v: unknown): Record<string, unknown> | undefined {
     : undefined;
 }
 
+/** Tags or labels, as Atlas lists them. */
+function keyValues(raw: unknown): Record<string, string> {
+  const found: Record<string, string> = {};
+  for (const one of Array.isArray(raw) ? raw : []) {
+    const { key, value } = asRecord(one) ?? {};
+    if (typeof key === "string" && typeof value === "string") found[key] = value;
+  }
+  return found;
+}
+
+const listed = (values: Readonly<Record<string, string>>) =>
+  Object.entries(values).map(([key, value]) => ({ key, value }));
+
+function parseSnapshot(raw: unknown): Partial<AtlasSnapshotInfo> {
+  const r = asRecord(raw) ?? {};
+  const text = (name: string) => (typeof r[name] === "string" ? { [name]: r[name] } : {});
+  return {
+    ...{ ...text("id"), ...text("description"), ...text("createdAt"), ...text("status") },
+    ...{ ...text("snapshotType"), ...text("expiresAt") },
+    ...(typeof r.storageSizeBytes === "number" ? { storageSizeBytes: r.storageSizeBytes } : {}),
+  };
+}
+
+/** How many days each unit of a retention at Atlas has. */
+const UNIT_DAYS: Readonly<Record<string, number>> = { days: 1, weeks: 7, months: 31, years: 365 };
+
+function parseSchedule(raw: unknown): AtlasBackupSchedule {
+  const schedule = asRecord(raw) ?? {};
+  const [policy] = Array.isArray(schedule.policies) ? schedule.policies : [];
+  const items = asRecord(policy)?.policyItems;
+  const daily = (Array.isArray(items) ? items : [])
+    .map((one) => asRecord(one) ?? {})
+    .filter(({ frequencyType }) => frequencyType === "daily")
+    .map(({ retentionUnit, retentionValue }) =>
+      typeof retentionValue === "number"
+        ? retentionValue * (UNIT_DAYS[String(retentionUnit)] ?? 1)
+        : 0,
+    );
+  const { restoreWindowDays } = schedule;
+  return {
+    dailyKeepsDays: Math.max(0, ...daily),
+    restoreWindowDays: typeof restoreWindowDays === "number" ? restoreWindowDays : 0,
+  };
+}
+
 function parseCluster(raw: unknown): AtlasClusterInfo {
   const obj = asRecord(raw) ?? {};
   const specs = Array.isArray(obj.replicationSpecs) ? obj.replicationSpecs : [];
@@ -526,15 +678,7 @@ function parseCluster(raw: unknown): AtlasClusterInfo {
       privateSrvAddress = first.srvConnectionString;
     }
   }
-  const tags: Record<string, string> = {};
-  if (Array.isArray(obj.tags)) {
-    for (const t of obj.tags) {
-      const tr = asRecord(t);
-      if (typeof tr?.key === "string" && typeof tr?.value === "string") {
-        tags[tr.key] = tr.value;
-      }
-    }
-  }
+  const tags = keyValues(obj.tags);
   return {
     ...(typeof obj.id === "string" ? { id: obj.id } : {}),
     name: typeof obj.name === "string" ? obj.name : "",
@@ -554,11 +698,18 @@ function parseCluster(raw: unknown): AtlasClusterInfo {
   };
 }
 
+/** How often Atlas is asked whether a cluster has a user's change, and for how long: 15 minutes. */
+const USER_POLL_MS = 5_000;
+const USER_POLLS = 180;
+
 /**
  * Creates a typed MongoDB Atlas Admin API v2 client authenticated with OAuth 2.0 Service Account
  * credentials (`MONGODB_ATLAS_CLIENT_ID` and `MONGODB_ATLAS_CLIENT_SECRET` from `deps.env`).
  */
-export function createAtlasClient(deps: ManagedCloudConnectorDeps): AtlasAdminClient {
+export function createAtlasClient(
+  deps: ManagedCloudConnectorDeps,
+  sleep: (ms: number) => Promise<void> = (ms) => new Promise((done) => setTimeout(done, ms)),
+): AtlasAdminClient {
   let cachedToken: { readonly token: string; readonly expiresAtMs: number } | undefined;
   const nowMs = () => (deps.now ? deps.now().getTime() : Date.now());
 
@@ -671,50 +822,57 @@ export function createAtlasClient(deps: ManagedCloudConnectorDeps): AtlasAdminCl
           username: typeof r.username === "string" ? r.username : "",
           databaseName: typeof r.databaseName === "string" ? r.databaseName : "admin",
           ...(typeof r.awsIAMType === "string" ? { awsIAMType: r.awsIAMType } : {}),
+          labels: keyValues(r.labels),
         };
       });
     },
 
-    async upsertScramUser({ projectId, username, password, databaseName }) {
-      deps.redactor.addLiteral(password, "ATLAS_DB_PASSWORD");
-      const roles = [
-        { roleName: "readWrite", databaseName },
-        { roleName: "dbAdmin", databaseName },
-      ];
-      const patchRes = await request(
+    async upsertUser(input) {
+      const { projectId, username, password, databaseName, clusters } = input;
+      if (password !== undefined) deps.redactor.addLiteral(password, "ATLAS_DB_PASSWORD");
+      const group = `/groups/${encodeURIComponent(projectId)}`;
+      const signIn = password === undefined ? { awsIAMType: "ROLE" } : { password };
+      const authDb = password === undefined ? "$external" : "admin";
+      const user = {
+        ...signIn,
+        roles: [
+          { roleName: "readWrite", databaseName },
+          { roleName: "dbAdmin", databaseName },
+        ],
+        scopes: clusters.map((name) => ({ name, type: "CLUSTER" })),
+        ...(input.deleteAfterDate === undefined ? {} : { deleteAfterDate: input.deleteAfterDate }),
+        ...(input.labels === undefined ? {} : { labels: listed(input.labels) }),
+      };
+      const { status } = await request(
         "PATCH",
-        `/groups/${encodeURIComponent(projectId)}/databaseUsers/admin/${encodeURIComponent(username)}`,
-        { password, roles },
+        `${group}/databaseUsers/${encodeURIComponent(authDb)}/${encodeURIComponent(username)}`,
+        user,
         { allow404: true },
       );
-      if (patchRes.status === 404) {
-        await request("POST", `/groups/${encodeURIComponent(projectId)}/databaseUsers`, {
-          databaseName: "admin",
+      if (status === 404) {
+        await request("POST", `${group}/databaseUsers`, {
+          databaseName: authDb,
           username,
-          password,
-          roles,
+          ...user,
         });
       }
-    },
-
-    async upsertAwsIamUser({ projectId, roleArn, databaseName }) {
-      const roles = [
-        { roleName: "readWrite", databaseName },
-        { roleName: "dbAdmin", databaseName },
-      ];
-      const patchRes = await request(
-        "PATCH",
-        `/groups/${encodeURIComponent(projectId)}/databaseUsers/%24external/${encodeURIComponent(roleArn)}`,
-        { awsIAMType: "ROLE", roles },
-        { allow404: true },
-      );
-      if (patchRes.status === 404) {
-        await request("POST", `/groups/${encodeURIComponent(projectId)}/databaseUsers`, {
-          databaseName: "$external",
-          awsIAMType: "ROLE",
-          username: roleArn,
-          roles,
-        });
+      // Until a cluster has the change, "new users can't log in" (`getClusterStatus`).
+      for (const name of clusters) {
+        for (let poll = 0; ; poll++) {
+          const { data } = await request(
+            "GET",
+            `${group}/clusters/${encodeURIComponent(name)}/status`,
+          );
+          if (asRecord(data)?.changeStatus !== "PENDING") break;
+          if (poll >= USER_POLLS) {
+            throw new AwsProviderError(
+              "PROVIDER_ERROR",
+              `MongoDB Atlas hasn't given the cluster ${name} the login ${username} after ${Math.round((USER_POLLS * USER_POLL_MS) / 60_000)} minutes.`,
+              { hint: "Look at the cluster in MongoDB Atlas, then run the same command again." },
+            );
+          }
+          await sleep(USER_POLL_MS);
+        }
       }
     },
 
@@ -775,7 +933,7 @@ export function createAtlasClient(deps: ManagedCloudConnectorDeps): AtlasAdminCl
         ...(payload.tags === undefined
           ? {}
           : {
-              tags: Object.entries(payload.tags).map(([key, value]) => ({ key, value })),
+              tags: listed(payload.tags),
             }),
       });
       return parseCluster(data);
@@ -806,19 +964,22 @@ export function createAtlasClient(deps: ManagedCloudConnectorDeps): AtlasAdminCl
       const results = Array.isArray(asRecord(data)?.results)
         ? (asRecord(data)?.results as unknown[])
         : [];
-      return results.map((s) => {
-        const r = asRecord(s) ?? {};
-        return {
-          id: typeof r.id === "string" ? r.id : "",
-          ...(typeof r.description === "string" ? { description: r.description } : {}),
-          createdAt: typeof r.createdAt === "string" ? r.createdAt : "",
-          status: typeof r.status === "string" ? r.status : "unknown",
-          ...(typeof r.storageSizeBytes === "number"
-            ? { storageSizeBytes: r.storageSizeBytes }
-            : {}),
-          ...(typeof r.snapshotType === "string" ? { snapshotType: r.snapshotType } : {}),
-        };
-      });
+      return results.map((one) => ({
+        id: "",
+        createdAt: "",
+        status: "unknown",
+        ...parseSnapshot(one),
+      }));
+    },
+
+    async getBackupSchedule(projectId, clusterName) {
+      const { status, data } = await request(
+        "GET",
+        `/groups/${encodeURIComponent(projectId)}/clusters/${encodeURIComponent(clusterName)}/backup/schedule`,
+        undefined,
+        { allow404: true },
+      );
+      return status === 404 ? undefined : parseSchedule(data);
     },
 
     async takeSnapshot(projectId, clusterName, input) {
@@ -830,14 +991,11 @@ export function createAtlasClient(deps: ManagedCloudConnectorDeps): AtlasAdminCl
           retentionInDays: input.retentionInDays,
         },
       );
-      const r = asRecord(data) ?? {};
       return {
-        id: typeof r.id === "string" ? r.id : "",
-        ...(typeof r.description === "string" ? { description: r.description } : {}),
-        createdAt: typeof r.createdAt === "string" ? r.createdAt : new Date(nowMs()).toISOString(),
-        status: typeof r.status === "string" ? r.status : "queued",
-        ...(typeof r.storageSizeBytes === "number" ? { storageSizeBytes: r.storageSizeBytes } : {}),
-        ...(typeof r.snapshotType === "string" ? { snapshotType: r.snapshotType } : {}),
+        id: "",
+        createdAt: new Date(nowMs()).toISOString(),
+        status: "queued",
+        ...parseSnapshot(data),
       };
     },
 

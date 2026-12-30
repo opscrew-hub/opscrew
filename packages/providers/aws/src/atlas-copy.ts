@@ -1,17 +1,17 @@
 /**
- * Wave 4 MongoDB Atlas on AWS runtime operations (Feature 114, D4, T11415 & T11416):
- * - Out-of-band SCRAM-SHA-256 user creation & zero-downtime dual-user rotation (`opscrew_a` /
- *   `opscrew_b`) and `MONGODB-AWS` IAM role user registration (zero passwords in `.tfstate`).
- * - Cloud Backup snapshot listing, on-demand snapshot creation, and manual snapshot deletion.
- * - Restore (snapshot & Continuous PITR) and ADR 0034 restore drill via an isolated throwaway
- *   `M10` cluster in the same Atlas project (zero public IP access list, private peering /
- *   PrivateLink inherited at project level, `~$0.08/hr` disclosed before approval), verified by
- *   the in-VPC MongoDB data task and deleted on every outcome.
- * - Destroy preparation: disables `terminationProtectionEnabled` after destroy approval and warns
- *   about Cloud Backup retention and optional final S3 export (`$0.125/GB`) before deletion.
+ * MongoDB Atlas at work (feature 114, D4, T11415 and T11416), through its Admin API:
+ * - the app's logins, `opscrew_a` and `opscrew_b` by turns or its role at AWS, which open the app's
+ *   own cluster alone;
+ * - Cloud Backup's snapshots;
+ * - the throwaway cluster of a restore or a drill (ADR 0034), in the same project, so that the app's
+ *   private network reaches it: the smallest tier that holds the app's disk, with OpsCrew's marks in
+ *   its tags and a login of its own. Users of Atlas belong to the project and not to a cluster, so a
+ *   password set for a copy would be the app's too;
+ * - what a destroy has to do first: termination protection.
  */
 import type {
   ManagedCloudConnectorDeps,
+  ManagedCloudCopyLogin,
   ManagedCloudDatabase,
   ManagedCloudDatabaseCopy,
   ManagedCloudDatabaseDestroyResult,
@@ -23,23 +23,36 @@ import type {
 import { isAwsAtlasDedicatedTier } from "@opscrew/plan-schema";
 import {
   ATLAS_COPY_INSTANCE_PREFIX,
+  ATLAS_COPY_LOGIN_HOURS,
   ATLAS_DEFAULT_MONGO_MAJOR_VERSION,
-  ATLAS_DEFAULT_RETENTION_DAYS,
   ATLAS_DEFAULT_STORAGE_GB,
   ATLAS_DEFAULT_TIER,
-  ATLAS_DRILL_M10_HOURLY_USD,
   ATLAS_DUAL_USER_A,
   ATLAS_DUAL_USER_B,
   ATLAS_S3_EXPORT_GB_USD,
+  ATLAS_SNAPSHOT_KEEPS_DAYS,
+  ATLAS_TIERS,
+  type AtlasSnapshotInfo,
+  atlasCopyLogin,
+  atlasCopyName,
+  atlasCopyTier,
+  atlasMarks,
   atlasMonthlyUsd,
   atlasRegionForAws,
+  atlasTags,
   createAtlasClient,
+  isAtlasCopyName,
   parseAtlasInstanceId,
 } from "./atlas";
 import { AwsProviderError } from "./connector";
 
+/** How often Atlas is asked whether a cluster or a restore is done: for two hours at most. */
 const ATLAS_POLL_MS = 10_000;
-const ATLAS_POLLS = 180;
+const ATLAS_POLLS = 720;
+/** The mark of a copy that has its `copyId`. */
+const OWN_ID = "opscrew-copy";
+/** The app's database on its cluster, as the output `database_name` has it. */
+const DATABASE = "app";
 
 export interface AtlasCopiesTools {
   readonly deps: ManagedCloudConnectorDeps;
@@ -55,18 +68,32 @@ function bareSrvHost(uri: string): string {
     .replace(/\/.*$/, "");
 }
 
-/** Atlas cluster names allow 1–64 ASCII letters, digits, and hyphens. */
-function sanitizeAtlasClusterName(raw: string): string {
-  const cleaned = raw.replace(/[^A-Za-z0-9-]/g, "-").replace(/^-+|-+$/g, "");
-  if (cleaned === "") {
-    throw new AwsProviderError("INVALID_INPUT", `Invalid Atlas copy cluster name "${raw}".`);
-  }
-  return cleaned.slice(0, 64);
-}
+/** A snapshot as every cloud's are listed. */
+const entryOf = (one: AtlasSnapshotInfo, service: string, now: Date): ManagedCloudSnapshotEntry => {
+  const status = one.status.toLowerCase();
+  return {
+    id: one.id,
+    ...(one.description ? { name: one.description } : {}),
+    service,
+    engine: "mongodb",
+    createdAt: one.createdAt || now.toISOString(),
+    status: status === "completed" ? "available" : status,
+    ...(one.snapshotType === "scheduled" ? { automatic: true } : {}),
+    ...(one.expiresAt === undefined ? {} : { expiresAt: one.expiresAt }),
+    ...(typeof one.storageSizeBytes === "number"
+      ? { sizeGb: Math.max(1, Math.round(one.storageSizeBytes / 1024 ** 3)) }
+      : {}),
+  };
+};
+
+/** Whether all of `marks` are among those `found`. */
+const hasAll = (found: ManagedCloudMarks, marks: ManagedCloudMarks) =>
+  Object.keys(marks).length > 0 &&
+  Object.entries(marks).every(([name, value]) => found[name] === value);
 
 /** Creates the MongoDB Atlas runtime operation handlers wired into `createAwsConnector`. */
 export function awsAtlasCopies(tools: AtlasCopiesTools) {
-  const client = createAtlasClient(tools.deps);
+  const client = createAtlasClient(tools.deps, tools.sleep);
   const maxPolls = tools.deps.maxPollAttempts ?? ATLAS_POLLS;
 
   const parseOrThrow = (raw: string) => {
@@ -80,25 +107,31 @@ export function awsAtlasCopies(tools: AtlasCopiesTools) {
     return parsed;
   };
 
-  const waitClusterState = async (
+  /**
+   * Waits until the copy `clusterName` is ready, and with `privately` until the app's network reaches
+   * it too: its address there.
+   */
+  const waitForCopy = async (
     projectId: string,
     clusterName: string,
-    targetStates: readonly string[],
-    stop?: AbortSignal,
+    o: { readonly privately: boolean; readonly stop: AbortSignal | undefined },
   ) => {
+    let idle = false;
     for (let poll = 0; poll < maxPolls; poll++) {
-      if (stop?.aborted === true) {
+      if (o.stop?.aborted === true) {
         throw new AwsProviderError("COMMAND_FAILED", "Stopped waiting for MongoDB Atlas cluster.");
       }
       const cluster = await client.getCluster(projectId, clusterName);
-      if (cluster !== undefined && targetStates.includes(cluster.stateName)) {
-        return cluster;
-      }
+      idle = cluster?.stateName === "IDLE";
+      const address = bareSrvHost(cluster?.privateSrvAddress ?? "");
+      if (idle && (!o.privately || address !== "")) return address;
       await tools.sleep(ATLAS_POLL_MS);
     }
     throw new AwsProviderError(
       "PROVIDER_ERROR",
-      `Timed out waiting for MongoDB Atlas cluster ${clusterName} to reach ${targetStates.join("/")}.`,
+      idle
+        ? `MongoDB Atlas gave the throwaway cluster ${clusterName} no private address, and nothing in the app's network reaches a public one.`
+        : `Timed out waiting for MongoDB Atlas cluster ${clusterName} to be ready.`,
     );
   };
 
@@ -109,23 +142,44 @@ export function awsAtlasCopies(tools: AtlasCopiesTools) {
       readonly user: string;
       readonly password: string;
     }): Promise<void> {
-      const { projectId } = parseOrThrow(input.instance);
-      // When `user` is an AWS IAM role ARN, register MONGODB-AWS role auth instead of SCRAM.
-      if (input.user.startsWith("arn:")) {
-        await client.upsertAwsIamUser({
-          projectId,
-          roleArn: input.user,
-          databaseName: "app",
-        });
-        return;
-      }
-      tools.deps.redactor.addLiteral(input.password, "database-password");
-      await client.upsertScramUser({
+      const { projectId, clusterName, isCopy } = parseOrThrow(input.instance);
+      // It would be the password of the app's own login too: `copyLogin` makes one of the copy's.
+      if (isCopy) throw new Error("a throwaway cluster at Atlas has no users of its own");
+      const role = input.user.startsWith("arn:");
+      await client.upsertUser({
         projectId,
         username: input.user,
-        password: input.password,
-        databaseName: "app",
+        ...(role ? {} : { password: input.password }),
+        databaseName: DATABASE,
+        clusters: [clusterName],
       });
+    },
+
+    /** The login of the throwaway cluster `copyId`, which Atlas also deletes by itself. */
+    copyLogin(
+      input: ManagedCloudDatabase & { readonly copyId: string; readonly marks: ManagedCloudMarks },
+    ): ManagedCloudCopyLogin {
+      const { projectId, clusterName } = parseOrThrow(input.instance);
+      const serverName = atlasCopyName(input.copyId);
+      const username = atlasCopyLogin(input.copyId);
+      return {
+        username,
+        serverName,
+        hours: ATLAS_COPY_LOGIN_HOURS,
+        async open({ password, opens }) {
+          const until = tools.now().getTime() + ATLAS_COPY_LOGIN_HOURS * 3_600_000;
+          await client.upsertUser({
+            projectId,
+            username,
+            password,
+            databaseName: DATABASE,
+            clusters: opens.map((one) => (one === "app" ? clusterName : serverName)),
+            deleteAfterDate: new Date(until).toISOString(),
+            labels: atlasTags(input.marks),
+          });
+        },
+        close: () => client.deleteDatabaseUser(projectId, username),
+      };
     },
 
     databaseDualUsers(input: {
@@ -133,9 +187,10 @@ export function awsAtlasCopies(tools: AtlasCopiesTools) {
       readonly instance: string;
       readonly databaseName?: string;
     }): ManagedCloudDatabaseDualUsers | undefined {
-      const { projectId, isCopy } = parseAtlasInstanceId(input.instance) ?? {};
-      if (projectId === undefined || isCopy === true) return undefined;
-      const databaseName = input.databaseName ?? "app";
+      const parsed = parseAtlasInstanceId(input.instance);
+      if (parsed === undefined || parsed.isCopy) return undefined;
+      const { projectId, clusterName } = parsed;
+      const databaseName = input.databaseName ?? DATABASE;
       return {
         names: [ATLAS_DUAL_USER_A, ATLAS_DUAL_USER_B],
         async list() {
@@ -146,8 +201,8 @@ export function awsAtlasCopies(tools: AtlasCopiesTools) {
           }));
         },
         async upsert({ username, password }) {
-          tools.deps.redactor.addLiteral(password, "database-password");
-          await client.upsertScramUser({ projectId, username, password, databaseName });
+          const clusters = [clusterName];
+          await client.upsertUser({ projectId, username, password, databaseName, clusters });
         },
         async remove(username) {
           await client.deleteDatabaseUser(projectId, username, "admin");
@@ -163,22 +218,7 @@ export function awsAtlasCopies(tools: AtlasCopiesTools) {
       const { projectId, clusterName } = parseOrThrow(input.identifierPrefix);
       const snaps = await client.listSnapshots(projectId, clusterName);
       return snaps
-        .map((s): ManagedCloudSnapshotEntry => {
-          const normalizedStatus = s.status.toLowerCase();
-          const status = normalizedStatus === "completed" ? "available" : normalizedStatus;
-          return {
-            id: s.id,
-            ...(s.description ? { name: s.description } : {}),
-            service: input.service ?? "mongodb-atlas-aws",
-            engine: "mongodb",
-            createdAt: s.createdAt || tools.now().toISOString(),
-            status,
-            ...(s.snapshotType === "scheduled" ? { automatic: true } : {}),
-            ...(typeof s.storageSizeBytes === "number"
-              ? { sizeGb: Math.max(1, Math.round(s.storageSizeBytes / 1024 ** 3)) }
-              : {}),
-          };
-        })
+        .map((one) => entryOf(one, input.service ?? "mongodb-atlas-aws", tools.now()))
         .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
     },
 
@@ -191,17 +231,19 @@ export function awsAtlasCopies(tools: AtlasCopiesTools) {
       const { projectId, clusterName } = parseOrThrow(input.instanceId);
       const created = await client.takeSnapshot(projectId, clusterName, {
         description: input.snapshotId,
-        retentionInDays: ATLAS_DEFAULT_RETENTION_DAYS,
+        retentionInDays: ATLAS_SNAPSHOT_KEEPS_DAYS,
       });
-      const normalizedStatus = created.status.toLowerCase();
-      return {
-        id: created.id || input.snapshotId,
-        name: input.snapshotId,
-        service: input.service,
-        engine: "mongodb",
-        createdAt: created.createdAt || tools.now().toISOString(),
-        status: normalizedStatus === "completed" ? "available" : normalizedStatus,
-      };
+      const until = Date.parse(created.createdAt) + ATLAS_SNAPSHOT_KEEPS_DAYS * 86_400_000;
+      return entryOf(
+        {
+          expiresAt: new Date(until).toISOString(),
+          ...created,
+          id: created.id || input.snapshotId,
+          description: input.snapshotId,
+        },
+        input.service,
+        tools.now(),
+      );
     },
 
     async deleteSnapshot(
@@ -227,10 +269,18 @@ export function awsAtlasCopies(tools: AtlasCopiesTools) {
       const users = await client.listDatabaseUsers(projectId);
       const iamAuth = users.some((u) => u.awsIAMType === "ROLE");
       const price = atlasMonthlyUsd({ tier, privateLink, region: input.region });
+      const storageGb = cluster.diskSizeGB ?? ATLAS_DEFAULT_STORAGE_GB;
+      const schedule =
+        cluster.backupEnabled === false
+          ? undefined
+          : await client.getBackupSchedule(projectId, clusterName);
+      const copyTier = atlasCopyTier(storageGb);
       return {
         size: tier,
-        storageGb: cluster.diskSizeGB ?? ATLAS_DEFAULT_STORAGE_GB,
-        keepsDays: cluster.backupEnabled === false ? 0 : ATLAS_DEFAULT_RETENTION_DAYS,
+        storageGb,
+        keepsDays: schedule?.dailyKeepsDays ?? 0,
+        restoreWindowDays: schedule?.restoreWindowDays ?? 0,
+        snapshotKeepsDays: ATLAS_SNAPSHOT_KEEPS_DAYS,
         monthlyUsd: price.monthlyUsd,
         ...(cluster.mongoDBVersion ? { version: cluster.mongoDBVersion } : {}),
         clusterStatus: cluster.stateName,
@@ -241,7 +291,16 @@ export function awsAtlasCopies(tools: AtlasCopiesTools) {
         atlasTier: tier,
         atlasPrivateLink: privateLink,
         atlasIamAuth: iamAuth,
-        copyHourlyUsd: ATLAS_DRILL_M10_HOURLY_USD,
+        ...(copyTier === undefined
+          ? {}
+          : {
+              copy: {
+                size: copyTier,
+                storageGb,
+                hourlyUsd: atlasMonthlyUsd({ tier: copyTier, region: input.region }).hourlyUsd,
+                includedGb: ATLAS_TIERS[copyTier].defaultStorageGb,
+              },
+            }),
       };
     },
 
@@ -252,27 +311,38 @@ export function awsAtlasCopies(tools: AtlasCopiesTools) {
       },
     ): Promise<readonly ManagedCloudDatabaseCopy[]> {
       const { projectId, clusterName } = parseOrThrow(input.instance);
-      const clusters = await client.listClusters(projectId);
+      const clusters = (await client.listClusters(projectId)).filter(
+        // Never the live cluster itself, whatever its tags say.
+        ({ name, stateName }) => name !== clusterName && stateName !== "DELETED",
+      );
       const out: ManagedCloudDatabaseCopy[] = [];
-      for (const c of clusters) {
-        // Never treat the live cluster itself as a throwaway copy.
-        if (c.name === clusterName) continue;
-        if (c.stateName === "DELETED") continue;
-        const tags = c.tags ?? {};
-        const hasAllMarks =
-          Object.keys(input.marks).length > 0 &&
-          Object.entries(input.marks).every(([k, v]) => tags[k] === v);
-        const matchesPrefix =
-          input.namePrefix !== undefined &&
-          input.namePrefix !== "" &&
-          c.name.startsWith(input.namePrefix);
-        if (!hasAllMarks && !matchesPrefix) continue;
+      const add = (
+        name: string,
+        tags: Readonly<Record<string, string>> | undefined,
+        nameOf: (copyId: string) => string,
+        rest: Pick<ManagedCloudDatabaseCopy, "kind" | "state">,
+      ) => {
+        const marks = atlasMarks(tags ?? {});
+        const own = marks[OWN_ID];
+        if (!hasAll(marks, input.marks) && !isAtlasCopyName(name)) return;
+        // One that somebody gave a copy's tags isn't that copy.
+        const id = own !== undefined && nameOf(own) === name ? own : name;
         out.push({
-          id: c.name,
-          marks: tags,
-          kind: "server",
-          state: c.stateName,
+          id,
+          marks,
+          ...(id === name ? {} : { name }),
+          ...(isAtlasCopyName(name) ? { namedAsCopy: true as const } : {}),
+          ...rest,
         });
+      };
+      for (const { name, tags, stateName: state } of clusters) {
+        add(name, tags, atlasCopyName, { kind: "server", state });
+      }
+      // The login of a copy whose cluster is gone, or isn't there yet, has to go too.
+      for (const { username, labels } of await client.listDatabaseUsers(projectId)) {
+        const id = atlasMarks(labels ?? {})[OWN_ID];
+        if (!isAtlasCopyName(username) || out.some((one) => one.id === id)) continue;
+        add(username, labels, atlasCopyLogin, { kind: "login" });
       }
       return out;
     },
@@ -295,13 +365,7 @@ export function awsAtlasCopies(tools: AtlasCopiesTools) {
         }
       };
       const { projectId, clusterName } = parseOrThrow(input.instance);
-      const copyClusterName = sanitizeAtlasClusterName(input.copyId);
-      if (copyClusterName === clusterName) {
-        throw new AwsProviderError(
-          "INVALID_INPUT",
-          `Throwaway copy name "${copyClusterName}" must not equal the live cluster name.`,
-        );
-      }
+      const copyClusterName = atlasCopyName(input.copyId);
 
       const live = await client.getCluster(projectId, clusterName);
       const majorVersion =
@@ -311,18 +375,28 @@ export function awsAtlasCopies(tools: AtlasCopiesTools) {
         live?.diskSizeGB ?? ATLAS_DEFAULT_STORAGE_GB,
       );
 
+      const instanceSize = atlasCopyTier(diskSizeGB);
+      if (instanceSize === undefined) {
+        throw new AwsProviderError(
+          "INVALID_INPUT",
+          `The app's cluster has a disk of ${diskSizeGB} GB, and OpsCrew knows no tier of MongoDB Atlas that a copy of it fits. Nothing was made.`,
+          {
+            hint: "Restore the snapshot into a new cluster in MongoDB Atlas's own console (Backup).",
+          },
+        );
+      }
+
       checkStop();
       input.onRequest?.("sent");
       try {
-        // Isolated throwaway M10 cluster (~$0.08/hr) in the same project: inherits private
-        // VPC Peering / PrivateLink with zero public IP access list entries.
+        // In the same project it gets the app's private network, and no public access.
         await client.createCluster(projectId, {
           name: copyClusterName,
           regionName: atlasRegionForAws(input.region),
-          instanceSize: "M10",
+          instanceSize,
           diskSizeGB,
           mongoDBMajorVersion: majorVersion,
-          tags: input.marks,
+          tags: atlasTags(input.marks),
         });
       } catch (error) {
         if (error instanceof AwsProviderError && error.status !== undefined && error.status < 500) {
@@ -331,9 +405,9 @@ export function awsAtlasCopies(tools: AtlasCopiesTools) {
         throw error;
       }
 
-      const created = await waitClusterState(projectId, copyClusterName, ["IDLE"], input.stop);
+      await waitForCopy(projectId, copyClusterName, { privately: false, stop: input.stop });
 
-      // Trigger Atlas Cloud Backup restore job (snapshot or Continuous PITR) into the throwaway M10.
+      // Trigger Atlas Cloud Backup restore job (snapshot or Continuous PITR) into the copy.
       const restoreJob =
         input.pointInTime !== undefined
           ? await client.createRestoreJob(projectId, clusterName, {
@@ -372,21 +446,14 @@ export function awsAtlasCopies(tools: AtlasCopiesTools) {
         );
       }
 
-      const ready = await waitClusterState(projectId, copyClusterName, ["IDLE"], input.stop);
-      const srv =
-        ready.privateSrvAddress ??
-        created.privateSrvAddress ??
-        ready.srvAddress ??
-        created.srvAddress;
-      if (srv === undefined || srv.trim() === "") {
-        throw new AwsProviderError(
-          "PROVIDER_ERROR",
-          `MongoDB Atlas throwaway cluster ${copyClusterName} became IDLE without a connection SRV address.`,
-        );
-      }
+      // The address in the app's own network can come minutes after the cluster is ready.
+      const host = await waitForCopy(projectId, copyClusterName, {
+        privately: true,
+        stop: input.stop,
+      });
       return {
         instance: `${ATLAS_COPY_INSTANCE_PREFIX}${projectId}:${copyClusterName}`,
-        host: bareSrvHost(srv),
+        host,
         port: "0",
       };
     },
@@ -395,37 +462,24 @@ export function awsAtlasCopies(tools: AtlasCopiesTools) {
       input: ManagedCloudDatabase & { readonly copyId: string; readonly marks: ManagedCloudMarks },
     ): Promise<void> {
       const { projectId, clusterName } = parseOrThrow(input.instance);
-      const parsedCopy = parseAtlasInstanceId(input.copyId);
-      if (parsedCopy !== undefined && !parsedCopy.isCopy) {
-        throw new AwsProviderError(
-          "INVALID_INPUT",
-          `Refusing to delete live MongoDB Atlas cluster "${parsedCopy.clusterName}" as a throwaway copy.`,
-        );
-      }
-      const copyClusterName = sanitizeAtlasClusterName(parsedCopy?.clusterName ?? input.copyId);
-      if (copyClusterName === clusterName) {
+      const name = atlasCopyName(input.copyId);
+      if (input.copyId === input.instance || name === clusterName) {
         throw new AwsProviderError(
           "INVALID_INPUT",
           `Refusing to delete live MongoDB Atlas cluster "${clusterName}" as a throwaway copy.`,
         );
       }
-      const existing = await client.getCluster(projectId, copyClusterName);
-      if (
-        existing === undefined ||
-        existing.stateName === "DELETING" ||
-        existing.stateName === "DELETED"
-      ) {
-        return;
-      }
-      const tags = existing.tags ?? {};
-      const markEntries = Object.entries(input.marks);
-      if (markEntries.length > 0 && !markEntries.every(([k, v]) => tags[k] === v)) {
+      const existing = await client.getCluster(projectId, name);
+      if (existing !== undefined && !hasAll(atlasMarks(existing.tags ?? {}), input.marks)) {
         throw new AwsProviderError(
           "PHASE_PRECONDITION",
-          `Refusing to delete MongoDB Atlas cluster "${copyClusterName}": it does not carry OpsCrew's throwaway copy tags.`,
+          `Refusing to delete MongoDB Atlas cluster "${name}": it does not carry OpsCrew's throwaway copy tags.`,
         );
       }
-      await client.deleteCluster(projectId, copyClusterName);
+      // The login goes first: with the cluster gone, nothing would look for it any more.
+      await client.deleteDatabaseUser(projectId, atlasCopyLogin(input.copyId));
+      if (existing === undefined || /^DELET/.test(existing.stateName)) return;
+      await client.deleteCluster(projectId, name);
     },
 
     async prepareDatabaseDestroy(
@@ -447,12 +501,16 @@ export function awsAtlasCopies(tools: AtlasCopiesTools) {
         );
       }
       const warnings: string[] = [];
-      let disabledDeletionProtection = false;
+      let restoreProtection: (() => Promise<void>) | undefined;
 
       const cluster = await client.getCluster(projectId, clusterName);
       if (cluster?.terminationProtectionEnabled === true) {
         await client.setTerminationProtection(projectId, clusterName, false);
-        disabledDeletionProtection = true;
+        restoreProtection = async () => {
+          const now = await client.getCluster(projectId, clusterName);
+          if (now === undefined || /^DELET/.test(now.stateName)) return;
+          await client.setTerminationProtection(projectId, clusterName, true);
+        };
       }
 
       const snaps = await client.listSnapshots(projectId, clusterName).catch(() => []);
@@ -467,18 +525,12 @@ export function awsAtlasCopies(tools: AtlasCopiesTools) {
       }
 
       return {
-        ...(disabledDeletionProtection ? { disabledDeletionProtection: true } : {}),
+        ...(restoreProtection === undefined
+          ? {}
+          : { disabledDeletionProtection: true, restoreProtection }),
         ...(snaps.length > 0
           ? {
-              remainingSnapshots: snaps.map((s) => ({
-                id: s.id,
-                ...(s.description ? { name: s.description } : {}),
-                service: input.service,
-                engine: "mongodb",
-                createdAt: s.createdAt,
-                status:
-                  s.status.toLowerCase() === "completed" ? "available" : s.status.toLowerCase(),
-              })),
+              remainingSnapshots: snaps.map((one) => entryOf(one, input.service, tools.now())),
             }
           : {}),
         warnings,

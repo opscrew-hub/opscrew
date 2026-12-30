@@ -581,6 +581,11 @@ const ATLAS_VARIANTS: ReadonlyArray<{
     preset: "production-ha",
     sets: ["database.privateLink=true", "database.iamAuth=true"],
   },
+  {
+    name: "ecs-fargate balanced with mongodb-atlas-aws VPC Peering in an existing VPC of several blocks (114 Wave 4)",
+    preset: "balanced",
+    sets: ["pins.existingVpcId=vpc-0123456789abcdef0"],
+  },
 ];
 
 describe.skipIf(!IT_ENABLED)(

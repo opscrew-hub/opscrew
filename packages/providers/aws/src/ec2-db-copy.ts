@@ -45,6 +45,7 @@ import {
   ec2DbCopyMemoryMb,
   ec2DbMonthlyUsd,
   ec2DbSpec,
+  nextEc2DbInstanceType,
   parseEc2DbInstanceId,
 } from "./ec2-db";
 import {
@@ -796,6 +797,7 @@ export async function readEc2DbFacts(
     readHostFreeMemoryMb(tools, input.region, parsed.instanceId).catch(() => undefined),
   ]);
   const spec = ec2DbSpec(input.service);
+  const nextSize = nextEc2DbInstanceType(inst.instanceType);
   const price = ec2DbMonthlyUsd({
     placement: "dedicated",
     instanceType: inst.instanceType,
@@ -812,6 +814,7 @@ export async function readEc2DbFacts(
     volumeId: parsed.volumeId,
     instanceId: parsed.instanceId,
     ...(freeMemoryMb === undefined ? {} : { freeMemoryMb }),
+    ...(nextSize === undefined ? {} : { nextSize }),
     requiredCopyMemoryMb: ec2DbCopyMemoryMb(spec?.engine).free,
   };
 }
@@ -992,11 +995,13 @@ export async function makeEc2DbCopy(
     );
   }
   if (freeMb < memory.free) {
+    const { instanceType } = await describeInstance(tools, input.region, parsed.instanceId);
+    const next = nextEc2DbInstanceType(instanceType);
     throw new AwsProviderError(
       "PHASE_PRECONDITION",
       `Not enough free memory on database host ${parsed.instanceId} to start a restore/drill copy container: ${freeMb} MiB free, need at least ${memory.free} MiB (copy container limit ${memory.limit} MiB). Nothing was changed.`,
       {
-        hint: "Retry at a quieter time or resize the database instance (`opscrew design --set database.instanceType=t4g.small` or larger).",
+        hint: `Try again at a quieter time${next === undefined ? ", or give the database a machine with more memory" : `, or give the database a larger machine: \`opscrew design --set database.instanceType=${next}\`, then \`opscrew provision\``}.`,
       },
     );
   }

@@ -41,15 +41,20 @@ import { DATA_TASK } from "./__fixtures__/data-task";
 import { RELEASE } from "./__fixtures__/release";
 import { requireAwsAppServices } from "./app-services";
 import {
-  ATLAS_DRILL_M10_HOURLY_USD,
   ATLAS_DUAL_USER_A,
   ATLAS_DUAL_USER_B,
   ATLAS_ENV_VARS,
   ATLAS_S3_EXPORT_GB_USD,
-  ATLAS_TIER_RATES_USD,
+  ATLAS_TIERS,
+  atlasCopyName,
+  atlasCopyTier,
   atlasMonthlyUsd,
+  atlasTags,
+  fromAtlasTag,
   mongoDbPriceComparison,
+  toAtlasTag,
 } from "./atlas";
+import { createFakeAtlas, type FakeAtlasOptions } from "./atlas.fakes";
 import { createAwsConnector } from "./connector";
 import { designAwsTarget } from "./design";
 import { buildEc2DbDataTaskScript, buildEc2DbPasswordScript } from "./ec2-db-copy";
@@ -153,8 +158,8 @@ describe("114 Wave 4 — MongoDB on AWS design, pricing & refusals (T11414)", ()
   });
 
   it("accepts explicit databaseService='mongodb-atlas-aws' on lean/balanced/production-ha and prices VPC Peering vs PrivateLink", () => {
-    expect(ATLAS_TIER_RATES_USD.M10.monthlyUsd).toBe(56.94);
-    expect(ATLAS_DRILL_M10_HOURLY_USD).toBe(0.08);
+    expect(ATLAS_TIERS.M10.monthlyUsd).toBe(56.94);
+    expect(ATLAS_TIERS.M10.hourlyUsd).toBe(0.08);
     expect(ATLAS_S3_EXPORT_GB_USD).toBe(0.125);
 
     const peering = atlasMonthlyUsd({ tier: "M10", privateLink: false, region: "us-east-1" });
@@ -651,6 +656,88 @@ describe("114 Wave 4 — MongoDB HCL rendering, byte-identity & zero secrets (T1
     );
   });
 
+  describe("Atlas's own rules and orders", () => {
+    const { target } = designAwsTarget({
+      facts: mongoFacts,
+      requirements: baseReq,
+      preset: "balanced",
+      databaseService: "mongodb-atlas-aws",
+    });
+    const databaseTf = (one: typeof target) =>
+      renderAwsHcl({
+        appName: "shop",
+        environment: "prod",
+        infraDir: ".",
+        target: one,
+        github: { owner: "acme", repo: "shop", environmentName: "prod" },
+        containerPort: 3000,
+        secretNames: ["MONGODB_URI"],
+        dataTask: DATA_TASK,
+      }).find((file) => file.path.endsWith("database.tf"))?.content ?? "";
+    const withSets = (...sets: string[]) => databaseTf(applyAwsOverrides(target, sets).target);
+    const resource = (tf: string, name: string) =>
+      tf.split(/^(?=resource |data |locals )/m).find((part) => part.startsWith(name)) ?? "";
+
+    it("B-8: names the cluster in 23 characters at most, with a hash of the whole name", () => {
+      expect(resource(databaseTf(target), 'resource "mongodbatlas_advanced_cluster"')).toMatch(
+        /name += "\$\{trim\(substr\(.+, 0, 14\), "-"\)\}-\$\{substr\(sha256\(.+\), 0, 8\)\}"/,
+      );
+    });
+
+    it("B-7: makes the network container before the cluster with a peering, whose cluster needs its range", () => {
+      const waits = "depends_on = [mongodbatlas_network_container.app]";
+      const cluster = 'resource "mongodbatlas_advanced_cluster"';
+      expect(resource(databaseTf(target), cluster)).toContain(waits);
+      expect(resource(withSets("database.privateLink=true"), cluster)).not.toContain("depends_on");
+    });
+
+    it("B-10: writes the plan's backup days into Atlas's schedule, the hourly ones no longer than those", () => {
+      const schedule = 'resource "mongodbatlas_cloud_backup_schedule"';
+      const kept = (tf: string) =>
+        [
+          ...resource(tf, schedule).matchAll(/(?:retention_value|restore_window_days) += (\d+)/g),
+        ].map(([, days]) => Number(days));
+      expect(kept(withSets("database.backupRetentionDays=30"))).toEqual([7, 7, 30]);
+      expect(kept(withSets("database.backupRetentionDays=3"))).toEqual([3, 3, 3]);
+      const off = {
+        ...target,
+        guardrails: { ...target.guardrails, automatedBackups: false },
+      } as typeof target;
+      expect(databaseTf(off)).not.toContain("mongodbatlas_cloud_backup_schedule");
+    });
+
+    it("L-1: adds no rule beside the app's own, which already lets everything out", () => {
+      expect(databaseTf(target)).not.toContain("aws_vpc_security_group_egress_rule");
+    });
+
+    it("L-7: opens Atlas to the block of an existing VPC that the app is in, or stops the plan", () => {
+      const existing = {
+        ...target,
+        pins: { ...target.pins, existingVpcId: "vpc-0123456789abcdef0" },
+      };
+      const tf = databaseTf(existing);
+      const peering = resource(tf, 'resource "mongodbatlas_network_peering"');
+      expect(peering).toContain("route_table_cidr_block = local.atlas_vpc_blocks[0]");
+      expect(peering).toContain("condition     = length(local.atlas_vpc_blocks) == 1");
+      expect(peering).toContain("database.privateLink=true");
+      expect(resource(tf, 'resource "mongodbatlas_project_ip_access_list"')).toContain(
+        "cidr_block = local.atlas_vpc_blocks[0]",
+      );
+      // The app's subnets, as its containers get them.
+      expect(tf).toContain("for id in local.public_subnet_ids");
+      const own = databaseTf(target);
+      expect(own).toContain("route_table_cidr_block = local.vpc_cidr_blocks[0]");
+      expect(own).not.toContain("precondition");
+      const linked = databaseTf(applyAwsOverrides(existing, ["database.privateLink=true"]).target);
+      expect(linked).not.toContain("atlas_vpc_blocks");
+    });
+
+    it("B-11: refuses a disk larger than the tier takes", () => {
+      expect(() => withSets("database.tier=M10", "database.storageGb=200")).toThrow(/M10.*128/s);
+      expect(withSets("database.tier=M20", "database.storageGb=200")).toContain("= 200");
+    });
+  });
+
   it("renders ec2-ebs-mongodb HCL with MongoDB 8.0, local X.509 admin cert, and zero secrets in user_data", () => {
     const designed = designAwsTarget({
       facts: mongoFacts,
@@ -881,619 +968,372 @@ describe("114 Wave 4 — MongoDB HCL rendering, byte-identity & zero secrets (T1
   });
 });
 
-interface FakeAtlasCluster {
-  name: string;
-  stateName: string;
-  mongoDBVersion: string;
-  instanceSize: string;
-  diskSizeGB: number;
-  terminationProtectionEnabled: boolean;
-  srvAddress: string;
-  tags: Array<{ key: string; value: string }>;
-}
-
-interface FakeAtlasUser {
-  username: string;
-  awsIAMType: "NONE" | "ROLE";
-  databaseName: string;
-  password?: string;
-}
-
-interface FakeAtlasSnapshot {
-  id: string;
-  createdAt: string;
-  status: string;
-  snapshotType: string;
-  storageSizeBytes: number;
-}
-
-function makeStatefulAtlasHarness(opts?: {
-  terminationProtection?: boolean;
-  restoreNeverFinishes?: boolean;
-  maxPollAttempts?: number;
-  failOn?: (
-    method: string,
-    path: string,
-    callCount: number,
-  ) => { status: number; body: string } | undefined;
-}) {
-  const projectId = "65a1b2c3d4e5f60718293a4b";
-  const clusterName = "opscrew-shop-prod";
-  const clusters = new Map<string, FakeAtlasCluster>([
-    [
-      clusterName,
+/** The app's cluster at Atlas, named as Terraform names it, and the connector that OpsCrew gets. */
+function atlasHarness(
+  options: FakeAtlasOptions & { readonly maxPollAttempts?: number; readonly diskGb?: number } = {},
+) {
+  const atlas = createFakeAtlas(options);
+  const clusterName = "shop-prod-1a2b3c4d";
+  atlas.add({
+    name: clusterName,
+    data: "live-data",
+    protected: true,
+    ...(options.diskGb === undefined ? {} : { tier: "M40", diskGb: options.diskGb }),
+  });
+  atlas.schedules.set(clusterName, {
+    restoreWindowDays: 7,
+    policies: [
       {
-        name: clusterName,
-        stateName: "IDLE",
-        mongoDBVersion: "8.0.4",
-        instanceSize: "M10",
-        diskSizeGB: 10,
-        terminationProtectionEnabled: opts?.terminationProtection ?? false,
-        srvAddress: "mongodb+srv://opscrew-shop-prod.abc12.mongodb.net",
-        tags: [{ key: "ManagedBy", value: "opscrew" }],
+        policyItems: [
+          {
+            frequencyType: "daily",
+            frequencyInterval: 1,
+            retentionUnit: "days",
+            retentionValue: 14,
+          },
+          {
+            frequencyType: "hourly",
+            frequencyInterval: 6,
+            retentionUnit: "days",
+            retentionValue: 7,
+          },
+        ],
       },
     ],
-  ]);
-  const users = new Map<string, FakeAtlasUser>([
-    [
-      ATLAS_DUAL_USER_A,
-      {
-        username: ATLAS_DUAL_USER_A,
-        awsIAMType: "NONE",
-        databaseName: "admin",
-        password: synth("generic-password", "atlas-init"),
-      },
-    ],
-  ]);
-  const snapshots = new Map<string, FakeAtlasSnapshot>([
-    [
-      "snap-auto-001",
-      {
-        id: "snap-auto-001",
-        createdAt: "2026-12-27T03:00:00Z",
-        status: "completed",
-        snapshotType: "scheduled",
-        storageSizeBytes: 2 * 1024 ** 3,
-      },
-    ],
-  ]);
-  const restoreJobs = new Map<
-    string,
-    { id: string; finishedAt: string; cancelled: boolean; failed: boolean }
-  >();
-  const requests: Array<{ method: string; path: string; body?: unknown }> = [];
-  let seq = 0;
-
-  const oauthSecret = synth("mongodb-atlas-sa-secret", "atlas_sa");
-  const accessToken = `eyJhbGciOiJSUzI1NiJ9.${synth("generic-password", "atlas-tok")}.sig`;
-
-  const fetchImpl: FetchLike = async (url, init) => {
-    const method = init?.method ?? "GET";
-    const parsed = new URL(String(url));
-    const bodyText = typeof init?.body === "string" ? init.body : undefined;
-    const body =
-      bodyText && bodyText.startsWith("{")
-        ? (JSON.parse(bodyText) as Record<string, unknown>)
-        : undefined;
-
-    if (parsed.pathname === "/api/oauth/token") {
-      requests.push({ method, path: parsed.pathname });
-      return new Response(
-        JSON.stringify({ access_token: accessToken, expires_in: 3600, token_type: "Bearer" }),
-        { status: 200, headers: { "Content-Type": "application/json" } },
-      );
-    }
-
-    const apiPath = parsed.pathname.replace(/^\/api\/atlas\/v2/, "");
-    requests.push({ method, path: apiPath, ...(body === undefined ? {} : { body }) });
-
-    const forced = opts?.failOn?.(method, apiPath, requests.length);
-    if (forced) {
-      return new Response(forced.body, {
-        status: forced.status,
-        headers: { "Content-Type": "application/json" },
-      });
-    }
-
-    // Database users
-    if (method === "GET" && apiPath === `/groups/${projectId}/databaseUsers`) {
-      return new Response(JSON.stringify({ results: [...users.values()] }), { status: 200 });
-    }
-    if (method === "POST" && apiPath === `/groups/${projectId}/databaseUsers`) {
-      const username = String(body?.username ?? "");
-      users.set(username, {
-        username,
-        awsIAMType: body?.awsIAMType === "ROLE" ? "ROLE" : "NONE",
-        databaseName: String(body?.databaseName ?? "admin"),
-        ...(typeof body?.password === "string" ? { password: body.password } : {}),
-      });
-      return new Response(JSON.stringify({ username }), { status: 201 });
-    }
-    const userMatch = apiPath.match(
-      new RegExp(`^/groups/${projectId}/databaseUsers/([^/]+)/(.+)$`),
-    );
-    if (userMatch) {
-      const username = decodeURIComponent(userMatch[2] ?? "");
-      if (method === "PATCH") {
-        const existing = users.get(username);
-        if (!existing) return new Response('{"error":404}', { status: 404 });
-        users.set(username, {
-          ...existing,
-          ...(typeof body?.password === "string" ? { password: body.password } : {}),
-        });
-        return new Response(JSON.stringify({ username }), { status: 200 });
-      }
-      if (method === "DELETE") {
-        if (!users.has(username)) return new Response('{"error":404}', { status: 404 });
-        users.delete(username);
-        return new Response(null, { status: 204 });
-      }
-    }
-
-    // Clusters
-    if (method === "GET" && apiPath === `/groups/${projectId}/clusters`) {
-      return new Response(
-        JSON.stringify({
-          results: [...clusters.values()].map((c) => ({
-            name: c.name,
-            stateName: c.stateName,
-            mongoDBVersion: c.mongoDBVersion,
-            diskSizeGB: c.diskSizeGB,
-            terminationProtectionEnabled: c.terminationProtectionEnabled,
-            connectionStrings: { standardSrv: c.srvAddress },
-            replicationSpecs: [
-              { regionConfigs: [{ electableSpecs: { instanceSize: c.instanceSize } }] },
-            ],
-            tags: c.tags,
-          })),
-        }),
-        { status: 200 },
-      );
-    }
-    if (method === "POST" && apiPath === `/groups/${projectId}/clusters`) {
-      const name = String(body?.name ?? "");
-      const tags = Array.isArray(body?.tags)
-        ? (body.tags as Array<{ key: string; value: string }>)
-        : [];
-      clusters.set(name, {
-        name,
-        stateName: "IDLE",
-        mongoDBVersion: "8.0.4",
-        instanceSize: "M10",
-        diskSizeGB: Number(body?.diskSizeGB ?? 10),
-        terminationProtectionEnabled: false,
-        srvAddress: `mongodb+srv://${name}.abc12.mongodb.net`,
-        tags,
-      });
-      return new Response(JSON.stringify({ name, stateName: "IDLE" }), { status: 201 });
-    }
-    const clusterMatch = apiPath.match(new RegExp(`^/groups/${projectId}/clusters/([^/]+)$`));
-    if (clusterMatch) {
-      const name = decodeURIComponent(clusterMatch[1] ?? "");
-      const existing = clusters.get(name);
-      if (method === "GET") {
-        if (!existing) return new Response('{"error":404}', { status: 404 });
-        return new Response(
-          JSON.stringify({
-            name: existing.name,
-            stateName: existing.stateName,
-            mongoDBVersion: existing.mongoDBVersion,
-            diskSizeGB: existing.diskSizeGB,
-            terminationProtectionEnabled: existing.terminationProtectionEnabled,
-            connectionStrings: { standardSrv: existing.srvAddress },
-            replicationSpecs: [
-              { regionConfigs: [{ electableSpecs: { instanceSize: existing.instanceSize } }] },
-            ],
-            tags: existing.tags,
-          }),
-          { status: 200 },
-        );
-      }
-      if (method === "PATCH") {
-        if (!existing) return new Response('{"error":404}', { status: 404 });
-        if (typeof body?.terminationProtectionEnabled === "boolean") {
-          existing.terminationProtectionEnabled = body.terminationProtectionEnabled;
-        }
-        return new Response(JSON.stringify({ name }), { status: 200 });
-      }
-      if (method === "DELETE") {
-        if (!existing) return new Response('{"error":404}', { status: 404 });
-        clusters.delete(name);
-        return new Response("", { status: 202 });
-      }
-    }
-
-    // Snapshots
-    if (
-      method === "GET" &&
-      apiPath === `/groups/${projectId}/clusters/${clusterName}/backup/snapshots`
-    ) {
-      return new Response(JSON.stringify({ results: [...snapshots.values()] }), { status: 200 });
-    }
-    if (
-      method === "POST" &&
-      apiPath === `/groups/${projectId}/clusters/${clusterName}/backup/snapshots`
-    ) {
-      const id = `snap-manual-${++seq}`;
-      const snap: FakeAtlasSnapshot = {
-        id,
-        createdAt: "2026-12-27T12:00:00Z",
-        status: "completed",
-        snapshotType: "onDemand",
-        storageSizeBytes: 2 * 1024 ** 3,
-      };
-      snapshots.set(id, snap);
-      return new Response(JSON.stringify(snap), { status: 201 });
-    }
-    const snapMatch = apiPath.match(
-      new RegExp(`^/groups/${projectId}/clusters/${clusterName}/backup/snapshots/([^/]+)$`),
-    );
-    if (snapMatch) {
-      const id = decodeURIComponent(snapMatch[1] ?? "");
-      if (method === "GET") {
-        const snap = snapshots.get(id);
-        if (!snap) return new Response('{"error":404}', { status: 404 });
-        return new Response(JSON.stringify(snap), { status: 200 });
-      }
-      if (method === "DELETE") {
-        if (!snapshots.has(id)) return new Response('{"error":404}', { status: 404 });
-        snapshots.delete(id);
-        return new Response(null, { status: 204 });
-      }
-    }
-
-    // Restore jobs
-    if (
-      method === "POST" &&
-      apiPath === `/groups/${projectId}/clusters/${clusterName}/backup/restoreJobs`
-    ) {
-      const id = `job-${++seq}`;
-      const job = {
-        id,
-        finishedAt: opts?.restoreNeverFinishes ? "" : "2026-12-27T12:05:00Z",
-        cancelled: false,
-        failed: false,
-      };
-      restoreJobs.set(id, job);
-      return new Response(JSON.stringify(job), { status: 201 });
-    }
-    const jobMatch = apiPath.match(
-      new RegExp(`^/groups/${projectId}/clusters/${clusterName}/backup/restoreJobs/([^/]+)$`),
-    );
-    if (jobMatch && method === "GET") {
-      const job = restoreJobs.get(decodeURIComponent(jobMatch[1] ?? ""));
-      if (!job) return new Response('{"error":404}', { status: 404 });
-      return new Response(JSON.stringify(job), { status: 200 });
-    }
-
-    return new Response(`{"error":"unhandled ${method} ${apiPath}"}`, { status: 404 });
-  };
-
+  });
   const redactor = makeFakeRedactor();
   const connector = createAwsConnector({
-    fetch: fetchImpl,
+    fetch: atlas.fetch as FetchLike,
     redactor,
     env: {
       AWS_ACCESS_KEY_ID: synth("aws-access-key-id", "awsatlas"),
       AWS_SECRET_ACCESS_KEY: synth("aws-secret-access-key", "awsatlas"),
       [ATLAS_ENV_VARS.clientId]: "mdb_sa_id_testclient001",
-      [ATLAS_ENV_VARS.clientSecret]: oauthSecret,
+      [ATLAS_ENV_VARS.clientSecret]: synth("mongodb-atlas-sa-secret", "atlas_sa"),
       [ATLAS_ENV_VARS.orgId]: "65a1b2c3d4e5f60718293a00",
     },
     sleep: async () => undefined,
-    ...(opts?.maxPollAttempts === undefined ? {} : { maxPollAttempts: opts.maxPollAttempts }),
+    ...(options.maxPollAttempts === undefined ? {} : { maxPollAttempts: options.maxPollAttempts }),
   });
-
+  const instance = `atlas:${atlas.projectId}:${clusterName}`;
+  const db = { region: "us-east-1", service: "mongodb-atlas-aws", instance } as const;
+  const { databaseDualUsers, listDatabaseCopies, makeDatabaseCopy, deleteDatabaseCopy, copyLogin } =
+    connector;
+  if (!databaseDualUsers || !listDatabaseCopies || !makeDatabaseCopy) throw new Error("no Atlas");
+  if (!deleteDatabaseCopy || !copyLogin) throw new Error("no Atlas copies");
   return {
-    projectId,
-    clusterName,
-    instance: `atlas:${projectId}:${clusterName}`,
-    clusters,
-    users,
-    snapshots,
-    requests,
-    redactor,
-    oauthSecret,
-    accessToken,
-    connector,
+    ...{ atlas, clusterName, instance, db, redactor, connector },
+    ...{ databaseDualUsers, listDatabaseCopies, makeDatabaseCopy, deleteDatabaseCopy, copyLogin },
   };
 }
 
-describe("114 Wave 4 — Stateful MongoDB Atlas connector fake (T11414–T11416)", () => {
-  it("authenticates via OAuth 2.0 Service Account, registers secrets with redactor, and manages SCRAM & MONGODB-AWS users out-of-band", async () => {
-    const h = makeStatefulAtlasHarness();
-    const newPw = synth("generic-password", "atlas-scram");
+/** The id and the marks of a copy as OpsCrew's drills and restores make them. */
+const realCopy = (use: "drill" | "restore", at = "20261227t113000z") => {
+  const copyId = `opscrew-${use}-shop-prod-${at}`;
+  return {
+    copyId,
+    marks: {
+      "opscrew-app": "shop",
+      "opscrew-environment": "prod",
+      "opscrew-copy": copyId,
+      "opscrew-copy-for": use,
+      "opscrew-copy-of": `atlas:65a1b2c3d4e5f60718293a4b:shop-prod-1a2b3c4d`,
+    },
+  };
+};
 
-    // 1. SCRAM user update / creation
-    await h.connector.setDatabasePassword?.({
+describe("114 Wave 4 — MongoDB Atlas through its Admin API (T11414–T11416)", () => {
+  it("makes and swaps the app's logins, which open its own cluster alone, and hides what they use", async () => {
+    const { atlas, clusterName, instance, connector, databaseDualUsers, redactor } = atlasHarness();
+    const first = synth("generic-password", "atlas-scram");
+    await connector.setDatabasePassword?.({
       region: "us-east-1",
-      instance: h.instance,
+      instance,
       user: ATLAS_DUAL_USER_A,
-      password: newPw,
+      password: first,
     });
-    expect(h.users.get(ATLAS_DUAL_USER_A)?.password).toBe(newPw);
-    expect(h.redactor.literals).toContain(h.oauthSecret);
-    expect(h.redactor.literals).toContain(h.accessToken);
-    expect(h.redactor.literals).toContain(newPw);
+    expect(atlas.users.get(ATLAS_DUAL_USER_A)).toMatchObject({
+      password: first,
+      databaseName: "admin",
+      scopes: [{ name: clusterName, type: "CLUSTER" }],
+    });
+    expect(redactor.literals).toContain(first);
 
-    // 2. Dual-user rotation contract (`opscrew_a` <-> `opscrew_b`)
-    const dual = h.connector.databaseDualUsers?.({
-      region: "us-east-1",
-      instance: h.instance,
-      databaseName: "app",
-    });
+    const dual = databaseDualUsers({ region: "us-east-1", instance, databaseName: "app" });
     expect(dual?.names).toEqual([ATLAS_DUAL_USER_A, ATLAS_DUAL_USER_B]);
-    for (const instance of ["ec2-ebs:i-0123456789abcdef0:vol-0123456789abcdef0", "shop-prod"]) {
-      expect(h.connector.databaseDualUsers?.({ region: "us-east-1", instance })).toBeUndefined();
+    for (const other of ["ec2-ebs:i-0123456789abcdef0:vol-0123456789abcdef0", "shop-prod"]) {
+      expect(databaseDualUsers({ region: "us-east-1", instance: other })).toBeUndefined();
     }
-    expect((await dual?.list())?.map((u) => u.username)).toEqual([ATLAS_DUAL_USER_A]);
-    const rotPw = synth("generic-password", "atlas-rot-b");
-    await dual?.upsert({
-      username: ATLAS_DUAL_USER_B,
-      password: rotPw,
-    });
-    expect((await dual?.list())?.map((u) => u.username)).toEqual([
+    const second = synth("generic-password", "atlas-rot-b");
+    await dual?.upsert({ username: ATLAS_DUAL_USER_B, password: second });
+    expect((await dual?.list())?.map((user) => user.username)).toEqual([
       ATLAS_DUAL_USER_A,
       ATLAS_DUAL_USER_B,
     ]);
+    // Atlas has carried the change out once the call is over: the app can sign in.
+    const { private: host } = atlas.hosts({ name: clusterName });
+    expect(atlas.signIn(host, ATLAS_DUAL_USER_B, second)).toMatchObject({ name: clusterName });
     await dual?.remove(ATLAS_DUAL_USER_A);
-    expect((await dual?.list())?.map((u) => u.username)).toEqual([ATLAS_DUAL_USER_B]);
+    expect([...atlas.users.keys()]).toEqual([ATLAS_DUAL_USER_B]);
 
-    // 3. MONGODB-AWS IAM role user (zero password)
-    const roleArn = "arn:aws:iam::123456789012:role/opscrew-shop-prod-app";
-    await h.connector.setDatabasePassword?.({
-      region: "us-east-1",
-      instance: h.instance,
-      user: roleArn,
-      password: "",
+    const role = "arn:aws:iam::123456789012:role/opscrew-shop-prod-app";
+    await connector.setDatabasePassword?.({
+      ...{ region: "us-east-1", instance, user: role, password: "" },
     });
-    expect(h.users.get(roleArn)?.awsIAMType).toBe("ROLE");
-    expect(h.users.get(roleArn)?.databaseName).toBe("$external");
+    expect(atlas.users.get(role)).toMatchObject({ awsIAMType: "ROLE", databaseName: "$external" });
+    expect(atlas.users.get(role)?.password).toBeUndefined();
   });
 
-  it("manages Cloud Backup snapshots, isolated throwaway M10 restore/drill copies, and refuses to delete live clusters", async () => {
-    const h = makeStatefulAtlasHarness({ terminationProtection: true });
-
-    // Read live database facts
-    const facts = await h.connector.readDatabase?.({
-      region: "us-east-1",
-      service: "mongodb-atlas-aws",
-      instance: h.instance,
+  it("reads what the cluster has: its backup schedule, protection, disk and what a copy costs", async () => {
+    const { connector, db } = atlasHarness();
+    expect(await connector.readDatabase?.(db)).toMatchObject({
+      size: "M10",
+      storageGb: 10,
+      // From the schedule at Atlas, not from the plan.
+      keepsDays: 14,
+      restoreWindowDays: 7,
+      snapshotKeepsDays: 365,
+      deletionProtection: true,
+      // No command closes it to the app, which a restore's approval has to say.
+      staysOpen: true,
+      copy: { size: "M10", storageGb: 10, hourlyUsd: ATLAS_TIERS.M10.hourlyUsd, includedGb: 10 },
     });
-    expect(facts?.atlasClusterName).toBe(h.clusterName);
-    expect(facts?.atlasTier).toBe("M10");
-    expect(facts?.copyHourlyUsd).toBe(ATLAS_DRILL_M10_HOURLY_USD);
-    expect(facts?.deletionProtection).toBe(true);
-    // No command closes it to the app, which a restore's approval has to say.
-    expect(facts?.staysOpen).toBe(true);
-
-    // List, take, delete Cloud Backup snapshots
-    const initialSnaps = await h.connector.listSnapshots?.({
-      region: "us-east-1",
-      service: "mongodb-atlas-aws",
-      identifierPrefix: h.instance,
+    const without = atlasHarness();
+    without.atlas.schedules.clear();
+    expect(await without.connector.readDatabase?.(without.db)).toMatchObject({
+      ...{ keepsDays: 0, restoreWindowDays: 0 },
     });
-    expect(initialSnaps?.map((s) => s.id)).toEqual(["snap-auto-001"]);
+  });
 
-    const manual = await h.connector.takeSnapshot?.({
-      region: "us-east-1",
-      service: "mongodb-atlas-aws",
-      instanceId: h.instance,
-      snapshotId: "pre-release",
+  it("B-9: keeps a snapshot taken by hand for a year, and says until when", async () => {
+    const now = new Date("2026-12-27T12:00:00Z");
+    const { atlas, connector, db, instance, clusterName } = atlasHarness({ now: () => now });
+    atlas.addSnapshot(clusterName, { createdAt: "2026-12-27T03:00:00Z", keepsDays: 14 });
+    expect(connector.snapshotKeepsDays?.("mongodb-atlas-aws")).toBe(365);
+    expect(connector.snapshotKeepsDays?.("rds-postgres")).toBeUndefined();
+    const taken = await connector.takeSnapshot?.({
+      ...{ region: "us-east-1", service: db.service, instanceId: instance, snapshotId: "before" },
     });
-    expect(manual?.id).toMatch(/^snap-manual-/);
+    expect(taken).toMatchObject({ expiresAt: "2027-12-27T12:00:00.000Z" });
+    const all = await connector.listSnapshots?.({
+      ...{ region: "us-east-1", service: db.service, identifierPrefix: instance },
+    });
+    expect(all?.map((one) => [one.name, one.automatic, one.expiresAt])).toEqual([
+      ["before", undefined, "2027-12-27T12:00:00.000Z"],
+      [undefined, true, "2027-01-10T03:00:00.000Z"],
+    ]);
+    await connector.deleteSnapshot?.({ ...db, snapshotId: taken?.id ?? "" });
+    expect(atlas.snapshots.get(clusterName)).toHaveLength(1);
+  });
 
-    // Snapshot restore into isolated throwaway M10 cluster
-    const marks = { "opscrew-copy-for": "drill", "opscrew-app": "shop" };
-    const copy = await h.connector.makeDatabaseCopy?.({
-      region: "us-east-1",
-      service: "mongodb-atlas-aws",
-      instance: h.instance,
-      snapshotId: "snap-auto-001",
-      takenAt: "2026-12-27T03:00:00Z",
-      copyId: "opscrew-shop-prod-drill-1",
-      marks,
-      task: {},
-    });
-    expect(copy?.instance).toBe(`atlas-copy:${h.projectId}:opscrew-shop-prod-drill-1`);
-    expect(copy?.host).toContain("opscrew-shop-prod-drill-1.abc12.mongodb.net");
-    expect(copy?.port).toBe("0");
+  it.each(["drill", "restore"] as const)(
+    "B-1, B-2: finds and removes the copy of a %s by its real id, and leaves the app's login alone",
+    async (use) => {
+      const h = atlasHarness({ network: "peering" });
+      const { atlas, clusterName, db } = h;
+      const own = synth("generic-password", "atlas-live");
+      await h.connector.setDatabasePassword?.({
+        ...{ region: db.region, instance: db.instance, user: ATLAS_DUAL_USER_A, password: own },
+      });
+      const live = { ...atlas.users.get(ATLAS_DUAL_USER_A) };
+      const { id: snapshotId } = atlas.addSnapshot(clusterName);
+      const { copyId, marks } = realCopy(use);
+      const copy = await h.makeDatabaseCopy({
+        ...{ ...db, snapshotId, takenAt: "2026-12-27T03:00:00Z", copyId, marks, task: {} },
+      });
+      const [, name = ""] = atlas.made;
+      expect(name).toMatch(/^opscrew-copy-[0-9a-f]{10}$/);
+      expect(name.length).toBeLessThanOrEqual(23);
+      expect(copy).toEqual({
+        instance: `atlas-copy:${atlas.projectId}:${name}`,
+        host: `${name}-pri.abc12.mongodb.net`,
+        port: "0",
+      });
 
-    // PITR restore into isolated throwaway M10 cluster
-    const restoreMarks = { "opscrew-copy-for": "restore", "opscrew-app": "shop" };
-    const pitrCopy = await h.connector.makeDatabaseCopy?.({
-      region: "us-east-1",
-      service: "mongodb-atlas-aws",
-      instance: h.instance,
-      snapshotId: "2026-12-27T11:30:00Z",
-      takenAt: "2026-12-27T11:30:00Z",
-      pointInTime: "2026-12-27T11:30:00Z",
-      copyId: "opscrew-shop-prod-pitr-1",
-      marks: restoreMarks,
-      task: {},
-    });
-    expect(pitrCopy?.instance).toBe(`atlas-copy:${h.projectId}:opscrew-shop-prod-pitr-1`);
-    const pitrReq = h.requests.find(
-      (r) =>
-        r.method === "POST" &&
-        r.path.endsWith("/backup/restoreJobs") &&
-        (r.body as Record<string, unknown> | undefined)?.deliveryType === "pointInTime",
+      const login = h.copyLogin({ ...db, copyId, marks });
+      const temporary = synth("generic-password", "atlas-copy");
+      await login?.open({ password: temporary, opens: ["copy"] });
+      expect(login?.serverName).toBe(name);
+      const user = login?.username ?? "";
+      const { private: liveHost } = atlas.hosts({ name: clusterName });
+      expect(atlas.signIn(copy.host, user, temporary)).toMatchObject({ data: "live-data" });
+      expect(atlas.signIn(liveHost, user, temporary)).toBe("login");
+      expect(atlas.users.get(user)?.deleteAfterDate).toBeDefined();
+      // The app's own login is what it was, and doesn't open the copy.
+      expect(atlas.users.get(ATLAS_DUAL_USER_A)).toEqual(live);
+      expect(atlas.signIn(liveHost, ATLAS_DUAL_USER_A, own)).toMatchObject({ name: clusterName });
+      expect(atlas.signIn(copy.host, ATLAS_DUAL_USER_A, own)).toBe("login");
+
+      // Its id comes back from the tags, whose characters are fewer than the marks'.
+      expect(await h.listDatabaseCopies({ ...db, marks })).toEqual([
+        { id: copyId, name, marks, kind: "server", state: "IDLE", namedAsCopy: true },
+      ]);
+      await h.deleteDatabaseCopy({ ...db, copyId, marks });
+      await h.deleteDatabaseCopy({ ...db, copyId, marks });
+      expect([...atlas.users.keys()]).toEqual([ATLAS_DUAL_USER_A]);
+      await h.listDatabaseCopies({ ...db, marks });
+      await h.listDatabaseCopies({ ...db, marks });
+      expect(await h.listDatabaseCopies({ ...db, marks })).toEqual([]);
+      expect([...atlas.clusters.keys()]).toEqual([clusterName]);
+    },
+  );
+
+  it("B-1: finds the login of a copy whose cluster is gone, and never sets a password for a copy", async () => {
+    const { atlas, db, connector, copyLogin, listDatabaseCopies, deleteDatabaseCopy } =
+      atlasHarness();
+    const { copyId, marks } = realCopy("drill");
+    const password = synth("generic-password", "atlas-left");
+    const name = atlasCopyName(copyId);
+    atlas.add({ name, tags: atlasTags(marks) });
+    await copyLogin({ ...db, copyId, marks })?.open({ password, opens: ["copy"] });
+    atlas.clusters.delete(name);
+    expect(await listDatabaseCopies({ ...db, marks })).toMatchObject([
+      { id: copyId, kind: "login", marks },
+    ]);
+    await deleteDatabaseCopy({ ...db, copyId, marks });
+    expect(atlas.users.size).toBe(0);
+    await expect(
+      connector.setDatabasePassword?.({
+        region: "us-east-1",
+        instance: `atlas-copy:${atlas.projectId}:opscrew-copy-0123456789`,
+        user: ATLAS_DUAL_USER_A,
+        password,
+      }),
+    ).rejects.toThrow("no users of its own");
+    expect(atlas.users.size).toBe(0);
+  });
+
+  it("never deletes a cluster that isn't the copy it is asked for", async () => {
+    const { atlas, clusterName, db, instance, deleteDatabaseCopy, listDatabaseCopies } =
+      atlasHarness();
+    const { copyId, marks } = realCopy("drill");
+    await expect(deleteDatabaseCopy({ ...db, copyId: instance, marks })).rejects.toThrow(
+      "live MongoDB Atlas cluster",
     );
-    expect(pitrReq).toBeDefined();
-
-    // listDatabaseCopies returns ONLY tagged copy clusters, NEVER the live cluster
-    const foundDrills = await h.connector.listDatabaseCopies?.({
-      region: "us-east-1",
-      service: "mongodb-atlas-aws",
-      instance: h.instance,
-      marks,
-    });
-    expect(foundDrills?.map((c) => c.id)).toEqual(["opscrew-shop-prod-drill-1"]);
-
-    // deleteDatabaseCopy refuses live cluster (no atlas-copy: prefix)
-    await expect(
-      h.connector.deleteDatabaseCopy?.({
-        region: "us-east-1",
-        service: "mongodb-atlas-aws",
-        instance: h.instance,
-        copyId: h.instance,
-        marks,
-      }),
-    ).rejects.toThrow(/live cluster|throwaway/i);
-
-    // Delete both throwaway copies cleanly; second delete is idempotent on 404
-    await h.connector.deleteDatabaseCopy?.({
-      region: "us-east-1",
-      service: "mongodb-atlas-aws",
-      instance: h.instance,
-      copyId: copy!.instance,
-      marks,
-    });
-    await h.connector.deleteDatabaseCopy?.({
-      region: "us-east-1",
-      service: "mongodb-atlas-aws",
-      instance: h.instance,
-      copyId: copy!.instance,
-      marks,
-    });
-    await h.connector.deleteDatabaseCopy?.({
-      region: "us-east-1",
-      service: "mongodb-atlas-aws",
-      instance: h.instance,
-      copyId: pitrCopy!.instance,
-      marks: restoreMarks,
-    });
-    expect(h.clusters.size).toBe(1);
-    expect(h.clusters.has(h.clusterName)).toBe(true);
-
-    // B1: prepareDatabaseDestroy REFUSES without deleteData: true and leaves termination protection intact
-    await expect(
-      h.connector.prepareDatabaseDestroy?.({
-        region: "us-east-1",
-        service: "mongodb-atlas-aws",
-        instance: h.instance,
-        deleteData: false,
-      }),
-    ).rejects.toThrow(/--delete-data/);
-    expect(h.clusters.get(h.clusterName)?.terminationProtectionEnabled).toBe(true);
-
-    // With deleteData: true, prepareDatabaseDestroy disables termination protection and emits $0.125/GB warning
-    const prep = await h.connector.prepareDatabaseDestroy?.({
-      region: "us-east-1",
-      service: "mongodb-atlas-aws",
-      instance: h.instance,
-      deleteData: true,
-    });
-    expect(prep?.disabledDeletionProtection).toBe(true);
-    expect(h.clusters.get(h.clusterName)?.terminationProtectionEnabled).toBe(false);
-    expect(prep?.warnings?.some((w) => w.includes("$0.125/GB"))).toBe(true);
-
-    // Delete manual snapshot cleanly
-    await h.connector.deleteSnapshot?.({
-      region: "us-east-1",
-      service: "mongodb-atlas-aws",
-      instance: h.instance,
-      snapshotId: manual!.id,
-    });
-    expect(h.snapshots.has(manual!.id)).toBe(false);
+    const other = realCopy("drill", "20261228t113000z");
+    atlas.add({ name: atlasCopyName(copyId), tags: atlasTags(other.marks) });
+    await expect(deleteDatabaseCopy({ ...db, copyId, marks })).rejects.toThrow(
+      "does not carry OpsCrew's throwaway copy tags",
+    );
+    // The tags of a copy on a cluster of somebody's own don't make it that copy.
+    atlas.add({ name: "somebodys-own", tags: atlasTags(marks) });
+    const found = await listDatabaseCopies({ ...db, marks });
+    expect(found.map(({ id }) => id)).not.toContain(copyId);
+    expect([...atlas.clusters.keys()]).toContain(clusterName);
+    expect(atlas.clusters.size).toBe(3);
   });
 
-  it("recovers cleanly on intermediate failures during throwaway M10 cluster creation and restore jobs", async () => {
-    const drillMarks = { "opscrew-copy-for": "drill" };
-    // 1. Failure during cluster create (HTTP 400): invokes onRequest("refused"), leaves zero clusters
-    let requestState: string | undefined;
-    const h1 = makeStatefulAtlasHarness({
-      failOn: (method, apiPath) =>
-        method === "POST" && apiPath.endsWith("/clusters")
-          ? { status: 400, body: '{"detail":"quota exceeded"}' }
+  it("B-11: gives the copy of a large disk the smallest tier that holds it", async () => {
+    const h = atlasHarness({ diskGb: 600 });
+    const { id: snapshotId } = h.atlas.addSnapshot(h.clusterName);
+    expect((await h.connector.readDatabase?.(h.db))?.copy).toEqual({
+      size: "M40",
+      storageGb: 600,
+      hourlyUsd: ATLAS_TIERS.M40.hourlyUsd,
+      includedGb: ATLAS_TIERS.M40.defaultStorageGb,
+    });
+    const { copyId, marks } = realCopy("drill");
+    await h.makeDatabaseCopy({
+      ...{ ...h.db, snapshotId, takenAt: "2026-12-27T03:00:00Z", copyId, marks, task: {} },
+    });
+    expect(h.atlas.clusters.get(atlasCopyName(copyId))).toMatchObject({ tier: "M40", diskGb: 600 });
+    expect([10, 128, 129, 255, 256, 512, 1024, 1025, 4096, 4097].map(atlasCopyTier)).toEqual([
+      ...["M10", "M10", "M20", "M20", "M30", "M30", "M40", "M50", "M50", undefined],
+    ]);
+  });
+
+  it("L-8: waits for the copy's address in the app's network, and never takes the public one", async () => {
+    const { copyId, marks } = realCopy("drill");
+    const h = atlasHarness({ network: "privatelink" });
+    const { id: snapshotId } = h.atlas.addSnapshot(h.clusterName);
+    const input = { snapshotId, takenAt: "2026-12-27T03:00:00Z", copyId, marks, task: {} };
+    const copy = await h.makeDatabaseCopy({ ...h.db, ...input });
+    expect(copy.host).toBe(`${atlasCopyName(copyId)}-pl-0.abc12.mongodb.net`);
+
+    const none = atlasHarness({
+      ...{ network: "privatelink", noPrivateAddress: true, maxPollAttempts: 6 },
+    });
+    const snapshot = none.atlas.addSnapshot(none.clusterName).id;
+    await expect(
+      none.makeDatabaseCopy({ ...none.db, ...input, snapshotId: snapshot }),
+    ).rejects.toThrow("no private address");
+    expect(await none.listDatabaseCopies({ ...none.db, marks })).toHaveLength(1);
+  });
+
+  it("leaves a copy that a failure stopped where the next run finds it", async () => {
+    const { copyId, marks } = realCopy("drill");
+    const input = { takenAt: "2026-12-27T03:00:00Z", copyId, marks, task: {} };
+    const at = (path: string, status: number): FakeAtlasOptions => ({
+      failOn: (request) =>
+        request.method === "POST" && request.path.endsWith(path)
+          ? { status, body: '{"detail":"forced"}' }
           : undefined,
     });
+    // Atlas made nothing.
+    const refused = atlasHarness(at("/clusters", 400));
+    const said: string[] = [];
+    const first = refused.atlas.addSnapshot(refused.clusterName).id;
     await expect(
-      h1.connector.makeDatabaseCopy?.({
-        region: "us-east-1",
-        service: "mongodb-atlas-aws",
-        instance: h1.instance,
-        snapshotId: "snap-auto-001",
-        takenAt: "2026-12-27T03:00:00Z",
-        copyId: "opscrew-shop-prod-fail-1",
-        marks: drillMarks,
-        task: {},
-        onRequest: (s) => {
-          requestState = s;
-        },
+      refused.makeDatabaseCopy({
+        ...{ ...refused.db, ...input, snapshotId: first, onRequest: (what) => said.push(what) },
       }),
-    ).rejects.toThrow(/HTTP 400/);
-    expect(requestState).toBe("refused");
-    expect(h1.clusters.size).toBe(1);
+    ).rejects.toThrow("HTTP 400");
+    expect(said).toEqual(["sent", "refused"]);
+    expect(refused.atlas.clusters.size).toBe(1);
 
-    // 2. Failure during restore job creation: copy cluster is still tracked and deletable by deleteDatabaseCopy
-    const h2 = makeStatefulAtlasHarness({
-      failOn: (method, apiPath) =>
-        method === "POST" && apiPath.endsWith("/backup/restoreJobs")
-          ? { status: 500, body: '{"detail":"restore service busy"}' }
-          : undefined,
-    });
-    await expect(
-      h2.connector.makeDatabaseCopy?.({
-        region: "us-east-1",
-        service: "mongodb-atlas-aws",
-        instance: h2.instance,
-        snapshotId: "snap-auto-001",
-        takenAt: "2026-12-27T03:00:00Z",
-        copyId: "opscrew-shop-prod-fail-2",
-        marks: drillMarks,
-        task: {},
-      }),
-    ).rejects.toThrow(/HTTP 500/);
-    // Orphan copy is discoverable via listDatabaseCopies and removable via deleteDatabaseCopy
-    const leftovers = await h2.connector.listDatabaseCopies?.({
-      region: "us-east-1",
-      service: "mongodb-atlas-aws",
-      instance: h2.instance,
-      marks: drillMarks,
-    });
-    expect(leftovers).toHaveLength(1);
-    await h2.connector.deleteDatabaseCopy?.({
-      region: "us-east-1",
-      service: "mongodb-atlas-aws",
-      instance: h2.instance,
-      copyId: leftovers![0]!.id,
-      marks: drillMarks,
-    });
-    expect(h2.clusters.size).toBe(1);
+    const cases: [FakeAtlasOptions & { maxPollAttempts?: number }, string][] = [
+      [at("/backup/restoreJobs", 500), "HTTP 500"],
+      [{ restoreNeverFinishes: true, maxPollAttempts: 6 }, "did not finish within"],
+    ];
+    for (const [options, message] of cases) {
+      const h = atlasHarness(options);
+      const { id: snapshotId } = h.atlas.addSnapshot(h.clusterName);
+      await expect(h.makeDatabaseCopy({ ...h.db, ...input, snapshotId })).rejects.toThrow(message);
+      expect(await h.listDatabaseCopies({ ...h.db, marks })).toMatchObject([{ id: copyId }]);
+      await h.deleteDatabaseCopy({ ...h.db, copyId, marks });
+      expect(h.atlas.clusters.get(atlasCopyName(copyId))?.deleting).toBeDefined();
+    }
+  });
 
-    // 3. B6: Restore job poll-budget exhaustion throws PROVIDER_ERROR instead of returning incomplete data
-    const h3 = makeStatefulAtlasHarness({
-      restoreNeverFinishes: true,
-      maxPollAttempts: 2,
+  it("restores to a time only within the window that Atlas keeps", async () => {
+    const now = new Date("2026-12-27T12:00:00Z");
+    const h = atlasHarness({ now: () => now });
+    const { copyId, marks } = realCopy("restore");
+    const pointInTime = "2026-12-27T11:30:00Z";
+    await h.makeDatabaseCopy({
+      ...{ ...h.db, snapshotId: pointInTime, takenAt: pointInTime, pointInTime },
+      ...{ copyId, marks, task: {} },
     });
-    await expect(
-      h3.connector.makeDatabaseCopy?.({
-        region: "us-east-1",
-        service: "mongodb-atlas-aws",
-        instance: h3.instance,
-        snapshotId: "snap-auto-001",
-        takenAt: "2026-12-27T03:00:00Z",
-        copyId: "opscrew-shop-prod-timeout-1",
-        marks: drillMarks,
-        task: {},
-      }),
-    ).rejects.toThrow(/did not finish within/i);
-    // Throwaway cluster is discoverable for cleanup so nothing leaks
-    const timedOutCopies = await h3.connector.listDatabaseCopies?.({
-      region: "us-east-1",
-      service: "mongodb-atlas-aws",
-      instance: h3.instance,
-      marks: drillMarks,
+    const asked = h.atlas.requests.find((one) => one.path.endsWith("/backup/restoreJobs"));
+    expect(asked?.body).toMatchObject({
+      deliveryType: "pointInTime",
+      pointInTimeUTCSeconds: Date.parse(pointInTime) / 1000,
     });
-    expect(timedOutCopies).toHaveLength(1);
-    await h3.connector.deleteDatabaseCopy?.({
-      region: "us-east-1",
-      service: "mongodb-atlas-aws",
-      instance: h3.instance,
-      copyId: timedOutCopies![0]!.id,
-      marks: drillMarks,
-    });
-    expect(h3.clusters.size).toBe(1);
+  });
+
+  it("L-5: turns termination protection off for a destroy with --delete-data only, and on again", async () => {
+    const { atlas, clusterName, connector, db } = atlasHarness();
+    const live = atlas.clusters.get(clusterName);
+    await expect(connector.prepareDatabaseDestroy?.({ ...db, deleteData: false })).rejects.toThrow(
+      "--delete-data",
+    );
+    expect(live?.protected).toBe(true);
+    const ready = await connector.prepareDatabaseDestroy?.({ ...db, deleteData: true });
+    expect(ready?.disabledDeletionProtection).toBe(true);
+    expect(ready?.warnings?.join(" ")).toContain("$0.125/GB");
+    expect(live?.protected).toBe(false);
+    await ready?.restoreProtection?.();
+    expect(live?.protected).toBe(true);
+    // A cluster that the destroy did delete has nothing left to protect.
+    if (live !== undefined) live.deleting = 5;
+    if (live !== undefined) live.protected = false;
+    await ready?.restoreProtection?.();
+    expect(live?.protected).toBe(false);
+  });
+
+  it("writes any mark in the characters that Atlas takes, and reads it back", () => {
+    const text = "atlas:65a1:shop/prod=ü+1 a_b";
+    expect(toAtlasTag(text)).toMatch(/^[A-Za-z0-9 ;@_.+-]+$/);
+    expect(fromAtlasTag(toAtlasTag(text))).toBe(text);
   });
 });

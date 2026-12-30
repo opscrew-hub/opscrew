@@ -35,7 +35,7 @@ import {
   isAwsMongoDbAtlasService,
 } from "@opscrew/plan-schema";
 import { awsAppParts, type RestCall, startAwsApp, stopAwsApp } from "./app-stop";
-import { isAtlasInstanceId } from "./atlas";
+import { ATLAS_SNAPSHOT_KEEPS_DAYS, isAtlasInstanceId } from "./atlas";
 import { awsAtlasCopies } from "./atlas-copy";
 import { isAuroraInstanceId } from "./aurora";
 import { awsAuroraCopies } from "./aurora-copy";
@@ -1341,6 +1341,8 @@ export function createAwsConnector(deps: ManagedCloudConnectorDeps): ManagedClou
     fileRules: ({ region, outputs }) => awsFileRules(s3Tools(region), outputs.uploads_bucket_name),
 
     databaseDualUsers: (input) => atlasCopies.databaseDualUsers(input),
+    copyLogin: (input) =>
+      isAtlasInstanceId(input.instance) ? atlasCopies.copyLogin(input) : undefined,
 
     deleteSnapshot: (input) =>
       isEc2Db(input.service, input.instance)
@@ -1630,6 +1632,8 @@ export function createAwsConnector(deps: ManagedCloudConnectorDeps): ManagedClou
       return found;
     },
 
+    snapshotKeepsDays: (service) =>
+      isAwsMongoDbAtlasService(service) ? ATLAS_SNAPSHOT_KEEPS_DAYS : undefined,
     async takeSnapshot(input): Promise<ManagedCloudSnapshotEntry> {
       if (isEc2Db(input.service, input.instanceId)) {
         return takeEc2DbSnapshot(ec2DbTools, input);

@@ -10,7 +10,13 @@ import {
   isAwsMongoDbAtlasService,
   isAwsSesEmailService,
 } from "@opscrew/plan-schema";
-import { ATLAS_DUAL_USER_A, ATLAS_INSTANCE_PREFIX, atlasConfig } from "./atlas";
+import {
+  ATLAS_DUAL_USER_A,
+  ATLAS_INSTANCE_PREFIX,
+  ATLAS_TIERS,
+  atlasConfig,
+  atlasCopyTier,
+} from "./atlas";
 import { AURORA_INSTANCE_PREFIX, auroraConfig, auroraSpec } from "./aurora";
 import { AwsProviderError } from "./connector";
 import {
@@ -105,6 +111,18 @@ export function requireAwsAppServices(target: AwsTarget): void {
     );
   }
   awsDatabaseDiskGb(target);
+  const atlas = atlasConfig(target);
+  if (atlas !== undefined && atlas.storageGb > ATLAS_TIERS[atlas.tier].largestStorageGb) {
+    const { largestStorageGb } = ATLAS_TIERS[atlas.tier];
+    const fits = atlasCopyTier(atlas.storageGb);
+    throw new AwsProviderError(
+      "INVALID_INPUT",
+      `MongoDB Atlas gives an ${atlas.tier} cluster a disk of ${largestStorageGb} GB at most, and the plan asks for ${atlas.storageGb} GB.`,
+      {
+        hint: `Set \`database.storageGb\` to ${largestStorageGb} or less${fits === undefined ? "" : `, or \`database.tier\` to ${fits} or larger`}.`,
+      },
+    );
+  }
 
   const isEc2Db = database !== undefined && isAwsEc2EbsDatabaseService(database.service);
   const isAurora = database !== undefined && isAwsAuroraDatabaseService(database.service);
