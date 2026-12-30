@@ -111,7 +111,9 @@ writes it, and `npx opscrew provision` before its first call to Cloudflare, Port
 - **Companion in-memory folders (`companions[].tmpfs`):** `docker stack deploy` silently ignores a
   Compose service's top-level `tmpfs:` key, so OpsCrew renders every entry in `companions[].tmpfs`
   as a long-syntax `{ type: "tmpfs", target: "<path>" }` volume mount. Memory written to tmpfs
-  counts toward that companion's `memoryMb` cgroup limit.
+  counts toward that companion's `memoryMb` cgroup limit. The folder has the owner and rights of the
+  image's own folder of that name; one the image doesn't have belongs to root, so a companion that
+  runs as another user can write only to a folder its image gives that user (`/tmp` usually works).
 - **HTTP Basic Auth (`security.basicAuth`):** works on both your own Swarm and a Portainer Swarm
   with Caddy, Nginx, or OpenLiteSpeed. OpsCrew passes `OPSCREW_BASIC_AUTH` (`<user>:<bcrypt>`) via
   the stack's environment in Portainer or on stdin over SSH on your own Swarm — never inside Swarm
@@ -179,6 +181,8 @@ separate from your app stack so add-on updates never restart your app:
   content-hashed top-level Swarm `configs:` (never relative host bind mounts). Outbound-pushing
   agents (`grafana-cloud` Alloy and external-hub `beszel` agent) join a non-internal `egress`
   overlay network so they can reach external endpoints while `docker-proxy` stays internal-only.
+  Without the node's own network, the network figures of a node in Beszel are those of the agent's
+  own container; CPU, memory, disk and container figures are the node's.
 - **Never a raw Docker socket — allowlist proxy only:** no monitoring or add-on service mounts
   `/var/run/docker.sock`, not even `:ro`. Monitoring agents read Docker strictly through a
   dedicated read-only allowlist proxy (`docker-proxy`) publishing zero ports. On your own Swarm,
@@ -234,7 +238,9 @@ Both your own Swarm and a Portainer Swarm support `target.edge: nginx` and
 - **OpenLiteSpeed (`target.edge: openlitespeed`):** renders OpenLiteSpeed with ADR 0031's PID-1
   wrapper and `init: true`, page cache off (`enableCache 0`, `enablePrivateCache 0`), web admin
   console disabled, tmpfs HTTP Basic Auth support, and `/.well-known/opscrew-version` served without
-  Basic Auth.
+  Basic Auth. It looks up the app's address only when it starts. Deploys keep that address, but if you
+  remove the app's service yourself and deploy again, visitors get a 503 error until you run
+  `docker service update --force opscrew-<app>_openlitespeed`.
 - **TLS modes for both:** both Nginx and OpenLiteSpeed support Cloudflare Tunnel
   (`web.mode: tunnel`), Cloudflare Origin Certificates decoded from `OPSCREW_ORIGIN_TLS` into
   `/run/opscrew-tls` tmpfs at startup (never stored in Swarm `configs:`), and direct HTTPS using a

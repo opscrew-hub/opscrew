@@ -548,15 +548,15 @@ The founder approved it on 2026-12-28, also for a Swarm that has other stacks. I
 
 ---
 
-## Later: Live Swarm & Portainer verification (does NOT block release `0.2.18`)
+## Live Swarm & Portainer verification (in `0.2.18`, the founder, 2026-12-30)
 
-- [ ] T11326 (**later — does NOT block `0.2.18`**) Live `OPSCREW_DOCKER_TESTS=1` verification of `research.md` R7 `UNVERIFIED` items
+- [x] T11326 Live `OPSCREW_DOCKER_TESTS=1` verification of `research.md` R7 `UNVERIFIED` items
   - **Owns:** `packages/iac-templates/src/swarm/*.docker.test.ts`,
     `packages/connectors/ssh-host/src/swarm.docker.test.ts`,
     `packages/connectors/portainer/src/proxy.docker.test.ts`,
     `specs/113-swarm-copies-autoscaling/research.md`, `docs/e2e-coverage.md`
   - **Reads:** `research.md` R7 (items 1–7)
-  - **Depends:** Waves 1–4 as each lands (run when Docker-in-Docker + Portainer CE 2.45.2 test runner is available; does not gate `0.2.18`)
+  - **Depends:** Waves 1–4 as each lands (run on GitHub with `docker-tests.yml`)
   - **Accept:** Each live test runs only under `OPSCREW_DOCKER_TESTS=1`, tears down cleanly, and
     verifies against real `docker:28-dind` Swarm + Portainer CE 2.45.2:
     1. Portainer 2.45.2 Git stack `Env` update during `#631` password rotation (confirming Git
