@@ -53,6 +53,9 @@ const MOUNT = cryptMountPoint("shop");
 const MAPPER = cryptMapperName("shop");
 const LUKS_FILE = cryptFilePath("shop");
 
+/** On the driver's stderr, what follows is Docker's own state and log. */
+const DOCKER_STATE = "--- docker ---";
+
 const reason = skipReason();
 if (reason) {
   console.warn(`[connector-ssh-host] skipping crypt-move.docker.test.ts: ${reason}`);
@@ -189,6 +192,11 @@ volumes:
       }
 
       const driver = `set -eu
+# Every command with its line, for the message of a run that fails.
+exec 9> /tmp/trace
+BASH_XTRACEFD=9
+PS4='line $LINENO: '
+set -x
 export DEBIAN_FRONTEND=noninteractive
 apt-get update -qq >/dev/null
 apt-get install -y -qq --no-install-recommends docker.io docker-compose-v2 iptables ca-certificates cryptsetup-bin dmsetup e2fsprogs util-linux >/dev/null 2>&1
@@ -207,7 +215,16 @@ dockerd > /tmp/dockerd.log 2>&1 &
 LOOP=''
 cleanup() {
   status=$?
-  if [ "$status" -ne 0 ]; then tail -n 40 /tmp/dockerd.log >&2; docker ps -a >&2 || true; fi
+  set +x
+  if [ "$status" -ne 0 ]; then
+    {
+      echo "driver.sh ended with $status after:"
+      tail -n 8 /tmp/trace
+      echo '${DOCKER_STATE}'
+      docker ps -a || true
+      tail -n 40 /tmp/dockerd.log
+    } >&2
+  fi
   docker compose --project-directory /srv/apps/shop down -v >/dev/null 2>&1 || true
   umount ${MOUNT} 2>/dev/null || true
   cryptsetup close ${MAPPER} 2>/dev/null || true
@@ -384,12 +401,17 @@ reach DEPLOYED_OUT
           "-v",
           `${dir}:/t:ro`,
           UBUNTU,
-          "sh",
+          "bash",
           "/t/driver.sh",
         ],
         { encoding: "utf8", timeout: 840_000, maxBuffer: 64 * 1024 * 1024 },
       );
-      expect(run.status, `${run.stdout.slice(-3000)}\n${run.stderr.slice(-6000)}`).toBe(0);
+      // Docker's log is long: cut on its own, it leaves what the scripts said.
+      const [said = "", docker = ""] = run.stderr.split(DOCKER_STATE);
+      expect(
+        run.status,
+        [run.stdout.slice(-3000), said.slice(-6000), docker.slice(-4000)].join("\n"),
+      ).toBe(0);
       // Half a copy each time, in the place the data was to go to.
       expect(run.stdout).toContain("CUT_IN: marker in copying");
       expect(run.stdout).toContain("CUT_IN: stale /srv/crypt/shop/data/db partial");
