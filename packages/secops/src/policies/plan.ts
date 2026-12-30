@@ -25,6 +25,7 @@ import { evaluateGameServerPolicies } from "./game-server";
 import { evaluateGcpPlanPolicies } from "./gcp";
 import { evaluateMailServerPolicies } from "./mail-server";
 import { accessApplicationsHeldBack } from "./plan-json";
+import { evaluateStreamingPolicies } from "./streaming";
 import { evaluateAdminPageAccessPolicies, evaluateTunnelPolicies } from "./tunnel";
 
 const OPEN_TO_ALL = new Set(["0.0.0.0/0", "::/0"]);
@@ -1032,11 +1033,14 @@ export function evaluatePlanPolicies(
   deployPlan: DeployPlan,
   options?: EvaluatePlanPoliciesOptions,
 ): PolicyResult[] {
+  // Taking the app away stays possible, whatever is in front of it.
+  const streaming = options?.planKind === "removal" ? [] : evaluateStreamingPolicies(deployPlan);
   if (isManagedCloudTarget(deployPlan.target)) {
     return [
       ...CLOUD_POLICIES[deployPlan.target.provider](planJson, deployPlan, options),
       ...evaluateGameServerPolicies(deployPlan),
       ...evaluateCompanionPolicies(deployPlan),
+      ...streaming,
     ];
   }
   const resources = plannedResources(planJson);
@@ -1094,6 +1098,7 @@ export function evaluatePlanPolicies(
   results.push(...evaluateGameServerPolicies(deployPlan));
   results.push(...evaluateMailServerPolicies(deployPlan));
   results.push(...evaluateCompanionPolicies(deployPlan));
+  results.push(...streaming);
   results.push(
     ...environmentProtectionPolicies(
       resources,

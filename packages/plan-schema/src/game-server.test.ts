@@ -1266,6 +1266,7 @@ describe("typed writableConfigs entries (feature 089, ADR 0043 2026-12-16 amendm
       const declaredBuildMarkers: unknown[] = [];
       const webCopies: unknown[] = [];
       const encryptedNetworks: unknown[] = [];
+      const streaming: unknown[] = [];
       /**
        * The schema with each `writableConfigs` union put back to its legacy branch, each
        * agent's optional `query` (feature 090) and `controls` and each `rcon`'s optional
@@ -1277,7 +1278,8 @@ describe("typed writableConfigs entries (feature 089, ADR 0043 2026-12-16 amendm
        * `sharedWeb`, and the deployment's `webPortsOpenTo` (feature 108) left out, the web app's
        * optional `replicas` and each Swarm target's `overlayEncrypted` (feature 113) left out, and
        * the declared app's optional `game.writableConfigs` (#559), `game.buildMarkerPath` (#635)
-       * and each linuxgsm's optional `startScript` (#609) left out.
+       * and each linuxgsm's optional `startScript` (#609) left out, and the app's optional
+       * `streaming` left out.
        */
       const laterBuildKeys = new Set([
         "jvmMaxRamPercentage",
@@ -1544,6 +1546,11 @@ describe("typed writableConfigs entries (feature 089, ADR 0043 2026-12-16 amendm
             continue;
           // Issue #623: `app.single`, a web process that must never run twice.
           if (key === "single" && "healthCheck" in node && "healthPath" in node) continue;
+          // `app.streaming`, an app whose answers never end.
+          if (key === "streaming" && "healthCheck" in node && "healthPath" in node) {
+            streaming.push(value);
+            continue;
+          }
           // Issue #650: the check of LinuxGSM's game, the third kind.
           if (key === "healthCheck" && "healthPath" in node) {
             const check = value as { oneOf: unknown[]; description: string };
@@ -1756,6 +1763,10 @@ describe("typed writableConfigs entries (feature 089, ADR 0043 2026-12-16 amendm
         { type: "string", enum: ["any", "cloudflare", "bunny", "gcore", "fastly"] },
         { type: "string", enum: ["cloudflare"] },
       ]);
+      // The plan's app and the declared app each gain the same optional streaming, only ever true.
+      expect(streaming).toEqual(
+        Array(2).fill({ type: "boolean", const: true, description: expect.any(String) }),
+      );
       // Feature 113: the plan's app.replicas, which the declared app names only to refuse it, and
       // overlayEncrypted of the two targets that can be a Swarm (each also where the app moved from).
       expect(webCopies).toHaveLength(2);

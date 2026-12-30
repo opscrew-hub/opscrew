@@ -236,6 +236,11 @@
           "const": true,
           "description": "Never two containers of the web process at once: each deploy stops the old version before the new one starts, and more copies, autoscaling and a canary are refused."
         },
+        "streaming": {
+          "type": "boolean",
+          "const": true,
+          "description": "The app's answers never end, such as a radio stream: the policy checks refuse a proxy, CDN or tunnel in front of it."
+        },
         "publicPorts": {
           "minItems": 1,
           "maxItems": 32,

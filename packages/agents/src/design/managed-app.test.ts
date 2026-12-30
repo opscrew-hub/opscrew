@@ -100,3 +100,25 @@ describe("withManagedApp: app.single (#623)", () => {
     },
   );
 });
+
+describe("withManagedApp: app.streaming", () => {
+  it("keeps it from a previous plan, and sets none by itself", async () => {
+    const deps = await createTestPhaseDeps();
+    const base = managedPlan("aws", "ec2-compose");
+    const design = (previous: typeof base) =>
+      withManagedApp(deps, {
+        plan: base,
+        facts: nextPostgresFacts(),
+        declared: undefined,
+        previous,
+        services: {},
+      });
+    const streams = DeployPlanSchema.parse({ ...base, app: { ...base.app, streaming: true } });
+    const kept = await design(streams);
+    expect(kept.plan.app.streaming).toBe(true);
+    expect(kept.lines.join("\n")).toContain("Kept app.streaming from opscrew/plan.yaml");
+    const none = await design(base);
+    expect(none.plan.app.streaming).toBeUndefined();
+    expect(none.lines.join("\n")).not.toContain("app.streaming");
+  });
+});
