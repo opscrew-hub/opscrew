@@ -5,6 +5,7 @@ import {
   existsSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
   rmSync,
   utimesSync,
@@ -13,14 +14,21 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { RemoteExec } from "@opscrew/contracts";
+import { SWARM_HOLD_STALE_SECONDS } from "@opscrew/core";
 import { afterEach, describe, expect, it } from "vitest";
-import { heldSwarmRemote, SWARM_HOLD_STALE_SECONDS, SwarmHoldLostError } from "./swarm-hold";
+import { holdSwarmApp } from "./swarm";
+import { planSwarmAutoscaleInstall } from "./swarm-autoscale";
+import { heldSwarmRemote, SwarmHoldLostError } from "./swarm-hold";
 import {
   acquireSwarmSnapshotHold,
   discardOwnSwarmSnapshot,
+  forgetSwarmSnapshotRun,
+  inspectSwarmServiceImages,
+  inspectSwarmServiceReplicas,
   leaveSwarmSnapshotHold,
   readSwarmSnapshotRoom,
   releaseSwarmSnapshotHold,
+  runningSwarmServices,
   SwarmVolumePartialRestoreError,
   swarmOnlineRestore,
   swarmVolumeArchive,
@@ -49,8 +57,9 @@ function manager(cases: Record<string, string> = {}) {
   const docker = [
     "#!/bin/sh",
     `echo "$1 $2" >> "${posix}/log"`,
+    // A deploy asks for the Swarm alone, a snapshot for its node too.
+    `case "$*" in info*NodeID*) echo "active true ${CLUSTER} ${NODE}"; exit 0 ;; info*) echo "active true ${CLUSTER}"; exit 0 ;; esac`,
     'case "$1 $2" in',
-    `  "info "*) echo "active true ${CLUSTER} ${NODE}" ;;`,
     ...Object.entries(cases).map(([call, does]) => `  "${call}"*) ${does} ;;`),
     "esac",
     "",
@@ -184,6 +193,99 @@ describe("the hold of a snapshot or restore by hand", () => {
   });
 });
 
+describe("a hold whose run was cut off, to a deploy and to the autoscaler", () => {
+  const deploy = ({ remote }: ReturnType<typeof manager>) =>
+    holdSwarmApp(
+      remote,
+      { clusterId: CLUSTER, stackName: "opscrew-shop", holder: "rotation abc" },
+      { run: 7, again: "opscrew provision" },
+      new Map(),
+    );
+  /** The helper the timer runs, from its lock on: true when it goes on to scale. */
+  const scales = async ({ remote, log }: ReturnType<typeof manager>) => {
+    const { files } = planSwarmAutoscaleInstall(
+      {
+        ...{ active: true, controlAvailable: true, clusterId: CLUSTER, nodeId: NODE },
+        ...{ hasDropIn: false, hasTimer: false, hasHelper: false },
+      },
+      { app: "shop", environment: "prod", recipeJson: "{}", allowScaleInRemoval: true },
+    );
+    const helper = files.helperScript;
+    const before = "set -eu\nAPP=shop RECIPE=r GATE=g EXPECTED=e NODE_IMAGE=i\n";
+    const { exitCode, stderr } = await remote.run(before + helper.slice(helper.indexOf("LOCK=")));
+    expect(exitCode, stderr).toBe(0);
+    return log().includes("run --rm");
+  };
+
+  it("stops neither once it is silent and nothing was stopped, and its run changes nothing more", async () => {
+    const dead = manager();
+    await acquireSwarmSnapshotHold(dead.remote, FIRST);
+    await expect(deploy(dead)).rejects.toThrow(/snapshot or restore is currently holding/);
+    expect(await scales(dead)).toBe(false);
+    dead.silent(SWARM_HOLD_STALE_SECONDS + 5);
+    await deploy(dead);
+    expect(dead.held()).toBe("rotation abc");
+
+    const other = manager();
+    await acquireSwarmSnapshotHold(other.remote, FIRST);
+    other.silent(SWARM_HOLD_STALE_SECONDS + 5);
+    expect(await scales(other)).toBe(true);
+    await expect(heldSwarmRemote(other.remote, FIRST).run("true")).rejects.toBeInstanceOf(
+      SwarmHoldLostError,
+    );
+    // A scheduled one keeps the lock while it runs, and the lock is free.
+    const scheduled = manager();
+    writeFileSync(scheduled.at(".held"), "scheduled-snapshot-1767052800-42\n");
+    await deploy(scheduled);
+  });
+
+  it("stops both while its services are at 0, however long ago, and so does a rotation's", async () => {
+    const stopped = manager();
+    await acquireSwarmSnapshotHold(stopped.remote, FIRST);
+    writeFileSync(stopped.at(".swarm-scale"), "# version=1\napp=2\n");
+    stopped.silent(SWARM_HOLD_STALE_SECONDS + 3600);
+    await expect(deploy(stopped)).rejects.toThrow(/snapshot or restore is currently holding/);
+    expect(await scales(stopped)).toBe(false);
+    expect(stopped.held()).toBe(FIRST.holder);
+
+    const rotation = manager();
+    writeFileSync(rotation.at(".held"), "rotation def\n");
+    await expect(deploy(rotation)).rejects.toThrow(/credential rotation/);
+    expect(await scales(rotation)).toBe(false);
+  });
+
+  it("is forgotten with the record once the app's stack is gone, but for a rotation's", async () => {
+    const gone = manager();
+    await acquireSwarmSnapshotHold(gone.remote, FIRST);
+    writeFileSync(gone.at(".swarm-scale"), "# version=1\napp=2\n");
+    mkdirSync(gone.at("20261227T120000Z"));
+    await forgetSwarmSnapshotRun(gone.remote, "shop");
+    expect(readdirSync(gone.at("."))).toEqual(["20261227T120000Z"]);
+    writeFileSync(gone.at(".held"), "rotation def\n");
+    await forgetSwarmSnapshotRun(gone.remote, "shop");
+    expect(gone.held()).toBe("rotation def");
+  });
+});
+
+describe("what the stack runs", () => {
+  it("reads the images and the running services, and says to provision one that isn't there", async () => {
+    const { remote } = manager({
+      "service inspect":
+        'case "$*" in *opscrew-shop_app) echo "image app ghcr.io/acme/shop@sha256:ab" ;; *) echo "Error: no such service: x" >&2; exit 1 ;; esac',
+      "service ls":
+        'printf "%s\\n" "opscrew-shop_app 2/2" "opscrew-shop_release 0/0" "opscrew-shop_old 0/1"',
+    });
+    expect(await inspectSwarmServiceImages(remote, "opscrew-shop", ["app", "db"])).toEqual(
+      new Map([["app", "ghcr.io/acme/shop@sha256:ab"]]),
+    );
+    expect(await runningSwarmServices(remote, "opscrew-shop")).toEqual(["app", "old"]);
+    await expect(inspectSwarmServiceReplicas(remote, "opscrew-shop", "pg")).rejects.toMatchObject({
+      message: expect.stringContaining("opscrew-shop_pg isn't on your Docker Swarm"),
+      hint: expect.stringContaining("opscrew provision"),
+    });
+  });
+});
+
 describe("a volume's copy and restore", () => {
   const archive = (mode: "backup" | "restore", live?: boolean) => ({
     clusterId: CLUSTER,
@@ -209,6 +311,28 @@ describe("a volume's copy and restore", () => {
     await swarmVolumeArchive(remote, archive("backup", true)).catch(() => undefined);
     expect(log()).toContain("run --rm");
   }, 60_000);
+
+  it("makes no volume that isn't there, to copy it or to put it back", async () => {
+    const { remote, log } = manager({ "volume inspect": "exit 1" });
+    const refused = {
+      message: expect.stringContaining("The volume opscrew-shop_files isn't on"),
+      hint: expect.stringContaining("opscrew provision"),
+    };
+    await expect(swarmVolumeArchive(remote, archive("backup", true))).rejects.toMatchObject(
+      refused,
+    );
+    await expect(swarmVolumeArchive(remote, archive("backup"))).rejects.toMatchObject(refused);
+    const restore = swarmVolumeArchive(remote, archive("restore"));
+    await expect(restore).rejects.toMatchObject(refused);
+    await expect(restore).rejects.not.toBeInstanceOf(SwarmVolumePartialRestoreError);
+    await expect(
+      readSwarmSnapshotRoom(remote, {
+        ...{ app: "shop", stackName: "opscrew-shop", volumeKeys: ["files"] },
+        busyboxImage: "busybox:1.36",
+      }),
+    ).rejects.toMatchObject(refused);
+    expect(log()).not.toContain("run --rm");
+  });
 
   it("copies nothing when Docker can't say who mounts it", async () => {
     const { remote, log } = manager({ "ps --filter": "exit 1" });

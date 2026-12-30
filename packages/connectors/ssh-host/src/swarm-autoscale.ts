@@ -23,6 +23,7 @@ import { SWARM_GATE_SCRIPT, SWARM_GATE_SHA256 } from "@opscrew/controllers";
 import { canonicalJson, isPlanHash, OpsCrewError, sha256Hex } from "@opscrew/core";
 import { APPS_DIR } from "./constants";
 import { shellQuote } from "./shell";
+import { DEAD_HOLD } from "./swarm-hold";
 import { PublicKeyLineSchema } from "./types";
 
 /** Schema version of {@link SwarmAutoscaleHostPlan}. */
@@ -201,8 +202,13 @@ export function renderOwnSwarmAutoscaleHelperScript(): string {
     'mkdir -p "$STATE_DIR"',
     'exec 9>"$LOCK"',
     "flock -n 9 || exit 1",
-    "# A snapshot, a restore or a rotation has the app's services scaled to 0 on purpose.",
-    `if [ -e "${APPS_DIR}/$APP/.snapshots/.held" ]; then`,
+    "# A snapshot, a restore or a rotation has the app's services scaled to 0 on purpose; one that was",
+    "# cut off before it stopped anything lets go, and changes nothing more should it come back.",
+    "_locked=1",
+    ...DEAD_HOLD.trim().split("\n"),
+    `HELD="${APPS_DIR}/$APP/.snapshots/.held"`,
+    'if _dead_hold "$HELD"; then rm -f "$HELD" "$HELD-alive"; fi',
+    'if [ -e "$HELD" ]; then',
     '  echo "The app is held by a snapshot, a restore or a rotation; nothing was scaled." >&2',
     "  exit 0",
     "fi",

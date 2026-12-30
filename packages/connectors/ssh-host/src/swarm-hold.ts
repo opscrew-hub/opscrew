@@ -8,17 +8,17 @@
  * - **The scheduled snapshot** keeps `.swarm.lock` for as long as it runs, so its hold with that lock
  *   free is one left by a run that was cut off.
  * - A credential rotation's hold is never taken over.
+ * - A hold whose run was cut off before it stopped anything (no `.swarm-scale`) stops no deploy and no
+ *   autoscaler either ({@link DEAD_HOLD}).
  *
  * A run whose hold was taken over meanwhile (this computer slept, say) changes nothing any more: each
  * of its commands first checks, under the lock, that the hold is still its own.
  */
 import type { RemoteExec } from "@opscrew/contracts";
-import { OpsCrewError } from "@opscrew/core";
+import { OpsCrewError, SWARM_HOLD_STALE_SECONDS } from "@opscrew/core";
 import { APPS_DIR } from "./constants";
 import { shellQuote } from "./shell";
 
-/** How long a run by hand may be silent before the next one takes its hold over. */
-export const SWARM_HOLD_STALE_SECONDS = 120;
 /** How often a run shows that it goes on while one of its commands runs. */
 const BEAT_SECONDS = 20;
 /** Exit status of a command whose run no longer holds the app. */
@@ -61,6 +61,25 @@ export function holdFreeLines(app: string, holder: string): string[] {
     "fi",
   ];
 }
+
+/**
+ * The shell function `_dead_hold <.held>`: true for the hold of a snapshot or a restore that was cut off
+ * and left nothing stopped. The caller has the app's lock and says so with `_locked=1`; without it, a
+ * scheduled snapshot counts as cut off only when that lock is free.
+ */
+export const DEAD_HOLD = `
+_dead_hold() {
+  [ -e "$1" ] && [ ! -e "$(dirname "$1")/.swarm-scale" ] || return 1
+  case "$(cat "$1" 2>/dev/null)" in
+    scheduled-snapshot*)
+      [ "\${_locked:-}" = 1 ] || ( flock -n 8 ) 8< "$(dirname "$1")/../.swarm.lock" ;;
+    opscrew-swarm-scale-*)
+      _seen="$(stat -c %Y "$1-alive" 2>/dev/null || echo 0)"
+      [ "$(($(date +%s) - _seen))" -ge ${SWARM_HOLD_STALE_SECONDS} ] ;;
+    *) return 1 ;;
+  esac
+}
+`;
 
 /** Shell lines that go on only while no release command of the stack `opscrew-<app>` runs (exit 5). */
 export function releaseOverLines(app: string): string[] {

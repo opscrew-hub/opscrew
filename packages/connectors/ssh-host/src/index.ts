@@ -1107,7 +1107,7 @@ export {
   swarmAutoscaleServiceName,
   swarmAutoscaleTimerName,
 } from "./swarm-autoscale";
-export { heldSwarmRemote, SWARM_HOLD_STALE_SECONDS, SwarmHoldLostError } from "./swarm-hold";
+export { heldSwarmRemote, SwarmHoldLostError } from "./swarm-hold";
 export {
   type ApplySwarmPreviewsOptions,
   applySwarmPreviewsPlan,
@@ -1131,7 +1131,9 @@ export {
   clearSwarmScaleRecord,
   discardOwnSwarmSnapshot,
   finalizeOwnSwarmSnapshot,
+  forgetSwarmSnapshotRun,
   inspectOwnSwarmSnapshotSchedule,
+  inspectSwarmServiceImages,
   inspectSwarmServiceReplicas,
   leaveSwarmSnapshotHold,
   listOwnSwarmSnapshots,
@@ -1142,6 +1144,7 @@ export {
   readSwarmSnapshotRoom,
   releaseSwarmSnapshotHold,
   rewriteSwarmScaleRecord,
+  runningSwarmServices,
   SWARM_SNAPSHOT_SCHEDULE_PLAN_VERSION,
   type SwarmScaleRecord,
   SwarmScaleRecordSchema,

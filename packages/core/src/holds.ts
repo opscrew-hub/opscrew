@@ -9,6 +9,12 @@
 /** The file in the app's folder that says who holds the app while its data changes. */
 export const HOLD_FILE = ".snapshots/.held";
 
+/**
+ * How long a snapshot or a restore by hand on the user's own Docker Swarm may be silent before the next
+ * one, by hand or on the schedule, takes its hold over.
+ */
+export const SWARM_HOLD_STALE_SECONDS = 120;
+
 /** The file in the app's folder while `opscrew maintenance on` keeps the app closed (feature 107). */
 export const CLOSED_FILE = ".maintenance";
 

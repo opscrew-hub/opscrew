@@ -17,16 +17,18 @@
  *   SHA-256 hash-bound plan (`SwarmSnapshotSchedulePlan`).
  */
 import type { CommandResult, RemoteExec } from "@opscrew/contracts";
-import { canonicalJson, isPlanHash, OpsCrewError, sha256Hex, zodIssues } from "@opscrew/core";
+import {
+  canonicalJson,
+  isPlanHash,
+  OpsCrewError,
+  SWARM_HOLD_STALE_SECONDS,
+  sha256Hex,
+  zodIssues,
+} from "@opscrew/core";
 import { z } from "zod";
 import { APPS_DIR } from "./constants";
 import { shellQuote } from "./shell";
-import {
-  holdFreeLines,
-  releaseOverLines,
-  SWARM_HOLD_STALE_SECONDS,
-  SwarmHoldLostError,
-} from "./swarm-hold";
+import { holdFreeLines, releaseOverLines, SwarmHoldLostError } from "./swarm-hold";
 
 const SWARM_STACK_RE = /^opscrew-[a-z0-9][a-z0-9-]{0,62}$/;
 const SWARM_APP_RE = /^[a-z0-9][a-z0-9-]{0,62}$/;
@@ -418,6 +420,91 @@ export async function clearSwarmScaleRecord(
   }
 }
 
+/**
+ * Removes what a snapshot or a restore left of an app whose stack is gone: its hold, its sign of life
+ * and its record of what it stopped. A rotation's hold stays.
+ */
+export async function forgetSwarmSnapshotRun(remote: RemoteExec, app: string): Promise<void> {
+  const record = swarmScaleRecordPath(app);
+  const held = `${APPS_DIR}/${app}/.snapshots/.held`;
+  const script = [
+    "set -eu",
+    `rm -f ${shellQuote(record)} ${shellQuote(`${held}-alive`)}`,
+    `case "$(cat ${shellQuote(held)} 2>/dev/null || true)" in`,
+    `  opscrew-swarm-scale-*|scheduled-snapshot*) rm -f ${shellQuote(held)} ;;`,
+    "esac",
+  ].join("\n");
+  const res = await remote.run(script, { timeoutMs: 15_000 });
+  if (res.exitCode !== 0) {
+    throw new OpsCrewError(
+      "COMMAND_FAILED",
+      `Could not remove what an earlier snapshot or restore left in ${APPS_DIR}/${app}/.snapshots (exit code ${res.exitCode}).`,
+    );
+  }
+}
+
+/** The refusal for a service of the plan that the stack doesn't have (yet). */
+function notDeployed(full: string): OpsCrewError {
+  return new OpsCrewError(
+    "PHASE_PRECONDITION",
+    `The service ${full} isn't on your Docker Swarm, though the plan has it. Nothing was changed.`,
+    { hint: "Run `opscrew provision` first, which deploys it, then try again." },
+  );
+}
+
+/** The image each of the stack's `services` runs, by service, without those it doesn't have. */
+export async function inspectSwarmServiceImages(
+  remote: RemoteExec,
+  stackName: string,
+  services: readonly string[],
+): Promise<Map<string, string>> {
+  if (!SWARM_STACK_RE.test(stackName) || !services.every((name) => SWARM_SERVICE_RE.test(name))) {
+    throw new OpsCrewError("INVALID_INPUT", "Invalid Swarm stack or service name.");
+  }
+  const script = services.map(
+    (name) =>
+      `docker service inspect --format 'image ${name} {{.Spec.TaskTemplate.ContainerSpec.Image}}' ${shellQuote(`${stackName}_${name}`)} 2>/dev/null || true`,
+  );
+  const res = await remote.run(script.join("\n"), { timeoutMs: 30_000 });
+  if (res.exitCode !== 0) {
+    throw new OpsCrewError(
+      "COMMAND_FAILED",
+      `Could not read the images of the services of ${stackName} (exit code ${res.exitCode}).`,
+    );
+  }
+  return new Map(
+    [...res.stdout.matchAll(/^image ([a-z0-9_-]+) (\S+)$/gm)].map((match) => [
+      match[1] ?? "",
+      match[2] ?? "",
+    ]),
+  );
+}
+
+/** The services of the stack that have a copy running or wanted, by their names in the stack. */
+export async function runningSwarmServices(
+  remote: RemoteExec,
+  stackName: string,
+): Promise<string[]> {
+  if (!SWARM_STACK_RE.test(stackName)) {
+    throw new OpsCrewError("INVALID_INPUT", `Invalid Swarm stack "${stackName}".`);
+  }
+  const res = await remote.run(
+    `docker service ls --format '{{.Name}} {{.Replicas}}' --filter ${shellQuote(`label=com.docker.stack.namespace=${stackName}`)}`,
+    { timeoutMs: 15_000 },
+  );
+  if (res.exitCode !== 0) {
+    throw new OpsCrewError(
+      "COMMAND_FAILED",
+      `Could not list the services of ${stackName} (exit code ${res.exitCode}). Nothing was changed.`,
+    );
+  }
+  return res.stdout
+    .split(/\r?\n/)
+    .map((line) => line.trim().split(/\s+/))
+    .filter(([name, copies]) => name?.startsWith(`${stackName}_`) && copies !== "0/0")
+    .map(([name]) => (name ?? "").slice(stackName.length + 1));
+}
+
 /** Reads the current desired replicated replica count of `<stackName>_<serviceName>`. */
 export async function inspectSwarmServiceReplicas(
   remote: RemoteExec,
@@ -432,6 +519,7 @@ export async function inspectSwarmServiceReplicas(
     `docker service inspect --format '{{.Spec.Mode.Replicated.Replicas}}' ${shellQuote(full)}`,
     { timeoutMs: 15_000 },
   );
+  if (/no such service/i.test(res.stderr)) throw notDeployed(full);
   if (res.exitCode !== 0) {
     throw new OpsCrewError(
       "COMMAND_FAILED",
@@ -658,6 +746,7 @@ async function runRestore(
   if (res.exitCode === 0) return;
   if (!o.untouched.includes(res.exitCode)) throw partial(`exit code ${res.exitCode}`);
   if (res.exitCode === IN_USE) throw stillInUse(o.what, res.stderr);
+  if (res.exitCode === NO_VOLUME) throw noVolume(res.stderr);
   throw new OpsCrewError(
     "PHASE_PRECONDITION",
     res.exitCode === 10
@@ -671,6 +760,26 @@ async function runRestore(
 
 /** Exit status of a script that found a container still using the folder it must have alone. */
 const IN_USE = 12;
+/** Exit status of a script that found no such volume, which `docker run` would make, empty. */
+const NO_VOLUME = 13;
+
+/** Shell lines that go on only when each of `volumes` is on this node (exit {@link NO_VOLUME}). */
+function volumeLines(volumes: readonly string[]): string[] {
+  return volumes.map(
+    (volume) =>
+      `docker volume inspect ${shellQuote(volume)} >/dev/null 2>&1 || { echo ${shellQuote(`__OPSCREW_NO_VOLUME__=${volume}`)} >&2; exit ${NO_VOLUME}; }`,
+  );
+}
+
+/** The refusal of {@link volumeLines}, naming the volume. */
+function noVolume(stderr: string): OpsCrewError {
+  const volume = /^__OPSCREW_NO_VOLUME__=(.*)$/m.exec(stderr)?.[1] ?? "of one of the app's folders";
+  return new OpsCrewError(
+    "PHASE_PRECONDITION",
+    `The volume ${volume} isn't on your Docker Swarm's data node, so there is no folder to copy or to put back. Nothing was changed in the app's data.`,
+    { hint: "Run `opscrew provision` first, which makes it with the app's stack, then try again." },
+  );
+}
 
 /** Shell lines that go on only when no container on this node mounts `volume` (exit {@link IN_USE}). */
 function aloneLines(volume: string): string[] {
@@ -765,6 +874,7 @@ export async function swarmVolumeArchive(
   const script = [
     "set -eu",
     SWARM_GUARD_SCRIPT(input.clusterId, input.dataNodeId),
+    ...volumeLines([volume]),
     ...(input.live === true ? [] : aloneLines(volume)),
     `mkdir -p ${shellQuote(dir)}`,
     `docker run --rm --network none -v ${shellQuote(`${volume}:/data${input.mode === "backup" ? ":ro" : ""}`)} -v ${shellQuote(`${dir}:/out${input.mode === "restore" ? ":ro" : ""}`)} ${shellQuote(input.busyboxImage)} sh -c ${shellQuote(inner)}`,
@@ -774,14 +884,15 @@ export async function swarmVolumeArchive(
   if (input.mode === "restore") {
     await runRestore(remote, script, input.timeoutMs, {
       what: volume,
-      // The guard, a bad archive, or a container that still uses the volume.
-      untouched: [3, 10, IN_USE],
+      // The guard, a bad archive, a container that still uses the volume, or no volume.
+      untouched: [3, 10, IN_USE, NO_VOLUME],
       file,
     });
     return {};
   }
   const res = await remote.run(script, { timeoutMs: input.timeoutMs ?? COPY_TIMEOUT_MS });
   if (res.exitCode === IN_USE) throw stillInUse(volume, res.stderr);
+  if (res.exitCode === NO_VOLUME) throw noVolume(res.stderr);
   if (res.exitCode !== 0) {
     throw new OpsCrewError(
       "COMMAND_FAILED",
@@ -827,6 +938,7 @@ export async function readSwarmSnapshotRoom(
   );
   const script = [
     "set -eu",
+    ...volumeLines(input.volumeKeys.map((key) => `${input.stackName}_${key}`)),
     // The app's folder may not hold a snapshot yet.
     `df -Pk ${shellQuote(`${APPS_DIR}/${input.app}`)} | awk 'NR == 2 { print "disk", $2, $4 }'`,
     ...(mounts.length === 0
@@ -836,6 +948,7 @@ export async function readSwarmSnapshotRoom(
         ]),
   ].join("\n");
   const res = await remote.run(script, { timeoutMs: 10 * 60_000 });
+  if (res.exitCode === NO_VOLUME) throw noVolume(res.stderr);
   const disk = /^disk (\d+) (\d+)$/m.exec(res.stdout);
   const data = mounts.length === 0 ? ["", "0"] : /^data (\d+)$/m.exec(res.stdout);
   if (res.exitCode !== 0 || disk === null || data === null) {
