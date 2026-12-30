@@ -58,6 +58,35 @@ OpsCrew folder on this computer, readable only by you.
 - **A service that didn't answer on the private network yet** (it only served the app on its own
   server): OpsCrew says to run `npx opscrew provision`; the grant works once its deploy has run.
 
+## Let your AI agent read the data
+
+An AI agent on your computer can answer a question from production data with the same read-only login,
+without ever seeing its password:
+
+```bash
+npx opscrew vpn grant laptop db --login-file
+```
+
+OpsCrew writes the login to a file only you can read, beside the device's configuration
+(`~/.opscrew/projects/<project>/vpn/prod.laptop.db.login`), and shows no password. It prints the
+command that signs in with that file, which you give to the agent:
+
+| Service | The command it prints |
+|---|---|
+| Postgres | `psql -w "postgresql://laptop@…/app?passfile=…"` |
+| MySQL, MariaDB | `mysql --defaults-extra-file="…" app` |
+| MongoDB | `mongosh --nodb --file "…" --file <query.js>` |
+| Valkey, Redis, Dragonfly | `REDISCLI_AUTH="$(cat "…")" redis-cli -h … -p … --user laptop` |
+
+- **What the agent reads leaves your computer:** the rows a query returns go to the agent and the
+  company behind its model. Ask for what you need, not for whole tables of personal data.
+- **The file is a password.** The agent needs only the command: OpsCrew's skills tell it never to open the
+  file, but any program that runs as you could.
+- **Only read-only:** `--login-file` refuses `--full`, and giving the device full access later removes the
+  file.
+- The file goes when you revoke the login. A new password (`npx opscrew rotate grant:laptop/db`)
+  removes it too: run the command again for a new one.
+
 ## What read-only allows
 
 | Service | Read-only | Refused |

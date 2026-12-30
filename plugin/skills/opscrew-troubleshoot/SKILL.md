@@ -64,6 +64,8 @@ user approves in OpsCrew's dialog. Secrets in log lines arrive masked; never try
 4. If the server does not answer, say so and suggest `npx opscrew verify` in a terminal; it checks
    the app from the outside.
 5. For what to change, see "What to change: advise" below.
+6. When the cause is in the data itself, or the user asks you to look something up in the production
+   database, follow the `opscrew-database-access` skill: this computer can get a read-only login.
 
 ## What to change: advise
 

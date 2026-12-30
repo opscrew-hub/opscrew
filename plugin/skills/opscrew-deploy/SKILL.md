@@ -39,6 +39,9 @@ reference file before giving target-specific or day-2 guidance:
   rollback details, localhost, runner machines & hardening, monorepos / multi-app repos, Portainer
   add-on, split placement, VPN devices, teardown (`destroy`), retargeting (`retarget`), and
   Cloudflare account moves.
+- `references/capabilities.md` — Read when the user asks for anything these steps don't cover, and always
+  **before you say that OpsCrew can't do something**: every feature by what a user asks for, with its
+  tool or terminal command and guide.
 - `references/bug-reporting.md` — Read when an OpsCrew command or tool produces concrete evidence
   of a likely OpsCrew product bug.
 
@@ -166,7 +169,8 @@ reference file before giving target-specific or day-2 guidance:
   (every typed confirmation and private key stays in the user's terminal). Read
   `references/day2-and-operations.md` before guiding the user through any of these or through
   environments, PR previews, promotion, localhost, runner machines, monorepos / several apps,
-  Portainer add-on, or split placement.
+  Portainer add-on, or split placement. To look at production data, follow the
+  `opscrew-database-access` skill.
 
 If a tool returns an error, read its message and hint to the user and suggest the next step; do not
 work around OpsCrew's checks. When an OpsCrew command or tool gives concrete evidence of a likely

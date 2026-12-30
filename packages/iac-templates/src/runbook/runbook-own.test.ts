@@ -34,6 +34,12 @@ describe("renderRunbook for a server the user owns", () => {
     expect(text).not.toMatch(/Hetzner|DigitalOcean|Droplet/);
   });
 
+  it("says how to look at the data from a computer, only where a device can reach it (#736)", () => {
+    const grant = "`opscrew vpn grant <name> db`";
+    expect(runbook({ domain: "shop.example.com" })).toContain(grant);
+    expect(runbook({ access: "tunnel", domain: "shop.example.com" })).not.toContain(grant);
+  });
+
   it("never shows the server's address, in any mode (FR-902)", () => {
     const direct = runbook({});
     const proxiedPlan = testPlan({ provider: "own", domain: "shop.example.com" });

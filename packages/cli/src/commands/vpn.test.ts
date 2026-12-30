@@ -1,6 +1,6 @@
 import { readFile, stat } from "node:fs/promises";
 import { PassThrough } from "node:stream";
-import { deviceConfigFile, type VpnServices } from "@opscrew/agents";
+import { deviceConfigFile, loginFilePath, type VpnServices } from "@opscrew/agents";
 import { firstAppLook, freshFacts, testKeyMaker, testPlan } from "@opscrew/agents/testing";
 import {
   type ApplyOptions,
@@ -109,6 +109,7 @@ describe("opscrew vpn", () => {
     expect(ctx.output).toContain("--approve <hash>");
     expect(ctx.output).toContain("--yes-full-access");
     expect(ctx.output).toContain("--password-set");
+    expect(ctx.output).toContain("--login-file");
   });
 
   it("adds a device, writes its configuration and draws it as a QR code without printing its key", async () => {
@@ -173,6 +174,22 @@ describe("opscrew vpn", () => {
 
     expect(await run(ctx, "vpn", "revoke", "laptop", "db"), ctx.errors).toBe(0);
     expect(await run(ctx, "vpn", "remove", "laptop"), ctx.errors).toBe(0);
+  });
+
+  it("writes the login to a file with --login-file and prints the agent's command, never the password", async () => {
+    const { ctx, paths, project } = await setup({ approvals: new ApproveAll() });
+    expect(await run(ctx, "vpn", "add", "laptop")).toBe(0);
+    expect(await run(ctx, "vpn", "grant", "laptop", "db", "--login-file"), ctx.errors).toBe(0);
+    const file = loginFilePath(paths, "laptop", "db");
+    const text = await readFile(file, "utf8");
+    const password = /^10\.\d+\.\d+\.\d+:5432:app:laptop:([A-Za-z0-9]{16,})\n$/.exec(text)?.[1];
+    expect(password, "the file is libpq's password file").toBeDefined();
+    if (process.platform !== "win32") expect((await stat(file)).mode & 0o777).toBe(0o600);
+    expect(ctx.output).toMatch(
+      /psql -w "postgresql:\/\/laptop@10\.\d+\.\d+\.\d+:5432\/app\?passfile=[^"]+"/,
+    );
+    expect(ctx.output).not.toContain("Password:");
+    expect(`${ctx.output}${ctx.errors}${await auditText(project)}`).not.toContain(password);
   });
 
   it("lets a device open an admin page in a script with --password-set, printing no password", async () => {

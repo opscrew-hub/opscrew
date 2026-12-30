@@ -261,7 +261,8 @@ advanced certificate; ACM stays on (and billed) until turned off in the dashboar
   standby again.
 - **Devices on the private network.** Terminal-only on purpose (private keys never pass through
   chat, a model or a log): `npx opscrew vpn add <name>` (`--this-computer`, `--qr`),
-  `npx opscrew vpn grant <device> <service>` (`--full`; prints password once in terminal),
+  `npx opscrew vpn grant <device> <service>` (the device's own read-only login to a production
+  database or cache; follow the `opscrew-database-access` skill),
   `vpn revoke`, `vpn remove`, and `npx opscrew secure --close-public-ssh` / `--open-public-ssh`.
   `opscrew_status` lists devices and grants; never ask for or read a device's configuration file.
 

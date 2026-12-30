@@ -3,6 +3,7 @@ import {
   type PhaseDeps,
   shellWord,
   type VpnGrantResult,
+  type VpnLoginFile,
   vpnAdd,
   vpnGrant,
   vpnGrantPage,
@@ -105,6 +106,20 @@ export function printConnection(
   );
 }
 
+/** A login written to a file (`--login-file`): where it is and its command, never the password. */
+function printLoginFile(ctx: CliContext, device: string, service: string, login: VpnLoginFile) {
+  ctx.stdout(
+    [
+      "",
+      `Device ${device}'s read-only login to ${service} is in ${login.file}, which only you can read. The password is not shown.`,
+      "An AI agent on this computer can query with this command, which holds no password (the tunnel must be on):",
+      `  ${login.command}`,
+      "What a query returns reaches the agent and its model. Never paste the file's content into a chat.",
+      "",
+    ].join("\n"),
+  );
+}
+
 interface AddFlags extends VpnFlags {
   thisComputer?: boolean;
   qr?: boolean;
@@ -116,6 +131,8 @@ interface AddFlags extends VpnFlags {
 interface GrantFlags extends VpnFlags {
   full?: boolean;
   yesFullAccess?: boolean;
+  /** `--login-file`: the read-only login goes to a file, and the password isn't shown. */
+  loginFile?: boolean;
   /** `--password-set`: an admin page's password is set, without a question. */
   passwordSet?: boolean;
 }
@@ -216,6 +233,10 @@ export function register(program: Command, ctx: CliContext): void {
         "With --full in a script: confirm full access without a question",
       )
       .option(
+        "--login-file",
+        "Write the read-only login to a file only you can read instead of showing its password, for an AI agent on this computer to query with",
+      )
+      .option(
         "--password-set",
         "For an admin page in a script: confirm that its admin password is set",
       ),
@@ -229,7 +250,7 @@ export function register(program: Command, ctx: CliContext): void {
         "INTERACTIVE_REQUIRED",
         "`opscrew vpn grant` shows the device's new password only once, and event mode never sends a new password to a client. Nothing was changed.",
         {
-          hint: `Run \`opscrew vpn grant${givenFlags(flags)} ${shellWord(device)} ${shellWord(service)}${flags.full === true ? " --full" : ""}\` in a terminal.`,
+          hint: `Run \`opscrew vpn grant${givenFlags(flags)} ${shellWord(device)} ${shellWord(service)}${flags.full === true ? " --full" : ""}${flags.loginFile === true ? " --login-file" : ""}\` in a terminal.`,
         },
       );
     }
@@ -239,6 +260,13 @@ export function register(program: Command, ctx: CliContext): void {
       return !prompts.isCancel(answer) && answer === true;
     };
     if (page) {
+      if (flags.loginFile === true) {
+        throw new OpsCrewError(
+          "INVALID_INPUT",
+          `${service} is an admin page, which has no login from OpsCrew to write to a file. Nothing was changed.`,
+          { hint: "Leave out --login-file." },
+        );
+      }
       await vpnGrantPage(deps, device, service, {
         ...(flags.full === true ? { full: true } : {}),
         ...(flags.passwordSet === true ? { passwordSet: true } : {}),
@@ -251,9 +279,11 @@ export function register(program: Command, ctx: CliContext): void {
       ...(flags.full === true ? { full: true } : {}),
       ...(flags.yesFullAccess === true ? { yesFullAccess: true } : {}),
       confirmFull: confirm,
+      ...(flags.loginFile === true ? { loginFile: true } : {}),
       services,
     });
-    printConnection(ctx, result);
+    if (result.loginFile === undefined) printConnection(ctx, result);
+    else printLoginFile(ctx, result.device, result.service, result.loginFile);
   });
 
   addVpnOptions(

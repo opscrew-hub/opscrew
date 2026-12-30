@@ -165,6 +165,11 @@ describe("createOpscrewMcpServer", () => {
       "`--undo-host`",
       "rotating a credential, `npx opscrew rotate <name>` (the recovery key also by opscrew_secrets_rotate)",
       "never asks for contact details",
+      // Reading production data has a way, and an agent looks before it says no (#736).
+      "`npx opscrew vpn add <name> --this-computer`",
+      "`npx opscrew vpn grant <name> <service> --login-file` (read-only)",
+      "Never suggest --full",
+      "Before saying OpsCrew can't do something, check `npx opscrew --help` and https://docs.opscrew.dev",
       "it backs up only the app's data, by snapshots",
       "a Portainer host is the user's to back up",
     ]) {

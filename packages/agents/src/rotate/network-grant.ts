@@ -9,7 +9,7 @@
  * audited.
  */
 import { GrantParamsSchema } from "@opscrew/connector-ssh-host";
-import { listText, OpsCrewError } from "@opscrew/core";
+import { exists, listText, OpsCrewError } from "@opscrew/core";
 import { serviceSpec } from "@opscrew/iac-templates";
 import { type DeployPlan, type PlanService, serverOfService } from "@opscrew/plan-schema";
 import type { PhaseDeps } from "../context";
@@ -32,6 +32,7 @@ import {
   type VpnConnection,
   type VpnGrantResult,
 } from "../vpn/grants";
+import { loginFilePath, removeLoginFile } from "../vpn/login-file";
 import { networkServer, requireServers, type VpnServices } from "../vpn/servers";
 import { assertValuesCurrent, recordRotation } from "./record";
 import { type RotateServicesOptions, rotateDeviceLogin } from "./server";
@@ -190,6 +191,13 @@ export async function rotateGrant(
   const server = serverOfService(plan, service.name);
   const address = memberAddress(plan, server);
   const { port } = serviceSpec(service.kind);
+  // A login file (`vpn grant --login-file`) still holds the old password.
+  if (await exists(loginFilePath(deps.paths, device, service.name))) {
+    await removeLoginFile(deps.paths, device, service.name);
+    deps.reporter.info(
+      `The login's file held the old password and is removed. Run \`opscrew vpn grant ${device} ${service.name}${flags} --login-file\` for a new one.`,
+    );
+  }
   if (password !== undefined) {
     deps.reporter.info(
       `The connection details are shown only now. The password stays on this computer, with OpsCrew's generated values (${generatedValuesFile(deps)}).`,

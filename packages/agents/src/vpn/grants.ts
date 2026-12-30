@@ -36,6 +36,7 @@ import {
   generatedValuesFile,
   recordGeneratedEntries,
 } from "../shared/app-secrets";
+import { removeLoginFile, type VpnLoginFile, writeLoginFile } from "./login-file";
 import { networkServer, requireServers, VPN_PHASE, type VpnServices } from "./servers";
 
 /** A login's access; an admin page's grant has none (`./pages`). */
@@ -49,6 +50,8 @@ export interface VpnGrantOptions {
   yesFullAccess?: boolean;
   /** Asks the user `question` after full access's warning (the CLI's prompt); true goes on. */
   confirmFull?: (question: string) => Promise<boolean>;
+  /** `--login-file`: write the read-only login to a file only the user can read (#736). */
+  loginFile?: boolean;
   services?: VpnServices;
 }
 
@@ -70,6 +73,8 @@ export interface VpnGrantResult {
   address: string;
   port: number;
   connection: VpnConnection;
+  /** With `loginFile`: the file with the login, and its command. Print these, not `connection`. */
+  loginFile?: VpnLoginFile;
   /** The hashes of the host plans shown, on the service's server. */
   hostPlanHashes: string[];
   /** True when this run changed the server. */
@@ -340,7 +345,7 @@ function deployStep(
  *   (`OPSCREW_ACL_USERS`, which provision stores), and a service not yet published on its server's
  *   private address is published by the deploy of provision's pull request: the reporter says so.
  * - Returns the connection details for the private address and the device's own login, which the
- *   caller prints once.
+ *   caller prints once; with `loginFile` the read-only login is also in a file ({@link writeLoginFile}).
  * @throws OpsCrewError before any change: a service of another kind (FR-1818), an unknown service
  * or device, a device named like a login the engine uses, a service no device reaches, or full
  * access not confirmed.
@@ -356,7 +361,14 @@ export async function vpnGrant(
   const flag = await commandFlags(deps.paths.root, deps.paths.environment, deps.paths.app);
   const access: Access = options.full === true ? "full" : "read-only";
   // Running it again with `--approve` must plan the same.
-  const command = `opscrew vpn grant ${device} ${serviceName}${flag}${access === "full" ? " --full" : ""}`;
+  const command = `opscrew vpn grant ${device} ${serviceName}${flag}${access === "full" ? " --full" : ""}${options.loginFile === true ? " --login-file" : ""}`;
+  if (options.loginFile === true && access === "full") {
+    throw new OpsCrewError(
+      "INVALID_INPUT",
+      "--login-file writes only a read-only login, so it does not go with --full. Nothing was changed.",
+      { hint: `Run \`${command.replace(" --full", "")}\` for a read-only login in a file.` },
+    );
+  }
   const network = requireDevice(before, device, flag);
   const service = grantableService(before, serviceName);
   requireOwnLogin(service, device);
@@ -371,6 +383,18 @@ export async function vpnGrant(
   if (access === "full" && existing?.access !== "full") {
     await confirmFullAccess(deps, options, device, service, command);
   }
+  // Such a login changes only with a deploy: until then the file would give full access.
+  if (options.loginFile === true && existing?.access === "full" && declared(service)) {
+    throw new OpsCrewError(
+      "PHASE_PRECONDITION",
+      `Device ${device}'s login to ${service.name} has full access until a deploy changes it, and --login-file writes only a read-only login. Nothing was changed.`,
+      {
+        hint: `Run \`${command.replace(" --login-file", "")}\`, then \`opscrew provision${flag}\`, and once its deploy has run, this command again.`,
+      },
+    );
+  }
+  // A file written for a read-only login must never give full access.
+  if (access === "full") await removeLoginFile(deps.paths, device, service.name);
 
   const key = passwordKey(device, service.name);
   const kept = (await readValidJson(generatedValuesFile(deps), GeneratedValuesSchema))?.grants?.[
@@ -419,9 +443,15 @@ export async function vpnGrant(
   const without: DeployPlan = { ...before, network: { ...network, grants: others } };
   const next = deployStep(plan, service, true, !published(without, server, service.name), flag);
   if (next !== undefined) deps.reporter.info(next);
-  deps.reporter.info(
-    `The connection details are shown only now. The password stays on this computer, with OpsCrew's generated values (${generatedValuesFile(deps)}).`,
-  );
+  const loginFile =
+    options.loginFile === true
+      ? await writeLoginFile(deps.paths, service, { login: device, password, host: address, port })
+      : undefined;
+  if (loginFile === undefined) {
+    deps.reporter.info(
+      `The connection details are shown only now. The password stays on this computer, with OpsCrew's generated values (${generatedValuesFile(deps)}).`,
+    );
+  }
   return {
     device,
     service: service.name,
@@ -429,6 +459,7 @@ export async function vpnGrant(
     address,
     port,
     connection: connection(service, device, password, address, port),
+    ...(loginFile === undefined ? {} : { loginFile }),
     ...outcomeSummary(outcomes),
   };
 }
@@ -498,6 +529,7 @@ export async function vpnRevoke(
   plan = withApprovals(plan, outcomes);
   await writePlanIfChanged(deps, plan);
   await recordGeneratedEntries(deps, "grants", { [passwordKey(device, service.name)]: undefined });
+  await removeLoginFile(deps.paths, device, service.name);
 
   deps.reporter.success(
     `Device ${device}'s ${declared(service) ? "grant" : "login"} to ${service.name} is removed, and server ${server}'s filter no longer lists the device for ${service.name}.`,

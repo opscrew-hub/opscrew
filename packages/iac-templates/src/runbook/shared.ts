@@ -7,6 +7,7 @@ import {
   linuxGsmOf,
   type PlanService,
   publicPortsOf,
+  serverOfService,
   servicesOn,
   webProcessOf,
 } from "@opscrew/plan-schema";
@@ -19,6 +20,7 @@ import { hasSupportingServices, linuxGsmService, nativeRemoteServices } from "..
 import { GAME_START_SCRIPT_MINUTES } from "../runtime/native-game-start-script";
 import { privateAddress } from "../runtime/network";
 import { appFolder, artefactsFolder, runtimeDir } from "../runtime-dir";
+import { isOwnSwarmPlan } from "../swarm/own";
 import type { RenderContext } from "../types";
 import { DEPLOY_PAUSED_VARIABLE } from "../workflow/pause";
 import {
@@ -600,6 +602,29 @@ export const DATABASE_DUMP = [
   "```",
   "",
 ];
+
+/**
+ * After {@link DATABASE_DUMP}: how to look at the data of the PostgreSQL `service` from a computer
+ * (#736); nothing where no device can reach it (a Docker Swarm, a server behind a Cloudflare Tunnel).
+ */
+export function databaseAccess(
+  plan: DeployPlan,
+  service: string,
+  environments: readonly string[] | undefined,
+): string[] {
+  const { target } = plan;
+  const reachable =
+    serverOfService(plan, service) !== APP_SERVER ||
+    target.provider !== "own" ||
+    target.access === "public";
+  if (!reachable || isOwnSwarmPlan(plan)) return [];
+  return [
+    "To look at the data from your own computer, give it a read-only login of its own instead:",
+    `\`${opscrew(plan, "vpn add <name> --this-computer", environments)}\`, then \`${opscrew(plan, `vpn grant <name> ${service}`, environments)}\`.`,
+    "The guide says how, also for an AI agent: https://docs.opscrew.dev/database-access/",
+    "",
+  ];
+}
 
 /** "Change settings and secrets", with the target's own bullets between the shared ones. */
 export function settingsSection(

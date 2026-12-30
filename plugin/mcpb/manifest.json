@@ -320,6 +320,11 @@
       "name": "opscrew-rotate",
       "description": "Inspect OpsCrew-managed credential ages (read-only) and guide rotating leaked or aging secrets in the terminal.",
       "text": "Run opscrew_credentials (read-only) to inspect OpsCrew-managed credentials and ages, and guide me through rotating any leaked or aging credential in my terminal with npx opscrew rotate."
+    },
+    {
+      "name": "opscrew-database-access",
+      "description": "Look at the production database or cache through a read-only login of this computer's own, set up in the terminal.",
+      "text": "Help me look at my production data: check opscrew_status for the app's databases, devices and grants, then give me the exact terminal commands (npx opscrew vpn add and npx opscrew vpn grant, read-only) and explain each. Never ask me for the password or read the login file."
     }
   ]
 }
