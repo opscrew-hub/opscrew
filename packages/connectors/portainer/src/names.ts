@@ -184,6 +184,39 @@ export function swarmScalerStackName(app: string): string {
 }
 
 /**
+ * The label every service and volume of a pull request's preview carries, its value the app's name
+ * (iac-templates' `SWARM_PREVIEW_LABEL`).
+ */
+export const PREVIEW_LABEL = "dev.opscrew.preview";
+
+/** Header marker of the stack of a preview gate (iac-templates' `PREVIEW_GATE_MANAGED_MARKER`). */
+export const PREVIEW_GATE_MARKER = "# OpsCrew-Managed: swarm-preview-gate";
+
+/** What one app's preview gate is named in Portainer and on the Swarm (feature 113, plan.md D7). */
+export interface PreviewGateNames {
+  /** The gate's static stack. */
+  stack: string;
+  /** What each of its Swarm configs' names starts with. */
+  configs: string;
+  /** What each preview's stack is named, before the pull request's number. */
+  previews: string;
+  /** The service with access to Docker, as Swarm names it. */
+  runner: string;
+}
+
+/** The names of `app`'s preview gate. */
+export function previewGateNames(app: string): PreviewGateNames {
+  const base = opscrewNames(app).app;
+  const stack = `${base}-preview-gate`;
+  return {
+    stack,
+    configs: `${base}-gate-`,
+    previews: `${base}-pr-`,
+    runner: `${stack}_runner`,
+  };
+}
+
+/**
  * `names` and, for every app whose stacks (`opscrewStackNames`) are all in it, the names of its
  * beside stacks ({@link NEXT_STACKS}), which `inspectPortainer` then reads too.
  */

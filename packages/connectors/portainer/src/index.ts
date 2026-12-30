@@ -65,6 +65,9 @@ export {
   isDeployBranch,
   opscrewNames,
   opscrewStackNames,
+  PREVIEW_GATE_MARKER,
+  type PreviewGateNames,
+  previewGateNames,
   SWARM_SCALER_MANAGED_MARKER,
   SWARM_SCALER_STACK_SUFFIX,
   swarmScalerStackName,
@@ -111,4 +114,18 @@ export {
   swarmAddonStackName,
   swarmScheduleStackName,
 } from "./plan";
+export {
+  type ApplyPreviewGateOptions,
+  applyPreviewGate,
+  type DesiredPreviewGate,
+  inspectPreviewGate,
+  type OtherStack,
+  type PreviewGateApproval,
+  type PreviewGateFacts,
+  planPreviewGate,
+  planPreviewGateRemoval,
+  type RemovePreviewGateOptions,
+  removePreviewGate,
+  runInPreviewGate,
+} from "./preview-gate";
 export { valueFingerprint, valueFingerprints } from "./values";

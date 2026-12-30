@@ -116,6 +116,10 @@ export interface FakeContainer {
   /** Its Compose service, and whether it is a one-off container (`docker compose run`). */
   service?: string;
   oneOff?: boolean;
+  /** A Swarm stack's task: its stack and its service (`<stack>_<service>`). */
+  swarm?: { stack: string; service: string };
+  /** The image Docker shows for it. */
+  image?: string;
   running: boolean;
   ports: number[];
   /**
@@ -139,6 +143,9 @@ export interface FakeSwarmService {
   name: string;
   /** Its stack (`com.docker.stack.namespace`), for a `docker stack deploy` stack's service. */
   stack?: string;
+  /** Its other labels, and its image. */
+  labels?: Record<string, string>;
+  image?: string;
   ports: number[];
   /** What `…/services/{id}/logs` answers: Docker's framing ({@link dockerFrames}) or raw TTY. */
   logs?: Uint8Array;
@@ -632,9 +639,14 @@ export function fakePortainer(options: FakePortainerOptions = {}) {
         ID: service.id ?? `svc-ext-${i}`,
         Spec: {
           Name: service.name,
-          Labels:
-            service.stack === undefined ? {} : { "com.docker.stack.namespace": service.stack },
+          Labels: {
+            ...service.labels,
+            ...(service.stack === undefined ? {} : { "com.docker.stack.namespace": service.stack }),
+          },
           Mode: { Replicated: { Replicas: 1 } },
+          ...(service.image === undefined
+            ? {}
+            : { TaskTemplate: { ContainerSpec: { Image: service.image } } }),
         },
         Endpoint: {
           Ports: service.ports.map((port) => ({ PublishedPort: port, TargetPort: port })),
@@ -743,7 +755,13 @@ export function fakePortainer(options: FakePortainerOptions = {}) {
         Id: container.id ?? `c${index}`,
         Names: [`/container-${index}`],
         State: container.running ? "running" : "exited",
+        ...(container.image !== undefined && { Image: container.image }),
         Labels: {
+          ...(container.swarm !== undefined && {
+            "com.docker.stack.namespace": container.swarm.stack,
+            "com.docker.swarm.service.name": container.swarm.service,
+            "com.docker.swarm.node.id": "node-1",
+          }),
           ...(container.project !== undefined && {
             "com.docker.compose.project": container.project,
           }),
