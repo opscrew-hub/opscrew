@@ -7,8 +7,8 @@
  * 2. Provision & Connection (out-of-band SCRAM & `MONGODB-AWS` IAM auth, `TF_VAR_atlas_org_id`,
  *    zero secrets in HCL/logs/audit, `MONGODB_URI` written to AWS secret store)
  * 3. Rotate (`ec2-ebs-mongodb` in-container `db.updateUser`; `mongodb-atlas-aws` zero-downtime
- *    `opscrew_a` <-> `opscrew_b` dual-user swap + rollback on store write failure; `MONGODB-AWS`
- *    IAM auth auto-rotation report)
+ *    `opscrew_a` <-> `opscrew_b` swap, whose old login goes in a run with an approval of its own;
+ *    `MONGODB-AWS` IAM auth auto-rotation report)
  * 4. Snapshot & Restore (EBS on-host restore + Atlas Cloud Backup snapshot & Continuous PITR)
  * 5. ADR 0034 Restore Drill (throwaway `M10` `~$0.08` cost disclosure in approval + clean removal)
  * 6. Status & Destroy (live cluster/host status lines, `requireNoCopies` blocks unfinished
@@ -32,8 +32,11 @@ import {
   RequirementsSchema,
 } from "@opscrew/plan-schema";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { dualLogins } from "../provision/dual-login";
 import { keepDatabasePassword, storeManagedValues } from "../provision/managed-values";
 import { rotateCloudDatabase } from "../rotate/cloud-database";
+import { changeGenerated } from "../shared/app-secrets";
+import { restoredDatabase } from "../snapshot/cloud";
 import { drillSnapshot } from "../snapshot/drill";
 import { restoreSnapshot } from "../snapshot/restore";
 import {
@@ -149,6 +152,8 @@ function makeFakeEngine(
     onPlanEnv?: (env: Readonly<Record<string, string | undefined>> | undefined) => void;
     onApplyEnv?: (env: Readonly<Record<string, string | undefined>> | undefined) => void;
     destroy?: boolean;
+    /** Whether the plan leaves the cluster that is there; else it makes it. */
+    deployed?: boolean;
   },
 ): IacEngine {
   const isDestroy = opts?.destroy ?? true;
@@ -195,7 +200,7 @@ function makeFakeEngine(
                 address: "mongodbatlas_advanced_cluster.app",
                 type: "mongodbatlas_advanced_cluster",
                 name: "app",
-                action: "create",
+                action: opts?.deployed === true ? "update" : "create",
               },
             ],
         planJson: { resource_changes: [] },
@@ -271,6 +276,7 @@ function makeFakeAtlasConnector(
     }),
     setDatabasePassword: async () => undefined,
     databaseDualUsers: () => ({
+      names: ["opscrew_a", "opscrew_b"],
       list: async () => [...activeUsers].map((username) => ({ username })),
       upsert: async ({ username }) => {
         activeUsers.add(username);
@@ -368,10 +374,10 @@ describe("114 Wave 4 — 6-dimension gate for MongoDB on AWS (T11413–T11416)",
     expect(cass.warnings.some((w) => /Amazon Keyspaces/i.test(w))).toBe(true);
   });
 
-  it("Dimension 2 & 3 (Connection & Rotate): Atlas out-of-band SCRAM dual-user swap + rollback + IAM auth, and ec2-ebs-mongodb in-container rotation", async () => {
+  it("Dimension 2 & 3 (Connection & Rotate): Atlas out-of-band SCRAM login + IAM auth, and ec2-ebs-mongodb in-container rotation", async () => {
     const { root, deps } = await makeWorkspace();
 
-    // --- Part A: mongodb-atlas-aws (SCRAM dual-user zero-downtime swap + rollback) ---
+    // --- Part A: mongodb-atlas-aws (its rotation has tests of its own below) ---
     const atlasDesign = await runAwsDesign(deps, {
       facts: mongoFacts,
       requirements: balancedReq,
@@ -463,31 +469,6 @@ describe("114 Wave 4 — 6-dimension gate for MongoDB on AWS (T11413–T11416)",
     });
     expect(provWritten.some((s) => s.name.endsWith("/MONGODB_URI"))).toBe(true);
 
-    // Dual-user rotation: opscrew_a -> opscrew_b with zero downtime
-    const events: string[] = [];
-    const writtenSecrets: Array<{ name: string; value: string }> = [];
-    const activeUsers = new Set<string>(["opscrew_a"]);
-    let failWrite = false;
-    const atlasConnector = makeFakeAtlasConnector({
-      databaseDualUsers: () => ({
-        list: async () => [...activeUsers].map((username) => ({ username })),
-        upsert: async ({ username }) => {
-          events.push(`upsert:${username}`);
-          activeUsers.add(username);
-        },
-        remove: async (username) => {
-          events.push(`remove:${username}`);
-          activeUsers.delete(username);
-        },
-      }),
-      writeSecrets: async ({ secrets }) => {
-        if (failWrite) throw new Error("SSM write failed");
-        events.push(`write:${secrets.map((s) => s.name).join(",")}`);
-        writtenSecrets.push(...secrets);
-        return { written: secrets.map((s) => s.name) };
-      },
-    });
-
     await mkdir(path.join(root, atlasPlan.infra.dir), { recursive: true });
     await writeFile(
       path.join(root, atlasPlan.infra.dir, "terraform.tfstate"),
@@ -503,67 +484,6 @@ describe("114 Wave 4 — 6-dimension gate for MongoDB on AWS (T11413–T11416)",
     });
 
     const plugin = await loadAwsPlugin(deps, { allowWorkspaceFallback: true });
-    const valueStoreSpy = vi.spyOn(AWS_CLOUD, "valueStore").mockResolvedValue({
-      plugin,
-      store: awsValueStore(deps, {
-        plan: atlasPlan,
-        target: atlasDesign.target,
-        connector: atlasConnector,
-      }),
-    });
-    const dbSpy = vi.spyOn(AWS_CLOUD, "database").mockResolvedValue({
-      plugin,
-      connector: atlasConnector,
-      region: atlasDesign.target.region,
-      service: "mongodb-atlas-aws",
-      instance: ATLAS_INSTANCE,
-    });
-    try {
-      // 1. Failure during secret store write rolls back opscrew_b and leaves opscrew_a intact!
-      failWrite = true;
-      await expect(
-        rotateCloudDatabase(deps, atlasPlan, {
-          engine: makeFakeEngine(ATLAS_OUTPUTS),
-          flags: "",
-        }),
-      ).rejects.toThrow(/SSM write failed/);
-      expect(events).toEqual(["upsert:opscrew_b", "remove:opscrew_b"]);
-      expect([...activeUsers]).toEqual(["opscrew_a"]);
-
-      // 2. B4 Zero-downtime swap: upsert opscrew_b -> write MONGODB_URI with opscrew_b, KEEPING opscrew_a alive!
-      events.length = 0;
-      failWrite = false;
-      const rotated = await rotateCloudDatabase(deps, atlasPlan, {
-        engine: makeFakeEngine(ATLAS_OUTPUTS),
-        flags: "",
-      });
-      expect(rotated.names).toContain("MONGODB_URI");
-      expect(events[0]).toBe("upsert:opscrew_b");
-      expect(events[1]).toMatch(/^write:.*MONGODB_URI/);
-      // B4: opscrew_a MUST remain active right after rotate so running containers never drop connections!
-      expect(events).not.toContain("remove:opscrew_a");
-      expect(activeUsers.has("opscrew_a")).toBe(true);
-      expect(activeUsers.has("opscrew_b")).toBe(true);
-      expect(writtenSecrets.some((s) => s.value.includes("mongodb+srv://opscrew_b:"))).toBe(true);
-
-      // 3. B4 Subsequent `opscrew provision` preserves opscrew_b (never resets to opscrew_a) AND retires opscrew_a!
-      writtenSecrets.length = 0;
-      await runAwsProvision(provDeps, {
-        plan: atlasPlan,
-        engine: makeFakeEngine(ATLAS_OUTPUTS, { destroy: false }),
-        connector: atlasConnector,
-        githubRepo: "acme/shop",
-        allowWorkspaceFallback: true,
-      });
-      // Must never rewrite MONGODB_URI back to opscrew_a
-      expect(writtenSecrets.some((s) => s.value.includes("mongodb+srv://opscrew_a:"))).toBe(false);
-      // Old retired slot opscrew_a is now retired after provision confirms opscrew_b is active
-      expect([...activeUsers]).toEqual(["opscrew_b"]);
-    } finally {
-      valueStoreSpy.mockRestore();
-      dbSpy.mockRestore();
-    }
-
     // --- Part B: mongodb-atlas-aws with MONGODB-AWS IAM auth (auto-rotation no-op) ---
     const iamDesign = await runAwsDesign(deps, {
       facts: mongoFacts,
@@ -997,5 +917,266 @@ describe("114 Wave 4 — 6-dimension gate for MongoDB on AWS (T11413–T11416)",
     expect(approvalDetails[0]).toContain("$0.125/GB");
     expect(approvalDetails[0]).toContain("termination protection");
     expect(destroyed.recordsLeft.some((w) => w.includes("$0.125/GB"))).toBe(true);
+  });
+});
+
+describe("114 Wave 4 — the two logins of a MongoDB Atlas database (T11415, B4)", () => {
+  const PARAMETER = "/opscrew/shop/prod/MONGODB_URI";
+  /** The app of the test reads the same address under two names. */
+  const PARAMETERS = [PARAMETER, "/opscrew/shop/prod/DATABASE_URL"];
+  const writes = PARAMETERS.map((name) => `write:${name}`);
+  const uri = (user: string, password: string) =>
+    `mongodb+srv://${user}:${password}@opscrew-shop-prod.abc12.mongodb.net/app?authSource=admin&tls=true`;
+
+  /** An app on Atlas whose first login `opscrew_a` is in the store and in this computer's record. */
+  async function atlasApp() {
+    const { root, deps: base } = await makeWorkspace();
+    const deps = {
+      ...base,
+      env: {
+        ...base.env,
+        MONGODB_ATLAS_CLIENT_ID: "mdb_sa_id_testclient001",
+        MONGODB_ATLAS_ORG_ID: "65a1b2c3d4e5f60718293a00",
+        MONGODB_ATLAS_CLIENT_SECRET: fakeSecret("mongodb-atlas-sa-secret", "prov"),
+      },
+    };
+    const { plan, target } = await runAwsDesign(deps, {
+      facts: mongoFacts,
+      requirements: balancedReq,
+      optionId: "aws-balanced",
+      setFlags: ["database.service=mongodb-atlas-aws"],
+      allowWorkspaceFallback: true,
+    });
+    const password = fakeSecret("generic-password", "atlas-old");
+    /** The logins at Atlas with their passwords, and the app's values in SSM. */
+    const users = new Map([["opscrew_a", password]]);
+    const stored = new Map(PARAMETERS.map((name) => [name, uri("opscrew_a", password)]));
+    const events: string[] = [];
+    const state = { failWrite: false, failList: false, unreadable: false };
+    const connector = makeFakeAtlasConnector({
+      setDatabasePassword: async ({ user, password: given }) => {
+        events.push(`password:${user}`);
+        users.set(user, given);
+      },
+      databaseDualUsers: () => ({
+        names: ["opscrew_a", "opscrew_b"],
+        list: async () => {
+          if (state.failList) throw new Error("Atlas answered 503");
+          return [...users.keys(), "somebody-else"].map((username) => ({ username }));
+        },
+        upsert: async ({ username, password: given }) => {
+          events.push(`upsert:${username}`);
+          users.set(username, given);
+        },
+        remove: async (username) => {
+          events.push(`remove:${username}`);
+          users.delete(username);
+        },
+      }),
+      readSecret: async ({ name }) => (state.unreadable ? undefined : stored.get(name)),
+      writeSecrets: async ({ secrets }) => {
+        if (state.failWrite) throw new Error("SSM write failed");
+        for (const { name, value } of secrets) {
+          events.push(`write:${name}`);
+          stored.set(name, value);
+        }
+        return { written: secrets.map(({ name }) => name) };
+      },
+      storedSecrets: async ({ names }) =>
+        names.filter((name) => stored.has(`/opscrew/shop/prod/${name}`)),
+    });
+    await mkdir(path.join(root, plan.infra.dir), { recursive: true });
+    await writeFile(
+      path.join(root, plan.infra.dir, "terraform.tfstate"),
+      '{"resources":[{}]}',
+      "utf8",
+    );
+    await keepDatabasePassword(deps, "mongodb", password);
+    // What the first provision notes: the address is the one of the database OpsCrew made.
+    await changeGenerated(deps, (kept) => ({
+      ...kept,
+      managedHosts: { database: ["opscrew-shop-prod.abc12.mongodb.net"], cache: [] },
+    }));
+    const address = uri("opscrew_a", password);
+    await writeAppValues(deps, plan, {
+      app: { MONGODB_URI: address, DATABASE_URL: address },
+      build: {},
+    });
+    const plugin = await loadAwsPlugin(deps, { allowWorkspaceFallback: true });
+    vi.spyOn(AWS_CLOUD, "valueStore").mockResolvedValue({
+      plugin,
+      store: awsValueStore(deps, { plan, target, connector }),
+    });
+    vi.spyOn(AWS_CLOUD, "database").mockResolvedValue({
+      plugin,
+      connector,
+      region: target.region,
+      service: "mongodb-atlas-aws",
+      instance: ATLAS_INSTANCE,
+    });
+    const asked: string[] = [];
+    const request = deps.approvals.request.bind(deps.approvals);
+    deps.approvals.request = async (one) => {
+      asked.push(`${one.title}\n${one.details}`);
+      return request(one);
+    };
+    const engine = makeFakeEngine(ATLAS_OUTPUTS, { destroy: false, deployed: true });
+    const hasOnlyWorkingLogin = () => {
+      const [, user = "", secret = ""] =
+        /^mongodb\+srv:\/\/([^:]+):([^@]+)@/.exec(stored.get(PARAMETER) ?? "") ?? [];
+      return users.get(user) === decodeURIComponent(secret);
+    };
+    return {
+      ...{ deps, plan, target, users, stored, events, state, asked, connector, password },
+      storeWorks: hasOnlyWorkingLogin,
+      rotate: () => rotateCloudDatabase(deps, plan, { engine, flags: "" }),
+      provision: () =>
+        runAwsProvision(deps, {
+          plan,
+          engine,
+          connector,
+          githubRepo: "acme/shop",
+          allowWorkspaceFallback: true,
+          valueServices: {},
+        }),
+    };
+  }
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it("gives the other login a new password and leaves the one the running app has as it is", async () => {
+    const app = await atlasApp();
+    const { names, next } = await app.rotate();
+    expect(names).toEqual(["MONGODB_URI", "DATABASE_URL"]);
+    expect(app.events).toEqual(["upsert:opscrew_b", ...writes]);
+    expect(app.users.get("opscrew_a")).toBe(app.password);
+    expect(app.stored.get(PARAMETER)).toContain("mongodb+srv://opscrew_b:");
+    expect(app.storeWorks()).toBe(true);
+    expect(app.asked[0]).toContain("opscrew_a, which keeps its password");
+    expect(next).toContain("once more to remove opscrew_a");
+  });
+
+  it("removes the old login only in a run of its own, whose approval says what it can cut off", async () => {
+    const app = await atlasApp();
+    await app.rotate();
+    app.events.length = 0;
+    const stored = app.stored.get(PARAMETER);
+
+    const { names, hash } = await app.rotate();
+    expect(names).toEqual([]);
+    expect(hash).toMatch(/^[0-9a-f]{64}$/);
+    expect(app.events).toEqual(["remove:opscrew_a"]);
+    expect(app.stored.get(PARAMETER)).toBe(stored);
+    expect(app.asked[1]).toContain("Remove the old login opscrew_a");
+    expect(app.asked[1]).toContain("loses its database at once");
+    // The next one changes back to the first.
+    await app.rotate();
+    expect(app.events).toEqual(["remove:opscrew_a", "upsert:opscrew_a", ...writes]);
+    expect(app.storeWorks()).toBe(true);
+  });
+
+  it("removes nothing when that is refused", async () => {
+    const app = await atlasApp();
+    await app.rotate();
+    app.events.length = 0;
+    app.deps.approvals.request = async () => ({ approved: false, reason: "no" }) as never;
+    await expect(app.rotate()).rejects.toThrow(/Nothing was removed/);
+    expect(app.events).toEqual([]);
+  });
+
+  it("removes nothing when the app changed its login while the question was open", async () => {
+    const app = await atlasApp();
+    await app.rotate();
+    app.events.length = 0;
+    const request = app.deps.approvals.request.bind(app.deps.approvals);
+    app.deps.approvals.request = async (one) => {
+      for (const name of PARAMETERS) app.stored.set(name, uri("opscrew_a", app.password));
+      return request(one);
+    };
+    await expect(app.rotate()).rejects.toThrow(/changed since this was approved/);
+    expect(app.events).toEqual([]);
+  });
+
+  it("leaves the app as it is when the store refuses the new address", async () => {
+    const app = await atlasApp();
+    app.state.failWrite = true;
+    await expect(app.rotate()).rejects.toThrow(/SSM write failed/);
+    expect(app.users.get("opscrew_a")).toBe(app.password);
+    expect(app.storeWorks()).toBe(true);
+    // The next provision doesn't give the login the app has the password that wasn't stored.
+    app.state.failWrite = false;
+    await app.provision();
+    expect(app.users.get("opscrew_a")).toBe(app.password);
+    expect(app.storeWorks()).toBe(true);
+  });
+
+  it("never lets a provision change or remove a login after a rotation", async () => {
+    const app = await atlasApp();
+    await app.rotate();
+    const before = new Map(app.users);
+    const stored = app.stored.get(PARAMETER);
+    app.events.length = 0;
+    await app.provision();
+    // At most it gives the login the app uses the password it already has.
+    expect(app.users).toEqual(before);
+    expect(app.events.filter((one) => /^(?:remove|upsert)|opscrew_a$/.test(one))).toEqual([]);
+    expect(app.stored.get(PARAMETER)).toBe(stored);
+  });
+
+  it("stops a provision on a computer that missed the rotation", async () => {
+    const app = await atlasApp();
+    await app.rotate();
+    await writeAppValues(app.deps, app.plan, {
+      app: { MONGODB_URI: uri("opscrew_a", app.password) },
+      build: {},
+    });
+    await keepDatabasePassword(app.deps, "mongodb", app.password);
+    app.events.length = 0;
+    await expect(app.provision()).rejects.toThrow(/signs in to its database as opscrew_b/);
+    expect(app.events).toEqual([]);
+  });
+
+  it("takes the login from the store, and stops when nothing says which one it is", async () => {
+    const app = await atlasApp();
+    const store = awsValueStore(app.deps, app);
+    const logins = () => dualLogins(app.plan, store, ATLAS_OUTPUTS);
+    expect(await logins()).toEqual({
+      active: "opscrew_a",
+      made: true,
+      other: "opscrew_b",
+      spare: false,
+    });
+    // One alone is the one, whatever the outputs name.
+    app.users.clear();
+    app.users.set("opscrew_b", app.password);
+    expect(await logins()).toMatchObject({ active: "opscrew_b", spare: false });
+    app.users.set("opscrew_a", app.password);
+    expect(await logins()).toMatchObject({ active: "opscrew_a", spare: true });
+    for (const name of PARAMETERS) app.stored.set(name, uri("opscrew_b", app.password));
+    expect(await logins()).toMatchObject({ active: "opscrew_b", spare: true });
+    // A rotation that stopped between the two.
+    app.stored.set(PARAMETER, uri("opscrew_a", app.password));
+    await expect(logins()).rejects.toThrow(/have both/);
+
+    app.state.unreadable = true;
+    for (const stops of [logins, app.rotate, app.provision]) {
+      await expect(stops()).rejects.toThrow(/can't tell which one the app uses/);
+    }
+    app.state.unreadable = false;
+    app.state.failList = true;
+    await expect(app.rotate()).rejects.toThrow(/503/);
+    expect(app.events).toEqual([]);
+  });
+
+  it("reads the database as the login the app has now", async () => {
+    const app = await atlasApp();
+    await app.rotate();
+    const { outputs, database } = restoredDatabase(app.deps, app.plan, async () =>
+      makeFakeEngine(ATLAS_OUTPUTS),
+    );
+    expect((await database()).instance).toBe(ATLAS_INSTANCE);
+    expect(await outputs()).toMatchObject({ database_user: "opscrew_b" });
   });
 });

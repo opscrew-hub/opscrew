@@ -27,6 +27,7 @@ import { isManagedCloudTarget } from "@opscrew/plan-schema";
 import { formatUtc } from "@opscrew/secops";
 import { cloudFacts, factsOfTarget } from "../clouds/facts";
 import { NOTHING_CHANGED } from "../promote/shared";
+import { withLiveLogin } from "../provision/dual-login";
 import {
   type DataTaskResult,
   requireDataTask,
@@ -185,10 +186,15 @@ export async function pickBackup(
 }
 
 /** What the infrastructure put out, with its data task. */
-export async function outputsWithTask(run: SnapshotRun, { connector }: CopyPlace) {
+export async function outputsWithTask(run: SnapshotRun, at: CopyPlace) {
+  const { connector } = at;
   const { deps, plan, services } = run;
   const engine = await chooseEngine(deps, plan.infra.engine, services.engine);
-  const outputs = await previousOutputs(engine, resolve(deps.paths.root, plan.infra.dir), deps.env);
+  const outputs = await withLiveLogin(deps, plan, {
+    at,
+    engine,
+    outputs: await previousOutputs(engine, resolve(deps.paths.root, plan.infra.dir), deps.env),
+  });
   const compute = "compute" in plan.target ? plan.target.compute : undefined;
   const { database } = requireDataTask(
     connector,

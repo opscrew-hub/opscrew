@@ -287,6 +287,11 @@ export function explained(
         "The app's database user isn't one that may connect from any address, so it can't be locked out safely during the restore.",
         "Restore the data with the database's own tools instead.",
       ];
+    case "time-series":
+      return [
+        "The database has a time series, which the app's own user may not read whole, so OpsCrew can neither check nor copy it here.",
+        "Restore the snapshot in the database's own console instead.",
+      ];
     case "permission":
       return [
         "The app's database user has no right to do that.",

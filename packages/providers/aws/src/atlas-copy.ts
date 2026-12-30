@@ -28,6 +28,8 @@ import {
   ATLAS_DEFAULT_STORAGE_GB,
   ATLAS_DEFAULT_TIER,
   ATLAS_DRILL_M10_HOURLY_USD,
+  ATLAS_DUAL_USER_A,
+  ATLAS_DUAL_USER_B,
   ATLAS_S3_EXPORT_GB_USD,
   atlasMonthlyUsd,
   atlasRegionForAws,
@@ -130,10 +132,12 @@ export function awsAtlasCopies(tools: AtlasCopiesTools) {
       readonly region: string;
       readonly instance: string;
       readonly databaseName?: string;
-    }): ManagedCloudDatabaseDualUsers {
-      const { projectId } = parseOrThrow(input.instance);
+    }): ManagedCloudDatabaseDualUsers | undefined {
+      const { projectId, isCopy } = parseAtlasInstanceId(input.instance) ?? {};
+      if (projectId === undefined || isCopy === true) return undefined;
       const databaseName = input.databaseName ?? "app";
       return {
+        names: [ATLAS_DUAL_USER_A, ATLAS_DUAL_USER_B],
         async list() {
           const users = await client.listDatabaseUsers(projectId);
           return users.map((u) => ({
@@ -220,7 +224,7 @@ export function awsAtlasCopies(tools: AtlasCopiesTools) {
       const tier = isAwsAtlasDedicatedTier(rawTier) ? rawTier : ATLAS_DEFAULT_TIER;
       const privateLink =
         cluster.privateSrvAddress !== undefined && cluster.privateSrvAddress.includes("-pl-");
-      const users = await client.listDatabaseUsers(projectId).catch(() => []);
+      const users = await client.listDatabaseUsers(projectId);
       const iamAuth = users.some((u) => u.awsIAMType === "ROLE");
       const price = atlasMonthlyUsd({ tier, privateLink, region: input.region });
       return {
@@ -231,6 +235,7 @@ export function awsAtlasCopies(tools: AtlasCopiesTools) {
         ...(cluster.mongoDBVersion ? { version: cluster.mongoDBVersion } : {}),
         clusterStatus: cluster.stateName,
         deletionProtection: cluster.terminationProtectionEnabled === true,
+        staysOpen: true,
         atlasProjectId: projectId,
         atlasClusterName: clusterName,
         atlasTier: tier,

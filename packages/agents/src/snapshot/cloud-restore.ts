@@ -971,7 +971,7 @@ async function giveUp(
   }
   if (found !== undefined && (!found.back || (found.at === "loaded" && o.putBack !== true))) {
     return failure(
-      `${why} THE APP CAN'T REACH ITS DATABASE now.${stays}`,
+      `${why} ${found.app === "in" ? "THE APP REACHES ITS DATABASE, WHICH IS EMPTY OR HAS A PART OF THE DATA ONLY." : "THE APP CAN'T REACH ITS DATABASE now."}${stays}`,
       `Run \`${again(run, id)}\` again: it goes on, and the app gets the snapshot's data. ${found.back ? `\`${undoing(run)}\` puts back what the app had.` : `What the app had before: ${lastWayBack(s)}.`}`,
     );
   }
@@ -1058,7 +1058,7 @@ async function transfer(
       ? "Opening the database to the app again"
       : began === "ready"
         ? "Putting the loaded data in the place of the app's: this takes seconds"
-        : `Loading the snapshot's data into the app's database: ${o.way === "beside" ? "the app is away for seconds at the end" : "the app is away until it is done"}`,
+        : `Loading the snapshot's data into the app's database: ${o.way === "beside" ? "the app is away for seconds at the end" : facts.staysOpen === true ? "until it is done, the app finds no data or a part of it" : "the app is away until it is done"}`,
   );
   const job: DataTaskJob = {
     job: "copy",

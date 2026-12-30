@@ -1497,6 +1497,34 @@ describe("texts of a restore", () => {
     }
   });
 
+  it("say that the app goes on with a half filled database where nothing can close that", async () => {
+    // As MongoDB Atlas: the load empties the app's database, which the app reaches all along.
+    const project = await deployed("aws", { engine: "mysql" });
+    const { readDatabase, runDataTask } = project.cloud;
+    project.cloud.readDatabase = async (input) => ({
+      ...(await (readDatabase as NonNullable<typeof readDatabase>)(input)),
+      staysOpen: true,
+    });
+    project.cloud.runDataTask = async (input) => {
+      const end = await (runDataTask as NonNullable<typeof runDataTask>)(input);
+      return { ...end, lines: end.lines.map((line) => line.replace("app=out", "app=in")) };
+    };
+    // Both tries of the load end once the database is empty.
+    project.cuts.push("emptied", "emptied");
+    const failed = await told(project, () => project.restore());
+    expect(failed.details).toMatch(
+      /THE APP KEEPS RUNNING ON A DATABASE THAT IS EMPTIED.*`opscrew stop`.*`opscrew start`/,
+    );
+    expect(failed.details).not.toContain("THE APP IS AWAY");
+    expect(failed.error?.message).toMatch(
+      /THE APP REACHES ITS DATABASE, WHICH IS EMPTY OR HAS A PART/,
+    );
+    expect(failed.error?.message).not.toContain("CAN'T REACH");
+    const again = await told(project, () => project.restore());
+    expect(again.details).toContain("This one loads it anew. What the app had");
+    expect(project.live).toEqual(ended(ID));
+  });
+
   it("say that what is written before OpsCrew puts the app's data back is lost", async () => {
     const project = await deployed("aws");
     await project.restore();

@@ -339,6 +339,11 @@ export interface ManagedCloudDatabaseFacts {
   readonly clusterStatus?: string;
   /** Whether cluster/instance deletion or termination protection is currently enabled. */
   readonly deletionProtection?: boolean;
+  /**
+   * Nothing can close this database to the app, so a restore that empties it first runs while the app
+   * uses it (MongoDB Atlas).
+   */
+  readonly staysOpen?: true;
   /** MongoDB Atlas project id (group id) owning the cluster, when using `mongodb-atlas-aws`. */
   readonly atlasProjectId?: string;
   /** MongoDB Atlas cluster name, when using `mongodb-atlas-aws`. */
@@ -365,6 +370,8 @@ export interface ManagedCloudDeployedDatabase {
  * zero-downtime SCRAM-SHA-256 rotation, never stored in Terraform state).
  */
 export interface ManagedCloudDatabaseDualUsers {
+  /** The two logins that the app takes turns with; the first is the one it starts with. */
+  readonly names: readonly [string, string];
   /** Lists existing database users belonging to this managed database (usernames only, never passwords). */
   list(): Promise<readonly { readonly username: string; readonly awsIamType?: string }[]>;
   /** Creates or updates a SCRAM-SHA-256 user with `password` (never in `.tfstate`). */
@@ -650,13 +657,13 @@ export interface ManagedCloudConnector {
   /**
    * Out-of-band dual-user manager for zero-downtime database password rotation (e.g., MongoDB Atlas
    * `opscrew_a` / `opscrew_b` swap, Feature 114 Wave 4). Called only after an approval that names it.
-   * Optional.
+   * `undefined` for a database whose one login gets the new password. Optional.
    */
   databaseDualUsers?(input: {
     readonly region: string;
     readonly instance: string;
     readonly databaseName?: string;
-  }): ManagedCloudDatabaseDualUsers;
+  }): ManagedCloudDatabaseDualUsers | undefined;
   /**
    * The password of a cache that has one of its own, registered with the redactor. Read-only.
    * Optional: without it the app signs in to the cache with none.

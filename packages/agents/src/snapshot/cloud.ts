@@ -13,6 +13,7 @@ import { cloudOfPlan } from "../clouds";
 import { cloudFacts } from "../clouds/facts";
 import type { PhaseDeps } from "../context";
 import { NOTHING_CHANGED } from "../promote/shared";
+import { withLiveLogin } from "../provision/dual-login";
 import { planFile } from "../runners/words";
 import { chooseEngine } from "../shared/engine";
 import {
@@ -123,14 +124,17 @@ export function restoredDatabase(
   plan: DeployPlan,
   engine: SnapshotServices["engine"],
 ): RestoredDatabase {
+  const database = async () => databaseAt(deps, plan, await engine?.(plan.infra.engine));
   return {
-    database: async () => databaseAt(deps, plan, await engine?.(plan.infra.engine)),
-    outputs: async () =>
-      previousOutputs(
-        await chooseEngine(deps, plan.infra.engine, engine),
-        resolve(deps.paths.root, plan.infra.dir),
-        deps.env,
-      ),
+    database,
+    outputs: async () => {
+      const chosen = await chooseEngine(deps, plan.infra.engine, engine);
+      return withLiveLogin(deps, plan, {
+        at: await database(),
+        engine: chosen,
+        outputs: await previousOutputs(chosen, resolve(deps.paths.root, plan.infra.dir), deps.env),
+      });
+    },
   };
 }
 

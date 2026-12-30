@@ -111,26 +111,3 @@ export async function recordAppEnvText(
   if (record === undefined) return;
   await writeAppValues(deps, plan, { ...record, app: appEnvValues(text) });
 }
-
-/**
- * Reads the currently active dual-user rotation slot (`opscrew_a` or `opscrew_b`) from this
- * environment's recorded MongoDB connection string (B4, Feature 114 Wave 4), so `rotate database`
- * picks the alternate slot and subsequent `provision` runs never reset `MONGODB_URI` back to
- * `opscrew_a`.
- */
-export async function activeDualDatabaseUser(
-  deps: Pick<PhaseDeps, "paths">,
-): Promise<"opscrew_a" | "opscrew_b" | undefined> {
-  const record = await readAppValues(deps);
-  if (record === undefined) return undefined;
-  for (const value of Object.values(record.app)) {
-    if (!/^mongodb(?:\+srv)?:\/\//i.test(value)) continue;
-    try {
-      const user = decodeURIComponent(new URL(value).username);
-      if (user === "opscrew_a" || user === "opscrew_b") return user;
-    } catch {
-      // Ignore malformed URI strings.
-    }
-  }
-  return undefined;
-}

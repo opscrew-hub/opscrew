@@ -101,11 +101,11 @@ function wayBackLine(
 
 /** How long the app is away, and how long that took the last time. */
 function awayLine(
-  kind: "postgres" | "mysql" | "mongodb",
+  o: Pick<RestorePlanFacts, "kind" | "facts" | "flags">,
   chosen: { readonly way: RestoreWay; readonly lacks?: number },
-  disk: number,
   times: RestoreRecord["loads"],
 ): string {
+  const { kind, facts, flags } = o;
   const { way, lacks } = chosen;
   const last = times[way];
   const took =
@@ -115,14 +115,15 @@ function awayLine(
   if (way === "beside") {
     return `The app is away for seconds: the data is loaded beside its own, then both databases change their names at once, which ends every connection. ${took} The app runs on its present data until then.`;
   }
+  if (facts.staysOpen === true) {
+    return `THE APP KEEPS RUNNING ON A DATABASE THAT IS EMPTIED AND FILLED AGAIN: OpsCrew can't close this one to it. Until the load is done, the app finds no data or a part of it, and what it writes then can be lost or make the restore end with an error. Before you approve this, stop the app in another terminal with \`opscrew stop${flags}\`, and start it again with \`opscrew start${flags}\` once this has ended. ${took} If the load stops, the database stays as it is then until this command, run again, has ended it.`;
+  }
   const why =
     lacks === undefined
-      ? kind === "mysql"
-        ? "MySQL can't change a database's name"
-        : kind === "mongodb"
-          ? "MongoDB restores collections in place via mongorestore --drop"
-          : "the app's own database is already gone"
-      : `the disk has ${gb(disk)}, and ${gb(lacks)} are needed to keep both`;
+      ? kind === "postgres"
+        ? "the app's own database is already gone"
+        : `${kind === "mysql" ? "MySQL" : "MongoDB"} can't change a database's name`
+      : `the disk has ${gb(facts.storageGb * GB)}, and ${gb(lacks)} are needed to keep both`;
   return `THE APP IS AWAY FOR AS LONG AS THE LOAD TAKES: ${why}, so its database is emptied first. ${took} If the load stops, the app stays away until this command, run again, has ended it.`;
 }
 
@@ -208,7 +209,7 @@ function goesOn(o: RestorePlanFacts): string[] {
         : [];
     case "refill":
       return [
-        `An earlier restore stopped after it had emptied the app's database. ${now} This one loads it anew and lets the app in.${before} No other snapshot is taken now.`,
+        `An earlier restore stopped after it had emptied the app's database. ${now} This one loads it anew${live.app === "in" ? "" : " and lets the app in"}.${before} No other snapshot is taken now.`,
       ];
     case "swap":
       return [
@@ -301,9 +302,7 @@ export function restoreLines(o: RestorePlanFacts): string[] {
         : []),
     ...(keepsFirst(course) ? [`The way back: ${wayBackLine(provider, facts, flags)}`] : []),
     ...(older === undefined ? [] : [older]),
-    ...(replaces && course !== "give"
-      ? [awayLine(o.kind, o.chosen, facts.storageGb * GB, o.loads)]
-      : []),
+    ...(replaces && course !== "give" ? [awayLine(o, o.chosen, o.loads)] : []),
     ...((replaces || course === "open") && live.back && o.chosen.way === "beside"
       ? [
           "What the app had stays on the server until the app answers on the old data. If it answered before and doesn't within two minutes then, OpsCrew puts it back by itself, and what was written to the database in those minutes is lost. If it doesn't, and OpsCrew couldn't tell whether it answered before, OpsCrew keeps both and says how to go on. Otherwise what the app had goes from the server then.",
