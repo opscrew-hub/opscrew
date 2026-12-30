@@ -32,6 +32,7 @@ import {
   PHRASE_MISMATCH,
   systemClock,
 } from "@opscrew/core";
+import { CICD_HOSTS } from "@opscrew/plan-schema";
 import type { CliContext } from "./context";
 import { clackPrompts } from "./ui/prompts";
 
@@ -585,5 +586,51 @@ export function withServerRepair(
   });
   return {
     request: (request) => (isNewServerRepairRequest(request) ? typed : base).request(request),
+  };
+}
+
+/**
+ * True for a `--confirm` value that is a generated file's path (`.github/workflows/…`,
+ * `opscrew/deploy-steps/…`, a Git host's own pipeline file), which no app, server, bucket, DNS
+ * record or `<workspace>/<repository>` can be: it only answers {@link withReplacedFiles}.
+ */
+export function namesFile(value: string): boolean {
+  return (
+    value.startsWith(".") ||
+    value.split("/").length > 2 ||
+    Object.values(CICD_HOSTS).some((host) => host.workflowPath([]) === value)
+  );
+}
+
+/**
+ * Answers the replacement of a generated file the user edited (`repo-write` with the file's path to
+ * type): in a script `--confirm <path>` (one of `paths`), after the request is printed with its
+ * diff; a terminal asks for the path. Every other request goes to `base`, and `--yes` never grants
+ * this one.
+ */
+export function withReplacedFiles(
+  ctx: CliContext,
+  paths: readonly string[],
+  base: ApprovalHandler,
+  clock: Clock,
+): ApprovalHandler {
+  const typed = new FlagConfirmation(base, {
+    kinds: ["repo-write"],
+    what: "replacing your copy (--yes keeps it)",
+    names: paths,
+    hashes: [],
+    interactive: ctx.isInteractive,
+    print: ctx.stdout,
+    clock,
+    showInScript: true,
+  });
+  return {
+    request: (request) => {
+      const phrase = request.confirmPhrase;
+      if (request.kind !== "repo-write" || phrase === undefined) return base.request(request);
+      const named = phrase.split(" ").every((path) => paths.includes(path));
+      // A terminal still asks for the files no `--confirm` names.
+      return ctx.isInteractive && !named ? base.request(request) : typed.request(request);
+    },
   };
 }

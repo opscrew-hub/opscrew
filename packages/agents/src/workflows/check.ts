@@ -10,11 +10,13 @@ import {
   type CopyState,
   classifyCopy,
   contentDigest,
+  isPipelineFile,
   markerLine,
   parseMarker,
 } from "@opscrew/iac-templates";
 import { appsOf, environmentsOf, readOptionalArtifact } from "@opscrew/plan-schema";
 import { generatedWorkflowPaths } from "../shared";
+import { pipelineProblem } from "../shared/pipeline-set";
 
 /** One advisory hit on a generated file's template revision. */
 export interface WorkflowAdvisoryHit {
@@ -43,9 +45,14 @@ export interface WorkflowFileCheck {
 export interface WorkflowCheckResult {
   files: WorkflowFileCheck[];
   affectedCount: number;
+  /**
+   * Each pipeline that can't run with the scripts beside it, in plain English: one it runs isn't
+   * there, or is of another OpsCrew version (issue #749). Left out without any.
+   */
+  problems?: string[];
   /** Plain-English notes for skipped or unreadable plan files encountered during discovery. */
   notes?: string[];
-  /** True when no file is affected (or edited past an affected revision). */
+  /** True when no file is affected (or edited past an affected revision) and none is in `problems`. */
   ok: boolean;
 }
 
@@ -242,11 +249,23 @@ export async function checkWorkflows(options: CheckWorkflowsOptions): Promise<Wo
     });
   }
 
+  const problems: string[] = [];
+  for (const { path, template } of files) {
+    if (template === undefined || !isPipelineFile(path)) continue;
+    const problem = await pipelineProblem(
+      path,
+      (rel) => readTextIfExists(join(root, rel)),
+      version,
+    );
+    if (problem !== undefined) problems.push(problem);
+  }
+
   const affectedCount = files.filter((file) => file.affected).length;
   return {
     files,
     affectedCount,
+    ...(problems.length > 0 ? { problems } : {}),
     ...(fromPlans.notes.length > 0 ? { notes: fromPlans.notes } : {}),
-    ok: affectedCount === 0,
+    ok: affectedCount === 0 && problems.length === 0,
   };
 }

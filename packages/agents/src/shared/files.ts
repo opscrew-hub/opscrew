@@ -1,7 +1,9 @@
+import { rm } from "node:fs/promises";
 import { join } from "node:path";
 import type { ApprovedArtifact } from "@opscrew/contracts";
 import {
   type ApprovalGate,
+  listText,
   OpsCrewError,
   plural,
   readTextIfExists,
@@ -16,7 +18,9 @@ import {
   joinDashboardBlock,
   keepNewerPins,
   PIPELINES,
+  type PipelineSet,
   parseMarker,
+  pipelineSets,
   type RenderedFile,
   splitDashboardBlock,
   stampMarker,
@@ -25,7 +29,9 @@ import {
 import type { DeployPlan } from "@opscrew/plan-schema";
 import type { z } from "zod";
 import type { PhaseDeps } from "../context";
+import { commandFlags } from "../environments/choice";
 import { unifiedDiff } from "./line-diff";
+import { leftoverScripts, pipelineProblem } from "./pipeline-set";
 import { recordGeneratedBy } from "./plan-file";
 
 export interface RenderedFileDiff {
@@ -74,6 +80,25 @@ function rememberApprovedWrites(
   for (const artifact of artifacts) {
     byPath.set(artifact.path, { approvalId, artifact });
   }
+}
+
+/**
+ * What the commit after a run's writes leaves out or takes along, by gate: the files whose copy the
+ * user kept (theirs to commit), and the leftover scripts OpsCrew deleted.
+ */
+const COMMIT_CHANGES = new WeakMap<ApprovalGate, { kept: Set<string>; removed: Set<string> }>();
+
+/** The files kept and removed by {@link approveAndWriteRenderedFiles} under `approvals` so far. */
+export function commitChanges(approvals: ApprovalGate): {
+  kept: Set<string>;
+  removed: Set<string>;
+} {
+  let changes = COMMIT_CHANGES.get(approvals);
+  if (changes === undefined) {
+    changes = { kept: new Set(), removed: new Set() };
+    COMMIT_CHANGES.set(approvals, changes);
+  }
+  return changes;
 }
 
 /**
@@ -328,10 +353,11 @@ async function writePreparedFiles(root: string, files: readonly RenderedFile[]):
 }
 
 /** Plain-English summary of a diff for approvals, e.g. "3 new files, 1 changed". */
-export function describeDiff(diff: RenderedFileDiff): string {
+export function describeDiff(diff: RenderedFileDiff, removed: readonly string[] = []): string {
   const parts: string[] = [];
   if (diff.created.length > 0) parts.push(plural(diff.created.length, "new file"));
   if (diff.changed.length > 0) parts.push(`${diff.changed.length} changed`);
+  if (removed.length > 0) parts.push(`${removed.length} removed`);
   if (parts.length === 0) return "no changes";
   return parts.join(", ");
 }
@@ -346,21 +372,40 @@ function describeCopyState(state: Exclude<CopyState, "recognized">, current: str
     : "written by a newer OpsCrew";
 }
 
+/** A `--confirm` flag for each of `paths`, as a script accepts their replacement. */
+export function confirmPaths(paths: readonly string[]): string {
+  return paths.map((path) => `--confirm ${path}`).join(" ");
+}
+
+/** One edited, unrecognized or newer file whose replacement was approved, not written yet. */
+interface Replacement {
+  file: RenderedFile;
+  approvalId: string;
+  artifacts: ApprovedArtifact[];
+}
+
 /**
  * Stamps every templated file with `deps.version`, keeps newer pins, classifies existing copies
- * and writes the approved files under `root`:
- * - Created files and unchanged/recognized copies share one `repo-write` approval; refusing it
- *   stops with `APPROVAL_REFUSED` before anything is written.
+ * and writes the approved files under `root`. Every question comes before the first write:
  * - Each `edited`, `unknown` or `newer` file gets its own `repo-write` approval whose details
- *   carry its state and unified diff; declining keeps the file byte for byte and the run goes on.
+ *   carry its state and unified diff, and whose phrase is its path. Declining keeps the file byte
+ *   for byte, and with it every file of its pipeline's set ({@link pipelineSets}: the pipeline and
+ *   the scripts it runs), since these work only together; the run goes on with the other files.
+ * - Created files and unchanged/recognized copies then share one `repo-write` approval, with the
+ *   leftover scripts no pipeline runs any more, which it deletes ({@link leftoverScripts}); an
+ *   edited one stays and is named. Refusing it stops with `APPROVAL_REFUSED`, nothing written.
  * - Every `repo-write` approval carries `artifacts` for the files it covers, and the written
  *   artifacts are remembered on `deps.approvals` so the commit audit entry carries them with the
- *   approval id.
+ *   approval id. The files kept and deleted are remembered too ({@link commitChanges}).
  * - `wording.recognized` names paths whose existing copy the caller knows is OpsCrew's own and
  *   untouched (a copy from before the marker, such as an earlier AWS deploy workflow): they join
  *   the shared approval as recognized copies.
+ * - `wording.needed` is a pipeline this run can't leave as it is, and why (`doesn't …`).
  * `wording.note` is in the details of each approval: what the user should know of these files.
+ * `wording.command` is the command that asks again for what was kept (by default `opscrew provision`).
  * Once anything is written, the plan records OpsCrew's version ({@link recordGeneratedBy}).
+ * @throws OpsCrewError `PHASE_PRECONDITION`, nothing written, when a kept pipeline can't run with
+ * its scripts ({@link pipelineProblem}) or is the one `wording.needed` names.
  */
 export async function approveAndWriteRenderedFiles(
   deps: Pick<PhaseDeps, "approvals" | "reporter" | "paths" | "clock" | "version">,
@@ -371,11 +416,15 @@ export async function approveAndWriteRenderedFiles(
     refused?: string;
     recognized?: readonly string[];
     note?: string | undefined;
+    needed?: { pipeline: string; why: string } | undefined;
+    command?: string;
   } = {},
 ): Promise<RenderedFile[]> {
   const diff = await diffRenderedFiles(root, files, { version: deps.version });
+  const sets = pipelineSets(files);
+  const setOf = (path: string) => sets.find((set) => set.files.some((f) => f.path === path));
   const recognizedChanged: RenderedFile[] = [];
-  const guardedChanged: { file: RenderedFile; state: Exclude<CopyState, "recognized"> }[] = [];
+  const guardedChanged: GuardedFile[] = [];
   for (const file of diff.changed) {
     const state = wording.recognized?.includes(file.path) ? "recognized" : diff.states?.[file.path];
     if (state === undefined || state === "recognized") {
@@ -384,25 +433,96 @@ export async function approveAndWriteRenderedFiles(
       guardedChanged.push({ file, state });
     }
   }
-  const normal = [...diff.created, ...recognizedChanged];
-  if (normal.length === 0 && guardedChanged.length === 0) return [];
+  const leftovers = await leftoverScripts(root, sets);
+  const changes = commitChanges(deps.approvals);
+  for (const { path } of files) changes.kept.delete(path);
+  if (diff.created.length + diff.changed.length + leftovers.length === 0) return [];
 
-  const writtenCreated: RenderedFile[] = [];
-  const writtenChanged: RenderedFile[] = [];
+  const command =
+    guardedChanged.length === 0
+      ? ""
+      : `${wording.command ?? "opscrew provision"}${await commandFlags(root, deps.paths.environment, deps.paths.app)}`;
+  /** The paths that stay as they are: each kept file's, and its set's. */
+  const kept = new Set<string>();
+  let replacements: Replacement[] = [];
+  for (const { file, state } of guardedChanged) {
+    if (kept.has(file.path)) continue;
+    const set = setOf(file.path);
+    const together = (set?.files ?? [])
+      .map(({ path }) => path)
+      .filter((path) => path !== file.path);
+    const current = (await readTextIfExists(join(root, file.path))) ?? "";
+    const stateText = describeCopyState(state, current);
+    // A hunk can start inside a key.
+    const patch = redactKeyLines(unifiedDiff(file.path, current, file.content));
+    const artifacts = artifactsOf([file]);
+    const approval = await deps.approvals.request({
+      kind: "repo-write",
+      title: `Replace ${file.path} (${stateText})`,
+      details: [
+        `State: ${stateText}${keptPipelines(file)}`,
+        ...(together.length === 0
+          ? []
+          : [`Works only together with: ${together.join(", ")}. Keep it, and these stay too.`]),
+        `In a script: \`${command} ${confirmPaths([file.path])}\`.`,
+        ...(wording.note === undefined ? [] : [wording.note]),
+        "",
+        patch,
+      ].join("\n"),
+      confirmPhrase: file.path,
+      artifacts,
+    });
+    if (approval.approved) {
+      replacements.push({ file, approvalId: approval.id, artifacts });
+      continue;
+    }
+    for (const path of [file.path, ...together]) kept.add(path);
+    replacements = replacements.filter((replacement) => !kept.has(replacement.file.path));
+    // Every edited file of the set needs its path, so all are named at once.
+    const asks = guardedChanged
+      .map((guarded) => guarded.file.path)
+      .filter((path) => path === file.path || together.includes(path));
+    const waits = [...diff.created, ...diff.changed]
+      .map(({ path }) => path)
+      .filter((path) => together.includes(path));
+    deps.reporter.info(
+      [
+        `Kept your copy of ${file.path} (${stateText}).`,
+        ...(waits.length === 0
+          ? []
+          : [
+              `It works only together with ${listText(waits)}, so OpsCrew left ${waits.length === 1 ? "that file" : "those files"} as ${waits.length === 1 ? "it was" : "they were"} too.`,
+            ]),
+        `For OpsCrew's version, run \`${command}\` in a terminal and type the path when it asks, or add \`${confirmPaths(asks)}\` in a script; then make your change again.`,
+      ].join(" "),
+    );
+  }
+  await requireKeptSetsRun(deps, root, {
+    sets: sets.filter(({ pipeline }) => kept.has(pipeline)),
+    guarded: guardedChanged.map(({ file }) => file.path),
+    needed: wording.needed,
+    command,
+  });
 
-  if (normal.length > 0) {
-    const normalDiff: RenderedFileDiff = {
-      created: diff.created,
-      changed: recognizedChanged,
-      unchanged: [],
-    };
+  const created = diff.created.filter(({ path }) => !kept.has(path));
+  const recognized = recognizedChanged.filter(({ path }) => !kept.has(path));
+  const loose = leftovers.filter(({ pipeline }) => !kept.has(pipeline));
+  const removed = loose.filter(({ edited }) => !edited).map(({ path }) => path);
+  for (const { path } of loose.filter(({ edited }) => edited)) {
+    deps.reporter.info(
+      `No pipeline runs ${path} any more. You edited it, so OpsCrew left it there: delete it when you no longer need it.`,
+    );
+  }
+  const normal = [...created, ...recognized];
+  if (normal.length + removed.length > 0) {
     const artifacts = artifactsOf(normal);
     const approval = await deps.approvals.request({
       kind: "repo-write",
-      title: `Write ${wording.what ?? "the deployment files"} to the repository (${describeDiff(normalDiff)})`,
+      title: `Write ${wording.what ?? "the deployment files"} to the repository (${describeDiff({ created, changed: recognized, unchanged: [] }, removed)})`,
       details: [
-        ...diff.created.map((f) => `  new      ${f.path}`),
-        ...recognizedChanged.map((f) => `  changed  ${f.path}${keptPipelines(f)}`),
+        ...created.map((f) => `  new      ${f.path}`),
+        ...recognized.map((f) => `  changed  ${f.path}${keptPipelines(f)}`),
+        ...removed.map((path) => `  removed  ${path} (no pipeline runs it any more)`),
         ...(wording.note === undefined ? [] : ["", wording.note]),
       ].join("\n"),
       artifacts,
@@ -415,44 +535,81 @@ export async function approveAndWriteRenderedFiles(
     }
     await writePreparedFiles(root, normal);
     rememberApprovedWrites(deps.approvals, approval.id, artifacts);
-    writtenCreated.push(...diff.created);
-    writtenChanged.push(...recognizedChanged);
-  }
-
-  for (const { file, state } of guardedChanged) {
-    const current = (await readTextIfExists(join(root, file.path))) ?? "";
-    const stateText = describeCopyState(state, current);
-    // A hunk can start inside a key.
-    const patch = redactKeyLines(unifiedDiff(file.path, current, file.content));
-    const artifacts = artifactsOf([file]);
-    const approval = await deps.approvals.request({
-      kind: "repo-write",
-      title: `Replace ${file.path} (${stateText})`,
-      details: [
-        `State: ${stateText}${keptPipelines(file)}`,
-        ...(wording.note === undefined ? [] : [wording.note]),
-        "",
-        patch,
-      ].join("\n"),
-      confirmPhrase: file.path,
-      artifacts,
-    });
-    if (approval.approved) {
-      await writePreparedFiles(root, [file]);
-      rememberApprovedWrites(deps.approvals, approval.id, artifacts);
-      writtenChanged.push(file);
-    } else {
-      APPROVED_WRITES.get(deps.approvals)?.delete(file.path);
-      deps.reporter.info(`Kept your copy of ${file.path} (${stateText}).`);
+    for (const path of removed) {
+      await rm(join(root, path), { force: true });
+      changes.removed.add(path);
     }
   }
+  for (const { file, approvalId, artifacts } of replacements) {
+    await writePreparedFiles(root, [file]);
+    rememberApprovedWrites(deps.approvals, approvalId, artifacts);
+  }
+  for (const path of kept) {
+    changes.kept.add(path);
+    APPROVED_WRITES.get(deps.approvals)?.delete(path);
+  }
 
-  const written = [...writtenCreated, ...writtenChanged];
-  if (written.length > 0) {
+  const changed = [...recognized, ...replacements.map(({ file }) => file)];
+  const written = [...created, ...changed];
+  if (written.length + removed.length > 0) {
     await recordGeneratedBy(deps);
-    deps.reporter.success(
-      `Wrote ${describeDiff({ created: writtenCreated, changed: writtenChanged, unchanged: [] })}.`,
-    );
+    deps.reporter.success(`Wrote ${describeDiff({ created, changed, unchanged: [] }, removed)}.`);
   }
   return written;
+}
+
+/** A changed file OpsCrew doesn't replace without its own approval, and why. */
+interface GuardedFile {
+  file: RenderedFile;
+  state: Exclude<CopyState, "recognized">;
+}
+
+/**
+ * Stops before anything is written when the pipeline of a kept set (`sets`) can't stay as it is: it
+ * can't run with the scripts the repository has, or the run needs OpsCrew's version of it
+ * (`needed`). `guarded` are the files OpsCrew replaces only with their path typed.
+ */
+async function requireKeptSetsRun(
+  deps: Pick<PhaseDeps, "version">,
+  root: string,
+  o: {
+    sets: readonly PipelineSet[];
+    guarded: readonly string[];
+    needed: { pipeline: string; why: string } | undefined;
+    command: string;
+  },
+): Promise<void> {
+  for (const { pipeline, files } of o.sets) {
+    const problem = await pipelineProblem(
+      pipeline,
+      (path) => readTextIfExists(join(root, path)),
+      deps.version,
+    );
+    const needed = o.needed?.pipeline === pipeline ? o.needed.why : undefined;
+    const why = problem ?? needed;
+    if (why === undefined) continue;
+    throw new OpsCrewError(
+      "PHASE_PRECONDITION",
+      `OpsCrew stopped before it wrote any file, because your copy of ${pipeline} can't stay as it is: ${why}.`,
+      {
+        hint: keptPipelineHint({
+          command: o.command,
+          paths: files.map(({ path }) => path).filter((path) => o.guarded.includes(path)),
+          mixed: problem !== undefined,
+        }),
+      },
+    );
+  }
+}
+
+/**
+ * The way out when a pipeline can't stay as it is: OpsCrew's version of `paths`, and for one with
+ * another version's scripts (`mixed`), its own scripts back.
+ */
+export function keptPipelineHint(o: {
+  command: string;
+  paths: readonly string[];
+  mixed: boolean;
+}): string {
+  return `Take OpsCrew's version: run \`${o.command}\` in a terminal and type the path when it asks, or add \`${confirmPaths(o.paths)}\` in a script; then make your change again (Git still has it).${o.mixed ? " Or put back the scripts your copy was written with, from the commit before they changed: `git restore --source <commit> -- <the scripts>`." : ""}`;
 }

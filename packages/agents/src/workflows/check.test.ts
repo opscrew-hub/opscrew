@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import {
@@ -322,6 +322,32 @@ describe("checkWorkflows (T6108 / FR-6106)", () => {
       revision: 6,
       affected: true,
     });
+  });
+
+  it("names a workflow that runs a missing script, or scripts of another version (#749)", async () => {
+    const root = await mkdtemp(join(tmpdir(), "opscrew-wf-mixed-"));
+    const prod = testPlan({ deployed: true });
+    await writeArtifact("plan", join(root, "opscrew", "plan.yaml"), prod);
+    const rendered = renderWorkflowFiles(prod, RENDER_CONTEXT);
+    await writeRenderedFiles(root, rendered, { version: "0.2.18" });
+    const check = () => checkWorkflows({ root, version: "0.2.18", affected: [] });
+    expect(await check()).toMatchObject({ ok: true });
+    expect((await check()).problems).toBeUndefined();
+
+    const path = prod.cicd.workflowPath;
+    const content = rendered.find((f) => f.path === path)?.content ?? "";
+    const template = { id: "gha-deploy", revision: 2 };
+    await writeProjectFile(root, path, stampMarker({ path, content, template }, "0.2.14").content);
+    const mixed = await check();
+    expect(mixed).toMatchObject({ ok: false, affectedCount: 0 });
+    expect(mixed.problems).toEqual([expect.stringContaining("another OpsCrew version")]);
+
+    await writeRenderedFiles(root, rendered, { version: "0.2.18" });
+    const [script = ""] = workflowStepPaths(prod, content).filter((p) => p.endsWith(".sh"));
+    await rm(join(root, script));
+    expect((await check()).problems).toEqual([
+      `${path} runs ${script}, which isn't in the repository`,
+    ]);
   });
 
   it("reports a note naming an unreadable or invalid plan.yaml instead of silently skipping it", async () => {

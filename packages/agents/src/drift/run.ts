@@ -1,6 +1,7 @@
+import { join } from "node:path";
 import { type HostFacts, inspectHost } from "@opscrew/connector-ssh-host";
 import type { ResourceChange } from "@opscrew/contracts";
-import { isUserFacingError, tfstateFile } from "@opscrew/core";
+import { isUserFacingError, readTextIfExists, tfstateFile } from "@opscrew/core";
 import { usesTunnel } from "@opscrew/iac-templates";
 import {
   APP_SERVER,
@@ -24,8 +25,10 @@ import { ownEngineEnv, ownTarget } from "../provision/own";
 import { previewDeploymentFiles } from "../provision/render";
 import { requireStorageKey } from "../provision/storage";
 import { hasDeployment, stringOutput } from "../shared";
+import { keptPipelineHint } from "../shared/files";
 import { withHostKey } from "../shared/host-keys";
 import { stateHoldsNothing } from "../shared/infra-state";
+import { pipelineProblem } from "../shared/pipeline-set";
 import { leftPoolLine, unreadPoolLine } from "../shared/pool-record";
 import { appDeployed } from "../status/run";
 import { storageVolumeDrift } from "../storage-server/status";
@@ -366,6 +369,18 @@ async function driftOf(
   if (left !== undefined) notes.push(left);
   if (pool.difference !== undefined) {
     host = { ...host, differences: [...(host?.differences ?? []), pool.difference] };
+  }
+
+  // A pipeline and its scripts of two OpsCrew versions, or one it runs missing (issue #749).
+  const mix = await pipelineProblem(
+    plan.cicd.workflowPath,
+    (path) => readTextIfExists(join(deps.paths.root, path)),
+    deps.version,
+  );
+  if (mix !== undefined) {
+    notes.push(
+      `The deploys can fail as the repository is: ${mix}. ${keptPipelineHint({ command: `opscrew provision${flag}`, paths: [plan.cicd.workflowPath], mixed: true })}`,
+    );
   }
 
   const workflows =
