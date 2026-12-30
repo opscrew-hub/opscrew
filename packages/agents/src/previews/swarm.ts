@@ -48,6 +48,8 @@ import {
   renderInfra,
   renderSwarmPreviewRecipe,
   renderSwarmPreviewWorkflow,
+  swarmAppVariable,
+  swarmPreviewAppEnv,
   swarmPreviewEdgeStackName,
   swarmPreviewStackPrefix,
 } from "@opscrew/iac-templates";
@@ -85,7 +87,6 @@ import {
   setAddressVariables,
   writePlanIfChanged,
 } from "../shared";
-import { appMemoryMb } from "../shared/memory";
 import { connectOwnServer, readOwnServerRecord } from "../shared/own-server";
 import { keysFor, knownHostsName } from "../shared/wait";
 import { ensurePreviewKey } from "./keys";
@@ -461,15 +462,17 @@ export async function provisionOwnSwarmPreviews(
   });
 
   const key = await ensurePreviewKey(deps.paths, deps.redactor);
-  const memoryCapMb = Math.max(64, appMemoryMb(plan));
+  // The stack holds the app's variables under names of its own, so its values come under those.
+  const valuesEnv = swarmPreviewAppEnv(previewEnv.values);
   const renderedRecipe = renderSwarmPreviewRecipe(plan, {
     repository,
     imageName,
     clusterId: resolved.clusterId,
     dataNodeId: resolved.dataNodeId,
     env: previewEnv.templates,
-    memoryCapMb,
+    sshUser,
   });
+  const { memoryCapMb } = renderedRecipe;
   const workflowFile = renderSwarmPreviewWorkflow(
     plan,
     {
@@ -495,7 +498,7 @@ export async function provisionOwnSwarmPreviews(
     helperScript: renderedRecipe.helperScript,
     manifest: renderedRecipe.manifest,
     recipeFiles: renderedRecipe.recipeFiles,
-    valueNames: previewEnv.valueNames,
+    valueNames: previewEnv.valueNames.map(swarmAppVariable),
     gcServiceName: renderedRecipe.gcServiceName,
     gcServiceUnit: renderedRecipe.gcServiceUnit,
     gcTimerName: renderedRecipe.gcTimerName,
@@ -557,7 +560,7 @@ export async function provisionOwnSwarmPreviews(
     version: deps.version,
   });
   const repoFilesMatch = repoDiff.created.length === 0 && repoDiff.changed.length === 0;
-  const expectedValuesSha256 = sha256Hex(previewEnv.values);
+  const expectedValuesSha256 = sha256Hex(valuesEnv);
   if (
     installPlan.action === "install" &&
     swarmPreviewsHostInPlace(previewFacts, installPlan, expectedValuesSha256) &&
@@ -615,7 +618,7 @@ export async function provisionOwnSwarmPreviews(
         caddyfile: renderedRecipe.edgeStack.caddyfile,
       },
     },
-    valuesEnv: previewEnv.values,
+    valuesEnv,
     ...(cfResult.tunnelToken === undefined ? {} : { tunnelToken: cfResult.tunnelToken }),
     rootImage: IMAGES.caddy.ref,
   });

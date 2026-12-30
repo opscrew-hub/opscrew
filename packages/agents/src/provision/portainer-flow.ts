@@ -178,6 +178,7 @@ import {
   PORTAINER_SECRETS_RECORD,
   portainerDeploySecrets,
   setDeploySecrets,
+  stackGeneratedVariables,
 } from "./secrets";
 import { applySharedCloudflare, planSharedCloudflare } from "./shared-cloudflare";
 import {
@@ -581,17 +582,12 @@ export function preparePortainerStacks(
     });
     const basicAuthEntry = await requireBasicAuthSecret(deps, plan);
     const opscrew: Record<string, string | undefined> = {
-      [PORTAINER_STACK_VARIABLES.dbUser]: env.values.db?.user,
-      [PORTAINER_STACK_VARIABLES.dbName]: env.values.db?.name,
+      ...stackGeneratedVariables(plan, env.values),
       [PORTAINER_STACK_VARIABLES.tunnelToken]:
         target.web.mode === "tunnel" ? requiredOutput(deps, outputs, "tunnel_token") : undefined,
       [PORTAINER_STACK_VARIABLES.originTls]: origin.bundle,
       [PORTAINER_STACK_VARIABLES.basicAuth]: basicAuthEntry,
     };
-    // Each service's generated secrets (Postgres's password among them), as the stack's variables.
-    for (const { service, secret, variable } of portainerSecretVariables(plan)) {
-      opscrew[variable] = env.values.services[service]?.[secret];
-    }
     // The off-server copy's bucket, key and age recipient, which its `offsite` service reads.
     Object.assign(opscrew, await input.offsite?.());
     const out: Record<string, string> = {};
@@ -2274,15 +2270,11 @@ export async function reconcilePortainerSwarmScheduleStack(
     });
   } else {
     const env = await appEnvironment();
-    const secretsMap: Record<string, string> = {};
-    if (env.values.db !== undefined) {
-      secretsMap[PORTAINER_STACK_VARIABLES.dbUser] = env.values.db.user;
-      secretsMap[PORTAINER_STACK_VARIABLES.dbName] = env.values.db.name;
-    }
-    for (const { service, secret, variable } of portainerSecretVariables(plan)) {
-      const val = env.values.services[service]?.[secret];
-      if (val !== undefined) secretsMap[variable] = val;
-    }
+    const secretsMap = Object.fromEntries(
+      Object.entries(stackGeneratedVariables(plan, env.values)).filter(
+        (entry): entry is [string, string] => entry[1] !== undefined,
+      ),
+    );
     await applySwarmScheduleStack(client, schedulePlan, {
       approvedHash: scheduleHash,
       compose: renderedSchedule.compose,

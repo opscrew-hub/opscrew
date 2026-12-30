@@ -33,6 +33,7 @@ import {
   previewSecretFill,
 } from "../previews/script";
 import { wrongTarget } from "../providers";
+import { releaseLimitMinutes } from "../release-task/limit";
 import { cloudflaredService, serviceLogging } from "../runtime/services";
 import { CONNECTOR_MEMORY_MB } from "../tunnel";
 import type { RenderContext, RenderedFile } from "../types";
@@ -47,7 +48,6 @@ import {
   CHECK_IMAGE,
   DEPLOY_SECRETS,
   githubEnvironment,
-  healthPath,
   job,
   opscrew,
   planFilePath,
@@ -57,8 +57,10 @@ import {
 } from "../workflow/shared";
 import { templateOf } from "../workflow/template";
 import type { SwarmRefusal } from "./ignored";
+import { SWARM_RELEASE_SERVICE, SWARM_RUN_VARIABLE, SWARM_SEED_SERVICE } from "./one-shot";
 import { isOwnSwarmPlan } from "./own";
-import { renderSwarmStack } from "./stack";
+import { renderSwarmStack, swarmStackEnvKeys } from "./stack";
+import { swarmAppVariable } from "./variables";
 
 /** Path of the root-owned forced-command helper on the Own Swarm manager (ADR 0045). */
 export const SWARM_PREVIEW_HELPER_PATH = "/usr/local/libexec/opscrew-swarm-preview";
@@ -82,6 +84,8 @@ const REPOSITORY_RE = /^[A-Za-z0-9-]+\/[A-Za-z0-9._-]+$/;
 const NUMBER_TOKEN = "xnumbx";
 const RANDOM_TOKEN = "xrandpartx";
 const IMAGE_DIGEST_SENTINEL = `sha256:${"0".repeat(64)}`;
+/** Stands for what tells one start of a preview from the next (`OPSCREW_RUN`), `@RUN@` in a file. */
+const RUN_SENTINEL = "xrunx";
 const SECRET_PLACEHOLDERS = new RegExp(PREVIEW_SECRET_PLACEHOLDER, "g");
 
 /** Strict stack prefix for every pull-request preview stack of `app`: `opscrew-<app>-pr-`. */
@@ -118,6 +122,16 @@ export function swarmPreviewEdgeStackName(app: string): string {
 
 /** Valid POSIX SSH username (`deploy`, `ubuntu`, `root`, etc.). */
 const SSH_USER_RE = /^[a-z_][a-z0-9_-]{0,31}$/;
+
+function checkSshUser(sshUser = "deploy"): string {
+  if (!SSH_USER_RE.test(sshUser)) {
+    throw new OpsCrewError(
+      "INVALID_INPUT",
+      `Invalid SSH login user ${JSON.stringify(sshUser)} for Swarm previews.`,
+    );
+  }
+  return sshUser;
+}
 
 /** Rendered per-app Swarm preview edge stack (Caddy pinned to `dataNodeId` + optional tunnel). */
 export interface RenderedSwarmPreviewEdgeStack {
@@ -312,12 +326,23 @@ export interface SwarmPreviewRecipeOptions {
   clusterId: string;
   /** Pinned Swarm data-node ID (`docker info` -> `Swarm.NodeID`, 25 lowercase alphanumerics). */
   dataNodeId: string;
-  /** Per-preview env templates (`@SECRET:<name>:<format>@` placeholders, zero plaintext values). */
+  /**
+   * Per-preview env templates (`@SECRET:<name>:<format>@` placeholders, zero plaintext values). A
+   * Swarm stack has no env files, so of these only `app` and `stack` reach the server.
+   */
   env: PreviewEnvTemplates;
-  /** Total per-preview memory budget (MB) enforced by the recipe. */
-  memoryCapMb: number;
+  /**
+   * The most memory (MB) one preview's services may have together, which the server checks before
+   * each start; what the rendered services add up to ({@link previewMemoryMb}) when absent.
+   */
+  memoryCapMb?: number;
   /** Optional TLS mode for the preview edge Caddy site (`origin-ca` or `acme`). */
   tlsMode?: "origin-ca" | "acme";
+  /**
+   * The server's login GitHub's key asks as, default `deploy`: the hourly cleanup runs as the same
+   * one, so that neither leaves files the other can't change.
+   */
+  sshUser?: string;
 }
 
 /** Rendered Own Swarm preview recipe artifacts ready for repository commit and host-plan install. */
@@ -330,6 +355,8 @@ export interface RenderedSwarmPreviewRecipe {
   manifest: string;
   /** SHA-256 hex digest of `manifest`. */
   manifestSha256: string;
+  /** The most memory (MB) one preview's services may have together (`MEMORY_CAP_MB`). */
+  memoryCapMb: number;
   /** Root-owned forced-command helper installed at `/usr/local/libexec/opscrew-swarm-preview`. */
   helperScript: string;
   /** Systemd oneshot service unit for hourly idle-preview cleanup (`gc`). */
@@ -342,14 +369,9 @@ export interface RenderedSwarmPreviewRecipe {
   edgeStack: RenderedSwarmPreviewEdgeStack;
 }
 
-function checkEnvTemplates(env: PreviewEnvTemplates): void {
+function checkEnvTemplates(files: Readonly<Record<string, string>>): void {
   const formats = new Map<string, string>();
-  for (const [file, text] of [
-    ["app.env", env.app],
-    ...(env.release === undefined ? [] : [["release.db.env", env.release] as const]),
-    ...(env.workers === undefined ? [] : [["worker.db.env", env.workers] as const]),
-    ...Object.entries(env.services).map(([name, t]) => [`${name}.env`, t] as const),
-  ] as const) {
+  for (const [file, text] of Object.entries(files)) {
     const placeholders = [...text.matchAll(SECRET_PLACEHOLDERS)];
     if (placeholders.length !== text.split("@SECRET:").length - 1) {
       throw wrongTarget(
@@ -378,9 +400,9 @@ function substituteTokens(file: string, text: string): string {
     .replaceAll(`pr-${NUMBER_TOKEN}-${RANDOM_TOKEN}.`, "pr-@N@-@R@.")
     .replaceAll(`pr-${NUMBER_TOKEN}`, "pr-@N@");
   const lower = filled.toLowerCase();
-  if (lower.includes(NUMBER_TOKEN) || lower.includes(RANDOM_TOKEN)) {
+  if ([NUMBER_TOKEN, RANDOM_TOKEN, RUN_SENTINEL].some((token) => lower.includes(token))) {
     throw wrongTarget(
-      `The Swarm preview recipe's ${file} holds the preview's number or address in a form the server can't fill.`,
+      `The Swarm preview recipe's ${file} holds the preview's number, address or run in a form the server can't fill.`,
     );
   }
   return filled;
@@ -404,15 +426,65 @@ export function formatSwarmPreviewManifest(recipeFiles: Readonly<Record<string, 
 }
 
 /**
- * Renders the per-PR isolated Swarm stack template (`template/swarm-stack.yaml`) and its config
- * files: `replicas: 1`, `dataNodeId`-pinned stateful services, own `edge`/`internal` overlay
- * networks, external preview edge network attached ONLY to `app`, and `@IMAGE@` digest placeholder.
+ * The label every service and volume of a preview's stack has, with the app's name: the server
+ * changes and removes nothing under a preview's name that lacks it.
+ */
+export const SWARM_PREVIEW_LABEL = "dev.opscrew.preview";
+
+/**
+ * An env file of the app's variables with each name as a Swarm stack holds it
+ * ({@link swarmAppVariable}), one variable a line.
+ */
+export function swarmPreviewAppEnv(text: string): string {
+  return text.replace(/^[A-Za-z_][A-Za-z0-9_]*(?==)/gm, swarmAppVariable);
+}
+
+/** The names an env file sets. */
+function envNames(text: string): string[] {
+  return [...text.matchAll(/^([A-Za-z_][A-Za-z0-9_]*)=/gm)].map(([, name = ""]) => name);
+}
+
+interface StackDoc {
+  services: Record<string, Record<string, unknown>>;
+  networks: Record<string, Record<string, unknown>>;
+  volumes?: Record<string, Record<string, unknown>>;
+}
+
+/** What the services of a stack file may use together, in MB. */
+function limitsMb(doc: StackDoc): number {
+  return Object.entries(doc.services).reduce((sum, [name, service]) => {
+    const { resources } = (service.deploy ?? {}) as {
+      resources?: { limits?: { memory?: string } };
+    };
+    const mb = /^(\d+)M$/.exec(resources?.limits?.memory ?? "")?.[1];
+    if (mb === undefined) {
+      throw new OpsCrewError(
+        "INTERNAL",
+        `The preview's service ${name} has no memory limit, so a preview could take the server's whole memory.`,
+      );
+    }
+    return sum + Number(mb);
+  }, 0);
+}
+
+/**
+ * Renders the per-PR isolated Swarm stack (`template/swarm-stack.yaml`), the stages the server sends
+ * before and after it (`before.yaml`, `release.yaml` and `seed.yaml`, as {@link SwarmPreviewStages}
+ * says) and its config files: one copy of each service, `dataNodeId`-pinned stateful services, own
+ * `edge`/`internal` overlay networks, the external preview edge network attached ONLY to `app`, the
+ * label {@link SWARM_PREVIEW_LABEL} everywhere, and `@IMAGE@` and `@RUN@` placeholders. `memoryMb`
+ * is what all of them may use together.
  */
 function renderSwarmPreviewStackTemplate(
   plan: DeployPlan,
   previews: Previews,
   options: SwarmPreviewRecipeOptions,
-): { stackYaml: string; configs: { path: string; content: string }[]; siteCaddy: string } {
+): {
+  stacks: Record<string, string>;
+  configs: { path: string; content: string }[];
+  siteCaddy: string;
+  memoryMb: number;
+} {
   const baseTemplate = previewTemplatePlan(plan);
   // Every PR preview runs 1 web replica, no snapshots, and pins stateful services to dataNodeId.
   const template: DeployPlan = {
@@ -429,35 +501,61 @@ function renderSwarmPreviewStackTemplate(
       dataNodeId: options.dataNodeId,
       web: { mode: "none" },
       image: sentinelImage,
+      run: RUN_SENTINEL,
+      preview: typeof previews.seed === "string" ? { seed: previews.seed } : {},
     },
   );
-  const doc = parse(rendered.stack.content) as {
-    version: string;
-    services: Record<string, Record<string, unknown>>;
-    networks: Record<string, Record<string, unknown>>;
-    volumes?: Record<string, unknown>;
-    configs?: Record<string, Record<string, unknown>>;
-  };
-  const previewEdgeName = swarmPreviewEdgeNetwork(plan.app.name);
   const appWeb = webProcessOf(plan);
-  if (appWeb !== undefined && doc.services.app !== undefined) {
-    const existingNets = Array.isArray(doc.services.app.networks)
-      ? (doc.services.app.networks as string[])
-      : ["edge", "internal"];
-    doc.services.app.networks = [...new Set([...existingNets, "preview_edge"])];
-    doc.networks = {
-      ...doc.networks,
-      preview_edge: {
+  const labels = { [SWARM_PREVIEW_LABEL]: plan.app.name };
+  const given = new Set([
+    ...plan.app.env.map(({ name }) => swarmAppVariable(name)),
+    ...envNames(swarmPreviewAppEnv(options.env.app)),
+    ...envNames(options.env.stack ?? ""),
+  ]);
+  const stacks: Record<string, string> = {};
+  let memoryMb = 0;
+  const { before, release, seed } = rendered.previewStages ?? {};
+  for (const [file, content] of Object.entries({
+    "swarm-stack.yaml": rendered.stack.content,
+    "before.yaml": before,
+    "release.yaml": release,
+    "seed.yaml": seed,
+  })) {
+    if (content === undefined) continue;
+    const missing = swarmStackEnvKeys(content).filter((name) => !given.has(name));
+    if (missing.length > 0) {
+      throw new OpsCrewError(
+        "INTERNAL",
+        `OpsCrew has no value for ${missing.join(", ")}, which a preview's stack names, so it renders no recipe that would leave it empty.`,
+      );
+    }
+    const doc = parse(content) as StackDoc;
+    // The first stage's services are the stack's own, so they count once.
+    if (file !== "before.yaml") memoryMb += limitsMb(doc);
+    for (const service of Object.values(doc.services)) {
+      const deploy = service.deploy as { labels?: Record<string, string> };
+      deploy.labels = { ...deploy.labels, ...labels };
+      // Here rather than in the text, so that YAML quotes what starts with "@".
+      if (service.image === sentinelImage) service.image = "@IMAGE@";
+      const environment = service.environment as Record<string, unknown> | undefined;
+      if (environment?.[SWARM_RUN_VARIABLE] === RUN_SENTINEL) {
+        environment[SWARM_RUN_VARIABLE] = "@RUN@";
+      }
+    }
+    for (const [name, volume] of Object.entries(doc.volumes ?? {})) {
+      doc.volumes = { ...doc.volumes, [name]: { ...volume, labels } };
+    }
+    const app = doc.services.app;
+    if (appWeb !== undefined && app !== undefined) {
+      app.networks = [...new Set([...(app.networks as string[]), "preview_edge"])];
+      doc.networks.preview_edge = {
         external: true,
-        name: previewEdgeName,
-      },
-    };
+        name: swarmPreviewEdgeNetwork(plan.app.name),
+      };
+    }
+    const path = `template/${file}`;
+    stacks[path] = substituteTokens(path, stringify(doc, { lineWidth: 0 }));
   }
-  // Replace sentinel image inside parsed YAML before stringify so "@IMAGE@" is properly YAML-quoted.
-  for (const svc of Object.values(doc.services)) {
-    if (svc.image === sentinelImage) svc.image = "@IMAGE@";
-  }
-  const stackYaml = substituteTokens("template/swarm-stack.yaml", stringify(doc, { lineWidth: 0 }));
   const configs = rendered.configs.map((cfg) => ({
     path: `template/${substituteTokens(cfg.path, cfg.path)}`,
     content: substituteTokens(cfg.path, cfg.content),
@@ -481,7 +579,7 @@ function renderSwarmPreviewStackTemplate(
     "",
   ].join("\n");
 
-  return { stackYaml, configs, siteCaddy };
+  return { stacks, configs, siteCaddy, memoryMb };
 }
 
 /**
@@ -537,18 +635,26 @@ step=start
 docker_config=""
 n=""
 random=""
-RECIPE=""
+ticket=""
+STATE_DIR=""
 
+# One line for each request: when, what, which pull request, who asked and how it ended. Never a
+# value, and nothing of a request that is refused but the reason.
 record() {
-  if [ -n "$RECIPE" ] && [ -d "$RECIPE" ]; then
-    printf '%s %s %s %s %s\\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$log_as" "\${n:--}" "$caller" "$1" >> "$RECIPE/previews.log"
+  if [ -n "$STATE_DIR" ] && [ -d "$STATE_DIR" ]; then
+    printf '%s %s %s %s %s\\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "\${log_as:--}" "\${n:--}" "$caller" "$1" >> "$STATE_DIR/previews.log" || true
   fi
 }
 
 finish() {
   finished=1
-  if [ -n "$docker_config" ]; then rm -rf "$docker_config"; fi
-  if [ -n "$log_as" ]; then record "$1"; fi
+  if [ -n "$docker_config" ]; then rm -rf "\${docker_config:?}"; fi
+  if [ -n "$ticket" ] && ! superseded; then rm -f "\${STATE_DIR:?}/.latest-\${n:?}"; fi
+  case "$1" in
+    # A preview's address stays out: only who has it can open the preview.
+    running | seed-failed | removed) record "$1" ;;
+    *) record "$1 $2" ;;
+  esac
   echo "opscrew-swarm-preview: $1 $2"
   exit "$3"
 }
@@ -589,6 +695,11 @@ if [ "$#" -lt 1 ]; then refuse request; fi
 APP_ARG="$1"
 if ! app_ok "$APP_ARG"; then refuse request; fi
 shift
+RECIPE="$APPS_DIR/$APP_ARG/previews"
+MANIFEST="$ETC_DIR/$APP_ARG.sha256"
+# The login that asks writes only to these two; the rest of the recipe is root's.
+STATE_DIR="$RECIPE/state"
+SITES_DIR="$RECIPE/sites"
 
 if [ -n "\${SSH_ORIGINAL_COMMAND+set}" ]; then
   caller=key
@@ -638,6 +749,7 @@ case "$CMD" in
   gc | logs) if [ "$caller" = key ]; then refuse command; fi ;;
   *) refuse command ;;
 esac
+log_as="$CMD"
 
 case "$CMD $#" in
   "up 3" | "down 2" | "list 1" | "gc 1" | "logs 2") ;;
@@ -676,11 +788,6 @@ if [ "$CMD" = up ]; then
   fi
 fi
 
-RECIPE="$APPS_DIR/$APP_ARG/previews"
-MANIFEST="$ETC_DIR/$APP_ARG.sha256"
-STATE_DIR="$RECIPE/state"
-SITES_DIR="$RECIPE/sites"
-
 # Pure POSIX recursive file lister (no external find dependency).
 list_rel_files() {
   _base="$1"
@@ -703,8 +810,9 @@ verify_recipe() {
   if [ ! -f "$MANIFEST" ] || [ ! -s "$MANIFEST" ] || [ ! -d "$RECIPE" ]; then
     refuse tampered
   fi
-  _listed="$RECIPE/.manifest.listed.$$"
-  _actual="$RECIPE/.manifest.actual.$$"
+  mkdir -p "$STATE_DIR" "$SITES_DIR"
+  _listed="$STATE_DIR/.manifest.listed.$$"
+  _actual="$STATE_DIR/.manifest.actual.$$"
   : > "$_listed"
   _count=0
   while IFS= read -r _line || [ -n "$_line" ]; do
@@ -811,6 +919,7 @@ if [ "$CAP" -lt 1 ] || [ "$CAP" -gt 20 ]; then refuse tampered; fi
 case "\${LIFETIME_DAYS:-}" in "" | 0* | *[!0-9]*) refuse tampered ;; esac
 if [ "$LIFETIME_DAYS" -lt 1 ] || [ "$LIFETIME_DAYS" -gt 30 ]; then refuse tampered; fi
 case "\${MEMORY_CAP_MB:-}" in "" | 0* | *[!0-9]*) refuse tampered ;; esac
+case "\${RELEASE_MINUTES:-}" in "" | 0* | *[!0-9]*) refuse tampered ;; esac
 case "\${CLUSTER_ID:-}" in "" | *[!A-Za-z0-9._-]*) refuse tampered ;; esac
 case "\${DATA_NODE_ID:-}" in "" | *[!a-z0-9]*) refuse tampered ;; esac
 if [ "\${#DATA_NODE_ID}" -ne 25 ]; then refuse tampered; fi
@@ -822,10 +931,14 @@ if [ "$_swarm" != "active true $CLUSTER_ID" ]; then
   refuse swarm
 fi
 
-# Enforce MEMORY_CAP_MB against the sum of memory limits in template/swarm-stack.yaml (L4).
+# Enforce MEMORY_CAP_MB against the sum of the memory limits of the stack's services, with those of
+# the release command and the seed, which run beside them (L4).
 check_memory_cap() {
-  _tpl="$RECIPE/template/swarm-stack.yaml"
-  [ -f "$_tpl" ] || refuse tampered
+  set -- "$RECIPE/template/swarm-stack.yaml"
+  [ -f "$1" ] || refuse tampered
+  for _once in release seed; do
+    if [ -f "$RECIPE/template/$_once.yaml" ]; then set -- "$@" "$RECIPE/template/$_once.yaml"; fi
+  done
   _total_mb="$(awk '
     /^[[:space:]]*memory:[[:space:]]*/ {
       val = $0
@@ -852,7 +965,7 @@ check_memory_cap() {
         printf "%d\\n", (sum == int(sum) ? sum : int(sum) + 1)
       }
     }
-  ' "$_tpl")"
+  ' "$@")"
   case "$_total_mb" in
     "" | *[!0-9]*) refuse memory ;;
   esac
@@ -868,6 +981,170 @@ check_stack_name() {
     *) refuse prefix ;;
   esac
   if ! number_ok "$_suffix"; then refuse prefix; fi
+}
+
+# Takes the lock of the open file $1, waiting at most 10 minutes. BusyBox's flock has no -w.
+lock() {
+  if command -v flock >/dev/null 2>&1; then
+    _tries=0
+    until flock -n "$1"; do
+      _tries=$((_tries + 1))
+      if [ "$_tries" -ge 600 ]; then finish busy 600 6; fi
+      sleep 1
+    done
+  fi
+}
+# Two requests for the pull request $1 run one after the other...
+lock_preview() {
+  exec 9> "$STATE_DIR/.lock-$(($1 % 64))"
+  lock 9
+}
+# ...and those for all of them only while they count the previews or change what the edge serves.
+lock_all() {
+  exec 8> "$STATE_DIR/.lock"
+  lock 8
+}
+unlock_all() {
+  exec 8>&-
+}
+
+# A later request for the same pull request ends the wait of an earlier one.
+take_ticket() {
+  ticket="$(date +%s)-$$"
+  printf '%s\\n' "$ticket" > "$STATE_DIR/.latest-$n"
+}
+superseded() {
+  [ "$(cat "$STATE_DIR/.latest-$n" 2>/dev/null || true)" != "$ticket" ]
+}
+
+# Whether every service and volume there is under the stack name $1 is this app's preview, by the
+# label the recipe gives each of them: nothing else is ever changed or removed.
+owned() {
+  _ns="label=com.docker.stack.namespace=$1"
+  _mark="label=${SWARM_PREVIEW_LABEL}=$APP_ARG"
+  for _kind in service volume; do
+    _every="$(docker "$_kind" ls --quiet --filter "$_ns" 2>/dev/null)" || return 1
+    _ours="$(docker "$_kind" ls --quiet --filter "$_ns" --filter "$_mark" 2>/dev/null)" || return 1
+    if [ "$(echo "$_every" | sort)" != "$(echo "$_ours" | sort)" ]; then return 1; fi
+  done
+}
+
+# The services of the stack file $1.
+services_in() {
+  awk '/^services:/ { on = 1; next } /^[^ ]/ { on = 0 } on && /^  [a-z0-9][a-z0-9_-]*:/ { sub(/^  /, ""); sub(/:.*/, ""); print }' "$1"
+}
+
+# How the service $1 of the preview stands, by the tasks that have its present settings: "ok" (it
+# runs and passes its health check, or it runs once and ended well), "failed", "crash" (it ended
+# three times) or "wait". Docker's answers hold the services' variables: they are only compared.
+service_state() {
+  _about="$(docker service inspect --format '{{with .UpdateStatus}}{{.State}}{{end}}|{{with .Spec.TaskTemplate.RestartPolicy}}{{.Condition}}{{end}}|{{with .Spec.Mode.Replicated}}{{.Replicas}}{{end}}|{{json .Spec.TaskTemplate.ContainerSpec}}' "\${STACK_NAME}_$1" 2>/dev/null)" || {
+    echo wait
+    return 0
+  }
+  _update="\${_about%%|*}"
+  _about="\${_about#*|}"
+  _restart="\${_about%%|*}"
+  _about="\${_about#*|}"
+  _copies="\${_about%%|*}"
+  _spec="\${_about#*|}"
+  case "$_update" in
+    updating | rollback_started)
+      echo wait
+      return 0
+      ;;
+    paused | rollback_*)
+      echo failed
+      return 0
+      ;;
+  esac
+  _tasks="$(docker service ps --quiet --no-trunc "\${STACK_NAME}_$1" 2>/dev/null || true)"
+  if [ -z "$_tasks" ]; then
+    echo wait
+    return 0
+  fi
+  # shellcheck disable=SC2086
+  _seen="$(docker inspect --type task --format '{{.DesiredState}}|{{.Status.State}}|{{json .Spec.ContainerSpec}}' $_tasks 2>/dev/null | while IFS='|' read -r _wanted _state _its; do
+    if [ "$_its" != "$_spec" ]; then continue; fi
+    if [ "$_restart" = none ]; then
+      case "$_state" in
+        complete) echo up ;;
+        failed | rejected | orphaned | shutdown | remove) echo down ;;
+      esac
+    else
+      case "$_wanted $_state" in
+        "running running") echo up ;;
+        *" failed" | *" rejected") echo down ;;
+      esac
+    fi
+  done)"
+  _up="$(echo "$_seen" | grep -c up || true)"
+  _down="$(echo "$_seen" | grep -c down || true)"
+  if [ "$_up" -ge "\${_copies:-1}" ]; then
+    echo ok
+  elif [ "$_restart" = none ] && [ "$_down" -gt 0 ]; then
+    echo failed
+  elif [ "$_down" -ge 3 ]; then
+    echo crash
+  else
+    echo wait
+  fi
+}
+
+# Whether the last task of the service $1 that failed did so because the Swarm can't get its image.
+no_image() {
+  docker service ps --no-trunc --format '{{.Error}}' "\${STACK_NAME}_$1" 2>/dev/null | grep -v '^$' | head -n 1 | grep -q 'No such image'
+}
+
+# Waits at most $1 seconds until every service named after it stands; fails otherwise, and says in
+# "step" when the image is what is missing. With "yields" a later request for the same pull request
+# ends the wait, as nobody wants this version any more.
+await() {
+  _from="$(date +%s)"
+  _most="$1"
+  shift
+  _steady=0
+  while :; do
+    if [ -n "$yields" ] && superseded; then finish busy 0 6; fi
+    _waited=$(($(date +%s) - _from))
+    _all=ok
+    for _one in "$@"; do
+      _is="$(service_state "$_one")"
+      case "$_is" in
+        ok) ;;
+        failed | crash)
+          if no_image "$_one"; then
+            step=pull
+            return 1
+          fi
+          # A service may end a few times until what it needs is there.
+          if [ "$_is" = failed ] || [ "$_waited" -ge 60 ]; then return 1; fi
+          _all=wait
+          ;;
+        *) _all=wait ;;
+      esac
+    done
+    # Three looks in a row: Swarm changes one service after the other.
+    if [ "$_all" = ok ]; then _steady=$((_steady + 1)); else _steady=0; fi
+    if [ "$_steady" -ge 3 ]; then return 0; fi
+    if [ "$_waited" -ge "$_most" ]; then return 1; fi
+    sleep 2
+  done
+}
+
+# Sends the filled stack file $1, with --prune as $2 so that what it lacks goes. The preview's values
+# and generated secrets are in the environment of this one command only (L5: no shell sourcing).
+send() (
+  load_env_file "$RECIPE/values.env"
+  load_env_file "$P/app.env"
+  load_env_file "$P/stack.env"
+  # shellcheck disable=SC2086
+  docker stack deploy -c "$P/$1" --with-registry-auth \${2:-} --resolve-image always "$STACK_NAME" >/dev/null
+)
+
+# Stops the service $1, which runs once and didn't end well. What it said stays in its log.
+stop_service() {
+  docker service update --detach --replicas 0 "\${STACK_NAME}_$1" >/dev/null 2>&1 || true
 }
 
 # Active preview numbers from state folders and live Swarm stacks matching STACK_PREFIX.
@@ -940,16 +1217,15 @@ reload_edge() {
 }
 
 # Remove one preview stack by PR number, wait for tasks to stop, and prune its named volumes (B6).
-# Never touches stacks outside STACK_PREFIX.
+# Never touches stacks outside STACK_PREFIX; its callers check first that it is ours ("owned").
 remove_one() {
   _num="$1"
   _stack="\${EXPECTED_PREFIX}\${_num}"
   check_stack_name "$_stack"
-  _p="$STATE_DIR/pr-\${_num}"
-  rm -f "$SITES_DIR/\${_stack}.caddy"
+  rm -f "\${SITES_DIR:?}/\${_stack:?}.caddy"
   reload_edge || true
   if docker stack ls --format '{{.Name}}' 2>/dev/null | grep -Fxq "$_stack"; then
-    docker stack rm "$_stack" >/dev/null
+    docker stack rm "$_stack" >/dev/null || return 1
     # Wait for containers of the stack to exit so Docker releases named volumes.
     _wait=0
     while [ "$_wait" -lt 30 ]; do
@@ -964,7 +1240,7 @@ remove_one() {
     # shellcheck disable=SC2086
     docker volume rm $_vols >/dev/null 2>&1 || true
   fi
-  rm -rf "$_p"
+  rm -rf "\${STATE_DIR:?}/pr-\${_num:?}"
 }
 
 if [ "$CMD" = list ]; then
@@ -1000,22 +1276,33 @@ if [ "$CMD" = logs ]; then
 fi
 
 if [ "$CMD" = gc ]; then
-  mkdir -p "$STATE_DIR"
   _err=0
   for _k in $(active_numbers); do
     _p="$STATE_DIR/pr-$_k"
-    if [ -d "$_p" ] && idle "$_p"; then
-      n="$_k"
-      log_as=gc
-      if remove_one "$_k"; then
-        record removed
-      else
-        record failed
-        _err=4
-      fi
+    # A preview whose folder is gone gets one, so that it ages from now on.
+    if [ ! -d "$_p" ]; then mkdir -p "$_p"; fi
+    if ! idle "$_p"; then continue; fi
+    n="$_k"
+    lock_preview "$_k"
+    # It may have been updated while this waited.
+    if [ ! -d "$_p" ] || ! idle "$_p"; then continue; fi
+    lock_all
+    if ! owned "\${EXPECTED_PREFIX}$_k"; then
+      record "refused label"
+      _err=4
+    elif remove_one "$_k"; then
+      record removed
+    else
+      record "failed start"
+      _err=4
     fi
+    unlock_all
   done
-  log_as=""
+  lock_all
+  if [ -f "$STATE_DIR/previews.log" ]; then
+    tail -n 2000 "$STATE_DIR/previews.log" > "$STATE_DIR/.previews.log.new"
+    mv -f "$STATE_DIR/.previews.log.new" "$STATE_DIR/previews.log"
+  fi
   finished=1
   if [ "$_err" -ne 0 ]; then
     echo "opscrew-swarm-preview: failed start" >&2
@@ -1025,63 +1312,66 @@ if [ "$CMD" = gc ]; then
 fi
 
 if [ "$CMD" = down ]; then
-  log_as=down
   STACK_NAME="\${EXPECTED_PREFIX}\${n}"
   check_stack_name "$STACK_NAME"
-  mkdir -p "$STATE_DIR" "$SITES_DIR"
-  exec 8> "$RECIPE/.lock"
-  if command -v flock >/dev/null 2>&1; then
-    flock -w 600 8 || finish busy 600 6
-  fi
+  take_ticket
+  lock_preview "$n"
+  if superseded; then finish busy 0 6; fi
+  lock_all
+  if ! owned "$STACK_NAME"; then refuse label; fi
   remove_one "$n"
   finish removed "$n" 0
 fi
 
 # CMD = up <n> <digest>
 check_memory_cap
-log_as=up
 STACK_NAME="\${EXPECTED_PREFIX}\${n}"
 check_stack_name "$STACK_NAME"
 IMAGE="\${IMAGE_NAME}@\${DIGEST}"
-mkdir -p "$STATE_DIR" "$SITES_DIR"
-
-exec 8> "$RECIPE/.lock"
-if command -v flock >/dev/null 2>&1; then
-  flock -w 600 8 || finish busy 600 6
-fi
+yields=1
+take_ticket
+lock_preview "$n"
+if superseded; then finish busy 0 6; fi
+if ! owned "$STACK_NAME"; then refuse label; fi
 
 P="$STATE_DIR/pr-$n"
 if [ ! -d "$P" ]; then
+  lock_all
   _count="$(active_numbers | wc -l | tr -d ' ')"
   if [ "$_count" -ge "$CAP" ]; then
     finish cap "$_count/$CAP" 3
   fi
   mkdir -p "$P"
-  created="$(date +%s)"
-else
-  created="$(field "$P" created "$(date +%s)")"
+  unlock_all
 fi
-
+created="$(field "$P" created "$(date +%s)")"
 random="$(field "$P" random "")"
 if ! random_ok "$random"; then
   random="$(draw_random)"
 fi
+HOST="pr-\${n}-\${random}.\${BASE}"
 
-# Render template files into $P with @N@, @R@, @IMAGE@, and per-preview @SECRET:...@ values.
+# What "list" says of the preview: its state, and the digest that state is about.
+write_preview() {
+  printf 'state=%s\\ndigest=%s\\ncreated=%s\\nupdated=%s\\nrandom=%s\\n' "$1" "$2" "$created" "$(date +%s)" "$random" > "$P/.preview.new"
+  mv -f "$P/.preview.new" "$P/.preview"
+}
+# Until this version runs, the one before it does; a new preview has none.
+write_preview "$(field "$P" state failed)" "$(field "$P" digest "$DIGEST")"
+
+# Render template files into $P with @N@, @R@, @IMAGE@, @RUN@, and per-preview @SECRET:...@ values.
 _sed="$P/.fill.sed"
 (
   umask 077
   touch "$P/secrets.env"
-  printf 's|@N@|%s|g\\ns|@R@|%s|g\\ns|@IMAGE@|%s|g\\n' "$n" "$random" "$IMAGE" > "$_sed"
+  printf 's|@N@|%s|g\\ns|@R@|%s|g\\ns|@IMAGE@|%s|g\\ns|@RUN@|%s|g\\n' "$n" "$random" "$IMAGE" "$(date +%s)$$" > "$_sed"
 ${previewSecretFill('"$RECIPE/template"', '"$P/secrets.env"', '"$_sed"', "  ")}
 )
-mkdir -p "$P/configs"
+# A file of an earlier recipe that this one lacks goes.
+rm -f "\${P:?}/before.yaml" "\${P:?}/release.yaml" "\${P:?}/seed.yaml" "\${P:?}/stack.env"
 list_rel_files "$RECIPE" "template" | while IFS= read -r _rel; do
   _file="\${_rel#template/}"
   case "$_file" in
-    site.caddy)
-      sed -f "$_sed" "$RECIPE/template/$_file" > "$SITES_DIR/\${STACK_NAME}.caddy"
-      ;;
     env/*)
       (umask 077 && sed -f "$_sed" "$RECIPE/template/$_file" > "$P/\${_file#env/}")
       ;;
@@ -1098,43 +1388,73 @@ rm -f "$_sed"
 # Optional ephemeral registry login when a token arrived on stdin.
 if [ -n "\${token:-}" ]; then
   step=pull
-  docker_config="$(mktemp -d "$P/.docker.XXXXXX")"
+  docker_config="$(mktemp -d "\${TMPDIR:-$P}/.docker.XXXXXX")"
   chmod 700 "$docker_config"
   DOCKER_CONFIG="$docker_config"
   export DOCKER_CONFIG
   _owner="\${IMAGE_NAME#ghcr.io/}"
   _owner="\${_owner%%/*}"
   printf '%s' "$token" | docker login ghcr.io -u "$_owner" --password-stdin >/dev/null 2>&1 || finish failed pull 4
+  token=""
 fi
 
-# Deploy the isolated preview stack with preview values and generated secrets exported in memory only (L5: no shell sourcing).
+# The data services and their one-time setups first: the app's first start needs them.
 step=start
-(
-  load_env_file "$RECIPE/values.env"
-  load_env_file "$P/app.env"
-  for _envf in "$P"/*.env; do
-    [ -f "$_envf" ] || continue
-    case "$_envf" in */secrets.env | */app.env) continue ;; esac
-    load_env_file "$_envf"
-  done
-  docker stack deploy -c "$P/swarm-stack.yaml" --with-registry-auth --prune --resolve-image always "$STACK_NAME" >/dev/null
-) || finish failed start 4
+if [ -f "$P/before.yaml" ]; then
+  send before.yaml || finish failed start 4
+  # shellcheck disable=SC2046
+  await 900 $(services_in "$P/before.yaml") || finish failed "$step" 4
+fi
 
+# Then the release command, beside the version that runs: when it fails, that one stays.
+if [ -f "$P/release.yaml" ]; then
+  step=release
+  yields=""
+  send release.yaml || finish failed release 4
+  if ! await "$((RELEASE_MINUTES * 60))" ${SWARM_RELEASE_SERVICE}; then
+    stop_service ${SWARM_RELEASE_SERVICE}
+    finish failed "$step" 4
+  fi
+  yields=1
+fi
+
+# Then the version itself. Swarm puts the one before it back when it doesn't start.
+step=start
+send swarm-stack.yaml --prune || finish failed start 4
+# shellcheck disable=SC2046
+await 900 $(services_in "$P/swarm-stack.yaml") || finish failed "$step" 4
+
+# Its address leads to it only now that it answers.
 step=edge
+_site="\${SITES_DIR:?}/\${STACK_NAME:?}.caddy"
+lock_all
+cp "$P/site.caddy" "$_site.new"
+mv -f "$_site.new" "$_site"
 _edge_rc=0
 reload_edge || _edge_rc=$?
 if [ "$_edge_rc" -ne 0 ]; then
   if [ "$_edge_rc" -eq 42 ]; then
-    rm -f "$SITES_DIR/\${STACK_NAME}.caddy"
+    rm -f "\${SITES_DIR:?}/\${STACK_NAME:?}.caddy"
     reload_edge >/dev/null 2>&1 || true
   fi
   finish failed edge 4
 fi
+unlock_all
 
-printf 'state=running\\ndigest=%s\\ncreated=%s\\nupdated=%s\\nrandom=%s\\n' "$DIGEST" "$created" "$(date +%s)" "$random" > "$P/.preview.new"
-mv -f "$P/.preview.new" "$P/.preview"
+# The seed fills a new preview's data once; one that failed is tried again with the next version.
+if [ -f "$P/seed.yaml" ] && [ ! -f "$P/.seeded" ]; then
+  yields=""
+  if ! send seed.yaml || ! await "$((RELEASE_MINUTES * 60))" ${SWARM_SEED_SERVICE}; then
+    stop_service ${SWARM_SEED_SERVICE}
+    write_preview seed-failed "$DIGEST"
+    finish seed-failed "$HOST" 5
+  fi
+  : > "$P/.seeded"
+  docker service rm "\${STACK_NAME}_${SWARM_SEED_SERVICE}" >/dev/null 2>&1 || true
+fi
 
-finish running "pr-\${n}-\${random}.\${BASE}" 0
+write_preview running "$DIGEST"
+finish running "$HOST" 0
 `;
 }
 
@@ -1186,10 +1506,17 @@ export function renderSwarmPreviewRecipe(
   if (!/^[A-Za-z0-9._-]{1,128}$/.test(options.clusterId)) {
     throw wrongTarget(`"${options.clusterId}" is not a valid Docker Swarm cluster ID.`);
   }
-  if (!Number.isInteger(options.memoryCapMb) || options.memoryCapMb < 64) {
-    throw wrongTarget(`Invalid preview memory cap ${JSON.stringify(options.memoryCapMb)}.`);
+  const sshUser = checkSshUser(options.sshUser);
+  const envFiles: Record<string, string> = {
+    "app.env": swarmPreviewAppEnv(options.env.app),
+    ...(options.env.stack === undefined ? {} : { "stack.env": options.env.stack }),
+  };
+  checkEnvTemplates(envFiles);
+  const template = renderSwarmPreviewStackTemplate(plan, previews, options);
+  const memoryCapMb = options.memoryCapMb ?? template.memoryMb;
+  if (!Number.isInteger(memoryCapMb) || memoryCapMb < 64) {
+    throw wrongTarget(`Invalid preview memory cap ${JSON.stringify(memoryCapMb)}.`);
   }
-  checkEnvTemplates(options.env);
 
   const stackPrefix = swarmPreviewStackPrefix(plan.app.name);
   const settings = [
@@ -1199,46 +1526,29 @@ export function renderSwarmPreviewRecipe(
     `STACK_PREFIX=${stackPrefix}`,
     `CAP=${previews.cap}`,
     `LIFETIME_DAYS=${previews.lifetimeDays}`,
-    `MEMORY_CAP_MB=${options.memoryCapMb}`,
+    `MEMORY_CAP_MB=${memoryCapMb}`,
+    `RELEASE_MINUTES=${releaseLimitMinutes(plan)}`,
     `IMAGE_NAME=${options.imageName}`,
     `BASE=${previews.domain}`,
     `CLUSTER_ID=${options.clusterId}`,
     `DATA_NODE_ID=${options.dataNodeId}`,
     `EDGE_STACK=${swarmPreviewEdgeStackName(plan.app.name)}`,
     `EDGE_NETWORK=${swarmPreviewEdgeNetwork(plan.app.name)}`,
-    `SEED=${typeof previews.seed === "string" ? 1 : 0}`,
     "",
   ].join("\n");
 
-  const { stackYaml, configs, siteCaddy } = renderSwarmPreviewStackTemplate(
-    plan,
-    previews,
-    options,
-  );
   const recipeFiles: Record<string, string> = {
     "settings.env": settings,
-    "template/swarm-stack.yaml": stackYaml,
-    "template/site.caddy": siteCaddy,
-    "template/env/app.env": substituteTokens("template/env/app.env", options.env.app),
+    ...template.stacks,
+    "template/site.caddy": template.siteCaddy,
+    ...Object.fromEntries(
+      Object.entries(envFiles).map(([name, content]) => {
+        const path = `template/env/${name}`;
+        return [path, substituteTokens(path, content)];
+      }),
+    ),
+    ...Object.fromEntries(template.configs.map(({ path, content }) => [path, content])),
   };
-  if (options.env.release !== undefined) {
-    recipeFiles["template/env/release.db.env"] = substituteTokens(
-      "template/env/release.db.env",
-      options.env.release,
-    );
-  }
-  if (options.env.workers !== undefined) {
-    recipeFiles["template/env/worker.db.env"] = substituteTokens(
-      "template/env/worker.db.env",
-      options.env.workers,
-    );
-  }
-  for (const [name, content] of Object.entries(options.env.services)) {
-    recipeFiles[`template/env/${name}.env`] = substituteTokens(`template/env/${name}.env`, content);
-  }
-  for (const cfg of configs) {
-    recipeFiles[cfg.path] = cfg.content;
-  }
 
   const manifest = formatSwarmPreviewManifest(recipeFiles);
   const manifestSha256 = sha256Hex(manifest);
@@ -1259,6 +1569,7 @@ export function renderSwarmPreviewRecipe(
     "",
     "[Service]",
     "Type=oneshot",
+    `User=${sshUser}`,
     `ExecStart=${SWARM_PREVIEW_HELPER_PATH} ${plan.app.name} gc`,
     "NoNewPrivileges=yes",
     "",
@@ -1297,6 +1608,7 @@ export function renderSwarmPreviewRecipe(
     recipeFiles,
     manifest,
     manifestSha256,
+    memoryCapMb,
     helperScript,
     gcServiceName,
     gcServiceUnit,
@@ -1322,13 +1634,7 @@ export function renderSwarmPreviewWorkflow(
   ctx: RenderContext,
   options: { sshUser?: string } = {},
 ): RenderedFile {
-  const sshUser = options.sshUser ?? "deploy";
-  if (!SSH_USER_RE.test(sshUser)) {
-    throw new OpsCrewError(
-      "INVALID_INPUT",
-      `Invalid SSH login user ${JSON.stringify(sshUser)} for Swarm preview workflow.`,
-    );
-  }
+  const sshUser = checkSshUser(options.sshUser);
   const previews = plan.environment?.previews;
   if (previews === undefined) {
     throw new OpsCrewError(
@@ -1365,17 +1671,17 @@ export function renderSwarmPreviewWorkflow(
   const zoneEsc = previews.domain.replaceAll(".", "\\.");
   const readSwarmAnswer = (request: "up" | "down"): string[] => {
     const refused =
-      "2 refused (request|option|path|command|number|digest|token|tampered|prefix|swarm|memory)|6 busy [0-9]{1,6}";
+      "2 refused (request|option|path|command|number|digest|token|tampered|prefix|swarm|memory|label)|6 busy [0-9]{1,6}";
     const exact =
       request === "up"
-        ? `[[ "$answer" =~ ^0\\ running\\ pr-${NUMBER}-[a-z0-9]{10}\\.${zoneEsc}$ ]]`
+        ? `[[ "$answer" =~ ^(0\\ running|5\\ seed-failed)\\ pr-${NUMBER}-[a-z0-9]{10}\\.${zoneEsc}$ ]]`
         : `[[ "$answer" == "0 removed $NUMBER" ]]`;
     return [
       "state=error",
       "detail=",
       "last=\"${out##*$'\\n'}\"",
       request === "up"
-        ? `known='^(${refused}|3 cap [0-9]{1,2}/[0-9]{1,2}|4 failed (pull|start))$'`
+        ? `known='^(${refused}|3 cap [0-9]{1,2}/[0-9]{1,2}|4 failed (pull|release|start|edge))$'`
         : `known='^(${refused})$'`,
       'if [[ "$code" -eq 255 ]]; then',
       "  state=unreachable",
@@ -1414,7 +1720,7 @@ export function renderSwarmPreviewWorkflow(
       `    HOST: ${secret(plan, DEPLOY_SECRETS.host)}`,
       "    IMAGE: ${{ needs.build.outputs.image }}",
       `    NUMBER: ${NUMBER}`,
-      `    HEALTH_PATH: ${healthPath(plan)}`,
+      `    SEE: ${opscrew(plan, "preview logs")} <number>`,
       "    REGISTRY_TOKEN: ${{ secrets.GITHUB_TOKEN }}",
       ...run([
         "set -uo pipefail",
@@ -1428,16 +1734,19 @@ export function renderSwarmPreviewWorkflow(
         "unset REGISTRY_TOKEN",
         ...readSwarmAnswer("up"),
         "url=",
-        'if [[ "$state" == running ]]; then',
+        // A preview whose seed failed runs too, only without its test data.
+        'if [[ "$state" == running || "$state" == seed-failed ]]; then',
         '  url="https://$detail"',
         "fi",
         'echo "url=$url" >> "$GITHUB_OUTPUT"',
+        'if [[ "$state" == seed-failed ]]; then echo "::warning::The preview runs, but its seed command failed. See its log with: ${SEE}"; fi',
       ]),
       "- name: Stop unless the preview runs",
-      "  if: steps.up.outputs.state != 'running'",
+      "  if: steps.up.outputs.url == ''",
       "  env:",
       "    STATE: ${{ steps.up.outputs.state }}",
-      ...run(['echo "::error::The Swarm preview did not start ($STATE)."', "exit 1"]),
+      "    DETAIL: ${{ steps.up.outputs.detail }}",
+      ...run(['echo "::error::The Swarm preview did not start ($STATE $DETAIL)."', "exit 1"]),
       "- name: Write preview metadata artifact",
       "  if: steps.up.outputs.url != ''",
       "  env:",

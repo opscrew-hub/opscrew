@@ -32,6 +32,7 @@ import {
   basicAuthSnippet,
   DEPLOY_SECRETS,
   IMAGES,
+  onSwarm,
   type PreviewEnvTemplates,
   previewRecipeDir,
   previewTemplatePlan,
@@ -53,7 +54,12 @@ import { commandFlags } from "../environments/choice";
 import { environmentPaths } from "../environments/paths";
 import type { NetworkServer } from "../provision/network";
 import { previewTlsOf, readOriginTlsValues } from "../provision/origin-tls";
-import { releaseDbEnvFile, serviceEnvFiles, workerDbEnvFile } from "../provision/secrets";
+import {
+  releaseDbEnvFile,
+  serviceEnvFiles,
+  stackGeneratedVariables,
+  workerDbEnvFile,
+} from "../provision/secrets";
 import { serverForNetwork } from "../provision/servers";
 import type { ProvisionPhase } from "../provision/steps";
 import type { ProvisionServices } from "../provision/types";
@@ -151,9 +157,15 @@ export async function previewEnvironment(
   const names = Object.keys(own.values);
   const release = releaseDbEnvFile(template, env.values.services);
   const workers = workerDbEnvFile(template, env.values.services);
+  const stack = onSwarm(plan)
+    ? Object.entries(stackGeneratedVariables(template, env.values)).flatMap(([name, value]) =>
+        value === undefined ? [] : [`${dotenvLine(name, value)}\n`],
+      )
+    : undefined;
   return {
     templates: {
       app: env.appEnv,
+      ...(stack === undefined ? {} : { stack: stack.join("") }),
       ...(release === undefined ? {} : { release }),
       ...(workers === undefined ? {} : { workers }),
       services: serviceEnvFiles(template, env),

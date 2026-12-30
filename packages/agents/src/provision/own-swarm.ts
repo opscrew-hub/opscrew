@@ -132,6 +132,7 @@ import { type GeneratedValue, keptGeneratedValues, requireSameValues } from "./k
 import type { OwnSwarmRepository } from "./own-swarm-repository";
 import { clearDestroyedAt } from "./plan-apply";
 import type { PublishResult } from "./publish";
+import { stackGeneratedVariables } from "./secrets";
 import { applySharedCloudflare, planSharedCloudflare } from "./shared-cloudflare";
 import { deploymentRecord, provisionEngine } from "./steps";
 import {
@@ -375,15 +376,7 @@ async function assembleOwnSwarmValues(
   requireDecrypted({ ...environment.values.app, ...environment.values.build }, stopped);
   await registerAppSecrets(deps, plan, environment);
 
-  const opscrew: Record<string, string | undefined> = {};
-  const { db, services } = environment.values;
-  if (db !== undefined) {
-    opscrew[PORTAINER_STACK_VARIABLES.dbUser] = db.user;
-    opscrew[PORTAINER_STACK_VARIABLES.dbName] = db.name;
-  }
-  for (const { service, secret, variable } of portainerSecretVariables(plan)) {
-    opscrew[variable] = services[service]?.[secret];
-  }
+  const opscrew = stackGeneratedVariables(plan, environment.values);
   if (plan.target.provider === "own" && plan.target.access === "tunnel") {
     const token = deps.env.CLOUDFLARE_TUNNEL_TOKEN?.trim();
     if (token) deps.redactor.addLiteral(token, "CLOUDFLARE_TUNNEL_TOKEN");

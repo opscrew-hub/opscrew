@@ -110,10 +110,12 @@ import { ignoredByStack, type SwarmRefusal } from "./ignored";
 import {
   SWARM_NEW_COMPANION,
   SWARM_RELEASE_SERVICE,
+  SWARM_SEED_SERVICE,
   swarmInit,
   swarmInitService,
   swarmRelease,
   swarmReleaseIdle,
+  swarmSeed,
 } from "./one-shot";
 import { isOwnSwarmPlan, swarmOverlayEncrypted } from "./own";
 import { portainerSwarmScheduleRefusal } from "./snapshots";
@@ -167,6 +169,8 @@ export interface SwarmStackOptions {
    * start before it.
    */
   keptCompanions?: readonly string[];
+  /** Also renders {@link SwarmPreviewStages}, with the preview's seed command when it has one. */
+  preview?: { seed?: string };
 }
 
 /**
@@ -179,6 +183,17 @@ export interface SwarmStackOptions {
 export interface SwarmStages {
   before: string;
   release?: string;
+}
+
+/**
+ * The stages of a pull request's preview, which its server sends as {@link SwarmStages}' are:
+ * `before` is also there for data services with no setup and no release command, so they are up
+ * before the app's first start, and `seed` is the seed command alone, which runs once, after it.
+ */
+export interface SwarmPreviewStages {
+  before?: string;
+  release?: string;
+  seed?: string;
 }
 
 /** One settings file of the stack, as a Swarm config. */
@@ -205,6 +220,8 @@ export interface RenderedSwarmStack {
    * Portainer the deploy workflow makes the stages (`workflow/portainer-stages.ts`).
    */
   stages?: SwarmStages;
+  /** With {@link SwarmStackOptions.preview}. */
+  previewStages?: SwarmPreviewStages;
 }
 
 /**
@@ -1463,31 +1480,32 @@ export function renderSwarmStack(
     ].join("\n");
   const text = (body: Record<string, unknown>) =>
     stringify(body, { lineWidth: 0, aliasDuplicateObjects: false });
+  const appContainer = {
+    image,
+    environment: appEnv,
+    ...appVolumes(plan),
+    cap_drop: ["ALL"],
+    ...appCapAdd(plan),
+  };
+  const once = {
+    run,
+    memoryMb: plan.app.memoryMb,
+    dataNodeId: appHasLocalVolumes ? dataNodeId : undefined,
+  };
   const release =
     releaseCommand === undefined
       ? undefined
-      : swarmRelease(
-          {
-            image,
-            environment: appEnv,
-            ...appVolumes(plan),
-            cap_drop: ["ALL"],
-            ...appCapAdd(plan),
-          },
-          {
-            // On the user's own Swarm, `opscrew provision` waits beside it and stops it.
-            start: oneOffStart(
-              plan,
-              isOwnSwarmPlan(plan)
-                ? releaseCommand
-                : limitedRelease(releaseCommand, releaseLimitMinutes(plan)),
-            ),
-            owner: releaseVariables(plan, swarmStackRef),
-            run,
-            memoryMb: plan.app.memoryMb,
-            dataNodeId: appHasLocalVolumes ? dataNodeId : undefined,
-          },
-        );
+      : swarmRelease(appContainer, {
+          ...once,
+          // On the user's own Swarm, `opscrew provision` waits beside it and stops it.
+          start: oneOffStart(
+            plan,
+            isOwnSwarmPlan(plan)
+              ? releaseCommand
+              : limitedRelease(releaseCommand, releaseLimitMinutes(plan)),
+          ),
+          owner: releaseVariables(plan, swarmStackRef),
+        });
   const content = [
     `${header(" --prune")}\n${text(doc)}`,
     release === undefined || isOwnSwarmPlan(plan)
@@ -1537,17 +1555,33 @@ export function renderSwarmStack(
       return [name, { ...service, deploy }];
     }),
   );
+  const before = () =>
+    partial({
+      ...Object.fromEntries(Object.entries(services).filter(([name]) => first.has(name))),
+      ...started,
+    });
+  const releaseStage =
+    release === undefined ? {} : { release: partial({ [SWARM_RELEASE_SERVICE]: release }) };
+  const inStages = setups.length > 0 || releaseCommand !== undefined;
   const stages: SwarmStages | undefined =
-    !isOwnSwarmPlan(plan) || (setups.length === 0 && releaseCommand === undefined)
+    isOwnSwarmPlan(plan) && inStages ? { before: before(), ...releaseStage } : undefined;
+  const { preview } = options;
+  const previewStages: SwarmPreviewStages | undefined =
+    preview === undefined
       ? undefined
       : {
-          before: partial({
-            ...Object.fromEntries(Object.entries(services).filter(([name]) => first.has(name))),
-            ...started,
-          }),
-          ...(release === undefined
+          ...(inStages || Object.keys(backing.services).length > 0 ? { before: before() } : {}),
+          ...releaseStage,
+          ...(preview.seed === undefined
             ? {}
-            : { release: partial({ [SWARM_RELEASE_SERVICE]: release }) }),
+            : {
+                seed: partial({
+                  [SWARM_SEED_SERVICE]: swarmSeed(appContainer, {
+                    ...once,
+                    start: oneOffStart(plan, preview.seed),
+                  }),
+                }),
+              }),
         };
   return {
     stack: {
@@ -1557,6 +1591,7 @@ export function renderSwarmStack(
     },
     configs: configs.map(({ config }) => config),
     ...(stages === undefined ? {} : { stages }),
+    ...(previewStages === undefined ? {} : { previewStages }),
   };
 }
 

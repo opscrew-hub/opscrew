@@ -7,6 +7,7 @@
  * Gated: OPSCREW_DOCKER_TESTS=1 with a running Docker daemon that runs privileged containers.
  */
 import { SWARM_PREVIEW_HELPER_PATH } from "@opscrew/connector-ssh-host";
+import { IMAGES } from "@opscrew/iac-templates";
 import { type DeployPlan, DeployPlanSchema, writeArtifact } from "@opscrew/plan-schema";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { MINUTES, type SwarmNodes, swarmNodes, until } from "../provision/__fixtures__/swarm-nodes";
@@ -69,14 +70,32 @@ function previewPlan(steps: boolean): DeployPlan {
 
 const digestOf = (image: string) => image.slice(image.indexOf("@") + 1);
 
-/** A throwaway Swarm with the previews of `plan` installed, and what a test asks of them. */
-async function previewSwarm(plan: DeployPlan) {
+/** Makes the login `ops` on the manager, which isn't root and may use its Docker, signed in to it. */
+const MAKE_OPS = [
+  "set -e",
+  "addgroup -S docker",
+  "chgrp docker /var/run/docker.sock",
+  "adduser -D ops",
+  "addgroup ops docker",
+  "cp -r /root/.docker /home/ops/.docker",
+  "chown -R ops:ops /home/ops/.docker",
+].join("\n");
+
+/**
+ * A throwaway Swarm with the previews of `plan` installed for the login `user`, and what a test asks
+ * of them.
+ */
+async function previewSwarm(plan: DeployPlan, user: "root" | "ops") {
   const nodes = await swarmNodes();
-  /** Asks the preview command as GitHub's key does; its last line and its exit code. */
+  /** Runs the preview command as `user`. */
+  const command = async (text: string) =>
+    nodes.manager.run(user === "root" ? text : `su ${user} -c "${text}"`, {
+      timeoutMs: 20 * MINUTES,
+    });
+  /** Asks it as GitHub's key does; its last line and its exit code. */
   const ask = async (request: string): Promise<{ exitCode: number; answer: string }> => {
-    const { exitCode, stdout } = await nodes.manager.run(
+    const { exitCode, stdout } = await command(
       `SSH_ORIGINAL_COMMAND='${request}' ${SWARM_PREVIEW_HELPER_PATH} ${APP}`,
-      { timeoutMs: 20 * MINUTES },
     );
     return { exitCode, answer: stdout.trim().split("\n").pop() ?? "" };
   };
@@ -105,6 +124,7 @@ async function previewSwarm(plan: DeployPlan) {
     });
 
   nodes.login();
+  if (user === "ops") expect((await nodes.manager.run(MAKE_OPS)).exitCode).toBe(0);
   const deps = await createTestPhaseDeps({
     environment: "preview",
     runner: projectRunner(`ssh-ed25519 ${ED25519}`),
@@ -113,7 +133,7 @@ async function previewSwarm(plan: DeployPlan) {
   await recordOwnServer(deps.paths, {
     host: OWN_IPV4,
     port: 22,
-    user: "root",
+    user,
     agent: true,
     reachable: true,
     serve: "dns-only",
@@ -135,25 +155,32 @@ async function previewSwarm(plan: DeployPlan) {
     await nodes.remove();
     throw error;
   });
-  return { nodes, ask, starts, started };
+  return { nodes, ask, command, starts, started };
 }
 type PreviewSwarm = Awaited<ReturnType<typeof previewSwarm>>;
 
 describe.skipIf(SKIP !== undefined)("a pull-request preview with a database on a Swarm", () => {
   let swarm: PreviewSwarm;
   beforeAll(async () => {
-    swarm = await previewSwarm(previewPlan(false));
+    swarm = await previewSwarm(previewPlan(false), "ops");
     // The `flock` of a server's Linux, where the other tests have BusyBox's.
     await swarm.nodes.manager.run("apk add --no-cache flock");
   }, 20 * MINUTES);
   afterAll(async () => swarm?.nodes.remove(), 5 * MINUTES);
 
-  it("starts with a password of its own and is seeded", { timeout: 25 * MINUTES }, async () => {
-    const { nodes, ask, started } = swarm;
+  it("starts with a password of its own and is seeded, for a login that isn't root", {
+    timeout: 25 * MINUTES,
+  }, async () => {
+    const { nodes, ask, command, started } = swarm;
     expect(await ask(`up 7 ${digestOf(nodes.build("v1"))}`)).toMatchObject({ exitCode: 0 });
     await started(7, "web|v1|app");
     await started(7, "seed|v1|app");
-    expect(await ask("down 7")).toMatchObject({ exitCode: 0 });
+    // The hourly cleanup, which has nothing to do yet, runs as the same login.
+    expect((await command(`${SWARM_PREVIEW_HELPER_PATH} ${APP} gc`)).exitCode).toBe(0);
+    expect(await ask("down 7")).toEqual({
+      exitCode: 0,
+      answer: "opscrew-swarm-preview: removed 7",
+    });
   });
 });
 
@@ -164,7 +191,7 @@ describe.skipIf(SKIP !== undefined)("a pull-request preview's steps on a Swarm",
   let starts: PreviewSwarm["starts"];
   let started: PreviewSwarm["started"];
   beforeAll(async () => {
-    swarm = await previewSwarm(previewPlan(true));
+    swarm = await previewSwarm(previewPlan(true), "root");
     ({ nodes, ask, starts, started } = swarm);
   }, 20 * MINUTES);
   afterAll(async () => swarm?.nodes.remove(), 5 * MINUTES);
@@ -227,6 +254,20 @@ describe.skipIf(SKIP !== undefined)("a pull-request preview's steps on a Swarm",
   });
 
   it("removes a preview with its data", { timeout: 10 * MINUTES }, async () => {
+    // Someone else's stack under a preview's name stays, whatever GitHub asks.
+    const foreign = stackOf(5);
+    await nodes.manager.run(
+      `printf 'services:\\n  web:\\n    image: ${IMAGES.alpine.ref}\\n    command: ["sleep", "600"]\\n' > /tmp/foreign.yaml && docker stack deploy -c /tmp/foreign.yaml ${foreign}`,
+    );
+    for (const request of ["down 5", `up 5 ${digestOf(nodes.build("v1"))}`]) {
+      expect(await ask(request)).toEqual({
+        exitCode: 2,
+        answer: "opscrew-swarm-preview: refused label",
+      });
+    }
+    expect(nodes.onManager("stack", "services", "--quiet", foreign)).not.toBe("");
+    nodes.onManager("stack", "rm", foreign);
+
     expect(await ask("down 8")).toMatchObject({ exitCode: 0 });
     const label = `label=com.docker.stack.namespace=${stackOf(8)}`;
     expect(nodes.onManager("service", "ls", "--quiet", "--filter", label)).toBe("");

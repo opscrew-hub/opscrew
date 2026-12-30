@@ -32,6 +32,8 @@ import {
   nativeRconVariable,
   OFFSITE_ENV_SECRET,
   PORTAINER_DEPLOY_SECRETS,
+  PORTAINER_STACK_VARIABLES,
+  portainerSecretVariables,
   processServices,
   RELEASE_DB_ENV,
   releaseVariables,
@@ -523,6 +525,31 @@ export function serviceEnvFiles(
     files[service.name] = `${lines.join("\n")}\n`;
   }
   return files;
+}
+
+/**
+ * OpsCrew's own variables of the app's stack in Portainer or on a Docker Swarm that hold generated
+ * values: the database's login and name, and each service's secrets (a preview environment's
+ * placeholders for its env templates).
+ */
+export function stackGeneratedVariables(
+  plan: DeployPlan,
+  { db, services }: Pick<AppEnvironment["values"], "db" | "services">,
+): Record<string, string | undefined> {
+  return {
+    ...(db === undefined
+      ? {}
+      : {
+          [PORTAINER_STACK_VARIABLES.dbUser]: db.user,
+          [PORTAINER_STACK_VARIABLES.dbName]: db.name,
+        }),
+    ...Object.fromEntries(
+      portainerSecretVariables(plan).map(({ service, secret, variable }) => [
+        variable,
+        services[service]?.[secret],
+      ]),
+    ),
+  };
 }
 
 /**
