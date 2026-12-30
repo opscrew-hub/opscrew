@@ -65,6 +65,7 @@ import {
 } from "../status/certificates";
 import { originRenewalChecks } from "../status/origin-renewal";
 import { tuningChecks } from "../tuning";
+import { behindLoginLine } from "./access";
 import {
   type CloudflareRanges,
   checkDeployRun,
@@ -245,7 +246,11 @@ async function verify(deps: PhaseDeps, options: RunVerifyOptions): Promise<Verif
     return verifyMailServer(deps, plan, plan.mailServer, { ...options, flag });
   }
   if (isOwnSwarmPlan(plan)) {
-    return verifyOwnSwarm(deps, plan, { own: options.own });
+    return verifyOwnSwarm(deps, plan, {
+      own: options.own,
+      fetch: options.fetch,
+      timeoutMs: options.timeoutMs,
+    });
   }
   if (serverless) {
     const fetch = options.fetch ?? deps.fetch;
@@ -301,6 +306,8 @@ async function verify(deps: PhaseDeps, options: RunVerifyOptions): Promise<Verif
   let latestDeployAt: string | undefined;
   /** `opscrew maintenance on` closed the app: visitors get its page (feature 107). */
   let closed = false;
+  /** Cloudflare Access's login page answered where the app's own answer is asked for. */
+  let behindLogin = false;
   let appShell: RemoteExec | undefined;
 
   if (!hasWeb) {
@@ -410,11 +417,13 @@ async function verify(deps: PhaseDeps, options: RunVerifyOptions): Promise<Verif
     });
     latestDeployAt = outcome.latestDeployAt;
     closed = outcome.closed;
+    behindLogin = outcome.behindLogin;
     // A server at home: the outside check, and over SSH the updater and the power (plan 13.).
     checked = homeMode(plan)
       ? await homeChecks(deps, plan, {
           checks: outcome.checks,
           siteUnreachable: outcome.siteUnreachable,
+          behindLogin,
           resolver: options.resolver ?? defaultDnsResolver,
           github,
           services: options.own,
@@ -620,9 +629,11 @@ async function verify(deps: PhaseDeps, options: RunVerifyOptions): Promise<Verif
       say(
         closed
           ? `${url} is closed for maintenance (${summary}). Open it with \`opscrew maintenance off${flag}\`. Runbook: ${runbookPath}`
-          : hasWeb
-            ? `${url} is live and healthy (${summary}). Runbook: ${runbookPath}`
-            : `${appRunsLine(plan.app.name, checks, summary)} Runbook: ${runbookPath}`,
+          : behindLogin
+            ? `${behindLoginLine(url ?? "", summary, flag)} Runbook: ${runbookPath}`
+            : hasWeb
+              ? `${url} is live and healthy (${summary}). Runbook: ${runbookPath}`
+              : `${appRunsLine(plan.app.name, checks, summary)} Runbook: ${runbookPath}`,
       ),
     );
   } else {

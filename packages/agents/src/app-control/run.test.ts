@@ -125,6 +125,25 @@ describe("controlApp on servers and localhost (T7903)", () => {
       "docker compose start --wait --wait-timeout 300 'db'",
     );
     expect(startApplies[0]?.command).toContain(`rm -f ${STOPPED_MARKER}`);
+
+    // Cloudflare Access's login page is no answer of the app's (#756).
+    await controlApp(deps, {
+      verb: "stop",
+      services: { remote, otherApps: otherAppsStub(remote), github: world.services.github },
+    });
+    deps.fetch = async () =>
+      new Response(null, {
+        status: 302,
+        headers: {
+          location: "https://acme.cloudflareaccess.com/cdn-cgi/access/login/shop.example.com",
+        },
+      });
+    const unasked = await controlApp(deps, {
+      verb: "start",
+      services: { remote, otherApps: otherAppsStub(remote), github: world.services.github },
+    });
+    expect(unasked).toMatchObject({ changed: true, checked: false });
+    expect(unasked.summary).toContain("the app itself couldn't be asked from outside");
   });
 
   it("throws PLAN_HASH_MISMATCH before requesting approval when approved hashes do not match", async () => {

@@ -26,6 +26,7 @@ import {
   verificationRecordName,
 } from "../serverless/pages/verification";
 import { describeChanges, trackedFiles, writeRenderedFiles } from "../shared";
+import { behindLogin } from "../shared/access";
 import { carryRecords } from "../shared/cost-times";
 import { reasonOf } from "../shared/errors";
 import { runPhase } from "../shared/phase-status";
@@ -456,8 +457,10 @@ async function abortSite(
   await deps.state.markPhase("retarget", "skipped", `move to ${hostWords(to)} aborted`);
   await auditStep(session, "aborted", `the site stays on ${from.provider}`);
   const url = `https://${plan.dns.domain}/`;
-  if (await answers(session, url)) {
+  const answer = await answers(session, url);
+  if (answer !== undefined) {
     deps.reporter.success(`The move is aborted; ${app} stays on ${hostWords(from)}.`);
+    if (answer === "login") deps.reporter.info(behindLogin(url));
   } else {
     deps.reporter.warn(
       `The move is aborted and ${app} stays on ${hostWords(from)}, but the site does not answer at ${url} yet: a change of its DNS records can take a few minutes to reach this computer. \`opscrew verify\` checks it again.`,

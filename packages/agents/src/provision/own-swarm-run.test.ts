@@ -33,7 +33,7 @@ import {
   projectRunner,
   ScriptedApprovalHandler,
 } from "../testing";
-import { verifyOwnSwarmStack } from "../verify/own-swarm";
+import { verifyOwnSwarm, verifyOwnSwarmStack } from "../verify/own-swarm";
 import { requireServers } from "../vpn/servers";
 import { followingPlans } from "./more-plans";
 import { provisionOwnSwarm } from "./own-swarm";
@@ -282,6 +282,38 @@ describe("provision onto the user's own Swarm, from the repository to the stack 
     expect(await stack()).toMatchObject({ status: "warn" });
     app.update = "completed";
     expect(await stack()).toMatchObject({ status: "pass" });
+  });
+
+  it("asks a visitor's address whether Cloudflare Access is in front of the stack (#756)", async () => {
+    const s = await live();
+    const own = { remote: () => s.manager.remote };
+    const plan = await s.plan();
+    const access = { cloudflareAccess: { allowedEmails: ["ops@example.com"] } };
+    const behind = DeployPlanSchema.parse({
+      ...plan,
+      dns: { ...plan.dns, provider: "cloudflare", zone: "example.com", proxied: true },
+      security: { ...plan.security, httpAllowedFrom: "edge", ...access },
+    });
+    const url = `https://${plan.dns.domain}/`;
+    const asked = async (answer: () => Response, of = behind) => {
+      const urls: string[] = [];
+      const fetch = async (input: string | URL | Request) => {
+        urls.push(String(input));
+        return answer();
+      };
+      const { checks, passed } = await verifyOwnSwarm(s.deps, of, { own, fetch });
+      const check = checks.find(({ id }) => id === "cloudflare-access");
+      return { urls, status: check?.status, passed };
+    };
+    const location = "https://acme.cloudflareaccess.com/cdn-cgi/access/login/shop.example.com";
+    const login = () => new Response(null, { status: 302, headers: { location } });
+    expect(await asked(login)).toEqual({ urls: [url], status: "pass", passed: true });
+    expect(await asked(() => new Response("shop"))).toEqual({
+      urls: [url],
+      status: "fail",
+      passed: false,
+    });
+    expect(await asked(login, plan)).toEqual({ urls: [], status: undefined, passed: true });
   });
 
   it("doesn't say that nothing runs while the stack is there and only its image's tag is gone", async () => {

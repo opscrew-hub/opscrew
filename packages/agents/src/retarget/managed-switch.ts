@@ -25,6 +25,7 @@ import { cloudOfPlan } from "../clouds";
 import { workflowBranch } from "../environments/branches";
 import { withDeploysPaused } from "../move/deploys";
 import { managedCloudVariables } from "../provision/publish";
+import { behindLogin } from "../shared/access";
 import { approveManagedDns, validationPairs } from "../shared/managed-dns";
 import { pollUntil } from "../shared/wait";
 import { requireOldSideOpen } from "./closed";
@@ -1023,6 +1024,7 @@ export async function requireServed(move: CloudMove): Promise<OrStop<string>> {
       `Look at the app's logs on ${cloud}.`,
     );
   }
+  if (answer.login === true) deps.reporter.info(behindLogin(check));
   // The workers and jobs start here: only now what they do can't be lost without a word any more.
   await keepTo(cloudSides(move));
   await deployBeside(move, `The app runs on ${cloud}, and ${names} may not yet.`);

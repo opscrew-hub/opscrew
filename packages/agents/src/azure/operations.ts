@@ -41,7 +41,12 @@ import {
 import { cloudWorkerAndJobNames, cloudWorkersAndJobs, namesBeside } from "../shared/cloud-jobs";
 import { dataTaskInput } from "../shared/data-task";
 import { deployedDatabaseInput } from "../shared/deployed-database";
-import { addressUrl, readManagedAddress, readOwnId } from "../shared/managed-address";
+import {
+  addressUrl,
+  endpointCheck,
+  readManagedAddress,
+  readOwnId,
+} from "../shared/managed-address";
 import { requireManagedApplySucceeded } from "../shared/managed-apply";
 import {
   approveManagedRotation,
@@ -288,25 +293,8 @@ export async function runAzureVerify(
       : address === undefined
         ? undefined
         : addressUrl(address, healthPath, "https"));
-  if (probeUrl !== undefined) {
-    try {
-      const response = await deps.fetch(probeUrl, { method: "GET" });
-      const healthyHttp = response.status >= 200 && response.status < 400;
-      checks.push({
-        id: "azure-https-endpoint",
-        ok: healthyHttp,
-        detail: `${probeUrl} responded HTTP ${response.status}`,
-      });
-    } catch (error) {
-      checks.push({
-        id: "azure-https-endpoint",
-        ok: false,
-        detail: deps.redactor.redact(
-          `${probeUrl} probe failed: ${error instanceof Error ? error.message : String(error)}`,
-        ),
-      });
-    }
-  }
+  if (probeUrl !== undefined)
+    checks.push(await endpointCheck(deps, "azure-https-endpoint", probeUrl));
 
   return { ok: checks.every((c) => c.ok), checks };
 }

@@ -86,6 +86,32 @@ function windowStarted(h: MoveHarness): boolean {
 }
 
 describe.skipIf(!findExecutable("git"))("runRetarget", () => {
+  it("keeps the old side until Cloudflare Access is in front of the app on the new one (#756)", async () => {
+    const base = movePlan();
+    const access = { cloudflareAccess: { allowedEmails: ["ops@example.com"] } };
+    const h = await moveHarness({
+      fields: {
+        app: { ...base.app, healthPath: "/" },
+        security: { ...base.security, httpAllowedFrom: "edge", ...access },
+      },
+    });
+    const { fetch } = h.deps;
+    let inFront = false;
+    const location = `https://acme.cloudflareaccess.com/cdn-cgi/access/login/${DOMAIN}`;
+    h.deps.fetch = async (input, init) =>
+      inFront && new URL(String(input)).hostname === DOMAIN
+        ? new Response(null, { status: 302, headers: { location } })
+        : fetch(input, init);
+    const open = await caught(run(h));
+    expect(open.message).toContain(
+      `Cloudflare Access's login page did not answer at https://${DOMAIN}/ within 5 minutes (last answer: HTTP 200 to a visitor without a login)`,
+    );
+    expect(open.hint).toContain("Zero Trust → Access → Applications");
+    inFront = true;
+    expect(await run(h)).toMatchObject({ step: "switched", done: true });
+    expect(h.reporter.text()).toContain("the app itself couldn't be asked from outside");
+  });
+
   it("US1: moves a Hetzner deployment with Cloudflare and Postgres to DigitalOcean", async () => {
     const h = await moveHarness();
     let summary: RetargetSummary | undefined;

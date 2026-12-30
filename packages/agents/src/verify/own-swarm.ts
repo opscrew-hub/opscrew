@@ -4,7 +4,7 @@ import {
   swarmStackName,
   swarmStackState,
 } from "@opscrew/connector-ssh-host";
-import type { CheckResult } from "@opscrew/contracts";
+import type { CheckResult, FetchLike } from "@opscrew/contracts";
 import { listText } from "@opscrew/core";
 import { swarmOneShots } from "@opscrew/iac-templates";
 import type { DeployPlan } from "@opscrew/plan-schema";
@@ -21,7 +21,8 @@ import { oneShotResults } from "../own/swarm-stages";
 import type { OwnServerServices } from "../provision/types";
 import { checkResult, summarizeChecks } from "../shared";
 import { connectOwnServer } from "../shared/own-server";
-import { reportChecks } from "./checks";
+import { accessChecks } from "./access";
+import { reportChecks, verifyHosts } from "./checks";
 import { docker32BitChecks } from "./docker-32bit";
 
 /**
@@ -231,13 +232,26 @@ export async function verifyOwnSwarmStack(
 /**
  * Standalone `opscrew verify` path for an own Docker Swarm target (T7507, ADR 0045):
  * runs read-only Swarm manager/pin/stack checks without executing standalone Compose host/edge/tfvars checks.
+ * With `security.cloudflareAccess` it also asks the app's hostnames whether Access is in front of them.
  */
 export async function verifyOwnSwarm(
   deps: PhaseDeps,
   plan: DeployPlan,
-  options: { hostKey?: string | undefined; own?: OwnServerServices | undefined } = {},
+  options: {
+    hostKey?: string | undefined;
+    own?: OwnServerServices | undefined;
+    fetch?: FetchLike | undefined;
+    timeoutMs?: number | undefined;
+  } = {},
 ) {
   const checks = await verifyOwnSwarmStack(deps, plan, options);
+  checks.push(
+    ...(await accessChecks(plan, verifyHosts(plan), {
+      fetch: options.fetch ?? deps.fetch,
+      timeoutMs: options.timeoutMs,
+      flag: await commandFlags(deps.paths.root, deps.paths.environment, deps.paths.app),
+    })),
+  );
   const say = (text: string) => deps.redactor.redact(text);
   reportChecks(deps.reporter, checks, say);
   const passed = checks.every((check) => check.status !== "fail");

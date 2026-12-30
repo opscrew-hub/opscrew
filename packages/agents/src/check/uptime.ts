@@ -767,7 +767,7 @@ export async function applyUptimeTeardown(
 /**
  * The uptime check's lines in `status` for an environment the Worker checks, read from Cloudflare
  * now (read-only, with `CLOUDFLARE_API_TOKEN`): where it runs, the hostnames it checks, and the
- * hostnames its state has down, with since when and why, and each listed server's last report
+ * hostnames its state has down or open without Cloudflare Access, with since when and why, and each listed server's last report
  * (its time and statuses, "reports stopped" after 26 hours). A missing Worker or entry says to run
  * `provision`; a line says why instead when Cloudflare cannot be read. Redacted.
  */
@@ -779,6 +779,9 @@ export async function uptimeStatusLines(deps: PhaseDeps, plan: DeployPlan): Prom
   });
   return [head, ...lines].map((line) => deps.redactor.redact(line));
 }
+
+/** The Worker's reason for a hostname that belongs behind Cloudflare Access and isn't. */
+export const UPTIME_OPEN = "open without a login";
 
 async function uptimeState(deps: PhaseDeps, plan: DeployPlan): Promise<string[]> {
   const client = cloudflareConnector(deps).client;
@@ -811,8 +814,13 @@ async function uptimeState(deps: PhaseDeps, plan: DeployPlan): Promise<string[]>
   }
   const text = await client.getKv(target.accountId, facts.namespaceId, uptimeStateKey(target.id));
   const state = text === undefined ? { hosts: {} } : parseUptimeState(text);
-  const hosts = entry.hosts.map((host) => `${host.hostname}${host.healthPath}`);
-  const down = Object.entries(state?.hosts ?? {}).filter(([, host]) => host.status === "down");
+  const hosts = entry.hosts.map(
+    (host) =>
+      `${host.hostname}${host.healthPath}${host.access === true ? " (Cloudflare Access's login page, not the app)" : ""}`,
+  );
+  const failing = Object.entries(state?.hosts ?? {}).filter(([, host]) => host.status === "down");
+  const open = failing.filter(([, host]) => host.reason === UPTIME_OPEN);
+  const down = failing.filter(([, host]) => host.reason !== UPTIME_OPEN);
   const closed = Object.entries(state?.hosts ?? {}).filter(([, host]) => host.status === "closed");
   const servers: string[] = [];
   for (const server of entry.servers ?? []) {
@@ -835,6 +843,10 @@ async function uptimeState(deps: PhaseDeps, plan: DeployPlan): Promise<string[]>
               ([hostname, host]) => `    ${hostname} since ${host.since}: ${host.reason}`,
             ),
           ]),
+    ...open.map(
+      ([hostname, host]) =>
+        `  Open without a login: ${hostname} since ${host.since}. It belongs behind Cloudflare Access: run \`opscrew provision${flags}\` to put it back.`,
+    ),
     ...closed.map(
       ([hostname, host]) => `  Closed for maintenance: ${hostname} since ${host.since}`,
     ),

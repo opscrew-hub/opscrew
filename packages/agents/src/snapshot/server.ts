@@ -701,8 +701,18 @@ function restoreLines(
 }
 
 /**
+ * What {@link appHealth} says when the answer wasn't the app's own, in sentences; undefined when the
+ * app answered or failed to.
+ */
+export function unaskedApp(health: CheckResult): string | undefined {
+  if (health.status !== "skip" && health.status !== "warn") return undefined;
+  return [health.message, health.remediation].filter((text) => text !== undefined).join(" ");
+}
+
+/**
  * The app's health endpoint, as `opscrew verify` checks it, polled until it answers 200 or 5
- * minutes have passed. `skip`: the app is closed for maintenance (feature 107) and its page answers.
+ * minutes have passed. `skip` or `warn`: nobody asked the app itself, as its maintenance page (feature
+ * 107) or Cloudflare Access's login page answers there ({@link unaskedApp}).
  * `undefined` when this computer does not know where the app is.
  */
 export async function appHealth(
@@ -1001,7 +1011,7 @@ export async function restoreServerSnapshot(
     }
     deps.reporter.success(
       deps.redactor.redact(
-        `Rebuilt the ${noun} ${server.name} of ${environment} from the snapshot ${id}${note}${health.status === "skip" ? `. ${health.message}` : `, and the app answers: ${health.message}`}`,
+        `Rebuilt the ${noun} ${server.name} of ${environment} from the snapshot ${id}${note}${unaskedApp(health) === undefined ? `, and the app answers: ${health.message}` : `. ${unaskedApp(health)}`}`,
       ),
     );
     const provision = restoredKeysNote(keys, flags);

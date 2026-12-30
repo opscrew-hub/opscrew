@@ -33,6 +33,7 @@ import {
   planUptimeTeardown,
   provisionUptime,
   readUptimeRecord,
+  UPTIME_OPEN,
   uptimeEntry,
   uptimeId,
   uptimeStatusLines,
@@ -927,10 +928,11 @@ describe("the uptime entry's teardown", () => {
 describe("uptimeStatusLines", () => {
   async function status(
     state: string | undefined,
-    options: { entry?: boolean; report?: unknown; now?: string } = {},
+    options: { entry?: boolean; report?: unknown; now?: string; plan?: DeployPlan } = {},
   ) {
     const s = await setup();
-    await s.provision(uptimePlan("cloudflare"));
+    const plan = options.plan ?? uptimePlan("cloudflare");
+    await s.provision(plan);
     const values = namespaceOf(s.uptime).values;
     if (state !== undefined) values.set(uptimeStateKey(ID), state);
     if (options.entry === false) values.delete(uptimeEntryKey(ID));
@@ -943,7 +945,7 @@ describe("uptimeStatusLines", () => {
       const now = new Date(options.now);
       s.deps.clock = { now: () => now };
     }
-    const lines = await uptimeStatusLines(s.deps, uptimePlan("cloudflare"));
+    const lines = await uptimeStatusLines(s.deps, plan);
     expect(s.uptime.writes().filter((c) => c.path.includes("status"))).toEqual([]);
     return lines;
   }
@@ -989,6 +991,27 @@ describe("uptimeStatusLines", () => {
       "  Down:",
       "    shop.example.com since 2026-11-25T10:05:00Z: not reachable",
     ]);
+  });
+
+  it("says apart that a hostname is open without Cloudflare Access's login (#756)", async () => {
+    const access = { cloudflareAccess: { allowedEmails: ["ops@example.com"] } };
+    const base = uptimePlan("cloudflare");
+    const plan = {
+      ...base,
+      app: { ...base.app, healthPath: "/" },
+      security: { ...base.security, ...access },
+    };
+    const open = { status: "down", since: "2026-11-25T10:05:00Z", reason: UPTIME_OPEN };
+    const lines = await status(JSON.stringify({ hosts: { "shop.example.com": open } }), { plan });
+    expect(lines[1]).toMatch(
+      / shop\.example\.com\/ \(Cloudflare Access's login page, not the app\)/,
+    );
+    expect(lines.slice(2, 4)).toEqual([
+      "  Down: none",
+      "  Open without a login: shop.example.com since 2026-11-25T10:05:00Z. It belongs behind Cloudflare Access: run `opscrew provision` to put it back.",
+    ]);
+    // The status line knows the reason by the Worker's own words.
+    expect(UPTIME_WORKER_SCRIPT).toContain(JSON.stringify(UPTIME_OPEN));
   });
 
   it("says none is down without a state, and that the server has not reported yet", async () => {

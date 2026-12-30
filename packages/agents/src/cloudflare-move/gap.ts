@@ -40,7 +40,9 @@ export interface GapResult {
 
 /**
  * True when an HTTPS request to `hostname` (certificate checked, 10 s at most) got an answer that
- * is neither a 52x nor a 530: the edge served it with a valid certificate and reached the origin.
+ * is neither a 52x nor a 530: the edge served it with a valid certificate, and nothing between it and
+ * the origin failed. Cloudflare Access's login page counts too: behind Access it is what a visitor
+ * gets, though it doesn't show that the origin answers.
  */
 async function answers(session: MoveSession, hostname: string): Promise<boolean> {
   const fetch = session.services.fetch ?? session.deps.fetch;

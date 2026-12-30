@@ -10,8 +10,12 @@ import type { IacEngine } from "@opscrew/contracts";
 import { errorText, OpsCrewError } from "@opscrew/core";
 import type { DeployPlan } from "@opscrew/plan-schema";
 import type { PhaseDeps } from "../context";
+import { behindLogin, discard, visit } from "./access";
 import { chooseEngine } from "./engine";
 import { provisionCommand } from "./managed-cloud";
+
+/** How long {@link endpointCheck} waits: an app scaled to zero starts first. */
+const ENDPOINT_TIMEOUT_MS = 120_000;
 
 type AddressDeps = Pick<PhaseDeps, "paths" | "env" | "runner" | "redactor" | "clock">;
 
@@ -55,6 +59,30 @@ export async function readManagedAddress(
   engine?: IacEngine,
 ): Promise<string | undefined> {
   return firstText(await readOutputs(deps, plan, engine).catch(() => undefined), outputs);
+}
+
+/**
+ * Verify's check of the app at `url`, an address a managed cloud gave it or its domain: any status
+ * below 400. Where Cloudflare Access's login page answers, it says that nobody asked the app.
+ */
+export async function endpointCheck(
+  deps: Pick<PhaseDeps, "fetch" | "redactor">,
+  id: string,
+  url: string,
+): Promise<{ id: string; ok: boolean; detail: string }> {
+  try {
+    const { response, login } = await visit(deps.fetch, url, {
+      follow: true,
+      timeoutMs: ENDPOINT_TIMEOUT_MS,
+    });
+    await discard(response);
+    if (login !== undefined) return { id, ok: true, detail: behindLogin(login) };
+    const ok = response.status >= 200 && response.status < 400;
+    return { id, ok, detail: `${url} responded HTTP ${response.status}` };
+  } catch (error) {
+    const why = error instanceof Error ? error.message : String(error);
+    return { id, ok: false, detail: deps.redactor.redact(`${url} probe failed: ${why}`) };
+  }
 }
 
 /** An id of the environment's own resources, for {@link readOwnId}. */

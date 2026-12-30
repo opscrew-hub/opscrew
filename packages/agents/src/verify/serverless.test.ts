@@ -193,6 +193,64 @@ describe("opscrew verify on Cloudflare's hosting", () => {
     );
   });
 
+  describe("behind Cloudflare Access (#756)", () => {
+    const login = () =>
+      new Response(null, {
+        status: 302,
+        headers: {
+          location:
+            "https://acme.cloudflareaccess.com/cdn-cgi/access/login/docs.example.com?kid=a1",
+        },
+      });
+
+    /** Verifies a server-rendered site with Access in its plan, both its hostnames answering `answer`. */
+    async function verify(answer: () => Response) {
+      const plan = sitePlan({ render: "ssr", www: true, deployed: true });
+      const access = { cloudflareAccess: { allowedEmails: ["ops@example.com"] } };
+      const { deps } = await setup({ ...plan, security: { ...plan.security, ...access } });
+      const result = await runVerify(deps, {
+        resolver: CLOUDFLARE_DNS,
+        fetch: fakeInternet({ front: answer, worker: answer }).fetch,
+        tlsConnect: certificate(),
+        cloudflareRanges: CLOUDFLARE_RANGES,
+      });
+      return { result, text: deps.reporter.text() };
+    }
+
+    it("passes the login page, and says that nobody asked the site", async () => {
+      const { result, text } = await verify(login);
+      expect(statuses(result.checks)).toEqual([
+        ["dns-records", "pass"],
+        ["tls-certificate", "pass"],
+        ["site-reachable", "skip"],
+        ["dns-records-www", "pass"],
+        ["tls-certificate", "pass"],
+        ["site-reachable", "skip"],
+        ["cloudflare-access", "pass"],
+        ["cloudflare-access-www", "pass"],
+        ["security-headers", "skip"],
+        ["security-headers-worker", "skip"],
+      ]);
+      expect(result.passed).toBe(true);
+      expect(text).toContain(
+        "https://docs.example.com sends visitors without a login to Cloudflare Access (6 passed, 0 failed, 0 warnings, 4 skipped). The app itself couldn't be asked from outside",
+      );
+      expect(text).not.toContain("is live on Cloudflare");
+    });
+
+    it("fails when a hostname answers without a login", async () => {
+      const { result } = await verify(() => new Response("<p>docs</p>", { headers: HEADERS }));
+      expect(statuses(result.checks)).toEqual(
+        expect.arrayContaining([
+          ["site-reachable", "pass"],
+          ["cloudflare-access", "fail"],
+          ["cloudflare-access-www", "fail"],
+        ]),
+      );
+      expect(result.passed).toBe(false);
+    });
+  });
+
   describe("the headers the site's own _headers sets", () => {
     const OWN = [
       "/*",
@@ -287,6 +345,21 @@ describe("opscrew verify on Cloudflare's hosting", () => {
       );
       expect(result.passed).toBe(false);
       expect(deps.reporter.text()).toContain("Verification found problems");
+    });
+
+    it("says when Cloudflare Access asks for a login on those paths (#756)", async () => {
+      const { deps } = await siteWith(OWN);
+      const location = "https://acme.cloudflareaccess.com/cdn-cgi/access/login/docs.example.com";
+      const result = await verifyWith(
+        deps,
+        async () => new Response(null, { status: 302, headers: { location } }),
+      );
+      expect(result.checks.at(-1)).toMatchObject({
+        id: "site-own-headers",
+        status: "skip",
+        message:
+          "Skipped because Cloudflare Access asks for a login on the paths public/_headers sets the Content-Security-Policy, Cross-Origin-Opener-Policy for.",
+      });
     });
 
     it("adds no check when the site's _headers sets none of them", async () => {

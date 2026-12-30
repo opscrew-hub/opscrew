@@ -49,7 +49,12 @@ import {
   snapshotRun,
   unseenDeployLines,
 } from "../snapshot/run";
-import { appHealth, type ServerSnapshotServices, serverToSnapshot } from "../snapshot/server";
+import {
+  appHealth,
+  type ServerSnapshotServices,
+  serverToSnapshot,
+  unaskedApp,
+} from "../snapshot/server";
 import { serverShell } from "../status/servers";
 import {
   parseStoppedReadOutput,
@@ -522,8 +527,9 @@ export async function rebootServer(
     );
     return { ...result, checked: false };
   }
-  if (health.status === "skip") {
-    deps.reporter.success(deps.redactor.redact(`${rebooted}. ${health.message}`));
+  const unasked = unaskedApp(health);
+  if (unasked !== undefined) {
+    deps.reporter.success(deps.redactor.redact(`${rebooted}. ${unasked}`));
     return { ...result, checked: false };
   }
   if (health.status !== "pass") {

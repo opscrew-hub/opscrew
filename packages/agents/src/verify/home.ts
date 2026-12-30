@@ -322,7 +322,7 @@ export function hairpinWarnings(checks: readonly CheckResult[]): CheckResult[] {
 async function outsideCheck(
   deps: PhaseDeps,
   plan: DeployPlan,
-  input: Pick<HomeChecksInput, "github" | "resolver">,
+  input: Pick<HomeChecksInput, "github" | "resolver" | "behindLogin">,
   forwards: HomeForwardsInput,
 ): Promise<{ check: CheckResult; result?: OutsideCheckResult }> {
   const host = plan.dns.domain;
@@ -334,6 +334,11 @@ async function outsideCheck(
     }),
   });
   if (host === undefined) return skip("Skipped: the app has no domain.");
+  if (input.behindLogin === true) {
+    return skip(
+      "Skipped: Cloudflare Access answers a visitor without a login with its login page before any request reaches your home, so a check from outside can't tell whether your app answers.",
+    );
+  }
   const found = await Promise.all([
     input.resolver.resolve4(host).catch(() => []),
     input.resolver.resolve6(host).catch(() => []),
@@ -389,6 +394,8 @@ export interface HomeChecksInput {
   checks: readonly CheckResult[];
   /** This computer couldn't reach the site at all (`runVerifyChecks`'s `siteUnreachable`). */
   siteUnreachable: boolean;
+  /** Cloudflare Access's login page answers at the health path (`runVerifyChecks`'s). */
+  behindLogin?: boolean;
   resolver: DnsResolver;
   /** The repository the outside check runs in, and a client when a token is available. */
   github: { client?: GitHubClient; repo?: { owner: string; repo: string } };

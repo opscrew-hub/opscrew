@@ -3,8 +3,10 @@ import type { ApprovalRecord, FetchLike, ResourceChange } from "@opscrew/contrac
 import { OpsCrewError, upperFirst } from "@opscrew/core";
 import { edgeProvider } from "@opscrew/edge-providers";
 import {
+  behindAccess,
   EDGE_PROXIES,
   edgeProxy,
+  isOpenAnswer,
   moveAaaaRecord,
   portainerStackName,
   thirdPartyEdgeId,
@@ -21,6 +23,7 @@ import { DNSSRV_CUTOVER_TTL, DNSSRV_STANDARD_TTL } from "../dnssrv/client";
 import { commandFlags } from "../environments/choice";
 import { deployedUrl } from "../provision/dnssrv-edge";
 import { pollUntil, recordServerAddress, type ServerAddress, sameIp } from "../shared";
+import { behindLogin, discard, visit } from "../shared/access";
 import { codeOf, hintOf, reasonOf } from "../shared/errors";
 import { letsIn, movedSiteLines, siteWebPorts } from "../shares/web-ports";
 import { ClosedOldSide, requireOldSideOpen, stillClosed } from "./closed";
@@ -754,22 +757,42 @@ async function switchEdgeOrigin(
   return undefined;
 }
 
-/** Polls `url` until it answers with a 2xx status; false (with the last answer) on timeout. */
+/** What {@link waitForUrl} got. */
+export interface UrlAnswer {
+  ok: boolean;
+  /** The last answer when it isn't `ok`. */
+  last?: string;
+  /**
+   * Cloudflare Access's login page answered there. That is where a request to the app ends, so it
+   * is `ok`, but it doesn't show that the app runs.
+   */
+  login?: true;
+}
+
+/**
+ * Polls `url` until it answers with a 2xx status or with Cloudflare Access's login page; false (with
+ * the last answer) on timeout. With `behindAccess` only that page will do: any other answer means
+ * that the app is open.
+ */
 export async function waitForUrl(
   fetch: FetchLike,
   url: string,
   waits: { sleep?: (ms: number) => Promise<void>; now?: () => number },
-): Promise<{ ok: boolean; last?: string }> {
+  behindAccess = false,
+): Promise<UrlAnswer> {
   let last: string | undefined;
-  const ok = await pollUntil(
-    async () => {
+  const answer = await pollUntil(
+    async (): Promise<UrlAnswer | undefined> => {
       try {
-        const response = await fetch(url, {
-          redirect: "follow",
-          signal: AbortSignal.timeout(15_000),
+        const { response, login, status } = await visit(fetch, url, {
+          follow: true,
+          timeoutMs: 15_000,
         });
-        if (response.ok) return true;
-        last = `HTTP ${response.status}`;
+        await discard(response);
+        if (login !== undefined) return { ok: true, login: true };
+        if (response.ok && !behindAccess) return { ok: true };
+        last = `HTTP ${behindAccess ? status : response.status}`;
+        if (behindAccess && isOpenAnswer(status)) last += " to a visitor without a login";
       } catch (error) {
         last = reasonOf(error);
       }
@@ -777,7 +800,7 @@ export async function waitForUrl(
     },
     { timeoutMs: URL_WAIT_MS, intervalMs: URL_INTERVAL_MS, ...waits },
   );
-  return ok ? { ok: true } : { ok: false, ...(last !== undefined ? { last } : {}) };
+  return answer ?? { ok: false, ...(last !== undefined ? { last } : {}) };
 }
 
 /** The system resolver: every address `hostname` resolves to from this computer. */
@@ -903,10 +926,17 @@ export async function settleSwitch(
     }
   }
   deps.reporter.step(`Checking the app at ${check} (up to 5 minutes)`);
-  const answer = await waitForUrl(deps.fetch, check, waitsOf(session.services));
+  const access = behindAccess(plan, requireWebProcess(plan, "the move cutover").healthPath);
+  const answer = await waitForUrl(deps.fetch, check, waitsOf(session.services), access);
   if (!answer.ok) {
     const why =
       answer.last !== undefined ? ` (last answer: ${deps.redactor.redact(answer.last)})` : "";
+    if (access) {
+      throw refuse({
+        problem: `Cloudflare Access's login page did not answer at ${check} within 5 minutes${why}`,
+        hint: `The app belongs behind Cloudflare Access: if it answers without a login, whoever knows the address gets in. Look at Zero Trust → Access → Applications in the Cloudflare dashboard, then run \`${RUN_COMMAND}\` to check again.`,
+      });
+    }
     const tls =
       domain !== undefined && !behind
         ? `${label} on ${fresh} may still be getting its TLS certificate${managedDns(plan) ? ", or the DNS change has not reached this computer yet" : ""}. `
@@ -924,6 +954,7 @@ export async function settleSwitch(
       hint: `${tls}${elsewhere}${logs}`,
     });
   }
+  if (answer.login === true) deps.reporter.info(behindLogin(check));
   if (behind) {
     const unproven = await proveEdge(session, check);
     if (unproven !== undefined) throw refuse(unproven);
