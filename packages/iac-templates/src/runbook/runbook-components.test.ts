@@ -88,6 +88,14 @@ describe("the runbook's components, edge and storage key", () => {
       "The app's kept folder `storage/` is on the Docker volume `shop_files`, which every deploy keeps: the web process,\nits workers and its cron all see the same files.",
     );
     expect(section(renderRunbook(base, ctx).content, "Components")).not.toContain("kept folder");
+    // On the user's own Docker Swarm the app stops for it, also when the plan doesn't say so.
+    const swarm = {
+      ...plan,
+      target: { provider: "own", mode: "vps-compose", arch: "amd64", swarm: true },
+    } as DeployPlan;
+    expect(componentsSection(swarm).join("\n")).toContain(
+      "all see the same files; a snapshot stops the containers that use it for the copy.",
+    );
     // Portainer's runbook has the same section.
     const portainer = portainerTestPlan();
     const stack = DeployPlanSchema.parse({

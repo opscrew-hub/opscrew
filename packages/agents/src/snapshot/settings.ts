@@ -4,6 +4,7 @@
  * the write through the plan-writing path every phase uses.
  */
 import { canonicalJson, OpsCrewError } from "@opscrew/core";
+import { onSwarm } from "@opscrew/iac-templates";
 import { type DeployPlan, DeployPlanSchema, type Snapshots } from "@opscrew/plan-schema";
 import { NOTHING_CHANGED } from "../promote/shared";
 import { planFile } from "../runners/words";
@@ -21,9 +22,19 @@ export interface SnapshotSettingChange {
   lines: string[];
 }
 
+/** How to keep a Docker Swarm's snapshots elsewhere, as OpsCrew makes no copy of them. */
+export function swarmCopyHint(plan: DeployPlan): string {
+  const snapshots =
+    plan.target.provider === "own"
+      ? `the folder /srv/apps/${plan.app.name}/.snapshots`
+      : `the volume opscrew-${plan.app.name}_snapshots`;
+  return `Copy ${snapshots} off the Swarm's data node yourself, with a tool that encrypts it.`;
+}
+
 /**
  * Stops before any change where `field` cannot be (`what` says what the command does: `turn on
- * scheduled snapshots`): a site (`snapshotTarget`), a preview environment, and this computer.
+ * scheduled snapshots`): a site (`snapshotTarget`), a preview environment, this computer, and for
+ * the copy off the server a Docker Swarm.
  * @throws OpsCrewError `PHASE_PRECONDITION`.
  */
 export function requireSettingsPlace(run: SnapshotRun, field: keyof Snapshots, what: string): void {
@@ -37,6 +48,9 @@ export function requireSettingsPlace(run: SnapshotRun, field: keyof Snapshots, w
       `in ${run.environment}, a preview environment: its previews come and go, with no data worth keeping.`,
       "Take snapshots in the environment that keeps the app's data, such as prod.",
     );
+  }
+  if (field === "offsite" && onSwarm(run.plan)) {
+    throw refuse("on a Docker Swarm yet.", swarmCopyHint(run.plan));
   }
   if (target !== "computer") {
     if (dataServers(run.plan).length > 0) return;

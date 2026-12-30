@@ -135,7 +135,7 @@ export interface DockerRotationTarget {
   /**
    * Records `generation` as the one of `service`'s values that its snapshots name (T2514, as
    * `rotate.sh` does on a server): the new one once its data logs in with the new value, the old
-   * one again once an undo puts the old value back (this computer).
+   * one again once an undo puts the old value back (this computer, the user's own Swarm).
    */
   generation?(service: string, generation: number): Promise<void>;
   /**

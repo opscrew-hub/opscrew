@@ -6,6 +6,7 @@
 import { githubConnector } from "@opscrew/connector-github";
 import { errorText, listText, OpsCrewError } from "@opscrew/core";
 import { gitPlatformByCicdProvider } from "@opscrew/git-platforms";
+import { isOwnSwarmPlan } from "@opscrew/iac-templates";
 import {
   type DeployPlan,
   isManagedCloudProvider,
@@ -119,6 +120,22 @@ export function snapshotTarget(run: SnapshotRun): SnapshotTarget {
   throw new OpsCrewError(
     "PHASE_PRECONDITION",
     `${run.environment} is a site on ${provider === "github-pages" ? "GitHub Pages" : "Cloudflare's hosting"}: it keeps no data on a server, so there is nothing to snapshot. ${NOTHING_CHANGED}`,
+  );
+}
+
+/**
+ * Stops `opscrew snapshot list` and `delete` on the user's own Docker Swarm, which has none of the
+ * scripts they use on a server: what the user does there instead.
+ */
+export function requireNotOwnSwarm({ plan, flags }: SnapshotRun, command: "list" | "delete"): void {
+  if (!isOwnSwarmPlan(plan)) return;
+  const folder = `/srv/apps/${plan.app.name}/.snapshots`;
+  throw new OpsCrewError(
+    "PHASE_PRECONDITION",
+    `\`opscrew snapshot ${command}\` doesn't reach the snapshots on your own Docker Swarm yet. They are on its data node, each a folder in ${folder}. ${NOTHING_CHANGED}`,
+    {
+      hint: `${command === "list" ? `Run \`ls ${folder}\` there; each folder's name is a snapshot's id` : `Delete its folder there, once you know that you no longer need it`}. \`opscrew status${flags}\` shows the last one, and \`opscrew restore <id>${flags}\` puts one back.`,
+    },
   );
 }
 

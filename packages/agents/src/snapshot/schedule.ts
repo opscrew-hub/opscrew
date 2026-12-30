@@ -15,8 +15,8 @@ import {
 import {
   type DeployPlan,
   isHostingTarget,
+  snapshotFolders,
   snapshotScheduleOf,
-  storageVolumesCopied,
 } from "@opscrew/plan-schema";
 import type { PhaseDeps } from "../context";
 import { NOTHING_CHANGED } from "../promote/shared";
@@ -54,11 +54,11 @@ function everyText(every: string): string {
 }
 
 /** A schedule in words: `weekly, the last 4 kept, kafka stopped for its copy`; `off`. */
-export function scheduleText(plan: Pick<DeployPlan, "snapshots" | "storage">): string {
+export function scheduleText(plan: Pick<DeployPlan, "snapshots" | "storage" | "target">): string {
   const schedule = snapshotScheduleOf(plan);
   if (schedule === undefined) return "off";
   const { stop } = schedule;
-  const folders = storageVolumesCopied(plan, "stopped").map((volume) => volume.name);
+  const folders = snapshotFolders(plan, "stopped").map(({ name }) => name);
   return [
     everyText(schedule.every),
     schedule.keep === 1 ? "the last one kept" : `the last ${schedule.keep} kept`,

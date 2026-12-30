@@ -274,6 +274,46 @@ export async function restoreRelogins(
   return relogins;
 }
 
+/**
+ * Refuses the restore of the snapshot `about` on the user's own Docker Swarm when it would bring back
+ * the passwords of then of a service rotated since: what sets the current ones again on a server
+ * ({@link reloginCommand}) works through Docker Compose. One that reads its value at its start, such
+ * as Meilisearch, has the current one anyway.
+ * @throws OpsCrewError `PHASE_PRECONDITION`.
+ */
+export async function requireSwarmLogins(
+  { deps, plan, flags }: SnapshotRun,
+  about: About,
+  names: readonly string[],
+): Promise<void> {
+  const entries = about.services.filter(({ name }) => names.includes(name));
+  const found = await staleCopies(
+    deps,
+    entries.map((entry) => ({ id: about.id, entry })),
+  );
+  if ("ahead" in found) {
+    throw new OpsCrewError("PHASE_PRECONDITION", `${found.ahead} ${NOTHING_CHANGED}`, {
+      hint: aheadHint(flags),
+    });
+  }
+  const kept = found.stale
+    .map(({ entry }) => plan.services.find(({ name }) => name === entry.name))
+    .filter((service) => service !== undefined)
+    .filter((service) =>
+      serviceSteps(plan, [service]).some(({ rotation }) => rotation.mode !== "restart"),
+    )
+    .map(({ name }) => name);
+  if (kept.length === 0) return;
+  const one = kept.length === 1;
+  throw new OpsCrewError(
+    "PHASE_PRECONDITION",
+    `${listText(kept)} ${one ? "was" : "were"} rotated after the snapshot ${about.id} was taken. ${one ? "Its" : "Their"} files there still have the ${one ? "password" : "passwords"} of then, so the app could not log in, and OpsCrew can't set the current ${one ? "one" : "ones"} again on a Docker Swarm yet. ${NOTHING_CHANGED}`,
+    {
+      hint: `Restore a snapshot taken after that rotation${names.length > kept.length ? `, or the other parts of this one, each with \`opscrew restore ${about.id}${flags} --only <part>\`` : ""}.`,
+    },
+  );
+}
+
 /** The approval's line on `relogins`; none without one. */
 export function reloginLines(relogins: readonly Relogin[]): string[] {
   if (relogins.length === 0) return [];

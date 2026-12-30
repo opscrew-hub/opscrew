@@ -1541,6 +1541,11 @@
                   "pattern": "^\\/[A-Za-z0-9._/-]*$"
                 }
               ]
+            },
+            "snapshot": {
+              "description": "How a snapshot copies the folder. \"live\": while the app runs, the default everywhere but on your own Docker Swarm, where the app stops for the copy unless this says \"live\". \"stopped\": the app, its workers and its cron stop for the copy and start again, as a database's files need; the app isn't reachable meanwhile. \"none\": never copied, so a restore leaves it as it is and a restore drill starts with an empty one.",
+              "type": "string",
+              "enum": ["live", "stopped", "none"]
             }
           },
           "required": ["dir"],

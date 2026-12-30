@@ -171,6 +171,7 @@ services, and collisions with non-`derived` `app.env` entries are refused.
 |---|---|
 | `storage.sqlite.dir` | Folder kept on a persistent volume for a SQLite database (forces the `recreate` deploy strategy). |
 | `storage.files.dir` | Persistent folder kept across deploys for files the app writes. |
+| `storage.files.snapshot` | How a snapshot copies that folder: `live` (while the app runs), `stopped` (for a database's files) or `none`. See [Folders a database writes to](snapshots.md#folders-a-database-writes-to). |
 | `storage.volumes` | List of 1–16 named persistent volumes (`{ name, dir, purpose?, snapshot? }`), each mounted on its own collision-free Docker volume (`vol_<name>`). |
 
 When you declare `storage.sqlite.dir`, OpsCrew mounts that folder on a persistent volume. On a

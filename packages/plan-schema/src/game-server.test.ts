@@ -1190,10 +1190,10 @@ describe("typed writableConfigs entries (feature 089, ADR 0043 2026-12-16 amendm
       "legacy plan": "c364173f1ac479f638a64a38bc0b52773171b8ae6268e5b425f88079c4716201",
       "legacy declared": "c9d05b3dca2b23f56949696be582431769dc9f92a2f5f4deef41fcd6deddae82",
       "schema app": "50defe16a399ff2e902248f47eb3bffcd4c9ed04d28fbc2c0c7d87b315df405c",
-      "schema declared": "820401a6d53e45a6a5546de777114e995c37de2a5eb60144a60d9645b051844e",
+      "schema declared": "fd4d756ec99151ab0c6a80b173a5d75838999b3d539c693d0aefd241dc3705b5",
       "schema architecture": "1bb6131eac5776f8e38829b7fc6312569aef702fe20bb94641701b6192073d3d",
       "schema requirements": "09e6e326aaa604422b02f4a6caec9c95859a800c5224b90cc09c0273bace58e5",
-      "schema plan": "9cf8359b8f659b10dc6c4f62e6c25cfe886578bfb1ca5bcdeccaf8178e9f6c93",
+      "schema plan": "611434f1ca96a4066cbb546d85f251b020a64d7f0226b2764d1e3bdf7b2c9233",
       "schema credentials": "af61145a075699203195868646dcc112147808ea51c9d8c436b9b357fd34962c",
     };
 

@@ -190,9 +190,11 @@ export function drillApprovalLines(c: {
   const folders = companions
     .filter((companion) => isDatabaseCompanion(companion))
     .map((companion) => companion.name);
-  const empty = storageVolumesOf(plan)
-    .map((volume) => volume.name)
-    .filter((volume) => !parts.some((part) => part.name === storageVolumeKey(volume)));
+  const { files } = plan.storage ?? {};
+  const empty = [
+    ...(files?.snapshot === "none" ? [{ name: "files", part: "files" }] : []),
+    ...storageVolumesOf(plan).map(({ name }) => ({ name, part: storageVolumeKey(name) })),
+  ].flatMap((folder) => (parts.some((part) => part.name === folder.part) ? [] : [folder.name]));
   const limits = [
     { name: "the app", mb: plan.app.memoryMb },
     ...plan.services

@@ -21,8 +21,21 @@
  *   with no external network, verify database counts / archive integrity, and remove the throwaway
  *   copy on exit.
  */
-import { listText, OpsCrewError, sha256Hex } from "@opscrew/core";
-import { type DeployPlan, snapshotScheduleOf, storageVolumesCopied } from "@opscrew/plan-schema";
+import {
+  listText,
+  OpsCrewError,
+  SWARM_COMMAND_LOCK,
+  SWARM_COMMAND_WAIT_SECONDS,
+  SWARM_HOLD_STALE_SECONDS,
+  sha256Hex,
+} from "@opscrew/core";
+import {
+  type DeployPlan,
+  snapshotScheduleOf,
+  storageVolumeKey,
+  storageVolumesCopied,
+  storageVolumesOf,
+} from "@opscrew/plan-schema";
 import { stringify } from "yaml";
 import { enabledServices, serviceImageRef } from "../catalog";
 import { DRILL_RECORD_PREFIX } from "../drill/record";
@@ -30,14 +43,19 @@ import { drillScheduleHours } from "../drill/script";
 import { IMAGES } from "../pins";
 import { SNAPSHOTS_VOLUME } from "../portainer-target/snapshots";
 import { portainerServiceEnvironment, portainerStackName } from "../portainer-target/stack";
+import { appStopGraceSeconds } from "../python/server";
 import { FILES_VOLUME, SQLITE_VOLUME } from "../runtime";
+import { COMPANION_FOLDERS_SERVICE, companionFolders } from "../runtime/companion-folders";
+import { companionsInOrder, companionsMounting } from "../runtime/companions";
 import { composeLiteral, serviceLogging, shellQuote } from "../runtime/services";
+import { processServices, processStopSeconds } from "../workflow/shared";
 import {
   DATABASES,
   databaseCount,
   databaseRestore,
   onlineCopy,
   REDIS_CLIENTS,
+  SNAPSHOT_GENERATIONS,
   type SnapshotPart,
   scheduleHours,
   snapshotParts,
@@ -87,10 +105,11 @@ const SCALE_STACK_RE = /^opscrew-[a-z0-9][a-z0-9-]{0,62}$/;
 
 /**
  * Formats a Swarm scale-to-0 record in the single canonical line format shared by TypeScript and
- * POSIX shell (`# key=value` metadata headers followed by sorted `service=N` lines).
+ * POSIX shell (`# key=value` metadata headers followed by `service=N` lines in the order the services
+ * start again, a database before what needs it).
  */
 export function formatSwarmScaleRecord(record: SwarmScaleRecordData): string {
-  const entries = Object.entries(record.services).sort(([a], [b]) => a.localeCompare(b));
+  const entries = Object.entries(record.services);
   if (entries.length === 0) {
     throw new OpsCrewError("INVALID_INPUT", "Swarm scale record must list at least one service.");
   }
@@ -259,7 +278,9 @@ export function portainerSwarmScheduleStopReasons(plan: DeployPlan): string[] {
   if (plan.storage?.sqlite !== undefined) {
     reasons.push("SQLite (storage.sqlite)");
   }
-  if (plan.storage?.files !== undefined) {
+  // Without a choice of its own, the kept folder stops the app on a Swarm; `live` stops nothing.
+  const files = plan.storage?.files;
+  if (files !== undefined && files.snapshot !== "none" && files.snapshot !== "live") {
     reasons.push("local files (storage.files)");
   }
   const stoppedVols = storageVolumesCopied(plan, "stopped").map((v) => v.name);
@@ -492,7 +513,7 @@ export function renderPortainerSwarmScheduleStack(
       "PHASE_PRECONDITION",
       "No online backing service is enabled to schedule on this Portainer Swarm.",
       {
-        hint: "Take snapshots of local volumes or stop-only services by hand with `opscrew snapshot`.",
+        hint: "Remove snapshots.schedule and back the app's data up yourself on the Swarm's data node, or move the app to your own Docker Swarm over SSH or a Portainer without Swarm, which snapshot it.",
       },
     );
   }
@@ -632,6 +653,163 @@ export function swarmPartVolumeKey(part: SnapshotPart): string | undefined {
   return undefined;
 }
 
+/** True for one of the app's own folders: SQLite's, the kept one, or one of `storage.volumes`. */
+export function swarmFolderPart(part: SnapshotPart): boolean {
+  return part.kind === "sqlite" || part.kind === "files" || part.kind === "volume";
+}
+
+/**
+ * The stack's services that mount the folders of `parts`, in the order they stop, as on a single
+ * server: the app, its workers and its cron, then the companions that mount one, each after those
+ * that need it. They start again in the opposite order.
+ */
+export function swarmFolderServices(plan: DeployPlan, parts: readonly SnapshotPart[]): string[] {
+  if (parts.length === 0) return [];
+  const keys = parts.map(swarmPartVolumeKey);
+  const volumes = storageVolumesOf(plan)
+    .map((volume) => volume.name)
+    .filter((name) => keys.includes(storageVolumeKey(name)));
+  return [
+    "app",
+    ...processServices(plan),
+    ...companionsMounting(plan, volumes)
+      .map((companion) => companion.name)
+      .reverse(),
+    // It gives these folders their owner whenever they are empty, for as long as the stack runs.
+    ...(companionFolders(plan).some(({ key }) => keys.includes(key))
+      ? [COMPANION_FOLDERS_SERVICE]
+      : []),
+  ];
+}
+
+/**
+ * What a restore of `parts` stops of the app's side, in order, as on a single server: the app, its
+ * workers and its cron, then every companion, also one that mounts no folder, since it may write to a
+ * database that goes back; and what gives the companions' folders their owner, for one of those.
+ */
+export function swarmRestoreServices(plan: DeployPlan, parts: readonly SnapshotPart[]): string[] {
+  if (parts.length === 0) return [];
+  return [
+    ...new Set([
+      "app",
+      ...processServices(plan),
+      ...companionsInOrder(plan)
+        .map((companion) => companion.name)
+        .reverse(),
+      ...swarmFolderServices(plan, parts.filter(swarmFolderPart)),
+    ]),
+  ];
+}
+
+/** How long a companion that writes to a `stopped` folder gets to stop, as on a single server. */
+export const SWARM_FOLDER_STOP_SECONDS = 120;
+
+/** How long a snapshot or a restore waits for each service it scaled to 0, in seconds. */
+export function swarmStopWaitSeconds(plan: DeployPlan): number {
+  return (
+    Math.max(SWARM_FOLDER_STOP_SECONDS, appStopGraceSeconds(plan), processStopSeconds(plan)) + 30
+  );
+}
+
+/**
+ * The scheduled script's lines, under the lock, that take the app: from an earlier scheduled snapshot
+ * that was cut off (this one has the lock that one would keep), or one by hand, or a restore, that was
+ * cut off; never from a rotation or a run that goes on, nor while a release command writes or a
+ * command of a run by hand still runs, whose connection was lost. The unfinished snapshot of a run
+ * that was cut off goes.
+ */
+function takeHoldLines(stack: string): string[] {
+  return [
+    'if [ -e "$HOLD_FILE" ]; then',
+    '  _held_by="$(cat "$HOLD_FILE")"',
+    '  case "$_held_by" in',
+    "    scheduled-snapshot*) ;;",
+    "    opscrew-swarm-scale-*)",
+    '      _seen="$(stat -c %Y "$HOLD_FILE-alive" 2>/dev/null || echo 0)"',
+    `      if [ "$(($(date +%s) - _seen))" -lt ${SWARM_HOLD_STALE_SECONDS} ]; then`,
+    '        echo "A snapshot or a restore by hand is running; skipping scheduled snapshot" >&2',
+    "        exit 7",
+    "      fi ;;",
+    '    *) echo "App is held by another operation; skipping scheduled snapshot" >&2; exit 7 ;;',
+    "  esac",
+    "fi",
+    'if [ -f "$SCALE_RECORD" ] && grep -q "^# status=partial-restore$" "$SCALE_RECORD"; then',
+    '  echo "A restore left the app\'s data half restored, so the app stays stopped and no snapshot is taken; run opscrew restore to finish it." >&2',
+    "  exit 12",
+    "fi",
+    `_release="$(docker service ls --format '{{.Name}}' --filter "name=${stack}_release")"`,
+    `if printf '%s\\n' "$_release" | grep -Fxq "${stack}_release"; then`,
+    `  _tasks="$(docker service ps --format '{{.DesiredState}} {{.CurrentState}}' "${stack}_release")"`,
+    "  if printf '%s\\n' \"$_tasks\" | grep -Eq '^(Running|Ready|Accepted) (New|Pending|Assigned|Accepted|Ready|Preparing|Starting|Running)( |$)'; then",
+    '    echo "The release command of a deploy is running; skipping scheduled snapshot" >&2',
+    "    exit 7",
+    "  fi",
+    "fi",
+    `exec 7>"$(dirname "$LOCK_FILE")/${SWARM_COMMAND_LOCK}"`,
+    `flock -w ${SWARM_COMMAND_WAIT_SECONDS} 7 || { echo "A command of a snapshot or a restore by hand still runs; skipping scheduled snapshot" >&2; exit 7; }`,
+    "exec 7>&-",
+    'printf "%s\\n" "$HOLDER" > "$HOLD_FILE.tmp.$$" && mv -f "$HOLD_FILE.tmp.$$" "$HOLD_FILE"',
+    'rm -rf "$(dirname "$HOLD_FILE")"/[0-9]*T*Z.partial',
+  ];
+}
+
+/**
+ * The scheduled script's lines that take no snapshot, before anything stops, when less than 1 GiB or
+ * 10% of the disk would stay free beside a copy of the folders `volumes`, as on a single server.
+ */
+function roomLines(volumes: readonly string[]): string[] {
+  const mounts = volumes.map((volume) => `-v "${volume}:/size/${volume}:ro"`).join(" ");
+  return [
+    `set -- $(df -Pk "$(dirname "$HOLD_FILE")" | awk 'NR == 2 { print $2, $4 }')`,
+    '[ "$#" -eq 2 ] || { echo "Could not read the free disk space" >&2; exit 13; }',
+    "_data_kb=0",
+    ...(volumes.length === 0
+      ? []
+      : [
+          `_data_kb="$(docker run --rm --network none ${mounts} ${IMAGES.busybox.ref} du -sk /size | awk '{ print $1 }')"`,
+          '[ -n "$_data_kb" ] || { echo "Could not read how much the folders hold" >&2; exit 13; }',
+        ]),
+    '_need_kb="$(($1 / 10))"',
+    '[ "$_need_kb" -ge 1048576 ] || _need_kb=1048576',
+    'if [ "$(($2 - _data_kb))" -lt "$_need_kb" ]; then',
+    '  echo "Too little free disk space for a snapshot: $2 KiB are free, the folders hold $_data_kb KiB, and $_need_kb KiB (1 GiB and 10% of the disk) must stay free. Nothing was stopped." >&2',
+    "  exit 13",
+    "fi",
+  ];
+}
+
+/**
+ * The scheduled script's lines that take no snapshot when one of `volumes` isn't there: `docker run`
+ * would make it, and its empty copy would count as the folder's.
+ */
+function volumeLines(volumes: readonly string[]): string[] {
+  return volumes.map(
+    (volume) =>
+      `docker volume inspect "${volume}" >/dev/null 2>&1 || { echo "The volume ${volume} isn't on this node; run opscrew provision, which makes it. Nothing was stopped." >&2; exit 15; }`,
+  );
+}
+
+/** The scheduled script's lines that fail when a container still mounts one of `volumes`. */
+function aloneLines(volumes: readonly string[]): string[] {
+  if (volumes.length === 0) return [];
+  return [
+    "  # Nothing outside the plan's list may write meanwhile: a service the plan no longer has, say.",
+    `  for _vol in ${volumes.join(" ")}; do`,
+    "    _tries=10",
+    `    _users="$(docker ps --filter "volume=$_vol" --format '{{.Names}}')"`,
+    '    while [ -n "$_users" ] && [ "$_tries" -gt 0 ]; do',
+    "      _tries=$((_tries - 1))",
+    "      sleep 1",
+    `      _users="$(docker ps --filter "volume=$_vol" --format '{{.Names}}')"`,
+    "    done",
+    '    if [ -n "$_users" ]; then',
+    '      echo "Still using $_vol after the plan\'s services stopped:" $_users "- not copied." >&2',
+    "      exit 14",
+    "    fi",
+    "  done",
+  ];
+}
+
 /** Rendered systemd units + runner scripts for Own Swarm scheduled snapshots & drills. */
 export interface RenderedOwnSwarmSnapshotUnits {
   serviceName: string;
@@ -687,19 +865,38 @@ export function renderOwnSwarmSnapshotUnits(
   const onlineParts = allParts.filter(
     (part) => part.online && swarmOnlineExecDumpCommand(part) !== undefined,
   );
-  const stopParts = allParts.filter((part) => {
-    if (part.kind === "sqlite" || part.kind === "files") return true;
-    if (part.kind === "volume") return true;
-    return !part.online && (schedule.stop ?? []).includes(part.name);
-  });
-
-  const stopServices = [
-    ...(schedule.stop ?? []),
-    ...(stopParts.some((p) => p.kind === "sqlite" || p.kind === "files" || p.kind === "volume")
-      ? ["app"]
-      : []),
+  const stop = schedule.stop ?? [];
+  const folders = allParts.filter(swarmFolderPart);
+  const liveParts = folders.filter((part) => part.online);
+  const stopParts = allParts.filter(
+    (part) => !part.online && (swarmFolderPart(part) || stop.includes(part.name)),
+  );
+  const stopOnlyParts = stopParts.filter((part) => !swarmFolderPart(part));
+  const volumeOf = (part: SnapshotPart) => `${stack}_${swarmPartVolumeKey(part)}`;
+  // The app's side first, then what it uses.
+  const uniqueStop = [
+    ...new Set([
+      ...swarmFolderServices(
+        plan,
+        folders.filter((part) => !part.online),
+      ),
+      ...stop,
+    ]),
   ];
-  const uniqueStop = [...new Set(stopServices)];
+
+  // A copy's image tells a restore whether its files fit the version that runs then.
+  const imageLines = (part: SnapshotPart) =>
+    swarmFolderPart(part)
+      ? ['  _image=""']
+      : [
+          `  _image=",\\"image\\":\\"$(docker service inspect --format '{{.Spec.TaskTemplate.ContainerSpec.Image}}' "${stack}_${part.name}")\\""`,
+          // Only a service's own files hold its logins, of the rotation this file names (T2514).
+          ...(part.online
+            ? []
+            : [
+                `  _image="$_image$(awk -v s="${part.name}" '$1 == s && $2 ~ /^[1-9][0-9]*$/ { g = $2 } END { if (g != "") print ",\\"generation\\":" g }' "${appRoot}/${SNAPSHOT_GENERATIONS}" 2>/dev/null || true)"`,
+              ]),
+        ];
 
   // Fail closed when any expected online container is absent (B2).
   const onlineLines = onlineParts.flatMap((part) => {
@@ -711,17 +908,18 @@ export function renderOwnSwarmSnapshotUnits(
       `    echo "Expected running container for ${stack}_${part.name} was not found on dataNodeId." >&2`,
       `    exit 4`,
       `  fi`,
-      `  (umask 077 && docker exec "$_cid" sh -c ${shellQuote(cmd)}) > "$_dir/${part.file}.tmp"`,
+      `  docker exec "$_cid" sh -c ${shellQuote(cmd)} > "$_dir/${part.file}.tmp"`,
       `  [ -s "$_dir/${part.file}.tmp" ] || { echo "Empty dump for ${part.name}" >&2; exit 4; }`,
       `  mv -f "$_dir/${part.file}.tmp" "$_dir/${part.file}"`,
       `  _sz="$(stat -c %s "$_dir/${part.file}")"`,
-      `  _services_json="\${_services_json}\${_sep}{\\"name\\":\\"${part.name}\\",\\"kind\\":\\"${part.kind}\\",\\"file\\":\\"${part.file}\\",\\"size\\":\${_sz}}"`,
+      ...imageLines(part),
+      `  _services_json="\${_services_json}\${_sep}{\\"name\\":\\"${part.name}\\",\\"kind\\":\\"${part.kind}\\",\\"file\\":\\"${part.file}\\",\\"size\\":\${_sz}\${_image}}"`,
       `  _sep=","`,
     ];
   });
 
-  // Archive EVERY stopped volume into $_dir/<file> with integrity check + atomic mv (B2, L1).
-  const stoppedArchiveLines = stopParts.flatMap((part) => {
+  // Archive EVERY volume into $_dir/<file> with integrity check + atomic mv (B2, L1).
+  const archiveLines = (part: SnapshotPart): string[] => {
     const volKey = swarmPartVolumeKey(part);
     if (volKey === undefined) return [];
     const tarFlags = part.file.endsWith(".gz") || part.file.endsWith(".tgz") ? "-czf" : "-cf";
@@ -729,23 +927,27 @@ export function renderOwnSwarmSnapshotUnits(
     return [
       `  docker run --rm --network none -v "${stack}_${volKey}:/data:ro" -v "$_dir:/out" ${IMAGES.busybox.ref} sh -c 'set -eu; umask 077; tar -C /data ${tarFlags} "/out/${part.file}.tmp" .; tar ${verifyFlags} "/out/${part.file}.tmp" >/dev/null; mv -f "/out/${part.file}.tmp" "/out/${part.file}"'`,
       `  _sz="$(stat -c %s "$_dir/${part.file}")"`,
-      `  _services_json="\${_services_json}\${_sep}{\\"name\\":\\"${part.name}\\",\\"kind\\":\\"${part.kind}\\",\\"file\\":\\"${part.file}\\",\\"size\\":\${_sz}}"`,
+      ...imageLines(part),
+      `  _services_json="\${_services_json}\${_sep}{\\"name\\":\\"${part.name}\\",\\"kind\\":\\"${part.kind}\\",\\"file\\":\\"${part.file}\\",\\"size\\":\${_sz}\${_image}}"`,
       `  _sep=","`,
     ];
-  });
+  };
 
   const script = [
     "#!/bin/sh",
     "set -eu",
+    "# Dumps hold the app's data: root's alone, those of an earlier version of this script too",
+    "umask 077",
     `STACK_NAME="${stack}"`,
     `CLUSTER_ID="${options.clusterId}"`,
     `DATA_NODE_ID="${options.dataNodeId}"`,
     `LOCK_FILE="${lockFile}"`,
     `HOLD_FILE="${holdFile}"`,
     `SCALE_RECORD="${scaleRecordPath}"`,
-    'HOLDER="scheduled-snapshot"',
+    'HOLDER="scheduled-snapshot-$(date +%s)-$$"',
     `KEEP=${schedule.keep}`,
     `STOP_SERVICES="${uniqueStop.join(" ")}"`,
+    `START_SERVICES="${[...uniqueStop].reverse().join(" ")}"`,
     "",
     "# SWARM_GUARD: verify active manager and pinned cluster + dataNodeId",
     "_info=\"$(docker info --format '{{.Swarm.LocalNodeState}} {{.Swarm.ControlAvailable}} {{if .Swarm.Cluster}}{{.Swarm.Cluster.ID}}{{end}} {{.Swarm.NodeID}}')\"",
@@ -754,10 +956,9 @@ export function renderOwnSwarmSnapshotUnits(
     'mkdir -p "$(dirname "$SCALE_RECORD")"',
     'exec 9>"$LOCK_FILE"',
     "flock -w 60 9 || { echo 'Could not acquire Swarm lock' >&2; exit 6; }",
-    'if [ -e "$HOLD_FILE" ] && [ "$(cat "$HOLD_FILE")" != "$HOLDER" ]; then',
-    '  echo "App is held by another operation; skipping scheduled snapshot" >&2',
-    "  exit 7",
-    "fi",
+    "# This script keeps the lock for as long as it runs",
+    ...takeHoldLines(stack),
+    `find ${appRoot}/.snapshots -mindepth 1 -maxdepth 1 -name '[0-9]*' -exec chmod -R go-rwx {} +`,
     "",
     "# Verify every scaled service returns to its recorded count BEFORE clearing record/hold (B2, B4, R1)",
     "restore_scaled() {",
@@ -790,15 +991,13 @@ export function renderOwnSwarmSnapshotUnits(
     "      return 1",
     "    fi",
     "  fi",
-    '  if [ -e "$HOLD_FILE" ] && [ "$(cat "$HOLD_FILE")" = "$HOLDER" ]; then',
-    '    rm -f "$HOLD_FILE"',
-    "  fi",
     "  return 0",
     "}",
+    "# The unfinished copy goes first: a full disk could keep a database from starting.",
     "on_exit() {",
     "  _rc=$?",
-    "  if ! restore_scaled; then _rc=1; fi",
-    '  if [ "$_rc" -ne 0 ] && [ -n "${_dir:-}" ] && [ -d "$_dir" ]; then rm -rf "$_dir"; fi',
+    '  if [ -n "${_dir:-}" ] && [ -d "$_dir" ]; then rm -rf "$_dir" || true; fi',
+    '  if restore_scaled; then rm -f "$HOLD_FILE" "$HOLD_FILE-alive"; else _rc=1; fi',
     '  exit "$_rc"',
     "}",
     "trap on_exit EXIT INT TERM",
@@ -808,19 +1007,28 @@ export function renderOwnSwarmSnapshotUnits(
     "  restore_scaled",
     "fi",
     "",
+    ...volumeLines(folders.concat(stopOnlyParts).map(volumeOf)),
+    ...roomLines(folders.concat(stopOnlyParts).map(volumeOf)),
+    "",
     'id="$(date -u +%Y%m%dT%H%M%SZ)"',
     `_dir="${appRoot}/.snapshots/${"${id}"}.partial"`,
-    'mkdir -p "$_dir"',
+    `mkdir -p "$_dir${folders.some((part) => part.kind === "volume") ? "/volumes" : ""}"`,
     '_services_json=""',
     '_sep=""',
     "",
     "# Online dumps via docker exec on dataNodeId (no attachable: true needed)",
     ...onlineLines,
     "",
-    "# Stop-only services: acquire .snapshots/.held, record exact replica counts BEFORE scaling to 0 (B2, B3, B4)",
+    ...(liveParts.length === 0
+      ? []
+      : [
+          "# Folders copied while everything runs (snapshot: live)",
+          ...liveParts.flatMap(archiveLines),
+          "",
+        ]),
+    "# Stop-only services: record exact replica counts BEFORE scaling to 0 (B2, B3, B4)",
     'if [ -n "$STOP_SERVICES" ]; then',
     '  [ ! -e "$SCALE_RECORD" ] || { echo "Refusing to overwrite existing $SCALE_RECORD" >&2; exit 8; }',
-    '  printf "%s\\n" "$HOLDER" > "$HOLD_FILE.tmp.$$" && mv -f "$HOLD_FILE.tmp.$$" "$HOLD_FILE"',
     "  {",
     '    echo "# version=1"',
     '    echo "# stack=$STACK_NAME"',
@@ -828,10 +1036,11 @@ export function renderOwnSwarmSnapshotUnits(
     '    echo "# node=$DATA_NODE_ID"',
     '    echo "# reason=snapshot"',
     '    echo "# recorded=$(date -u +%Y-%m-%dT%H:%M:%SZ)"',
-    "    for _svc in $STOP_SERVICES; do",
+    "    # In the order restore_scaled starts them again: a companion before what needs it.",
+    "    for _svc in $START_SERVICES; do",
     '      _rep="$(docker service inspect --format \'{{.Spec.Mode.Replicated.Replicas}}\' "${STACK_NAME}_${_svc}" 2>/dev/null || true)"',
     '      case "$_rep" in',
-    '        ""|*[!0-9]*) echo "Could not read integer replica count for ${STACK_NAME}_${_svc}: ${_rep:-empty}" >&2; exit 5 ;;',
+    '        ""|*[!0-9]*) echo "Could not read integer replica count for ${STACK_NAME}_${_svc}: ${_rep:-empty}. If the plan has it since the last deploy, run opscrew provision first." >&2; exit 5 ;;',
     "      esac",
     '      printf "%s=%s\\n" "$_svc" "$_rep"',
     "    done",
@@ -839,12 +1048,12 @@ export function renderOwnSwarmSnapshotUnits(
     '  mv -f "$SCALE_RECORD.tmp" "$SCALE_RECORD"',
     "  for _svc in $STOP_SERVICES; do",
     '    docker service scale --detach=true "${STACK_NAME}_${_svc}=0" >/dev/null',
-    "  done",
-    "  for _svc in $STOP_SERVICES; do",
-    "    _tries=60",
+    `    _tries=${swarmStopWaitSeconds(plan)}`,
     "    _live=1",
     '    while [ "$_tries" -gt 0 ]; do',
-    "      _live=\"$(docker service ps --format '{{.CurrentState}}' \"${STACK_NAME}_${_svc}\" | grep -Ec '^(New|Pending|Assigned|Accepted|Ready|Preparing|Starting|Running)' || true)\"",
+    "      # A read that fails says nothing about what runs, so it ends the snapshot.",
+    '      _tasks="$(docker service ps --format \'{{.CurrentState}}\' "${STACK_NAME}_${_svc}")"',
+    "      _live=\"$(printf '%s\\n' \"$_tasks\" | grep -Ec '^(New|Pending|Assigned|Accepted|Ready|Preparing|Starting|Running)' || true)\"",
     '      [ "$_live" = "0" ] && break',
     "      _tries=$((_tries - 1))",
     "      sleep 1",
@@ -854,14 +1063,23 @@ export function renderOwnSwarmSnapshotUnits(
     "      exit 9",
     "    fi",
     "  done",
-    ...stoppedArchiveLines,
+    ...aloneLines(stopParts.map(volumeOf)),
+    ...stopParts.flatMap(archiveLines),
     "  restore_scaled",
     "fi",
     "",
-    `printf '{"id":"%s","kind":"scheduled","taken":"%s","version":"","services":[%s]}\\n' "$id" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$_services_json" > "$_dir/about.json"`,
+    "# The app's version, by its image's digest; empty for an image without one",
+    `_version="$(docker service inspect --format '{{.Spec.TaskTemplate.ContainerSpec.Image}}' "${stack}_app" | sed -n 's/^.*@\\(sha256:[0-9a-f]\\{64\\}\\)$/\\1/p')"`,
+    `printf '{"id":"%s","kind":"scheduled","taken":"%s","version":"%s","services":[%s]}\\n' "$id" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$_version" "$_services_json" > "$_dir/about.json"`,
     `mv "$_dir" "${appRoot}/.snapshots/$id"`,
     '_dir=""',
-    `ls -1d ${appRoot}/.snapshots/[0-9]* 2>/dev/null | sort -r | tail -n +$((KEEP + 1)) | xargs -r rm -rf`,
+    "# Only the schedule's own snapshots are its to delete: one taken by hand stays",
+    "_kept=0",
+    `for _each in $(ls -1d ${appRoot}/.snapshots/[0-9]* 2>/dev/null | sort -r); do`,
+    '  grep -qsF \'"kind":"scheduled"\' "$_each/about.json" || continue',
+    "  _kept=$((_kept + 1))",
+    '  [ "$_kept" -le "$KEEP" ] || rm -rf "$_each"',
+    "done",
     "",
   ].join("\n");
 
@@ -937,7 +1155,7 @@ export function renderOwnSwarmSnapshotUnits(
           `  _drill_ok=0`,
           "fi",
         );
-      } else if (!part.online) {
+      } else if (!part.online || swarmFolderPart(part)) {
         const verifyFlags =
           part.file.endsWith(".gz") || part.file.endsWith(".tgz") ? "-tzf" : "-tf";
         drillSteps.push(
@@ -964,7 +1182,7 @@ export function renderOwnSwarmSnapshotUnits(
       "trap cleanup EXIT INT TERM",
       `latest=""`,
       `for _d in ${appRoot}/.snapshots/[0-9]*; do`,
-      '  if [ -f "$_d/about.json" ]; then latest="$_d"; fi',
+      '  if grep -qsF \'"kind":"scheduled"\' "$_d/about.json"; then latest="$_d"; fi',
       "done",
       '[ -n "$latest" ] || exit 0',
       '_start="$(date -u +%Y-%m-%dT%H:%M:%SZ)"',

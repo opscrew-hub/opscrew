@@ -19,6 +19,7 @@ import {
   inspectSwarmHost,
   lastSwarmRotation,
   planSwarmDeploy,
+  recordSwarmGeneration,
   releaseSwarmApp,
   requireSwarmTurn,
   type SwarmConfigFile,
@@ -41,6 +42,7 @@ import {
   portainerSecretVariables,
   previousValueVariables,
   ROTATION_HOLDER,
+  SNAPSHOT_GENERATIONS,
   swarmAppVariable,
   swarmOneShots,
   swarmStackEnvKeys,
@@ -438,6 +440,14 @@ export async function rotateOwnSwarmServices(
         return fn();
       },
       release: () => releaseSwarmApp(manager().remote, manager().hold),
+      // Its snapshots name it (T2514), as on a server.
+      generation(service, generation) {
+        const { remote, hold } = manager();
+        return recordSwarmGeneration(remote, hold, {
+          file: SNAPSHOT_GENERATIONS,
+          ...{ service, generation },
+        });
+      },
       startCommand(service) {
         const { remote, dataNodeId } = manager();
         return swarmServiceStart(remote, { stackName: stack, service, nodeId: dataNodeId });
