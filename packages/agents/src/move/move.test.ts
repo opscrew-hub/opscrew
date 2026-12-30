@@ -1,6 +1,7 @@
 import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { OpsCrewError } from "@opscrew/core";
+import { sopsDotenv, sopsValue } from "@opscrew/core/testing";
 import { agentReload, CHECK_PAUSED_VARIABLE, DEPLOY_PAUSED_VARIABLE } from "@opscrew/iac-templates";
 import {
   ADDON_MEMORY_DEFAULTS,
@@ -14,8 +15,8 @@ import { appEnvText } from "../shared/app-env";
 import { writePoolRecord } from "../shared/pool-record";
 import { POOL_RECORD } from "../testing/created-servers";
 import { readAppValues, writeAppValues } from "../values/record";
-import { moveWorld } from "./__fixtures__/world";
-import { requireMovable, runMove } from "./index";
+import { moveWorld, READ_ENCRYPTED_NAMES } from "./__fixtures__/world";
+import { recordSwitchedMove, requireMovable, runMove } from "./index";
 
 type World = Awaited<ReturnType<typeof moveWorld>>;
 
@@ -149,6 +150,7 @@ describe("runMove", () => {
       // Whether it is closed for maintenance (107), asked again right before it stops and starts.
       expect.stringContaining(".maintenance"),
       "cat /srv/apps/shop/app.env",
+      READ_ENCRYPTED_NAMES,
       expect.stringContaining("pg_database_size"),
       expect.stringContaining(".maintenance"),
       "docker compose stop app",
@@ -1008,6 +1010,80 @@ describe("runMove", () => {
       expect(plan.move?.step).toBe("switched");
       expect(missed).toBe(2);
     });
+  });
+
+  it("changes nothing while the last deploy decrypted other values than this checkout knows (116)", async () => {
+    // A plan without the setting: an older checkout, or no deploy ran since the setting went.
+    const w = await moveWorld({ step: "deployed" });
+    w.servers.app.encryptedNames = "STRIPE_SECRET_KEY\n";
+    const before = new Map(w.github.secrets);
+    const env = w.servers.app.env;
+    await expect(runMove(w.deps, { plan: w.plan, services: w.services })).rejects.toMatchObject({
+      code: "PHASE_PRECONDITION",
+      message: expect.stringContaining("has no environment.encryptedEnvFile"),
+    });
+    // The file here has other names than the last deploy decrypted.
+    const plan = DeployPlanSchema.parse({
+      ...w.plan,
+      environment: { ...w.plan.environment, runner: "server", encryptedEnvFile: ".env.production" },
+    });
+    await writeFile(
+      join(w.deps.paths.root, ".env.production"),
+      sopsDotenv({ SENDGRID_KEY: sopsValue("move-names") }),
+    );
+    await expect(runMove(w.deps, { plan, services: w.services })).rejects.toMatchObject({
+      code: "PHASE_PRECONDITION",
+      message: expect.stringContaining("(STRIPE_SECRET_KEY is gone)"),
+    });
+    expect(w.handler.requests).toEqual([]);
+    expect(w.github.secrets).toEqual(before);
+    expect(w.servers.app.env).toBe(env);
+  });
+
+  it("lets provision go on when the encrypted file's setting changed during a move (116)", async () => {
+    // Taken away: the server still has the names, the plan no setting.
+    const gone = await moveWorld({ step: "deployed" });
+    gone.servers.app.encryptedNames = "STRIPE_SECRET_KEY\n";
+    expect(await recordSwitchedMove(gone.deps, gone.plan, gone.services)).toEqual(gone.plan);
+    gone.servers.app.env = gone.env.after;
+    const recorded = await recordSwitchedMove(gone.deps, gone.plan, gone.services);
+    expect(recorded.move?.step).toBe("switched");
+
+    // Turned on: no deploy wrote the names yet.
+    const on = await moveWorld({ step: "deployed" });
+    const plan = DeployPlanSchema.parse({
+      ...on.plan,
+      environment: {
+        ...on.plan.environment,
+        runner: "server",
+        encryptedEnvFile: ".env.production",
+      },
+    });
+    expect(await recordSwitchedMove(on.deps, plan, on.services)).toEqual(plan);
+
+    // Once switched, with the app up, nothing goes to the Git host, so the names don't matter.
+    const switched = await moveWorld({ step: "switched" });
+    switched.servers.app.env = switched.env.after;
+    switched.servers.app.encryptedNames = "STRIPE_SECRET_KEY\n";
+    const { plan: same, services } = switched;
+    expect(await runMove(switched.deps, { plan: same, services })).toEqual(same);
+  });
+
+  it("asks for the setting back, never for a deploy, when it finishes a switch (116)", async () => {
+    const w = await moveWorld({ step: "deployed" });
+    w.servers.data.data.set("db", "rows of the shop");
+    w.servers.app.env = w.env.after;
+    w.servers.app.running.delete("app");
+    w.servers.app.encryptedNames = "STRIPE_SECRET_KEY\n";
+    const before = new Map(w.github.secrets);
+    await expect(runMove(w.deps, { plan: w.plan, services: w.services })).rejects.toMatchObject({
+      code: "PHASE_PRECONDITION",
+      hint: expect.stringContaining(
+        "put it and its file back until the move of db is finished, and don't deploy before that",
+      ),
+    });
+    expect(w.handler.requests).toEqual([]);
+    expect(w.github.secrets).toEqual(before);
   });
 
   it("only says what is left once switched", async () => {

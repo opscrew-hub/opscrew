@@ -71,6 +71,7 @@ class FakeServer {
     this.commands.push(command);
     // Its read-only look at what a rotation needs: all is there.
     if (command.startsWith("# OpsCrew: what a rotation needs here")) return ok();
+    if (command.includes(".encrypted-env-names")) return { exitCode: 44, stdout: "", stderr: "" };
     if (command.includes("cat app.env")) {
       return this.appEnv === undefined ? { exitCode: 4, stdout: "", stderr: "" } : ok(this.appEnv);
     }

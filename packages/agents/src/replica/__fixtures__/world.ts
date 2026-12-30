@@ -90,6 +90,8 @@ export class FakeDatabaseServer implements RemoteExec {
       }
       return ok();
     }
+    // No value of the app's was decrypted by its last deploy (116).
+    if (command.includes(".encrypted-env-names")) return { exitCode: 44, stdout: "", stderr: "" };
     throw new Error(`Unexpected command on ${this.host}: ${command}`);
   }
 

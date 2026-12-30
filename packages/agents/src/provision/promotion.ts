@@ -301,6 +301,8 @@ async function serverAppEnv(
     remote,
     plan,
     "OpsCrew stopped before updating the Git host's deploy secrets so decrypted values are not stored there.",
+    // The promotion holds the deploys itself.
+    "the promotion is published",
   );
   return { text: result.stdout, encryptedNames };
 }
@@ -395,8 +397,11 @@ async function changedSecrets(run: Run): Promise<SecretChange> {
     if (unknown.length > 0) throw unknownSettings(run, unknown);
     const record = (await readAppValues(deps))?.app ?? {};
     const { mine, filled } = ownValues(plan);
+    // A value that left the encrypted file since the last deploy is the user's own again. The
+    // promotion holds the deploys, so none can run first.
+    const stillEncrypted = encrypted?.names;
     for (const name of mine) {
-      if (encryptedNames?.has(name)) continue;
+      if (stillEncrypted?.has(name)) continue;
       const value = record[name];
       if (value === undefined || changes.has(name) || values.get(name) === value) continue;
       (values.has(name) ? recorded : added).push(name);
@@ -410,7 +415,7 @@ async function changedSecrets(run: Run): Promise<SecretChange> {
         values.has(name) ||
         isBuildValue(variable) ||
         name === "PORT" ||
-        encryptedNames?.has(name)
+        stillEncrypted?.has(name)
       ) {
         continue;
       }
