@@ -33,7 +33,7 @@ import {
 } from "../own/swarm";
 import { recordOwnServer, storageStateFile } from "../shared";
 import { changeGenerated } from "../shared/app-secrets";
-import { fakeCloudflare, fakeSharedCloudflare } from "../testing";
+import { fakeCloudflare, fakeSharedCloudflare, writeFakeState } from "../testing";
 import { writeAppValues } from "../values/record";
 import { verifyOwnSwarmStack } from "../verify/own-swarm";
 import { followingPlans } from "./more-plans";
@@ -43,7 +43,8 @@ import {
   resolveOwnSwarmAutoscaleReplicas,
 } from "./own-swarm";
 import type { OwnSwarmRepository } from "./own-swarm-repository";
-import type { ProvisionOptions } from "./types";
+import { pendingPlans } from "./pending-plans";
+import type { ProvisionOptions, ProvisionResult } from "./types";
 
 const NODE_A = "aaaaaaaaaaaaaaaaaaaaaaaaa";
 const NODE_B = "bbbbbbbbbbbbbbbbbbbbbbbbb";
@@ -89,6 +90,12 @@ const provisionWith: typeof provisionForReal = (deps, plan, options, repository)
 
 const provisionOwnSwarm = (deps: PhaseDeps, plan: DeployPlan, options: ProvisionOptions) =>
   provisionWith(deps, plan, options, fakeRepository().repository);
+
+/** The plans `result` leaves to approve: what each is called, its hash and the names typed for it. */
+const namedPlans = async (deps: PhaseDeps, plan: DeployPlan, result: ProvisionResult) =>
+  (await pendingPlans(deps.paths, plan, result, { host: "", stack: "", local: "" })).map(
+    ({ label, hash, confirm }) => [label, hash, confirm],
+  );
 
 const PLAN_FIXTURE = new URL("../../../plan-schema/src/__fixtures__/plan.yaml", import.meta.url);
 
@@ -1497,6 +1504,8 @@ describe("own Swarm lifecycle: interview, design, provision, verify, drift, dest
     expect(planned.applied).toBe(false);
     expect(planned.swarmPlanHash).toBeTruthy();
     expect(planned.cloudflarePlanHash ?? planned.planHash).toBeTruthy();
+    // Access waits for the Cloudflare plan here, and the result says so.
+    if (planned.planHash === undefined) expect(planned.later).toHaveLength(1);
     expect(engineCalls.some((c) => c.startsWith("apply:"))).toBe(false);
 
     const res = await provisionOwnSwarm(deps, plan, {
@@ -1895,6 +1904,20 @@ describe("own Swarm lifecycle: interview, design, provision, verify, drift, dest
       ...base,
       infra: { ...base.infra, stateEncryption: false },
     });
+    // Provisioning without it asks to remove it, so `--plan-only` names that plan and applies none.
+    await writeFakeState(deps3.paths);
+    const planned = await provisionOwnSwarm(deps3, baseNoAccess, {
+      planOnly: true,
+      services: { own: { remote: () => remote }, engine: async () => fakeEngine },
+    });
+    expect(planned.notChecked ?? planned.later).toBeUndefined();
+    expect(await namedPlans(deps3, baseNoAccess, planned)).toContainEqual([
+      "removal of the app's Cloudflare Access",
+      "e".repeat(64),
+      [baseNoAccess.app.name],
+    ]);
+    expect(engineCalls).toEqual(["plan:destroy"]);
+    engineCalls.length = 0;
     const destroyed = await destroyOwnSwarm(deps3, baseNoAccess, {
       services: { own: { remote: () => destroyRemote }, engine: async () => fakeEngine },
     });
@@ -2148,6 +2171,12 @@ describe("own Swarm lifecycle: interview, design, provision, verify, drift, dest
     });
     expect(result.applied).toBe(false);
     expect(result.planHash).toBe("f".repeat(64));
+    // Named for its approval too: it has no saved plan of its own.
+    expect(await namedPlans(deps, cfPlan, result)).toContainEqual([
+      "Cloudflare Access for the app",
+      "f".repeat(64),
+      [],
+    ]);
     // Root main.tf and nested modules/cloudflare-access/main.tf MUST BOTH exist and be distinct!
     expect(rootMainContent).toContain("cloudflare-access");
     expect(moduleMainContent).toContain("cloudflare_zero_trust_access_application");

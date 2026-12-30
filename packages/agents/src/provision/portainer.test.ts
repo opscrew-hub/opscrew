@@ -8,6 +8,9 @@ import {
   type PortainerClientDeps,
   type PortainerEndpoint,
   portainerClient,
+  SWARM_ADDON_MANAGED_MARKER,
+  SWARM_SCALER_MANAGED_MARKER,
+  SWARM_SCHEDULE_MANAGED_MARKER,
 } from "@opscrew/connector-portainer";
 import type { ApprovalRequest, ResourceChange } from "@opscrew/contracts";
 import {
@@ -81,6 +84,7 @@ import {
 import { bucketEngine, RootEngine, withBucket } from "../testing/storage";
 import { followingPlans } from "./more-plans";
 import { readOriginTlsValues, stackServed } from "./origin-tls";
+import { pendingPlans } from "./pending-plans";
 import {
   portainerContainerUrl,
   portainerValueKeyFile,
@@ -2704,6 +2708,78 @@ describe.skipIf(!findExecutable("git"))(
       const { s, error } = await provision(true, true);
       expect(error).toBeUndefined();
       expect(s.deps.reporter.text()).toContain("IP protocol 50 (ESP)");
+    });
+
+    it("on a Docker Swarm, names with --plan-only every plan the run that applies asks for (113)", async () => {
+      const base = DeployPlanSchema.parse({
+        ...swarmPlan(),
+        observability: { check: { enabled: true, intervalMinutes: 60 } },
+      });
+      const on = DeployPlanSchema.parse({
+        ...base,
+        snapshots: { schedule: { every: "daily", keep: 4 }, drills: { schedule: "weekly" } },
+        scaling: {
+          swarmAutoscale: {
+            app: "shop",
+            environment: "prod",
+            billing: "kept",
+            monthlyBudgetCap: { amount: 50, currency: "EUR" },
+            web: {
+              minCopies: 2,
+              maxCopies: 5,
+              triggers: [{ metric: "cpu_percent", scaleOutAbove: 75, scaleInBelow: 30 }],
+            },
+          },
+        },
+      });
+      /** What a `--plan-only` run names, once the run that applies asked for exactly those plans. */
+      const named = async (s: Setup, plan: DeployPlan) => {
+        s.handler.requests.length = 0;
+        s.deps.reporter.lines.length = 0;
+        const planned = await s.run({ planOnly: true });
+        expect(s.handler.requests).toEqual([]);
+        const hints = { host: "", stack: "", local: "" };
+        const pending = await pendingPlans(s.deps.paths, plan, planned, hints);
+        const text = s.deps.reporter.text();
+        for (const { hash } of pending) expect(text).toContain(hash);
+        await s.run();
+        const asked = s.handler.requests.flatMap(({ kind, planHash, confirmPhrase }) =>
+          kind !== "stack-apply" ? [] : [[planHash, confirmPhrase ?? ""]],
+        );
+        expect(pending.map(({ hash, confirm }) => [hash, confirm.join(" ")])).toEqual(asked);
+        return pending.map(({ label, deletes }) => [label, deletes === true]);
+      };
+
+      const s = await setup({ plan: on, fake: swarmPortainer({ token: PORTAINER_TOKEN }) });
+      expect(await named(s, on)).toEqual([
+        ["stack plan for your Portainer", false],
+        ["scheduled snapshots' stack opscrew-shop-snapshots", false],
+        ["autoscaler's stack opscrew-shop-scaler", false],
+      ]);
+
+      // Now all of it is there, with an add-on, and the plan has none of it any more.
+      const fake = swarmPortainer({ token: PORTAINER_TOKEN });
+      const gone = await setup({ plan: base, fake });
+      await gone.run();
+      gone.github.openPull = OPEN_PULL;
+      const own = fake.stacks.find(({ Name }) => Name === "opscrew-shop");
+      if (own === undefined) throw new Error("The app's stack is missing.");
+      const { GitConfig: _git, AutoUpdate: _update, ...stack } = own;
+      for (const [index, [name, marker]] of [
+        ["opscrew-shop-snapshots", SWARM_SCHEDULE_MANAGED_MARKER],
+        ["opscrew-beszel", SWARM_ADDON_MANAGED_MARKER],
+        ["opscrew-shop-scaler", SWARM_SCALER_MANAGED_MARKER],
+      ].entries()) {
+        fake.stacks.push({ ...stack, Id: 900 + index, Name: name as string, file: `${marker}\n` });
+      }
+      expect(await named(gone, base)).toEqual([
+        ["removal of the scheduled snapshots' stack opscrew-shop-snapshots", true],
+        ["removal of the add-on stack opscrew-beszel", true],
+        ["removal of the autoscaler's stack opscrew-shop-scaler", true],
+      ]);
+      expect(fake.stacks.map(({ Name }) => Name)).toEqual(
+        expect.not.arrayContaining(["opscrew-beszel", "opscrew-shop-scaler"]),
+      );
     });
 
     it("on a Docker Swarm, says how the app starts once its networks were removed by hand (113)", async () => {

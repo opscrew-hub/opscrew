@@ -6,6 +6,7 @@ import {
   asksSharedSecretsConsent,
   giveUpExtraServer,
   isRemovalLiftRequest,
+  isSwarmAddonStack,
   knownRecipients,
   mailRecordWords,
   mailServerRest,
@@ -508,7 +509,8 @@ export async function runInfraCommand(
         const bucket =
           confirms.length === 0 ? undefined : await appBucketName(paths, planInfo.plan);
         const controllerPhrase = `${planInfo.app}-${planInfo.env}`;
-        // The app's name, an extra server name (`<app>-<server>`), or the controller standing-approval phrase (`<app>-<env>`).
+        // The app's name, an extra server name (`<app>-<server>`), the controller standing-approval
+        // phrase (`<app>-<env>`), or an add-on's stack on a Docker Swarm (`opscrew-<addon>`).
         // A repository's name answers only the consent for secrets, which other hosts don't ask.
         const names = asksSharedSecretsConsent(planInfo.plan)
           ? confirms
@@ -518,6 +520,7 @@ export async function runInfraCommand(
             value !== planInfo.app &&
             value !== controllerPhrase &&
             value !== bucket &&
+            !isSwarmAddonStack(planInfo.plan, value) &&
             planInfo.records?.has(value) !== true &&
             !extraServerName(planInfo.app, value),
         );

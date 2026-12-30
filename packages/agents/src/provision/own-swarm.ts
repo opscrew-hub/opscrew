@@ -131,6 +131,7 @@ import { setupCloudflare } from "./credentials";
 import { type GeneratedValue, keptGeneratedValues, requireSameValues } from "./known-values";
 import type { OwnSwarmRepository } from "./own-swarm-repository";
 import { clearDestroyedAt } from "./plan-apply";
+import { planStep, type Unplanned } from "./plan-steps";
 import type { PublishResult } from "./publish";
 import { applySharedCloudflare, planSharedCloudflare } from "./shared-cloudflare";
 import { deploymentRecord, provisionEngine } from "./steps";
@@ -141,7 +142,8 @@ import {
   requireStorageKey,
   storageLogin,
 } from "./storage";
-import type { PlanToCome, ProvisionOptions, ProvisionResult } from "./types";
+import { approveStepFlags, type SwarmStepPlan, swarmStepFields } from "./swarm-steps";
+import type { LaterPlan, PlanToCome, ProvisionOptions, ProvisionResult } from "./types";
 
 /**
  * Clamps live Swarm service replica counts to each autoscaled service's `[minCopies, maxCopies]`
@@ -193,7 +195,15 @@ async function applyOwnSwarmCloudflareAccess(
   plan: DeployPlan,
   options: ProvisionOptions,
   rerun: string,
-): Promise<{ planHash?: string; cloudflarePlanHash?: string; applied: boolean }> {
+): Promise<{
+  planHash?: string;
+  cloudflarePlanHash?: string;
+  /** With `--plan-only`: the plan deletes something, so approving it needs the app's name typed. */
+  deletes?: true;
+  /** With `--plan-only`: the plans that wait for the Cloudflare plan. */
+  later?: LaterPlan[];
+  applied: boolean;
+}> {
   const services = options.services ?? {};
   const cloudflare = await setupCloudflare(deps, plan, services);
   if (cloudflare === undefined) return { applied: false };
@@ -216,6 +226,7 @@ async function applyOwnSwarmCloudflareAccess(
   if (sharedResult?.infrastructureWaits) {
     return {
       ...(cloudflarePlanHash === undefined ? {} : { cloudflarePlanHash }),
+      later: sharedResult.later,
       applied: false,
     };
   }
@@ -263,6 +274,7 @@ async function applyOwnSwarmCloudflareAccess(
       return {
         planHash: summary.planHash,
         ...(cloudflarePlanHash === undefined ? {} : { cloudflarePlanHash }),
+        ...(summary.hasDestroy ? { deletes: true as const } : {}),
         applied: false,
       };
     }
@@ -301,6 +313,58 @@ async function applyOwnSwarmCloudflareAccess(
   } finally {
     if (previewDir !== undefined) await rm(previewDir, { recursive: true, force: true });
   }
+}
+
+/**
+ * Removes the Cloudflare Access an earlier plan of the app had (`security.cloudflareAccess`), once
+ * approved. With `--plan-only` it only plans that, and the answer is the plan's hash.
+ */
+async function removeStaleAccess(
+  deps: PhaseDeps,
+  plan: DeployPlan,
+  options: ProvisionOptions,
+  rerun: string,
+): Promise<string | undefined> {
+  if (ownSwarmNeedsCloudflareAccess(plan) || !(await hasState(deps.paths))) return undefined;
+  const infraDir = join(deps.paths.root, plan.infra.dir);
+  if (!(await exists(infraDir))) return undefined;
+  const { engine, env } = await existingStateEngine(deps, plan, {
+    command: rerun,
+    ...(options.services === undefined ? {} : { services: options.services }),
+  });
+  await engine.init(infraDir, { env });
+  const planFile = join(deps.paths.stateDir, "plans", "own-swarm-cf-access-remove.tfplan");
+  const summary = await engine.plan(infraDir, planFile, { destroy: true, env });
+  if (summary.changes.length === 0) return undefined;
+  if (options.planOnly === true) return summary.planHash;
+  const removal = await deps.approvals.request({
+    kind: "iac-apply",
+    planHash: summary.planHash,
+    title: `Remove Cloudflare Access for "${plan.app.name}" (removed from plan)`,
+    details: summary.changes.map((c) => `${c.action}: ${c.address}`).join("\n"),
+    allowDestroy: true,
+    confirmPhrase: plan.app.name,
+  });
+  if (!removal.approved) {
+    throw new OpsCrewError(
+      "APPROVAL_REFUSED",
+      `Removing stale Cloudflare Access for "${plan.app.name}" was not approved. Nothing on your Docker Swarm was changed.`,
+    );
+  }
+  await engine.apply(
+    infraDir,
+    planFile,
+    { approvedPlanHash: summary.planHash, allowDestroy: true },
+    { env },
+  );
+  await deps.audit.append({
+    kind: "iac",
+    actor: "opscrew",
+    action: `remove stale Cloudflare Access for Own Swarm "${plan.app.name}" (${summary.planHash.slice(0, 12)})`,
+    target: "cloudflare",
+    decision: "allow",
+  });
+  return summary.planHash;
 }
 
 /** The SHA-256 of the generated values this computer keeps, as their file has them now. */
@@ -584,6 +648,75 @@ const NO_IMAGE_YET: PlanToCome = {
   plan: "the plan that deploys the app's image to your Swarm",
   why: "GitHub Container Registry has no image of the app for this environment yet, and your Swarm can run only a built one: the deploy workflow builds it once its pull request is merged. `opscrew provision` then shows the plan with that image and asks for its approval.",
 };
+
+/** What a `--plan-only` run without an image says of the plans that go with the stack's. */
+const BESIDE_STACK_LATER: PlanToCome = {
+  plan: "the plans for what goes with the app's stack",
+  why: "With that plan OpsCrew also shows the ones for what goes with the app's stack, each with a hash of its own: Cloudflare Access, scheduled snapshots, add-on stacks and the autoscaler, set up or removed as opscrew/plan.yaml says.",
+  when: "if one of them changes",
+};
+
+/** The change the autoscaler on the user's own Swarm needs, if any, with its approval's text. */
+function ownSwarmAutoscaleStep(
+  plan: DeployPlan,
+  host: Awaited<ReturnType<typeof inspectSwarmAutoscaleHost>>,
+  dataNodeId: string,
+) {
+  const unit = `opscrew-swarm-autoscale@${plan.app.name}`;
+  const environment = plan.environment?.name ?? "prod";
+  const policy = plan.scaling?.swarmAutoscale;
+  if (policy === undefined) {
+    if (!host.hasTimer && !host.hasDropIn && host.installedRecipeSha256 === undefined) {
+      return undefined;
+    }
+    return {
+      ...planSwarmAutoscaleRemove(host, { app: plan.app.name, environment }),
+      files: undefined,
+      unit,
+      removes: true,
+      allowDestroy: false,
+      title: `Remove Own Swarm autoscaler (${unit}) from node ${dataNodeId}`,
+      details: `scaling.swarmAutoscale was removed from plan.yaml; stop and remove systemd timer, drop-in, recipe, and forced-command key for ${plan.app.name}.`,
+    };
+  }
+  const allowScaleInRemoval =
+    policy.web?.allowScaleInRemoval === true ||
+    (policy.workers ?? []).some((w) => w.allowScaleInRemoval);
+  const recipe = renderSwarmScalerRecipe(plan, {
+    billing: "kept",
+    monthlyTotal: plan.cost.monthly.amount,
+    currency: policy.monthlyBudgetCap.currency,
+  });
+  // L2-R2: skip re-approval when timer, drop-in, helper, recipe SHA-256, and gate SHA-256 already match.
+  if (
+    host.hasTimer &&
+    host.hasDropIn &&
+    host.hasHelper &&
+    host.installedRecipeSha256 === recipe.recipeSha256 &&
+    host.installedGateSha256 === SWARM_GATE_SHA256
+  ) {
+    return undefined;
+  }
+  return {
+    ...planSwarmAutoscaleInstall(host, {
+      app: plan.app.name,
+      environment,
+      recipeJson: recipe.recipeJson,
+      allowScaleInRemoval,
+      nodeImage: IMAGES.nodeAlpine.ref,
+    }),
+    unit,
+    removes: false,
+    allowDestroy: allowScaleInRemoval,
+    title: `Install Own Swarm autoscaler (${unit}) on node ${dataNodeId}`,
+    details: [
+      `Services: ${recipe.allowlistedServices.join(", ")}`,
+      `Recipe SHA-256: ${recipe.recipeSha256}`,
+      `Scale-in removal: ${allowScaleInRemoval ? "enabled (requires allowDestroy)" : "disabled"}`,
+      swarmAutoscaleDisclosure(plan.app.name, "own"),
+    ].join("\n"),
+  };
+}
 
 /**
  * How a new version reaches the user's own Swarm once `published`: never by the push alone. Without
@@ -904,7 +1037,21 @@ export async function provisionOwnSwarm(
     stackName: swarmPlan.stackName,
   };
   if (image === undefined) {
-    if (options.planOnly === true) return { applied: false, later: [NO_IMAGE_YET], outputs };
+    if (options.planOnly === true) {
+      // Only what this run may set up or remove: a first deploy without any of it has none to come.
+      const beside =
+        swarmPlan.replacingExisting ||
+        ownSwarmNeedsCloudflareAccess(plan) ||
+        snapshotScheduleOf(plan) !== undefined ||
+        enabledSwarmAddons(plan).length > 0 ||
+        plan.scaling?.swarmAutoscale !== undefined;
+      return {
+        ...(storagePlanHash === undefined ? {} : { storagePlanHash }),
+        applied: false,
+        later: [NO_IMAGE_YET, ...(beside ? [BESIDE_STACK_LATER] : [])],
+        outputs,
+      };
+    }
     await repository.write();
     await keepGenerated();
     const published = await repository.publish(values.environment, plan);
@@ -1075,9 +1222,67 @@ export async function provisionOwnSwarm(
 
   // Constitution Principle I: --plan-only NEVER mutates, even if approveHashes is also passed.
   if (options.planOnly === true) {
+    // Every other plan the run that applies asks for, those it can't make now in `unplanned`.
+    const unplanned: Unplanned = { later: [...(cfAccess?.later ?? [])], notChecked: [] };
+    const staleAccess = await planStep(
+      deps,
+      unplanned,
+      "The removal of Cloudflare Access",
+      () => removeStaleAccess(deps, plan, options, rerun),
+    );
+    const accessHash = cfAccess?.planHash ?? staleAccess;
+    const access: SwarmStepPlan | undefined =
+      accessHash === undefined
+        ? undefined
+        : {
+            hash: accessHash,
+            label:
+              staleAccess === undefined
+                ? "Cloudflare Access for the app"
+                : "removal of the app's Cloudflare Access",
+            ...(staleAccess !== undefined || cfAccess?.deletes === true
+              ? { typed: { phrase: plan.app.name, deletes: true } }
+              : {}),
+          };
+    const autoscale = ownSwarmAutoscaleStep(
+      plan,
+      await inspectSwarmAutoscaleHost(session.remote, plan.app.name),
+      resolved.dataNodeId,
+    );
+    const autoscaleStep: SwarmStepPlan | undefined =
+      autoscale === undefined
+        ? undefined
+        : {
+            hash: autoscale.planHash,
+            label: `${autoscale.removes ? "removal of the autoscaler from" : "autoscaler on"} your Docker Swarm`,
+            typed: { phrase: autoscale.plan.confirmPhrase, deletes: autoscale.removes },
+          };
+    const scheduleStep: SwarmStepPlan | undefined =
+      scheduleHash === undefined || schedulePlan === undefined
+        ? undefined
+        : {
+            hash: scheduleHash,
+            label: `${schedulePlan.action === "remove" ? "removal of the scheduled snapshots from" : "scheduled snapshots on"} your Docker Swarm`,
+          };
+    const addonSteps = addonPlans.flatMap(({ plan: ap, hash: ah }): SwarmStepPlan[] => {
+      if (ap.action === "reuse" || ap.action === "keep") return [];
+      const removes = ap.action === "remove";
+      return [
+        {
+          hash: ah,
+          label: `${removes ? "removal of the add-on stack" : "add-on stack"} ${ap.stackName}`,
+          ...(removes ? { typed: { phrase: ap.stackName, deletes: true } } : {}),
+        },
+      ];
+    });
     deps.reporter.info(
       [
         details,
+        ...(access === undefined
+          ? []
+          : [
+              `Planned ${access.label} at Cloudflare, before the stack. Approve it with \`${rerun} ${approveStepFlags(access)}\`.`,
+            ]),
         `Saved Swarm host plan (${toPosixRelative(deps.paths.root, savedFile)}). Approve it with \`${rerun} --approve ${hash}\`.`,
         ...(scheduleHash === undefined || schedulePlan === undefined
           ? []
@@ -1092,9 +1297,14 @@ export async function provisionOwnSwarm(
             : ap.action === "keep"
               ? `Planned Swarm add-on stack "${ap.stackName}": keep (still used by ${ap.usedBy.join(", ")}).`
               : ap.action === "remove"
-                ? `Planned removal of unused Swarm add-on stack "${ap.stackName}". Approve with \`${rerun} --approve ${ah}\`.`
+                ? `Planned removal of unused Swarm add-on stack "${ap.stackName}". Approve with \`${rerun} --approve ${ah} --confirm ${ap.stackName}\`.`
                 : `Planned Swarm add-on stack "${ap.stackName}". Approve with \`${rerun} --approve ${ah}\`.`,
         ),
+        ...(autoscale === undefined || autoscaleStep === undefined
+          ? []
+          : [
+              `Planned: ${autoscale.title}.\n${autoscale.details}\nApprove with \`${rerun} ${approveStepFlags(autoscaleStep)}\`.`,
+            ]),
       ].join("\n"),
     );
     return {
@@ -1104,6 +1314,13 @@ export async function provisionOwnSwarm(
         ? {}
         : { cloudflarePlanHash: cfAccess.cloudflarePlanHash }),
       ...(storagePlanHash === undefined ? {} : { storagePlanHash }),
+      ...swarmStepFields(access, [
+        ...(scheduleStep === undefined ? [] : [scheduleStep]),
+        ...addonSteps,
+        ...(autoscaleStep === undefined ? [] : [autoscaleStep]),
+      ]),
+      ...(unplanned.later.length === 0 ? {} : { later: unplanned.later }),
+      ...(unplanned.notChecked.length === 0 ? {} : { notChecked: unplanned.notChecked }),
       applied: false,
       stackApplied: false,
       outputs,
@@ -1140,47 +1357,7 @@ export async function provisionOwnSwarm(
 
   // L3: if the plan dropped security.cloudflareAccess while a previous Access IaC state exists,
   // tear down the stale Access resources cleanly.
-  if (!ownSwarmNeedsCloudflareAccess(plan) && (await hasState(deps.paths))) {
-    const infraDir = join(deps.paths.root, plan.infra.dir);
-    if (await exists(infraDir)) {
-      const { engine, env: destroyEnv } = await existingStateEngine(deps, plan, {
-        command: rerun,
-        ...(options.services === undefined ? {} : { services: options.services }),
-      });
-      await engine.init(infraDir, { env: destroyEnv });
-      const planFile = join(deps.paths.stateDir, "plans", "own-swarm-cf-access-remove.tfplan");
-      const summary = await engine.plan(infraDir, planFile, { destroy: true, env: destroyEnv });
-      if (summary.changes.length > 0) {
-        const removal = await deps.approvals.request({
-          kind: "iac-apply",
-          planHash: summary.planHash,
-          title: `Remove Cloudflare Access for "${plan.app.name}" (removed from plan)`,
-          details: summary.changes.map((c) => `${c.action}: ${c.address}`).join("\n"),
-          allowDestroy: true,
-          confirmPhrase: plan.app.name,
-        });
-        if (!removal.approved) {
-          throw new OpsCrewError(
-            "APPROVAL_REFUSED",
-            `Removing stale Cloudflare Access for "${plan.app.name}" was not approved. Nothing on your Docker Swarm was changed.`,
-          );
-        }
-        await engine.apply(
-          infraDir,
-          planFile,
-          { approvedPlanHash: summary.planHash, allowDestroy: true },
-          { env: destroyEnv },
-        );
-        await deps.audit.append({
-          kind: "iac",
-          actor: "opscrew",
-          action: `remove stale Cloudflare Access for Own Swarm "${plan.app.name}" (${summary.planHash.slice(0, 12)})`,
-          target: "cloudflare",
-          decision: "allow",
-        });
-      }
-    }
-  }
+  await removeStaleAccess(deps, plan, options, rerun);
 
   // The workflow first, as with every target: a refusal changes nothing on the Swarm.
   await repository.write();
@@ -1470,96 +1647,40 @@ export async function provisionOwnSwarm(
   // T11322 / B4 / B5 (FR-11324, FR-11325): inspect manager autoscaler state, install/update when
   // `scaling.swarmAutoscale` is configured, or remove any existing units/recipe when removed from
   // `plan.yaml`.
-  const hostAutoscale = await inspectSwarmAutoscaleHost(session.remote, plan.app.name);
-  if (plan.scaling?.swarmAutoscale !== undefined) {
-    const autoscalePolicy = plan.scaling.swarmAutoscale;
-    const allowScaleInRemoval =
-      autoscalePolicy.web?.allowScaleInRemoval === true ||
-      (autoscalePolicy.workers ?? []).some((w) => w.allowScaleInRemoval);
-    const renderedRecipe = renderSwarmScalerRecipe(plan, {
-      billing: "kept",
-      monthlyTotal: plan.cost.monthly.amount,
-      currency: autoscalePolicy.monthlyBudgetCap.currency,
-    });
-    // L2-R2: skip re-approval when timer, drop-in, helper, recipe SHA-256, and gate SHA-256 already match.
-    const alreadyUpToDate =
-      hostAutoscale.hasTimer &&
-      hostAutoscale.hasDropIn &&
-      hostAutoscale.hasHelper &&
-      hostAutoscale.installedRecipeSha256 === renderedRecipe.recipeSha256 &&
-      hostAutoscale.installedGateSha256 === SWARM_GATE_SHA256;
-    if (!alreadyUpToDate) {
-      const autoscaleInstall = planSwarmAutoscaleInstall(hostAutoscale, {
-        app: plan.app.name,
-        environment: plan.environment?.name ?? "prod",
-        recipeJson: renderedRecipe.recipeJson,
-        allowScaleInRemoval,
-        nodeImage: IMAGES.nodeAlpine.ref,
-      });
-      const autoscaleDecision = await deps.approvals.request({
-        kind: "host-apply",
-        planHash: autoscaleInstall.planHash,
-        title: `Install Own Swarm autoscaler (opscrew-swarm-autoscale@${plan.app.name}) on node ${resolved.dataNodeId}`,
-        details: [
-          `Services: ${renderedRecipe.allowlistedServices.join(", ")}`,
-          `Recipe SHA-256: ${renderedRecipe.recipeSha256}`,
-          `Scale-in removal: ${allowScaleInRemoval ? "enabled (requires allowDestroy)" : "disabled"}`,
-          swarmAutoscaleDisclosure(plan.app.name, "own"),
-        ].join("\n"),
-        confirmPhrase: autoscaleInstall.plan.confirmPhrase,
-        ...(allowScaleInRemoval ? { allowDestroy: true } : {}),
-      });
-      if (autoscaleDecision.approved) {
-        await applySwarmAutoscalePlan(session.remote, autoscaleInstall.plan, {
-          approvedHash: autoscaleInstall.planHash,
-          confirmPhrase: autoscaleInstall.plan.confirmPhrase,
-          ...(allowScaleInRemoval ? { allowDestroy: true } : {}),
-          files: autoscaleInstall.files,
-        });
-        await deps.audit.append({
-          kind: "remote-exec",
-          actor: "opscrew",
-          action: `install Own Swarm autoscaler opscrew-swarm-autoscale@${plan.app.name} (${autoscaleInstall.planHash.slice(0, 12)})`,
-          target: "own server",
-          decision: "allow",
-        });
-      } else {
-        deps.reporter.warn(
-          `Own Swarm autoscaler installation (opscrew-swarm-autoscale@${plan.app.name}) was not approved; run \`${rerun} --approve ${autoscaleInstall.planHash}\` to apply it.`,
-        );
-      }
-    }
-  } else if (
-    hostAutoscale.hasTimer ||
-    hostAutoscale.hasDropIn ||
-    hostAutoscale.installedRecipeSha256 !== undefined
-  ) {
-    const autoscaleRemove = planSwarmAutoscaleRemove(hostAutoscale, {
-      app: plan.app.name,
-      environment: plan.environment?.name ?? "prod",
-    });
-    const removeDecision = await deps.approvals.request({
+  const autoscale = ownSwarmAutoscaleStep(
+    plan,
+    await inspectSwarmAutoscaleHost(session.remote, plan.app.name),
+    resolved.dataNodeId,
+  );
+  if (autoscale !== undefined) {
+    const { planHash, unit, removes } = autoscale;
+    const { confirmPhrase } = autoscale.plan;
+    const allowDestroy = autoscale.allowDestroy ? { allowDestroy: true } : {};
+    const autoscaleDecision = await deps.approvals.request({
       kind: "host-apply",
-      planHash: autoscaleRemove.planHash,
-      title: `Remove Own Swarm autoscaler (opscrew-swarm-autoscale@${plan.app.name}) from node ${resolved.dataNodeId}`,
-      details: `scaling.swarmAutoscale was removed from plan.yaml; stop and remove systemd timer, drop-in, recipe, and forced-command key for ${plan.app.name}.`,
-      confirmPhrase: autoscaleRemove.plan.confirmPhrase,
+      planHash,
+      title: autoscale.title,
+      details: autoscale.details,
+      confirmPhrase,
+      ...allowDestroy,
     });
-    if (removeDecision.approved) {
-      await applySwarmAutoscalePlan(session.remote, autoscaleRemove.plan, {
-        approvedHash: autoscaleRemove.planHash,
-        confirmPhrase: autoscaleRemove.plan.confirmPhrase,
+    if (autoscaleDecision.approved) {
+      await applySwarmAutoscalePlan(session.remote, autoscale.plan, {
+        approvedHash: planHash,
+        confirmPhrase,
+        ...allowDestroy,
+        ...(autoscale.files === undefined ? {} : { files: autoscale.files }),
       });
       await deps.audit.append({
         kind: "remote-exec",
         actor: "opscrew",
-        action: `remove Own Swarm autoscaler opscrew-swarm-autoscale@${plan.app.name} (${autoscaleRemove.planHash.slice(0, 12)})`,
+        action: `${removes ? "remove" : "install"} Own Swarm autoscaler ${unit} (${planHash.slice(0, 12)})`,
         target: "own server",
         decision: "allow",
       });
     } else {
       deps.reporter.warn(
-        `Own Swarm autoscaler removal (opscrew-swarm-autoscale@${plan.app.name}) was not approved; run \`${rerun} --approve ${autoscaleRemove.planHash}\` to apply it.`,
+        `Own Swarm autoscaler ${removes ? "removal" : "installation"} (${unit}) was not approved; run \`${rerun} --approve ${planHash} --confirm ${confirmPhrase}\` to apply it.`,
       );
     }
   }

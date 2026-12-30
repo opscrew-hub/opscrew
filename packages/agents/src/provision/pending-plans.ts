@@ -46,9 +46,11 @@ export const RESULT_FIELDS = {
   originHeaderPlanHash: "listed",
   originMtlsPlanHash: "listed",
   hostPlanHash: "host",
+  swarmAccessPlanHash: "listed",
   swarmPlanHash: "listed",
   checkKeyPlanHash: "listed",
   stackPlanHash: "stack",
+  swarmStepPlanHashes: "listed",
   pagesPlanHash: "listed",
   pagesVerificationPlanHash: "listed",
   hostingPlanHashes: "listed",
@@ -78,6 +80,7 @@ export const RESULT_FIELDS = {
   localApplied: null,
   k8sApplied: null,
   typedNames: null,
+  planLabels: null,
   confirmRepository: null,
   later: null,
   notChecked: null,
@@ -119,9 +122,11 @@ const LABELS: Record<PlanField, string> = {
   originHeaderPlanHash: "secret header the edge provider sends your server",
   originMtlsPlanHash: "client certificate the edge provider shows your server",
   hostPlanHash: "host plan for your server",
+  swarmAccessPlanHash: "Cloudflare Access for the app",
   swarmPlanHash: "plan for your Docker Swarm",
   checkKeyPlanHash: "host plan for the scheduled check's key",
   stackPlanHash: "stack plan for your Portainer",
+  swarmStepPlanHashes: "plan for what runs beside the app on your Docker Swarm",
   pagesPlanHash: "Pages plan for GitHub Pages",
   pagesVerificationPlanHash: "GitHub's domain verification record",
   hostingPlanHashes: "hosting plan for your hosting account",
@@ -155,6 +160,8 @@ function labelOf(
   plan: DeployPlan | undefined,
   result: ProvisionResult,
 ): string {
+  const named = result.planLabels?.[hash];
+  if (named !== undefined) return named;
   switch (field) {
     case "postgresRebuildPlanHash":
       if (result.postgresCutover === true) return "PostgreSQL production cutover";

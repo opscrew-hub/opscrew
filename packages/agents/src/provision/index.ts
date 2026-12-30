@@ -189,6 +189,7 @@ export {
   storageOrderPlanFile,
   storageStateFile,
 } from "./storage";
+export { isSwarmAddonStack } from "./swarm-steps";
 export type {
   CloudflareApi,
   GitHubApi,
