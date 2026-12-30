@@ -15,7 +15,8 @@
  * - Preview values (`values.env`) flow strictly on stdin (base64-encoded), validated against
  *   `plan.valueNames` before anything is sent, and never appear in plans, argv, or logs.
  * - Teardown strips the forced-command key FIRST, removes the GC timer, and removes ONLY stacks
- *   strictly matching `^opscrew-<app>-pr-[1-9][0-9]{0,5}$` — never production or other stacks.
+ *   strictly matching `^opscrew-<app>-pr-[1-9][0-9]{0,5}$` whose every service and volume carries
+ *   the app's preview label — never production or other stacks, whatever they are named.
  */
 import type { RemoteExec } from "@opscrew/contracts";
 import { canonicalJson, isPlanHash, OpsCrewError, sha256Hex, zodIssues } from "@opscrew/core";
@@ -62,6 +63,29 @@ const SWARM_GUARD = (clusterId: string, dataNodeId: string) =>
     "fi",
   ].join("\n");
 
+/**
+ * The label every service and volume of a preview's stack has, with the app's name (iac-templates'
+ * `SWARM_PREVIEW_LABEL`).
+ */
+const SWARM_PREVIEW_LABEL = "dev.opscrew.preview";
+const STACK_NAMESPACE = "com.docker.stack.namespace";
+
+/**
+ * Whether everything under a stack name is a preview of `app`, as the preview helper decides it: the
+ * function ends with 1 when something isn't, and with 2 when Docker doesn't say.
+ */
+const OWNED = (app: string) =>
+  [
+    "owned() {",
+    `  _in="label=${STACK_NAMESPACE}=$1"`,
+    "  for _kind in service volume; do",
+    '    _every="$(docker "$_kind" ls --quiet --filter "$_in")" || return 2',
+    `    _ours="$(docker "$_kind" ls --quiet --filter "$_in" --filter ${shellQuote(`label=${SWARM_PREVIEW_LABEL}=${app}`)})" || return 2`,
+    '    if [ "$(echo "$_every" | sort)" != "$(echo "$_ours" | sort)" ]; then return 1; fi',
+    "  done",
+    "}",
+  ].join("\n");
+
 /** Command invoked on the Own Swarm manager for preview operations of `app`. */
 export function swarmPreviewCommand(app: string): string {
   if (!SWARM_PREVIEW_APP_RE.test(app)) {
@@ -104,9 +128,12 @@ export interface SwarmPreviewsHostFacts {
   controlAvailable: boolean;
   clusterId?: string;
   nodeId?: string;
-  /** Active stacks strictly matching `opscrew-<app>-pr-<N>`. */
+  /** The stacks of this app's previews: `opscrew-<app>-pr-<N>` with the app's label on all of it. */
   previewStacks: string[];
-  /** All other stacks currently present on the Swarm (excluding this app's preview edge stack). */
+  /**
+   * All other stacks currently present on the Swarm (excluding this app's preview edge stack), those
+   * that only have a preview's name among them.
+   */
   otherStacks: string[];
   hasHelper: boolean;
   hasManifest: boolean;
@@ -152,7 +179,16 @@ export async function inspectSwarmPreviewsHost(
     'echo "---SWARM---"',
     "docker info --format '{{.Swarm.LocalNodeState}} {{.Swarm.ControlAvailable}} {{if .Swarm.Cluster}}{{.Swarm.Cluster.ID}}{{end}} {{.Swarm.NodeID}}' 2>/dev/null || true",
     'echo "---STACKS---"',
-    "docker stack ls --format '{{.Name}}' 2>/dev/null || true",
+    // A machine that is no manager has none to list, which its state above says.
+    `_stacks="$(docker stack ls --format '{{.Name}}' 2>/dev/null)" || { [ "$(docker info --format '{{.Swarm.ControlAvailable}}' 2>/dev/null)" != true ] || exit 1; }`,
+    'echo "$_stacks"',
+    'echo "---FOREIGN---"',
+    OWNED(app),
+    `for _s in $(echo "$_stacks" | grep -E '^opscrew-${app}-pr-[1-9][0-9]{0,5}$' || true); do`,
+    "  _own=0",
+    '  owned "$_s" || _own=$?',
+    '  case "$_own" in 0) ;; 1) echo "$_s" ;; *) exit 1 ;; esac',
+    "done",
     'echo "---FILES---"',
     `[ -f ${shellQuote(SWARM_PREVIEW_HELPER_PATH)} ] && echo "HELPER=1" || echo "HELPER=0"`,
     `[ -f ${shellQuote(manifest)} ] && echo "MANIFEST=1" || echo "MANIFEST=0"`,
@@ -192,11 +228,16 @@ export async function inspectSwarmPreviewsHost(
 
   const prefix = `opscrew-${app}-pr-`;
   const exactRe = new RegExp(`^opscrew-${app}-pr-[1-9][0-9]{0,5}$`);
-  const allStacks = section("STACKS")
-    .split(/\r?\n/)
-    .map((s) => s.trim())
-    .filter(Boolean);
-  const previewStacks = allStacks.filter((s) => s.startsWith(prefix) && exactRe.test(s)).sort();
+  const names = (text: string) =>
+    text
+      .split(/\r?\n/)
+      .map((s) => s.trim())
+      .filter(Boolean);
+  const allStacks = names(section("STACKS"));
+  const foreign = new Set(names(section("FOREIGN")));
+  const previewStacks = allStacks
+    .filter((s) => s.startsWith(prefix) && exactRe.test(s) && !foreign.has(s))
+    .sort();
   const hasEdgeStack = allStacks.includes(edgeStack);
   const otherStacks = allStacks.filter((s) => !previewStacks.includes(s) && s !== edgeStack).sort();
 
@@ -488,10 +529,6 @@ export interface ApplySwarmPreviewsOptions {
   };
   /** Preview `values.env` content streamed strictly on stdin (install only; empty string when no values). */
   valuesEnv?: string;
-  /** Optional origin-ca TLS cert & key streamed on stdin (install only, when edge uses origin-ca). */
-  originTls?: { certPem: string; keyPem: string };
-  /** Optional Cloudflare Tunnel token streamed on stdin (install only, when edge uses tunnel mode). */
-  tunnelToken?: string;
   /** Optional pinned Docker image for root execution when login uses Docker-group root privilege. */
   rootImage?: string;
 }
@@ -500,12 +537,14 @@ export interface ApplySwarmPreviewsOptions {
  * Applies a hash-approved {@link SwarmPreviewsHostPlan} on the Own Swarm manager over SSH.
  * Refuses hash mismatch, missing `allowDestroy` / wrong `confirmApp`, tampered files, mismatched
  * value keys, or out-of-prefix stack names before executing anything remotely.
+ * @returns The stacks a removal left alone (`kept`): they have a preview's name, and something of
+ * theirs is not this app's.
  */
 export async function applySwarmPreviewsPlan(
   remote: RemoteExec,
   rawPlan: SwarmPreviewsHostPlan,
   options: ApplySwarmPreviewsOptions,
-): Promise<void> {
+): Promise<{ kept: string[] }> {
   const plan = SwarmPreviewsHostPlanSchema.parse(rawPlan);
   const expectedPrefix = `opscrew-${plan.app}-pr-`;
   if (plan.stackPrefix !== expectedPrefix) {
@@ -585,8 +624,6 @@ export async function applySwarmPreviewsPlan(
 
     const keyLine = swarmPreviewKeyLine(plan.publicKey, plan.repository, plan.app);
     const hasEdgeStack = files.edgeStack !== undefined;
-    const hasOriginTls = options.originTls !== undefined;
-    const hasTunnelToken = options.tunnelToken !== undefined && options.tunnelToken !== "";
     const edgeDir = `${recipeDir}/edge`;
     // Stream values.env first as one base64 line on stdin, followed by each payload.
     const stdinLines: string[] = [
@@ -600,15 +637,6 @@ export async function applySwarmPreviewsPlan(
             Buffer.from(files.edgeStack?.stackYaml ?? "", "utf8").toString("base64"),
             Buffer.from(files.edgeStack?.caddyfile ?? "", "utf8").toString("base64"),
           ]
-        : []),
-      ...(hasOriginTls
-        ? [
-            Buffer.from(options.originTls?.certPem ?? "", "utf8").toString("base64"),
-            Buffer.from(options.originTls?.keyPem ?? "", "utf8").toString("base64"),
-          ]
-        : []),
-      ...(hasTunnelToken
-        ? [Buffer.from(options.tunnelToken ?? "", "utf8").toString("base64")]
         : []),
       ...planPaths.map((p) => Buffer.from(files.recipeFiles[p] ?? "", "utf8").toString("base64")),
     ];
@@ -670,7 +698,7 @@ export async function applySwarmPreviewsPlan(
       `chown root:root ${shellQuote(`${gcTimerPath}.tmp`)}`,
       `chmod 0644 ${shellQuote(`${gcTimerPath}.tmp`)}`,
       `mv -f ${shellQuote(`${gcTimerPath}.tmp`)} ${shellQuote(gcTimerPath)}`,
-      // Optional preview edge stack (B1): write stack YAML, Caddyfile, optional origin-ca TLS, and deploy.
+      // Optional preview edge stack (B1): write stack YAML and Caddyfile, and deploy.
       ...(hasEdgeStack
         ? [
             `install -d -m 0755 -o root -g root ${shellQuote(edgeDir)}`,
@@ -686,26 +714,6 @@ export async function applySwarmPreviewsPlan(
             `mv -f ${shellQuote(`${edgeDir}/Caddyfile.tmp`)} ${shellQuote(`${edgeDir}/Caddyfile`)}`,
           ]
         : []),
-      ...(hasOriginTls
-        ? [
-            `install -d -m 0700 -o root -g root ${shellQuote(`${edgeDir}/tls`)}`,
-            "IFS= read -r _cert_b64",
-            `(umask 077 && printf '%s' "$_cert_b64" | base64 -d > ${shellQuote(`${edgeDir}/tls/origin.pem.tmp`)})`,
-            `chown root:root ${shellQuote(`${edgeDir}/tls/origin.pem.tmp`)} && chmod 0644 ${shellQuote(`${edgeDir}/tls/origin.pem.tmp`)}`,
-            `mv -f ${shellQuote(`${edgeDir}/tls/origin.pem.tmp`)} ${shellQuote(`${edgeDir}/tls/origin.pem`)}`,
-            "IFS= read -r _key_b64",
-            `(umask 077 && printf '%s' "$_key_b64" | base64 -d > ${shellQuote(`${edgeDir}/tls/origin.key.tmp`)})`,
-            `chown root:root ${shellQuote(`${edgeDir}/tls/origin.key.tmp`)} && chmod 0600 ${shellQuote(`${edgeDir}/tls/origin.key.tmp`)}`,
-            `mv -f ${shellQuote(`${edgeDir}/tls/origin.key.tmp`)} ${shellQuote(`${edgeDir}/tls/origin.key`)}`,
-          ]
-        : []),
-      ...(hasTunnelToken
-        ? [
-            "IFS= read -r _tunnel_b64",
-            'CLOUDFLARE_TUNNEL_TOKEN="$(printf \'%s\' "$_tunnel_b64" | base64 -d)"',
-            "export CLOUDFLARE_TUNNEL_TOKEN",
-          ]
-        : []),
       // Remaining lines: approved root-owned recipe files
       ...writeRecipeLines,
       // Deploy the per-app preview edge stack (B1)
@@ -714,7 +722,6 @@ export async function applySwarmPreviewsPlan(
             `docker stack deploy -c ${shellQuote(`${edgeDir}/swarm-stack.yaml`)} --prune --resolve-image always ${shellQuote(plan.edgeStackName)} >/dev/null`,
           ]
         : []),
-      ...(hasTunnelToken ? ["unset CLOUDFLARE_TUNNEL_TOKEN _tunnel_b64"] : []),
       // Install forced-command SSH key line for SSH_USER via getent + install -o + symlink check (B2).
       'install -d -m 0700 -o "$SSH_USER" -g "$SSH_USER" "$_h/.ssh"',
       '_keys="$_h/.ssh/authorized_keys"',
@@ -746,13 +753,13 @@ export async function applySwarmPreviewsPlan(
         `Installing Own Swarm previews for "${plan.app}" failed (exit code ${res.exitCode}).`,
       );
     }
-    return;
+    return { kept: [] };
   }
 
   // action === "remove": revoke key FIRST, stop GC timer, remove ONLY opscrew-<app>-pr-<N> stacks + volumes,
   // remove preview edge stack + volumes + overlay network (B6), and delete recipe/manifest.
-  const namespace = "com.docker.stack.namespace";
   const removeStackLines = [
+    OWNED(plan.app),
     // The longest stop grace of the recipe's services (Docker's own is 10 seconds), and half a minute.
     `_stop="$(cat ${shellQuote(recipeDir)}/template/*.yaml 2>/dev/null | awk -v most=10 '/^[[:space:]]*stop_grace_period:/ { gsub(/[^0-9]/, "", $2); if ($2 + 0 > most) most = $2 + 0 } END { print most + 30 }')"`,
     '_kept=""',
@@ -762,7 +769,7 @@ export async function applySwarmPreviewsPlan(
     '  for _s in "$@"; do docker stack rm "$_s" >/dev/null || true; done',
     "  _until=$(($(date +%s) + _stop))",
     '  for _s in "$@"; do',
-    `    _ns="label=${namespace}=$_s"`,
+    `    _ns="label=${STACK_NAMESPACE}=$_s"`,
     "    while :; do",
     '      _left="$(docker ps -aq --filter "$_ns")"',
     '      if [ -z "$_left" ]; then',
@@ -776,15 +783,26 @@ export async function applySwarmPreviewsPlan(
     "    done",
     "  done",
     "}",
-    // Each preview there is, and each whose stack is gone and whose volumes are not.
+    // Each preview there is, and each whose stack is gone and whose volumes are not. What only has
+    // a preview's name stays, and is named in _foreign. Without Docker's lists nothing is known, so
+    // nothing more is removed.
     '_previews=""',
-    `for _s in $({ docker stack ls --format '{{.Name}}'; docker volume ls --format '{{.Label "${namespace}"}}'; } | sort -u); do`,
+    '_foreign=""',
+    `_stacks="$(docker stack ls --format '{{.Name}}')"`,
+    `_volumes="$(docker volume ls --format '{{.Label "${STACK_NAMESPACE}"}}')"`,
+    `for _s in $(printf '%s\\n%s\\n' "$_stacks" "$_volumes" | sort -u); do`,
     `  case "$_s" in`,
     `    ${shellQuote(expectedPrefix)}*)`,
     `      _n="\${_s#${shellQuote(expectedPrefix)}}"`,
     '      case "$_n" in "" | 0* | *[!0-9]*) continue ;; esac',
     '      [ "${#_n}" -le 6 ] || continue',
-    '      _previews="$_previews $_s"',
+    "      _own=0",
+    '      owned "$_s" || _own=$?',
+    '      case "$_own" in',
+    '        0) _previews="$_previews $_s" ;;',
+    '        1) _foreign="$_foreign $_s" ;;',
+    "        *) exit 1 ;;",
+    "      esac",
     "      ;;",
     "  esac",
     "done",
@@ -821,6 +839,7 @@ export async function applySwarmPreviewsPlan(
     // 6. Remove approved manifest and recipe folder.
     `rm -f ${shellQuote(manifestPath)}`,
     `rm -rf ${shellQuote(recipeDir)}`,
+    `printf 'kept:%s\\n' "$_foreign"`,
   ].join("\n");
 
   const res = await runAsRoot(remote, script, {
@@ -829,12 +848,17 @@ export async function applySwarmPreviewsPlan(
     privilegeError:
       "OpsCrew cannot become root on this Swarm manager, so it cannot remove the root-owned preview helper and manifest there.",
   });
-  if (res.exitCode === REMOVAL_LEFT) {
+  /** The stacks the script's last line names after `word`. */
+  const named = (word: "left" | "kept") => {
     const last = res.stdout.trim().split("\n").at(-1) ?? "";
-    const left = last
-      .replace(/^left:/, "")
+    if (!last.startsWith(`${word}:`)) return [];
+    return last
+      .slice(word.length + 1)
       .split(" ")
       .filter((name) => name === plan.edgeStackName || SWARM_PREVIEW_STACK_RE.test(name));
+  };
+  if (res.exitCode === REMOVAL_LEFT) {
+    const left = named("left");
     throw new OpsCrewError(
       "COMMAND_FAILED",
       `Docker still uses the containers or volumes of ${left.join(", ")}, so not all of the previews' data for "${plan.app}" is removed.`,
@@ -844,7 +868,9 @@ export async function applySwarmPreviewsPlan(
   if (res.exitCode !== 0) {
     throw new OpsCrewError(
       "COMMAND_FAILED",
-      `Removing Own Swarm previews for "${plan.app}" failed (exit code ${res.exitCode}).`,
+      `Removing Own Swarm previews for "${plan.app}" failed (exit code ${res.exitCode}). GitHub can start none any more; some of them may be left.`,
+      { hint: "Run the same command again once Docker answers on the manager." },
     );
   }
+  return { kept: named("kept") };
 }
