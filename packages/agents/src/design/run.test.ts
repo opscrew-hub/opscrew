@@ -1251,7 +1251,8 @@ describe("runDesign", () => {
           enabled: true,
           version: "0.29.8",
           hostname: "hs.example.com",
-          magicDnsSuffix: "tailnet.local",
+          baseDomain: "mesh.internal",
+          adminUsers: ["admin@"],
         };
         const deps = await existingPlan("hetzner-single-cx13-fsn1", (plan) => ({
           ...deployed(plan),
