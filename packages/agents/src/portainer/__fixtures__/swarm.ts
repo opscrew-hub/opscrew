@@ -202,6 +202,9 @@ export function swarmPortainer(options: SwarmPortainerOptions): SwarmPortainer {
         },
       });
     }
+    if (authorized && init.method === "GET" && path === `${docker}/swarm`) {
+      return json(200, { ID: SWARM_ID });
+    }
     if (authorized && init.method === "GET" && path === `${docker}/configs`) {
       return json(
         200,

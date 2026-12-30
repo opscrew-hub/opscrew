@@ -76,10 +76,8 @@ describe("the workflow of previews through the gate", () => {
     for (const job of ["deploy", "remove"]) {
       const used = JSON.stringify(workflow.jobs[job]).match(/secrets\.[A-Z0-9_]+/g) ?? [];
       expect(used, job).toContain("secrets.OPSCREW_PREVIEW_PREVIEW_GATE_TOKEN");
-      expect(
-        used.filter((name) => name !== "secrets.OPSCREW_PREVIEW_PREVIEW_GATE_TOKEN"),
-        job,
-      ).toEqual(job === "deploy" ? [] : ["secrets.GITHUB_TOKEN"]);
+      const others = used.filter((name) => name !== "secrets.OPSCREW_PREVIEW_PREVIEW_GATE_TOKEN");
+      expect([...new Set(others)], job).toEqual(job === "deploy" ? [] : ["secrets.GITHUB_TOKEN"]);
     }
     for (const name of secrets) expect(name).not.toMatch(/SSH|HOST|PORTAINER|GHCR/);
     expect(file.content).not.toMatch(/PORTAINER_API_KEY|ssh /);

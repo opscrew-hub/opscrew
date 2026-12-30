@@ -202,7 +202,8 @@ describe("what may run beside the preview gate (113, D7, term 6)", () => {
       schemaVersion: 1,
       dir: "api",
     });
-    await writeArtifact("plan", paths.files.plan, swarmPlan({ deployed: true }));
+    const prod = swarmPlan({ deployed: true });
+    await writeArtifact("plan", paths.files.plan, { ...prod, app: { ...prod.app, key: "api" } });
     await recordPortainerConnection(paths, {
       url: PORTAINER_URL,
       environmentId: 3,
