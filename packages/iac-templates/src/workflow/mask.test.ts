@@ -47,7 +47,7 @@ describe("the masking file in the deploy job (Grafana Cloud)", () => {
     for (const options of [{}, { provider: "own", domain: "shop.example.com" }] as const) {
       const without = workflowWithScripts(testPlan(options), testContext());
       for (const observability of [
-        { beszel: { enabled: true, version: "0.21.1" } },
+        { beszel: { enabled: true, version: "0.21.2" } },
         { grafanaCloud: { ...GRAFANA_CLOUD, enabled: false } },
       ]) {
         expect(

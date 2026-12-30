@@ -799,7 +799,7 @@ describe("pins.ts", () => {
         `${language} ${wanted}`,
       ).toBe(true);
     }
-    expect(BUILDPACKS_OFFERS.ruby).not.toContain("4.0.7");
+    expect(BUILDPACKS_OFFERS.ruby).not.toContain("4.0.11");
   });
 });
 

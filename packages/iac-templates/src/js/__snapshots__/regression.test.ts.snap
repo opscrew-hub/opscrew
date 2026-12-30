@@ -16,7 +16,7 @@ exports[`JavaScript apps without a jsRuntime render as before feature 086 (SC-86
 {
   ".dockerignore": "fe1cdcd6d60bcf9f9f86c70b27fcc3070436f7cd53123715acf27848d2e2d972",
   ".env.example": "9033f8a4ac5e4b2853eb13d92ff7abedb85ba81e0e829c4706cac9feaefbe9d2",
-  "Dockerfile": "03d8e0d0e2ad3fd8b9f48920bbf73ee8ac0a3b863f4c67a58b3024418b97099f",
+  "Dockerfile": "4554655cc61c0d15c5a4c580a620e1b5b6a00259033018b6b3ee4409e57431a5",
   "opscrew/runtime/compose.yaml": "7c0c91f886e8931922c8103cd4ff6869ef90d496dd3a1139bdc3baafe4db2949",
 }
 `;
@@ -25,7 +25,7 @@ exports[`JavaScript apps without a jsRuntime render as before feature 086 (SC-86
 {
   ".dockerignore": "fe1cdcd6d60bcf9f9f86c70b27fcc3070436f7cd53123715acf27848d2e2d972",
   ".env.example": "9033f8a4ac5e4b2853eb13d92ff7abedb85ba81e0e829c4706cac9feaefbe9d2",
-  "Dockerfile": "421433b99b6736bbe513506c52bc55c8d28485e5592c4347654a8b401d9cc72a",
+  "Dockerfile": "aacab9c203ea32085d05686ed9c28a982ff3ee809d03a8c31c6ef94830fb689a",
   "opscrew/runtime/swarm-stack.yaml": "e1fec4969099ece9d60e849b0c5894c1116fb16163babbf77daec4c1bcdbafb5",
 }
 `;
@@ -72,7 +72,7 @@ exports[`JavaScript apps without a jsRuntime render as before feature 086 (SC-86
 {
   ".dockerignore": "fe1cdcd6d60bcf9f9f86c70b27fcc3070436f7cd53123715acf27848d2e2d972",
   ".env.example": "9033f8a4ac5e4b2853eb13d92ff7abedb85ba81e0e829c4706cac9feaefbe9d2",
-  "Dockerfile": "421433b99b6736bbe513506c52bc55c8d28485e5592c4347654a8b401d9cc72a",
+  "Dockerfile": "aacab9c203ea32085d05686ed9c28a982ff3ee809d03a8c31c6ef94830fb689a",
   "opscrew/deploy-steps/.gitattributes": "1d5d71dcc6ccd28ab46a335349ecc74742ca4b81f4fcad212f8d134f70f1f13e 644",
   "opscrew/deploy-steps/deploy-start.sh": "4822cf60b4edbb72fff949004be96e038e088d34700876f81cb6459b38fee5f1 644",
   "opscrew/deploy-steps/deploy-upload.sh": "631a4894b193b35f63130dcfead6c511917da2a5841a69af068b0caa171ac196 644",
