@@ -49,12 +49,14 @@ export {
   type PreviewGatePlan,
   previewGateDisclosure,
   previewGateHostname,
+  previewGateMinutes,
   previewGateStackName,
   previewGateUrl,
   previewGateValues,
   type RenderedPreviewGate,
   renderPreviewGate,
 } from "./preview-gate";
+export { PREVIEW_GATE_SECRET, renderSwarmPreviewWorkflow } from "./preview-workflow";
 export {
   formatSwarmPreviewManifest,
   PORTAINER_SWARM_PREVIEWS_REFUSAL,
@@ -64,7 +66,6 @@ export {
   renderSwarmPreviewEdgeStack,
   renderSwarmPreviewHelperScript,
   renderSwarmPreviewRecipe,
-  renderSwarmPreviewWorkflow,
   SWARM_PREVIEW_HELPER_PATH,
   SWARM_PREVIEW_LABEL,
   SWARM_PREVIEW_MANIFEST_DIR,

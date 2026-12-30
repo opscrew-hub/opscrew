@@ -17,15 +17,15 @@ import { afterEach, describe, expect, it } from "vitest";
 import { parse } from "yaml";
 import { testContext } from "../__fixtures__/plans";
 import { withServices } from "../catalog/__fixtures__/plans";
-import { previewGateTestPlan } from "../portainer-target/__fixtures__/plans";
+import { portainerTestPlan, previewGateTestPlan } from "../portainer-target/__fixtures__/plans";
 import type { PreviewEnvTemplates } from "../previews";
 import { withBuild } from "../workflow/__fixtures__/plans";
+import { renderSwarmPreviewWorkflow } from "./preview-workflow";
 import {
   portainerSwarmPreviewsRefusal,
   renderSwarmPreviewEdgeStack,
   renderSwarmPreviewHelperScript,
   renderSwarmPreviewRecipe,
-  renderSwarmPreviewWorkflow,
   SWARM_PREVIEW_HELPER_PATH,
   SWARM_PREVIEW_LABEL,
   SWARM_PREVIEW_MANIFEST_DIR,
@@ -586,7 +586,6 @@ describe("Own Swarm pull-request previews renderer (T11312, FR-11314)", () => {
         env: { app: "", services: {} },
       }),
     ).toThrow(/no previews on a Docker Swarm of the user's own/);
-    expect(() => renderSwarmPreviewWorkflow(plan, testContext())).toThrow(/Portainer Swarm/);
   });
 
   it("renders Own Swarm preview workflow sending only PR number and sha256 digest, matching configured sshUser (B2)", () => {

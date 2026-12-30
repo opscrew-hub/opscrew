@@ -13,18 +13,13 @@
  * - The forced command renders the stack itself from the approved recipe and accepts ONLY a pull
  *   request number and a `sha256:<64 hex>` image digest (for `up`), a PR number (for `down`), or
  *   `list`. Stack files, options/flags, paths, and image tags are all refused before Docker runs.
- * - On Portainer Swarm, previews stay refused with a plain explanation of why and what to use
- *   instead (T11327, after 0.2.18).
+ * - On a Swarm in the user's Portainer the preview gate (`preview-gate.ts`) runs the same helper with
+ *   the same recipe, and `preview-workflow.ts` asks either of them from GitHub.
  */
 import { OpsCrewError, sha256Hex } from "@opscrew/core";
-import {
-  type DeployPlan,
-  type Previews,
-  previewWorkflowPathFor,
-  webProcessOf,
-} from "@opscrew/plan-schema";
+import { type DeployPlan, type Previews, webProcessOf } from "@opscrew/plan-schema";
 import { parse, stringify } from "yaml";
-import { ACTIONS, IMAGES } from "../pins";
+import { IMAGES } from "../pins";
 import { type PreviewEnvTemplates, previewRecipeDir, previewTemplatePlan } from "../previews";
 import {
   PREVIEW_SECRET_NAME,
@@ -36,26 +31,8 @@ import { wrongTarget } from "../providers";
 import { releaseLimitMinutes } from "../release-task/limit";
 import { cloudflaredService, serviceLogging } from "../runtime/services";
 import { CONNECTOR_MEMORY_MB } from "../tunnel";
-import type { RenderContext, RenderedFile } from "../types";
-import { buildJob, buildReads } from "../workflow/build";
-import { onForge } from "../workflow/forgejo-gitea";
-import { checkSshPort, sshKeySetup, sshOptsLine } from "../workflow/index";
-import { pushPaths } from "../workflow/paths";
-import { PREVIEW_ARTIFACT_FILE, previewArtifactName } from "../workflow/preview";
-import { previewImagesScript } from "../workflow/preview-images";
-import {
-  block,
-  CHECK_IMAGE,
-  DEPLOY_SECRETS,
-  githubEnvironment,
-  job,
-  opscrew,
-  planFilePath,
-  provisionCommand,
-  run,
-  secret,
-} from "../workflow/shared";
-import { templateOf } from "../workflow/template";
+import type { RenderedFile } from "../types";
+import { planFilePath } from "../workflow/shared";
 import type { SwarmRefusal } from "./ignored";
 import { SWARM_RELEASE_SERVICE, SWARM_RUN_VARIABLE, SWARM_SEED_SERVICE } from "./one-shot";
 import { isOwnSwarmPlan } from "./own";
@@ -129,7 +106,8 @@ function previewsThroughTunnel({ target }: Pick<DeployPlan, "target">): boolean 
 /** Valid POSIX SSH username (`deploy`, `ubuntu`, `root`, etc.). */
 const SSH_USER_RE = /^[a-z_][a-z0-9_-]{0,31}$/;
 
-function checkSshUser(sshUser = "deploy"): string {
+/** The login of the user's own Swarm that GitHub's key asks as, checked. */
+export function checkSshUser(sshUser = "deploy"): string {
   if (!SSH_USER_RE.test(sshUser)) {
     throw new OpsCrewError(
       "INVALID_INPUT",
@@ -1635,243 +1613,4 @@ export function renderSwarmPreviewRecipe(
     gcTimerUnit,
     edgeStack,
   };
-}
-
-const OWN_PULL =
-  "github.event.pull_request.head.repo.full_name == github.repository && github.actor != 'dependabot[bot]'";
-const READY = `${OWN_PULL} && github.event.action != 'closed' && !github.event.pull_request.draft`;
-const NUMBER = "${{ github.event.pull_request.number }}";
-const HEAD_COMMIT = "${{ github.event.pull_request.head.sha }}";
-
-/**
- * Renders `.github/workflows/opscrew-preview[-<key>].yml` for an Own Swarm preview environment.
- * Extracts only the `sha256:<64 hex>` digest from the built image and invokes the forced-command
- * SSH key with strictly `up <number> <digest>` or `down <number>`.
- */
-export function renderSwarmPreviewWorkflow(
-  plan: DeployPlan,
-  ctx: RenderContext,
-  options: { sshUser?: string } = {},
-): RenderedFile {
-  const sshUser = checkSshUser(options.sshUser);
-  const previews = plan.environment?.previews;
-  if (previews === undefined) {
-    throw new OpsCrewError(
-      "INTERNAL",
-      `OpsCrew rendered a Swarm preview workflow for ${planFilePath(plan)}, which has no previews.`,
-    );
-  }
-  const portainerRefusal = portainerSwarmPreviewsRefusal(plan);
-  if (portainerRefusal !== undefined) {
-    throw new OpsCrewError(
-      "PHASE_PRECONDITION",
-      `Cannot render Swarm preview workflow: ${portainerRefusal.problem}.`,
-      {
-        hint: portainerRefusal.fix,
-      },
-    );
-  }
-  if (onForge(plan)) {
-    throw new OpsCrewError(
-      "INVALID_INPUT",
-      "OpsCrew's Own Swarm previews work only for a repository on GitHub.",
-      { hint: "Remove environment.previews from the environment's plan." },
-    );
-  }
-  checkSshPort(ctx.sshPort);
-  const path = previewWorkflowPathFor(plan.app.key);
-  const key = plan.app.key;
-  const paths = pushPaths(
-    { ...plan, cicd: { ...plan.cicd, workflowPath: path } },
-    buildReads(plan),
-    ctx,
-  );
-  const environment = githubEnvironment(plan);
-  const zoneEsc = previews.domain.replaceAll(".", "\\.");
-  const readSwarmAnswer = (request: "up" | "down"): string[] => {
-    const refused =
-      "2 refused (request|option|path|command|number|digest|token|tampered|prefix|swarm|memory|label)|6 busy [0-9]{1,6}";
-    const exact =
-      request === "up"
-        ? `[[ "$answer" =~ ^(0\\ running|5\\ seed-failed)\\ pr-${NUMBER}-[a-z0-9]{10}\\.${zoneEsc}$ ]]`
-        : `[[ "$answer" == "0 removed $NUMBER" ]]`;
-    return [
-      "state=error",
-      "detail=",
-      "last=\"${out##*$'\\n'}\"",
-      request === "up"
-        ? `known='^(${refused}|3 cap [0-9]{1,2}/[0-9]{1,2}|4 failed (pull|release|start|edge))$'`
-        : `known='^(${refused})$'`,
-      'if [[ "$code" -eq 255 ]]; then',
-      "  state=unreachable",
-      "elif [[ \"$last\" == 'opscrew-swarm-preview: '* ]]; then",
-      '  answer="$code ${last#opscrew-swarm-preview: }"',
-      `  if ${exact} || [[ "$answer" =~ $known ]]; then`,
-      '    answer="${answer#* }"',
-      '    state="${answer%% *}"',
-      '    detail="${answer#* }"',
-      "  fi",
-      "fi",
-      '{ echo "state=$state"; echo "detail=$detail"; } >> "$GITHUB_OUTPUT"',
-      'echo "The Swarm preview manager answered: $state $detail"',
-    ];
-  };
-
-  const deployJobLines = job({
-    id: "deploy",
-    name: "Start or update the Swarm preview",
-    needs: "build",
-    if: `\${{ ${READY} }}`,
-    ...(environment === undefined
-      ? {}
-      : { environment: { name: environment, url: "${{ steps.up.outputs.url }}" } }),
-    permissions: ["contents: read", "packages: read"],
-    outputs: [
-      "state: ${{ steps.up.outputs.state }}",
-      "detail: ${{ steps.up.outputs.detail }}",
-      "url: ${{ steps.up.outputs.url }}",
-    ],
-    steps: [
-      ...sshKeySetup(plan, false),
-      "- id: up",
-      "  name: Ask the Swarm manager to deploy the PR preview stack",
-      "  env:",
-      `    HOST: ${secret(plan, DEPLOY_SECRETS.host)}`,
-      "    IMAGE: ${{ needs.build.outputs.image }}",
-      `    NUMBER: ${NUMBER}`,
-      `    SEE: ${opscrew(plan, "preview logs")} <number>`,
-      "    REGISTRY_TOKEN: ${{ secrets.GITHUB_TOKEN }}",
-      ...run([
-        "set -uo pipefail",
-        ...CHECK_IMAGE,
-        'DIGEST="${IMAGE#*@}"',
-        'if [[ ! "$DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]]; then echo "::error::Expected a sha256 image digest"; exit 1; fi',
-        sshOptsLine(ctx.sshPort, false, false),
-        "code=0",
-        // Sends ONLY the PR number and sha256 digest; the forced command renders the stack itself.
-        `out="$(printf '%s\\n' "$REGISTRY_TOKEN" | ssh "\${ssh_opts[@]}" "${sshUser}@\${HOST}" "up $NUMBER $DIGEST")" || code=$?`,
-        "unset REGISTRY_TOKEN",
-        ...readSwarmAnswer("up"),
-        "url=",
-        // A preview whose seed failed runs too, only without its test data.
-        'if [[ "$state" == running || "$state" == seed-failed ]]; then',
-        '  url="https://$detail"',
-        "fi",
-        'echo "url=$url" >> "$GITHUB_OUTPUT"',
-        'if [[ "$state" == seed-failed ]]; then echo "::warning::The preview runs, but its seed command failed. See its log with: ${SEE}"; fi',
-      ]),
-      "- name: Stop unless the preview runs",
-      "  if: steps.up.outputs.url == ''",
-      "  env:",
-      "    STATE: ${{ steps.up.outputs.state }}",
-      "    DETAIL: ${{ steps.up.outputs.detail }}",
-      ...run(['echo "::error::The Swarm preview did not start ($STATE $DETAIL)."', "exit 1"]),
-      "- name: Write preview metadata artifact",
-      "  if: steps.up.outputs.url != ''",
-      "  env:",
-      "    PREVIEW_URL: ${{ steps.up.outputs.url }}",
-      "    PREVIEW_STATE: ${{ steps.up.outputs.state }}",
-      `    PREVIEW_PR: ${NUMBER}`,
-      `    PREVIEW_COMMIT: ${HEAD_COMMIT}`,
-      `    PREVIEW_APP: ${plan.app.name}`,
-      ...run([
-        "set -euo pipefail",
-        `node -e 'const fs=require("node:fs");fs.writeFileSync(process.env.RUNNER_TEMP+"/${PREVIEW_ARTIFACT_FILE}",JSON.stringify({url:process.env.PREVIEW_URL,state:process.env.PREVIEW_STATE,pr:Number(process.env.PREVIEW_PR),commit:process.env.PREVIEW_COMMIT,app:process.env.PREVIEW_APP},null,2)+"\\n");'`,
-      ]),
-      "- name: Publish preview URL artifact",
-      "  if: steps.up.outputs.url != ''",
-      `  uses: ${ACTIONS.uploadArtifact}`,
-      "  with:",
-      `    name: ${previewArtifactName(plan.app.key)}`,
-      `    path: \${{ runner.temp }}/${PREVIEW_ARTIFACT_FILE}`,
-      `    retention-days: ${previews.lifetimeDays}`,
-      "    if-no-files-found: error",
-    ],
-  });
-
-  const removeJobLines = job({
-    id: "remove",
-    name: "Remove the Swarm preview",
-    if: `\${{ ${OWN_PULL} && github.event.action == 'closed' }}`,
-    ...(environment === undefined ? {} : { environment: { name: environment, deployment: false } }),
-    permissions: ["deployments: write", "packages: write"],
-    steps: [
-      ...sshKeySetup(plan, false),
-      "- id: down",
-      "  name: Ask the Swarm manager to remove the PR preview stack",
-      "  env:",
-      `    HOST: ${secret(plan, DEPLOY_SECRETS.host)}`,
-      `    NUMBER: ${NUMBER}`,
-      ...run([
-        "set -uo pipefail",
-        sshOptsLine(ctx.sshPort, false, false),
-        "code=0",
-        `out="$(ssh "\${ssh_opts[@]}" "${sshUser}@\${HOST}" "down $NUMBER" < /dev/null)" || code=$?`,
-        ...readSwarmAnswer("down"),
-      ]),
-      "- name: Delete the images of pull requests no longer open",
-      "  if: ${{ !cancelled() }}",
-      "  shell: node {0}",
-      "  env:",
-      "    TOKEN: ${{ secrets.GITHUB_TOKEN }}",
-      `    NUMBER: ${NUMBER}`,
-      "  run: |",
-      ...block([...previewImagesScript(plan).split("\n"), "main();"], 4),
-      "- name: Stop unless the preview was removed",
-      "  if: steps.down.outputs.state != 'removed'",
-      "  env:",
-      "    STATE: ${{ steps.down.outputs.state }}",
-      ...run([
-        'echo "::error::The Swarm manager did not confirm the preview removal ($STATE)."',
-        "exit 1",
-      ]),
-    ],
-  });
-
-  const skippedJobLines = job({
-    id: "skipped",
-    name: "Say why there is no preview",
-    if: `\${{ !(${OWN_PULL}) && github.event.action != 'closed' }}`,
-    permissions: [],
-    steps: [
-      "- name: Say why there is no preview",
-      ...run([
-        "set -euo pipefail",
-        'echo "No preview for this pull request: OpsCrew makes previews only of pull requests from branches of this repository, never from forks or Dependabot, whose runs get no secrets." >> "$GITHUB_STEP_SUMMARY"',
-      ]),
-    ],
-  });
-
-  const lines = [
-    `# Generated by OpsCrew from ${planFilePath(plan)}; \`${provisionCommand(plan)}\` regenerates it.`,
-    `# Builds each pull request from a branch of this repository and asks your Docker Swarm manager`,
-    `# to deploy an isolated stack (${swarmPreviewStackPrefix(plan.app.name)}<number>) via the forced command`,
-    `# ${SWARM_PREVIEW_HELPER_PATH} ${plan.app.name}. The manager verifies the SHA-256 recipe and accepts`,
-    `# only a PR number and a sha256 image digest. \`${opscrew(plan, "preview list")}\` lists active previews.`,
-    `name: OpsCrew Swarm preview${key === undefined ? "" : ` ${key}`}`,
-    "",
-    "on:",
-    "  pull_request:",
-    "    types: [opened, synchronize, reopened, ready_for_review, closed]",
-    "    paths:",
-    ...paths.map((p) => `      - ${JSON.stringify(p)}`),
-    "",
-    "permissions:",
-    "  contents: read",
-    "",
-    "concurrency:",
-    `  group: opscrew-preview${key === undefined ? "" : `-${key}`}-${NUMBER}`,
-    "  cancel-in-progress: true",
-    "",
-    "jobs:",
-    ...skippedJobLines,
-    "",
-    ...buildJob(plan, `\${{ ${READY} }}`),
-    "",
-    ...deployJobLines,
-    "",
-    ...removeJobLines,
-    "",
-  ];
-  return { path, content: lines.join("\n"), kind: "workflow", template: templateOf("gha-preview") };
 }

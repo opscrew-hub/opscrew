@@ -136,8 +136,8 @@ export interface RenderedPreviewGate {
   repoFiles: RenderedFile[];
 }
 
-/** How long one `up` may take: its waits in the helper, one after the other. */
-function requestMinutes(plan: DeployPlan): number {
+/** How long one request may take, in minutes: the waits of an `up` in the helper, one after the other. */
+export function previewGateMinutes(plan: DeployPlan): number {
   // The lock, the data services, the release command, the version, the seed.
   return 10 + 15 + releaseLimitMinutes(plan) + 15 + releaseLimitMinutes(plan) + 5;
 }
@@ -196,10 +196,13 @@ export function renderPreviewGate(
   const privateImage = plan.environment?.previews?.privateImage === true;
 
   const configs: SwarmConfig[] = [];
-  /** A config of the stack's, named by its content, where a service has it. */
+  /**
+   * A config of the stack's, named by its content, where a service has it. With the longest app
+   * name and a `name` of six letters its own is as long as Docker allows (64).
+   */
   const config = (name: string, content: string, target: string, mode = 0o444) => {
     const sha256 = sha256Hex(content);
-    const source = `${stackName}-${name}-${sha256.slice(0, 12)}`;
+    const source = `opscrew-${app}-gate-${name}-${sha256.slice(0, 12)}`;
     configs.push({ name: source, path: `${stackName}/${name}`, content, sha256 });
     return { source, target, mode };
   };
@@ -235,7 +238,7 @@ export function renderPreviewGate(
     ...(readOnly ? { read_only: true } : {}),
   });
   const MB = 1024 * 1024;
-  const minutes = String(requestMinutes(plan));
+  const minutes = String(previewGateMinutes(plan));
 
   const {
     restart: _restart,
@@ -253,7 +256,7 @@ export function renderPreviewGate(
       128,
       {
         image: IMAGES.caddy.ref,
-        configs: [config("caddyfile", gateCaddyfile(plan, stackName), "/etc/caddy/Caddyfile")],
+        configs: [config("caddy", gateCaddyfile(plan, stackName), "/etc/caddy/Caddyfile")],
         volumes: [
           volume("sites", "/etc/caddy/sites", true),
           tmpfs("/data", 8 * MB),
@@ -317,7 +320,7 @@ export function renderPreviewGate(
           config("runner", renderPreviewGateRunner(), PREVIEW_GATE_RUNNER_PATH, 0o555),
           config("helper", renderSwarmPreviewHelperScript(), SWARM_PREVIEW_HELPER_PATH, 0o555),
           config("recipe", previewGateBundle(recipe.recipeFiles), PREVIEW_GATE_PATHS.recipe),
-          config("manifest", recipe.manifest, `${SWARM_PREVIEW_MANIFEST_DIR}/${app}.sha256`),
+          config("sums", recipe.manifest, `${SWARM_PREVIEW_MANIFEST_DIR}/${app}.sha256`),
         ],
         volumes: [
           { type: "bind", source: "/var/run/docker.sock", target: "/var/run/docker.sock" },

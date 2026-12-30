@@ -177,7 +177,7 @@ describe("the preview gate's stack", () => {
   it("binds each program and the recipe to the stack file by content", () => {
     for (const { name, content, sha256 } of gate.configs) {
       expect(sha256).toBe(sha256Hex(content));
-      expect(name).toBe(`${gate.stackName}-${name.split("-").at(-2)}-${sha256.slice(0, 12)}`);
+      expect(name).toBe(`opscrew-${APP}-gate-${name.split("-").at(-2)}-${sha256.slice(0, 12)}`);
       expect(name.length).toBeLessThanOrEqual(64);
       // Docker's own limit for a config.
       expect(Buffer.byteLength(content)).toBeLessThan(500_000);
@@ -215,7 +215,7 @@ describe("the preview gate's stack", () => {
     const plan = gatePlan();
     expect(previewGateHostname(plan)).toBe(`gate.${DOMAIN}`);
     expect(previewGateUrl(plan)).toBe(`https://gate.${DOMAIN}/v1/previews`);
-    const caddyfile = gate.configs.find(({ name }) => name.includes("-caddyfile-"))?.content;
+    const caddyfile = gate.configs.find(({ name }) => name.includes("-gate-caddy-"))?.content;
     expect(caddyfile).toContain(`http://gate.${DOMAIN} {`);
     expect(caddyfile).toContain("reverse_proxy opscrew-shop-preview-preview-gate_gate:8080");
     expect(caddyfile).toContain("max_size 1KB");
@@ -552,9 +552,9 @@ describe("the gate's front", () => {
 function startRunner(options: { packageToken?: string; helper?: (root: string) => string } = {}) {
   const root = temp("gate-runner");
   const at = (path: string) => join(root, path.slice(1));
-  const gate = render(gatePlan({ privateImage: options.packageToken !== undefined }));
+  const gate = render(gatePlan(options.packageToken === undefined ? {} : { privateImage: true }));
   const content = (name: string) =>
-    gate.configs.find((config) => config.name.includes(`-${name}-`))?.content ?? "";
+    gate.configs.find((config) => config.name.includes(`-gate-${name}-`))?.content ?? "";
   const put = (path: string, text: string, mode = 0o644) => {
     mkdirSync(dirname(at(path)), { recursive: true });
     writeFileSync(at(path), text);
