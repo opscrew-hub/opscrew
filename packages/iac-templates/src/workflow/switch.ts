@@ -383,6 +383,21 @@ export function appEnvWrite(dir: string): string {
   return `rm -f ${dir}/${START_SWITCHED} && umask 077 && { if [ -f ${path} ]; then cp -p ${path} ${path}.previous; else rm -f ${path}.previous; fi; } && cat > ${path}`;
 }
 
+/**
+ * The command a pipeline runs before it changes anything in the app's folder `dir`: the kept values
+ * of the last deploy ({@link appEnvWrite}, their names too) and its marker ({@link START_SWITCHED})
+ * go. A run that then fails before it writes `app.env` has no switch and no earlier values to its
+ * name, so its rollback leaves the running version and its values alone. GitHub's, Forgejo's and
+ * Gitea's jobs need none: there a step tells the rollback how far the run got ({@link keepValues}).
+ */
+export function lastDeployRemoval(plan: Pick<DeployPlan, "environment">, dir: string): string {
+  const names =
+    plan.environment?.encryptedEnvFile === undefined
+      ? ""
+      : ` ${dir}/${ENCRYPTED_ENV_NAMES_FILE}.previous`;
+  return `rm -f ${dir}/${START_SWITCHED} ${dir}/app.env.previous${names}`;
+}
+
 /** The files {@link VALUES_BEFORE} keeps: the app's values and Grafana Alloy's masking file. */
 const KEPT_VALUES = "app.env mask.re";
 

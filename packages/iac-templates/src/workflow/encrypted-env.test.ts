@@ -21,6 +21,8 @@ import { appDir } from "../edge";
 import { poolPlan, scalingPlan } from "./__fixtures__/scaling";
 import { Host, NEW, OLD, running } from "./__fixtures__/server";
 import { runSh, shWorks, write } from "./__fixtures__/sh";
+import { renderAzurePipeline } from "./azure-pipelines";
+import { renderBitbucketPipeline } from "./bitbucket-pipelines";
 import {
   decryptEncryptedEnvLines,
   ENCRYPTED_ENV_NAMES_FILE,
@@ -35,6 +37,7 @@ import { DEPLOY_SECRETS } from "./shared";
 import {
   appEnvWrite,
   keepValues,
+  lastDeployRemoval,
   rollbackCommands,
   switchCommands,
   valuesBackCommands,
@@ -58,25 +61,23 @@ function runnerPlan(
   overrides: {
     runner?: "server" | "host";
     encryptedEnvFile?: string;
-    cicdProvider?: "github-actions" | "gitlab-ci" | "forgejo-actions" | "gitea-actions";
+    cicdProvider?: DeployPlan["cicd"]["provider"];
     monitoring?: boolean;
   } = {},
 ): DeployPlan {
   const base = testPlan();
   const runner = overrides.runner ?? "server";
   const provider = overrides.cicdProvider ?? "github-actions";
-  const workflowPath =
-    provider === "gitlab-ci"
-      ? ".gitlab-ci.yml"
-      : provider === "forgejo-actions"
-        ? ".forgejo/workflows/opscrew-deploy.yml"
-        : provider === "gitea-actions"
-          ? ".gitea/workflows/opscrew-deploy.yml"
-          : base.cicd.workflowPath;
-  const registry = CICD_HOSTS[provider].registry;
+  const { registry, workflowPath } = CICD_HOSTS[provider];
   return DeployPlanSchema.parse({
     ...base,
-    cicd: { ...base.cicd, provider, registry, workflowPath },
+    cicd: {
+      ...base.cicd,
+      provider,
+      registry,
+      workflowPath: workflowPath([]),
+      ...(registry === "acr" ? { registryHost: "acmeshop.azurecr.io" } : {}),
+    },
     environment: {
       ...base.environment,
       runner,
@@ -634,6 +635,12 @@ describe.skipIf(!shWorks())(
 describe("encrypted values with the app's other settings (116, review of #712)", () => {
   const FILE = ".env.production";
   const ACTIONS = ["github-actions", "forgejo-actions", "gitea-actions"] as const;
+  /** The Git hosts whose deploy is one script ({@link serverSteps}). */
+  const PIPELINES = {
+    "gitlab-ci": renderGitLabPipeline,
+    "azure-pipelines": renderAzurePipeline,
+    "bitbucket-pipelines": renderBitbucketPipeline,
+  };
 
   /** {@link poolPlan}, whose app and worker also run on servers created on demand, on `provider`. */
   function pooled(provider: (typeof ACTIONS)[number], runner: "server" | "host"): DeployPlan {
@@ -841,6 +848,22 @@ describe("encrypted values with the app's other settings (116, review of #712)",
     }
   });
 
+  it("takes away what the last deploy kept before a pipeline changes the server", () => {
+    for (const [host, render] of Object.entries(PIPELINES)) {
+      const cicdProvider = host as keyof typeof PIPELINES;
+      for (const encryptedEnvFile of [undefined, FILE]) {
+        const plan = runnerPlan({ cicdProvider, runner: "host", encryptedEnvFile });
+        const text = render(plan, testContext()).content;
+        const removal = text.indexOf(lastDeployRemoval(plan, appDir(plan)));
+        expect(removal, host).toBeGreaterThan(0);
+        // Then the file that lets the rollback run, then the upload.
+        const target = text.indexOf("> .opscrew-rollback.target", removal);
+        expect(target, host).toBeGreaterThan(removal);
+        expect(text.indexOf("mkdir -p /srv/apps/shop", removal), host).toBeGreaterThan(target);
+      }
+    }
+  });
+
   /** Runs `line` in the app's folder on `host`, as an upload does. */
   const upload = (host: Host, line: string) => {
     const res = host.run([`cd '${toPosix(host.app)}'`, line], []);
@@ -873,6 +896,24 @@ describe("encrypted values with the app's other settings (116, review of #712)",
     expect(back.status, back.stdout + back.stderr).toBe(0);
     expect(host.read("app.env")).toBe("KEY=running\n");
     expect(names(host)).toBe("KEY\n");
+  });
+
+  it.skipIf(!shWorks())("a pipeline cut off before the names keeps them and the values", () => {
+    const { plan, host } = server(FILE);
+    host.write("app.env", "KEY=running\n");
+    host.write("app.env.previous", "OLD=two deploys ago\n");
+    host.write(ENCRYPTED_ENV_NAMES_FILE, "KEY\n");
+    host.write(`${ENCRYPTED_ENV_NAMES_FILE}.previous`, "OLD\n");
+    host.write(".env", `APP_IMAGE=${NEW}\n`);
+    host.write(".env.previous", `APP_IMAGE=${OLD}\n`);
+    host.write(".start.switched", "");
+    upload(host, HERE(lastDeployRemoval(plan, ".")));
+    const back = host.run(rollbackCommands(plan), [NEW]);
+    expect(back.status, back.stdout + back.stderr).toBe(0);
+    expect(back.stdout.trim()).toBe("unchanged");
+    expect(host.read("app.env")).toBe("KEY=running\n");
+    expect(names(host)).toBe("KEY\n");
+    expect(host.read(".env")).toBe(`APP_IMAGE=${NEW}\n`);
   });
 
   // A failed rolling deploy stops before the switch, a failed recreate deploy after it.

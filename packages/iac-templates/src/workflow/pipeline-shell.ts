@@ -64,6 +64,7 @@ import {
   HELD_ROLLBACK,
   heldSaid,
   KEPT_START_SCRIPT,
+  lastDeployRemoval,
   pausedProbe,
   pausedRefusalLines,
   rollbackCommands,
@@ -689,6 +690,8 @@ export function serverSteps(
         "trap cleanup_logout EXIT",
         ...pulled,
         ...(isRollback ? decryptForRollback : []),
+        // Before the file that lets the rollback run: without this, it would act on the last deploy.
+        onTarget(lastDeployRemoval(plan, targetDir)),
         `printf 'IMAGE=%s\\nMODE=%s\\n' ${targetImage} ${isRollback ? "rollback" : "deploy"} > ${ROLLBACK_TARGET_FILE}`,
         ...upload,
         ...envWriteLines,
