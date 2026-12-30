@@ -278,7 +278,11 @@ npx opscrew design --option aws-balanced --set database.service=mongodb-atlas-aw
   Service Account** environment variables (`MONGODB_ATLAS_CLIENT_ID`,
   `MONGODB_ATLAS_CLIENT_SECRET`, and `MONGODB_ATLAS_ORG_ID`) before running `provision`, `rotate`,
   `snapshot`, `restore`, `status`, `drift`, or `destroy` (`provision`, `drift` and `destroy` stop
-  before `tofu plan` if any is missing). OpsCrew pins `mongodb/mongodbatlas ~> 2.0` **only** when `mongodb-atlas-aws` is selected
+  before `tofu plan` if any is missing). Give the service account the organization role
+  **Organization Project Creator**, not Organization Owner: OpsCrew only creates a project of its own
+  and works inside it, and [whoever creates a project is its Project
+  Owner](https://www.mongodb.com/docs/atlas/tutorial/manage-projects/). If you replace the service
+  account later, give the new one **Project Owner** on that project. OpsCrew pins `mongodb/mongodbatlas ~> 2.0` **only** when `mongodb-atlas-aws` is selected
   and **never** writes `mongodbatlas_database_user` into HCL or `.tfstate`. SCRAM-SHA-256 users
   (`opscrew_a` / `opscrew_b`) or `MONGODB-AWS` IAM role users (`--set database.iamAuth=true`) are
   managed strictly out-of-band through the Atlas Admin API v2, and `MONGODB_URI` is written directly
