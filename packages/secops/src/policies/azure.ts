@@ -6,8 +6,9 @@
  * fails closed):
  * 1. GitHub OIDC Federated Identity Credential (`azurerm_federated_identity_credential`): exact
  *    `issuer`, `audience = ["api://AzureADTokenExchange"]`, and strict wildcard-free `subject`
- *    pinned to `repo:<owner>/<repo>:environment:<env>` or `ref:refs/heads/<branch>` (rejects
- *    `pull_request` and wildcards).
+ *    pinned to `repo:<owner>/<repo>:environment:<env>` or `ref:refs/heads/<branch>`, the repository
+ *    also in GitHub's form with numeric ids, `<owner>@<id>/<repo>@<id>` (rejects `pull_request` and
+ *    wildcards).
  * 2. Least-privilege RBAC (`azurerm_role_assignment`): blocks `Owner`, `User Access Administrator`,
  *    `Role Based Access Control Administrator` (by name OR built-in role GUID) and blocks
  *    subscription-wide `Contributor`; fails closed when role or scope is unknown.
@@ -45,7 +46,7 @@ const CONTRIBUTOR_GUID = "b24988ac-6180-42a0-ab88-20f7382dd24c";
 const OPEN_SOURCES_LOWER = new Set(["*", "internet", "any", "0.0.0.0/0", "::/0"]);
 const SENSITIVE_PORTS = new Set([22, 3306, 5432, 6379, 27017]);
 const STRICT_OIDC_SUB_RE =
-  /^repo:[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+:(?:environment:[^\s*]+|ref:refs\/heads\/[^\s*]+)$/;
+  /^repo:(?:[\w.-]+\/[\w.-]+|[\w.-]+@\d+\/[\w.-]+@\d+):(?:environment:[^\s*]+|ref:refs\/heads\/[^\s*]+)$/;
 
 function policy(
   policyId: string,

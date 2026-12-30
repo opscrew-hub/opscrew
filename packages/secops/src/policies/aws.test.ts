@@ -68,6 +68,43 @@ function makePlanJson(
 }
 
 describe("034 AWS SecOps static policies (T3406)", () => {
+  it("takes GitHub's subject with numeric ids, and nothing with a wildcard in it", () => {
+    const passes = (sub: unknown) => {
+      const trust = {
+        Version: "2012-10-17",
+        Statement: [
+          {
+            Effect: "Allow",
+            Action: "sts:AssumeRoleWithWebIdentity",
+            Condition: {
+              StringEquals: {
+                "token.actions.githubusercontent.com:aud": "sts.amazonaws.com",
+                "token.actions.githubusercontent.com:sub": sub,
+              },
+            },
+          },
+        ],
+      };
+      const role = {
+        address: "aws_iam_role.github_deploy",
+        type: "aws_iam_role",
+        values: { assume_role_policy: JSON.stringify(trust) },
+      };
+      const results = evaluateAwsPlanPolicies(makePlanJson([role]), awsPlan());
+      return results.find((one) => one.policyId === "aws-oidc-strict-sub")?.passed;
+    };
+    expect(passes("repo:acme@12/shop@34:environment:prod")).toBe(true);
+    for (const sub of [
+      "repo:acme@*/shop@34:environment:prod",
+      "repo:acme@12/*",
+      "repo:acme@12/shop@34:environment:*",
+      // Two forms at once.
+      ["repo:acme/shop:environment:prod", "repo:acme@12/shop@34:environment:prod"],
+    ]) {
+      expect(passes(sub), String(sub)).toBe(false);
+    }
+  });
+
   it("passes a clean least-privilege AWS plan with strict OIDC, private RDS, per-bucket S3 BPA + SSE, and log retention", () => {
     const planJson = makePlanJson([
       {
