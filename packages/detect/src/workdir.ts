@@ -226,3 +226,50 @@ export function fileCapabilityNote(text: string, path: string): string | undefin
   const file = posix.basename(binary);
   return `${path} builds on ${repository}, whose ${file} binary (${binary}) carries the file capability cap_net_bind_service. OpsCrew runs the app's container with every capability dropped (cap_drop: ALL) and no-new-privileges, so the kernel refuses to start that binary ("operation not permitted") and the deploy fails its health check. Drop the capability in the Dockerfile, after the FROM line: \`RUN setcap -r ${binary}\` (where the image has setcap), or copy the binary over itself, which drops it: \`RUN cp ${binary} /tmp/${file} && mv /tmp/${file} ${binary}\`. The app then needs a port above 1024 (8080, say).`;
 }
+
+/** The user a Dockerfile's last stage runs as ({@link dockerfileUser}). */
+export interface DockerfileUser {
+  /** As `USER` gives it: a number or a name, without the group. */
+  user: string;
+  /** Its number, when `USER` is one or the Dockerfile says which it is. */
+  uid?: number;
+}
+
+/** Users whose number is the same in every image that has them. */
+const KNOWN_USERS: Readonly<Record<string, number>> = { root: 0, nobody: 65534, nonroot: 65532 };
+
+/** The number `useradd` or `adduser` gives `name` in one of `chain`'s `RUN` lines. */
+function createdUid(chain: readonly DockerfileStage[], name: string): number | undefined {
+  for (const line of chain.flatMap((stage) => stage.lines)) {
+    for (const command of line.replace(/^RUN\s+/i, "").split(/&&|\|\||;/)) {
+      const words = command.trim().split(/\s+/);
+      if (!words.some((word) => /(?:^|\/)(?:useradd|adduser)$/.test(word))) continue;
+      const uid = /\s(?:--uid[=\s]\s*|-[a-zA-Z]*u\s*)(\d+)(?:\s|$)/.exec(command)?.[1];
+      if (uid !== undefined && words.includes(name)) return Number(uid);
+    }
+  }
+  return undefined;
+}
+
+/**
+ * The user the app runs as in a Dockerfile's image: the last `USER` of its last stage and the
+ * stages it builds on, with its number where the file says it. `undefined` without one (the base
+ * image's user), or when it holds a variable.
+ */
+export function dockerfileUser(text: string): DockerfileUser | undefined {
+  const chain = finalStageChain(text);
+  const last = chain
+    .flatMap((stage) => stage.lines)
+    .map((line) => /^USER\s+(\S+)/i.exec(line)?.[1])
+    .filter((value) => value !== undefined)
+    .at(-1);
+  if (last === undefined || last.includes("$")) return undefined;
+  const user = last.replace(/^(["'])(.*)\1$/, "$2").split(":")[0] ?? "";
+  if (/^\d+$/.test(user)) return { user, uid: Number(user) };
+  const base = (chain[0]?.image ?? "").replace(/@.*$/, "").replace(/:[^/]*$/, "");
+  const uid =
+    createdUid(chain, user) ??
+    KNOWN_USERS[user] ??
+    (user === "node" && base.split("/").at(-1) === "node" ? 1000 : undefined);
+  return uid === undefined ? { user } : { user, uid };
+}
