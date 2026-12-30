@@ -847,12 +847,13 @@ describe("encrypted values with the app's other settings (116, review of #712)",
     expect(res.status, res.stderr).toBe(0);
   };
   /** The server of an app that deploys without the setting unless `encryptedEnvFile` is given. */
-  const server = (encryptedEnvFile?: string) => {
+  const server = (encryptedEnvFile?: string, strategy: "rolling" | "recreate" = "rolling") => {
     const base = scalingPlan({ scaled: false });
     const plan: DeployPlan = {
       ...base,
       environment: runnerPlan({ encryptedEnvFile }).environment,
       processes: { ...base.processes, workers: [], cron: [] },
+      deploy: { ...base.deploy, strategy },
     };
     return { plan, host: new Host({ app: running() }) };
   };
@@ -874,10 +875,11 @@ describe("encrypted values with the app's other settings (116, review of #712)",
     expect(names(host)).toBe("KEY\n");
   });
 
-  it.skipIf(!shWorks())(
-    "takes the names away with the first deploy without the setting, and brings them back when it fails",
-    () => {
-      const { plan, host } = server();
+  // A failed rolling deploy stops before the switch, a failed recreate deploy after it.
+  it.skipIf(!shWorks()).each(["rolling", "recreate"] as const)(
+    "takes the names away with the first deploy without the setting, and brings them back when it fails (%s)",
+    (strategy) => {
+      const { plan, host } = server(undefined, strategy);
       const values = (text: string) =>
         upload(host, `printf '%s\\n' '${text}' | ${HERE(appEnvWrite("."))}`);
       const deploy = (env: Record<string, string> = {}) =>
@@ -885,7 +887,7 @@ describe("encrypted values with the app's other settings (116, review of #712)",
       host.write("app.env", "KEY=decrypted\n");
       host.write(ENCRYPTED_ENV_NAMES_FILE, "KEY\n");
 
-      // It fails after the switch: app.env and the names of its decrypted values come back.
+      // It fails: app.env and the names of its decrypted values come back.
       values("KEY=set in OpsCrew");
       expect(deploy({ FAKE_UNHEALTHY: "1" }).status).not.toBe(0);
       host.run(rollbackCommands(plan), [NEW]);

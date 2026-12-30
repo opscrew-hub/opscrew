@@ -66,11 +66,17 @@ export function encryptedEnvNamesWriteCommand(
 }
 
 /**
+ * Where {@link RETIRE_ENCRYPTED_ENV_NAMES} moves the names. The name is short because a canary's
+ * rollback script is close to GitHub's limit on one step.
+ */
+const RETIRED_NAMES = ".names.before";
+
+/**
  * The start script's line, in the app's folder, for a plan without `encryptedEnvFile`: once the
  * switch runs this deploy's values, the names an earlier deploy decrypted no longer describe
- * `app.env`, so {@link ENCRYPTED_ENV_NAMES_FILE} moves to its `.previous`.
+ * `app.env`, so {@link ENCRYPTED_ENV_NAMES_FILE} moves to {@link RETIRED_NAMES} for the rollback.
  */
-export const RETIRE_ENCRYPTED_ENV_NAMES = `rm -f ${ENCRYPTED_ENV_NAMES_FILE}.previous && { [ ! -f ${ENCRYPTED_ENV_NAMES_FILE} ] || mv ${ENCRYPTED_ENV_NAMES_FILE} ${ENCRYPTED_ENV_NAMES_FILE}.previous; }`;
+export const RETIRE_ENCRYPTED_ENV_NAMES = `rm -f ${RETIRED_NAMES} && { [ ! -f ${ENCRYPTED_ENV_NAMES_FILE} ] || mv ${ENCRYPTED_ENV_NAMES_FILE} ${RETIRED_NAMES}; }`;
 
 /**
  * The same for a native game, whose deploy has no start script and no rollback: right after its
@@ -82,8 +88,11 @@ export function encryptedEnvNamesRemoval(plan: DeployPlan, dir: string): string[
   return [`rm -f ${path} ${path}.previous`];
 }
 
-/** The rollback's line that takes {@link RETIRE_ENCRYPTED_ENV_NAMES} back, with the earlier `app.env`. */
-export const RESTORE_ENCRYPTED_ENV_NAMES = `mv -n ${ENCRYPTED_ENV_NAMES_FILE}.previous ${ENCRYPTED_ENV_NAMES_FILE} 2> /dev/null || true`;
+/**
+ * The rollback's command that takes {@link RETIRE_ENCRYPTED_ENV_NAMES} back with the earlier
+ * `app.env`, only after a switch of this run: before it, the file is an earlier deploy's.
+ */
+export const RESTORE_ENCRYPTED_ENV_NAMES = `mv -n ${RETIRED_NAMES} ${ENCRYPTED_ENV_NAMES_FILE} 2> /dev/null || true`;
 
 /** Where `runner-sops` installs the pinned `sops` binary and the runner's age key. */
 export function runnerSopsDir(app: string): string {

@@ -486,7 +486,7 @@ function valuesChanged(plan: DeployPlan, server: string, preview = false): strin
         ]
       : [
           "    cp -p app.env.previous app.env",
-          ...(preview ? [] : [`    ${RESTORE_ENCRYPTED_ENV_NAMES}`]),
+          ...(preview ? [] : [`    [ ! -f ${START_SWITCHED} ] || ${RESTORE_ENCRYPTED_ENV_NAMES}`]),
         ]),
     ...(mask === "" ? [] : [`    bash -c ${shellQuote(mask)} >&2`]),
     "  fi",
