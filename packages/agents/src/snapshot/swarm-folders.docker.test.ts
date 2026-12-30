@@ -46,6 +46,9 @@ const MOUNTING = [
   ...["--format", '{{.Label "com.docker.swarm.service.name"}}'],
 ];
 
+/** Them while the app runs; `companion_folders` gives a companion's new folder its owner. */
+const RUNNING = [`${STACK}_app`, `${STACK}_companion_folders`, `${STACK}_pg`];
+
 describe.skipIf(SKIP !== undefined)("a companion's database in a Swarm's snapshots", () => {
   let nodes: SwarmNodes;
   let deps: TestPhaseDeps;
@@ -175,12 +178,12 @@ describe.skipIf(SKIP !== undefined)("a companion's database in a Swarm's snapsho
   it("copies the database stopped, and the live folder while everything runs", {
     timeout: 15 * MINUTES,
   }, async () => {
-    expect(mounting()).toEqual([`${STACK}_app`, `${STACK}_pg`]);
+    expect(mounting()).toEqual(RUNNING);
     taken = (await takeSnapshot(deps, { services })).id;
     expect(seen).toEqual(
       expect.arrayContaining([
         { volume: "pgdata", mounting: [] },
-        { volume: "uploads", mounting: [`${STACK}_app`, `${STACK}_pg`] },
+        { volume: "uploads", mounting: RUNNING },
       ]),
     );
     expect(seen).toHaveLength(2);
@@ -293,7 +296,9 @@ describe.skipIf(SKIP !== undefined)("a companion's database in a Swarm's snapsho
     expect(rows()).toBe("after,first");
   });
 
-  it("lets only one of two snapshots by hand run at a time", { timeout: 15 * MINUTES }, async () => {
+  it("lets only one of two snapshots by hand run at a time", {
+    timeout: 15 * MINUTES,
+  }, async () => {
     let refused: unknown;
     const first: RemoteExec = {
       host: OWN_IPV4,
@@ -396,7 +401,14 @@ describe.skipIf(SKIP !== undefined)("a companion's database in a Swarm's snapsho
 
     nodes.onManager(
       ...["service", "create", "--detach", "--name", `${STACK}_release`, "--entrypoint", "sleep"],
-      ...["--restart-condition", "none", "--constraint", "node.role==manager", POSTGRES_REF, "3600"],
+      ...[
+        "--restart-condition",
+        "none",
+        "--constraint",
+        "node.role==manager",
+        POSTGRES_REF,
+        "3600",
+      ],
     );
     try {
       await until("the release command", () =>

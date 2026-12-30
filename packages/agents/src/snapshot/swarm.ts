@@ -45,6 +45,7 @@ import {
 import type { RemoteExec } from "@opscrew/contracts";
 import { listText, OpsCrewError } from "@opscrew/core";
 import {
+  COMPANION_FOLDERS_SERVICE,
   DRILL_RECORD_PREFIX,
   IMAGES,
   type SnapshotPart,
@@ -607,6 +608,11 @@ export async function writeSwarmSnapshot(
   };
 }
 
+/** `services` as the user knows them: without OpsCrew's own one that sets the folders' owner. */
+export function swarmServicesText(services: readonly string[]): string {
+  return listText(services.filter((name) => name !== COMPANION_FOLDERS_SERVICE));
+}
+
 /** What stops while `part` is copied stopped, in order: what mounts a folder, or itself. */
 function stoppedServices(plan: DeployPlan, part: SnapshotPart): string[] {
   return swarmFolderPart(part) ? swarmFolderServices(plan, [part]) : [part.name];
@@ -667,7 +673,7 @@ export async function takeOnOwnSwarm(
       }
       const stops = stoppedServices(plan, part);
       deps.reporter.step(
-        `Scaling ${listText(stops)} to 0 and archiving ${part.name} on your Docker Swarm`,
+        `Scaling ${swarmServicesText(stops)} to 0 and archiving ${part.name} on your Docker Swarm`,
       );
       const { size } = await runOwnSwarmVolumeOperation(held, {
         ...place,

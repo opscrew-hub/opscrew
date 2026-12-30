@@ -45,6 +45,7 @@ import {
   requireVolumeKey,
   runSwarmScaledOperation,
   type SwarmPlace,
+  swarmServicesText,
   takeOwnSwarmOnlinePart,
   underSwarmHold,
   writeSwarmSnapshot,
@@ -81,7 +82,7 @@ function stopsText(
   const broken = work.filter((name) => half.includes(name));
   const kept = work.length > broken.length;
   return [
-    `While it runs, ${listText(stops)} stop${stops.length === 1 ? "s" : ""}, so the app isn't reachable until its data is back; then ${stops.length === 1 ? "it starts" : "they start"} again.`,
+    `While it runs, ${swarmServicesText(stops)} stop${stops.length === 1 ? "s" : ""}, so the app isn't reachable until its data is back; then ${stops.length === 1 ? "it starts" : "they start"} again.`,
     ...(kept
       ? [
           "OpsCrew first copies the data as it is now into a snapshot of its own, and puts that copy back if the restore fails.",
@@ -370,7 +371,7 @@ export async function restoreOnOwnSwarm(
     work.length === 0
       ? undefined
       : await underSwarmHold(remote, place, async (held) => {
-          deps.reporter.step(`Stopping ${listText(stops)} on your Docker Swarm`);
+          deps.reporter.step(`Stopping ${swarmServicesText(stops)} on your Docker Swarm`);
           const { result } = await runSwarmScaledOperation(
             ownSwarmScaleTransport(held, {
               ...place,

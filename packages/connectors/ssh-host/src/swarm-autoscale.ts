@@ -206,7 +206,7 @@ export function renderOwnSwarmAutoscaleHelperScript(): string {
     '  echo "The app is held by a snapshot, a restore or a rotation; nothing was scaled." >&2',
     "  exit 0",
     "fi",
-    'exec docker run --rm --read-only --cap-drop ALL --tmpfs /tmp \\',
+    "exec docker run --rm --read-only --cap-drop ALL --tmpfs /tmp \\",
     '  -v "$RECIPE:/run/opscrew/recipe.json:ro" \\',
     '  -v "$GATE:/run/opscrew/swarm-gate.mjs:ro" \\',
     '  -v "/var/run/docker.sock:/var/run/docker.sock" \\',

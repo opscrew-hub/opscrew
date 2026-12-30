@@ -1442,11 +1442,7 @@ export function designComponents(input: {
 }
 
 /** The components, one plain sentence each, with each licence that is not permissive (FR-1327). */
-function componentLines(
-  components: Components,
-  facts: ProjectFacts,
-  portainer: boolean,
-): string[] {
+function componentLines(components: Components, facts: ProjectFacts, portainer: boolean): string[] {
   const lines: string[] = [];
   for (const service of components.services) {
     const spec = serviceSpec(service.kind);

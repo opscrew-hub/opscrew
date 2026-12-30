@@ -34,7 +34,7 @@ const BASE = DeployPlanSchema.parse({
 });
 
 /** Each service's copies, the companion `search` without a folder too. */
-const COUNTS = { app: 2, mail: 3, search: 1, pg: 1 };
+const COUNTS = { app: 2, mail: 3, search: 1, pg: 1, companion_folders: 1 };
 
 /** The Swarm's manager: it keeps each service's copies and notes them whenever a volume is read or written. */
 function manager() {
@@ -110,9 +110,9 @@ function manager() {
       return "";
     }
     if (cmd.includes("about.json")) return abouts.join("\n");
-    const service = new RegExp(`${STACK}_([a-z]+)`).exec(cmd)?.[1] ?? "";
+    const service = new RegExp(`${STACK}_([a-z_]+)`).exec(cmd)?.[1] ?? "";
     if (cmd.includes("docker service inspect")) return `${live[service] ?? ""}`;
-    const count = new RegExp(`${STACK}_[a-z]+=(\\d+)`).exec(cmd)?.[1];
+    const count = new RegExp(`${STACK}_[a-z_]+=(\\d+)`).exec(cmd)?.[1];
     if (count !== undefined) {
       if (service === state.stuck && count !== "0") return 1;
       live[service] = Number(count);
@@ -168,9 +168,14 @@ async function world(plan: DeployPlan) {
 const ranAt = (host: ReturnType<typeof manager>, volume: string, how: string) =>
   host.volumes.filter((each) => each.volume === volume && each.how === how).map(({ ran }) => ran);
 
-const STOPPED = { app: 0, mail: 0, search: 1, pg: 0 };
+const STOPPED = { app: 0, mail: 0, search: 1, pg: 0, companion_folders: 0 };
+/** For a folder only the app's side mounts. */
+const APP_STOPPED = { ...STOPPED, pg: 1, companion_folders: 1 };
 /** Stopped as on a single server: the app's side first, and started again the other way round. */
-const STOP_AND_START = ["app=0", "mail=0", "pg=0", "pg=1", "mail=3", "app=2"];
+const STOP_AND_START = [
+  ...["app=0", "mail=0", "pg=0", "companion_folders=0"],
+  ...["companion_folders=1", "pg=1", "mail=3", "app=2"],
+];
 
 describe("a storage.volumes folder on the user's own Swarm", () => {
   it("stops the database that writes to it for its copy, then for its restore", async () => {
@@ -245,12 +250,12 @@ describe("a storage.volumes folder on the user's own Swarm", () => {
     const { deps, host, services } = await world(plan);
     const taken = await takeSnapshot(deps, { services });
     // The kept folder is mounted by the app and its worker, never by a companion.
-    expect(ranAt(host, "files", "backup")).toEqual([{ ...STOPPED, pg: 1 }]);
+    expect(ranAt(host, "files", "backup")).toEqual([APP_STOPPED]);
     host.state.fail = { volume: "files", how: "restore", status: 11, times: 2 };
     await expect(restoreSnapshot(deps, taken.id, { services, only: "files" })).rejects.toThrow(
       /after touching/,
     );
-    expect(host.live).toEqual({ ...STOPPED, pg: 1 });
+    expect(host.live).toEqual(APP_STOPPED);
 
     await restoreSnapshot(deps, taken.id, { services });
     expect(ranAt(host, "vol_pgdata", "restore")).toEqual([STOPPED]);
@@ -290,6 +295,7 @@ describe("a restore on the user's own Swarm", () => {
 
     const details = handler.requests.at(-1)?.details ?? "";
     expect(details).toContain("While it runs, app, mail and pg stop");
+    expect(details).not.toContain("companion_folders");
     expect(details).toContain("first copies the data as it is now into a snapshot of its own");
     const saved = restored.saved.app ?? "";
     expect(saved).toMatch(/^\d{8}T\d{6}Z$/);
@@ -446,7 +452,7 @@ describe("storage.files.snapshot on the user's own Swarm", () => {
     for (const how of [undefined, "stopped", "live"] as const) {
       const { deps, handler, host, services } = await world(files(how));
       await takeSnapshot(deps, { services });
-      const ran = how === "live" ? COUNTS : { ...STOPPED, pg: 1 };
+      const ran = how === "live" ? COUNTS : APP_STOPPED;
       expect(ranAt(host, "files", "backup"), how).toEqual([ran]);
       expect(handler.requests, how).toHaveLength(how === "live" ? 0 : 1);
       expect(host.live, how).toEqual(COUNTS);

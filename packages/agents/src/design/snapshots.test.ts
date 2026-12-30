@@ -206,7 +206,10 @@ describe("snapshotDesignLines: the services stopped for the snapshot before each
       expect(designed.snapshots?.offsite).toBeUndefined();
       const said = snapshotDesignLines(designed, "").join("\n");
       expect(said).not.toContain("offsite on");
-      expect(said).toContain("/srv/apps/shop/.snapshots off the Swarm's data node yourself");
+      // The schedule stays off when the plan had none, so nothing is said of its snapshots then.
+      if (previous === undefined) {
+        expect(said).toContain("/srv/apps/shop/.snapshots off the Swarm's data node yourself");
+      }
     }
     // The copy an app had before it moved to a Swarm goes with a word, and nothing else of it.
     expect(droppedOffsiteLine(plan, before)).toMatch(

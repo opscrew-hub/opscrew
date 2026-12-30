@@ -1628,10 +1628,7 @@ function checkTurn(result: CommandResult, stackName: string, turn: SwarmTurn | u
         },
       );
     }
-    if (
-      heldBy.startsWith("opscrew-swarm-scale-") ||
-      heldBy.startsWith("scheduled-snapshot")
-    ) {
+    if (heldBy.startsWith("opscrew-swarm-scale-") || heldBy.startsWith("scheduled-snapshot")) {
       throw new OpsCrewError(
         "PHASE_PRECONDITION",
         "A Docker Swarm snapshot or restore is currently holding this app's stack on your Docker Swarm, so OpsCrew stopped before its next change.",

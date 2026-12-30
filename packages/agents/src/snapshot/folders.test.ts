@@ -191,7 +191,9 @@ describe("the kept folder's own choice (storage.files.snapshot)", () => {
     );
     const own = onSwarm(withOwnDatabase(base, { pgdata: "live" }));
     expect(liveDatabases(own)).toEqual([]);
-    expect(notCopiedText(own)).toMatch(/"none"\): scratch\. .* Not in any snapshot either: pgdata\./);
+    expect(notCopiedText(own)).toMatch(
+      /"none"\): scratch\. .* Not in any snapshot either: pgdata\./,
+    );
     expect(notCopiedText(kept)).toBeUndefined();
   });
 

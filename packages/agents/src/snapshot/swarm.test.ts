@@ -528,8 +528,9 @@ describe("Swarm snapshots, crash-safe scale-to-0, restore, and drills (T11309)",
 
     // 6. R7: snapshotStatusReport reports failed systemd service Results even when timers are active!
     const healthyStatus = await snapshotStatusReport(deps, plan, services);
-    // The last one is the copy the restore took of the data before it.
-    expect(healthyStatus.snapshot?.last?.id).toBe(restored.saved.app);
+    expect(healthyStatus.snapshot?.last?.id).toBe(taken.id);
+    // The restore took one of its own of the data before it.
+    expect(abouts.map((about) => JSON.parse(about).id)).toContain(restored.saved.app);
     expect(restored.saved.app).not.toBe(taken.id);
     expect(healthyStatus.snapshot?.scheduledFailures).toEqual([]);
     expect(healthyStatus.drillLog).toContain("manual healthy");
