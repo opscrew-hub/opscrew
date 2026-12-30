@@ -3,6 +3,7 @@ import { dirname, join } from "node:path";
 import type { CommandResult, RemoteExec } from "@opscrew/contracts";
 import { rootMainFile } from "@opscrew/iac-templates";
 import type { DeployPlan } from "@opscrew/plan-schema";
+import { CLOUD_PROVIDERS, setsUpByHostPlan } from "@opscrew/providers";
 import { describe, expect, it } from "vitest";
 import { allocateNetwork, type NetworkLink } from "../network";
 import { splitPlan, withNetwork } from "../network/__fixtures__/plans";
@@ -133,7 +134,9 @@ describe("closedWireGuardPorts (#750)", () => {
   it("names a server OpsCrew created and set up as the user's own, by its creator's firewall", async () => {
     const base = ownPlan({ access: "public", deployed: true });
     const facts = { app: { udpPortsInUse: [], wireguardInterfaces: [] } };
-    for (const provider of ["netcup", "ovhcloudvps"]) {
+    const creators = CLOUD_PROVIDERS.filter(({ id }) => setsUpByHostPlan(id));
+    expect(creators.length).toBeGreaterThan(0);
+    for (const { id: provider } of creators) {
       const own = {
         ...base,
         target: { ...base.target, created: { provider, serverType: "any" } },
