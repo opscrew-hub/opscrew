@@ -185,7 +185,8 @@ function evaluateSwarmWeb(
     }
     const gate = gated("scaling in");
     if (!gate.ok) return { ...base, ...gate.decision };
-    const targetCopies = currentCopies - 1;
+    // Straight to the bound: the scale gate refuses any target outside the approved range.
+    const targetCopies = webPolicy.maxCopies;
     return {
       ...base,
       action: "scale-in",
@@ -193,6 +194,14 @@ function evaluateSwarmWeb(
       targetCopies,
       leaseHolder: gate.leaseHolder,
       reason: `Web service "app" runs ${currentCopies} copies, above maxCopies (${webPolicy.maxCopies}); scale in to ${targetCopies}.`,
+    };
+  }
+
+  if (currentCopies === 0) {
+    return {
+      ...base,
+      action: "noop",
+      reason: 'Web service "app" has no copy running: its owner stopped it, so it stays stopped.',
     };
   }
 
@@ -228,7 +237,7 @@ function evaluateSwarmWeb(
         reason: budget.reason,
       };
     }
-    const targetCopies = currentCopies + 1;
+    const targetCopies = Math.max(webPolicy.minCopies, currentCopies + 1);
     const triggerDetail = belowMin
       ? `active copies (${currentCopies}) below minCopies (${webPolicy.minCopies})`
       : `${hotTrigger?.metric} (${hotTrigger ? obs[hotTrigger.metric]?.value : undefined}) exceeded ${hotTrigger?.scaleOutAbove}`;
@@ -340,7 +349,7 @@ function evaluateSwarmWorker(
       "scaling in",
     );
     if (!gate.ok) return { ...base, ...gate.decision };
-    const targetCopies = currentCopies - 1;
+    const targetCopies = entry.maxCopies;
     return {
       ...base,
       action: "scale-in",
@@ -363,7 +372,8 @@ function evaluateSwarmWorker(
 
   const held = reading.sustainedSeconds >= backlog.sustainedSeconds;
   const figure = `${reading.value} ${backlog.unit}`;
-  const belowMin = currentCopies < entry.minCopies;
+  // A worker with no copy was stopped by its owner, or sleeps: only a waiting job starts it.
+  const belowMin = currentCopies > 0 && currentCopies < entry.minCopies;
   // With no copy running, any waiting job wakes the first copy without waiting for a prior scale-in cooldown.
   const waking = currentCopies === 0 && reading.value > 0;
   const cooled = waking && state.lastChange === "scale-in";
@@ -397,7 +407,7 @@ function evaluateSwarmWorker(
         reason: budget.reason,
       };
     }
-    const targetCopies = currentCopies + 1;
+    const targetCopies = Math.max(entry.minCopies, currentCopies + 1);
     const why = belowMin
       ? `${currentCopies} copies run, below minCopies (${entry.minCopies})`
       : waking
