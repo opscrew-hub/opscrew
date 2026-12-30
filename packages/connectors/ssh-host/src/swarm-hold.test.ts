@@ -83,7 +83,13 @@ function manager(cases: Record<string, string> = {}) {
     run: async (command, options) => {
       const { status, stdout, stderr } = spawnSync(
         SH,
-        ["-c", command.replaceAll("/srv/apps", `${posix}/apps`)],
+        [
+          "-c",
+          command
+            .replaceAll("/srv/apps", `${posix}/apps`)
+            // A deploy's script sets its own PATH, without the test's `docker`.
+            .replace("PATH=/usr/local/sbin:", `PATH=${posix}/bin:/usr/local/sbin:`),
+        ],
         {
           env: { ...process.env, PATH: path },
           encoding: "utf8",
