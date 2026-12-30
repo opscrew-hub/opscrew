@@ -10,6 +10,7 @@ import { portainerSecretVariables } from "@opscrew/iac-templates";
 import {
   type Architecture,
   type DeployPlan,
+  DeployPlanSchema,
   type ProjectFacts,
   serviceOf,
   writeArtifact,
@@ -33,8 +34,10 @@ import {
   preResolvePortainerSwarmAddonEnvs,
   reconcilePortainerSwarmAddons,
   reconcilePortainerSwarmScheduleStack,
+  refuseForeignSwarmStacks,
   stagedDeployWords,
   swarmConfigsInUseText,
+  syncPortainerSwarmScalerStack,
 } from "./portainer-flow";
 
 const TOKEN = fakeSecret("generic-password", "portainer-token");
@@ -46,7 +49,9 @@ const CERT = fakeCertificate();
 async function prepared(
   plan: DeployPlan,
   swarm?: { dataNodeId: string },
-  options: { inUse?: string[]; appNames?: string[] } = {},
+  options: Pick<Parameters<typeof swarmPortainer>[0], "inUse" | "containers"> & {
+    appNames?: string[];
+  } = {},
 ) {
   const { appNames = ["STRIPE_SECRET_KEY"], ...portainer } = options;
   const deps = await createTestPhaseDeps({
@@ -528,46 +533,135 @@ describe("the app's stacks in a Swarm Portainer (FR-7513, FR-7514)", () => {
     ).rejects.toThrow(/already runs in your existing Portainer/i);
   });
 
-  it("pre-resolves and validates Portainer Swarm add-on env values before app stack deploy (L1)", async () => {
+  it("leaves alone a stack that isn't OpsCrew's and that the plan doesn't use, and refuses it before any change when it does", async () => {
     const base = swarmPlan();
-    const withGrafanaCloud: DeployPlan = {
-      ...base,
-      observability: {
-        grafanaCloud: {
-          enabled: true,
-          version: "1.21.3",
-          metrics: { url: "https://prom.example.com/push", user: "123" },
-          logs: { url: "https://logs.example.com/push", user: "456" },
-          logSampling: 1,
-          memoryMb: { alloy: 128, proxy: 32 },
-        },
-      },
-    };
     const deps = await createTestPhaseDeps({
       env: { PORTAINER_API_KEY: TOKEN },
       approvalHandler: new ScriptedApprovalHandler(() => true),
     });
     const fake = swarmPortainer({ token: TOKEN });
-
-    // Missing GRAFANA_API_KEY fails closed BEFORE any stack is deployed to Portainer.
-    await expect(
-      preResolvePortainerSwarmAddonEnvs(deps, { plan: withGrafanaCloud, dataNodeId: NODE_ID }),
-    ).rejects.toThrow(/missing required value \(GRAFANA_API_KEY\)/);
-    expect(fake.stacks).toHaveLength(0);
-
-    // When provided, pre-resolved values are reused cleanly without re-resolving.
-    const apiKey = fakeSecret("generic-password", "portainer-grafana-cloud");
-    deps.env = { PORTAINER_API_KEY: TOKEN, OPSCREW_GRAFANA_CLOUD_TOKEN: apiKey };
-    const preResolved = await preResolvePortainerSwarmAddonEnvs(deps, {
-      plan: withGrafanaCloud,
-      dataNodeId: NODE_ID,
-    });
-    expect(preResolved.get("grafana-cloud")?.GRAFANA_API_KEY).toBe(apiKey);
     const client = portainerClient(
       { url: PORTAINER_URL, certFingerprint: CERT.fingerprint },
       TOKEN,
       { redactor: deps.redactor, valueKey: new Uint8Array(32).fill(7), request: fake.request },
     );
+    const at = { environmentId: 3, swarmId: SWARM_ID };
+    const step = { client, ...at, dataNodeId: NODE_ID, planOnly: true as const };
+    // Made by hand: none has the mark that OpsCrew's own have.
+    for (const name of ["opscrew-beszel", "opscrew-shop-snapshots", "opscrew-shop-scaler"]) {
+      await client.createSwarmStringStack(at.environmentId, SWARM_ID, {
+        name,
+        compose: "services:\n  web:\n    image: nginx:1.29\n",
+        env: [],
+      });
+    }
+    const stacks = fake.stacks.map(({ Name }) => Name);
+
+    expect((await reconcilePortainerSwarmAddons(deps, { plan: base, ...step })).actions).toEqual(
+      [],
+    );
+    expect(await reconcilePortainerSwarmScheduleStack(deps, { plan: base, ...step })).toEqual({
+      action: "noop",
+    });
+    const scaler = await syncPortainerSwarmScalerStack(deps, client, base, {
+      ...step,
+      nodeCount: 1,
+    });
+    expect(scaler).toEqual({ action: "noop", stackName: "opscrew-shop-scaler" });
+    await expect(refuseForeignSwarmStacks(client, base, at)).resolves.toBeUndefined();
+    for (const name of stacks) {
+      expect(deps.reporter.text()).toContain(`Leaving the stack "${name}" in Portainer as it is`);
+    }
+    expect(fake.stacks.map(({ Name }) => Name)).toEqual(stacks);
+
+    // Without its file from Portainer nothing says whose a stack is: the run stops.
+    const unread = Object.assign(Object.create(client) as typeof client, {
+      getStackFile: async () => {
+        throw new Error("Portainer gave no stack file.");
+      },
+    });
+    const blind = { ...step, client: unread };
+    await expect(reconcilePortainerSwarmAddons(deps, { plan: base, ...blind })).rejects.toThrow(
+      "Portainer gave no stack file.",
+    );
+    await expect(
+      reconcilePortainerSwarmScheduleStack(deps, { plan: base, ...blind }),
+    ).rejects.toThrow("Portainer gave no stack file.");
+
+    const scheduled = DeployPlanSchema.parse({
+      ...base,
+      snapshots: { schedule: { every: "daily", keep: 4 } },
+    });
+    await expect(refuseForeignSwarmStacks(client, scheduled, at)).rejects.toMatchObject({
+      code: "PHASE_PRECONDITION",
+      message: expect.stringContaining("opscrew-shop-snapshots"),
+    });
+    const scaled = DeployPlanSchema.parse({
+      ...base,
+      scaling: {
+        swarmAutoscale: {
+          app: "shop",
+          environment: "prod",
+          billing: "kept",
+          monthlyBudgetCap: { amount: 50, currency: "EUR" },
+          web: {
+            minCopies: 2,
+            maxCopies: 5,
+            triggers: [{ metric: "cpu_percent", scaleOutAbove: 75, scaleInBelow: 30 }],
+          },
+        },
+      },
+    });
+    await expect(refuseForeignSwarmStacks(client, scaled, at)).rejects.toMatchObject({
+      code: "PHASE_PRECONDITION",
+      message: expect.stringContaining("opscrew-shop-scaler"),
+    });
+  });
+
+  /** A Swarm plan whose Grafana Cloud add-on needs a token of the user's. */
+  const grafanaCloudPlan = (): DeployPlan => ({
+    ...swarmPlan(),
+    observability: {
+      grafanaCloud: {
+        enabled: true,
+        version: "1.21.3",
+        metrics: { url: "https://prom.example.com/push", user: "123" },
+        logs: { url: "https://logs.example.com/push", user: "456" },
+        logSampling: 1,
+        memoryMb: { alloy: 128, proxy: 32 },
+      },
+    },
+  });
+
+  it("pre-resolves and validates Portainer Swarm add-on env values before app stack deploy (L1)", async () => {
+    const withGrafanaCloud = grafanaCloudPlan();
+    const deps = await createTestPhaseDeps({
+      env: { PORTAINER_API_KEY: TOKEN },
+      approvalHandler: new ScriptedApprovalHandler(() => true),
+    });
+    const fake = swarmPortainer({ token: TOKEN });
+    const client = portainerClient(
+      { url: PORTAINER_URL, certFingerprint: CERT.fingerprint },
+      TOKEN,
+      { redactor: deps.redactor, valueKey: new Uint8Array(32).fill(7), request: fake.request },
+    );
+    const preResolve = () =>
+      preResolvePortainerSwarmAddonEnvs(deps, {
+        plan: withGrafanaCloud,
+        client,
+        environmentId: 3,
+        swarmId: SWARM_ID,
+        dataNodeId: NODE_ID,
+      });
+
+    // Missing GRAFANA_API_KEY fails closed BEFORE any stack is deployed to Portainer.
+    await expect(preResolve()).rejects.toThrow(/missing required value \(GRAFANA_API_KEY\)/);
+
+    // When provided, pre-resolved values are reused cleanly without re-resolving.
+    const apiKey = fakeSecret("generic-password", "portainer-grafana-cloud");
+    deps.env = { PORTAINER_API_KEY: TOKEN, OPSCREW_GRAFANA_CLOUD_TOKEN: apiKey };
+    const preResolved = await preResolve();
+    expect(preResolved.get("grafana-cloud")?.GRAFANA_API_KEY).toBe(apiKey);
     const reconciled = await reconcilePortainerSwarmAddons(deps, {
       plan: withGrafanaCloud,
       client,
@@ -582,6 +676,24 @@ describe("the app's stacks in a Swarm Portainer (FR-7513, FR-7514)", () => {
     const gcStack = fake.stacks.find((s) => s.Name === "opscrew-grafana-cloud");
     const gcEnv = Object.fromEntries((gcStack?.Env ?? []).map((e) => [e.name, e.value]));
     expect(gcEnv.GRAFANA_API_KEY).toBe(apiKey);
+
+    // The stack stays as it is, so a later run without the token isn't refused.
+    deps.env = { PORTAINER_API_KEY: TOKEN };
+    expect(await preResolve()).toEqual(new Map());
+    const again = await reconcilePortainerSwarmAddons(deps, {
+      plan: withGrafanaCloud,
+      client,
+      environmentId: 3,
+      swarmId: SWARM_ID,
+      dataNodeId: NODE_ID,
+      preResolvedEnv: new Map(),
+    });
+    expect(again.actions).toEqual([{ addon: "grafana-cloud", action: "reused" }]);
+
+    // One that the user made is refused here as well, before anything changes.
+    if (gcStack === undefined) throw new Error("no add-on stack");
+    gcStack.file = "services: {}\n";
+    await expect(preResolve()).rejects.toMatchObject({ code: "PHASE_PRECONDITION" });
   });
 
   it("prepares Portainer Swarm stacks with target.edge: nginx and openlitespeed (T11314)", async () => {
@@ -607,5 +719,24 @@ describe("the app's stacks in a Swarm Portainer (FR-7513, FR-7514)", () => {
       }
       expect(fake.swarmIds.get(`opscrew-${plan.app.name}`)).toBe(SWARM_ID);
     }
+  });
+
+  it("stops on a game's UDP port that something else has on the Swarm, and not on its TCP twin", async () => {
+    const base = swarmPlan();
+    const game = DeployPlanSchema.parse({
+      ...base,
+      app: { ...base.app, publicPorts: [{ port: 25565, protocol: "udp", purpose: "Game" }] },
+      deploy: { ...base.deploy, strategy: "recreate" },
+      gameServer: { runtime: "docker" },
+    });
+    const beside = (protocol: "tcp" | "udp") =>
+      prepared(
+        game,
+        { dataNodeId: NODE_ID },
+        { containers: [{ project: "other-game", ports: [{ port: 25565, protocol }] }] },
+      );
+    await expect(beside("udp")).rejects.toThrow(/25565\/udp is already in use .*other-game/);
+    const { stacks } = await beside("tcp");
+    expect(stacks.preliminary.findings).toEqual([]);
   });
 });

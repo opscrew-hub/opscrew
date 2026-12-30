@@ -498,7 +498,8 @@ A database on its own server is no obstacle.
   - **Halfway stops:** if a switch fails or the controller is interrupted mid-run, it never retries
     automatically. It stops, leaves the failed server out of load, keeps deploys paused, alerts
     you, and records which server failed and which release each server runs so `npx opscrew status`
-    shows them clearly.
+    shows them clearly. A server it couldn't take out may still be in load, as `app` always is
+    behind the front proxy; the alert says so.
   - **What it never does:** it never runs a migration or release command, never changes or restores
     a database or volume, never creates, resizes, or deletes a server, and never chooses any
     release other than the recorded previous one. Because the controller runs on server `app`,
@@ -542,8 +543,8 @@ your approval again; until then the old one keeps running.
 
 Installing the crash-loop controller requires an active alert path: either OpsCrew's scheduled
 check (with its check key on the server) or Cloudflare uptime server reports. Both alert on
-automatic rollbacks, stops for unknown schema compatibility or an invalid target, a changed recipe
-file, or a disarmed controller seeing another crash loop.
+automatic rollbacks, also one that couldn't finish, stops for unknown schema compatibility or an
+invalid target, a changed recipe file, or a disarmed controller seeing another crash loop.
 
 The alert closes at the check or report after one of these:
 

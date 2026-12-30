@@ -15,6 +15,7 @@ import {
   type PortainerConnection,
   recordPortainerConnection,
 } from "../shared";
+import type { TypedApproval } from "../shared/host-plan";
 import { REGISTRY_TOKEN_VAR, REPOSITORY_TOKEN_VAR } from "./portainer";
 import type { ProvisionOptions } from "./types";
 
@@ -24,6 +25,8 @@ export interface StackStepResult {
   hash: string;
   applied: boolean;
   approval?: ApprovalRecord;
+  /** The name typed to approve the plan, when its hash isn't enough. */
+  typed?: TypedApproval;
 }
 
 /**

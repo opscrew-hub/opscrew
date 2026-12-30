@@ -27,6 +27,8 @@ import {
   Redactor,
   realSleep,
   requireAsked,
+  stillDeleting,
+  UnusableServerError,
 } from "@opscrew/core";
 import { z } from "zod";
 import declaration from "../declaration.json";
@@ -45,6 +47,14 @@ const MAX_PAGES = 100;
 const MAX_USER_DATA_BYTES = 65_535;
 /** The code this file gives a refusal because Linode is still busy with an earlier change. */
 const BUSY = "linode_busy";
+/** How often a server that is not to stay is asked to go, and how long to wait in between. */
+const DISCARD_TRIES = 6;
+const DISCARD_DELAY_MS = 5_000;
+/** How often a new server's firewall is looked for, and how long to wait in between. */
+const GUARD_LOOKS = 5;
+const GUARD_DELAY_MS = 5_000;
+/** What Akamai calls a server that it deletes: the list has it for a while. */
+const DELETING = "deleting";
 
 const INSTANCES = "/linode/instances";
 const FIREWALLS = "/networking/firewalls";
@@ -61,6 +71,7 @@ const instanceSchema = z.object({
   region: z.string(),
   ipv4: z.array(z.string()).nullish(),
   tags: z.array(z.string()).nullish(),
+  backups: z.object({ enabled: z.boolean().nullish() }).nullish(),
 });
 type LinodeInstance = z.infer<typeof instanceSchema>;
 
@@ -209,8 +220,12 @@ export function linodeFirewallLabel(poolId: string, name: string): string {
  * - Each copy gets a per-copy deny-all Cloud Firewall whose unique 3–32 char label acts as the
  *   atomic create lock (enforcing `NAME_HELD_MS` against Akamai's HTTP `Date` header).
  * - Instances are created with `interface_generation: "legacy_config"` and `firewall_id` attached
- *   at create, followed by immediate `GET /v4/linode/instances/{id}/firewalls` verification
- *   (deleting the instance and failing closed if attachment cannot be confirmed).
+ *   at create, followed by `GET /v4/linode/instances/{id}/firewalls` verification (deleting the
+ *   instance and failing closed if attachment cannot be confirmed). The list never calls a server
+ *   `ready` that lacks the firewall, so one that couldn't be deleted, or whose create was cut off
+ *   before that look, never gets a copy and is deleted as one that never got ready.
+ * - The account's own setting may put paid backups on every new Linode, whatever the create asks.
+ *   The pool's token can't read that setting (`account:read_only`), so the answer is looked at.
  */
 export function linodeServerPool(options: ServerPoolOptions): ServerPoolApi {
   const redactor = options.redactor ?? new Redactor();
@@ -264,7 +279,7 @@ export function linodeServerPool(options: ServerPoolOptions): ServerPoolApi {
           a.id - b.id,
       );
 
-  function described(instance: LinodeInstance): CreatedServer {
+  function described(instance: LinodeInstance, guarded = true): CreatedServer {
     const ipv4 = (instance.ipv4 ?? []).find(isPublicIpv4);
     return {
       kind: "server",
@@ -273,7 +288,9 @@ export function linodeServerPool(options: ServerPoolOptions): ServerPoolApi {
       serverType: instance.type,
       location: instance.region,
       createdAt: normalizeLinodeUtc(instance.created),
-      ready: instance.status === "running",
+      ready: instance.status === "running" && guarded,
+      // One that a create was cut off from before it was checked.
+      ...(instance.backups?.enabled === true && { unfit: true as const }),
       ...(ipv4 !== undefined && { ipv4 }),
     };
   }
@@ -294,6 +311,24 @@ export function linodeServerPool(options: ServerPoolOptions): ServerPoolApi {
       if (!isGone(error)) throw error;
     });
 
+  /** The pool's firewalls that Akamai has on a server. */
+  const firewallsOn = async (id: number) =>
+    (await listWhole(client, `${INSTANCES}/${id}/firewalls`, firewallSchema)).filter(({ tags }) =>
+      isPools(tags),
+    );
+
+  /** Whether a server on the list has a firewall of the pool. Only one that runs is asked about. */
+  async function isGuarded({ id, status }: LinodeInstance): Promise<boolean> {
+    if (status !== "running") return true;
+    try {
+      return (await firewallsOn(id)).length > 0;
+    } catch (error) {
+      // Deleted since the list was read.
+      if (isGone(error)) return false;
+      throw error;
+    }
+  }
+
   function assertDenyAllFirewall(firewall: LinodeFirewall): void {
     const said = `The firewall of the server on demand at Akamai Cloud (Linode) (${firewall.label})`;
     if (firewall.status !== "enabled") {
@@ -305,13 +340,7 @@ export function linodeServerPool(options: ServerPoolOptions): ServerPoolApi {
         },
       );
     }
-    const rules = firewall.rules;
-    const letsIn =
-      rules === undefined ||
-      rules.inbound_policy !== "DROP" ||
-      rules.outbound_policy !== "ACCEPT" ||
-      (rules.inbound ?? []).length > 0;
-    if (letsIn) {
+    if (!dropsInbound(firewall)) {
       throw new OpsCrewError(
         "PROVIDER_ERROR",
         `${said} was changed: it no longer drops all inbound traffic.`,
@@ -337,6 +366,8 @@ export function linodeServerPool(options: ServerPoolOptions): ServerPoolApi {
     const fwLabel = linodeFirewallLabel(poolId, name);
     let standing = await findCopyFirewall(fwLabel);
     if (standing === undefined) {
+      // Tells the firewall of this create from that of another one at the same moment.
+      const mark = `opscrew-lock:${randomBytes(8).toString("hex")}`;
       const body = {
         label: fwLabel,
         rules: {
@@ -344,7 +375,7 @@ export function linodeServerPool(options: ServerPoolOptions): ServerPoolApi {
           outbound_policy: "ACCEPT",
           inbound: [],
         },
-        tags: ["managed-by:opscrew", ...appTags, poolTag, fitTag(copyTag, name)],
+        tags: ["managed-by:opscrew", ...appTags, poolTag, fitTag(copyTag, name), mark],
       };
       try {
         const created = (await client.send("POST", FIREWALLS, firewallSchema, { body })).data;
@@ -364,8 +395,8 @@ export function linodeServerPool(options: ServerPoolOptions): ServerPoolApi {
           );
         }
         assertDenyAllFirewall(standing);
-        // Lost answer (timeout / 5xx): our own POST succeeded, so proceed with the firewall we made.
-        if (!isPoolRefusal(error)) return standing;
+        // Only the answer was lost: the firewall is this create's own.
+        if (standing.tags?.includes(mark) === true) return standing;
       }
     }
 
@@ -401,6 +432,76 @@ export function linodeServerPool(options: ServerPoolOptions): ServerPoolApi {
     );
   }
 
+  /**
+   * Deletes a server that can't stay. Akamai refuses that while it is still busy
+   * making it, so it is asked a few times. Returns why the server is still there, if it is.
+   */
+  async function discard(id: number): Promise<PoolRequestError | undefined> {
+    for (let tries = 1; ; tries += 1) {
+      try {
+        await client.send("DELETE", `${INSTANCES}/${id}`, z.unknown());
+        return undefined;
+      } catch (error) {
+        if (isGone(error)) return undefined;
+        if (!(error instanceof PoolRequestError)) throw error;
+        if ((error.refused && error.apiCode !== BUSY) || tries === DISCARD_TRIES) return error;
+      }
+      await sleep(DISCARD_DELAY_MS);
+    }
+  }
+
+  /** Deletes the firewall that holds a name. It is free, so it may stay as well. */
+  const freeName = (name: string) =>
+    quietly(async () => {
+      const firewall = await findCopyFirewall(linodeFirewallLabel(poolId, name));
+      if (firewall !== undefined && isPools(firewall.tags)) await deleteFirewall(firewall.id);
+    });
+
+  /** Whether the server's closed firewall is on it. Akamai's answer may fail, or come before it is. */
+  async function isClosed(id: number): Promise<boolean> {
+    for (let looks = 1; ; looks += 1) {
+      try {
+        if ((await firewallsOn(id)).some((firewall) => letsNothingIn(firewall))) return true;
+      } catch (error) {
+        if (!(error instanceof PoolRequestError)) throw error;
+      }
+      if (looks === GUARD_LOOKS) return false;
+      await sleep(GUARD_DELAY_MS);
+    }
+  }
+
+  /** Returns a server that may stay. Any other is deleted, and what became of it is thrown. */
+  async function checked(instance: LinodeInstance, name: string): Promise<LinodeInstance> {
+    const said = `Akamai Cloud (Linode) created the server ${name} (id ${instance.id})`;
+    let problem: string;
+    let hint: string;
+    const closed = await isClosed(instance.id);
+    if (!closed) {
+      problem = `${said}, but OpsCrew could not confirm its deny-all firewall (${linodeFirewallLabel(poolId, name)}) was attached`;
+      hint = "If it comes back, look at the account's firewalls in Akamai Cloud Manager.";
+    } else if (instance.backups?.enabled === true) {
+      problem = `${said} with Akamai's paid backups, which the approved price doesn't have: the account has them on for every new Linode`;
+      hint =
+        "In Akamai Cloud Manager, open Administration > Account Settings of the pool's account and turn off automatic backups for new Linodes.";
+    } else {
+      return instance;
+    }
+    const madeAt = normalizeLinodeUtc(instance.created);
+    const standing = await discard(instance.id);
+    if (standing !== undefined) {
+      throw new UnusableServerError(
+        `${problem}, and could not delete the server either. It may still be there${closed ? "" : ", open to the internet"}, and it costs money until it is deleted. ${standing.message}`,
+        {
+          hint: `Delete the instance ${instance.label} (id ${instance.id}) in Akamai Cloud Manager. ${hint}`,
+          madeAt,
+          cause: standing,
+        },
+      );
+    }
+    await freeName(name);
+    throw new UnusableServerError(`${problem}, so the server was deleted.`, { hint, madeAt });
+  }
+
   async function create(request: CreateServerRequest): Promise<CreatedServer> {
     const { name, serverType, userData } = request;
     if (userData.length > 0) redactor.addLiteral(userData, "user-data");
@@ -417,7 +518,9 @@ export function linodeServerPool(options: ServerPoolOptions): ServerPoolApi {
     const asAsked = (instance: LinodeInstance) =>
       requireAsked("Akamai Cloud (Linode)", described(instance), request, location);
     const [standing] = await serversOf(name);
-    if (standing !== undefined) return asAsked(standing);
+    if (standing?.status === DELETING) throw stillDeleting("Akamai Cloud (Linode)", name);
+    // A create that was cut off, or a delete that failed, may have left it without its firewall.
+    if (standing !== undefined) return asAsked(await checked(standing, name));
 
     const firewall = await takeFirewallLock(name);
     const label = linodeInstanceLabel(app, environment, poolId, name);
@@ -444,7 +547,7 @@ export function linodeServerPool(options: ServerPoolOptions): ServerPoolApi {
     try {
       made = await createOnce({
         create: async () => (await client.send("POST", INSTANCES, instanceSchema, { body })).data,
-        find: async () => (await serversOf(name))[0],
+        find: async () => (await serversOf(name)).find(({ status }) => status !== DELETING),
         sleep,
       });
     } catch (error) {
@@ -453,38 +556,19 @@ export function linodeServerPool(options: ServerPoolOptions): ServerPoolApi {
       throw error;
     }
 
-    // Verify post-create firewall attachment (R41). Treat any read error (timeouts / 5xx after
-    // retries) the same as unattached: delete the newly created Linode and fail closed.
-    let attached = false;
-    try {
-      const attachedFirewalls = await listWhole(
-        client,
-        `${INSTANCES}/${made.id}/firewalls`,
-        firewallSchema,
-      );
-      attached = attachedFirewalls.some((fw) => fw.id === firewall.id);
-    } catch {
-      attached = false;
-    }
-    if (!attached) {
-      await quietly(() => client.send("DELETE", `${INSTANCES}/${made.id}`, z.unknown()));
-      throw new OpsCrewError(
-        "PROVIDER_ERROR",
-        `Akamai Cloud (Linode) created the server ${name} (id ${made.id}), but OpsCrew could not confirm its deny-all firewall (${firewall.label}) was attached, so the server was deleted.`,
-        {
-          hint: "Check Akamai Cloud Manager to confirm the instance was removed, then try again.",
-        },
-      );
-    }
-
-    return asAsked(made);
+    return asAsked(await checked(made, name));
   }
 
   async function deleteAll(name: string): Promise<readonly CreatedServer[]> {
     const steps = new DeleteSteps([BUSY]);
     const standing = await serversOf(name);
+    /** Those that Akamai deletes, or has no more. The list may still show them for a while. */
     const going = new Set<number>();
-    for (const { id } of standing) {
+    for (const { id, status } of standing) {
+      if (status === DELETING) {
+        going.add(id);
+        continue;
+      }
       await steps.run(async () => {
         try {
           await client.send("DELETE", `${INSTANCES}/${id}`, z.unknown());
@@ -495,23 +579,39 @@ export function linodeServerPool(options: ServerPoolOptions): ServerPoolApi {
       });
     }
     const left = await serversOf(name);
-    const staying = left.some(({ id }) => !going.has(id));
+    const staying = left.some(({ id, status }) => status !== DELETING && !going.has(id));
     if (staying && steps.problem !== undefined) throw steps.problem;
-
-    if (left.length === 0) {
+    if (!staying) {
+      // Nothing deletes the firewall once the list is without the server, and it holds the name.
       await quietly(async () => {
-        const fwLabel = linodeFirewallLabel(poolId, name);
-        const firewall = await findCopyFirewall(fwLabel);
+        const firewall = await findCopyFirewall(linodeFirewallLabel(poolId, name));
         if (firewall === undefined || !isPools(firewall.tags)) return;
-        // Only remove the firewall if we saw an instance of this name, or the lock expired.
-        if (standing.length > 0 || isOld(firewall.created)) {
-          await deleteFirewall(firewall.id);
-        }
+        const madeAt =
+          firewall.created === undefined ? 0 : Date.parse(normalizeLinodeUtc(firewall.created));
+        // An older server isn't the one the firewall was made for: the list may show one again that
+        // is gone. With its server not seen, a create may still bring it, so it stays for a while.
+        const seen = standing.some(
+          ({ created }) => Date.parse(normalizeLinodeUtc(created)) >= madeAt,
+        );
+        if (seen || isOld(firewall.created)) await deleteFirewall(firewall.id);
       });
+      await sweepFirewalls(going);
     }
-
-    return left.map(described);
+    return left.map((instance) => described(instance));
   }
+
+  /**
+   * With the last server go the firewalls of creates that never brought one. One of the last quarter
+   * of an hour stays, as its server may still come.
+   */
+  const sweepFirewalls = (going: ReadonlySet<number>) =>
+    quietly(async () => {
+      // The list still shows one for a while after its delete.
+      if ((await servers()).some(({ id, status }) => status !== DELETING && !going.has(id))) return;
+      for (const { id, tags, created } of await listWhole(client, FIREWALLS, firewallSchema)) {
+        if (isPools(tags) && isOld(created)) await deleteFirewall(id);
+      }
+    });
 
   async function hourlyPrice(serverType: string): Promise<Money> {
     let region: z.infer<typeof regionSchema>;
@@ -723,7 +823,10 @@ export function linodeServerPool(options: ServerPoolOptions): ServerPoolApi {
       client.answeredAt = undefined;
       const listed = await servers();
       const readAt = client.answeredAt as string | undefined;
-      return { resources: listed.map(described), ...(readAt !== undefined && { readAt }) };
+      const resources = await inBatches(listed, 4, async (instance) =>
+        described(instance, await isGuarded(instance)),
+      );
+      return { resources, ...(readAt !== undefined && { readAt }) };
     },
     create,
     delete: deleteAll,
@@ -731,6 +834,19 @@ export function linodeServerPool(options: ServerPoolOptions): ServerPoolApi {
     probe,
   };
 }
+
+/** Whether a firewall drops everything that comes in, and lets out what a server sends. */
+function dropsInbound({ rules }: LinodeFirewall): boolean {
+  return (
+    rules?.inbound_policy === "DROP" &&
+    rules.outbound_policy === "ACCEPT" &&
+    (rules.inbound ?? []).length === 0
+  );
+}
+
+/** Whether a firewall is on and drops everything that comes in. */
+const letsNothingIn = (firewall: LinodeFirewall) =>
+  firewall.status === "enabled" && dropsInbound(firewall);
 
 /** Truncates `<prefix><value>` to Akamai's 50-character tag limit. */
 function fitTag(prefix: string, value: string): string {

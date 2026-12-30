@@ -620,6 +620,19 @@ export interface ProvisionResult {
   /** The user's own Docker Swarm: the hash of its plan (`.opscrew/plans/swarm-<hash>.json`). */
   swarmPlanHash?: string;
   /**
+   * The user's own Docker Swarm, with `--plan-only`: the Cloudflare Access plan in front of the app,
+   * or its removal once the plan has none, to approve too.
+   */
+  swarmAccessPlanHash?: string;
+  /**
+   * A Docker Swarm, the user's own or behind their Portainer, with `--plan-only`: the plans besides
+   * the app's stack (scheduled snapshots, add-on stacks, the autoscaler, each installed or removed),
+   * in the order they apply, each to approve too.
+   */
+  swarmStepPlanHashes?: string[];
+  /** With `--plan-only`: what to call a plan, by its hash, when its field's name says too little. */
+  planLabels?: Record<string, string>;
+  /**
    * The runner machines' host plan hashes (each file is `.opscrew/plans/host-<hash>.json`): the
    * environment's runner removed from each machine it left, then, with `runner: host`, installed on
    * its machine. With `--plan-only` they are the hashes to approve.

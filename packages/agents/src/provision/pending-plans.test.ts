@@ -98,7 +98,12 @@ describe("the plans a --plan-only run leaves to approve", () => {
   it("lists a plan in every field, in the order they apply", async () => {
     const { paths, host, engine } = await project();
     const fields = PLAN_FIELDS.filter((field) => field !== "localPlanHash");
-    const lists = new Set(["hostingPlanHashes", "runnerHostPlanHashes", "serverHostPlanHashes"]);
+    const lists = new Set([
+      "hostingPlanHashes",
+      "runnerHostPlanHashes",
+      "serverHostPlanHashes",
+      "swarmStepPlanHashes",
+    ]);
     const all: Record<string, unknown> = {};
     for (const [index, field] of fields.entries()) {
       const value = hash(index + 1);

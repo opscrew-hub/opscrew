@@ -322,7 +322,7 @@ function recipeBounds(
 interface LiteDecision {
   service: string;
   kind: "web" | "worker";
-  action: "scale-out" | "scale-in" | "refused-budget" | "noop";
+  action: "scale-out" | "scale-in" | "refused-budget";
   currentCopies: number;
   targetCopies: number;
   reason: string;
@@ -338,168 +338,208 @@ function budgetRefusalReason(recipe: SwarmScalerRecipe): string | undefined {
   return undefined;
 }
 
+type LiteReading = { readonly value: number; readonly sustainedSeconds: number };
+
+interface LiteServiceState {
+  currentCopies: number;
+  updating: boolean;
+  lastScaleAtMs?: number;
+  lastChange?: "scale-out" | "scale-in";
+}
+
+function coolingDown(state: LiteServiceState, cooldownSeconds: number, nowMs: number): boolean {
+  return state.lastScaleAtMs !== undefined && nowMs - state.lastScaleAtMs < cooldownSeconds * 1000;
+}
+
+/**
+ * The step that brings a service back inside the recipe's range, when someone (or an older recipe)
+ * left it outside: straight to the bound, because the gate refuses any target past one. A service
+ * with no copy is left alone: that is how its owner stops the app (`docker service scale …=0`).
+ */
+function backInRange(
+  service: string,
+  kind: "web" | "worker",
+  bounds: { minCopies: number; maxCopies: number; allowScaleInRemoval?: boolean | undefined },
+  currentCopies: number,
+): LiteDecision | undefined {
+  if (currentCopies > bounds.maxCopies) {
+    if (bounds.allowScaleInRemoval !== true) return undefined;
+    return {
+      service,
+      kind,
+      action: "scale-in",
+      currentCopies,
+      targetCopies: bounds.maxCopies,
+      reason: `${service} runs ${currentCopies} copies, above maxCopies; scaling to ${bounds.maxCopies}.`,
+    };
+  }
+  if (currentCopies > 0 && currentCopies < bounds.minCopies) {
+    return {
+      service,
+      kind,
+      action: "scale-out",
+      currentCopies,
+      targetCopies: bounds.minCopies,
+      reason: `${service} runs ${currentCopies} copies, below minCopies; scaling to ${bounds.minCopies}.`,
+    };
+  }
+  return undefined;
+}
+
+function webDecisionLite(
+  w: NonNullable<SwarmScalerRecipe["policy"]["web"]>,
+  s: LiteServiceState,
+  metrics: Record<string, LiteReading> | undefined,
+  nowMs: number,
+): LiteDecision | undefined {
+  if (s.updating || coolingDown(s, w.cooldownSeconds ?? 300, nowMs)) return undefined;
+  const { currentCopies } = s;
+  const outside = backInRange("app", "web", w, currentCopies);
+  if (outside !== undefined) return outside;
+  let wantOut = false;
+  let allIn = w.triggers.length > 0;
+  for (const t of w.triggers) {
+    const r = metrics?.[t.metric];
+    const sustainedReq = t.sustainedSeconds ?? 60;
+    if (r !== undefined && r.value > t.scaleOutAbove && r.sustainedSeconds >= sustainedReq) {
+      wantOut = true;
+    }
+    if (r === undefined || r.value >= t.scaleInBelow || r.sustainedSeconds < sustainedReq) {
+      allIn = false;
+    }
+  }
+  // No copy running: its owner stopped the app, so no reading starts it again.
+  if (wantOut && currentCopies > 0 && currentCopies < w.maxCopies) {
+    const targetCopies = currentCopies + 1;
+    return {
+      service: "app",
+      kind: "web",
+      action: "scale-out",
+      currentCopies,
+      targetCopies,
+      reason: `Sustained web trigger exceeded scaleOutAbove; scaling app ${currentCopies} -> ${targetCopies}.`,
+    };
+  }
+  if (allIn && w.allowScaleInRemoval && currentCopies > w.minCopies) {
+    const targetCopies = currentCopies - 1;
+    return {
+      service: "app",
+      kind: "web",
+      action: "scale-in",
+      currentCopies,
+      targetCopies,
+      reason: `Sustained web metrics below scaleInBelow; scaling app ${currentCopies} -> ${targetCopies}.`,
+    };
+  }
+  return undefined;
+}
+
+function workerDecisionLite(
+  wk: NonNullable<SwarmScalerRecipe["policy"]["workers"]>[number],
+  s: LiteServiceState,
+  reading: LiteReading | undefined,
+  nowMs: number,
+): LiteDecision | undefined {
+  if (s.updating) return undefined;
+  const service = wk.worker;
+  const { currentCopies } = s;
+  // B2-R3 (2): wake-from-zero scales from 0 as soon as any job is queued (> 0), without waiting
+  // for scaleOutAbove, the sustained window or the cooldown.
+  if (currentCopies === 0 && reading !== undefined && reading.value > 0 && wk.maxCopies > 0) {
+    const targetCopies = Math.max(1, wk.minCopies);
+    return {
+      service,
+      kind: "worker",
+      action: "scale-out",
+      currentCopies,
+      targetCopies,
+      reason: `Worker "${service}": backlog (${reading.value}) woke sleeping worker 0 -> ${targetCopies}.`,
+    };
+  }
+  if (coolingDown(s, wk.cooldownSeconds ?? 300, nowMs)) return undefined;
+  const outside = backInRange(service, "worker", wk, currentCopies);
+  if (outside !== undefined) return outside;
+  if (reading === undefined || reading.sustainedSeconds < (wk.backlog.sustainedSeconds ?? 60)) {
+    return undefined;
+  }
+  if (reading.value > wk.backlog.scaleOutAbove && currentCopies < wk.maxCopies) {
+    const targetCopies = currentCopies + 1;
+    return {
+      service,
+      kind: "worker",
+      action: "scale-out",
+      currentCopies,
+      targetCopies,
+      reason: `Sustained ${service} backlog (${reading.value}) exceeded ${wk.backlog.scaleOutAbove}; scaling ${currentCopies} -> ${targetCopies}.`,
+    };
+  }
+  if (
+    reading.value < wk.backlog.scaleInBelow &&
+    wk.allowScaleInRemoval &&
+    currentCopies > wk.minCopies &&
+    // B2-R3 (2): keep the last copy while jobs still wait (reading.value > 0).
+    !(currentCopies === 1 && reading.value > 0)
+  ) {
+    const targetCopies = currentCopies - 1;
+    return {
+      service,
+      kind: "worker",
+      action: "scale-in",
+      currentCopies,
+      targetCopies,
+      reason: `Sustained ${service} backlog (${reading.value}) below ${wk.backlog.scaleInBelow}; scaling ${currentCopies} -> ${targetCopies}.`,
+    };
+  }
+  return undefined;
+}
+
+/**
+ * The tick's one change. Web and workers take turns: whichever scaled last goes second. A scale-out
+ * the budget refuses doesn't end the tick, so another service can still scale in; it is what the
+ * tick reports only when nothing else changes.
+ */
 function evaluateSwarmDecisionLite(input: {
   recipe: SwarmScalerRecipe;
   nowMs: number;
   holder: string;
   state: {
     lease?: { holder: string; expiresAtMs: number };
-    web?: {
-      currentCopies: number;
-      updating: boolean;
-      lastScaleAtMs?: number;
-      lastChange?: "scale-out" | "scale-in";
-    };
-    workers?: Record<
-      string,
-      {
-        currentCopies: number;
-        updating: boolean;
-        lastScaleAtMs?: number;
-        lastChange?: "scale-out" | "scale-in";
-      }
-    >;
+    web?: LiteServiceState;
+    workers?: Record<string, LiteServiceState>;
   };
-  webMetrics?: Record<string, { value: number; sustainedSeconds: number }>;
-  workerReadings?: Record<string, { value: number; sustainedSeconds: number }>;
+  webMetrics?: Record<string, LiteReading>;
+  workerReadings?: Record<string, LiteReading>;
 }): LiteDecision | undefined {
   const { recipe, nowMs, holder, state } = input;
   const lease = state.lease;
   if (lease !== undefined && lease.holder !== holder && lease.expiresAtMs > nowMs) {
     return undefined;
   }
-  const budgetProblem = budgetRefusalReason(recipe);
-
-  // Evaluate web first
-  if (recipe.policy.web !== undefined && state.web !== undefined) {
-    const w = recipe.policy.web;
-    const s = state.web;
-    const cooldownMs = (w.cooldownSeconds ?? 300) * 1000;
-    const inCooldown = s.lastScaleAtMs !== undefined && nowMs - s.lastScaleAtMs < cooldownMs;
-    if (!s.updating && !inCooldown) {
-      let wantOut = false;
-      let allIn = w.triggers.length > 0;
-      for (const t of w.triggers) {
-        const r = input.webMetrics?.[t.metric];
-        const sustainedReq = t.sustainedSeconds ?? 60;
-        if (r !== undefined && r.value > t.scaleOutAbove && r.sustainedSeconds >= sustainedReq) {
-          wantOut = true;
-        }
-        if (r === undefined || r.value >= t.scaleInBelow || r.sustainedSeconds < sustainedReq) {
-          allIn = false;
-        }
-      }
-      if (wantOut && s.currentCopies < w.maxCopies) {
-        const targetCopies = Math.min(w.maxCopies, s.currentCopies + 1);
-        if (budgetProblem !== undefined) {
-          return {
-            service: "app",
-            kind: "web",
-            action: "refused-budget",
-            currentCopies: s.currentCopies,
-            targetCopies,
-            reason: budgetProblem,
-          };
-        }
-        return {
-          service: "app",
-          kind: "web",
-          action: "scale-out",
-          currentCopies: s.currentCopies,
-          targetCopies,
-          reason: `Sustained web trigger exceeded scaleOutAbove; scaling app ${s.currentCopies} -> ${targetCopies}.`,
-        };
-      }
-      if (allIn && w.allowScaleInRemoval && s.currentCopies > w.minCopies) {
-        return {
-          service: "app",
-          kind: "web",
-          action: "scale-in",
-          currentCopies: s.currentCopies,
-          targetCopies: Math.max(w.minCopies, s.currentCopies - 1),
-          reason: `Sustained web metrics below scaleInBelow; scaling app ${s.currentCopies} -> ${Math.max(w.minCopies, s.currentCopies - 1)}.`,
-        };
-      }
-    }
-  }
-
-  // Evaluate workers
-  for (const wk of recipe.policy.workers ?? []) {
+  const web =
+    recipe.policy.web === undefined || state.web === undefined
+      ? undefined
+      : webDecisionLite(recipe.policy.web, state.web, input.webMetrics, nowMs);
+  const workers = (recipe.policy.workers ?? []).map((wk) => {
     const s = state.workers?.[wk.worker];
-    if (s === undefined || s.updating) continue;
-    const reading = input.workerReadings?.[wk.worker];
-    if (reading === undefined) continue;
-    const sustainedReq = wk.backlog.sustainedSeconds ?? 60;
-    const cooldownMs = (wk.cooldownSeconds ?? 300) * 1000;
-    // B2-R3 (2): wake-from-zero scales 0 -> 1 immediately when any job is queued (> 0),
-    // without waiting for scaleOutAbove, sustained window, or cooldown.
-    const wakingFromZero = s.currentCopies === 0 && reading.value > 0;
-    if (wakingFromZero && s.currentCopies < wk.maxCopies) {
-      if (budgetProblem !== undefined) {
-        return {
-          service: wk.worker,
-          kind: "worker",
-          action: "refused-budget",
-          currentCopies: 0,
-          targetCopies: 1,
-          reason: budgetProblem,
-        };
-      }
-      return {
-        service: wk.worker,
-        kind: "worker",
-        action: "scale-out",
-        currentCopies: 0,
-        targetCopies: 1,
-        reason: `Worker "${wk.worker}": backlog (${reading.value}) woke sleeping worker 0 -> 1.`,
-      };
-    }
-    const inCooldown = s.lastScaleAtMs !== undefined && nowMs - s.lastScaleAtMs < cooldownMs;
-    if (inCooldown) continue;
-    if (
-      reading.value > wk.backlog.scaleOutAbove &&
-      reading.sustainedSeconds >= sustainedReq &&
-      s.currentCopies < wk.maxCopies
-    ) {
-      const targetCopies = Math.min(wk.maxCopies, s.currentCopies + 1);
-      if (budgetProblem !== undefined) {
-        return {
-          service: wk.worker,
-          kind: "worker",
-          action: "refused-budget",
-          currentCopies: s.currentCopies,
-          targetCopies,
-          reason: budgetProblem,
-        };
-      }
-      return {
-        service: wk.worker,
-        kind: "worker",
-        action: "scale-out",
-        currentCopies: s.currentCopies,
-        targetCopies,
-        reason: `Sustained ${wk.worker} backlog (${reading.value}) exceeded ${wk.backlog.scaleOutAbove}; scaling ${s.currentCopies} -> ${targetCopies}.`,
-      };
-    }
-    if (
-      reading.value < wk.backlog.scaleInBelow &&
-      reading.sustainedSeconds >= sustainedReq &&
-      wk.allowScaleInRemoval &&
-      s.currentCopies > wk.minCopies
-    ) {
-      // B2-R3 (2): keep the last copy while jobs still wait (reading.value > 0).
-      if (s.currentCopies === 1 && reading.value > 0) continue;
-      return {
-        service: wk.worker,
-        kind: "worker",
-        action: "scale-in",
-        currentCopies: s.currentCopies,
-        targetCopies: Math.max(wk.minCopies, s.currentCopies - 1),
-        reason: `Sustained ${wk.worker} backlog (${reading.value}) below ${wk.backlog.scaleInBelow}; scaling ${s.currentCopies} -> ${Math.max(wk.minCopies, s.currentCopies - 1)}.`,
-      };
-    }
-  }
-  return undefined;
+    return s === undefined
+      ? undefined
+      : workerDecisionLite(wk, s, input.workerReadings?.[wk.worker], nowMs);
+  });
+  const lastWorkerScale = Math.max(
+    -1,
+    ...Object.values(state.workers ?? {}).map((s) => s.lastScaleAtMs ?? -1),
+  );
+  const workersFirst = (state.web?.lastScaleAtMs ?? -1) > lastWorkerScale;
+  const wanted = (workersFirst ? [...workers, web] : [web, ...workers]).filter(
+    (decision) => decision !== undefined,
+  );
+  const budgetProblem = budgetRefusalReason(recipe);
+  const allowed = wanted.find((d) => d.action === "scale-in" || budgetProblem === undefined);
+  if (allowed !== undefined) return allowed;
+  const refused = wanted[0];
+  return refused === undefined || budgetProblem === undefined
+    ? undefined
+    : { ...refused, action: "refused-budget", reason: budgetProblem };
 }
 
 async function applyReplicaChangeLite(options: {
@@ -562,7 +602,7 @@ async function applyReplicaChangeLite(options: {
     if (ns !== recipe.stackName) {
       return recordRefusal("refused-namespace", `Service "${fullName}" namespace mismatch.`);
     }
-    if (inspected.Spec.Mode?.Replicated == null) {
+    if (inspected.Spec.Mode?.Replicated == null || inspected.Spec.Mode.Global != null) {
       return recordRefusal("refused-mode", `Service "${fullName}" is not replicated.`);
     }
     const fromCopies = inspected.Spec.Mode.Replicated.Replicas ?? 0;
@@ -647,14 +687,7 @@ export async function runSwarmScaleGateTickLite(options: {
     await options.store.writeState(leased);
 
     const { recipe, recipeHash } = verified;
-    let webState:
-      | {
-          currentCopies: number;
-          updating: boolean;
-          lastScaleAtMs?: number;
-          lastChange?: "scale-out" | "scale-in";
-        }
-      | undefined;
+    let webState: LiteServiceState | undefined;
     if (recipe.policy.web !== undefined) {
       const svc = await options.docker.inspectService(`${recipe.stackName}_app`);
       if (
@@ -674,15 +707,7 @@ export async function runSwarmScaleGateTickLite(options: {
       }
     }
 
-    const workerStates: Record<
-      string,
-      {
-        currentCopies: number;
-        updating: boolean;
-        lastScaleAtMs?: number;
-        lastChange?: "scale-out" | "scale-in";
-      }
-    > = {};
+    const workerStates: Record<string, LiteServiceState> = {};
     const workerReadings: Record<string, { value: number; sustainedSeconds: number }> = {};
     for (const wk of recipe.policy.workers ?? []) {
       const svc = await options.docker.inspectService(`${recipe.stackName}_${wk.worker}`);
@@ -727,7 +752,7 @@ export async function runSwarmScaleGateTickLite(options: {
       workerReadings,
     });
 
-    if (decision === undefined || decision.action === "noop") {
+    if (decision === undefined) {
       return { status: "noop" };
     }
     if (decision.action === "refused-budget") {

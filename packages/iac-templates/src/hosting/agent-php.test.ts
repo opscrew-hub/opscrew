@@ -104,6 +104,37 @@ describe.skipIf(reason !== undefined)("the agent's PHP blocks", () => {
   });
 });
 
+/** What the agent's fallback_needed says of release 7-1, whose .htaccess compose has run on. */
+function fallbackNeeded(app: string[]): string {
+  return inAppFolder(
+    ["fallback_needed"],
+    [
+      "set -euo pipefail",
+      "touch releases/7-1/public/index.php",
+      "cat > releases/7-1/public/.htaccess << 'EOF'",
+      ...["# BEGIN OpsCrew", "# END OpsCrew", "# BEGIN OpsCrew: app", ...app],
+      ...["# END OpsCrew: app", "EOF"],
+      "if fallback_needed 7-1; then printf yes; else printf no; fi",
+    ].join("\n"),
+    { APP_KIND: "php" },
+    { read: [] },
+  ).stdout;
+}
+
+describe.skipIf(reason !== undefined)("the agent's fallback_needed", () => {
+  // More than a pipe holds after the match: a reader that stops there ends the writer.
+  const more = Array.from({ length: 20_000 }, (_, i) => `Redirect 301 /old-${i} /new-${i}`);
+
+  it("sees the app's own rewrites however long its .htaccess is", () => {
+    expect(fallbackNeeded(["RewriteRule ^ index.php [L]"])).toBe("no");
+    expect(fallbackNeeded(["RewriteRule ^ index.php [L]", ...more])).toBe("no");
+  });
+
+  it("is yes without a rewrite of the app's own", () => {
+    expect(fallbackNeeded(["# RewriteRule ^old$ /new", ...more])).toBe("yes");
+  });
+});
+
 /**
  * The agent's health_check of release 7-1 against a hostname that answers `code` with release
  * 7-1 from `server`: whether it passed, and the seconds it slept first.
@@ -122,7 +153,31 @@ function healthCheck(appKind: string, server: string, code = 200): string {
   ).stdout;
 }
 
+/** The agent's health_check, once, of a static site whose answer is `answer`'s lines. */
+function healthCheckOf(answer: string[]): string {
+  return inAppFolder(
+    ["one_line", "site_url", "header_of", "health_check"],
+    [
+      "set -euo pipefail",
+      `curl() { cat << 'EOF'\n${answer.map((line) => `${line}\r`).join("\n")}\nEOF\n}`,
+      "sleep() { printf 'failed: %s' \"$CHECK_SAID\"; exit 0; }",
+      "if health_check 7-1; then printf passed; fi",
+    ].join("\n"),
+    { APP_KIND: "static" },
+    { read: [] },
+  ).stdout;
+}
+
 describe.skipIf(reason !== undefined)("the agent's health_check", () => {
+  it("reads the status of an answer with more headers than a pipe holds", () => {
+    const headers = Array.from({ length: 3_000 }, (_, i) => `X-Filler-${i}: ${"x".repeat(40)}`);
+    expect(healthCheckOf(["HTTP/1.1 200 OK", ...headers, "X-OpsCrew-Release: 7-1"])).toBe("passed");
+  });
+
+  it("reads a status line that ends after the code", () => {
+    expect(healthCheckOf(["HTTP/1.1 200", "X-OpsCrew-Release: 7-1"])).toBe("passed");
+  });
+
   it("counts a PHP app's answer on Apache only from try 27, 130 seconds after the switch", () => {
     expect(healthCheck("php", "Apache")).toBe("passed 130");
   });

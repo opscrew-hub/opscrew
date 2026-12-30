@@ -35,6 +35,8 @@ export interface K8sObjectMeta {
   resourceVersion?: string;
   generation?: number;
   creationTimestamp?: string;
+  /** Set once a delete was accepted, while the object is still listed. */
+  deletionTimestamp?: string;
   labels?: Record<string, string>;
   annotations?: Record<string, string>;
   managedFields?: K8sManagedFieldEntry[];

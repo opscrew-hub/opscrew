@@ -1,6 +1,9 @@
 // Feature 120: an admin page is published on the app's server's WireGuard address, only once a
 // device is granted it (FR-12002, D3).
 import { spawnSync } from "node:child_process";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { type DeployPlan, DeployPlanSchema } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
 import { parse } from "yaml";
@@ -470,6 +473,33 @@ describe("public admin pages (feature 120, wave 2, T12007)", () => {
           expect(transformed.networks["opscrew-edge-host"], proxy).toEqual({ external: true });
         }
       }
+    }
+
+    // The step stops unless both the proxy's own entry and the network's declaration went in.
+    const shared = renderEdgeCompose(DeployPlanSchema.parse(testPlan())).content;
+    const caddyScript =
+      renderWorkflowFiles(DeployPlanSchema.parse(testPlan()), ctx).find((f) =>
+        f.path.endsWith("deploy-start.sh"),
+      )?.content ?? "";
+    const from = caddyScript.indexOf("if ! grep -Fq 'opscrew-edge-host'");
+    const keep = caddyScript.slice(from, caddyScript.indexOf("\n  fi\n", from) + 6);
+    const dir = mkdtempSync(join(tmpdir(), "opscrew-edge-host-"));
+    try {
+      const preserve = (compose: string) => {
+        writeFileSync(join(dir, "edge.yaml"), compose);
+        return spawnSync(
+          "sh",
+          ["-c", `docker() { echo 172.30.254.0/28; }\n_edge_file=edge.yaml\n${keep}`],
+          { cwd: dir, encoding: "utf8" },
+        );
+      };
+      const whole = preserve(shared);
+      expect(whole.status, whole.stderr).toBe(0);
+      const half = preserve(shared.replace(/^ {6}- opscrew-edge$/gm, "      - other-network"));
+      expect(half.status).toBe(1);
+      expect(half.stderr).toContain("Could not preserve opscrew-edge-host");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
     }
 
     // Round-2 L4: removing all Docker public admin pages from a no-web Docker app still prunes

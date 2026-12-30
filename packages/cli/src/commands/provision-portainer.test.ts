@@ -176,6 +176,31 @@ describe("opscrew provision for the user's Portainer", () => {
     expect(fake.options[2]).not.toHaveProperty("publicImage");
   });
 
+  it("takes an add-on's stack for --confirm on a Docker Swarm only: its removal is approved by it", async () => {
+    const plan = portainerPlan();
+    const swarm = await portainerProject({
+      ...plan,
+      target: { ...plan.target, swarm: true } as typeof plan.target,
+      deploy: { ...plan.deploy, snapshots: false },
+    });
+    const taken = projectContext(swarm);
+    const fake = fakePortainerProvision();
+    const flags = { approve: [INFRA], yes: true };
+    await provision(taken, { ...flags, confirm: ["opscrew-beszel"] }, fake);
+    expect(taken.errors).not.toContain("--confirm");
+    expect(fake.options).toHaveLength(1);
+    // Only the add-ons' own stacks: never another app's.
+    const other = projectContext(swarm);
+    expect(await provision(other, { ...flags, confirm: ["opscrew-blog"] }, fake)).toBe(1);
+    expect(other.errors).toContain("--confirm");
+    await swarm.cleanup();
+
+    const single = projectContext(await portainerProject());
+    expect(await provision(single, { ...flags, confirm: ["opscrew-beszel"] }, fake)).toBe(1);
+    expect(single.errors).toContain("--confirm");
+    expect(fake.options).toHaveLength(1);
+  });
+
   it("refuses --public-image together with --private-image before anything runs", async () => {
     const p = await portainerProject();
     const ctx = projectContext(p);
