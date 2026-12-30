@@ -2181,6 +2181,36 @@ describe("own Swarm lifecycle: interview, design, provision, verify, drift, dest
     expect(rootMainContent).toContain("cloudflare-access");
     expect(moduleMainContent).toContain("cloudflare_zero_trust_access_application");
     expect(rootMainContent).not.toBe(moduleMainContent);
+
+    // Refused in the run that applies, one that deletes says which name approves it as well.
+    const { approvals } = deps;
+    deps.approvals = {
+      ...approvals,
+      request: async (request: ApprovalRequest) => ({
+        ...(await approvals.request(request)),
+        approved: request.kind !== "iac-apply",
+      }),
+    } as unknown as PhaseDeps["approvals"];
+    const deleting = {
+      ...fakeEngine,
+      plan: async (planDir: string, planFile: string) => ({
+        ...(await fakeEngine.plan(planDir, planFile)),
+        hasDestroy: true,
+      }),
+    };
+    await expect(
+      provisionOwnSwarm(deps, cfPlan, {
+        services: {
+          own: { remote: () => remote },
+          engine: async () => deleting,
+          cloudflare: cf,
+          sharedCloudflare: sharedCf,
+        },
+      }),
+    ).rejects.toMatchObject({
+      code: "APPROVAL_REFUSED",
+      hint: expect.stringContaining(`--approve ${"f".repeat(64)} --confirm ${cfPlan.app.name}\``),
+    });
   });
 
   it("removes stale snapshot & drill systemd timers in destroyOwnSwarm even when the Swarm stack is already absent (S3)", async () => {
