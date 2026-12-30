@@ -211,12 +211,16 @@ For an AWS app using `ec2-ebs-postgres`, `ec2-ebs-mysql`, `ec2-ebs-mariadb`, or 
   safety snapshot (for restore), creates and attaches a temporary encrypted `gp3` volume from `<id>`
   mounted strictly by its EBS volume ID (never by UUID), starts a second container of the exact same
   pinned image with no network access and a memory limit, counts every table's rows or restores into
-  the live container (keeping PostgreSQL table ownership on `app_owner`) without changing the live
-  machine, private IP, or Terraform state, and removes the container and volume on every outcome.
-  With `ec2-ebs-mongodb`, a restore takes the app's rights on its database away first, so the app is
-  away for the whole load, and gives them back only when every collection has arrived. A load that
-  fails leaves the app out rather than on half of its data: run the same command again.
-  `opscrew destroy` refuses while any copy volume or container remains.
+  the live container without changing the live machine, private IP, or Terraform state, and removes
+  the container and volume on every outcome.
+- **How the restore reaches the app:** with PostgreSQL the data is loaded beside the app's own while
+  the disk has room for both, and the app is away for seconds; its tables stay owned by `app_owner`.
+  Without that room, and always with MySQL, MariaDB and MongoDB, OpsCrew first locks the app out of
+  its database, then empties it, loads the copy, compares every table's rows, and only then lets the
+  app in again. MySQL's and MariaDB's routines, triggers and events come back too.
+- **A load that fails** in the database's place leaves the app out rather than on half of its data,
+  and OpsCrew says so: run the same command again and it goes on. The way back is the safety
+  snapshot it names. `opscrew destroy` refuses while any copy volume or container remains.
 
 ### MongoDB Atlas clusters on AWS (`mongodb-atlas-aws`)
 

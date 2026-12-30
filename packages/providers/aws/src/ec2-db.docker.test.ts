@@ -15,8 +15,10 @@
  *    the rotated password still works (B5).
  * 6. Snapshot copy into an isolated `--network none` copy container -> drill (`check`) verifies
  *    exact table/row counts (L9), and missing copy ID fails closed without checking live DB (B7).
- * 7. Mutate live DB -> restore (`copy`) from copy container into live container -> verifies exact
- *    rows restored AND PostgreSQL table ownership remains `app_owner` with `app_runtime` DML (B8).
+ * 7. Mutate live DB -> restore (`copy`) from the copy container: one that is cut during the load, the
+ *    same run again, and its end (`finish`, `undo`). After each, `look` says what is really there, and
+ *    the app's own login shows whether it is out. All of the snapshot is back: PostgreSQL's owners
+ *    and rights (B8), MySQL's and MariaDB's routines, triggers and events.
  *
  * Wave 4's MongoDB has a lifecycle of its own below. All of them run on Linux as root, as on the
  * database machine: the certificates have to belong to the container's own user.
@@ -28,6 +30,7 @@ import os from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { postgresCopySocketDir } from "./ec2-postgres";
 import {
   buildEc2DbCopyStartScript,
   buildEc2DbDataTaskScript,
@@ -63,6 +66,21 @@ async function asRoot(script: string) {
     timeout: 300_000,
     maxBuffer: 10 * 1024 * 1024,
   });
+}
+
+/** Makes `docker` fail for the commands with `part` in them. */
+const breaking = (part: string) =>
+  `docker() { case "$*" in *${part}*) cat >/dev/null 2>&1 </dev/null; echo broken >&2; return 1 ;; esac; command docker "$@"; }`;
+
+/** What a script that has to fail printed. */
+async function failed(run: Promise<unknown>): Promise<{ stdout: string; stderr: string }> {
+  try {
+    await run;
+  } catch (error) {
+    const { stdout, stderr } = error as { stdout?: string; stderr?: string };
+    return { stdout: stdout ?? "", stderr: stderr ?? "" };
+  }
+  throw new Error("The script should have failed.");
 }
 
 async function dockerCmd(args: readonly string[], extraEnv: Record<string, string> = {}) {
@@ -201,6 +219,12 @@ describe.skipIf(!DOCKER_TESTS || process.platform !== "linux")(
         (await pgTcpQuery("app_runtime", runtimePw2, "SELECT count(*) FROM items;")).stdout.trim(),
       ).toBe("3");
 
+      await pgTcpQuery(
+        "app_owner",
+        ownerPw1,
+        "CREATE SCHEMA billing; CREATE TABLE billing.invoices (id int); INSERT INTO billing.invoices VALUES (1), (2);",
+      );
+
       // 6. Snapshot data dir -> start isolated --network none copy container -> drill (`check`, L9)
       await dockerCmd(["exec", liveCtr, "psql", "-U", "opscrew", "-d", "app", "-c", "CHECKPOINT;"]);
       await asRoot(
@@ -212,67 +236,116 @@ describe.skipIf(!DOCKER_TESTS || process.platform !== "linux")(
         containerName: copyCtr,
         mountDir: toPosix(copyRoot),
         marks: { "opscrew-copy": copyId, "opscrew-copy-for": "drill" },
+        socketDir: postgresCopySocketDir(`${mountPath}/data`, copyId),
       })}`;
       await asRoot(copyStart);
 
-      const drillScript = buildEc2DbDataTaskScript({
-        engine: "postgres",
-        isMariaDb: false,
-        job: "check",
-        dbName: "app",
-        liveContainer: liveCtr,
-        copyId,
-        targetIsCopy: true,
-      });
-      const drillOut = await asRoot(drillScript);
-      expect(drillOut.stdout).toContain("opscrew-data count database=app tables=1 rows=3");
-      expect(drillOut.stdout).toContain("opscrew-data done databases=1 tables=1 rows=3");
+      // The program every cloud's data task runs. This package may not depend on the one that has it,
+      // so it comes from its file.
+      const shared = (await import(
+        new URL("../../../iac-templates/src/data-task/postgres.ts", import.meta.url).href
+      )) as { readonly POSTGRES_ROLES_SCRIPT: string };
+      const data = (
+        job: string,
+        run: string,
+        more: {
+          readonly copyId?: string;
+          readonly targetIsCopy?: boolean;
+          readonly way?: string;
+          readonly before?: string;
+          readonly inProgram?: string;
+        } = {},
+      ) => {
+        const { before = "", inProgram = "", ...rest } = more;
+        const script = buildEc2DbDataTaskScript({
+          ...{ engine: "postgres", isMariaDb: false, job, dbName: "app", run },
+          liveContainer: liveCtr,
+          program: `${inProgram}\n${shared.POSTGRES_ROLES_SCRIPT}`,
+          diskBytes: String(100 * 1024 ** 3),
+          ...rest,
+        });
+        return asRoot(`export EC2_DB_LOCK_FILE='${root}/task.lock'\n${before}\n${script}`);
+      };
+
+      const drillOut = await data("check", "drill-1", { copyId, targetIsCopy: true });
+      expect(drillOut.stdout).toContain("count of=live database=app tables=2 rows=5");
+      expect(drillOut.stdout).toContain("done job=check databases=1 tables=2 rows=5");
 
       // B7: Asking to check a nonexistent copyId MUST fail (never fall back to live container!)
-      const missingCopyScript = buildEc2DbDataTaskScript({
-        engine: "postgres",
-        isMariaDb: false,
-        job: "check",
-        dbName: "app",
-        liveContainer: liveCtr,
-        copyId: "does-not-exist",
-        targetIsCopy: true,
-      });
-      await expect(asRoot(missingCopyScript)).rejects.toThrow();
+      const missing = await failed(
+        data("check", "drill-1", { copyId: "does-not-exist", targetIsCopy: true }),
+      );
+      expect(missing.stdout).toContain("reason=unreachable");
 
-      // 7. Mutate live DB -> restore (`copy`) -> exact rows restored AND owner stays app_owner (B8)
-      await pgTcpQuery("app_owner", ownerPw1, "DELETE FROM items;");
-      expect(
-        (await pgTcpQuery("app_runtime", runtimePw2, "SELECT count(*) FROM items;")).stdout.trim(),
-      ).toBe("0");
+      // 7. Mutate live DB -> restore
+      await pgTcpQuery("app_owner", ownerPw1, "DELETE FROM items; DROP SCHEMA billing CASCADE;");
+      const items = async () =>
+        (await pgTcpQuery("app_runtime", runtimePw2, "SELECT count(*) FROM items;")).stdout.trim();
+      const now = async (run: string) => (await data("look", run)).stdout;
+      expect(await items()).toBe("0");
+      expect(await now("restore-1")).toContain("run=- at=- app=in back=yes free=yes");
+      const busy = await failed(
+        data("copy", "restore-1", { copyId, before: 'exec 8>"$EC2_DB_LOCK_FILE"; flock 8' }),
+      );
+      expect(busy.stdout).toContain("reason=other-job");
+      const gone = await failed(data("copy", "restore-1", { copyId: "does-not-exist" }));
+      expect(gone.stdout).toContain("reason=unreachable app=in");
 
-      const restoreScript = buildEc2DbDataTaskScript({
-        engine: "postgres",
-        isMariaDb: false,
-        job: "copy",
-        dbName: "app",
-        liveContainer: liveCtr,
-        copyId,
-      });
-      const restoreOut = await asRoot(restoreScript);
-      expect(restoreOut.stdout).toContain("opscrew-data count of=source tables=1 rows=3");
-      expect(restoreOut.stdout).toContain("opscrew-data done tables=1 rows=3");
+      // Beside the live one: the app keeps its data until the copy is whole, and after an undo.
+      const cutLoad = `pg_dump() { case "$*" in *--section=data*) echo broken >&2; return 1 ;; esac; command pg_dump "$@"; }`;
+      const beside = await failed(
+        data("copy", "restore-1", { copyId, way: "beside", inProgram: cutLoad }),
+      );
+      expect(beside.stdout).toContain("step=load reason=error app=in");
+      expect(await now("restore-1")).toContain("run=restore-1 at=part app=in back=yes");
+      expect(await items()).toBe("0");
+      expect((await data("copy", "restore-1", { copyId, way: "beside" })).stdout).toContain(
+        "done job=copy tables=2 rows=5",
+      );
+      expect(await now("restore-1")).toContain("run=restore-1 at=loaded app=in back=yes free=no");
+      expect(await items()).toBe("3");
+      expect((await data("undo", "restore-1")).stdout).toContain("done job=undo back=yes");
+      expect(await items()).toBe("0");
+      expect(await now("restore-1")).toContain("run=- at=- app=in back=yes free=yes");
 
-      // Verify ownership is app_owner (NOT opscrew!) and app_runtime still reads/writes
+      // In its place: the app stays out of what is only half there, and nothing says it can go back.
+      const inPlace = { copyId, way: "in-place" };
+      const cut = await failed(data("copy", "restore-2", { ...inPlace, inProgram: cutLoad }));
+      expect(cut.stdout).toContain("step=load reason=error app=out");
+      expect(await now("restore-2")).toContain("run=restore-2 at=part app=out back=no free=yes");
+      await expect(items()).rejects.toThrow(/does not exist/);
+      expect((await failed(data("undo", "restore-2"))).stdout).toContain("reason=no-way-back");
+      expect((await failed(data("finish", "restore-2"))).stdout).toContain("reason=unfinished");
+      const restoreOut = await data("copy", "restore-2", inPlace);
+      expect(restoreOut.stdout).toContain("count of=source tables=2 rows=5");
+      expect(restoreOut.stdout).toContain("done job=copy tables=2 rows=5");
+      expect(await now("restore-2")).toContain("run=restore-2 at=loaded app=in back=no free=no");
+
+      // B8: ownership is app_owner (NOT opscrew!) in every schema and app_runtime still reads/writes
       const ownerCheck = await pgTcpQuery(
         "app_owner",
         ownerPw1,
-        "SELECT tableowner FROM pg_tables WHERE schemaname = 'public' AND tablename = 'items';",
+        "SELECT string_agg(schemaname || '.' || tablename || ' ' || tableowner, ', ' ORDER BY 1) FROM pg_tables WHERE schemaname IN ('public', 'billing');",
       );
-      expect(ownerCheck.stdout.trim()).toBe("app_owner");
-      expect(
-        (await pgTcpQuery("app_runtime", runtimePw2, "SELECT count(*) FROM items;")).stdout.trim(),
-      ).toBe("3");
+      expect(ownerCheck.stdout.trim()).toBe("billing.invoices app_owner, public.items app_owner");
+      expect(await items()).toBe("3");
       await pgTcpQuery("app_runtime", runtimePw2, "INSERT INTO items (name) VALUES ('delta');");
-      expect(
-        (await pgTcpQuery("app_runtime", runtimePw2, "SELECT count(*) FROM items;")).stdout.trim(),
-      ).toBe("4");
-    }, 240_000);
+      await pgTcpQuery("app_runtime", runtimePw2, "INSERT INTO billing.invoices VALUES (3);");
+      expect(await items()).toBe("4");
+      await expect(
+        pgTcpQuery("app_runtime", runtimePw2, "CREATE TABLE forbidden (id int);"),
+      ).rejects.toThrow();
+
+      // The same run again only ends itself, also when the copy is gone; another one waits for it.
+      await dockerCmd(["rm", "-f", "-v", copyCtr]);
+      expect((await data("copy", "restore-2", inPlace)).stdout).toContain("done job=copy");
+      expect((await failed(data("copy", "restore-3", inPlace))).stdout).toContain(
+        "reason=other-run",
+      );
+      expect(await items()).toBe("4");
+      await data("finish", "restore-2");
+      expect(await now("restore-3")).toContain("run=- at=- app=in back=yes free=yes");
+    }, 420_000);
 
     for (const service of ["ec2-ebs-mysql", "ec2-ebs-mariadb"] as const) {
       const isMariaDb = EC2_DB_SPECS[service].isMariaDb;
@@ -382,6 +455,16 @@ describe.skipIf(!DOCKER_TESTS || process.platform !== "linux")(
         expect((await stat(path.join(root, ".bootstrap"))).size).toBe(0);
         expect((await tcpQuery(pw2, "SELECT COUNT(*) FROM items;")).stdout.trim()).toBe("3");
 
+        const asDbRoot = async (sql: string) =>
+          (
+            await dockerCmd([
+              ...["exec", liveCtr, cliBin, "--protocol=socket", "-u", "root", "-Nse", sql, "app"],
+            ])
+          ).stdout.trim();
+        await asDbRoot(
+          "CREATE FUNCTION twice(n INT) RETURNS INT DETERMINISTIC RETURN n * 2; CREATE TRIGGER named BEFORE INSERT ON items FOR EACH ROW SET NEW.name = UPPER(NEW.name); CREATE EVENT later ON SCHEDULE EVERY 1 DAY STARTS CURRENT_TIMESTAMP + INTERVAL 1 DAY DO DELETE FROM items;",
+        );
+
         // 6. Snapshot data dir (clean flush + copy) -> isolated copy container -> drill (`check`, L9)
         await dockerCmd([
           "exec",
@@ -415,50 +498,92 @@ describe.skipIf(!DOCKER_TESTS || process.platform !== "linux")(
         })}`;
         await asRoot(copyStart);
 
-        const drillScript = buildEc2DbDataTaskScript({
-          engine: "mysql",
-          isMariaDb,
-          job: "check",
-          dbName: "app",
-          liveContainer: liveCtr,
-          copyId,
-          targetIsCopy: true,
-        });
-        const drillOut = await asRoot(drillScript);
-        expect(drillOut.stdout).toContain("opscrew-data count database=app tables=1 rows=3");
-        expect(drillOut.stdout).toContain("opscrew-data done databases=1 tables=1 rows=3");
+        const data = (
+          job: string,
+          run: string,
+          more: {
+            readonly copyId?: string;
+            readonly targetIsCopy?: boolean;
+            readonly before?: string;
+          } = {},
+        ) => {
+          const { before = "", ...rest } = more;
+          const script = buildEc2DbDataTaskScript({
+            ...{ engine: "mysql", isMariaDb, job, dbName: "app", run, liveContainer: liveCtr },
+            ...rest,
+          });
+          return asRoot(`export EC2_DB_LOCK_FILE='${root}/task.lock'\n${before}\n${script}`);
+        };
+        const drillOut = await data("check", "drill-1", { copyId, targetIsCopy: true });
+        expect(drillOut.stdout).toContain("count of=live database=app tables=1 rows=3");
+        expect(drillOut.stdout).toContain("done job=check databases=1 tables=1 rows=3");
+        const missing = await failed(
+          data("check", "drill-1", { copyId: "does-not-exist", targetIsCopy: true }),
+        );
+        expect(missing.stdout).toContain("reason=unreachable");
 
-        // 7. Mutate live DB -> restore (`copy`) -> verify exact rows restored
-        await tcpQuery(pw2, "DELETE FROM items;");
-        expect((await tcpQuery(pw2, "SELECT COUNT(*) FROM items;")).stdout.trim()).toBe("0");
+        // 7. Mutate live DB -> restore
+        await asDbRoot(
+          "DELETE FROM items; DROP FUNCTION twice; DROP TRIGGER named; DROP EVENT later;",
+        );
+        const items = async () =>
+          (await tcpQuery(pw2, "SELECT COUNT(*) FROM items;")).stdout.trim();
+        const now = async (run: string) => (await data("look", run)).stdout;
+        expect(await items()).toBe("0");
+        expect(await now("restore-1")).toContain("run=- at=- app=in back=yes free=yes");
+        const busy = await failed(
+          data("copy", "restore-1", { copyId, before: 'exec 8>"$EC2_DB_LOCK_FILE"; flock 8' }),
+        );
+        expect(busy.stdout).toContain("reason=other-job app=in");
 
-        const restoreScript = buildEc2DbDataTaskScript({
-          engine: "mysql",
-          isMariaDb,
-          job: "copy",
-          dbName: "app",
-          liveContainer: liveCtr,
-          copyId,
-        });
-        const restoreOut = await asRoot(restoreScript);
-        expect(restoreOut.stdout).toContain("opscrew-data count of=source tables=1 rows=3");
-        expect(restoreOut.stdout).toContain("opscrew-data done tables=1 rows=3");
-        expect((await tcpQuery(pw2, "SELECT COUNT(*) FROM items;")).stdout.trim()).toBe("3");
-      }, 240_000);
+        // The app can't be locked out: nothing is changed.
+        const locked = await failed(
+          data("copy", "restore-1", { copyId, before: breaking("ACCOUNT LOCK") }),
+        );
+        expect(locked.stdout).not.toContain("app=out");
+        expect(await items()).toBe("0");
+
+        // A load that fails: the app stays out of what is only half there.
+        const cut = await failed(
+          data("copy", "restore-1", { copyId, before: breaking("--raw --max-allowed-packet=1G") }),
+        );
+        expect(cut.stdout).toContain("step=load reason=error app=out");
+        expect(await now("restore-1")).toContain("run=restore-1 at=part app=out back=no free=yes");
+        await expect(items()).rejects.toThrow(/locked/i);
+        // A new password doesn't let it in either.
+        await runSetPw(pw2);
+        await rm(pwFile, { force: true });
+        await expect(items()).rejects.toThrow(/locked/i);
+        expect((await failed(data("undo", "restore-1"))).stdout).toContain("reason=no-way-back");
+        expect((await failed(data("finish", "restore-1"))).stdout).toContain("reason=unfinished");
+        expect((await failed(data("check", "backup-1"))).stdout).toContain("reason=unfinished");
+
+        const restoreOut = await data("copy", "restore-1", { copyId });
+        expect(restoreOut.stdout).toContain("count of=source tables=1 rows=3");
+        expect(restoreOut.stdout).toContain("done job=copy tables=1 rows=3");
+        expect(await now("restore-1")).toContain("run=restore-1 at=loaded app=in back=no free=no");
+        expect(await items()).toBe("3");
+        expect(
+          await asDbRoot(
+            "SELECT twice(2), (SELECT COUNT(*) FROM information_schema.TRIGGERS WHERE TRIGGER_SCHEMA = 'app'), (SELECT COUNT(*) FROM information_schema.EVENTS WHERE EVENT_SCHEMA = 'app');",
+          ),
+        ).toBe("4\t1\t1");
+
+        // The same run again only ends itself, also when the copy is gone; another one waits for it.
+        await dockerCmd(["rm", "-f", "-v", copyCtr]);
+        await tcpQuery(pw2, "INSERT INTO items (name) VALUES ('four');");
+        expect((await data("copy", "restore-1")).stdout).toContain("done job=copy");
+        expect((await failed(data("copy", "restore-2", { copyId }))).stdout).toContain(
+          "reason=other-run",
+        );
+        expect(await items()).toBe("4");
+        expect((await failed(data("undo", "restore-1"))).stdout).toContain("reason=no-way-back");
+        await data("finish", "restore-1");
+        expect(await now("restore-2")).toContain("run=- at=- app=in back=yes free=yes");
+      }, 420_000);
     }
   },
 );
-
-/** What a script that has to fail printed. */
-async function failed(run: Promise<unknown>): Promise<{ stdout: string; stderr: string }> {
-  try {
-    await run;
-  } catch (error) {
-    const { stdout, stderr } = error as { stdout?: string; stderr?: string };
-    return { stdout: stdout ?? "", stderr: stderr ?? "" };
-  }
-  throw new Error("The script should have failed.");
-}
 
 describe.skipIf(!DOCKER_TESTS || process.platform !== "linux")(
   "114 Wave 4 — real Docker container lifecycle for MongoDB",
@@ -571,10 +696,6 @@ describe.skipIf(!DOCKER_TESTS || process.platform !== "linux")(
           }),
         ].join("\n"),
       );
-    /** Makes `docker` fail for the commands with `part` in them. */
-    const breaking = (part: string) =>
-      `docker() { case "$*" in *${part}*) cat >/dev/null 2>&1 </dev/null; echo broken >&2; return 1 ;; esac; command docker "$@"; }`;
-
     it("makes one administrator with a certificate and asks everyone to sign in", async () => {
       const users = JSON.parse(
         await admin(

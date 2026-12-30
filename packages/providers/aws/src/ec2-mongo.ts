@@ -12,8 +12,8 @@ import {
   MONGODB_REFUSED_KERNELS_TEXT,
 } from "@opscrew/plan-schema";
 import { AwsProviderError } from "./connector";
+import { ALONE, DATA_TASK_MARK, quoted } from "./ec2-data-job";
 
-const DATA_TASK_MARK = "opscrew-data";
 /** The app's login, and its rights: on its own database alone. */
 const APP_USER = "opscrew";
 const rolesJs = (database: string) =>
@@ -24,8 +24,6 @@ const X509 = "--authenticationDatabase '$external' --authenticationMechanism MON
 /** How mongosh signs in as the administrator, and how MongoDB's tools do, which have older names. */
 const SHELL_LOGIN = `--tls --tlsCAFile ${CERTIFICATES}/ca.crt --tlsCertificateKeyFile ${CERTIFICATES}/admin.pem --tlsAllowInvalidHostnames ${X509}`;
 const TOOLS_LOGIN = `--ssl --sslCAFile ${CERTIFICATES}/ca.crt --sslPEMKeyFile ${CERTIFICATES}/admin.pem --sslAllowInvalidHostnames ${X509}`;
-
-const quoted = (value: string) => `'${value.replaceAll("'", "'\\''")}'`;
 
 /**
  * Stops where MongoDB would refuse to start, before anything is set up. MongoDB reads Ubuntu's 7.0
@@ -39,7 +37,7 @@ export const MONGO_KERNEL_CHECK_SH = [
   'KREL="${OPSCREW_KERNEL_RELEASE:-$(uname -r)}"',
   'KVER="$KREL"',
   'case "$KREL" in 7.0.*)',
-  '  KSIG="${OPSCREW_VERSION_SIGNATURE:-$(cat /proc/version_signature 2>/dev/null || true)}"',
+  '  KSIG="${OPSCREW_VERSION_SIGNATURE-$(cat /proc/version_signature 2>/dev/null || true)}"',
   '  case "$KSIG" in "Ubuntu "*) KVER="${KSIG##* }" ;; esac ;;',
   "esac",
   `KNUM="$(printf '%s\\n' "$KVER" | sed -nE 's/^[[:space:]]*([0-9]+)[.]([0-9]+)[.]([0-9]+).*/\\1 \\2 \\3/p' | awk '{ print $1 * 1000000 + $2 * 1000 + $3 }')"`,
@@ -128,10 +126,6 @@ totals() { printf '%s\\n' "$1" | awk 'NF { n++; rows += $2 } END { printf "table
 WAS="$(admin 'print(state());' | tail -n 1)" || fail error
 case "$WAS" in "- -" | *" emptied" | *" ready") ;; *) fail error ;; esac`;
 }
-
-/** Two never run at once, even when the wait for the first one was given up. */
-const ALONE = `exec 9>"\${EC2_DB_LOCK_FILE:-/run/lock/opscrew-db-task}"
-flock -n 9 || fail other-job`;
 
 const OPEN_APP = (database: string) => `admin 'open(${rolesJs(database)}, "in");' >/dev/null`;
 

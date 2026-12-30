@@ -9,9 +9,9 @@
  *   the app's volume + app/env tags (L5).
  * - On-machine restore & ADR 0034 drill: fails closed if host free memory is unreadable or too low
  *   (L2), mounts encrypted copy volume by volume ID (never UUID), starts an isolated `--network none`
- *   copy container, targets ONLY `label=opscrew-copy=<id>` with no fallback to live (B7), restores
- *   PostgreSQL logging in as `app_owner` (B8), counts exact rows via `COUNT(*)` (L9), and cleans up
- *   reliably on every outcome (L7).
+ *   copy container, targets ONLY `label=opscrew-copy=<id>` with no fallback to live (B7), and cleans
+ *   up reliably on every outcome (L7). The jobs themselves are in `ec2-postgres.ts`, `ec2-mysql.ts`
+ *   and `ec2-mongo.ts`.
  * - Destroy preparation: fails closed if volume cannot be read or final snapshot does not reach
  *   `completed` before `apply` (B6), or cleans up tagged snapshots under `--delete-data`.
  */
@@ -29,6 +29,7 @@ import type {
 } from "@opscrew/contracts";
 import { AWS_DATABASE_NAME } from "./app-services";
 import { AwsProviderError, xmlBlocks, xmlTag } from "./connector";
+import { BUSY, quoted as shellSingleQuote } from "./ec2-data-job";
 import {
   AWS_EBS_SNAPSHOT_GB_MONTHLY_USD,
   EC2_DB_CONTAINER_NAME,
@@ -52,6 +53,8 @@ import {
   mongoPasswordCommand,
   mongoReadyCheck,
 } from "./ec2-mongo";
+import { mysqlDataTaskScript } from "./ec2-mysql";
+import { postgresCopySocketDir, postgresDataTaskScript } from "./ec2-postgres";
 import { ec2DbPasswordParamName } from "./hcl/ec2-db";
 import { regionalUsd } from "./pricing";
 
@@ -61,7 +64,6 @@ const SSM_POLLS = 240;
 const DATA_JOB_SECONDS = 7_200;
 const EC2_POLL_MS = 5_000;
 const EC2_POLLS = 180;
-const DATA_TASK_MARK = "opscrew-data";
 
 export type Ec2QueryFn = (
   service: "ec2",
@@ -173,10 +175,6 @@ export function sanitizeCopySlug(copyId: string): string {
 
 function copyContainerName(copyId: string): string {
   return `opscrew-copy-${sanitizeCopySlug(copyId)}`;
-}
-
-function shellSingleQuote(value: string): string {
-  return `'${value.replace(/'/g, "'\\''")}'`;
 }
 
 async function runSsmShell(
@@ -897,6 +895,8 @@ export function buildEc2DbCopyStartScript(input: {
   readonly containerName: string;
   readonly mountDir: string;
   readonly marks: ManagedCloudMarks;
+  /** PostgreSQL: the folder on the machine for its socket, which the live container sees too. */
+  readonly socketDir?: string;
 }): string {
   const spec = ec2DbSpec(input.service) ?? EC2_DB_SPECS["ec2-ebs-postgres"];
   const memoryMb = ec2DbCopyMemoryMb(spec.engine).limit;
@@ -920,10 +920,15 @@ export function buildEc2DbCopyStartScript(input: {
   }
 
   if (spec.engine === "postgres") {
+    const { socketDir } = input;
     return [
+      ...(socketDir === undefined ? [] : [`mkdir -p ${shellSingleQuote(socketDir)}`]),
       `docker run -d --name ${shellSingleQuote(input.containerName)} --network none --memory ${memoryMb}m ${labelFlags} \\`,
       `  -e PGDATA=/var/lib/postgresql/data/pgdata \\`,
       `  -v ${shellSingleQuote(`${input.mountDir}/data:/var/lib/postgresql/data`)} \\`,
+      ...(socketDir === undefined
+        ? []
+        : [`  -v ${shellSingleQuote(`${socketDir}:/var/run/postgresql`)} \\`]),
       `  ${shellSingleQuote(spec.image)}`,
       "READY=0",
       "for _i in $(seq 1 60); do",
@@ -938,7 +943,8 @@ export function buildEc2DbCopyStartScript(input: {
   return [
     `docker run -d --name ${shellSingleQuote(input.containerName)} --network none --memory ${memoryMb}m ${labelFlags} \\`,
     `  -v ${shellSingleQuote(`${input.mountDir}/data/mysql:/var/lib/mysql`)} \\`,
-    `  ${shellSingleQuote(spec.image)}`,
+    // The copy shows what the snapshot holds: its events don't run.
+    `  ${shellSingleQuote(spec.image)} --event-scheduler=OFF`,
     "READY=0",
     "for _i in $(seq 1 60); do",
     `  if docker exec ${shellSingleQuote(input.containerName)} ${cliBin} --protocol=socket -u root -Nse "SELECT 1" >/dev/null 2>&1; then READY=1; break; fi`,
@@ -1080,6 +1086,7 @@ export async function makeEc2DbCopy(
     containerName: container,
     mountDir,
     marks: input.marks,
+    socketDir: postgresCopySocketDir(`${EC2_DB_MOUNT_PATH}/data`, sanitizeCopySlug(input.copyId)),
   });
 
   const mountAndStartScript = [
@@ -1131,6 +1138,7 @@ export async function deleteEc2DbCopy(
       `docker rm -f ${shellSingleQuote(container)} >/dev/null 2>&1 || true`,
       `if mountpoint -q ${shellSingleQuote(mountDir)} 2>/dev/null; then umount ${shellSingleQuote(mountDir)}; fi`,
       `rmdir ${shellSingleQuote(mountDir)} 2>/dev/null || true`,
+      `rm -rf ${shellSingleQuote(postgresCopySocketDir(`${EC2_DB_MOUNT_PATH}/data`, sanitizeCopySlug(input.copyId)))}`,
     ],
   }).catch(() => undefined);
 
@@ -1193,46 +1201,6 @@ export function isEc2DbTask(task: unknown): task is Ec2DbTaskPlacement {
   );
 }
 
-function pgExactCountSnippet(containerExpr: string, dbName: string, outPrefix: string): string {
-  const dbQ = shellSingleQuote(dbName);
-  return [
-    `${outPrefix}_COUNTS="$(docker exec -i ${containerExpr} psql -U ${EC2_DB_POSTGRES_ADMIN} -d ${dbQ} -v ON_ERROR_STOP=1 -tAc "`,
-    "DO \\$\\$ DECLARE r record; t int := 0; rows bigint := 0; c bigint; BEGIN",
-    "  FOR r IN SELECT table_schema, table_name FROM information_schema.tables WHERE table_schema = 'public' AND table_type = 'BASE TABLE' LOOP",
-    "    t := t + 1;",
-    "    EXECUTE format('SELECT count(*) FROM %I.%I', r.table_schema, r.table_name) INTO c;",
-    "    rows := rows + c;",
-    "  END LOOP;",
-    "  PERFORM set_config('opscrew.t', t::text, true);",
-    "  PERFORM set_config('opscrew.r', rows::text, true);",
-    "END \\$\\$;",
-    `SELECT current_setting('opscrew.t') || ' ' || current_setting('opscrew.r');" | tail -n 1 | tr -s ' ')"`,
-    `${outPrefix}_TABLES="$(printf '%s' "$${outPrefix}_COUNTS" | awk '{print $1}')"`,
-    `${outPrefix}_ROWS="$(printf '%s' "$${outPrefix}_COUNTS" | awk '{print $2}')"`,
-  ].join("\n");
-}
-
-function mysqlExactCountSnippet(
-  containerExpr: string,
-  cliBin: "mysql" | "mariadb",
-  dbName: string,
-  outPrefix: string,
-): string {
-  const safeDb = dbName.replace(/[^A-Za-z0-9_]/g, "");
-  return [
-    `${outPrefix}_TABLES=0`,
-    `${outPrefix}_ROWS=0`,
-    `while IFS= read -r _tbl; do`,
-    `  [ -z "$_tbl" ] && continue`,
-    `  ${outPrefix}_TABLES=$((${outPrefix}_TABLES + 1))`,
-    `  _c="$(docker exec ${containerExpr} ${cliBin} --protocol=socket -u root -Nse "SELECT COUNT(*) FROM \\\`${safeDb}\\\`.\\\`$_tbl\\\`" | tr -d '[:space:]')"`,
-    `  ${outPrefix}_ROWS=$((${outPrefix}_ROWS + \${_c:-0}))`,
-    `done <<EOF_TBLS`,
-    `$(docker exec ${containerExpr} ${cliBin} --protocol=socket -u root -Nse "SELECT table_name FROM information_schema.tables WHERE table_schema = '${safeDb}' AND table_type = 'BASE TABLE'")`,
-    `EOF_TBLS`,
-  ].join("\n");
-}
-
 export function buildEc2DbDataTaskScript(input: {
   readonly engine: "postgres" | "mysql" | "mongodb";
   readonly isMariaDb: boolean;
@@ -1242,133 +1210,46 @@ export function buildEc2DbDataTaskScript(input: {
   readonly copyId?: string;
   readonly copyContainer?: string;
   readonly targetIsCopy?: boolean;
-  /** Whose copy it is, which MongoDB's jobs note in the database. */
+  /** Whose copy it is, which the database notes. */
   readonly run?: string;
+  /** PostgreSQL: the data task's program, how the data goes in, and the size of the disk. */
+  readonly program?: string;
+  readonly way?: string;
+  readonly diskBytes?: string;
 }): string {
-  const { engine, isMariaDb, job, dbName } = input;
-  const liveContainer = input.liveContainer ?? EC2_DB_CONTAINER_NAME;
-  const liveQ = shellSingleQuote(liveContainer);
-  const safeDb = dbName.replace(/[^A-Za-z0-9_]/g, "");
-  const cliBin: "mysql" | "mariadb" = isMariaDb ? "mariadb" : "mysql";
-  const dumpBin = isMariaDb ? "mariadb-dump" : "mysqldump";
-
-  const resolveExactCopy = (
-    missing = `{ echo "${DATA_TASK_MARK} failed reason=unreachable text=copy-container-missing"; exit 1; }`,
-  ): string => {
-    const filter =
-      input.copyId !== undefined && input.copyId !== ""
-        ? `docker ps -q --filter ${shellSingleQuote(`label=opscrew-copy=${input.copyId}`)}`
-        : input.copyContainer !== undefined && input.copyContainer !== ""
-          ? `docker ps -q --filter ${shellSingleQuote(`name=^/${input.copyContainer}$`)}`
-          : undefined;
-    if (filter === undefined) {
-      throw new AwsProviderError(
-        "INVALID_INPUT",
-        `Refusing to run ${job} against a copy without an exact copy identifier (DATA_COPY_ID or DATA_COPY_INSTANCE).`,
-      );
-    }
-    return [`COPY_CTR="$(${filter} | head -n 1)"`, `[ -n "$COPY_CTR" ] || ${missing}`].join("\n");
-  };
-
-  const isCopyCheck =
-    input.targetIsCopy === true || Boolean(input.copyId) || Boolean(input.copyContainer);
-  if (engine === "mongodb") {
-    const named = Boolean(input.copyId) || Boolean(input.copyContainer);
-    return mongoDataTaskScript({
-      job,
-      run: input.run ?? "",
-      database: safeDb,
-      container: liveQ,
-      // A copy that already loaded all of it goes on without the restored copy; a check never may.
-      findCopy:
-        named || (job === "check" && isCopyCheck)
-          ? resolveExactCopy("fail unreachable")
-          : undefined,
+  const { engine, isMariaDb, job } = input;
+  const container = shellSingleQuote(input.liveContainer ?? EC2_DB_CONTAINER_NAME);
+  const database = input.dbName.replace(/[^A-Za-z0-9_]/g, "");
+  const run = input.run ?? "";
+  const named = Boolean(input.copyId) || Boolean(input.copyContainer);
+  // A copy that already loaded all of it goes on without the restored copy; a check never may.
+  const usesCopy = named || (job === "check" && input.targetIsCopy === true);
+  if (usesCopy && !named) {
+    throw new AwsProviderError(
+      "INVALID_INPUT",
+      `Refusing to run ${job} against a copy without an exact copy identifier (DATA_COPY_ID or DATA_COPY_INSTANCE).`,
+    );
+  }
+  const filter = input.copyId
+    ? `label=opscrew-copy=${input.copyId}`
+    : `name=^/${input.copyContainer}$`;
+  const find = `COPY_CTR="$(docker ps -q --filter ${shellSingleQuote(filter)} | head -n 1)"`;
+  if (engine === "postgres") {
+    const slug = input.copyId
+      ? sanitizeCopySlug(input.copyId)
+      : (input.copyContainer ?? "").replace(/^opscrew-copy-/, "");
+    return postgresDataTaskScript({
+      ...{ job, run, database, container },
+      program: input.program,
+      copy: usesCopy ? { find, slug } : undefined,
+      way: input.way,
+      diskBytes: input.diskBytes,
     });
   }
-
-  if (job === "look") {
-    return engine === "postgres"
-      ? [
-          "set -euo pipefail",
-          `BYTES="$(docker exec ${liveQ} psql -U ${EC2_DB_POSTGRES_ADMIN} -d ${shellSingleQuote(dbName)} -tAc "SELECT pg_database_size(current_database())" | tr -d '[:space:]')"`,
-          `echo "${DATA_TASK_MARK} done at=none app=in back=yes free=yes bytes=\${BYTES:-0}"`,
-        ].join("\n")
-      : [
-          "set -euo pipefail",
-          `BYTES="$(docker exec ${liveQ} ${cliBin} --protocol=socket -u root -Nse "SELECT COALESCE(SUM(data_length + index_length), 0) FROM information_schema.tables WHERE table_schema = '${safeDb}'" | tr -d '[:space:]')"`,
-          `echo "${DATA_TASK_MARK} done at=none app=in back=yes free=yes bytes=\${BYTES:-0}"`,
-        ].join("\n");
-  }
-
-  if (job === "check") {
-    const targetSetup = isCopyCheck
-      ? `${resolveExactCopy()}\nTARGET="$COPY_CTR"`
-      : `TARGET=${liveQ}`;
-    const countSnippet =
-      engine === "postgres"
-        ? pgExactCountSnippet('"$TARGET"', dbName, "CHK")
-        : mysqlExactCountSnippet('"$TARGET"', cliBin, dbName, "CHK");
-    return [
-      "set -euo pipefail",
-      targetSetup,
-      countSnippet,
-      `echo "${DATA_TASK_MARK} count database=${dbName} tables=\${CHK_TABLES:-0} rows=\${CHK_ROWS:-0}"`,
-      `echo "${DATA_TASK_MARK} done databases=1 tables=\${CHK_TABLES:-0} rows=\${CHK_ROWS:-0}"`,
-    ].join("\n");
-  }
-
-  if (job === "copy") {
-    const copySetup = resolveExactCopy();
-    if (engine === "postgres") {
-      return [
-        "set -euo pipefail",
-        copySetup,
-        pgExactCountSnippet('"$COPY_CTR"', dbName, "SRC"),
-        `echo "${DATA_TASK_MARK} count of=source tables=\${SRC_TABLES:-0} rows=\${SRC_ROWS:-0}"`,
-        `docker exec -i ${liveQ} psql -U ${EC2_DB_POSTGRES_ADMIN} -d ${shellSingleQuote(dbName)} -v ON_ERROR_STOP=1 <<'SQL'`,
-        "DO $$",
-        "BEGIN",
-        `  IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = '${EC2_DB_POSTGRES_OWNER}') THEN`,
-        `    CREATE ROLE ${EC2_DB_POSTGRES_OWNER} LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT NOREPLICATION NOBYPASSRLS;`,
-        "  END IF;",
-        `  IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = '${EC2_DB_POSTGRES_RUNTIME}') THEN`,
-        `    CREATE ROLE ${EC2_DB_POSTGRES_RUNTIME} LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT NOREPLICATION NOBYPASSRLS;`,
-        "  END IF;",
-        "END$$;",
-        `ALTER DATABASE ${safeDb} OWNER TO ${EC2_DB_POSTGRES_OWNER};`,
-        "DROP SCHEMA IF EXISTS public CASCADE;",
-        "SQL",
-        `docker exec "$COPY_CTR" pg_dump -U ${EC2_DB_POSTGRES_ADMIN} --no-owner --no-privileges --schema=public ${shellSingleQuote(dbName)} | docker exec -i ${liveQ} psql -U ${EC2_DB_POSTGRES_OWNER} -d ${shellSingleQuote(dbName)} -v ON_ERROR_STOP=1 >/dev/null`,
-        `docker exec -i ${liveQ} psql -U ${EC2_DB_POSTGRES_ADMIN} -d ${shellSingleQuote(dbName)} -v ON_ERROR_STOP=1 <<'SQL'`,
-        `CREATE SCHEMA IF NOT EXISTS public AUTHORIZATION ${EC2_DB_POSTGRES_OWNER};`,
-        "REVOKE CREATE ON SCHEMA public FROM PUBLIC;",
-        `GRANT USAGE ON SCHEMA public TO ${EC2_DB_POSTGRES_RUNTIME};`,
-        `GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO ${EC2_DB_POSTGRES_RUNTIME};`,
-        `GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO ${EC2_DB_POSTGRES_RUNTIME};`,
-        `ALTER DEFAULT PRIVILEGES FOR ROLE ${EC2_DB_POSTGRES_OWNER} IN SCHEMA public GRANT SELECT, INSERT, UPDATE, DELETE ON TABLES TO ${EC2_DB_POSTGRES_RUNTIME};`,
-        `ALTER DEFAULT PRIVILEGES FOR ROLE ${EC2_DB_POSTGRES_OWNER} IN SCHEMA public GRANT USAGE, SELECT ON SEQUENCES TO ${EC2_DB_POSTGRES_RUNTIME};`,
-        "SQL",
-        pgExactCountSnippet(liveQ, dbName, "DST"),
-        `echo "${DATA_TASK_MARK} done tables=\${DST_TABLES:-0} rows=\${DST_ROWS:-0}"`,
-      ].join("\n");
-    }
-
-    return [
-      "set -euo pipefail",
-      copySetup,
-      mysqlExactCountSnippet('"$COPY_CTR"', cliBin, dbName, "SRC"),
-      `echo "${DATA_TASK_MARK} count of=source tables=\${SRC_TABLES:-0} rows=\${SRC_ROWS:-0}"`,
-      `docker exec ${liveQ} ${cliBin} --protocol=socket -u root -e "DROP DATABASE IF EXISTS \\\`${safeDb}\\\`; CREATE DATABASE \\\`${safeDb}\\\`;"`,
-      `docker exec "$COPY_CTR" ${dumpBin} --protocol=socket -u root --single-transaction ${shellSingleQuote(dbName)} | docker exec -i ${liveQ} ${cliBin} --protocol=socket -u root ${shellSingleQuote(dbName)}`,
-      mysqlExactCountSnippet(liveQ, cliBin, dbName, "DST"),
-      `echo "${DATA_TASK_MARK} done tables=\${DST_TABLES:-0} rows=\${DST_ROWS:-0}"`,
-    ].join("\n");
-  }
-
-  if (job === "finish" || job === "open") return `echo "${DATA_TASK_MARK} done"`;
-  if (job === "undo") return `echo "${DATA_TASK_MARK} done back=no"`;
-  throw new AwsProviderError("INVALID_INPUT", `Unsupported ec2-ebs data job "${job}".`);
+  const findCopy = usesCopy ? `${find}\n[ -n "$COPY_CTR" ] || fail unreachable` : undefined;
+  return engine === "mongodb"
+    ? mongoDataTaskScript({ job, run, database, container, findCopy })
+    : mysqlDataTaskScript({ job, run, database, container, isMariaDb, findCopy });
 }
 
 export async function runEc2DbDataTask(
@@ -1379,9 +1260,23 @@ export async function runEc2DbDataTask(
     throw new AwsProviderError("INVALID_INPUT", "Invalid ec2-ebs data_task output.");
   }
   tools.deps.redactor.addLiteral(input.password, "database-password");
-  if (input.lookOnly === true) return { lines: [] };
-
   const { instance_id: instanceId, engine, service } = input.task;
+  if (input.lookOnly === true) {
+    const seen = await runSsmShell(tools, {
+      region: input.region,
+      instanceId,
+      comment: "OpsCrew: whether a data job of this database still runs",
+      commands: [BUSY],
+    });
+    if (seen.exitCode === 0 && seen.stdout.trim() === "") return { lines: [] };
+    throw new AwsProviderError(
+      "PROVIDER_ERROR",
+      seen.stdout.trim() === "busy"
+        ? "Another restore of this database still runs at AWS, so nothing was started."
+        : `OpsCrew couldn't ask the database's machine ${instanceId} what runs there: ${seen.stderr.trim() || `exit code ${seen.exitCode}`}.`,
+      { hint: "Wait until it ends and run this command again." },
+    );
+  }
   const isMariaDb = service === "ec2-ebs-mariadb";
   const job = input.variables.DATA_JOB ?? "";
   const dbName = input.variables.DATA_NAME ?? "app";
@@ -1402,6 +1297,11 @@ export async function runEc2DbDataTask(
     job,
     dbName,
     run: input.run,
+    ...(input.program === undefined ? {} : { program: input.program }),
+    ...(input.variables.DATA_WAY === undefined ? {} : { way: input.variables.DATA_WAY }),
+    ...(input.variables.DATA_DISK_BYTES === undefined
+      ? {}
+      : { diskBytes: input.variables.DATA_DISK_BYTES }),
     ...(copyId === undefined ? {} : { copyId }),
     ...(parsedCopy?.copyContainer === undefined ? {} : { copyContainer: parsedCopy.copyContainer }),
     targetIsCopy,

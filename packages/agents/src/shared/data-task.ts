@@ -562,6 +562,14 @@ export async function requireFreeDataTask(input: {
   await runs({ ...place, task, run: "look", variables, password: "", lookOnly: true });
 }
 
+/** The data task's program for a `task` that names its engine: the database's machine runs it itself. */
+function programOf(task: unknown): string | undefined {
+  const { engine } = task as { engine?: unknown };
+  return engine === "postgres" || engine === "mysql" || engine === "mongodb"
+    ? dataTask(engine, { roles: true }).script
+    : undefined;
+}
+
 /**
  * Runs `job` in the app's cloud and waits for it, for up to two hours. The same `run` again waits
  * for one that still runs, or goes on where a `copy` or a `load` was cut. The caller has the
@@ -585,6 +593,7 @@ export async function runDataTask(input: {
 }): Promise<DataTaskResult> {
   const { job } = input;
   const { database, task, runs } = requireDataTask(input.connector, input.outputs);
+  const program = programOf(task);
   const end = await runs({
     region: input.region,
     appName: input.appName,
@@ -593,6 +602,7 @@ export async function runDataTask(input: {
     run: input.run,
     variables: variables(job, database),
     password: input.password,
+    ...(program === undefined ? {} : { program }),
     ...(input.stop === undefined ? {} : { stop: input.stop }),
   });
   return dataTaskResult(job.job, end, "at" in job && job.at !== undefined);

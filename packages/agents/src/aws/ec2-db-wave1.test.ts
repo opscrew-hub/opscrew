@@ -13,6 +13,7 @@ import type {
   PlanSummary,
 } from "@opscrew/contracts";
 import { fakeSecret } from "@opscrew/core/testing";
+import { dataTask } from "@opscrew/iac-templates";
 import {
   type DeployPlan,
   type ProjectFacts,
@@ -438,6 +439,11 @@ describe("114 Wave 1 — Agent integration & 6-dimension gate (T11404, B1, B6, B
     const awsPlugin = await loadAwsPlugin(freshDeps, { allowWorkspaceFallback: true });
     const fake = fakeRestorableDatabase({ engine: "postgres" });
     const copyTaskRuns: ManagedCloudDataTaskRun[] = [];
+    const programs = new Set<string | undefined>();
+    const ec2Task = {
+      ...{ mode: "ec2-ebs", instance_id: "i-0db1234", volume_id: "vol-0live1234" },
+      ...{ engine: "postgres", service: "ec2-ebs-postgres" },
+    };
     const project = await managedCloudProject("aws", {
       runner: new ScriptedRunner((command, args) =>
         command === "git" && args.includes("get-url")
@@ -447,6 +453,7 @@ describe("114 Wave 1 — Agent integration & 6-dimension gate (T11404, B1, B6, B
       cloud: {
         ...fake.cloud,
         runDataTask: async (input) => {
+          if (input.lookOnly !== true) programs.add(input.program);
           if (input.variables.DATA_JOB === "copy" && input.lookOnly !== true) {
             copyTaskRuns.push(input);
           }
@@ -456,7 +463,7 @@ describe("114 Wave 1 — Agent integration & 6-dimension gate (T11404, B1, B6, B
         },
       },
     });
-    Object.assign(project.engine.outputs, DATA_TASK_OUTPUTS);
+    Object.assign(project.engine.outputs, DATA_TASK_OUTPUTS, { data_task: ec2Task });
     await keepDatabasePassword(
       project.deps,
       "postgres",
@@ -474,6 +481,8 @@ describe("114 Wave 1 — Agent integration & 6-dimension gate (T11404, B1, B6, B
     const copyVars = copyTaskRuns[0]?.variables;
     expect(copyVars?.DATA_COPY_ID).toMatch(/^opscrew-.*-restore-/);
     expect(copyVars?.DATA_COPY_INSTANCE).toBeTruthy();
+    // The database's machine runs the same program as every other cloud's data task.
+    expect([...programs]).toEqual([dataTask("postgres", { roles: true }).script]);
 
     // Feed the exact copy task input produced by cloud-restore into the real AWS provider connector
     // (runEc2DbDataTask) to prove DATA_COPY_ID reaches SSM with `label=opscrew-copy=<id>`.
@@ -518,13 +527,7 @@ describe("114 Wave 1 — Agent integration & 6-dimension gate (T11404, B1, B6, B
     if (copyRun !== undefined && awsConn.runDataTask !== undefined) {
       const end = await awsConn.runDataTask({
         ...copyRun,
-        task: {
-          mode: "ec2-ebs",
-          instance_id: "i-0db1234",
-          volume_id: "vol-0live1234",
-          engine: "postgres",
-          service: "ec2-ebs-postgres",
-        },
+        task: ec2Task,
       });
       expect(end).toEqual({
         lines: [

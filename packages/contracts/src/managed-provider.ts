@@ -951,6 +951,8 @@ export interface ManagedCloudDataTaskRun {
   readonly variables: Readonly<Record<string, string>>;
   /** The login of the database's user, for `DATA_PASSWORD`. */
   readonly password: string;
+  /** The data task's program, for a `task` with an `engine`: a machine that runs it itself. */
+  readonly program?: string;
   /** Starts nothing: only throws when another run is under way, which a run would refuse too. */
   readonly lookOnly?: boolean;
   /** Once aborted, it waits no longer, takes the login back and throws. */

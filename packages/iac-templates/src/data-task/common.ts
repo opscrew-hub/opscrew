@@ -138,7 +138,8 @@ source_broke() {
 
 plain() { case "$1" in "" | *[!A-Za-z0-9_-]*) return 1 ;; esac; }
 whole() { case "$1" in "" | *[!0-9]*) return 1 ;; esac; }
-host() { case "$1" in "" | -* | *[!A-Za-z0-9.:_-]*) return 1 ;; esac; }
+# A name, an address, or the folder of a server's socket.
+host() { case "$1" in "" | -* | *[!A-Za-z0-9./:_-]*) return 1 ;; esac; }
 
 need() { "$1" "$2" || fail "bad-$3"; }
 
