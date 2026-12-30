@@ -17,12 +17,14 @@ export {
   vpnGrant,
   vpnRevoke,
 } from "./grants";
+export { databaseAccessHint } from "./hint";
 export {
   type VpnDevice,
   type VpnDeviceLink,
   type VpnListResult,
   vpnList,
 } from "./list";
+export { loginFilePath, type VpnLoginFile } from "./login-file";
 export {
   type VpnMeshOptions,
   type VpnMeshResult,

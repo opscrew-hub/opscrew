@@ -391,6 +391,8 @@ export async function bucketWorld(target: "cloud" | "portainer", o: BucketWorldO
         for (const service of stopped.split(" ")) copies.delete(service);
         return { exitCode: 0, stdout: "", stderr: "" };
       }
+      // No value of the app's was decrypted by its last deploy (116).
+      if (command.includes(".encrypted-env-names")) return { exitCode: 44, stdout: "", stderr: "" };
       const compose =
         /^cd \/srv\/apps\/shop && (?:if \[ -f \.maintenance \]; then exit 79; fi && )?docker compose (stop|up -d) (.+)$/.exec(
           command,

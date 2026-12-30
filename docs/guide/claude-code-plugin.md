@@ -75,6 +75,8 @@ never contain a token or a secret.
 | `/opscrew:opscrew-scan` | The free security scan, with guided fixes |
 | `/opscrew:opscrew-adapt` | Prepares the app's code for its deployment |
 | `/opscrew:opscrew-troubleshoot` | Finds out why the app is failing or slow, and what it uses: its status, figures, alerts and logs, and [advice](advise.md) on what to change, read-only |
+| `/opscrew:opscrew-capabilities` | Everything OpsCrew can do, by what you ask, with the tool or command and the guide for each; also what your AI app looks up before it says that OpsCrew can't do something |
+| `/opscrew:opscrew-database-access` | Looks at your production database or cache through a [read-only login](database-access.md) you give this computer in your terminal |
 
 Claude also uses them on its own when you ask things like "deploy my app", "is my app secure?" or
 "why is my app failing?".
