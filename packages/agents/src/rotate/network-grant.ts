@@ -9,7 +9,7 @@
  * audited.
  */
 import { GrantParamsSchema } from "@opscrew/connector-ssh-host";
-import { exists, listText, OpsCrewError } from "@opscrew/core";
+import { listText, OpsCrewError } from "@opscrew/core";
 import { serviceSpec } from "@opscrew/iac-templates";
 import { type DeployPlan, type PlanService, serverOfService } from "@opscrew/plan-schema";
 import type { PhaseDeps } from "../context";
@@ -32,7 +32,7 @@ import {
   type VpnConnection,
   type VpnGrantResult,
 } from "../vpn/grants";
-import { loginFilePath, removeLoginFile } from "../vpn/login-file";
+import { removeLoginFile } from "../vpn/login-file";
 import { networkServer, requireServers, type VpnServices } from "../vpn/servers";
 import { assertValuesCurrent, recordRotation } from "./record";
 import { type RotateServicesOptions, rotateDeviceLogin } from "./server";
@@ -164,7 +164,10 @@ export async function rotateGrant(
   let password: string | undefined;
   let hash: string;
   let copy: RefreshRecoveryResult;
+  // A login file (`vpn grant --login-file`) holds the old password.
+  let hadFile: boolean;
   if (declared(service)) {
+    hadFile = await removeLoginFile(deps.paths, device, service.name);
     ({ password, hash, copy } = await rotateDeviceLogin(
       deps,
       plan,
@@ -180,6 +183,7 @@ export async function rotateGrant(
       );
     }
     await assertValuesCurrent(deps);
+    hadFile = await removeLoginFile(deps.paths, device, service.name);
     ({ password, hash } = await newPasswordByHostPlan(
       deps,
       plan,
@@ -191,9 +195,7 @@ export async function rotateGrant(
   const server = serverOfService(plan, service.name);
   const address = memberAddress(plan, server);
   const { port } = serviceSpec(service.kind);
-  // A login file (`vpn grant --login-file`) still holds the old password.
-  if (await exists(loginFilePath(deps.paths, device, service.name))) {
-    await removeLoginFile(deps.paths, device, service.name);
+  if (hadFile) {
     deps.reporter.info(
       `The login's file held the old password and is removed. Run \`opscrew vpn grant ${device} ${service.name}${flags} --login-file\` for a new one.`,
     );

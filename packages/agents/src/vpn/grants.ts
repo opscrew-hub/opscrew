@@ -383,23 +383,16 @@ export async function vpnGrant(
   if (access === "full" && existing?.access !== "full") {
     await confirmFullAccess(deps, options, device, service, command);
   }
-  // Such a login changes only with a deploy: until then the file would give full access.
-  if (options.loginFile === true && existing?.access === "full" && declared(service)) {
-    throw new OpsCrewError(
-      "PHASE_PRECONDITION",
-      `Device ${device}'s login to ${service.name} has full access until a deploy changes it, and --login-file writes only a read-only login. Nothing was changed.`,
-      {
-        hint: `Run \`${command.replace(" --login-file", "")}\`, then \`opscrew provision${flag}\`, and once its deploy has run, this command again.`,
-      },
-    );
-  }
   // A file written for a read-only login must never give full access.
   if (access === "full") await removeLoginFile(deps.paths, device, service.name);
 
   const key = passwordKey(device, service.name);
-  const kept = (await readValidJson(generatedValuesFile(deps), GeneratedValuesSchema))?.grants?.[
-    key
-  ];
+  // Such a login changes only with a deploy, and until then its password still gives full access:
+  // the read-only login gets a new one, which works only once that deploy has run.
+  const narrowed = declared(service) && access === "read-only" && existing?.access === "full";
+  const kept = narrowed
+    ? undefined
+    : (await readValidJson(generatedValuesFile(deps), GeneratedValuesSchema))?.grants?.[key];
   const password = kept ?? randomPassword(32);
   deps.redactor.addLiteral(password, "grant-password");
   // A new password is kept once the grant's step has set it, so a run whose plan was refused or
@@ -443,6 +436,11 @@ export async function vpnGrant(
   const without: DeployPlan = { ...before, network: { ...network, grants: others } };
   const next = deployStep(plan, service, true, !published(without, server, service.name), flag);
   if (next !== undefined) deps.reporter.info(next);
+  if (narrowed) {
+    deps.reporter.warn(
+      `The read-only login has a new password, which works from that deploy on. Until then the old password still gives full access to ${service.name}.`,
+    );
+  }
   const loginFile =
     options.loginFile === true
       ? await writeLoginFile(deps.paths, service, { login: device, password, host: address, port })
@@ -509,6 +507,7 @@ export async function vpnRevoke(
     network: { ...network, grants: network.grants.filter((g) => g !== grant) },
   };
 
+  await removeLoginFile(deps.paths, device, service.name);
   const target = await networkServer(deps, plan, server, options.services ?? {});
   const outcomes: HostPlanOutcome[] = [
     ...(
@@ -529,7 +528,6 @@ export async function vpnRevoke(
   plan = withApprovals(plan, outcomes);
   await writePlanIfChanged(deps, plan);
   await recordGeneratedEntries(deps, "grants", { [passwordKey(device, service.name)]: undefined });
-  await removeLoginFile(deps.paths, device, service.name);
 
   deps.reporter.success(
     `Device ${device}'s ${declared(service) ? "grant" : "login"} to ${service.name} is removed, and server ${server}'s filter no longer lists the device for ${service.name}.`,

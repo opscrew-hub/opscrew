@@ -1,6 +1,7 @@
 import { DeployPlanSchema } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
 import { homePlan, testContext, testPlan } from "../__fixtures__/plans";
+import { withServices } from "../catalog/__fixtures__/plans";
 import type { RenderContext } from "../types";
 import { renderRunbook } from "./index";
 
@@ -38,6 +39,13 @@ describe("renderRunbook for a server the user owns", () => {
     const grant = "`opscrew vpn grant <name> db`";
     expect(runbook({ domain: "shop.example.com" })).toContain(grant);
     expect(runbook({ access: "tunnel", domain: "shop.example.com" })).not.toContain(grant);
+    // Without PostgreSQL there is no dump section: one of its own, for the first other one.
+    const mysql = renderRunbook(
+      { ...testPlan({ provider: "own" }), services: withServices([{ kind: "mysql" }]).services },
+      ctx,
+    ).content;
+    expect(mysql).toContain("## Look at the data");
+    expect(mysql).toMatch(/`opscrew vpn grant <name> \w+`/);
   });
 
   it("never shows the server's address, in any mode (FR-902)", () => {

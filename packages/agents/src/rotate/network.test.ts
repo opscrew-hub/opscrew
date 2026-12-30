@@ -1,6 +1,7 @@
 // Feature 025 (T2510): the private network's keys, the devices' and their logins (US5, FR-2508).
 import { existsSync } from "node:fs";
-import { readFile, stat, utimes } from "node:fs/promises";
+import { mkdir, readFile, stat, utimes, writeFile } from "node:fs/promises";
+import { dirname } from "node:path";
 import {
   type ApplyOptions,
   type ApplyResult,
@@ -52,6 +53,7 @@ import {
 import { poolRecordFor } from "../testing/created-servers";
 import { withCreatedCopies } from "../testing/on-demand";
 import { deviceConfigFile } from "../vpn/devices";
+import { loginFilePath } from "../vpn/login-file";
 import type { VpnServices } from "../vpn/servers";
 import { rotateDevice, rotateNetwork } from "./network";
 import { rotateGrant } from "./network-grant";
@@ -690,6 +692,28 @@ describe("opscrew rotate grant:<device>/<service>", () => {
     const text = await everything(w, { ...result, connection: undefined });
     expect(text).not.toContain(password);
     expect(text).not.toContain(OLD_GRANT);
+  });
+
+  it("removes the login's file with the old password, and stops before any change when it can't", async () => {
+    const { plan, privateKeys } = networked(splitPlan(), [grant]);
+    const services = (w: Awaited<ReturnType<typeof world>>) => ({
+      services: w.services,
+      servers: w.servers,
+    });
+    const w = await world({ plan, privateKeys, grants: { "laptop/db": OLD_GRANT } });
+    const file = loginFilePath(w.deps.paths, "laptop", "db");
+    await mkdir(dirname(file), { recursive: true });
+    await writeFile(file, "old");
+    await rotateGrant(w.deps, plan, "laptop", "db", services(w));
+    expect(existsSync(file)).toBe(false);
+    expect(w.deps.reporter.text()).toContain("vpn grant laptop db --login-file");
+
+    const stuck = await world({ plan, privateKeys, grants: { "laptop/db": OLD_GRANT } });
+    await mkdir(loginFilePath(stuck.deps.paths, "laptop", "db"), { recursive: true });
+    const error = await failure(rotateGrant(stuck.deps, plan, "laptop", "db", services(stuck)));
+    expect(error.message).toContain("could not delete");
+    expect(stuck.applies).toEqual([]);
+    expect((await stuck.generated()).grants).toEqual({ "laptop/db": OLD_GRANT });
   });
 
   it("rotates it beside an admin page's grant, which has no login to rotate (120)", async () => {

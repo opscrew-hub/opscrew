@@ -1,6 +1,7 @@
 import {
   APP_SERVER,
   type DeployPlan,
+  GRANTABLE_KINDS,
   gameConfigRoot,
   gameServerAgentOf,
   ghcrImageFor,
@@ -619,11 +620,26 @@ export function databaseAccess(
     target.access === "public";
   if (!reachable || isOwnSwarmPlan(plan)) return [];
   return [
-    "To look at the data from your own computer, give it a read-only login of its own instead:",
+    "To look at the data from your own computer, give it a read-only login of its own:",
     `\`${opscrew(plan, "vpn add <name> --this-computer", environments)}\`, then \`${opscrew(plan, `vpn grant <name> ${service}`, environments)}\`.`,
     "The guide says how, also for an AI agent: https://docs.opscrew.dev/database-access/",
     "",
   ];
+}
+
+/**
+ * {@link databaseAccess} for an app without PostgreSQL, in a section of its own: its first other
+ * database or cache a device can have a login to.
+ */
+export function dataAccessSection(
+  plan: DeployPlan,
+  environments: readonly string[] | undefined,
+): string[] {
+  const service = plan.services.find(
+    (s) => s.enabled && (GRANTABLE_KINDS as readonly string[]).includes(s.kind),
+  );
+  const access = service === undefined ? [] : databaseAccess(plan, service.name, environments);
+  return access.length === 0 ? [] : ["## Look at the data", "", ...access];
 }
 
 /** "Change settings and secrets", with the target's own bullets between the shared ones. */

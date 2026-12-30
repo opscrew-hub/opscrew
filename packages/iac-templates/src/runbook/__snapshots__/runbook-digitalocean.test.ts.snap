@@ -166,7 +166,7 @@ docker compose exec -T db sh -c 'pg_dump -U "$POSTGRES_USER" "$POSTGRES_DB"' > b
 docker compose exec -T db sh -c 'psql -U "$POSTGRES_USER" "$POSTGRES_DB"' < backup.sql
 \`\`\`
 
-To look at the data from your own computer, give it a read-only login of its own instead:
+To look at the data from your own computer, give it a read-only login of its own:
 \`opscrew vpn add <name> --this-computer\`, then \`opscrew vpn grant <name> db\`.
 The guide says how, also for an AI agent: https://docs.opscrew.dev/database-access/
 

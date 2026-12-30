@@ -85,6 +85,7 @@ import {
   tunnelSafeEngine,
 } from "../shared/tunnel-connections";
 import { appImageRepository, originImageRepository } from "../status/resources";
+import { removeLoginFiles } from "../vpn/login-file";
 import { planHeading } from "./checks";
 import {
   applyApprovedPlan,
@@ -1023,6 +1024,7 @@ export async function recordTeardown(
   if (opts.forgetAddress) await recordServerAddress(deps.paths, undefined);
   await rm(deps.paths.files.deploySecrets, { force: true });
   await rm(applyMarkerFile(deps.paths), { force: true });
+  await removeLoginFiles(deps.paths);
   await deps.state.markPhase("provision", "skipped", opts.summary);
   return destroyed;
 }

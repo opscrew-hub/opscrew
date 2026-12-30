@@ -469,7 +469,7 @@ describe("opscrew_status: the app's components (FR-1331)", () => {
     // Nothing runs before the first provision.
     expect(await status(false)).not.toContain("vpn grant");
     const text = await status(true);
-    expect(text).toContain("Reading the data in db: no device has a login yet.");
+    expect(text).toContain("Reading the data in db (PostgreSQL): no device has a login yet.");
     expect(text).toContain("`npx opscrew vpn add laptop --this-computer`");
     expect(text).toContain("`npx opscrew vpn grant laptop db --login-file`");
   });

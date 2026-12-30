@@ -248,7 +248,9 @@ export function register(program: Command, ctx: CliContext): void {
     if (ctx.ui === "events" && !page) {
       throw new OpsCrewError(
         "INTERACTIVE_REQUIRED",
-        "`opscrew vpn grant` shows the device's new password only once, and event mode never sends a new password to a client. Nothing was changed.",
+        flags.loginFile === true
+          ? "`opscrew vpn grant` makes a device's password only for a person at a terminal, never in event mode. Nothing was changed."
+          : "`opscrew vpn grant` shows the device's new password only once, and event mode never sends a new password to a client. Nothing was changed.",
         {
           hint: `Run \`opscrew vpn grant${givenFlags(flags)} ${shellWord(device)} ${shellWord(service)}${flags.full === true ? " --full" : ""}${flags.loginFile === true ? " --login-file" : ""}\` in a terminal.`,
         },

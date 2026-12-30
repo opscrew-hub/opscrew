@@ -1,3 +1,4 @@
+import { existsSync } from "node:fs";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import type { ApprovalRequest } from "@opscrew/contracts";
@@ -22,6 +23,7 @@ import {
   testPlan,
 } from "../testing";
 import { firstAppLook } from "../testing/other-apps";
+import { loginFilePath } from "../vpn/login-file";
 import { runDestroy } from "./run";
 import type { DestroyServices } from "./types";
 
@@ -198,6 +200,17 @@ describe.skipIf(!findExecutable("git"))("destroy per environment", () => {
       expect(JSON.parse(await readFile(file, "utf8"))).toEqual({ "acme/shop": {} });
     },
   );
+
+  it("deletes the login files of the environment it destroys (#736)", async () => {
+    const s = await twoEnvironments("staging", "environment");
+    const file = loginFilePath(s.deps.paths, "laptop", "db");
+    const kept = join(dirname(file), "staging-laptop.conf");
+    await mkdir(dirname(file), { recursive: true });
+    for (const path of [file, kept]) await writeFile(path, "");
+    await runDestroy(s.deps, { services: s.services, snapshot: false });
+    expect(existsSync(file)).toBe(false);
+    expect(existsSync(kept)).toBe(true);
+  });
 
   it("deletes the created environment when only the deploy secrets' approval is granted", async () => {
     // A script with --confirm and no --yes: the typed name grants the deploy secrets, and no

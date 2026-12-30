@@ -3,9 +3,9 @@
  * read, in the form the database's own client reads, so an AI agent on this computer can run a
  * query without the password ever reaching the chat, a command line or a log.
  */
-import { mkdir, rm } from "node:fs/promises";
+import { mkdir, readdir, rm } from "node:fs/promises";
 import { dirname, join, sep } from "node:path";
-import { type ProjectPaths, writeFileAtomic } from "@opscrew/core";
+import { exists, OpsCrewError, type ProjectPaths, writeFileAtomic } from "@opscrew/core";
 import type { PlanService } from "@opscrew/plan-schema";
 
 /** A login's file and the command that signs in with it, which holds no password. */
@@ -39,11 +39,16 @@ function loginFileFor(
         command: `psql -w "postgresql://${login}@${host}:${port}/app?passfile=${encodeURIComponent(path)}"`,
       };
     case "mysql":
-    case "mariadb":
+    case "mariadb": {
+      // `--defaults-file` reads no other option file, and the server is named: a host, user or
+      // password in ~/.my.cnf would otherwise win, and the query run on another database.
+      // MariaDB's client is `mariadb`: its newer packages have no `mysql`.
+      const client = service.kind === "mariadb" ? "mariadb" : "mysql";
       return {
         text: `[client]\nhost=${host}\nport=${port}\nuser=${login}\npassword=${password}\n`,
-        command: `mysql --defaults-extra-file="${path}" app`,
+        command: `${client} --defaults-file="${path}" -h ${host} -P ${port} -u ${login} app`,
       };
+    }
     case "mongodb": {
       const url = `mongodb://${login}:${password}@${host}:${port}/app?authSource=admin&directConnection=true`;
       return {
@@ -72,11 +77,37 @@ export async function writeLoginFile(
   return { file, command };
 }
 
-/** Removes the login's file, when there is one. */
+/**
+ * Removes the login's file; true when there was one. Call it before the first change: a file that
+ * can't be deleted (Windows refuses while a program has it open) stops the command there.
+ */
 export async function removeLoginFile(
   paths: Pick<ProjectPaths, "projectHomeDir" | "environment">,
   device: string,
   service: string,
+): Promise<boolean> {
+  const file = loginFilePath(paths, device, service);
+  if (!(await exists(file))) return false;
+  try {
+    await rm(file);
+  } catch (error) {
+    throw new OpsCrewError(
+      "PHASE_PRECONDITION",
+      `OpsCrew could not delete ${file}, the file with device ${device}'s login to ${service}. Nothing was changed.`,
+      { hint: "Close the program that has it open, then run the command again.", cause: error },
+    );
+  }
+  return true;
+}
+
+/** Removes every login file of the environment, whose app is gone (`opscrew destroy`). */
+export async function removeLoginFiles(
+  paths: Pick<ProjectPaths, "projectHomeDir" | "environment">,
 ): Promise<void> {
-  await rm(loginFilePath(paths, device, service), { force: true });
+  const folder = join(paths.projectHomeDir, "vpn");
+  for (const name of await readdir(folder).catch(() => [])) {
+    if (name.startsWith(`${paths.environment}.`) && name.endsWith(".login")) {
+      await rm(join(folder, name), { force: true });
+    }
+  }
 }

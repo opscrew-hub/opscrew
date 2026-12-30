@@ -216,7 +216,7 @@ export function registerStatusTool(
     {
       title: "OpsCrew status",
       description:
-        "Show where the project stands (phases, files, settings, component states and figures, versions, snapshots, alerts, certificates, network, moves) and the next step. Read-only. opscrew_rollback rolls back. In the user's terminal: a device's own read-only login to a production database or cache, `npx opscrew vpn add|grant`; moves, `npx opscrew retarget`.",
+        "Show where the project stands (phases, files, settings, component states and figures, versions, snapshots, alerts, certificates, network, moves) and the next step. Read-only. opscrew_rollback rolls back. In the user's terminal: this computer's own read-only login to a production database or cache, `npx opscrew vpn add <name> --this-computer`, then `npx opscrew vpn grant <name> <service> --login-file`; moves, `npx opscrew retarget`.",
       inputSchema: z.object({ ...projectDirInput, ...appInput, ...environmentInput }),
       annotations: { readOnlyHint: true, openWorldHint: true },
     },

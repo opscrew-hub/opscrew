@@ -238,6 +238,12 @@ describe("opscrew vpn", () => {
         "`opscrew vpn grant` shows the device's new password only once, and event mode never sends a new password to a client. Nothing was changed.",
       hint: "Run `opscrew vpn grant laptop db --full` in a terminal.",
     });
+    // With a file, no password is shown: another reason.
+    expect(await run(ctx, ...args, "vpn", "grant", "laptop", "db", "--login-file")).toBe(1);
+    expect(chunks.map((chunk) => JSON.parse(chunk)).at(-1)).toMatchObject({
+      message: expect.stringContaining("only for a person at a terminal"),
+      hint: "Run `opscrew vpn grant laptop db --login-file` in a terminal.",
+    });
     expect(ctx.output).toBe("");
   });
 

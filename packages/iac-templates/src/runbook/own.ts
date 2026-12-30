@@ -46,6 +46,7 @@ import {
   cloudExtraServers,
   cloudServerLines,
   DATABASE_DUMP,
+  dataAccessSection,
   databaseAccess,
   deployAgain,
   deployKeyStored,
@@ -245,6 +246,8 @@ export function renderOwnRunbook(
       ...DATABASE_DUMP,
       ...databaseAccess(plan, serviceOf(plan, "postgres")?.name ?? "db", environments),
     );
+  } else {
+    lines.push(...dataAccessSection(plan, environments));
   }
 
   if (portainer !== undefined) {
