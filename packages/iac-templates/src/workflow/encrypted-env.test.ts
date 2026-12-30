@@ -59,7 +59,7 @@ afterEach(() => {
 
 function runnerPlan(
   overrides: {
-    runner?: "server" | "host";
+    runner?: "server" | "host" | "github";
     encryptedEnvFile?: string;
     cicdProvider?: DeployPlan["cicd"]["provider"];
     monitoring?: boolean;
@@ -821,7 +821,18 @@ describe("encrypted values with the app's other settings (116, review of #712)",
     },
   );
 
-  it("writes the names before app.env on every Git host", () => {
+  it.each(["azure-pipelines", "bitbucket-pipelines"] as const)(
+    "has no deploy to decrypt in on %s: its jobs run on no runner of OpsCrew's",
+    (cicdProvider) => {
+      for (const runner of ["server", "host"] as const) {
+        expect(() => runnerPlan({ cicdProvider, runner, encryptedEnvFile: FILE })).toThrow(
+          /must be \\"github\\"/,
+        );
+      }
+    },
+  );
+
+  it("writes the names before app.env on every Git host that takes the setting", () => {
     const texts = {
       ...Object.fromEntries(
         ACTIONS.flatMap((cicdProvider) =>
@@ -836,21 +847,11 @@ describe("encrypted values with the app's other settings (116, review of #712)",
           ]),
         ),
       ),
-      ...Object.fromEntries(
-        Object.entries(PIPELINES).map(([host, render]) => [
-          host,
-          render(
-            runnerPlan({
-              cicdProvider: host as keyof typeof PIPELINES,
-              runner: "host",
-              encryptedEnvFile: FILE,
-            }),
-            testContext(),
-          ).content,
-        ]),
-      ),
+      gitlab: renderGitLabPipeline(
+        runnerPlan({ cicdProvider: "gitlab-ci", encryptedEnvFile: FILE }),
+        testContext(),
+      ).content,
     };
-    expect(Object.keys(texts)).toHaveLength(2 * ACTIONS.length + 3);
     for (const [host, text] of Object.entries(texts)) {
       const names = text.search(/cat > \S*\/\.encrypted-env-names/);
       const values = text.search(/cat > \S*\/app\.env\b/);
@@ -862,8 +863,10 @@ describe("encrypted values with the app's other settings (116, review of #712)",
   it("takes away what the last deploy kept before a pipeline changes the server", () => {
     for (const [host, render] of Object.entries(PIPELINES)) {
       const cicdProvider = host as keyof typeof PIPELINES;
-      for (const encryptedEnvFile of [undefined, FILE]) {
-        const plan = runnerPlan({ cicdProvider, runner: "host", encryptedEnvFile });
+      const files = cicdProvider === "gitlab-ci" ? [undefined, FILE] : [undefined];
+      for (const encryptedEnvFile of files) {
+        const runner = cicdProvider === "gitlab-ci" ? "server" : "github";
+        const plan = runnerPlan({ cicdProvider, runner, encryptedEnvFile });
         const text = render(plan, testContext()).content;
         const removal = text.indexOf(lastDeployRemoval(plan, appDir(plan)));
         expect(removal, host).toBeGreaterThan(0);
