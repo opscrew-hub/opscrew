@@ -2,7 +2,7 @@
  * `opscrew mail dns`: sets the DKIM record or the DMARC policy of the mail domain of an app that is
  * a mail server but not mailcow, whose records `opscrew provision` writes itself. One record at a
  * time, on Cloudflare, through the mail DNS plan of `../domain/mail-dns`: approved by its hash, and
- * a record OpsCrew didn't make only with its name typed.
+ * a record OpsCrew didn't make, or another app's DKIM key, only with its name typed.
  */
 import { createPublicKey } from "node:crypto";
 import { listText, OpsCrewError } from "@opscrew/core";

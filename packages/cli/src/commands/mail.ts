@@ -121,8 +121,8 @@ function registerDns(mail: Command, ctx: CliContext): void {
         "Set the DKIM record or the DMARC policy of a mail server's domain, on Cloudflare.",
         "",
         "For an app of yours that is a mail server; mailcow's records are part of opscrew provision.",
-        "OpsCrew shows the record before it writes it. One that OpsCrew didn't make is replaced only",
-        "when you type its name.",
+        "OpsCrew shows the record before it writes it. One that OpsCrew didn't make, or another app's",
+        "DKIM key, is replaced only when you type its name.",
       ].join("\n"),
     )
     .option(
@@ -137,7 +137,7 @@ function registerDns(mail: Command, ctx: CliContext): void {
     );
   addPlanOptions(command, "the plan").option(
     "--confirm <word>",
-    "In a script, with --approve: the name of a record OpsCrew didn't make, one word at a time, as --plan-only prints it",
+    "In a script, with --approve: the name of the record to replace, one word at a time, as --plan-only prints it",
     collect,
   );
   addEnvOption(command).action(async (flags: MailDnsFlags) => {
@@ -163,7 +163,7 @@ function registerDns(mail: Command, ctx: CliContext): void {
               wrapApprovals: (base, clock) =>
                 new FlagConfirmation(base, {
                   kinds: ["iac-apply"],
-                  what: "replacing a record OpsCrew didn't make",
+                  what: "replacing the record that is there",
                   names: (flags.confirm ?? []).map((word) => word.trim()),
                   hashes,
                   interactive: ctx.isInteractive,

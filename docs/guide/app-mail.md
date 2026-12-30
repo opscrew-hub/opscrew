@@ -112,8 +112,9 @@ npx opscrew mail dns --dmarc quarantine --approve <hash>     # writes it
 
 When the record changed since you looked, the hash no longer matches and nothing is written.
 
-A record OpsCrew didn't make is replaced only when you type its name. In a script, `--plan-only`
-prints the flags for it:
+A record OpsCrew didn't make is replaced only when you type its name. So is a DKIM record that
+another app OpsCrew deployed uses, such as mailcow in the same domain: its mail would no longer pass
+DKIM. In a script, `--plan-only` prints the flags for it:
 
 ```bash
 npx opscrew mail dns --dmarc quarantine --approve <hash> --confirm DMARC --confirm _dmarc.example.com

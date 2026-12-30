@@ -135,6 +135,34 @@ describe("opscrew mail dns's run", () => {
     });
   });
 
+  it("replaces a key it set itself after an approval, and another OpsCrew app's only with its name typed", async () => {
+    const records = (comment: string) => [
+      { type: "TXT", name: DKIM_NAME, content: `"v=DKIM1; k=rsa; p=${OTHER.public}"`, comment },
+    ];
+    const own = await set({ dkim: DKIM }, { records: records(MAIL_SETTING_COMMENT) });
+    await own.run();
+    expect(own.requests[0]?.confirmPhrase).toBeUndefined();
+    expect(said(own.zone.all[0]?.content)).toBe(DKIM.value);
+
+    // For example the key of a mailcow in the same domain.
+    const theirs = records(OPSCREW_MANAGED_COMMENT);
+    const untyped = await set(
+      { dkim: DKIM },
+      { records: theirs, answer: () => ({ approved: true, confirmation: "yes" }) },
+    );
+    await expect(untyped.run()).rejects.toBeInstanceOf(Error);
+    expect(untyped.zone.writes).toEqual([]);
+    const typed = await set({ dkim: DKIM }, { records: theirs });
+    await typed.run();
+    expect(typed.requests[0]).toMatchObject({
+      allowDestroy: true,
+      confirmPhrase: `DKIM ${DKIM_NAME}`,
+      details: expect.stringContaining("another app OpsCrew deployed may still sign with that key"),
+    });
+    expect(typed.zone.all).toHaveLength(1);
+    expect(said(typed.zone.all[0]?.content)).toBe(DKIM.value);
+  });
+
   it("changes only the policy of a DMARC record that is there", async () => {
     const content = '"v=DMARC1; p=none; rua=mailto:reports@example.com; sp=reject"';
     const theirs = await set(

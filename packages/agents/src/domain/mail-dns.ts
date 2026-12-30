@@ -243,7 +243,8 @@ interface SpfContext {
  * The change `record` calls for with `found` at its name, or what to say when there is none. At
  * the zone's `apex` Cloudflare flattens an alias (CNAME) and takes MX and TXT records beside it.
  * With `setting`, the record is the one the user asked for: a DMARC record that is there changes
- * only to its policy, and the records `opscrew mail dns` set before are OpsCrew's own.
+ * only to its policy, and the records `opscrew mail dns` set before are OpsCrew's own. A DKIM key
+ * that OpsCrew set for another app is not: that app still signs with it.
  */
 function changeFor(
   record: MailDnsRecord,
@@ -255,7 +256,8 @@ function changeFor(
   const { role, ...wanted } = record;
   const { type, name, content } = wanted;
   const ours = (r: CloudflareDnsRecord) =>
-    isManaged(r) || (setting !== undefined && r.comment === MAIL_SETTING_COMMENT);
+    (setting !== undefined && r.comment === MAIL_SETTING_COMMENT) ||
+    (isManaged(r) && !(setting !== undefined && "dkim" in setting));
   const cname = found.filter((r) => r.type === "CNAME");
   const relevant =
     role === "MX"
@@ -612,6 +614,13 @@ const DMARC_SET: Record<DmarcPolicy, string> = {
     "p=reject: other servers refuse mail that claims to be from the domain and fails its checks. Everything that sends for the domain must be in its SPF record or sign with DKIM first.",
 };
 
+/** Whose record is there, when replacing it takes its name typed. */
+function foreignText(setting: MailDnsSetting | undefined): string {
+  return setting !== undefined && "dkim" in setting
+    ? "`opscrew mail dns` didn't set the record that is there now: another app OpsCrew deployed may still sign with that key."
+    : "OpsCrew didn't make the record that is there now.";
+}
+
 /** What the record `setting` asks for means. */
 function settingText(setting: MailDnsSetting): string {
   const what =
@@ -749,7 +758,7 @@ export async function syncMailDns(
       ...(phrase === undefined || change === undefined
         ? []
         : [
-            `OpsCrew didn't make the record that is there now. ${REPLACED[change.role]}`,
+            `${foreignText(setting)} ${REPLACED[change.role]}`,
             setting !== undefined
               ? `OpsCrew keeps the old value on this computer. In a script, add --approve ${plan.planHash}${confirmFlags(phrase)} to the command.`
               : change.role === "SPF"
