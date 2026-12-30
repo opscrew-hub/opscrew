@@ -77,6 +77,7 @@ import {
   inspectRecordedPortainer,
   type PortainerConnection,
   pinnedPublicKey,
+  portainerClientFor,
   readValidJson,
   recordedStack,
   type StorageLogin,
@@ -98,6 +99,7 @@ import {
   inspectState,
   storageDrift,
 } from "./infra";
+import { portainerSwarmAddonDifferences } from "./swarm-addons";
 import type { DriftOptions, DriftReport, PortainerDifference } from "./types";
 import { workflowDrift } from "./workflow";
 
@@ -807,6 +809,19 @@ export async function portainerDrift(
         title: `Swarm autoscaler stack ${scalerName} is still present after removal from plan.yaml`,
         detail: "Run `opscrew provision` to remove it.",
       });
+    }
+    const swarmId = facts.environment?.swarm?.id;
+    if (swarmId !== undefined && swarmPinNodeId !== undefined) {
+      const addons = await portainerSwarmAddonDifferences(
+        deps,
+        current,
+        portainerClientFor(deps, { connection, token, client: services.portainer?.client }),
+        { environmentId: target.environmentId, dataNodeId: swarmPinNodeId },
+        services,
+      );
+      differences.push(
+        ...addons.map(({ title, detail }) => ({ area: "portainer" as const, title, detail })),
+      );
     }
   }
 

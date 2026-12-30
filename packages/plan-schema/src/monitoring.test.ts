@@ -153,7 +153,7 @@ describe("monitoring's rules", () => {
       {
         path: "observability.monitoring.enabled",
         message:
-          "can be true only on a server: Prometheus, Loki and Grafana run on a server OpsCrew deploys to (a cloud server or your own), which a Portainer, localhost, Cloudflare or GitHub Pages target is not; set observability.monitoring.enabled to false, or choose a server target",
+          "can be true only on a server or a Docker Swarm: Prometheus, Loki and Grafana run on a cloud server, your own server or Swarm, or a Swarm in your Portainer, which a Portainer without a Swarm, localhost, Cloudflare or GitHub Pages target is not; set observability.monitoring.enabled to false, or choose a server target",
       },
     ]);
     const off = {

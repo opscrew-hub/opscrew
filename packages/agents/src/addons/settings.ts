@@ -7,7 +7,7 @@ import {
   type DeployPlan,
   DeployPlanSchema,
   type GrafanaCloudSettings,
-  onOneServer,
+  runsAddons,
 } from "@opscrew/plan-schema";
 import { z } from "zod";
 
@@ -50,9 +50,8 @@ export function addonEnabled(plan: DeployPlan, kind: AddonKind): boolean {
  * run OpsCrew add-ons. The stop says why, and what the target offers instead.
  */
 export function requireServerTarget(plan: DeployPlan, kind: AddonKind, command: string): void {
+  if (runsAddons(plan.target)) return;
   const provider = plan.target.provider;
-  if (onOneServer(provider)) return;
-  if (provider === "portainer" && plan.target.swarm === true) return;
   const where =
     provider === "portainer"
       ? "in your Portainer (standalone Docker without Swarm), where OpsCrew does not add containers of its own in this version"

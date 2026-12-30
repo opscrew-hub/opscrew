@@ -3,6 +3,7 @@
  * through one fixed read-only command, with the queries the spike settled (research R5, S2).
  */
 import { OpsCrewError } from "@opscrew/core";
+import { onSwarm } from "@opscrew/iac-templates";
 import {
   APP_SERVER,
   type DeployPlan,
@@ -289,7 +290,8 @@ export async function readHistory(
   plan: DeployPlan,
   services: MonitoringStatusServices = {},
 ): Promise<Record<string, ServerHistory> | undefined> {
-  if (monitoringOf(plan) === undefined) return undefined;
+  // On a Docker Swarm it is a stack of its own, which status and drift read.
+  if (monitoringOf(plan) === undefined || onSwarm(plan)) return undefined;
   const stack = await monitoringStack(deps, plan);
   const { docker } = await serverShell(stack.deps, stack.plan, stack.server, services);
   deps.reporter.step(

@@ -216,6 +216,14 @@ export function onOneServer(provider: string): provider is VpsProvider {
   return VpsProviderSchema.safeParse(provider).success;
 }
 
+/**
+ * True for a target the add-ons run on (monitoring, Beszel, Grafana Cloud, Gitea and Headscale):
+ * one server, the user's Docker Swarm included, or a Docker Swarm in the user's Portainer.
+ */
+export function runsAddons(target: { provider: string; swarm?: boolean | undefined }): boolean {
+  return onOneServer(target.provider) || (target.provider === "portainer" && target.swarm === true);
+}
+
 /** True for a cloud provider on which OpsCrew creates the server itself. */
 export function isCloudProvider(provider: string | undefined): provider is CloudProvider {
   return CloudProviderSchema.safeParse(provider).success;

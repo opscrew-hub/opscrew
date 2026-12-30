@@ -4,6 +4,7 @@
  */
 import type { CheckResult } from "@opscrew/contracts";
 import { errorText, isUserFacingError, listText } from "@opscrew/core";
+import { onSwarm } from "@opscrew/iac-templates";
 import { type DeployPlan, monitoringOf } from "@opscrew/plan-schema";
 import type { PhaseDeps } from "../context";
 import {
@@ -100,7 +101,8 @@ export async function monitoringChecks(
   plan: DeployPlan,
   options: MonitoringStatusServices & { flag: string },
 ): Promise<CheckResult[]> {
-  if (monitoringOf(plan) === undefined) return [];
+  // On a Docker Swarm it is a stack of its own, which status and drift read.
+  if (monitoringOf(plan) === undefined || onSwarm(plan)) return [];
   const { flag, ...services } = options;
   let reading: MonitoringReading;
   try {
