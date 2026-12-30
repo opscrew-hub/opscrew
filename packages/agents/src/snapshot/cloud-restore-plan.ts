@@ -88,7 +88,8 @@ function wayBackLine(
   facts: ManagedCloudDatabaseFacts,
   flags: string,
 ): string {
-  const kept = plural(facts.restoreWindowDays ?? facts.keepsDays, "day");
+  const keeps = facts.restoreWindowDays ?? facts.keepsDays;
+  const kept = keeps === undefined ? "as long as its schedule says" : plural(keeps, "day");
   const cloud = managedCloudName(provider);
   const { takesNone, wayBackKept } = cloudFacts(provider);
   if (takesNone(facts.size)) {

@@ -28,6 +28,7 @@ import {
 import { AWS_DATABASE_NAME, awsDatabaseDiskGb } from "../app-services";
 import { AwsProviderError } from "../connector";
 import {
+  EC2_DB_BACKUP_TAG,
   EC2_DB_CONTAINER_NAME,
   EC2_DB_DEFAULT_INSTANCE_TYPE,
   EC2_DB_DEFAULT_RETENTION_DAYS,
@@ -450,10 +451,9 @@ resource "aws_dlm_lifecycle_policy" "db" {
       copy_tags = true
     }
 
+    # Every volume with any one of these tags is backed up, so only this database's own tag is here.
     target_tags = {
-      OpsCrewApp      = var.app_name
-      OpsCrewEnv      = var.environment
-      OpsCrewDbVolume = "true"
+      ${EC2_DB_BACKUP_TAG} = "\${var.app_name}/\${var.environment}"
     }
   }
 }
@@ -637,6 +637,7 @@ resource "aws_ebs_volume" "db" {
     OpsCrewEnv      = var.environment
     OpsCrewRole     = "database"
     OpsCrewDbVolume = "true"
+    ${EC2_DB_BACKUP_TAG}   = "\${var.app_name}/\${var.environment}"
     OpsCrewDbEngine = "${spec.service}"
   }
 }

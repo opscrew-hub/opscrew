@@ -28,14 +28,15 @@ import type {
   ManagedCloudSnapshotEntry,
 } from "@opscrew/contracts";
 import { AWS_DATABASE_NAME } from "./app-services";
+import type { RestCall } from "./app-stop";
 import { AwsProviderError, xmlBlocks, xmlTag } from "./connector";
 import { BUSY, quoted as shellSingleQuote } from "./ec2-data-job";
 import {
   AWS_EBS_SNAPSHOT_GB_MONTHLY_USD,
+  EC2_DB_BACKUP_TAG,
   EC2_DB_CONTAINER_NAME,
   EC2_DB_COPY_INSTANCE_PREFIX,
   EC2_DB_COPY_MOUNT_BASE,
-  EC2_DB_DEFAULT_RETENTION_DAYS,
   EC2_DB_MOUNT_PATH,
   EC2_DB_POSTGRES_ADMIN,
   EC2_DB_POSTGRES_OWNER,
@@ -84,6 +85,8 @@ export type JsonApiFn = (input: {
 export interface Ec2DbTools {
   readonly query: Ec2QueryFn;
   readonly callJson: JsonApiFn;
+  /** `undefined` when AWS doesn't have what the call is about. */
+  readonly rest: (input: RestCall) => Promise<Record<string, unknown> | undefined>;
   readonly deps: Pick<ManagedCloudConnectorDeps, "redactor" | "warn" | "maxPollAttempts">;
   readonly sleep: (ms: number) => Promise<void>;
   readonly now: () => Date;
@@ -781,6 +784,75 @@ export async function deleteEc2DbSnapshot(
   }
 }
 
+const recordOf = (value: unknown) =>
+  (typeof value === "object" && value !== null ? value : {}) as Record<string, unknown>;
+const listOf = (value: unknown) => (Array.isArray(value) ? value.map(recordOf) : []);
+
+type BackupFacts = Pick<
+  ManagedCloudDatabaseFacts,
+  "keepsDays" | "backupsStopped" | "backupsUnread" | "dlmPolicyId"
+>;
+
+/**
+ * What Data Lifecycle Manager does with the disk's daily snapshots now, from the policy OpsCrew made
+ * for it. The plan may say otherwise, and a policy can be changed in AWS.
+ */
+async function readBackupSchedule(
+  tools: Ec2DbTools,
+  region: string,
+  volume: Promise<VolumeInfo>,
+): Promise<BackupFacts> {
+  const tag = (await volume).tags[EC2_DB_BACKUP_TAG];
+  if (tag === undefined) {
+    return {
+      backupsUnread: `the database's disk has no ${EC2_DB_BACKUP_TAG} tag, which its schedule goes by. \`opscrew provision\` sets it`,
+    };
+  }
+  try {
+    const query = new URLSearchParams({
+      resourceTypes: "VOLUME",
+      targetTags: `${EC2_DB_BACKUP_TAG}=${tag}`,
+    });
+    const call = { service: "dlm", region } as const;
+    const found = await tools.rest({
+      ...call,
+      path: `/policies?${query}`,
+      action: "GetLifecyclePolicies",
+    });
+    const [first, ...more] = listOf(found?.Policies);
+    if (first === undefined) return { keepsDays: 0, backupsStopped: true };
+    if (more.length > 0) {
+      return { backupsUnread: "several schedules in AWS take snapshots of its disk" };
+    }
+    const dlmPolicyId = String(first.PolicyId);
+    const read = await tools.rest({
+      ...call,
+      path: `/policies/${encodeURIComponent(dlmPolicyId)}`,
+      action: "GetLifecyclePolicy",
+    });
+    if (read === undefined) return { keepsDays: 0, backupsStopped: true };
+    const policy = recordOf(read.Policy);
+    const [schedule, ...others] = listOf(recordOf(policy.PolicyDetails).Schedules);
+    const { Interval, IntervalUnit } = recordOf(schedule?.CreateRule);
+    const { Count } = recordOf(schedule?.RetainRule);
+    // A count is a number of days only while one snapshot is taken a day.
+    const daily = others.length === 0 && Interval === 24 && IntervalUnit === "HOURS";
+    return {
+      dlmPolicyId,
+      ...(daily && typeof Count === "number" && Count >= 1
+        ? { keepsDays: Count }
+        : {
+            backupsUnread: `its schedule ${dlmPolicyId} was changed in AWS, and no longer keeps one snapshot a day for a number of days`,
+          }),
+      ...(policy.State === "ENABLED" ? {} : { backupsStopped: true }),
+    };
+  } catch (error) {
+    // The database's other facts are of use without it.
+    const { message, hint } = error as AwsProviderError;
+    return { backupsUnread: hint === undefined ? message : `${message} ${hint}` };
+  }
+}
+
 export async function readEc2DbFacts(
   tools: Ec2DbTools,
   input: ManagedCloudDatabase,
@@ -792,8 +864,10 @@ export async function readEc2DbFacts(
       `Expected ec2-ebs:<instanceId>:<volumeId> (got "${input.instance}").`,
     );
   }
-  const [vol, inst, freeMemoryMb] = await Promise.all([
-    describeVolume(tools, input.region, parsed.volumeId),
+  const volume = describeVolume(tools, input.region, parsed.volumeId);
+  const [vol, backups, inst, freeMemoryMb] = await Promise.all([
+    volume,
+    readBackupSchedule(tools, input.region, volume),
     describeInstance(tools, input.region, parsed.instanceId),
     readHostFreeMemoryMb(tools, input.region, parsed.instanceId).catch(() => undefined),
   ]);
@@ -808,7 +882,7 @@ export async function readEc2DbFacts(
   return {
     size: inst.instanceType,
     storageGb: vol.sizeGb,
-    keepsDays: EC2_DB_DEFAULT_RETENTION_DAYS,
+    ...backups,
     monthlyUsd: price.monthlyUsd,
     ...(spec === undefined ? {} : { version: spec.version }),
     placement: "dedicated",

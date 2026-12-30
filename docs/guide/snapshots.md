@@ -165,8 +165,8 @@ approval names the account, subscription or project.
 | `snapshot`, `snapshot list` | Takes a backup, or lists them: yours and the cloud's own daily ones |
 | `restore <id>` | [Puts one back](#a-restore-on-aws-azure-or-google-cloud) in the app's own database |
 | `restore --drill` | [Proves that one restores](#a-drill-on-aws-azure-or-google-cloud) in a throwaway database server |
-| `snapshot delete <id>` | Deletes one you took, after you type its id. The daily ones stay: OpsCrew says until when the cloud keeps them. Azure can't delete a single backup of a MySQL database, so there yours stay as long, too |
-| `snapshot schedule on --keep <days>` | Sets how many days the cloud keeps its daily backups, in the plan; `npx opscrew provision` then sets it. Without `--keep` it says how long now |
+| `snapshot delete <id>` | Deletes one you took, after you type its id. The daily ones stay: OpsCrew says until when the cloud keeps them, or that it couldn't read that. Azure can't delete a single backup of a MySQL database, so there yours stay as long, too |
+| `snapshot schedule on --keep <days>` | Sets how many days the cloud keeps its daily backups, in the plan; `npx opscrew provision` then sets it. Without `--keep` it says how many days the plan has |
 
 The days `--keep` takes: 1 to 35 for RDS, Aurora Serverless v2, and Azure's MySQL, 7 to 35 for
 Azure's PostgreSQL, 1 to 365 for Cloud SQL and MongoDB Atlas on AWS (`mongodb-atlas-aws`), and 1 to
@@ -204,7 +204,10 @@ For an AWS app using `ec2-ebs-postgres`, `ec2-ebs-mysql`, `ec2-ebs-mariadb`, or 
 - **Snapshots:** Amazon Data Lifecycle Manager schedules daily EBS snapshots of the dedicated
   encrypted data disk (holding both data files and write-ahead/redo logs on one disk so snapshots
   recover cleanly after a sudden stop; `$0.05/GB-mo` incremental). `opscrew snapshot`, `snapshot list`,
-  and `snapshot delete` manage on-demand EC2 EBS snapshots scoped to this app and environment.
+  and `snapshot delete` manage on-demand EC2 EBS snapshots scoped to this app and environment. Amazon
+  DLM deletes only the snapshots it took itself, so yours have no end date: they stay, and are charged
+  for, until you delete them. For the daily ones OpsCrew reads the schedule in AWS
+  ([permissions](aws.md#2-authenticate-to-aws)).
 - **Restore (`opscrew restore <id>`) and drill (`opscrew restore --drill`):** run directly on the
   database machine (never launching a public throwaway instance). OpsCrew checks free memory on the
   machine first and refuses before any change if free memory is unreadable or too low. It takes a

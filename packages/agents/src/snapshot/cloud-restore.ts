@@ -540,12 +540,15 @@ export async function chosen(
   }
   const [then, now] = [Date.parse(id), run.deps.clock.now().getTime()];
   const { region, service, instance, connector } = at;
-  const { keepsDays, restoreWindowDays } = await connector.readDatabase({
-    region,
-    service,
-    instance,
-  });
-  const days = restoreWindowDays ?? keepsDays;
+  const facts = await connector.readDatabase({ region, service, instance });
+  const days = facts.restoreWindowDays ?? facts.keepsDays;
+  if (days === undefined) {
+    throw new OpsCrewError(
+      "COMMAND_FAILED",
+      `OpsCrew couldn't read how far back ${managedCloudName(at.plugin.id)} can go. ${NOTHING_CHANGED}`,
+      { hint: `\`opscrew snapshot list${run.flags}\` shows the snapshots.` },
+    );
+  }
   if (Number.isNaN(then) || then >= now || now - then > days * 86_400_000) {
     throw new OpsCrewError(
       "INVALID_INPUT",

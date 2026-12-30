@@ -264,15 +264,25 @@ export async function deleteCloudSnapshot(run: SnapshotRun, id: string): Promise
   const backup = (await backupsOf(at)).find((one) => one.id === id);
   if (backup === undefined) throw noSuchBackup(run, id);
   const kept = async () => {
-    const { keepsDays } = await readDatabase({ region, service, instance });
-    const until = new Date(Date.parse(backup.createdAt) + keepsDays * 86_400_000).toISOString();
-    return { keepsDays, until: formatUtc(backup.expiresAt ?? until) };
+    const facts = await readDatabase({ region, service, instance });
+    if (facts.backupsStopped === true) {
+      return {
+        each: `its schedule there is stopped or gone, so this one stays until you delete it in ${cloud} yourself`,
+      };
+    }
+    const { keepsDays, backupsUnread = `${cloud} didn't say` } = facts;
+    if (keepsDays === undefined) {
+      const why = deps.redactor.redact(backupsUnread).replace(/\.$/, "");
+      return { each: `OpsCrew couldn't read for how long: ${why}` };
+    }
+    const end = new Date(Date.parse(backup.createdAt) + keepsDays * 86_400_000).toISOString();
+    const until = `until about ${formatUtc(backup.expiresAt ?? end)}`;
+    return { until, each: `it keeps each for ${days(keepsDays)}, this one ${until}` };
   };
   if (backup.automatic === true) {
-    const { keepsDays, until } = await kept();
     throw new OpsCrewError(
       "PHASE_PRECONDITION",
-      `The snapshot ${id} is one of ${cloud}'s own daily backups, which OpsCrew leaves to ${cloud}: it keeps each for ${days(keepsDays)}, this one until about ${until}. ${NOTHING_CHANGED}`,
+      `The snapshot ${id} is one of ${cloud}'s own daily backups, which OpsCrew leaves to ${cloud}: ${(await kept()).each}. ${NOTHING_CHANGED}`,
       {
         hint: `\`opscrew snapshot schedule on --keep <days>${flags}\` changes how long. \`opscrew snapshot delete\` deletes the ones taken by hand.`,
       },
@@ -282,7 +292,7 @@ export async function deleteCloudSnapshot(run: SnapshotRun, id: string): Promise
     // Its API has no deletion of a backup but in preview versions.
     throw new OpsCrewError(
       "PHASE_PRECONDITION",
-      `Azure can't delete a single backup of a MySQL database: it keeps ${id} until about ${(await kept()).until}, then deletes it by itself. ${NOTHING_CHANGED}`,
+      `Azure can't delete a single backup of a MySQL database: it keeps ${id} ${(await kept()).until ?? "as long as its daily ones"}, then deletes it by itself. ${NOTHING_CHANGED}`,
     );
   }
   const where = place(plan);
@@ -409,6 +419,7 @@ export async function scheduleCloudSnapshots(
       changed: false,
       lines: [
         `${cloud} backs up ${environment}'s database once a day and keeps each backup for ${days(now)}, as the plan says. ${NOTHING_CHANGED}`,
+        `That is read from the plan, not from ${cloud}: \`opscrew provision${flags}\` sets it there if it was changed.`,
         ...lines,
         ...(keep === undefined
           ? [`\`opscrew snapshot schedule on --keep <days>${flags}\` changes how long.`]

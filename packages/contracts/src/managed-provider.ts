@@ -311,8 +311,15 @@ export interface ManagedCloudDatabaseFacts {
   /** Its size as the cloud names it (`db.t4g.micro`). */
   readonly size: string;
   readonly storageGb: number;
-  /** How many days the cloud keeps its automatic backups; 0 without any. */
-  readonly keepsDays: number;
+  /**
+   * How many days the cloud keeps its automatic backups; 0 without any. Absent: it couldn't be read,
+   * and `backupsUnread` says why.
+   */
+  readonly keepsDays?: number;
+  /** Why the cloud's backup schedule couldn't be read, for a user. */
+  readonly backupsUnread?: string;
+  /** The schedule is off, failed or gone at the cloud: it takes no backup, and deletes none. */
+  readonly backupsStopped?: true;
   /** What one server of this size and disk costs a month. Absent: OpsCrew has no price for it. */
   readonly monthlyUsd?: number;
   /** The version it runs, as the cloud writes it (`17.5`, `POSTGRES_16`). Absent: not said. */

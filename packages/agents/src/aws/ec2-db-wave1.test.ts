@@ -345,6 +345,34 @@ describe("114 Wave 1 — Agent integration & 6-dimension gate (T11404, B1, B6, B
     expect(status.lines.join("\n")).toMatch(
       /Database \(ec2-ebs-postgres\): instance i-0db1234 \(t4g\.micro\), EBS volume vol-0live1234 \(20 GiB gp3, encrypted\), DLM daily snapshots: enabled \(retain 7 days\)\./,
     );
+    // What AWS has, not what the plan says.
+    const backups = async (facts: object) => {
+      const { lines } = await runAwsStatus(deps, {
+        ...{ plan: designed.plan, engine, allowWorkspaceFallback: true },
+        connector: makeFakeConnector({
+          readDatabase: async () => ({ size: "t4g.micro", storageGb: 20, ...facts }),
+        }),
+      });
+      return lines.find((line) => line.startsWith("Database (")) ?? "";
+    };
+    expect(await backups({ keepsDays: 30 })).toContain(
+      "enabled (retain 30 days; the plan says 7, which `opscrew provision` sets)",
+    );
+    expect(await backups({ keepsDays: 7, backupsStopped: true })).toContain(
+      "stopped at AWS: none is taken, and none is deleted",
+    );
+    const unread = await backups({ backupsUnread: "no right to dlm:GetLifecyclePolicies" });
+    expect(unread).toContain("couldn't be read: no right to dlm:GetLifecyclePolicies");
+    expect(unread).not.toMatch(/\d days/);
+    const down = await runAwsStatus(deps, {
+      ...{ plan: designed.plan, engine, allowWorkspaceFallback: true },
+      connector: makeFakeConnector({
+        readDatabase: async () => {
+          throw new Error("AWS is away.");
+        },
+      }),
+    });
+    expect(down.lines.join("\n")).toMatch(/OpsCrew couldn't read it: AWS is away\. The plan asks/);
 
     await runAwsSnapshotList(deps, {
       plan: designed.plan,

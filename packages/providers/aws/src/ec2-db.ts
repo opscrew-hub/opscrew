@@ -42,6 +42,11 @@ export const EC2_DB_MONGODB_DEFAULT_INSTANCE_TYPE = "t4g.small" as const;
 
 /** Default DLM daily snapshot retention count (days). */
 export const EC2_DB_DEFAULT_RETENTION_DAYS = 7 as const;
+/**
+ * The tag that the daily snapshots' policy goes by. A policy takes every disk with any one of its
+ * tags, so this one alone names the app and its environment.
+ */
+export const EC2_DB_BACKUP_TAG = "OpsCrewBackup";
 
 /** Mount point for the dedicated EBS data volume (holds both data files and WAL/redo logs). */
 export const EC2_DB_MOUNT_PATH = "/var/lib/opscrew-db" as const;

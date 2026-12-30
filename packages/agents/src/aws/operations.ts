@@ -15,7 +15,13 @@ import type {
   ManagedCloudStatusSummary,
   PlanSummary,
 } from "@opscrew/contracts";
-import { errorText, OpsCrewError, readTextIfExists, resolveProjectPaths } from "@opscrew/core";
+import {
+  errorText,
+  OpsCrewError,
+  plural,
+  readTextIfExists,
+  resolveProjectPaths,
+} from "@opscrew/core";
 import {
   type AwsPreset,
   type AwsTarget,
@@ -215,7 +221,7 @@ async function auroraStatusLines(
             : "";
       const protectionNote = facts.deletionProtection === true ? ", deletion protection on" : "";
       return [
-        `Database (${db.service}): cluster ${facts.clusterStatus ?? "available"}, ACU ${minAcu}-${maxAcu} ACU${pauseNote}, storage: ${storageMode}, backups: ${facts.keepsDays}d${protectionNote}.`,
+        `Database (${db.service}): cluster ${facts.clusterStatus ?? "available"}, ACU ${minAcu}-${maxAcu} ACU${pauseNote}, storage: ${storageMode}, backups: ${facts.keepsDays ?? "unknown "}d${protectionNote}.`,
       ];
     }
   }
@@ -255,9 +261,11 @@ async function atlasStatusLines(
   const auth = facts.atlasIamAuth === true ? "MONGODB-AWS IAM" : configuredAuth;
   const protectionNote = facts.deletionProtection === true ? ", termination protection on" : "";
   const backups =
-    facts.keepsDays > 0
-      ? `daily backups kept ${facts.keepsDays}d${facts.restoreWindowDays ? `, restore to any time of the last ${facts.restoreWindowDays}d` : ""}`
-      : "no scheduled backups";
+    facts.keepsDays === undefined
+      ? "backups unread"
+      : facts.keepsDays > 0
+        ? `daily backups kept ${facts.keepsDays}d${facts.restoreWindowDays ? `, restore to any time of the last ${facts.restoreWindowDays}d` : ""}`
+        : "no scheduled backups";
   return [
     `Database (${db.service}): cluster ${facts.atlasClusterName ?? instance} ${facts.clusterStatus ?? "in an unknown state"} (${facts.atlasTier ?? facts.size}, ${facts.storageGb} GB), network: ${net}, auth: ${auth}, ${backups}${protectionNote}.`,
   ];
@@ -279,20 +287,42 @@ async function ec2DbStatusLines(
     typeof retentionRaw === "number" && Number.isInteger(retentionRaw) && retentionRaw >= 1
       ? retentionRaw
       : 7;
-  const dlmText = target.guardrails.automatedBackups
-    ? `DLM daily snapshots: enabled (retain ${retentionDays} days)`
-    : "DLM daily snapshots: off";
-  if (instance.startsWith("ec2-ebs:") && connector.readDatabase !== undefined) {
-    const facts = await connector
-      .readDatabase({ region: target.region, service: db.service, instance })
-      .catch(() => undefined);
-    if (facts !== undefined) {
-      return [
-        `Database (${db.service}): instance ${facts.instanceId ?? "unknown"} (${facts.size}), EBS volume ${facts.volumeId ?? "unknown"} (${facts.storageGb} GiB gp3, encrypted), ${dlmText}.`,
-      ];
-    }
+  const planned = target.guardrails.automatedBackups ? retentionDays : 0;
+  const unread = (why: string) => [
+    `Database (${db.service}): OpsCrew couldn't read it: ${why.replace(/\.$/, "")}. The plan asks for ${planned === 0 ? "no daily snapshots" : `daily snapshots kept ${plural(planned, "day")}`}.`,
+  ];
+  if (!instance.startsWith("ec2-ebs:")) return unread("this computer doesn't know its machine");
+  if (connector.readDatabase === undefined) return unread("the installed AWS package can't");
+  let facts: ManagedCloudDatabaseFacts;
+  try {
+    facts = await connector.readDatabase({ region: target.region, service: db.service, instance });
+  } catch (error) {
+    return unread(deps.redactor.redact(errorText(error)));
   }
-  return [`Database (${db.service}): ${dlmText}.`];
+  return [
+    `Database (${db.service}): instance ${facts.instanceId ?? "unknown"} (${facts.size}), EBS volume ${facts.volumeId ?? "unknown"} (${facts.storageGb} GiB gp3, encrypted), DLM daily snapshots: ${dailySnapshots(deps, facts, planned)}.`,
+  ];
+}
+
+/** What AWS does with the disk's daily snapshots now, and what the plan says when that differs. */
+function dailySnapshots(
+  deps: PhaseDeps,
+  { keepsDays, backupsStopped, backupsUnread }: ManagedCloudDatabaseFacts,
+  planned: number,
+): string {
+  if (backupsStopped === true) {
+    if (keepsDays === 0 && planned === 0) return "off";
+    return `stopped at AWS: none is taken, and none is deleted${planned === 0 ? "" : ` (the plan has them kept ${plural(planned, "day")}, which \`opscrew provision\` sets)`}`;
+  }
+  if (keepsDays === undefined) {
+    const why = deps.redactor.redact(backupsUnread ?? "AWS didn't say").replace(/\.$/, "");
+    return `how long AWS keeps them couldn't be read: ${why}`;
+  }
+  const differs =
+    keepsDays === planned
+      ? ""
+      : `; the plan says ${planned === 0 ? "none" : planned}, which \`opscrew provision\` sets`;
+  return `enabled (retain ${plural(keepsDays, "day")}${differs})`;
 }
 
 /** Formats Amazon SES live status lines (`GetAccount` Sandbox/quota + `GetEmailIdentity` DKIM/MAIL FROM). */

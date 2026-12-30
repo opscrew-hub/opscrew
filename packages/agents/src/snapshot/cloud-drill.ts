@@ -97,9 +97,25 @@ export function priceText(
     : `about ${usd(monthlyUsd / HOURS)} an hour while it runs (${what}, ${usd(monthlyUsd)} for a whole month); ${BILLED[provider]}.`;
 }
 
-/** What an approval's hash has of `facts`: not the memory that is free, which is another every time. */
-export function approvedFacts({ freeMemoryMb: _free, copy, ...facts }: ManagedCloudDatabaseFacts) {
-  return { ...facts, ...(copy === undefined ? {} : { copyFacts: copy }) };
+/**
+ * What an approval's hash has of `facts`: not the memory that is free, which is another every time,
+ * nor a backup schedule that is read apart from the database and may be unreadable the next time.
+ */
+export function approvedFacts({
+  freeMemoryMb: _free,
+  copy,
+  dlmPolicyId,
+  backupsStopped,
+  backupsUnread,
+  keepsDays,
+  ...facts
+}: ManagedCloudDatabaseFacts) {
+  const apart = dlmPolicyId ?? backupsStopped ?? backupsUnread;
+  return {
+    ...facts,
+    ...(apart === undefined && keepsDays !== undefined ? { keepsDays } : {}),
+    ...(copy === undefined ? {} : { copyFacts: copy }),
+  };
 }
 
 /** A copy as an approval and a report name it. */

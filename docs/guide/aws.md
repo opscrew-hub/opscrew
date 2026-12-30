@@ -37,6 +37,11 @@ OpenTofu state through a plan of its own, which you approve by typing the app's 
 in AWS. Delete it in the IAM console once nothing uses it. EC2 + Compose deploys over SSH and
 needs no provider.
 
+With a database in a container on EC2 (`ec2-ebs-*`), `status` and `snapshot delete` read how long AWS
+really keeps the daily snapshots, which needs `dlm:GetLifecyclePolicies` and
+`dlm:GetLifecyclePolicy`. If AWS refuses either, they say so and show no number of days; everything
+else works.
+
 The deploy workflow reads the role from the GitHub Actions variable `OPSCREW_AWS_DEPLOY_ROLE_ARN`,
 which you add before the first merge: the deploy setup pull request says where its value comes from.
 Every other environment and [app](several-apps.md) in the repository has a variable of its own, named
@@ -187,7 +192,10 @@ dedicated private server behind an existing NAT Gateway (`ecs-fargate` or `ecs-e
   `app.releaseCommand` to run migrations) and `app_runtime` (used by the running app, with no right to
   change tables).
 - **Backups and `destroy`:** Amazon Data Lifecycle Manager (`aws_dlm_lifecycle_policy`) takes daily
-  EBS snapshots (`$0` schedule fee, `$0.05/GB-mo` incremental). `opscrew destroy` waits for a
+  EBS snapshots (`$0` schedule fee, `$0.05/GB-mo` incremental) of this database's disk alone, which it
+  finds by the disk's `OpsCrewBackup` tag (`<app>/<environment>`). `opscrew status` shows the days that
+  AWS keeps them, also when that isn't what the plan says or the schedule is stopped. Snapshots you
+  take by hand stay until you delete them. `opscrew destroy` waits for a
   completed final EBS snapshot by default (stopping before deleting anything if the volume cannot be
   read or the snapshot does not finish), or deletes tagged daily snapshots under `--delete-data` +
   typed confirmation, stops the database machine before detaching the volume, and warns about any

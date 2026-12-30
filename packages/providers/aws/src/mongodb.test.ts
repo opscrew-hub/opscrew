@@ -379,6 +379,18 @@ const MAIN_NON_MONGODB_DIGESTS: Record<string, Record<string, string>> = {
  */
 const OWN_CERTIFICATES = /^ *chown -R 999:999 "[^"]+\/tls"\n/gm;
 
+/**
+ * Main's daily snapshots took every disk with any one of three tags, other apps' too. Each database
+ * on EC2 now has a tag of its own for them.
+ */
+const OWN_BACKUP_TAG = /^ {4}OpsCrewBackup {3}= .*\n/gm;
+const OWN_BACKUP_TARGET =
+  /^ {4}# Every volume with any one of these.*\n( {4}target_tags = \{\n).*\n/gm;
+const MAIN_BACKUP_TARGET = `$1      OpsCrewApp      = var.app_name
+      OpsCrewEnv      = var.environment
+      OpsCrewDbVolume = "true"
+`;
+
 function digestMap(files: readonly { path: string; content: string }[]): Record<string, string> {
   const out: Record<string, string> = {};
   for (const file of files) {
@@ -531,7 +543,16 @@ describe("114 Wave 4 — MongoDB HCL rendering, byte-identity & zero secrets (T1
       const files = renderAwsHcl(input).map((file) => {
         const lines = file.content.match(OWN_CERTIFICATES) ?? [];
         expect(lines).toHaveLength(own && file.path.endsWith("database.tf") ? 1 : 0);
-        return { ...file, content: file.content.replace(OWN_CERTIFICATES, "") };
+        const tagged = [OWN_BACKUP_TAG, OWN_BACKUP_TARGET].map(
+          (one) => file.content.match(one)?.length ?? 0,
+        );
+        const onEc2 = name.startsWith("ec2-") && file.path.endsWith("database.tf") ? 1 : 0;
+        expect(tagged).toEqual([onEc2, onEc2]);
+        const content = file.content
+          .replace(OWN_CERTIFICATES, "")
+          .replace(OWN_BACKUP_TAG, "")
+          .replace(OWN_BACKUP_TARGET, MAIN_BACKUP_TARGET);
+        return { ...file, content };
       });
       expect(digestMap(files), `Golden HCL digest mismatch for ${name}`).toEqual(
         MAIN_NON_MONGODB_DIGESTS[name],

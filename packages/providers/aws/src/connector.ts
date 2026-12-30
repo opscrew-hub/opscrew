@@ -863,6 +863,7 @@ export function createAwsConnector(deps: ManagedCloudConnectorDeps): ManagedClou
       input.missing !== undefined
         ? callJsonApi({ ...input, missing: input.missing })
         : callJsonApi(input),
+    rest: callRest,
     deps,
     sleep,
     now,
