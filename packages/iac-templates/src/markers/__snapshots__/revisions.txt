@@ -39,9 +39,9 @@ cloudflare-workers-ssr:.github/workflows/opscrew-deploy.yml gha-cloudflare-worke
 github-pages:.github/workflows/opscrew-deploy.yml gha-pages@2 sha256:033b7a1ada4592f7135f1d367ada608a03a3be45011c33e9c3073a30e859c0c2
 hosting-panel:.github/workflows/opscrew-deploy.yml gha-hosting@2 sha256:eac947a12c38765efd464345e5702b9917e38b957dd812b708a393187c3d6012
 hosting-sftp:.github/workflows/opscrew-deploy.yml gha-sftp@3 sha256:111fde14e8ab713628446ab23ba18a55ff02c8876354914d69cdb3ad21a01154
-gitlab:.gitlab-ci.yml gitlab-deploy@23 sha256:ec29290fbb503ae6fceccce4faa0c4deb3c582637c7cbcd5bcbc1c3f9791fc18
+gitlab:.gitlab-ci.yml gitlab-deploy@23 sha256:af0a7957f07a7707bb482c0d77b293674e958b07745535d5969c853fae240352
 forgejo:.forgejo/workflows/opscrew-deploy.yml forgejo-gitea-deploy@30 sha256:4aef55abeb8f0c04850a819959d3011c311fa8e02914a4c51423cbbc4b647cd5
 gitea:.gitea/workflows/opscrew-deploy.yml forgejo-gitea-deploy@30 sha256:9e32b736bdccae9c8f4771baf132009257b6828bc6e9b2f42341936a6b0727b1
-azure-pipelines:.azure-pipelines/opscrew-deploy.yml azure-pipelines-deploy@24 sha256:209e38730b76e2fbd2c14377b734a32ddbabc8c2d958b550fb2a28b5d14df8a8
-bitbucket:bitbucket-pipelines.yml bitbucket-deploy@23 sha256:f3e41b8399dc7e14872e15c94c2c39104cf891240ac202e6a619cecfffaa5303
+azure-pipelines:.azure-pipelines/opscrew-deploy.yml azure-pipelines-deploy@24 sha256:9d9ffcf292014ad3323a63dec689358907e5576b9546b18b58877f90157b5141
+bitbucket:bitbucket-pipelines.yml bitbucket-deploy@23 sha256:e3eb63b9fddf38cdad75791616e32020771f52e5d58cae9e5419ea61e6b4f739
 linuxgsm-ports:opscrew-linuxgsm-ports.cjs linuxgsm-ports@3 sha256:ce13119336cfd4358a9ee10d29bbeb09b199e28ae82494845d9be1d627182342

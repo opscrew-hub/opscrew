@@ -179,6 +179,7 @@ pipelines:
                   - cleanup_logout() { rm -f "\${START_SCRIPT_TMP:-}"; ssh $SSH_OPTS "deploy@$DEPLOY_HOST" "DOCKER_CONFIG=/srv/apps/shop/.docker docker logout '$REGISTRY_HOST' > /dev/null 2>&1 || true" || true; remove_ssh_dir; }
                   - printf '%s\\n' "$BITBUCKET_PACKAGES_TOKEN" | ssh $SSH_OPTS "deploy@$DEPLOY_HOST" "umask 077 && mkdir -p /srv/apps/shop/.docker && chmod 700 /srv/apps/shop/.docker && DOCKER_CONFIG=/srv/apps/shop/.docker docker login '$REGISTRY_HOST' -u '$BITBUCKET_PACKAGES_USERNAME' --password-stdin"
                   - trap cleanup_logout EXIT
+                  - ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'rm -f /srv/apps/shop/.start.switched /srv/apps/shop/app.env.previous'
                   - printf 'IMAGE=%s\\nMODE=%s\\n' "$APP_IMAGE" deploy > .opscrew-rollback.target
                   - ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'mkdir -p /srv/apps/shop'
                   - scp -P 22 -i $OPSCREW_SSH_DIR/id_deploy -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=$OPSCREW_SSH_DIR/known_hosts -o ServerAliveInterval=30 -o ServerAliveCountMax=10 -r 'opscrew/runtime/compose.yaml' 'opscrew/runtime/edge' "deploy@$DEPLOY_HOST:/srv/apps/shop/"
@@ -963,6 +964,7 @@ pipelines:
                 exit 1
               fi
             - printf 'APP_IMAGE=%s\\nPREVIOUS_IMAGE=%s\\n' "$TARGET_IMAGE" "$RUNNING_IMAGE" > rollback.env
+            - ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'rm -f /srv/apps/shop/.start.switched /srv/apps/shop/app.env.previous'
             - printf 'IMAGE=%s\\nMODE=%s\\n' "$TARGET_IMAGE" rollback > .opscrew-rollback.target
             - ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'mkdir -p /srv/apps/shop'
             - scp -P 22 -i $OPSCREW_SSH_DIR/id_deploy -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=$OPSCREW_SSH_DIR/known_hosts -o ServerAliveInterval=30 -o ServerAliveCountMax=10 -r 'opscrew/runtime/compose.yaml' 'opscrew/runtime/edge' "deploy@$DEPLOY_HOST:/srv/apps/shop/"
@@ -1867,6 +1869,7 @@ pipelines:
                   - cleanup_logout() { rm -f "\${START_SCRIPT_TMP:-}"; ssh $SSH_OPTS "deploy@$DEPLOY_HOST" "DOCKER_CONFIG=/srv/apps/shop/.docker docker logout '$REGISTRY_HOST' > /dev/null 2>&1 || true" || true; remove_ssh_dir; }
                   - printf '%s\\n' "$OPSCREW_REGISTRY_TOKEN" | ssh $SSH_OPTS "deploy@$DEPLOY_HOST" "umask 077 && mkdir -p /srv/apps/shop/.docker && chmod 700 /srv/apps/shop/.docker && DOCKER_CONFIG=/srv/apps/shop/.docker docker login '$REGISTRY_HOST' -u '$OPSCREW_REGISTRY_USER' --password-stdin"
                   - trap cleanup_logout EXIT
+                  - ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'rm -f /srv/apps/shop/.start.switched /srv/apps/shop/app.env.previous'
                   - printf 'IMAGE=%s\\nMODE=%s\\n' "$APP_IMAGE" deploy > .opscrew-rollback.target
                   - ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'mkdir -p /srv/apps/shop'
                   - scp -P 22 -i $OPSCREW_SSH_DIR/id_deploy -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=$OPSCREW_SSH_DIR/known_hosts -o ServerAliveInterval=30 -o ServerAliveCountMax=10 -r 'opscrew/runtime/compose.yaml' 'opscrew/runtime/edge' "deploy@$DEPLOY_HOST:/srv/apps/shop/"
@@ -2651,6 +2654,7 @@ pipelines:
                 exit 1
               fi
             - printf 'APP_IMAGE=%s\\nPREVIOUS_IMAGE=%s\\n' "$TARGET_IMAGE" "$RUNNING_IMAGE" > rollback.env
+            - ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'rm -f /srv/apps/shop/.start.switched /srv/apps/shop/app.env.previous'
             - printf 'IMAGE=%s\\nMODE=%s\\n' "$TARGET_IMAGE" rollback > .opscrew-rollback.target
             - ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'mkdir -p /srv/apps/shop'
             - scp -P 22 -i $OPSCREW_SSH_DIR/id_deploy -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=$OPSCREW_SSH_DIR/known_hosts -o ServerAliveInterval=30 -o ServerAliveCountMax=10 -r 'opscrew/runtime/compose.yaml' 'opscrew/runtime/edge' "deploy@$DEPLOY_HOST:/srv/apps/shop/"
@@ -3555,6 +3559,7 @@ pipelines:
                   - cleanup_logout() { rm -f "\${START_SCRIPT_TMP:-}"; ssh $SSH_OPTS "deploy@$DEPLOY_HOST" "DOCKER_CONFIG=/srv/apps/shop/.docker docker logout '$REGISTRY_HOST' > /dev/null 2>&1 || true" || true; remove_ssh_dir; }
                   - printf '%s\\n' "$OPSCREW_REGISTRY_TOKEN" | ssh $SSH_OPTS "deploy@$DEPLOY_HOST" "umask 077 && mkdir -p /srv/apps/shop/.docker && chmod 700 /srv/apps/shop/.docker && DOCKER_CONFIG=/srv/apps/shop/.docker docker login '$REGISTRY_HOST' -u '$OPSCREW_REGISTRY_USER' --password-stdin"
                   - trap cleanup_logout EXIT
+                  - ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'rm -f /srv/apps/shop/.start.switched /srv/apps/shop/app.env.previous'
                   - printf 'IMAGE=%s\\nMODE=%s\\n' "$APP_IMAGE" deploy > .opscrew-rollback.target
                   - ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'mkdir -p /srv/apps/shop'
                   - scp -P 22 -i $OPSCREW_SSH_DIR/id_deploy -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=$OPSCREW_SSH_DIR/known_hosts -o ServerAliveInterval=30 -o ServerAliveCountMax=10 -r 'opscrew/runtime/compose.yaml' 'opscrew/runtime/edge' "deploy@$DEPLOY_HOST:/srv/apps/shop/"
@@ -4339,6 +4344,7 @@ pipelines:
                 exit 1
               fi
             - printf 'APP_IMAGE=%s\\nPREVIOUS_IMAGE=%s\\n' "$TARGET_IMAGE" "$RUNNING_IMAGE" > rollback.env
+            - ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'rm -f /srv/apps/shop/.start.switched /srv/apps/shop/app.env.previous'
             - printf 'IMAGE=%s\\nMODE=%s\\n' "$TARGET_IMAGE" rollback > .opscrew-rollback.target
             - ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'mkdir -p /srv/apps/shop'
             - scp -P 22 -i $OPSCREW_SSH_DIR/id_deploy -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=$OPSCREW_SSH_DIR/known_hosts -o ServerAliveInterval=30 -o ServerAliveCountMax=10 -r 'opscrew/runtime/compose.yaml' 'opscrew/runtime/edge' "deploy@$DEPLOY_HOST:/srv/apps/shop/"
