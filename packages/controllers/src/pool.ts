@@ -484,11 +484,7 @@ export async function runPoolRound(input: PoolRoundInput): Promise<PoolRoundResu
         now === undefined || created === undefined ? undefined : Math.max(0, now - created);
       const givenUp = word?.word === "failed" && word.id === id;
       const stuck =
-        !ready &&
-        !used &&
-        age !== undefined &&
-        age >= READY_WITHIN_SEC &&
-        servers.length === 1;
+        !ready && !used && age !== undefined && age >= READY_WITHIN_SEC && servers.length === 1;
       const resting = same && ["spare", "down", "leaving"].includes(before.state);
       // A name outside the recipe is one the controller can't speak for, unless it did before.
       const spoken =

@@ -968,7 +968,10 @@ describe("provision onto the user's own Swarm, from the repository to the stack 
 
     // Now all of it is on the Swarm, and the plan has none of it any more.
     let refuses = false;
-    const gone = await project(base, ({ confirmPhrase }) => !refuses || confirmPhrase === undefined);
+    const gone = await project(
+      base,
+      ({ confirmPhrase }) => !refuses || confirmPhrase === undefined,
+    );
     built(gone.github);
     const { branch } = await runProvision(gone.deps, { services: gone.services });
     await gone.git(gone.root, "checkout", "main");

@@ -2223,9 +2223,7 @@ function showStepPlan(
   command: string,
   step: SwarmStepPlan,
 ): void {
-  deps.reporter.info(
-    `${details}\nApprove it with \`${command} ${approveStepFlags(step)}\`.`,
-  );
+  deps.reporter.info(`${details}\nApprove it with \`${command} ${approveStepFlags(step)}\`.`);
 }
 
 /**

@@ -981,24 +981,27 @@ describe("delete", () => {
   it.each([
     ["at once", false],
     ["slowly", true],
-  ])("deletes the old firewalls of creates that never brought a server, with the last server (it goes %s)", async (_how, slowly) => {
-    const linode = new FakeLinode();
-    linode.deletesSlowly = slowly;
-    linode.addCopy("web-2");
-    linode.addCopy("web-3");
-    const lost = (copy: string, created: string, tags = [...APP_TAGS, POOL_TAG]) =>
-      linode.addFirewall({ label: linodeFirewallLabel(POOL_ID, copy), created, tags });
-    lost("web-4", "2026-12-28T11:00:00");
-    lost("web-5", "2026-12-28T12:25:00");
-    lost("other", "2026-12-28T11:00:00", ["managed-by:someone"]);
-    const { pool } = setup({ linode });
-    const labels = () => linode.account().firewalls.map(({ label }) => label);
+  ])(
+    "deletes the old firewalls of creates that never brought a server, with the last server (it goes %s)",
+    async (_how, slowly) => {
+      const linode = new FakeLinode();
+      linode.deletesSlowly = slowly;
+      linode.addCopy("web-2");
+      linode.addCopy("web-3");
+      const lost = (copy: string, created: string, tags = [...APP_TAGS, POOL_TAG]) =>
+        linode.addFirewall({ label: linodeFirewallLabel(POOL_ID, copy), created, tags });
+      lost("web-4", "2026-12-28T11:00:00");
+      lost("web-5", "2026-12-28T12:25:00");
+      lost("other", "2026-12-28T11:00:00", ["managed-by:someone"]);
+      const { pool } = setup({ linode });
+      const labels = () => linode.account().firewalls.map(({ label }) => label);
 
-    await pool.delete("web-2");
-    expect(labels()).toContain(linodeFirewallLabel(POOL_ID, "web-4"));
-    await pool.delete("web-3");
-    expect(labels()).toEqual(["web-5", "other"].map((c) => linodeFirewallLabel(POOL_ID, c)));
-  });
+      await pool.delete("web-2");
+      expect(labels()).toContain(linodeFirewallLabel(POOL_ID, "web-4"));
+      await pool.delete("web-3");
+      expect(labels()).toEqual(["web-5", "other"].map((c) => linodeFirewallLabel(POOL_ID, c)));
+    },
+  );
 
   it("respects NAME_HELD_MS via HTTP Date when cleaning up an orphan firewall", async () => {
     const linode = new FakeLinode();
