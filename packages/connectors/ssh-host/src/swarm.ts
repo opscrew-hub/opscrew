@@ -1977,6 +1977,36 @@ echo "exit $_code"
 }
 
 /**
+ * Writes down in `file`, relative to the app's folder on the manager, which `generation` of its values
+ * `service` logs in with now, so that a copy of its files says so: `<service> <generation>`, one a
+ * line. Only while the rotation `hold` names holds the app.
+ */
+export async function recordSwarmGeneration(
+  remote: RemoteExec,
+  hold: SwarmHold,
+  o: { file: string; service: string; generation: number },
+): Promise<void> {
+  const script = buildScript(
+    "swarm-generation",
+    {
+      CLUSTER_ID: hold.clusterId,
+      HOLD_FILE: holdFile(hold.stackName),
+      HOLDER: hold.holder,
+      GENERATIONS: `${appFolder(hold.stackName)}/${o.file}`,
+      SERVICE: o.service,
+      GENERATION: String(o.generation),
+    },
+    `${SWARM_GUARD}
+[ "$(cat "$HOLD_FILE")" = "$HOLDER" ] || exit ${HELD}
+umask 077
+{ grep -v "^$SERVICE " "$GENERATIONS" 2> /dev/null || true; printf '%s %s\\n' "$SERVICE" "$GENERATION"; } > "$GENERATIONS.tmp.$$"
+mv "$GENERATIONS.tmp.$$" "$GENERATIONS"
+`,
+  );
+  await runChange(remote, hold, script, "", `record that ${o.service} was rotated`);
+}
+
+/**
  * Applies an approved {@link SwarmHostPlan} on the Swarm manager over SSH.
  * Enforces SHA-256 `approvedHash`, blocks on any finding, verifies the stack YAML's and settings
  * files' digests and the exact env keys before any change, stops unless the server is still an

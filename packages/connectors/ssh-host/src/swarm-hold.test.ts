@@ -18,7 +18,7 @@ import { SWARM_HOLD_STALE_SECONDS } from "@opscrew/core";
 import { afterEach, describe, expect, it } from "vitest";
 import { holdSwarmApp } from "./swarm";
 import { planSwarmAutoscaleInstall } from "./swarm-autoscale";
-import { heldSwarmRemote, SwarmHoldLostError } from "./swarm-hold";
+import { heldSwarmRemote, SwarmCommandBusyError, SwarmHoldLostError } from "./swarm-hold";
 import {
   acquireSwarmSnapshotHold,
   discardOwnSwarmSnapshot,
@@ -27,10 +27,12 @@ import {
   inspectSwarmServiceReplicas,
   leaveSwarmSnapshotHold,
   readSwarmSnapshotRoom,
+  readSwarmSnapshotStart,
   releaseSwarmSnapshotHold,
   runningSwarmServices,
   SwarmVolumePartialRestoreError,
   swarmOnlineRestore,
+  swarmRunGoesOn,
   swarmVolumeArchive,
 } from "./swarm-snapshots";
 
@@ -161,6 +163,67 @@ describe("the hold of a snapshot or restore by hand", () => {
     expect(existsSync(at("late"))).toBe(false);
   });
 
+  // Git's shell on Windows has no `flock`.
+  it.skipIf(WINDOWS)(
+    "runs nothing beside a command that outlived its connection, and gives nobody the app until it ends",
+    async () => {
+      const { remote, at, held, silent } = manager();
+      const quick: RemoteExec = {
+        host: remote.host,
+        run: (command, options) =>
+          remote.run(command.replace(/flock -w \d+ 7/, "flock -w 1 7"), options),
+      };
+      await acquireSwarmSnapshotHold(quick, FIRST);
+      const first = heldSwarmRemote(quick, FIRST);
+      // What shows that the run goes on lasts longer than its command, and keeps nobody waiting.
+      await first.run("true");
+      await first.run("true");
+      // As what is left of a load whose shell is gone.
+      await first.run("sleep 8 >/dev/null 2>&1 &");
+      const late = "touch /srv/apps/shop/.snapshots/late";
+      await expect(first.run(late)).rejects.toBeInstanceOf(SwarmCommandBusyError);
+      expect(existsSync(at("late"))).toBe(false);
+      silent(SWARM_HOLD_STALE_SECONDS + 5);
+      await expect(acquireSwarmSnapshotHold(quick, SECOND)).rejects.toMatchObject({
+        message: expect.stringMatching(/command of an earlier .* still runs.*Nothing was changed/),
+        hint: expect.stringContaining("Wait until it has ended"),
+      });
+      expect(held()).toBe(FIRST.holder);
+
+      // It waits for one that ends soon.
+      await acquireSwarmSnapshotHold(remote, SECOND);
+      expect(held()).toBe(SECOND.holder);
+      await heldSwarmRemote(remote, SECOND).run(late);
+      expect(existsSync(at("late"))).toBe(true);
+    },
+    60_000,
+  );
+
+  it("waits for its locks beside the time a command has, and says when an earlier one still runs", async () => {
+    const calls: { command: string; timeoutMs?: number | undefined }[] = [];
+    let busy = true;
+    const remote: RemoteExec = {
+      host: "swarm-manager.test",
+      run: async (command, options) => {
+        calls.push({ command, timeoutMs: options?.timeoutMs });
+        return busy
+          ? { exitCode: 98, stdout: "", stderr: "__OPSCREW_COMMAND_BUSY__\n" }
+          : { exitCode: 0, stdout: "", stderr: "" };
+      },
+    };
+    const run = heldSwarmRemote(remote, FIRST);
+    await expect(run.run("true", { timeoutMs: 15_000 })).rejects.toMatchObject({
+      message: expect.stringContaining("still runs on your Docker Swarm"),
+    });
+    busy = false;
+    await run.run("true");
+    await run.run("true");
+    expect(calls.map(({ timeoutMs }) => timeoutMs)).toEqual([165_000, undefined, undefined]);
+    // It waited a minute once: the commands that end the run don't each do.
+    const waits = calls.map(({ command }) => /flock -w (\d+) 7/.exec(command)?.[1]);
+    expect(waits).toEqual(["60", "5", "60"]);
+  });
+
   it("takes over at once from a scheduled snapshot without its lock, and from one that ended held", async () => {
     const { remote, at, held } = manager();
     writeFileSync(at(".held"), "scheduled-snapshot-1767052800-42\n");
@@ -273,6 +336,61 @@ describe("a hold whose run was cut off, to a deploy and to the autoscaler", () =
   });
 });
 
+describe("whether a snapshot or a restore goes on", () => {
+  it("says so of one that is heard of, and not of one that was cut off or none", async () => {
+    const { remote, at, silent } = manager();
+    const goesOn = () => swarmRunGoesOn(remote, "shop");
+    expect(await goesOn()).toBe(false);
+    await acquireSwarmSnapshotHold(remote, FIRST);
+    expect(await goesOn()).toBe(true);
+    silent(SWARM_HOLD_STALE_SECONDS + 5);
+    expect(await goesOn()).toBe(false);
+    await leaveSwarmSnapshotHold(remote, FIRST);
+    expect(await goesOn()).toBe(false);
+    writeFileSync(at(".held"), "scheduled-snapshot-1767052800-42\n");
+    expect(await goesOn()).toBe(false);
+    writeFileSync(at(".held"), "rotation def\n");
+    expect(await goesOn()).toBe(true);
+  });
+
+  // Git's shell on Windows has no `flock`.
+  it.skipIf(WINDOWS)(
+    "says so while a schedule's run or a lost command keeps its lock",
+    async () => {
+      const { remote, at } = manager();
+      const keep = (file: string) =>
+        remote.run(
+          `( exec 5>/srv/apps/shop/${file}; flock 5; sleep 3 ) >/dev/null 2>&1 & sleep 1; echo $!`,
+        );
+      writeFileSync(at(".held"), "scheduled-snapshot-1767052800-42\n");
+      await keep(".swarm.lock");
+      expect(await swarmRunGoesOn(remote, "shop")).toBe(true);
+      rmSync(at(".held"));
+      expect(await swarmRunGoesOn(remote, "shop")).toBe(false);
+      await keep(".swarm-command.lock");
+      expect(await swarmRunGoesOn(remote, "shop")).toBe(true);
+    },
+  );
+});
+
+describe("what a snapshot by hand records of its start", () => {
+  it("reads the manager's time and each service's generation, and fails without a time", async () => {
+    const { remote, at } = manager();
+    const input = { app: "shop", generations: ".snapshots/generations" };
+    const { time, generations } = await readSwarmSnapshotStart(remote, input);
+    expect(Math.abs(time.getTime() - Date.now())).toBeLessThan(60_000);
+    expect(generations.size).toBe(0);
+    writeFileSync(at("generations"), "mq 2\nmq 3\nfind x\n");
+    const read = await readSwarmSnapshotStart(remote, input);
+    expect(read.generations).toEqual(new Map([["mq", 3]]));
+    const silent: RemoteExec = {
+      host: remote.host,
+      run: async () => ({ exitCode: 0, stdout: "", stderr: "" }),
+    };
+    await expect(readSwarmSnapshotStart(silent, input)).rejects.toThrow(/Could not read the time/);
+  });
+});
+
 describe("what the stack runs", () => {
   it("reads the images and the running services, and says to provision one that isn't there", async () => {
     const { remote } = manager({
@@ -369,10 +487,30 @@ describe("a volume's copy and restore", () => {
       await expect(failed).rejects.toMatchObject({ code: "PHASE_PRECONDITION" });
       await expect(failed).rejects.not.toBeInstanceOf(SwarmVolumePartialRestoreError);
     }
-    const taken = answers(() => Promise.reject(new SwarmHoldLostError("shop")));
-    await expect(swarmVolumeArchive(taken, archive("restore"))).rejects.toBeInstanceOf(
-      SwarmHoldLostError,
-    );
+    for (const refusal of [new SwarmHoldLostError("shop"), new SwarmCommandBusyError("shop")]) {
+      const taken = answers(() => Promise.reject(refusal));
+      await expect(swarmVolumeArchive(taken, archive("restore"))).rejects.toBe(refusal);
+    }
+  });
+
+  it("says when a load may still run in the container, and when it has ended", async () => {
+    for (const [status, mayRun] of [
+      [1, false],
+      [3, false],
+      [125, true],
+      [137, true],
+    ] as const) {
+      const { remote, at } = manager({ "ps -q": "echo abc", "exec -i": `exit ${status}` });
+      mkdirSync(at("20261228T120000Z"));
+      writeFileSync(at("20261228T120000Z/db.dump"), "rows");
+      const failed = swarmOnlineRestore(remote, {
+        ...archive("restore"),
+        archivePath: "/srv/apps/shop/.snapshots/20261228T120000Z/db.dump",
+        serviceName: "db",
+        restoreCommand: "pg_restore",
+      });
+      await expect(failed, String(status)).rejects.toMatchObject({ keepScaledDown: true, mayRun });
+    }
   });
 });
 

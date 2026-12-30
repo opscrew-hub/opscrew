@@ -13,9 +13,18 @@
  *
  * A run whose hold was taken over meanwhile (this computer slept, say) changes nothing any more: each
  * of its commands first checks, under the lock, that the hold is still its own.
+ *
+ * A command goes on when its connection is lost, or when its run stopped waiting for it. So each keeps
+ * `.swarm-command.lock` for its whole life, and whoever changes the app next, the same run or another
+ * one, first waits for that lock: two of them never load into the same database.
  */
 import type { RemoteExec } from "@opscrew/contracts";
-import { OpsCrewError, SWARM_HOLD_STALE_SECONDS } from "@opscrew/core";
+import {
+  OpsCrewError,
+  SWARM_COMMAND_LOCK,
+  SWARM_COMMAND_WAIT_SECONDS,
+  SWARM_HOLD_STALE_SECONDS,
+} from "@opscrew/core";
 import { APPS_DIR } from "./constants";
 import { shellQuote } from "./shell";
 
@@ -24,6 +33,13 @@ const BEAT_SECONDS = 20;
 /** Exit status of a command whose run no longer holds the app. */
 const HOLD_LOST = 97;
 const HOLD_LOST_MARK = "__OPSCREW_HOLD_LOST__";
+/** Exit status of a command that didn't run, because an earlier one of the app still does. */
+const COMMAND_BUSY = 98;
+const COMMAND_BUSY_MARK = "__OPSCREW_COMMAND_BUSY__";
+/** How long a command waits for an earlier one, and how long once that one didn't end in time. */
+const [WAIT_SECONDS, SHORT_WAIT_SECONDS] = [60, 5];
+/** How long a command may take before it starts: its two locks, and some more. */
+const BEFORE_START_MS = 150_000;
 
 /** The run's hold was taken over by another one, so it changed nothing more. */
 export class SwarmHoldLostError extends OpsCrewError {
@@ -35,6 +51,29 @@ export class SwarmHoldLostError extends OpsCrewError {
     );
     this.name = "SwarmHoldLostError";
   }
+}
+
+/** An earlier command of a snapshot or restore still runs there, so the next one did nothing. */
+export class SwarmCommandBusyError extends OpsCrewError {
+  constructor(app: string) {
+    super(
+      "PHASE_PRECONDITION",
+      `An earlier command of a snapshot or restore of "${app}" still runs on your Docker Swarm, though its connection was lost or it took too long. OpsCrew did nothing more beside it.`,
+      { hint: "Wait until it has ended, then look at the app and try again." },
+    );
+    this.name = "SwarmCommandBusyError";
+  }
+}
+
+/**
+ * Shell lines, under the lock, that go on only once no command of an earlier snapshot or restore runs
+ * any more, whose run may be long gone (exit 9).
+ */
+export function commandsOverLines(app: string): string[] {
+  return [
+    `exec 7>${shellQuote(`${APPS_DIR}/${app}/${SWARM_COMMAND_LOCK}`)}`,
+    `flock -w ${SWARM_COMMAND_WAIT_SECONDS} 7 || { echo "A command of an earlier snapshot or restore still runs." >&2; exit 9; }`,
+  ];
 }
 
 /**
@@ -96,14 +135,20 @@ export function releaseOverLines(app: string): string[] {
   ];
 }
 
-/** `command` run only while `holder` holds the app, showing meanwhile that the run goes on. */
-function heldCommand(app: string, holder: string, command: string): string {
+/**
+ * `command` run only while `holder` holds the app, showing meanwhile that the run goes on. It waits
+ * `wait` seconds for an earlier one, and whatever it starts keeps the next one waiting.
+ */
+function heldCommand(app: string, holder: string, command: string, wait: number): string {
   return [
     `_hold_dir=${shellQuote(`${APPS_DIR}/${app}/.snapshots`)}`,
     `_holds() { [ "$(cat "$_hold_dir/.held" 2>/dev/null)" = ${shellQuote(holder)} ]; }`,
+    // Kept by all that `command` starts, so by what is left of it once its shell is gone too.
+    `exec 7>"$_hold_dir/../${SWARM_COMMAND_LOCK}"`,
+    `flock -w ${wait} 7 || { echo ${COMMAND_BUSY_MARK} >&2; exit ${COMMAND_BUSY}; }`,
     `( flock -w 60 9 && _holds && touch "$_hold_dir/.held-alive" ) 9>"$_hold_dir/../.swarm.lock" || { echo ${HOLD_LOST_MARK} >&2; exit ${HOLD_LOST}; }`,
     // It ends with the command's shell, also when that is killed.
-    `( while sleep ${BEAT_SECONDS} && kill -0 "$$" 2>/dev/null && _holds; do touch "$_hold_dir/.held-alive"; done ) </dev/null >/dev/null 2>&1 &`,
+    `( while sleep ${BEAT_SECONDS} && kill -0 "$$" 2>/dev/null && _holds; do touch "$_hold_dir/.held-alive"; done ) </dev/null >/dev/null 2>&1 7>&- &`,
     "_beat=$!",
     "(",
     command,
@@ -117,17 +162,30 @@ function heldCommand(app: string, holder: string, command: string): string {
 /**
  * `remote` for the run `holder`, which holds the app: each command first checks that it still does.
  * @throws SwarmHoldLostError from a command once another run took the hold over.
+ * @throws SwarmCommandBusyError from a command while an earlier one, whose answer never came, still runs.
  */
 export function heldSwarmRemote(
   remote: RemoteExec,
   input: { app: string; holder: string },
 ): RemoteExec {
+  const { app, holder } = input;
+  let wait = WAIT_SECONDS;
   return {
     host: remote.host,
     run: async (command, options) => {
-      const result = await remote.run(heldCommand(input.app, input.holder, command), options);
+      const { timeoutMs } = options ?? {};
+      const result = await remote.run(heldCommand(app, holder, command, wait), {
+        ...options,
+        // Given up on while it waits, it would still run later.
+        ...(timeoutMs === undefined ? {} : { timeoutMs: timeoutMs + BEFORE_START_MS }),
+      });
+      if (result.exitCode === COMMAND_BUSY && result.stderr.includes(COMMAND_BUSY_MARK)) {
+        wait = SHORT_WAIT_SECONDS;
+        throw new SwarmCommandBusyError(app);
+      }
+      if (result.timedOut !== true && result.exitCode !== 255) wait = WAIT_SECONDS;
       if (result.exitCode === HOLD_LOST && result.stderr.includes(HOLD_LOST_MARK)) {
-        throw new SwarmHoldLostError(input.app);
+        throw new SwarmHoldLostError(app);
       }
       return result;
     },

@@ -21,6 +21,7 @@ import {
   canonicalJson,
   isPlanHash,
   OpsCrewError,
+  SWARM_COMMAND_LOCK,
   SWARM_HOLD_STALE_SECONDS,
   sha256Hex,
   zodIssues,
@@ -28,7 +29,13 @@ import {
 import { z } from "zod";
 import { APPS_DIR } from "./constants";
 import { shellQuote } from "./shell";
-import { holdFreeLines, releaseOverLines, SwarmHoldLostError } from "./swarm-hold";
+import {
+  commandsOverLines,
+  holdFreeLines,
+  releaseOverLines,
+  SwarmCommandBusyError,
+  SwarmHoldLostError,
+} from "./swarm-hold";
 
 const SWARM_STACK_RE = /^opscrew-[a-z0-9][a-z0-9-]{0,62}$/;
 const SWARM_APP_RE = /^[a-z0-9][a-z0-9-]{0,62}$/;
@@ -73,9 +80,12 @@ export type SwarmScaleRecord = z.output<typeof SwarmScaleRecordSchema>;
  */
 export class SwarmVolumePartialRestoreError extends OpsCrewError {
   readonly keepScaledDown = true as const;
-  constructor(message: string, hint: string) {
+  /** True when what changed the data may still run, so nothing may be put back over it yet. */
+  readonly mayRun: boolean;
+  constructor(message: string, hint: string, o: { mayRun?: boolean } = {}) {
     super("COMMAND_FAILED", message, { hint });
     this.name = "SwarmVolumePartialRestoreError";
+    this.mayRun = o.mayRun === true;
   }
 }
 
@@ -196,7 +206,8 @@ export function parseSwarmScaleRecordText(
  * Takes the app for the run `holder` under `.swarm.lock` (B4): writes `.snapshots/.held`, which blocks
  * deploys (`applySwarmPlan`) and rotations (`holdSwarmApp`), and shows that the run goes on
  * (`heldSwarmRemote`). A snapshot or a restore that was cut off gives way to it, and the unfinished
- * snapshot it left goes; one that still runs, a rotation and a release command that runs don't.
+ * snapshot it left goes; one that still runs, or of which a command still does, a rotation and a
+ * release command that runs don't.
  */
 export async function acquireSwarmSnapshotHold(
   remote: RemoteExec,
@@ -221,12 +232,20 @@ export async function acquireSwarmSnapshotHold(
     "flock -w 60 9 || { echo 'Another deploy, rotation, or snapshot holds the Swarm lock.' >&2; exit 6; }",
     ...holdFreeLines(input.app, input.holder),
     ...releaseOverLines(input.app),
+    ...commandsOverLines(input.app),
     'touch "$_hold_dir/.held-alive"',
     `printf '%s\\n' ${shellQuote(input.holder)} > ${shellQuote(`${holdFile}.tmp.$$`)}`,
     `mv -f ${shellQuote(`${holdFile}.tmp.$$`)} ${shellQuote(holdFile)}`,
     'rm -rf "$_hold_dir"/[0-9]*T*Z.partial',
   ].join("\n");
-  const res = await remote.run(script, { timeoutMs: 90_000 });
+  const res = await remote.run(script, { timeoutMs: 150_000 });
+  if (res.exitCode === 9) {
+    throw new OpsCrewError(
+      "PHASE_PRECONDITION",
+      `A command of an earlier snapshot or restore of "${input.app}" still runs on your Docker Swarm, though that one lost its connection or was stopped. Nothing was changed.`,
+      { hint: "Wait until it has ended, then try again: this check then passes." },
+    );
+  }
   if (res.exitCode === 5) {
     throw new OpsCrewError(
       "PHASE_PRECONDITION",
@@ -441,6 +460,38 @@ export async function forgetSwarmSnapshotRun(remote: RemoteExec, app: string): P
       `Could not remove what an earlier snapshot or restore left in ${APPS_DIR}/${app}/.snapshots (exit code ${res.exitCode}).`,
     );
   }
+}
+
+/**
+ * True while a snapshot or a restore of `app`, by hand or on the schedule, goes on, or a command of
+ * one whose connection was lost. Read-only.
+ */
+export async function swarmRunGoesOn(remote: RemoteExec, app: string): Promise<boolean> {
+  if (!SWARM_APP_RE.test(app)) {
+    throw new OpsCrewError("INVALID_INPUT", `Invalid Swarm app name "${app}".`);
+  }
+  const script = [
+    `cd ${shellQuote(`${APPS_DIR}/${app}`)} || exit 1`,
+    // Each lock is only tried, and let go at once.
+    '_free() { [ ! -e "$1" ] || ( flock -n 8 ) 8< "$1"; }',
+    `_free ${SWARM_COMMAND_LOCK} || { echo running; exit 0; }`,
+    'case "$(cat .snapshots/.held 2>/dev/null)" in',
+    '  "") ;;',
+    "  scheduled-snapshot*) _free .swarm.lock || echo running ;;",
+    "  opscrew-swarm-scale-*)",
+    '    _seen="$(stat -c %Y .snapshots/.held-alive 2>/dev/null || echo 0)"',
+    `    [ "$(($(date +%s) - _seen))" -ge ${SWARM_HOLD_STALE_SECONDS} ] || echo running ;;`,
+    "  *) echo running ;;",
+    "esac",
+  ].join("\n");
+  const res = await remote.run(script, { timeoutMs: 15_000 });
+  if (res.exitCode !== 0) {
+    throw new OpsCrewError(
+      "COMMAND_FAILED",
+      `Could not read whether a snapshot or a restore of "${app}" runs (exit code ${res.exitCode}).`,
+    );
+  }
+  return res.stdout.trim() === "running";
 }
 
 /** The refusal for a service of the plan that the stack doesn't have (yet). */
@@ -706,7 +757,13 @@ export async function swarmOnlineRestore(
     `  echo ${shellQuote(`No running container found for ${full} on dataNodeId.`)} >&2`,
     "  exit 4",
     "fi",
-    `docker exec -i "$_cid" sh -c ${shellQuote(input.restoreCommand)} < ${shellQuote(input.archivePath)} || exit 11`,
+    // Its output goes nowhere: written to a lost connection, it would end the client but not the load.
+    `docker exec -i "$_cid" sh -c ${shellQuote(input.restoreCommand)} < ${shellQuote(input.archivePath)} >/dev/null 2>&1 || {`,
+    "  _failed=$?",
+    // Docker's own failure, or a client that was killed: the load in the container may go on.
+    `  if [ "$_failed" -eq 125 ] || [ "$_failed" -gt 128 ]; then exit ${LOAD_MAY_RUN}; fi`,
+    "  exit 11",
+    "}",
   ].join("\n");
   await runRestore(remote, script, input.timeoutMs, {
     what: full,
@@ -715,6 +772,9 @@ export async function swarmOnlineRestore(
     file: input.archivePath,
   });
 }
+
+/** Exit status of a restore whose load may still run in the database's container. */
+const LOAD_MAY_RUN = 14;
 
 /**
  * Runs the restore `script` of `what`. Unless it says itself that it changed nothing (a status in
@@ -727,11 +787,12 @@ async function runRestore(
   o: { what: string; file: string; untouched: readonly number[] },
 ): Promise<void> {
   const file = o.file.slice(o.file.lastIndexOf("/") + 1);
-  const partial = (why: string, cause?: unknown) =>
+  const partial = (why: string, cause?: unknown, mayRun = false) =>
     Object.assign(
       new SwarmVolumePartialRestoreError(
         `Restoring ${o.what} from ${file} failed after touching its data (${why}), so it may be half restored.`,
         "Run `opscrew restore <id>` with a known-good snapshot to finish restoring and start the services again.",
+        { mayRun },
       ),
       cause === undefined ? {} : { cause },
     );
@@ -739,11 +800,13 @@ async function runRestore(
   try {
     res = await remote.run(script, { timeoutMs: timeoutMs ?? COPY_TIMEOUT_MS });
   } catch (error) {
-    if (error instanceof SwarmHoldLostError) throw error;
+    if (error instanceof SwarmHoldLostError || error instanceof SwarmCommandBusyError) throw error;
     throw partial("the connection to the server was lost", error);
   }
   if (res.timedOut === true) throw partial("it took too long");
   if (res.exitCode === 0) return;
+  if (res.exitCode === LOAD_MAY_RUN)
+    throw partial("Docker lost sight of the load", undefined, true);
   if (!o.untouched.includes(res.exitCode)) throw partial(`exit code ${res.exitCode}`);
   if (res.exitCode === IN_USE) throw stillInUse(o.what, res.stderr);
   if (res.exitCode === NO_VOLUME) throw noVolume(res.stderr);
@@ -958,6 +1021,42 @@ export async function readSwarmSnapshotRoom(
     );
   }
   return { totalKb: Number(disk[1]), freeKb: Number(disk[2]), dataKb: Number(data[1]) };
+}
+
+/**
+ * What a snapshot by hand records of its start: the manager's own time, which the scheduled ones have
+ * too, and the generation of each service's values that `generations`, a file in the app's folder,
+ * names (`<service> <generation>`, one a line).
+ */
+export async function readSwarmSnapshotStart(
+  remote: RemoteExec,
+  input: { app: string; generations: string },
+): Promise<{ time: Date; generations: Map<string, number> }> {
+  if (!SWARM_APP_RE.test(input.app)) {
+    throw new OpsCrewError("INVALID_INPUT", `Invalid Swarm app name "${input.app}".`);
+  }
+  const file = shellQuote(`${APPS_DIR}/${input.app}/${input.generations}`);
+  const script = [
+    "date -u +'time %Y-%m-%dT%H:%M:%SZ'",
+    `if [ -f ${file} ]; then sed 's/^/generation /' ${file}; fi`,
+  ].join("\n");
+  const res = await remote.run(script, { timeoutMs: 15_000 });
+  const time = /^time (\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ)$/m.exec(res.stdout)?.[1];
+  if (res.exitCode !== 0 || time === undefined) {
+    throw new OpsCrewError(
+      "COMMAND_FAILED",
+      `Could not read the time of your Docker Swarm's manager (exit code ${res.exitCode}).`,
+    );
+  }
+  return {
+    time: new Date(time),
+    generations: new Map(
+      [...res.stdout.matchAll(/^generation (\S+) ([1-9]\d*)$/gm)].map(([, service, n]) => [
+        service ?? "",
+        Number(n),
+      ]),
+    ),
+  };
 }
 
 /**

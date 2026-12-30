@@ -15,6 +15,16 @@ export const HOLD_FILE = ".snapshots/.held";
  */
 export const SWARM_HOLD_STALE_SECONDS = 120;
 
+/**
+ * The file in the app's folder on the user's own Docker Swarm that each command of a snapshot or a
+ * restore by hand keeps locked for its whole life, also once its run has lost the connection: until it
+ * has ended, nobody takes the app over and no other such command runs.
+ */
+export const SWARM_COMMAND_LOCK = ".swarm-command.lock";
+
+/** How long the next snapshot or restore waits for {@link SWARM_COMMAND_LOCK} before it refuses. */
+export const SWARM_COMMAND_WAIT_SECONDS = 30;
+
 /** The file in the app's folder while `opscrew maintenance on` keeps the app closed (feature 107). */
 export const CLOSED_FILE = ".maintenance";
 

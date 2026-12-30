@@ -19,6 +19,7 @@ import {
   planSwarmDeploy,
   planSwarmRemove,
   readSwarmServiceLogs,
+  recordSwarmGeneration,
   releaseSwarmApp,
   requireSwarmTurn,
   SWARM_INSPECT_SCRIPT,
@@ -1689,6 +1690,27 @@ esac`,
           await expect(run(cut)).rejects.toMatchObject({ code: "COMMAND_FAILED" });
           expect(h.calls().some((call) => call.startsWith("docker exec"))).toBe(false);
           expect(await run(shellRemote(h))).toBe(0);
+        } finally {
+          h.dispose();
+        }
+      });
+
+      it("records a service's generation for its snapshots, only while it holds the app", async () => {
+        const h = deployed();
+        const FILE = "/srv/apps/shop/.snapshots/generations";
+        const record = (service: string, generation: number) =>
+          recordSwarmGeneration(shellRemote(h), hold, {
+            ...{ file: ".snapshots/generations", service, generation },
+          });
+        try {
+          h.write(HELD_FILE, `${MINE}\n`);
+          await record("mq", 2);
+          await record("mq2", 2);
+          await record("mq", 3);
+          expect(h.read(FILE)).toBe("mq2 2\nmq 3\n");
+          h.write(HELD_FILE, `${THEIRS}\n`);
+          await expect(record("mq", 4)).rejects.toMatchObject({ code: "PHASE_PRECONDITION" });
+          expect(h.read(FILE)).toBe("mq2 2\nmq 3\n");
         } finally {
           h.dispose();
         }

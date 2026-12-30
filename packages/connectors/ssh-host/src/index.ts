@@ -1025,6 +1025,7 @@ export {
   planSwarmDeploy,
   planSwarmRemove,
   readSwarmServiceLogs,
+  recordSwarmGeneration,
   releaseSwarmApp,
   requireSwarmTurn,
   SWARM_ADDON_NAMES,
@@ -1107,7 +1108,7 @@ export {
   swarmAutoscaleServiceName,
   swarmAutoscaleTimerName,
 } from "./swarm-autoscale";
-export { heldSwarmRemote, SwarmHoldLostError } from "./swarm-hold";
+export { heldSwarmRemote, SwarmCommandBusyError, SwarmHoldLostError } from "./swarm-hold";
 export {
   type ApplySwarmPreviewsOptions,
   applySwarmPreviewsPlan,
@@ -1142,6 +1143,7 @@ export {
   readOwnSwarmScheduleStatus,
   readSwarmScaleRecord,
   readSwarmSnapshotRoom,
+  readSwarmSnapshotStart,
   releaseSwarmSnapshotHold,
   rewriteSwarmScaleRecord,
   runningSwarmServices,
@@ -1156,6 +1158,7 @@ export {
   serializeSwarmScaleRecord,
   swarmOnlineDump,
   swarmOnlineRestore,
+  swarmRunGoesOn,
   swarmScaleRecordPath,
   swarmSnapshotScheduleHash,
   swarmVolumeArchive,
