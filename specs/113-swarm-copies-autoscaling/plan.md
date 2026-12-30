@@ -6,13 +6,18 @@
 ## Constitution check
 
 - **I (safety gate on every mutation):**
-  - Waves 1–3 introduce **no** new standing approval beyond existing ADR 0026 (previews, Own Swarm
-    only) and ADR 0034 (scheduled restore drills), both enforced on the Swarm target and installed by
+  - Waves 1–3 introduce **no** new standing approval beyond existing ADR 0026 (previews on an own
+    Swarm) and ADR 0034 (scheduled restore drills), both enforced on the Swarm target and installed by
     hash-approved `SwarmHostPlan` / `StackPlan` with `allowDestroy` + typed confirmation where
     data or copies are removed.
   - **Wave 4:** a standing approval of its own, allowed by the amendments of 2026-12-28 to ADR 0042
     and Principle I (Docker Engine has no per-service access control, so the scale-gate and what it
     can reach are named there).
+  - **Wave 5:** previews on a Portainer Swarm use ADR 0026's standing approval through a preview gate
+    (the amendment of 2026-12-30, approved by the founder). Principle I already allows a program
+    installed in a Portainer through a stack plan approved by its hash, but describes it as reaching
+    only its own stack; the gate has the manager's socket. The lead decides whether that sentence
+    needs the gate named, as it names the scale-gate.
 - **II (the user owns everything):** every stack file, helper script, Swarm config, and guide
   update lives in plain files in the user's repo (`opscrew/`) and on their own Swarm/Portainer.
   Deleting OpsCrew leaves a working Swarm deployment.
@@ -227,14 +232,86 @@
     `docker stack deploy` / `docker stack rm`. The helper renders the stack file itself from the
     approved recipe. From CI it accepts only a pull request number and an image digest, and refuses
     anything else: a stack file, an option, a path.
-  - Preview stacks are never allowed on a production environment's Swarm unless explicitly opted in
-    per ADR 0026.
-- **Portainer Swarm: refused in 0.2.18 (the founder, 2026-12-28; `T11327` is for later).** Portainer's stack webhook
-  can only redeploy one pre-existing stack, and creating per-PR stacks from CI would need a
-  `PORTAINER_API_KEY` there, which ADR 0026 and Principle I forbid. The alternative, a static
-  preview-gate service on the manager, would hold the manager's Docker socket behind one bearer
-  token: a new standing right ADR 0026 doesn't cover. The refusal says so and points to previews on
-  an own Swarm or a server.
+  - Preview stacks are never allowed on a Swarm that runs a production environment. Another named
+    environment's Swarm needs ADR 0026's opt-in.
+- **Portainer Swarm: a preview gate (approved by the founder, 2026-12-30; Wave 5, `T11327`–`T11332`).**
+  Portainer's stack webhook can only redeploy one pre-existing stack, and creating per-PR stacks from
+  CI would need a `PORTAINER_API_KEY` there. The gate takes the forced command's place, under the
+  seven terms of ADR 0026's amendment of 2026-12-30.
+
+#### The gate stack
+
+One static stack, `opscrew-<app>-preview-gate`, string-created in Portainer. Everything in it is
+pinned to `node.id == <dataNodeId>`, the Swarm's one manager.
+
+| Service | What it does | What it can reach |
+|---|---|---|
+| `cloudflared` | Dials out to Cloudflare | Caddy, on the `tunnel` network |
+| `caddy` | Serves `pr-<n>-<random>.<domain>` and `gate.<domain>` | The previews, on `opscrew-<app>-preview-edge`; the front, on the internal `gate` network |
+| `gate` | The front: checks the token, the size, the rate and the request's form | Two small folders it shares with the runner. **No Docker socket**, no internet |
+| `runner` | Runs the approved recipe's program for each request, and hourly for idle previews | The manager's Docker socket. **No network at all**, no port |
+
+- **Why two halves.** The part that reads bytes from the internet has no Docker access, and the part
+  with Docker access has no network. A request crosses as one file of at most 128 bytes in a folder
+  only the front writes; the answer comes back in a folder only the runner writes. The runner treats
+  the front as hostile: it checks the request again, with the same program as on an own Swarm. A bug
+  in the front's HTTP handling therefore gives an attacker the gate's three requests, not the Swarm.
+- **One source for the rules.** The runner runs `opscrew-swarm-preview`, the own Swarm's helper,
+  unchanged in form: same grammar, bounds, recipe manifest, cap, lifetime and cleanup. What the gate
+  needs and the helper lacked goes into the shared helper, so an own Swarm gets it too:
+  - every service and volume of a preview carries `dev.opscrew.preview=<app>`, and the helper refuses
+    to update or remove a stack or volume of that name without it (`refused label`);
+  - every request is recorded, `list` and the refused ones included. What a refused request said is
+    never written, only why it was refused.
+- **The recipe** travels in Swarm configs named by their content (`sha256`), so the approved plan's
+  hash binds each byte; the runner unpacks it into memory and the helper checks it against its
+  manifest before each request. The preview environment's own values reach only the runner, as the
+  stack's environment in Portainer, never a config or the stack file.
+- **Lost work.** A request is safe to repeat: `up` with the same digest and `down` of a preview that is
+  gone both end the same way. The two folders are memory only and empty after a restart.
+
+#### How GitHub reaches it
+
+`https://gate.<preview domain>/v1/previews`, a `POST` with `Authorization: Bearer <token>` and one line
+of text (`up 12 sha256:…`, `down 12` or `list`): GitHub → Cloudflare → the Cloudflare Tunnel → Caddy →
+the front.
+
+- **Only through the tunnel:** `target.web.mode` must be `"tunnel"` with previews. Previews already
+  need Cloudflare's proxy, and with the tunnel the Swarm opens no port and publishes no address, so
+  nothing reaches the gate around Cloudflare. The other web modes are refused with that reason.
+- **A long `up`:** Cloudflare ends a request that is silent for about 100 seconds, so the front sends
+  an empty line every 10 seconds until the runner has answered. The last line is the exit code.
+- **Cloudflare Access** on the previews (`security.cloudflareAccess`) would stop GitHub at the login
+  page, so `gate.<domain>` gets a bypass and stays protected by its token.
+
+#### Threats
+
+| Threat | What limits it |
+|---|---|
+| Someone finds the gate's address | It isn't secret. Without the token every request gets the same `401` before its body is read, and refused tokens have a rate limit of their own, so guessing can't use up GitHub's |
+| The token leaks, or someone who can push a branch reads it | They can start, replace or remove previews within the recipe, with an image that is already in this repository's package. No other stack, no other image, no Docker or Portainer access. `opscrew provision --replace-token gate` makes a new one, with a new approval |
+| Cloudflare, which ends TLS, sees the token | As with every app behind Cloudflare. The token's reach is the row above |
+| A preview's code attacks the gate from inside | Previews join only `opscrew-<app>-preview-edge`. The front, the runner and the tunnel's traffic are on networks no preview is on, so a preview can't read the token on its way; it can ask Caddy for the gate's address like anyone else |
+| The front is broken into | Three requests, one file at a time, each checked again by the runner |
+| The runner is broken into, or its socket reached | **The whole Swarm, every other stack and its secrets.** The approval says so. Hence no network, no port, a read-only root, no capability, pinned images, and never a Swarm that runs production |
+| A flood of requests | 128 bytes, 30 requests a minute, 8 waiting, one at a time; more get `429` or `503` |
+| A preview's name is taken by a stack OpsCrew didn't make | The own label: the helper refuses it |
+| Someone with Portainer or Docker rights on the Swarm changes the gate | They already control the Swarm. `opscrew drift` shows it |
+
+#### Where it may run
+
+- Provision reads every stack and service of the Swarm and refuses when any belongs to production or
+  to something OpsCrew doesn't know. Allowed: the gate stack, this environment's previews, Portainer's
+  own stack, and, with `previews.server.environment`, that named environment's stacks.
+- Provisioning **production** on a Swarm that has a preview gate is refused too.
+- The Swarm can change after the check. `opscrew drift` repeats it.
+
+#### What is not offered
+
+- **Private images.** The own Swarm's registry token on stdin would be a credential from CI, which the
+  terms don't allow, and a read token kept at the gate would be a second credential. The app's image
+  has to be public on GitHub Container Registry; provision says so.
+- **More than one manager,** and a standalone Docker environment in Portainer.
 
 ### D8. Companion `tmpfs`, Own Swarm buckets, and Own Swarm deploy tags (Wave 2)
 
@@ -421,9 +498,11 @@ Per `AGENTS.md`, every change to a shared file is listed below before implementa
 | `packages/plan-schema/src/plan.ts` | Wave 2 (`T11307`) | Lift Swarm refusal of `storage.volumes[].snapshot: "stopped"` and `deploy.snapshotStop` / `snapshots`; add optional `edge: EdgeSchema.optional()` on `PortainerTargetSchema` (Swarm-only, defaults to `"caddy"`). |
 | `packages/plan-schema/src/public-ports.ts` & `plan.ts` | Wave 3 (`T11316`) | Add optional `publishMode: z.enum(["host", "ingress"])` on `PublicPortSchema` (Swarm-only; default `"host"` on Swarm); allow `publicPorts` + containerized `gameServer` on Swarm targets. |
 | `packages/plan-schema/src/controller-policies.ts` & `plan.ts` | Wave 4 (`T11320`) | Add `SwarmAutoscalePolicySchema` and `scaling.swarmAutoscale` on `ScalingSchema` (Swarm-only); extend `controllerInstallIssues` for Swarm targets under the approved ADR 0042 amendment. |
+| `packages/plan-schema/src/plan.ts` | Wave 5 (`T11327`) | `checkPreviews`: allow `environment.previews` (and `previews.server`) with `target.provider: "portainer"` and `swarm: true`, which then needs `web.mode: "tunnel"` and `redeploy: "updater"`. No new field, so `plan.schema.json` stays as it is. |
+| `docs/adr/0026-preview-environments.md` & `docs/adr/0012-portainer-target.md` addendum | Wave 5 (`T11327`) | The preview gate, approved by the founder on 2026-12-30. |
 | `packages/plan-schema/schemas/plan.schema.json` | Waves 1, 2, 3, 4 (`T11301`, `T11307`, `T11316`, `T11320`) | Regenerated from `plan-schema` (`pnpm --filter @opscrew/plan-schema run generate` / schema sync test). |
 | `packages/controllers/src/generated/bundle.ts` | Wave 4 (`T11320`) | Regenerated decision bundle adding `evaluateSwarmAutoscaleDecision` and `SwarmAutoscalePolicySchema` (existing Compose decisions byte-identical). |
-| `docs/adr/0045-swarm-host-plan.md` (Own Swarm) & `docs/adr/0012-portainer-target.md` addendum (Portainer) | Wave 2 (`T11309`, `T11312`, `T11313`) | Each records what its decision changes there: snapshots and drills, previews (Own Swarm; why Portainer Swarm stays refused), add-ons and their Docker proxy. |
+| `docs/adr/0045-swarm-host-plan.md` (Own Swarm) & `docs/adr/0012-portainer-target.md` addendum (Portainer) | Wave 2 (`T11309`, `T11312`, `T11313`) | Each records what its decision changes there: snapshots and drills, previews (on an own Swarm), add-ons and their Docker proxy. |
 | `packages/contracts/` | None | **No changes required** (existing `RemoteExec` and `ApprovalGate` contracts suffice). |
 | `packages/providers/registry/` | None | **No changes required.** |
 | `pnpm-lock.yaml` | None | **No changes required** (no new dependencies or workspace links). |
@@ -447,5 +526,5 @@ of the constitution (`1.18.0`).
 | **Wave 2** | `#670` features (snapshots/schedule/restore, Basic Auth, Cloudflare Access, Own Swarm PR previews, companion `tmpfs`, Own Swarm buckets & deploy tags, add-ons with global monitoring agents, Nginx/OpenLiteSpeed, remaining refusals) | Two PRs: `T11307`–`T11311`, then `T11312`–`T11315` | After Wave 1 |
 | **Wave 3** | Public ports (`mode: host` / `mode: ingress`) + containerized game servers | One PR (`T11316`–`T11318`) | After Wave 2 |
 | **Wave 4** | Swarm autoscaler (web + worker queue, global metrics collector, deploy replica preservation) | One PR (`T11320`–`T11325`), after waves 2 and 3 | Ready (`T11319` done) |
-| **Later** | Pull-request previews on a Portainer Swarm (`T11327`) | After 0.2.18 | Later |
+| **Wave 5** | Pull-request previews on a Portainer Swarm through a preview gate | One PR (`T11327`–`T11332`), in 0.2.18 | In progress |
 | **Later** | Live `OPSCREW_DOCKER_TESTS=1` verification of `research.md` R7 `UNVERIFIED` items | Follow-up verification PR (`T11326`) — **does NOT hold up `0.2.18`** | Later |
