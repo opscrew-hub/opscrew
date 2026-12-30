@@ -1462,6 +1462,11 @@ describe("scaling controller alerts", () => {
     ],
     [
       "crash-loop",
+      "rollback-failed",
+      "OpsCrew check: example-app (prod) crash-loop controller couldn't finish its rollback on hetzner-example-app",
+    ],
+    [
+      "crash-loop",
       "recipe-changed",
       "OpsCrew check: example-app (prod) crash-loop controller refused to run (recipe hash changed) on hetzner-example-app",
     ],

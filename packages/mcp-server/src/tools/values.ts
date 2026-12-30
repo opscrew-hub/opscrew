@@ -334,23 +334,22 @@ export function registerValuesTools(
             deferNextStepNote: true,
           });
           let published: PublishResult | undefined;
-          if (changed.unchanged !== true) {
-            if (changed.planChanged || copyWillChange) {
-              published = (
-                await publishPlatformDeployment(callPhase, {
-                  git,
-                  setup,
-                  plan: changed.plan,
-                  files: changed.planChanged ? [planPath] : [],
-                  push: true,
-                  secretsStored: true,
-                  phase: "provision",
-                  ...(branch !== undefined ? { branch } : {}),
-                })
-              ).published;
-            } else if (checked.kind !== "site") {
-              await refreshFolderRecoveryCopy(callPhase, changed.plan);
-            }
+          // With the values there already, the recovery copy may still be older than they are.
+          if (changed.planChanged || copyWillChange) {
+            published = (
+              await publishPlatformDeployment(callPhase, {
+                git,
+                setup,
+                plan: changed.plan,
+                files: changed.planChanged ? [planPath] : [],
+                push: true,
+                secretsStored: true,
+                phase: "provision",
+                ...(branch !== undefined ? { branch } : {}),
+              })
+            ).published;
+          } else if (checked.kind !== "site") {
+            await refreshFolderRecoveryCopy(callPhase, changed.plan);
           }
           const noun = setup.platform.texts.changeRequestNoun;
           const note =
@@ -416,19 +415,18 @@ export function registerValuesTools(
           deferNextStepNote: true,
         });
         let published: PublishResult | undefined;
-        if (changed.unchanged !== true) {
-          if (changed.planChanged || copyWillChange) {
-            published = await publishDeploySetup(callPhase, {
-              git,
-              github,
-              plan: changed.plan,
-              paths: changed.planChanged ? [planPath] : [],
-              push: true,
-              branch,
-            });
-          } else if (checked.kind !== "site") {
-            await refreshFolderRecoveryCopy(callPhase, changed.plan);
-          }
+        // With the values there already, the recovery copy may still be older than they are.
+        if (changed.planChanged || copyWillChange) {
+          published = await publishDeploySetup(callPhase, {
+            git,
+            github,
+            plan: changed.plan,
+            paths: changed.planChanged ? [planPath] : [],
+            push: true,
+            branch,
+          });
+        } else if (checked.kind !== "site") {
+          await refreshFolderRecoveryCopy(callPhase, changed.plan);
         }
         const note =
           changed.unchanged === true

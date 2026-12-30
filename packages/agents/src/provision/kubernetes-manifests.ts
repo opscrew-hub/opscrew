@@ -20,7 +20,6 @@ import {
   liveAppDeployment,
   releaseRunIdFromImage,
   resolveKubernetesImage,
-  resolveKubernetesRepoCoords,
 } from "./kubernetes-client";
 
 /** The app's workloads as OpsCrew renders them for its image and user. */
@@ -148,20 +147,15 @@ export async function renderAppManifests(
     live,
   });
   const awaitingFirstImage = isPlaceholderImageDigest(image);
-  const github = await resolveKubernetesRepoCoords(deps, plan, services, image);
   const runAsUser = own === undefined ? liveUser(live) : own.uid;
   const separateLogin = Object.keys(services?.releaseDbSecrets ?? {}).length > 0;
-  const bundle = renderKubernetesManifests(
-    plan,
-    { github },
-    {
-      image,
-      releaseRunId: releaseRunIdFromImage(image),
-      ...(awaitingFirstImage && { awaitingFirstImage: true }),
-      ...(runAsUser !== undefined && { runAsUser }),
-      ...(separateLogin && { separateReleaseDbLogin: true }),
-    },
-  );
+  const bundle = renderKubernetesManifests(plan, {
+    image,
+    releaseRunId: releaseRunIdFromImage(image),
+    ...(awaitingFirstImage && { awaitingFirstImage: true }),
+    ...(runAsUser !== undefined && { runAsUser }),
+    ...(separateLogin && { separateReleaseDbLogin: true }),
+  });
   const files = await asCommitted(
     deps,
     [...bundle.files, renderKubernetesBootstrapFile(plan)],

@@ -216,7 +216,8 @@ export const CONTROLLER_ALERTS: Readonly<
     | "already-rolled-back"
     | "recipe-changed"
     | "refused-state"
-    | "refused-budget",
+    | "refused-budget"
+    | "rollback-failed",
     { readonly title: string; readonly what: string }
   >
 >;

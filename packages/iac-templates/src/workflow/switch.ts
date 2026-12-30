@@ -2913,7 +2913,9 @@ function cryptEdgeMountCommands(initializeEdgeFile: boolean): string[] {
  * Preserves the dedicated `opscrew-edge-host` network on the shared edge proxy service (never
  * `kamal-proxy` or `certbot`) when another app on the same server deploys without a native public
  * admin page (feature 120 wave 2, Round-2 L1). Triggers if `opscrew-edge-host` already exists on
- * Docker or the server's `/srv/edge/compose.yaml` already attaches it.
+ * Docker or the server's `/srv/edge/compose.yaml` already attaches it. The proxy then stays on it
+ * after the last such page is gone, on purpose: nothing but the proxy ever joins it, and closing a
+ * page removes its firewall rules, so the network alone reaches nothing.
  */
 function edgeHostNetworkCommands(proxy: EdgeProxy, initializeEdgeFile: boolean): string[] {
   const awkProgram = `/^  [a-z0-9-]+:$/ { s = ($1 == "${proxy}:") } /^[^ ]/ { s = 0; n = ($0 == "networks:") } s && /^      - ${EDGE_PROJECT}$/ { print; print "      - ${EDGE_HOST_NETWORK}"; next } n && /^    external: true$/ { print; print "  ${EDGE_HOST_NETWORK}:\\n    external: true"; n = 0; next } { print }`;
@@ -2921,7 +2923,8 @@ function edgeHostNetworkCommands(proxy: EdgeProxy, initializeEdgeFile: boolean):
     ...(initializeEdgeFile ? ["  _edge_file=edge/compose.yaml"] : []),
     `  if ! grep -Fq ${shellQuote(EDGE_HOST_NETWORK)} "$_edge_file" 2> /dev/null && { grep -Fq ${shellQuote(EDGE_HOST_NETWORK)} ${EDGE}/compose.yaml 2> /dev/null || [ "$(docker network inspect ${EDGE_HOST_NETWORK} --format '{{(index .IPAM.Config 0).Subnet}}' 2> /dev/null || true)" = ${shellQuote(EDGE_HOST_SUBNET)} ]; }; then`,
     `    awk ${shellQuote(awkProgram)} "$_edge_file" > ${RESOLVED_EDGE}.hostnet && mv -f ${RESOLVED_EDGE}.hostnet ${RESOLVED_EDGE}`,
-    `    if ! grep -Fq ${shellQuote(EDGE_HOST_NETWORK)} ${RESOLVED_EDGE} 2> /dev/null; then echo "::error::Could not preserve ${EDGE_HOST_NETWORK} in the shared edge Compose file." >&2; exit 1; fi`,
+    // Both places: with only the list at the end, Compose would take the proxy off the network.
+    `    if ! grep -Fxq ${shellQuote(`      - ${EDGE_HOST_NETWORK}`)} ${RESOLVED_EDGE} 2> /dev/null || ! grep -Fxq ${shellQuote(`  ${EDGE_HOST_NETWORK}:`)} ${RESOLVED_EDGE}; then echo "::error::Could not preserve ${EDGE_HOST_NETWORK} in the shared edge Compose file." >&2; exit 1; fi`,
     `    _edge_file=${RESOLVED_EDGE}`,
     "  fi",
   ];

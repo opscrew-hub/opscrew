@@ -690,6 +690,28 @@ describe.skipIf(!findExecutable("git"))("app values MCP tools (#175)", () => {
     expect(committed).not.toContain("opscrew/plan.yaml");
   });
 
+  it("proposes the recovery copy when the values are there already but no copy has them", async () => {
+    const h = await connect({ dialogs: true, sops: true });
+    const first = await h.call("opscrew_values_set", { values: { FEATURE_FLAG: "on" } });
+    expect(first.isError, textOf(first)).toBeFalsy();
+    expect(h.github.pulls).toHaveLength(0);
+    h.github.secrets.set("OPSCREW_APP_ENV", "not sent again");
+
+    const recipient = generateAgeIdentity(undefined, { postQuantum: false }).recipient;
+    await writeFile(
+      path.join(h.root, "opscrew", ".sops.yaml"),
+      `creation_rules:\n  - path_regex: 'secrets\\.sops\\.json$'\n    age: ${recipient}\n`,
+    );
+    await h.git(h.root, "add", "opscrew/.sops.yaml");
+    await h.git(h.root, "commit", "-q", "-m", "add sops config");
+    await h.git(h.root, "push", "-q", "origin", "main");
+    const again = await h.call("opscrew_values_set", { values: { FEATURE_FLAG: "on" } });
+    expect(again.isError, textOf(again)).toBeFalsy();
+    expect(h.github.secrets.get("OPSCREW_APP_ENV")).toBe("not sent again");
+    expect(h.github.pulls).toHaveLength(1);
+    expect(textOf(again)).toContain("Pull request:");
+  });
+
   describe("Feature 121: open PR wait mode, redeployNow, requireDialogs fallback, and server instructions (T12105)", () => {
     it("lists redeploy and redeployNow as user-choice-only inputs in server instructions and reflects --redeploy-now in requireDialogs fallback", async () => {
       const h = await connect({ dialogs: false });

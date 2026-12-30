@@ -357,7 +357,10 @@ export async function rotateKubernetesSecrets(
 
   await saveK8sPlan(deps.paths, planResult.plan, planResult.hash);
   // Stage newly generated values locally (mode 0600, outside repo) so a subsequent `--approve`
-  // run reproduces the exact same plan hash (B2-R2).
+  // run reproduces the exact same plan hash (B2-R2). A refusal keeps the file, since its hint names
+  // `--approve <hash>`, and so does a failed apply, whose Secrets may already hold these values. The
+  // file sits beside generated_values.json, with the same permissions, and the next rotation reuses
+  // or replaces it.
   if (Object.keys(rotatedGeneratedEnv).length > 0 && options.appSecrets === undefined) {
     await writePendingK8sRotation(deps.paths, {
       app: plan.app.name,

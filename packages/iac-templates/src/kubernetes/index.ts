@@ -2,7 +2,7 @@ import { listText, OpsCrewError } from "@opscrew/core";
 import { gitPlatformByCicdProvider } from "@opscrew/git-platforms";
 import type { DeployPlan } from "@opscrew/plan-schema";
 import { stringify } from "yaml";
-import type { RenderContext, RenderedFile } from "../types";
+import type { RenderedFile } from "../types";
 import { PIPELINE_FACTS } from "../workflow/git-host-facts";
 import { hasReleaseDbEnv, planFilePath } from "../workflow/shared";
 import { assertHpaContainerRequests, renderHpa } from "./hpa";
@@ -194,8 +194,8 @@ export function requireKubernetesSupport(plan: DeployPlan): void {
 /** Options for {@link renderKubernetesManifests}. */
 export interface RenderKubernetesOptions {
   /**
-   * Pinned image digest (`<repo>@sha256:<64-hex>`); with `awaitingFirstImage`, also
-   * {@link firstDeployImage}.
+   * Pinned image digest (`<repo>@sha256:<64-hex>`), required: a missing or placeholder one is
+   * refused. With `awaitingFirstImage`, also {@link firstDeployImage}.
    */
   readonly image?: string;
   /** The app's first image doesn't exist yet: its workloads wait for the first deploy. */
@@ -302,7 +302,6 @@ export function injectSecretHashAnnotation(
  */
 export function renderKubernetesManifests(
   plan: DeployPlan,
-  _ctx: Pick<RenderContext, "github">,
   options: RenderKubernetesOptions = {},
 ): RenderedKubernetesBundle {
   requireKubernetesSupport(plan);

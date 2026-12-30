@@ -254,6 +254,10 @@ export const CONTROLLER_ALERTS = {
     title: "refused to scale out (monthly budget cap)",
     what: "refused to scale out while a trigger stayed hot because adding a copy would exceed the monthly budget cap.",
   },
+  "rollback-failed": {
+    title: "couldn't finish its rollback",
+    what: "started to roll the app back after a crash loop and couldn't finish. It won't try again, deploys stay paused, and the app may be down or missing a server. `npx opscrew status` shows where it stopped; `npx opscrew rollback --env <env>` puts the app on an earlier release now, also while deploys are paused.",
+  },
 };
 
 export const CONTROLLER_HINT =

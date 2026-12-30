@@ -949,6 +949,28 @@ esac`,
         }
       });
 
+      it("does not make the edge's lock as root when the game has no site files there", async () => {
+        const { h, run, ufwRules, inspect } = gameShell();
+        try {
+          const openStep = planLinuxGsm({ ...baseOptions, adminEdgePorts: [8080] }).steps[0];
+          if (!openStep) throw new Error("Expected install step");
+          expect(run(linuxGsmStepScripts(openStep).apply).status).toBe(0);
+          h.write("/srv/edge/sites/blog.caddy", "blog.example.com {}\n");
+          const closeStep = planLinuxGsm({
+            ...baseOptions,
+            adminEdgePorts: [],
+            current: await inspect(),
+          }).steps[0];
+          const closed = run(linuxGsmStepScripts(closeStep as HostStep).apply);
+          expect(closed.status, closed.stderr).toBe(0);
+          expect(ufwRules()).toEqual([]);
+          expect(h.exists("/srv/edge/.lock")).toBe(false);
+          expect(h.exists("/srv/edge/sites/blog.caddy")).toBe(true);
+        } finally {
+          h.dispose();
+        }
+      });
+
       it("removes stale ufw rules and edge site files (including OLS _admin_*.vhconf) when public is removed (B3, L6, L7)", async () => {
         const { h, run, ufwRules, inspect } = gameShell();
         try {

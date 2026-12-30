@@ -276,7 +276,7 @@ export function renderKubernetesWorkflow(
   const hasRelease = plan.app.releaseCommand !== undefined;
   const releaseManifest = `${dir}/release-job.yaml`;
   const workloads = workloadFlags(plan);
-  const cliSpec = opscrewCliPackageSpec(ctx.opscrewVersion);
+  const cliSpec = shellQuote(opscrewCliPackageSpec(ctx.opscrewVersion));
 
   const permissions = oidc
     ? ["contents: read", "packages: read", "id-token: write"]
@@ -554,7 +554,7 @@ export function renderKubernetesGitLabPipeline(
     },
   };
 
-  const cliSpec = opscrewCliPackageSpec(ctx.opscrewVersion);
+  const cliSpec = shellQuote(opscrewCliPackageSpec(ctx.opscrewVersion));
   const k8sAdapterCmd = (mode: "deploy" | "rollback", imageVar: string) => {
     const releaseFlag =
       mode === "deploy" && hasRelease ? ` --release-job ${shellQuote(releaseManifest)}` : "";

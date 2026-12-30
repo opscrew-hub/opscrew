@@ -391,6 +391,38 @@ describe("valuesNextStepNote & redeployApprovalLines", () => {
     );
   });
 
+  it("gives a command for the deploy after the merge only where the host has one", () => {
+    for (const provider of ["github-actions", "forgejo-actions", "gitea-actions"] as const) {
+      const plan = planOn(provider);
+      const waiting = {
+        plan,
+        planWillChange: true,
+        planPath: "opscrew/plan.yaml",
+        copyPath: "opscrew/secrets.sops.json",
+        workflowPaths: ["**", "!opscrew/**"],
+      };
+      const decision = decideRedeploy({
+        ...waiting,
+        redeploy: true,
+        redeployNow: false,
+        copyWillChange: false,
+        openPrs: [],
+      });
+      const note = valuesNextStepNote({
+        ...waiting,
+        branch: "main",
+        flags: "",
+        environment: "prod",
+        noun: "pull request",
+        decision,
+        planChanged: true,
+        copyChanged: false,
+      });
+      expect(note.lines.join("\n"), provider).toContain("Run workflow");
+      expect("deployAfterMergeCommand" in note, provider).toBe(provider === "github-actions");
+    }
+  });
+
   it("warns on early unset removal in wait mode, no-redeploy mode, and --redeploy-now", () => {
     const plan = planOn("github-actions");
     for (const [redeploy, redeployNow] of [
@@ -419,9 +451,40 @@ describe("valuesNextStepNote & redeployApprovalLines", () => {
         decision,
         unsetNames: ["OLD_KEY"],
         planPath: "opscrew/plan.yaml",
+        flags: "",
       });
       expect(lines.join("\n")).toContain("Warning:");
       expect(lines.join("\n")).toContain("OLD_KEY");
+    }
+  });
+
+  it("names the app and environment in the workflow update it asks for before the approval", () => {
+    const plan = planOn("github-actions");
+    for (const redeploy of [true, false]) {
+      const decision = decideRedeploy({
+        plan,
+        redeploy,
+        redeployNow: false,
+        planWillChange: true,
+        copyWillChange: false,
+        planPath: "opscrew/plan.yaml",
+        copyPath: "opscrew/secrets.sops.json",
+        openPrs: [],
+        workflowPaths: ["**", "!opscrew/**"],
+      });
+      const lines = redeployApprovalLines({
+        plan,
+        branch: "main",
+        environment: "staging",
+        noun: "pull request",
+        workflowLabel: "opscrew-deploy.yml",
+        deploys: "deploys the app with them",
+        decision,
+        unsetNames: [],
+        planPath: "opscrew/plan.yaml",
+        flags: " --env staging",
+      });
+      expect(lines.join("\n")).toContain("`opscrew workflows update --env staging`");
     }
   });
 

@@ -313,11 +313,13 @@ htaccess_block() {
 # folder has index.php, and the app's own .htaccess there has no RewriteRule outside comments.
 # The app's own is the whole file until compose has run, then its part between the markers.
 fallback_needed() {
-  local file="releases/$1/$WEB_ROOT/.htaccess" rule=${shellQuote(REWRITE_RULE)}
+  local own file="releases/$1/$WEB_ROOT/.htaccess" rule=${shellQuote(REWRITE_RULE)}
   [ -f "releases/$1/$WEB_ROOT/index.php" ] || return 1
   [ -f "$file" ] || return 0
   if grep -qxF '# BEGIN OpsCrew' "$file"; then
-    ! sed -n '/^# BEGIN OpsCrew: app$/,/^# END OpsCrew: app$/p' "$file" | grep -qiE "$rule"
+    # Read whole first: a grep that stops at its match would end sed with SIGPIPE (pipefail).
+    own=$(sed -n '/^# BEGIN OpsCrew: app$/,/^# END OpsCrew: app$/p' "$file")
+    ! grep -qiE "$rule" <<< "$own"
   else
     ! grep -qiE "$rule" "$file"
   fi

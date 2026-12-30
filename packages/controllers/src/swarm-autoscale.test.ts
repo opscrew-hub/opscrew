@@ -299,6 +299,32 @@ describe("evaluateSwarmAutoscaleDecision", () => {
     expect(workerFirst.others[0]).toMatchObject({ service: "app", action: "noop" });
   });
 
+  it("goes straight to the bound from outside the range and leaves stopped web copies alone", () => {
+    const decide = (copies: { web?: number; jobs?: number }, value: number) =>
+      evaluateSwarmAutoscaleDecision(
+        BASE_POLICY,
+        {
+          lease: LEASE,
+          web: { currentCopies: copies.web ?? 3 },
+          workers: { jobs: { currentCopies: copies.jobs ?? 1 } },
+        },
+        {
+          web: {
+            cpu_percent: { value, sustainedSeconds: 120 },
+            memory_percent: { value: 60, sustainedSeconds: 120 },
+          },
+          workers: { jobs: { value: 5, sustainedSeconds: 120 } },
+        },
+        PRICING,
+        NOW,
+        LEASE,
+      ).decision;
+    expect(decide({ web: 9 }, 50)).toMatchObject({ action: "scale-in", targetCopies: 5 });
+    expect(decide({ web: 1 }, 50)).toMatchObject({ action: "scale-out", targetCopies: 2 });
+    expect(decide({ web: 0 }, 90).action).toBe("noop");
+    expect(decide({ jobs: 9 }, 50)).toMatchObject({ action: "scale-in", targetCopies: 4 });
+  });
+
   it("dispatches through evaluateControllerDecision with controller: 'swarm-autoscale'", () => {
     const res = evaluateControllerDecision({
       controller: "swarm-autoscale",
