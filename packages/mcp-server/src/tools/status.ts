@@ -4,6 +4,7 @@ import {
   cloudflareMoveStatus,
   componentStatusReport,
   createdCopiesLine,
+  databaseAccessHint,
   imageStatusLines,
   moveInProgress,
   type PhaseDeps,
@@ -215,7 +216,7 @@ export function registerStatusTool(
     {
       title: "OpsCrew status",
       description:
-        "Show where the project stands (phases, files, settings, component states and figures, versions, snapshots, alerts, certificates, network, moves) and the next step. Read-only. opscrew_rollback rolls back; VPN devices and moves stay in the user's terminal: `npx opscrew vpn add|grant`, `npx opscrew retarget`.",
+        "Show where the project stands (phases, files, settings, component states and figures, versions, snapshots, alerts, certificates, network, moves) and the next step. Read-only. opscrew_rollback rolls back. In the user's terminal: this computer's own read-only login to a production database or cache, `npx opscrew vpn add <name> --this-computer`, then `npx opscrew vpn grant <name> <service> --login-file`; moves, `npx opscrew retarget`.",
       inputSchema: z.object({ ...projectDirInput, ...appInput, ...environmentInput }),
       annotations: { readOnlyHint: true, openWorldHint: true },
     },
@@ -292,6 +293,8 @@ export function registerStatusTool(
             ? undefined
             : await tlsOf(phase, plan, options);
         const scaling = plan === undefined ? undefined : scalingOf(plan);
+        const access =
+          plan === undefined || move !== undefined ? undefined : databaseAccessHint(plan, flag);
         const image =
           plan === undefined ? [] : [...imageStatusLines(plan), ...(scaling?.lines ?? [])];
         const text = [
@@ -305,6 +308,7 @@ export function registerStatusTool(
           ...(read?.notice === undefined ? [] : ["", read.notice]),
           ...(image.length === 0 ? [] : ["", ...image]),
           ...(components === undefined ? [] : ["", ...components.lines]),
+          ...(access === undefined ? [] : ["", access]),
           ...(tls === undefined ? [] : ["", ...tls.lines]),
           ...moveLines,
           ...(cloudflareMove === undefined ? [] : ["", ...cloudflareMove.lines]),

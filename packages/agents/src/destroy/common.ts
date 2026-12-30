@@ -85,6 +85,7 @@ import {
   tunnelSafeEngine,
 } from "../shared/tunnel-connections";
 import { appImageRepository, originImageRepository } from "../status/resources";
+import { removeLoginFiles } from "../vpn/login-file";
 import { planHeading } from "./checks";
 import {
   applyApprovedPlan,
@@ -991,7 +992,7 @@ function gitHubFailed(
  * plan as written.
  */
 export async function recordTeardown(
-  deps: Pick<PhaseDeps, "paths" | "clock" | "state">,
+  deps: Pick<PhaseDeps, "paths" | "clock" | "state" | "reporter">,
   plan: DeployPlan,
   approvals: readonly (ApprovalRecord | undefined)[],
   opts: { summary: string; forgetAddress: boolean },
@@ -1023,6 +1024,7 @@ export async function recordTeardown(
   if (opts.forgetAddress) await recordServerAddress(deps.paths, undefined);
   await rm(deps.paths.files.deploySecrets, { force: true });
   await rm(applyMarkerFile(deps.paths), { force: true });
+  await removeLoginFiles(deps);
   await deps.state.markPhase("provision", "skipped", opts.summary);
   return destroyed;
 }

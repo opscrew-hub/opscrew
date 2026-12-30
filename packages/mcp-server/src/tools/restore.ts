@@ -85,7 +85,7 @@ export function registerRestoreTool(
     {
       title: "Restore a snapshot",
       description:
-        "Put a snapshot's data back (everything written since is lost), or with drill prove one restores in a throwaway copy (default the latest). The user types the app's name (<app>-drill for a drill) in a dialog.",
+        "Put a snapshot's data back (everything written since is lost), or with drill prove one restores in a throwaway copy (default the latest). The user types the app's name (<app>-drill for a drill) in a dialog. For a few deleted rows don't restore: in the user's terminal `npx opscrew restore --drill <id> --keep` keeps the copy to read them from.",
       inputSchema: z.object({
         ...projectDirInput,
         ...appInput,

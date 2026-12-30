@@ -119,6 +119,10 @@ docker compose exec -T db sh -c 'pg_dump -U "$POSTGRES_USER" "$POSTGRES_DB"' > b
 docker compose exec -T db sh -c 'psql -U "$POSTGRES_USER" "$POSTGRES_DB"' < backup.sql
 \`\`\`
 
+To look at the data from your own computer, give it a read-only login of its own:
+\`opscrew vpn add <name> --this-computer\`, then \`opscrew vpn grant <name> db\`.
+The guide says how, also for an AI agent: https://docs.opscrew.dev/database-access/
+
 ## Change settings and secrets
 
 - For changes to the game service, review the host plan with \`opscrew provision\`.
@@ -322,6 +326,10 @@ docker compose exec -T db sh -c 'pg_dump -U "$POSTGRES_USER" "$POSTGRES_DB"' > b
 docker compose exec -T db sh -c 'psql -U "$POSTGRES_USER" "$POSTGRES_DB"' < backup.sql
 \`\`\`
 
+To look at the data from your own computer, give it a read-only login of its own:
+\`opscrew vpn add <name> --this-computer\`, then \`opscrew vpn grant <name> db\`.
+The guide says how, also for an AI agent: https://docs.opscrew.dev/database-access/
+
 ## Change settings and secrets
 
 - For changes to the game service, review the host plan with \`opscrew provision\`.
@@ -508,6 +516,12 @@ secret). Password login and root login are disabled on the server.
 
 \`opscrew status\` shows the address on the machine that ran \`opscrew provision\` (\`opscrew status --ip\` prints
 only the IPv4 address, as used above).
+
+## Look at the data
+
+To look at the data from your own computer, give it a read-only login of its own:
+\`opscrew vpn add <name> --this-computer\`, then \`opscrew vpn grant <name> mysql\`.
+The guide says how, also for an AI agent: https://docs.opscrew.dev/database-access/
 
 ## Change settings and secrets
 
@@ -702,6 +716,12 @@ servers; \`opscrew restore <id>\` puts one back.
 \`opscrew destroy\` deletes the server \`data\`, which OpsCrew created; "Tear it down" says when it takes a snapshot first.
 \`opscrew destroy\` takes no snapshot of your own server. OpsCrew cannot back up your own server: back it up
 the way your hosting provider or your own setup allows, and keep copies somewhere else.
+
+## Look at the data
+
+To look at the data from your own computer, give it a read-only login of its own:
+\`opscrew vpn add <name> --this-computer\`, then \`opscrew vpn grant <name> mysql\`.
+The guide says how, also for an AI agent: https://docs.opscrew.dev/database-access/
 
 ## Change settings and secrets
 
@@ -986,6 +1006,10 @@ docker compose exec -T db sh -c 'pg_dump -U "$POSTGRES_USER" "$POSTGRES_DB"' > b
 # Restore a dump
 docker compose exec -T db sh -c 'psql -U "$POSTGRES_USER" "$POSTGRES_DB"' < backup.sql
 \`\`\`
+
+To look at the data from your own computer, give it a read-only login of its own:
+\`opscrew vpn add <name> --this-computer\`, then \`opscrew vpn grant <name> db\`.
+The guide says how, also for an AI agent: https://docs.opscrew.dev/database-access/
 
 ## Change settings and secrets
 
@@ -1284,6 +1308,10 @@ docker compose exec -T db sh -c 'pg_dump -U "$POSTGRES_USER" "$POSTGRES_DB"' > b
 # Restore a dump
 docker compose exec -T db sh -c 'psql -U "$POSTGRES_USER" "$POSTGRES_DB"' < backup.sql
 \`\`\`
+
+To look at the data from your own computer, give it a read-only login of its own:
+\`opscrew vpn add <name> --this-computer\`, then \`opscrew vpn grant <name> db\`.
+The guide says how, also for an AI agent: https://docs.opscrew.dev/database-access/
 
 ## Change settings and secrets
 

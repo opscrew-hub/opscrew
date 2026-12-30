@@ -25,7 +25,7 @@ export function registerCredentialsTool(server: McpServer, deps: ResolvedMcpDeps
     {
       title: "List the credentials and their age",
       description:
-        "List an environment's credentials by rotate name, how each rotates and its date, then the user's tokens with their expiry; never a value. Rotating stays in the user's terminal: `npx opscrew rotate <name>`.",
+        "List an environment's credentials by rotate name, how each rotates and its date, then the user's tokens with their expiry; never a value. Rotating stays in the user's terminal: `npx opscrew rotate <name>`. So do the provider tokens stored on this computer: `npx opscrew credentials list`, `set <NAME>` and `remove <NAME>`. A lost or stolen device is cut off first: `npx opscrew vpn revoke` and `npx opscrew vpn remove`.",
       inputSchema: z.object({ ...projectDirInput, ...appInput, ...environmentInput }),
       annotations: { readOnlyHint: true, openWorldHint: true },
     },
