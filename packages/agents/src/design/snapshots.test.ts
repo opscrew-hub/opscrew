@@ -188,8 +188,25 @@ describe("snapshotDesignLines: the services stopped for the snapshot before each
     });
     const designedSqlite = withDesignedSnapshots(portainerSwarmSqlite, undefined, important);
     expect(designedSqlite.snapshots?.schedule).toBeUndefined();
-    expect(snapshotDesignLines(designedSqlite, "").join("\n")).toContain(
-      "Take snapshots by hand with `opscrew snapshot`",
-    );
+    // `opscrew snapshot` is refused there too, so it isn't what to do instead.
+    const said = snapshotDesignLines(designedSqlite, "").join("\n");
+    expect(said).toContain("`opscrew snapshot` can't take one by hand there either");
+    expect(said).toContain("back the app's data up yourself");
+  });
+
+  it("offers no copy off the server on a Swarm, keeps none, and says how to make one (113)", () => {
+    const own = ownPlan();
+    const plan = DeployPlanSchema.parse({ ...own, target: { ...own.target, swarm: true } });
+    const before = {
+      ...plan,
+      snapshots: { offsite: { provider: "sftp", host: "b.example.com", user: "b", path: "/b" } },
+    } as unknown as DeployPlan;
+    for (const previous of [undefined, before]) {
+      const designed = withDesignedSnapshots(plan, previous, important);
+      expect(designed.snapshots?.offsite).toBeUndefined();
+      const said = snapshotDesignLines(designed, "").join("\n");
+      expect(said).not.toContain("offsite on");
+      expect(said).toContain("/srv/apps/shop/.snapshots off the Swarm's data node yourself");
+    }
   });
 });
