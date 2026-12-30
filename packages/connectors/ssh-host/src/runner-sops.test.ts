@@ -107,7 +107,7 @@ describe("runner-sops host step (116, FR-11608, D5, D7)", () => {
       runner,
       sops,
       drillImage:
-        "busybox:1.38.0@sha256:a46257e06c82ad85242d0d38077d0a52d9896389ca60a1a59d3463db586e5fa4",
+        "busybox:1.38.0@sha256:850f8d5ddea5167d5818f023fbbf809d9dcffc9d3c844e597e26b27b401ab7d5",
     });
     expect(runnerPlan.steps.map((s) => s.id)).toEqual(["github-runner", "runner-sops"]);
     const applied = await applyApproved(cloud, runnerPlan, { runnerToken: tokenFetch });
@@ -119,7 +119,7 @@ describe("runner-sops host step (116, FR-11608, D5, D7)", () => {
     const removePlan = planRunner(await inspectRunners(cloud), {
       app: "shop",
       drillImage:
-        "busybox:1.38.0@sha256:a46257e06c82ad85242d0d38077d0a52d9896389ca60a1a59d3463db586e5fa4",
+        "busybox:1.38.0@sha256:850f8d5ddea5167d5818f023fbbf809d9dcffc9d3c844e597e26b27b401ab7d5",
     });
     expect(removePlan.steps.map((s) => s.id)).toEqual(["runner-sops", "github-runner"]);
     const removed = await applyApproved(cloud, removePlan, { runnerToken: tokenFetch });

@@ -64,6 +64,49 @@ which pin the same version. Follow these steps in order for every release.
   `npm whoami` prints your user. Approving and unpublishing ask for a 2FA code; a token that
   bypasses 2FA cannot do either.
 
+## Refresh the pins
+
+Do this before every release, early enough to run the container tests. Everything OpsCrew puts on
+users' servers and in their pipelines is pinned in `packages/iac-templates/src/pins.ts`, so an app
+gets a security fix in an image only after the pin moves.
+
+1. **List what is outdated:**
+
+   ```bash
+   GITHUB_TOKEN="$(gh auth token)" node packages/iac-templates/scripts/outdated-pins.mjs
+   ```
+
+   It changes nothing. `refresh` is the same tag with a newer build, `patch` a newer patch of the
+   same line, `newer` a newer minor or major. Add `--all` to list current pins too.
+2. **Take every `refresh` and `patch`.** Read the release notes between the two versions first, on the
+   project's own pages, for security fixes and for changes to stored data. Leave each `newer` alone
+   unless the pinned line no longer gets fixes, and say so in the pull request.
+3. **Write them:** change the tags and versions in `pins.ts` by hand, then let the script read the
+   digests, checksums and commits:
+
+   ```bash
+   pnpm --filter @opscrew/iac-templates exec tsx scripts/update-pins.mjs --keep-packages
+   ```
+
+   Without `--keep-packages` it also moves the PyPI and npm packages to their newest release, major
+   versions included. After a new `paketoBuilder`, run it again with `--offers` and read which
+   language versions the builder dropped: an app on one of them stops building with Buildpacks.
+4. **Update the copies.** The first command names every file that repeats a pin: the packages under
+   `packages/providers`, and tests that start an image themselves.
+5. **Bump the revisions** the guard test asks for (see "Before you start"). A new image digest or
+   action commit needs none. A new version of a tool the workflow downloads, such as cosign or pack,
+   does.
+6. **Run the container tests on GitHub** for every image that moved, above all the databases, the
+   caches and the web servers, then the whole suite:
+
+   ```bash
+   gh workflow run docker-tests.yml --ref <branch> -f package=<package> -f files="<files>"
+   gh workflow run full-check.yml --ref <branch>
+   ```
+
+7. **Tell users** in the changelog which databases and web servers moved: each restarts once when an
+   app takes the new image (`docs/guide/supply-chain.md`, "When an image changes").
+
 ## 1. Choose the version
 
 Until 1.0, raise the patch number (0.1.1 to 0.1.2). Raise the minor number (0.1.2 to 0.2.0) when

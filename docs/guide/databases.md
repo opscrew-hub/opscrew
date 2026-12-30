@@ -22,7 +22,8 @@ for it; they are about sharing or offering the database software itself.
 
 Each database runs from its official image, pinned by digest. [Dependabot](https://docs.github.com/en/code-security/dependabot) proposes newer releases
 of the same major version in your repository, never a new major one: moving to a new major version
-can need a data migration, so that choice is yours.
+can need a data migration, so that choice is yours. A newer image restarts the database once, at the
+deploy after you merge it (see [When an image changes](supply-chain.md#when-an-image-changes)).
 
 ## What your app receives
 

@@ -278,7 +278,7 @@ protect recorded traffic against future quantum decryption ("harvest now, decryp
 ## Optional mesh network: Tailscale and self-hosted Headscale
 
 If your servers sit behind NAT/CGNAT or you already manage laptops and phones in a Tailscale
-tailnet or a self-hosted [Headscale](https://headscale.net/) (`v0.29.8`, BSD-3-Clause) control
+tailnet or a self-hosted [Headscale](https://headscale.net/) (`v0.29.9`, BSD-3-Clause) control
 plane, OpsCrew can use that mesh as a standalone private network (with no WireGuard port or keys)
 or add it beside an existing WireGuard network:
 
@@ -331,7 +331,7 @@ npx opscrew vpn mesh headscale --control-url https://headscale.example.com --pol
     reload) inside the hash-approved host plan when `headscale` is present on the server (or with
     `--apply-policy`). Writing the first policy to an empty Headscale tailnet explicitly warns that
     it switches the whole tailnet from allow-all to only the approved rules.
-- **Self-hosted Headscale coordinator add-on (`v0.29.8`, BSD-3-Clause):** OpsCrew can deploy and
+- **Self-hosted Headscale coordinator add-on (`v0.29.9`, BSD-3-Clause):** OpsCrew can deploy and
   manage a hardened Headscale coordinator right on your server behind OpsCrew's HTTPS reverse proxy
   (`opscrew-edge`: Caddy, nginx, or OpenLiteSpeed), pinned by image digest with SQLite WAL storage,
   loopback-only gRPC and metrics, zero public container ports, and tracked version in

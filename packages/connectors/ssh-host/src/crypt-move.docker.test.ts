@@ -42,7 +42,7 @@ function skipReason(): string | undefined {
 
 /** The pinned images of an app's proxy and, for an app that answers, of BusyBox. */
 const KAMAL_PROXY =
-  "basecamp/kamal-proxy:v0.10.4@sha256:8548fb21b6bd7297f64f8d4d618e0c138f00f61cd705acb2a59e2df74519889f";
+  "basecamp/kamal-proxy:v0.10.5@sha256:c148dadc4ff3dd24059421f0daa437c0aa2c963a3c532d205f989714cc4ee881";
 const BUSYBOX = "busybox:1.37";
 
 /** Ubuntu 24.04 (noble), the servers' release. */

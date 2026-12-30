@@ -35,6 +35,7 @@ import {
   renderProxyCaddyfile,
 } from "../addons/proxy";
 import { HEADSCALE_HTTP_PORT, renderHeadscaleAddonConfig } from "../headscale/compose";
+import { HEADSCALE_PINNED_VERSION } from "../mesh";
 import { IMAGES } from "../pins";
 import { composeLiteral, serviceLogging } from "../runtime/services";
 import { BESZEL_PORT, PORTAINER_PORT } from "../tunnel";
@@ -724,7 +725,7 @@ export function renderSwarmAddonStack(
   } else if (kind === "headscale") {
     const hs: HeadscaleSettings = plan.headscale ?? {
       enabled: true,
-      version: "0.29.8",
+      version: HEADSCALE_PINNED_VERSION.replace(/^v/, ""),
       hostname: `mesh.${plan.dns.domain ?? "example.com"}`,
       baseDomain: "mesh.internal",
       adminUsers: [],

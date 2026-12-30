@@ -37,32 +37,33 @@ export interface ArchiveToolPin {
 }
 
 // Sources: the 012 spikes (2026-10-18) and the pins OpsCrew used before 012 (Trivy 2026-10-11,
-// cloudflared 2026-10-14, curl 2026-10-15), each read from the registry API.
+// cloudflared 2026-10-14, curl 2026-10-15), each read from the registry API. The dates below say when a
+// pin was added; the whole file was last refreshed on 2026-12-30 (docs/releasing.md, "Refresh the pins").
 export const IMAGES = {
   /** Base of the generated Node Dockerfiles. */
   nodeAlpine: {
-    ref: "node:24-alpine@sha256:06d7adf3e0ef61a13f1d28682726366f97a15aa1888c934d3ecec86c33918b53",
+    ref: "node:24-alpine@sha256:deb5d6677935319519001805859a80efb24b45a7e9e291f574809f3b938eba6f",
   },
   /**
    * The glibc Node.js whose `node` and npm the PHP runtimes' assets stage copies onto a Debian PHP
    * image (083; read from Docker Hub 2026-12-16, the index lists linux/amd64 and linux/arm64).
    */
   nodeDebian: {
-    ref: "node:24-trixie-slim@sha256:dba4ec110a0d6a2f5c030319586a231e634325e344b80577e25f9cbf303aa6f7",
+    ref: "node:24-trixie-slim@sha256:fc3d17e5f2086c620cceb5410af6a7b1e44e6e3079865fbd991101784c896fe6",
   },
   /** Base of the generated Python Dockerfiles. */
   python: {
-    ref: "python:3.14-slim@sha256:0514bc76712d64f8bb48adcb95b1ab0d88c69fee95d62fe4c18ee948bee9b1e1",
+    ref: "python:3.14-slim@sha256:6d1ef73b35eb9aa9e2e268517bc82e2e8ec7a74dbac397b46c70b020331084d0",
   },
   caddy: {
-    ref: "caddy:2.11.7-alpine@sha256:eb4d35b7452d1ab6171fbdbe8d9275b2301dad6dad92115d91e19fb9b24d510f",
+    ref: "caddy:2.11.9-alpine@sha256:003a97808e781aa9f7e75cc2f43d34d461099031faf5e20faefb9f61126836f0",
   },
   /** Matching xcaddy builder image for DNS-01 plugins (e.g. AWS ec2-compose behind CloudFront, T3415). */
   caddyBuilder: {
-    ref: "caddy:2.11.7-builder-alpine@sha256:95a5e7e2692b5eb9545aadc5b90a39f6f509bee59c9508a493f83ee902eaef63",
+    ref: "caddy:2.11.9-builder-alpine@sha256:9b3b78b3c3217d80a9c3b1ed0bef225f88a08b13b6ab49d2acb9c25236ce2d8b",
   },
   postgres: {
-    ref: "postgres:17-alpine@sha256:eee6c6e1b0894fa4fe0075eb054af9fd1cf39a35321c2d4110626cfe506411fb",
+    ref: "postgres:17-alpine@sha256:84962f84a57fd2e6333de040999ad81cb6497e10bbf428579955fec06c5db325",
   },
   /** Official pgvector image for PostgreSQL 17 (Debian Trixie, multi-arch amd64 + arm64). */
   pgvector: {
@@ -70,10 +71,10 @@ export const IMAGES = {
   },
   /** Official PostGIS image for PostgreSQL 17 (Alpine, amd64 only). */
   postgis: {
-    ref: "postgis/postgis:17-3.7-alpine@sha256:357cbb8c459016596cd49539037c099128ff5bb07e382df283c5acb026c63d5a",
+    ref: "postgis/postgis:17-3.7-alpine@sha256:5e7de529a138ed368638dc22552de7e7de948789dee397ddf54587f64e4dedf0",
   },
   valkey: {
-    ref: "valkey/valkey:8-alpine@sha256:081c2f5cb575efc901aa80ff9cdbd1ec6a301682fd35e1ebb4b0990a4a4a8507",
+    ref: "valkey/valkey:8-alpine@sha256:082126f460d612af52b7266ca1b20e870a2f03487c680fabd1d6c053f6d2d6b1",
   },
   /**
    * The switch between app copies on a server (rolling deploys). The generated entrypoint
@@ -83,7 +84,7 @@ export const IMAGES = {
    * `edge/kamal-proxy-log.docker.test.ts` with `OPSCREW_DOCKER_TESTS=1`.
    */
   kamalProxy: {
-    ref: "basecamp/kamal-proxy:v0.10.4@sha256:8548fb21b6bd7297f64f8d4d618e0c138f00f61cd705acb2a59e2df74519889f",
+    ref: "basecamp/kamal-proxy:v0.10.5@sha256:c148dadc4ff3dd24059421f0daa437c0aa2c963a3c532d205f989714cc4ee881",
   },
   cloudflared: {
     ref: "cloudflare/cloudflared:2026.5.1@sha256:a5b5e6fd9a372f054b9a843c219bfbcdceb54691605312a8b1ee72978bdf1aa1",
@@ -93,7 +94,7 @@ export const IMAGES = {
     ref: "aquasec/trivy:0.75.0@sha256:af6acf9a6b85dfe389a1941505c0ce9efef52a4719635e1a962f022a3d855daa",
   },
   curl: {
-    ref: "curlimages/curl:8.23.0@sha256:11e64e28c5f58c8d93ee95fcf22ac055f48b0bc440e0ce7d8013bbb5ad6aa8ac",
+    ref: "curlimages/curl:8.23.0@sha256:3fb7e13e5d179a845c97d78204f3f1064d1907037f26a3ebf91710571151fd93",
   },
   /** Docker CLI for GitLab CI build and preview jobs (read from Docker Hub 2026-11-27). */
   dockerCli: {
@@ -112,7 +113,7 @@ export const IMAGES = {
    * registry 2026-11-05).
    */
   busybox: {
-    ref: "busybox:1.38.0@sha256:a46257e06c82ad85242d0d38077d0a52d9896389ca60a1a59d3463db586e5fa4",
+    ref: "busybox:1.38.0@sha256:850f8d5ddea5167d5818f023fbbf809d9dcffc9d3c844e597e26b27b401ab7d5",
   },
   /** Copies a bucket to another provider's storage during a move (read from the registry 2026-11-05). */
   rclone: {
@@ -123,20 +124,24 @@ export const IMAGES = {
    * on a self-hosted runner that is not Linux, through Docker (read from the registry 2026-10-22).
    */
   linuxTools: {
-    ref: "gcr.io/distroless/base-debian13:latest@sha256:44a80dc28b49f47396e72ab2dc644b3f849880335de09625762faed207bb891d",
+    ref: "gcr.io/distroless/base-debian13:latest@sha256:923cd61432dc06a56a66d41059814c462411d341c2e5aec92f3f281667a6dd69",
   },
-  /** Paketo's Ubuntu 24.04 builder (lifecycle 0.21.22), amd64 and arm64. */
+  /**
+   * Paketo's Ubuntu 24.04 builder (lifecycle 0.21.30), amd64 and arm64: the newest one with
+   * the same major version of every buildpack and the same Java vendor (0.0.248 drops BellSoft
+   * Liberica, 0.0.239 moves .NET to a new major).
+   */
   paketoBuilder: {
-    ref: "paketobuildpacks/ubuntu-noble-builder:0.0.203@sha256:ba79c24b55830210fc5ee06768237ab989dbaeec36adb60a986bcb8e70e4d7cd",
+    ref: "paketobuildpacks/ubuntu-noble-builder:0.0.238@sha256:c5da00d7630811108a306c3b9aaf0c56164f4a20968a7874fa698ac4632815a0",
   },
   // Runs as 1002:1001, which BUILDPACKS_RUN_USER in workflow/build.ts repeats: when this pin
   // changes, rerun OPSCREW_DOCKER_TESTS=1 pnpm --filter @opscrew/iac-templates exec vitest run src/docker/sqlite-volume.test.ts
   paketoRun: {
-    ref: "paketobuildpacks/ubuntu-noble-run:0.0.145@sha256:577357bc2a59c962ce3f7d816f7ff401f408538832a1c56a9a87f6fc5829df97",
+    ref: "paketobuildpacks/ubuntu-noble-run:0.0.183@sha256:97929cf1462dc237f9c4da641c4b4b87878263169bd19be45ab765b6c88bc535",
   },
   /** Portainer CE for the Portainer add-on on a server (the LTS release OpsCrew installs). */
   portainer: {
-    ref: "portainer/portainer-ce:2.45.2@sha256:03f94a406496dc84d37b552795fc424ccad8d0d7200353b6a82915f6e8f73ab0",
+    ref: "portainer/portainer-ce:2.45.6@sha256:5f54937b7cd8db38d917f529153ad77bdd79752fc6beef9b34b45c6ef305ab9f",
   },
   /** Official rootless Gitea image (multi-arch amd64 + arm64, read from Docker Hub 2026-11-28). */
   gitea: {
@@ -144,11 +149,11 @@ export const IMAGES = {
   },
   /** Self-hosted Headscale coordinator (BSD-3-Clause, multi-arch amd64 + arm64, read from GHCR 2026-12-06). */
   headscale: {
-    ref: "ghcr.io/juanfont/headscale:v0.29.8@sha256:f549a444481d7ab0ad8b506a7ee43cadb00001a20fbaec34b56f8ccb136735e0",
+    ref: "ghcr.io/juanfont/headscale:v0.29.9@sha256:283bc78297214ae91da36c90ac0ee71c81a98afc2d47e0f4bd1eecde049ae1c8",
   },
   /** The Dockerfile frontend named by the generated Dockerfile's `# syntax=` line. */
   dockerfileSyntax: {
-    ref: "docker/dockerfile:1@sha256:4edf897a3ffa55b89f906fc8cc78afdb3f1834cc9c7083565e611a8a7d5fe99e",
+    ref: "docker/dockerfile:1@sha256:572cebbc2b15e6f84c077742952674889cb63cd5e9b80abdffcbe587b6f19183",
   },
   /** Railpack's BuildKit frontend, matching the Railpack CLI in {@link TOOLS}. */
   railpackFrontend: {
@@ -158,11 +163,11 @@ export const IMAGES = {
   // `latest` (research.md R2, R3, R4 and R8).
   /** MySQL 8.4 LTS (Docker's `latest` is an Innovation release). */
   mysql: {
-    ref: "mysql:8.4@sha256:76f0358884cb92d9a086d24e5671c38048d3fef40f2588703d73eb55392d6b69",
+    ref: "mysql:8.4@sha256:40cbe63f35f4ebcf8261d4bf3eceabce8a7d0043fef38b36315206a0c91a60ea",
   },
   /** MariaDB's current LTS line, the one its `lts` tag points to. */
   mariadb: {
-    ref: "mariadb:12.3@sha256:99c125f103f5d081ebbc9ffe064e63daf7f688ac33a5f7f29af2d7260a96debf",
+    ref: "mariadb:12.3@sha256:b34e1f2b9d369e43e98f3345357ad009bbbe05ccba97c83f1ee616b6f614d021",
   },
   /**
    * 8.0.40. MongoDB refuses to start on Linux 6.19.0 to 7.0.13 (SERVER-121912). Ubuntu numbers its
@@ -175,18 +180,18 @@ export const IMAGES = {
   },
   /** Without the management plugin. */
   rabbitmq: {
-    ref: "rabbitmq:4.3@sha256:e0de43dbe7267e01284ea7d1b6fd8d1f92471dd9db7536c40ad7e9afb5284f6f",
+    ref: "rabbitmq:4.3@sha256:c753a7f0ff877ef3239894284932331d120dc09845b02c452408dd3ce49c2a17",
   },
   /** The alpine variant has the shell and `wget` a healthcheck needs; the default is scratch. */
   nats: {
-    ref: "nats:2.15-alpine@sha256:7ae34c25dfd6fe2e01c6483eabef20d796690fdcac6c4d94ca780a6cf9877fde",
+    ref: "nats:2.15-alpine@sha256:fa092d225d8f01cf6a2e8dd0cb51f2dc9457a4cabc47996c18eb1c0bd79aa523",
   },
   /** Kafka publishes only version tags and `latest`, so this is an exact release. */
   kafka: {
-    ref: "apache/kafka:4.3.1@sha256:77e3df9054047a88b520d0cc46e16696d3b22022e1d580aeccd2632df6532837",
+    ref: "apache/kafka:4.3.2@sha256:852a0d49fc4e656b022e7f23785411802c9a088c78a7c5e39f33969de9c227a7",
   },
   redpanda: {
-    ref: "redpandadata/redpanda:v26.2.5@sha256:badca2d958f81da675c3055a9ecb6ebb590325582bcf16936148ffd65e96e920",
+    ref: "redpandadata/redpanda:v26.2.8@sha256:4c1941bf2ed85373bca4fc1a290b0462738e0ef2369c018ef006e56461f77f5d",
   },
   garage: {
     ref: "dxflrs/garage:v2.4.1@sha256:9c96caa2612d3411acc5b0e6701fb238dbfba33e533a6d7d3d811a4b12d0d020",
@@ -195,29 +200,29 @@ export const IMAGES = {
   // and Bloom (the engines check runs MODULE LIST); Dragonfly's releases are on its own
   // registry only (Docker Hub has no v2 tags).
   redis: {
-    ref: "redis:8.10.2-alpine@sha256:0bf6577d7774e592b29d093e3ac9390eb91e13d72c21e506afce736de5e0eeb0",
+    ref: "redis:8.10.5-alpine@sha256:2a58d42216369bf49c5054fd0c6dd01586c1805f84af3ec93a3bcb88f8d119cd",
   },
   dragonfly: {
-    ref: "docker.dragonflydb.io/dragonflydb/dragonfly:v2.0.2@sha256:061f00b201b58e12f974e4e96c761a881ee1c05e9d8ee967466a604b7299753b",
+    ref: "docker.dragonflydb.io/dragonflydb/dragonfly:v2.0.9@sha256:199b9b600b51c9956376d7bf3485ddb42da5702f1d9568a1b92c7a25b25a3689",
   },
   // The 013 search and analytics engines (2026-10-19, research.md R5): each one's current
   // release, or its LTS line.
   opensearch: {
-    ref: "opensearchproject/opensearch:3.9.0@sha256:adfa61f85025d06b4aeb562e7e74fde7e31c437039c93c3862c17e9acebd6c7c",
+    ref: "opensearchproject/opensearch:3.9.0@sha256:3bf4fe26aeb9f7b03c0ebcb1302bb24e855ee6b89fd926d26a71a83ef6f7e076",
   },
   /** Elastic's own image (Elastic License 2.0), as Docker Hub's official copy publishes it. */
   elasticsearch: {
-    ref: "elasticsearch:9.5.5@sha256:33cae13fc18ef105e960cdd32327d402fbd7c6d4376c0b879ad703ee289d45d8",
+    ref: "elasticsearch:9.5.9@sha256:6b7f2fdc9f50a8278b7ae6967ca404197f8b9fcef3c7b401f1aefc1d154107e2",
   },
   meilisearch: {
-    ref: "getmeili/meilisearch:v1.55.0@sha256:ff546679970126f8822e15d1b6a06bfbff1f2ce2e43f810cfb5258012f92de5c",
+    ref: "getmeili/meilisearch:v1.55.1@sha256:88f2a08eb9532cc54a60d8fd014a23bf5cfda33d0c01ecbbaca9b4b463e17466",
   },
   typesense: {
     ref: "typesense/typesense:30.2@sha256:610f2d34b1f93d00762869da2c67736775e5798d19a2c8b91b014b8a0cc1e110",
   },
   /** ClickHouse's LTS line, the one its `lts` tag points to. */
   clickhouse: {
-    ref: "clickhouse:26.3@sha256:74ea7dc439d751248b2691a3d865af36ea5f2f16f28e0e6e2c8061224be147dd",
+    ref: "clickhouse:26.3@sha256:d27ad63880a9959939df2995f2172bfc7dbdd3ec25a77eef0ca1c88630e1c9a3",
   },
   /** The Community edition, in calendar versions. */
   neo4j: {
@@ -229,7 +234,7 @@ export const IMAGES = {
    * runs as its own user `pgbouncer`, and has `/bin/sh` and bash.
    */
   pgbouncer: {
-    ref: "ghcr.io/cloudnative-pg/pgbouncer:1.26.1@sha256:9f648625e11f67f5171f1edd31648c7d02a1a4a5e1b8adf7d4a9db30dce8c22b",
+    ref: "ghcr.io/cloudnative-pg/pgbouncer:1.26.2@sha256:8de393efefa500815547af9008474a8af5ae7b1d50ef2197a027443c345d7b28",
   },
   // The 106 benchmark's tools (2026-12-24, specs/106-benchmarks): each runs in a throwaway container
   // of `opscrew benchmark` only.
@@ -251,7 +256,7 @@ export const IMAGES = {
    * this is the 3.2 line (3.2.4 and its backported fixes).
    */
   testssl: {
-    ref: "ghcr.io/testssl/testssl.sh:3.2@sha256:36e25ef4b7a0382f6fe302313e62c212afbef2c2baa86cbc108399170e38449a",
+    ref: "ghcr.io/testssl/testssl.sh:3.2@sha256:58f2a1aeca252dbc41b2cac0b04ddda1819ffcadbc60bc873f27b29eb61692dd",
   },
   /** The non-root nginx of the nginx edge (`target.edge: nginx`), the stable 1.30 line. */
   nginx: {
@@ -259,10 +264,10 @@ export const IMAGES = {
   },
   /**
    * OpenLiteSpeed for the OpenLiteSpeed edge (`target.edge: openlitespeed`, 027 research R12): the
-   * current release, 1.9.4. Every tag carries PHP, which the edge does not use.
+   * current release, 1.9.6. Every tag carries PHP, which the edge does not use.
    */
   openlitespeed: {
-    ref: "litespeedtech/openlitespeed:1.9.4-lsphp84@sha256:84b5a648789f0c4ba1da9ffe3cb3ba79ae30a9c5c95f1e6a7f9302f8b273f2f8",
+    ref: "litespeedtech/openlitespeed:1.9.6-lsphp84@sha256:ed1f56d316dc77ee6598adbd50cdf6b3c5cccb2cde009591a5a8890e703f1ab7",
   },
   /** Obtains and renews the certificates of the nginx and OpenLiteSpeed edges. */
   certbot: {
@@ -270,16 +275,16 @@ export const IMAGES = {
   },
   /** Let's Encrypt's test ACME server, for OpsCrew's Docker tests only. */
   pebble: {
-    ref: "ghcr.io/letsencrypt/pebble:2.10.1@sha256:ddf230642b1a584f519f32e347de1b05a6e4c1f6c35c1863b33effeab5f78199",
+    ref: "ghcr.io/letsencrypt/pebble:2.10.3@sha256:0c81f05db371f436c97fb894bd6d2ab8fc9c8e2ce40f8bef8a8e15941bcd75ef",
   },
   // The 017 add-ons (2026-10-28, research.md R6 and R7). Beszel's tags have no `v`; Alloy's do.
   /** Beszel's hub (dashboard), for the Beszel add-on in hub mode. */
   beszel: {
-    ref: "henrygd/beszel:0.21.1@sha256:8514a69d9bbbcb74f371a3205561ee231fc0289739cea64e8131f341d695b770",
+    ref: "henrygd/beszel:0.21.2@sha256:b0be90bd4aee2993fde763032a5098ce4386fba43cfe5031ec017b8d9e8c97a2",
   },
   /** Beszel's agent, connecting out to the hub over WebSocket. */
   beszelAgent: {
-    ref: "henrygd/beszel-agent:0.21.1@sha256:cb6868012964d7a68debaa2c84bb72285e5f08531e81f506bd4c493bf052e41c",
+    ref: "henrygd/beszel-agent:0.21.2@sha256:343254226ae57a5cc6f8c23c755b1464730aba2abc7043116a2e222711ec6e1a",
   },
   /** Grafana Alloy, sending logs and server metrics to the user's Grafana Cloud stack. */
   alloy: {
@@ -292,11 +297,11 @@ export const IMAGES = {
   },
   /** Loki, keeping the logs every server's Alloy pushes to the monitoring server. */
   loki: {
-    ref: "grafana/loki:3.7.9@sha256:0db216b630ae1f348a1584c67f3cead8b4c1fc839169a39501db664744158e28",
+    ref: "grafana/loki:3.7.11@sha256:4c86f2ad5003304c8da84d29da2279b04eb999d716f8089c88e4fa4a44b0781e",
   },
   /** Grafana OSS, showing the monitoring server's metrics and logs. */
   grafana: {
-    ref: "grafana/grafana:13.3.0@sha256:488984b716c0862639f91a698adbe2862677a5a07bad42da5f03f3030883b205",
+    ref: "grafana/grafana:13.3.4@sha256:c6919b5b2ffb5faddc76c9080460a7048ae24b88978458248756841e510121b5",
   },
   // The 027 hosting build (2026-11-12): Composer runs in the PHP CLI image of the version the
   // hosting account serves the app with, one per version a hosting plan can choose.
@@ -310,75 +315,75 @@ export const IMAGES = {
     ref: "php:8.1-cli@sha256:76e563191d1ade120313a8736df24154d21da5155c0756f147c0b01bd19d9087",
   },
   php82Cli: {
-    ref: "php:8.2-cli@sha256:604de2f0cba9e9dde16cf717c2f03b0948c99949bdf7c11cdf76326e0da7d2ea",
+    ref: "php:8.2-cli@sha256:c920cf7866c427c21c203fb0e7b1b7996554761bd1c34e5ea646054723df2abb",
   },
   php83Cli: {
-    ref: "php:8.3-cli@sha256:628102249d93494233b54490b785f12db9cd60f4dc89416dfca15973f2125f10",
+    ref: "php:8.3-cli@sha256:19b402dd653a148ab6f93d2d7e001d17dab084563d6236c357539e105947e6be",
   },
   php84Cli: {
-    ref: "php:8.4-cli@sha256:d63e8b80cd4c6cfd01cfa7c910522e299cdc7ca1a2b6d6563db48df3c17e6c55",
+    ref: "php:8.4-cli@sha256:d651ca5519da2540f5c7c90488f6e6296a8a768abe6d379a6f53b73d5c413b89",
   },
   php85Cli: {
-    ref: "php:8.5-cli@sha256:50956f094e90a716d43bea28087d447555ad80510e386ab8c9c10d8c70d781a9",
+    ref: "php:8.5-cli@sha256:71fd4f9b2dfdc0d9398a8f5ee2318c71d94cbc5c21c4bb5f74e1d5e38732a807",
   },
   /**
    * Composer's release, whose `/usr/bin/composer` the hosting build runs in the PHP CLI image and
    * the PHP runtimes' build stage copies (083).
    */
   composer: {
-    ref: "composer:2.11.2@sha256:5bcb28b8d0edc4091125f8218f9d088f998bdfc843f8fbb9a4beb4dcd8625684",
+    ref: "composer:2.11.4@sha256:e9b7acaf51666397cca0df2e570b7e1bf01a3bb8154737244025b6e215baaa0e",
   },
   // The 083 PHP runtimes (read from Docker Hub 2026-12-16, each index lists linux/amd64 and
   // linux/arm64), by PHP minor in PHP_RUNTIME_IMAGES. FrankenPHP runs on Debian because upstream
   // documents worker-mode problems on musl. Each tag follows a PHP minor line, so update-pins moves
   // it to the newest PHP patch with its digest; FrankenPHP's own release is changed here.
   frankenphp82: {
-    ref: "dunglas/frankenphp:1.14.1-php8.2-trixie@sha256:077a043321f8d083a1027fbca9909d3bf69af08cb7fcda0045b847a1ea93e559",
+    ref: "dunglas/frankenphp:1.14.3-php8.2-trixie@sha256:00970b2b0567592cc417ae9118525e58ceacf5548a105dd09da7938263d28346",
   },
   frankenphp83: {
-    ref: "dunglas/frankenphp:1.14.1-php8.3-trixie@sha256:f5a50462eada6cc57776563d04dc18f1b5cfa991aa1f6335e74a2f2bd225c576",
+    ref: "dunglas/frankenphp:1.14.3-php8.3-trixie@sha256:2dcf2af5ffa289dd7914f8b2213649aeed4f04d39fa01d177803508a5f413750",
   },
   frankenphp84: {
-    ref: "dunglas/frankenphp:1.14.1-php8.4-trixie@sha256:055ee96d7d3dc72e7017bdb0e538bb8f979420e166343528b11af6c53183dd2f",
+    ref: "dunglas/frankenphp:1.14.3-php8.4-trixie@sha256:51d70a261599592f30930de11aff2621e81853121349b7a0becea105ed46052f",
   },
   frankenphp85: {
-    ref: "dunglas/frankenphp:1.14.1-php8.5-trixie@sha256:94e4b93b374810913d093166f516a04622bb93129808e6fa7ebbe1f20a2e6a7b",
+    ref: "dunglas/frankenphp:1.14.3-php8.5-trixie@sha256:844173728f930a0d5ce86a2b75255b32966b57842f2a302c63fa2c13db687ffb",
   },
   php82CliAlpine: {
-    ref: "php:8.2-cli-alpine@sha256:afacdd1c804cc2897b15ce76f4f5072f823c9cd77deffc4269ae98880297d6d9",
+    ref: "php:8.2-cli-alpine@sha256:f3a0714a115a032a080de9d1d7d09c4d9e414c25a8b9bdb49c6028a8d0474eb5",
   },
   php83CliAlpine: {
-    ref: "php:8.3-cli-alpine@sha256:6f7860f4683a217432b6aa674fd2bc9fbb2bdd74b26e3a0fd4609697fcf37287",
+    ref: "php:8.3-cli-alpine@sha256:b81219eb5ea552160b50778b391694647dd49b75436365358052e1cbb01359a6",
   },
   php84CliAlpine: {
-    ref: "php:8.4-cli-alpine@sha256:dd23a8c78d751a4cfca589f6909e2ce16fca8af7c37d287686a69d1d4bbd50c2",
+    ref: "php:8.4-cli-alpine@sha256:c9d55046ede7de592a7af08e95bad3d634c9872042ecc4dfc6c86309dc7a3f0e",
   },
   php85CliAlpine: {
-    ref: "php:8.5-cli-alpine@sha256:c54fcd638019740b617a4cd28eb489d98bb09ee0f29c125e36a83391a9505a7a",
+    ref: "php:8.5-cli-alpine@sha256:1b48ad5ea01c402dc18f76243b8ff161212da7f344c4ebedef710a7d07961a13",
   },
   php82CliDebian: {
-    ref: "php:8.2-cli-trixie@sha256:82eed64c00d19d2903de7f2ee86d37a9e960d4870947dc16c2f555594f472cbd",
+    ref: "php:8.2-cli-trixie@sha256:c920cf7866c427c21c203fb0e7b1b7996554761bd1c34e5ea646054723df2abb",
   },
   php83CliDebian: {
-    ref: "php:8.3-cli-trixie@sha256:a59cecda6bd7ba9b117d3f1047963fdd6e04f8a87012401831ef3caf44324f9a",
+    ref: "php:8.3-cli-trixie@sha256:19b402dd653a148ab6f93d2d7e001d17dab084563d6236c357539e105947e6be",
   },
   php84CliDebian: {
-    ref: "php:8.4-cli-trixie@sha256:150f2510d8d74a01a9dffa2fcaf1ec59050b9b8d6cf5c29ffa32b668f4fa0f01",
+    ref: "php:8.4-cli-trixie@sha256:d651ca5519da2540f5c7c90488f6e6296a8a768abe6d379a6f53b73d5c413b89",
   },
   php85CliDebian: {
-    ref: "php:8.5-cli-trixie@sha256:e33c9c494e41d56e18c4e9609b98dbdeac68682916cd7d2917582492a6e15618",
+    ref: "php:8.5-cli-trixie@sha256:71fd4f9b2dfdc0d9398a8f5ee2318c71d94cbc5c21c4bb5f74e1d5e38732a807",
   },
   php82FpmAlpine: {
-    ref: "php:8.2-fpm-alpine@sha256:5fc2ea7715c2806e0de114895ecb03ba49090288040fa31aefcf9ec947f9c69c",
+    ref: "php:8.2-fpm-alpine@sha256:f5eed055ea05d8b1d035a8452b2482b1b56421cc10d51bdc00b0d3b40f1ccdcc",
   },
   php83FpmAlpine: {
-    ref: "php:8.3-fpm-alpine@sha256:c8f8593595e14091f783372428a28841ec77a4604378ebcaaae5c0471af5fe7a",
+    ref: "php:8.3-fpm-alpine@sha256:2034c02a428d1d63db405617ee61a5c2d8562fbecd4b05782c6324c87f2d2939",
   },
   php84FpmAlpine: {
-    ref: "php:8.4-fpm-alpine@sha256:79111088ee21accdd4e28b7875cfeebc8d944e9c2a79857d1332fb0adc2d3856",
+    ref: "php:8.4-fpm-alpine@sha256:d17ceb771c11fd5d5afa8c5a520224a0dc21fa9ed86800e5d7d0b5dd53305a8f",
   },
   php85FpmAlpine: {
-    ref: "php:8.5-fpm-alpine@sha256:c83323270caaa4ecd6c7289aea40e111bef912f2066a209a52b27bc405555035",
+    ref: "php:8.5-fpm-alpine@sha256:5773ad51c021843cfb14c27c52b65ac090eb246ff49e46431379dee1b4cefe9c",
   },
   /**
    * RoadRunner, whose static `rr` the roadrunner runtime copies onto `PATH` (read from GHCR
@@ -404,24 +409,24 @@ export const IMAGES = {
   // packages the image installs (libjemalloc2). Each tag follows a Ruby minor line, so update-pins
   // moves it to the newest Ruby patch with its digest.
   ruby33Slim: {
-    ref: "ruby:3.3-slim-trixie@sha256:cda9dadf8f3f78c2e0021dc2932170ddf461ff1269ab96e0f931320a315c7b7c",
+    ref: "ruby:3.3-slim-trixie@sha256:235852a5d3529a82660db16a96a8fb0360674bda461c2a031ade70a390da2039",
   },
   ruby34Slim: {
-    ref: "ruby:3.4-slim-trixie@sha256:d1495ff8630c2f86d61f9bda1b8951851f90274aa840c7e62e97876f7c4b3130",
+    ref: "ruby:3.4-slim-trixie@sha256:99bc83f8c9df265e93b92afda71c3a01af9e826b51208383c48619c1e57ef109",
   },
   ruby40Slim: {
-    ref: "ruby:4.0-slim-trixie@sha256:ccc3afdcf3fdf474e7faea6b82ee071e5744c1c045bbf126cc9ecd407f8ce0df",
+    ref: "ruby:4.0-slim-trixie@sha256:a8dbaa17068941812c9eeee3cfccf8ee4e46ca862eb70edf12659bc261b49f57",
   },
   // The 086 JavaScript runtimes (read from Docker Hub 2026-12-23 with `docker buildx imagetools
   // inspect`; each index lists linux/amd64 and linux/arm64). Both tags name an exact release, so
   // update-pins refreshes only the digest and a move to a newer Bun or Deno is a change someone makes.
   /** Bun on Debian slim, the release {@link PACKAGE_MANAGERS} names too. */
   bunSlim: {
-    ref: "oven/bun:1.4.4-slim@sha256:1846adf22496bd711036aae8be147e57bdebbaea2e5264e3e0b5af1db187d9a4",
+    ref: "oven/bun:1.4.5-slim@sha256:b780593f3e10918cbdaec3d5a08d52224b9198069a65eb47812085c2ec007643",
   },
   /** Only the `/deno` binary, which the image copies onto {@link IMAGES.debianBookwormSlim}. */
   denoBin: {
-    ref: "denoland/deno:bin-2.9.9@sha256:74bca2de49326b26819757c96ba4f88a1dc38e4e63e02793a34891a5f5e704b9",
+    ref: "denoland/deno:bin-2.9.10@sha256:dcadea25f8b10026c9242f00d966e51563ef3adaee5d25cc9d2ae416835980c6",
   },
   // The 087 Elixir Mix Release builder and runtime images (read from Docker Hub 2026-12-20; each
   // index lists linux/amd64 and linux/arm64). Builder tags pair every supported ELIXIR_OTP_COMPAT
@@ -453,7 +458,7 @@ export const IMAGES = {
     ref: "hexpm/elixir:1.19.7-erlang-27.3.4.21-debian-bookworm-20261218-slim@sha256:8b360de21362546c6a949fcafb96f2fc7e24f37c9c7b8b04d7ba5165dbfe1266",
   },
   elixir119Otp28: {
-    ref: "hexpm/elixir:1.19.7-erlang-28.5.0.10-debian-bookworm-20261218-slim@sha256:788f4413dd4aceb0cff95cb8a8df66eca21c1b38efcec69b3ca73d06b703ac96",
+    ref: "hexpm/elixir:1.19.7-erlang-28.5.0.11-debian-bookworm-20261218-slim@sha256:6e655a0579e5dc3ab01473146c24c1399db79730d5f70f29bacfba8721b9404d",
   },
   // Feature 088 compiled & JVM/CLR runtimes (read from registries 2026-12-20; every index lists
   // linux/amd64 and linux/arm64). Distroless and .NET chiseled runtime images have no shell, no
@@ -484,13 +489,13 @@ export const IMAGES = {
     ref: "gcr.io/distroless/cc-debian12:nonroot@sha256:9dac0a79194e45a7da0158a9c6da57b217585af0786db3845d1f0ec1a0dd182f",
   },
   temurin17Jdk: {
-    ref: "eclipse-temurin:17-jdk-noble@sha256:5f91a9572227f2c3a4bc660386ca2c07eb2d280eec1d5f395fa08f4d18c9712e",
+    ref: "eclipse-temurin:17-jdk-noble@sha256:e1023fefc4dc08fe5d48911edd23a43534c131cd06565857761a6485c59066c4",
   },
   temurin21Jdk: {
-    ref: "eclipse-temurin:21-jdk-noble@sha256:a14f6874e06bff96fbb3eba067a30fdb3581cf6ec59e1666b0e32b8635242138",
+    ref: "eclipse-temurin:21-jdk-noble@sha256:94b1944cddd1829ecf6adec6f7b0dd9eb8727320d91309cf053ee9429baf5630",
   },
   temurin25Jdk: {
-    ref: "eclipse-temurin:25-jdk-noble@sha256:0538ad255ad3893e3598b0b46f0314ae258481d483428c28f0ec3743602ac210",
+    ref: "eclipse-temurin:25-jdk-noble@sha256:4b8048a40721206a8880e8cd3a6a699fb3d94be4afb5c8ff587bbd8b303149a1",
   },
   maven17: {
     ref: "maven:3.9-eclipse-temurin-17@sha256:1a352420f7aba21f5ad08df31bab55f74c013fb491f1ae8ab1dd7ff9ed698584",
@@ -502,10 +507,10 @@ export const IMAGES = {
     ref: "maven:3.9-eclipse-temurin-25@sha256:93b8a14ea2f412782e4e842651273b4d903e35cc496284f178fbbe2d67d00976",
   },
   gradle17: {
-    ref: "gradle:8-jdk17@sha256:523c2793f62ee933073ae8858dbf9f05264d8de004a583c04d550b554ace9b29",
+    ref: "gradle:8-jdk17@sha256:0da1c6e88b4ecd8bb23aeb8969dff86067e20370e7a8c6cf8dcd1d005d077401",
   },
   gradle21: {
-    ref: "gradle:8-jdk21@sha256:55ee218d766c282a5fd00e97183aa6a47f33aca36913185805564ceda4c3ce22",
+    ref: "gradle:8-jdk21@sha256:443da3d1fae2b4da2f4ca1e2de1d232bed1efa8180a4d6788a32ce966d38f4b9",
   },
   gradle25: {
     ref: "gradle:9-jdk25@sha256:252142bf1c383d09281569bafad41e4cd4e5bb1e08f275fe3e735adb761e20e4",
@@ -535,11 +540,11 @@ export const IMAGES = {
     ref: "mcr.microsoft.com/dotnet/sdk:9.0-noble@sha256:eeaa543fc683baaae7389e83786f749add545f68cd2fecff19212f23a3bec58f",
   },
   dotnet10Sdk: {
-    ref: "mcr.microsoft.com/dotnet/sdk:10.0-noble@sha256:75e4e163eab3277548a21815b44d3ac4aef3ecfd86150ab7543ba9074555dc2e",
+    ref: "mcr.microsoft.com/dotnet/sdk:10.0-noble@sha256:20ea3ff66cb468380b277c332b64cf816a385e44179a11f43fbd9385de4b0f60",
   },
   /** .NET 10 SDK with Native AOT toolchain (`clang`, `zlib1g-dev`) preinstalled. */
   dotnet10SdkAot: {
-    ref: "mcr.microsoft.com/dotnet/sdk:10.0-noble-aot@sha256:efd4da49cac81404fcf4f22656aeccc810610d32f0a2044c75f503507ac2bebd",
+    ref: "mcr.microsoft.com/dotnet/sdk:10.0-noble-aot@sha256:216d5992f86bf6adbe3c635ccce4532d4adba091d138d318abc90ee2ad36950c",
   },
   dotnet8Aspnet: {
     ref: "mcr.microsoft.com/dotnet/aspnet:8.0-noble-chiseled@sha256:d71357e76fc64ab5bd62a9d98ba335f746402e08004acad6561fd337ff83c0a4",
@@ -857,13 +862,13 @@ export const PECL_EXTENSIONS = {
     php: ["8.2", "8.3", "8.4", "8.5"],
   },
   mongodb: {
-    version: "2.5.10",
-    sha256: "59a303f897de8cd865f0704ae35cc07ea7dec5b7f59cc674e0e4a2ca79cc4e12",
+    version: "2.5.11",
+    sha256: "0c68e831b0a881c9030b606c794ddd89ed1eade5893e8e5822959fbbf89c8d7e",
     php: ["8.2", "8.3", "8.4", "8.5"],
   },
   msgpack: {
-    version: "3.0.1",
-    sha256: "e30be355ab79aaea4568692fbd6073fd7c7f50ea8d3cf12edce40fc0c921d868",
+    version: "3.0.2",
+    sha256: "ed1493e7148da6397c36c4f93df1c34073ff9ab43c9e156ccbdcb3d906d05d1e",
     php: ["8.2", "8.3", "8.4", "8.5"],
   },
   /**
@@ -883,8 +888,8 @@ export const PECL_EXTENSIONS = {
   },
   /** Built with its native curl hook, so curl calls yield to other coroutines. */
   swoole: {
-    version: "6.3.1",
-    sha256: "f0eec2603bb1a4225e3077f2e19eed70fc9b1ab11f595946553214ec917f4411",
+    version: "6.3.3",
+    sha256: "2d3b3d021dc241e59f3c81d1d02f530fa50fc5e2666a32a6eb3b42dade0b114e",
     php: ["8.2", "8.3", "8.4", "8.5"],
     configure: ["--enable-swoole-curl"],
   },
@@ -916,7 +921,7 @@ export const GITHUB_RUNNER_RELEASE = {
     `actions-runner-${platform}-${v}.${platform === "win-x64" ? "zip" : "tar.gz"}`,
 };
 
-const GITHUB_RUNNER_VERSION = "2.338.0";
+const GITHUB_RUNNER_VERSION = "2.338.2";
 
 /** The pinned runner release archive for `platform`, with its SHA-256. */
 function runnerAsset(platform: RunnerPlatform, sha256: string): { url: string; sha256: string } {
@@ -949,10 +954,10 @@ function hugoUrl(version: string): string {
 export const TOOLS = {
   /** The Cloud Native Buildpacks CLI. */
   pack: {
-    version: "0.40.9",
+    version: "0.40.11",
     sha256: {
-      amd64: "dc0ee1e931cf8a106d7555a01a214864f9acb60b77adf15d69b74df4404758e9",
-      arm64: "091ccb213823656c727731537ef8f1000eb4dc3ec61641506653e7f9d6da0c5e",
+      amd64: "280a53ff6526f1aa26cc903b5c5aab515afef25e3d7abac977fe193331d3b301",
+      arm64: "3f8ccaacd512a203849944b3591f19f3ec5994188203386cb0f7abfb5fa93c56",
     },
   },
   /** The Railpack CLI (musl build), which writes the build plan the frontend runs. */
@@ -982,10 +987,10 @@ export const TOOLS = {
    * the pin script checks those and records the SHA-256 of the downloaded binary.
    */
   supercronic: {
-    version: "0.2.50",
+    version: "0.2.52",
     sha256: {
-      amd64: "d2d7c97fbfefc763d5bbcbbb3f8d61f9dd3410ce5d05a737c414994b80b8cdd0",
-      arm64: "a1c0af9872e8de89a1ce5c1b596e26c42917d5a2cf914d98faee2e28156899e2",
+      amd64: "e618162b8c48b42027460defcfebf68349011c99c65e263a9965623a035be48f",
+      arm64: "24b5a952bd025cb4d49f900b9c68e3d7c525e155296b08457cb9bc6514be2a1d",
     },
   },
   /**
@@ -1034,7 +1039,7 @@ export const TOOLS = {
   },
   /** The cosign release `sigstore/cosign-installer` installs; the installer verifies it. */
   cosign: {
-    version: "v3.1.3",
+    version: "v3.1.7",
   },
   /**
    * Lynis, streamed to the server for `secure --deep`. CISOfy publishes the tarball's SHA-256 on
@@ -1080,23 +1085,23 @@ export const TOOLS = {
     assets: {
       "linux-x64": runnerAsset(
         "linux-x64",
-        "af4b794c1bc41d73d40535e3fe092a39f9679cd8d965954c2aca25a05ca41d32",
+        "baebf204307bac6193480852732f0aba2ae97b6c5597c244f4d5558390147c40",
       ),
       "linux-arm64": runnerAsset(
         "linux-arm64",
-        "628b4a7258487b80c1d3c221095a7ded349f5ae0175fd3dfab708d07428f041b",
+        "670adb2f268fe21dcbb58b3db0e0aa9d5b3bddfe2c651481336e561ff86de945",
       ),
       "win-x64": runnerAsset(
         "win-x64",
-        "f48e0750a21812bca5f82de5f7f5aeae71abee647fab5a582f1742d07eba455f",
+        "a1f17aa987fc8158bc7521d284912267a0d01b7c2c4684b33c86783b5e8221cc",
       ),
       "osx-x64": runnerAsset(
         "osx-x64",
-        "dea7a58796ce215fc424a8b27c0fdd9b813fa5fc03d109a4a1d38131d6bfa1a3",
+        "109fff505a34014a7e8d1acb850c33d404811102f572b8fb9788e2fff013cc49",
       ),
       "osx-arm64": runnerAsset(
         "osx-arm64",
-        "df4cebda25c86a886ed204e49fee63f5c2e7cec5f447b5c98440a826bbdf9df2",
+        "25a065af409ffa317ab4d5a3b614dd15fc9c40f2172bc1b35a1b1258e919a388",
       ),
     },
   },
@@ -1135,8 +1140,8 @@ export const LINUXGSM_RELEASE = {
  */
 export const MAILCOW = {
   url: "https://github.com/mailcow/mailcow-dockerized",
-  tag: "2026-12a",
-  commit: "2dbcac6c142f57ee4f2e1ebb7f8fade0b1900be4",
+  tag: "2026-12b",
+  commit: "ef59675ebf73b37418dadaa7b2df244c2002649d",
 } as const;
 
 /** One file a platform's runner install downloads, checked against its SHA-256 before it is used. */
@@ -1393,9 +1398,9 @@ export const PYPI_PACKAGES = {
   granian: "2.8.10",
   gunicorn: "26.2.0",
   hypercorn: "0.18.0",
-  pipenv: "2026.10.2",
-  poetry: "2.5.1",
-  uv: "0.13.5",
+  pipenv: "2026.10.6",
+  poetry: "2.5.4",
+  uv: "0.13.17",
   uvicorn: "0.54.0",
   uvicorn_worker: "0.4.0",
 } as const satisfies Record<string, string>;
@@ -1407,7 +1412,7 @@ export const PYPI_PACKAGES = {
  * last Yarn 1 release, the one whose lockfiles such projects have.
  */
 export const PACKAGE_MANAGERS = {
-  bun: "1.4.4",
+  bun: "1.4.5",
   pnpm: "12.15.0",
   yarn: "1.22.22",
 } as const satisfies Record<string, string>;
@@ -1436,8 +1441,8 @@ export const RUNTIME_DEFAULTS = {
 export const BUILDPACKS_OFFERS: Readonly<
   Record<"go" | "java" | "dotnet" | "ruby", readonly string[]>
 > = {
-  go: ["1.25.13", "1.25.14", "1.26.7", "1.26.8"],
-  java: ["8.0.504", "11.0.32", "17.0.20", "21.0.12", "25.0.4", "26.0.2"],
-  dotnet: ["8.0.425", "9.0.318", "10.0.401"],
-  ruby: ["3.3.11", "3.3.12", "3.4.9", "3.4.10", "4.0.5", "4.0.6"],
+  go: ["1.26.10", "1.26.11", "1.27.3", "1.27.4"],
+  java: ["8.0.513", "8.0.514", "11.0.33", "17.0.21", "21.0.13", "25.0.5", "27.0.1"],
+  dotnet: ["8.0.428", "9.0.321", "10.0.404"],
+  ruby: ["3.3.13", "3.3.14", "3.4.12", "3.4.13", "4.0.9", "4.0.10"],
 };
