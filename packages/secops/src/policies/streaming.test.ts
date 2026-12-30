@@ -65,13 +65,48 @@ describe("evaluateStreamingPolicies", () => {
     }
   });
 
-  it("fails behind a tunnel, also with DNS only", () => {
+  it("names the interview's answer where design takes the serving from it", () => {
     const own = check({ target: { provider: "own", access: "tunnel" } });
     expect(own?.passed).toBe(false);
-    expect(own?.message).toContain('set target.access to "public" and dns.proxied to false');
+    expect(own?.message).toContain("a tunnel is in front of it");
+    expect(own?.message).toContain(
+      "answer server.serve with dns-only in `opscrew interview`, then run `opscrew design`",
+    );
+    const proxied = check({
+      target: { provider: "own", access: "public" },
+      ...dns({ proxied: true }),
+    });
+    expect(proxied?.message).toContain("answer server.serve with dns-only");
     const portainer = check({ target: { provider: "portainer", web: { mode: "tunnel" } } });
     expect(portainer?.passed).toBe(false);
-    expect(portainer?.message).toContain('set target.web.mode to "caddy"');
+    expect(portainer?.message).toContain("answer portainer.web with caddy");
+  });
+
+  it("says a second app on a server follows the other app's proxy", () => {
+    const shares = { app: "shop", project: "shop" };
+    const failed = check({
+      target: { provider: "own", access: "public", shares },
+      ...dns({ proxied: true }),
+    });
+    expect(failed?.message).toContain("set dns.proxied to false (if another app's website");
+    expect(failed?.message).not.toContain("server.serve");
+  });
+
+  it("names the plan's own file and flags for a further app's environment", () => {
+    const app = { ...PLAN.app, key: "radio" };
+    const environment = { name: "staging" };
+    expect(check({ app, environment, ...dns({ proxied: true }) })?.message).toContain(
+      "in opscrew/apps/radio/environments/staging/plan.yaml set dns.proxied to false",
+    );
+    expect(check({ app, environment, ...cloud("aws", "cloudfront-acm") })?.message).toContain(
+      "`opscrew design --app radio --env staging --set pins.cloudFront=false`",
+    );
+  });
+
+  it("says dns.proxied is true where OpsCrew put no proxy", () => {
+    const failed = check(dns({ provider: "none", proxied: true }));
+    expect(failed?.passed).toBe(false);
+    expect(failed?.message).toContain("but dns.proxied is true in opscrew/plan.yaml");
   });
 
   it("fails for previews behind Cloudflare, and passes with OpsCrew Managed DNS", () => {
@@ -84,8 +119,8 @@ describe("evaluateStreamingPolicies", () => {
 
   it.each([
     ["aws", "cloudfront-acm", "Amazon CloudFront", "pins.cloudFront=false"],
-    ["azure", "azure-front-door", "Azure Front Door", "pins.noFrontDoor=true"],
-    ["gcp", "global-alb-cloud-cdn", "Google Cloud CDN", "pins.noGlobalAlb=true"],
+    ["azure", "azure-front-door", "Azure Front Door", "edge.service=built-in-tls"],
+    ["gcp", "global-alb-cloud-cdn", "Google Cloud CDN", "compute=compute-engine"],
   ])("fails behind %s's own edge", (provider, service, name, off) => {
     const failed = check(cloud(provider, service));
     expect(failed?.passed).toBe(false);
