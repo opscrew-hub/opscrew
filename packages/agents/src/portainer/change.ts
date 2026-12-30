@@ -64,7 +64,7 @@ export interface TunnelledChangeServices extends ProvisionServices {
 
 /** Options every tunnelled change takes. */
 export interface TunnelledChangeOptions {
-  /** Save and show the plans with their hashes; change nothing. */
+  /** Save and show the plans with their hashes, and write the files they are made from; apply nothing. */
   planOnly?: boolean;
   /**
    * Every hash given with `--approve`. A saved infrastructure plan among them is applied instead
