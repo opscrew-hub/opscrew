@@ -148,21 +148,30 @@ stateful preview services, isolated `edge`/`internal` overlay networks):
   and a SHA-256 hashed preview recipe on the preview Swarm manager through a hash-bound host plan
   (installed as root using `sudo -n` / root login, with `authorized_keys` installed for the
   recorded SSH login user via `getent` + symlink checks).
+- **GitHub's side:** `opscrew provision` stores that key, the manager's address and its confirmed SSH
+  host key in GitHub Actions, and opens the pull request with the preview workflow. Once you merge it,
+  each pull request from a branch of this repository gets a preview. On a computer that never confirmed
+  the manager's host key, provision stops before it changes anything.
 - **Per-app preview edge stack and routing:** `opscrew provision` deploys a dedicated
   `opscrew-<app>-preview-edge` stack (Caddy pinned to `dataNodeId` with `admin localhost:2019`,
-  joined to the `opscrew-<app>-preview-edge` overlay network, mounting the preview `sites/` folder
-  and optional Cloudflare Origin CA cert or `cloudflared` tunnel connector) and manages wildcard DNS
-  (`*.<preview-domain>`) or the Cloudflare Tunnel route when Cloudflare credentials are configured.
+  joined to the `opscrew-<app>-preview-edge` overlay network, mounting the preview `sites/` folder)
+  and manages the wildcard DNS record (`*.<preview-domain>`) when Cloudflare credentials are
+  configured. Without them, or with another DNS provider, it tells you to set that record yourself.
+  Previews on your own server can't use a Cloudflare Tunnel.
   The forced command reloads the preview edge Caddy via `http://127.0.0.1:2019/load` (with
   `docker service update --force` fallback) on every `up` and `down` — failing `up` if the edge
   cannot reload — cleans up preview named volumes when stacks are removed, and `opscrew destroy`
-  tears down both the preview edge stack and its overlay network.
+  tears down both the preview edge stack and its overlay network. A stack that only has the name of a
+  preview, without OpsCrew's label for this app, stays: the approval and the end of `destroy` name it.
 - **Strict input validation and bounds:** the forced command renders the preview stack itself from
   the approved recipe, parses env files safely without shell sourcing (unescaping double-quoted
   dotenv escapes losslessly), enforces `MEMORY_CAP_MB` against the stack's service limits, and
   accepts **only** a pull request number and a digest-pinned image reference. Stack files, flags,
   paths, tags, out-of-prefix stack names, tampered recipes, and requests exceeding the configured
   preview cap are refused on the target, and production stacks are never touched.
+- **What a preview can reach:** its own services and the internet, and on a cloud server also the
+  provider's metadata address, `169.254.169.254`. Whoever can push a branch to this repository can read
+  what it answers. Keep secrets out of the server's user data, and give the server no cloud role.
 
 On a Swarm in your Portainer, previews work [another way](#pull-request-previews-on-a-swarm-in-your-portainer).
 
@@ -183,8 +192,9 @@ other stack included, with their data and secrets. That is why:
   gate could reach them too. Later `npx opscrew drift` and `npx opscrew secure` tell you when something
   was added.
 - **Production never runs there.** Provisioning production on a Swarm with a preview gate is refused
-  too. If your Portainer token isn't an administrator's, Portainer may not show OpsCrew the gate of
-  another repository, and provision warns you to check that yourself.
+  too. Only what is set up counts: a production you have only designed, or destroyed, holds up no
+  previews, and the other way round. If your Portainer token isn't an administrator's, Portainer may
+  not show OpsCrew the gate of another repository, and provision warns you to check that yourself.
 - **A dev or staging environment may share it** only by your choice, `--share-server <env>`, after the
   same warning as [on a server](previews.md#on-another-environments-server).
 - **You approve it once**, by the plan's hash and by typing `<app>-<env>`, for example `shop-preview`.
@@ -238,6 +248,8 @@ only that makes it useless everywhere.
   request's comment says so, and the gate tries again every hour. When you close a pull request
   whose preview is still starting, the comment says that the preview will be removed, and the gate does
   that as soon as the start ends.
+- **When it is busy,** as when you close many pull requests at once, the workflow waits and asks again
+  for about ten minutes before it fails.
 - **It touches only its own previews:** stacks named `opscrew-<app>-pr-<number>` that carry its label.
   One with that name and without the label stays as it is.
 - **It stores only the token's SHA-256.** The token itself is in GitHub, in the preview environment,
@@ -245,6 +257,10 @@ only that makes it useless everywhere.
 - **It records every request**, without values or addresses:
   `npx opscrew logs --env preview --service runner`. Only wrong tokens beyond 60 a minute get no line of
   their own.
+- **It doesn't wall a preview off from the node it runs on.** A preview's code can reach the ports the
+  node publishes, such as Portainer's, and on a cloud server the provider's metadata address,
+  `169.254.169.254`. Whoever can push a branch to this repository can read what that answers. Keep
+  secrets out of the nodes' user data, and give the nodes no cloud role.
 
 ### Looking after it
 
@@ -262,7 +278,12 @@ For these, OpsCrew uses your Portainer key on your computer.
 
 **Remove the gate before you take `environment.previews` out of the plan.** Without that block OpsCrew
 doesn't know the gate, which would stay on your Swarm with its full access. `provision` and `destroy` notice
-and stop: put the block back, run `npx opscrew destroy --env preview`, then change the plan.
+and stop: put the block back, run `npx opscrew destroy --env preview`, then change the plan. Do that on
+the computer that set the gate up, since the gate's token and the tunnel's state are there. If the gate is
+gone already, the message says which file to delete instead.
+
+`destroy` leaves the preview workflow and the recipe's folder in your repository, and names them at the end.
+Delete them in a commit when you don't want previews any more.
 
 **It works only** with a Cloudflare Tunnel, Caddy and one manager. HTTP Basic Auth on previews isn't
 supported on a Swarm yet, your own over SSH included; [Cloudflare Access](previews.md#password-or-cloudflare-access-protection)
@@ -934,7 +955,11 @@ managers), **your own Swarm over SSH supports multi-manager clusters (`managers 
   recorded cluster/data-node pin read-only.
 - `npx opscrew destroy` builds a hash-bound removal plan requiring `allowDestroy` and typing
   `opscrew-<app>`, runs `docker stack rm`, cleans up the stack files and `.opscrew/own-swarm.json`,
-  and leaves your server, Swarm cluster, and named data volumes intact.
+  and leaves your server, Swarm cluster, and named data volumes intact. The timers of the scheduled
+  snapshots, the autoscaler and each add-on that no other app uses have an approval of their own, asked
+  before anything changes. One you don't approve stays, and `npx opscrew destroy` asks for it again.
+  `--plan-only` shows every plan with its hash and changes nothing. A script can't approve these
+  removals: run it in a terminal.
 - `npx opscrew stop`, `start` and `restart` don't work on your own Swarm yet. They stop before they
   change anything and name the command to run on the manager: `docker service scale` or
   `docker service update --force`, with the app's services, its workers' and `cron`'s.
@@ -1249,3 +1274,15 @@ Move it while the app runs on a standalone Docker environment, or move its DNS r
 type the app's name, and it removes the app's stacks, then its Swarm configs, the registry entry
 and what OpsCrew created on Cloudflare and GitHub. The app's data volumes stay unless you add
 `--delete-data`.
+
+Three kinds of stacks beside the app's own have an approval of their own, by the hash of their removal:
+
+| Stack | Name you type | In a script |
+|---|---|---|
+| Scheduled snapshots, `opscrew-<app>-snapshots` | The app's name, typed once for it and the app | `--confirm <app>` |
+| Autoscaler, `opscrew-<app>-scaler` | `<app>-<env>`, for example `shop-prod` | `--confirm <app>-<env>` with `--approve <hash>`, beside `--confirm <app>` |
+| An [add-on](#add-ons-and-monitoring-on-a-swarm) that no other app uses | The stack's name | Not possible: remove it in Portainer (**Stacks**) |
+
+`npx opscrew destroy --plan-only` shows each with its hash and changes nothing. A stack whose removal you
+don't approve, or whose file Portainer doesn't give, stays. `destroy` says so and lists it at the end: remove
+it in Portainer yourself, because the app's record is closed by then.

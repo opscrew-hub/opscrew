@@ -317,9 +317,11 @@ the front.
 | A preview's code attacks the gate from inside | Previews join only `opscrew-<app>-preview-edge`. The front, the runner and the tunnel's traffic are on networks no preview is on, so a preview can't read the token on its way; it can ask Caddy for the gate's address like anyone else |
 | The front is broken into | Three requests, one file at a time, each checked again by the runner |
 | The runner is broken into, or its socket reached | **The whole Swarm, every other stack and its secrets.** The approval says so. Hence no way in or out by network, no port, a read-only root, no capability, pinned images, and never a Swarm that runs production |
-| A flood of requests | 128 bytes, 30 requests a minute (60 for refused tokens), 8 waiting, 4 at once; more get `429` or `503` |
+| A flood of requests | 128 bytes, 30 requests a minute (60 for refused tokens), 8 waiting, 4 at once; more get `429` or `503`, after which the workflow asks again for about ten minutes |
+| An app value has the name of one of the helper's own variables, such as `STACK_NAME` | Provision refuses those names on both Swarms (one list, in `@opscrew/core`), and the helper has its own values in arguments before it reads an app's |
 | A preview's name is taken by a stack OpsCrew didn't make | The own label: the helper refuses it |
 | A preview's code reaches ports the manager itself publishes, such as Portainer's or SSH | It can, as a container on any Docker host can. Those ports' own logins; only code of people who can push to this repository; and never a Swarm that runs production |
+| A preview's code reads the cloud provider's metadata address, `169.254.169.254`, of the node it runs on | It can too, on both Swarms: OpsCrew doesn't own the servers' firewall there. Only code of people who can push to this repository. The guide says to keep secrets out of the nodes' user data and to give the nodes no cloud role |
 | Someone with Portainer or Docker rights on the Swarm changes the gate | They already control the Swarm. `opscrew drift` shows it |
 
 #### Where it may run
@@ -327,13 +329,16 @@ the front.
 - Provision reads every stack and service of the Swarm and refuses when any belongs to production or
   to something OpsCrew doesn't know. Allowed: the gate stack, this environment's previews, Portainer's
   own stack, and, with `previews.server.environment`, that named environment's stacks.
+- Only what is set up counts, on both sides: another environment that was only designed or was
+  destroyed holds up nothing, and neither does a gate that is gone.
 - Provisioning **production** on a Swarm that has a preview gate is refused too: by what Portainer
   shows, and by what this computer recorded of the repository's previews. Portainer may hide a stack from
   a token that isn't an administrator's, so such a run warns that another repository's gate could be there.
 - The gate goes only with the previews in the plan. When someone takes `environment.previews` out of
   it by hand, `opscrew provision` and `opscrew destroy` stop while this computer still has the gate's token
   and its tunnel's state, or the gate's stack is on the Swarm. They say to put the block back and run
-  `opscrew destroy` first. A gate that was only planned holds up nothing.
+  `opscrew destroy` first, on the computer that has both. A gate that was only planned holds up nothing.
+  When the gate itself is gone already, they name the file to delete instead.
 - Plain containers on the manager, outside any stack, don't stop it: OpsCrew can't tell whose they are
   (Portainer's own is one). The approval names them.
 - The Swarm can change after the check. The apply repeats it right before the change, and `opscrew

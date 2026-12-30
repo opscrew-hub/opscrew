@@ -252,10 +252,14 @@ The preview key is in the recovery copy too.
 |---|---|
 | `preview-token` | The [preview gate](docker-swarm.md#pull-request-previews-on-a-swarm-in-your-portainer) of previews on a Docker Swarm in your Portainer, and nothing else. |
 
-The gate gets the new token's hash, in a plan you approve by its hash and by typing `<app>-<env>`
-(in a script, `--approve <hash>` with `--confirm shop-preview`). Then GitHub gets the token, with its
-own approval. From the first step on the gate refuses the old token, so a pull request's run between
+Run it in a terminal; it doesn't work in a script. The gate gets the new token's hash, in a plan you
+approve by typing `<app>-<env>`, for example `shop-preview`. Then GitHub gets the token, with its own
+approval. From the first step on the gate refuses the old token, so a pull request's run between
 the two fails: start it again afterwards. Running previews aren't touched.
+
+The rotation also changes the gate's file in your repository, and OpsCrew proposes it in the deploy
+pull request. Until that is merged, `npx opscrew drift --env preview` in another clone reports that the
+gate differs from its file.
 
 The token is in the recovery copy too. If the rotation stops after the gate has the new hash, the next
 `npx opscrew provision --env preview` goes on with the new token.

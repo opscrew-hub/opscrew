@@ -62,6 +62,11 @@ describe.skipIf(!findExecutable("git"))("opscrew rotate for the preview gate", (
     expect(inGitHub(w)).toBe(token);
     expect(gateStack(w)?.file).toContain(sha256Hex(token));
     expect(gateStack(w)?.file).not.toContain(sha256Hex(old));
+    // Another computer's drift reads the gate's file, so the deploy branch holds the new one.
+    const gateFile = "opscrew/environments/preview/previews/gate/swarm-stack.yaml";
+    expect(await w.git(w.root, "show", `opscrew/deploy-setup-2:${gateFile}`)).toContain(
+      sha256Hex(token),
+    );
     const asked = handler.requests.map(({ kind }) => kind);
     expect(asked.indexOf("stack-apply")).toBeLessThan(asked.indexOf("github-secrets"));
     expect(handler.requests.find(({ kind }) => kind === "stack-apply")).toMatchObject({
