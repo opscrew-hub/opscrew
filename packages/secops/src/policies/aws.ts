@@ -12,6 +12,7 @@
 import type { PlannedResourceJson, PolicyResult, Severity } from "@opscrew/contracts";
 import { isRecord } from "@opscrew/core";
 import type { DeployPlan } from "@opscrew/plan-schema";
+import { hclResourceBodies } from "./hcl-blocks";
 import { type PlanKind, plannedResources } from "./plan";
 import { configResourceExpressions } from "./plan-json";
 
@@ -1391,10 +1392,18 @@ function extractHclUserDataTexts(hcl: string): string[] {
 
 const HCL_IAM_ACCESS_KEY_RESOURCE = /\bresource\s+"aws_iam_access_key"\s+"[^"]+"/;
 const HCL_MASTER_PASSWORD_ATTR = /^\s*master_password\s*=/m;
-const HCL_ATLAS_DB_USER_BLOCK =
-  /\bresource\s+"mongodbatlas_database_user"\s+"[^"]+"\s*\{[^}]*\bpassword\s*=/;
-const HCL_ATLAS_OPEN_IP_ACCESS =
-  /\bresource\s+"mongodbatlas_project_ip_access_list"\s+"[^"]+"\s*\{[^}]*(?:0\.0\.0\.0\/0|::\/0)/;
+
+/** Whether a database user of Atlas gets its password in `hcl`, whose state then has it. */
+const setsAtlasPassword = (hcl: string) =>
+  hclResourceBodies(hcl, "mongodbatlas_database_user").some(({ code }) =>
+    /(?<![\w.-])password\s*=(?!=)/.test(code),
+  );
+
+/** Whether an access list of Atlas in `hcl` names the whole internet. */
+const opensAtlas = (hcl: string) =>
+  hclResourceBodies(hcl, "mongodbatlas_project_ip_access_list").some(({ text }) =>
+    /0\.0\.0\.0\/0|::\/0/.test(text),
+  );
 
 /**
  * Evaluates rendered AWS HCL files directly for secret/password literals in EC2 `user_data` (L3),
@@ -1433,7 +1442,7 @@ export function evaluateAwsRenderedFilesPolicies(
         ),
       );
     }
-    if (file.path.endsWith(".tf") && HCL_ATLAS_DB_USER_BLOCK.test(file.content)) {
+    if (file.path.endsWith(".tf") && setsAtlasPassword(file.content)) {
       out.push(
         policy(
           "aws-atlas-no-db-user-in-state",
@@ -1445,7 +1454,7 @@ export function evaluateAwsRenderedFilesPolicies(
         ),
       );
     }
-    if (file.path.endsWith(".tf") && HCL_ATLAS_OPEN_IP_ACCESS.test(file.content)) {
+    if (file.path.endsWith(".tf") && opensAtlas(file.content)) {
       out.push(
         policy(
           "aws-atlas-private-network",

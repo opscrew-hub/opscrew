@@ -920,6 +920,66 @@ describe("114 Wave 4 — 6-dimension gate for MongoDB on AWS (T11413–T11416)",
   });
 });
 
+describe("114 Wave 4 — destroying an app that has a MongoDB Atlas cluster (T11416, B1)", () => {
+  it.each([
+    ["mongodb-atlas-aws", "aws-balanced"],
+    ["ec2-ebs-mongodb", "aws-production-ha"],
+  ])(
+    "asks and changes nothing without --delete-data, with a design of %s by now",
+    async (service, optionId) => {
+      const { root, deps } = await makeWorkspace();
+      const { plan } = await runAwsDesign(deps, {
+        facts: mongoFacts,
+        requirements: balancedReq,
+        optionId,
+        setFlags: [`database.service=${service}`],
+        allowWorkspaceFallback: true,
+      });
+      await mkdir(path.join(root, plan.infra.dir), { recursive: true });
+      await writeFile(
+        path.join(root, plan.infra.dir, "terraform.tfstate"),
+        JSON.stringify({
+          version: 4,
+          resources: [
+            {
+              mode: "managed",
+              type: "mongodbatlas_advanced_cluster",
+              name: "app",
+              instances: [{ attributes: {} }],
+            },
+          ],
+        }),
+        "utf8",
+      );
+      const request = vi.spyOn(deps.approvals, "request");
+      // Keeping the account's OIDC provider would already change the state.
+      const engine = makeFakeEngine(ATLAS_OUTPUTS);
+      const used = [
+        vi.spyOn(engine, "init"),
+        vi.spyOn(engine, "plan"),
+        vi.spyOn(engine, "apply"),
+        request,
+      ];
+      const prepareDatabaseDestroy = vi.fn();
+      await expect(
+        runAwsDestroy(deps, {
+          plan,
+          engine,
+          connector: makeFakeAtlasConnector({ prepareDatabaseDestroy }),
+          allowWorkspaceFallback: true,
+        }),
+      ).rejects.toMatchObject({
+        code: "PHASE_PRECONDITION",
+        message: expect.stringContaining("without --delete-data"),
+        hint: expect.stringMatching(
+          /`npx opscrew snapshot`.*export it.*`npx opscrew destroy --delete-data`/,
+        ),
+      });
+      for (const one of [...used, prepareDatabaseDestroy]) expect(one).not.toHaveBeenCalled();
+    },
+  );
+});
+
 describe("114 Wave 4 — the two logins of a MongoDB Atlas database (T11415, B4)", () => {
   const PARAMETER = "/opscrew/shop/prod/MONGODB_URI";
   /** The app of the test reads the same address under two names. */

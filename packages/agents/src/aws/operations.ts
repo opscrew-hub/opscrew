@@ -37,6 +37,7 @@ import type { PhaseDeps } from "../context";
 import { managedRenderInputs } from "../design/managed-php";
 import { managedDrift } from "../drift/managed";
 import type { DriftReport } from "../drift/types";
+import { commandFlags } from "../environments/choice";
 import { forgetDatabaseLogin, managedStoreNames } from "../provision/managed-values";
 import { writePlanIfChanged } from "../shared";
 import {
@@ -1143,12 +1144,34 @@ export function runAwsDestroy(
   return sayingAtTheEnd(deps, (end) => destroy(deps, options, end));
 }
 
+/** The cluster of an app on MongoDB Atlas, in the state and in a plan. */
+const ATLAS_CLUSTER = "mongodbatlas_advanced_cluster";
+
+/** That a destroy takes Atlas's backups with the cluster, unlike those of AWS's own databases. */
+async function atlasNeedsDeleteData(deps: PhaseDeps, plan: DeployPlan): Promise<OpsCrewError> {
+  const { root, environment, app } = deps.paths;
+  const flags = await commandFlags(root, environment, app);
+  return new OpsCrewError(
+    "PHASE_PRECONDITION",
+    `Refusing to destroy MongoDB Atlas deployment ${plan.app.name} without --delete-data: MongoDB Atlas permanently deletes all Cloud Backup snapshots when the cluster and project are destroyed. Nothing was deleted, and termination protection was not changed.`,
+    {
+      hint: `If you need to keep the data, take a snapshot with \`npx opscrew snapshot${flags}\` and export it to a bucket of your own in MongoDB Atlas (Backup, $0.125/GB): one that stays in Atlas goes with the cluster. Then run \`npx opscrew destroy --delete-data${flags}\`.`,
+    },
+  );
+}
+
 async function destroy(
   deps: PhaseDeps,
   options: AwsDestroyOptions,
   end: RunEnd,
 ): Promise<AwsDestroyResult> {
   const { plan, target } = await resolvePlanAndTarget(deps, options);
+  // What is there counts, and not only the design, which may have changed since. It comes first:
+  // what follows can already ask for an approval and change the state (`keepOidcProvider`).
+  const atlasThere = (await deployedResources(deps.paths, plan).catch(() => [])).some(
+    ({ type }) => type === ATLAS_CLUSTER,
+  );
+  if (atlasThere && options.deleteData !== true) throw await atlasNeedsDeleteData(deps, plan);
   const infraDir = path.resolve(deps.paths.root, plan.infra.dir);
   const planFile = path.join(deps.paths.stateDir, `aws-destroy-${deps.paths.environment}.tfplan`);
   await mkdir(path.dirname(planFile), { recursive: true });
@@ -1175,7 +1198,7 @@ async function destroy(
   const dbService = target.components.database?.service ?? "";
   const isEc2Db = isAwsEc2EbsDatabaseService(dbService);
   const isAuroraDb = isAwsAuroraDatabaseService(dbService);
-  const isAtlasDb = isAwsMongoDbAtlasService(dbService);
+  const isAtlasDb = atlasThere || isAwsMongoDbAtlasService(dbService);
   const atlasOrgId = deps.env.MONGODB_ATLAS_ORG_ID?.trim();
   const atlasDestroyEnv =
     isAtlasDb && atlasOrgId && !deps.env.TF_VAR_atlas_org_id
@@ -1224,17 +1247,10 @@ async function destroy(
       }
     }
 
-    // B1: MongoDB Atlas permanently deletes all Cloud Backup snapshots when a cluster and project
-    // are destroyed. Refuse before asking for approval or touching termination protection unless
-    // the user explicitly passes `--delete-data` after exporting a snapshot.
-    if (isAtlasDb && options.deleteData !== true) {
-      throw new OpsCrewError(
-        "PHASE_PRECONDITION",
-        `Refusing to destroy MongoDB Atlas deployment ${plan.app.name} without --delete-data: MongoDB Atlas permanently deletes all Cloud Backup snapshots when the cluster and project are destroyed. Nothing was deleted and termination protection was not changed.`,
-        {
-          hint: "Take a snapshot first (`npx opscrew snapshot`), export it to S3 in MongoDB Atlas ($0.125/GB) if you need to keep a copy, and then re-run `npx opscrew destroy --delete-data`.",
-        },
-      );
+    // The same for a state that only the engine can read.
+    const deletesAtlas = planSummary.changes.some(({ type }) => type === ATLAS_CLUSTER);
+    if ((isAtlasDb || deletesAtlas) && options.deleteData !== true) {
+      throw await atlasNeedsDeleteData(deps, plan);
     }
 
     const ec2DbDestroyHint = isEc2Db
@@ -1356,7 +1372,7 @@ async function destroy(
         if (connector.prepareDatabaseDestroy !== undefined) {
           const prep = await connector.prepareDatabaseDestroy({
             region: target.region,
-            service: dbService,
+            service: "mongodb-atlas-aws",
             instance: dbInstance,
             deleteData: options.deleteData === true,
           });
