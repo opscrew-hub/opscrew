@@ -239,6 +239,65 @@ describe("snapshotDesignLines: the services stopped for the snapshot before each
     expect(said(["postgres"], true)).toEqual([]);
   });
 
+  it("proposes no schedule that would copy nothing, and says so once", () => {
+    const base = portainerPlan({ deployed: true });
+    const designed = (from: DeployPlan, swarm: boolean, services: string[]) => {
+      const plan = DeployPlanSchema.parse({
+        ...from,
+        target: { ...from.target, ...(swarm ? { swarm } : {}) },
+        services: services.map((kind) => ({
+          name: kind,
+          kind,
+          version: serviceSpec(kind as "postgres").defaultVersion,
+          memoryMb: 512,
+          enabled: true,
+          options: {},
+          reason: "test",
+          licence: "test",
+        })),
+      });
+      const after = withDesignedSnapshots(plan, undefined, important);
+      const said = snapshotDesignLines(after, "").filter((line) =>
+        /[Ss]cheduled snapshot|left out/.test(line),
+      );
+      return { schedule: after.snapshots?.schedule, said };
+    };
+    const none =
+      "No scheduled snapshots: they would copy nothing, because meilisearch must stop for its copy.";
+    expect(designed(base, true, ["meilisearch"])).toEqual({
+      schedule: undefined,
+      said: [
+        `${none} Back it up yourself: in Portainer a scheduled snapshot can't stop a service, and \`opscrew snapshot\` can't take one by hand on a Docker Swarm there either.`,
+      ],
+    });
+    expect(designed(base, false, ["meilisearch"])).toEqual({
+      schedule: undefined,
+      said: [
+        `${none} In Portainer a scheduled snapshot can't stop a service, so take one by hand with \`opscrew snapshot\`.`,
+      ],
+    });
+    expect(designed(ownPlan(), false, ["meilisearch"])).toEqual({
+      schedule: undefined,
+      said: [
+        `${none} \`opscrew snapshot schedule on --stop meilisearch\` copies it on a schedule, stopped meanwhile.`,
+      ],
+    });
+    expect(designed(base, true, ["meilisearch", "postgres"]).schedule).toEqual(SCHEDULE);
+
+    // A folder copied while the app runs is in no snapshot there, which its own line says.
+    const folder = DeployPlanSchema.parse({
+      ...base,
+      target: { ...base.target, swarm: true },
+      services: [],
+      storage: { files: { dir: "uploads", snapshot: "live" } },
+    });
+    const after = withDesignedSnapshots(folder, undefined, important);
+    expect(after.snapshots?.schedule).toBeUndefined();
+    expect(snapshotDesignLines(after, "")).toEqual([
+      expect.stringMatching(/^Not in any snapshot: .*back it up yourself\.$/),
+    ]);
+  });
+
   it("offers no copy off the server on a Swarm, keeps none, and says how to make one (113)", () => {
     const own = ownPlan();
     const plan = DeployPlanSchema.parse({ ...own, target: { ...own.target, swarm: true } });

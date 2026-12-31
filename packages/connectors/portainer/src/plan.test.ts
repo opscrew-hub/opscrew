@@ -591,8 +591,12 @@ describe("planStackTeardown", () => {
     expect(
       planStackTeardown(unlabelled, record, { deleteData: true, app: "shop" }).changes.find(
         (change) => change.id === "volumes",
-      )?.state,
-    ).toBe("blocked");
+      ),
+    ).toMatchObject({
+      state: "blocked",
+      reason:
+        "Portainer shows no stack for opscrew-shop_db-data (an earlier OpsCrew's scheduled snapshots could make volumes that way), and OpsCrew deletes no volume it can't tell is the app's. Run the command again without --delete-data. Then check that it holds only this app's data, and delete it yourself under Volumes in Portainer.",
+    });
     // Not seen at all (for example a limited token after the stack is gone): nothing to compare.
     const unseen = setUp(await world().inspect());
     unseen.volumes = [];
@@ -1329,6 +1333,8 @@ describe("planSwarmScheduleStack (T11309, FR-11311)", () => {
     const hash = stackPlanHash(plan);
     const createdCalls: string[] = [];
     const client = {
+      listVolumes: async () => [],
+      createStackVolume: async () => "created" as const,
       createSwarmStringStack: async (_eid: number, _sid: string, input: { name: string }) => {
         createdCalls.push(input.name);
         return { id: 42, name: input.name, type: 1, endpointId: 3, status: 1, env: [] } as never;
@@ -1346,6 +1352,48 @@ describe("planSwarmScheduleStack (T11309, FR-11311)", () => {
     });
     expect(applied).toEqual({ applied: true, stackId: 42 });
     expect(createdCalls).toEqual(["opscrew-shop-snapshots"]);
+  });
+
+  it("creates the app's volumes Docker lacks as the app stack's, before the stack (#758)", async () => {
+    const at = { app: "shop", environmentId: 3, swarmId: "swarm-1", action: "install" as const };
+    const volumes = ["opscrew-shop_snapshots", "opscrew-shop_cache_data"];
+    const planned = planSwarmScheduleStack(
+      { stacks: [] },
+      { ...at, compose: SAFE_COMPOSE, volumes },
+    );
+    expect(planned.changes[0]).toEqual({
+      id: "volumes",
+      title:
+        "Create the volumes opscrew-shop_snapshots, opscrew-shop_cache_data for the app stack opscrew-shop where they don't exist yet",
+      state: "change",
+      params: { action: "create", names: volumes, stack: "opscrew-shop" },
+    });
+    const calls: unknown[] = [];
+    const client = {
+      listVolumes: async () => [{ name: "opscrew-shop_snapshots", project: "opscrew-shop" }],
+      createStackVolume: async (_eid: number, input: { name: string; stack: string }) => {
+        calls.push(input);
+        return "created" as const;
+      },
+      createSwarmStringStack: async () => {
+        calls.push("stack");
+        return { id: 42 } as never;
+      },
+      updateStringStack: async () => ({ id: 42 }) as never,
+      removeStack: async () => "removed" as const,
+    };
+    await applySwarmScheduleStack(client, planned, {
+      approvedHash: stackPlanHash(planned),
+      compose: SAFE_COMPOSE,
+    });
+    expect(calls).toEqual([{ name: "opscrew-shop_cache_data", stack: "opscrew-shop" }, "stack"]);
+
+    expect(() =>
+      planSwarmScheduleStack(
+        { stacks: [] },
+        { ...at, compose: SAFE_COMPOSE, volumes: ["opscrew-blog_cache_data"] },
+      ),
+    ).toThrow(/opscrew-shop_/);
   });
 
   it("refuses docker.sock, PORTAINER_API_KEY, published ports, or missing dataNodeId pin", () => {

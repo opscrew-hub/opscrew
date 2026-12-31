@@ -866,6 +866,22 @@ export function fakePortainer(options: FakePortainerOptions = {}) {
       Warnings: null,
     });
   });
+  route("POST", /^\/api\/endpoints\/(\d+)\/docker\/volumes\/create$/, ({ match, user, body }) => {
+    const env = envFor(user, match[1]);
+    if (isReply(env)) return env;
+    const { Name, Labels } = body as { Name: string; Labels?: Record<string, string> };
+    if (state.volumes.some((item) => item.EndpointId === env.Id && item.Name === Name)) {
+      return reply(409, { message: "a volume with the same name already exists" });
+    }
+    const { "com.docker.stack.namespace": project, ...labels } = Labels ?? {};
+    state.volumes.push({
+      EndpointId: env.Id,
+      Name,
+      ...(project !== undefined && { project, swarm: true }),
+      labels,
+    });
+    return reply(201, { Name, Driver: "local", Labels: Labels ?? null });
+  });
   route("DELETE", /^\/api\/endpoints\/(\d+)\/docker\/volumes\/([^/]+)$/, ({ match, user }) => {
     const env = envFor(user, match[1]);
     if (isReply(env)) return env;

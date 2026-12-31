@@ -1496,18 +1496,31 @@ export function planStackTeardown(
         params: { action: "remove", names: [] },
       });
     } else if (foreign.length > 0) {
+      const projectOf = (name: string) =>
+        facts.volumes?.find((volume) => volume.name === name)?.project;
+      const others = foreign.filter((name) => projectOf(name) !== undefined);
+      const unlabelled = foreign.filter((name) => projectOf(name) === undefined);
+      const [holds, them] = unlabelled.length === 1 ? ["it holds", "it"] : ["they hold", "them"];
       changes.push({
         id: "volumes",
         title,
         state: "blocked",
-        reason: `Portainer shows ${foreign.join(", ")} as belonging to ${foreign
-          .map((name) => facts.volumes?.find((volume) => volume.name === name)?.project)
-          .map((project) =>
-            project === undefined ? "no Compose project" : `the project ${project}`,
-          )
-          .join(
-            ", ",
-          )}, not the app stack ${names.app}; OpsCrew deletes no volume that is not the app stack's. Check these volumes in Portainer, or destroy without deleting data.`,
+        reason: [
+          ...(others.length === 0
+            ? []
+            : [
+                `Portainer shows ${others.join(", ")} as belonging to ${others
+                  .map((name) => `the project ${projectOf(name)}`)
+                  .join(
+                    ", ",
+                  )}, not the app stack ${names.app}; OpsCrew deletes no volume that is not the app stack's. Check these volumes in Portainer, or destroy without deleting data.`,
+              ]),
+          ...(unlabelled.length === 0
+            ? []
+            : [
+                `Portainer shows no stack for ${unlabelled.join(", ")} (an earlier OpsCrew's scheduled snapshots could make volumes that way), and OpsCrew deletes no volume it can't tell is the app's. Run the command again without --delete-data. Then check that ${holds} only this app's data, and delete ${them} yourself under Volumes in Portainer.`,
+              ]),
+        ].join(" "),
         params: { action: "remove", names: valid.volumes },
       });
     } else {
@@ -1854,13 +1867,26 @@ const SwarmScheduleComposeSchema = ComposeTextSchema.refine((text) => !/docker\.
     message: "must pin services to dataNodeId (node.id == <id>)",
   });
 
-const DesiredSwarmScheduleStackSchema = z.strictObject({
-  app: AppNameSchema,
-  environmentId: z.int().positive(),
-  swarmId: z.string().min(1).max(128),
-  action: z.enum(["install", "remove"]),
-  compose: SwarmScheduleComposeSchema.optional(),
-});
+const DesiredSwarmScheduleStackSchema = z
+  .strictObject({
+    app: AppNameSchema,
+    environmentId: z.int().positive(),
+    swarmId: z.string().min(1).max(128),
+    action: z.enum(["install", "remove"]),
+    compose: SwarmScheduleComposeSchema.optional(),
+    /**
+     * The app stack's volumes the compose file mounts (`external`), created before it where Docker
+     * has none: Docker makes one that a service mounts first without the app stack's label, and
+     * writes over that label when a stack file declares it, so teardown would take it for another's.
+     */
+    volumes: z.array(VolumeNameSchema).optional(),
+  })
+  .superRefine(({ app, volumes }, ctx) => {
+    const prefix = `${opscrewNames(app).app}_`;
+    if (volumes?.some((name) => !name.startsWith(prefix))) {
+      ctx.addIssue({ code: "custom", path: ["volumes"], message: `must all start with ${prefix}` });
+    }
+  });
 export type DesiredSwarmScheduleStack = z.input<typeof DesiredSwarmScheduleStackSchema>;
 
 /**
@@ -1977,6 +2003,8 @@ export function planSwarmScheduleStack(
     );
   }
   const envKeys = composeVariables(d.compose).sort();
+  const volumes = d.volumes ?? [];
+  const appStack = opscrewNames(d.app).app;
   return {
     schemaVersion: STACK_PLAN_SCHEMA_VERSION,
     purpose: "snapshot-schedule",
@@ -1984,6 +2012,16 @@ export function planSwarmScheduleStack(
     environmentId: d.environmentId,
     swarmId: d.swarmId,
     changes: [
+      ...(volumes.length === 0
+        ? []
+        : [
+            {
+              id: "volumes" as const,
+              title: `Create the volumes ${volumes.join(", ")} for the app stack ${appStack} where they don't exist yet`,
+              state: "change" as const,
+              params: { action: "create", names: volumes, stack: appStack },
+            },
+          ]),
       {
         id: "snapshot-schedule-stack",
         title: `${existing === undefined ? "Create" : "Update"} static non-Git snapshot schedule stack ${name}`,
@@ -2008,7 +2046,11 @@ export function planSwarmScheduleStack(
 export async function applySwarmScheduleStack(
   client: Pick<
     import("./client").PortainerClient,
-    "createSwarmStringStack" | "updateStringStack" | "removeStack"
+    | "createSwarmStringStack"
+    | "updateStringStack"
+    | "removeStack"
+    | "listVolumes"
+    | "createStackVolume"
   >,
   plan: StackPlan,
   options: {
@@ -2052,6 +2094,17 @@ export async function applySwarmScheduleStack(
       "PLAN_HASH_MISMATCH",
       "The Swarm snapshot schedule compose text does not match the approved plan digest.",
     );
+  }
+  const volumes = plan.changes.find((c) => c.id === "volumes");
+  if (volumes !== undefined) {
+    const existing = await client.listVolumes(plan.environmentId);
+    for (const volume of volumes.params.names as string[]) {
+      if (existing.some((each) => each.name === volume)) continue;
+      await client.createStackVolume(plan.environmentId, {
+        name: volume,
+        stack: String(volumes.params.stack),
+      });
+    }
   }
   const envKeys = Array.isArray(change.params.envKeys) ? (change.params.envKeys as string[]) : [];
   const env = envKeys.map((key) => ({ name: key, value: options.env?.[key] ?? "" }));

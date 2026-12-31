@@ -2393,6 +2393,7 @@ export async function reconcilePortainerSwarmScheduleStack(
             swarmId,
             action: "install",
             compose: renderedSchedule.compose,
+            volumes: renderedSchedule.appVolumes,
           },
         )
       : existingSched !== undefined

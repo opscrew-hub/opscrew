@@ -485,6 +485,20 @@ describe("portainerClient", () => {
     await expect(other.systemVersion()).rejects.toThrow(/invalid JSON/);
   });
 
+  it("creates a volume as a Swarm stack's, and leaves one that exists as it is (#758)", async () => {
+    const { client } = setup();
+    const input = { name: "opscrew-shop_cache_data", stack: "opscrew-shop" };
+    expect(await client.createStackVolume(3, input)).toBe("created");
+    expect(await client.listVolumes(3)).toContainEqual({
+      name: "opscrew-shop_cache_data",
+      project: "opscrew-shop",
+    });
+    expect(await client.createStackVolume(3, input)).toBe("exists");
+    await expect(client.createStackVolume(3, { ...input, name: "../x" })).rejects.toThrow(
+      /volume name/,
+    );
+  });
+
   it("treats 404 on removals as already gone", async () => {
     const { client } = setup();
     expect(await client.removeStack(55, 3)).toBe("absent");

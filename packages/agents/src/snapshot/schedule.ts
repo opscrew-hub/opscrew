@@ -10,6 +10,8 @@ import { listText, OpsCrewError } from "@opscrew/core";
 import {
   drillSlotText,
   onSwarm,
+  portainerSnapshotParts,
+  portainerSwarmScheduleParts,
   portainerSwarmScheduleRefusal,
   snapshotParts,
   swarmFolderPart,
@@ -50,7 +52,7 @@ export interface ScheduleOnOptions {
 }
 
 /** `weekly`, `daily`, `every 12 hours`. */
-function everyText(every: string): string {
+export function everyText(every: string): string {
   if (every === "daily" || every === "weekly") return every;
   const hours = Number.parseInt(every, 10);
   return hours === 1 ? "every hour" : `every ${hours} hours`;
@@ -79,6 +81,42 @@ function stopOnlyServices(plan: DeployPlan): string[] {
       .filter((part) => !part.online && part.stopsApp !== true)
       .map((part) => part.name),
   );
+}
+
+/**
+ * True when scheduled snapshots of `plan` could copy nothing without stopping a service that the
+ * user has to name first: in a Portainer they never stop one, nor copy a folder on a Docker Swarm.
+ */
+export function scheduleCopiesNothing(plan: DeployPlan): boolean {
+  if (plan.target.provider === "portainer") {
+    return (
+      (onSwarm(plan) ? portainerSwarmScheduleParts(plan) : portainerSnapshotParts(plan)).length ===
+      0
+    );
+  }
+  return !dataServers(plan).some((server) =>
+    snapshotParts(plan, server).some((part) => part.online || part.stopsApp === true),
+  );
+}
+
+/**
+ * What design says instead of a schedule that would copy nothing ({@link scheduleCopiesNothing}):
+ * the services that stop for their copy, and what copies them. Undefined without one (the app's
+ * folders have a line of their own, `notCopiedText`).
+ */
+export function nothingScheduledLine(plan: DeployPlan, flags: string): string | undefined {
+  const left = stopOnlyServices(plan);
+  if (left.length === 0 || !scheduleCopiesNothing(plan)) return undefined;
+  const names = listText(left);
+  const [stops, them] =
+    left.length === 1 ? ["must stop for its copy", "it"] : ["must stop for their copies", "them"];
+  const instead =
+    plan.target.provider !== "portainer"
+      ? `\`opscrew snapshot schedule on ${left.map((name) => `--stop ${name}`).join(" ")}${flags}\` copies ${them} on a schedule, stopped meanwhile.`
+      : onSwarm(plan)
+        ? `Back ${them} up yourself: in Portainer a scheduled snapshot can't stop a service, and \`opscrew snapshot\` can't take one by hand on a Docker Swarm there either.`
+        : `In Portainer a scheduled snapshot can't stop a service, so take one by hand with \`opscrew snapshot${flags}\`.`;
+  return `No scheduled snapshots: they would copy nothing, because ${names} ${stops}. ${instead}`;
 }
 
 /** What the schedule leaves out: the stop-only services it does not stop, and why. */

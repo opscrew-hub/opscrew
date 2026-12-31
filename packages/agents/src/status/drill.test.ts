@@ -217,6 +217,20 @@ describe("the words of a drill's reasons", () => {
     );
   });
 
+  it("says that a Swarm's drill without a database restored nothing, and a failure without a reason", () => {
+    expect(
+      at(
+        "server",
+        `2026-11-18T03:00:09Z scheduled skipped id=${ID} start=2026-11-18T03:00:05Z stack=opscrew-shop-drill cleaned=true reason=nodatabase`,
+      ),
+    ).toBe(
+      `Last restore drill: ${ID}, scheduled, 2026-11-18 03:00 UTC, skipped: it had no database to restore, so it restored nothing.`,
+    );
+    expect(
+      at("server", `2026-11-18T03:00:09Z scheduled failed id=${ID} start=2026-11-18T03:00:05Z`),
+    ).toBe(`Last restore drill: ${ID}, scheduled, 2026-11-18 03:00 UTC, took 4 s, failed.`);
+  });
+
   it("says on a hosting account that the dump loaded with its tables, never that it is healthy", () => {
     const hosting = (fields: string) =>
       at(
@@ -407,6 +421,63 @@ describe("status's restore drills in a Portainer", () => {
     expect((await report(w)).lines.at(-1)).toBe(
       `Warning: no restore drill within two weeks, though they are scheduled weekly: the last one ended 2026-11-19 03:00 UTC. ${NO_DRILL.portainer}`,
     );
+  });
+});
+
+describe("status's restore drills on a Docker Swarm in Portainer", () => {
+  const swarmWorld = (services: string[], drills: object = { schedule: "weekly" }) => {
+    const base = portainerPlan({ deployed: true });
+    return portainerWorld(
+      stagingPlan(
+        services.map((kind) => ({ kind, name: kind })) as Parameters<typeof stagingPlan>[0],
+        {
+          base: { ...base, target: { ...base.target, swarm: true } } as typeof base,
+          fields: { snapshots: { schedule: { every: "daily" }, drills } },
+        },
+      ),
+    );
+  };
+  const report = (w: PortainerTestWorld) =>
+    drillStatusReport(w.deps, w.plan, undefined, w.services);
+
+  it("reads each database's drill from the schedule stack's containers, its last one's too", async () => {
+    const w = await swarmWorld(["postgres"]);
+    const drill = (container: string, line: string) => {
+      loop(w, container, [`${DRILL_RECORD_PREFIX}${line} part=postgres cleaned=true`]);
+      const found = [...w.docker.containers.values()].at(-1);
+      if (found === undefined) throw new Error("no container");
+      found.labels = {
+        "com.docker.stack.namespace": "opscrew-shop-staging-snapshots",
+        "com.docker.swarm.service.name": "opscrew-shop-staging-snapshots_drill-postgres",
+      };
+    };
+    drill("new", `2026-11-19T03:00:52Z scheduled healthy id=${ID} start=2026-11-19T03:00:00Z`);
+    drill("old", `2026-11-12T03:00:52Z scheduled failed id=${ID} start=2026-11-12T03:00:00Z`);
+    w.deps.clock = { now: () => new Date("2026-11-20T12:00:00Z") };
+    const healthy = `Last scheduled dump drill of postgres: ${ID}, 2026-11-19 03:00 UTC, took 52 s, the dump restored (the app isn't started by it).`;
+    expect((await report(w)).lines).toEqual([healthy]);
+    // None can be run by hand there.
+    w.deps.clock = { now: () => new Date("2026-12-03T04:30:00Z") };
+    expect((await report(w)).lines).toEqual([
+      healthy,
+      "Warning: no restore drill within two weeks, though they are scheduled weekly: the last one ended 2026-11-19 03:00 UTC. Each scheduled one's line is in the log of its drill-<service> container in your Portainer.",
+    ]);
+    drill("new", `2026-11-19T03:00:52Z scheduled failed id=${ID} start=2026-11-19T03:00:00Z`);
+    expect((await report(w)).lines[0]).toBe(
+      `Last scheduled dump drill of postgres: ${ID}, 2026-11-19 03:00 UTC, took 52 s, the dump did not restore: it did not load.`,
+    );
+  });
+
+  it("says none ran yet without a command that is refused there", async () => {
+    expect((await report(await swarmWorld(["postgres"]))).lines).toEqual([
+      "Restore drills: none yet; they are scheduled weekly.",
+    ]);
+    expect((await report(await swarmWorld(["valkey"]))).lines).toEqual([
+      "Restore drills: none; they test databases only, and this app has none.",
+    ]);
+    expect((await report(await swarmWorld(["postgres"], {}))).lines).toEqual([
+      "Restore drills: none; on a Docker Swarm in Portainer only scheduled ones run (`opscrew snapshot drill schedule on --env staging`).",
+    ]);
   });
 });
 

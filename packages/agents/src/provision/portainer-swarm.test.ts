@@ -411,6 +411,11 @@ describe("the app's stacks in a Swarm Portainer (FR-7513, FR-7514)", () => {
     });
     expect(installed.action).toBe("installed");
     expect(fake.stacks.some((s) => s.Name === "opscrew-shop-snapshots")).toBe(true);
+    // The app stack's volumes it mounts are that stack's, so `destroy --delete-data` takes them (#758).
+    expect(await client.listVolumes(3)).toContainEqual({
+      name: "opscrew-shop_snapshots",
+      project: "opscrew-shop",
+    });
 
     // 2. Schedule turned off -> removes opscrew-shop-snapshots stack cleanly!
     const removed = await reconcilePortainerSwarmScheduleStack(deps, {

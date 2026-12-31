@@ -44,6 +44,13 @@ const CACHES = {
 } as const;
 const NAMES = Object.keys(CACHES) as (keyof typeof CACHES)[];
 
+/** The app stack's volumes that the schedule mounts. */
+const MOUNTED = ["snapshots", "cache_data", "dragonfly-queue_data"].map(
+  (name) => `${STACK}_${name}`,
+);
+const LABEL = "com.docker.stack.namespace";
+const OWN = { [LABEL]: STACK };
+
 /** The commands of the guide's section on restoring a scheduled dump. */
 const GUIDE = (() => {
   const page = new URL("../../../../docs/guide/docker-swarm.md", import.meta.url);
@@ -116,6 +123,10 @@ describe.skipIf(Boolean(reason))("scheduled snapshots on a real Swarm in Portain
       .split("\n")
       .filter((line) => line !== "")
       .map((line) => line.split("/")[0] as string);
+  const labels = (volume: string) =>
+    JSON.parse(
+      swarm.manager.run(`docker volume inspect --format '{{json .Labels}}' ${volume}`),
+    ) as unknown;
   const log = (part: string) =>
     swarm.manager.run(`docker service logs --raw ${SCHEDULE}_snapshot-${part} 2>&1`);
 
@@ -138,6 +149,12 @@ describe.skipIf(Boolean(reason))("scheduled snapshots on a real Swarm in Portain
       deploy(STACK, renderPlaceholderStack(shop).content);
       const rendered = renderPortainerSwarmScheduleStack(shop, at);
       expect(rendered.parts).toEqual(["db", ...NAMES]);
+      // As provision does before it deploys the schedule, whose volumes the app's stack doesn't have yet.
+      expect(rendered.appVolumes).toEqual(MOUNTED);
+      for (const name of MOUNTED) {
+        expect(swarm.manager.run(`docker volume ls --quiet --filter name=^${name}$`)).toBe("");
+        swarm.manager.run(`docker volume create --label ${LABEL}=${STACK} ${name}`);
+      }
       // Every 20 seconds, and a copy that failed again after 5.
       deploy(
         SCHEDULE,
@@ -184,11 +201,9 @@ describe.skipIf(Boolean(reason))("scheduled snapshots on a real Swarm in Portain
 
       // One save stays in Dragonfly's volume however many were made, and it never loads that one.
       expect(inside("cache", "ls -A /data")).toBe(`${DRAGONFLY_SAVE}.rdb`);
-      const labels = ["snapshots", "cache_data", "db_data"].map(
-        (name) =>
-          `${name} ${swarm.manager.run(`docker volume inspect --format '{{json .Labels}}' ${STACK}_${name}`)}`,
-      );
-      console.log(`[scheduled snapshots] the volumes' labels: ${labels.join(", ")}`);
+      // The app's stack took them over, as its own: `destroy --delete-data` goes by this label.
+      expect(swarm.containers(`${STACK}_cache`)).toHaveLength(1);
+      for (const name of [...MOUNTED, `${STACK}_db_data`]) expect(labels(name)).toEqual(OWN);
     },
     20 * MINUTES,
   );
@@ -244,4 +259,49 @@ describe.skipIf(Boolean(reason))("scheduled snapshots on a real Swarm in Portain
     expect(head).toBe("REDIS");
     expect(inside("cache", "ls -A /data")).toBe("");
   });
+
+  it(
+    "needs those volumes made first: Docker writes its own label over the one a stack file gives",
+    async () => {
+      const name = "opscrew-probe_data";
+      swarm.manager.run(
+        "docker stack deploy --detach=true --resolve-image never -c - probe",
+        JSON.stringify({
+          version: "3.8",
+          services: {
+            loop: {
+              image: IMAGES.busybox.ref,
+              command: ["sleep", "600"],
+              volumes: ["data:/data"],
+              deploy: { placement: { constraints: [`node.id == ${swarm.manager.id}`] } },
+            },
+          },
+          volumes: { data: { name, labels: OWN } },
+        }),
+      );
+      await swarm.up("probe_loop");
+      expect(labels(name)).toEqual({ [LABEL]: "probe" });
+      await swarm.removeStack("probe");
+      swarm.manager.run(`docker volume rm ${name}`);
+    },
+    5 * MINUTES,
+  );
+
+  it(
+    "leaves only volumes of the app's stack, which can go once both stacks have",
+    async () => {
+      // The schedule's stack went before the restores.
+      const left = swarm.manager.run(
+        `docker volume ls --quiet --filter label=${LABEL}=${SCHEDULE}`,
+      );
+      expect(left).toBe("");
+      await swarm.removeStack(STACK);
+      const own = swarm.manager
+        .run(`docker volume ls --quiet --filter label=${LABEL}=${STACK}`)
+        .split("\n");
+      expect(own).toEqual(expect.arrayContaining([...MOUNTED, `${STACK}_db_data`]));
+      for (const name of MOUNTED) swarm.manager.run(`docker volume rm ${name}`);
+    },
+    5 * MINUTES,
+  );
 });

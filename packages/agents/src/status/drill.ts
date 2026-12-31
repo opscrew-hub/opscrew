@@ -9,11 +9,18 @@
  */
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
-import { COMPOSE_PROJECT_LABEL, COMPOSE_SERVICE_LABEL } from "@opscrew/connector-portainer";
+import {
+  COMPOSE_PROJECT_LABEL,
+  COMPOSE_SERVICE_LABEL,
+  SWARM_SERVICE_LABEL,
+  SWARM_STACK_LABEL,
+  swarmScheduleStackName,
+} from "@opscrew/connector-portainer";
 import type { HostingFiles } from "@opscrew/contracts";
-import { errorText, isUserFacingError, OpsCrewError, plural } from "@opscrew/core";
+import { errorText, isUserFacingError, OpsCrewError, plural, upperFirst } from "@opscrew/core";
 import {
   DRILL_LIMIT_SECONDS,
+  DRILL_NO_DATABASE,
   DRILL_RECORD_PREFIX,
   DRILLS_LOG,
   type DrillRecord,
@@ -21,9 +28,10 @@ import {
   drillRecordsIn,
   drillScheduleHours,
   HOSTING_DRILLS_LOG,
+  onSwarm,
   snapshotParts,
 } from "@opscrew/iac-templates";
-import { APP_SERVER, type DeployPlan, onOneServer } from "@opscrew/plan-schema";
+import { APP_SERVER, DATABASE_KINDS, type DeployPlan, onOneServer } from "@opscrew/plan-schema";
 import { formatUtc } from "@opscrew/secops";
 import type { PhaseDeps } from "../context";
 import { commandFlags } from "../environments/choice";
@@ -57,11 +65,24 @@ const REASONS: Record<string, string> = {
   stopped: "it was stopped",
   login: "no drill database login yet",
   quota: "the account's quota leaves less room than the dump",
+  [DRILL_NO_DATABASE]: "it had no database to restore, so it restored nothing",
 };
 
 /** The line that says no drill ran yet, with drills on. */
 const NONE_YET = (flags: string) =>
   `Restore drills: none yet; \`${drillCommandText(flags)}\` runs one.`;
+
+/** {@link NONE_YET} on a Docker Swarm in Portainer, where only scheduled drills run. */
+function noneYetOnSwarm(plan: DeployPlan, flags: string): string {
+  const every = plan.snapshots?.drills?.schedule;
+  if (every === undefined) {
+    return `Restore drills: none; on a Docker Swarm in Portainer only scheduled ones run (\`opscrew snapshot drill schedule on${flags}\`).`;
+  }
+  const databases = snapshotParts(plan).some(({ kind }) => DATABASE_KINDS.some((d) => d === kind));
+  return databases
+    ? `Restore drills: none yet; they are scheduled ${every}.`
+    : "Restore drills: none; they test databases only, and this app has none.";
+}
 
 /** The hour a drill may take past its slot (the check's). */
 const GRACE_MS = 3_600_000;
@@ -105,7 +126,8 @@ function hostingOutcome(record: DrillRecord): string {
 /** How the drill `record` ended on `target`, in that target's words (research R19, R27). */
 function outcome(record: DrillRecord, target: DrillTarget): string {
   if (record.result === "skipped" || record.result === "failed") {
-    return `${record.result}: ${reasonWords(record, target)}`;
+    const reason = reasonWords(record, target);
+    return reason === "" ? record.result : `${record.result}: ${reason}`;
   }
   if (target === "hosting") return hostingOutcome(record);
   const tables =
@@ -156,11 +178,13 @@ export function drillStatusLine(
 function dumpDrillLine(service: string, record: DrillRecord): string {
   const time = took(record.start, record.end);
   const count = record.tables.find((table) => table.service === service);
+  const reason = reasonWords(record, "portainer");
   const result =
-    record.result === "skipped" || record.result === "failed"
-      ? `${record.result}: ${reasonWords(record, "portainer")}`
+    record.result === "skipped" || (record.result === "failed" && reason !== "")
+      ? `${record.result}: ${reason}`
       : record.result === "healthy"
-        ? `the dump restored with ${plural(count?.count ?? 0, "table")} (the app isn't started by it)`
+        ? // A Docker Swarm's loop checks that there are some, and records no count.
+          `the dump restored${count === undefined ? "" : ` with ${plural(count.count ?? 0, "table")}`} (the app isn't started by it)`
         : `the dump did not restore: ${count === undefined ? "it did not load" : count.count === undefined ? "the restored database did not answer" : "it held no table once restored"}`;
   return [
     `Last scheduled dump drill of ${service}: ${record.id ?? "no snapshot"}`,
@@ -180,7 +204,7 @@ function overdueWarning(
   every: DrillEvery | undefined,
   since: string,
   what: string,
-  o: { target: DrillTarget; flags: string },
+  o: { target: DrillTarget; flags: string; swarm?: boolean },
 ): string[] {
   if (every === undefined) return [];
   if (
@@ -190,16 +214,26 @@ function overdueWarning(
     return [];
   }
   const span = every === "weekly" ? "two weeks" : "two days";
+  const logged = DRILL_TARGET_WORDS[o.target].logged(o.flags);
+  // None can be run by hand on a Docker Swarm in Portainer.
+  const next =
+    o.swarm === true
+      ? upperFirst(logged)
+      : `\`${drillCommandText(o.flags)}\` runs one now; ${logged}`;
   return [
-    `Warning: no restore drill within ${span}, though they are scheduled ${every}: ${what} ${formatUtc(since)}. \`${drillCommandText(o.flags)}\` runs one now; ${DRILL_TARGET_WORDS[o.target].logged(o.flags)}.`,
+    `Warning: no restore drill within ${span}, though they are scheduled ${every}: ${what} ${formatUtc(since)}. ${next}.`,
   ];
 }
 
-/** The records of the drills' log lines in `text`, oldest first. */
+/** The records of the drills' log lines in `text`, oldest first; a Docker Swarm's have a prefix. */
 function drillRecords(text: string): DrillRecord[] {
   return text
     .split(/\r?\n/)
-    .map((line) => drillRecord(line))
+    .map((line) =>
+      drillRecord(
+        line.startsWith(DRILL_RECORD_PREFIX) ? line.slice(DRILL_RECORD_PREFIX.length) : line,
+      ),
+    )
     .filter((record) => record !== undefined);
 }
 
@@ -225,8 +259,9 @@ async function computerDrillLog(deps: PhaseDeps, plan: DeployPlan): Promise<stri
 /**
  * Each scheduled dump drill's last record in the user's Portainer, by its service, and its last
  * that ran (not a skip): the {@link DRILL_RECORD_PREFIX} lines of each `drill-<service>`
- * container of the app's stack, through Portainer's Docker proxy. A recreated container starts a
- * new log, so its records are gone then.
+ * container of the app's stack (on a Docker Swarm of the scheduled snapshots' stack), through
+ * Portainer's Docker proxy. A recreated container starts a new log, so its records are gone once
+ * Docker removed the old one.
  */
 async function readDumpDrills(
   deps: PhaseDeps,
@@ -241,21 +276,35 @@ async function readDumpDrills(
     flags,
     services,
   });
-  const loops = (await place.docker.listContainers([`${COMPOSE_PROJECT_LABEL}=${place.stack}`]))
-    .map((container) => ({ container, name: container.labels[COMPOSE_SERVICE_LABEL] ?? "" }))
-    .filter(({ name }) => name.startsWith("drill-"))
-    .sort((a, b) => a.name.localeCompare(b.name));
-  const drills: { service: string; record: DrillRecord; ran?: DrillRecord }[] = [];
-  for (const { container, name } of loops) {
+  const schedule = swarmScheduleStackName(plan.app.name);
+  const [of, nameOf] = onSwarm(plan)
+    ? [
+        `${SWARM_STACK_LABEL}=${schedule}`,
+        // Swarm names a stack's service `<stack>_<service>`.
+        (labels: Record<string, string>) =>
+          labels[SWARM_SERVICE_LABEL]?.slice(`${schedule}_`.length),
+      ]
+    : [
+        `${COMPOSE_PROJECT_LABEL}=${place.stack}`,
+        (labels: Record<string, string>) => labels[COMPOSE_SERVICE_LABEL],
+      ];
+  // A Swarm keeps a service's last few containers.
+  const loops = new Map<string, DrillRecord[]>();
+  for (const container of await place.docker.listContainers([of])) {
+    const name = nameOf(container.labels) ?? "";
+    if (!name.startsWith("drill-")) continue;
     const { stdout } = await place.docker.containerLogs(container.id);
-    const records = drillRecordsIn(stdout);
-    const record = records.at(-1);
-    const ran = lastRan(records);
-    if (record !== undefined) {
-      drills.push({ service: name.slice("drill-".length), record, ...(ran ? { ran } : {}) });
-    }
+    const service = name.slice("drill-".length);
+    loops.set(service, [...(loops.get(service) ?? []), ...drillRecordsIn(stdout)]);
   }
-  return drills;
+  return [...loops]
+    .sort(([a], [b]) => a.localeCompare(b))
+    .flatMap(([service, records]) => {
+      records.sort((a, b) => a.end.localeCompare(b.end));
+      const record = records.at(-1);
+      const ran = lastRan(records);
+      return record === undefined ? [] : [{ service, record, ...(ran ? { ran } : {}) }];
+    });
 }
 
 /** The newest end among `records`, if any. */
@@ -297,8 +346,10 @@ export async function drillStatusReport(
       const manuals = await readPortainerDrills(deps.paths);
       const manual = manuals.at(-1);
       const dumps = every === undefined ? [] : await readDumpDrills(deps, plan, flags, services);
+      const swarm = onSwarm(plan);
       if (manual === undefined && dumps.length === 0) {
-        return { lines: plan.snapshots?.drills === undefined ? [] : [NONE_YET(flags)] };
+        if (plan.snapshots?.drills === undefined) return { lines: [] };
+        return { lines: [swarm ? noneYetOnSwarm(plan, flags) : NONE_YET(flags)] };
       }
       const since = newestEnd(
         [lastRan(manuals), ...dumps.map((each) => each.ran)].filter((each) => each !== undefined),
@@ -309,7 +360,7 @@ export async function drillStatusReport(
           ...dumps.map(({ service, record }) => dumpDrillLine(service, record)),
           ...(since === undefined
             ? []
-            : overdueWarning(deps, every, since, "the last one ended", { target, flags })),
+            : overdueWarning(deps, every, since, "the last one ended", { target, flags, swarm })),
         ]),
       };
     }

@@ -31,6 +31,7 @@ import {
 } from "@opscrew/core";
 import {
   type DeployPlan,
+  type PlanService,
   snapshotScheduleOf,
   storageVolumeKey,
   storageVolumesCopied,
@@ -38,10 +39,14 @@ import {
 } from "@opscrew/plan-schema";
 import { stringify } from "yaml";
 import { enabledServices, serviceImageRef } from "../catalog";
-import { DRILL_RECORD_PREFIX } from "../drill/record";
+import { DRILL_NO_DATABASE, DRILL_RECORD_PREFIX } from "../drill/record";
 import { drillScheduleHours } from "../drill/script";
 import { IMAGES } from "../pins";
-import { portainerSnapshotParts, SNAPSHOTS_VOLUME } from "../portainer-target/snapshots";
+import {
+  type PortainerSnapshotPart,
+  portainerSnapshotParts,
+  SNAPSHOTS_VOLUME,
+} from "../portainer-target/snapshots";
 import { portainerServiceEnvironment, portainerStackName } from "../portainer-target/stack";
 import { appStopGraceSeconds } from "../python/server";
 import { FILES_VOLUME, SQLITE_VOLUME } from "../runtime";
@@ -452,6 +457,18 @@ function ephemeralLocalDrillCommand(part: SnapshotPart): string | undefined {
   }
 }
 
+/**
+ * What the scheduled snapshots of a Docker Swarm in Portainer copy of `plan`: each service copied
+ * while it runs. The app's folders have no service, so none is copied: `design` names those.
+ */
+export function portainerSwarmScheduleParts(
+  plan: DeployPlan,
+): (PortainerSnapshotPart & { service: PlanService })[] {
+  return portainerSnapshotParts(plan).flatMap(({ service, ...part }) =>
+    service === undefined ? [] : [{ ...part, service }],
+  );
+}
+
 /** Rendered static non-Git Portainer Swarm schedule/drill stack (no Docker socket, no Portainer key). */
 export interface RenderedSwarmScheduleStack {
   stackName: string;
@@ -461,6 +478,11 @@ export interface RenderedSwarmScheduleStack {
   parts: string[];
   /** Database service names covered by the scheduled ADR 0034 drill, if enabled. */
   drillParts: string[];
+  /**
+   * The app stack's volumes its services mount, by Docker's names: provision creates those that
+   * don't exist yet as the app stack's, since Docker would make them without its label.
+   */
+  appVolumes: string[];
 }
 
 /**
@@ -518,10 +540,7 @@ export function renderPortainerSwarmScheduleStack(
   const stack = portainerStackName(plan);
   const scheduleStack = `${stack}${SWARM_SNAPSHOT_SCHEDULE_SUFFIX}`;
   const everySeconds = scheduleHours(schedule.every) * 3600;
-  // The app's folders have no service: `design` names those no snapshot here holds.
-  const copied = portainerSnapshotParts(plan).flatMap(({ service, ...part }) =>
-    service === undefined ? [] : [{ ...part, service }],
-  );
+  const copied = portainerSwarmScheduleParts(plan);
   if (copied.length === 0) {
     throw new OpsCrewError(
       "PHASE_PRECONDITION",
@@ -649,6 +668,10 @@ export function renderPortainerSwarmScheduleStack(
     }
   }
 
+  const volumes: Record<string, { name?: string; external?: true }> = {
+    [SNAPSHOTS_VOLUME]: { name: `${stack}_${SNAPSHOTS_VOLUME}`, external: true },
+    ...extraVolumes,
+  };
   const document = {
     version: "3.8",
     services,
@@ -659,13 +682,7 @@ export function renderPortainerSwarmScheduleStack(
       },
       ...(drillParts.length > 0 ? { drill_isolated: { driver: "overlay", internal: true } } : {}),
     },
-    volumes: {
-      [SNAPSHOTS_VOLUME]: {
-        name: `${stack}_${SNAPSHOTS_VOLUME}`,
-        external: true,
-      },
-      ...extraVolumes,
-    },
+    volumes,
   };
 
   const header = [
@@ -680,6 +697,9 @@ export function renderPortainerSwarmScheduleStack(
     sha256: sha256Hex(compose),
     parts: copied.map((part) => part.name),
     drillParts,
+    appVolumes: Object.values(document.volumes).flatMap(({ name }) =>
+      name === undefined ? [] : [name],
+    ),
   };
 }
 
@@ -1187,7 +1207,7 @@ export function renderOwnSwarmSnapshotUnits(
           `  fi`,
           `  if [ "$_drill_ok" = "1" ]; then`,
           `    _cnt="$(docker exec "$_c" sh -c ${shellQuote(countCmd)} 2>/dev/null || true)"`,
-          `    case "$_cnt" in ""|*[!0-9]*) _drill_ok=0 ;; *) [ "$_cnt" -gt 0 ] || _drill_ok=0 ;; esac`,
+          `    case "$_cnt" in ""|*[!0-9]*) _drill_ok=0 ;; *) if [ "$_cnt" -gt 0 ]; then _restored=1; else _drill_ok=0; fi ;; esac`,
           `  fi`,
           `  docker rm -f "$_c" >/dev/null 2>&1 || true`,
           "else",
@@ -1227,9 +1247,13 @@ export function renderOwnSwarmSnapshotUnits(
       '_start="$(date -u +%Y-%m-%dT%H:%M:%SZ)"',
       '_drill_pw="$(od -An -tx1 -N16 /dev/urandom | tr -d " \\n")"',
       "_drill_ok=1",
+      "_restored=0",
       ...drillSteps,
       "cleanup",
-      'if [ "$_drill_ok" = "1" ]; then',
+      "# Nothing failed, but only a database that was restored makes the drill healthy",
+      'if [ "$_drill_ok$_restored" = "10" ]; then',
+      `  echo "${DRILL_RECORD_PREFIX}$(date -u +%Y-%m-%dT%H:%M:%SZ) scheduled skipped id=\${latest##*/} start=$_start stack=$DRILL_STACK cleaned=true reason=${DRILL_NO_DATABASE}" >> "${appRoot}/.snapshots/drills.log"`,
+      'elif [ "$_drill_ok" = "1" ]; then',
       `  echo "${DRILL_RECORD_PREFIX}$(date -u +%Y-%m-%dT%H:%M:%SZ) scheduled healthy id=\${latest##*/} start=$_start stack=$DRILL_STACK cleaned=true" >> "${appRoot}/.snapshots/drills.log"`,
       "else",
       `  echo "${DRILL_RECORD_PREFIX}$(date -u +%Y-%m-%dT%H:%M:%SZ) scheduled failed id=\${latest##*/} start=$_start stack=$DRILL_STACK cleaned=true" >> "${appRoot}/.snapshots/drills.log"`,

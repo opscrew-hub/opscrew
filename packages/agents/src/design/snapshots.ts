@@ -36,7 +36,13 @@ import {
 } from "../snapshot/folders";
 import { dataServers } from "../snapshot/hosts";
 import { backupsBucketName, offsitePriceText, offsiteText } from "../snapshot/offsite";
-import { leftOutLine, scheduleText, undrilledLine } from "../snapshot/schedule";
+import {
+  leftOutLine,
+  nothingScheduledLine,
+  scheduleCopiesNothing,
+  scheduleText,
+  undrilledLine,
+} from "../snapshot/schedule";
 import { swarmCopyHint } from "../snapshot/settings";
 import { storageServerOf } from "../storage-server/provision";
 
@@ -72,7 +78,8 @@ function ownsData(plan: Pick<DeployPlan, "target">): boolean {
  *   the target, wherever snapshots can be (not this computer, a site, a hosting account, a preview
  *   environment or a Docker Swarm);
  * - and on an own server or a Portainer whose data matters (`dataCriticality` not `none`), with
- *   data to snapshot, design's proposal: weekly, the last 4 kept, and when the plan has no copy,
+ *   data to snapshot, design's proposal: weekly, the last 4 kept (unless that would copy nothing,
+ *   {@link scheduleCopiesNothing}), and when the plan has no copy,
  *   one kept 90 days in the bucket `<app>-<env>-backups` on Cloudflare R2 when the domain is there
  *   (the other providers need a region, which only the user knows here).
  */
@@ -110,7 +117,7 @@ export function withDesignedSnapshots(
       ...plan,
       snapshots: { ...plan.snapshots, schedule: {} },
     }).length > 0;
-  const proposeSchedule = proposed && !portainerSwarmStopRequired;
+  const proposeSchedule = proposed && !portainerSwarmStopRequired && !scheduleCopiesNothing(plan);
   const r2 = plan.dns.provider === "cloudflare" && plan.dns.domain !== undefined;
   const offsite =
     kept ??
@@ -208,6 +215,9 @@ export function snapshotDesignLines(plan: DeployPlan, flags: string): string[] {
     }).length > 0
   ) {
     lines.push(SWARM_SNAPSHOTS_LINE);
+  } else if (ownsData(plan) && plan.environment?.previews === undefined && !snapshots?.schedule) {
+    const nothing = nothingScheduledLine(plan, flags);
+    if (nothing !== undefined) lines.push(nothing);
   }
   if (snapshots === undefined) return lines;
   const where =

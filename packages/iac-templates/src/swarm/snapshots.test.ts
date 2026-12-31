@@ -20,6 +20,7 @@ import { parse } from "yaml";
 import { testContext } from "../__fixtures__/plans";
 import { serviceSpec } from "../catalog";
 import { withServices } from "../catalog/__fixtures__/plans";
+import { DRILL_NO_DATABASE, drillRecordsIn } from "../drill/record";
 import { portainerTestPlan } from "../portainer-target/__fixtures__/plans";
 import { withOwnDatabase } from "../workflow/__fixtures__/own-database";
 import { withBuild } from "../workflow/__fixtures__/plans";
@@ -243,6 +244,8 @@ describe("Swarm snapshots, schedules, and drills templates (T11309, FR-11309..11
     expect(rendered.stackName).toBe("opscrew-shop-snapshots");
     expect(rendered.parts).toEqual(["db"]);
     expect(rendered.drillParts).toEqual(["db"]);
+    // Not the drill's own scratch volume, which is this stack's.
+    expect(rendered.appVolumes).toEqual(["opscrew-shop_snapshots"]);
     expect(rendered.compose).toContain(SWARM_SCHEDULE_MANAGED_MARKER);
     expect(rendered.compose).not.toContain("docker.sock");
     expect(rendered.compose).not.toContain("PORTAINER_API_KEY");
@@ -646,10 +649,12 @@ describe("Swarm snapshots, schedules, and drills templates (T11309, FR-11309..11
     ]);
   });
 
-  it("drills the schedule's own latest snapshot, not a newer one by hand", () => {
-    const plan = ownSwarmPostgres({
-      snapshots: { schedule: { every: "daily", keep: 3 }, drills: { schedule: "weekly" } },
-    });
+  const DRILLED = {
+    snapshots: { schedule: { every: "daily", keep: 3 }, drills: { schedule: "weekly" } },
+  };
+
+  /** Runs the scheduled drill of `plan`, whose scheduled snapshots hold `files`. */
+  const runDrill = (plan: DeployPlan, files: string[], tar = 0) => {
     const { drill } = renderOwnSwarmSnapshotUnits(plan, { clusterId: CLUSTER, dataNodeId: NODE });
     const dir = mkdtempSync(join(tmpdir(), "opscrew-swarm-drill-"));
     tempDirs.push(dir);
@@ -662,10 +667,12 @@ describe("Swarm snapshots, schedules, and drills templates (T11309, FR-11309..11
     ] as const) {
       mkdirSync(join(snapshots, id), { recursive: true });
       writeFileSync(join(snapshots, id, "about.json"), `${JSON.stringify({ id, kind })}\n`);
-      if (kind === "scheduled") writeFileSync(join(snapshots, id, "db.dump"), "rows\n");
+      for (const file of kind === "scheduled" ? files : []) {
+        writeFileSync(join(snapshots, id, file), "rows\n");
+      }
     }
     mkdirSync(join(dir, "bin"));
-    const docker = `#!/bin/sh\ncase "$1" in info) echo "active true ${CLUSTER} ${NODE}" ;; exec) echo 7 ;; esac\n`;
+    const docker = `#!/bin/sh\ncase "$1 $*" in info*) echo "active true ${CLUSTER} ${NODE}" ;; exec*) echo 7 ;; run*" tar "*) exit ${tar} ;; esac\n`;
     writeFileSync(join(dir, "bin", "docker"), docker);
     chmodSync(join(dir, "bin", "docker"), 0o755);
     const script = join(dir, "swarm-drill.sh");
@@ -684,10 +691,30 @@ describe("Swarm snapshots, schedules, and drills templates (T11309, FR-11309..11
       timeout: 30_000,
       encoding: "utf8",
     });
+    return { status, stderr, log: readFileSync(join(snapshots, "drills.log"), "utf8") };
+  };
+
+  it("drills the schedule's own latest snapshot, not a newer one by hand", () => {
+    const { status, stderr, log } = runDrill(ownSwarmPostgres(DRILLED), ["db.dump"]);
     expect(status, stderr).toBe(0);
-    expect(readFileSync(join(snapshots, "drills.log"), "utf8")).toMatch(
-      /scheduled healthy id=20261228T120000Z /,
-    );
+    expect(log).toMatch(/scheduled healthy id=20261228T120000Z /);
+  });
+
+  it("says that a drill without a database restored nothing, never that it is healthy", () => {
+    const plan = ownSwarmPostgres({
+      ...DRILLED,
+      services: [],
+      storage: { files: { dir: "uploads" } },
+    });
+    const { status, stderr, log } = runDrill(plan, ["files.tar"]);
+    expect(status, stderr).toBe(0);
+    expect(drillRecordsIn(log)).toMatchObject([
+      { result: "skipped", id: "20261228T120000Z", reason: DRILL_NO_DATABASE },
+    ]);
+    // A folder's copy that is no whole archive still fails it.
+    const broken = runDrill(plan, ["files.tar"], 1);
+    expect(broken.status).toBe(1);
+    expect(drillRecordsIn(broken.log)).toMatchObject([{ result: "failed" }]);
   });
 
   it("stops and copies nothing when a folder's volume isn't there", () => {

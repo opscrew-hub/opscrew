@@ -126,6 +126,8 @@ export interface SwarmServiceSummary {
   addonLabels?: string[];
   /** The image its spec names, as Docker gives it. */
   image?: string;
+  /** When the service was created (Docker's `CreatedAt`); an update keeps it. */
+  createdAt?: string;
   /** Its `dev.opscrew.preview` label: the app whose pull request's preview it is of. */
   previewOf?: string;
 }
@@ -391,6 +393,14 @@ export interface PortainerClient {
    * (`com.docker.stack.namespace`) as `project`.
    */
   listVolumes(environmentId: number): Promise<VolumeSummary[]>;
+  /**
+   * `POST /api/endpoints/{id}/docker/volumes/create`, labelled as the Swarm stack `stack`'s, on the
+   * node Portainer reaches. `exists` (with whatever labels) when that node has one of that name.
+   */
+  createStackVolume(
+    environmentId: number,
+    input: { name: string; stack: string },
+  ): Promise<"created" | "exists">;
   /** `DELETE /api/endpoints/{id}/docker/volumes/{name}`. */
   removeVolume(environmentId: number, name: string): Promise<"removed" | "absent">;
   /** `GET /api/endpoints/{id}/registries`: the entries the token's user may use there. */
@@ -893,6 +903,7 @@ export function portainerClient(
           ...(secrets.length > 0 ? { secrets: [...new Set(secrets)].sort() } : {}),
           ...(addonLabels.length > 0 ? { addonLabels } : {}),
           ...(image !== undefined && image !== "" && { image }),
+          ...(svc.CreatedAt !== undefined && { createdAt: svc.CreatedAt }),
           ...(previewOf !== undefined && previewOf !== "" && { previewOf }),
         };
       });
@@ -1141,6 +1152,25 @@ export function portainerClient(
           ...(previewOf !== undefined && previewOf !== "" && { previewOf }),
         };
       });
+    },
+    async createStackVolume(environmentId, input) {
+      const name = VolumeNameSchema.safeParse(input.name);
+      if (!name.success) {
+        throw new OpsCrewError("INVALID_INPUT", "That is not a Docker volume name.");
+      }
+      try {
+        await call({
+          method: "POST",
+          path: `/api/endpoints/${id(environmentId)}/docker/volumes/create`,
+          body: { Name: name.data, Labels: { [SWARM_STACK_LABEL]: input.stack } },
+          action: `create the volume ${name.data}`,
+          access: "create the app's volumes",
+        });
+        return "created";
+      } catch (error) {
+        if (error instanceof PortainerApiError && error.status === 409) return "exists";
+        throw error;
+      }
     },
     async removeVolume(environmentId, name) {
       const valid = VolumeNameSchema.safeParse(name);
@@ -1665,6 +1695,7 @@ const swarmConfigSchema = z.object({
 });
 const swarmServiceSchema = z.object({
   ID: z.string().min(1),
+  CreatedAt: z.string().optional(),
   Spec: z
     .object({
       Name: z.string().optional(),

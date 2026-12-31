@@ -71,6 +71,8 @@ export {
   previewGateNames,
   SWARM_SCALER_MANAGED_MARKER,
   SWARM_SCALER_STACK_SUFFIX,
+  SWARM_SERVICE_LABEL,
+  SWARM_STACK_LABEL,
   swarmScalerStackName,
 } from "./names";
 export {
