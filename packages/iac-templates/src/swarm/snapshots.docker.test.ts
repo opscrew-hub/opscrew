@@ -1,9 +1,10 @@
 /**
  * The scheduled snapshots of an app on a Docker Swarm in Portainer (feature 113, FR-11311) on a real
  * Swarm of two nodes, in the order provision installs them: their stack beside the app's placeholder,
- * then the app's first version. PostgreSQL's copy and those of Valkey, Redis and Dragonfly in both
- * their modes are taken on the data node once the services run, each keeps its own number of copies,
- * and Dragonfly keeps one save in its data volume. Then the guide's own commands put each copy back,
+ * then the app's first version. The copies of the four databases and those of Valkey, Redis and
+ * Dragonfly in both their modes are taken on the data node once the services run, each keeps its own
+ * number of copies, the scheduled drills restore each database's, and Dragonfly keeps one save in its
+ * data volume. Then the guide's own commands put each copy back, a database's into an empty server,
  * and Dragonfly is copied as on the user's own Swarm. The Swarm is a container of its own, never this
  * computer's Docker. Runs only with `OPSCREW_DOCKER_TESTS=1`.
  */
@@ -25,7 +26,11 @@ import {
 } from "../workflow/snapshots";
 import { type DindSwarm, dindSwarm, MINUTES, until } from "./__fixtures__/dind";
 import { renderSwarmStack, swarmStackEnvKeys } from "./index";
-import { renderPortainerSwarmScheduleStack, swarmOnlineExecDumpCommand } from "./snapshots";
+import {
+  renderPortainerSwarmScheduleStack,
+  swarmOnlineExecCountCommand,
+  swarmOnlineExecDumpCommand,
+} from "./snapshots";
 
 const reason = skipReason();
 if (reason) console.warn(`[iac-templates] skipping a Swarm's scheduled snapshots: ${reason}`);
@@ -43,6 +48,63 @@ const CACHES = {
   "redis-queue": { kind: "redis", mode: "queue", load: "appendonly.aof.manifest" },
 } as const;
 const NAMES = Object.keys(CACHES) as (keyof typeof CACHES)[];
+/** The name of a service's copy. */
+const fileOf = (name: string) => (name in CACHES ? `${name}.rdb` : `${name}.dump`);
+
+/** The rows each database holds when it is copied: an empty field and letters beyond ASCII among them. */
+const TABLE = "CREATE TABLE greeting (id int PRIMARY KEY, word varchar(40))";
+const ROWS = "INSERT INTO greeting VALUES (1, 'hello'), (2, 'dobr\u00fd de\u0148'), (3, NULL)";
+const READ = "SELECT id, word FROM greeting ORDER BY id";
+/** What {@link CHANGE} leaves must be gone after a restore. */
+const CHANGE = ["UPDATE greeting SET word = 'changed'", "CREATE TABLE since (n int)"];
+
+const psql = (sql: string) =>
+  `PGPASSWORD="$POSTGRES_PASSWORD" psql -XqtA -v ON_ERROR_STOP=1 -h 127.0.0.1 -U app -d app -c "${sql}"`;
+const mysql = (client: string, password: string) => (sql: string) =>
+  `MYSQL_PWD="$${password}" ${client} --default-character-set=utf8mb4 -h 127.0.0.1 -u root -N -B app -e "${sql}"`;
+const mongo = (script: string) =>
+  `HOME=/tmp mongosh --quiet --host 127.0.0.1 -u app -p "$MONGO_INITDB_ROOT_PASSWORD" --authenticationDatabase admin app --eval '${script}'`;
+
+interface Database {
+  kind: "postgres" | "mysql" | "mariadb" | "mongodb";
+  /** Commands in its container; `fill` may run again after a try that failed. */
+  fill: string[];
+  read: string;
+  change: string[];
+  /** A word of the guide's commands for it. */
+  load: string;
+}
+const sqlDatabase = (
+  kind: Database["kind"],
+  load: string,
+  client: (sql: string) => string,
+): Database => ({
+  kind,
+  fill: [client(`DROP TABLE IF EXISTS greeting; ${TABLE}; ${ROWS}`)],
+  read: client(READ),
+  change: CHANGE.map(client),
+  load,
+});
+/** The four databases, by the service's name. */
+const DATABASES: Record<string, Database> = {
+  db: sqlDatabase("postgres", "pg_restore", psql),
+  mysql: sqlDatabase("mysql", "&& mysql -h", mysql("mysql", "MYSQL_ROOT_PASSWORD")),
+  mariadb: sqlDatabase("mariadb", "&& mariadb -h", mysql("mariadb", "MARIADB_ROOT_PASSWORD")),
+  mongodb: {
+    kind: "mongodb",
+    fill: [
+      mongo(
+        'db.greeting.deleteMany({}); db.greeting.insertMany([{ _id: 1, word: "hello" }, { _id: 2, word: "dobr\u00fd de\u0148" }, { _id: 3, word: null }]).acknowledged',
+      ),
+    ],
+    read: mongo("JSON.stringify(db.greeting.find().sort({ _id: 1 }).toArray())"),
+    change: [
+      mongo('db.greeting.updateMany({}, { $set: { word: "changed" } }).acknowledged'),
+      mongo("db.since.insertOne({}).acknowledged"),
+    ],
+    load: "mongorestore",
+  },
+};
 
 /** The app stack's volumes that the schedule mounts. */
 const MOUNTED = ["snapshots", "cache_data", "dragonfly-queue_data"].map(
@@ -72,7 +134,7 @@ function plan(): DeployPlan {
   return DeployPlanSchema.parse(
     withServices(
       [
-        { kind: "postgres", name: "db" },
+        ...Object.entries(DATABASES).map(([name, { kind }]) => ({ kind, name })),
         ...NAMES.map((name) => {
           const { kind, mode } = CACHES[name];
           return { kind, name, options: { mode } };
@@ -82,7 +144,7 @@ function plan(): DeployPlan {
         ...base,
         target: { ...base.target, swarm: true },
         deploy: { ...base.deploy, snapshots: false },
-        snapshots: { schedule: { every: "daily", keep: 1 } },
+        snapshots: { schedule: { every: "daily", keep: 1 }, drills: { schedule: "weekly" } },
       },
     ),
   );
@@ -91,10 +153,12 @@ function plan(): DeployPlan {
 describe.skipIf(Boolean(reason))("scheduled snapshots on a real Swarm in Portainer", () => {
   let swarm: DindSwarm;
   const shop = plan();
-  const cache = snapshotParts(shop).find(({ name }) => name === "cache") as SnapshotPart;
+  const part = (name: string) =>
+    snapshotParts(shop).find((each) => each.name === name) as SnapshotPart;
 
   beforeAll(async () => {
-    swarm = await dindSwarm(2);
+    // The manager is the data node: four databases, their drills' and six caches and queues.
+    swarm = await dindSwarm(2, "8g");
     swarm.buildApp();
   }, 10 * MINUTES);
   afterAll(() => swarm?.remove());
@@ -108,11 +172,11 @@ describe.skipIf(Boolean(reason))("scheduled snapshots on a real Swarm in Portain
     const { cli, password } = REDIS_CLIENTS[CACHES[name].kind];
     return inside(name, `REDISCLI_AUTH="$${password}" ${cli} ${command}`);
   };
-  const sql = (statement: string) =>
-    inside(
-      "db",
-      `PGPASSWORD="$POSTGRES_PASSWORD" psql -XqtA -v ON_ERROR_STOP=1 -h 127.0.0.1 -U app -d app -c "${statement}"`,
-    );
+  /** How many tables or collections the database `name` has, once it answers. */
+  const tables = (name: string) =>
+    inside(name, swarmOnlineExecCountCommand(part(name)) as string)
+      .split("\n")
+      .at(-1);
   /** The finished snapshots that hold `file`, oldest first. */
   const copies = (file: string) =>
     swarm.manager
@@ -127,11 +191,13 @@ describe.skipIf(Boolean(reason))("scheduled snapshots on a real Swarm in Portain
     JSON.parse(
       swarm.manager.run(`docker volume inspect --format '{{json .Labels}}' ${volume}`),
     ) as unknown;
-  const log = (part: string) =>
-    swarm.manager.run(`docker service logs --raw ${SCHEDULE}_snapshot-${part} 2>&1`);
+  const log = (loop: string) =>
+    swarm.manager.run(`docker service logs --raw ${SCHEDULE}_${loop} 2>&1`);
+  /** What each database held when it was copied. */
+  const held: Record<string, string> = {};
 
   it(
-    "copies the database, the caches and the queues, each with its own number of copies",
+    "copies the databases, the caches and the queues, each with its own number of copies",
     async () => {
       const at = { configs: "file" as const, dataNodeId: swarm.manager.id };
       const names = swarmStackEnvKeys(renderSwarmStack(shop, testContext(), at).stack.content);
@@ -148,55 +214,74 @@ describe.skipIf(Boolean(reason))("scheduled snapshots on a real Swarm in Portain
 
       deploy(STACK, renderPlaceholderStack(shop).content);
       const rendered = renderPortainerSwarmScheduleStack(shop, at);
-      expect(rendered.parts).toEqual(["db", ...NAMES]);
+      expect(rendered.parts).toEqual([...Object.keys(DATABASES), ...NAMES]);
+      expect(rendered.drillParts).toEqual(Object.keys(DATABASES));
       // As provision does before it deploys the schedule, whose volumes the app's stack doesn't have yet.
       expect(rendered.appVolumes).toEqual(MOUNTED);
       for (const name of MOUNTED) {
         expect(swarm.manager.run(`docker volume ls --quiet --filter name=^${name}$`)).toBe("");
         swarm.manager.run(`docker volume create --label ${LABEL}=${STACK} ${name}`);
       }
-      // Every 20 seconds, and a copy that failed again after 5.
-      deploy(
-        SCHEDULE,
-        rendered.compose.replaceAll("EVERY=86400", "EVERY=20").replaceAll("sleep 900", "sleep 5"),
-      );
+      // Every 20 seconds, a copy that failed again after 5, and a drill every minute.
+      let quick = rendered.compose;
+      for (const [slow, fast] of [
+        ["EVERY=86400", "EVERY=20"],
+        ["sleep 900", "sleep 5"],
+        ["EVERY=604800", "EVERY=60"],
+      ] as const) {
+        expect(quick).toContain(slow);
+        quick = quick.replaceAll(slow, fast);
+      }
+      deploy(SCHEDULE, quick);
       await swarm.up(`${SCHEDULE}_snapshot-cache`);
       await until("the copy before the app's first version to fail", () =>
-        log("cache").includes("OpsCrew: the snapshot of cache failed"),
+        log("snapshot-cache").includes("OpsCrew: the snapshot of cache failed"),
       );
       expect(copies("cache.rdb")).toEqual([]);
 
       swarm.deploy(shop, values);
-      for (const name of ["db", ...NAMES]) await swarm.up(`${STACK}_${name}`);
-      await until(
-        "PostgreSQL",
-        () => sql("CREATE TABLE greeting AS SELECT 'hello' AS word") === "",
-      );
+      for (const name of rendered.parts) await swarm.up(`${STACK}_${name}`);
+      for (const [name, { fill, read }] of Object.entries(DATABASES)) {
+        held[name] = await until(`the rows of ${name}`, () => {
+          for (const command of fill) inside(name, command);
+          return inside(name, read);
+        });
+        expect(held[name]).toMatch(/hello[\s\S]*dobr\u00fd de\u0148/);
+      }
       for (const name of NAMES) {
         await until(name, () => redis(name, "SET greeting hello") === "OK");
       }
-      for (const name of ["db", ...NAMES]) {
+      for (const name of rendered.parts) {
         expect(swarm.containers(`${SCHEDULE}_snapshot-${name}`).map(({ node }) => node.id)).toEqual(
           [swarm.manager.id],
         );
       }
 
-      const files = ["db.dump", ...NAMES.map((name) => `${name}.rdb`)];
-      for (const file of files) {
-        const part = file.slice(0, file.lastIndexOf("."));
+      for (const name of rendered.parts) {
+        const file = fileOf(name);
         // The second copy from now on began after those writes.
         let last = copies(file).at(-1) ?? "";
         for (const which of ["next", "second"]) {
           const newer = () => copies(file).find((id) => id > last);
-          last = await until(`the ${which} ${file}`, newer, 300, () => log(part));
+          last = await until(`the ${which} ${file}`, newer, 300, () => log(`snapshot-${name}`));
         }
         await until(`only one ${file}`, () => copies(file).length === 1);
       }
 
+      // Each drill restores its database's copy, and again: the first left its folder clean.
+      for (const name of rendered.drillParts) {
+        await until(
+          `two drills of ${name}`,
+          () => log(`drill-${name}`).split(" scheduled healthy ").length > 2,
+          300,
+          () => log(`drill-${name}`),
+        );
+      }
+
       // No loop was ever restarted, by its image's health check or by a failure.
-      for (const part of rendered.parts) {
-        const tasks = swarm.manager.run(`docker service ps --quiet ${SCHEDULE}_snapshot-${part}`);
-        expect(tasks.split("\n"), part).toHaveLength(1);
+      for (const name of rendered.parts) {
+        const tasks = swarm.manager.run(`docker service ps --quiet ${SCHEDULE}_snapshot-${name}`);
+        expect(tasks.split("\n"), name).toHaveLength(1);
       }
 
       // One save stays in Dragonfly's volume however many were made, and it never loads that one.
@@ -205,32 +290,67 @@ describe.skipIf(Boolean(reason))("scheduled snapshots on a real Swarm in Portain
       expect(swarm.containers(`${STACK}_cache`)).toHaveLength(1);
       for (const name of [...MOUNTED, `${STACK}_db_data`]) expect(labels(name)).toEqual(OWN);
     },
-    20 * MINUTES,
+    30 * MINUTES,
   );
 
   it(
     "puts every copy back with the guide's commands",
     async () => {
-      await swarm.removeStack(SCHEDULE);
       const run = (...blocks: string[]) => swarm.manager.run(["set -e", ...blocks].join("\n"));
-      run(guide("_app=0"));
+      const stopped = (service: string) =>
+        until(`${service} to stop`, () => swarm.containers(service).length === 0);
       const find = guide("SNAP_DIR=");
+      /** Stops the schedule of `name`, and answers its one copy, which stays, and the way to name it. */
+      const hold = (name: string) => {
+        run(guide("snapshot-$SERVICE=0").replace("SERVICE=db", `SERVICE=${name}`));
+        const [id = "", ...more] = copies(fileOf(name));
+        expect([id, more]).toEqual([expect.stringMatching(/^\d{8}T\d{6}Z$/), []]);
+        return { id, service: `SERVICE=${name}` };
+      };
+      /** Starts it again: its next copy takes the place of the one restored. */
+      const release = async (name: string, id: string) => {
+        expect(copies(fileOf(name))).toEqual([id]);
+        run(`SERVICE=${name}`, guide("snapshot-$SERVICE=1"));
+        await until(`the next copy of ${name}`, () => {
+          const [next, ...more] = copies(fileOf(name));
+          return next !== undefined && next > id && more.length === 0;
+        });
+      };
+      run(guide("_app=0"));
+      await stopped(`${STACK}_app`);
       expect(run(find)).toContain("redis-queue.rdb");
 
-      const [dump = ""] = copies("db.dump");
-      sql("UPDATE greeting SET word = 'changed'");
-      sql("CREATE TABLE since (n int)");
-      run(find, guide("DB_CID="), guide("pg_restore", dump));
-      expect(sql("SELECT word FROM greeting")).toBe("hello");
-      expect(sql("SELECT to_regclass('since') IS NULL")).toBe("t");
+      for (const [name, { read, change, load }] of Object.entries(DATABASES)) {
+        const { id, service } = hold(name);
+        const restore = () => run(service, find, guide("DB_CID="), guide(load, id));
+        for (const command of change) inside(name, command);
+        expect(inside(name, read)).not.toBe(held[name]);
+        restore();
+        expect(inside(name, read), name).toBe(held[name]);
+        expect(tables(name), name).toBe("1");
+
+        // A server that lost its volume starts empty.
+        run(`docker service scale ${STACK}_${name}=0`);
+        await stopped(`${STACK}_${name}`);
+        const ended = `docker ps --all --quiet --filter label=com.docker.swarm.service.name=${STACK}_${name}`;
+        run(
+          `docker rm --force $(${ended}) > /dev/null`,
+          `docker volume rm ${STACK}_${name}_data`,
+          `docker service scale ${STACK}_${name}=1`,
+        );
+        await swarm.up(`${STACK}_${name}`);
+        await until(`${name} to start empty`, () => tables(name) === "0");
+        restore();
+        expect(inside(name, read), name).toBe(held[name]);
+        await release(name, id);
+      }
 
       for (const name of NAMES) {
         const { mode, load } = CACHES[name];
-        const [id = ""] = copies(`${name}.rdb`);
+        const { id, service } = hold(name);
         expect(redis(name, "MSET greeting changed since now")).toBe("OK");
-        const service = guide("SERVICE=cache").replace("SERVICE=cache", `SERVICE=${name}`);
-        const stop = load === "DFLY LOAD" ? [] : [guide("until [")];
-        run(find, service, ...stop, guide(load, id));
+        const stop = load === "DFLY LOAD" ? [] : [guide("_$SERVICE=0")];
+        run(service, find, guide("DATA_DIR="), ...stop, guide(load, id));
         const restored = () =>
           until(`${name} restored`, () => redis(name, "GET greeting") === "hello");
         await restored();
@@ -242,10 +362,21 @@ describe.skipIf(Boolean(reason))("scheduled snapshots on a real Swarm in Portain
           for (const n of [0, 1]) run(`docker service scale ${STACK}_${name}=${n}`);
           await restored();
         }
+        await release(name, id);
       }
       run(guide("_app=<replicas>").replace("<replicas>", "1"));
+
+      // As for a service that left the plan: its copies are listed by its name, and can go.
+      const gone = hold("redis-queue");
+      const [list = "", remove = ""] = guide("grep -l", gone.id)
+        .replaceAll("<service>", "redis-queue")
+        .split(/(?=^rm )/m);
+      expect(run(find, list)).toContain(`/${gone.id}/about.json`);
+      run(find, remove);
+      expect(copies("redis-queue.rdb")).toEqual([]);
+      await swarm.removeStack(SCHEDULE);
     },
-    20 * MINUTES,
+    30 * MINUTES,
   );
 
   it("copies Dragonfly on the user's own Swarm, whose client's --rdb it refuses", () => {
@@ -255,7 +386,7 @@ describe.skipIf(Boolean(reason))("scheduled snapshots on a real Swarm in Portain
     );
     console.log(`[scheduled snapshots] Dragonfly on --rdb: ${refused.slice(0, 300)}`);
     expect(refused).not.toContain("REDIS0");
-    const head = inside("cache", `(${swarmOnlineExecDumpCommand(cache)}) | head -c 5`);
+    const head = inside("cache", `(${swarmOnlineExecDumpCommand(part("cache"))}) | head -c 5`);
     expect(head).toBe("REDIS");
     expect(inside("cache", "ls -A /data")).toBe("");
   });
@@ -290,11 +421,15 @@ describe.skipIf(Boolean(reason))("scheduled snapshots on a real Swarm in Portain
   it(
     "leaves only volumes of the app's stack, which can go once both stacks have",
     async () => {
-      // The schedule's stack went before the restores.
+      // The schedule's stack went after the restores; its drills' empty folders are its own.
       const left = swarm.manager.run(
         `docker volume ls --quiet --filter label=${LABEL}=${SCHEDULE}`,
       );
-      expect(left).toBe("");
+      expect(left.split("\n").sort()).toEqual(
+        Object.keys(DATABASES)
+          .map((name) => `${SCHEDULE}_${name}_drill`)
+          .sort(),
+      );
       await swarm.removeStack(STACK);
       const own = swarm.manager
         .run(`docker volume ls --quiet --filter label=${LABEL}=${STACK}`)

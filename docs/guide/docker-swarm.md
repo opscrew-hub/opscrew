@@ -1213,63 +1213,75 @@ No new credential reaches GitHub Actions for this.
 
 Scheduled snapshots on a Portainer Swarm write dumps into the `opscrew-<app>_snapshots` volume on
 the Swarm's **data node**: `<id>/<service>.dump` for a database, `<id>/<service>.rdb` for Valkey,
-Redis or Dragonfly. Each `<id>` folder holds the copy of one service. To restore one by hand on the
-data node:
+Redis or Dragonfly. Each `<id>` folder holds the copy of one service. Dragonfly saves each copy in
+its own data volume first, as `opscrew-snapshot.rdb`, and that file stays there until the next one
+replaces it: leave room in the volume for one more copy of its data.
 
-1. **Scale the app service to `0`** so nothing writes while you restore, and wait until its tasks
-   stop:
+To restore a copy by hand, as root on the data node:
+
+1. **Stop the service's scheduled snapshots**, so that no new copy replaces the one you restore. Name
+   the service, here `db`:
+
+   ```sh
+   SERVICE=db
+   docker service scale "opscrew-<app>-snapshots_snapshot-$SERVICE=0"
+   until [ -z "$(docker ps -q --filter "label=com.docker.swarm.service.name=opscrew-<app>-snapshots_snapshot-$SERVICE")" ]; do sleep 1; done
+   ```
+
+2. **Scale the app to `0`** so nothing writes while you restore, and wait until its tasks stop.
+   `docker service ls` shows how many copies each service runs now, which you need in step 6. Do the
+   same for each worker (`opscrew-<app>_<worker>`) and for `opscrew-<app>_cron`, if the app has them:
 
    ```sh
    docker service scale opscrew-<app>_app=0
    docker service ps opscrew-<app>_app
    ```
 
-2. **Locate the snapshot dump** on the data node (each folder is a UTC timestamp `<id>` with
-   `about.json`, which names its service, and the copy):
+3. **Locate the copy** on the data node (each folder is a UTC timestamp `<id>` with `about.json`,
+   which names its service, and the copy):
 
    ```sh
    SNAP_DIR="$(docker volume inspect --format '{{.Mountpoint}}' opscrew-<app>_snapshots)"
    ls -1 "$SNAP_DIR"/*
    ```
 
-3. **For a database, find its running container** on the data node by its Swarm labels:
+4. **For a database, find its running container** on the data node by its Swarm labels:
 
    ```sh
-   DB_CID="$(docker ps -q --filter label=com.docker.stack.namespace=opscrew-<app> --filter label=com.docker.swarm.service.name=opscrew-<app>_db --filter status=running | head -n 1)"
+   DB_CID="$(docker ps -q --filter label=com.docker.stack.namespace=opscrew-<app> --filter "label=com.docker.swarm.service.name=opscrew-<app>_$SERVICE" --filter status=running | head -n 1)"
    ```
 
-4. **Put the copy back.** A database's dump loads into that container using the container's own
+5. **Put the copy back.** A database's dump loads into that container using the container's own
    environment variables (never passing a password on a command line):
 
    - **PostgreSQL:**
 
      ```sh
-     docker exec -i "$DB_CID" sh -c 'export PGPASSWORD="$POSTGRES_PASSWORD" && psql -X -q -h 127.0.0.1 -U app -d postgres -v ON_ERROR_STOP=1 -c "DROP DATABASE IF EXISTS app WITH (FORCE)" -c "CREATE DATABASE app OWNER app" && pg_restore -h 127.0.0.1 -U app -d app --no-owner --single-transaction' < "$SNAP_DIR/<id>/db.dump"
+     docker exec -i "$DB_CID" sh -c 'export PGPASSWORD="$POSTGRES_PASSWORD" && psql -X -q -h 127.0.0.1 -U app -d postgres -v ON_ERROR_STOP=1 -c "DROP DATABASE IF EXISTS app WITH (FORCE)" -c "CREATE DATABASE app OWNER app" && pg_restore -h 127.0.0.1 -U app -d app --no-owner --single-transaction' < "$SNAP_DIR/<id>/$SERVICE.dump"
      ```
 
    - **MySQL:**
 
      ```sh
-     docker exec -i "$DB_CID" sh -c 'export MYSQL_PWD="$MYSQL_ROOT_PASSWORD" && mysql -h 127.0.0.1 -u root -e "DROP DATABASE IF EXISTS app; CREATE DATABASE app" && mysql -h 127.0.0.1 -u root --max-allowed-packet=1G app' < "$SNAP_DIR/<id>/db.dump"
+     docker exec -i "$DB_CID" sh -c 'export MYSQL_PWD="$MYSQL_ROOT_PASSWORD" && mysql -h 127.0.0.1 -u root -e "DROP DATABASE IF EXISTS app; CREATE DATABASE app" && mysql -h 127.0.0.1 -u root --max-allowed-packet=1G app' < "$SNAP_DIR/<id>/$SERVICE.dump"
      ```
 
    - **MariaDB:**
 
      ```sh
-     docker exec -i "$DB_CID" sh -c 'export MYSQL_PWD="$MARIADB_ROOT_PASSWORD" && mariadb -h 127.0.0.1 -u root -e "DROP DATABASE IF EXISTS app; CREATE DATABASE app" && mariadb -h 127.0.0.1 -u root --max-allowed-packet=1G app' < "$SNAP_DIR/<id>/db.dump"
+     docker exec -i "$DB_CID" sh -c 'export MYSQL_PWD="$MARIADB_ROOT_PASSWORD" && mariadb -h 127.0.0.1 -u root -e "DROP DATABASE IF EXISTS app; CREATE DATABASE app" && mariadb -h 127.0.0.1 -u root --max-allowed-packet=1G app' < "$SNAP_DIR/<id>/$SERVICE.dump"
      ```
 
    - **MongoDB:**
 
      ```sh
-     docker exec -i "$DB_CID" sh -c 'umask 077 && trap "rm -f /tmp/opscrew-mongo.yaml" EXIT && printf "password: '\''%s'\''\n" "$MONGO_INITDB_ROOT_PASSWORD" > /tmp/opscrew-mongo.yaml && HOME=/tmp mongosh --quiet --nodb --eval '\''const c = connect("mongodb://127.0.0.1:27017/admin"); c.auth("app", process.env.MONGO_INITDB_ROOT_PASSWORD); c.getSiblingDB("app").dropDatabase()'\'' && mongorestore --host 127.0.0.1 --username app --authenticationDatabase admin --config /tmp/opscrew-mongo.yaml --nsInclude="app.*" --archive --gzip' < "$SNAP_DIR/<id>/db.dump"
+     docker exec -i "$DB_CID" sh -c 'umask 077 && trap "rm -f /tmp/opscrew-mongo.yaml" EXIT && printf "password: '\''%s'\''\n" "$MONGO_INITDB_ROOT_PASSWORD" > /tmp/opscrew-mongo.yaml && HOME=/tmp mongosh --quiet --nodb --eval '\''const c = connect("mongodb://127.0.0.1:27017/admin"); c.auth("app", process.env.MONGO_INITDB_ROOT_PASSWORD); c.getSiblingDB("app").dropDatabase()'\'' && mongorestore --host 127.0.0.1 --username app --authenticationDatabase admin --config /tmp/opscrew-mongo.yaml --nsInclude="app.*" --archive --gzip' < "$SNAP_DIR/<id>/$SERVICE.dump"
      ```
 
-   **Valkey, Redis or Dragonfly** (as root on the data node): name the service, here `cache`. Its
-   `options.mode` in `opscrew/plan.yaml` says whether it is a cache or a queue.
+   **Valkey, Redis or Dragonfly:** the service's `options.mode` in `opscrew/plan.yaml` says whether it
+   is a cache or a queue.
 
    ```sh
-   SERVICE=cache
    DATA_DIR="$(docker volume inspect --format '{{.Mountpoint}}' "opscrew-<app>_${SERVICE}_data")"
    OWNER="$(stat -c %u:%g "$DATA_DIR")"
    ```
@@ -1320,11 +1332,28 @@ data node:
      rm "$DATA_DIR/dump.rdb"
      ```
 
-5. **Scale the app back up** to its original replica count (e.g. `1` or your `app.replicas` value):
+6. **Scale the app back up** to the count it had (`1` or your `app.replicas` value), and its workers
+   and `cron` with it:
 
    ```sh
    docker service scale opscrew-<app>_app=<replicas>
    ```
+
+7. **Start the scheduled snapshots again.** The next copy is made once the newest one is a whole
+   interval old:
+
+   ```sh
+   docker service scale "opscrew-<app>-snapshots_snapshot-$SERVICE=1"
+   ```
+
+The copies of a service you took out of the plan stay: its schedule is gone, and OpsCrew deletes only
+copies of the services it still snapshots. Once you no longer need them, list them on the data node
+(`SNAP_DIR` as in step 3) and delete each folder it names:
+
+```sh
+grep -l '"name":"<service>"' "$SNAP_DIR"/*/about.json
+rm -rf "$SNAP_DIR/<id>"
+```
 
 ## Moving to another Cloudflare account
 
