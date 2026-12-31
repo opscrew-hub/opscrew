@@ -896,8 +896,11 @@ describe.skipIf(SKIP !== undefined)("Portainer's stacks on a Docker Swarm", () =
     expect(await admin.removeVolume(environmentId, name, node)).toBe("absent");
   });
 
-  it("tells when a service was created", { timeout: 2 * MINUTES }, async () => {
+  it("tells when a service was created, and how many tasks it asks for", {
+    timeout: 2 * MINUTES,
+  }, async () => {
     const [service] = await admin.listSwarmServices(environmentId);
+    expect(service?.replicas).toBeGreaterThan(0);
     const age = Date.now() - Date.parse(service?.createdAt ?? "");
     expect(age).toBeGreaterThan(0);
     expect(age).toBeLessThan(60 * MINUTES);

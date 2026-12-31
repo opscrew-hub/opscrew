@@ -128,6 +128,8 @@ export interface SwarmServiceSummary {
   image?: string;
   /** When the service was created (Docker's `CreatedAt`); an update keeps it. */
   createdAt?: string;
+  /** How many tasks its spec asks for (`0`: scaled to none), when it is a replicated service. */
+  replicas?: number;
   /** Its `dev.opscrew.preview` label: the app whose pull request's preview it is of. */
   previewOf?: string;
 }
@@ -307,8 +309,9 @@ export interface PortainerClient {
    * The host name of the Swarm node `nodeId` (`GET …/docker/nodes`), as the calls below take it as
    * their `node`: with Portainer's agent on several nodes, a call about a container, a volume or a
    * network reaches the node it names, and any node when it names none. Portainer on Docker's
-   * socket ignores it. Stops when the Swarm has no such node, when Portainer can't reach it, and
-   * when its name is another node's too, which the agents can't tell apart.
+   * socket ignores it. Stops when the Swarm has no such node, when it is down or Portainer can't
+   * reach it, and when an agent answers on another node of its name too, which the agents can't tell
+   * apart.
    */
   swarmNodeName(environmentId: number, nodeId: string): Promise<string>;
   /** `GET /api/endpoints/{id}/docker/services` (Swarm manager only). */
@@ -732,14 +735,17 @@ export function portainerClient(
     }));
   }
 
-  async function containers(environmentId: number): Promise<ContainerSummary[]> {
-    const list = await get(
+  /** Every container as Docker lists it: on a Swarm, of each node whose agent answers. */
+  const listed = (environmentId: number) =>
+    get(
       `/api/endpoints/${id(environmentId)}/docker/containers/json?all=1`,
       z.array(containerSchema),
       "list the environment's containers",
       "list the environment's containers",
     );
-    return list.map((container) => {
+
+  async function containers(environmentId: number): Promise<ContainerSummary[]> {
+    return (await listed(environmentId)).map((container) => {
       const project = container.Labels?.[COMPOSE_PROJECT_LABEL];
       const oneOff = container.Labels?.[COMPOSE_ONEOFF_LABEL] === "True";
       const service = oneOff ? undefined : container.Labels?.[COMPOSE_SERVICE_LABEL];
@@ -970,11 +976,19 @@ export function portainerClient(
             hint,
           },
         );
-      const name = nodes.find((node) => node.ID === nodeId)?.Description?.Hostname;
+      const own = nodes.find((node) => node.ID === nodeId);
+      const name = own?.Description?.Hostname;
       if (name === undefined || name === "") {
         throw stop(
           `Your app's data is on the Swarm node ${nodeId}, but the Docker Swarm in Portainer has no such node now.`,
           "Check the Swarm's nodes in Portainer (Swarm), and that its environment is the Swarm the app runs on.",
+        );
+      }
+      // Another node may have its host name by now, and would answer for it.
+      if (own?.Status?.State === "down") {
+        throw stop(
+          `Your app's data is on the Swarm node ${name} (${nodeId}), but that node is down.`,
+          "Start the node, or Docker on it, then try again.",
         );
       }
       const reached = (await dockerInfo(environmentId)).swarmNodeId === nodeId;
@@ -989,8 +1003,12 @@ export function portainerClient(
         if (!reached) throw unreachable();
         return name;
       }
+      // The agents list the containers of their own nodes, and an agent the Swarm runs is one: a
+      // namesake without any has no agent that could answer for this node.
+      const list = await listed(environmentId);
+      const answering = new Set([nodeId, ...list.map((item) => item.Labels?.[SWARM_NODE_LABEL])]);
       const alike = nodes.filter(
-        (node) => node.Description?.Hostname === name && node.Status?.State !== "down",
+        (node) => node.Description?.Hostname === name && answering.has(node.ID),
       );
       if (alike.length > 1) {
         throw stop(
@@ -1000,7 +1018,7 @@ export function portainerClient(
       }
       // An agent on its own (not a service on the Swarm) answers for its own node, whatever the
       // call names; agents that know each other say which node each container is on.
-      if (!reached && !(await containers(environmentId)).some((item) => item.nodeName)) {
+      if (!reached && !list.some((item) => nodeNameOf(item).nodeName)) {
         throw unreachable();
       }
       return name;
@@ -1040,6 +1058,7 @@ export function portainerClient(
           .sort();
         const image = svc.Spec?.TaskTemplate?.ContainerSpec?.Image;
         const previewOf = svc.Spec?.Labels?.[PREVIEW_LABEL];
+        const replicas = svc.Spec?.Mode?.Replicated?.Replicas;
         const sortedSpecs = [...portSpecs.values()].sort(
           (a, b) => a.port - b.port || a.protocol.localeCompare(b.protocol),
         );
@@ -1054,6 +1073,7 @@ export function portainerClient(
           ...(addonLabels.length > 0 ? { addonLabels } : {}),
           ...(image !== undefined && image !== "" && { image }),
           ...(svc.CreatedAt !== undefined && { createdAt: svc.CreatedAt }),
+          ...(replicas !== undefined && { replicas }),
           ...(previewOf !== undefined && previewOf !== "" && { previewOf }),
         };
       });
@@ -1632,7 +1652,6 @@ function id(value: number): number {
   return value;
 }
 
-/** `/api/endpoints/{id}/docker/containers/{container}` for a checked id or name. */
 /** Portainer's type of an environment its agent answers for. */
 const AGENT_ENVIRONMENT = 2;
 
@@ -1652,6 +1671,7 @@ function nodeHeader(node: string | undefined): Record<string, string> {
   return { "X-PortainerAgent-Target": node };
 }
 
+/** `/api/endpoints/{id}/docker/containers/{container}` for a checked id or name. */
 function containerPath(environmentId: number, containerId: string): string {
   if (!/^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,127}$/.test(containerId)) {
     throw new OpsCrewError("INTERNAL", "A container id is letters, digits, '_', '.' and '-'.");
@@ -1832,6 +1852,15 @@ const swarmServiceSchema = z.object({
     .object({
       Name: z.string().optional(),
       Labels: labelsSchema,
+      Mode: z
+        .object({
+          Replicated: z
+            .object({ Replicas: z.int().nonnegative().optional() })
+            .nullable()
+            .optional(),
+        })
+        .nullable()
+        .optional(),
       TaskTemplate: z
         .object({
           ContainerSpec: z

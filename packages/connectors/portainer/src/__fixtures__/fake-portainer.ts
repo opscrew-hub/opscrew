@@ -125,6 +125,8 @@ export interface FakeContainer {
   swarm?: { stack: string; service: string };
   /** The Swarm node it is on (default the environment's first). */
   node?: string;
+  /** That node's id, which Docker writes on each Swarm service's task (default `node-1` in a stack). */
+  nodeId?: string;
   /** The image Docker shows for it. */
   image?: string;
   running: boolean;
@@ -819,6 +821,7 @@ export function fakePortainer(options: FakePortainerOptions = {}) {
             "com.docker.swarm.service.name": container.swarm.service,
             "com.docker.swarm.node.id": "node-1",
           }),
+          ...(container.nodeId !== undefined && { "com.docker.swarm.node.id": container.nodeId }),
           ...(container.project !== undefined && {
             "com.docker.compose.project": container.project,
           }),

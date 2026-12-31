@@ -593,14 +593,12 @@ describe("portainerClient", () => {
         ...plain,
         message: `Your app's data is on the Swarm node ${DATA}, but the Docker Swarm in Portainer has no such node now. OpsCrew never guesses which node has it.`,
       });
-      const twins = [...NODES, { ID: "twin", name: "data" }];
-      await expect(swarm(twins).client.swarmNodeName(3, DATA)).rejects.toMatchObject({
+      // Its replacement may have its host name.
+      const down = [{ ID: DATA, name: "data", down: true as const }, { ID: "twin", name: "data" }];
+      await expect(swarm(down).client.swarmNodeName(3, DATA)).rejects.toMatchObject({
         ...plain,
-        message: expect.stringContaining("2 nodes of your Docker Swarm have its host name, data"),
+        message: expect.stringContaining(`the Swarm node data (${DATA}), but that node is down`),
       });
-      // One that is down has no agent to mix it up with.
-      const replaced = [...NODES, { ID: "twin", name: "data", down: true as const }];
-      expect(await swarm(replaced).client.swarmNodeName(3, DATA)).toBe("data");
 
       // Portainer on Docker's socket reaches one node only, whatever a call names.
       const socket = swarm(NODES, { Type: 1 }).client;
@@ -613,6 +611,25 @@ describe("portainerClient", () => {
       const { client: alone, fake } = swarm(NODES);
       fake.state.containers = [];
       await expect(alone.swarmNodeName(3, DATA)).rejects.toMatchObject(plain);
+    });
+
+    it("counts another node of its name only when an agent answers there", async () => {
+      const { client, fake } = swarm([...NODES, { ID: "twin", name: "data" }]);
+      expect(await client.swarmNodeName(3, DATA)).toBe("data");
+      // The agent as a global service, which has no stack.
+      fake.state.containers.push(
+        ...[DATA, "twin"].map((nodeId) => ({
+          EndpointId: 3,
+          running: true,
+          ports: [],
+          node: "data",
+          nodeId,
+        })),
+      );
+      await expect(client.swarmNodeName(3, DATA)).rejects.toMatchObject({
+        code: "PHASE_PRECONDITION",
+        message: expect.stringContaining("2 nodes of your Docker Swarm have its host name, data"),
+      });
     });
 
     it("says when the agent of the node doesn't answer, never that nothing is there", async () => {
