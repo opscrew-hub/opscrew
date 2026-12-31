@@ -1140,8 +1140,8 @@ export const LINUXGSM_RELEASE = {
  */
 export const MAILCOW = {
   url: "https://github.com/mailcow/mailcow-dockerized",
-  tag: "2026-12b",
-  commit: "ef59675ebf73b37418dadaa7b2df244c2002649d",
+  tag: "2026-12c",
+  commit: "0219af297fcdc09f691b25137fda90aa7f881285",
 } as const;
 
 /** One file a platform's runner install downloads, checked against its SHA-256 before it is used. */
