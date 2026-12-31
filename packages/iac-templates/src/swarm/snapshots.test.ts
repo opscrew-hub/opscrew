@@ -1065,9 +1065,11 @@ describe("Swarm snapshots, schedules, and drills templates (T11309, FR-11309..11
       for (const innerCmd of execCommands) {
         execFileSync(sh, ["-n", "-c", innerCmd], { env, stdio: "pipe" });
       }
-      // Drill log must record scheduled healthy!
+      // Only a database that was restored is healthy: Valkey's copy is not drilled.
       const drillsLog = readFileSync(join(appDir, ".snapshots", "drills.log"), "utf8");
-      expect(drillsLog, `${eng.kind} drills.log`).toContain("scheduled healthy");
+      expect(drillsLog, `${eng.kind} drills.log`).toContain(
+        eng.kind === "valkey" ? "scheduled skipped" : "scheduled healthy",
+      );
     }
   });
 

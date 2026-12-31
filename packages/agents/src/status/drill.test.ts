@@ -444,7 +444,9 @@ describe("status's restore drills on a Docker Swarm in Portainer", () => {
     const w = await swarmWorld(["postgres"]);
     const drill = (container: string, line: string) => {
       loop(w, container, [`${DRILL_RECORD_PREFIX}${line} part=postgres cleaned=true`]);
-      const found = [...w.docker.containers.values()].at(-1);
+      const found = [...w.docker.containers.values()].find(({ name }) =>
+        name.endsWith(`-drill-${container}-1`),
+      );
       if (found === undefined) throw new Error("no container");
       found.labels = {
         "com.docker.stack.namespace": "opscrew-shop-staging-snapshots",
@@ -476,7 +478,7 @@ describe("status's restore drills on a Docker Swarm in Portainer", () => {
       "Restore drills: none; they test databases only, and this app has none.",
     ]);
     expect((await report(await swarmWorld(["postgres"], {}))).lines).toEqual([
-      "Restore drills: none; on a Docker Swarm in Portainer only scheduled ones run (`opscrew snapshot drill schedule on --env staging`).",
+      "Restore drills: none; on a Docker Swarm in Portainer only scheduled ones run (`opscrew snapshot drill schedule on`).",
     ]);
   });
 });

@@ -52,6 +52,7 @@ import {
   COMPANION_FOLDERS_SERVICE,
   DRILL_NO_DATABASE,
   DRILL_RECORD_PREFIX,
+  type DrillResult,
   IMAGES,
   SNAPSHOT_GENERATIONS,
   type SnapshotPart,
@@ -941,7 +942,8 @@ export async function drillOnOwnSwarm(
     .toISOString()
     .replace(/\.\d{3}Z$/, "Z");
   // Only a database that was restored makes a drill healthy.
-  const resultWord = broken.length > 0 ? "failed" : databases.length > 0 ? "healthy" : "skipped";
+  const resultWord: DrillResult =
+    broken.length > 0 ? "failed" : databases.length > 0 ? "healthy" : "skipped";
   const reason = resultWord === "skipped" ? { reason: DRILL_NO_DATABASE } : {};
   const recordLine = `${DRILL_RECORD_PREFIX}${endIso} manual ${resultWord} id=${targetAbout.id} start=${startIso} stack=${drillStack} cleaned=true${resultWord === "skipped" ? ` reason=${DRILL_NO_DATABASE}` : ""}`;
   await session.remote.run(

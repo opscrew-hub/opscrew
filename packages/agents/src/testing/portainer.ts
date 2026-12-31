@@ -414,6 +414,11 @@ export function fakePortainer(options: FakePortainerOptions): FakePortainer {
       stacks.splice(index, 1);
       return json(204);
     }
+    if (init.method === "POST" && /^\/api\/endpoints\/\d+\/docker\/volumes\/create$/.test(path)) {
+      const { Name, Labels } = body as unknown as { Name: string; Labels: Record<string, string> };
+      volumes.push({ Name, Labels });
+      return json(201, { Name, Labels });
+    }
     if (init.method === "DELETE" && /^\/api\/endpoints\/\d+\/docker\/volumes\//.test(path)) {
       const name = decodeURIComponent(path.split("/").pop() ?? "");
       const index = volumes.findIndex((volume) => volume.Name === name);

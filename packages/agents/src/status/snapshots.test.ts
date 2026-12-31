@@ -302,19 +302,19 @@ describe("status's scheduled copies on a Docker Swarm in Portainer", () => {
   it("names a service the schedule lacks, and a schedule that isn't there, once", async () => {
     const without = await swarmWorld({ every: "daily", loops: ["postgres"] });
     expect((await without.lines("2026-11-09T08:10:00Z")).at(-1)).toBe(
-      "Warning: nothing copies valkey yet: run `opscrew provision --env staging` to add it to the scheduled snapshots.",
+      "Warning: nothing copies valkey yet: run `opscrew provision` to add it to the scheduled snapshots.",
     );
     const { lines } = await swarmWorld({ every: "daily", stack: false, loops: [] });
     expect(await lines("2026-11-09T08:10:00Z")).toEqual([
       "Last copy of postgres: none yet.",
       "Last copy of valkey: none yet.",
-      `Warning: the scheduled snapshots' stack ${STACK} isn't in your Portainer, so nothing is copied: run \`opscrew provision --env staging\` to deploy it.`,
+      `Warning: the scheduled snapshots' stack ${STACK} isn't in your Portainer, so nothing is copied: run \`opscrew provision\` to deploy it.`,
     ]);
   });
 
   it("offers no snapshot by hand, which is refused there", async () => {
     expect(await (await swarmWorld()).lines("2026-11-09T08:10:00Z")).toEqual([
-      "Snapshots: none. `opscrew snapshot schedule on --env staging` schedules them.",
+      "Snapshots: none. `opscrew snapshot schedule on` schedules them.",
     ]);
     expect(await (await swarmWorld({ kinds: ["kafka"] })).lines("2026-11-09T08:10:00Z")).toEqual([
       "Snapshots: none. OpsCrew can't copy this app's data on a Docker Swarm in Portainer, so back it up yourself.",
