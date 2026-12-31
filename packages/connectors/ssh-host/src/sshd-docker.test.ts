@@ -192,6 +192,9 @@ install -d -m 0755 /run/sshd
 # As cloud-init leaves them on a server OpsCrew created.
 install -d -m 0750 -o deploy -g deploy /srv/edge /srv/apps
 install -m 0600 /t/pk /root/pk
+# A Docker with no edge running, which the step asks before it counts the certificate as loaded.
+printf '#!/bin/sh\\nexit 0\\n' > /usr/local/bin/docker
+chmod 0755 /usr/local/bin/docker
 # The previews step as OpsCrew applies it on a server it created: as deploy, with the values and
 # the recipe on stdin.
 runuser -u deploy -- sh /t/apply.sh < /t/stdin
