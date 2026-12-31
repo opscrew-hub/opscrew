@@ -11,9 +11,9 @@ import type { DeployPlan } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
 import { runDrift } from "../drift";
 import { runProvision } from "../provision/run";
-import { FakeGitHub, projectRunner } from "../testing";
+import { FakeGitHub, projectRunner, ScriptedApprovalHandler, ScriptedRunner } from "../testing";
 import { managedCloudProject, writeManagedState } from "../testing/managed-cloud";
-import { type TokenSubjectInput, tokenSubjectRepo } from "./token-subject";
+import { subjectChangeText, type TokenSubjectInput, tokenSubjectRepo } from "./token-subject";
 
 const WITH_IDS: OidcSubject = { immutable: true, prefix: "repo:acme@12/shop@34" };
 const NEW_FORM = "repo:acme@12/shop@34:environment:prod";
@@ -26,16 +26,58 @@ const identity = (createdAt: string, fullName = "acme/shop", id = 34, ownerId = 
   createdAt,
 });
 
+/** The infrastructure plan's entry for the login, which trusted `before` and now `after`. */
+function loginChange(id: "aws" | "azure", before: string, after: string) {
+  const issuer = "token.actions.githubusercontent.com";
+  const policy = (subject: string) => ({
+    assume_role_policy: JSON.stringify({
+      Version: "2012-10-17",
+      Statement: [
+        {
+          Effect: "Allow",
+          Action: "sts:AssumeRoleWithWebIdentity",
+          Principal: { Federated: `arn:aws:iam::000000000000:oidc-provider/${issuer}` },
+          Condition: {
+            StringEquals: { [`${issuer}:aud`]: "sts.amazonaws.com", [`${issuer}:sub`]: subject },
+          },
+        },
+      ],
+    }),
+  });
+  const credential = (subject: string) => ({
+    issuer: `https://${issuer}`,
+    audience: ["api://AzureADTokenExchange"],
+    subject,
+  });
+  const values = id === "aws" ? policy : credential;
+  const type = id === "aws" ? "aws_iam_role" : "azurerm_federated_identity_credential";
+  const address = `${type}.github`;
+  const change = { actions: ["update"], before: values(before), after: values(after) };
+  return {
+    pending: { address, type, name: "github", action: "update" as const },
+    json: { address, type, name: "github", change },
+  };
+}
+
 /** The app on `id`, designed, with a GitHub that says `subject` of its repository. */
 async function project(id: "aws" | "azure" | "gcp", setFlags: readonly string[] = []) {
+  const real = projectRunner();
+  const origin: { url?: string } = {};
+  const runner = new ScriptedRunner(async (command, args, options) =>
+    origin.url !== undefined && args.includes("get-url")
+      ? { exitCode: 0, stdout: `${origin.url}\n`, stderr: "" }
+      : real.run(command, args, options),
+  );
+  const approvalHandler = new ScriptedApprovalHandler();
   const made = await managedCloudProject(id, {
+    approvalHandler,
     deployed: false,
     setFlags,
     env: {
       APP_SECRET: fakeSecret("generic-password", "subject app"),
       DATABASE_URL: "postgres://app@db.internal:5432/app",
     },
-    runner: projectRunner(),
+    runner,
   });
   const { deps, engine, plan } = made;
   const github = new FakeGitHub();
@@ -64,7 +106,7 @@ async function project(id: "aws" | "azure" | "gcp", setFlags: readonly string[] 
     );
     return texts.flatMap((text) => text.match(/repo:[^"\s]+/g) ?? []);
   };
-  return { ...made, github, services, provision, trusted };
+  return { ...made, approvalHandler, github, origin, services, provision, trusted };
 }
 
 describe.each(["aws", "azure"] as const)("the login of the deploys on %s", (id) => {
@@ -95,19 +137,30 @@ describe.each(["aws", "azure"] as const)("the login of the deploys on %s", (id) 
     const report = await runDrift(app.deps, { services: app.services });
     expect(report.files.changed).toEqual([file]);
     expect(await app.trusted()).toEqual([OLD_FORM]);
-    const said: string[] = [];
-    app.deps.reporter.info = (text: string) => {
-      said.push(text);
-    };
-    await app.provision({ planOnly: true });
-    const line = expect.stringContaining("acme/shop until now, acme@12/shop@34 from this plan on");
-    expect(said).toContainEqual(line);
     await app.provision();
     expect(await app.trusted()).toEqual([NEW_FORM]);
-    // Nothing changes any more, so nothing is said.
-    said.length = 0;
+  });
+
+  it("says in each approval and plan-only run which subject the plan replaces", async () => {
+    const app = await project(id);
+    app.github.subject = WITH_IDS;
+    // The files have the new subject after the first run; the cloud has it after an apply.
+    const { pending, json } = loginChange(id, OLD_FORM, NEW_FORM);
+    app.engine.pending = [pending];
+    app.engine.pendingJson = [json];
+    const words = `${OLD_FORM} until now, ${NEW_FORM} from then on`;
+    const warned: string[] = [];
+    app.deps.reporter.warn = (text: string) => {
+      warned.push(text);
+    };
+    for (let run = 0; run < 2; run += 1) {
+      warned.length = 0;
+      await app.provision({ planOnly: true });
+      expect(warned.filter((text) => text.includes(words))).toHaveLength(1);
+    }
     await app.provision();
-    expect(said).not.toContainEqual(expect.stringContaining("until now"));
+    const asked = app.approvalHandler.requests.filter(({ kind }) => kind === "iac-apply");
+    expect(asked[0]?.details).toContain(words);
   });
 
   it("isn't handed to another repository that has the name now", async () => {
@@ -122,6 +175,7 @@ describe.each(["aws", "azure"] as const)("the login of the deploys on %s", (id) 
     expect((error as OpsCrewError).hint).toContain(
       `delete ${app.plan.infra.dir}/${id === "aws" ? "iam-oidc.tf" : "iam.tf"}`,
     );
+    expect((error as OpsCrewError).hint).toContain("If acme/shop is your own copy of it");
     expect(app.engine.planned).toHaveLength(planned);
     expect(await app.trusted()).toEqual([NEW_FORM]);
   });
@@ -164,6 +218,54 @@ describe.each(["aws", "azure"] as const)("the login of the deploys on %s", (id) 
     }
     expect(app.engine.planned).toEqual([]);
     expect(await app.trusted()).toEqual([]);
+  });
+});
+
+describe.each(["aws", "azure", "gcp"] as const)("a provision on %s", (id) => {
+  it("notices that origin names another repository", async () => {
+    const app = await project(id);
+    app.origin.url = "git@github.com:me/shop.git";
+    await expect(app.provision({ planOnly: true })).rejects.toMatchObject({
+      code: "PHASE_PRECONDITION",
+      message: expect.stringContaining("origin is me/shop"),
+      hint: expect.stringContaining("Run `opscrew analyze`"),
+    });
+    expect(app.engine.planned).toEqual([]);
+    expect(app.github.subjectReads).toEqual([]);
+  });
+
+  it.each(["https://github.com/Acme/Shop.git", "https://git.example.com/me/shop.git"])(
+    "goes on with origin at %s",
+    async (url) => {
+      const app = await project(id);
+      app.origin.url = url;
+      await app.provision({ planOnly: true });
+      expect(app.engine.planned).not.toEqual([]);
+    },
+  );
+});
+
+describe("a plan's change of the subject", () => {
+  it("is nothing for a new login, a removed one, or the same one", () => {
+    const { json } = loginChange("azure", OLD_FORM, OLD_FORM);
+    const { before, after } = json.change;
+    for (const change of [
+      { before, after },
+      { before: null, after },
+      { before, after: null },
+    ]) {
+      expect(subjectChangeText({ resource_changes: [{ ...json, change }] })).toBeUndefined();
+    }
+    for (const plan of [undefined, {}, { resource_changes: [null, {}] }]) {
+      expect(subjectChangeText(plan)).toBeUndefined();
+    }
+  });
+
+  it("is seen when one login is removed and another made", () => {
+    const { json } = loginChange("aws", OLD_FORM, NEW_FORM);
+    const { before, after } = json.change;
+    const all = [{ change: { before, after: null } }, { change: { before: null, after } }];
+    expect(subjectChangeText({ resource_changes: all })).toContain(NEW_FORM);
   });
 });
 
@@ -267,8 +369,15 @@ describe("the repository in the subject", () => {
     expect(await settled(saying(moved), { trusts, githubRepo })).toEqual(after);
     const unread = saying("refused", identity(OLDER, githubRepo, 34, 56));
     expect((await settled(unread, { trusts, githubRepo })).repo).toBe(after.repo);
-    // Nobody says that it is the same one: the ids stay.
-    expect((await settled(null, { trusts, githubRepo })).repo).toBe(trusts);
+    // Nobody says whether it is the same one, also when GitHub's answer has no ids.
+    const older = saying({ immutable: false, prefix: `repo:${githubRepo}` });
+    for (const github of [null, saying("refused"), older]) {
+      await expect(settled(github, { trusts, githubRepo })).rejects.toMatchObject({
+        code: "PHASE_PRECONDITION",
+        message: expect.stringContaining("trust acme/shop, and this repository is globex/store"),
+        hint: expect.stringContaining("Set a GitHub token that can read globex/store"),
+      });
+    }
   });
 
   it("is only one the token can push to, until ids are trusted", async () => {
@@ -281,10 +390,14 @@ describe("the repository in the subject", () => {
       for (const given of [{}, { trusts: "acme/shop" }]) {
         await expect(settled(readOnly(subject), given)).rejects.toMatchObject({
           code: "PHASE_PRECONDITION",
-          message: expect.stringContaining("can't push to it"),
+          message: expect.stringContaining("may only read it, or GitHub doesn't report"),
         });
       }
     }
+    // Nothing would change: the files and GitHub agree on the older form.
+    const same = readOnly({ immutable: false, prefix: "repo:acme/shop" });
+    const unchanged = { repo: "acme/shop", warned: [] };
+    expect(await settled(same, { trusts: "acme/shop" })).toEqual(unchanged);
     const known = { trusts: "acme@12/shop@34" };
     expect((await settled(readOnly(WITH_IDS), known)).repo).toBe("acme@12/shop@34");
   });

@@ -126,7 +126,7 @@ import { releaseTaskText, serverReleaseText } from "../shared/release-task";
 import { type RunEnd, sayingAtTheEnd } from "../shared/run-end";
 import { pgScramSha256Verifier } from "../shared/scram";
 import { randomPassword } from "../shared/ssh-keys";
-import { subjectInput } from "../shared/token-subject";
+import { subjectChangeText, subjectInput } from "../shared/token-subject";
 import { siteForProbeRule } from "../shared/wordpress-site";
 import { fileRulesInput } from "../snapshot/cloud-files-rules";
 import { deletesOldVersions, fileVersionsText } from "../snapshot/cloud-files-text";
@@ -2861,8 +2861,10 @@ async function provision(
     if (old !== undefined) deps.reporter.warn(old);
   }
   const volumeGrowthWarnings = grownEc2DbVolumeTexts(planSummary);
+  const signIn = subjectChangeText(planSummary.planJson);
   const effects = [
     ...(mergeFirst === undefined ? [] : [mergeFirst]),
+    ...(signIn === undefined ? [] : [signIn]),
     ...deletedDataTexts(planSummary.changes),
     ...resizedServerTexts(planSummary),
     ...volumeGrowthWarnings,

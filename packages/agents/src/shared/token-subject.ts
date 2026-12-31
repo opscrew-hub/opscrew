@@ -12,7 +12,7 @@ import { type DeployPlan, isManagedCloudTarget, onGitHub } from "@opscrew/plan-s
 import { appFlag } from "../apps/choice";
 import { factsOfTarget } from "../clouds/facts";
 import type { PhaseDeps } from "../context";
-import { githubClientFromToken } from "./github";
+import { githubClientFromToken, sameRepo } from "./github";
 import { managedCloudName } from "./vps-target";
 
 /** The day from which GitHub gives a new repository the subject with ids. */
@@ -62,8 +62,6 @@ function readSubjectRepo(text: string): SubjectRepo | undefined {
   if (owner === undefined || (ownerId === undefined) !== (id === undefined)) return undefined;
   return { text, name: `${owner}/${repo}`, ...(id === undefined ? {} : { id }) };
 }
-
-const sameRepo = (a: string, b: string) => a.toLowerCase() === b.toLowerCase();
 
 /** The cloud whose login is bound to the subject, in words; `undefined` when none is. */
 function boundCloud({ plan }: TokenSubjectInput): string | undefined {
@@ -147,8 +145,10 @@ async function askGitHub(
     if (!isUserFacingError(error)) throw error;
     said = { why: error.message.replace(/\.$/, "") };
   }
-  // Both ids are known: nothing else is needed to tell whether it is the same repository.
-  if (said.repo?.id !== undefined && trusted?.repo.id !== undefined) return said;
+  // Nothing changes, or both ids are known: nothing else is needed.
+  const { repo } = said;
+  if (repo !== undefined && repo.text === trusted?.repo.text) return said;
+  if (repo?.id !== undefined && trusted?.repo.id !== undefined) return said;
   try {
     const { canPush, identity } = await github.getRepo(owner, name);
     const named = identity === undefined ? undefined : readSubjectRepo(identity.fullName);
@@ -162,46 +162,47 @@ async function askGitHub(
   } catch (error) {
     if (!isUserFacingError(error)) throw error;
     // Whose repository it is can't be told, so what the subject says isn't used either.
-    const { repo, ...rest } = said;
-    return repo === undefined ? rest : { ...rest, why: error.message.replace(/\.$/, "") };
+    const { repo: _unconfirmed, ...rest } = said;
+    return repo === undefined ? said : { ...rest, why: error.message.replace(/\.$/, "") };
   }
 }
 
-/** Stops for a repository that may not be the user's, or whose subject OpsCrew can't match. */
-async function requireOwnRepo(
+const stop = (cloud: string, why: string, hint: string) =>
+  new OpsCrewError("PHASE_PRECONDITION", `${why} Nothing was changed at ${cloud}.`, { hint });
+
+const analyzeCommand = async ({ paths }: Pick<PhaseDeps, "paths">) =>
+  `\`opscrew analyze${await appFlag(paths.root, paths.app)}\``;
+
+/** Stops for another repository than the trusted one, and for a subject OpsCrew can't match. */
+async function requireSameRepo(
   deps: SubjectDeps,
   input: TokenSubjectInput,
   at: { cloud: string; githubRepo: string; trusted: Trusted | undefined; said: Said },
 ): Promise<void> {
   const { cloud, githubRepo, trusted, said } = at;
   const { again } = input;
-  const stop = (why: string, hint: string) =>
-    new OpsCrewError("PHASE_PRECONDITION", `${why} Nothing was changed at ${cloud}.`, { hint });
-  const analyze = `\`opscrew analyze${await appFlag(deps.paths.root, deps.paths.app)}\``;
+  const analyze = await analyzeCommand(deps);
   const { identity } = said;
   const now = said.repo?.name ?? identity?.fullName ?? githubRepo;
   const id = said.repo?.id ?? (identity === undefined ? undefined : String(identity.id));
   if (trusted?.repo.id !== undefined && id !== undefined && id !== trusted.repo.id) {
     throw stop(
+      cloud,
       `GitHub's ${now} is another repository now than the one ${cloud} trusts (${trusted.repo.text}).`,
-      `If yours was renamed or transferred, point origin at its new address and run ${analyze}, then \`${again}\` again. If you deleted it on GitHub and made it again yourself, delete ${trusted.file} and run \`${again}\` again.`,
+      `If yours was renamed or transferred, point origin at its new address and run ${analyze}, then \`${again}\` again. If ${now} is your own copy of it, or you deleted it on GitHub and made it again yourself, delete ${trusted.file} and run \`${again}\` again.`,
     );
   }
   if (!sameRepo(now, githubRepo)) {
     throw stop(
+      cloud,
       `GitHub calls this repository ${now} now, and OpsCrew still knows it as ${githubRepo}, so ${cloud} would refuse its deploys.`,
       `Point origin at ${now} and run ${analyze}, then \`${again}\` again.`,
-    );
-  }
-  if (trusted?.repo.id === undefined && said.canPush === false) {
-    throw stop(
-      `Your GitHub token can read ${now} but can't push to it, so OpsCrew can't tell that it is your repository, and ${cloud} would accept its deploys.`,
-      `If it is yours, use a token that can push to it (or run \`gh auth login\`), then run \`${again}\` again. If it isn't, point origin at your own repository and run ${analyze} first.`,
     );
   }
   const { ownFormat } = said;
   if (ownFormat !== undefined) {
     throw stop(
+      cloud,
       `${githubRepo} has a sign-in token format of its own on GitHub${ownFormat.length === 0 ? "" : ` (made of ${listText(ownFormat)})`}, and ${cloud} would refuse its deploys: OpsCrew lets ${cloud} trust GitHub's standard format only.`,
       `Check first whether another service relies on that format. Then go back to the standard one with \`gh api --method PUT repos/${githubRepo}/actions/oidc/customization/sub -F use_default=true\`, and run \`${again}\` again.`,
     );
@@ -212,11 +213,32 @@ async function requireOwnRepo(
 async function settle(
   deps: SubjectDeps,
   input: TokenSubjectInput,
-  at: { cloud: string; githubRepo: string; trusted: Trusted | undefined },
+  at: { cloud: string; githubRepo: string },
 ): Promise<{ repo: string; warning?: string }> {
-  const { cloud, githubRepo, trusted } = at;
+  const { cloud, githubRepo } = at;
+  const trusted = await trustedRepo(deps, input.plan);
   const said = await askGitHub(deps, input, githubRepo, trusted);
-  await requireOwnRepo(deps, input, { ...at, said });
+  await requireSameRepo(deps, input, { ...at, trusted, said });
+  const settled = await subjectRepo(deps, input, { ...at, trusted, said });
+  // A login that has no id yet is only given to a repository that is surely the user's.
+  const changes = settled.repo !== trusted?.repo.text;
+  if (trusted?.repo.id === undefined && changes && said.canPush === false) {
+    throw stop(
+      cloud,
+      `OpsCrew can't confirm that ${githubRepo} is your repository, and ${cloud} would accept its deploys: your GitHub token may only read it, or GitHub doesn't report what the token may do there.`,
+      `If it is yours, use a token that can push to it (or run \`gh auth login\`), then run \`${input.again}\` again. If it isn't, point origin at your own repository and run ${await analyzeCommand(deps)} first.`,
+    );
+  }
+  return settled;
+}
+
+/** What {@link settle} gives, from what the files trust and what GitHub says. */
+async function subjectRepo(
+  deps: SubjectDeps,
+  input: TokenSubjectInput,
+  at: { cloud: string; githubRepo: string; trusted: Trusted | undefined; said: Said },
+): Promise<{ repo: string; warning?: string }> {
+  const { cloud, githubRepo, trusted, said } = at;
   const { identity } = said;
   // An answer without ids, where the files have them, needs the repository's id to be compared.
   const compared = trusted?.repo.id === undefined || (said.repo?.id ?? identity?.id) !== undefined;
@@ -225,8 +247,14 @@ async function settle(
   const fix = `give the GitHub token Actions: Read on ${githubRepo} (or run \`gh auth login\`), then run \`${input.again}\` again.`;
   const sameName = trusted !== undefined && sameRepo(trusted.repo.name, githubRepo);
   const hadIds = trusted?.repo.id !== undefined;
-  // Without GitHub, the ids in the files stay, also under a name the repository had before.
-  if (hadIds && (sameName || identity === undefined)) {
+  if (hadIds && !sameName && identity === undefined) {
+    throw stop(
+      cloud,
+      `The infrastructure files trust ${trusted.repo.name}, and this repository is ${githubRepo}. OpsCrew couldn't ask GitHub whether it is the same one (${said.why}).`,
+      `Set a GitHub token that can read ${githubRepo} (or run \`gh auth login\`), so OpsCrew can tell whether it is the same repository, then run \`${input.again}\` again.`,
+    );
+  }
+  if (hadIds && sameName) {
     const { text: repo } = trusted.repo;
     return {
       repo,
@@ -253,7 +281,7 @@ async function settle(
 /**
  * The repository as it stands in the subject of the deploys' tokens, for the infrastructure files
  * that a provision renders; `undefined` where no login is bound to it. Warns when GitHub didn't say
- * it, and says when it isn't the one trusted until now.
+ * it.
  * @throws OpsCrewError `PHASE_PRECONDITION`, before anything is changed, when it may be someone
  * else's repository, when GitHub knows it under another name, or when it writes a subject that
  * OpsCrew's can't match.
@@ -265,14 +293,8 @@ export async function tokenSubjectRepo(
   const cloud = boundCloud(input);
   const { githubRepo } = input;
   if (cloud === undefined || githubRepo === undefined) return undefined;
-  const trusted = await trustedRepo(deps, input.plan);
-  const { repo, warning } = await settle(deps, input, { cloud, githubRepo, trusted });
+  const { repo, warning } = await settle(deps, input, { cloud, githubRepo });
   if (warning !== undefined) deps.reporter.warn(deps.redactor.redact(warning));
-  if (trusted !== undefined && trusted.repo.text !== repo) {
-    deps.reporter.info(
-      `The repository whose deploys ${cloud} lets in changes: ${trusted.repo.text} until now, ${repo} from this plan on.`,
-    );
-  }
   return repo;
 }
 
@@ -287,13 +309,34 @@ export async function comparedSubjectRepo(
   const cloud = boundCloud(input);
   const { githubRepo } = input;
   if (cloud === undefined || githubRepo === undefined) return undefined;
-  const trusted = await trustedRepo(deps, input.plan);
   try {
-    return (await settle(deps, input, { cloud, githubRepo, trusted })).repo;
+    return (await settle(deps, input, { cloud, githubRepo })).repo;
   } catch (error) {
     if (!isUserFacingError(error)) throw error;
     const hint = error instanceof OpsCrewError && error.hint !== undefined ? ` ${error.hint}` : "";
     deps.reporter.warn(deps.redactor.redact(`${error.message}${hint}`));
-    return trusted?.repo.text;
+    return (await trustedRepo(deps, input.plan))?.repo.text;
   }
+}
+
+/** The subjects of GitHub's tokens in `value`, also inside a policy that is JSON text itself. */
+const subjectsIn = (value: unknown): string[] =>
+  JSON.stringify(value ?? null).match(/(?<![\w-])repo:[^"\\\s:]+:(?:environment|ref):[^"\\\s]+/g) ??
+  [];
+
+/**
+ * What the approval of an infrastructure plan says when it changes whose deploys may sign in: the
+ * subject before and after, from the plan itself, so also for a plan that an earlier run saved.
+ */
+export function subjectChangeText(planJson: unknown): string | undefined {
+  const { resource_changes: all } = (planJson ?? {}) as { resource_changes?: unknown };
+  const changes = (Array.isArray(all) ? all : []).map(
+    (one: { change?: { before?: unknown; after?: unknown } } | null) => one?.change,
+  );
+  const before = new Set(changes.flatMap((change) => subjectsIn(change?.before)));
+  const after = new Set(changes.flatMap((change) => subjectsIn(change?.after)));
+  const gone = [...before].filter((one) => !after.has(one));
+  const added = [...after].filter((one) => !before.has(one));
+  if (gone.length === 0 || added.length === 0) return undefined;
+  return `This plan changes whose deploys may sign in: ${listText(gone)} until now, ${listText(added)} from then on.`;
 }
