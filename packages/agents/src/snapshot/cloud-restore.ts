@@ -77,10 +77,12 @@ import {
   signInLine,
 } from "./cloud-drill";
 import {
+  type CloudAnswer,
   type Course,
   chooseWay,
   courseOf,
   keepsFirst,
+  LOGIN_ANSWERS,
   loads,
   olderText,
   restoreLines,
@@ -476,14 +478,15 @@ async function removeServers(s: Session, copies: readonly OwnCopy[]): Promise<st
   return `OpsCrew couldn't confirm that ${left.map(goneText).join(", nor that ")}. ${serversOf(left).length > 0 ? "A server costs money until it is deleted: run" : "To delete it, run"} \`${undoing(s.run)}\`, which looks for it again, or delete it in ${cloud}'s console.`;
 }
 
-/** Whether the app answers at its address; undefined when that can't be told. */
-async function answers({ run }: Session): Promise<boolean | undefined> {
+/** Whether the app answers at its address, as far as that can be told ({@link CloudAnswer}). */
+async function answers({ run }: Session): Promise<CloudAnswer> {
   const { deps, plan, services } = run;
   try {
     const engine = await services.engine?.(plan.infra.engine);
     const options = { plan, ...(engine === undefined ? {} : { engine }) };
     const { checks } = await cloudOfPlan(plan).verify(deps, options);
-    return checks.find(({ id }) => id.endsWith("-https-endpoint"))?.ok;
+    const endpoint = checks.find(({ id }) => id.endsWith("-https-endpoint"));
+    return endpoint?.login === true ? "login" : endpoint?.ok;
   } catch {
     return undefined;
   }
@@ -1022,7 +1025,7 @@ async function prepare(s: Session, o: Preparation): Promise<UnfinishedRestore["s
     await requireNoDeployOrMove(run, "restore a snapshot");
     await requireSameAccount(deps, at.plugin, at.connector, s.account);
     const answered = s.live.app === "in" ? await answers(s) : undefined;
-    if (answered !== undefined) await note(s, { answered });
+    if (typeof answered === "boolean") await note(s, { answered });
     signal?.throwIfAborted();
     return server;
   } catch (error) {
@@ -1290,7 +1293,7 @@ async function finish(
   const { unfinished } = s.record;
   if (unfinished === undefined) throw new Error("a restore that ended is finished once");
   const { snapshot, run: name, wayBack: back, hash } = unfinished;
-  let answered: boolean | undefined;
+  let answered: CloudAnswer;
   if (fresh) {
     deps.reporter.step("Looking whether the app answers on the old data");
     for (let poll = 0; poll < ANSWER_POLLS && signal?.aborted !== true; poll++) {
@@ -1336,7 +1339,7 @@ async function finish(
     stopped &&
     found.back &&
     unfinished.answered !== false &&
-    (answered === false || (answered === undefined && unfinished.answered === true))
+    (answered === false || (answered !== true && unfinished.answered === true))
   ) {
     throw failure(
       `OpsCrew was stopped before the app answered on the data of ${snapshot}. The database has that data now, and what the app had before is still beside it.${stays}`,
@@ -1393,7 +1396,7 @@ async function finish(
   await audited(run, "restore a database's snapshot", hash, `${snapshot}: restored`);
   const taken = unfinished.wayBackAt ?? s.backups.find((one) => one.id === back)?.createdAt;
   deps.reporter.success(
-    `Restored ${snapshot} of ${environment} ${place(plan)}${answered === true ? ", and the app answers" : ""}. ${
+    `Restored ${snapshot} of ${environment} ${place(plan)}${answered === true ? ", and the app answers" : ""}. ${answered === "login" ? `OpsCrew couldn't ask the app itself: ${LOGIN_ANSWERS} Log in there to see that it works. ` : ""}${
       back === undefined
         ? `What the app had before: ${lastWayBack(s)}.`
         : `The data as it was ${taken === undefined ? "before" : `at ${formatUtc(taken)}, before the change`}: \`${again(run, back)}\`. What the app wrote after that and before the change isn't in it.`

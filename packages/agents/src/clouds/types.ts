@@ -144,6 +144,8 @@ export interface CloudVerify {
     readonly id: string;
     readonly ok: boolean;
     readonly detail: string;
+    /** Cloudflare Access's login page answered instead of the app: nothing is known of it. */
+    readonly login?: true;
   }[];
 }
 

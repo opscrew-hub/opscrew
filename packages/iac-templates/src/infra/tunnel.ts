@@ -1,10 +1,7 @@
 // biome-ignore-all lint/suspicious/noTemplateCurlyInString: these strings are HCL interpolation, not JavaScript templates.
 import { OpsCrewError } from "@opscrew/core";
-import {
-  cloudflareAccessAdminPortsOf,
-  type DeployPlan,
-  requireWebProcess,
-} from "@opscrew/plan-schema";
+import { cloudflareAccessAdminPortsOf, type DeployPlan } from "@opscrew/plan-schema";
+import { accessHealthPath } from "../access";
 import {
   BESZEL_PORT,
   beszelHostname,
@@ -73,13 +70,6 @@ function appAccessHostnamesExpr(plan: DeployPlan): string {
   return plan.dns.www ? '[var.domain, "www.${var.domain}"]' : "[var.domain]";
 }
 
-/** Exact health path to bypass in Cloudflare Access, or undefined when previews or root `/`. */
-function appAccessHealthPath(plan: DeployPlan): string | undefined {
-  if (plan.environment?.previews !== undefined) return undefined;
-  const path = requireWebProcess(plan, "Cloudflare Access").healthPath;
-  return path.startsWith("/") && path !== "/" ? path : undefined;
-}
-
 /** Map value for `var.admin_page_access`: each Cloudflare-Access-gated admin page's hostname and allowed emails. */
 function adminPageAccessTfvar(
   plan: DeployPlan,
@@ -121,7 +111,7 @@ export function standaloneAppAccessPieces(plan: DeployPlan, ctx: RenderContext):
       },
     );
   }
-  const healthPath = appAccess !== undefined ? appAccessHealthPath(plan) : undefined;
+  const healthPath = accessHealthPath(plan);
   const accessHostnames: [string, string][] = [];
   if (appAccess !== undefined) {
     accessHostnames.push(
@@ -263,7 +253,7 @@ export function tunnelPieces(plan: DeployPlan, ctx: RenderContext): TunnelPieces
       ["beszel_allowed_emails", "var.beszel_allowed_emails"],
     );
   }
-  const healthPath = appAccess !== undefined ? appAccessHealthPath(plan) : undefined;
+  const healthPath = accessHealthPath(plan);
   if (appAccess !== undefined) {
     accessHostnames.push(
       ["app_hostnames", appAccessHostnamesExpr(plan)],

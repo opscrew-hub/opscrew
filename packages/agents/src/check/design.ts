@@ -96,6 +96,18 @@ function noDiskReason(plan: DeployPlan): string | undefined {
   }
 }
 
+/** What the Worker also asks of a hostname that belongs behind Cloudflare Access. */
+function accessLines(plan: DeployPlan): string[] {
+  const behind = checkHosts(plan).filter((host) => host.access === true);
+  if (behind.length === 0) return [];
+  const twice = behind.some((host) => host.healthPath !== "/")
+    ? ` That is a second request beside the health path, so each such hostname counts twice toward the ${UPTIME_RESOURCES.maxHostnames}.`
+    : "";
+  return [
+    `Behind Cloudflare Access, it asks each hostname for / too, which must show Access's login page, and posts when the app answers there by itself twice in a row.${twice}`,
+  ];
+}
+
 /**
  * What design says about the scheduled check of `plan`'s environment: whether it runs, its
  * interval (the repository's `settings`), what it checks and the Actions minutes a month against
@@ -134,6 +146,7 @@ export function checkDesignText(
     return {
       lines: [
         `Scheduled check: every 5 minutes by the Worker ${UPTIME_RESOURCES.worker} in the Cloudflare account of the app's zone, with no Actions minutes and at no cost. It checks each hostname's health path once a run, and posts to the${webhook} webhook when one fails twice in a row and when it answers again. One Cloudflare account's Worker checks at most ${UPTIME_RESOURCES.maxHostnames} hostnames, across its OpsCrew apps.`,
+        ...accessLines(plan),
         ...reportDesignLines(plan),
       ],
       warnings: [],
@@ -146,6 +159,9 @@ export function checkDesignText(
     ...(plan.target.provider === "kubernetes" && checkHosts(plan).length === 0
       ? []
       : ["each hostname's health path and certificate"]),
+    ...(checkHosts(plan).some((host) => host.access === true)
+      ? ["whether / shows Cloudflare Access's login page"]
+      : []),
     ...(checksPods(plan, repository.defaultBranch)
       ? ["whether the app's pods are ready and the last run of each scheduled job succeeded"]
       : []),

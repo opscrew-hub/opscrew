@@ -124,7 +124,9 @@ writes it, and `npx opscrew provision` before its first call to Cloudflare, Port
   checks and staged deploys keep working.
 - **Cloudflare Access (`security.cloudflareAccess`):** works on both your own Swarm and a Portainer
   Swarm. OpsCrew creates the Cloudflare Access application for your app's hostnames and keeps
-  `/.well-known/opscrew-version` (and `app.healthPath`) open for deploy checks and uptime probes.
+  `/.well-known/opscrew-version` (and an `app.healthPath` other than `/`) open for deploy checks and
+  uptime probes; `opscrew verify` checks that the hostnames
+  [ask for a login](previews.md#what-opscrew-checks-behind-cloudflare-access).
   On your own Swarm in `public` access mode, OpsCrew does not edit node firewalls, so restrict ports
   80 and 443 to Cloudflare's IP ranges on your nodes (or switch to Cloudflare Tunnel mode) to
   prevent bypassing Access by connecting directly to your Swarm's IP.

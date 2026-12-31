@@ -7,6 +7,7 @@ import { hasSupportingServices } from "../runtime/linuxgsm";
 import { shellQuote } from "../runtime/services";
 import { homeMode } from "../tunnel";
 import type { RenderedFile } from "../types";
+import { accessCheckLines, outsideAccessCheck } from "./access-check";
 import { agentVariables } from "./agent";
 import { FORGE_REGISTRY_TOKEN_SECRET } from "./forgejo-gitea";
 import { gameAgentVariables } from "./game-agent";
@@ -538,16 +539,20 @@ export function renderAzurePipeline(plan: DeployPlan, ctx: RuntimeContext): Rend
         verifyTitle,
         [
           ...homeEdge,
-          webProcessOf(plan) === undefined
-            ? 'echo "The app has no web process: the start step checked it on the server."'
+          ...(webProcessOf(plan) === undefined
+            ? ['echo "The app has no web process: the start step checked it on the server."']
             : plan.dns.domain
-              ? unlessClosedPage(
-                  plan,
-                  `https://${plan.dns.domain}${healthPath(plan)}`,
-                  `curl -fsS${homeResolve} --retry 5 --retry-delay 3 "https://${plan.dns.domain}${healthPath(plan)}" > /dev/null`,
-                  homeResolve,
-                )
-              : 'echo "No public domain configured; health check verified by kamal-proxy on the server."',
+              ? accessCheckLines(plan, outsideAccessCheck(plan, plan.dns.domain), [
+                  unlessClosedPage(
+                    plan,
+                    `https://${plan.dns.domain}${healthPath(plan)}`,
+                    `curl -fsS${homeResolve} --retry 5 --retry-delay 3 "https://${plan.dns.domain}${healthPath(plan)}" > /dev/null`,
+                    homeResolve,
+                  ),
+                ])
+              : [
+                  'echo "No public domain configured; health check verified by kamal-proxy on the server."',
+                ]),
         ],
         homeResolve === "" ? {} : secretEnv([target[0] as string]),
       ),

@@ -1,10 +1,7 @@
 // biome-ignore-all lint/suspicious/noTemplateCurlyInString: these strings are HCL interpolation, not JavaScript templates.
 import { OpsCrewError } from "@opscrew/core";
-import {
-  type DeployPlan,
-  type PortainerDeployTarget,
-  requireWebProcess,
-} from "@opscrew/plan-schema";
+import type { DeployPlan, PortainerDeployTarget } from "@opscrew/plan-schema";
+import { accessHealthPath } from "../access";
 import { NGINX_PORTS } from "../edge/nginx";
 import { usesCloudflare } from "../predicates";
 import { portainerTarget } from "../providers";
@@ -99,13 +96,6 @@ function zoneUse(s: Shape): ZoneUse {
 
 /** The gate's address in HCL. */
 const gateHostname = () => `"${PREVIEW_GATE_SUBDOMAIN}.\${var.preview_domain}"`;
-
-function portainerAppHealthPath(plan: DeployPlan): string | undefined {
-  // Each preview's workflow asks the gate, never a preview.
-  if (hasPreviewGate(plan)) return undefined;
-  const path = requireWebProcess(plan, "Cloudflare Access").healthPath;
-  return path.startsWith("/") && path !== "/" ? path : undefined;
-}
 
 /**
  * Hostname the deploy workflow reaches Portainer's webhook on through Cloudflare Access, in
@@ -253,7 +243,7 @@ function mainTf(plan: DeployPlan, s: Shape): string {
     );
   }
   if (s.webhook || s.appAccess) {
-    const healthPath = s.appAccess ? portainerAppHealthPath(plan) : undefined;
+    const healthPath = accessHealthPath(plan);
     const hostnamesExpr = s.previews
       ? '["*.${var.preview_domain}"]'
       : plan.dns.www
@@ -340,7 +330,7 @@ function variables(plan: DeployPlan, s: Shape): VariableSpec[] {
     );
   }
   if (s.appAccess) {
-    const healthPath = portainerAppHealthPath(plan);
+    const healthPath = accessHealthPath(plan);
     specs.push(
       {
         name: "app_allowed_emails",
@@ -420,7 +410,7 @@ function tfvars(plan: DeployPlan, ctx: RenderContext, s: Shape): Record<string, 
         },
       );
     }
-    const healthPath = portainerAppHealthPath(plan);
+    const healthPath = accessHealthPath(plan);
     appAccessVars = {
       app_allowed_emails: plan.security.cloudflareAccess?.allowedEmails ?? [],
       ...(healthPath === undefined ? {} : { app_health_path: healthPath }),

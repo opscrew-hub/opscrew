@@ -11,7 +11,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { findExecutable, NodeCommandRunner } from "@opscrew/core";
 import { afterEach, describe, expect, it } from "vitest";
-import { defaultLostProbe, type WebQuestion } from "./lost-check";
+import { createTestPhaseDeps, testPlan } from "../testing";
+import { askOldSide, defaultLostProbe, type WebQuestion } from "./lost-check";
 
 const HERE = "127.0.0.1";
 const DOMAIN = "shop.example.com";
@@ -114,4 +115,41 @@ describe("defaultLostProbe", () => {
       }
     },
   );
+});
+
+describe("askOldSide through a domain behind Cloudflare Access (#756)", () => {
+  it("doesn't call a server lost, or there, because the login page answers", async () => {
+    const deps = await createTestPhaseDeps();
+    const location = `https://acme.cloudflareaccess.com/cdn-cgi/access/login/${DOMAIN}`;
+    deps.fetch = async () => new Response(null, { status: 302, headers: { location } });
+    const base = testPlan({ domain: DOMAIN });
+    const plan = { ...base, security: { ...base.security, httpAllowedFrom: "edge" as const } };
+    const look = (confirmedOff: boolean) =>
+      askOldSide({
+        deps,
+        services: {
+          lostProbe: {
+            port: async (host) => (host === "github.com" ? "open" : "silent"),
+            web: async () => ({ kind: "silent" }),
+          },
+          sleep: async () => {},
+        },
+        plan,
+        target: plan.target,
+        address: { ipv4: "203.0.113.10" },
+        domain: true,
+        tries: 1,
+        confirmedOff,
+      });
+    const why = "so OpsCrew can't tell whether your old server still serves the app.";
+    expect(await look(false)).toMatchObject({
+      kind: "unclear",
+      why: expect.stringContaining(why),
+      machine: true,
+    });
+    // The user's word settles it.
+    const lost = await look(true);
+    expect(lost).toMatchObject({ kind: "lost", proof: "silent" });
+    expect(lost.kind === "lost" ? lost.lines.join(" ") : "").toContain(why);
+  });
 });

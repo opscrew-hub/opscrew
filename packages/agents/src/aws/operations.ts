@@ -57,7 +57,7 @@ import {
 import { cloudWorkerAndJobNames } from "../shared/cloud-jobs";
 import { dataTaskInput } from "../shared/data-task";
 import { deployedDatabaseInput } from "../shared/deployed-database";
-import { addressUrl, readManagedAddress } from "../shared/managed-address";
+import { addressUrl, endpointCheck, readManagedAddress } from "../shared/managed-address";
 import { requireManagedApplySucceeded } from "../shared/managed-apply";
 import {
   approveManagedRotation,
@@ -564,25 +564,8 @@ export async function runAwsVerify(
       : address === undefined
         ? undefined
         : addressUrl(address, healthPath, "http"));
-  if (probeUrl !== undefined) {
-    try {
-      const response = await deps.fetch(probeUrl, { method: "GET" });
-      const healthyHttp = response.status >= 200 && response.status < 400;
-      checks.push({
-        id: "aws-https-endpoint",
-        ok: healthyHttp,
-        detail: `${probeUrl} responded HTTP ${response.status}`,
-      });
-    } catch (error) {
-      checks.push({
-        id: "aws-https-endpoint",
-        ok: false,
-        detail: deps.redactor.redact(
-          `${probeUrl} probe failed: ${error instanceof Error ? error.message : String(error)}`,
-        ),
-      });
-    }
-  }
+  if (probeUrl !== undefined)
+    checks.push(await endpointCheck(deps, "aws-https-endpoint", probeUrl));
 
   // Wave 2 Amazon SES checks: live GetAccount (Sandbox vs Production) and GetEmailIdentity (DKIM / MAIL FROM).
   const emailComp = target.components.email;

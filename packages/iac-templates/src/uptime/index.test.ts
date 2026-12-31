@@ -31,7 +31,8 @@ describe("UPTIME_WORKER", () => {
   it("the script uses the same limits and binding", () => {
     const script = readUptimeScript();
     expect(script).toContain(`const SUBREQUESTS = ${UPTIME_WORKER.subrequests};`);
-    expect(script).toContain(`const MAX_HOSTNAMES = ${UPTIME_WORKER.maxHostnames};`);
+    // One request for each hostname; `requestsOf` counts two for one it also asks for `/`.
+    expect(script).toContain(`const MAX_REQUESTS = ${UPTIME_WORKER.maxHostnames};`);
     expect(script).toContain(`env.${UPTIME_WORKER.binding}`);
   });
 });

@@ -13,6 +13,7 @@ import {
 } from "@opscrew/connector-cloudflare";
 import { listText, OpsCrewError, sha256Hex } from "@opscrew/core";
 import {
+  accessHealthPath,
   beszelHostname,
   opscrewRecordNames,
   portainerHostname,
@@ -26,7 +27,6 @@ import {
   EnvironmentNameSchema,
   FqdnSchema,
   readArtifact,
-  webProcessOf,
 } from "@opscrew/plan-schema";
 import { z } from "zod";
 import { unquoteTxt } from "../domain/connect-plan";
@@ -113,14 +113,7 @@ export function accessHostnames(
   const zoned: DeployPlan = { ...plan, dns: { ...plan.dns, zone } };
   const inZone = (hostname: string) => hostname === zone || hostname.endsWith(`.${zone}`);
   const appKind: MoveMark["access"][number]["kind"] = tunnelMode(plan) ? "app-tunnel" : "app";
-  const rawHealth = webProcessOf(plan)?.healthPath;
-  const appHealthPath =
-    plan.security.cloudflareAccess !== undefined &&
-    plan.environment?.previews === undefined &&
-    rawHealth?.startsWith("/") &&
-    rawHealth !== "/"
-      ? rawHealth
-      : undefined;
+  const appHealthPath = accessHealthPath(plan);
   const appHosts: [MoveMark["access"][number]["kind"], string][] =
     plan.security.cloudflareAccess === undefined
       ? []

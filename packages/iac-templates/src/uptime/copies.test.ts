@@ -9,6 +9,11 @@ import * as check from "../../check/check.mjs";
 import * as worker from "../../uptime/worker.mjs";
 import { CHECK_THRESHOLDS } from "../check";
 
+it("the Worker knows Cloudflare Access's login page as check.mjs does", () => {
+  expect(String(worker.isAccessLogin)).toBe(String(check.isAccessLogin));
+  expect(String(worker.isOpenAnswer)).toBe(String(check.isOpenAnswer));
+});
+
 it("the Worker's drill failures, controller alerts, hints, credential dates and thresholds are check.mjs's", () => {
   expect(worker.DRILL_FAILURES).toEqual(check.DRILL_FAILURES);
   expect(worker.CONTROLLER_ALERTS).toEqual(check.CONTROLLER_ALERTS);

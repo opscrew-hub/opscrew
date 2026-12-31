@@ -512,6 +512,24 @@ describe.skipIf(!findExecutable("git"))(
       expect((await move(s)).result).toMatchObject({ step: "switched", done: true });
     });
 
+    it("says that Cloudflare Access answers for the site after the switch (#756)", async () => {
+      const s = await setup("github-pages");
+      await merged(s, "cloudflare-workers");
+      const { deps } = await s.run();
+      const { fetch } = deps;
+      const location = `https://acme.cloudflareaccess.com/cdn-cgi/access/login/${DOMAIN}`;
+      deps.fetch = async (input, init) =>
+        new URL(String(input)).hostname === DOMAIN
+          ? new Response(null, { status: 302, headers: { location } })
+          : fetch(input, init);
+      const result = await runRetarget(deps, { services: s.services });
+      expect(result).toMatchObject({ step: "switched", done: true });
+      expect(deps.reporter.text()).toContain(
+        `https://${DOMAIN}/ sends a visitor without a login to Cloudflare Access, so the app itself couldn't be asked from outside.`,
+      );
+      expect(deps.reporter.text()).not.toContain(`serves ${DOMAIN}.`);
+    });
+
     it("finishes a move to the Worker only once OpsCrew's rules cover its hostnames, each hash in turn", async () => {
       const s = await setup("github-pages");
       await merged(s, "cloudflare-workers");

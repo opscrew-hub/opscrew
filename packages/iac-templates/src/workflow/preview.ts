@@ -3,6 +3,7 @@ import { OpsCrewError } from "@opscrew/core";
 import { type DeployPlan, type Previews, previewWorkflowPathFor } from "@opscrew/plan-schema";
 import { ACTIONS } from "../pins";
 import type { RenderContext, RenderedFile } from "../types";
+import { ACCESS_LOGIN_FUNCTION, checksAccess, curlAnswer, OPEN_ANSWER } from "./access-check";
 import { buildJob, buildReads } from "./build";
 import { onForge } from "./forgejo-gitea";
 import { checkSshPort, sshKeySetup, sshOptsLine } from "./index";
@@ -138,7 +139,8 @@ const healthSeconds = (plan: DeployPlan) => Math.max(180, plan.deploy.healthTime
  * commit>` through the preview key with the token on stdin, reads the answer
  * ({@link readAnswer}), whose detail is the preview's address, then checks the preview's health
  * path there from outside ({@link healthSeconds}). Its outputs `state` and `detail` are the answer's
- * (or `unanswered` with the address when it never answered); it fails unless the preview runs.
+ * (or `unanswered` with the address when it never answered, and behind Cloudflare Access `open` when
+ * it answered without a login); it fails unless the preview runs.
  */
 function deployJob(plan: DeployPlan, previews: Previews, ctx: RenderContext): string[] {
   const environment = githubEnvironment(plan);
@@ -183,9 +185,17 @@ function deployJob(plan: DeployPlan, previews: Previews, ctx: RenderContext): st
         'if [[ "$state" == running || "$state" == seed-failed ]]; then',
         '  url="https://$detail"',
         `  deadline=$((SECONDS + ${healthSeconds(plan)}))`,
-        '  until curl -fsS --max-time 10 -o /dev/null "$url$HEALTH_PATH"; do',
+        ...(checksAccess(plan)
+          ? [
+              "  # Behind Cloudflare Access, its login page is what must answer.",
+              ...block(ACCESS_LOGIN_FUNCTION, 2),
+              `  until answer="$(${curlAnswer("$url$HEALTH_PATH")})"; access_login "\${answer#* }"; do`,
+              `    ${OPEN_ANSWER}`,
+            ]
+          : ['  until curl -fsS --max-time 10 -o /dev/null "$url$HEALTH_PATH"; do']),
         "    if (( SECONDS >= deadline )); then",
         "      state=unanswered",
+        ...(checksAccess(plan) ? ['      [[ -z "$open" ]] || state=open'] : []),
         "      break",
         "    fi",
         "    sleep 6",
@@ -285,7 +295,7 @@ function commentScript(
     'site=""',
     'if [[ "$DETAIL" =~ $address ]]; then site="https://$DETAIL"; fi',
     'state="$STATE"',
-    'if [[ -z "$site" && ( "$state" == running || "$state" == seed-failed || "$state" == unanswered ) ]]; then',
+    `if [[ -z "$site" && ( "$state" == running || "$state" == seed-failed || "$state" == unanswered${checksAccess(plan) ? ' || "$state" == open' : ""} ) ]]; then`,
     "  state=unknown",
     "fi",
     ...(removesAgain === undefined
@@ -337,6 +347,14 @@ function commentScript(
     text(
       `The preview started but did not answer at $site within 3 minutes. Re-run this workflow, or see ${logs}.`,
     ),
+    ...(checksAccess(plan)
+      ? [
+          "  open)",
+          text(
+            `The preview runs at $site (commit \`$commit\`), but Cloudflare Access does not ask for a login there, so whoever knows the address reaches it. \`${provisionCommand(plan)}\` puts Access back; then re-run this workflow.`,
+          ),
+        ]
+      : []),
     "  build-failed)",
     text("No preview: the image did not build. The workflow run says why: $RUN_URL"),
     "  removed)",

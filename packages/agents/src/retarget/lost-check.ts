@@ -22,6 +22,7 @@ import {
   OpsCrewError,
   readTextIfExists,
 } from "@opscrew/core";
+import { isAccessLogin } from "@opscrew/iac-templates";
 import {
   APP_SERVER,
   type DeployPlan,
@@ -311,6 +312,18 @@ async function askDomain(
     return { kind: "silent", line: `The app at ${domain}: no answer.` };
   }
   const { status } = response;
+  // Access asks for the login before anything reaches the server behind it.
+  if (isAccessLogin(response)) {
+    const line = `The app at ${domain}: Cloudflare Access's login page answers, whether or not the server does.`;
+    return replaced
+      ? { kind: "silent", line }
+      : {
+          kind: "unclear",
+          why: `Cloudflare Access's login page answers at ${domain} whether or not a server is behind it, so OpsCrew can't tell whether your old server still serves the app.`,
+          hint: GIVE_UP,
+          machine: true,
+        };
+  }
   if (NO_ORIGIN.has(status)) {
     return {
       kind: "silent",
