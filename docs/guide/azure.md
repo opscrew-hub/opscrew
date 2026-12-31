@@ -25,7 +25,7 @@ Whichever you use needs the role Owner, or Contributor with Role Based Access Co
 on the subscription: the infrastructure gives the app and its deploys their roles. It also turns on
 the Azure services it uses in the subscription.
 
-Deployments from GitHub Actions never use static Azure secrets: OpsCrew configures **keyless GitHub OIDC** (`azure/login` pinned at `v3.1.0` with a User-Assigned Managed Identity and `azurerm_federated_identity_credential` pinned to `repo:<owner>/<repo>:environment:<env>`).
+Deployments from GitHub Actions never use static Azure secrets: OpsCrew configures **keyless GitHub OIDC** (`azure/login` pinned at `v3.1.0` with a User-Assigned Managed Identity and `azurerm_federated_identity_credential` pinned to `repo:<owner>/<repo>:environment:<env>`). A repository created, renamed or transferred since 15 July 2026 has the IDs in its subject too (`repo:<owner>@<owner ID>/<repo>@<repo ID>:environment:<env>`): provision asks GitHub which one yours has and trusts exactly that. If you rename or transfer the repository later, run `npx opscrew provision` again, or Azure refuses its deploys.
 
 The deploy workflow reads `AZURE_CLIENT_ID`, `AZURE_TENANT_ID` and `AZURE_SUBSCRIPTION_ID`, GitHub Actions
 variables that you add before the first merge: the deploy setup pull request says where each value

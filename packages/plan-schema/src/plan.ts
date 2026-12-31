@@ -4116,11 +4116,14 @@ const SAFE_PROTECTION_HEALTH_PATH = /^\/[A-Za-z0-9._~/-]*$/;
 /**
  * Environment protection rules (`security.basicAuth` and `security.cloudflareAccess`, feature 055):
  * - HTTP Basic Auth runs on OpsCrew's reverse proxy (Caddy, nginx or OpenLiteSpeed), so it is
- *   refused on targets without one (Cloudflare hosting, GitHub Pages, shared hosting, managed clouds).
+ *   refused on targets without one (Cloudflare hosting, GitHub Pages, shared hosting, managed clouds,
+ *   the user's Kubernetes cluster).
  * - Cloudflare Access sits at Cloudflare's edge, so it requires a Cloudflare-hosted site (Workers)
  *   or a domain served through Cloudflare's proxy or tunnel; on proxied servers it refuses
  *   `security.httpAllowedFrom: "any"` (direct origin bypass), and on Workers it refuses
- *   `workersDev: true` or `previewUrls: true` (unprotected workers.dev bypass).
+ *   `workersDev: true` or `previewUrls: true` (unprotected workers.dev bypass). Refused where OpsCrew
+ *   sets no Access up: GitHub Pages, a Portainer without a Swarm, shared hosting, managed clouds and a
+ *   Kubernetes cluster, whose Ingress would also answer whoever goes around Cloudflare.
  * - When either protection is enabled, `app.healthPath` must match `^/[A-Za-z0-9._~/-]*$` so no
  *   wildcard, query string, or config metacharacter can widen the health-route exemption.
  */
@@ -4179,6 +4182,15 @@ function checkEnvironmentProtection(plan: DeployPlanFields, ctx: z.RefinementCtx
         path: ["security", "cloudflareAccess"],
         message:
           "is not supported on shared hosting targets (OpsCrew does not provision Cloudflare Access for shared hosting app hostnames); remove security.cloudflareAccess",
+      });
+      return;
+    }
+    if (target.provider === "kubernetes") {
+      ctx.addIssue({
+        code: "custom",
+        path: ["security", "cloudflareAccess"],
+        message:
+          "is not supported on Kubernetes targets (OpsCrew does not provision Cloudflare Access for an app in your cluster); remove security.cloudflareAccess and use a login in the app or in your Ingress controller, or deploy the app on a server target",
       });
       return;
     }
@@ -4634,14 +4646,17 @@ function checkSnapshots(plan: DeployPlanFields, ctx: z.RefinementCtx): void {
       volume.snapshot,
     ]),
   ];
+  const instead =
+    plan.target.provider === "portainer" && plan.target.swarm === true
+      ? '"none" and back the folder up yourself, as no snapshot holds it on a Docker Swarm there'
+      : '"live" (a copy while the app runs, from which a database in the folder may not open again), or "none" and back the folder up yourself';
   for (const [path, snapshot] of folders) {
     if (snapshot !== "stopped") continue;
     if (plan.target.provider === "portainer") {
       ctx.addIssue({
         code: "custom",
         path,
-        message:
-          'can\'t be "stopped" on a Portainer target: stopping the app for a copy needs Docker on the host, which the stack has no access to; use "none" and back the folder up yourself, or choose a server target',
+        message: `can't be "stopped" on a Portainer target: stopping the app for a copy needs Docker on the host, which the stack has no access to; use ${instead}, or choose a server target`,
       });
     }
   }

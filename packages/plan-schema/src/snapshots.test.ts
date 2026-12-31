@@ -156,7 +156,7 @@ describe("storage.volumes[].snapshot (#617)", () => {
       {
         path: "storage.volumes.0.snapshot",
         message:
-          'can\'t be "stopped" on a Portainer target: stopping the app for a copy needs Docker on the host, which the stack has no access to; use "none" and back the folder up yourself, or choose a server target',
+          'can\'t be "stopped" on a Portainer target: stopping the app for a copy needs Docker on the host, which the stack has no access to; use "live" (a copy while the app runs, from which a database in the folder may not open again), or "none" and back the folder up yourself, or choose a server target',
       },
     ]);
     expect(DeployPlanSchema.safeParse({ ...plan, storage: volume("none") }).success).toBe(true);
@@ -169,7 +169,7 @@ describe("storage.volumes[].snapshot (#617)", () => {
       {
         path: "storage.volumes.0.snapshot",
         message:
-          'can\'t be "stopped" on a Portainer target: stopping the app for a copy needs Docker on the host, which the stack has no access to; use "none" and back the folder up yourself, or choose a server target',
+          'can\'t be "stopped" on a Portainer target: stopping the app for a copy needs Docker on the host, which the stack has no access to; use "none" and back the folder up yourself, as no snapshot holds it on a Docker Swarm there, or choose a server target',
       },
     ]);
 

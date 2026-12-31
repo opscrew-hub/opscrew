@@ -411,16 +411,18 @@ function renderIamTf(ctx: RenderGcpHclContext): string {
   const condition = gcpWifAttributeCondition(ctx.github);
   const isEnvMode = checked.env !== undefined;
 
+  // Google allows 127 bytes in `google.subject`, which GitHub's own subject can exceed. No access is
+  // bound to it: it names the deploy in Google's logs.
   const attributeMapping = isEnvMode
     ? `  attribute_mapping = {
-    "google.subject"        = "assertion.sub"
+    "google.subject"        = "assertion.repository_id + ':' + assertion.environment"
     "attribute.actor"       = "assertion.actor"
     "attribute.repository"  = "assertion.repository"
     "attribute.environment" = "assertion.environment"
     "attribute.repo_env"    = "assertion.repository + ':' + assertion.environment"
   }`
     : `  attribute_mapping = {
-    "google.subject"       = "assertion.sub"
+    "google.subject"       = "assertion.repository_id + ':' + assertion.ref"
     "attribute.actor"      = "assertion.actor"
     "attribute.repository" = "assertion.repository"
     "attribute.ref"        = "assertion.ref"

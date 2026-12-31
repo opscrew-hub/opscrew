@@ -48,6 +48,7 @@ import {
   healthRouteFor,
 } from "./code-changes";
 import { appNameFor, type Components, designComponents } from "./components";
+import { withoutFolderCopies } from "./folder-copies";
 import { type HostingDesignChoice, hostingDatabaseVariables } from "./hosting";
 import type { KubernetesDesignChoice } from "./kubernetes";
 import { MAIL_SERVER_RECREATE_NOTE } from "./mail-server";
@@ -580,7 +581,8 @@ export function optionToPlan(option: DesignOption, input: OptionToPlanInput): De
   const canUseAbsoluteStorage =
     serverless === undefined && hosting === undefined && build?.builder === "own-dockerfile";
   const plannedStorage = (() => {
-    const raw = components.storage;
+    // How a snapshot copies the folders comes last, from `opscrew/declared.yaml` or a plan.
+    const raw = withoutFolderCopies(components.storage);
     if (raw === undefined) return undefined;
     const next: NonNullable<DeployPlan["storage"]> = {
       ...(raw.objectStorage === undefined ? {} : { objectStorage: raw.objectStorage }),

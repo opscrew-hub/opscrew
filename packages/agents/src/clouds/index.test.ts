@@ -109,6 +109,15 @@ describe("a cloud's rules", () => {
     expect(about("gcp")).toEqual([true, false, true]);
   });
 
+  it("binds a deploy's login to the subject of GitHub's token, or to other claims", () => {
+    const { trustsTokenSubject } = cloudFacts("aws");
+    expect(trustsTokenSubject(target("ecs-fargate"))).toBe(true);
+    // Its deploys sign in over SSH.
+    expect(trustsTokenSubject(target("ec2-compose"))).toBe(false);
+    expect(cloudFacts("azure").trustsTokenSubject(target("vm-compose"))).toBe(true);
+    expect(cloudFacts("gcp").trustsTokenSubject(target("cloud-run"))).toBe(false);
+  });
+
   it("has OpsCrew's probe rule at AWS alone, once CloudFront is in front", () => {
     const behind = (service?: string) =>
       ({
@@ -354,6 +363,7 @@ describe("a cloud's rules", () => {
     const provision = cloudOf("gcp").provision(await createTestPhaseDeps(), {
       plan: testPlan(),
       engine: {} as never,
+      githubSubjectRepo: undefined,
     });
     await expect(provision).rejects.toMatchObject({
       code: "PHASE_PRECONDITION",

@@ -220,7 +220,9 @@ working as a separate choice, and requires `permissions: { id-token: write }` on
    `https://token.actions.githubusercontent.com`, create a service account (`svac_...`) in the
    target workspace (`wrkspc_...`), and add a federation rule (`fdrl_...`) scoped to your
    repository and environment (for example `repo:<owner>/<repo>:environment:<env>`) or branch
-   (`repo:<owner>/<repo>:ref:refs/heads/main`).
+   (`repo:<owner>/<repo>:ref:refs/heads/main`). A repository created, renamed or transferred
+   since 15 July 2026 has the IDs in it too: `repo:<owner>@<owner ID>/<repo>@<repo ID>:environment:<env>`.
+   `gh api repos/<owner>/<repo>/actions/oidc/customization/sub` shows how yours begins.
 2. In your GitHub Actions job, omit `ANTHROPIC_API_KEY` (if a static key is set, it takes
    precedence over federation) and pass the non-secret federation IDs:
 
@@ -289,7 +291,7 @@ gcloud iam workload-identity-pools providers create-oidc github \
   --location="global" \
   --workload-identity-pool="github-actions" \
   --issuer-uri="https://token.actions.githubusercontent.com" \
-  --attribute-mapping="google.subject=assertion.sub,attribute.repository_id=assertion.repository_id,attribute.ref=assertion.ref" \
+  --attribute-mapping="google.subject=assertion.repository_id + ':' + assertion.ref,attribute.repository_id=assertion.repository_id,attribute.ref=assertion.ref" \
   --attribute-condition="assertion.repository_id == '<numeric-github-repo-id>' && assertion.ref == 'refs/heads/main'"
 ```
 

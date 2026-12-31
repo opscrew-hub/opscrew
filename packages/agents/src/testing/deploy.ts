@@ -12,7 +12,9 @@ import type {
   CheckWorkflowState,
   EnvironmentSettings,
   EnvironmentView,
+  OidcSubject,
   OpenIssue,
+  RepoIdentity,
 } from "@opscrew/connector-github";
 import type {
   IacApplyResult,
@@ -699,7 +701,19 @@ export class FakeGitHub implements GitHubApi {
       private: true,
       canPush: this.canPush,
       hasIssues: this.hasIssues,
+      ...(this.identity === undefined ? {} : { identity: this.identity }),
     };
+  }
+  /** What GitHub says the repository is, beside its settings. */
+  identity: RepoIdentity | undefined;
+  /** The subject of the repository's tokens: GitHub's older form, unless a test sets another. */
+  subject: OidcSubject | "refused" | undefined;
+  /** The repositories `oidcSubject` was asked for. */
+  readonly subjectReads: string[] = [];
+  async oidcSubject(owner: string, repo: string): Promise<OidcSubject | undefined> {
+    this.subjectReads.push(`${owner}/${repo}`);
+    if (this.subject === "refused") return undefined;
+    return this.subject ?? { immutable: false, prefix: `repo:${owner}/${repo}` };
   }
   async getActionsPublicKey() {
     return { keyId: "key-1", key: "dGVzdC1wdWJsaWMta2V5LXRlc3QtcHVibGljLWtleQ==" };

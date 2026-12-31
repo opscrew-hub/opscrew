@@ -17,6 +17,7 @@ import {
   webProcessOf,
 } from "@opscrew/plan-schema";
 import { planFile } from "../runners/words";
+import { withoutFolderCopies } from "./folder-copies";
 import {
   ADMIN_PORTS_RECREATE_NOTE,
   PUBLIC_PORTS_RECREATE_NOTE,
@@ -43,7 +44,8 @@ export const keptStreamingLine = (file: string): string =>
  * down migrations analyze finds are set when the plan had none, and said so; a site without a
  * server has neither. The Node.js version follows the runtime rules instead (`resolveRuntime`),
  * which keep the recorded one or say why not. Without a port that analyze found (`portFound`), the
- * plan's stays with no line: the other one is only design's default.
+ * plan's stays with no line: the other one is only design's default. How a snapshot copies the kept
+ * folders is no shared part: `keepFolderCopies` settles it afterwards.
  */
 export function keptEdits(
   fresh: DeployPlan,
@@ -203,9 +205,7 @@ export function keptEdits(
           );
           continue;
         }
-        // The design's own choice of how a snapshot copies it stays; the plan's follows below.
-        const more = kind === "files" && !hosting ? fresh.storage?.files : undefined;
-        storage = { ...storage, [kind]: { ...more, dir: beforeDir } };
+        storage = { ...storage, [kind]: { dir: beforeDir } };
         if (kind === "sqlite" && deploy.strategy !== "recreate") {
           deploy = { ...deploy, strategy: "recreate", reason: SQLITE_RECREATE_NOTE };
         }
@@ -224,15 +224,7 @@ export function keptEdits(
         );
       }
     }
-    const copied = shared.storage?.files?.snapshot;
-    const files = storage?.files;
-    if (copied !== undefined && files !== undefined && files.snapshot === undefined && !hosting) {
-      storage = { ...storage, files: { ...files, snapshot: copied } };
-      lines.push(
-        `Kept storage.files.snapshot ${copied} from ${file}: it says how a snapshot copies ${files.dir}. For the default, remove it in ${file}.`,
-      );
-    }
-    const sharedVolumes = shared.storage?.volumes;
+    const sharedVolumes = withoutFolderCopies(shared.storage)?.volumes;
     const freshVolumes = fresh.storage?.volumes;
     if (
       sharedVolumes !== undefined &&

@@ -203,7 +203,12 @@ and:
 - **DNS on Cloudflare**: OpsCrew creates the domain's record at the address your Ingress controller
   gave the app, after you approve that plan. When the cluster shows no public address, set
   `OPSCREW_INGRESS_ADDRESS` to the one the controller is reached at. If the hostname has a record of
-  your own already, OpsCrew stops and leaves it alone.
+  your own already, OpsCrew stops and leaves it alone. The record is DNS only, so visitors reach your
+  Ingress controller directly. OpsCrew doesn't manage your cluster's firewall: if you turn
+  Cloudflare's proxy on (`dns.proxied: true`), whoever knows the controller's address still reaches
+  the app around it. Letting only [Cloudflare's addresses](https://www.cloudflare.com/ips/) reach the
+  controller narrows that, but another Cloudflare account can still point its own domain there. A
+  Cloudflare Tunnel closes both ways.
 - **DNS elsewhere**: `opscrew provision` shows the exact record to add.
 - **No domain**: OpsCrew creates no Ingress, and the app answers only inside the cluster.
 - **Cloudflare Tunnel**: if your cluster has no public Ingress, answer `tunnel`
@@ -211,6 +216,13 @@ and:
   domain's record after you approve that plan, and runs the tunnel's connector in the namespace. The
   connector's token goes from the infrastructure's state straight into a Secret there
   (`<app>-cloudflared-token`), never into a file in Git or a log.
+- **A login in front of the app**: OpsCrew sets none up in a cluster. It refuses
+  `security.cloudflareAccess` (`opscrew env set --access-email`) and `security.basicAuth`
+  (`--basic-auth`) for one. Use a login in the app or in your Ingress controller, or deploy the app on
+  a server. With a Cloudflare Tunnel you can add a
+  [Cloudflare Access application](https://developers.cloudflare.com/cloudflare-one/access-controls/applications/http-apps/self-hosted-public-app/)
+  for the hostname yourself, since the app has no Ingress to go around it by. In front of an Ingress,
+  Access alone doesn't protect the app, for the reason above.
 - **NetworkPolicy**: by default (`target.networkPolicy: true`) OpsCrew limits what reaches the app's
   pods. Any pod in the cluster can reach the web port, since your Ingress controller may run in any
   namespace. The other ports are open only to pods of the app's own namespace, and with a Cloudflare
