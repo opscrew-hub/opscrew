@@ -16,6 +16,7 @@ import {
 } from "@opscrew/core";
 import {
   DRILLS_LOG,
+  portainerSnapshotsVolume,
   portainerSwarmScheduleParts,
   portainerSwarmScheduleRefusal,
   portainerTarget,
@@ -74,10 +75,10 @@ export interface ScheduledFailure {
 /** A service's newest scheduled copy on a Docker Swarm in Portainer, where each has its own. */
 export interface ScheduledCopy {
   service: string;
-  /** Absent when there is none yet; `age` in words: `5 hours`. */
-  last?: { id: string; taken: string; age: string };
-  /** What is wrong when it is late, with what to look at. */
-  warning?: string;
+  /** Absent when there is none yet; `age` in words: `5 hours`, absent when it is dated in the future. */
+  last?: { id: string; taken: string; age?: string };
+  /** What is wrong: that it is late, stopped or dated in the future, with what to look at. */
+  warnings?: string[];
 }
 
 /** What `status` read of the snapshots. */
@@ -322,6 +323,9 @@ async function readSnapshotStatus(
   return { status, ...(drillLog === undefined ? {} : { drillLog }) };
 }
 
+/** How far ahead of this computer's clock a copy's date may be: two clocks are never quite the same. */
+const CLOCK_TOLERANCE_MS = 5 * 60_000;
+
 /** How long ago in words: `40 minutes`, `5 hours`, `16 days`. */
 function ageText(ms: number): string {
   const minutes = Math.max(0, Math.floor(ms / 60_000));
@@ -333,7 +337,9 @@ function ageText(ms: number): string {
 /**
  * The scheduled copies on a Docker Swarm in Portainer: every service has a loop of its own there, so
  * one that fails shows in no other's snapshot. Each one's newest copy among `entries`, with a warning
- * when it is older than two slots, or when there is none one slot after its loop's service was made.
+ * when it is older than two slots, when there is none one slot after its loop's service was made, and
+ * when that service is scaled to 0. A copy dated in the future tells no age, so it stands for no
+ * newer one, and has a warning of its own.
  */
 async function portainerSwarmCopies(
   { plan, deps, flags }: SnapshotRun,
@@ -362,32 +368,57 @@ async function portainerSwarmCopies(
   const slot = scheduleHours(schedule.every) * 3_600_000;
   const every = everyText(schedule.every);
   const scheduledCopies = parts.map((part): ScheduledCopy => {
-    const last = entries
+    const copies = entries
       .filter(({ services: copied }) =>
         copied.some(({ name, state }) => name === part.name && state === "copied"),
       )
-      .sort(newestFirst)[0];
+      .sort(newestFirst);
+    const ahead = ({ taken }: SnapshotEntry) => Date.parse(taken) > now + CLOCK_TOLERANCE_MS;
+    const future = copies.find(ahead);
+    const dated = copies.find((copy) => !ahead(copy));
+    const last = dated ?? future;
+    const age = dated === undefined ? undefined : now - Date.parse(dated.taken);
     const loop = `${stack}_snapshot-${part.name}`;
-    const created = services?.find(({ name }) => name === loop)?.createdAt;
+    const service = services?.find(({ name }) => name === loop);
+    const created = service?.createdAt;
     const look = `The log of the service ${loop} in your Portainer says why.`;
-    let warning: string | undefined;
+    const warnings: string[] = [];
     if (missing) {
       // Said once, for all of them.
-    } else if (services !== undefined && !services.some(({ name }) => name === loop)) {
-      warning = `nothing copies ${part.name} yet: run \`opscrew provision${flags}\` to add it to the scheduled snapshots.`;
-    } else if (last !== undefined && now - Date.parse(last.taken) > 2 * slot) {
-      warning = `the newest copy of ${part.name} is ${ageText(now - Date.parse(last.taken))} old, though the schedule is ${every}. ${look}`;
+    } else if (services !== undefined && service === undefined) {
+      warnings.push(
+        `nothing copies ${part.name} yet: run \`opscrew provision${flags}\` to add it to the scheduled snapshots.`,
+      );
+    } else if (service?.replicas === 0) {
+      warnings.push(
+        `nothing copies ${part.name} now: its scheduled snapshots are stopped (the service ${loop} is scaled to 0), as while a copy is restored by hand. Once that is done, \`docker service scale ${loop}=1\` on the Swarm's manager starts them again.`,
+      );
+    } else if (age !== undefined && age > 2 * slot) {
+      warnings.push(
+        `the newest copy of ${part.name} is ${ageText(age)} old, though the schedule is ${every}. ${look}`,
+      );
     } else if (last === undefined && created !== undefined && now - Date.parse(created) > slot) {
-      warning = `there is no copy of ${part.name}, though its scheduled copies (${every}) started on ${formatUtc(created)}. ${look}`;
+      warnings.push(
+        `there is no copy of ${part.name}, though its scheduled copies (${every}) started on ${formatUtc(created)}. ${look}`,
+      );
+    }
+    if (future !== undefined) {
+      warnings.push(
+        `the copy ${future.id} of ${part.name} is dated in the future (${formatUtc(future.taken)}), so the data node's clock was wrong when it was made, or this computer's is now. Check both clocks. Once ${part.name} has a copy with the right date, delete the folder ${future.id} from the volume ${portainerSnapshotsVolume(plan)} on that node.`,
+      );
     }
     return {
       service: part.name,
       ...(last === undefined
         ? {}
         : {
-            last: { id: last.id, taken: last.taken, age: ageText(now - Date.parse(last.taken)) },
+            last: {
+              id: last.id,
+              taken: last.taken,
+              ...(age === undefined ? {} : { age: ageText(age) }),
+            },
           }),
-      ...(warning === undefined ? {} : { warning }),
+      ...(warnings.length === 0 ? {} : { warnings }),
     };
   });
   return {
@@ -475,7 +506,7 @@ export function snapshotStatusLines(status: SnapshotStatus, flags: string): stri
     ...copies.map(({ service, last: copy }) =>
       copy === undefined
         ? `Last copy of ${service}: none yet.`
-        : `Last copy of ${service}: ${copy.id}, ${formatUtc(copy.taken)}, ${copy.age} old, in your Portainer.`,
+        : `Last copy of ${service}: ${copy.id}, ${formatUtc(copy.taken)}${copy.age === undefined ? "" : `, ${copy.age} old`}, in your Portainer.`,
     ),
     ...(copies.length > 0
       ? []
@@ -488,7 +519,7 @@ export function snapshotStatusLines(status: SnapshotStatus, flags: string): stri
               ? `Snapshots: none yet; \`opscrew snapshot${flags}\` takes one.`
               : `Snapshots: none. ${upperFirst(status.none)}`,
           ]),
-    ...[status.scheduleMissing, ...copies.map(({ warning }) => warning)]
+    ...[status.scheduleMissing, ...copies.flatMap(({ warnings = [] }) => warnings)]
       .filter((warning) => warning !== undefined)
       .map((warning) => `Warning: ${warning}`),
     ...(status.partly === undefined ? [] : [status.partly]),

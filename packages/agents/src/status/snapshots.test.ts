@@ -226,6 +226,8 @@ describe("status's scheduled copies on a Docker Swarm in Portainer", () => {
       created?: string;
       stack?: boolean;
       every?: string;
+      /** The loops scaled to 0. */
+      stopped?: string[];
     } = {},
   ) {
     const { kinds = ["postgres", "valkey"], loops = kinds, created = TAKEN, stack = true } = o;
@@ -250,6 +252,7 @@ describe("status's scheduled copies on a Docker Swarm in Portainer", () => {
             id: name,
             name: `${STACK}_snapshot-${name}`,
             createdAt: created,
+            replicas: o.stopped?.includes(name) === true ? 0 : 1,
             publishedPorts: [],
             configs: [],
           })),
@@ -309,6 +312,41 @@ describe("status's scheduled copies on a Docker Swarm in Portainer", () => {
       "Last copy of postgres: none yet.",
       "Last copy of valkey: none yet.",
       `Warning: the scheduled snapshots' stack ${STACK} isn't in your Portainer, so nothing is copied: run \`opscrew provision\` to deploy it.`,
+    ]);
+  });
+
+  it("says which service's scheduled copies are stopped, and what starts them again", async () => {
+    const { copy, lines } = await swarmWorld({ every: "daily", stopped: ["postgres"] });
+    copy("20261107T030000Z", "postgres");
+    copy("20261107T030001Z", "valkey");
+    const loop = `${STACK}_snapshot-postgres`;
+    const warning = `Warning: nothing copies postgres now: its scheduled snapshots are stopped (the service ${loop} is scaled to 0), as while a copy is restored by hand. Once that is done, \`docker service scale ${loop}=1\` on the Swarm's manager starts them again.`;
+    expect((await lines("2026-11-07T08:10:00Z")).slice(2)).toEqual([warning]);
+    // Said instead of the late copy it leads to.
+    expect((await lines("2026-11-12T08:10:00Z")).slice(2)).toEqual([
+      warning,
+      expect.stringContaining("the newest copy of valkey is 5 days old"),
+    ]);
+  });
+
+  it("never lets a copy dated in the future hide a late one", async () => {
+    const { copy, lines } = await swarmWorld({ every: "daily", kinds: ["postgres"] });
+    copy("20280101T030000Z", "postgres");
+    const clock =
+      "Warning: the copy 20280101T030000Z of postgres is dated in the future (2028-01-01 03:00 UTC), so the data node's clock was wrong when it was made, or this computer's is now. Check both clocks. Once postgres has a copy with the right date, delete the folder 20280101T030000Z from the volume opscrew-shop-staging_snapshots on that node.";
+    expect(await lines("2026-11-07T08:10:00Z")).toEqual([
+      "Last copy of postgres: 20280101T030000Z, 2028-01-01 03:00 UTC, in your Portainer.",
+      clock,
+    ]);
+    copy("20261107T030000Z", "postgres");
+    // Two clocks a little apart are no reason to warn.
+    expect(await lines("2026-11-07T02:58:00Z")).toEqual([
+      `${POSTGRES}, 0 minutes old, in your Portainer.`,
+      clock,
+    ]);
+    expect((await lines("2026-11-12T08:10:00Z")).slice(1)).toEqual([
+      expect.stringContaining("the newest copy of postgres is 5 days old"),
+      clock,
     ]);
   });
 
