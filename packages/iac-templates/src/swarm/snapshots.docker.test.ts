@@ -3,9 +3,9 @@
  * Swarm of two nodes, in the order provision installs them: their stack beside the app's placeholder,
  * then the app's first version. The copies of the four databases and those of Valkey, Redis and
  * Dragonfly in both their modes are taken on the data node once the services run, each keeps its own
- * number of copies, the scheduled drills restore each database's, and Dragonfly keeps one save in its
- * data volume. Then the guide's own commands put each copy back, a database's into an empty server,
- * and Dragonfly is copied as on the user's own Swarm. The Swarm is a container of its own, never this
+ * number of copies, the scheduled drills restore each database's, also after one that failed, and
+ * Dragonfly keeps one save in its data volume. Then the guide's own commands put each copy back, a
+ * database's into an empty server, and change nothing for an id that has none, and Dragonfly is copied as on the user's own Swarm. The Swarm is a container of its own, never this
  * computer's Docker. Runs only with `OPSCREW_DOCKER_TESTS=1`.
  */
 import { randomBytes } from "node:crypto";
@@ -106,6 +106,11 @@ const DATABASES: Record<string, Database> = {
   },
 };
 
+/** An id newer than every copy's, of one that is no dump. */
+const BROKEN = "20990101T000000Z";
+/** An id that has no copy. */
+const WRONG = "20000101T000000Z";
+
 /** The app stack's volumes that the schedule mounts. */
 const MOUNTED = ["snapshots", "cache_data", "dragonfly-queue_data"].map(
   (name) => `${STACK}_${name}`,
@@ -177,13 +182,15 @@ describe.skipIf(Boolean(reason))("scheduled snapshots on a real Swarm in Portain
     inside(name, swarmOnlineExecCountCommand(part(name)) as string)
       .split("\n")
       .at(-1);
+  /** `script` in the folder of the snapshots. */
+  const inSnapshots = (script: string) =>
+    swarm.manager.run(
+      `docker run --rm --interactive --network none -v ${STACK}_snapshots:/s -w /s ${IMAGES.busybox.ref} sh`,
+      script,
+    );
   /** The finished snapshots that hold `file`, oldest first. */
   const copies = (file: string) =>
-    swarm.manager
-      .run(
-        `docker run --rm --interactive --network none -v ${STACK}_snapshots:/s ${IMAGES.busybox.ref} sh`,
-        `cd /s && ls -d *Z/${file} 2>/dev/null || true`,
-      )
+    inSnapshots(`ls -d *Z/${file} 2>/dev/null || true`)
       .split("\n")
       .filter((line) => line !== "")
       .map((line) => line.split("/")[0] as string);
@@ -193,6 +200,12 @@ describe.skipIf(Boolean(reason))("scheduled snapshots on a real Swarm in Portain
     ) as unknown;
   const log = (loop: string) =>
     swarm.manager.run(`docker service logs --raw ${SCHEDULE}_${loop} 2>&1`);
+  /** The last line the drill of `name` said how it went on. */
+  const drilled = (name: string) =>
+    log(`drill-${name}`)
+      .split("\n")
+      .filter((line) => line.includes(" scheduled "))
+      .at(-1) ?? "";
   /** What each database held when it was copied. */
   const held: Record<string, string> = {};
 
@@ -278,6 +291,19 @@ describe.skipIf(Boolean(reason))("scheduled snapshots on a real Swarm in Portain
         );
       }
 
+      // One that fails stops its server too: the next drill, of a copy that is whole, starts its own.
+      const files = ["about.json", ...rendered.drillParts.map(fileOf)];
+      inSnapshots(`mkdir ${BROKEN} && cd ${BROKEN} && echo "no dump" | tee ${files.join(" ")}`);
+      const drillsSay = async (word: string) => {
+        for (const name of rendered.drillParts) {
+          const said = () => drilled(name).includes(` scheduled ${word}`);
+          await until(`the drill of ${name} to say ${word}`, said, 300, () => log(`drill-${name}`));
+        }
+      };
+      await drillsSay(`failed id=${BROKEN} `);
+      inSnapshots(`rm -r ${BROKEN}`);
+      await drillsSay("healthy ");
+
       // No loop was ever restarted, by its image's health check or by a failure.
       for (const name of rendered.parts) {
         const tasks = swarm.manager.run(`docker service ps --quiet ${SCHEDULE}_snapshot-${name}`);
@@ -297,6 +323,8 @@ describe.skipIf(Boolean(reason))("scheduled snapshots on a real Swarm in Portain
     "puts every copy back with the guide's commands",
     async () => {
       const run = (...blocks: string[]) => swarm.manager.run(["set -e", ...blocks].join("\n"));
+      /** As in a terminal, where the block after one that failed runs all the same. */
+      const pasted = (...blocks: string[]) => swarm.manager.run(blocks.join("\n"));
       const stopped = (service: string) =>
         until(`${service} to stop`, () => swarm.containers(service).length === 0);
       const find = guide("SNAP_DIR=");
@@ -322,10 +350,20 @@ describe.skipIf(Boolean(reason))("scheduled snapshots on a real Swarm in Portain
 
       for (const [name, { read, change, load }] of Object.entries(DATABASES)) {
         const { id, service } = hold(name);
-        const restore = () => run(service, find, guide("DB_CID="), guide(load, id));
+        const blocks = (which: string) => [
+          service,
+          find,
+          guide("COPY=", which),
+          guide("DB_CID="),
+          guide(load),
+        ];
+        const restore = () => run(...blocks(id));
         for (const command of change) inside(name, command);
-        expect(inside(name, read)).not.toBe(held[name]);
-        restore();
+        const changed = inside(name, read);
+        expect(changed).not.toBe(held[name]);
+        expect(() => pasted(...blocks(WRONG))).toThrow();
+        expect([inside(name, read), tables(name)], name).toEqual([changed, "2"]);
+        expect(restore()).toMatch(/Restored$/);
         expect(inside(name, read), name).toBe(held[name]);
         expect(tables(name), name).toBe("1");
 
@@ -351,7 +389,25 @@ describe.skipIf(Boolean(reason))("scheduled snapshots on a real Swarm in Portain
         const { id, service } = hold(name);
         expect(redis(name, "MSET greeting changed since now")).toBe("OK");
         const stop = load === "DFLY LOAD" ? [] : [guide("_$SERVICE=0")];
-        run(service, find, guide("DATA_DIR="), ...stop, guide(load, id));
+        const blocks = (which: string) => [
+          service,
+          find,
+          guide("COPY=", which),
+          guide("DATA_DIR="),
+          ...stop,
+          guide(load),
+        ];
+        const [before] = swarm.containers(`${STACK}_${name}`);
+        expect(() => pasted(...blocks(WRONG))).toThrow();
+        expect(swarm.containers(`${STACK}_${name}`)).toEqual([before]);
+        // What a queue has on disk is what a restart loads.
+        if (mode === "queue") {
+          for (const n of [0, 1]) run(`docker service scale ${STACK}_${name}=${n}`);
+        }
+        await until(`${name} unchanged`, () => redis(name, "GET greeting") === "changed");
+        expect(redis(name, "EXISTS since")).toBe("1");
+
+        expect(run(...blocks(id))).toMatch(/Restored$/);
         const restored = () =>
           until(`${name} restored`, () => redis(name, "GET greeting") === "hello");
         await restored();
