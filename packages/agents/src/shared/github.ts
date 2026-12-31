@@ -97,8 +97,10 @@ export async function requireKnownOrigin(
     return;
   throw new OpsCrewError(
     "PHASE_PRECONDITION",
-    `origin is ${now}, and OpsCrew still knows this repository as ${known}. Nothing was changed.`,
-    { hint: `Run \`${commands.analyze}\`, then \`${commands.again}\` again.` },
+    `origin is ${now}, and OpsCrew knows this repository as ${known}. Nothing was changed.`,
+    {
+      hint: `If this repository is ${known} now, point origin at it. If origin is right, run \`${commands.analyze}\`. Then run \`${commands.again}\` again.`,
+    },
   );
 }
 

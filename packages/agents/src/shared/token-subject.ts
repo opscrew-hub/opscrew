@@ -219,7 +219,7 @@ async function settle(
   const trusted = await trustedRepo(deps, input.plan);
   const said = await askGitHub(deps, input, githubRepo, trusted);
   await requireSameRepo(deps, input, { ...at, trusted, said });
-  const settled = await subjectRepo(deps, input, { ...at, trusted, said });
+  const settled = await subjectRepo(input, { ...at, trusted, said });
   // A login that has no id yet is only given to a repository that is surely the user's.
   const changes = settled.repo !== trusted?.repo.text;
   if (trusted?.repo.id === undefined && changes && said.canPush === false) {
@@ -234,7 +234,6 @@ async function settle(
 
 /** What {@link settle} gives, from what the files trust and what GitHub says. */
 async function subjectRepo(
-  deps: SubjectDeps,
   input: TokenSubjectInput,
   at: { cloud: string; githubRepo: string; trusted: Trusted | undefined; said: Said },
 ): Promise<{ repo: string; warning?: string }> {
@@ -319,10 +318,14 @@ export async function comparedSubjectRepo(
   }
 }
 
-/** The subjects of GitHub's tokens in `value`, also inside a policy that is JSON text itself. */
+/**
+ * The subjects of GitHub's tokens in `value`, also inside a policy that is JSON text itself. Only a
+ * whole value counts, never a part of a longer text, which could hold a secret.
+ */
 const subjectsIn = (value: unknown): string[] =>
-  JSON.stringify(value ?? null).match(/(?<![\w-])repo:[^"\\\s:]+:(?:environment|ref):[^"\\\s]+/g) ??
-  [];
+  JSON.stringify(value ?? null).match(
+    /(?<=")repo:[\w.@-]+\/[\w.@-]+:(?:environment|ref):[^"\\\s]+(?=\\*")/g,
+  ) ?? [];
 
 /**
  * What the approval of an infrastructure plan says when it changes whose deploys may sign in: the

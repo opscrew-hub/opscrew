@@ -228,7 +228,9 @@ describe.each(["aws", "azure", "gcp"] as const)("a provision on %s", (id) => {
     await expect(app.provision({ planOnly: true })).rejects.toMatchObject({
       code: "PHASE_PRECONDITION",
       message: expect.stringContaining("origin is me/shop"),
-      hint: expect.stringContaining("Run `opscrew analyze`"),
+      hint: expect.stringMatching(
+        /^If this repository is acme\/shop now, point origin at it\. If origin is right, run `opscrew analyze`\. Then run /,
+      ),
     });
     expect(app.engine.planned).toEqual([]);
     expect(app.github.subjectReads).toEqual([]);
@@ -266,6 +268,14 @@ describe("a plan's change of the subject", () => {
     const { before, after } = json.change;
     const all = [{ change: { before, after: null } }, { change: { before: null, after } }];
     expect(subjectChangeText({ resource_changes: all })).toContain(NEW_FORM);
+  });
+
+  it("never shows a part of a longer text", () => {
+    const text = (subject: string) => ({ user_data: `run ${subject};TOKEN=not-for-the-line` });
+    const plan = {
+      resource_changes: [{ change: { before: text(OLD_FORM), after: text(NEW_FORM) } }],
+    };
+    expect(subjectChangeText(plan)).toBeUndefined();
   });
 });
 
