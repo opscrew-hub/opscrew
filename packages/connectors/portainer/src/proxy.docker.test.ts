@@ -881,6 +881,24 @@ describe.skipIf(SKIP !== undefined)("Portainer's stacks on a Docker Swarm", () =
     10 * MINUTES,
   );
 
+  it("creates a volume as a stack's own", { timeout: 2 * MINUTES }, async () => {
+    const name = `${STACK}_snapshots`;
+    const mine = { name, project: STACK };
+    expect(await admin.createStackVolume(environmentId, { name, stack: STACK })).toBe("created");
+    expect(await admin.listVolumes(environmentId)).toContainEqual(mine);
+    // One that exists keeps its label.
+    await admin.createStackVolume(environmentId, { name, stack: "another" });
+    expect(await admin.listVolumes(environmentId)).toContainEqual(mine);
+    expect(await admin.removeVolume(environmentId, name)).toBe("removed");
+  });
+
+  it("tells when a service was created", { timeout: 2 * MINUTES }, async () => {
+    const [service] = await admin.listSwarmServices(environmentId);
+    const age = Date.now() - Date.parse(service?.createdAt ?? "");
+    expect(age).toBeGreaterThan(0);
+    expect(age).toBeLessThan(60 * MINUTES);
+  });
+
   it("reads that the stack's network is encrypted", { timeout: 2 * MINUTES }, async () => {
     expect(await admin.networkInspect(environmentId, `${STACK}_edge`)).toMatchObject({
       encrypted: true,
