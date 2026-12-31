@@ -355,6 +355,31 @@ describe("KubernetesTargetSchema and DeployPlanSchema Kubernetes rules (FR-11101
     expect(result.error?.issues.some((i) => i.path.join(".") === "target.tunnel")).toBe(true);
   });
 
+  it.each([
+    ["a tunnel", { tunnel: "cloudflare" }, true],
+    ["an Ingress behind Cloudflare's proxy", {}, true],
+    ["an Ingress whose record is DNS only", {}, false],
+  ])("refuses a login of OpsCrew's in front of the app with %s", async (_what, target, proxied) => {
+    const refused = async (security: Record<string, unknown>) =>
+      DeployPlanSchema.safeParse(
+        await baseK8sPlan({
+          target: { ...K8S_TARGET, ...target },
+          dns: { provider: "cloudflare", domain: "app.example.com", proxied },
+          security: { httpAllowedFrom: proxied ? "edge" : "any", ...security },
+        }),
+      ).error?.issues.map(({ path: at, message }) => `${at.join(".")} ${message}`) ?? [];
+    expect(await refused({})).toEqual([]);
+    // Its advice is one a cluster can follow: no password of OpsCrew's, which has no proxy there.
+    expect(await refused({ cloudflareAccess: { allowedEmails: ["alice@example.com"] } })).toEqual([
+      expect.stringMatching(
+        /^security\.cloudflareAccess is not supported on Kubernetes targets .*use a login in the app or in your Ingress controller, or deploy the app on a server target$/,
+      ),
+    ]);
+    expect(await refused({ basicAuth: { username: "reviewer" } })).toEqual([
+      expect.stringMatching(/^security\.basicAuth .*not "kubernetes"/),
+    ]);
+  });
+
   it("refuses every VPS/host-only field on a Kubernetes target", async () => {
     const base = await readArtifact("plan", PLAN_FIXTURE);
     const cases: readonly [string, Record<string, unknown>, string][] = [

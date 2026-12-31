@@ -1,6 +1,6 @@
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
-import { testPlan } from "@opscrew/agents/testing";
+import { testKubernetesPlan, testPlan } from "@opscrew/agents/testing";
 import { isBcryptHash, resolveProjectPaths } from "@opscrew/core";
 import { fakeSecret } from "@opscrew/core/testing";
 import { readArtifact } from "@opscrew/plan-schema";
@@ -101,6 +101,26 @@ describe("opscrew env set protection flags (055)", () => {
     const code = await run(ctx, "env", "set", "staging", "--basic-auth", "reviewer");
     expect(code).toBe(2);
     expect(ctx.errors).toContain("--basic-auth-stdin");
+  });
+
+  it("refuses Cloudflare Access for an app in a Kubernetes cluster, and says what to do (#761)", async () => {
+    const plan = testKubernetesPlan({
+      domain: "example.com",
+      dnsProvider: "cloudflare",
+      tunnel: "cloudflare",
+    });
+    const project = await withEnvironments({}, plan);
+    projects.push(project);
+    const file = planFile(project.root, "prod");
+    const before = await readFile(file, "utf8");
+    const ctx = projectContext(project);
+    const code = await run(ctx, "env", "set", "prod", "--access-email", "alice@example.com");
+    expect(code).toBe(2);
+    expect(ctx.errors).toContain(
+      "security.cloudflareAccess is not supported on Kubernetes targets",
+    );
+    expect(ctx.errors).toContain("or deploy the app on a server target. Nothing was changed.");
+    expect(await readFile(file, "utf8")).toBe(before);
   });
 
   it("sets and clears Cloudflare Access allowedEmails via --access-email and --no-access", async () => {
