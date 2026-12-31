@@ -397,6 +397,20 @@ function requireSnapshotsVolume(run: SnapshotRun, portainer: PortainerPlace): vo
 }
 
 /**
+ * Stops (`PHASE_PRECONDITION`) before the app's first version has made the snapshots volume: the
+ * probe's container would make Docker create it without the stack's label, and
+ * `destroy --delete-data` deletes only the stack's volumes.
+ */
+async function requireVolumeMade(run: SnapshotRun, portainer: PortainerPlace): Promise<void> {
+  if (await portainer.docker.volumeExists(portainer.volume)) return;
+  throw new OpsCrewError(
+    "PHASE_PRECONDITION",
+    `Your Portainer has no snapshots volume of ${run.environment} yet: the app's first version makes it. ${NOTHING_TAKEN}`,
+    { hint: `Deploy the app first, then run \`opscrew snapshot${run.flags}\` again.` },
+  );
+}
+
+/**
  * The snapshot in the user's Portainer ({@link portainerTake}), its id this computer's time, its
  * parts those its new `about.json` records.
  */
@@ -408,6 +422,7 @@ async function takeInPortainer(
   const { deps, environment } = run;
   const portainer = await portainerPlace(run);
   requireSnapshotsVolume(run, portainer);
+  await requireVolumeMade(run, portainer);
   const id = snapshotIdAt(deps.clock.now());
   const read = await portainerProbe(portainer, id);
   if (read.taken) {

@@ -293,6 +293,16 @@ describe.skipIf(!SH_AVAILABLE)("a snapshot by hand in the user's Portainer", () 
     expect(world.ran).toEqual([]);
   });
 
+  it("takes none before the first version made the snapshots volume, which it doesn't create (#758)", async () => {
+    const world = await portainerWorld(plan(), { volume: false });
+    const error = await failure(take(world));
+    expect(error.code).toBe("PHASE_PRECONDITION");
+    expect(error.message).toBe(
+      "Your Portainer has no snapshots volume of staging yet: the app's first version makes it. No snapshot was taken.",
+    );
+    expect(world.docker.volumes.has(portainerSnapshotsVolume(world.plan))).toBe(false);
+  });
+
   it("shows no output of a failed copy, and leaves no partial folder", async () => {
     const world = await portainerWorld(plan());
     world.copies.set("db.dump", 1);

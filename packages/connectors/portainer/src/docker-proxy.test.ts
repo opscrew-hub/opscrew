@@ -24,7 +24,7 @@ describe("dockerProxyTransport", () => {
       seen.push(init);
       return { status: 200, headers: { "content-type": "application/x-tar" }, body: answer };
     });
-    const transport = client.dockerProxyTransport(3);
+    const transport = client.dockerProxyTransport(3, undefined);
     const upload = Readable.from([Buffer.from("archive")]);
     const signal = new AbortController().signal;
     const response = await transport.request({
@@ -51,14 +51,29 @@ describe("dockerProxyTransport", () => {
     expect(seen[1]?.body).toBeUndefined();
   });
 
+  it("names the Swarm node on every request, whatever the caller's headers say", async () => {
+    const seen: PinnedStreamInit[] = [];
+    const { client } = proxySetup(async (init) => {
+      seen.push(init);
+      return { status: 200, headers: {}, body: Readable.from([]) };
+    });
+    const target = "X-PortainerAgent-Target";
+    const transport = client.dockerProxyTransport(3, "swarm-1");
+    await transport.request({ method: "GET", path: "/volumes/a", headers: { [target]: "other" } });
+    await transport.request({ method: "POST", path: "/containers/create" });
+    await client.dockerProxyTransport(3, undefined).request({ method: "GET", path: "/info" });
+    expect(seen.map(({ headers }) => headers[target])).toEqual(["swarm-1", "swarm-1", undefined]);
+    expect(() => client.dockerProxyTransport(3, "node\r\nX-API-Key: x")).toThrow(/host name/);
+  });
+
   it("refuses an environment id or a path that could leave the proxy, before sending", async () => {
     const seen: PinnedStreamInit[] = [];
     const { client } = proxySetup(async (init) => {
       seen.push(init);
       return { status: 200, headers: {}, body: Readable.from([]) };
     });
-    expect(() => client.dockerProxyTransport(0)).toThrow(/positive whole numbers/);
-    const transport = client.dockerProxyTransport(3);
+    expect(() => client.dockerProxyTransport(0, undefined)).toThrow(/positive whole numbers/);
+    const transport = client.dockerProxyTransport(3, undefined);
     for (const path of ["containers/json", "/../../users", "/containers/x/../../../api"]) {
       await expect(transport.request({ method: "GET", path }), path).rejects.toThrow(
         /Docker API path/,
@@ -75,7 +90,7 @@ describe("dockerProxyTransport", () => {
       });
     });
     const error = (await client
-      .dockerProxyTransport(3)
+      .dockerProxyTransport(3, undefined)
       .request({ method: "GET", path: "/containers/json" })
       .catch((caught: unknown) => caught)) as OpsCrewError;
     expect(error).toBeInstanceOf(OpsCrewError);

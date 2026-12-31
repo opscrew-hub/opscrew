@@ -545,6 +545,27 @@ describe("Swarm snapshots, crash-safe scale-to-0, restore, and drills (T11309)",
     // Files archive IS checked with tar -tf.
     expect(drillCmds.some((c) => c.includes("tar -tf") && c.includes("files.tar"))).toBe(true);
 
+    expect(drilled.summary).toBe(
+      `The snapshot ${taken.id}'s database restored: db with 5 tables. The copy of files can be read as an archive; the drill restored none of it. Not tested: cache.`,
+    );
+    expect(drilled.proves).toContain("the app itself wasn't started");
+
+    // Without a database it restored nothing, which is never "healthy"; a cache alone tests nothing.
+    const logged = () =>
+      cmds.findLast((c) => c.includes("drills.log") && c.includes("drill-record")) ?? "";
+    const folder = await drillSnapshot(deps, taken.id, { only: "files", services });
+    expect(folder.outcome).toBe("skipped");
+    expect(folder.summary).toBe(
+      `The drill of the snapshot ${taken.id} restored nothing: it had no database to restore. The copy of files can be read as an archive; the drill restored none of it.`,
+    );
+    expect(logged()).toContain("manual skipped");
+    expect(logged()).toContain("reason=nodatabase");
+    const before = cmds.filter((c) => c.includes("drills.log")).length;
+    await expect(drillSnapshot(deps, taken.id, { only: "cache", services })).rejects.toThrow(
+      `A restore drill of snapshot ${taken.id} would test nothing: on a Docker Swarm it restores databases only, and this would drill cache. Nothing was changed.`,
+    );
+    expect(cmds.filter((c) => c.includes("drills.log"))).toHaveLength(before);
+
     // 6. R7: snapshotStatusReport reports failed systemd service Results even when timers are active!
     const healthyStatus = await snapshotStatusReport(deps, plan, services);
     expect(healthyStatus.snapshot?.last?.id).toBe(taken.id);

@@ -115,12 +115,19 @@ export interface FakePortainerOptions {
   failures?: Record<string, string>;
 }
 
+/** A volume as Portainer lists it; its agents add the Swarm node it is on. */
+interface FakeVolume {
+  Name: string;
+  Labels: Record<string, string>;
+  Portainer?: { Agent: { NodeName: string } };
+}
+
 /** Everything the fake was sent, for assertions (secrets included: tests only). */
 export interface FakePortainer {
   request: PinnedRequest;
   readonly stacks: FakeStack[];
   readonly registries: FakeRegistry[];
-  readonly volumes: { Name: string; Labels: Record<string, string> }[];
+  readonly volumes: FakeVolume[];
   /** `METHOD path` of every request, in order. */
   readonly calls: string[];
   /** Every request body as sent (they carry secrets: never print them). */
@@ -136,7 +143,7 @@ export function fakePortainer(options: FakePortainerOptions): FakePortainer {
   const userId = admin ? 1 : 7;
   const stacks: FakeStack[] = (options.stacks ?? []).map((stack) => ({ ...stack, owner: "user" }));
   const registries: FakeRegistry[] = [...(options.registries ?? [])];
-  const volumes: { Name: string; Labels: Record<string, string> }[] = [];
+  const volumes: FakeVolume[] = [];
   const calls: string[] = [];
   const bodies: { call: string; body: unknown }[] = [];
   let nextId = 100;
@@ -413,6 +420,11 @@ export function fakePortainer(options: FakePortainerOptions): FakePortainer {
       if (index < 0) return json(404, { message: "Not found" });
       stacks.splice(index, 1);
       return json(204);
+    }
+    if (init.method === "POST" && /^\/api\/endpoints\/\d+\/docker\/volumes\/create$/.test(path)) {
+      const { Name, Labels } = body as unknown as { Name: string; Labels: Record<string, string> };
+      volumes.push({ Name, Labels });
+      return json(201, { Name, Labels });
     }
     if (init.method === "DELETE" && /^\/api\/endpoints\/\d+\/docker\/volumes\//.test(path)) {
       const name = decodeURIComponent(path.split("/").pop() ?? "");

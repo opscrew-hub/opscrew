@@ -214,6 +214,152 @@ describe.skipIf(!SH_AVAILABLE)("status's snapshots on servers", () => {
   });
 });
 
+describe("status's scheduled copies on a Docker Swarm in Portainer", () => {
+  const STACK = "opscrew-shop-staging-snapshots";
+  const TAKEN = "2026-11-07T03:00:30Z";
+
+  /** The app's world with `kinds`, the stack's loops in Portainer made at `created`. */
+  async function swarmWorld(
+    o: {
+      kinds?: string[];
+      loops?: string[];
+      created?: string;
+      stack?: boolean;
+      every?: string;
+      /** The loops scaled to 0. */
+      stopped?: string[];
+    } = {},
+  ) {
+    const { kinds = ["postgres", "valkey"], loops = kinds, created = TAKEN, stack = true } = o;
+    const base = portainerPlan({ deployed: true });
+    const plan = stagingPlan(
+      kinds.map((kind) => ({ kind, name: kind })) as Parameters<typeof stagingPlan>[0],
+      {
+        base: { ...base, target: { ...base.target, swarm: true } } as typeof base,
+        fields: o.every === undefined ? {} : { snapshots: { schedule: { every: o.every } } },
+      },
+    );
+    const world = await portainerWorld(plan);
+    const make = world.services.portainer?.client;
+    if (make === undefined) throw new Error("no client");
+    const portainer = {
+      ...world.services.portainer,
+      client: (...args: Parameters<typeof make>) => ({
+        ...make(...args),
+        listStacks: async () => (stack ? [{ id: 7, name: STACK }] : []) as never,
+        listSwarmServices: async () =>
+          loops.map((name) => ({
+            id: name,
+            name: `${STACK}_snapshot-${name}`,
+            createdAt: created,
+            replicas: o.stopped?.includes(name) === true ? 0 : 1,
+            publishedPorts: [],
+            configs: [],
+          })),
+      }),
+    };
+    /** A copy as the loop of `service` records it. */
+    const copy = (id: string, service: string) =>
+      world.store(id, {
+        id,
+        kind: "scheduled",
+        taken: `${id.slice(0, 4)}-${id.slice(4, 6)}-${id.slice(6, 8)}T03:00:30Z`,
+        version: "",
+        services: [{ name: service, kind: service, file: `${service}.x`, size: 10 }],
+      });
+    const lines = async (now: string) => {
+      world.deps.clock = { now: () => new Date(now) };
+      return (await snapshotStatusReport(world.deps, plan, { ...world.services, portainer })).lines;
+    };
+    return { copy, lines };
+  }
+  const POSTGRES = "Last copy of postgres: 20261107T030000Z, 2026-11-07 03:00 UTC";
+
+  it("shows each service's newest copy with its age, and warns after two slots without one", async () => {
+    const { copy, lines } = await swarmWorld({ every: "daily" });
+    copy("20261106T030000Z", "postgres");
+    copy("20261107T030000Z", "postgres");
+    copy("20261106T030001Z", "valkey");
+    expect(await lines("2026-11-07T08:10:00Z")).toEqual([
+      `${POSTGRES}, 5 hours old, in your Portainer.`,
+      "Last copy of valkey: 20261106T030001Z, 2026-11-06 03:00 UTC, 29 hours old, in your Portainer.",
+    ]);
+    const late = await lines("2026-11-08T12:00:00Z");
+    expect(late.slice(2)).toEqual([
+      "Warning: the newest copy of valkey is 2 days old, though the schedule is daily. The log of the service opscrew-shop-staging-snapshots_snapshot-valkey in your Portainer says why.",
+    ]);
+  });
+
+  it("warns of a service without a copy once its first slot has passed", async () => {
+    const { copy, lines } = await swarmWorld({ every: "daily" });
+    copy("20261107T030000Z", "postgres");
+    const none = "Last copy of valkey: none yet.";
+    expect(await lines("2026-11-07T08:10:00Z")).toEqual([expect.any(String), none]);
+    expect(await lines("2026-11-08T08:10:00Z")).toEqual([
+      expect.any(String),
+      none,
+      "Warning: there is no copy of valkey, though its scheduled copies (daily) started on 2026-11-07 03:00 UTC. The log of the service opscrew-shop-staging-snapshots_snapshot-valkey in your Portainer says why.",
+    ]);
+  });
+
+  it("names a service the schedule lacks, and a schedule that isn't there, once", async () => {
+    const without = await swarmWorld({ every: "daily", loops: ["postgres"] });
+    expect((await without.lines("2026-11-09T08:10:00Z")).at(-1)).toBe(
+      "Warning: nothing copies valkey yet: run `opscrew provision` to add it to the scheduled snapshots.",
+    );
+    const { lines } = await swarmWorld({ every: "daily", stack: false, loops: [] });
+    expect(await lines("2026-11-09T08:10:00Z")).toEqual([
+      "Last copy of postgres: none yet.",
+      "Last copy of valkey: none yet.",
+      `Warning: the scheduled snapshots' stack ${STACK} isn't in your Portainer, so nothing is copied: run \`opscrew provision\` to deploy it.`,
+    ]);
+  });
+
+  it("says which service's scheduled copies are stopped, and what starts them again", async () => {
+    const { copy, lines } = await swarmWorld({ every: "daily", stopped: ["postgres"] });
+    copy("20261107T030000Z", "postgres");
+    copy("20261107T030001Z", "valkey");
+    const loop = `${STACK}_snapshot-postgres`;
+    const warning = `Warning: nothing copies postgres now: its scheduled snapshots are stopped (the service ${loop} is scaled to 0), as while a copy is restored by hand. Once that is done, \`docker service scale ${loop}=1\` on the Swarm's manager starts them again.`;
+    expect((await lines("2026-11-07T08:10:00Z")).slice(2)).toEqual([warning]);
+    // Said instead of the late copy it leads to.
+    expect((await lines("2026-11-12T08:10:00Z")).slice(2)).toEqual([
+      warning,
+      expect.stringContaining("the newest copy of valkey is 5 days old"),
+    ]);
+  });
+
+  it("never lets a copy dated in the future hide a late one", async () => {
+    const { copy, lines } = await swarmWorld({ every: "daily", kinds: ["postgres"] });
+    copy("20280101T030000Z", "postgres");
+    const clock =
+      "Warning: the copy 20280101T030000Z of postgres is dated in the future (2028-01-01 03:00 UTC), so the data node's clock was wrong when it was made, or this computer's is now. Check both clocks. Once postgres has a copy with the right date, delete the folder 20280101T030000Z from the volume opscrew-shop-staging_snapshots on that node.";
+    expect(await lines("2026-11-07T08:10:00Z")).toEqual([
+      "Last copy of postgres: 20280101T030000Z, 2028-01-01 03:00 UTC, in your Portainer.",
+      clock,
+    ]);
+    copy("20261107T030000Z", "postgres");
+    // Two clocks a little apart are no reason to warn.
+    expect(await lines("2026-11-07T02:58:00Z")).toEqual([
+      `${POSTGRES}, 0 minutes old, in your Portainer.`,
+      clock,
+    ]);
+    expect((await lines("2026-11-12T08:10:00Z")).slice(1)).toEqual([
+      expect.stringContaining("the newest copy of postgres is 5 days old"),
+      clock,
+    ]);
+  });
+
+  it("offers no snapshot by hand, which is refused there", async () => {
+    expect(await (await swarmWorld()).lines("2026-11-09T08:10:00Z")).toEqual([
+      "Snapshots: none. `opscrew snapshot schedule on` schedules them.",
+    ]);
+    expect(await (await swarmWorld({ kinds: ["kafka"] })).lines("2026-11-09T08:10:00Z")).toEqual([
+      "Snapshots: none. OpsCrew can't copy this app's data on a Docker Swarm in Portainer, so back it up yourself.",
+    ]);
+  });
+});
+
 describe("status's snapshots in Portainer", () => {
   it("shows the last one with the scheduled parts that failed", async () => {
     const plan = stagingPlan(

@@ -47,10 +47,12 @@ import {
   writeSwarmScaleRecord,
 } from "@opscrew/connector-ssh-host";
 import type { RemoteExec } from "@opscrew/contracts";
-import { errorText, listText, OpsCrewError, SWARM_HOLD_STALE_SECONDS } from "@opscrew/core";
+import { errorText, listText, OpsCrewError, plural, SWARM_HOLD_STALE_SECONDS } from "@opscrew/core";
 import {
   COMPANION_FOLDERS_SERVICE,
+  DRILL_NO_DATABASE,
   DRILL_RECORD_PREFIX,
+  type DrillResult,
   IMAGES,
   SNAPSHOT_GENERATIONS,
   type SnapshotPart,
@@ -823,13 +825,37 @@ export async function drillOnOwnSwarm(
       `Snapshot ${targetAbout.id} has no matching parts to drill on your Docker Swarm.`,
     );
   }
+  const databases = parts.filter(
+    (part) =>
+      swarmOnlineExecRestoreCommand(part) !== undefined &&
+      swarmDrillContainerInitEnv(part) !== undefined,
+  );
+  // Only an archive (.tar, .tar.gz) can be read without its service; a cache's `.rdb` can't.
+  const archives = parts.filter(
+    (part) => !databases.includes(part) && (!part.online || swarmFolderPart(part)),
+  );
+  const untested = parts.filter((part) => !databases.includes(part) && !archives.includes(part));
+  if (databases.length === 0 && archives.length === 0) {
+    throw new OpsCrewError(
+      "PHASE_PRECONDITION",
+      `A restore drill of snapshot ${targetAbout.id} would test nothing: on a Docker Swarm it restores databases only, and this would drill ${listText(parts.map(({ name }) => name))}. ${NOTHING_CHANGED}`,
+    );
+  }
   const confirmPhrase = `${plan.app.name}-drill`;
   const decision = await deps.approvals.request({
     kind: "remote-exec",
     title: `Run isolated ADR 0034 restore drill of snapshot ${targetAbout.id} on your Docker Swarm`,
     details: [
       `Snapshot: ${targetAbout.id}`,
-      `Parts verified: ${parts.map((p) => p.name).join(", ")}`,
+      ...(databases.length === 0
+        ? ["Restores: nothing, since there is no database to restore"]
+        : [`Restores: ${databases.map(({ name }) => name).join(", ")}`]),
+      ...(archives.length === 0
+        ? []
+        : [`Reads as archives: ${archives.map(({ name }) => name).join(", ")}`]),
+      ...(untested.length === 0
+        ? []
+        : [`Doesn't test: ${untested.map(({ name }) => name).join(", ")}`]),
       `Isolation: --network none throwaway containers on node ${resolved.dataNodeId}; production stack and volumes are never touched.`,
     ].join("\n"),
     allowDestroy: true,
@@ -848,10 +874,10 @@ export async function drillOnOwnSwarm(
     .now()
     .toISOString()
     .replace(/\.\d{3}Z$/, "Z");
-  const tables: { service: string; count?: number }[] = [];
-  let ok = true;
+  const tables: { service: string; count: number }[] = [];
+  const broken: string[] = [];
 
-  for (const part of parts) {
+  for (const part of [...databases, ...archives]) {
     const svc = plan.services.find((s) => s.enabled && s.name === part.name);
     const restoreCmd = swarmOnlineExecRestoreCommand(part);
     const countCmd = swarmOnlineExecCountCommand(part);
@@ -897,23 +923,17 @@ export async function drillOnOwnSwarm(
         ? Number.parseInt(lastLine, 10)
         : Number.NaN;
       if (res.exitCode !== 0 || !Number.isInteger(parsedCount) || parsedCount <= 0) {
-        ok = false;
+        broken.push(part.name);
       } else {
         tables.push({ service: part.name, count: parsedCount });
       }
-    } else if (
-      !part.online ||
-      part.kind === "sqlite" ||
-      part.kind === "files" ||
-      part.kind === "volume"
-    ) {
-      // R5: only archive parts (.tar/.tar.gz) go to tar -tf; cache .rdb parts are skipped.
+    } else {
       const verifyFlags = part.file.endsWith(".gz") || part.file.endsWith(".tgz") ? "-tzf" : "-tf";
       const res = await session.remote.run(
         `docker run --rm --network none -v ${shellQuote(`${snapDir}:/snap:ro`)} ${shellQuote(IMAGES.busybox.ref)} tar ${verifyFlags} ${shellQuote(`/snap/${part.file}`)} >/dev/null`,
         { timeoutMs: 120_000 },
       );
-      if (res.exitCode !== 0) ok = false;
+      if (res.exitCode !== 0) broken.push(part.name);
     }
   }
 
@@ -921,8 +941,11 @@ export async function drillOnOwnSwarm(
     .now()
     .toISOString()
     .replace(/\.\d{3}Z$/, "Z");
-  const resultWord = ok ? "healthy" : "failed";
-  const recordLine = `${DRILL_RECORD_PREFIX}${endIso} manual ${resultWord} id=${targetAbout.id} start=${startIso} stack=${drillStack} cleaned=true`;
+  // Only a database that was restored makes a drill healthy.
+  const resultWord: DrillResult =
+    broken.length > 0 ? "failed" : databases.length > 0 ? "healthy" : "skipped";
+  const reason = resultWord === "skipped" ? { reason: DRILL_NO_DATABASE } : {};
+  const recordLine = `${DRILL_RECORD_PREFIX}${endIso} manual ${resultWord} id=${targetAbout.id} start=${startIso} stack=${drillStack} cleaned=true${resultWord === "skipped" ? ` reason=${DRILL_NO_DATABASE}` : ""}`;
   await session.remote.run(
     `mkdir -p ${shellQuote(`/srv/apps/${plan.app.name}/.snapshots`)} && printf '%s\\n' ${shellQuote(recordLine)} >> ${shellQuote(drillsLog)}`,
     { timeoutMs: 15_000 },
@@ -938,10 +961,11 @@ export async function drillOnOwnSwarm(
   const record = {
     end: endIso,
     kind: "manual" as const,
-    result: ok ? ("healthy" as const) : ("failed" as const),
+    result: resultWord,
+    ...reason,
     id: targetAbout.id,
     start: startIso,
-    parts: parts.map((part) => {
+    parts: databases.map((part) => {
       const entry = targetAbout.services.find((s) => s.name === part.name);
       return {
         name: part.name,
@@ -953,12 +977,47 @@ export async function drillOnOwnSwarm(
     removal: "removed" as const,
     cleaned: true,
   };
-  return drillReport(record, {
-    id: targetAbout.id,
-    flags,
-    ownLogins: [],
-    where: `on your Docker Swarm (node ${resolved.dataNodeId})`,
-    target: "server",
-    app: plan.app.name,
-  });
+  const names = (of: readonly SnapshotPart[]) => listText(of.map(({ name }) => name));
+  const rest = [
+    ...(archives.length === 0
+      ? []
+      : [
+          `The ${archives.length === 1 ? "copy" : "copies"} of ${names(archives)} can be read as ${archives.length === 1 ? "an archive" : "archives"}; the drill restored none of ${archives.length === 1 ? "it" : "them"}.`,
+        ]),
+    ...(untested.length === 0 ? [] : [`Not tested: ${names(untested)}.`]),
+  ];
+  const id = targetAbout.id;
+  const summary =
+    resultWord === "failed"
+      ? `The snapshot ${id} did not pass: ${listText(broken)} did not restore, or could not be read. Run \`opscrew snapshot${flags}\` to take a new one, then drill that.`
+      : resultWord === "skipped"
+        ? [
+            `The drill of the snapshot ${id} restored nothing: it had no database to restore.`,
+            ...rest,
+          ].join(" ")
+        : [
+            `The snapshot ${id}'s ${databases.length === 1 ? "database" : "databases"} restored: ${tables.map(({ service, count }) => `${service} with ${plural(count, "table")}`).join(", ")}.`,
+            ...rest,
+          ].join(" ");
+  const report: DrillReport = {
+    ...drillReport(record, {
+      id,
+      flags,
+      ownLogins: [],
+      where: `on your Docker Swarm (node ${resolved.dataNodeId})`,
+      target: "server",
+      app: plan.app.name,
+    }),
+    // A Swarm's drill starts no app, unlike a server's.
+    summary,
+    proves:
+      "each database's dump loads into a throwaway server of its own with no network, and holds its tables; the app itself wasn't started",
+  };
+  if (resultWord === "healthy") {
+    deps.reporter.success(report.summary);
+    deps.reporter.info(`What it proves: ${report.proves}.`);
+  } else {
+    deps.reporter.warn(report.summary);
+  }
+  return report;
 }

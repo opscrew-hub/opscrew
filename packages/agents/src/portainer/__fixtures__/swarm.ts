@@ -26,6 +26,10 @@ const ADDON_SECRET_LABEL = "dev.opscrew.addon-secret";
 
 /** The Swarm node Portainer reaches in {@link swarmPortainer} (25 lower-case letters and digits). */
 export const NODE_ID = "n0de1d0f7hemanager0000001";
+/** Its host name, which each call about a container, a volume or a network must name. */
+export const NODE_NAME = "swarm-1";
+/** What Portainer's agents add to an item of a list that is on that node. */
+const ON_NODE = { Agent: { NodeName: NODE_NAME } };
 /** Another node of the same Swarm. */
 export const OTHER_NODE_ID = "n0de1d0f7heotherone000002";
 export const SWARM_ID = "swarmcluster0000000000001";
@@ -68,6 +72,10 @@ function stackAsked(path: string): string | undefined {
   const filters = new URL(`http://portainer${path}`).searchParams.get("filters");
   return filters === null ? undefined : /namespace=([^"]+)"/.exec(filters)?.[1];
 }
+
+/** A call that only one node of a Swarm can answer. */
+const NODE_LOCAL =
+  /^\/(?:containers\/(?!json$)|exec\/|volumes\/|networks\/|images\/(?!json$)|system\/)/;
 
 export interface SwarmPortainerOptions extends FakePortainerOptions {
   /** Services beside those of the stacks (the array is read on each request). */
@@ -162,7 +170,7 @@ export function swarmPortainer(options: SwarmPortainerOptions): SwarmPortainer {
     for (const volume of Object.keys(volumes ?? {})) {
       const Name = `${name}_${volume}`;
       if (fake.volumes.some((other) => other.Name === Name)) continue;
-      fake.volumes.push({ Name, Labels: { [STACK_NAMESPACE_LABEL]: name } });
+      fake.volumes.push({ Name, Labels: { [STACK_NAMESPACE_LABEL]: name }, Portainer: ON_NODE });
     }
   };
   const gates = () => fake.stacks.flatMap(({ Name, file }) => gateServices(Name, file));
@@ -178,6 +186,7 @@ export function swarmPortainer(options: SwarmPortainerOptions): SwarmPortainer {
         [NODE_LABEL]: options.nodeId ?? NODE_ID,
       },
       Ports: [],
+      Portainer: ON_NODE,
     }));
   /** What `docker/<path>` answers for the containers and commands of the gates; else `undefined`. */
   const gateDocker = async (init: Parameters<PinnedRequest>[0], path: string) => {
@@ -210,6 +219,12 @@ export function swarmPortainer(options: SwarmPortainerOptions): SwarmPortainer {
     const authorized = init.headers["X-API-Key"] === options.token;
     const docker = `/api/endpoints/${envId}/docker`;
     if (authorized && path.startsWith(`${docker}/`)) {
+      const target = init.headers["X-PortainerAgent-Target"];
+      if (NODE_LOCAL.test(path.slice(docker.length)) && target !== NODE_NAME) {
+        throw new Error(
+          `${init.method} ${path} names ${target ?? "no node"}, so another node than the app's could answer it.`,
+        );
+      }
       const answered = await gateDocker(init, path.slice(docker.length));
       if (answered !== undefined) return answered;
     }
@@ -227,6 +242,14 @@ export function swarmPortainer(options: SwarmPortainerOptions): SwarmPortainer {
           Cluster: { ID: SWARM_ID },
         },
       });
+    }
+    if (authorized && init.method === "GET" && path === `${docker}/nodes`) {
+      const reached = options.nodeId ?? NODE_ID;
+      const other = reached === OTHER_NODE_ID ? NODE_ID : OTHER_NODE_ID;
+      return json(200, [
+        { ID: other, Description: { Hostname: "swarm-2" }, Status: { State: "ready" } },
+        { ID: reached, Description: { Hostname: NODE_NAME }, Status: { State: "ready" } },
+      ]);
     }
     if (authorized && init.method === "GET" && path === `${docker}/swarm`) {
       return json(200, { ID: SWARM_ID });

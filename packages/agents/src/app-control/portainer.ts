@@ -299,7 +299,8 @@ export async function controlPortainerApp(
     );
   }
 
-  const docker = dockerClient(client.dockerProxyTransport(environmentId));
+  // An app on a Docker Swarm is refused before this.
+  const docker = dockerClient(client.dockerProxyTransport(environmentId, undefined));
   const rawContainers = await docker.listContainers([`${COMPOSE_PROJECT_LABEL}=${stack.name}`]);
   const containers: PlannedContainer[] = rawContainers.map((c) => ({
     id: c.id,

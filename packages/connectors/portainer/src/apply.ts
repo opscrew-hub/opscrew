@@ -477,6 +477,10 @@ function check(
         throw notOurs();
       }
     }
+    // On a Swarm each node has volumes of its own.
+    if (plan.swarmId !== undefined && removed.length > 0 && !str(change.params, "node")) {
+      throw notOurs();
+    }
     if (plan.purpose !== "teardown" || plan.deleteData !== true) {
       const app = plan.changes.find((item) => item.id === "app-stack");
       const kept = plan.purpose === "setup" && app !== undefined ? list(app.params, "volumes") : [];
@@ -764,8 +768,9 @@ async function run(ctx: Context, change: StackChange): Promise<boolean> {
         ctx.done(`Stopped the stack ${stack.name}`);
       }
     }
+    const node = typeof params.node === "string" ? params.node : undefined;
     for (const name of list(params, "names")) {
-      const result = await client.removeVolume(envId, name);
+      const result = await client.removeVolume(envId, name, node);
       record.volumes = record.volumes.filter((volume) => volume !== name);
       ctx.done(
         result === "removed"

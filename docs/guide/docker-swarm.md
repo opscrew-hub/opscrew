@@ -18,7 +18,9 @@ Everything [a Portainer target needs](portainer-target.md#what-you-need), and:
   [The single manager](#the-single-manager)). Worker nodes may stay, as many as you like.
 - **Portainer's environment pointing at that manager,** directly or through the Portainer agent
   running on it. An environment that points at a worker node can't deploy Swarm stacks, and
-  OpsCrew stops with "points to a Docker Swarm worker node".
+  OpsCrew stops with "points to a Docker Swarm worker node". When the agent runs on several nodes (as
+  a global service, say), each of them needs a host name of its own: the agents tell nodes apart by
+  that name, so OpsCrew stops when another node with an agent has the data node's.
 - **No other stack with the app's name.** A stack `opscrew-<app>` deployed outside Portainer (with
   `docker stack deploy`) stops OpsCrew, which never takes over services it didn't create. Remove
   it yourself (`docker stack rm opscrew-<app>`) or choose another app name in
@@ -1212,62 +1214,163 @@ No new credential reaches GitHub Actions for this.
 ### Restoring a scheduled dump on a Portainer Swarm
 
 Scheduled snapshots on a Portainer Swarm write dumps into the `opscrew-<app>_snapshots` volume on
-the Swarm's **data node** (`<id>/<service>.dump`). To restore one by hand on the data node:
+the Swarm's **data node**: `<id>/<service>.dump` for a database, `<id>/<service>.rdb` for Valkey,
+Redis or Dragonfly. Each `<id>` folder holds the copy of one service. Dragonfly saves each copy in
+its own data volume first, as `opscrew-snapshot.rdb`, and that file stays there until the next one
+replaces it: leave room in the volume for one more copy of its data.
 
-1. **Scale the app service to `0`** so nothing writes while you restore, and wait until its tasks
-   stop:
+To restore a copy by hand, as root on the data node, run these steps in one terminal, to the end.
+**Until step 7 is done, don't deploy and don't run `npx opscrew provision`:** either may start what you
+stopped, and the app would write while you restore. Nothing copies this service either until then, and
+`npx opscrew status` says so.
+
+1. **Stop the service's scheduled snapshots**, so that no new copy replaces the one you restore. Name
+   the service, here `db`:
+
+   ```sh
+   SERVICE=db
+   docker service scale "opscrew-<app>-snapshots_snapshot-$SERVICE=0"
+   until [ -z "$(docker ps -q --filter "label=com.docker.swarm.service.name=opscrew-<app>-snapshots_snapshot-$SERVICE")" ]; do sleep 1; done
+   ```
+
+2. **Scale the app to `0`** so nothing writes while you restore, and wait until its tasks stop.
+   `docker service ls` shows how many copies each service runs now, which you need in step 6. Do the
+   same for each worker (`opscrew-<app>_<worker>`) and for `opscrew-<app>_cron`, if the app has them:
 
    ```sh
    docker service scale opscrew-<app>_app=0
    docker service ps opscrew-<app>_app
    ```
 
-2. **Locate the snapshot dump** on the data node (each folder is a UTC timestamp `<id>` with
-   `about.json` and `<service>.dump`):
+3. **Locate the copy** on the data node (each folder is a UTC timestamp `<id>` with `about.json`,
+   which names its service, and the copy):
 
    ```sh
    SNAP_DIR="$(docker volume inspect --format '{{.Mountpoint}}' opscrew-<app>_snapshots)"
-   ls -1 "$SNAP_DIR"
+   ls -1 "$SNAP_DIR"/*
    ```
 
-3. **Find the running database container** on the data node by its Swarm labels:
+   Then name the one to restore. It shows the file, and an error when that `<id>` has no copy of this
+   service:
 
    ```sh
-   DB_CID="$(docker ps -q --filter label=com.docker.stack.namespace=opscrew-<app> --filter label=com.docker.swarm.service.name=opscrew-<app>_db --filter status=running | head -n 1)"
+   COPY="$(ls "$SNAP_DIR/<id>/$SERVICE".*)"
+   ls -l "$COPY"
    ```
 
-4. **Load the dump into that container** using the container's own environment variables (never
+4. **For a database, find its running container** on the data node by its Swarm labels:
+
+   ```sh
+   DB_CID="$(docker ps -q --filter label=com.docker.stack.namespace=opscrew-<app> --filter "label=com.docker.swarm.service.name=opscrew-<app>_$SERVICE" --filter status=running | head -n 1)"
+   ```
+
+5. **Put the copy back.** Each block here looks for the copy first and stops at the first command that
+   fails, so a wrong `<id>` changes nothing. It ends with `Restored`: without that word, the copy isn't
+   back, and you do the step again once you fixed what the error says.
+
+   A database's dump loads into that container using the container's own environment variables (never
    passing a password on a command line):
 
    - **PostgreSQL:**
 
      ```sh
-     docker exec -i "$DB_CID" sh -c 'export PGPASSWORD="$POSTGRES_PASSWORD" && psql -X -q -h 127.0.0.1 -U app -d postgres -v ON_ERROR_STOP=1 -c "DROP DATABASE IF EXISTS app WITH (FORCE)" -c "CREATE DATABASE app OWNER app" && pg_restore -h 127.0.0.1 -U app -d app --no-owner --single-transaction' < "$SNAP_DIR/<id>/db.dump"
+     [ -s "$COPY" ] && docker exec -i "$DB_CID" sh -c 'export PGPASSWORD="$POSTGRES_PASSWORD" && psql -X -q -h 127.0.0.1 -U app -d postgres -v ON_ERROR_STOP=1 -c "DROP DATABASE IF EXISTS app WITH (FORCE)" -c "CREATE DATABASE app OWNER app" && pg_restore -h 127.0.0.1 -U app -d app --no-owner --single-transaction' < "$COPY" && echo Restored
      ```
 
    - **MySQL:**
 
      ```sh
-     docker exec -i "$DB_CID" sh -c 'export MYSQL_PWD="$MYSQL_ROOT_PASSWORD" && mysql -h 127.0.0.1 -u root -e "DROP DATABASE IF EXISTS app; CREATE DATABASE app" && mysql -h 127.0.0.1 -u root --max-allowed-packet=1G app' < "$SNAP_DIR/<id>/db.dump"
+     [ -s "$COPY" ] && docker exec -i "$DB_CID" sh -c 'export MYSQL_PWD="$MYSQL_ROOT_PASSWORD" && mysql -h 127.0.0.1 -u root -e "DROP DATABASE IF EXISTS app; CREATE DATABASE app" && mysql -h 127.0.0.1 -u root --max-allowed-packet=1G app' < "$COPY" && echo Restored
      ```
 
    - **MariaDB:**
 
      ```sh
-     docker exec -i "$DB_CID" sh -c 'export MYSQL_PWD="$MARIADB_ROOT_PASSWORD" && mariadb -h 127.0.0.1 -u root -e "DROP DATABASE IF EXISTS app; CREATE DATABASE app" && mariadb -h 127.0.0.1 -u root --max-allowed-packet=1G app' < "$SNAP_DIR/<id>/db.dump"
+     [ -s "$COPY" ] && docker exec -i "$DB_CID" sh -c 'export MYSQL_PWD="$MARIADB_ROOT_PASSWORD" && mariadb -h 127.0.0.1 -u root -e "DROP DATABASE IF EXISTS app; CREATE DATABASE app" && mariadb -h 127.0.0.1 -u root --max-allowed-packet=1G app' < "$COPY" && echo Restored
      ```
 
    - **MongoDB:**
 
      ```sh
-     docker exec -i "$DB_CID" sh -c 'umask 077 && trap "rm -f /tmp/opscrew-mongo.yaml" EXIT && printf "password: '\''%s'\''\n" "$MONGO_INITDB_ROOT_PASSWORD" > /tmp/opscrew-mongo.yaml && HOME=/tmp mongosh --quiet --nodb --eval '\''const c = connect("mongodb://127.0.0.1:27017/admin"); c.auth("app", process.env.MONGO_INITDB_ROOT_PASSWORD); c.getSiblingDB("app").dropDatabase()'\'' && mongorestore --host 127.0.0.1 --username app --authenticationDatabase admin --config /tmp/opscrew-mongo.yaml --nsInclude="app.*" --archive --gzip' < "$SNAP_DIR/<id>/db.dump"
+     [ -s "$COPY" ] && docker exec -i "$DB_CID" sh -c 'umask 077 && trap "rm -f /tmp/opscrew-mongo.yaml" EXIT && printf "password: '\''%s'\''\n" "$MONGO_INITDB_ROOT_PASSWORD" > /tmp/opscrew-mongo.yaml && HOME=/tmp mongosh --quiet --nodb --eval '\''const c = connect("mongodb://127.0.0.1:27017/admin"); c.auth("app", process.env.MONGO_INITDB_ROOT_PASSWORD); c.getSiblingDB("app").dropDatabase()'\'' && mongorestore --host 127.0.0.1 --username app --authenticationDatabase admin --config /tmp/opscrew-mongo.yaml --nsInclude="app.*" --archive --gzip' < "$COPY" && echo Restored
      ```
 
-5. **Scale the app back up** to its original replica count (e.g. `1` or your `app.replicas` value):
+   **Valkey, Redis or Dragonfly:** the service's `options.mode` in `opscrew/plan.yaml` says whether it
+   is a cache or a queue.
+
+   ```sh
+   DATA_DIR="$(docker volume inspect --format '{{.Mountpoint}}' "opscrew-<app>_${SERVICE}_data")"
+   OWNER="$(stat -c %u:%g "$DATA_DIR")"
+   ```
+
+   - **Dragonfly as a cache** loads the copy while it runs, and answers `OK`:
+
+     ```sh
+     [ -s "$COPY" ] && cp "$COPY" "${DATA_DIR:?}/opscrew-snapshot.rdb" &&
+       chown "$OWNER" "$DATA_DIR/opscrew-snapshot.rdb" &&
+       docker exec "$(docker ps -q --filter "label=com.docker.swarm.service.name=opscrew-<app>_$SERVICE")" sh -c 'REDISCLI_AUTH="$DFLY_requirepass" redis-cli DFLY LOAD opscrew-snapshot.rdb' | tee /dev/stderr | grep -qx OK &&
+       rm "$DATA_DIR/opscrew-snapshot.rdb" && echo Restored
+     ```
+
+   - **The others** load it when they start, so stop the service first:
+
+     ```sh
+     [ -s "$COPY" ] && docker service scale "opscrew-<app>_$SERVICE=0" &&
+       until [ -z "$(docker ps -q --filter "label=com.docker.swarm.service.name=opscrew-<app>_$SERVICE")" ]; do sleep 1; done
+     ```
+
+     Then, for **Valkey or Redis as a queue**:
+
+     ```sh
+     [ -s "$COPY" ] && cp "$COPY" "${DATA_DIR:?}/restore.rdb" &&
+       rm -rf "$DATA_DIR/appendonlydir" && mkdir "$DATA_DIR/appendonlydir" &&
+       mv "$DATA_DIR/restore.rdb" "$DATA_DIR/appendonlydir/appendonly.aof.1.base.rdb" &&
+       echo "file appendonly.aof.1.base.rdb seq 1 type b" > "$DATA_DIR/appendonlydir/appendonly.aof.manifest" &&
+       chown -R "$OWNER" "$DATA_DIR/appendonlydir" &&
+       docker service scale "opscrew-<app>_$SERVICE=1" && echo Restored
+     ```
+
+     For **Dragonfly as a queue**:
+
+     ```sh
+     [ -s "$COPY" ] && cp "$COPY" "${DATA_DIR:?}/restore.rdb" &&
+       rm -f "$DATA_DIR"/dump* && mv "$DATA_DIR/restore.rdb" "$DATA_DIR/dump.rdb" &&
+       chown "$OWNER" "$DATA_DIR/dump.rdb" &&
+       docker service scale "opscrew-<app>_$SERVICE=1" && echo Restored
+     ```
+
+     For **Valkey or Redis as a cache**, whose last line keeps later starts from loading the copy
+     again:
+
+     ```sh
+     [ -s "$COPY" ] && cp "$COPY" "${DATA_DIR:?}/dump.rdb" &&
+       chown "$OWNER" "$DATA_DIR/dump.rdb" &&
+       docker service scale "opscrew-<app>_$SERVICE=1" &&
+       rm "$DATA_DIR/dump.rdb" && echo Restored
+     ```
+
+6. **Scale the app back up** to the count it had (`1` or your `app.replicas` value), and its workers
+   and `cron` with it:
 
    ```sh
    docker service scale opscrew-<app>_app=<replicas>
    ```
+
+7. **Start the scheduled snapshots again.** The next copy is made once the newest one is a whole
+   interval old:
+
+   ```sh
+   docker service scale "opscrew-<app>-snapshots_snapshot-$SERVICE=1"
+   ```
+
+The copies of a service you took out of the plan stay: its schedule is gone, and OpsCrew deletes only
+copies of the services it still snapshots. Once you no longer need them, list them on the data node
+(`SNAP_DIR` as in step 3) and delete each folder it names:
+
+```sh
+grep -l '"name":"<service>"' "$SNAP_DIR"/*/about.json
+rm -rf "$SNAP_DIR/<id>"
+```
 
 ## Moving to another Cloudflare account
 
@@ -1282,7 +1385,8 @@ Move it while the app runs on a standalone Docker environment, or move its DNS r
 `npx opscrew destroy` works as on [a single Docker host](portainer-target.md#removing-the-app): you
 type the app's name, and it removes the app's stacks, then its Swarm configs, the registry entry
 and what OpsCrew created on Cloudflare and GitHub. The app's data volumes stay unless you add
-`--delete-data`.
+`--delete-data`, which needs the data node up. When that node is gone for good, so is its data: leave
+`--delete-data` out.
 
 Three kinds of stacks beside the app's own have an approval of their own, by the hash of their removal:
 

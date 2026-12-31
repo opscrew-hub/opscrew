@@ -120,6 +120,8 @@ export {
 export {
   formatSwarmScaleRecord,
   parseSwarmScaleRecord,
+  portainerSwarmScheduleHint,
+  portainerSwarmScheduleParts,
   portainerSwarmScheduleRefusal,
   portainerSwarmScheduleStopReasons,
   type RenderedOwnSwarmSnapshotUnits,

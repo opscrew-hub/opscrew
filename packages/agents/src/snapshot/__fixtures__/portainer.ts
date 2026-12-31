@@ -18,10 +18,20 @@ import {
   type FakeRun,
   parseTar,
 } from "@opscrew/connector-docker/testing";
-import { type PinnedStream, portainerClient } from "@opscrew/connector-portainer";
+import {
+  type PinnedRequest,
+  type PinnedStream,
+  portainerClient,
+} from "@opscrew/connector-portainer";
 import { fakeSecret } from "@opscrew/core/testing";
-import { IMAGES, portainerSnapshotsVolume, portainerStackName } from "@opscrew/iac-templates";
+import {
+  IMAGES,
+  portainerSnapshotsVolume,
+  portainerStackName,
+  portainerTarget,
+} from "@opscrew/iac-templates";
 import { type DeployPlan, writeArtifact } from "@opscrew/plan-schema";
+import { NODE_ID, NODE_NAME, OTHER_NODE_ID, SWARM_ID } from "../../portainer/__fixtures__/swarm";
 import { recordPortainerConnection } from "../../shared";
 import { generatedValuesFile } from "../../shared/app-secrets";
 import {
@@ -228,6 +238,30 @@ export async function portainerWorld(
     JSON.stringify({ dbPassword: DB_SECRET, services: { cache: { password: CACHE_SECRET } } }),
   );
   const portainer = fakePortainer({ token: PORTAINER_TOKEN });
+  const swarm = portainerTarget(plan.target).swarm === true;
+  const request: PinnedRequest = async (init) => {
+    const answers: Record<string, unknown> = {
+      info: {
+        Architecture: "x86_64",
+        ServerVersion: "28.5.1",
+        Swarm: {
+          LocalNodeState: "active",
+          ControlAvailable: true,
+          NodeID: NODE_ID,
+          Nodes: 2,
+          Managers: 1,
+          Cluster: { ID: SWARM_ID },
+        },
+      },
+      nodes: [
+        { ID: NODE_ID, Description: { Hostname: NODE_NAME }, Status: { State: "ready" } },
+        { ID: OTHER_NODE_ID, Description: { Hostname: "swarm-2" }, Status: { State: "ready" } },
+      ],
+    };
+    const answer = answers[init.path.replace("/api/endpoints/3/docker/", "")];
+    if (!swarm || init.method !== "GET" || answer === undefined) return portainer.request(init);
+    return { status: 200, body: JSON.stringify(answer) };
+  };
   const docker = new FakeDocker();
   const stack = portainerStackName(plan);
   const snapshots = portainerSnapshotsVolume(plan);
@@ -238,6 +272,9 @@ export async function portainerWorld(
   const puts: TarEntry[][] = [];
   const stream: PinnedStream = async (init) => {
     const prefix = "/api/endpoints/3/docker";
+    if (swarm && init.headers["X-PortainerAgent-Target"] !== NODE_NAME) {
+      throw new Error(`${init.method} ${init.path} doesn't name the node with the app's data.`);
+    }
     let body = init.body;
     if (init.method === "PUT" && body instanceof Readable) {
       const chunks: Buffer[] = [];
@@ -263,7 +300,7 @@ export async function portainerWorld(
       github: fakeRuns(),
       portainer: {
         client: (endpoint, token, clientDeps) =>
-          portainerClient(endpoint, token, { ...clientDeps, request: portainer.request, stream }),
+          portainerClient(endpoint, token, { ...clientDeps, request, stream }),
       },
     },
     volume: files,

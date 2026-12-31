@@ -37,6 +37,11 @@ export interface FakeEnvironment {
   swarmNodes?: number;
   /** Total Swarm managers (default 1 when `swarm` is true). */
   swarmManagers?: number;
+  /**
+   * Every node's id and host name (default: `swarmNodeId`'s alone, {@link FAKE_NODE}). An agent's
+   * environment (`Type: 2`) says which node each container and volume is on.
+   */
+  nodes?: { ID: string; name: string; down?: true }[];
   /** Docker's `Architecture` (`x86_64`, `aarch64`). */
   arch: string;
   dockerVersion: string;
@@ -118,6 +123,10 @@ export interface FakeContainer {
   oneOff?: boolean;
   /** A Swarm stack's task: its stack and its service (`<stack>_<service>`). */
   swarm?: { stack: string; service: string };
+  /** The Swarm node it is on (default the environment's first). */
+  node?: string;
+  /** That node's id, which Docker writes on each Swarm service's task (default `node-1` in a stack). */
+  nodeId?: string;
   /** The image Docker shows for it. */
   image?: string;
   running: boolean;
@@ -193,8 +202,17 @@ export function dockerFrames(
   );
 }
 
+/** The host name of a fake Swarm's node, unless the environment names its nodes. */
+export const FAKE_NODE = "swarm-1";
+
+/** A call only the node that has the container, volume or network can answer. */
+const NODE_LOCAL =
+  /^\/api\/endpoints\/(\d+)\/docker\/(?:containers\/(?!json$)|exec\/|volumes\/|networks\/|images\/(?!json$)|system\/)/;
+
 export interface FakeVolume {
   EndpointId: number;
+  /** The Swarm node it is on (default the environment's first). */
+  node?: string;
   Name: string;
   project?: string;
   /** A Swarm stack's volume: `project` is its `com.docker.stack.namespace` label, not Compose's. */
@@ -528,6 +546,7 @@ export function fakePortainer(options: FakePortainerOptions = {}) {
     query: URLSearchParams;
     body: Body;
     user: FakeUser;
+    headers: Record<string, string>;
   }) => FakeReply;
   const routes: Array<[string, RegExp, Handler]> = [];
   const route = (method: string, pattern: RegExp, handler: Handler) =>
@@ -545,6 +564,31 @@ export function fakePortainer(options: FakePortainerOptions = {}) {
     if (!mayUseEnvironment(user, env)) return denied();
     return env;
   };
+  const nodesOf = (env: FakeEnvironment) =>
+    env.nodes ?? [{ ID: env.swarmNodeId ?? "fakenode00000000000000001", name: FAKE_NODE }];
+  /** What an agent adds to an item of a list. */
+  const onNode = (env: FakeEnvironment, node?: string) =>
+    env.swarm && env.Type === 2
+      ? { Portainer: { Agent: { NodeName: node ?? nodesOf(env)[0]?.name } } }
+      : {};
+  /**
+   * On a Swarm, what an agent does with a node-local call: it goes to the node it names. One that
+   * names none reaches any node, so the fake refuses it.
+   */
+  const targeted = (call: RecordedCall): FakeReply | undefined => {
+    const env = environment(Number(NODE_LOCAL.exec(call.path)?.[1]));
+    if (env?.swarm !== true) return undefined;
+    const target = call.headers["X-PortainerAgent-Target"];
+    if (target === undefined) {
+      throw new Error(`${call.method} ${call.path} names no Swarm node, so any would answer it.`);
+    }
+    if (nodesOf(env).some(({ name, down }) => name === target && down !== true)) return undefined;
+    return reply(500, { message: "The agent was unable to contact any other agent" });
+  };
+  const isOn = (env: FakeEnvironment, item: { node?: string }, headers: Record<string, string>) =>
+    !env.swarm ||
+    env.Type !== 2 ||
+    (item.node ?? nodesOf(env)[0]?.name) === headers["X-PortainerAgent-Target"];
   const isReply = (value: unknown): value is FakeReply =>
     typeof value === "object" && value !== null && "status" in value && !("Id" in value);
 
@@ -601,6 +645,18 @@ export function fakePortainer(options: FakePortainerOptions = {}) {
       NCPU: env.cpus ?? 4,
       MemTotal: env.memoryBytes ?? 8 * 1024 ** 3,
     });
+  });
+  route("GET", /^\/api\/endpoints\/(\d+)\/docker\/nodes$/, ({ match, user }) => {
+    const env = envFor(user, match[1]);
+    if (isReply(env)) return env;
+    return reply(
+      200,
+      nodesOf(env).map(({ ID, name, down }) => ({
+        ID,
+        Description: { Hostname: name },
+        Status: { State: down === true ? "down" : "ready" },
+      })),
+    );
   });
   route("GET", /^\/api\/endpoints\/(\d+)\/docker\/swarm$/, ({ match, user }) => {
     const env = envFor(user, match[1]);
@@ -755,6 +811,7 @@ export function fakePortainer(options: FakePortainerOptions = {}) {
       200,
       visible.map((container, index) => ({
         Id: container.id ?? `c${index}`,
+        ...onNode(env, container.node),
         Names: [`/container-${index}`],
         State: container.running ? "running" : "exited",
         ...(container.image !== undefined && { Image: container.image }),
@@ -764,6 +821,7 @@ export function fakePortainer(options: FakePortainerOptions = {}) {
             "com.docker.swarm.service.name": container.swarm.service,
             "com.docker.swarm.node.id": "node-1",
           }),
+          ...(container.nodeId !== undefined && { "com.docker.swarm.node.id": container.nodeId }),
           ...(container.project !== undefined && {
             "com.docker.compose.project": container.project,
           }),
@@ -854,6 +912,7 @@ export function fakePortainer(options: FakePortainerOptions = {}) {
         .map((volume) => ({
           Name: volume.Name,
           Driver: "local",
+          ...onNode(env, volume.node),
           Labels:
             volume.project === undefined
               ? (volume.labels ?? null)
@@ -866,11 +925,33 @@ export function fakePortainer(options: FakePortainerOptions = {}) {
       Warnings: null,
     });
   });
-  route("DELETE", /^\/api\/endpoints\/(\d+)\/docker\/volumes\/([^/]+)$/, ({ match, user }) => {
+  route("POST", /^\/api\/endpoints\/(\d+)\/docker\/volumes\/create$/, ({ match, user, body, headers }) => {
+    const env = envFor(user, match[1]);
+    if (isReply(env)) return env;
+    const { Name, Labels } = body as { Name: string; Labels?: Record<string, string> };
+    const there = state.volumes.find(
+      (item) => item.EndpointId === env.Id && item.Name === Name && isOn(env, item, headers),
+    );
+    // Docker answers for the volume it has, as it is.
+    if (there !== undefined) return reply(201, { Name, Driver: "local" });
+    const node = headers["X-PortainerAgent-Target"];
+    const { "com.docker.stack.namespace": project, ...labels } = Labels ?? {};
+    state.volumes.push({
+      EndpointId: env.Id,
+      Name,
+      ...(node === undefined ? {} : { node }),
+      ...(project !== undefined && { project, swarm: true }),
+      labels,
+    });
+    return reply(201, { Name, Driver: "local", Labels: Labels ?? null });
+  });
+  route("DELETE", /^\/api\/endpoints\/(\d+)\/docker\/volumes\/([^/]+)$/, ({ match, user, headers }) => {
     const env = envFor(user, match[1]);
     if (isReply(env)) return env;
     const name = decodeURIComponent(match[2] ?? "");
-    const volume = state.volumes.find((item) => item.EndpointId === env.Id && item.Name === name);
+    const volume = state.volumes.find(
+      (item) => item.EndpointId === env.Id && item.Name === name && isOn(env, item, headers),
+    );
     if (volume === undefined) return reply(404, { message: `get ${name}: no such volume` });
     // R9: once the stack's resource control is gone, a limited user cannot see its volumes.
     if (!ownsProject(user, env.Id, volume.project)) return denied();
@@ -1267,7 +1348,10 @@ export function fakePortainer(options: FakePortainerOptions = {}) {
     for (const [method, pattern, handler] of routes) {
       const match = call.path.match(pattern);
       if (match !== null && method === call.method) {
-        return handler({ match, query: call.query, body: (body ?? {}) as Body, user });
+        const elsewhere = targeted(call);
+        if (elsewhere !== undefined) return elsewhere;
+        const { query, headers } = call;
+        return handler({ match, query, body: (body ?? {}) as Body, user, headers });
       }
     }
     return reply(404, { message: "no route" });

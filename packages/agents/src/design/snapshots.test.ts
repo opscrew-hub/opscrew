@@ -1,6 +1,8 @@
+import { serviceSpec } from "@opscrew/iac-templates";
 import { type DeployPlan, DeployPlanSchema } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
 import { ownPlan, testPlan } from "../testing";
+import { portainerPlan } from "../testing/portainer";
 import { previewTestPlan } from "../testing/previews";
 import { droppedOffsiteLine, snapshotDesignLines, withDesignedSnapshots } from "./snapshots";
 
@@ -192,6 +194,108 @@ describe("snapshotDesignLines: the services stopped for the snapshot before each
     const said = snapshotDesignLines(designedSqlite, "").join("\n");
     expect(said).toContain("`opscrew snapshot` can't take one by hand there either");
     expect(said).toContain("back the app's data up yourself");
+  });
+
+  it("names the services that the schedule leaves out and that its drills don't test, in Portainer and on a Swarm", () => {
+    const base = portainerPlan({ deployed: true });
+    const plan = (kinds: string[], swarm: boolean, own = false) => {
+      const from = own ? ownPlan() : base;
+      return DeployPlanSchema.parse({
+        ...from,
+        target: { ...from.target, ...(swarm ? { swarm } : {}) },
+        services: kinds.map((kind) => ({
+          name: kind,
+          kind,
+          version: serviceSpec(kind as "postgres").defaultVersion,
+          memoryMb: 512,
+          enabled: true,
+          options: kind === "dragonfly" ? { mode: "cache" } : {},
+          reason: "test",
+          licence: "test",
+        })),
+        snapshots: { schedule: SCHEDULE, drills: { schedule: "weekly" } },
+      });
+    };
+    const said = (...args: Parameters<typeof plan>) =>
+      snapshotDesignLines(plan(...args), "").filter((line) => /left out|restore drill/.test(line));
+
+    const all = ["postgres", "dragonfly", "meilisearch"];
+    const onlyDatabases = "The scheduled restore drills test databases only, not dragonfly.";
+    expect(said(all, true)).toEqual([
+      expect.stringMatching(/^meilisearch is left out: .* Back it up yourself: /),
+      onlyDatabases,
+    ]);
+    expect(said(all, false)).toEqual([
+      expect.stringMatching(/^meilisearch is left out: .* by hand with `opscrew snapshot`\.$/),
+      onlyDatabases,
+    ]);
+    expect(said(all, true, true)).toEqual([
+      "meilisearch is left out: it must stop for its copy. `opscrew snapshot schedule on --stop meilisearch` copies it on the schedule too, stopped alone meanwhile.",
+      onlyDatabases,
+    ]);
+    expect(said(["dragonfly"], true)).toEqual([
+      "No scheduled restore drill runs: they test databases only, and the scheduled snapshots copy none.",
+    ]);
+    expect(said(["postgres"], true)).toEqual([]);
+  });
+
+  it("proposes no schedule that would copy nothing, and says so once", () => {
+    const base = portainerPlan({ deployed: true });
+    const designed = (from: DeployPlan, swarm: boolean, services: string[]) => {
+      const plan = DeployPlanSchema.parse({
+        ...from,
+        target: { ...from.target, ...(swarm ? { swarm } : {}) },
+        services: services.map((kind) => ({
+          name: kind,
+          kind,
+          version: serviceSpec(kind as "postgres").defaultVersion,
+          memoryMb: 512,
+          enabled: true,
+          options: {},
+          reason: "test",
+          licence: "test",
+        })),
+      });
+      const after = withDesignedSnapshots(plan, undefined, important);
+      const said = snapshotDesignLines(after, "").filter((line) =>
+        /[Ss]cheduled snapshot|left out/.test(line),
+      );
+      return { schedule: after.snapshots?.schedule, said };
+    };
+    const none =
+      "No scheduled snapshots: they would copy nothing, because meilisearch must stop for its copy.";
+    expect(designed(base, true, ["meilisearch"])).toEqual({
+      schedule: undefined,
+      said: [
+        `${none} Back it up yourself: in Portainer a scheduled snapshot can't stop a service, and \`opscrew snapshot\` can't take one by hand on a Docker Swarm there either.`,
+      ],
+    });
+    expect(designed(base, false, ["meilisearch"])).toEqual({
+      schedule: undefined,
+      said: [
+        `${none} In Portainer a scheduled snapshot can't stop a service, so take one by hand with \`opscrew snapshot\`.`,
+      ],
+    });
+    expect(designed(ownPlan(), false, ["meilisearch"])).toEqual({
+      schedule: undefined,
+      said: [
+        `${none} \`opscrew snapshot schedule on --stop meilisearch\` copies it on a schedule, stopped meanwhile.`,
+      ],
+    });
+    expect(designed(base, true, ["meilisearch", "postgres"]).schedule).toEqual(SCHEDULE);
+
+    // A folder copied while the app runs is in no snapshot there, which its own line says.
+    const folder = DeployPlanSchema.parse({
+      ...base,
+      target: { ...base.target, swarm: true },
+      services: [],
+      storage: { files: { dir: "uploads", snapshot: "live" } },
+    });
+    const after = withDesignedSnapshots(folder, undefined, important);
+    expect(after.snapshots?.schedule).toBeUndefined();
+    expect(snapshotDesignLines(after, "")).toEqual([
+      expect.stringMatching(/^Not in any snapshot: .*back it up yourself\.$/),
+    ]);
   });
 
   it("offers no copy off the server on a Swarm, keeps none, and says how to make one (113)", () => {

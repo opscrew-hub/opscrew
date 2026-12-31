@@ -26,7 +26,7 @@ import type { DeployPlan } from "@opscrew/plan-schema";
 import { planUptimeTeardown } from "../check/uptime";
 import type { PhaseDeps } from "../context";
 import { portainerNotes } from "../design/portainer";
-import { swarmPinFile } from "../portainer/swarm";
+import { appDataNode, swarmPinFile } from "../portainer/swarm";
 import { requireNoStrandedGate } from "../previews/gate-neighbours";
 import { providerBucket } from "../provision";
 import { portainerCloudflare } from "../provision/credentials";
@@ -363,6 +363,19 @@ function snapshotVolumesNote(plan: DeployPlan, names: readonly string[]): string
   ].join("");
 }
 
+/**
+ * Why `--delete-data` stops when Portainer can't reach the Swarm node that keeps the app's data, with
+ * the way on when that node never comes back.
+ */
+function withoutTheData(error: unknown): unknown {
+  if (!(error instanceof OpsCrewError) || error.code !== "PHASE_PRECONDITION") return error;
+  const way =
+    "If that node is gone for good, its data is too: run `opscrew destroy` without `--delete-data`, which removes the rest of the app.";
+  return new OpsCrewError(error.code, error.message, {
+    hint: error.hint === undefined ? way : `${error.hint} ${way}`,
+  });
+}
+
 /** What still exists after the teardown in the user's Portainer, in plain English. */
 function remainingInPortainer(input: {
   plan: DeployPlan;
@@ -542,11 +555,19 @@ export async function destroyPortainer(
   // scheduled drills' scratch volumes hold none either and go with the app stack in any case.
   const version = portainerVersionVolume(plan);
   const scratch = recordedScratchVolumes(plan, record.volumes);
+  // A Swarm's nodes each have volumes of their own: the app's are on the node that keeps its data.
+  const dataNode =
+    scratch.length > 0 || (deleteData && record.volumes.length > 0)
+      ? await appDataNode(deps.paths, plan, client).catch((error: unknown) => {
+          throw withoutTheData(error);
+        })
+      : undefined;
   const teardown = planStackTeardown(facts, record, {
     deleteData,
     app: name,
     versionVolume: version,
     scratchVolumes: scratch,
+    ...(dataNode === undefined ? {} : { node: dataNode.name }),
   });
   requireNoStackBlockers(teardown, name);
   const words = removalWords(plan);
