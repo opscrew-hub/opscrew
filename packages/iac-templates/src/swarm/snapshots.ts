@@ -676,8 +676,10 @@ export function renderPortainerSwarmScheduleStack(
         networks: ["drill_isolated"],
         healthcheck: NO_HEALTHCHECK,
         cap_drop: ["ALL"],
-        // R2: ephemeral local DB init needs chown + su inside the isolated drill container.
-        cap_add: ["CHOWN", "SETUID", "SETGID"],
+        // R2: ephemeral local DB init needs chown + su inside the isolated drill container, and
+        // removing its folder, the database user's own, needs DAC_OVERRIDE: the next drill starts
+        // with that. The snapshots are mounted read-only.
+        cap_add: ["CHOWN", "SETUID", "SETGID", "DAC_OVERRIDE"],
         logging: serviceLogging(),
         deploy: pinnedDeploy(options.dataNodeId, Math.max(256, svc.memoryMb ?? 256)),
       };

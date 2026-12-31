@@ -335,7 +335,8 @@ describe.skipIf(Boolean(reason))("scheduled snapshots on a real Swarm in Portain
         const ended = `docker ps --all --quiet --filter label=com.docker.swarm.service.name=${STACK}_${name}`;
         run(
           `docker rm --force $(${ended}) > /dev/null`,
-          `docker volume rm ${STACK}_${name}_data`,
+          // MongoDB has two.
+          `docker volume rm $(docker volume ls --quiet --filter name=^${STACK}_${name}_)`,
           `docker service scale ${STACK}_${name}=1`,
         );
         await swarm.up(`${STACK}_${name}`);

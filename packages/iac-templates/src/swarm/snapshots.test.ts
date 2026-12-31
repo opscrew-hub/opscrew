@@ -267,11 +267,17 @@ describe("Swarm snapshots, schedules, and drills templates (T11309, FR-11309..11
       placement: { constraints: [`node.id == ${NODE}`] },
     });
     // Drill service stays completely isolated from app_internal, mounts snapshots read-only,
-    // and keeps cap_drop: ALL with only CHOWN, SETUID, SETGID added back for chown/su (R2).
+    // and keeps cap_drop: ALL with only CHOWN, SETUID, SETGID added back for chown/su (R2), and
+    // DAC_OVERRIDE to remove the database user's folder again.
     expect(doc.services["drill-db"]?.networks).toEqual(["drill_isolated"]);
     expect(doc.services["drill-db"]?.volumes).toContain("snapshots:/snapshots:ro");
     expect(doc.services["drill-db"]?.cap_drop).toEqual(["ALL"]);
-    expect(doc.services["drill-db"]?.cap_add).toEqual(["CHOWN", "SETUID", "SETGID"]);
+    expect(doc.services["drill-db"]?.cap_add).toEqual([
+      "CHOWN",
+      "SETUID",
+      "SETGID",
+      "DAC_OVERRIDE",
+    ]);
   });
 
   describe("the services a Portainer Swarm's schedule copies", () => {
