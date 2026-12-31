@@ -5,7 +5,7 @@
  * {@link visit}, which tells that page from the app's own answer.
  */
 import type { FetchLike } from "@opscrew/contracts";
-import { behindAccess, isAccessLogin } from "@opscrew/iac-templates";
+import { accessHealthPath, isAccessLogin } from "@opscrew/iac-templates";
 import type { DeployPlan } from "@opscrew/plan-schema";
 
 /** How many redirects {@link visit} follows, as `fetch` does. */
@@ -74,5 +74,5 @@ export function behindLogin(url: string): string {
  * Access open, so its checks can ask the app there.
  */
 export function closedHealthPath(plan: DeployPlan, path: string): boolean {
-  return plan.security.cloudflareAccess !== undefined && !behindAccess(plan, path);
+  return accessHealthPath(plan) === path;
 }
