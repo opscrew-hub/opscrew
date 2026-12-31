@@ -53,6 +53,9 @@ gitea:.gitea/workflows/opscrew-deploy.yml forgejo-gitea-deploy@33 sha256:2f553d2
 azure-pipelines:.azure-pipelines/opscrew-deploy.yml azure-pipelines-deploy@27 sha256:d16fbf769e7fa0235a5b016badf2021100c1900c0895e686574e39377ec45553
 bitbucket:bitbucket-pipelines.yml bitbucket-deploy@26 sha256:3643a15e798b0913fbc9e3640458e09a0f1f48cf8dfcdf07c8dc6bda1a0f6c94
 cloud-server-access:.github/workflows/opscrew-deploy.yml gha-deploy@27 sha256:a55a9cca7e84115a3942b7872669f53cdba7415ba8dbd21eda8548ef1270fd33
+cloud-server-access:opscrew/deploy-steps/deploy-upload.sh deploy-steps@33 sha256:1b319ec5f0c3345659c99a8d6ffe57fac161ed0aa4bde436a562aa2bca58ed1b
+cloud-server-access:opscrew/deploy-steps/deploy-start.sh deploy-steps@33 sha256:dc2c18d70fff41229007071432ef5b02ab33e6ed5157ed35837b0de42d18b211
+cloud-server-access:opscrew/deploy-steps/.gitattributes deploy-steps@33 sha256:1d5d71dcc6ccd28ab46a335349ecc74742ca4b81f4fcad212f8d134f70f1f13e
 preview-access:.github/workflows/opscrew-preview.yml gha-preview@3 sha256:176e38e83002a1fef304ab55f212b3c9d66d85823a22d4a278ecfac00e003073
 portainer-swarm-access:.github/workflows/opscrew-deploy.yml gha-portainer@7 sha256:d1e9470d9232ad252368af067e5e39177ff9cd027d3ed0e28f355c08a4d65c6e
 cloudflare-workers-access:.github/workflows/opscrew-deploy.yml gha-cloudflare-workers@3 sha256:95d0ab0e1c7b1034fcef75d733650364957d4ac586a89cadb6868db504d88274
