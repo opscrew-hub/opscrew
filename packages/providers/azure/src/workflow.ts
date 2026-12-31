@@ -3,7 +3,7 @@
  *
  * Uses `azure/login` with Federated Identity Credentials (`id-token: write`, ZERO stored client
  * secrets) and pins the job's GitHub `environment:` to match `azurerm_federated_identity_credential`'s
- * `subject = "repo:<owner>/<repo>:environment:<env>"`.
+ * `subject = "repo:<owner>/<repo>:environment:<env>"`, with GitHub's numeric ids where it has them.
  *
  * Each deploy pushes the image to the app's own registry and gives the app its settings (issue
  * #540): its variables as references to their secrets in the Key Vault, never a value. The run is

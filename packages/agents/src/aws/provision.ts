@@ -126,6 +126,7 @@ import { releaseTaskText, serverReleaseText } from "../shared/release-task";
 import { type RunEnd, sayingAtTheEnd } from "../shared/run-end";
 import { pgScramSha256Verifier } from "../shared/scram";
 import { randomPassword } from "../shared/ssh-keys";
+import { subjectChangeText, subjectInput } from "../shared/token-subject";
 import { siteForProbeRule } from "../shared/wordpress-site";
 import { fileRulesInput } from "../snapshot/cloud-files-rules";
 import { deletesOldVersions, fileVersionsText } from "../snapshot/cloud-files-text";
@@ -143,12 +144,10 @@ import { replaceHostHint } from "./server";
 export interface RunAwsProvisionOptions extends AwsPluginOptions {
   /** Injected IaC engine (`tofu` / `terraform`). */
   readonly engine: IacEngine;
-  /** GitHub `owner/repo` string for OIDC `sub` claim pinning. */
+  /** The app's GitHub repository (`owner/repo`). */
   readonly githubRepo: string;
-  /** Optional immutable GitHub org id (July 2026 OIDC claim). */
-  readonly githubOrgId?: string;
-  /** Optional immutable GitHub repo id (July 2026 OIDC claim). */
-  readonly githubRepoId?: string;
+  /** The repository in the subject of its tokens (`shared/token-subject`); absent: `githubRepo`. */
+  readonly githubSubjectRepo?: string | undefined;
   /** Explicit plan override (default: `opscrew/plan.yaml`). */
   readonly plan?: DeployPlan;
   /**
@@ -2596,8 +2595,7 @@ async function provision(
     ...(plan.dns.www ? { wwwAlias: true } : {}),
     dnsProvider: plan.dns.provider,
     githubRepo: options.githubRepo,
-    ...(options.githubOrgId === undefined ? {} : { githubOrgId: options.githubOrgId }),
-    ...(options.githubRepoId === undefined ? {} : { githubRepoId: options.githubRepoId }),
+    ...subjectInput(options),
     branch: plan.cicd.branch,
     containerPort: web.port,
     healthPath: web.healthPath,
@@ -2863,8 +2861,10 @@ async function provision(
     if (old !== undefined) deps.reporter.warn(old);
   }
   const volumeGrowthWarnings = grownEc2DbVolumeTexts(planSummary);
+  const signIn = subjectChangeText(planSummary.planJson);
   const effects = [
     ...(mergeFirst === undefined ? [] : [mergeFirst]),
+    ...(signIn === undefined ? [] : [signIn]),
     ...deletedDataTexts(planSummary.changes),
     ...resizedServerTexts(planSummary),
     ...volumeGrowthWarnings,

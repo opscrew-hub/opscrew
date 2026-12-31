@@ -74,6 +74,36 @@ export async function githubCoordinates(
   return coordinates;
 }
 
+/** Whether two `owner/repo` are the same name: GitHub doesn't tell the letters' case apart. */
+export const sameRepo = (a: string, b: string): boolean => a.toLowerCase() === b.toLowerCase();
+
+/**
+ * Stops when origin is another GitHub repository than `known`, the one `opscrew analyze` wrote down
+ * (`owner/repo`). Without a GitHub remote there is nothing to compare.
+ */
+export async function requireKnownOrigin(
+  deps: GitDeps,
+  known: string | undefined,
+  commands: { analyze: string; again: string },
+): Promise<void> {
+  if (known === undefined) return;
+  const remote = await gitClient(deps)
+    .remoteUrl("origin")
+    .catch(() => undefined);
+  const origin = remote === undefined ? undefined : parseGitHubRepo(remote);
+  if (origin === undefined) return;
+  const now = `${origin.owner}/${origin.repo}`;
+  if (![now, known].every((name) => /^[\w.-]+\/[\w.-]+$/.test(name)) || sameRepo(now, known))
+    return;
+  throw new OpsCrewError(
+    "PHASE_PRECONDITION",
+    `origin is ${now}, and OpsCrew knows this repository as ${known}. Nothing was changed.`,
+    {
+      hint: `If this repository is ${known} now, point origin at it. If origin is right, run \`${commands.analyze}\`. Then run \`${commands.again}\` again.`,
+    },
+  );
+}
+
 /**
  * A GitHub client with the user's token (`GITHUB_TOKEN`, `GH_TOKEN` or the GitHub CLI's login),
  * which is registered with the redactor first; `undefined` when there is no token.

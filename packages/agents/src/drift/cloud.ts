@@ -7,6 +7,7 @@ import { commandFlags } from "../environments/choice";
 import { chooseEngine } from "../shared";
 import { managedDeployed, managedGithubRepo, noManagedState } from "../shared/managed-cloud";
 import { placedEngine } from "../shared/managed-place";
+import { comparedSubjectRepo } from "../shared/token-subject";
 import type { DriftOptions, DriftReport } from "./types";
 import { workflowDrift } from "./workflow";
 
@@ -33,9 +34,20 @@ export async function cloudDrift(
     plan,
     await chooseEngine(deps, options.engine ?? plan.infra.engine, services.engine),
   );
-  const input = { plan, engine, githubRepo: (await managedGithubRepo(deps, plan)).name };
-  const report = await cloudOfPlan(plan).drift(deps, input);
   const flag = await commandFlags(deps.paths.root, deps.paths.environment, deps.paths.app);
+  const { name: githubRepo, known } = await managedGithubRepo(deps, plan);
+  const githubSubjectRepo = await comparedSubjectRepo(deps, {
+    plan,
+    githubRepo: known ? githubRepo : undefined,
+    github: services.github,
+    again: `opscrew provision${flag}`,
+  });
+  const report = await cloudOfPlan(plan).drift(deps, {
+    plan,
+    engine,
+    githubRepo,
+    githubSubjectRepo,
+  });
   const workflows = await workflowDrift(deps, plan, services, flag);
   return workflows === undefined
     ? report

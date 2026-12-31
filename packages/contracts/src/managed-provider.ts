@@ -1367,8 +1367,12 @@ export interface ManagedCloudProviderDefinition {
     readonly wwwAlias?: boolean;
     readonly dnsProvider?: string;
     readonly githubRepo: string;
-    readonly githubOrgId?: string;
-    readonly githubRepoId?: string;
+    /**
+     * The repository as GitHub names it in the subject of its workflows' OIDC tokens, for a cloud
+     * whose login is bound to that subject: `acme/shop`, or `acme@12/shop@34` with the immutable
+     * numeric ids. Absent: `githubRepo`.
+     */
+    readonly githubSubjectRepo?: string;
     readonly branch?: string;
     /** The app's container port (the plan's `app.port`). */
     readonly containerPort?: number;

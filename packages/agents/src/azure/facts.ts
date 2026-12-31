@@ -24,6 +24,7 @@ export const AZURE_FACTS: CloudFacts = {
   recreatePause: undefined,
   applyStartsStopped: false,
   plannedAccount: () => undefined,
+  trustsTokenSubject: () => true,
 
   bucketClient: () => ({}),
   bucketSignInText: undefined,

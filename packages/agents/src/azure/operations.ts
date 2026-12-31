@@ -62,6 +62,7 @@ import {
   writtenRecords,
 } from "../shared/managed-dns-removal";
 import { type RunEnd, sayingAtTheEnd } from "../shared/run-end";
+import { subjectInput } from "../shared/token-subject";
 import { requireNoCopies } from "../snapshot/cloud-copy";
 import { type FileRulesInput, fileRulesRenders } from "../snapshot/cloud-files-rules";
 import {
@@ -317,6 +318,7 @@ export async function runAzureDrift(
   options: AzurePlanInput & {
     readonly engine: IacEngine;
     readonly githubRepo: string;
+    readonly githubSubjectRepo?: string | undefined;
   },
 ): Promise<DriftReport> {
   const deps: PhaseDeps = { ...phase, env: azureEngineEnv(phase.env) };
@@ -345,6 +347,7 @@ export async function runAzureDrift(
       ...(plan.dns.domain === undefined ? {} : { domain: plan.dns.domain }),
       dnsProvider: plan.dns.provider,
       githubRepo: options.githubRepo,
+      ...subjectInput(options),
       branch: plan.cicd.branch,
       containerPort: port,
       ...dataTaskInput(plugin, target),
