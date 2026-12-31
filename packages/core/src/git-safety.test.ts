@@ -275,7 +275,13 @@ describe("Git pointed at a checkout", () => {
     await mkdir(path.join(root, "apps"));
     const { program, marker } = await markerProgram();
     git(root, "config", "core.fsmonitor", program);
-    const env = { ...process.env, GIT_TEST_ASSUME_DIFFERENT_OWNER: "1" };
+    // Not the machine's own settings: GitHub's runners trust every folder (`safe.directory = *`).
+    const env = {
+      ...process.env,
+      GIT_TEST_ASSUME_DIFFERENT_OWNER: "1",
+      GIT_CONFIG_NOSYSTEM: "1",
+      GIT_CONFIG_GLOBAL: "/dev/null",
+    };
     const runner = new NodeCommandRunner();
     const plain = await runner.run("git", ["-C", path.join(root, "apps"), "ls-files"], { env });
     expect(plain.stderr).toContain("dubious ownership");
