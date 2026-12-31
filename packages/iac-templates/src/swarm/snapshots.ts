@@ -441,7 +441,7 @@ function ephemeralLocalDrillCommand(part: SnapshotPart): string | undefined {
       return [
         'count=""',
         "rm -rf /scratch/pgdata && mkdir -p /scratch/pgdata && chown -R postgres:postgres /scratch/pgdata",
-        'trap \'su -s /bin/sh postgres -c "pg_ctl -D /scratch/pgdata -m fast stop" >/dev/null 2>&1\' EXIT',
+        "trap 'su -s /bin/sh postgres -c \"pg_ctl -D /scratch/pgdata -m fast stop\" >/dev/null 2>&1' EXIT",
         "su -s /bin/sh postgres -c \"initdb -D /scratch/pgdata --auth=trust >/dev/null && pg_ctl -D /scratch/pgdata -o '-c listen_addresses=127.0.0.1 -k /tmp' -w start >/dev/null\"",
         'su -s /bin/sh postgres -c "createuser -h 127.0.0.1 -s app >/dev/null 2>&1 || true; createdb -h 127.0.0.1 -O app app >/dev/null"',
         'pg_restore -h 127.0.0.1 -U app -d app --no-owner --single-transaction "$dump" >/dev/null',

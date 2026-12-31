@@ -594,7 +594,10 @@ describe("portainerClient", () => {
         message: `Your app's data is on the Swarm node ${DATA}, but the Docker Swarm in Portainer has no such node now. OpsCrew never guesses which node has it.`,
       });
       // Its replacement may have its host name.
-      const down = [{ ID: DATA, name: "data", down: true as const }, { ID: "twin", name: "data" }];
+      const down = [
+        { ID: DATA, name: "data", down: true as const },
+        { ID: "twin", name: "data" },
+      ];
       await expect(swarm(down).client.swarmNodeName(3, DATA)).rejects.toMatchObject({
         ...plain,
         message: expect.stringContaining(`the Swarm node data (${DATA}), but that node is down`),
