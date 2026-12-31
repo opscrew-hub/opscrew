@@ -172,6 +172,14 @@ live passes of 074 to 077 are left.
     Google Cloud as the case that is left over.
   - **Git hosts:** what shared code asks by name moves to each platform's definition.
   - **Object storage:** a provider's endpoint, regions and prices come from its `declaration.json`.
+- **`122` Deploy secrets that stay on the app's own server** (the founder, 2026-12-31;
+  [#764](https://github.com/opscrew-hub/opscrew/issues/764), no release planned yet). For a Git host that
+  somebody else runs: with a runner on the app's server, OpsCrew writes each deploy secret there, and the
+  Git host holds none.
+- **`123` The server deploys only commits the user signed** (the founder, 2026-12-31;
+  [#765](https://github.com/opscrew-hub/opscrew/issues/765), no release planned yet). Whoever controls the
+  Git host can then run nothing on the server. It changes the safety model: its spec is reviewed on its
+  own before any code. Goes with 122.
 
 - **Completed release blocker (2026-11-29).** The fix for [#96](https://github.com/opscrew-hub/opscrew/issues/96) landed
   before further feature work. GitHub rejected affected deploy workflows before starting
