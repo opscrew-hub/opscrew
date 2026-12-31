@@ -43,8 +43,16 @@ export interface UptimeHostState {
   /** The first failure of this outage (or when the app was stopped), `2026-11-25T10:05:00Z`. */
   since: string;
   reason: string;
-  /** When it first failed the other way: not behind Access where it was down, or the reverse. */
-  other?: string;
+}
+
+/** A hostname that belongs behind Cloudflare Access and answers by itself, once two runs saw it. */
+export interface UptimeOpenState {
+  /** `suspect` after the first run that saw it, `open` once it was posted. */
+  status: "suspect" | "open";
+  /** The first run that saw it, `2026-11-25T10:05:00Z`. */
+  since: string;
+  /** While `suspect`: the last run couldn't tell. Another one like it, and the first is forgotten. */
+  unsure?: true;
 }
 
 /** `state:<id>`, written only by the Worker's cron: what isn't up (an up one is absent). */
@@ -52,8 +60,10 @@ export interface UptimeState {
   hosts: Record<string, UptimeHostState>;
   /** The servers whose reports stopped, each with the time of its "stopped" alert. */
   stopped?: Record<string, string>;
-  /** The hostnames where the app couldn't be asked, each with since when and why. */
+  /** The hostnames where the app or Access couldn't be asked, each with since when and why. */
   unasked?: Record<string, { since: string; reason: string }>;
+  /** The hostnames not behind Cloudflare Access, apart from whether their app is up. */
+  open?: Record<string, UptimeOpenState>;
 }
 
 /**

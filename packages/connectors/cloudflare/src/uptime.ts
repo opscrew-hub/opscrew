@@ -101,9 +101,13 @@ const UptimeStateSchema = z.looseObject({
       reason: z.string(),
     }),
   ),
-  /** The hostnames where the Worker couldn't ask the app, each with since when and why. */
+  /** The hostnames where the Worker couldn't ask the app or Access, each with since when and why. */
   unasked: z
     .record(z.string(), z.looseObject({ since: z.string(), reason: z.string() }))
+    .optional(),
+  /** The hostnames that belong behind Cloudflare Access and aren't, `open` once it was posted. */
+  open: z
+    .record(z.string(), z.looseObject({ status: z.enum(["suspect", "open"]), since: z.string() }))
     .optional(),
 });
 
@@ -647,7 +651,7 @@ function tooManyHostnames(counted: number, adding: number): UptimeFinding {
   return {
     code: "too-many-hostnames",
     message: `The uptime Worker checks at most ${UPTIME_RESOURCES.maxHostnames} hostnames in a Cloudflare account (the free plan's 50 requests a run, with room for the alerts; one behind Cloudflare Access with a health path of its own counts twice). The other OpsCrew apps' entries already count ${plural(counted, "hostname")}, and this one adds ${adding}.`,
-    hint: 'Keep observability.check.runner: "actions" for this app in opscrew/plan.yaml, or remove the Cloudflare uptime check from an app that no longer needs it, then run the command again.',
+    hint: 'Set observability.check.runner: "actions" for this app in opscrew/plan.yaml, or remove the Cloudflare uptime check from an app that no longer needs it, then run the command again.',
   };
 }
 

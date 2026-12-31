@@ -517,13 +517,16 @@ describe("check.mjs", () => {
     expect(world.open().map((issue) => issue.title)).toEqual([NOT_BEHIND]);
     expect(world.open()[0]?.body).toContain("https://example.com/ belongs behind");
 
-    // With Access back, the app that is down is what the check says.
-    world.answer("example.com/", accessLogin);
+    // An outage meanwhile has an issue of its own, from the same requests; each closes on its own.
+    const DOWN = "OpsCrew check: example-app (prod) answers HTTP 502 on example.com";
     world.answer("example.com/up", 502);
+    world.hostRequests.length = 0;
     await run(env(), world.io());
-    expect(world.open().map((issue) => issue.title)).toEqual([
-      "OpsCrew check: example-app (prod) answers HTTP 502 on example.com",
-    ]);
+    expect(world.open().map((issue) => issue.title)).toEqual([NOT_BEHIND, DOWN]);
+    expect(world.hostRequests).toHaveLength(6);
+    world.answer("example.com/", accessLogin);
+    await run(env(), world.io());
+    expect(world.open().map((issue) => issue.title)).toEqual([DOWN]);
     world.answer("example.com/up", 200);
     await run(env(), world.io());
     expect(world.open()).toEqual([]);
@@ -547,6 +550,20 @@ describe("check.mjs", () => {
     expect(world.logs).toContain(
       "::warning::https://example.com/ got no answer within 10 seconds, so this run can't tell whether example-app (prod) is behind Cloudflare Access.",
     );
+  });
+
+  it("closes the issue of an outage once the app answers, although its front page is unclear", async () => {
+    const world = new World();
+    behindAccess(world, "/up");
+    world.answer("example.com/", 200);
+    world.answer("example.com/up", 502);
+    await run(env(), world.io());
+    expect(world.open()).toHaveLength(2);
+    world.answer("example.com/", 403);
+    world.answer("example.com/up", 200);
+    await run(env(), world.io());
+    // What isn't known stays: nobody saw Access come back.
+    expect(world.open().map((issue) => issue.title)).toEqual([NOT_BEHIND]);
   });
 
   it("passes www on Cloudflare's hosting, which redirects to the domain before Access is asked", async () => {

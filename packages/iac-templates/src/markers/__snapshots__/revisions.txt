@@ -29,7 +29,7 @@ localhost:opscrew/deploy-steps/deploy-start.sh deploy-steps@33 sha256:c067311c21
 localhost:opscrew/deploy-steps/.gitattributes deploy-steps@33 sha256:1d5d71dcc6ccd28ab46a335349ecc74742ca4b81f4fcad212f8d134f70f1f13e
 preview:.github/workflows/opscrew-preview.yml gha-preview@3 sha256:ddec17783480a205a99563d7a1821c95e3f5cc602454d048a95e3456ddb382dc
 check:.github/workflows/opscrew-check.yml gha-check@3 sha256:9b20bd355085865970ac36a42f33ebda28084db21bf19e4f4bc4199893b362c4
-check:opscrew/check/check.mjs check-script@13 sha256:e2b03057d94da432b04ceb049f641550867fbbc5da559d263c5a9abb5e0c2cb0
+check:opscrew/check/check.mjs check-script@13 sha256:c4a844383550aae7a39a078ae728a110768e57bd2a93ebda9a48063ee75469ce
 outside-check:.github/workflows/opscrew-outside-check.yml gha-outside-check@1 sha256:23c3f0b985e71625e80322cc4c35e3faa1508b67a3545d63a3276ef6724fa076
 portainer-updater:.github/workflows/opscrew-deploy.yml gha-portainer@7 sha256:4cde4f7c872d0ddcb902a5d629e2578cdc531771a6b2b825678b718d9aa15375
 portainer-cloudflare:.github/workflows/opscrew-deploy.yml gha-portainer@7 sha256:36cb1d737338141eb82c7912be7e6daf75ef311d9aad002bb3a8ca54823e9c13

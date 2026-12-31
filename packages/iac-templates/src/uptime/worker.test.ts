@@ -358,10 +358,12 @@ describe("an app behind Cloudflare Access", () => {
     expect(w.posts[0]?.body).toBe(
       "OpsCrew uptime check: shop (prod) is not behind Cloudflare Access on shop.example.com: it did not send a visitor to Cloudflare Access, so whoever knows the address reaches the app, since 2026-11-25 10:00 UTC. Run npx opscrew provision to put Access back.",
     );
-    expect(w.state()?.hosts[HOST]).toMatchObject({
-      status: "down",
-      reason: "not behind Cloudflare Access",
+    // Whether the app is up has nothing to do with it.
+    expect(w.state()).toEqual({
+      hosts: {},
+      open: { [HOST]: { status: "open", since: "2026-11-25T10:00:00Z" } },
     });
+    expect(logs.at(-1)).toContain("1 up, 0 suspect, 0 down, 1 not behind Cloudflare Access.");
     w.answer("login");
     await w.run();
     expect(titles(w).at(-1)).toBe(`${TITLE} is behind Cloudflare Access again`);
@@ -371,12 +373,13 @@ describe("an app behind Cloudflare Access", () => {
   it("says so when an app that was down isn't behind Access, and when that one goes down", async () => {
     const w = world();
     await runs(w, 502, 502, 200, 200, 502);
-    expect(titles(w)).toEqual([`${TITLE} is down`, OPEN]);
+    const before = [`${TITLE} is down`, `${TITLE} is up again`, OPEN];
+    expect(titles(w)).toEqual(before);
     await runs(w, 502, 502);
-    expect(titles(w)).toEqual([`${TITLE} is down`, OPEN, `${TITLE} is down`]);
+    expect(titles(w)).toEqual([...before, `${TITLE} is down`]);
     // Each since the first run that saw it.
-    expect(w.posts[1]?.body).toContain("since 2026-11-25 10:10 UTC");
-    expect(w.posts[2]?.body).toContain("since 2026-11-25 10:20 UTC");
+    expect(w.posts[2]?.body).toContain("since 2026-11-25 10:10 UTC");
+    expect(w.posts[3]?.body).toContain("since 2026-11-25 10:20 UTC");
   });
 
   it("posts once for an app that isn't behind Access and answers slowly now and then", async () => {
@@ -391,7 +394,79 @@ describe("an app behind Cloudflare Access", () => {
   it("says that an app isn't behind Access also when it was seen down first", async () => {
     const w = world();
     await runs(w, TIMEOUT, 200, TIMEOUT, 200, TIMEOUT, 200, TIMEOUT);
+    expect(titles(w)).toEqual([OPEN]);
+  });
+
+  it("forgets one answer without Access after two runs that couldn't tell", async () => {
+    // The app is down the whole time: its front page answers by itself twice, hours apart.
+    const w = world("/health");
+    w.answer(502, `${HOST}/health`);
+    for (const answer of [TIMEOUT, TIMEOUT, 200, TIMEOUT, TIMEOUT, TIMEOUT, 200, TIMEOUT]) {
+      w.answer(answer, `${HOST}/`);
+      await w.run();
+    }
+    expect(titles(w)).toEqual([`${TITLE} is down`]);
+    w.answer(200, `${HOST}/`);
+    await w.run();
     expect(titles(w)).toEqual([`${TITLE} is down`, OPEN]);
+    // With the health path `/`, too, the answer says only that the app is up again.
+    const front = world();
+    await runs(front, TIMEOUT, TIMEOUT, 200, TIMEOUT, TIMEOUT, TIMEOUT, 200);
+    expect(titles(front)).not.toContain(OPEN);
+  });
+
+  it("posts an outage and its end while the app isn't behind Access, each once", async () => {
+    const w = world("/health");
+    w.answer(200, `${HOST}/`);
+    await runs(w, 200, 200);
+    expect(titles(w)).toEqual([OPEN]);
+    await runs(w, 502, 502, 502);
+    expect(titles(w)).toEqual([OPEN, `${TITLE} is down`]);
+    await runs(w, 200, 200);
+    expect(titles(w)).toEqual([OPEN, `${TITLE} is down`, `${TITLE} is up again`]);
+    // Both requests of a run, and no more.
+    expect(w.fetched).toHaveLength(14);
+    expect(w.state()?.open?.[HOST]).toEqual({ status: "open", since: "2026-11-25T10:00:00Z" });
+    w.answer("login", `${HOST}/`);
+    await runs(w, 200);
+    expect(titles(w).at(-1)).toBe(`${TITLE} is behind Cloudflare Access again`);
+    expect(w.state()).toBeUndefined();
+  });
+
+  it("posts that the app is up again although its front page doesn't show Access", async () => {
+    const w = world("/health");
+    w.answer("login", `${HOST}/`);
+    await runs(w, 502, 502);
+    for (const unclear of [403, 429, 503, TIMEOUT]) {
+      w.answer(unclear, `${HOST}/`);
+      await runs(w, 200);
+      expect(titles(w)).toEqual([`${TITLE} is down`, `${TITLE} is up again`]);
+      expect(w.state()?.hosts).toEqual({});
+    }
+  });
+
+  it("goes on from the state an older Worker kept", async () => {
+    const w = world("/health");
+    const reason = "answered with status 502";
+    const older = { hosts: { [HOST]: { status: "down", since: "2026-11-25T09:00:00Z", reason } } };
+    w.kv.data.set(`state:${ID}`, JSON.stringify(older));
+    w.answer(200, `${HOST}/`);
+    await runs(w, 502);
+    expect([w.posts, w.state()?.hosts]).toEqual([[], older.hosts]);
+    await runs(w, 200);
+    expect(titles(w)).toEqual([OPEN, `${TITLE} is up again`]);
+    expect(w.posts[1]?.body).toContain("after 1 hour 5 minutes.");
+  });
+
+  it("forgets that an app isn't behind Access once the plan has none", async () => {
+    const w = world();
+    await runs(w, 200, 200);
+    w.kv.data.set(
+      `entry:${ID}`,
+      JSON.stringify(entry({ hosts: [{ hostname: HOST, healthPath: "/" }] })),
+    );
+    await runs(w, 200);
+    expect([titles(w), w.state()]).toEqual([[OPEN], undefined]);
   });
 
   it("asks for the front page beside a health path of its own", async () => {
@@ -404,10 +479,12 @@ describe("an app behind Cloudflare Access", () => {
     await runs(w, 200, 200);
     expect(titles(w)).toEqual([OPEN]);
     w.answer("login", `${HOST}/`);
-    await runs(w, 502, 502, 502);
-    expect(titles(w)).toEqual([OPEN, `${TITLE} is down`]);
-    await runs(w, 200);
-    expect(titles(w).at(-1)).toBe(`${TITLE} is up again`);
+    await runs(w, 502, 502, 502, 200);
+    expect(titles(w).slice(1)).toEqual([
+      `${TITLE} is behind Cloudflare Access again`,
+      `${TITLE} is down`,
+      `${TITLE} is up again`,
+    ]);
   });
 
   it("keeps where it couldn't ask the app, until it can", async () => {
