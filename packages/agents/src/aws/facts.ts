@@ -43,6 +43,7 @@ export const AWS_FACTS: CloudFacts = {
   recreatePause: undefined,
   applyStartsStopped: true,
   plannedAccount: () => undefined,
+  trustsTokenSubject: ({ compute }) => compute !== "ec2-compose",
 
   bucketClient: () => ({}),
   bucketSignInText: ", which the app signs in to as itself, so there is no key",

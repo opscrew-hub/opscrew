@@ -159,6 +159,36 @@ describe("038 Azure SecOps plan policies (T3804)", () => {
     expect(results.every((r) => r.passed)).toBe(true);
   });
 
+  it("takes GitHub's subject with numeric ids, and nothing wider", () => {
+    const passes = (subject: string) => {
+      const planJson = makePlanJson([
+        {
+          address: "azurerm_federated_identity_credential.github",
+          type: "azurerm_federated_identity_credential",
+          values: {
+            issuer: "https://token.actions.githubusercontent.com",
+            audience: ["api://AzureADTokenExchange"],
+            subject,
+          },
+        },
+      ]);
+      const results = evaluatePlanPolicies(planJson, azurePlan());
+      return results.find((one) => one.policyId === "azure-oidc-strict-sub")?.passed;
+    };
+    expect(passes("repo:acme@12/web@34:environment:prod")).toBe(true);
+    expect(passes("repo:acme@12/web@34:ref:refs/heads/main")).toBe(true);
+    for (const subject of [
+      "repo:acme@*/web@34:environment:prod",
+      "repo:acme@12/*:environment:prod",
+      "repo:acme@12/web@34:environment:*",
+      "repo:acme@12/web:environment:prod",
+      "repo:acme@x/web@34:environment:prod",
+      "repo:acme@12/web@34:pull_request",
+    ]) {
+      expect(passes(subject), subject).toBe(false);
+    }
+  });
+
   it("blocks wildcard/unknown OIDC, Owner/sub-Contributor RBAC, retiring Redis, public DB, Key Vault secret in state, missing log retention, and open NSG DB ports", () => {
     const planJson = makePlanJson([
       {

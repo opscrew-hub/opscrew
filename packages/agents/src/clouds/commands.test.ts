@@ -109,7 +109,13 @@ const COMMANDS: Record<
   provision: {
     runs: "runCloudProvision",
     run: ({ deps, plan, engine }, id) =>
-      cloudOf(id).provision(deps, { plan, engine, githubRepo: "acme/shop", planOnly: true }),
+      cloudOf(id).provision(deps, {
+        plan,
+        engine,
+        githubRepo: "acme/shop",
+        githubSubjectRepo: undefined,
+        planOnly: true,
+      }),
   },
   destroy: {
     runs: "runCloudDestroy",

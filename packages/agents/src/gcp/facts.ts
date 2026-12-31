@@ -23,6 +23,8 @@ export const GCP_FACTS: CloudFacts = {
   applyStartsStopped: true,
   plannedAccount: (target) =>
     target.provider === "gcp" ? target.pins.projectId || undefined : undefined,
+  // It checks the token's `repository` and `environment` claims, which have no numbers in them.
+  trustsTokenSubject: () => false,
 
   bucketClient: ({ googleStorage }, keyed) => {
     const own = keyed ? undefined : googleStorage;

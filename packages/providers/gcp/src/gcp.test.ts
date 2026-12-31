@@ -197,6 +197,43 @@ describe("@opscrew/provider-gcp (Wave 2: T3902, T3903, T3905)", () => {
     ).toThrow(/can't be the name of a GitHub variable/);
   });
 
+  it("keeps google.subject under Google's 127 bytes, whatever the repository is called (#753)", () => {
+    const { target } = designGcpTarget({
+      facts: sampleFacts(),
+      requirements: sampleRequirements(),
+      preset: "lean",
+    });
+    // The longest names GitHub allows, and the longest environment name OpsCrew does.
+    const names = { owner: "o".repeat(39), repo: "r".repeat(100) };
+    const mapped = (github: { environmentName?: string; branch?: string }) => {
+      const files = renderGcpHcl({
+        appName: "acme-gcp",
+        environment: "prod",
+        target,
+        github: { ...names, ...github },
+      });
+      const iam = files.find(({ path }) => path === "iam.tf")?.content ?? "";
+      return /"google\.subject"\s*= "(.+)"/.exec(iam)?.[1] ?? "";
+    };
+    const claims: Record<string, string> = {
+      "assertion.repository_id": "9".repeat(19),
+      "assertion.environment": "e".repeat(16),
+      "assertion.ref": "refs/heads/main",
+    };
+    const subject = (expression: string) =>
+      expression
+        .split(" + ")
+        .map((part) => claims[part] ?? part.replaceAll("'", ""))
+        .join("");
+    const environment = mapped({ environmentName: "e".repeat(16) });
+    expect(environment).toBe("assertion.repository_id + ':' + assertion.environment");
+    const branch = mapped({ branch: "main" });
+    expect(branch).toBe("assertion.repository_id + ':' + assertion.ref");
+    for (const one of [environment, branch]) {
+      expect(Buffer.byteLength(subject(one))).toBeLessThanOrEqual(127);
+    }
+  });
+
   it("verifies credentials, checks terminalCondition honestly, and lists backups", async () => {
     let seenLogFilter = "";
     const fakeFetch: FetchLike = async (input, init) => {

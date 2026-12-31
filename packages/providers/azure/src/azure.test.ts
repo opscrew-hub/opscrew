@@ -219,6 +219,11 @@ describe("@opscrew/provider-azure (Wave 2: T3802, T3803, T3805)", () => {
     expect(azureGithubOidcSubject({ owner: "acme", repo: "web", environmentName: "prod" })).toBe(
       "repo:acme/web:environment:prod",
     );
+    const github = { owner: "acme", repo: "web", subjectRepo: "acme@12/web@34" };
+    expect(azureGithubOidcSubject({ ...github, environmentName: "prod" })).toBe(
+      "repo:acme@12/web@34:environment:prod",
+    );
+    expect(azureGithubOidcSubject(github)).toBe("repo:acme@12/web@34:ref:refs/heads/main");
 
     const { target } = designAzureTarget({
       facts: sampleFacts(),
