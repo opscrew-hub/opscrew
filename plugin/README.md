@@ -47,7 +47,7 @@ When Claude Code installs the plugin, it also installs the OpsCrew CLI at the pl
 (`opscrew` from npm) and its dependencies, exactly as `package-lock.json` pins them, with npm
 and without running any install script. The plugin's MCP server then runs that copy:
 `node ${CLAUDE_PLUGIN_ROOT}/node_modules/opscrew/dist/opscrew.js mcp`. You need Node.js 22+ and npm
-on your PATH. It takes about 100 MB on disk. The MCP server never calls a model, so it needs none of
+on your PATH. The installed plugin takes about 100 MB on disk. The MCP server never calls a model, so it needs none of
 the Claude Agent SDK that the CLI's own AI steps install once, when you first run one.
 
 ## Skills

@@ -56,7 +56,7 @@ your computer from that copy:
 node ${CLAUDE_PLUGIN_ROOT}/node_modules/opscrew/dist/opscrew.js mcp
 ```
 
-You need [Node.js](https://nodejs.org/) 22 or newer and npm on your `PATH`. It takes about 100 MB on disk. The MCP server
+You need [Node.js](https://nodejs.org/) 22 or newer and npm on your `PATH`. The installed plugin takes about 100 MB on disk. The MCP server
 never calls a model, so it needs none of the Claude Agent SDK that the CLI's own AI steps install
 once, when you first run one.
 
