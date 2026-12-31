@@ -20,6 +20,7 @@ import {
 } from "../serverless/site";
 import { wranglerConfigPath } from "../serverless/wrangler";
 import type { RenderContext, RenderedFile } from "../types";
+import { accessCheckLines, annotate, curlAnswer } from "./access-check";
 import { deployJobName } from "./deploy-job";
 import { pushPaths, siteReads } from "./paths";
 import { pausedJob, unpaused } from "./pause";
@@ -461,6 +462,10 @@ function deployJob(
   const failed =
     "failure() && (steps.activate.outcome == 'failure' || steps.check.outcome == 'failure')";
   const rollback = opscrew(plan, "rollback");
+  const noCertificate =
+    plan.dns.domain !== undefined
+      ? `Cloudflare has not issued the certificate for ${plan.dns.domain} yet, so this run could not check the new version over HTTPS. It usually comes within a few minutes of the custom domain; \\\`opscrew verify${appFlag(plan)}\\\` checks the site once it is there.`
+      : `Cloudflare did not answer over HTTPS at $URL yet, so this run could not check the new version over HTTPS. \\\`opscrew verify${appFlag(plan)}\\\` checks the site once it is ready.`;
   const steps = [
     `- uses: ${ACTIONS.checkout}`,
     "  with:",
@@ -559,10 +564,19 @@ function deployJob(
     "  env:",
     `    URL: ${siteUrl(plan, ctx.cloudflare?.workersDevSubdomain)}`,
     ...run(
-      answerCheck(
-        plan.dns.domain !== undefined
-          ? `Cloudflare has not issued the certificate for ${plan.dns.domain} yet, so this run could not check the new version over HTTPS. It usually comes within a few minutes of the custom domain; \\\`opscrew verify${appFlag(plan)}\\\` checks the site once it is there.`
-          : `Cloudflare did not answer over HTTPS at $URL yet, so this run could not check the new version over HTTPS. \\\`opscrew verify${appFlag(plan)}\\\` checks the site once it is ready.`,
+      accessCheckLines(
+        plan,
+        {
+          ask: curlAnswer("$URL"),
+          path: "/",
+          url: "$URL",
+          tries: 30,
+          pause: 6,
+          say: annotate,
+          known: "Cloudflare activated the new version.",
+          pending: noCertificate,
+        },
+        answerCheck(noCertificate),
       ),
     ),
     ...moveDeployStep(plan, {

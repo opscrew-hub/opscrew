@@ -589,6 +589,23 @@ describe("rebootServer", () => {
     expect(world.deps.reporter.text()).toContain("The app is closed for maintenance");
   });
 
+  it("doesn't take Cloudflare Access's login page for the app's answer (#756)", async () => {
+    const world = await keyedWorld(stagingPlan([]), {
+      fetch: async () =>
+        new Response(null, {
+          status: 302,
+          headers: {
+            location: "https://acme.cloudflareaccess.com/cdn-cgi/access/login/shop.example.com",
+          },
+        }),
+    });
+    const result = await rebootServer(world.deps, {
+      services: services(world, fakeServerApi().api),
+    });
+    expect(result.checked).toBe(false);
+    expect(world.deps.reporter.text()).toContain("the app itself couldn't be asked from outside");
+  });
+
   it("refuses while a restore holds the app, before and after the approval, and says how it ends", async () => {
     const world = await keyedWorld(stagingPlan([]), { fetch: healthyFetch().fetch });
     const provider = fakeServerApi();

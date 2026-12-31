@@ -19,62 +19,38 @@ import { previewPlace, previewShell, requirePreviews } from "../previews/remote"
 import { sharedCloudflareClient } from "../provision/shared-cloudflare";
 import { checkResult, summarizeChecks } from "../shared";
 import { originRenewalChecks } from "../status/origin-renewal";
+import { accessCheck } from "./access";
 import { checkHealth, checkTls, reportChecks, type VerifyCheckContext } from "./checks";
 import { defaultDnsResolver, defaultTlsConnect } from "./net";
 import type { RunVerifyOptions, VerifyResult } from "./run";
-
-/** Whether `location` is the login page of Cloudflare Access, which every account's team domain ends in. */
-function isAccessLogin(location: string | null): boolean {
-  if (location === null || !URL.canParse(location)) return false;
-  const { protocol, hostname } = new URL(location);
-  return protocol === "https:" && hostname.endsWith(".cloudflareaccess.com");
-}
 
 /**
  * The checks of a preview behind Cloudflare Access (`security.cloudflareAccess`), at `address`. No
  * path of a preview goes around the login, so what a visitor without one gets says nothing of the
  * app: it must be Access's login page, and the app's own answer is left out.
  */
-async function accessChecks(address: string, ctx: VerifyCheckContext): Promise<CheckResult[]> {
-  const id = "preview-access";
-  const title = "Cloudflare Access asks for a login";
+async function behindAccessChecks(
+  address: string,
+  ctx: VerifyCheckContext,
+): Promise<CheckResult[]> {
   const target = `${address}${webProcessOf(ctx.plan)?.healthPath ?? "/"}`;
-  const failed = (message: string) =>
-    checkResult(id, title, "critical", "fail", message, {
-      target,
-      remediation: `Run \`opscrew provision${ctx.flag ?? ""}\`: it puts Access back in front of the previews. Then look at Zero Trust → Access → Applications in the Cloudflare dashboard.`,
-    });
-  const health = checkResult(
-    "health-endpoint",
-    "Health endpoint answers 200",
-    "high",
-    "skip",
-    "Not checked: Cloudflare Access is in front of the preview, and OpsCrew has no login there.",
-    { target },
-  );
-  try {
-    const response = await ctx.fetch(target, {
-      method: "GET",
-      redirect: "manual",
-      signal: AbortSignal.timeout(ctx.timeoutMs ?? 10_000),
-    });
-    await response.body?.cancel().catch(() => undefined);
-    const { status } = response;
-    if (status >= 300 && status < 400 && isAccessLogin(response.headers.get("location"))) {
-      const message = `${target} sends a visitor without a login to Cloudflare Access.`;
-      return [checkResult(id, title, "critical", "pass", message, { target }), health];
-    }
-    return [
-      failed(
-        status < 500
-          ? `${target} answered HTTP ${status} without a login, so whoever knows the address gets past Cloudflare Access.`
-          : `${target} answered HTTP ${status} instead of Cloudflare Access's login page.`,
-      ),
-      health,
-    ];
-  } catch (error) {
-    return [failed(`Could not reach ${target}: ${errorText(error)}.`), health];
-  }
+  return [
+    await accessCheck(target, {
+      id: "preview-access",
+      fetch: ctx.fetch,
+      timeoutMs: ctx.timeoutMs,
+      flag: ctx.flag ?? "",
+      subject: "the previews",
+    }),
+    checkResult(
+      "health-endpoint",
+      "Health endpoint answers 200",
+      "high",
+      "skip",
+      "Not checked: Cloudflare Access is in front of the preview, and OpsCrew has no login there.",
+      { target },
+    ),
+  ];
 }
 
 /**
@@ -130,7 +106,7 @@ async function previewChecks(p: Preview, ctx: VerifyCheckContext): Promise<Check
     ofPreview(await checkTls(host, ctx)),
     ...(ctx.plan.security.cloudflareAccess === undefined
       ? [await checkHealth(address, ctx)]
-      : await accessChecks(address, ctx)
+      : await behindAccessChecks(address, ctx)
     ).map(ofPreview),
   ];
 }

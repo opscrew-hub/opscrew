@@ -14,11 +14,13 @@ import type {
   HostingPanel,
 } from "@opscrew/contracts";
 import { isUserFacingError, OpsCrewError, errorText as userErrorText } from "@opscrew/core";
-import { healthPath } from "@opscrew/iac-templates";
+import { healthPath, isAccessLogin } from "@opscrew/iac-templates";
 import type { DeployPlan } from "@opscrew/plan-schema";
 import type { PhaseDeps } from "../context";
 import { commandFlags } from "../environments/choice";
 import { checkResult, editCheckText, hasDeployment, summarizeChecks } from "../shared";
+import { behindLogin } from "../shared/access";
+import { behindLoginLine } from "../verify/access";
 import { errorText, reportChecks } from "../verify/checks";
 import type { VerifyResult } from "../verify/run";
 import { PANEL_NAMES } from "./panels";
@@ -119,7 +121,8 @@ interface HttpsAnswer {
 
 /**
  * The health path over HTTPS answers 2xx or 3xx with `X-OpsCrew-Release`, as the agent checks it
- * after each switch (the certificate checked by the request itself).
+ * after each switch (the certificate checked by the request itself). Skipped where Cloudflare
+ * Access's login page answers instead.
  */
 async function httpsCheck(ctx: SiteContext, plan: DeployPlan): Promise<HttpsAnswer> {
   const id = "hosting-https";
@@ -145,6 +148,9 @@ async function httpsCheck(ctx: SiteContext, plan: DeployPlan): Promise<HttpsAnsw
     };
   }
   await discard(response);
+  if (isAccessLogin(response)) {
+    return { check: checkResult(id, title, "high", "skip", behindLogin(target), { target }) };
+  }
   const release = response.headers.get("x-opscrew-release") ?? undefined;
   const poweredBy = response.headers.get("x-powered-by");
   const answered = response.status >= 200 && response.status < 400;
@@ -195,6 +201,9 @@ export async function httpRedirectCheck(
   try {
     const response = await get(ctx, target, "manual");
     await discard(response);
+    if (isAccessLogin(response)) {
+      return checkResult(id, title, "medium", "skip", behindLogin(target), { target });
+    }
     const location = response.headers.get("location") ?? "";
     if (
       response.status >= 300 &&
@@ -248,13 +257,18 @@ const HTML = /<html|<!doctype/i;
 /**
  * `refused.path` over HTTPS isn't served: any answer but 2xx passes, and so does a 2xx page that
  * isn't the thing itself (the app's own page for an unknown path). Only the start of a body is
- * read, to tell them apart; it is never kept or shown.
+ * read, to tell them apart; it is never kept or shown. Skipped where Cloudflare Access's login page
+ * answers, which says nothing of the path.
  */
 async function refusedCheck(ctx: SiteContext, refused: Refused): Promise<CheckResult> {
   const { id, title } = refused;
   const target = `https://${ctx.hostname}${refused.path}`;
   try {
     const response = await get(ctx, target, "manual");
+    if (isAccessLogin(response)) {
+      await discard(response);
+      return checkResult(id, title, "critical", "skip", behindLogin(target), { target });
+    }
     if (response.status < 200 || response.status >= 300) {
       await discard(response);
       return checkResult(
@@ -543,8 +557,13 @@ export async function verifyHosting(
   const passed = checks.every((check) => check.status !== "fail");
   const summary = summarizeChecks(checks);
   const url = `https://${hostname}`;
-  if (passed) deps.reporter.success(`${url} is live on the hosting account (${summary}).`);
-  else {
+  if (passed) {
+    deps.reporter.success(
+      https.check.status === "skip"
+        ? behindLoginLine(url, summary, flag)
+        : `${url} is live on the hosting account (${summary}).`,
+    );
+  } else {
     deps.reporter.error(
       `Verification found problems (${summary}). Fix them and run \`opscrew verify${flag}\` again.`,
     );

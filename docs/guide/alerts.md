@@ -66,6 +66,7 @@ writing issues.
 | Check | Fails when | The issue says | Where it runs |
 |---|---|---|---|
 | Each hostname (and `www` when the app serves it) at its health path over HTTPS | No answer within 10 seconds, or a status of 400 or more, on three tries 30 seconds apart. One slow answer opens nothing | The hostname, the status code or the error (such as `ECONNREFUSED`), and when it started | `actions`: GitHub's runner. `cloudflare`: the Worker, with its own rules ([What counts as down](#what-counts-as-down)) |
+| With [Cloudflare Access](previews.md#what-opscrew-checks-behind-cloudflare-access) in the plan, that its login page answers at `/` on each hostname. The page says nothing about the app, so with the health path `/` the check can't see the app down; with one of its own, which OpsCrew leaves open, the check above asks the app there | The login page answers on none of three tries, and the app by itself on one, whatever the status but 403, 429 and server errors, which Cloudflare sends too. With the health path `/`, a hostname where neither answers counts as down | "Not behind Cloudflare Access", the status, and to run `npx opscrew provision`, which puts Access back | As the check above |
 | Each hostname's certificate | Fewer than 14 days left. Certificates are renewed 30 days before they expire, so this means the renewal is failing | The days left, and the command to see why | `actions`: GitHub's runner. `cloudflare`: the [server itself](#the-servers-own-checks) |
 | Each server's disk | 85% full, and again at 95% | The server, its free space and what usually fills it (old images and logs) | `actions`: where the deploy job runs ([Where it runs](#where-it-runs)). `cloudflare`: the server itself |
 | With [scheduled snapshots](snapshots.md#the-schedule) on, the last one of each app on each server with its data | The last scheduled snapshot failed, or its [copy off the server](snapshots.md#an-encrypted-copy-off-the-server) did. A snapshot being taken is checked at the next run | The server, when it failed, the snapshot's id for a failed copy, and to run `npx opscrew status` to see why | `actions`: where the deploy job runs. `cloudflare`: the server itself |
@@ -314,12 +315,21 @@ The reason in a down message is one of:
 - **an invalid certificate:** Cloudflare couldn't verify the server's certificate;
 - **answered with status N,** for any other failing status.
 
+A hostname that belongs behind [Cloudflare Access](previews.md#what-opscrew-checks-behind-cloudflare-access)
+is also tried at `/`, where Access's login page must answer. When the app answers there by itself at
+two runs in a row, one message says that it "is not behind Cloudflare Access", and another says when
+it is again. A run in between that can't tell doesn't count. That has nothing to do with whether the
+app is up: an outage meanwhile has its own two messages. With the health path `/`, the login page also
+ends an outage. The second message then says that it answers again, not that the app runs.
+
 The messages are fixed text: the app, the environment, the hostname, the reason, the times and the
 command `npx opscrew status`. They never hold what your app answered, its headers or an address.
 A message that can't be sent is sent again at the next run.
 
 `npx opscrew status` says that the Worker checks the environment, and lists the hostnames that are
-down and since when. When the Worker or the entry is gone, it says to run `npx opscrew provision`.
+down, those not behind Cloudflare Access, and those not fully checked, each since when: Access's login
+page answered at the app's health path, or `/` didn't show whether Access is there. When the Worker or
+the entry is gone, it says to run `npx opscrew provision`.
 
 ### ntfy.sh and the Worker
 
@@ -449,8 +459,9 @@ restore-drill, certificate-days and credential-age checks need `runner: actions`
 
 ### Cloudflare's free limits
 
-- **40 hostnames per Cloudflare account,** across every app's entries. The plan refuses the 41st
-  before anything changes; keep `runner: actions` for that app.
+- **40 hostnames per Cloudflare account,** across every app's entries. One behind Cloudflare Access
+  with a health path of its own counts twice, as the Worker tries it at two addresses. The plan
+  refuses the 41st before anything changes; keep `runner: actions` for that app.
 - **The schedule** takes one of the 5 Cron Triggers that Cloudflare's free plan gives an account.
 - **Workers KV's daily limits** are your account's, shared with your own Workers: 1,000 writes a
   day on the free plan. A healthy server costs one write a day, its heartbeat. Each change, and each

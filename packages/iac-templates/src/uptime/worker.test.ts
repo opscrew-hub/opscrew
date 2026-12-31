@@ -88,8 +88,11 @@ class FakeKv implements UptimeKv {
   }
 }
 
-/** What a hostname answers: a status, the page of a closed app, or a thrown error. */
-type Answer = number | "closed" | Error;
+/**
+ * What a hostname answers, or one path of it (`shop.example.com/`): a status, the page of a closed
+ * app, Access's login page, or an error.
+ */
+type Answer = number | "closed" | "login" | Error;
 
 interface Post {
   url: string;
@@ -185,16 +188,20 @@ class World {
       return new Response("accepted", { status: this.webhookStatus });
     }
     const { hostname, pathname } = new URL(url);
-    expect(pathname).toBe("/health");
+    expect(pathname).toMatch(/^\/(health)?$/);
     this.fetched.push({ hostname, init });
     this.inFlight++;
     this.maxInFlight = Math.max(this.maxInFlight, this.inFlight);
     for (let i = 0; i < this.delay; i++) await Promise.resolve();
     this.inFlight--;
-    const answer = this.answers.get(hostname) ?? 200;
+    const answer = this.answers.get(`${hostname}${pathname}`) ?? this.answers.get(hostname) ?? 200;
     if (answer instanceof Error) throw answer;
     if (answer === "closed") {
       return new Response("closed", { status: 503, headers: { "X-OpsCrew-Maintenance": "on" } });
+    }
+    if (answer === "login") {
+      const location = `https://acme.cloudflareaccess.com/cdn-cgi/access/login/${hostname}`;
+      return new Response(null, { status: 302, headers: { location } });
     }
     const body = [204, 205, 304].includes(answer) ? null : `the app's answer ${IN_BODY}`;
     return new Response(body, { status: answer });
@@ -312,6 +319,242 @@ describe("an app closed for maintenance (feature 107)", () => {
     world.webhookStatus = 200;
     await world.run();
     expect(world.state()?.hosts["shop.example.com"]?.status).toBe("closed");
+  });
+});
+
+describe("an app behind Cloudflare Access", () => {
+  const HOST = "shop.example.com";
+  const TITLE = "OpsCrew uptime check: shop (prod)";
+  const OPEN = `${TITLE} is not behind Cloudflare Access`;
+  const world = (healthPath = "/") =>
+    new World([ID, entry({ hosts: [{ hostname: HOST, healthPath, access: true }] })]);
+  /** Runs once for each of `answers`. */
+  const runs = async (w: World, ...answers: Answer[]) => {
+    for (const answer of answers) {
+      w.answer(answer);
+      await w.run();
+    }
+  };
+  const TIMEOUT = new Error("timeout");
+  const titles = (w: World) => w.posts.map((post) => post.headers.title);
+
+  it("is up while Access's login page answers", async () => {
+    const w = world();
+    w.answer("login");
+    await w.run();
+    await w.run();
+    expect([w.posts, w.state()]).toEqual([[], undefined]);
+    expect(logs.at(-1)).toContain("1 up, 0 suspect, 0 down.");
+  });
+
+  it("isn't behind Access once it answers by itself twice, and is again after", async () => {
+    const w = world();
+    w.answer(200);
+    await w.run();
+    expect(w.posts).toEqual([]);
+    await w.run();
+    await w.run();
+    expect(titles(w)).toEqual([OPEN]);
+    expect(w.posts[0]?.body).toBe(
+      "OpsCrew uptime check: shop (prod) is not behind Cloudflare Access on shop.example.com: it did not send a visitor to Cloudflare Access, so whoever knows the address reaches the app, since 2026-11-25 10:00 UTC. Run npx opscrew provision to put Access back.",
+    );
+    // Whether the app is up has nothing to do with it.
+    expect(w.state()).toEqual({
+      hosts: {},
+      open: { [HOST]: { status: "open", since: "2026-11-25T10:00:00Z" } },
+    });
+    expect(logs.at(-1)).toContain("1 up, 0 suspect, 0 down, 1 not behind Cloudflare Access.");
+    w.answer("login");
+    await w.run();
+    expect(titles(w).at(-1)).toBe(`${TITLE} is behind Cloudflare Access again`);
+    expect(w.state()).toBeUndefined();
+  });
+
+  it("says so when an app that was down isn't behind Access, and when that one goes down", async () => {
+    const w = world();
+    await runs(w, 502, 502, 200, 200, 502);
+    const before = [`${TITLE} is down`, `${TITLE} is up again`, OPEN];
+    expect(titles(w)).toEqual(before);
+    await runs(w, 502, 502);
+    expect(titles(w)).toEqual([...before, `${TITLE} is down`]);
+    // Each since the first run that saw it.
+    expect(w.posts[2]?.body).toContain("since 2026-11-25 10:10 UTC");
+    expect(w.posts[3]?.body).toContain("since 2026-11-25 10:20 UTC");
+  });
+
+  it("posts once for an app that isn't behind Access and answers slowly now and then", async () => {
+    const w = world();
+    await runs(w, 200, 200, TIMEOUT, 200, TIMEOUT, 200);
+    expect(titles(w)).toEqual([OPEN]);
+    const alternating = world();
+    await runs(alternating, 200, TIMEOUT, 200, TIMEOUT, 200, TIMEOUT, 200);
+    expect(titles(alternating)).toEqual([OPEN]);
+  });
+
+  it("says that an app isn't behind Access also when it was seen down first", async () => {
+    const w = world();
+    await runs(w, TIMEOUT, 200, TIMEOUT, 200, TIMEOUT, 200, TIMEOUT);
+    expect(titles(w)).toEqual([OPEN]);
+  });
+
+  it("forgets one answer without Access after two runs that couldn't tell", async () => {
+    // The app is down the whole time: its front page answers by itself twice, hours apart.
+    const w = world("/health");
+    w.answer(502, `${HOST}/health`);
+    for (const answer of [TIMEOUT, TIMEOUT, 200, TIMEOUT, TIMEOUT, TIMEOUT, 200, TIMEOUT]) {
+      w.answer(answer, `${HOST}/`);
+      await w.run();
+    }
+    expect(titles(w)).toEqual([`${TITLE} is down`]);
+    w.answer(200, `${HOST}/`);
+    await w.run();
+    expect(titles(w)).toEqual([`${TITLE} is down`, OPEN]);
+    // With the health path `/`, too, the answer says only that the app is up again.
+    const front = world();
+    await runs(front, TIMEOUT, TIMEOUT, 200, TIMEOUT, TIMEOUT, TIMEOUT, 200);
+    expect(titles(front)).not.toContain(OPEN);
+  });
+
+  it("posts an outage and its end while the app isn't behind Access, each once", async () => {
+    const w = world("/health");
+    w.answer(200, `${HOST}/`);
+    await runs(w, 200, 200);
+    expect(titles(w)).toEqual([OPEN]);
+    await runs(w, 502, 502, 502);
+    expect(titles(w)).toEqual([OPEN, `${TITLE} is down`]);
+    await runs(w, 200, 200);
+    expect(titles(w)).toEqual([OPEN, `${TITLE} is down`, `${TITLE} is up again`]);
+    // Both requests of a run, and no more.
+    expect(w.fetched).toHaveLength(14);
+    expect(w.state()?.open?.[HOST]).toEqual({ status: "open", since: "2026-11-25T10:00:00Z" });
+    w.answer("login", `${HOST}/`);
+    await runs(w, 200);
+    expect(titles(w).at(-1)).toBe(`${TITLE} is behind Cloudflare Access again`);
+    expect(w.state()).toBeUndefined();
+  });
+
+  it("doesn't say that the app is up when only the login page ends an outage", async () => {
+    const w = world();
+    await runs(w, 200, 200, 502, 502, "login");
+    const back = `${TITLE} shows Cloudflare Access's login page again`;
+    expect(titles(w).slice(0, 2)).toEqual([OPEN, `${TITLE} is down`]);
+    expect(titles(w).slice(2).sort()).toEqual(
+      [`${TITLE} is behind Cloudflare Access again`, back].sort(),
+    );
+    expect(w.state()).toBeUndefined();
+  });
+
+  it("posts that the app is up again although its front page doesn't show Access", async () => {
+    const w = world("/health");
+    w.answer("login", `${HOST}/`);
+    await runs(w, 502, 502);
+    for (const unclear of [403, 429, 503, TIMEOUT]) {
+      w.answer(unclear, `${HOST}/`);
+      await runs(w, 200);
+      expect(titles(w)).toEqual([`${TITLE} is down`, `${TITLE} is up again`]);
+      expect(w.state()?.hosts).toEqual({});
+    }
+  });
+
+  it("goes on from the state an older Worker kept", async () => {
+    const w = world("/health");
+    const reason = "answered with status 502";
+    const older = { hosts: { [HOST]: { status: "down", since: "2026-11-25T09:00:00Z", reason } } };
+    w.kv.data.set(`state:${ID}`, JSON.stringify(older));
+    w.answer(200, `${HOST}/`);
+    await runs(w, 502);
+    expect([w.posts, w.state()?.hosts]).toEqual([[], older.hosts]);
+    await runs(w, 200);
+    expect(titles(w)).toEqual([OPEN, `${TITLE} is up again`]);
+    expect(w.posts[1]?.body).toContain("after 1 hour 5 minutes.");
+  });
+
+  it("forgets that an app isn't behind Access once the plan has none", async () => {
+    const w = world();
+    await runs(w, 200, 200);
+    w.kv.data.set(
+      `entry:${ID}`,
+      JSON.stringify(entry({ hosts: [{ hostname: HOST, healthPath: "/" }] })),
+    );
+    await runs(w, 200);
+    expect([titles(w), w.state()]).toEqual([[OPEN], undefined]);
+  });
+
+  it("asks for the front page beside a health path of its own", async () => {
+    const w = world("/health");
+    w.answer("login", `${HOST}/`);
+    await runs(w, 200, 200);
+    expect([w.posts, w.state(), w.fetched.length]).toEqual([[], undefined, 4]);
+    // The app answers at its health path either way: the front page shows that Access is gone.
+    w.answer(200, `${HOST}/`);
+    await runs(w, 200, 200);
+    expect(titles(w)).toEqual([OPEN]);
+    w.answer("login", `${HOST}/`);
+    await runs(w, 502, 502, 502, 200);
+    expect(titles(w).slice(1)).toEqual([
+      `${TITLE} is behind Cloudflare Access again`,
+      `${TITLE} is down`,
+      `${TITLE} is up again`,
+    ]);
+  });
+
+  it("keeps where it couldn't ask the app, until it can", async () => {
+    const w = world("/health");
+    await runs(w, "login", "login");
+    const reason = "Cloudflare Access's login page answers there instead of the app";
+    expect(w.state()).toEqual({
+      hosts: {},
+      unasked: { [HOST]: { since: "2026-11-25T10:00:00Z", reason } },
+    });
+    expect(w.kv.writes).toBe(1);
+    expect(logs).toContain(`${ID}: ${HOST} was not fully checked: ${reason}.`);
+    // The app is up, and its front page shows nothing of Access.
+    w.answer(503, `${HOST}/`);
+    await runs(w, 200);
+    expect(w.state()?.unasked?.[HOST]).toEqual({
+      since: "2026-11-25T10:10:00Z",
+      reason:
+        "the app answers, but its front page doesn't show whether Cloudflare Access is in front of it",
+    });
+    w.answer("login", `${HOST}/`);
+    await runs(w, 200);
+    expect([w.posts, w.state()]).toEqual([[], undefined]);
+  });
+
+  it("passes www on Cloudflare's hosting, which redirects before Access is asked", async () => {
+    const hosts: UptimeEntry["hosts"] = [
+      { hostname: HOST, healthPath: "/", access: true },
+      { hostname: `www.${HOST}`, healthPath: "/" },
+    ];
+    const w = new World([ID, entry({ hosts })]);
+    w.answer("login");
+    w.answer(301, `www.${HOST}`);
+    await w.run();
+    await w.run();
+    expect([w.posts, w.state()]).toEqual([[], undefined]);
+    expect(logs.at(-1)).toContain("2 up, 0 suspect, 0 down.");
+  });
+
+  it("is down, not open, for Cloudflare's own refusal", async () => {
+    const w = world();
+    w.answer(403);
+    await w.run();
+    await w.run();
+    expect(titles(w)).toEqual([`${TITLE} is down`]);
+  });
+
+  it("stays as it was where the login page answers although the app should", async () => {
+    const w = new World();
+    w.answer(502);
+    await w.run();
+    await w.run();
+    const before = w.state();
+    w.answer("login");
+    await w.run();
+    expect(w.state()?.hosts).toEqual(before?.hosts);
+    expect(w.posts).toHaveLength(1);
+    expect(logs.at(-2)).toContain("Cloudflare Access's login page answers there");
+    expect(logs.at(-1)).toContain("0 up, 0 suspect, 0 down, 1 not checked.");
   });
 });
 
@@ -500,8 +743,21 @@ describe("runUptime's budget of 50 subrequests", () => {
     await world.run();
     expect(world.fetched).toHaveLength(40);
     expect(logs).toContain(
-      "45 hostnames are listed, more than the 40 one run can check, so the last 5 are not checked.",
+      "45 hostnames are listed, more than one run can check with 40 requests, so the last 5 are not checked.",
     );
+  });
+
+  it("counts a hostname behind Access with a health path of its own twice", async () => {
+    const hosts = Array.from({ length: 25 }, (_, h) => ({
+      hostname: `h${h}.example.com`,
+      healthPath: "/health",
+      access: true as const,
+    }));
+    const world = new World([ID, entry({ hosts })]);
+    for (const { hostname } of hosts) world.answer("login", `${hostname}/`);
+    await world.run();
+    expect(world.fetched).toHaveLength(40);
+    expect(logs.at(-1)).toContain("20 up, 0 suspect, 0 down, 5 not checked.");
   });
 
   it("past the cap, each entry's line counts only the hostnames tried, and names the rest not checked", async () => {

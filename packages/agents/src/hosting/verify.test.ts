@@ -135,6 +135,33 @@ describe("verify on a hosting account", () => {
     expect(JSON.stringify(result.checks)).not.toContain("DB_PASSWORD");
   });
 
+  it("skips what Cloudflare Access's login page hides, and doesn't call the app live (#756)", async () => {
+    const app = await hostedApp();
+    const deps = await app.deps();
+    const location = "https://acme.cloudflareaccess.com/cdn-cgi/access/login/notes.example.com";
+    const login = async () => new Response(null, { status: 302, headers: { location } });
+    const { checks, passed } = await verifyHosting(deps, app.plan, { fetch: login });
+    expect(passed).toBe(true);
+    const found = byId(checks);
+    for (const id of [
+      "hosting-https",
+      "hosting-http-redirect",
+      "hosting-env-file",
+      "hosting-htaccess",
+      "hosting-release-folders",
+    ]) {
+      expect(found[id], id).toMatchObject({
+        status: "skip",
+        message: expect.stringContaining("the app itself couldn't be asked from outside"),
+      });
+    }
+    expect(found["hosting-php-version"]?.status).toBe("skip");
+    expect(deps.reporter.text()).toContain(
+      "https://notes.example.com sends visitors without a login to Cloudflare Access",
+    );
+    expect(deps.reporter.text()).not.toContain("is live on the hosting account");
+  });
+
   it("takes the app's own page for an unknown path as refused, and skips a PHP it can't see", async () => {
     const app = await hostedApp();
     const deps = await app.deps();

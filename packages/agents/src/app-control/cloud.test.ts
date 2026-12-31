@@ -248,6 +248,19 @@ describe.each(MANAGED_CLOUDS)("an app on %s", (id) => {
     expect(started.summary).toContain("knows no address");
   });
 
+  it("doesn't say that the app answers where Cloudflare Access's login page does (#756)", async () => {
+    const { control, deps, parts } = await project(id);
+    const location = "https://acme.cloudflareaccess.com/cdn-cgi/access/login/shop.example.com";
+    deps.fetch = async () => new Response(null, { status: 302, headers: { location } });
+    parts.app = "off";
+    const started = await control("start");
+    expect(started).toMatchObject({ changed: true, checked: false });
+    expect(started.summary).toMatch(
+      /says that it runs\. https:\S+ sends a visitor without a login to Cloudflare Access, so the app itself couldn't be asked from outside\. Log in there/,
+    );
+    expect(started.summary).not.toContain("the app answers");
+  });
+
   it("says that some may have changed when a step fails", async () => {
     const { control, deps } = await project(id, undefined, {
       stopApp: async () => {

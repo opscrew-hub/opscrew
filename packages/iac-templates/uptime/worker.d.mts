@@ -6,7 +6,8 @@ export interface UptimeEntry {
   /** The app's key or name. */
   app: string;
   environment: string;
-  hosts: { hostname: string; healthPath: string }[];
+  /** With `access`, the hostname belongs behind Cloudflare Access: `/` must show its login page. */
+  hosts: { hostname: string; healthPath: string; access?: true }[];
   webhook: "slack" | "discord" | "ntfy";
   /** The name of the Worker secret with the webhook's {@link UptimeHook}, `HOOK_<hex16>`. */
   secret: string;
@@ -44,11 +45,25 @@ export interface UptimeHostState {
   reason: string;
 }
 
+/** A hostname that belongs behind Cloudflare Access and answers by itself, once two runs saw it. */
+export interface UptimeOpenState {
+  /** `suspect` after the first run that saw it, `open` once it was posted. */
+  status: "suspect" | "open";
+  /** The first run that saw it, `2026-11-25T10:05:00Z`. */
+  since: string;
+  /** While `suspect`: the last run couldn't tell. Another one like it, and the first is forgotten. */
+  unsure?: true;
+}
+
 /** `state:<id>`, written only by the Worker's cron: what isn't up (an up one is absent). */
 export interface UptimeState {
   hosts: Record<string, UptimeHostState>;
   /** The servers whose reports stopped, each with the time of its "stopped" alert. */
   stopped?: Record<string, string>;
+  /** The hostnames where the app or Access couldn't be asked, each with since when and why. */
+  unasked?: Record<string, { since: string; reason: string }>;
+  /** The hostnames not behind Cloudflare Access, apart from whether their app is up. */
+  open?: Record<string, UptimeOpenState>;
 }
 
 /**
@@ -144,11 +159,18 @@ export interface UptimeIo {
 }
 
 /**
- * One run: fetches each entry's hostnames once, posts the changes and the servers whose reports
+ * One run: asks each entry's hostnames, posts the changes and the servers whose reports
  * stopped or resumed, and writes the changed states.
  */
 /** The most a report's body holds, in bytes; a longer one is refused with 413. */
 export const MAX_BODY: number;
+
+/** Copies of the scheduled check's (check.mjs): how it knows Cloudflare Access's login page. */
+export function isAccessLogin(answer: {
+  status: number;
+  headers: { get(name: string): string | null };
+}): boolean;
+export function isOpenAnswer(status: number): boolean;
 
 /** Copies of the scheduled check's (check.mjs): its thresholds, drill failures, hints and dates. */
 export const DISK_WARN: number;

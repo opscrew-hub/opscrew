@@ -136,14 +136,22 @@ export function checkEnvironmentKey(plan: DeployPlan): string {
 
 /**
  * The hostnames the check fetches for the plan, each with its health path: the plan's
- * `healthPath`, or `/` on a serverless target. Returns `[]` when there are no hostnames. The
- * Actions check and the Cloudflare uptime Worker check the same ones.
+ * `healthPath`, or `/` on a serverless target. With Cloudflare Access in the plan, `access` marks
+ * each that must show Access's login page on `/`: all but `www` on Cloudflare's hosting, which
+ * OpsCrew's own rule redirects to the domain before Access is asked. Returns `[]` when there are no
+ * hostnames. The Actions check and the Cloudflare uptime Worker check the same ones.
  */
 export function checkHosts(plan: DeployPlan): CheckEnvironment["hosts"] {
   const hosts = siteHosts(plan);
   if (hosts.length === 0) return [];
-  const path = isServerlessTarget(plan.target) ? "/" : healthPath(plan);
-  return hosts.map((hostname) => ({ hostname, healthPath: path }));
+  const serverless = isServerlessTarget(plan.target);
+  const path = serverless ? "/" : healthPath(plan);
+  const access = plan.security.cloudflareAccess !== undefined;
+  return hosts.map((hostname) => ({
+    hostname,
+    healthPath: path,
+    ...(access && !(serverless && hostname !== plan.dns.domain) ? { access: true as const } : {}),
+  }));
 }
 
 /**

@@ -24,6 +24,8 @@ import {
 import { daysLeft } from "@opscrew/secops";
 import type { PhaseDeps } from "../context";
 import { checkResult, editCheckText, summarizeChecks, writeRenderedFiles } from "../shared";
+import { behindLogin, discard, type Visit, visit } from "../shared/access";
+import { accessChecks, behindLoginLine } from "./access";
 import {
   type CloudflareRanges,
   errorText,
@@ -34,7 +36,7 @@ import {
   verifyHosts,
 } from "./checks";
 import type { DnsResolver, TlsCertificateInfo, TlsConnect } from "./net";
-import { ownHeadersCheck } from "./own-headers";
+import { ownHeadersCheck, type SiteHeaders } from "./own-headers";
 import type { VerifyResult } from "./run";
 import { checkWorkflowMatches } from "./workflow";
 
@@ -73,23 +75,22 @@ export interface VerifySiteInput {
   flag: string;
 }
 
-/** GET `url` within the timeout (default 10 s). */
-function get(input: Pick<VerifySiteInput, "fetch" | "timeoutMs">, url: string): Promise<Response> {
-  return input.fetch(url, {
-    method: "GET",
-    redirect: "follow",
-    signal: AbortSignal.timeout(input.timeoutMs ?? 10_000),
-  });
-}
+/** GET `url` within the timeout (default 10 s), following redirects. */
+const get = (input: Pick<VerifySiteInput, "fetch" | "timeoutMs">, url: string): Promise<Visit> =>
+  visit(input.fetch, url, { follow: true, timeoutMs: input.timeoutMs });
 
-/** The headers of the answer at `url`; none when it did not come or was a server error. */
+/**
+ * The headers of the site's answer at `url`; none when it did not come or was a server error, and
+ * `"login"` where Cloudflare Access's login page came instead.
+ */
 async function readHeaders(
   input: Pick<VerifySiteInput, "fetch" | "timeoutMs">,
   url: string,
-): Promise<Headers | undefined> {
+): Promise<SiteHeaders> {
   try {
-    const response = await get(input, url);
-    await response.body?.cancel();
+    const { response, login } = await get(input, url);
+    await discard(response);
+    if (login !== undefined) return "login";
     return response.status >= 500 ? undefined : response.headers;
   } catch {
     return undefined;
@@ -262,35 +263,46 @@ async function tlsCheck(
 }
 
 /**
- * `https://<host>/` answers below 500 (following redirects: `www` to the domain). The placeholder
- * Worker's answer before the first deploy says so.
+ * `https://<host>/` answers below 500 (following redirects: `www` to the domain), with the answer.
+ * The placeholder Worker's answer before the first deploy says so, and Cloudflare Access's login
+ * page is no answer of the site.
  */
 async function answerCheck(
   host: string,
   plan: DeployPlan,
   input: VerifySiteInput,
   pending: string | undefined,
-): Promise<CheckResult> {
+): Promise<{ check: CheckResult; seen?: Visit }> {
   const id = "site-reachable";
   const title = `The site answers at ${host}`;
   const target = `https://${host}/`;
   const logs = cloudflare(plan)
     ? `the latest deploy run in GitHub → Actions, and the Worker's logs (\`opscrew logs${input.flag}\`)`
     : "the latest Pages run in GitHub → Actions";
-  let response: Response;
+  let seen: Visit;
   try {
-    response = await get(input, target);
+    seen = await get(input, target);
   } catch (error) {
     const message = `Could not reach ${target}: ${errorText(error)}.`;
-    return pending === undefined
-      ? checkResult(id, title, "high", "fail", message, { remediation: `Look at ${logs}.`, target })
-      : checkResult(id, title, "medium", "warn", `${message} ${pending}`, { target });
+    const check =
+      pending === undefined
+        ? checkResult(id, title, "high", "fail", message, {
+            remediation: `Look at ${logs}.`,
+            target,
+          })
+        : checkResult(id, title, "medium", "warn", `${message} ${pending}`, { target });
+    return { check };
   }
+  const { response, login } = seen;
   let body = "";
   if (response.status === 503) body = await response.text();
-  else await response.body?.cancel();
+  else await discard(response);
+  if (login !== undefined) {
+    const check = checkResult(id, title, "high", "skip", behindLogin(login), { target });
+    return { check, seen };
+  }
   if (cloudflare(plan) && body.trim() === PLACEHOLDER) {
-    return checkResult(
+    const check = checkResult(
       id,
       title,
       "high",
@@ -301,15 +313,14 @@ async function answerCheck(
         target,
       },
     );
+    return { check, seen };
   }
-  return response.status >= 500
-    ? checkResult(id, title, "high", "fail", `${target} answered with HTTP ${response.status}.`, {
-        remediation: `Look at ${logs}.`,
-        target,
-      })
-    : checkResult(id, title, "high", "pass", `${target} answered with HTTP ${response.status}.`, {
-        target,
-      });
+  const message = `${target} answered with HTTP ${response.status}.`;
+  const check =
+    response.status >= 500
+      ? checkResult(id, title, "high", "fail", message, { remediation: `Look at ${logs}.`, target })
+      : checkResult(id, title, "high", "pass", message, { target });
+  return { check, seen };
 }
 
 /**
@@ -318,7 +329,7 @@ async function answerCheck(
  */
 function siteHeadersCheck(
   url: string,
-  headers: Headers | undefined,
+  headers: SiteHeaders,
   flag: string,
   worker = false,
 ): CheckResult {
@@ -330,6 +341,9 @@ function siteHeadersCheck(
     return checkResult(id, title, "medium", "skip", "Skipped because the site did not answer.", {
       target: url,
     });
+  }
+  if (headers === "login") {
+    return checkResult(id, title, "medium", "skip", behindLogin(url), { target: url });
   }
   const missing = SECURITY_HEADERS.filter((header) => {
     const value = headers.get(header.name);
@@ -534,11 +548,15 @@ export async function verifySite(
       : undefined;
 
   const checked: CheckResult[] = [];
+  let front: Visit | undefined;
   for (const host of hosts) {
     checked.push(await dnsCheck(host, plan, input, where));
     checked.push(await tlsCheck(host, plan, input, now, pending));
-    checked.push(await answerCheck(host, plan, input, pending));
+    const answer = await answerCheck(host, plan, input, pending);
+    checked.push(answer.check);
+    if (host === domain) front = answer.seen;
   }
+  checked.push(...(await accessChecks(plan, hosts, input, front ?? "unreachable")));
   if (pages === undefined) {
     checked.push(...(await siteHeaderChecks(plan, input)));
     const own = await ownHeadersCheck(deps, plan, {
@@ -592,7 +610,11 @@ export async function verifySite(
     );
     reporter.info(`Runbook: ${runbookPath}`);
   } else if (passed) {
-    reporter.success(`${url} is live on ${where} (${summary}). Runbook: ${runbookPath}`);
+    reporter.success(
+      front?.login === undefined
+        ? `${url} is live on ${where} (${summary}). Runbook: ${runbookPath}`
+        : `${behindLoginLine(url, summary, input.flag)} Runbook: ${runbookPath}`,
+    );
   } else {
     reporter.error(
       `Verification found problems (${summary}). Fix them and run \`opscrew verify${input.flag}\` again.`,

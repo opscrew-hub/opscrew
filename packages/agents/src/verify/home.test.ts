@@ -114,6 +114,8 @@ function homeFacts(over: Partial<HostFacts> = {}): HostFacts {
 interface World {
   /** This computer can't reach the site (hairpin NAT). */
   siteDown?: boolean;
+  /** Cloudflare Access answers every request to the site with its login page. */
+  login?: boolean;
   /** The outside check's job conclusions (default both `success`). */
   jobs?: { http?: string | null; https?: string | null };
   /** GitHub's answer to the dispatch, when not the run. */
@@ -171,6 +173,10 @@ function fakeWorld(o: World = {}) {
       });
     }
     if (o.siteDown) throw new Error("connect ETIMEDOUT");
+    if (o.login && parsed.protocol === "https:") {
+      const location = "https://acme.cloudflareaccess.com/cdn-cgi/access/login/shop.example.com";
+      return new Response(null, { status: 302, headers: { location } });
+    }
     if (url.startsWith("http://shop.example.com")) {
       return new Response(null, {
         status: 308,
@@ -404,6 +410,26 @@ describe("runVerify on a server at home", () => {
     const outside = byId((await s.verify()).checks, "outside-check");
     expect(outside.status).toBe("skip");
     expect(outside.message).toContain("GitHub");
+  });
+
+  it("leaves the outside check out where Cloudflare Access asks for a login (#756)", async () => {
+    const plan = homePlan();
+    const access = { cloudflareAccess: { allowedEmails: ["ops@example.com"] } };
+    const s = await setup({
+      login: true,
+      plan: DeployPlanSchema.parse({
+        ...plan,
+        app: { ...plan.app, healthPath: "/" },
+        security: { ...plan.security, ...access },
+      }),
+    });
+    const result = await s.verify();
+    expect(byId(result.checks, "cloudflare-access").status).toBe("pass");
+    const outside = byId(result.checks, "outside-check");
+    expect(outside.status).toBe("skip");
+    expect(outside.message).toContain("before any request reaches your home");
+    expect(s.world.requests.some(({ url }) => url.endsWith("/dispatches"))).toBe(false);
+    expect(result.passed).toBe(true);
   });
 
   it("away from home: the SSH checks are skipped, and the outside check still runs", async () => {

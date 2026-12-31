@@ -33,6 +33,7 @@ import { edgeOriginStep } from "../provision/edge-origin-step";
 import { readEdgeOriginToken } from "../provision/edge-origin-token";
 import { readOriginTlsValues } from "../provision/origin-tls";
 import { pollUntil, readServerAddresses, updateServerAddresses } from "../shared";
+import { discard, visit } from "../shared/access";
 import { reasonOf } from "../shared/errors";
 import { isLostMove } from "./lost";
 import { sideServer } from "./network";
@@ -473,15 +474,19 @@ async function oldAppRuns(session: MoveSession): Promise<boolean | undefined> {
   }
 }
 
-/** True when the app answers `url` through its domain; `name` is what the request calls itself. */
+/**
+ * True when the app answers `url` through its domain, not Cloudflare Access's login page in its
+ * place; `name` is what the request calls itself.
+ */
 async function answers({ deps }: MoveSession, url: string, name: string): Promise<boolean> {
   try {
-    const { ok } = await deps.fetch(url, {
-      redirect: "follow",
+    const { response, login } = await visit(deps.fetch, url, {
+      follow: true,
+      timeoutMs: 15_000,
       headers: { "User-Agent": name, "X-Request-ID": name },
-      signal: AbortSignal.timeout(15_000),
     });
-    return ok;
+    await discard(response);
+    return login === undefined && response.ok;
   } catch {
     return false;
   }

@@ -65,6 +65,13 @@ import { siteEnvSecret } from "../serverless/site";
 import { isOwnSwarmPlan } from "../swarm/own";
 import { sshHostname, tunnelMode } from "../tunnel";
 import type { RenderedFile } from "../types";
+import {
+  type AccessCheck,
+  accessCheckLines,
+  annotate,
+  curlAnswer,
+  SERVER_CHECKED,
+} from "./access-check";
 import { agentUploadEnv, agentUploadLines, WITH_RUN_ID } from "./agent";
 import { REGISTRY_USER_SECRET } from "./azure-pipelines";
 import { buildReads } from "./build";
@@ -468,7 +475,7 @@ export interface LocalEdge {
 }
 
 /** Sets `edge` to the `HOST` deploy secret, an IPv6 address in brackets as curl's `--connect-to` takes it. */
-const HOME_EDGE_ADDRESS = '    if [[ $HOST == *:* ]]; then edge="[$HOST]"; else edge="$HOST"; fi';
+const HOME_EDGE_ADDRESS = 'if [[ $HOST == *:* ]]; then edge="[$HOST]"; else edge="$HOST"; fi';
 
 /**
  * curl's options for a DNS-only app on a server at home, none otherwise: the domain goes to the
@@ -494,9 +501,25 @@ function homeResolve(plan: DeployPlan): string {
  * CA, whose certificate the local runner names in `OPSCREW_LOCAL_CA_FILE`. That CA publishes no
  * revocation list, so `--ssl-no-revoke` keeps Windows' curl (Schannel, as in Git for Windows) from
  * refusing its certificate as of unknown revocation status; other TLS libraries ignore it. For a
- * DNS-only app on a server at home, curl resolves the domain itself ({@link homeResolve}).
+ * DNS-only app on a server at home, curl resolves the domain itself ({@link homeResolve}). Behind
+ * Cloudflare Access its login page is told from the app's answer ({@link accessCheckLines}).
  */
 function healthScript(plan: DeployPlan, tlsHint: boolean, local?: LocalEdge): string[] {
+  const [strict = "", ...lines] = answerScript(plan, tlsHint, local);
+  const check: AccessCheck = {
+    ask: curlAnswer("$URL"),
+    path: healthPath(plan),
+    url: "$URL",
+    tries: 30,
+    pause: 6,
+    say: annotate,
+    known: SERVER_CHECKED,
+  };
+  return block([strict, ...accessCheckLines(plan, check, lines)], 4);
+}
+
+/** {@link healthScript}'s lines, not indented, for an app whose address answers for itself. */
+function answerScript(plan: DeployPlan, tlsHint: boolean, local?: LocalEdge): string[] {
   const failed = 'echo "::error::The new version did not answer at $URL."';
   const resolve = homeResolve(plan);
   const curl =
@@ -504,45 +527,45 @@ function healthScript(plan: DeployPlan, tlsHint: boolean, local?: LocalEdge): st
       ? `curl -fsS --max-time 10${resolve}`
       : `curl -fsS --max-time 10 --resolve ${local.hostname}:${local.port}:127.0.0.1 --cacert "$OPSCREW_LOCAL_CA_FILE" --ssl-no-revoke`;
   return [
-    "    set -euo pipefail",
+    "set -euo pipefail",
     ...(homeDnsOnly(plan) && onRunnerMachine(plan) ? [HOME_EDGE_ADDRESS] : []),
     ...(local === undefined
       ? []
       : [
-          '    if [[ -z "${OPSCREW_LOCAL_CA_FILE:-}" ]]; then',
-          `      echo "::error::This runner does not set OPSCREW_LOCAL_CA_FILE, the certificate of OpsCrew's local CA that the app's HTTPS is checked with. Start it with \\\`${runnerStartCommand(plan)}\\\`, which sets it."`,
-          "      exit 1",
-          "    fi",
+          'if [[ -z "${OPSCREW_LOCAL_CA_FILE:-}" ]]; then',
+          `  echo "::error::This runner does not set OPSCREW_LOCAL_CA_FILE, the certificate of OpsCrew's local CA that the app's HTTPS is checked with. Start it with \\\`${runnerStartCommand(plan)}\\\`, which sets it."`,
+          "  exit 1",
+          "fi",
         ]),
-    ...(tlsHint ? ["    tls_only=1"] : []),
-    "    for attempt in $(seq 1 30); do",
+    ...(tlsHint ? ["tls_only=1"] : []),
+    "for attempt in $(seq 1 30); do",
     ...(tlsHint
       ? [
-          "      code=0",
-          `      status="$(curl -fsS --max-time 10${resolve} -o /dev/null -w '%{http_code}' "$URL")" || code=$?`,
-          '      if [ "$code" -eq 0 ]; then',
+          "  code=0",
+          `  status="$(curl -fsS --max-time 10${resolve} -o /dev/null -w '%{http_code}' "$URL")" || code=$?`,
+          '  if [ "$code" -eq 0 ]; then',
         ]
       : // bash discards the body: Windows' curl gets `/dev/null` unchanged on the local runner
         // (MSYS_NO_PATHCONV), where there is no such file.
-        [`      if ${curl} "$URL" > /dev/null; then`]),
-    '        echo "Healthy after $attempt attempt(s)."',
-    "        exit 0",
-    "      fi",
+        [`  if ${curl} "$URL" > /dev/null; then`]),
+    '    echo "Healthy after $attempt attempt(s)."',
+    "    exit 0",
+    "  fi",
     ...(tlsHint
-      ? ['      case "$code:$status" in 35:* | 60:* | 22:525 | 22:526) ;; *) tls_only=0 ;; esac']
+      ? ['  case "$code:$status" in 35:* | 60:* | 22:525 | 22:526) ;; *) tls_only=0 ;; esac']
       : []),
-    "      sleep 6",
-    "    done",
+    "  sleep 6",
+    "done",
     ...(tlsHint
       ? [
-          '    if [ "$tls_only" -eq 1 ]; then',
-          `      echo "::error::The new version did not answer at $URL: every attempt failed the TLS handshake, so the server has no certificate for this domain yet. Let's Encrypt issues at most ${LETS_ENCRYPT_SAME_NAMES_PER_WEEK} certificates per week for the same set of names, so a server rebuilt many times can reach that limit. Wait (one more becomes available about every 34 hours) or use another hostname, then deploy again."`,
-          "    else",
-          `      ${failed}`,
-          "    fi",
+          'if [ "$tls_only" -eq 1 ]; then',
+          `  echo "::error::The new version did not answer at $URL: every attempt failed the TLS handshake, so the server has no certificate for this domain yet. Let's Encrypt issues at most ${LETS_ENCRYPT_SAME_NAMES_PER_WEEK} certificates per week for the same set of names, so a server rebuilt many times can reach that limit. Wait (one more becomes available about every 34 hours) or use another hostname, then deploy again."`,
+          "else",
+          `  ${failed}`,
+          "fi",
         ]
-      : [`    ${failed}`]),
-    "    exit 1",
+      : [failed]),
+    "exit 1",
   ];
 }
 

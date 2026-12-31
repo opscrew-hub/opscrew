@@ -64,6 +64,7 @@ import {
   trackedFiles,
   writeRenderedFiles,
 } from "../shared";
+import { behindLogin, discard, visit } from "../shared/access";
 import { requireDeploysRun } from "../shared/deploy-pause";
 import { deployWaitMs } from "../shared/deploy-run";
 import { codeOf, hintOf, reasonOf } from "../shared/errors";
@@ -88,6 +89,7 @@ import type { RetargetGitHubApi, RetargetOptions, RetargetResult } from "./types
 /** How long a site may take to answer: GitHub Pages' deploy, or DNS reaching this computer. */
 const ANSWER_WAIT_MS = 10 * 60_000;
 const ANSWER_POLL_MS = 15_000;
+const ANSWER_TIMEOUT_MS = 30_000;
 
 /** The `--confirm <app>` a scripted run repeats with a plan that takes the hostnames away. */
 function confirmFlags(session: SiteSession): string[] {
@@ -534,20 +536,30 @@ function runSiteWorkflow(session: SiteSession): Promise<number> {
   );
 }
 
-/** Polls `url` until it answers with a success status; false when it never did in time. */
-export async function answers(session: SiteSession, url: string): Promise<boolean> {
-  const answered = await pollUntil(
+/**
+ * Polls `url` until it answers with a success status, or with Cloudflare Access's login page, which
+ * doesn't show the site (`"login"`); undefined when neither came in time.
+ */
+export async function answers(
+  session: SiteSession,
+  url: string,
+): Promise<"site" | "login" | undefined> {
+  return pollUntil(
     async () => {
       try {
-        const response = await session.deps.fetch(url, { method: "GET", redirect: "follow" });
-        return response.ok ? true : undefined;
+        const { response, login } = await visit(session.deps.fetch, url, {
+          follow: true,
+          timeoutMs: ANSWER_TIMEOUT_MS,
+        });
+        await discard(response);
+        if (login !== undefined) return "login";
+        return response.ok ? "site" : undefined;
       } catch {
         return undefined;
       }
     },
     { timeoutMs: ANSWER_WAIT_MS, intervalMs: ANSWER_POLL_MS, ...waitsOf(session.services) },
   );
-  return answered === true;
 }
 
 /**
@@ -581,7 +593,7 @@ async function checkFirstDeploy(session: SiteSession, runId: number): Promise<vo
   }
   const url = pagesAddress(session.github.owner, session.github.repo);
   deps.reporter.step(`Checking the site at ${url}`);
-  if (!(await answers(session, url))) {
+  if ((await answers(session, url)) !== "site") {
     throw new OpsCrewError(
       "PHASE_PRECONDITION",
       `GitHub Pages does not answer at ${url} after the deploy. ${oldStill}`,
@@ -714,7 +726,8 @@ export async function siteSwitched(session: SiteSession): Promise<RetargetResult
   }
   const url = `${toPages ? "http" : "https"}://${domain}/`;
   deps.reporter.step(`Checking the site at ${url}`);
-  if (!(await answers(session, url))) {
+  const answer = await answers(session, url);
+  if (answer === undefined) {
     throw new OpsCrewError(
       "PHASE_PRECONDITION",
       `The site does not answer at ${url} yet: the change of its DNS records can take a few minutes to reach this computer.`,
@@ -723,7 +736,8 @@ export async function siteSwitched(session: SiteSession): Promise<RetargetResult
       },
     );
   }
-  deps.reporter.success(`${hostWords(newSite(plan))} serves ${domain}.`);
+  if (answer === "login") deps.reporter.info(behindLogin(url));
+  else deps.reporter.success(`${hostWords(newSite(plan))} serves ${domain}.`);
   return {
     step: "switched",
     done: true,

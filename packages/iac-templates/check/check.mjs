@@ -335,6 +335,9 @@ export const DISK_HINT =
 export const CERTIFICATE_HINT =
   "Certificates are normally renewed 30 days before they expire, so this one's renewal is failing. To see why, run `npx opscrew status` in this repository; on a server, `npx opscrew logs --service edge` shows the reverse proxy's lines.";
 
+export const ACCESS_HINT =
+  "Run `npx opscrew provision` in this repository, with `--app <key>` and `--env <name>` for an app or environment other than the first app's prod: it puts Cloudflare Access back in front of the app. Then look at Zero Trust, Access, Applications in the Cloudflare dashboard.";
+
 export const SNAPSHOT_HINT =
   "To see why, run `npx opscrew status` in this repository, with `--app <key>` and `--env <name>` for an app or environment other than the first app's prod. The snapshot's output stays on the server, in .snapshots/scheduled.log in the app's folder.";
 
@@ -422,6 +425,13 @@ export async function run(env, io) {
       );
     }
   }
+  /** What each hostname answered, asked once for its HTTPS check and its Access check. */
+  const probes = new Map();
+  const probe = (check) => {
+    const key = `${check.environment.key}/${check.host.hostname}`;
+    if (!probes.has(key)) probes.set(key, probeHost(check, config.thresholds, read, io));
+    return probes.get(key);
+  };
   /** @type {Map<string, Failure | null>} a failure, null for a pass; absent when unknown */
   const results = new Map();
   /** Environments whose encrypted data was observed locked on this run (for `unlock-<env>` jobs). */
@@ -440,6 +450,7 @@ export async function run(env, io) {
           lockedEnvs,
           lockedSnapshots,
           readAgain,
+          probe,
         );
         if (result !== undefined) results.set(check.key, result);
       }),
@@ -686,6 +697,17 @@ function checksOf(environment, servers, records) {
       host,
       ...(appServer !== undefined ? { appServer } : {}),
     },
+    ...(host.access === true
+      ? [
+          {
+            key: `${environment.key}/access/${host.hostname}`,
+            kind: "access",
+            environment,
+            host,
+            ...(appServer !== undefined ? { appServer } : {}),
+          },
+        ]
+      : []),
     {
       key: `${environment.key}/certificate/${host.hostname}`,
       kind: "certificate",
@@ -804,6 +826,7 @@ function describe(key) {
   const what =
     {
       https: "HTTPS",
+      access: "Cloudflare Access",
       certificate: "the certificate",
       disk: "the disk",
       snapshot: "the scheduled snapshot",
@@ -816,9 +839,10 @@ function describe(key) {
 }
 
 /** @returns {Promise<Failure | null | undefined>} */
-function runCheck(check, config, read, io, lockedEnvs, lockedSnapshots, readAgain) {
+function runCheck(check, config, read, io, lockedEnvs, lockedSnapshots, readAgain, probe) {
   const { thresholds } = config;
-  if (check.kind === "https") return checkHttps(check, thresholds, read, io);
+  if (check.kind === "https") return checkHttps(check, thresholds, probe, io);
+  if (check.kind === "access") return checkAccess(check, probe, io);
   if (check.kind === "certificate") return checkCertificate(check, thresholds, io);
   if (check.kind === "snapshot") return checkSnapshot(check, read, io, lockedSnapshots);
   if (check.kind === "drill") return checkDrill(check, read, io);
@@ -1040,9 +1064,42 @@ export function parseCryptState(output, app) {
   return undefined;
 }
 
-/** The health path over HTTPS: any status below 400 passes, after up to `tries` tries. */
-async function checkHttps(check, t, read, io) {
-  const { hostname, healthPath } = check.host;
+/**
+ * Whether an answer sends the visitor to the login page of Cloudflare Access instead of to the app:
+ * a redirect to an account's team domain, `<team>.cloudflareaccess.com`. An app that logs its users
+ * in through Access itself sends them to `/cdn-cgi/access/sso/` there: that is the app's own answer.
+ * The uptime Worker has a copy.
+ */
+export function isAccessLogin({ status, headers }) {
+  if (status < 300 || status > 399) return false;
+  try {
+    const { protocol, hostname, pathname } = new URL(headers.get("location"));
+    return (
+      protocol === "https:" &&
+      hostname.endsWith(".cloudflareaccess.com") &&
+      !pathname.startsWith("/cdn-cgi/access/sso/")
+    );
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Whether a status, where Access's login page belongs, shows that the app is open: it answered a
+ * visitor without a login. Cloudflare's own rules answer 403 and 429 too, and a server error shows
+ * no page of the app. The uptime Worker has a copy.
+ */
+export function isOpenAnswer(status) {
+  return status < 500 && status !== 403 && status !== 429;
+}
+
+/**
+ * What the app's hostname answers over HTTPS, after up to `tries` tries at each path: `app` at the
+ * health path and, for a hostname that belongs behind Cloudflare Access (`access`), `front` at `/`.
+ * With the health path `/` those are one. Undefined while the app is stopped on purpose or locked.
+ */
+async function probeHost(check, t, read, io) {
+  const { hostname, healthPath, access } = check.host;
   const appServer = check.appServer ?? check.environment.server;
   // Only read `.stopped` when the check key is reachable from this GitHub-hosted job (`via: "github"`).
   // Self-hosted / own-runner servers cannot be read via `io.local()` from GitHub's runner.
@@ -1068,35 +1125,101 @@ async function checkHttps(check, t, read, io) {
       }
     }
   }
-  const url = `https://${hostname}${healthPath}`;
-  let outcome;
-  for (let attempt = 1; attempt <= t.tries; attempt++) {
-    if (attempt > 1) await io.sleep(t.retrySeconds * 1000);
-    outcome = await httpsOnce(url, t.timeoutSeconds, io.fetch);
-    io.log(`${url}: ${outcome.text} (try ${attempt} of ${t.tries})`);
-    if (outcome.closed === true) {
-      io.log(
-        `${hostname}: ${appLabel(check.key)} is closed for maintenance and shows its page; skipping site-down alert.`,
-      );
-      return undefined;
-    }
-    if (outcome.status !== undefined && outcome.status < 400) return null;
-    if (check.environment.crypt !== undefined && outcome.lockedPage === true) {
-      io.log(
-        `${hostname}: ${appLabel(check.key)} answered with OpsCrew's 503 locked page; skipping site-down alert.`,
-      );
-      return undefined;
-    }
-  }
+  const encrypted = check.environment.crypt !== undefined;
+  const ask = (path, passes) => askHost(`https://${hostname}${path}`, passes, encrypted, t, io);
+  const [front, app] = await Promise.all([
+    access === true ? ask("/", () => false) : undefined,
+    access === true && healthPath === "/" ? undefined : ask(healthPath, (status) => status < 400),
+  ]);
+  return { app: app ?? front, front };
+}
+
+/**
+ * The app at its health path: any status below 400 passes. Where Cloudflare Access's login page
+ * answers instead, nothing is known of the app, so there is no result; but with the health path `/`
+ * behind Access that page is all there is to ask, and it passes, as an answer of the app's own does.
+ */
+async function checkHttps(check, t, probe, io) {
+  const answers = await probe(check);
+  if (answers === undefined) return undefined;
+  const { hostname, access } = check.host;
+  const { app, front } = answers;
   const label = appLabel(check.key);
+  if (app.closed === true) {
+    io.log(
+      `${hostname}: ${label} is closed for maintenance and shows its page; skipping site-down alert.`,
+    );
+    return undefined;
+  }
+  if (app.login === true) {
+    if (access === true && app === front) {
+      io.log(
+        `${hostname}: a visitor without a login is sent to Cloudflare Access, so the app itself can't be asked from outside.`,
+      );
+      return null;
+    }
+    io.log(
+      `::warning::${app.url} was not checked: Cloudflare Access's login page answers there instead of ${label}.`,
+    );
+    return undefined;
+  }
+  if (app.locked) {
+    io.log(
+      `${hostname}: ${label} answered with OpsCrew's 503 locked page; skipping site-down alert.`,
+    );
+    return undefined;
+  }
+  if (app.status < 400 || (app === front && app.open !== undefined)) return null;
   return {
     title:
-      outcome.status === undefined
+      app.status === undefined
         ? `OpsCrew check: ${label} does not answer on ${hostname}`
-        : `OpsCrew check: ${label} answers HTTP ${outcome.status} on ${hostname}`,
-    what: `${url} failed ${t.tries} tries, ${t.retrySeconds} seconds apart. The last try got ${outcome.text}.`,
+        : `OpsCrew check: ${label} answers HTTP ${app.status} on ${hostname}`,
+    what: `${app.url} failed ${t.tries} tries, ${t.retrySeconds} seconds apart. The last try got ${app.text}.`,
     hint: SEE_MORE,
   };
+}
+
+/**
+ * That a hostname which belongs behind Cloudflare Access sends a visitor without a login there from
+ * `/`, whether or not the app runs. An answer that doesn't show it leaves the check without a result.
+ */
+async function checkAccess(check, probe, io) {
+  const front = (await probe(check))?.front;
+  if (front === undefined) return undefined;
+  const { hostname } = check.host;
+  const label = appLabel(check.key);
+  if (front.login === true) return null;
+  if (front.open !== undefined) {
+    return {
+      title: `OpsCrew check: ${label} is not behind Cloudflare Access on ${hostname}`,
+      what: `${front.url} belongs behind Cloudflare Access, but it answered HTTP ${front.open} and did not send a visitor to Cloudflare Access, so whoever knows the address reaches the app.`,
+      hint: ACCESS_HINT,
+    };
+  }
+  io.log(
+    `::warning::${front.url} got ${front.text}, so this run can't tell whether ${label} is behind Cloudflare Access.`,
+  );
+  return undefined;
+}
+
+/**
+ * Asks `url` until a status `passes`, a page of OpsCrew's or Access's own answers, or the tries are
+ * over. The last answer, with `open`: the last status that showed the app itself
+ * ({@link isOpenAnswer}), which a slow answer after it doesn't take back.
+ */
+async function askHost(url, passes, encrypted, t, io) {
+  let open;
+  for (let attempt = 1; ; attempt++) {
+    const outcome = await httpsOnce(url, t.timeoutSeconds, io.fetch);
+    io.log(`${url}: ${outcome.text} (try ${attempt} of ${t.tries})`);
+    const { status, closed, login, lockedPage } = outcome;
+    const locked = encrypted && lockedPage === true;
+    if (closed || login || locked) return { url, ...outcome, locked };
+    if (status !== undefined && isOpenAnswer(status)) open = status;
+    if (passes(status) || attempt >= t.tries) return { url, ...outcome, locked, open };
+    await io.sleep(t.retrySeconds * 1000);
+  }
 }
 
 /** One request, which never reads the answer's body. */
@@ -1114,7 +1237,8 @@ async function httpsOnce(url, timeoutSeconds, fetch) {
       response.headers.get("cache-control") === "no-store";
     // `opscrew maintenance on` (feature 107): 503 with the page, or 200 for a load balancer's check.
     const closed = response.headers.get("x-opscrew-maintenance") === "on";
-    return { status: response.status, text: `HTTP ${response.status}`, lockedPage, closed };
+    const login = isAccessLogin(response);
+    return { status: response.status, text: `HTTP ${response.status}`, lockedPage, closed, login };
   } catch (error) {
     const code = errorCode(error);
     return {

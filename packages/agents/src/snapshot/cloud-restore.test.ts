@@ -612,7 +612,10 @@ describe("a restore that doesn't go well", () => {
 
 describe("the app's own answer after the load", () => {
   /** The app at its address: it answers until its database has the snapshot's data. */
-  async function answering(engine: Engine, o: { before?: boolean; after?: boolean } = {}) {
+  async function answering(
+    engine: Engine,
+    o: { before?: boolean; after?: boolean; login?: () => boolean } = {},
+  ) {
     const states = { fetched: 0 };
     let live: Project["live"] | undefined;
     const project: Project = await deployed("aws", {
@@ -630,6 +633,10 @@ describe("the app's own answer after the load", () => {
       project: {
         fetch: async () => {
           states.fetched += 1;
+          if (o.login?.() === true) {
+            const location = "https://acme.cloudflareaccess.com/cdn-cgi/access/login/shop";
+            return new Response(null, { status: 302, headers: { location } });
+          }
           const ok = live?.data === "own" ? o.before !== false : o.after === true;
           return new Response(ok ? "ok" : "no such column", { status: ok ? 200 : 500 });
         },
@@ -706,6 +713,35 @@ describe("the app's own answer after the load", () => {
     expect(project.live).toEqual(ended("own"));
     expect(project.servers).toEqual([]);
     expect(await project.unfinished()).toBeUndefined();
+  });
+
+  it("can't be told behind Cloudflare Access's login page: the restore ends, and says so (#756)", async () => {
+    for (const engine of ["postgres", "mysql"] as const) {
+      const project = await answering(engine, { login: () => true });
+      await project.restore();
+      // It gives nothing back for a page that isn't the app's, and claims nothing of the app.
+      expect(project.live).toEqual(ended(ID));
+      expect(project.changes()).not.toContain("undo");
+      const said = project.deps.reporter.text();
+      expect(said).toContain(
+        "OpsCrew couldn't ask the app itself: Cloudflare Access's login page answers at its address.",
+      );
+      expect(said).not.toContain(", and the app answers");
+      expect(said).not.toContain("doesn't answer");
+      expect(await project.unfinished()).toBeUndefined();
+    }
+  });
+
+  it("isn't taken for one when the login page came after an answer (#756)", async () => {
+    let login = false;
+    const project = await answering("postgres", { login: () => login });
+    await killed(project, KILLS.find(({ cut }) => cut === "loaded") as Kill);
+    login = true;
+    await project.restore();
+    expect(project.details()).toMatch(
+      /can't ask the app whether it works with this data: Cloudflare Access's login page/,
+    );
+    expect(project.live).toEqual(ended(ID));
   });
 
   it("keeps the snapshot's data where the app's is gone, and names the way back", async () => {

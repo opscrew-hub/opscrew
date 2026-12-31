@@ -13,8 +13,9 @@ export { UPTIME_WORKER_SCRIPT, UPTIME_WORKER_SHA256 } from "../generated/uptime"
 
 /**
  * The uptime Worker in a Cloudflare account: its script's name, its KV namespace's title and
- * binding, its Cron Trigger, its compatibility date, the hostnames one account can have checked,
- * and the free plan's subrequests per run.
+ * binding, its Cron Trigger, its compatibility date, the hostnames one account can have checked
+ * (one behind Cloudflare Access with a health path of its own counts twice), and the free plan's
+ * subrequests per run.
  */
 export const UPTIME_WORKER = {
   name: "opscrew-uptime",
