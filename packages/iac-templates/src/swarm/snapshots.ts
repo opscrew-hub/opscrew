@@ -299,13 +299,25 @@ export function portainerSwarmScheduleStopReasons(plan: DeployPlan): string[] {
 /**
  * Plain-English refusal when a Portainer Swarm plan enables `snapshots.schedule` with any
  * stop-required data (SQLite, files, `snapshotStop`, `snapshots.schedule.stop`, or
- * `storage.volumes[].snapshot: "stopped"`), or `undefined` when allowed (FR-11311).
+ * `storage.volumes[].snapshot: "stopped"`) or with nothing the schedule can copy, or `undefined`
+ * when allowed (FR-11311).
  */
 export function portainerSwarmScheduleRefusal(
   plan: DeployPlan,
 ): { problem: string; fix: string } | undefined {
   const reasons = portainerSwarmScheduleStopReasons(plan);
-  if (reasons.length === 0) return undefined;
+  if (reasons.length === 0) {
+    const { target, snapshots } = plan;
+    if (target.provider !== "portainer" || target.swarm !== true) return undefined;
+    if (snapshots?.schedule === undefined || portainerSwarmScheduleParts(plan).length > 0) {
+      return undefined;
+    }
+    return {
+      problem:
+        "scheduled snapshots (snapshots.schedule) on a Portainer Swarm for this app: no service of it can be copied while it runs, so they would copy nothing",
+      fix: "Remove snapshots.schedule and back the app's data up yourself on the Swarm's data node, or move the app to your own Docker Swarm over SSH or a Portainer without Swarm, which snapshot it.",
+    };
+  }
   return {
     problem: `scheduled snapshots (snapshots.schedule) on a Portainer Swarm with ${listText(reasons)}: the scheduled snapshot stack runs without a Docker socket or Portainer API token, so it cannot stop or scale services`,
     fix: "remove snapshots.schedule (or deploy to your own Docker Swarm over SSH or a standalone Portainer if you need stop-only snapshots)",
@@ -541,15 +553,6 @@ export function renderPortainerSwarmScheduleStack(
   const scheduleStack = `${stack}${SWARM_SNAPSHOT_SCHEDULE_SUFFIX}`;
   const everySeconds = scheduleHours(schedule.every) * 3600;
   const copied = portainerSwarmScheduleParts(plan);
-  if (copied.length === 0) {
-    throw new OpsCrewError(
-      "PHASE_PRECONDITION",
-      "No online backing service is enabled to schedule on this Portainer Swarm.",
-      {
-        hint: "Remove snapshots.schedule and back the app's data up yourself on the Swarm's data node, or move the app to your own Docker Swarm over SSH or a Portainer without Swarm, which snapshot it.",
-      },
-    );
-  }
 
   const services: Record<string, unknown> = {};
   const extraVolumes: Record<string, { name?: string; external?: true }> = {};
@@ -569,6 +572,19 @@ export function renderPortainerSwarmScheduleStack(
       `KEEP=${schedule.keep}`,
       // What a copy of this part that was cut off left.
       `rm -rf /snapshots/*Z-${part.name}.partial`,
+      // This part's copies, the newest first.
+      `mine() { for each in $(ls -1d /snapshots/[0-9]*Z 2>/dev/null | sort -r); do if grep -qsF '"name":"${part.name}"' "$each/about.json"; then echo "$each"; fi; done; }`,
+      // A restarted loop waits for the rest of the slot, so restarts don't push older copies out.
+      'newest="$(mine | head -n 1)"',
+      'if [ -n "$newest" ]; then',
+      `  taken="$(sed -nE 's/.*"taken":"([0-9-]*)T([0-9:]*)Z".*/\\1 \\2/p' "$newest/about.json")"`,
+      '  if [ -n "$taken" ] && taken="$(date -u -d "$taken" +%s 2>/dev/null)"; then',
+      "    left=$((taken + EVERY - $(date +%s)))",
+      // The clock was wrong when a copy is dated in the future.
+      '    [ "$left" -le "$EVERY" ] || left="$EVERY"',
+      '    [ "$left" -le 0 ] || sleep "$left"',
+      "  fi",
+      "fi",
       "while true; do",
       '  now="$(date +%s)"',
       // Each part's copy is a folder of its own, so each part has seconds of its own to name it by.
@@ -579,21 +595,21 @@ export function renderPortainerSwarmScheduleStack(
           ]),
       '  id="$(date -u -d "@$now" +%Y%m%dT%H%M%SZ)"',
       `  dir="/snapshots/$id-${part.name}.partial"`,
-      '  mkdir -p "$dir"',
       `  t="$dir/${part.file}.tmp"`,
-      `  if (umask 077 && ${part.copy}) && [ -s "$t" ] && mv "$t" "$dir/${part.file}"; then`,
-      `    size="$(stat -c %s "$dir/${part.file}")"`,
-      `    printf '{"id":"%s","kind":"scheduled","taken":"%s","version":"","services":[{"name":"${part.name}","kind":"${part.kind}","file":"${part.file}","size":%s}]}\\n' "$id" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$size" > "$dir/about.json"`,
-      '    mv "$dir" "/snapshots/$id"',
-      // Only this part's own copies: another part's aren't its to count or delete.
-      "    kept=0",
-      "    for each in $(ls -1d /snapshots/[0-9]*Z | sort -r); do",
-      `      grep -qsF '"name":"${part.name}"' "$each/about.json" || continue`,
+      `  if mkdir -p "$dir" && (umask 077 && ${part.copy}) && [ -s "$t" ] && mv "$t" "$dir/${part.file}" &&`,
+      `    size="$(stat -c %s "$dir/${part.file}")" &&`,
+      `    printf '{"id":"%s","kind":"scheduled","taken":"%s","version":"","services":[{"name":"${part.name}","kind":"${part.kind}","file":"${part.file}","size":%s}]}\\n' "$id" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$size" > "$dir/about.json" &&`,
+      '    mv "$dir" "/snapshots/$id"; then',
+      // Only this part's own copies: another part's aren't its to count or delete. The one just made
+      // stays, also beside one whose name is in the future.
+      "    kept=1",
+      "    for each in $(mine); do",
+      '      [ "$each" != "/snapshots/$id" ] || continue',
       "      kept=$((kept + 1))",
-      '      [ "$kept" -le "$KEEP" ] || rm -rf "$each"',
+      '      [ "$kept" -le "$KEEP" ] || rm -rf "$each" || true',
       "    done",
       "  else",
-      '    rm -rf "$dir"',
+      '    rm -rf "$dir" || true',
       `    echo ${shellQuote(`OpsCrew: the snapshot of ${part.name} failed; its output is above. Trying again in ${SCHEDULE_RETRY_SECONDS / 60} minutes.`)} >&2`,
       `    sleep ${SCHEDULE_RETRY_SECONDS}`,
       "    continue",
@@ -613,8 +629,8 @@ export function renderPortainerSwarmScheduleStack(
       networks: ["app_internal"],
       healthcheck: NO_HEALTHCHECK,
       cap_drop: ["ALL"],
-      // Dragonfly writes its save for its own user alone.
-      ...(mounts.length === 0 ? {} : { cap_add: ["DAC_READ_SEARCH"] }),
+      // Dragonfly writes its save for its own user alone; that volume is mounted read-only.
+      ...(mounts.length === 0 ? {} : { cap_add: ["DAC_OVERRIDE"] }),
       logging: serviceLogging(),
       deploy: pinnedDeploy(options.dataNodeId, 256),
     };

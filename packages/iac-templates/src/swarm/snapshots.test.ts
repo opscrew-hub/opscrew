@@ -318,22 +318,29 @@ describe("Swarm snapshots, schedules, and drills templates (T11309, FR-11309..11
       });
       expect(services["snapshot-my-postgres"]?.volumes).toEqual(["snapshots:/snapshots"]);
       expect(volumes).not.toHaveProperty("my-postgres_data");
-      // The save is its user's alone, and the container has no other right than to read it.
+      // The save is its user's alone, and the volume is mounted read-only.
       expect(dragonfly).toMatchObject({
         cap_drop: ["ALL"],
-        cap_add: ["DAC_READ_SEARCH"],
+        // Not DAC_READ_SEARCH, which also opens files outside the mounted volumes.
+        cap_add: ["DAC_OVERRIDE"],
         environment: { DFLY_requirepass: expect.any(String) },
         // Its image checks a Dragonfly server, which this container doesn't run.
         healthcheck: { disable: true },
       });
       expect(services["snapshot-my-postgres"]).not.toHaveProperty("cap_add");
+      expect(JSON.stringify(services)).not.toContain("DAC_READ_SEARCH");
     });
 
     /**
      * Runs one turn of Dragonfly's loop, whose client answers `reply`, beside what `before` left:
      * the snapshots then there, what it said and how long it waits for the next.
      */
-    const turn = (reply: string, before: Record<string, string>) => {
+    const turn = (
+      reply: string,
+      before: Record<string, string>,
+      taken?: string,
+      edit = (script: string) => script,
+    ) => {
       const dir = mkdtempSync(join(tmpdir(), "opscrew-swarm-loop-"));
       tempDirs.push(dir);
       const at = toPosixPath(dir);
@@ -342,7 +349,7 @@ describe("Swarm snapshots, schedules, and drills templates (T11309, FR-11309..11
         mkdirSync(join(dir, "snapshots", id));
         writeFileSync(
           join(dir, "snapshots", id, "about.json"),
-          `${JSON.stringify({ id, services: [{ name }] })}\n`,
+          `${JSON.stringify({ id, ...(taken === undefined ? {} : { taken }), services: [{ name }] })}\n`,
         );
       }
       writeFileSync(join(dir, "data", "opscrew-snapshot.rdb"), "REDIS");
@@ -356,8 +363,7 @@ describe("Swarm snapshots, schedules, and drills templates (T11309, FR-11309..11
         chmodSync(join(dir, "bin", name), 0o755);
       }
       const loop = render(scheduled("postgres", "dragonfly")).services["snapshot-my-dragonfly"];
-      const script = (loop?.entrypoint[2] ?? "")
-        .replaceAll("$$", "$")
+      const script = edit((loop?.entrypoint[2] ?? "").replaceAll("$$", "$"))
         .replaceAll("/snapshots", `${at}/snapshots`)
         .replaceAll("/data/", `${at}/data/`);
       const windows = process.platform === "win32";
@@ -407,6 +413,62 @@ describe("Swarm snapshots, schedules, and drills templates (T11309, FR-11309..11
       });
     }, 30_000);
 
+    /** `seconds` from now, as a copy's `about.json` has it. */
+    const at = (seconds: number) =>
+      `${new Date(Date.now() + seconds * 1000).toISOString().slice(0, 19)}Z`;
+
+    it("waits for the rest of the slot when it starts again after a copy", () => {
+      const { ids, waits } = turn("OK", BEFORE, at(-3600));
+      expect(ids).toEqual([
+        "20260101T000000Z",
+        "20260102T000000Z",
+        "20260104T000000Z-my-postgres.partial",
+      ]);
+      expect(Number(waits)).toBeGreaterThan(82_000);
+      expect(Number(waits)).toBeLessThanOrEqual(82_800);
+    }, 30_000);
+
+    it("waits one slot at most for a copy dated in the future", () => {
+      const { ids, waits } = turn("OK", BEFORE, at(30 * 86_400));
+      expect(ids).toContain("20260101T000000Z");
+      expect(waits).toBe("86400");
+    }, 30_000);
+
+    it.each([
+      ["older than a slot", at(-86_500)],
+      ["without a time", undefined],
+      ["with a time that can't be read", "yesterday"],
+      ["with a time that isn't one", "2026-13-45T99:00:00Z"],
+    ])(
+      "copies at once when the newest copy is %s",
+      (_, taken) => {
+        const { ids, stderr } = turn("OK", BEFORE, taken);
+        expect(stderr).not.toContain("failed");
+        expect(ids).not.toContain("20260101T000000Z");
+        expect(ids.at(-1)).toMatch(/^\d{8}T\d{6}Z$/);
+      },
+      30_000,
+    );
+
+    it("keeps the copy it just made beside one whose name is in the future", () => {
+      const { ids } = turn("OK", { "20990101T000000Z": "my-dragonfly" }, at(-86_500));
+      expect(ids).toHaveLength(1);
+      expect(ids).not.toContain("20990101T000000Z");
+    }, 30_000);
+
+    it("says that a copy whose description can't be written failed, and goes on", () => {
+      const { ids, waits, stderr } = turn("OK", BEFORE, undefined, (script) =>
+        script.replaceAll('> "$dir/about.json"', '> "$dir/nowhere/about.json"'),
+      );
+      expect(stderr).toContain("OpsCrew: the snapshot of my-dragonfly failed");
+      expect(waits).toBe("900");
+      expect(ids).toEqual([
+        "20260101T000000Z",
+        "20260102T000000Z",
+        "20260104T000000Z-my-postgres.partial",
+      ]);
+    }, 30_000);
+
     it("says that a copy failed, keeps the ones before, and tries again within the hour", () => {
       const { ids, waits, stderr } = turn("ERR SAVING - can not save database", BEFORE);
       expect(stderr).toContain("OpsCrew: the snapshot of my-dragonfly failed");
@@ -417,6 +479,25 @@ describe("Swarm snapshots, schedules, and drills templates (T11309, FR-11309..11
         "20260104T000000Z-my-postgres.partial",
       ]);
     }, 30_000);
+  });
+
+  it("refuses scheduled snapshots on Portainer Swarm that would copy nothing", () => {
+    const { services: _, ...fields } = portainerSwarmPostgres({
+      snapshots: { schedule: { every: "daily" } },
+    });
+    const plan = withServices([{ kind: "meilisearch", name: "search" }], fields);
+    const refusal = portainerSwarmScheduleRefusal(plan);
+    expect(refusal?.problem).toContain("they would copy nothing");
+    expect(refusal?.fix).toContain("Remove snapshots.schedule");
+    // Design's and provision's first check, before anything is changed.
+    expect(() => requireSwarmStackSupport(plan, {})).toThrow(/they would copy nothing/);
+    expect(() => renderPortainerSwarmScheduleStack(plan, { dataNodeId: NODE })).toThrow(
+      /they would copy nothing/,
+    );
+    const { snapshots: _off, ...off } = plan;
+    expect(portainerSwarmScheduleRefusal(off)).toBeUndefined();
+    const cached = withServices([{ kind: "valkey", name: "cache" }], fields);
+    expect(portainerSwarmScheduleRefusal(cached)).toBeUndefined();
   });
 
   it("refuses scheduled snapshots on Portainer Swarm when SQLite, files, snapshotStop, or stopped volumes require stopping a service", () => {
