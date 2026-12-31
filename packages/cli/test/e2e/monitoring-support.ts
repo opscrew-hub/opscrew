@@ -6,6 +6,7 @@
  */
 import { mkdir, writeFile } from "node:fs/promises";
 import path from "node:path";
+import { EDGE_PUBLIC_NETWORK } from "@opscrew/contracts";
 import {
   appProxyAlias,
   EDGE_PROJECT,
@@ -135,7 +136,13 @@ export function localEdge(
     const kamal = service(doc, "kamal-proxy");
     kamal.networks = { [EDGE_PROJECT]: { aliases: [appProxyAlias(o.app)] } };
   }
-  doc.networks = { ...doc.networks, [EDGE_PROJECT]: { external: true, name: o.edgeNetwork } };
+  rendered(doc.networks?.[EDGE_PUBLIC_NETWORK], { external: true }, "the edge's public network");
+  doc.networks = {
+    ...doc.networks,
+    [EDGE_PROJECT]: { external: true, name: o.edgeNetwork },
+    // A deploy makes this one on a server. Here Compose does, and removes it with the edge.
+    [EDGE_PUBLIC_NETWORK]: {},
+  };
   return dump(doc);
 }
 
