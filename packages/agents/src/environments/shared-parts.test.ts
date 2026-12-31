@@ -1,3 +1,4 @@
+import { rm, writeFile } from "node:fs/promises";
 import { OpsCrewError } from "@opscrew/core";
 import { fakeFetch, fakeSecret } from "@opscrew/core/testing";
 import {
@@ -5,6 +6,7 @@ import {
   DeployPlanSchema,
   type PlanService,
   readArtifact,
+  type StorageVolume,
   writeArtifact,
 } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
@@ -21,7 +23,7 @@ import {
   type PromoteWorldOptions,
   promoteWorld,
 } from "../promote/__fixtures__/world";
-import { recordServerAddress } from "../shared";
+import { recordPortainerConnection, recordServerAddress } from "../shared";
 import { CrashLoopServer, withCrashLoop } from "../shared/__fixtures__/crash-loop-server";
 import {
   createTestPhaseDeps,
@@ -393,6 +395,120 @@ describe("the shared parts follow the image (FR-1539)", () => {
       world.deps.paths,
       await readArtifact("plan", world.deps.paths.files.plan),
     );
+  });
+});
+
+describe("how a snapshot copies the shared folders is each environment's own", () => {
+  type Copy = StorageVolume["snapshot"];
+  const storage = (copy?: Copy) => {
+    const snapshot = copy === undefined ? {} : { snapshot: copy };
+    return {
+      files: { dir: "data", ...snapshot },
+      volumes: [{ name: "mail", dir: "mail", ...snapshot }],
+    };
+  };
+  const withStorage = (copy?: Copy) => (plan: DeployPlan) =>
+    DeployPlanSchema.parse({ ...plan, storage: storage(copy) });
+
+  it("keeps a promoted prod's stopped against staging's live, through design, provision and promote", async () => {
+    const { world, design, planOf } = await designable({
+      staging: withStorage("live"),
+      prod: withStorage("stopped"),
+    });
+    const { paths } = world.deps;
+    const { plan, said } = await design("prod");
+    expect(plan.storage).toEqual(storage("stopped"));
+    expect(said).toContain(
+      "Kept storage.files.snapshot stopped from opscrew/plan.yaml: it says how a snapshot copies data. Without it there, this environment takes live from opscrew/environments/staging/plan.yaml.",
+    );
+    await requireSharedParts(paths, plan);
+    expect((await promoteTo(world, "prod")).digest).toMatch(/^sha256:/);
+
+    // The folders themselves are shared: another one is a difference.
+    const staging = await planOf("staging");
+    const moved = { ...staging, storage: { ...staging.storage, files: { dir: "uploads" } } };
+    expect(sharedPartsDiffer(moved, plan)).toEqual(["storage.files"]);
+
+    // What declared.yaml says comes before both plans.
+    await writeFile(
+      paths.files.declared,
+      [
+        "schemaVersion: 1",
+        "storage:",
+        "  files: { dir: data, snapshot: none }",
+        "  volumes: [{ name: mail, dir: mail, snapshot: none }]",
+        "",
+      ].join("\n"),
+    );
+    expect((await design("prod")).plan.storage).toEqual(storage("none"));
+  });
+
+  it("takes the source's when a promoted environment has none", async () => {
+    const { design } = await designable({ staging: withStorage("stopped") });
+    const { plan, said } = await design("prod");
+    expect(plan.storage).toEqual(storage("stopped"));
+    expect(said).toContain(
+      "Took storage.volumes.mail.snapshot stopped from opscrew/environments/staging/plan.yaml",
+    );
+  });
+
+  it("designs a prod in a Portainer promoted from a staging on a server with stopped", async () => {
+    const { world, design } = await designable({ staging: withStorage("stopped") });
+    const { paths } = world.deps;
+    await rm(paths.files.plan);
+    await writeArtifact(
+      "requirements",
+      paths.files.requirements,
+      makeRequirements({
+        provider: "portainer",
+        region: undefined,
+        dnsProvider: "cloudflare",
+        domain: "shop.example.com",
+      }),
+    );
+    await recordPortainerConnection(paths, {
+      url: "https://portainer.example.com",
+      environmentId: 3,
+      environmentName: "local",
+      arch: "amd64",
+      redeploy: "updater",
+      web: { mode: "tunnel" },
+    });
+    const first = await design("prod", {
+      environment: { deploySource: { from: "promote", source: "staging" }, runner: "github" },
+    });
+    expect(first.plan.target.provider).toBe("portainer");
+    expect(first.plan.storage).toEqual(storage());
+    expect(first.warnings.join("\n")).toContain(
+      "Left out storage.files.snapshot stopped from opscrew/environments/staging/plan.yaml: OpsCrew can't stop the app for a copy in a Portainer.",
+    );
+    await requireSharedParts(paths, first.plan);
+
+    await world.writePlan("prod", withStorage("none")(first.plan));
+    const chosen = await design("prod");
+    expect(chosen.plan.storage).toEqual(storage("none"));
+    expect(chosen.warnings.join("\n")).not.toContain("Left out storage");
+    await requireSharedParts(paths, chosen.plan);
+  });
+
+  it("keeps the own choice of a dev on this computer that runs prod's image", async () => {
+    const { world, design } = await designable({
+      prod: (plan) =>
+        withStorage("live")({
+          ...plan,
+          environment: { deploySource: { from: "main" }, runner: "github" },
+        }),
+    });
+    const { paths } = world.deps;
+    const here: RunDesignOptions = { localhost: { arch: "x64", portFree: async () => true } };
+    const dev = await createTestPhaseDeps({ root: paths.root, environment: "dev" });
+    const added = await addEnvironment(dev, { answers: { provider: "localhost" }, design: here });
+    expect(added.design.plan.storage).toEqual(storage("live"));
+
+    await world.writePlan("dev", withStorage("stopped")(added.design.plan));
+    const { plan } = await design("dev", here);
+    expect(plan.storage).toEqual(storage("stopped"));
+    await requireSharedParts(environmentPaths(paths, "dev"), plan);
   });
 });
 
