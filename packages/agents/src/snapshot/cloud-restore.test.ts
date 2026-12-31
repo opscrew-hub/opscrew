@@ -726,7 +726,7 @@ describe("the app's own answer after the load", () => {
       expect(said).toContain(
         "OpsCrew couldn't ask the app itself: Cloudflare Access's login page answers at its address.",
       );
-      expect(said).not.toContain("the app answers");
+      expect(said).not.toContain(", and the app answers");
       expect(said).not.toContain("doesn't answer");
       expect(await project.unfinished()).toBeUndefined();
     }

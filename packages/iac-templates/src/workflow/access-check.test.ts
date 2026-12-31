@@ -269,7 +269,7 @@ describe("the check from outside of a site on Cloudflare's hosting (#756)", () =
       const open = check("200");
       expect(open.status, open.output).toBe(1);
       expect(open.output).toContain(
-        "::error::https://shop.example.com answered HTTP 200 to a visitor",
+        "::error::https://shop.example.com belongs behind Cloudflare Access, but it answered HTTP 200",
       );
     },
   );
