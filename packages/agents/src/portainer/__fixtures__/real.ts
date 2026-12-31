@@ -22,6 +22,10 @@ import { waitFor } from "../../addons/__fixtures__/swarm-world";
 import type { SwarmNodes } from "../../provision/__fixtures__/swarm-nodes";
 
 const NAME = "portainer";
+const AGENTS = "agents";
+/** Portainer's agent, in the version of the pinned Portainer. */
+const AGENT_IMAGE =
+  "portainer/agent:2.45.6@sha256:ad0da6eb9c15136cbb31b4da6fd4cf0a28e47cdb37e2ed191f2be41af561c30d";
 
 export interface RealPortainer {
   endpoint: PortainerEndpoint;
@@ -40,12 +44,39 @@ export interface RealPortainer {
   remove(): void;
 }
 
+export interface RealPortainerOptions {
+  /**
+   * Portainer reaches the Swarm through its agent, a global service on every node, as Portainer's
+   * own stack file for a Swarm sets it up; otherwise it has the manager's Docker socket.
+   */
+  agents?: boolean;
+}
+
 /** Starts Portainer on the Swarm's manager and answers how to use it. */
-export async function realPortainer(nodes: SwarmNodes): Promise<RealPortainer> {
-  nodes.onManager(
-    ...["run", "--detach", "--name", NAME, "--publish", "9443:9443"],
-    ...["--volume", "/var/run/docker.sock:/var/run/docker.sock", IMAGES.portainer.ref],
-  );
+export async function realPortainer(
+  nodes: SwarmNodes,
+  { agents = false }: RealPortainerOptions = {},
+): Promise<RealPortainer> {
+  const socket = "/var/run/docker.sock";
+  if (agents) {
+    const volumes = "/var/lib/docker/volumes";
+    const bind = (path: string) => ["--mount", `type=bind,source=${path},target=${path}`];
+    nodes.onManager("network", "create", "--driver", "overlay", AGENTS);
+    nodes.onManager(
+      ...["service", "create", "--quiet", "--name", "agent", "--network", AGENTS],
+      ...["--mode", "global", ...bind(socket), ...bind(volumes), AGENT_IMAGE],
+    );
+    nodes.onManager(
+      ...["service", "create", "--quiet", "--name", NAME, "--network", AGENTS],
+      ...["--constraint", "node.role==manager"],
+      ...["--publish", "mode=host,published=9443,target=9443", IMAGES.portainer.ref],
+    );
+  } else {
+    nodes.onManager(
+      ...["run", "--detach", "--name", NAME, "--publish", "9443:9443"],
+      ...["--volume", `${socket}:${socket}`, IMAGES.portainer.ref],
+    );
+  }
   const format = `{{(index .NetworkSettings.Networks "${nodes.network}").IPAddress}} {{(index .NetworkSettings.Networks "${nodes.network}").Gateway}}`;
   const [address = "", gateway = ""] = spawnSync(
     "docker",
@@ -99,7 +130,7 @@ export async function realPortainer(nodes: SwarmNodes): Promise<RealPortainer> {
   await waitFor("Portainer's API", () => api("/api/system/status"));
   const said = spawnSync(
     "docker",
-    ["exec", nodes.managerName, "sh", "-c", `docker logs ${NAME} 2>&1`],
+    ["exec", nodes.managerName, "sh", "-c", `docker ${agents ? "service logs --raw" : "logs"} ${NAME} 2>&1`],
     { encoding: "utf8" },
   ).stdout;
   const setup = /^\s*setup_token=([0-9a-f]{16,})\b/m.exec(said)?.[1];
@@ -113,7 +144,16 @@ export async function realPortainer(nodes: SwarmNodes): Promise<RealPortainer> {
   const session = { Authorization: `Bearer ${String(jwt)}` };
   const environment = await api(
     "/api/endpoints",
-    { Name: "local", EndpointCreationType: "1" },
+    agents
+      ? {
+          Name: "swarm",
+          EndpointCreationType: "2",
+          URL: "tcp://tasks.agent:9001",
+          TLS: "true",
+          TLSSkipVerify: "true",
+          TLSSkipClientVerify: "true",
+        }
+      : { Name: "local", EndpointCreationType: "1" },
     session,
     true,
   );
