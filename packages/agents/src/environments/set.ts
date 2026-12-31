@@ -150,7 +150,7 @@ export async function setEnvironment(
       const field = first && first.path.length > 0 ? `${first.path.join(".")} ` : "";
       throw new OpsCrewError(
         "INVALID_INPUT",
-        `${field}${first?.message ?? "Invalid environment protection setting."} Nothing was changed.`,
+        `${field}${(first?.message ?? "Invalid environment protection setting").replace(/\.$/, "")}. Nothing was changed.`,
       );
     }
     plan = parsed.data;

@@ -239,6 +239,26 @@ describe("a design for the user's Kubernetes cluster", () => {
     expect(lines.join("\n")).toContain("OpsCrew creates the Cloudflare tunnel");
   });
 
+  it("never drops the Cloudflare Access a server's plan has: it stops, and says why (#761)", async () => {
+    const deps = await setup({ requirements: answers({ dnsProvider: "cloudflare" }) });
+    const server = testPlan({ domain: "app.example.com" });
+    const before = DeployPlanSchema.parse({
+      ...server,
+      security: {
+        ...server.security,
+        httpAllowedFrom: "edge",
+        cloudflareAccess: { allowedEmails: ["alice@example.com"] },
+      },
+    });
+    await writeArtifact("plan", deps.paths.files.plan, before);
+    const error = await refusal(runDesign(deps, cluster()));
+    expect(error.message).toContain(
+      "security.cloudflareAccess is not supported on Kubernetes targets",
+    );
+    expect(error.message).toContain("plan.yaml was not changed");
+    expect(await readArtifact("plan", deps.paths.files.plan)).toEqual(before);
+  });
+
   it("creates the domain's record in Cloudflare, and signs and tags as answered", async () => {
     const deps = await setup({
       requirements: answers({ dnsProvider: "cloudflare", signImages: true, deployTags: "tag" }),
@@ -248,6 +268,9 @@ describe("a design for the user's Kubernetes cluster", () => {
     expect(plan.cicd.deployTags).toEqual({ enabled: true, release: false });
     const said = lines.join("\n");
     expect(said).toContain("OpsCrew creates app.example.com's record in Cloudflare");
+    // Nothing is promised of Cloudflare's proxy in front of an Ingress anyone can reach (#761).
+    expect(plan.dns.proxied).toBe(false);
+    expect(said).toContain("It is DNS only: OpsCrew doesn't manage your cluster's firewall");
     expect(said).toContain("Image signing: on");
     expect(said).toContain("Deploy tags: on");
   });
