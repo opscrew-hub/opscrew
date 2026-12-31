@@ -742,6 +742,8 @@ export function planStacks(facts: PortainerFacts, desired: DesiredStacks): Stack
     const removal = removeOtherMode(facts, record, "tunnel-connector", names.tunnelConnector);
     if (removal !== undefined) changes.push(removal);
   }
+  // Never one on a Docker Swarm, whose removal would need its node: the app's Swarm stack has no
+  // drill's volume to record, since the drills there run in the schedule's own stack.
   const scratch = scratchOf(facts, record, names, d.scratchVolumes);
   if (scratch.length > 0) {
     changes.push({
