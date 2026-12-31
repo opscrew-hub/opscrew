@@ -60,8 +60,12 @@ Refused with `--ui events`, before anything runs: `--yes`, and the command `opsc
   failure carries the code, `message` and `hint` of the error the run ended with; a command that
   ended with its own output (`progress` lines) carries no `code`. With `--plan-only` a success
   carries `plans`, every plan the run stopped before (`label`, `hash`; each needs its own
-  approval), and `approve`, the exact command that applies them, when the terminal prints one;
-  `message`, `hint`, `label` and `approve` are redacted, the hashes are not. The run's output has
+  approval), and `approve`, the exact command that applies them, when the terminal prints one.
+  It carries `morePlans` too when more plans can only be made once those are applied: `plan` (what
+  it plans, such as the host plan for the new server), `certain` (false when it is needed only in
+  the case `when` names) and, when there is such a case, `when`. They have no hash yet; each asks
+  for its own approval later.
+  `message`, `hint`, `label`, `approve`, `plan` and `when` are redacted, the hashes are not. The run's output has
   already gone out as `progress` lines, so `result` repeats none of it.
   When the run was refused because something else is at work on the server, a failure also carries
   `running`: `what` (such as `benchmark`) and, when known, `app`, `runId` and `endsAt` (UTC).
