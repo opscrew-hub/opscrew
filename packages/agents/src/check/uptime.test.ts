@@ -993,14 +993,19 @@ describe("uptimeStatusLines", () => {
     ]);
   });
 
-  it("says apart that a hostname is open without Cloudflare Access's login (#756)", async () => {
+  /** The app belongs behind Cloudflare Access. */
+  const behindAccess = (healthPath: string) => {
     const access = { cloudflareAccess: { allowedEmails: ["ops@example.com"] } };
     const base = uptimePlan("cloudflare");
-    const plan = {
+    return {
       ...base,
-      app: { ...base.app, healthPath: "/" },
+      app: { ...base.app, healthPath },
       security: { ...base.security, ...access },
     };
+  };
+
+  it("says apart that a hostname isn't behind Cloudflare Access (#756)", async () => {
+    const plan = behindAccess("/");
     const open = { status: "down", since: "2026-11-25T10:05:00Z", reason: UPTIME_OPEN };
     const lines = await status(JSON.stringify({ hosts: { "shop.example.com": open } }), { plan });
     expect(lines[1]).toMatch(
@@ -1008,10 +1013,23 @@ describe("uptimeStatusLines", () => {
     );
     expect(lines.slice(2, 4)).toEqual([
       "  Down: none",
-      "  Open without a login: shop.example.com since 2026-11-25T10:05:00Z. It belongs behind Cloudflare Access: run `opscrew provision` to put it back.",
+      "  Not behind Cloudflare Access: shop.example.com since 2026-11-25T10:05:00Z. It belongs there: run `opscrew provision` to put Access back.",
     ]);
     // The status line knows the reason by the Worker's own words.
     expect(UPTIME_WORKER_SCRIPT).toContain(JSON.stringify(UPTIME_OPEN));
+  });
+
+  it("says where the Worker couldn't ask the app, beside none that is down (#756)", async () => {
+    const reason = "Cloudflare Access's login page answers there instead of the app";
+    const unasked = { "shop.example.com": { since: "2026-11-25T10:05:00Z", reason } };
+    const lines = await status(JSON.stringify({ hosts: {}, unasked }), {
+      plan: behindAccess("/up"),
+    });
+    expect(lines[1]).toContain("shop.example.com/up (and Cloudflare Access's login page on /)");
+    expect(lines.slice(2, 4)).toEqual([
+      "  Down: none",
+      `  Not checked: shop.example.com since 2026-11-25T10:05:00Z: ${reason}`,
+    ]);
   });
 
   it("says none is down without a state, and that the server has not reported yet", async () => {
