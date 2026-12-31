@@ -343,6 +343,8 @@ npx opscrew provision --env preview
   PIN policy in front of a Cloudflare-hosted site through the hash-approved Cloudflare plan.
   `workers.dev` and version preview URLs must stay off so nobody can bypass Access around your
   custom domain.
+- **Apps in a Kubernetes cluster:** OpsCrew sets up neither there, and refuses both. See
+  [a login in front of the app](kubernetes.md#ingress-tls-tunnels-and-networkpolicy).
 - **Cloudflare Access on servers and token permissions:** on a Cloudflare-proxied server,
   Cloudflare Access requires `security.httpAllowedFrom: edge` or a Cloudflare Tunnel so visitors
   cannot bypass Access by connecting to the server's IP directly. Note that `httpAllowedFrom: edge`
