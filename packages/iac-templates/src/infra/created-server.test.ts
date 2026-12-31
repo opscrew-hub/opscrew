@@ -11,7 +11,11 @@ import { IMAGES } from "../pins";
 import { renderCloudInit } from "./cloud-init";
 import { CREATED_BOOT_MAX_BYTES, renderCreatedServerBoot } from "./created-server";
 
-const key = () => randomBytes(32).toString("base64");
+/** A random key with a lower-case letter, an upper-case one and a digit: some have no digit. */
+const key = (): string => {
+  const drawn = randomBytes(32).toString("base64");
+  return /[a-z]/.test(drawn) && /[A-Z]/.test(drawn) && /\d/.test(drawn) ? drawn : key();
+};
 const COPY_KEY = `AAAAC3NzaC1lZDI1NTE5AAAA${randomBytes(33).toString("base64").replace(/[+/]/g, "x").slice(0, 43)}`;
 const NAMES = ["app", "db", "cache"];
 
